@@ -16,7 +16,9 @@ Builds run in one worktree for each board, `<repository>-esp-ab-<board>`
 beside the main checkout, made on the first run: two worktrees of one commit
 build different code, as cargo hashes a path crate's metadata from its path.
 A build and its links stay under that worktree's target/esp32-ab, kept by
-commit, so the base of the next comparison does not build again.
+commit, so the base of the next comparison does not build again. A revision's
+checkout, build and links hold the lock on ESP-IDF's tools until its images
+are kept; the runs of every leg hold the board's lock.
 
 `--no-hot-code` builds every revision with the IRAM lists off
 (`sdkconfig.no_hot_code`), so all code runs from flash and neither side's
@@ -123,9 +125,16 @@ def build(tree, board, commit, placements, hot_code):
     with the hot-code lists, or with all code in flash."""
     out = tree / "target/esp32-ab" / f"{commit[:12]}-{board}{'' if hot_code else '-flash'}"
     elves = [out / f"p{seed}.elf" for seed in range(placements)]
-    if all(elf.exists() for elf in elves):
+    with board_run.sdk_lock():
+        if not all(path.exists() for path in [*elves, out / "p0.bootloader"]):
+            make_images(tree, board, commit, hot_code, out, elves)
         distinct_images(commit, elves)
-        return out, elves
+    return out, elves
+
+
+def make_images(tree, board, commit, hot_code, out, elves):
+    """Builds `commit` in `tree` and links it once a placement into `elves`,
+    its bootloader kept beside the first."""
     git("checkout", "--force", "--detach", commit, cwd=tree)
     out.mkdir(parents=True, exist_ok=True)
     mcu = board_run.BOARDS[board]["mcu"]
@@ -144,28 +153,22 @@ def build(tree, board, commit, placements, hot_code):
     try:
         # One log path for every build of the board keeps the components
         # file, and so esp-idf-sys's inputs, the same.
-        elf, bootloader, partitions = board_run.build_rust(
+        _, _, partitions = board_run.build_rust(
             tree / "apps/esp32-demo", "esp32-demo", board, [perfstats],
             settings, features,
-            tree / "target/esp32-ab" / f"{board}.log", demo=tree / "apps/esp32-demo")
+            tree / "target/esp32-ab" / f"{board}.log", elves[0], demo=tree / "apps/esp32-demo")
     finally:
         for name, value in saved.items():
             if value is None:
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
-    shutil.copy(bootloader, out / "bootloader.bin")
     shutil.copy(partitions, out / "partitions.csv")
     order = tree / f"crates/cranpose-platform/esp-idf/components/cranpose_hot_code/{mcu}.order"
-    for seed, target in enumerate(elves):
-        if seed == 0:
-            shutil.copy(elf, target)
-            continue
+    for seed, target in enumerate(elves[1:], start=1):
         gaps = out / f"gaps{seed}.order"
         gapped(order, seed, gaps, LARGEST_GAP[board])
         relink(out / "link", gaps, target)
-    distinct_images(commit, elves)
-    return out, elves
 
 
 def same_images(elves):
@@ -185,7 +188,7 @@ def distinct_images(commit, elves):
 
 def run(board, port, out, elf, seconds):
     log = elf.with_suffix(".log")
-    board_run.flash(board, port, elf, out / "bootloader.bin", out / "partitions.csv", log)
+    board_run.flash(board, port, elf, out / "p0.bootloader", out / "partitions.csv", log)
     capture = board_run.capture_usb if board_run.BOARDS[board]["console"] == "usb" else board_run.capture_uart
     log.write_text(f"MCU {board_run.BOARDS[board]['mcu']}\n{capture(port, seconds)}")
     return log
@@ -314,11 +317,12 @@ def main():
     screens = 4 + 4 * LARGE_SCREENS[args.board]
     seconds = screens * SCREEN_SECONDS + BOOT_SECONDS
     results = {name: [] for name in names}
-    for seed in range(args.placements):
-        for name, commit in zip(names, commits):
-            out, elves = builds[commit]
-            results[name].append(figures(run(args.board, port, out, elves[seed], seconds)))
-        print(f"placement {seed + 1} of {args.placements}:\n{report(results, names)}\n", flush=True)
+    with board_run.board_lock(port):
+        for seed in range(args.placements):
+            for name, commit in zip(names, commits):
+                out, elves = builds[commit]
+                results[name].append(figures(run(args.board, port, out, elves[seed], seconds)))
+            print(f"placement {seed + 1} of {args.placements}:\n{report(results, names)}\n", flush=True)
     lacks = incomplete(results, names, screens, args.placements)
     if lacks:
         sys.exit("the run decides nothing:\n" + "\n".join(lacks))

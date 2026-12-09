@@ -6,7 +6,6 @@ import json
 import os
 import re
 import selectors
-import shutil
 import subprocess
 import sys
 import time
@@ -16,8 +15,6 @@ from pathlib import Path
 import board_run as board
 
 BENCH = board.ROOT / 'benchmarks/esp32'
-sys.path.insert(0, str(board.ROOT / 'scripts'))
-from android_robot_device import device_lock
 
 STARTS = ('first', 'second')
 SECONDS = 5
@@ -27,19 +24,21 @@ SOURCES = {'cranpose': 'apps/esp32-demo/src/main.rs', 'lvgl': 'benchmarks/esp32/
            'slint': 'benchmarks/esp32/slint-app/ui/dashboard.slint'}
 
 
-def firmware(name, screen, model, log):
+def firmware(name, screen, model, stem):
+    """The ELF and the bootloader of a build, kept at `stem`, and its
+    partition table."""
     if name == 'cranpose':
         features = [model, 'cranpose-platform-esp-idf/bench-frames']
         if screen == 'dashboard':
             features.append('dashboard')
-        return board.build_rust(board.DEMO, 'esp32-demo', model, [], [], features, log)
+        return board.build_rust(board.DEMO, 'esp32-demo', model, [], [], features, stem, stem)
     if name == 'slint':
         return board.build_rust(board.SLINT, 'slint-bench', model, [BENCH / 'panel'],
-                                [board.SLINT / 'sdkconfig.slint'], ['bench-frames'], log)
+                                [board.SLINT / 'sdkconfig.slint'], ['bench-frames'], stem, stem)
     settings = [BENCH / 'sdkconfig.frames']
     if screen == 'dashboard':
         settings.append(BENCH / 'sdkconfig.dashboard')
-    return board.build_lvgl(model, None, settings, log)
+    return board.build_lvgl(model, None, settings, stem, stem)
 
 
 def monitor(command, log):
@@ -96,10 +95,7 @@ def read_leg(path, name, start, panel_hz):
 
 def build_image(model, name, screen, stem):
     config = board.BOARDS[model]
-    elf, bootloader, partitions = firmware(name, screen, model, stem)
-    # A later build for another screen replaces the executable in place.
-    shutil.copyfile(elf, stem.with_suffix('.elf'))
-    shutil.copyfile(bootloader, stem.with_suffix('.bootloader'))
+    elf, _, partitions = firmware(name, screen, model, stem)
     image = stem.with_suffix('.bin')
     command = ['espflash', 'save-image', '--chip', config['mcu'], '--flash-mode', 'dio', '--flash-freq', '80mhz',
                '--flash-size', config['flash_size'], '--partition-table', str(partitions), str(elf), str(image)]
@@ -113,7 +109,7 @@ def measure(model, device, name, stem):
     commands = ([*flash, '--monitor', '--non-interactive', str(elf)],
                 ['espflash', 'monitor', '--port', device, '--non-interactive'])
     legs = []
-    with device_lock(str(Path(device).resolve())):
+    with board.board_lock(device):
         for start, command in zip(STARTS, commands):
             log = stem.with_suffix(f'.{start}.log')
             monitor(command, log)

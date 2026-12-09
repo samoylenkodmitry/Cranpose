@@ -4,8 +4,11 @@
 The apps are the Cranpose demo (apps/esp32-demo) and the LVGL and Slint
 benchmarks (benchmarks/esp32/lvgl-app, benchmarks/esp32/slint-app). `--component` links an ESP-IDF component into
 either, with the settings of its sdkconfig.defaults, such as
-scripts/esp32/sampler or benchmarks/esp32/perfstats. The ELF
-is copied beside the log, so a profile in the log can be read later.
+scripts/esp32/sampler or benchmarks/esp32/perfstats. The ELF and the
+bootloader are copied beside the log while the build holds the lock on
+ESP-IDF's tools, so a later build cannot replace them: the board is flashed
+from those copies and a profile in the log can be read later. Flashing and
+reading the board hold the board's own lock.
 
 Run it in the Xtensa Rust environment (`. ~/export-esp-1.100.0.sh`); the LVGL
 build takes ESP-IDF from ~/.espressif, where the demo's first build put it.
@@ -30,6 +33,8 @@ import time
 from sdk_locked import sdk_lock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from android_robot_device import device_lock  # noqa: E402
 DEMO = ROOT / "apps/esp32-demo"
 LVGL = ROOT / "benchmarks/esp32/lvgl-app"
 SLINT = ROOT / "benchmarks/esp32/slint-app"
@@ -67,31 +72,49 @@ def one(pattern, what):
     return found[0]
 
 
-def build_rust(app, binary, board, components, extra_sdkconfig, features, log, demo=DEMO):
+def board_lock(port):
+    """Holds the board on `port` for a whole flash and measurement: another
+    run waits rather than flash it meanwhile."""
+    return device_lock(str(pathlib.Path(port).resolve()))
+
+
+def keep(elf, bootloader, stem):
+    """Copies a build's ELF and bootloader to `stem`.elf and
+    `stem`.bootloader, a run's own files, which the next build in the same
+    target directory does not replace."""
+    kept = stem.with_suffix(".elf"), stem.with_suffix(".bootloader")
+    shutil.copyfile(elf, kept[0])
+    shutil.copyfile(bootloader, kept[1])
+    return kept
+
+
+def build_rust(app, binary, board, components, extra_sdkconfig, features, log, stem, demo=DEMO):
     """Builds the Rust app in `app`, with the ESP-IDF settings of the demo in
     `demo` and the ESP-IDF `components` linked in. They replace the app's own
-    list in its Cargo.toml, not its dependencies' lists."""
+    list in its Cargo.toml, not its dependencies' lists. Returns the ELF and
+    the bootloader kept at `stem` and the partition table."""
     config = BOARDS[board]
     target = f"xtensa-{config['mcu']}-espidf"
     defaults = ";".join([str(demo / "sdkconfig.defaults"), str(demo / f"sdkconfig.{board}"),
                          *map(str, extra_sdkconfig)])
     env = dict(os.environ, MCU=config["mcu"], ESP_IDF_SDKCONFIG_DEFAULTS=defaults)
-    if components:
-        extra = log.with_suffix(".components.toml")
-        dirs = ", ".join(f'"{component}"' for component in components)
-        extra.write_text(f'[[extra_components]]\ncomponent_dirs = [{dirs}]\n')
-        env["ESP_IDF_SYS_EXTRA_COMPONENTS_FILE"] = str(extra)
-    # esp-idf-sys rebuilds its CMake project only when its own inputs change,
-    # so a component added or removed since the last build needs a nudge.
-    (demo / "sdkconfig.defaults").touch()
     command = ["cargo", "build", "--release", "--target", target]
     if features:
         command += ["--features", ",".join(features)]
     with sdk_lock():
+        if components:
+            extra = log.with_suffix(".components.toml")
+            dirs = ", ".join(f'"{component}"' for component in components)
+            extra.write_text(f'[[extra_components]]\ncomponent_dirs = [{dirs}]\n')
+            env["ESP_IDF_SYS_EXTRA_COMPONENTS_FILE"] = str(extra)
+        # esp-idf-sys rebuilds its CMake project only when its own inputs
+        # change, so a component added or removed since the last build needs
+        # a nudge.
+        (demo / "sdkconfig.defaults").touch()
         run(command, app, env, log.with_suffix(".build"))
-        bootloader = built_bootloader(command, app, env)
-    release = app / "target" / target / "release"
-    return release / binary, bootloader, demo / config["partitions"]
+        release = app / "target" / target / "release"
+        elf, bootloader = keep(release / binary, built_bootloader(command, app, env), stem)
+    return elf, bootloader, demo / config["partitions"]
 
 
 def built_bootloader(command, cwd, env):
@@ -140,7 +163,9 @@ def idf_environment():
     return env
 
 
-def build_lvgl(board, component, extra_sdkconfig, log):
+def build_lvgl(board, component, extra_sdkconfig, log, stem):
+    """Builds the LVGL app; returns its ELF and bootloader kept at `stem` and
+    the partition table."""
     config = BOARDS[board]
     mcu = config["mcu"]
     env = idf_environment()
@@ -151,16 +176,17 @@ def build_lvgl(board, component, extra_sdkconfig, log):
                "-B", f"build-{mcu}", "-D", f"SDKCONFIG=build-{mcu}/sdkconfig",
                "-D", f"SDKCONFIG_DEFAULTS={defaults}",
                "-D", f"EXTRA_COMPONENT_DIRS={component or ''}"]
-    if not (LVGL / f"build-{mcu}/CMakeCache.txt").exists():
-        command.append(f"-DIDF_TARGET={mcu}")
-    # ESP-IDF reads the defaults only into a new sdkconfig, so the build
-    # writes its sdkconfig from them every time, as esp-idf-sys does for the
-    # demo.
-    (LVGL / f"build-{mcu}/sdkconfig").unlink(missing_ok=True)
-    with sdk_lock():
-        run(command + ["build"], LVGL, env, log.with_suffix(".build"))
     build = LVGL / f"build-{mcu}"
-    return build / "lvgl_bench.elf", build / "bootloader/bootloader.bin", DEMO / config["partitions"]
+    with sdk_lock():
+        if not (build / "CMakeCache.txt").exists():
+            command.append(f"-DIDF_TARGET={mcu}")
+        # ESP-IDF reads the defaults only into a new sdkconfig, so the build
+        # writes its sdkconfig from them every time, as esp-idf-sys does for
+        # the demo.
+        (build / "sdkconfig").unlink(missing_ok=True)
+        run(command + ["build"], LVGL, env, log.with_suffix(".build"))
+        elf, bootloader = keep(build / "lvgl_bench.elf", build / "bootloader/bootloader.bin", stem)
+    return elf, bootloader, DEMO / config["partitions"]
 
 
 def flash_command(board, port, bootloader, partitions):
@@ -260,21 +286,21 @@ def main():
         extra.insert(0, component / "sdkconfig.defaults")
     if args.app == "demo":
         elf, bootloader, partitions = build_rust(DEMO, "esp32-demo", args.board, [component] if component else [],
-                                                 extra, [args.board, *args.feature], args.log)
+                                                 extra, [args.board, *args.feature], args.log, args.log)
     elif args.feature:
         sys.exit("--feature builds the demo; the LVGL app takes its options from --sdkconfig")
     elif args.app == "slint":
         components = [SLINT.parent / "panel", *([component] if component else [])]
         elf, bootloader, partitions = build_rust(SLINT, "slint-bench", args.board, components,
-                                                 [SLINT / "sdkconfig.slint", *extra], [], args.log)
+                                                 [SLINT / "sdkconfig.slint", *extra], [], args.log, args.log)
     else:
-        elf, bootloader, partitions = build_lvgl(args.board, component, extra, args.log)
-    flash(args.board, port, elf, bootloader, partitions, args.log)
+        elf, bootloader, partitions = build_lvgl(args.board, component, extra, args.log, args.log)
     capture = capture_usb if config["console"] == "usb" else capture_uart
-    text = capture(port, args.seconds)
+    with board_lock(port):
+        flash(args.board, port, elf, bootloader, partitions, args.log)
+        text = capture(port, args.seconds)
     # profile.py names the ROM's functions from the chip.
     args.log.write_text(f"MCU {config['mcu']}\n{text}")
-    shutil.copy(elf, args.log.with_suffix(".elf"))
     for line in text.splitlines():
         if SUMMARY.search(line):
             print(line.strip())
