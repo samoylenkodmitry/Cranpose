@@ -106,19 +106,19 @@ pub(crate) fn load(device: &wgpu::Device) -> Loaded {
         .and_then(|contents| contents.blob)
         .filter(|blob| !blob.is_empty());
     let cache = driver_cache(device, data, file.as_deref(), updated);
-    let first_screen = if data.is_some() && cache.is_some() {
-        FirstScreenPipelines::Cached
-    } else if contents.as_ref().is_some_and(|contents| {
+    let recorded = contents.as_ref().is_some_and(|contents| {
         contents.this_build
             && (!contents.first_screen.0.is_empty() || contents.records.has_first_screen())
-    }) {
-        FirstScreenPipelines::Compiled
-    } else {
-        FirstScreenPipelines::Cold
+    });
+    let first_screen = match cache.as_ref().map(|(_, start)| *start) {
+        Some(CacheStart::Loaded) => FirstScreenPipelines::Cached,
+        Some(CacheStart::Rejected) => FirstScreenPipelines::Cold,
+        Some(CacheStart::Empty) | None if recorded => FirstScreenPipelines::Compiled,
+        Some(CacheStart::Empty) | None => FirstScreenPipelines::Cold,
     };
     Loaded {
         first_screen,
-        cache,
+        cache: cache.map(|(cache, _)| cache),
         records: Arc::new(contents.map_or_default(Contents::into_records)),
         updated,
     }
@@ -147,14 +147,26 @@ pub fn seed(path: &Path, mut bytes: Vec<u8>, same_driver: bool) {
     }
 }
 
-/// The device's pipeline cache, filled from `data` when the file had this
-/// build's.
+// What the device's pipeline cache started from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CacheStart {
+    // This build's compiled pipelines, which the driver took.
+    Loaded,
+    // Nothing: the driver refused the compiled pipelines, as it does after an
+    // update of the driver or of the OS. They would all compile again.
+    Rejected,
+    // Nothing: the file held no compiled pipelines of this build.
+    Empty,
+}
+
+// The device's pipeline cache, filled from `data` when the file had this
+// build's and the driver takes them.
 fn driver_cache(
     device: &wgpu::Device,
     data: Option<&[u8]>,
     file: Option<&[u8]>,
     updated: bool,
-) -> Option<wgpu::PipelineCache> {
+) -> Option<(wgpu::PipelineCache, CacheStart)> {
     if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
         log::info!(
             "[pipeline-cache] not offered by {:?}; compiled pipelines persist only as far \
@@ -163,25 +175,61 @@ fn driver_cache(
         );
         return None;
     }
-    // SAFETY: `data` is this build's own `get_data` output, and `fallback:
-    // true` has wgpu validate the header and fall back to an empty cache.
-    #[expect(unsafe_code, reason = "wgpu takes the pipeline cache bytes on trust")]
-    let cache = unsafe {
-        device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
-            label: Some("cranpose pipeline disk cache"),
-            data,
-            fallback: true,
-        })
-    };
-    match (data, file) {
-        (Some(data), _) => log::info!("[pipeline-cache] loaded {} B from disk", data.len()),
-        (None, Some(file)) if updated => log::info!(
+    if let Some(data) = data {
+        if let Some(cache) = accepted_cache(device, data) {
+            log::info!("[pipeline-cache] loaded {} B from disk", data.len());
+            return Some((cache, CacheStart::Loaded));
+        }
+        return Some((empty_cache(device), CacheStart::Rejected));
+    }
+    match file {
+        Some(file) if updated => log::info!(
             "[pipeline-cache] cold: dropped {} B compiled from other shaders",
             file.len()
         ),
-        (None, _) => log::info!("[pipeline-cache] cold (no blob on disk)"),
+        _ => log::info!("[pipeline-cache] cold (no blob on disk)"),
     }
-    Some(cache)
+    Some((empty_cache(device), CacheStart::Empty))
+}
+
+// The device's pipeline cache filled from `data`, or `None` when the driver
+// refuses it: wgpu validates the header it wrote, the driver's version and
+// the OS's among it, and an error scope keeps the refusal from the device.
+fn accepted_cache(device: &wgpu::Device, data: &[u8]) -> Option<wgpu::PipelineCache> {
+    crate::device_error_sentry::validated(device, || {
+        // SAFETY: `data` is this build's own `get_data` output, and wgpu
+        // validates its header before the driver reads it.
+        #[expect(unsafe_code, reason = "wgpu takes the pipeline cache bytes on trust")]
+        unsafe {
+            device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                label: Some("cranpose pipeline disk cache"),
+                data: Some(data),
+                fallback: false,
+            })
+        }
+    })
+    .inspect_err(|error| {
+        if let Some(error) = error {
+            log::info!(
+                "[pipeline-cache] cold: the driver refused {} B compiled before an update: {error}",
+                data.len()
+            );
+        }
+    })
+    .ok()
+}
+
+// An empty pipeline cache of the device.
+fn empty_cache(device: &wgpu::Device) -> wgpu::PipelineCache {
+    // SAFETY: the cache starts from no bytes for the driver to trust.
+    #[expect(unsafe_code, reason = "wgpu takes the pipeline cache bytes on trust")]
+    unsafe {
+        device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+            label: Some("cranpose pipeline disk cache"),
+            data: None,
+            fallback: false,
+        })
+    }
 }
 
 const FILE_LAYOUT: u32 = 4;
