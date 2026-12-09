@@ -21,3 +21,16 @@
 "clippy::trivially_copy_pass_by_ref" = 29
 "clippy::unused_result_ok" = 31
 "clippy::wildcard_imports" = 33
+
+# Signed per-lint delta added to `[lints]` when checking on Linux.
+[linux_offset]
+"clippy::cast_possible_truncation" = 17
+"clippy::cast_sign_loss" = 9
+"clippy::disallowed_methods" = 4
+"clippy::float_cmp" = 1
+"clippy::iter_over_hash_type" = -1
+"clippy::let_underscore_untyped" = 13
+"clippy::missing_assert_message" = 7
+"clippy::needless_pass_by_value" = 1
+"clippy::significant_drop_tightening" = 2
+"clippy::trivially_copy_pass_by_ref" = 1

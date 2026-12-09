@@ -1072,7 +1072,7 @@ impl super::Device {
                 self.shared.raw.handle(),
                 cache,
                 &mut size,
-                core::ptr::null_mut(),
+                ptr::null_mut(),
             )
         };
         (result == vk::Result::SUCCESS).then_some(size)

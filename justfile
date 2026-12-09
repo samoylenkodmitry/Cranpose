@@ -109,12 +109,11 @@ clippy: _disk-guard
     python3 scripts/ci/clippy_budget.py
     cargo clippy -p cranpose --all-targets -- -D warnings
 
-# Lint the whole workspace and `cranpose` alone on Linux without the
-# macOS-calibrated clippy_budget.toml counts. Platform-specific modules differ
-# in budgeted site counts between macOS and Linux, so the macOS job on main and
-# nightly enforces the exact budget while pull requests run fast Linux clippy.
+# Lint the whole workspace against the Linux-calibrated counts in
+# scripts/ci/clippy_budget.toml (`[lints]` plus `[linux_offset]`), then lint
+# `cranpose` alone.
 clippy-linux: _disk-guard
-    cargo clippy --workspace --all-targets -- -D warnings
+    python3 scripts/ci/clippy_budget.py
     cargo clippy -p cranpose --all-targets -- -D warnings
 
 # Write the lint counts that fell below their budget, for the commit that
