@@ -1486,6 +1486,7 @@ def picture(name, args, server, stage):
     label = f'parity-{args.key}-{name}'
     folder = stage / f'{label}-mangohud'
     folder.mkdir(parents=True, exist_ok=True)
+    args.output.mkdir(parents=True, exist_ok=True)
     app = App(name, args, server, stage, label, stage / f'home-{label}', folder, freeze=PARITY_FREEZE)
     try:
         deadline = time.monotonic() + PICTURE_WAIT_S
@@ -1498,11 +1499,10 @@ def picture(name, args, server, stage):
         window, _, env = _visible_window(app.pid, args.display, args.xauthority)
         if window is None:
             raise RuntimeError(f'{name} shows no window on {args.display}')
-        out = stage / f'{label}.png'
+        out = args.output / f'{label}.png'
         subprocess.run(['import', '-window', window, str(out)], env=env, check=True, capture_output=True)
         return Image.open(out).convert('RGB')
     finally:
-        args.output.mkdir(parents=True, exist_ok=True)
         app.stop(args.output)
 
 
@@ -1516,7 +1516,7 @@ def measure_screens(screens, apps, server, stage, sizes=None):
     first = screens[0]
     found = {args.key: {'legs': [], 'failures': []} for args in screens}
     held = {}
-    check = ParityCheck(lambda name, args: picture(name, args, server, stage), first.output)
+    check = ParityCheck(lambda name, args: picture(name, args, server, stage))
     refused = {}
     for round_index in range(first.rounds):
         for name in apps:

@@ -29,12 +29,11 @@ class ParityCheck:
     """The pictures of one run: `capture(name, args)` takes the window of
     `name` frozen on `PARITY_FREEZE` of the screen `args` names, as a Pillow
     image, and Cranpose's picture of each screen is taken once. `top` is the
-    pixels of window chrome a picture leaves out; the side-by-side pictures
-    go into `output`."""
+    pixels of window chrome a picture leaves out. A screen's side-by-side
+    picture goes into its `args.output`."""
 
-    def __init__(self, capture, output, top=0):
+    def __init__(self, capture, top=0):
         self.capture = capture
-        self.output = output
         self.top = top
         self.references = {}
 
@@ -73,8 +72,8 @@ class ParityCheck:
         changed = max(result[1] for result in pair)
         if changed <= MAX_CHANGED:
             return None
-        self.output.mkdir(parents=True, exist_ok=True)
-        side = self.output / f'parity-{args.scenario}-t{args.tier}-{name}.png'
+        args.output.mkdir(parents=True, exist_ok=True)
+        side = args.output / f'parity-{args.scenario}-t{args.tier}-{name}.png'
         save_side_by_side(pair, side)
         return (f'its frame {PARITY_FREEZE} differs from {REFERENCE}\'s in {changed:.1f}% of its tiles, '
                 f'past {MAX_CHANGED}%: {side.name}')

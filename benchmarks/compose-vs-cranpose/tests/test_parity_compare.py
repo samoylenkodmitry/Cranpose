@@ -95,11 +95,15 @@ class ParityCompareTest(unittest.TestCase):
         self.assertGreater(changed(scene(100), swapped), GATE)
 
 
+def screens(output):
+    """The patchwork and the gauntlet, their results in `output`."""
+    return [SimpleNamespace(scenario='patchwork', tier=17, output=output),
+            SimpleNamespace(scenario='gauntlet', tier=16, output=output)]
+
+
 class SubjectParityTest(unittest.TestCase):
     """`ParityCheck`, the step the harnesses run once a run for each
     subject before its legs, on pictures a stand-in takes."""
-
-    SCREENS = [SimpleNamespace(scenario='patchwork', tier=17), SimpleNamespace(scenario='gauntlet', tier=16)]
 
     def check(self, pictures, subjects):
         """The failures of each subject in `subjects` and the pictures taken,
@@ -112,8 +116,8 @@ class SubjectParityTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder, \
                 patch.object(subject_parity, 'PARITY_SUBJECTS', set(subjects)):
-            check = subject_parity.ParityCheck(capture, Path(folder))
-            failures = {name: check.failures(name, self.SCREENS) for name in subjects}
+            check = subject_parity.ParityCheck(capture)
+            failures = {name: check.failures(name, screens(Path(folder))) for name in subjects}
             saved = sorted(path.name for path in Path(folder).iterdir())
         return failures, taken, saved
 
@@ -139,8 +143,8 @@ class SubjectParityTest(unittest.TestCase):
 
     def test_a_subject_outside_the_check_draws_nothing(self):
         taken = []
-        check = subject_parity.ParityCheck(lambda name, args: taken.append(name), Path('unused'))
-        self.assertEqual(check.failures('fyne', self.SCREENS), {})
+        check = subject_parity.ParityCheck(lambda name, args: taken.append(name))
+        self.assertEqual(check.failures('fyne', screens(Path('unused'))), {})
         self.assertEqual(taken, [])
 
     def test_a_subject_that_cannot_draw_its_picture_fails_its_screens(self):

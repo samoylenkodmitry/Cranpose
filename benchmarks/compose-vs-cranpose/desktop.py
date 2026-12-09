@@ -1444,7 +1444,7 @@ def measure_screens(screens, apps, server, stage, window):
     max_idle_wait = getattr(first, 'max_idle_wait', MAX_IDLE_WAIT_S)
     check = ParityCheck(lambda name, args: picture(name, argparse.Namespace(**{**vars(args), 'freeze': PARITY_FREEZE}),
                                                    args.output, server, stage),
-                        first.output.parent, TITLE_BAR_PIXELS)
+                        TITLE_BAR_PIXELS)
     refused = {}
     for round_index in range(first.rounds):
         for name in apps:
