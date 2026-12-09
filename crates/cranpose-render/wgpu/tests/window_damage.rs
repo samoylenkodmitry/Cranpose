@@ -1973,15 +1973,28 @@ fn nested_sibling_layers_changing_beside_a_blur_pane_that_comes_and_goes() {
     assert_damage_holds_the_changes(Scene::NestedSiblings);
 }
 
+fn pixel_coord(value: f32, limit: u32) -> usize {
+    assert!(
+        value >= 0.0 && value < limit as f32,
+        "pixel coordinate {value} out of 0..{limit}"
+    );
+    let coord = (0..limit)
+        .rfind(|&index| (index as f32) <= value)
+        .expect("pixel coordinate within frame bounds");
+    usize::try_from(coord).expect("pixel coordinate fits in usize")
+}
+
 // The middle of each half of each child layer of `Scene::NestedSiblings`,
 // as the offset of its pixel in a frame at `scale`.
 fn sibling_middles(scale: f32) -> impl Iterator<Item = usize> {
     let [x, y, _, height] = SIBLINGS;
+    let width = usize::try_from(WIDTH).expect("frame width fits in usize");
     (0..8).map(move |index| {
         let left = x + (index / 4) as f32 * 40.0 + (index / 2 % 2) as f32 * 18.0;
         let top = y + (index % 2) as f32 * height / 2.0;
-        let (column, row) = ((left + 8.0) * scale, (top + height / 4.0) * scale);
-        (row as usize * WIDTH as usize + column as usize) * 4
+        let column = pixel_coord((left + 8.0) * scale, WIDTH);
+        let row = pixel_coord((top + height / 4.0) * scale, HEIGHT);
+        (row * width + column) * 4
     })
 }
 
