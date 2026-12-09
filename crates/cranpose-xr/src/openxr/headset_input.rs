@@ -248,12 +248,12 @@ impl HeadsetInput {
     // or the app's handlers asked for. Runs after `Space::track` and `Pointers::update` so
     // effects read this frame's live subspace origins, panel hover and handle states, and their
     // surface placement and controller-model updates take effect on this frame.
-    pub(crate) fn run_effects(&mut self, xr_session: &mut XrSession) {
+    pub(crate) fn run_effects(&mut self) {
         self.effects.run(&self.frame);
         let asks = controller_asks(
             self.haptics.take(),
             [self.frame.left_pointer, self.frame.right_pointer],
         );
-        self.controllers.vibrate(xr_session, asks);
+        self.controllers.vibrate(asks);
     }
 }

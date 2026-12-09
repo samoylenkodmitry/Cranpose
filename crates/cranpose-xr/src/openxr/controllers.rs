@@ -4,6 +4,7 @@ use openxr as xr;
 
 use super::{
     hand_actions::{HandActions, HandInput, failed},
+    haptic_worker::HapticWorker,
     session::XrSession,
 };
 use crate::{
@@ -18,6 +19,7 @@ const USERS: [&str; 2] = ["/user/hand/left", "/user/hand/right"];
 // through the hand interaction profiles. A runtime that lacks a profile's extension rejects its
 // bindings, and the others still bind.
 pub(crate) struct Controllers {
+    haptics: HapticWorker,
     set: xr::ActionSet,
     hands: [HandInput; 2],
     users: [xr::Path; 2],
@@ -52,12 +54,18 @@ impl Controllers {
         for profile in InteractionProfile::ALL {
             profiles.push((path(profile.path())?, profile));
         }
+        let hands = [
+            HandInput::new(left, &xr_session.session)?,
+            HandInput::new(right, &xr_session.session)?,
+        ];
+        let haptics = HapticWorker::new(
+            xr_session.session.clone(),
+            [hands[0].haptic(), hands[1].haptic()],
+        )?;
         Ok(Self {
+            haptics,
             set,
-            hands: [
-                HandInput::new(left, &xr_session.session)?,
-                HandInput::new(right, &xr_session.session)?,
-            ],
+            hands,
             users: [path(USERS[0])?, path(USERS[1])?],
             profiles,
         })
@@ -90,20 +98,10 @@ impl Controllers {
         self.hands[hand.index()].aim_space()
     }
 
-    // Plays or stops the vibrations that the app asked for, left hand first. A hand that the
-    // runtime does not track drops its request.
-    pub(crate) fn vibrate(&self, xr_session: &XrSession, commands: [Option<HapticCommand>; 2]) {
-        for ((hand, command), side) in self.hands.iter().zip(commands).zip(Hand::BOTH) {
-            let result = match command {
-                Some(HapticCommand::Vibrate(vibration)) => {
-                    hand.vibrate(&xr_session.session, Some(&vibration))
-                }
-                Some(HapticCommand::Stop) => hand.vibrate(&xr_session.session, None),
-                None => continue,
-            };
-            if let Err(error) = result {
-                log::debug!("cranpose xr: haptics of the {side:?} hand: {error}");
-            }
+    // Queues the latest vibration or stop command per hand on the background haptic thread.
+    pub(crate) fn vibrate(&self, commands: [Option<HapticCommand>; 2]) {
+        if commands.iter().any(Option::is_some) {
+            self.haptics.enqueue(commands);
         }
     }
 

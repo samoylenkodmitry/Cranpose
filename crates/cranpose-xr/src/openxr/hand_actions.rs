@@ -161,24 +161,8 @@ impl HandInput {
         controller.thumbrest_touched = on(&actions.thumbrest_touch);
     }
 
-    // Plays `vibration` on the hand's motor, or stops the motor with `None`.
-    pub(crate) fn vibrate(
-        &self,
-        session: &xr::Session<Api>,
-        vibration: Option<&crate::Vibration>,
-    ) -> Result<(), xr::sys::Result> {
-        match vibration {
-            Some(vibration) => self.actions.haptic.apply_feedback(
-                session,
-                xr::Path::NULL,
-                &xr::HapticVibration::new()
-                    .amplitude(vibration.amplitude())
-                    .frequency(vibration.frequency().unwrap_or(0.0))
-                    .duration(xr::Duration::from_nanos(
-                        i64::try_from(vibration.duration().as_nanos()).unwrap_or(i64::MAX),
-                    )),
-            ),
-            None => self.actions.haptic.stop_feedback(session, xr::Path::NULL),
-        }
+    // Clones the haptic output handle for the background dispatcher thread.
+    pub(crate) fn haptic(&self) -> xr::Action<xr::Haptic> {
+        self.actions.haptic.clone()
     }
 }

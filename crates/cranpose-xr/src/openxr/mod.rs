@@ -15,6 +15,7 @@ mod frame_rate;
 mod graphics;
 mod hand_actions;
 mod handle_layers;
+mod haptic_worker;
 mod headset_input;
 mod host;
 mod image_layers;

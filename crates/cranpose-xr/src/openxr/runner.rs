@@ -357,7 +357,7 @@ impl Immersive {
             self.space.resize(step);
         }
         self.headset.set_handles(self.pointers.handle_states());
-        self.headset.run_effects(&mut self.xr_session);
+        self.headset.run_effects();
         self.pointers
             .set_beams_visible(self.headset.pointer_choice().beams_visible);
         self.show_controllers();

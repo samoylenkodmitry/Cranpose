@@ -430,6 +430,8 @@ pub(crate) struct XrSession {
     // Recommended SpaceWarp motion-vector swapchain size, if `XR_FB_space_warp` is supported
     space_warp_size: Option<(u32, u32)>,
     performance: PerformanceHint,
+    #[cfg(target_os = "android")]
+    render_thread_registered: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -554,6 +556,8 @@ impl XrSession {
             max_swapchain_size,
             space_warp_size,
             performance: PerformanceHint::default(),
+            #[cfg(target_os = "android")]
+            render_thread_registered: false,
         })
     }
 
@@ -686,6 +690,8 @@ impl XrSession {
 
     // Waits for the runtime's next frame and begins it.
     pub(crate) fn begin_frame(&mut self) -> Result<xr::FrameState, String> {
+        #[cfg(target_os = "android")]
+        self.register_render_thread();
         let state = self
             .waiter
             .wait()
@@ -694,6 +700,29 @@ impl XrSession {
             .begin()
             .map_err(|error| format!("OpenXR begin frame: {error}"))?;
         Ok(state)
+    }
+
+    #[cfg(target_os = "android")]
+    fn register_render_thread(&mut self) {
+        if std::mem::replace(&mut self.render_thread_registered, true) {
+            return;
+        }
+        let Some(ext) = self.instance.exts().khr_android_thread_settings.as_ref() else {
+            return;
+        };
+        // SAFETY: `gettid` has no preconditions; `ext` and `self.session` are live handles.
+        let Ok(tid) = u32::try_from(unsafe { libc::gettid() }) else {
+            return;
+        };
+        let kind = xr::sys::AndroidThreadTypeKHR::RENDERER_MAIN;
+        // SAFETY: `self.session` is live and `RENDERER_MAIN` is a valid OpenXR thread type.
+        let result =
+            unsafe { (ext.set_android_application_thread)(self.session.as_raw(), kind, tid) };
+        if result.into_raw() < 0 {
+            log::warn!("cranpose xr: register RENDERER_MAIN thread {tid}: {result}");
+        } else {
+            log::info!("cranpose xr: registered RENDERER_MAIN thread {tid}");
+        }
     }
 
     // The most layers that the runtime takes in a frame, the room's layer included.
