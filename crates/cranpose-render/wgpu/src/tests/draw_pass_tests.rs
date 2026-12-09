@@ -35,6 +35,7 @@ fn shadow_run_items_preserve_geometry_culling_and_first_run_window() {
         scene.push_run(run(0.0));
         for x in [16.0, 128.0] {
             scene.push_shadow_draw(ShadowDraw {
+                owner: None,
                 shapes: Some(run(x)),
                 post_blur_cutouts: None,
                 texts: Vec::new(),

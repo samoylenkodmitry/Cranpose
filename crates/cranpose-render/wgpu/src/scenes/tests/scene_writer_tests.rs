@@ -92,6 +92,7 @@ fn drawn_run_xs(view: SceneView<'_>) -> Vec<f32> {
 
 fn shadow_draw(shapes: Option<RunDraw>, post_blur_cutouts: Option<RunDraw>) -> ShadowDraw {
     ShadowDraw {
+        owner: None,
         shapes,
         post_blur_cutouts,
         texts: Vec::new(),

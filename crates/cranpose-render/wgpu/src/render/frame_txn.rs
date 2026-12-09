@@ -26,6 +26,7 @@ use crate::{
     offscreen::OffscreenTarget,
     pending_pipelines::RetainedPixels,
     retained_pass::{RetainedChunk, RetainedChunkKey},
+    scene::ShadowOwner,
 };
 
 struct StagedLayerInsert {
@@ -43,7 +44,7 @@ enum LayerOp {
 struct StagedShadow {
     key: ShadowSurfaceCacheKey,
     target: Rc<OffscreenTarget>,
-    owner: Option<NodeId>,
+    owner: Option<ShadowOwner>,
     pixels: RetainedPixels,
 }
 
@@ -472,7 +473,7 @@ impl FrameCacheTxn {
         &mut self,
         key: ShadowSurfaceCacheKey,
         target: Rc<OffscreenTarget>,
-        owner: Option<NodeId>,
+        owner: Option<ShadowOwner>,
         pixels: RetainedPixels,
     ) {
         self.staged.has_writes = true;
@@ -621,7 +622,7 @@ impl GpuRenderer {
     pub(super) fn cached_shadow(
         &mut self,
         key: &ShadowSurfaceCacheKey,
-        owner: Option<NodeId>,
+        owner: Option<ShadowOwner>,
     ) -> Option<(Rc<OffscreenTarget>, RetainedPixels)> {
         if let Some(staged) = self.frame_txn.staged_shadow(key) {
             return Some(staged);

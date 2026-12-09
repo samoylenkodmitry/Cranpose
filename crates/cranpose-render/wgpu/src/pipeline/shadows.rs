@@ -14,7 +14,7 @@ use cranpose_ui_graphics::{
 
 use super::{loose_shape, style::scale_corner_radii};
 use crate::{
-    scene::{Placement, RRectShadowDraw, RunDraw, ShadowDraw, SnapAnchor},
+    scene::{Placement, RRectShadowDraw, RunDraw, ShadowDraw, ShadowOwner, SnapAnchor},
     scenes::SceneBank,
 };
 
@@ -72,12 +72,14 @@ pub(super) fn record_shadow_caster(
     matches!(recorded, Recorded::Shape(_))
 }
 
+// Records the shadow `shadow_prim` casts; its surface is kept under `owner`.
 pub(super) fn push_shadow_primitive(
     shadow_prim: &ShadowPrimitive,
     layer_bounds: Rect,
     layer: &GraphicsLayer,
     clip: Option<Rect>,
     snap_anchor: Option<SnapAnchor>,
+    owner: Option<ShadowOwner>,
     scene: &mut SceneBank,
 ) {
     let placement = Placement::at(
@@ -106,6 +108,7 @@ pub(super) fn push_shadow_primitive(
                 None
             };
             scene.push_shadow_draw(ShadowDraw {
+                owner,
                 shapes: RunDraw::whole(shapes, placement),
                 post_blur_cutouts: cutouts,
                 texts: vec![],
@@ -141,6 +144,7 @@ pub(super) fn push_shadow_primitive(
                 return;
             }
             scene.push_shadow_draw(ShadowDraw {
+                owner,
                 shapes: RunDraw::whole(shapes, placement),
                 post_blur_cutouts: None,
                 texts: vec![],

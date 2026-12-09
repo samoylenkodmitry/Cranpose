@@ -25,7 +25,7 @@ use cranpose_ui_graphics::{
 use crate::{
     scene::{
         ClipRounding, ContentContext, DrawnText, EffectLayer, ImageDraw, Placement, ShadowDraw,
-        SnapAnchor, TextDraw,
+        ShadowOwner, SnapAnchor, TextDraw,
     },
     scenes::SceneBank,
 };
@@ -503,6 +503,7 @@ impl TextStyleDrawSink for SceneBank {
     fn push_shadow_text(&mut self, draw: TextDraw, blur_radius: f32) {
         let clip = draw.clip;
         self.push_shadow_draw(ShadowDraw {
+            owner: Some(ShadowOwner::Text(draw.node_id)),
             shapes: None,
             post_blur_cutouts: None,
             texts: vec![draw],
@@ -858,12 +859,13 @@ fn blended(primitive: DrawPrimitive, blend_mode: Option<BlendMode>) -> DrawPrimi
 }
 
 // Records `primitive` where `content` places it, its clip and rounding
-// being the content's.
+// being the content's. A shadow it draws keeps its surface under `owner`.
 pub(crate) fn push_draw_primitive(
     primitive: &DrawPrimitive,
     content: &ContentContext<'_>,
     scene: &mut SceneBank,
     blend_mode: Option<BlendMode>,
+    owner: Option<ShadowOwner>,
 ) {
     let bounds = content.layer_bounds;
     if let Some(shape) = loose_shape(primitive, content.local_layer) {
@@ -881,6 +883,7 @@ pub(crate) fn push_draw_primitive(
         scene: &'a mut SceneBank,
         snap_anchor: Option<SnapAnchor>,
         rounding: Option<ClipRounding>,
+        owner: Option<ShadowOwner>,
     }
 
     impl DrawPrimitiveSink for SceneEmitter<'_> {
@@ -918,6 +921,7 @@ pub(crate) fn push_draw_primitive(
                 layer,
                 clip,
                 self.snap_anchor,
+                self.owner,
                 self.scene,
             );
         }
@@ -945,6 +949,7 @@ pub(crate) fn push_draw_primitive(
         scene,
         snap_anchor: content.anchor,
         rounding: content.rounding,
+        owner,
     };
     emit_draw_primitive(
         primitive,

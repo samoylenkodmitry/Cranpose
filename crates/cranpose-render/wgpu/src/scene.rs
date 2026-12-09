@@ -482,11 +482,23 @@ pub(crate) struct DrawOp {
     pub kind: DrawOpKind,
 }
 
+// Who draws a blurred shadow frame after frame: the renderer keeps one
+// surface for each, which a changed shadow blurs into again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ShadowOwner {
+    // The shadow of a text node's glyphs.
+    Text(NodeId),
+    // The shadow a draw command records as the primitive at this index among
+    // those it records outside its shapes.
+    Command(DrawCommandId, u32),
+}
+
 /// A shadow's casters: the shapes as one run in the shadow's own space,
 /// the cutouts taken after the blur as another under the same placement,
 /// and the texts. The shapes' blend modes ride in the records.
 #[derive(Clone)]
 pub(crate) struct ShadowDraw {
+    pub owner: Option<ShadowOwner>,
     pub shapes: Option<RunDraw>,
     pub post_blur_cutouts: Option<RunDraw>,
     pub texts: Vec<TextDraw>,

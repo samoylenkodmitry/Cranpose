@@ -10,7 +10,7 @@ use cranpose_ui_graphics::{BlendMode, Rect, TileMode};
 use super::{
     GpuRenderer, anchored_rect_to_device, expand_rect, intersect_device_rects,
     shadow_cache::{
-        device_pixel_bounds, shadow_composite_mask, shadow_draw_bounds, shadow_owner, shadow_scene,
+        device_pixel_bounds, shadow_composite_mask, shadow_draw_bounds, shadow_scene,
         shadow_surface_cache_key, skip_shadow_draws,
     },
 };
@@ -52,7 +52,7 @@ impl GpuRenderer {
         let source_device = surface.bounds();
         let key = matches!(surface, SurfaceBounds::Whole(_))
             .then(|| shadow_surface_cache_key(shadow, source_device, pixel_radius, root_scale));
-        let owner = shadow_owner(shadow);
+        let owner = shadow.owner;
         let content = key.map_or(SourceContent::Transient, |key| {
             SourceContent::retained(&key)
         });
