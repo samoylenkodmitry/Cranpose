@@ -19,7 +19,9 @@ from pathlib import Path
 
 BENCHMARK = Path(__file__).resolve().parents[1]
 
-# A Rust app's program: with `FIXTURE_SILENT` it runs and draws nothing.
+# A Rust app's program: with `FIXTURE_SILENT` it runs and draws nothing. With
+# `FIXTURE_UPDATES` it logs its first frame, moves on to that many frames,
+# panics too with `FIXTURE_PANIC`, and runs on drawing nothing more.
 # Otherwise it moves on to `FIXTURE_BURST` frames at once before MangoHud's
 # control socket is there, then to a frame and a present
 # `FIXTURE_RATE` times a second, each present a row of MangoHud's log from
@@ -30,6 +32,14 @@ import os, socket, threading, time
 config = dict(item.split('=', 1) for item in os.environ['MANGOHUD_CONFIG'].split(',') if '=' in item)
 rate, burst = float(os.environ['FIXTURE_RATE']), int(os.environ['FIXTURE_BURST'])
 if os.environ.get('FIXTURE_SILENT'):
+    time.sleep(3600)
+if 'FIXTURE_UPDATES' in os.environ:
+    print('PERF first_frame', flush=True)
+    for frame in range(1, int(os.environ['FIXTURE_UPDATES']) + 1):
+        print(f'PERF update {{frame}}', flush=True)
+    if os.environ.get('FIXTURE_PANIC'):
+        print("thread 'main' panicked at src/main.rs:3:5:", flush=True)
+        print('a frame of 201326592 bytes', flush=True)
     time.sleep(3600)
 frame = 0
 print('PERF first_frame', flush=True)
@@ -80,10 +90,11 @@ DISPLAY = ':4271'
 
 @unittest.skipUnless(sys.platform == 'linux', 'linux.py reads /proc and inotify')
 class LinuxCommandLineTest(unittest.TestCase):
-    def run_linux(self, rate, burst, run_s, silent=False):
+    def run_linux(self, rate, burst, run_s, silent=False, fixture=None, legs=2):
         """Runs `linux.py --apps rune` on the patchwork for `run_s` seconds a
-        leg with vsync requested, the app drawing nothing when `silent`;
-        returns the run's Rune legs."""
+        leg with vsync requested, the app drawing nothing when `silent` and
+        with the program's `fixture` variables; returns the run's report and
+        its `legs` Rune legs."""
         scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
         here, tools = scratch / 'repo/benchmarks/compose-vs-cranpose', scratch / 'tools'
         here.mkdir(parents=True)
@@ -102,7 +113,7 @@ class LinuxCommandLineTest(unittest.TestCase):
             (tools / name).chmod(0o755)
         environment = {**os.environ, 'PATH': f"{tools}:{os.environ['PATH']}", 'HOME': str(scratch),
                        'FIXTURE_RATE': str(rate), 'FIXTURE_BURST': str(burst),
-                       **({'FIXTURE_SILENT': '1'} if silent else {})}
+                       **({'FIXTURE_SILENT': '1'} if silent else {}), **(fixture or {})}
         output = scratch / 'output'
         run = subprocess.run(
             [sys.executable, str(here / 'linux.py'), '--output', str(output), '--apps', 'rune',
@@ -112,9 +123,9 @@ class LinuxCommandLineTest(unittest.TestCase):
             env=environment, capture_output=True, text=True, timeout=120)
         self.assertEqual(run.returncode, 0, run.stdout[-3000:] + run.stderr[-3000:])
         report = json.loads((output / 'report.json').read_text())
-        legs = [leg for scenario in report['scenarios'] for leg in scenario['legs'] if leg['subject'] == 'rune']
-        self.assertEqual(len(legs), 2, run.stdout[-3000:])
-        return report, legs
+        found = [leg for scenario in report['scenarios'] for leg in scenario['legs'] if leg['subject'] == 'rune']
+        self.assertEqual(len(found), legs, run.stdout[-3000:])
+        return report, found
 
     def test_a_slow_app_runs_the_whole_span_as_every_app_does(self):
         # Four frames a second stay under any early stop's line for its
@@ -132,6 +143,26 @@ class LinuxCommandLineTest(unittest.TestCase):
         for leg in legs:
             self.assertEqual((leg['slow_start'], leg['first_frame_s'], leg['fps'], leg['fps_by_second']),
                              (True, None, 0.0, [0, 0, 0]), leg['start'])
+
+    def test_an_app_with_one_frame_from_its_first_is_a_slow_start_that_keeps_its_seconds(self):
+        _, legs = self.run_linux(rate=4, burst=0, run_s=3, fixture={'FIXTURE_UPDATES': '1'})
+        for leg in legs:
+            self.assertEqual((leg['slow_start'], leg['first_frame_s'], leg['frames'], leg['fps_by_second']),
+                             (True, None, 1, [1, 0, 0]), leg['start'])
+
+    def test_an_app_with_a_first_frame_and_no_update_keeps_every_second_at_zero(self):
+        _, legs = self.run_linux(rate=4, burst=0, run_s=3, fixture={'FIXTURE_UPDATES': '0'})
+        for leg in legs:
+            self.assertEqual((leg['slow_start'], leg['first_frame_s'], leg['fps'], leg['fps_by_second']),
+                             (True, None, 0.0, [0, 0, 0]), leg['start'])
+
+    def test_an_app_that_panicked_after_its_first_frame_fails_its_legs(self):
+        report, _ = self.run_linux(rate=4, burst=0, run_s=2,
+                                   fixture={'FIXTURE_UPDATES': '30', 'FIXTURE_PANIC': '1'}, legs=0)
+        errors = [failure['error'] for scenario in report['scenarios'] for failure in scenario['failures']]
+        self.assertTrue(errors)
+        for error in errors:
+            self.assertIn('panic: a frame of 201326592 bytes', error)
 
     def test_frames_before_mangohuds_log_mark_a_leg_whose_presents_hold_to_the_refresh(self):
         # A present every refresh of the 60 Hz display: the display held the
