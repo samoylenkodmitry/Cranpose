@@ -1354,21 +1354,17 @@ def run(args, apps, server, stage):
     """The pictures and their comparison, or the measured rounds."""
     if args.parity:
         # Pillow, which comparing pictures needs and measuring does not.
-        from PIL import Image
-        from parity import compare_pair
+        from parity import compare_pair, save_side_by_side
         apps = [name for name in apps if shows(name, args.scenario)]
         pictures = {name: picture(name, args, args.output, server, stage) for name in apps}
         # Compose's picture is the one the others are held to.
         reference = next((name for name in ('compose', 'web') if name in apps), apps[0])
         results = {}
         for name in (name for name in apps if name != reference):
-            (_, changed_a, first, second, heat_a), (_, changed_b, _, _, heat_b) = compare_pair(
-                pictures[name], pictures[reference], TITLE_BAR_PIXELS, args.shift, args.tile,
-                args.tile_delta, args.drift)
-            side = Image.new('RGB', (first.width * 4, first.height))
-            for index, image in enumerate((first, second, heat_a, heat_b)):
-                side.paste(image.convert('RGB'), (first.width * index, 0))
-            side.save(args.output / f'{name}-side-by-side.png')
+            pair = compare_pair(pictures[name], pictures[reference], TITLE_BAR_PIXELS, args.shift, args.tile,
+                                args.tile_delta, args.drift)
+            (_, changed_a, *_), (_, changed_b, *_) = pair
+            save_side_by_side(pair, args.output / f'{name}-side-by-side.png')
             results[name] = round(max(changed_a, changed_b), 3)
             print(f'{name:10} {results[name]:6.2f}% of tiles changed against {reference}', flush=True)
         return {'kind': 'desktop-parity', 'tier': args.tier, 'freeze': args.freeze,

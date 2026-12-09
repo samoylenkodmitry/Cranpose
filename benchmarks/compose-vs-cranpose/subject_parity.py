@@ -47,6 +47,9 @@ class ParityCheck:
         started = time.monotonic()
         found = {}
         for args in screens:
+            # A screen measured with two present settings is one picture.
+            if screen(args) in found:
+                continue
             try:
                 found[screen(args)] = self.compare(name, args)
             except (RuntimeError, OSError, subprocess.SubprocessError) as failure:
@@ -58,22 +61,17 @@ class ParityCheck:
         """Why the picture of `name` on the screen `args` names differs from
         Cranpose's, or None when it matches."""
         # Pillow, which comparing pictures needs and measuring does not.
-        from PIL import Image
-        from parity import compare_pair
+        from parity import compare_pair, save_side_by_side
         if screen(args) not in self.references:
             self.references[screen(args)] = self.capture(REFERENCE, args)
         picture = self.capture(name, args)
-        (_, changed_a, first, second, heat_a), (_, changed_b, _, _, heat_b) = compare_pair(
-            picture, self.references[screen(args)], self.top, SHIFT, TILE, TILE_DELTA, DRIFT)
-        changed = max(changed_a, changed_b)
+        pair = compare_pair(picture, self.references[screen(args)], self.top, SHIFT, TILE, TILE_DELTA, DRIFT)
+        changed = max(result[1] for result in pair)
         if changed <= MAX_CHANGED:
             return None
         self.output.mkdir(parents=True, exist_ok=True)
         side = self.output / f'parity-{args.scenario}-t{args.tier}-{name}.png'
-        joined = Image.new('RGB', (first.width * 4, first.height))
-        for index, image in enumerate((first, second, heat_a, heat_b)):
-            joined.paste(image.convert('RGB'), (first.width * index, 0))
-        joined.save(side)
+        save_side_by_side(pair, side)
         return (f'its frame {PARITY_FREEZE} differs from {REFERENCE}\'s in {changed:.1f}% of its tiles, '
                 f'past {MAX_CHANGED}%: {side.name}')
 

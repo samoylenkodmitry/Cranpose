@@ -227,6 +227,16 @@ def compare_pair(first, second, *options):
     return compare(first, second, *options), compare(second, first, *options)
 
 
+def save_side_by_side(pair, path):
+    """Saves both pictures of `compare_pair`'s result `pair` and their
+    changed tiles side by side at `path`."""
+    (_, _, first, second, heat_a), (_, _, _, _, heat_b) = pair
+    side = Image.new('RGB', (first.width * 4, first.height))
+    for index, picture in enumerate((first, second, heat_a, heat_b)):
+        side.paste(picture.convert('RGB'), (first.width * index, 0))
+    side.save(path)
+
+
 def compare_pictures(args):
     """Captures and compares both apps: the caller holds the device lock."""
     args.output.mkdir(parents=True, exist_ok=True)
@@ -234,12 +244,10 @@ def compare_pictures(args):
     extras = [*args.extra.split(), '--ei', 'freeze', str(args.freeze)]
     first_capture = capture(device, args.a, args.scenario, extras, args.output, args.timeout)
     second_capture = capture(device, args.b, args.scenario, extras, args.output, args.timeout)
-    (mean_a, changed_a, first, second, heat_a), (mean_b, changed_b, _, _, heat_b) = compare_pair(
-        first_capture, second_capture, args.status_bar, args.shift, args.tile, args.tile_delta, args.drift)
-    side = Image.new('RGB', (first.width * 4, first.height))
-    for index, picture in enumerate((first, second, heat_a, heat_b)):
-        side.paste(picture.convert('RGB'), (first.width * index, 0))
-    side.save(args.output / 'side-by-side.png')
+    pair = compare_pair(first_capture, second_capture, args.status_bar, args.shift, args.tile, args.tile_delta,
+                        args.drift)
+    (mean_a, changed_a, *_), (mean_b, changed_b, *_) = pair
+    save_side_by_side(pair, args.output / 'side-by-side.png')
     changed = max(changed_a, changed_b)
     result = {'a': args.a, 'b': args.b, 'scenario': args.scenario, 'extras': ' '.join(extras),
               'mean_residual': round(max(mean_a, mean_b), 3),
