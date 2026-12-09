@@ -909,7 +909,8 @@ fn a_seed_from_another_driver_keeps_only_its_records() {
 
 /// The driver cache holds what the last launch drew, but a launch with no
 /// records draws no stand-in: one would compile from nothing. A relaunch
-/// draws its cached glass with the glass's own pipelines, not a stand-in.
+/// draws its cached glass with the glass's own pipelines, not a stand-in, and
+/// its first frame leaves nothing of the cached screen out.
 #[test]
 fn a_relaunch_draws_cached_glass_with_its_own_pipelines() {
     use support::glass_page::{FRAME_HEIGHT, FRAME_WIDTH};
@@ -942,6 +943,10 @@ fn a_relaunch_draws_cached_glass_with_its_own_pipelines() {
             assert_eq!(
                 stats.shader_specialized_draws, 2,
                 "both cached glass panes draw with their own specialized pipelines"
+            );
+            assert_eq!(
+                stats.placeholder_draws, 0,
+                "a relaunch's first frame leaves nothing of its cached screen out: {stats:?}"
             );
             wait_for_warm_ups();
             support::capture_graph(relaunch, &page(), FRAME_WIDTH, FRAME_HEIGHT);
