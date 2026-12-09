@@ -16,6 +16,12 @@ pub fn frames_presented() -> u64 {
     PRESENTED_FRAMES.load(Ordering::Relaxed)
 }
 
+// Hands `frame` to its swapchain.
+pub(crate) fn present(queue: &wgpu::Queue, frame: wgpu::SurfaceTexture) {
+    queue.present(frame);
+    count_present();
+}
+
 pub(crate) fn count_present() {
     PRESENTED_FRAMES.fetch_add(1, Ordering::Relaxed);
 }
