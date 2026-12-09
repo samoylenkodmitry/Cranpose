@@ -827,7 +827,8 @@ fn SelectionHandles(
         }
     }
 
-    SelectionLoupe(drag_loupe(drag_pos.value(), drag_bias.get(), text, &style, &metrics));
+    let loupe = drag_loupe(drag_pos.value(), drag_bias.get(), text, &style, &metrics);
+    SelectionLoupe(loupe);
 }
 
 // Where the loupe of a handle drag with the finger at `finger` looks: at the

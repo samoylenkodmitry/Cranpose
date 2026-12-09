@@ -154,6 +154,11 @@ struct GlideState {
 }
 
 impl GlideState {
+    // With no place yet: the first tip places it.
+    fn unplaced() -> Self {
+        Self::resting(Point::new(f32::NAN, f32::NAN))
+    }
+
     // At rest at `at`.
     fn resting(at: Point) -> Self {
         Self {
@@ -267,7 +272,7 @@ pub fn SelectionHandle(
 ) {
     let shape = handle_shape(kind, radius, line_height);
     let glide: Rc<Cell<GlideState>> = remember(|| {
-        Rc::new(Cell::new(GlideState::resting(Point::new(f32::NAN, f32::NAN))))
+        Rc::new(Cell::new(GlideState::unplaced()))
     })
     .with(Rc::clone);
     glide.set(glide.get().toward(tip, line_height));
