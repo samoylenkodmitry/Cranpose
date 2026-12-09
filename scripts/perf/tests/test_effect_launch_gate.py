@@ -29,6 +29,78 @@ def run_gate(*args: str, env: dict[str, str] | None = None) -> subprocess.Comple
     )
 
 
+def write_fake_darwin_macho_bench(path: Path) -> Path:
+    src = path.with_suffix(".c")
+    src.write_text(
+        r"""#include <limits.h>
+#include <mach-o/dyld.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+int main(void) {
+    char raw[PATH_MAX];
+    char resolved[PATH_MAX];
+    uint32_t size = sizeof(raw);
+    if (_NSGetExecutablePath(raw, &size) != 0 || realpath(raw, resolved) == NULL) {
+        return 2;
+    }
+    const char *app = strstr(resolved, ".app/Contents/MacOS/");
+    char bundle[256] = "";
+    if (app != NULL) {
+        const char *slash = app;
+        while (slash > resolved && slash[-1] != '/') {
+            slash--;
+        }
+        size_t len = (size_t)(app - slash);
+        if (len >= sizeof(bundle)) {
+            len = sizeof(bundle) - 1;
+        }
+        memcpy(bundle, slash, len);
+        bundle[len] = '\0';
+    }
+    const char *cache = getenv("FAKE_DARWIN_CACHE_DIR");
+    if (cache != NULL && bundle[0] != '\0') {
+        char dir1[PATH_MAX], dir2[PATH_MAX], marker[PATH_MAX];
+        snprintf(dir1, sizeof(dir1), "%s/%s", cache, bundle);
+        snprintf(dir2, sizeof(dir2), "%s/com.apple.metal", dir1);
+        snprintf(marker, sizeof(marker), "%s/entry.bin", dir2);
+        mkdir(dir1, 0755);
+        mkdir(dir2, 0755);
+        FILE *mf = fopen(marker, "wb");
+        if (mf != NULL) {
+            fputs("compiled", mf);
+            fclose(mf);
+        }
+    }
+    const char *ready = getenv("FAKE_READY_FILE");
+    if (ready != NULL && ready[0] != '\0') {
+        char tmp[PATH_MAX];
+        snprintf(tmp, sizeof(tmp), "%s.tmp", ready);
+        FILE *rf = fopen(tmp, "wb");
+        if (rf == NULL) {
+            return 3;
+        }
+        fprintf(rf, "{\"pid\":%d,\"exe\":\"%s\",\"bundle_id\":\"%s\"}\n", (int)getpid(), resolved, bundle);
+        fclose(rf);
+        rename(tmp, ready);
+    }
+    const char *sleep_env = getenv("FAKE_SLEEP_SECS");
+    unsigned int secs = sleep_env != NULL ? (unsigned int)atoi(sleep_env) : 0U;
+    if (secs > 0U) {
+        sleep(secs);
+    }
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    subprocess.run(["cc", "-O0", str(src), "-o", str(path)], check=True)
+    return path
+
+
 def isolated_lock_env(root: Path) -> dict[str, str]:
     env = os.environ.copy()
     env.pop("CRANPOSE_HOST_LOCK_HELD", None)
@@ -644,7 +716,8 @@ class EffectLaunchGateCliTests(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                bench = write_fake_bench(root / "effect-layers-launch")
+                bench = write_fake_darwin_macho_bench(root / "effect-layers-launch")
+                recovery_bench = write_fake_bench(root / "effect-layers-launch-ok")
                 ready = root / "ready.json"
                 env = isolated_lock_env(root)
                 env["FAKE_READY_FILE"] = str(ready)
@@ -717,7 +790,7 @@ class EffectLaunchGateCliTests(unittest.TestCase):
                     "--metal-cache",
                     "cold",
                     "--binary",
-                    str(bench),
+                    str(recovery_bench),
                     "--span-secs",
                     "1",
                     "--no-compare",
@@ -888,7 +961,8 @@ raise SystemExit(gate.main())
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                bench = write_fake_bench(root / "effect-layers-launch")
+                bench = write_fake_darwin_macho_bench(root / "effect-layers-launch")
+                recovery_bench = write_fake_bench(root / "effect-layers-launch-ok")
                 ready = root / "ready.json"
                 gap_ready = root / "gap_popen.json"
                 driver = root / "driver_popen_gap.py"
@@ -970,7 +1044,7 @@ raise SystemExit(gate.main())
                     "--metal-cache",
                     "cold",
                     "--binary",
-                    str(bench),
+                    str(recovery_bench),
                     "--span-secs",
                     "1",
                     "--no-compare",
@@ -1012,6 +1086,106 @@ raise SystemExit(gate.main())
                 rec = records_dir / f"{bundle_id}.json"
                 if rec.exists():
                     rec.unlink()
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin staging recovery runs on macOS")
+    def test_sigkill_recovery_spares_unrelated_processes_naming_staged_path(self) -> None:
+        cache_root = Path(
+            subprocess.check_output(["getconf", "DARWIN_USER_CACHE_DIR"], text=True).strip()
+        )
+        records_dir = cache_root / "dev.cranpose.effect-launch.runs"
+        records_dir.mkdir(parents=True, exist_ok=True)
+        dead_proc = subprocess.Popen([sys.executable, "-c", ""])
+        dead_pid = dead_proc.pid
+        dead_proc.wait(timeout=5)
+        base_tmp = Path(tempfile.gettempdir())
+        staged_dir = base_tmp / f"cranpose-effect-cold-{dead_pid}-ab51234567"
+        bundle_id = f"dev.cranpose.effect-launch.cold.{dead_pid}.ab51234567"
+        record_path = records_dir / f"{bundle_id}.json"
+        observers: list[subprocess.Popen[str]] = []
+        orphan: subprocess.Popen[bytes] | None = None
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                macho = write_fake_darwin_macho_bench(root / "effect-layers-launch")
+                recovery_bench = write_fake_bench(root / "effect-layers-launch-ok")
+                macos_dir = staged_dir / f"{bundle_id}.app" / "Contents" / "MacOS"
+                macos_dir.mkdir(parents=True, mode=0o700)
+                (staged_dir / f"{bundle_id}.app" / "Contents" / "Info.plist").write_text(
+                    '<?xml version="1.0" encoding="UTF-8"?>\n'
+                    "<plist version=\"1.0\"><dict>"
+                    "<key>CFBundleExecutable</key><string>effect-layers-launch</string>"
+                    "</dict></plist>\n",
+                    encoding="utf-8",
+                )
+                staged_exe = macos_dir / "effect-layers-launch"
+                shutil.copy2(macho, staged_exe)
+                ready = root / "orphan_ready.json"
+                orphan = subprocess.Popen(
+                    [str(staged_exe)],
+                    env={**os.environ, "FAKE_READY_FILE": str(ready), "FAKE_SLEEP_SECS": "30"},
+                )
+                observer_pid = subprocess.Popen(
+                    [sys.executable, "-c", "import time; time.sleep(30)", str(staged_exe)],
+                    text=True,
+                )
+                observer_scan = subprocess.Popen(
+                    [sys.executable, "-c", "import time; time.sleep(30)", "--watch", str(staged_exe)],
+                    text=True,
+                )
+                observers.extend([observer_pid, observer_scan])
+                deadline = time.monotonic() + 10.0
+                while not ready.is_file():
+                    self.assertIsNone(orphan.poll(), "staged Mach-O orphan exited early")
+                    self.assertLess(time.monotonic(), deadline, "timed out waiting for orphan")
+                    time.sleep(0.02)
+                # Point child_pid at observer_pid to cover both the direct PID and scan paths.
+                record_path.write_text(
+                    json.dumps(
+                        {
+                            "bundle_id": bundle_id,
+                            "gate_pid": dead_pid,
+                            "staged_dir": str(staged_dir),
+                            "child_pid": observer_pid.pid,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                recovery = run_gate(
+                    "run-native",
+                    "--platform",
+                    "macos-metal",
+                    "--metal-cache",
+                    "cold",
+                    "--binary",
+                    str(recovery_bench),
+                    "--span-secs",
+                    "1",
+                    "--no-compare",
+                    env={**isolated_lock_env(root), "FAKE_DARWIN_CACHE_DIR": str(cache_root)},
+                )
+                self.assertEqual(recovery.returncode, 0, recovery.stdout + recovery.stderr)
+                orphan.wait(timeout=5)
+                self.assertEqual(orphan.returncode, -signal.SIGKILL)
+                orphan = None
+                self.assertIsNone(observer_pid.poll(), "observer matching child_pid args was killed")
+                self.assertIsNone(observer_scan.poll(), "observer naming staged path was killed")
+                os.kill(observer_pid.pid, 0)
+                os.kill(observer_scan.pid, 0)
+                self.assertFalse(staged_dir.exists(), "staged dir survived recovery")
+                self.assertFalse(record_path.exists(), "run record survived recovery")
+        finally:
+            for proc in observers:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=5)
+            if orphan is not None:
+                if orphan.poll() is None:
+                    orphan.kill()
+                orphan.wait(timeout=5)
+            if staged_dir.exists():
+                shutil.rmtree(staged_dir, ignore_errors=True)
+            if record_path.exists():
+                record_path.unlink()
 
     @unittest.skipUnless(sys.platform == "darwin", "Darwin driver graphics accounting runs on macOS")
     def test_darwin_driver_graphics_accounting_removes_purge_swing_and_catches_leaks(self) -> None:

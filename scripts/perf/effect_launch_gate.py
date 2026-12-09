@@ -19,6 +19,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import plistlib
 import queue
 import re
 import shutil
@@ -993,13 +994,84 @@ def is_safe_darwin_staged_dir(staged_dir: Path, mode: str) -> bool:
     return parent_resolved in darwin_allowed_temp_roots()
 
 
-def darwin_staged_executable_prefixes(staged_dir: Path, bundle_id: str) -> set[str]:
-    prefixes = {f"{staged_dir}/{bundle_id}.app/Contents/MacOS/"}
+DARWIN_PROC_PIDPATH_MAX = 4096
+_DARWIN_PROC_PIDPATH: ctypes._FuncPtr | None = None
+
+
+def darwin_process_executable(pid: int) -> Path | None:
+    """Return the kernel-reported executable path for `pid` on macOS, or `None`."""
+    global _DARWIN_PROC_PIDPATH
+    if sys.platform != "darwin" or pid <= 0:
+        return None
+    if _DARWIN_PROC_PIDPATH is None:
+        libsystem = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        fn = libsystem.proc_pidpath
+        fn.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+        fn.restype = ctypes.c_int
+        _DARWIN_PROC_PIDPATH = fn
+    buf = ctypes.create_string_buffer(DARWIN_PROC_PIDPATH_MAX)
+    length = _DARWIN_PROC_PIDPATH(pid, buf, DARWIN_PROC_PIDPATH_MAX)
+    if length <= 0:
+        return None
+    return Path(os.fsdecode(buf.raw[:length]))
+
+
+def read_darwin_bundle_executable_name(contents_dir: Path) -> tuple[bool, str | None]:
+    plist_path = contents_dir / "Info.plist"
+    if plist_path.is_symlink():
+        return False, None
+    if not plist_path.exists():
+        return True, None
     try:
-        prefixes.add(f"{staged_dir.resolve()}/{bundle_id}.app/Contents/MacOS/")
+        with plist_path.open("rb") as handle:
+            info = plistlib.load(handle)
+    except (OSError, plistlib.InvalidFileException, ValueError):
+        return False, None
+    name = info.get("CFBundleExecutable") if isinstance(info, dict) else None
+    if not isinstance(name, str) or Path(name).name != name or name in ("", ".", ".."):
+        return False, None
+    return True, name
+
+
+def validated_darwin_staged_target(
+    staged_dir: Path, bundle_id: str, mode: str
+) -> tuple[Path, str | None] | None:
+    if not is_safe_darwin_staged_dir(staged_dir, mode):
+        return None
+    app_dir = staged_dir / f"{bundle_id}.app"
+    contents_dir = app_dir / "Contents"
+    macos_dir = contents_dir / "MacOS"
+    if any(part.is_symlink() for part in (staged_dir, app_dir, contents_dir, macos_dir)):
+        return None
+    if not macos_dir.is_dir():
+        return None
+    try:
+        macos_resolved = macos_dir.resolve()
+        staged_parent = staged_dir.resolve().parent
     except OSError:
-        pass
-    return prefixes
+        return None
+    if staged_parent not in darwin_allowed_temp_roots():
+        return None
+    valid_plist, exec_name = read_darwin_bundle_executable_name(contents_dir)
+    if not valid_plist:
+        return None
+    return macos_resolved, exec_name
+
+
+def darwin_pid_matches_staged_executable(pid: int, target: tuple[Path, str | None]) -> bool:
+    """Verify `pid`'s actual executable image lies inside the validated staged bundle copy."""
+    macos_resolved, expected_name = target
+    exe_path = darwin_process_executable(pid)
+    if exe_path is None or exe_path.is_symlink():
+        return False
+    try:
+        resolved = exe_path.resolve(strict=False)
+    except OSError:
+        return False
+    if expected_name is not None:
+        expected_exe = macos_resolved / expected_name
+        return not expected_exe.is_symlink() and resolved == expected_exe
+    return resolved.parent == macos_resolved and not (macos_resolved / resolved.name).is_symlink()
 
 
 def kill_and_wait_pid(pid: int) -> bool:
@@ -1017,28 +1089,17 @@ def kill_and_wait_pid(pid: int) -> bool:
     return pid_is_dead(pid)
 
 
-def terminate_abandoned_darwin_child(child_pid: int, staged_dir: Path, bundle_id: str) -> bool:
+def terminate_abandoned_darwin_child(child_pid: int, target: tuple[Path, str | None]) -> bool:
     if child_pid <= 0 or pid_is_dead(child_pid):
         return True
-    done = subprocess.run(
-        ["ps", "-o", "args=", "-p", str(child_pid)],
-        text=True,
-        capture_output=True,
-        check=False,
-        timeout=5,
-    )
-    if done.returncode != 0:
-        return pid_is_dead(child_pid)
-    cmdline = done.stdout.strip()
-    prefixes = darwin_staged_executable_prefixes(staged_dir, bundle_id)
-    if not any(prefix in cmdline for prefix in prefixes):
+    if not darwin_pid_matches_staged_executable(child_pid, target):
         return True
     return kill_and_wait_pid(child_pid)
 
 
-def terminate_abandoned_darwin_children_by_path(staged_dir: Path, bundle_id: str) -> bool:
+def terminate_abandoned_darwin_children_by_path(target: tuple[Path, str | None]) -> bool:
     done = subprocess.run(
-        ["ps", "-axo", "pid=,args="],
+        ["ps", "-axo", "pid="],
         text=True,
         capture_output=True,
         check=False,
@@ -1046,23 +1107,19 @@ def terminate_abandoned_darwin_children_by_path(staged_dir: Path, bundle_id: str
     )
     if done.returncode != 0:
         return False
-    prefixes = darwin_staged_executable_prefixes(staged_dir, bundle_id)
     self_pid = os.getpid()
     all_dead = True
     for line in done.stdout.splitlines():
         stripped = line.strip()
         if not stripped:
             continue
-        parts = stripped.split(None, 1)
-        if len(parts) != 2:
-            continue
         try:
-            pid = int(parts[0])
+            pid = int(stripped)
         except ValueError:
             continue
         if pid <= 0 or pid == self_pid:
             continue
-        if any(prefix in parts[1] for prefix in prefixes):
+        if darwin_pid_matches_staged_executable(pid, target):
             if not kill_and_wait_pid(pid):
                 all_dead = False
     return all_dead
@@ -1127,11 +1184,13 @@ def recover_abandoned_darwin_runs(cache_root: Path) -> None:
             if bundle_id != stem or gate_pid != stem_pid or not isinstance(staged_raw, str):
                 continue
             staged_dir = Path(staged_raw)
+            target = validated_darwin_staged_target(staged_dir, bundle_id, mode)
             child_done = True
-            if isinstance(child_pid, int) and not isinstance(child_pid, bool):
-                child_done = terminate_abandoned_darwin_child(child_pid, staged_dir, bundle_id)
-            if child_done:
-                child_done = terminate_abandoned_darwin_children_by_path(staged_dir, bundle_id)
+            if target is not None:
+                if isinstance(child_pid, int) and not isinstance(child_pid, bool):
+                    child_done = terminate_abandoned_darwin_child(child_pid, target)
+                if child_done:
+                    child_done = terminate_abandoned_darwin_children_by_path(target)
             cache_gone = remove_darwin_bundle_cache(cache_root, bundle_id)
             staged_gone = True
             if is_safe_darwin_staged_dir(staged_dir, mode) and staged_dir.exists():
