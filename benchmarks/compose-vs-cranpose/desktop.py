@@ -96,7 +96,7 @@ from pathlib import Path
 
 import versions
 from app_size import artifact_bytes
-from browser import DEVTOOLS_SWITCH, BrowserServer, RendererWatch
+from browser import DEVTOOLS_SWITCH, PAGE_URL, BrowserServer, RendererWatch
 from timelines import STARTS, per_second
 
 
@@ -172,8 +172,7 @@ SUMMARY = ('fps', 'first_frame_s', 'cpu_ms_per_frame', 'cpu_cores', 'server_core
 # Chrome, the engine Electron apps ship, in an app window of its own profile.
 # Its title bar is part of the window size it is given.
 CHROME_APP = [CHROME, '--user-data-dir={profile}', '--no-first-run', '--no-default-browser-check',
-              '--enable-logging=stderr', '--window-size=1280,852', DEVTOOLS_SWITCH,
-              '--app={page}?tier={tier}&freeze={freeze}&scenario={scenario}&title={title}']
+              '--enable-logging=stderr', '--window-size=1280,852', DEVTOOLS_SWITCH, '--app=about:blank']
 
 # Each app's command: `{scenario}`, `{tier}`, `{freeze}`, `{page}` and
 # `{profile}` are filled in for the run.
@@ -784,11 +783,12 @@ class App:
                      'PERF_TITLE': title, 'PERF_FONTS': str(stage / 'fonts'), 'PERF_CHAT': str(stage / 'chat-assets')}
         executable, arguments = command[0], command[1:]
         self.log.write_text('')
-        # Chrome tells of a page whose renderer crashed through DevTools.
+        # Chrome starts on about:blank and tells of a page whose renderer
+        # crashed through DevTools; its watch loads the page once it listens.
         chrome = executable == CHROME
         if chrome:
             RendererWatch.forget_endpoint(profile)
-        self.watch = RendererWatch(server, profile) if chrome else None
+        self.watch = RendererWatch(server, profile, PAGE_URL.format(**values)) if chrome else None
         self.started = time.monotonic()
         self.profile = None
         if '.app/Contents/MacOS/' not in executable:

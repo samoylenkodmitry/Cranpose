@@ -315,22 +315,30 @@ class BrowserServer:
 # The switch that makes Chrome open its DevTools endpoint on a free local port
 # and name it in `DevToolsActivePort` in its profile, for `RendererWatch`.
 DEVTOOLS_SWITCH = '--remote-debugging-port=0'
+# The page a harness's Chrome opens once `RendererWatch` watches it, with the
+# fields of an app's command line; Chrome starts on `about:blank`.
+PAGE_URL = '{page}?tier={tier}&freeze={freeze}&scenario={scenario}&title={title}'
 # How long Chrome may take to name its DevTools endpoint.
 DEVTOOLS_WAIT_S = 60.0
 
 
 class RendererWatch:
     """Watches the targets of a Chrome started with `DEVTOOLS_SWITCH` on the
-    profile `profile`, and tells `server` of each target whose renderer
-    crashed as an uncaught error of its page: a dead renderer sends nothing
-    itself, and its Chrome lives on. Call `forget_endpoint` before Chrome
-    starts, so that the watch reads no earlier launch's endpoint."""
+    profile `profile` and on `about:blank`, then loads `url` in its page: the
+    watch turns on target discovery before the page loads, as Chrome does not
+    tell of a crash that came before. It tells `server` of each target whose
+    renderer crashed as an uncaught error of its page, since a dead renderer
+    sends nothing itself and its Chrome lives on, and so of a connection to
+    Chrome that it could not make or lost. Call `forget_endpoint` before
+    Chrome starts, so that the watch reads no earlier launch's endpoint."""
 
-    def __init__(self, server, profile):
+    def __init__(self, server, profile, url):
         self.server = server
         self.port_file = Path(profile) / 'DevToolsActivePort'
+        self.url = url
         self.stopped = threading.Event()
         self.connection = None
+        self.calls = 0
         self.thread = threading.Thread(target=self.watch, daemon=True)
         self.thread.start()
 
@@ -341,21 +349,52 @@ class RendererWatch:
     def watch(self):
         deadline = time.monotonic() + DEVTOOLS_WAIT_S
         while not self.port_file.exists():
-            if self.stopped.wait(0.1) or time.monotonic() > deadline:
+            if self.stopped.wait(0.1):
+                return
+            if time.monotonic() > deadline:
+                self.server.hear(f'PERF error Chrome named no DevTools endpoint in {DEVTOOLS_WAIT_S:.0f} s')
                 return
         try:
             port, path = self.port_file.read_text().split()[:2]
             self.connection = devtools_connection(int(port), path)
-            send_text(self.connection, json.dumps(
-                {'id': 1, 'method': 'Target.setDiscoverTargets', 'params': {'discover': True}}))
-            while (text := receive_text(self.connection)) is not None:
-                message = json.loads(text)
-                if message.get('method') == 'Target.targetCrashed':
-                    crash = message['params']
-                    self.server.hear(f"PERF error the page's renderer crashed: {crash.get('status')} "
-                                     f"(code {crash.get('errorCode')})")
-        except (OSError, ValueError):
-            pass  # Chrome ended, or the watch stopped.
+            self.call('Target.setDiscoverTargets', {'discover': True})
+            page = next(target['targetId'] for target in self.call('Target.getTargets')['targetInfos']
+                        if target['type'] == 'page')
+            session = self.call('Target.attachToTarget', {'targetId': page, 'flatten': True})['sessionId']
+            self.call('Page.navigate', {'url': self.url}, session)
+            while self.receive() is not None:
+                pass
+            raise OSError('Chrome closed its DevTools connection')
+        except (OSError, ValueError, KeyError, StopIteration) as failure:
+            if not self.stopped.is_set():
+                self.server.hear(f'PERF error the watch of the page\'s renderer lost Chrome: {failure}')
+
+    def call(self, method, params=None, session=None):
+        """The result of a DevTools command, the events before it heard."""
+        self.calls += 1
+        command = {'id': self.calls, 'method': method, 'params': params or {}}
+        if session:
+            command['sessionId'] = session
+        send_text(self.connection, json.dumps(command))
+        while (message := self.receive()) is not None:
+            if message.get('id') == self.calls:
+                if 'error' in message:
+                    raise ValueError(f'{method}: {message["error"]}')
+                return message.get('result', {})
+        raise OSError(f'Chrome closed its DevTools connection before answering {method}')
+
+    def receive(self):
+        """The next DevTools message, a crash told to the server; None once
+        Chrome closed the connection."""
+        text = receive_text(self.connection)
+        if text is None:
+            return None
+        message = json.loads(text)
+        if message.get('method') == 'Target.targetCrashed':
+            crash = message['params']
+            self.server.hear(f"PERF error the page's renderer crashed: {crash.get('status')} "
+                             f"(code {crash.get('errorCode')})")
+        return message
 
     def stop(self):
         self.stopped.set()

@@ -155,13 +155,12 @@ class PageRecordInChromeTest(unittest.TestCase):
         profile = Path(folder.name) / 'profile'
         RendererWatch.forget_endpoint(profile)
         since, started = server.mark(), time.monotonic()
-        browser, pipe = tied_chrome([f'--user-data-dir={profile}', DEVTOOLS_SWITCH, f'{server.base}/app/index.html'])
+        browser, pipe = tied_chrome([f'--user-data-dir={profile}', DEVTOOLS_SWITCH, 'about:blank'])
         self.addCleanup(stop_chrome, browser, pipe)
-        watch = RendererWatch(server, profile)
+        watch = RendererWatch(server, profile, f'{server.base}/app/index.html')
         self.addCleanup(watch.stop)
         server.wait_for('PERF first_frame', 60, since)
-        # The page's frames came; then its renderer dies.
-        time.sleep(1.0)
+        # The renderer dies right after the page's first frame.
         killed = renderers(browser)
         self.assertTrue(killed, 'Chrome started no renderer')
         for pid in killed:
