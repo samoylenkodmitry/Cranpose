@@ -329,7 +329,13 @@ impl SceneBank {
 
     // Drops the draws past `marks`, those of layers written after them.
     pub(super) fn truncate(&mut self, marks: &ListMarks) {
-        self.recycle_shadows(marks.shadow_draws);
+        self.truncate_keeping(marks, self.recorder_limit());
+    }
+
+    // Drops the draws past `marks`, keeping their shadows' recorders while
+    // the pool holds fewer than `recorder_limit`.
+    fn truncate_keeping(&mut self, marks: &ListMarks, recorder_limit: usize) {
+        self.recycle_shadows(marks.shadow_draws, recorder_limit);
         self.runs.truncate(marks.runs);
         self.images.truncate(marks.images);
         self.texts.truncate(marks.texts);
@@ -345,17 +351,25 @@ impl SceneBank {
 
     // Drops every draw, keeping the lists' room and the shadows' recorders,
     // after each gives back what a burst left past what recent frames take.
+    // The frame's shadows give back their recorders against the room the
+    // frame had, not the room a burst's settle leaves: the pool keeps them
+    // and lets the older ones go as it settles.
     pub(super) fn clear(&mut self) {
+        let recorder_limit = self.recorder_limit();
         self.settle_room();
-        self.truncate(&ListMarks::default());
+        self.truncate_keeping(&ListMarks::default(), recorder_limit);
         self.recorders.settle();
     }
 
+    // The recorders the bank keeps: twice the shadows it holds room for.
+    fn recorder_limit(&self) -> usize {
+        self.shadow_draws.capacity().saturating_mul(2)
+    }
+
     // Keeps the recorders of the shadows past `from` that nothing else
-    // holds, cleared, for the shadows of later frames, up to twice the
-    // shadows the bank holds room for.
-    fn recycle_shadows(&mut self, from: usize) {
-        let limit = self.shadow_draws.capacity().saturating_mul(2);
+    // holds, cleared, for the shadows of later frames, while the pool holds
+    // fewer than `limit`.
+    fn recycle_shadows(&mut self, from: usize, limit: usize) {
         for shadow in self.shadow_draws.drain(from..) {
             for run in [shadow.shapes, shadow.post_blur_cutouts]
                 .into_iter()

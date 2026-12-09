@@ -9,9 +9,11 @@ use cranpose_ui_graphics::ShapeRecorder;
 use super::room_retention::{RoomRetention, room};
 
 // The cleared recorders of earlier frames' shadows: as many as recent frames
-// drew. A burst of shadows fills the pool; once frames go on taking less
-// than a quarter of its room, as `RoomRetention` judges it, the pool keeps
-// only as many recorders as the most any of those frames gave back.
+// drew, the ones given back last at the end, where shadows take them. A
+// burst of shadows fills the pool; once frames go on taking less than a
+// quarter of its room, as `RoomRetention` judges it, the pool keeps only as
+// many recorders as the most any of those frames gave back, the ones given
+// back last.
 #[derive(Default)]
 pub(super) struct RecorderPool {
     recorders: Vec<Arc<ShapeRecorder>>,
@@ -26,7 +28,7 @@ pub(super) struct RecorderPool {
 }
 
 impl RecorderPool {
-    // A cleared recorder of an earlier shadow, or a new one.
+    // The cleared recorder given back last, or a new one.
     pub(super) fn take(&mut self) -> Arc<ShapeRecorder> {
         let Some(recorder) = self.recorders.pop() else {
             return Arc::default();
@@ -57,9 +59,11 @@ impl RecorderPool {
     pub(super) fn settle(&mut self) {
         let (count, bytes) = std::mem::take(&mut self.given);
         if self.retention.settle((bytes, self.heap_bytes())) {
-            self.recorders.truncate(self.peak.max(count));
+            let excess = self.recorders.len().saturating_sub(self.peak.max(count));
+            for recorder in self.recorders.drain(..excess) {
+                self.bytes -= recorder_bytes(&recorder);
+            }
             self.recorders.trim_growth_slack();
-            self.bytes = self.recorders.iter().map(recorder_bytes).sum();
             self.peak = 0;
         } else if self.retention.roomy_frames() <= 1 {
             self.peak = count;
@@ -81,7 +85,7 @@ impl RecorderPool {
     }
 }
 
-// The bytes `recorder` holds, its tables' room included.
+// The bytes `recorder` holds, the room it keeps once cleared included.
 fn recorder_bytes(recorder: &Arc<ShapeRecorder>) -> usize {
-    size_of::<ShapeRecorder>() + recorder.tables().heap_bytes()
+    size_of::<ShapeRecorder>() + recorder.heap_bytes()
 }
