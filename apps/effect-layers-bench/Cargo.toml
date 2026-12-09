@@ -32,6 +32,11 @@ name = "effect-layers-launch-pixels"
 path = "src/pixels_main.rs"
 required-features = ["renderer-pixels"]
 
+[[test]]
+name = "launch_counting"
+path = "tests/launch_counting.rs"
+required-features = ["renderer-wgpu"]
+
 [features]
 default = []
 renderer-wgpu = [

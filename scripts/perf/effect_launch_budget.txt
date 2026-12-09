@@ -38,14 +38,15 @@ linux-vulkan       second peak_footprint_bytes       113414144    258048
 linux-vulkan       second resting_footprint_bytes     58589184    577536
 linux-vulkan       second resting_retained_bytes             0         0
 
-# macOS ARM64 Metal: macm3, Apple M3 Pro, proc_pid_rusage RUSAGE_INFO_V4
-# ri_lifetime_max_phys_footprint / ri_phys_footprint, 3 repeats (10 s wall-clock span);
-# first launch_duration_ms covers cold/warm MTLCompilerService daemon from the
-# exclusive pre-#2835 (53ec0c8c9) pair (430 ms cold, 107 ms warm).
+# macOS ARM64 Metal: macm3 Apple M3 Pro (`rusage_phys_footprint`, 10 s span).
+# `macos-metal` budgets the cold Metal compiler cache from controlled pre-#2835
+# (53ec0c8c9) runs (430 / 404 ms; spread 26 ms). `macos-metal-warm` budgets the
+# warm compiler cache with an empty pipelines.cache from 5 controlled pre-#2835
+# runs (107 / 112 / 116 / 123 / 130 ms; spread 23 ms).
 macos-metal        first  frame0_passes                      4         0
 macos-metal        first  peak_passes                        9         0
 macos-metal        first  resting_passes                     0         0
-macos-metal        first  launch_duration_ms               430       323
+macos-metal        first  launch_duration_ms               430        26
 macos-metal        first  peak_footprint_bytes       304644816   4227072
 macos-metal        first  resting_footprint_bytes     80528080  38305792
 macos-metal        first  resting_retained_bytes             0         0
@@ -56,6 +57,21 @@ macos-metal        second launch_duration_ms                32         0
 macos-metal        second peak_footprint_bytes       286507704   1097704
 macos-metal        second resting_footprint_bytes     83755728  41238528
 macos-metal        second resting_retained_bytes             0         0
+
+macos-metal-warm   first  frame0_passes                      4         0
+macos-metal-warm   first  peak_passes                        9         0
+macos-metal-warm   first  resting_passes                     0         0
+macos-metal-warm   first  launch_duration_ms               130        23
+macos-metal-warm   first  peak_footprint_bytes       300368592   2555904
+macos-metal-warm   first  resting_footprint_bytes     80560848  38928384
+macos-metal-warm   first  resting_retained_bytes             0         0
+macos-metal-warm   second frame0_passes                     10         0
+macos-metal-warm   second peak_passes                       10         0
+macos-metal-warm   second resting_passes                     0         0
+macos-metal-warm   second launch_duration_ms                35         2
+macos-metal-warm   second peak_footprint_bytes       287589072   4669464
+macos-metal-warm   second resting_footprint_bytes     82494136  40714216
+macos-metal-warm   second resting_retained_bytes             0         0
 
 # Web WebGPU: samarch-1, headless Chromium BrowserWebGpu, separate Chrome process
 # per start (fresh profile for `first`, reused on-disk cache for `second`),
@@ -134,13 +150,13 @@ watchos-sim-pixels second resting_footprint_bytes      4539184         0
 watchos-sim-pixels second resting_retained_bytes             0         0
 
 # Windows x86_64 DX12: windows-2025 hosted runner, Microsoft Basic Render Driver (Cpu),
-# win32_working_set, baseline run 47930880699 with pre-#2835 (53ec0c8c9) corrected-gate
-# pair 47970525012 / 47977428410 for rows shifted by yielding on idle polls (10 s span).
+# win32_working_set, 10 s span. first peak_footprint_bytes comes from 3 alternating
+# pre-#2835 (a854f46fd) pairs in run 48187642723 (233.72 / 213.65 / 224.24 MB).
 windows-dx12       first  frame0_passes                      4         0
 windows-dx12       first  peak_passes                       37         0
 windows-dx12       first  resting_passes                     0         0
 windows-dx12       first  launch_duration_ms               403       133
-windows-dx12       first  peak_footprint_bytes       244965376  31969280
+windows-dx12       first  peak_footprint_bytes       233717760  20066304
 windows-dx12       first  resting_footprint_bytes    160849920   5939200
 windows-dx12       first  resting_retained_bytes             0         0
 windows-dx12       second frame0_passes                      4         0
@@ -151,9 +167,11 @@ windows-dx12       second peak_footprint_bytes       188309504         0
 windows-dx12       second resting_footprint_bytes    134856704         0
 windows-dx12       second resting_retained_bytes             0         0
 
-# Android x86_64 API 35 emulator: ubuntu-latest hosted KVM, SwiftShader Device (Subzero) (Cpu),
-# proc_status_rss_hwm, baseline run 47930887737 with pre-#2835 (53ec0c8c9) corrected-gate
-# run 47970528814 for second launch_duration_ms (10 s wall-clock span).
+# Android x86_64 API 35 emulator: ubuntu-latest hosted KVM on SwiftShader (Cpu)
+# using proc_status_rss_hwm (10 s span). Three fresh-emulator pre-#2835 (a854f46fd)
+# runs after the a11y robot measured second launch 815 ms (47970528814), 893 ms
+# (48190936377) and 491 ms (48190930583). Head is faster across 5 runs
+# (507 / 508 / 512 / 564 / 637 ms). Second launch keeps the tighter 637 / 130 cap.
 android-emu        first  frame0_passes                      4         0
 android-emu        first  peak_passes                       38         0
 android-emu        first  resting_passes                     0         0
@@ -164,7 +182,7 @@ android-emu        first  resting_retained_bytes             0         0
 android-emu        second frame0_passes                     10         0
 android-emu        second peak_passes                       10         0
 android-emu        second resting_passes                     0         0
-android-emu        second launch_duration_ms               815         0
+android-emu        second launch_duration_ms               637       130
 android-emu        second peak_footprint_bytes        76644352         0
 android-emu        second resting_footprint_bytes     72417280         0
 android-emu        second resting_retained_bytes             0         0

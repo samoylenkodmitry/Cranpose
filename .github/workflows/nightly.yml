@@ -201,7 +201,11 @@ jobs:
       - name: Many-effect-layers launch passes and footprint gate (macOS)
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         shell: bash --noprofile --norc -eo pipefail {0}
-        run: scripts/ci/with_host_lock.sh --exclusive just effect-launch-gate
+        run: |
+          scripts/ci/with_host_lock.sh --exclusive bash -eo pipefail -c '
+            just effect-launch-gate target/effect-launch
+            just effect-launch-gate target/effect-launch-warm --platform macos-metal-warm
+          '
 
   feature-tests-ui-mac:
     name: feature tests, core and UI (mac)
@@ -631,9 +635,8 @@ jobs:
         run: just test-player-memory
 
   # Each feature of the framework crates built alone (cargo-hack, ~13 min on
-  # macOS). Kept on self-hosted macOS with `llvm-lines` and `mutants` moved off
-  # to `cranpose-linux` so both pools finish under an hour without hitting
-  # hosted macos-15 queue timeouts.
+  # macOS). Kept on self-hosted macOS with `mutants` on `cranpose-linux` so both
+  # pools finish under an hour without hitting hosted macos-15 queue timeouts.
   features:
     name: each feature alone (macOS)
     needs: decide
@@ -653,19 +656,21 @@ jobs:
         run: just features
 
   # The generic functions that copy most IR into the desktop binary, as a
-  # report. Runs on cranpose-linux (compile-only, no GPU required) alongside
-  # msrv, dylint and bench-app so it stays off the Mac and heavy Linux pools.
+  # report. Runs on self-hosted macOS (~5.5 min against ~10.7 min on Linux) so
+  # the Linux pool stays clear for GPU and web jobs inside the 1-hour nightly cap.
   llvm-lines:
-    name: largest generic functions (linux)
+    name: largest generic functions (macOS)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-linux]
+    runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 45
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Provision toolchain
         run: scripts/ci/provision_toolchain.sh
       - name: Report the largest generic functions

@@ -24,6 +24,7 @@ pub struct FootprintSnapshot {
     pub gpu_resting_override: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
 pub struct FrameSample {
     pub pass_count: u32,
     pub layer_cache_misses: u32,
@@ -104,6 +105,7 @@ pub enum FramePhase {
 pub enum StepOutcome {
     Presented,
     IdlePoll,
+    Cancelled,
 }
 
 impl LaunchTracker {
@@ -157,42 +159,46 @@ impl LaunchTracker {
                 }
                 self.total_frames = self.total_frames.saturating_add(1);
             }
-            StepOutcome::IdlePoll => {
+            StepOutcome::IdlePoll | StepOutcome::Cancelled => {
                 self.idle_polls = self.idle_polls.saturating_add(1);
             }
         }
-        match phase {
-            FramePhase::Settling => {
-                if outcome == StepOutcome::Presented {
-                    self.first_frame_passes.push(sample.pass_count);
-                }
+        match (phase, outcome) {
+            (FramePhase::Settling, StepOutcome::Presented) => {
+                self.first_frame_passes.push(sample.pass_count);
             }
-            FramePhase::Resting => {
+            (FramePhase::Settling, StepOutcome::IdlePoll | StepOutcome::Cancelled)
+            | (FramePhase::Resting, StepOutcome::Cancelled) => {}
+            (FramePhase::Resting, StepOutcome::Presented) => {
                 if self.resting_trace_start.is_none() {
                     self.resting_trace_start = Some(self.first_frame_passes.len());
                 }
                 if self.resting_checks() < self.rest_trace_limit as u64 {
                     self.first_frame_passes.push(sample.pass_count);
                 }
-                match outcome {
-                    StepOutcome::Presented => {
-                        self.resting_frame_count = self.resting_frame_count.saturating_add(1);
-                    }
-                    StepOutcome::IdlePoll => {
-                        self.resting_idle_polls = self.resting_idle_polls.saturating_add(1);
-                    }
-                }
+                self.resting_frame_count = self.resting_frame_count.saturating_add(1);
                 self.resting_passes = self.resting_passes.max(sample.pass_count);
             }
+            (FramePhase::Resting, StepOutcome::IdlePoll) => {
+                if self.resting_trace_start.is_none() {
+                    self.resting_trace_start = Some(self.first_frame_passes.len());
+                }
+                if self.resting_checks() < self.rest_trace_limit as u64 {
+                    self.first_frame_passes.push(0);
+                }
+                self.resting_idle_polls = self.resting_idle_polls.saturating_add(1);
+            }
         }
-        self.peak_passes = self.peak_passes.max(sample.pass_count);
-        self.total_layer_cache_misses = self
-            .total_layer_cache_misses
-            .saturating_add(u64::from(sample.layer_cache_misses));
-        self.total_layer_cache_hits = self
-            .total_layer_cache_hits
-            .saturating_add(u64::from(sample.layer_cache_hits));
-        self.pipelines_created = self.pipelines_created.max(sample.pipelines_created);
+        if outcome == StepOutcome::Presented {
+            self.peak_passes = self.peak_passes.max(sample.pass_count);
+            self.total_layer_cache_misses = self
+                .total_layer_cache_misses
+                .saturating_add(u64::from(sample.layer_cache_misses));
+            self.total_layer_cache_hits = self
+                .total_layer_cache_hits
+                .saturating_add(u64::from(sample.layer_cache_hits));
+            self.pipelines_created = self.pipelines_created.max(sample.pipelines_created);
+        }
         self.memory.record(sample);
     }
 
