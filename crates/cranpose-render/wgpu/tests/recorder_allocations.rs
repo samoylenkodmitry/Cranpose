@@ -1,8 +1,8 @@
 // Gradient shadows of long colour lists that change every frame after a
-// burst of plain shadows draw with the recorders they grew: once the scenes
-// give back the burst's room, their frames allocate no more than the same
-// frames after no burst. Its own process: it counts every allocation of the
-// process.
+// burst of plain shadows draw with the recorders they grew: from their
+// second frame on, while the scenes give back the burst's room and after,
+// their frames allocate no more than the same frames after no burst. Its own
+// process: it counts every allocation of the process.
 
 #![allow(
     clippy::print_stderr,
@@ -44,10 +44,9 @@ const BURST: usize = 400;
 // The gradient shadows after it, each of `STOPS` colours.
 const GRADIENTS: usize = 6;
 const STOPS: usize = 1_024;
-// Frames of the gradient shadows before the count, past the frames after
-// which the scenes give back a burst's room, and the frames counted.
-const WARM_UP: usize = 24;
-const COUNTED: usize = 8;
+// The frames of the gradient shadows counted from their second on, past the
+// frames after which the scenes give back a burst's room.
+const COUNTED: usize = 32;
 
 // What the page shows: its shadows and the frame that tints them.
 #[derive(Clone, Copy, PartialEq)]
@@ -117,9 +116,9 @@ fn frame(shell: &mut AppShell<WgpuRenderer>, page: &Page, shown: Shown) {
         .expect("the frame draws");
 }
 
-// The allocations of `COUNTED` frames of the gradient shadows after
-// `WARM_UP` of them, which a frame of the burst comes before when `burst`;
-// `None` without a renderer.
+// The allocations of `COUNTED` frames of the gradient shadows after their
+// first, which a frame of the burst comes before when `burst`; `None`
+// without a renderer.
 fn counted_allocations(burst: bool) -> Option<usize> {
     let (_lock, renderer) = match support::headless_renderer_parts() {
         Ok(parts) => parts,
@@ -150,12 +149,10 @@ fn counted_allocations(burst: bool) -> Option<usize> {
     shell.set_viewport(WIDTH as f32, HEIGHT as f32);
     shell.set_buffer_size(WIDTH, HEIGHT);
     frame(&mut shell, &page, first);
-    for step in 1..=WARM_UP {
-        frame(&mut shell, &page, gradients(step));
-    }
+    frame(&mut shell, &page, gradients(1));
     support::wait_for_background_compiler_idle();
     let region = Region::new(GLOBAL);
-    for step in WARM_UP + 1..=WARM_UP + COUNTED {
+    for step in 2..=COUNTED + 1 {
         frame(&mut shell, &page, gradients(step));
     }
     Some(region.change().allocations)
