@@ -596,3 +596,152 @@ fn live_renderer_idle_and_device_lost_draws_do_not_increment_presentations() {
     settle_and_verify_idle_poll(&mut harness, &mut tracker, &mut settle, Instant::now());
     verify_device_lost_cancel(&mut harness, &mut tracker, settle.phase);
 }
+
+#[cfg(target_os = "macos")]
+fn read_gate_adjusted_resting_bytes(gpu_allocated: u64) -> u64 {
+    let gate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("scripts")
+        .join("perf");
+    let pid = std::process::id().to_string();
+    let gpu = gpu_allocated.to_string();
+    let script = "\
+import sys
+sys.path.insert(0, sys.argv[1])
+import effect_launch_gate as gate
+resting, _, source, _, _ = gate.read_darwin_footprint_excl_driver_gfx(int(sys.argv[2]), int(sys.argv[3]))
+assert source == 'footprint_excl_driver_gfx', source
+print(resting)
+";
+    let output = std::process::Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(&gate_dir)
+        .arg(&pid)
+        .arg(&gpu)
+        .output()
+        .expect("invoke python3 effect_launch_gate footprint helper");
+    assert!(
+        output.status.success(),
+        "read_darwin_footprint_excl_driver_gfx failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse::<u64>()
+        .expect("parse adjusted resting bytes")
+}
+
+#[cfg(target_os = "macos")]
+fn fill_incompressible_chunk(chunk: &mut [u8], seed: u32) {
+    let mut state = seed.wrapping_add(0x9e37_79b9);
+    for word in chunk.as_chunks_mut::<4>().0 {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        *word = state.to_le_bytes();
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn metal_device_allocated_bytes_tracks_real_allocations_and_footprint_catches_leak() {
+    const LEAK_BYTES: usize = 24 * 1024 * 1024;
+    const MIN_OBSERVED_DELTA: u64 = 18 * 1024 * 1024;
+    const CHUNK_BYTES: usize = 1024 * 1024;
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::METAL,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::METAL));
+    assert!(
+        !adapters.is_empty(),
+        "expected at least one Metal adapter on macOS"
+    );
+    for (idx, adapter) in adapters.iter().enumerate() {
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("metal-leak-regression"),
+            ..Default::default()
+        }))
+        .expect("request Metal device");
+
+        let base_anchor = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("baseline-anchor"),
+            size: 64 * 1024,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&base_anchor, 0, &[1u8; 64 * 1024]);
+        let _: Option<wgpu::SubmissionIndex> = queue.submit([]);
+        drop(device.poll(wgpu::PollType::wait_indefinitely()));
+
+        let base_gpu = effect_layers_bench::metal_device_allocated_bytes(&device)
+            .expect("Metal currentAllocatedSize available on renderer device");
+        assert!(base_gpu > 0, "baseline Metal allocation must be positive");
+        let base_resting = read_gate_adjusted_resting_bytes(base_gpu);
+
+        // Allocate a real 24 MiB private GPU buffer populated via staged writes so
+        // physical Metal memory is committed and cannot be zero-compressed away.
+        let leaked = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("real-gpu-leak"),
+            size: LEAK_BYTES as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        {
+            let mut chunk = vec![0u8; CHUNK_BYTES];
+            let mut offset = 0usize;
+            while offset < LEAK_BYTES {
+                let seed = u32::try_from(offset / CHUNK_BYTES).unwrap_or(0);
+                fill_incompressible_chunk(&mut chunk, seed);
+                queue.write_buffer(&leaked, offset as u64, &chunk);
+                offset += CHUNK_BYTES;
+            }
+            let _: Option<wgpu::SubmissionIndex> = queue.submit([]);
+        }
+        drop(device.poll(wgpu::PollType::wait_indefinitely()));
+
+        let leaked_gpu = effect_layers_bench::metal_device_allocated_bytes(&device)
+            .expect("Metal currentAllocatedSize available after allocation");
+        let gpu_delta = leaked_gpu.saturating_sub(base_gpu);
+        assert!(
+            gpu_delta >= MIN_OBSERVED_DELTA,
+            "adapter {idx} ({:?}): expected GPU allocation delta >= {MIN_OBSERVED_DELTA}, got {gpu_delta} (base={base_gpu}, leaked={leaked_gpu})",
+            adapter.get_info().name
+        );
+
+        let leaked_resting = read_gate_adjusted_resting_bytes(leaked_gpu);
+        let resting_delta = leaked_resting.saturating_sub(base_resting);
+        assert!(
+            resting_delta >= MIN_OBSERVED_DELTA,
+            "adapter {idx} ({:?}): footprint_excl_driver_gfx hid a real GPU leak (delta={resting_delta}, base={base_resting}, leaked={leaked_resting}, gpu_delta={gpu_delta})",
+            adapter.get_info().name
+        );
+
+        drop(leaked);
+        let _: Option<wgpu::SubmissionIndex> = queue.submit([]);
+        drop(device.poll(wgpu::PollType::wait_indefinitely()));
+        let after_drop_gpu = effect_layers_bench::metal_device_allocated_bytes(&device)
+            .expect("Metal currentAllocatedSize available after drop");
+        assert!(
+            leaked_gpu.saturating_sub(after_drop_gpu) >= MIN_OBSERVED_DELTA,
+            "adapter {idx}: expected GPU allocation to drop after releasing buffer (leaked={leaked_gpu}, after={after_drop_gpu})"
+        );
+        drop(base_anchor);
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+#[test]
+fn metal_device_allocated_bytes_is_none_on_non_apple_backends() {
+    let Some(harness) = open_live_test_harness() else {
+        return;
+    };
+    assert_eq!(
+        effect_layers_bench::metal_device_allocated_bytes(&harness.device),
+        None,
+        "non-Apple backends must report Metal device memory as unavailable"
+    );
+}

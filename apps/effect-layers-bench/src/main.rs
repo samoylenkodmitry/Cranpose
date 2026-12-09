@@ -95,9 +95,9 @@ fn with_autorelease_pool<R>(f: impl FnOnce() -> R) -> R {
 fn gpu_allocated_bytes(device: &wgpu::Device, stats: Option<&RenderStatsSnapshot>) -> u64 {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
-        let _: (&wgpu::Device, Option<&RenderStatsSnapshot>) = (device, stats);
-        use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice as _};
-        MTLCreateSystemDefaultDevice().map_or(0, |mtl| mtl.currentAllocatedSize() as u64)
+        let _: Option<&RenderStatsSnapshot> = stats;
+        effect_layers_bench::metal_device_allocated_bytes(device)
+            .expect("Metal currentAllocatedSize is unavailable for the renderer's active device")
     }
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     {
@@ -367,6 +367,7 @@ fn main() {
     let phys_h = GPU_LOGICAL_HEIGHT * DEFAULT_DENSITY_SCALE;
     let format = surface_format();
     let (adapter, device, queue) = create_headless_device();
+    let _: u64 = gpu_allocated_bytes(&device, None);
     let adapter_info = adapter.get_info();
     let images = create_swapchain_images(&device, phys_w, phys_h, format);
 
