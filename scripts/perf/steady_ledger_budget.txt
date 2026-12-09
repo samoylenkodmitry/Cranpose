@@ -197,6 +197,11 @@ subcompose-lazy-rows realloc                  0.00       0.00
 subcompose-lazy-rows live                     0.00       0.00
 subcompose-lazy-rows copied                  40888          0
 subcompose-lazy-rows realloc_bytes               0          0
+subcompose-wear-scaling-scroll malloc         889.00       0.00
+subcompose-wear-scaling-scroll realloc          8.00       0.00
+subcompose-wear-scaling-scroll live             0.00       0.00
+subcompose-wear-scaling-scroll copied         252416          0
+subcompose-wear-scaling-scroll realloc_bytes    2048          0
 layout-modifier-chain malloc                  1.00       0.00
 layout-modifier-chain realloc                 0.00       0.00
 layout-modifier-chain live                    0.00       0.00

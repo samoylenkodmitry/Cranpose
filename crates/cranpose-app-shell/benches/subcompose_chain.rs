@@ -1,7 +1,8 @@
 //! Amplifies layout cost for `SubcomposeLayoutNode` modifier chains, wrapped
-//! `LazyRow` lists, and dense `LayoutNode` modifier chains under per-frame
-//! relayout. Supports standalone JSON output (`--case=... --frames=...`) and
-//! `--steady-ledger` for `scripts/perf/steady_ledger.sh`.
+//! `LazyRow` lists, scrolling `WearScalingLazyColumn` lists with unplaced
+//! offscreen measured rows and dense `LayoutNode` modifier chains under
+//! per-frame relayout. Supports standalone JSON output (`--case=... --frames=...`)
+//! and `--steady-ledger` for `scripts/perf/steady_ledger.sh`.
 
 #![allow(
     clippy::print_stderr,
@@ -17,6 +18,11 @@ use cranpose_ui::{
     LazyListState, LazyRow, LazyRowSpec, Modifier, Size, composable,
     layout::{MeasureLayoutOptions, measure_layout_with_options},
     rememberLazyListState,
+    round_scaling_list::CentreAnchor,
+    widgets::wear::{
+        WearScalingLazyColumn, WearScalingLazyColumnSpec, WearScalingListState,
+        rememberWearScalingListState,
+    },
 };
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 
@@ -26,6 +32,8 @@ static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 const SUBCOMPOSE_COUNT: usize = 128;
 const LAZY_ROW_COUNT: usize = 32;
 const LAZY_ITEMS_PER_ROW: usize = 16;
+const WEAR_LIST_COUNT: usize = 8;
+const WEAR_ITEMS_PER_LIST: usize = 32;
 const MODIFIER_NODE_COUNT: usize = 1024;
 const DEFAULT_WARMUP: usize = 16;
 const DEFAULT_FRAMES: usize = 256;
@@ -37,13 +45,15 @@ const WIDTH_CYCLE: usize = 12;
 enum Case {
     SubcomposeModifiers,
     LazyRowsBounded,
+    WearScalingListScroll,
     LayoutModifierChain,
 }
 
 impl Case {
-    const ALL: [Self; 3] = [
+    const ALL: [Self; 4] = [
         Self::SubcomposeModifiers,
         Self::LazyRowsBounded,
+        Self::WearScalingListScroll,
         Self::LayoutModifierChain,
     ];
 
@@ -51,6 +61,7 @@ impl Case {
         match raw {
             "subcompose_modifiers" => Some(Self::SubcomposeModifiers),
             "lazy_rows_bounded" => Some(Self::LazyRowsBounded),
+            "wear_scaling_list_scroll" => Some(Self::WearScalingListScroll),
             "layout_modifier_chain" => Some(Self::LayoutModifierChain),
             _ => None,
         }
@@ -60,9 +71,16 @@ impl Case {
         match self {
             Self::SubcomposeModifiers => "subcompose_modifiers",
             Self::LazyRowsBounded => "lazy_rows_bounded",
+            Self::WearScalingListScroll => "wear_scaling_list_scroll",
             Self::LayoutModifierChain => "layout_modifier_chain",
         }
     }
+}
+
+enum ScrollStates {
+    None,
+    Lazy(Vec<LazyListState>),
+    Wear(Vec<WearScalingListState>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -165,6 +183,38 @@ fn LazyRowsBoundedScene(
 }
 
 #[composable]
+fn WearScalingListScrollScene(
+    lists: usize,
+    items: usize,
+    states_capture: Rc<RefCell<Vec<WearScalingListState>>>,
+) {
+    Column(
+        Modifier::empty().fill_max_size(),
+        ColumnSpec::default(),
+        move || {
+            for _ in 0..lists {
+                let state = rememberWearScalingListState(CentreAnchor::default());
+                states_capture.borrow_mut().push(state);
+                WearScalingLazyColumn(
+                    Modifier::empty().width(200.0).height(200.0),
+                    state,
+                    WearScalingLazyColumnSpec::default(),
+                    move |scope| {
+                        scope.items(LazyItems::new(items).key(|i| i as u64), move |_| {
+                            Box(
+                                Modifier::empty().fill_max_width().height(48.0),
+                                BoxSpec::default(),
+                                || {},
+                            );
+                        });
+                    },
+                );
+            }
+        },
+    );
+}
+
+#[composable]
 fn LayoutModifierChainScene(count: usize) {
     Column(
         Modifier::empty().fill_max_size(),
@@ -202,18 +252,26 @@ fn measure_once(composition: &mut Composition<MemoryApplier>, width: f32) {
     applier.clear_runtime_handle();
 }
 
-fn step_frame(
-    case: Case,
-    composition: &mut Composition<MemoryApplier>,
-    states: &[LazyListState],
-    frame: usize,
-) {
+fn step_frame(composition: &mut Composition<MemoryApplier>, states: &ScrollStates, frame: usize) {
     let width = 360.0 + ((frame % WIDTH_CYCLE) as f32) * 2.0;
-    if case == Case::LazyRowsBounded {
-        let delta = if frame.is_multiple_of(2) { -0.5 } else { 0.5 };
-        for state in states {
-            let _ = state.dispatch_scroll_delta(delta);
+    let scrolled = match states {
+        ScrollStates::None => false,
+        ScrollStates::Lazy(states) => {
+            let delta = if frame.is_multiple_of(2) { -0.5 } else { 0.5 };
+            for state in states {
+                let _ = state.dispatch_scroll_delta(delta);
+            }
+            true
         }
+        ScrollStates::Wear(states) => {
+            let delta = if frame.is_multiple_of(2) { -6.0 } else { 6.0 };
+            for state in states {
+                let _consumed = state.scroll_by(delta);
+            }
+            true
+        }
+    };
+    if scrolled {
         while composition
             .process_invalid_scopes()
             .expect("scroll recomposition")
@@ -224,14 +282,13 @@ fn step_frame(
 
 #[inline(never)]
 fn steady_frames(
-    case: Case,
     composition: &mut Composition<MemoryApplier>,
-    states: &[LazyListState],
+    states: &ScrollStates,
     start_frame: usize,
     frames: usize,
 ) {
     for offset in 0..frames {
-        step_frame(case, composition, states, start_frame + offset);
+        step_frame(composition, states, start_frame + offset);
     }
 }
 
@@ -243,8 +300,10 @@ fn begin_phase(output: OutputFormat, phase: &str) {
 
 fn run_case(case: Case, config: &Config) {
     let app_context = AppContext::new();
-    let states_capture: Rc<RefCell<Vec<LazyListState>>> = Rc::new(RefCell::new(Vec::new()));
-    let capture = Rc::clone(&states_capture);
+    let lazy_capture: Rc<RefCell<Vec<LazyListState>>> = Rc::new(RefCell::new(Vec::new()));
+    let wear_capture: Rc<RefCell<Vec<WearScalingListState>>> = Rc::new(RefCell::new(Vec::new()));
+    let lazy_sink = Rc::clone(&lazy_capture);
+    let wear_sink = Rc::clone(&wear_capture);
 
     app_context.enter(|| {
         begin_phase(config.output, "start");
@@ -254,24 +313,43 @@ fn run_case(case: Case, config: &Config) {
             .render(location_key(file!(), line!(), column!()), || match case {
                 Case::SubcomposeModifiers => SubcomposeModifiersScene(SUBCOMPOSE_COUNT),
                 Case::LazyRowsBounded => {
-                    LazyRowsBoundedScene(LAZY_ROW_COUNT, LAZY_ITEMS_PER_ROW, Rc::clone(&capture));
+                    LazyRowsBoundedScene(LAZY_ROW_COUNT, LAZY_ITEMS_PER_ROW, Rc::clone(&lazy_sink));
+                }
+                Case::WearScalingListScroll => {
+                    WearScalingListScrollScene(
+                        WEAR_LIST_COUNT,
+                        WEAR_ITEMS_PER_LIST,
+                        Rc::clone(&wear_sink),
+                    );
                 }
                 Case::LayoutModifierChain => LayoutModifierChainScene(MODIFIER_NODE_COUNT),
             })
             .expect("initial composition");
         measure_once(&mut composition, 360.0);
         let started = start_region.change();
-        let states = states_capture.borrow().clone();
+        let states = match case {
+            Case::LazyRowsBounded => ScrollStates::Lazy(lazy_capture.borrow().clone()),
+            Case::WearScalingListScroll => {
+                let list_states = wear_capture.borrow().clone();
+                // Anchor near the middle so both edges keep unplaced extra rows measured.
+                for state in &list_states {
+                    state.scroll_to_item(WEAR_ITEMS_PER_LIST / 2, 0.0);
+                }
+                measure_once(&mut composition, 360.0);
+                ScrollStates::Wear(list_states)
+            }
+            Case::SubcomposeModifiers | Case::LayoutModifierChain => ScrollStates::None,
+        };
 
         begin_phase(config.output, "warmup");
         for frame in 0..config.warmup {
-            step_frame(case, &mut composition, &states, frame);
+            step_frame(&mut composition, &states, frame);
         }
 
         begin_phase(config.output, "steady");
         let steady_region = Region::new(GLOBAL);
         let started_at = Instant::now();
-        steady_frames(case, &mut composition, &states, config.warmup, config.frames);
+        steady_frames(&mut composition, &states, config.warmup, config.frames);
         let elapsed_ns = started_at.elapsed().as_nanos();
         let steady = steady_region.change();
         begin_phase(config.output, "end");
