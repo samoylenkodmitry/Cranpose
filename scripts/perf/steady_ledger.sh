@@ -68,6 +68,7 @@ readonly LAYOUTS=(
     "ticker-present steady_frames steady_frames::steady_frames --scenario=ticker --quotes=72 --present-images=3"
     "particles steady_frames steady_frames::steady_frames --scenario=particles --particles=20000"
     "layers steady_frames steady_frames::steady_frames --scenario=layers --tcols=12 --trows=22"
+    "shadows-present steady_frames steady_frames::steady_frames --scenario=shadows --tcols=4 --trows=6 --present-images=3"
     "grid steady_frames steady_frames::steady_frames --scenario=grid --rows=30 --cols=12"
     "grid-layer steady_frames steady_frames::steady_frames --scenario=grid_layer --rows=30 --cols=12"
     "deep steady_frames steady_frames::steady_frames --scenario=deep --depth=40 --chips=6"

@@ -130,6 +130,7 @@ impl PresentSurface {
                  uploads={:.2}MB writes={} draws={} passes={} shape_passes={} shape_verts={} \
                  text_passes={} glyph_atlas_hit={} glyph_atlas_miss={} runs_collected={} \
                  text_exact={} text_shifted={} layer_hit={} layer_miss={} \
+                 shadow_hit={} shadow_miss={} \
                  breaks=first:{} kind:{} pipe:{} bg:{} scis:{} uni:{} buf:{} unch:{} untrk:{}",
                 s.upload_bytes as f64 / (1024.0 * 1024.0),
                 s.upload_writes,
@@ -145,6 +146,8 @@ impl PresentSurface {
                 s.text_item_shifted_hits,
                 s.layer_cache_hits,
                 s.layer_cache_misses,
+                s.shadow_shape_cache_hits,
+                s.shadow_shape_cache_misses,
                 s.batch_breaks.first,
                 s.batch_breaks.kind,
                 s.batch_breaks.pipeline,
