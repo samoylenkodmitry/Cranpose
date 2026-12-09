@@ -211,7 +211,7 @@ esp32_elf := esp32_demo + "/target/xtensa-esp32s3-espidf/release/esp32-demo"
 
 # Installs the ESP32-S3 Rust toolchain, espflash, ldproxy and Espressif's QEMU.
 esp32-setup:
-    python3 scripts/esp32/sdk_locked.py scripts/esp32/setup.sh
+    scripts/esp32/setup.sh
 
 # Builds the ESP32-S3 demo firmware. The first build downloads ESP-IDF.
 esp32-build: _disk-guard
@@ -244,13 +244,13 @@ esp32-flash-e32r35t port: esp32-build-e32r35t
 # `--port <port>` among the revisions names the board's serial port when
 # another device's name matches it. See benchmarks/esp32/README.md.
 esp32-ab board +args: _disk-guard
-    . "$HOME/export-{{esp32_toolchain}}.sh" && python3 scripts/esp32/sdk_locked.py python3 scripts/esp32/board_ab.py --board {{board}} {{args}}
+    . "$HOME/export-{{esp32_toolchain}}.sh" && python3 scripts/esp32/board_ab.py --board {{board}} {{args}}
 
 # `app` is demo or lvgl, `board` es3c35p or e32r35t. See benchmarks/esp32/README.md.
 # Runs an app on a board and prints its frame time, instructions and stall cycles.
 # `port` names the board's serial port when another device's name matches it.
 esp32-bench board app="demo" port="": _disk-guard
-    . "$HOME/export-{{esp32_toolchain}}.sh" && python3 scripts/esp32/sdk_locked.py python3 scripts/esp32/board_run.py --board {{board}} --app {{app}} {{ if port == "" { "" } else { "--port " + port } }} --component benchmarks/esp32/perfstats --seconds 22 --log target/esp32/bench-{{app}}-{{board}}.log && python3 benchmarks/esp32/summary.py target/esp32/bench-{{app}}-{{board}}.log
+    . "$HOME/export-{{esp32_toolchain}}.sh" && python3 scripts/esp32/board_run.py --board {{board}} --app {{app}} {{ if port == "" { "" } else { "--port " + port } }} --component benchmarks/esp32/perfstats --seconds 22 --log target/esp32/bench-{{app}}-{{board}}.log && python3 benchmarks/esp32/summary.py target/esp32/bench-{{app}}-{{board}}.log
 
 # Runs without the per-frame code in IRAM. See
 # crates/cranpose-platform/esp-idf/components/cranpose_hot_code/README.md.
@@ -261,7 +261,7 @@ esp32-bench board app="demo" port="": _disk-guard
 # Profiles the demo on a board with the sampler and prints the hottest functions.
 # `port` as for esp32-bench.
 esp32-profile board mode="demo" seconds="40" port="": _disk-guard
-    . "$HOME/export-{{esp32_toolchain}}.sh" && python3 scripts/esp32/sdk_locked.py python3 scripts/esp32/board_run.py --board {{board}} {{ if port == "" { "" } else { "--port " + port } }} {{ if mode == "demo" { "" } else if mode == "workload" { "--feature workload" } else if mode == "dashboard" { "--feature dashboard" } else if mode == "paths" { "--feature changing-paths" } else if mode == "moves" { "--feature deep-moves" } else { "--feature text-" + mode } }} --component scripts/esp32/sampler --sdkconfig scripts/esp32/sdkconfig.no_hot_code --seconds {{seconds}} --log target/esp32/profile-{{board}}-{{mode}}.log && python3 scripts/esp32/profile.py target/esp32/profile-{{board}}-{{mode}}.elf target/esp32/profile-{{board}}-{{mode}}.log --crates
+    . "$HOME/export-{{esp32_toolchain}}.sh" && python3 scripts/esp32/board_run.py --board {{board}} {{ if port == "" { "" } else { "--port " + port } }} {{ if mode == "demo" { "" } else if mode == "workload" { "--feature workload" } else if mode == "dashboard" { "--feature dashboard" } else if mode == "paths" { "--feature changing-paths" } else if mode == "moves" { "--feature deep-moves" } else { "--feature text-" + mode } }} --component scripts/esp32/sampler --sdkconfig scripts/esp32/sdkconfig.no_hot_code --seconds {{seconds}} --log target/esp32/profile-{{board}}-{{mode}}.log && python3 scripts/esp32/profile.py target/esp32/profile-{{board}}-{{mode}}.elf target/esp32/profile-{{board}}-{{mode}}.log --crates
 
 # For the ES3C35P's IRAM list (see crates/cranpose-platform/esp-idf/
 # components/cranpose_hot_code/README.md): builds the demo for QEMU's ESP32-S3
@@ -1810,7 +1810,7 @@ liquid-reference-device-run device run results suite architecture="arm64":
 # counts its own frames on the board's timer, so the measure takes only the
 # board's lock and runs beside builds and the other board.
 perf-esp32 board output:
-    . "$HOME/export-{{esp32_toolchain}}.sh" && scripts/ci/with_host_lock.sh --shared python3 scripts/esp32/sdk_locked.py python3 scripts/esp32/nightly.py build --board {{quote(board)}} --output {{quote(output)}}
+    . "$HOME/export-{{esp32_toolchain}}.sh" && scripts/ci/with_host_lock.sh --shared python3 scripts/esp32/nightly.py build --board {{quote(board)}} --output {{quote(output)}}
     python3 scripts/esp32/nightly.py measure --board {{quote(board)}} --output {{quote(output)}}
 
 perf-mi-tv output apks:

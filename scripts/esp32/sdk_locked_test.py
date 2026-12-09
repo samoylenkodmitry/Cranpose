@@ -41,6 +41,12 @@ class SdkLockedTest(unittest.TestCase):
             finally:
                 os.kill(int(left.read_text()), 15)
 
+    def test_a_command_under_the_lock_takes_it_again_at_once(self):
+        # A recipe that runs a build function under the lock asks for it twice.
+        with tempfile.TemporaryDirectory() as folder:
+            inner = f'{sys.executable} {LOCKED} true'
+            self.assertEqual(locked(Path(folder), 'sh', '-c', inner).wait(timeout=10), 0)
+
     def test_the_commands_status_is_the_wrappers(self):
         with tempfile.TemporaryDirectory() as folder:
             self.assertEqual(locked(Path(folder), 'sh', '-c', 'exit 3').wait(), 3)
