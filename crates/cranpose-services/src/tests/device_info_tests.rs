@@ -168,7 +168,11 @@ fn nested_cgroup_v2_and_v1_resolve_tightest_ancestor() {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |duration| duration.as_nanos())
     );
-    let root = TempDir(std::env::temp_dir().join(unique));
+    let root = TempDir(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-output")
+            .join(unique),
+    );
     let v2 = root.0.join("v2 root");
     let v2_parent = v2.join("user.slice");
     let v2_child = v2_parent.join("app.scope");
