@@ -320,6 +320,9 @@ DEVTOOLS_SWITCH = '--remote-debugging-port=0'
 PAGE_URL = '{page}?tier={tier}&freeze={freeze}&scenario={scenario}&title={title}'
 # How long Chrome may take to name its DevTools endpoint.
 DEVTOOLS_WAIT_S = 60.0
+# How often the watch looks for Chrome's endpoint: the page loads only once
+# the watch reached it, so each look's wait delays the page's first frame.
+DEVTOOLS_POLL_S = 0.002
 
 
 class RendererWatch:
@@ -347,17 +350,22 @@ class RendererWatch:
     def forget_endpoint(profile):
         (Path(profile) / 'DevToolsActivePort').unlink(missing_ok=True)
 
-    def watch(self):
+    def endpoint(self):
+        """Chrome's DevTools port and path, once it wrote both."""
         deadline = time.monotonic() + DEVTOOLS_WAIT_S
-        while not self.port_file.exists():
-            if self.stopped.wait(0.1):
-                return
+        while len(fields := self.port_file.read_text().split() if self.port_file.exists() else []) < 2:
+            if self.stopped.wait(DEVTOOLS_POLL_S):
+                return None
             if time.monotonic() > deadline:
-                self.server.hear(f'PERF error Chrome named no DevTools endpoint in {DEVTOOLS_WAIT_S:.0f} s')
-                return
+                raise OSError(f'Chrome named no DevTools endpoint in {DEVTOOLS_WAIT_S:.0f} s')
+        return int(fields[0]), fields[1]
+
+    def watch(self):
         try:
-            port, path = self.port_file.read_text().split()[:2]
-            self.connection = devtools_connection(int(port), path)
+            if (endpoint := self.endpoint()) is None:
+                return
+            port, path = endpoint
+            self.connection = devtools_connection(port, path)
             # Until the page loads, Chrome answers within the wait.
             self.connection.settimeout(DEVTOOLS_WAIT_S)
             self.call('Target.setDiscoverTargets', {'discover': True})
