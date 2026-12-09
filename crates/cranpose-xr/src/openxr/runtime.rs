@@ -185,6 +185,11 @@ fn wanted_extensions(available: &xr::ExtensionSet) -> xr::ExtensionSet {
     extensions.fb_color_space = available.fb_color_space;
     // CPU and GPU clock hints so live streamed scenes avoid extra compositor latency stages
     extensions.ext_performance_settings = available.ext_performance_settings;
+    // Lets Android XR runtimes elevate and isolate the frame submission thread
+    #[cfg(target_os = "android")]
+    {
+        extensions.khr_android_thread_settings = available.khr_android_thread_settings;
+    }
     // Hands tracked by cameras point and pinch as controllers do. The controllers of other
     // makers bind through their own profiles, each behind an extension.
     extensions.ext_hand_interaction = available.ext_hand_interaction;
