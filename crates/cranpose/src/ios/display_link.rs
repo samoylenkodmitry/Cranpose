@@ -129,7 +129,7 @@ impl FramePacer {
         mtm: MainThreadMarker,
         mode: FrameRateMode,
     ) {
-        let screen = view.and_then(|view| view.window()).map(|w| w.screen());
+        let screen = view.and_then(UIView::window).map(|w| w.screen());
         self.set_mode(screen.as_deref(), mtm, mode);
     }
 
