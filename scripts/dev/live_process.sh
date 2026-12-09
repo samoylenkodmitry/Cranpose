@@ -41,18 +41,30 @@ process_places() {
 # The first live process outside the process tree of ROOT that uses DIR, as
 # "pid command": its command line names DIR as a whole path, or its working
 # directory or executable lies in DIR. PLACES is the output of process_places.
-# ANCESTORS passes on to process_tree.
+# ANCESTORS is "ancestors" to skip the caller's chain above ROOT, or "named" to
+# skip that chain only where its command line names DIR: `just worktree-done
+# DIR` names it, while a shell of the chain standing in DIR still uses it.
 # The path as a whole name: a sibling whose name extends it, such as
 # `<dir>-web`, is another directory.
 live_process_in() {
-    local dir="$1" root="$2" places="$3" ancestors="${4:-}" named real pids pid mine command
+    local dir="$1" root="$2" places="$3" ancestors="${4:-}" named real tree chain
     named="$(printf '%s' "$dir" | sed 's/[][\.*^$+?(){}|]/\\&/g')"'($|[/[:space:]"'"'"'])'
     real="$(cd "$dir" 2>/dev/null && pwd -P || printf '%s' "$dir")"
-    pids="$(pgrep -f -- "$named" 2>/dev/null || true)"
-    pids="$pids $(printf '%s\n' "$places" | awk -F '\t' -v d="$real" '$2 == d || index($2, d "/") == 1 { print $1 }')"
-    mine=" $(process_tree "$root" "$ancestors" | tr '\n' ' ') "
-    for pid in $pids; do
-        case "$mine" in *" $pid "*) continue ;; esac
+    tree=" $(process_tree "$root" | tr '\n' ' ') "
+    chain="$tree"
+    [ -z "$ancestors" ] || chain=" $(process_tree "$root" ancestors | tr '\n' ' ') "
+    first_live_outside "$chain" $(pgrep -f -- "$named" 2>/dev/null || true) && return 0
+    [ "$ancestors" = ancestors ] || chain="$tree"
+    first_live_outside "$chain" $(printf '%s\n' "$places" \
+        | awk -F '\t' -v d="$real" '$2 == d || index($2, d "/") == 1 { print $1 }')
+}
+
+# The first live PID, as "pid command", that the space-padded list SKIP lacks.
+first_live_outside() {
+    local skip="$1" pid command
+    shift
+    for pid in "$@"; do
+        case "$skip" in *" $pid "*) continue ;; esac
         command="$(ps -o command= -p "$pid" 2>/dev/null | cut -c1-80)"
         [ -n "$command" ] || continue
         echo "$pid $command"
