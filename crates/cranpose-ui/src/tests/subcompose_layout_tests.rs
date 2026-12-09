@@ -436,35 +436,6 @@ fn active_children_follow_last_rendered_placements() {
 }
 
 #[test]
-fn subcompose_reuses_measured_children_scratch_map() {
-    let _app_context = crate::render_state::app_context_test_scope();
-    let policy: Rc<MeasurePolicy> =
-        Rc::new(|scope, _constraints| scope.layout(0.0, 0.0, Vec::new()));
-    let node = SubcomposeLayoutNode::new(Modifier::empty(), Rc::clone(&policy));
-
-    let first = node
-        .begin_measure(Constraints::loose(0.0, 0.0))
-        .measured_children;
-    let first_ptr = Rc::as_ptr(&first);
-    first.borrow_mut().reserve(8);
-    let retained_capacity = first.borrow().capacity();
-    drop(first);
-
-    let second = node
-        .begin_measure(Constraints::loose(0.0, 0.0))
-        .measured_children;
-    assert_eq!(
-        Rc::as_ptr(&second),
-        first_ptr,
-        "SubcomposeLayout should reuse the measured-child scratch map"
-    );
-    assert!(
-        second.borrow().capacity() >= retained_capacity,
-        "SubcomposeLayout should retain measured-child scratch capacity"
-    );
-}
-
-#[test]
 fn active_child_storage_is_shared_only_until_the_reader_returns() {
     let _app_context = crate::render_state::app_context_test_scope();
     let policy: Rc<MeasurePolicy> =

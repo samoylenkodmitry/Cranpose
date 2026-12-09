@@ -631,3 +631,484 @@ fn a_subcompose_layout_keeps_measurement_when_unplaced_measured_child_stays_clea
         "policy must rerun when unplaced measured child changes"
     );
 }
+
+#[derive(Clone, Copy, Debug)]
+enum InnerPlacement {
+    Placed,
+    Unplaced,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum LeafWrap {
+    Direct,
+    Wrapped,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum RootKind {
+    UnderColumn,
+    AsRoot,
+}
+
+fn nested_unplaced_subcompose(
+    leaf_width: MutableState<f32>,
+    inner_placement: InnerPlacement,
+    wrap: LeafWrap,
+) {
+    let wrap_leaf = matches!(wrap, LeafWrap::Wrapped);
+    SubcomposeLayout(
+        Modifier::empty().content_description("outer"),
+        move |scope, constraints| {
+            let inner_children = scope.subcompose(SlotId::new(0), (), move || {
+                SubcomposeLayout(
+                    Modifier::empty().content_description("inner"),
+                    move |inner_scope, inner_constraints| {
+                        let leaves = inner_scope.subcompose(SlotId::new(0), (), move || {
+                            leaf_slot_content(leaf_width, wrap_leaf);
+                        });
+                        let leaf = inner_scope.measure(leaves[0], inner_constraints);
+                        inner_scope.layout(leaf.width(), leaf.height(), std::iter::empty())
+                    },
+                );
+            });
+            let inner = scope.measure(inner_children[0], constraints);
+            let placements = matches!(inner_placement, InnerPlacement::Placed)
+                .then(|| Placement::new(inner.node_id(), 0.0, 0.0, 0.0))
+                .into_iter();
+            scope.layout(inner.width(), inner.height(), placements)
+        },
+    );
+}
+
+#[test]
+fn nested_subcompose_layouts_resize_when_unplaced_measured_child_changes() {
+    for root_kind in [RootKind::UnderColumn, RootKind::AsRoot] {
+        for inner_placement in [InnerPlacement::Placed, InnerPlacement::Unplaced] {
+            for wrap in [LeafWrap::Direct, LeafWrap::Wrapped] {
+                let slot = Rc::new(Cell::new(None));
+                let states = Rc::clone(&slot);
+                let mut composition = cranpose_ui::run_test_composition(move || {
+                    let leaf_width = cranpose_core::rememberMutableStateOf(|| 20.0);
+                    states.set(Some(leaf_width));
+                    match root_kind {
+                        RootKind::UnderColumn => {
+                            Column(
+                                Modifier::empty().fill_max_size(),
+                                ColumnSpec::default(),
+                                move || {
+                                    nested_unplaced_subcompose(leaf_width, inner_placement, wrap);
+                                    tagged_box(
+                                        Modifier::empty().size_points(25.0, 8.0),
+                                        "below outer",
+                                    );
+                                },
+                            );
+                        }
+                        RootKind::AsRoot => {
+                            nested_unplaced_subcompose(leaf_width, inner_placement, wrap);
+                        }
+                    }
+                });
+                let initial = layout_composition(&mut composition, VIEWPORT);
+                assert_eq!(
+                    rect(&initial, "outer"),
+                    (0.0, 0.0, 20.0, 10.0),
+                    "initial outer ({root_kind:?}, {inner_placement:?}, {wrap:?})"
+                );
+                let leaf_width = slot.take().expect("leaf_width state");
+                for width in [10.0, 35.0, 14.0] {
+                    leaf_width.set(width);
+                    while composition.process_invalid_scopes().expect("recompose") {}
+                    let layout = layout_composition(&mut composition, VIEWPORT);
+                    assert_no_layout_left(
+                        &mut composition,
+                        (root_kind, inner_placement, wrap, width),
+                    );
+                    assert_eq!(
+                        rect(&layout, "outer"),
+                        (0.0, 0.0, width, 10.0),
+                        "outer at {width} ({root_kind:?}, {inner_placement:?}, {wrap:?})"
+                    );
+                    if matches!(inner_placement, InnerPlacement::Placed) {
+                        assert_eq!(
+                            rect(&layout, "inner"),
+                            (0.0, 0.0, width, 10.0),
+                            "inner at {width} ({root_kind:?}, {wrap:?})"
+                        );
+                    }
+                    if matches!(root_kind, RootKind::UnderColumn) {
+                        assert_eq!(
+                            rect(&layout, "below outer"),
+                            (0.0, 10.0, 25.0, 8.0),
+                            "below outer at {width} ({inner_placement:?}, {wrap:?})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LazyUnplacedStates {
+    header_inner: MutableState<f32>,
+    item_height: MutableState<f32>,
+    nested_height: MutableState<f32>,
+}
+
+impl LazyUnplacedStates {
+    fn remember(header_inner: f32, item_height: f32, nested_height: f32) -> Self {
+        cranpose_core::remember(|| Self {
+            header_inner: cranpose_core::mutableStateOf(header_inner),
+            item_height: cranpose_core::mutableStateOf(item_height),
+            nested_height: cranpose_core::mutableStateOf(nested_height),
+        })
+        .with(|states| *states)
+    }
+}
+
+fn unplaced_height_item(
+    tag: &'static str,
+    width: f32,
+    height: MutableState<f32>,
+    runs: Option<Rc<Cell<usize>>>,
+) {
+    SubcomposeLayout(
+        Modifier::empty().content_description(tag),
+        move |scope, constraints| {
+            if let Some(counter) = &runs {
+                counter.set(counter.get() + 1);
+            }
+            let children = scope.subcompose(SlotId::new(0), (), move || {
+                tagged_box(Modifier::empty().size_points(width, height.get()), "leaf");
+            });
+            let child = scope.measure(children[0], constraints);
+            scope.layout(width, child.height(), std::iter::empty())
+        },
+    );
+}
+
+fn nested_unplaced_lazy_item(height: MutableState<f32>, runs: Option<Rc<Cell<usize>>>) {
+    SubcomposeLayout(
+        Modifier::empty().content_description("nested_outer"),
+        move |scope, constraints| {
+            if let Some(counter) = &runs {
+                counter.set(counter.get() + 1);
+            }
+            let children = scope.subcompose(SlotId::new(0), (), move || {
+                unplaced_height_item("nested_inner", 50.0, height, None);
+            });
+            let inner = scope.measure(children[0], constraints);
+            scope.layout(50.0, inner.height(), std::iter::empty())
+        },
+    );
+}
+
+fn lazy_unplaced_list(
+    states: LazyUnplacedStates,
+    item_runs: Option<Rc<Cell<usize>>>,
+    nested_runs: Option<Rc<Cell<usize>>>,
+) {
+    LazyColumn(
+        Modifier::empty()
+            .size_points(200.0, 260.0)
+            .content_description("list"),
+        rememberLazyListState(),
+        LazyColumnSpec::default(),
+        move |scope| {
+            let item_runs = item_runs.clone();
+            let nested_runs = nested_runs.clone();
+            scope.items(LazyItems::new(6), move |index| match index {
+                0 => {
+                    Box(
+                        Modifier::empty()
+                            .size_points(100.0, 20.0)
+                            .content_description("header"),
+                        BoxSpec::default(),
+                        move || {
+                            tagged_box(
+                                Modifier::empty().size_points(states.header_inner.get(), 8.0),
+                                "header_inner",
+                            );
+                        },
+                    );
+                }
+                1 => unplaced_height_item(
+                    "lazy_subcompose",
+                    60.0,
+                    states.item_height,
+                    item_runs.clone(),
+                ),
+                2 => nested_unplaced_lazy_item(states.nested_height, nested_runs.clone()),
+                3 => tagged_box(Modifier::empty().size_points(40.0, 15.0), "after_0"),
+                4 => tagged_box(Modifier::empty().size_points(40.0, 15.0), "after_1"),
+                _ => tagged_box(Modifier::empty().size_points(40.0, 15.0), "after_2"),
+            });
+        },
+    );
+}
+
+const LAZY_UNPLACED_TAGS: [&str; 6] = [
+    "header",
+    "lazy_subcompose",
+    "nested_outer",
+    "after_0",
+    "after_1",
+    "after_2",
+];
+
+#[test]
+fn lazy_column_item_with_unplaced_measured_child_resizes_and_shifts_following_items() {
+    let viewport = Size {
+        width: 240.0,
+        height: 300.0,
+    };
+    for root_kind in [RootKind::UnderColumn, RootKind::AsRoot] {
+        let slot = Rc::new(Cell::new(None));
+        let states_slot = Rc::clone(&slot);
+        let item_runs = Rc::new(Cell::new(0usize));
+        let nested_runs = Rc::new(Cell::new(0usize));
+        let item_counter = Rc::clone(&item_runs);
+        let nested_counter = Rc::clone(&nested_runs);
+        let mut composition = cranpose_ui::run_test_composition(move || {
+            let states = LazyUnplacedStates::remember(10.0, 20.0, 16.0);
+            states_slot.set(Some(states));
+            let item_counter = Rc::clone(&item_counter);
+            let nested_counter = Rc::clone(&nested_counter);
+            match root_kind {
+                RootKind::UnderColumn => {
+                    Column(
+                        Modifier::empty().fill_max_size(),
+                        ColumnSpec::default(),
+                        move || {
+                            lazy_unplaced_list(
+                                states,
+                                Some(Rc::clone(&item_counter)),
+                                Some(Rc::clone(&nested_counter)),
+                            );
+                        },
+                    );
+                }
+                RootKind::AsRoot => {
+                    lazy_unplaced_list(states, Some(item_counter), Some(nested_counter));
+                }
+            }
+        });
+        layout_composition(&mut composition, viewport);
+        let states = slot.take().expect("lazy states");
+
+        let base_item_runs = item_runs.get();
+        let base_nested_runs = nested_runs.get();
+        states.header_inner.set(24.0);
+        while composition.process_invalid_scopes().expect("recompose") {}
+        let kept = layout_composition(&mut composition, viewport);
+        assert_no_layout_left(&mut composition, (root_kind, "header_only"));
+        assert_eq!(
+            item_runs.get(),
+            base_item_runs,
+            "direct unplaced lazy item should stay cached ({root_kind:?})"
+        );
+        assert_eq!(
+            nested_runs.get(),
+            base_nested_runs,
+            "nested unplaced lazy item should stay cached ({root_kind:?})"
+        );
+        assert_eq!(
+            rect(&kept, "after_0"),
+            (0.0, 56.0, 40.0, 15.0),
+            "after_0 before item resize ({root_kind:?})"
+        );
+
+        let frames = [
+            (45.0, 16.0),
+            (12.0, 16.0),
+            (12.0, 40.0),
+            (12.0, 10.0),
+            (32.0, 28.0),
+        ];
+        for (item_h, nested_h) in frames {
+            states.item_height.set(item_h);
+            states.nested_height.set(nested_h);
+            while composition.process_invalid_scopes().expect("recompose") {}
+            let layout = layout_composition(&mut composition, viewport);
+            assert_no_layout_left(&mut composition, (root_kind, item_h, nested_h));
+            let mut fresh = cranpose_ui::run_test_composition(move || {
+                let fresh_states = LazyUnplacedStates::remember(24.0, item_h, nested_h);
+                lazy_unplaced_list(fresh_states, None, None);
+            });
+            let fresh = layout_composition(&mut fresh, viewport);
+            for tag in LAZY_UNPLACED_TAGS {
+                assert_eq!(
+                    rect(&layout, tag),
+                    rect(&fresh, tag),
+                    "{tag} at ({item_h}, {nested_h}) ({root_kind:?})"
+                );
+            }
+        }
+    }
+}
+
+fn many_children_slot_content(
+    index: u64,
+    first_unplaced: MutableState<f32>,
+    second_unplaced: MutableState<f32>,
+    placed_inner: MutableState<f32>,
+) {
+    match index {
+        0 => tagged_box(
+            Modifier::empty().size_points(first_unplaced.get(), 10.0),
+            "slot_0",
+        ),
+        7 => tagged_box(
+            Modifier::empty().size_points(second_unplaced.get(), 10.0),
+            "slot_7",
+        ),
+        1 => {
+            Box(
+                Modifier::empty().size_points(10.0, 10.0),
+                BoxSpec::default(),
+                move || {
+                    tagged_box(
+                        Modifier::empty().size_points(placed_inner.get(), 4.0),
+                        "slot_1_inner",
+                    );
+                },
+            );
+        }
+        _ => {
+            Box(
+                Modifier::empty().size_points(10.0, 10.0),
+                BoxSpec::default(),
+                || {},
+            );
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ManyChildrenStates {
+    first_unplaced: MutableState<f32>,
+    second_unplaced: MutableState<f32>,
+    placed_inner: MutableState<f32>,
+    skip_high: MutableState<bool>,
+}
+
+impl ManyChildrenStates {
+    fn remember() -> Self {
+        cranpose_core::remember(|| Self {
+            first_unplaced: cranpose_core::mutableStateOf(12.0),
+            second_unplaced: cranpose_core::mutableStateOf(18.0),
+            placed_inner: cranpose_core::mutableStateOf(4.0),
+            skip_high: cranpose_core::mutableStateOf(true),
+        })
+        .with(|states| *states)
+    }
+}
+
+fn many_children_subcompose(states: ManyChildrenStates, runs: Rc<Cell<usize>>) {
+    SubcomposeLayout(
+        Modifier::empty().content_description("many_parent"),
+        move |scope, constraints| {
+            runs.set(runs.get() + 1);
+            let mut total_width = 0.0;
+            let mut placements = Vec::new();
+            let hide_tail = states.skip_high.get();
+            for index in 0u64..8 {
+                let children = scope.subcompose(SlotId::new(index), (), move || {
+                    many_children_slot_content(
+                        index,
+                        states.first_unplaced,
+                        states.second_unplaced,
+                        states.placed_inner,
+                    );
+                });
+                if index == 2 {
+                    let _first_measure = scope.measure(children[0], constraints);
+                }
+                let measured = scope.measure(children[0], constraints);
+                let placed = if hide_tail {
+                    index != 0 && index != 7
+                } else {
+                    index != 7
+                };
+                if placed {
+                    placements.push(Placement::new(measured.node_id(), total_width, 0.0, 0.0));
+                }
+                total_width += measured.width();
+            }
+            scope.layout(total_width, 10.0, placements)
+        },
+    );
+}
+
+#[test]
+fn subcompose_layout_tracks_more_than_four_placed_and_unplaced_measured_children() {
+    let slot = Rc::new(Cell::new(None));
+    let states_slot = Rc::clone(&slot);
+    let policy_runs = Rc::new(Cell::new(0usize));
+    let runs = Rc::clone(&policy_runs);
+    let mut composition = cranpose_ui::run_test_composition(move || {
+        let remembered = ManyChildrenStates::remember();
+        states_slot.set(Some(remembered));
+        many_children_subcompose(remembered, Rc::clone(&runs));
+    });
+    let initial = layout_composition(&mut composition, VIEWPORT);
+    assert_eq!(
+        rect(&initial, "many_parent"),
+        (0.0, 0.0, 90.0, 10.0),
+        "initial width across 8 measured children"
+    );
+    let runs_after_initial = policy_runs.get();
+    let states = slot.take().expect("multi-child states");
+
+    let relayout = |comp: &mut cranpose_ui::TestComposition, label: &str| {
+        while comp.process_invalid_scopes().expect("recompose") {}
+        let layout = layout_composition(comp, VIEWPORT);
+        assert_no_layout_left(comp, label);
+        layout
+    };
+
+    states.placed_inner.set(7.0);
+    let kept = relayout(&mut composition, "placed_inner");
+    assert_eq!(
+        rect(&kept, "many_parent"),
+        (0.0, 0.0, 90.0, 10.0),
+        "width stays unchanged for fixed placed descendant"
+    );
+    assert_eq!(
+        policy_runs.get(),
+        runs_after_initial,
+        "policy skips when both unplaced children are clean"
+    );
+
+    states.first_unplaced.set(22.0);
+    assert_eq!(
+        rect(&relayout(&mut composition, "first_unplaced"), "many_parent"),
+        (0.0, 0.0, 100.0, 10.0),
+        "width after first unplaced child grew"
+    );
+
+    states.second_unplaced.set(8.0);
+    assert_eq!(
+        rect(
+            &relayout(&mut composition, "second_unplaced"),
+            "many_parent"
+        ),
+        (0.0, 0.0, 90.0, 10.0),
+        "width after second unplaced child shrank"
+    );
+
+    states.skip_high.set(false);
+    assert_eq!(
+        rect(&relayout(&mut composition, "swapped"), "slot_0"),
+        (0.0, 0.0, 22.0, 10.0),
+        "slot_0 is placed after toggling placement"
+    );
+
+    states.second_unplaced.set(14.0);
+    assert_eq!(
+        rect(&relayout(&mut composition, "after_swap"), "many_parent"),
+        (0.0, 0.0, 96.0, 10.0),
+        "remaining unplaced child still invalidates parent"
+    );
+}

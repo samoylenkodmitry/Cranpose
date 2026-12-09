@@ -30,7 +30,7 @@ mod retained_measure_scope;
 mod retained_slot_children;
 mod subcompose_child;
 
-pub(crate) use measure_scratch::{MeasureScratch, MeasuredChildren, PlacementRemoval};
+pub(crate) use measure_scratch::{MeasureScratch, MeasuredChildren, MeasuredSlots, SubcomposeSlot};
 pub(crate) use retained_measure_scope::RetainedMeasureScope;
 pub(crate) use retained_slot_children::RetainedSlotChildren;
 pub(crate) use subcompose_child::SubcomposeChild;
@@ -757,7 +757,7 @@ impl SubcomposeLayoutNode {
 
     pub(crate) fn unplaced_measured(&self) -> Option<Rc<MeasuredChildren>> {
         let scratch = &self.inner.borrow().measured_children_scratch;
-        (!scratch.borrow().unplaced().is_empty()).then(|| Rc::clone(scratch))
+        scratch.borrow().has_entries().then(|| Rc::clone(scratch))
     }
 
     pub(crate) fn mark_modifier_slices_dirty(&self) {
