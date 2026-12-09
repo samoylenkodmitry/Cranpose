@@ -753,6 +753,80 @@ fn kept_frames_match_full_redraws_while_a_surface_turned_in_depth_changes() {
     }
 }
 
+#[composable]
+fn WrappedSurfaces(captured: Step) {
+    let step = rememberMutableStateOf(|| 0u32);
+    *captured.borrow_mut() = Some(step);
+    let plane = Arc::new(Mesh::plane());
+    Box(
+        Modifier::empty().fill_max_size().scene3d(|| {
+            Scene3d::new(Camera::look_at(
+                Vec3::new(0.0, 0.0, -400.0),
+                Vec3::ZERO,
+                Vec3::new(0.0, 1.0, 0.0),
+                400.0,
+            ))
+        }),
+        BoxSpec::default(),
+        move || {
+            for panel in 0..2u32 {
+                let plane = Arc::clone(&plane);
+                cranpose_core::with_key(&panel, || {
+                    let turn = if panel == 0 {
+                        step.value()
+                    } else {
+                        step.value() / 3
+                    };
+                    Box(
+                        Modifier::empty()
+                            .required_size(Size {
+                                width: 80.0,
+                                height: 50.0,
+                            })
+                            .background(color(turn, panel + 7)),
+                        BoxSpec::default(),
+                        move || {
+                            let plane = Arc::clone(&plane);
+                            Box(
+                                Modifier::empty()
+                                    .required_size(Size {
+                                        width: 60.0,
+                                        height: 40.0,
+                                    })
+                                    .mesh_surface(move || MeshSurface {
+                                        mesh: Arc::clone(&plane),
+                                        transform: Mat4::translation(Vec3::new(-0.5, -0.5, 0.0))
+                                            .then(&Mat4::scaling(Vec3::new(60.0, 40.0, 1.0)))
+                                            .then(&Mat4::rotation_y(0.5))
+                                            .then(&Mat4::translation(Vec3::new(
+                                                panel as f32 * 110.0 - 55.0,
+                                                20.0,
+                                                0.0,
+                                            ))),
+                                        material: Material::Unlit,
+                                        casts_shadow: false,
+                                        solid: true,
+                                    })
+                                    .background(color(0, panel)),
+                                BoxSpec::default(),
+                                || {},
+                            );
+                        },
+                    );
+                });
+            }
+        },
+    );
+}
+
+#[test]
+fn kept_frames_match_full_redraws_when_a_2d_parent_of_a_turned_surface_changes() {
+    for every in [1, 2] {
+        kept_frames_match_full_redraws_taken(1.0, WrappedSurfaces, every);
+        kept_frames_match_full_redraws_taken(1.5, WrappedSurfaces, every);
+    }
+}
+
 // Two bars whose fills a draw callback draws: the first inside a clip of
 // its width every frame, the second inside a clip on two frames of three and
 // bare on the third, with a second clip inside the first on every fourth.
