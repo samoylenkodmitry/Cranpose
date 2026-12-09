@@ -5,6 +5,12 @@
     clippy_budget.py --lower    # also write the counts that fell below their budget
     clippy_budget.py --count    # print every budgeted lint's count and change nothing
 
+Optional `--platform macos|linux` selects which budget table applies (default:
+the host OS). Linux adds the signed per-lint delta from `[linux_offset]` onto
+the base count in `[lints]`. `--lower` lowers `[lints]` by the drop while
+leaving `[linux_offset]` intact so cross-platform cleanups keep both tables
+aligned.
+
 A lint with no hits left belongs in `[workspace.lints]` of Cargo.toml, where
 every clippy run of every target denies it. A lint that still has hits is
 listed in clippy_budget.toml with today's count: this script turns it on as a
@@ -25,15 +31,39 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 BUDGET_FILE = ROOT / "scripts/ci/clippy_budget.toml"
 
 
-def load_budgets() -> dict[str, int]:
-    return tomllib.loads(BUDGET_FILE.read_text())["lints"]
+def load_budgets() -> tuple[dict[str, int], dict[str, int]]:
+    data = tomllib.loads(BUDGET_FILE.read_text())
+    return data["lints"], data.get("linux_offset", {})
 
 
 def write_budgets(budgets: dict[str, int]) -> None:
     text = BUDGET_FILE.read_text()
-    head = text[: text.index("[lints]")]
+    start = text.index("[lints]")
+    head = text[:start]
+    after = text[start + len("[lints]") :]
+    next_section = after.find("\n[")
+    tail = after[next_section:] if next_section != -1 else ""
     body = "".join(f'"{lint}" = {count}\n' for lint, count in sorted(budgets.items()))
-    BUDGET_FILE.write_text(f"{head}[lints]\n{body}")
+    BUDGET_FILE.write_text(f"{head}[lints]\n{body}{tail}")
+
+
+def parse_args(argv: list[str]) -> tuple[str, str]:
+    mode = ""
+    platform = "linux" if sys.platform == "linux" else "macos"
+    args = iter(argv[1:])
+    for arg in args:
+        if arg in ("--lower", "--count") and not mode:
+            mode = arg
+        elif arg == "--platform":
+            value = next(args, "")
+            if value not in ("macos", "linux"):
+                print(__doc__, file=sys.stderr)
+                raise SystemExit(2)
+            platform = value
+        else:
+            print(__doc__, file=sys.stderr)
+            raise SystemExit(2)
+    return mode, platform
 
 
 def lint_flag(lint: str) -> list[str]:
@@ -79,11 +109,14 @@ def changed_files() -> set[str]:
 
 
 def main(argv: list[str]) -> int:
-    mode = argv[1] if len(argv) > 1 else ""
-    if mode not in ("", "--lower", "--count"):
-        print(__doc__, file=sys.stderr)
-        return 2
-    budgets = load_budgets()
+    mode, platform = parse_args(argv)
+    base_budgets, linux_offsets = load_budgets()
+    offsets = linux_offsets if platform == "linux" else {}
+    unknown = sorted(set(offsets) - set(base_budgets))
+    if unknown:
+        print(f"clippy-budget: unknown lint(s) in [linux_offset]: {', '.join(unknown)}", file=sys.stderr)
+        return 1
+    budgets = {lint: base + offsets.get(lint, 0) for lint, base in base_budgets.items()}
     sites: dict[str, set[tuple[str, int, int]]] = {lint: set() for lint in budgets}
     unbudgeted: dict[tuple, str] = {}
     for message in run_clippy(list(budgets)):
@@ -104,7 +137,9 @@ def main(argv: list[str]) -> int:
         for rendered in unbudgeted.values():
             sys.stdout.write(rendered)
         for lint, count in sorted(counts.items(), key=lambda item: -item[1]):
-            print(f"{count:6} {lint} (budget {budgets[lint]})")
+            offset = offsets.get(lint, 0)
+            note = f" = {base_budgets[lint]} {offset:+d}" if offset else ""
+            print(f"{count:6} {lint} (budget {budgets[lint]}{note})")
         print(f"{len(unbudgeted):6} other warnings or errors; sites in {listing.relative_to(ROOT)}")
         return 0
 
@@ -115,24 +150,29 @@ def main(argv: list[str]) -> int:
         failures.append(f"{len(unbudgeted)} warning(s) or error(s) outside the budget")
 
     changed = changed_files()
-    lowered = dict(budgets)
+    lowered = dict(base_budgets)
     for lint, count in sorted(counts.items()):
         budget = budgets[lint]
         if count > budget:
             new = sorted(s for s in sites[lint] if s[0] in changed)
             listing = "".join(f"\n    {file}:{line}:{column}" for file, line, column in new)
             failures.append(
-                f"{lint}: {count} sites, over the budget of {budget}; fix the new ones"
+                f"{lint}: {count} sites, over the {platform} budget of {budget}; fix the new ones"
                 + (f" (in files this branch changed:{listing})" if listing else "")
             )
         elif count < budget:
-            lowered[lint] = count
+            lowered[lint] = base_budgets[lint] - (budget - count)
             if mode != "--lower":
-                failures.append(
-                    f"{lint}: {count} sites, under the budget of {budget}; run "
-                    "`just clippy-budget-lower` so the saving stays"
+                hint = (
+                    "`just clippy-budget-lower` (or update [linux_offset] for a Linux-only site)"
+                    if platform == "linux"
+                    else "`just clippy-budget-lower`"
                 )
-    if mode == "--lower" and lowered != budgets:
+                failures.append(
+                    f"{lint}: {count} sites, under the {platform} budget of {budget}; run "
+                    f"{hint} so the saving stays"
+                )
+    if mode == "--lower" and not unbudgeted and lowered != base_budgets:
         write_budgets(lowered)
         print(f"clippy-budget: lowered budgets in {BUDGET_FILE.relative_to(ROOT)}")
 

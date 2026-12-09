@@ -70,6 +70,27 @@ fi
 budget 2
 EXTRA_WARNING=1 expect "a warning outside the budget fails" 1
 
+budget_with_offset() {
+  printf '# budgets\n\n[lints]\n"clippy::float_cmp" = %s\n\n[linux_offset]\n"clippy::float_cmp" = %s\n' "$1" "$2" > "$budget_file"
+}
+
+budget_with_offset 5 -3
+expect "linux adds [linux_offset] to [lints]" 0 --platform linux
+expect "macos ignores [linux_offset]" 1 --platform macos
+
+budget_with_offset 4 -3
+expect "linux fails when over [lints] + [linux_offset]" 1 --platform linux
+
+budget_with_offset 6 -3
+expect "linux --lower drops [lints] by the saving" 0 --lower --platform linux
+if grep -q '"clippy::float_cmp" = 5' "$budget_file" && grep -q '"clippy::float_cmp" = -3' "$budget_file"; then
+  echo "ok: linux --lower keeps [linux_offset] intact"
+else
+  echo "FAIL: linux --lower altered [linux_offset]"
+  cat "$budget_file"
+  failures=$((failures + 1))
+fi
+
 if [ "$failures" -ne 0 ]; then
   echo "clippy_budget: $failures check(s) failed"
   exit 1
