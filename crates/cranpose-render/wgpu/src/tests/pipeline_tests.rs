@@ -1,11 +1,13 @@
 use std::rc::Rc;
 
+use cranpose_render_common::layer_shadow::{ShadowLight, layer_shadow_geometry};
 use cranpose_ui::{
     Size, TextLayoutOptions,
     text::{TextDecoration, TextMotion},
 };
+use cranpose_ui_graphics::{LayerShape, RoundedCornerShape, ShapeRecorder};
 
-use super::*;
+use super::{shadows::record_shadow_caster, *};
 use crate::scene::CompositorScene as Scene;
 
 #[test]

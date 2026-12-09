@@ -2235,110 +2235,6 @@ impl ChildFrame {
     }
 }
 
-#[derive(Clone, Copy)]
-struct SurfacePlan {
-    surface_logical: Rect,
-    surface_rect: DeviceRect,
-    grid_dest: Option<DeviceRect>,
-    grid_offset: Option<Point>,
-    device_phase: Point,
-    surface_scale: f32,
-    translated: bool,
-    width: u32,
-    height: u32,
-}
-
-impl SurfacePlan {
-    fn of(child: &ChildLayer, scale: f32, grid: Option<Point>, shown: DeviceRect) -> Option<Self> {
-        let translated = (child.surface_scale - 1.0).abs() <= 1e-4;
-        let surface_logical = child_surface_rect(child, scale)?;
-        let surface_scale = scale * child.surface_scale;
-        // A mesh samples its surface through its texture coordinates, at
-        // whatever scale it rastered: past the budget, it rasters at the
-        // largest scale that fits, softer, rather than not at all.
-        let surface_scale = match child.mesh.first() {
-            Some(_) => scale_within_budget(surface_logical, surface_scale),
-            None => surface_scale,
-        };
-        let child_rect = DeviceRect::from_logical(surface_logical, surface_scale).snap_out();
-        let grid_offset = grid.map(|grid| {
-            let offset = Point::new(grid.x * scale, grid.y * scale);
-            if translated {
-                Point::new(offset.x.round(), offset.y.round())
-            } else {
-                offset
-            }
-        });
-        let (surface_rect, grid_dest, device_phase) = match grid_offset {
-            Some(offset) => {
-                let whole = child_rect.translated(offset).snap_out();
-                let dest = if child.content.contains_backdrop() && child.effect.is_none() {
-                    let reach = (backdrop_reach(&child.content) * surface_scale).ceil() + 1.0;
-                    rendered_surface(whole, shown, reach)
-                } else {
-                    whole
-                };
-                (
-                    dest.translated(Point::new(-offset.x, -offset.y)),
-                    Some(dest),
-                    Point::new(offset.x - offset.x.floor(), offset.y - offset.y.floor()),
-                )
-            }
-            None => (child_rect, None, Point::default()),
-        };
-        let (width, height) = surface_rect.pixel_size();
-        if u64::from(width) * u64::from(height) > MAX_SURFACE_PIXELS {
-            log::error!(
-                "[layer] dropping a layer whole: {width}x{height} is past the {MAX_SURFACE_PIXELS} pixel budget, \
-                 and its own {:.0}x{:.0} box does not fit either. Nothing it draws reaches the frame.",
-                child.local_bounds.width,
-                child.local_bounds.height,
-            );
-            return None;
-        }
-        Some(Self {
-            surface_logical,
-            surface_rect,
-            grid_dest,
-            grid_offset,
-            device_phase,
-            surface_scale,
-            translated,
-            width,
-            height,
-        })
-    }
-
-    fn cache_key(&self, child: &ChildLayer) -> Option<LayerRasterCacheKey> {
-        (!child.content.contains_backdrop() && child.cache_policy.keeps_pixels()).then(|| {
-            LayerRasterCacheKey::source_content(
-                child.node_id,
-                child.content_hash,
-                self.surface_logical,
-                (self.width, self.height),
-                RasterScale::from_scale(self.surface_scale),
-                self.device_phase,
-            )
-        })
-    }
-
-    fn surface(
-        &self,
-        source: CompositeSource,
-        region: Option<DeviceRect>,
-        pixels: RetainedPixels,
-    ) -> SurfaceRender {
-        SurfaceRender {
-            source,
-            rect: self.surface_rect,
-            scale: self.surface_scale,
-            grid_dest: self.grid_dest,
-            region,
-            pixels,
-        }
-    }
-}
-
 /// How a child resolved ahead of its z draws: in place, or through a
 /// surface, none when it has nothing to show.
 enum Resolved {
@@ -2449,44 +2345,6 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         }
         self.probe_draw_passes(&page, root_scale)?;
         self.release_transients();
-        Ok(())
-    }
-
-    fn probe_draw_passes(&mut self, page: &Page, root_scale: f32) -> Result<(), String> {
-        let count = cranpose_core::DIAGNOSTICS
-            .probe_draw_passes
-            .parse::<u32>()
-            .unwrap_or(0);
-        if count == 0 {
-            return Ok(());
-        }
-        let blank = self.acquire_transient("Probe Blank", 1, 1);
-        self.renderer.clear_target(
-            self.recorder,
-            &blank.view,
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-        );
-        let texel = DeviceRect::from_tuple((0.0, 0.0, 1.0, 1.0));
-        let blit = page_blit(&blank, [0.0, 0.0], texel, page.rect());
-        let segment = PassSegment {
-            scene: &self.empty_scene,
-            ops: &[],
-            composites: std::slice::from_ref(&blit),
-            offset: page.offset,
-            scissor: None,
-            first_run_window: None,
-            transform: SegmentTransform::IDENTITY,
-            scale: root_scale,
-        };
-        for _ in 0..count {
-            self.renderer.encode_pass(
-                self.recorder,
-                page.pass_target(),
-                (std::slice::from_ref(&segment), SegmentLayout::Stacked),
-                wgpu::LoadOp::Load,
-                "Probe Draw Pass",
-            )?;
-        }
         Ok(())
     }
 
@@ -4274,23 +4132,6 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
     }
 }
 
-fn backdrop_reach(layer: &LayerScene) -> f32 {
-    let padding = |effect: &RenderEffect| effect.input_padding() + effect.output_padding();
-    let own = layer
-        .scene
-        .backdrop_layers
-        .iter()
-        .map(|backdrop| padding(&backdrop.effect));
-    let children = layer.children.iter().map(|child| {
-        child
-            .backdrop
-            .as_ref()
-            .map_or(0.0, padding)
-            .max(child.surface_scale * backdrop_reach(&child.content))
-    });
-    own.chain(children).fold(0.0, f32::max)
-}
-
 /// What lies beneath an isolated child that reads its backdrop: the parent's
 /// page, drawn up to the child, re-based into the child's device space when
 /// the child only translates at the parent's scale and projected into it
@@ -4515,80 +4356,6 @@ fn merge_draw_ops(
     Cow::Owned(merged)
 }
 
-/// The logical rect a child's surface covers: everything its content draws,
-/// clipped to its bounds when it clips, expanded for its effect's reach.
-fn child_surface_rect(child: &ChildLayer, scale: f32) -> Option<Rect> {
-    let surface_scale = scale * child.surface_scale;
-    let bounds = if child.rounded_clip.is_some() {
-        Some(child.local_bounds)
-    } else {
-        union_rect(
-            Some(child.local_bounds),
-            scene_bounds(&child.content, surface_scale),
-        )
-    }?;
-    let padding = child.effect.as_ref().map_or(0.0, |effect| {
-        effect.input_padding() + effect.output_padding()
-    });
-    let rect = expand_rect(bounds, padding);
-    let rect = surface_within_budget(
-        rect,
-        expand_rect(child.local_bounds, padding),
-        surface_scale,
-    );
-    (rect.width > 0.0 && rect.height > 0.0).then_some(rect)
-}
-
-fn surface_pixels(rect: Rect, scale: f32) -> u64 {
-    let width = (rect.width * scale).ceil().max(0.0) as u64;
-    let height = (rect.height * scale).ceil().max(0.0) as u64;
-    width * height
-}
-
-/// `scale`, or the largest scale below it at which `rect`'s snapped surface
-/// fits the pixel budget.
-fn scale_within_budget(rect: Rect, scale: f32) -> f32 {
-    let pixels = |scale: f32| {
-        let (width, height) = DeviceRect::from_logical(rect, scale)
-            .snap_out()
-            .pixel_size();
-        u64::from(width) * u64::from(height)
-    };
-    let needed = pixels(scale);
-    if needed <= MAX_SURFACE_PIXELS {
-        return scale;
-    }
-    let mut fitted = scale * (MAX_SURFACE_PIXELS as f32 / needed as f32).sqrt();
-    // Snapping out adds up to a pixel to each side.
-    while pixels(fitted) > MAX_SURFACE_PIXELS && fitted > 0.0 {
-        fitted *= 0.995;
-    }
-    fitted
-}
-
-/// Keeps a child's surface inside the pixel budget by falling back to the
-/// child's own box.
-///
-/// The rect above covers everything the content draws, and a scroll or a wide
-/// row reaches far past what the parent shows: one LeetCodeDaily draft made a
-/// 1412x1480 layer ask for 5403x3315, which is 17.9M pixels against a 16.7M
-/// budget. Over the budget the caller has no texture to render into and drops
-/// the layer whole, so 555 draw ops of application UI became a blank window
-/// with no error anywhere.
-///
-/// The child's own box is what the parent positions and clips, so anything
-/// outside it was already clipped away or off the frame. Trading the overflow
-/// for the visible pixels is the only answer that draws something.
-fn surface_within_budget(content: Rect, own_box: Rect, scale: f32) -> Rect {
-    if surface_pixels(content, scale) <= MAX_SURFACE_PIXELS {
-        return content;
-    }
-    if surface_pixels(own_box, scale) < surface_pixels(content, scale) {
-        return own_box;
-    }
-    content
-}
-
 fn union_rect(a: Option<Rect>, b: Option<Rect>) -> Option<Rect> {
     match (a, b) {
         (Some(a), Some(b)) => {
@@ -4673,6 +4440,13 @@ pub(crate) fn scene_bounds(layer: &LayerScene, scale: f32) -> Option<Rect> {
     }
     bounds
 }
+
+#[path = "frame_probe.rs"]
+mod probe;
+
+#[path = "frame_surface_plan.rs"]
+mod surface_plan;
+use surface_plan::{SurfacePlan, child_surface_rect};
 
 #[path = "frame_atlas.rs"]
 mod surface_atlas;
