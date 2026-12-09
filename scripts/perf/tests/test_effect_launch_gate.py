@@ -1234,7 +1234,12 @@ raise SystemExit(gate.main())
         ready = root / f"orphan_ready_{suffix}.json"
         orphan = subprocess.Popen(
             [str(staged_exe)],
-            env={**os.environ, "FAKE_READY_FILE": str(ready), "FAKE_SLEEP_SECS": "30"},
+            env={
+                **os.environ,
+                "FAKE_DARWIN_CACHE_DIR": str(cache_root),
+                "FAKE_READY_FILE": str(ready),
+                "FAKE_SLEEP_SECS": "30",
+            },
         )
         deadline = time.monotonic() + 10.0
         while not ready.is_file():
@@ -1326,23 +1331,31 @@ raise SystemExit(gate.main())
                     f"exec_pid, exec_path = {proc_exec.pid}, {str(exe_exec.resolve())!r}\n"
                     f"exit_pid, exit_path = {proc_exit.pid}, {str(exe_exit.resolve())!r}\n"
                     "seen = set()\n"
-                    "orig = gate.darwin_audit_token_executable\n"
-                    "def wrapped(token):\n"
-                    "    path = orig(token)\n"
+                    "def unwrap_path(result):\n"
+                    "    return result[1] if isinstance(result, tuple) else result\n"
+                    "hook_name = (\n"
+                    "    'darwin_audit_token_executable'\n"
+                    "    if hasattr(gate, 'darwin_audit_token_executable')\n"
+                    "    else 'darwin_process_executable'\n"
+                    ")\n"
+                    "orig = getattr(gate, hook_name)\n"
+                    "def wrapped(handle):\n"
+                    "    result = orig(handle)\n"
+                    "    path = unwrap_path(result)\n"
                     "    if path is not None:\n"
                     "        resolved = str(path.resolve(strict=False))\n"
                     "        if resolved == exec_path and 'exec' not in seen:\n"
                     "            seen.add('exec')\n"
                     "            os.kill(exec_pid, signal.SIGUSR1)\n"
-                    "            while orig(token) is not None:\n"
+                    "            while unwrap_path(orig(handle)) == path:\n"
                     "                time.sleep(0.01)\n"
                     "        elif resolved == exit_path and 'exit' not in seen:\n"
                     "            seen.add('exit')\n"
                     "            os.kill(exit_pid, signal.SIGKILL)\n"
-                    "            while orig(token) is not None:\n"
+                    "            while unwrap_path(orig(handle)) is not None:\n"
                     "                time.sleep(0.01)\n"
-                    "    return path\n"
-                    "gate.darwin_audit_token_executable = wrapped\n"
+                    "    return result\n"
+                    "setattr(gate, hook_name, wrapped)\n"
                     "rc = gate.main(sys.argv[1:])\n"
                     "assert seen == {'exec', 'exit'}, f'expected both races, saw {seen}'\n"
                     "sys.exit(rc)\n",
@@ -1386,6 +1399,87 @@ raise SystemExit(gate.main())
             for record_path in records:
                 if record_path.exists():
                     record_path.unlink()
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin bundle recovery runs on macOS")
+    def test_sigkill_recovery_keeps_bundle_and_record_on_lookup_error_then_recovers(self) -> None:
+        cache_dir: Path | None = None
+        staged_dir: Path | None = None
+        record_path: Path | None = None
+        orphan: subprocess.Popen[bytes] | None = None
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                recovery_bench = write_fake_bench(root / "effect-layers-launch-ok")
+                cache_root, staged_dir, record_path, _, orphan = (
+                    self._launch_manual_darwin_staged_orphan(
+                        root, "c1c2c3c4c5", plist_exec="effect-layers-launch"
+                    )
+                )
+                cache_dir = cache_root / record_path.stem
+                self.assertTrue(cache_dir.is_dir(), "expected staged orphan cache marker")
+                driver = root / "run_with_lookup_error.py"
+                driver.write_text(
+                    "import sys\n"
+                    f"sys.path.insert(0, {str(GATE_SCRIPT.parent)!r})\n"
+                    "import effect_launch_gate as gate\n"
+                    f"blocked_pid = {orphan.pid}\n"
+                    "real_lib, self_task = gate._darwin_libsystem()\n"
+                    "class FailingLib:\n"
+                    "    def task_name_for_pid(self, task, pid, port_ptr):\n"
+                    "        if pid == blocked_pid:\n"
+                    "            return 5\n"
+                    "        return real_lib.task_name_for_pid(task, pid, port_ptr)\n"
+                    "    def __getattr__(self, name):\n"
+                    "        return getattr(real_lib, name)\n"
+                    "gate._darwin_libsystem = lambda: (FailingLib(), self_task)\n"
+                    "sys.exit(gate.main(sys.argv[1:]))\n",
+                    encoding="utf-8",
+                )
+                env = {**isolated_lock_env(root), "FAKE_DARWIN_CACHE_DIR": str(cache_root)}
+                cli_args = [
+                    "run-native",
+                    "--platform",
+                    "macos-metal",
+                    "--metal-cache",
+                    "cold",
+                    "--binary",
+                    str(recovery_bench),
+                    "--span-secs",
+                    "1",
+                    "--no-compare",
+                ]
+                first = subprocess.run(
+                    [sys.executable, str(driver), *cli_args],
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                    timeout=30,
+                    env=env,
+                )
+                self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+                self.assertIsNone(orphan.poll(), "orphan exited during failed lookup")
+                self.assertTrue(staged_dir.is_dir(), "staged dir removed after lookup failure")
+                self.assertTrue(cache_dir.is_dir(), "bundle cache removed after lookup failure")
+                self.assertTrue(record_path.is_file(), "run record removed after lookup failure")
+
+                second = run_gate(*cli_args, env=env)
+                self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+                orphan.wait(timeout=5)
+                self.assertEqual(orphan.returncode, -signal.SIGKILL)
+                orphan = None
+                self.assertFalse(staged_dir.exists(), "staged dir survived retry recovery")
+                self.assertFalse(cache_dir.exists(), "bundle cache survived retry recovery")
+                self.assertFalse(record_path.exists(), "run record survived retry recovery")
+        finally:
+            if orphan is not None:
+                if orphan.poll() is None:
+                    orphan.kill()
+                orphan.wait(timeout=5)
+            for path in (staged_dir, cache_dir):
+                if path is not None and path.exists():
+                    shutil.rmtree(path, ignore_errors=True)
+            if record_path is not None and record_path.exists():
+                record_path.unlink()
 
     @unittest.skipUnless(sys.platform == "darwin", "Darwin driver graphics accounting runs on macOS")
     def test_darwin_driver_graphics_accounting_removes_purge_swing_and_catches_leaks(self) -> None:
