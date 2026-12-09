@@ -296,7 +296,7 @@ impl GpuRenderer {
         (offset, root_scale): ([f32; 2], f32),
         (load_op, label): (wgpu::LoadOp<wgpu::Color>, &'static str),
     ) -> Result<bool, String> {
-        let mut scenes = std::mem::take(&mut self.shadow_surfaces.scenes);
+        let mut scenes = self.shadow_surfaces.scenes.take().unwrap_or_default();
         let layer = shadow_scene(&mut scenes, shapes, texts, input_margin);
         let segment = PassSegment::plain(scenes.view(layer), offset, root_scale);
         let drew = self.encode_pass(
@@ -307,7 +307,7 @@ impl GpuRenderer {
             label,
         );
         scenes.clear();
-        self.shadow_surfaces.scenes = scenes;
+        self.shadow_surfaces.scenes = Some(scenes);
         drew
     }
 
