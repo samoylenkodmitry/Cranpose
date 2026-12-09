@@ -28,7 +28,7 @@ use crate::{
     },
     modifier::Modifier,
     safe_area::local_ime_insets,
-    text::{AnnotatedString, TextStyle},
+    text::TextStyle,
     text_field_decorator_node::TextFieldDecoratorElement,
     text_field_focus::{dispatch_copy, dispatch_cut, dispatch_select_all},
     text_field_handle_controller::{TextFieldHandleController, TextFieldHandleMetrics},
@@ -38,7 +38,9 @@ use crate::{
     },
     widgets::{
         CaretActionMenu, Layout, LoupeTarget, MenuAnchor, SelectionHandle, SelectionLoupe,
-        TextSelectionMenu, loupe_target_for_drag,
+        TextSelectionMenu,
+        laid_caret::{LaidCaret, followed_tip},
+        loupe_target_for_drag,
     },
 };
 
@@ -125,44 +127,10 @@ impl LongPressWatcher {
     }
 }
 
-/// Local position where a handle's tip should sit for the caret/selection
-/// endpoint at byte `offset`: the bottom of that offset's visual line.
-/// `affinity` decides the line at a shared soft-wrap boundary: selection ENDS,
-/// the cursor handle and the loupe anchor upstream (the line the finger rides),
-/// the selection START anchors downstream (the first highlighted glyph).
-fn handle_tip_local_pos(
-    text: &str,
-    style: &TextStyle,
-    metrics: &TextFieldHandleMetrics,
-    offset: usize,
-    affinity: LineAffinity,
-) -> Point {
-    let offset = offset.min(text.len());
-    let (line_index, line_start) = crate::text_field_modifier_node::caret_visual_line_for_offset(
-        text,
-        style,
-        metrics.wrap_width,
-        offset,
-        affinity,
-    );
-    let caret_x = crate::text::get_cursor_x_for_offset(
-        &AnnotatedString::from(&text[line_start..offset]),
-        style,
-        offset - line_start,
-    );
-    Point {
-        x: metrics.padding_left + caret_x - metrics.scroll_offset,
-        y: metrics.padding_top
-            + line_index as f32 * metrics.line_height
-            + metrics.glyph_box.0
-            + metrics.glyph_box.1,
-    }
-}
-
-// Where a caret sits: the tip of its handle, at the bottom of its line, in
-// the field's coordinates and in the window, and the caret's window rect.
+// Where a caret sits: the caret laid out, the tip of its handle at the
+// bottom of its line in the window, and the caret's window rect.
 struct CaretPlace {
-    local: Point,
+    laid: LaidCaret,
     tip: Point,
     rect: Rect,
 }
@@ -174,7 +142,8 @@ fn caret_window_geometry(
     offset: usize,
     affinity: LineAffinity,
 ) -> CaretPlace {
-    let local = handle_tip_local_pos(text, style, metrics, offset, affinity);
+    let laid = LaidCaret::new(text, style, metrics.wrap_width, offset, affinity);
+    let local = laid.tip(metrics);
     let rect = metrics.local_to_window.bounds_for_rect(Rect {
         x: local.x,
         y: local.y - metrics.glyph_box.1,
@@ -182,7 +151,7 @@ fn caret_window_geometry(
         height: metrics.glyph_box.1,
     });
     CaretPlace {
-        local,
+        laid,
         tip: metrics.local_to_window.map_point(local),
         rect,
     }
@@ -629,6 +598,7 @@ fn SelectionHandles(
             LineAffinity::Upstream,
         );
         let to_window = field_to_window(&controller, metrics.local_to_window);
+        let tip = followed_tip(caret.laid, &presentation, &style, &controller, metrics);
         let on_drag = drag_caret_closure(state, style.clone(), controller, Rc::clone(&drag_bias));
         let open_caret_menu = {
             let caret_menu_offset = Rc::clone(&caret_menu_offset);
@@ -645,7 +615,7 @@ fn SelectionHandles(
         let tip_y = Rc::clone(&cursor_tip_y);
         SelectionHandle(
             HandleKind::Cursor,
-            caret.local,
+            tip,
             to_window,
             caret.rect.height,
             HANDLE_RADIUS,
@@ -720,7 +690,7 @@ fn SelectionHandles(
         let start_tip_live = Rc::clone(&start_tip_y);
         SelectionHandle(
             HandleKind::SelectionStart,
-            start.local,
+            followed_tip(start.laid, &presentation, &style, &controller, metrics),
             field_to_window(&controller, metrics.local_to_window),
             start.rect.height,
             HANDLE_RADIUS,
@@ -757,7 +727,7 @@ fn SelectionHandles(
         let end_tip_live = Rc::clone(&end_tip_y);
         SelectionHandle(
             HandleKind::SelectionEnd,
-            end.local,
+            followed_tip(end.laid, &presentation, &style, &controller, metrics),
             field_to_window(&controller, metrics.local_to_window),
             end.rect.height,
             HANDLE_RADIUS,
