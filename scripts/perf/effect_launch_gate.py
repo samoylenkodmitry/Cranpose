@@ -13,14 +13,16 @@ Budget format: span_secs <N>, then PLATFORM START METRIC BUDGET SPREAD
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 import ctypes
 import json
 import os
 from pathlib import Path
 import queue
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -28,6 +30,7 @@ import threading
 import time
 from typing import NamedTuple
 import uuid
+from xml.sax.saxutils import escape as xml_escape
 
 STARTS = ("first", "second")
 METRICS = (
@@ -70,6 +73,18 @@ EXCLUSIVE_TIME_PLATFORMS = frozenset({
     "ios-sim-metal",
 })
 METAL_CACHE_MODES = ("auto", "cold", "warm")
+DARWIN_BUNDLE_ID_PREFIX = "dev.cranpose.effect-launch."
+DARWIN_BUNDLE_ID_RE = re.compile(
+    r"^dev\.cranpose\.effect-launch\.(cold|warm)\.(\d+)\.[0-9a-f]{10}$"
+)
+# AGXMetal lazily flips driver-internal slabs in these two categories between
+# dirty and reclaimable long after GPU work stops, swinging raw phys_footprint
+# by 40..137 MB while MTLDevice.currentAllocatedSize stays constant.
+DARWIN_DRIVER_GRAPHICS_CATEGORIES = (
+    "Owned physical footprint (unmapped) (graphics)",
+    "IOAccelerator (graphics)",
+)
+DARWIN_EXCL_DRIVER_GFX_SOURCE = "footprint_excl_driver_gfx"
 WEB_FOOTPRINT_SOURCE = "chrome_process_tree_rss"
 
 
@@ -447,6 +462,51 @@ def read_windows_footprint(pid: int) -> tuple[int, int, str]:
         kernel32.CloseHandle(handle)
 
 
+def read_darwin_footprint_excl_driver_gfx(
+    pid: int, gpu_resting_bytes: int
+) -> tuple[int, int, str, int, int]:
+    """Return resting footprint excluding unowned AGXMetal driver graphics slabs."""
+    if gpu_resting_bytes < 0:
+        raise RuntimeError(f"gpu_resting_bytes must be >= 0 (got {gpu_resting_bytes})")
+    with tempfile.TemporaryDirectory(prefix="cranpose-effect-fp-") as tmp:
+        out_path = Path(tmp) / "footprint.json"
+        done = subprocess.run(
+            ["footprint", "-p", str(pid), "-f", "bytes", "-j", str(out_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        if done.returncode != 0 or not out_path.is_file():
+            raise RuntimeError(
+                f"footprint(pid={pid}) failed ({done.returncode}): {done.stderr.strip()}"
+            )
+        data = json.loads(out_path.read_text(encoding="utf-8"))
+    processes = data.get("processes")
+    if not isinstance(processes, list) or not processes:
+        raise RuntimeError(f"footprint(pid={pid}) returned no processes")
+    proc_info = next((p for p in processes if p.get("pid") == pid), processes[0])
+    fp_total = int(proc_info["footprint"])
+    categories = proc_info.get("categories")
+    if not isinstance(categories, dict):
+        raise RuntimeError(f"footprint(pid={pid}) returned no category map")
+    driver_gfx = 0
+    for name in DARWIN_DRIVER_GRAPHICS_CATEGORIES:
+        cat = categories.get(name)
+        if isinstance(cat, dict):
+            driver_gfx += int(cat.get("dirty", 0)) + int(cat.get("swapped", 0))
+    unowned_driver_gfx = max(0, driver_gfx - gpu_resting_bytes)
+    resting = fp_total - unowned_driver_gfx
+    if resting <= 0:
+        raise RuntimeError(
+            f"footprint(pid={pid}) adjusted resting <= 0 "
+            f"(total={fp_total}, driver_gfx={driver_gfx}, gpu_resting={gpu_resting_bytes})"
+        )
+    _, rusage_peak, _ = read_darwin_footprint(pid)
+    peak = max(rusage_peak, fp_total, resting)
+    return resting, peak, DARWIN_EXCL_DRIVER_GFX_SOURCE, fp_total, unowned_driver_gfx
+
+
 def read_external_footprint(pid: int) -> tuple[int, int, str]:
     if sys.platform == "darwin":
         return read_darwin_footprint(pid)
@@ -647,7 +707,13 @@ def print_launch_summary(report: dict) -> None:
         )
 
 
-def run_held_process(cmd: list[str], timeout_s: int, needs_external_fp: bool) -> dict:
+def run_held_process(
+    cmd: list[str],
+    timeout_s: int,
+    needs_external_fp: bool,
+    *,
+    exclude_darwin_driver_gfx: bool = False,
+) -> dict:
     proc = subprocess.Popen(
         cmd,
         stdin=subprocess.PIPE,
@@ -705,7 +771,15 @@ def run_held_process(cmd: list[str], timeout_s: int, needs_external_fp: bool) ->
             or entry.get("peak_footprint_bytes") is None
         ):
             target_pid = int(entry.get("pid") or proc.pid)
-            resting, peak, source = read_external_footprint(target_pid)
+            if exclude_darwin_driver_gfx and sys.platform == "darwin":
+                gpu_rest = require_int(entry, "gpu_resting_bytes", "launch", minimum=0)
+                resting, peak, source, raw_rest, unowned_gfx = (
+                    read_darwin_footprint_excl_driver_gfx(target_pid, gpu_rest)
+                )
+                entry["raw_resting_footprint_bytes"] = raw_rest
+                entry["driver_unowned_graphics_bytes"] = unowned_gfx
+            else:
+                resting, peak, source = read_external_footprint(target_pid)
             entry["resting_footprint_bytes"] = resting
             entry["peak_footprint_bytes"] = peak
             entry["footprint_source"] = source
@@ -769,6 +843,7 @@ def resolve_metal_cache_mode(args: argparse.Namespace) -> str | None:
     mode = getattr(args, "metal_cache", "auto")
     is_native_macos = (
         sys.platform == "darwin"
+        and args.platform.startswith("macos-")
         and not args.sim_device
         and not args.watchos_sim
         and not args.ios_sim
@@ -787,7 +862,7 @@ def resolve_metal_cache_mode(args: argparse.Namespace) -> str | None:
     return None
 
 
-def darwin_metal_cache_dir() -> Path:
+def darwin_user_cache_dir() -> Path:
     done = subprocess.run(
         ["getconf", "DARWIN_USER_CACHE_DIR"],
         text=True,
@@ -798,35 +873,108 @@ def darwin_metal_cache_dir() -> Path:
     base = done.stdout.strip()
     if not base:
         raise RuntimeError("getconf DARWIN_USER_CACHE_DIR returned an empty path")
-    return Path(base) / "com.apple.metal"
+    return Path(base)
+
+
+def pid_is_dead(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    return False
+
+
+def remove_darwin_bundle_cache(cache_root: Path, bundle_id: str) -> None:
+    if not DARWIN_BUNDLE_ID_RE.match(bundle_id):
+        raise RuntimeError(f"refusing to delete non-gate cache entry: {bundle_id!r}")
+    for parent in (cache_root, Path.home() / "Library" / "Caches"):
+        target = parent / bundle_id
+        if target.exists():
+            shutil.rmtree(target, ignore_errors=True)
+
+
+def sweep_stale_darwin_bundle_caches(cache_root: Path) -> None:
+    """Remove only abandoned gate-owned bundle cache directories whose PID exited."""
+    for parent in (cache_root, Path.home() / "Library" / "Caches"):
+        try:
+            entries = list(parent.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            match = DARWIN_BUNDLE_ID_RE.match(entry.name)
+            if match is None:
+                continue
+            if pid_is_dead(int(match.group(2))):
+                shutil.rmtree(entry, ignore_errors=True)
 
 
 @contextmanager
-def isolated_darwin_metal_cache(cache_dir: Path | None = None) -> Iterator[Callable[[], None]]:
-    """Temporarily move `com.apple.metal` aside and wipe throwaway files between cold repeats."""
-    metal_dir = cache_dir if cache_dir is not None else darwin_metal_cache_dir()
-    backup = metal_dir.with_name(f"{metal_dir.name}.cranpose-bak-{os.getpid()}-{uuid.uuid4().hex[:8]}")
-    moved = False
-
-    def reset_empty() -> None:
-        if metal_dir.exists():
-            shutil.rmtree(metal_dir)
-
+def staged_darwin_bundle(binary: Path, mode: str) -> Iterator[Path]:
+    """Stage `binary` inside a disposable `.app` bundle with its own Metal cache domain."""
+    if mode not in ("cold", "warm"):
+        raise RuntimeError(f"unexpected Metal cache mode: {mode!r}")
+    cache_root = darwin_user_cache_dir()
+    sweep_stale_darwin_bundle_caches(cache_root)
+    bundle_id = f"{DARWIN_BUNDLE_ID_PREFIX}{mode}.{os.getpid()}.{uuid.uuid4().hex[:10]}"
+    exec_name = binary.name
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f"cranpose-effect-{mode}-"))
     try:
-        if metal_dir.exists():
-            os.replace(metal_dir, backup)
-            moved = True
-        yield reset_empty
+        app_dir = tmp_dir / f"{bundle_id}.app"
+        macos_dir = app_dir / "Contents" / "MacOS"
+        macos_dir.mkdir(parents=True)
+        plist = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"'
+            ' "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+            "<plist version=\"1.0\"><dict>\n"
+            f"<key>CFBundleIdentifier</key><string>{xml_escape(bundle_id)}</string>\n"
+            f"<key>CFBundleExecutable</key><string>{xml_escape(exec_name)}</string>\n"
+            "<key>CFBundlePackageType</key><string>APPL</string>\n"
+            "<key>CFBundleVersion</key><string>1</string>\n"
+            "</dict></plist>\n"
+        )
+        (app_dir / "Contents" / "Info.plist").write_text(plist, encoding="utf-8")
+        staged_exe = macos_dir / exec_name
+        shutil.copy2(binary, staged_exe)
+        yield staged_exe
     finally:
-        if metal_dir.exists():
-            shutil.rmtree(metal_dir, ignore_errors=True)
-        if moved and backup.exists():
-            os.replace(backup, metal_dir)
+        remove_darwin_bundle_cache(cache_root, bundle_id)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-def warmup_darwin_metal_cache(args: argparse.Namespace) -> None:
-    """Run one unmeasured 1 s launch to populate `com.apple.metal` and Mach-O pages."""
-    binary = Path(args.binary).resolve(strict=True)
+@contextmanager
+def translate_sigterm_to_exit() -> Iterator[None]:
+    if not hasattr(signal, "SIGTERM"):
+        yield
+        return
+
+    def handle(signum: int, _frame: object) -> None:
+        raise SystemExit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, handle)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def acquire_host_lock():
+    if sys.platform == "win32":
+        return nullcontext()
+    ci_dir = str(Path(__file__).resolve().parents[1] / "ci")
+    if ci_dir not in sys.path:
+        sys.path.insert(0, ci_dir)
+    import host_flock  # type: ignore[import-not-found]
+
+    return host_flock.exclusive_lock()
+
+
+def warmup_darwin_metal_cache(args: argparse.Namespace, binary: Path) -> None:
+    """Run one unmeasured 1 s launch to populate the staged bundle's Metal cache."""
     with tempfile.TemporaryDirectory(prefix="cranpose-effect-warmup-") as tmp:
         cache_file = Path(tmp) / "warmup-pipelines.cache"
         cmd = [
@@ -843,22 +991,25 @@ def warmup_darwin_metal_cache(args: argparse.Namespace) -> None:
         run_held_process(cmd, args.timeout, needs_external_fp=False)
 
 
-def run_native_repeats(args: argparse.Namespace, count: int) -> list[dict]:
-    metal_mode = resolve_metal_cache_mode(args)
+def run_native_repeats(
+    args: argparse.Namespace, count: int, metal_mode: str | None
+) -> list[dict]:
+    binary = Path(args.binary).resolve(strict=True)
     if metal_mode == "cold":
         reports: list[dict] = []
-        with isolated_darwin_metal_cache() as reset_empty:
-            for _ in range(count):
-                reset_empty()
-                reports.append(run_pair_native(args))
+        for _ in range(count):
+            with staged_darwin_bundle(binary, "cold") as staged_exe:
+                reports.append(run_pair_native(args, binary_override=staged_exe))
         return reports
     if metal_mode == "warm":
-        warmup_darwin_metal_cache(args)
-    return [run_pair_native(args) for _ in range(count)]
+        with staged_darwin_bundle(binary, "warm") as staged_exe:
+            warmup_darwin_metal_cache(args, staged_exe)
+            return [run_pair_native(args, binary_override=staged_exe) for _ in range(count)]
+    return [run_pair_native(args, binary_override=binary) for _ in range(count)]
 
 
-def run_pair_native(args: argparse.Namespace) -> dict:
-    binary = Path(args.binary).resolve(strict=True)
+def run_pair_native(args: argparse.Namespace, *, binary_override: Path | None = None) -> dict:
+    binary = binary_override if binary_override is not None else Path(args.binary).resolve(strict=True)
     extra_args = [
         f"--layers={args.layers}",
         f"--shader-variants={args.shader_variants}",
@@ -927,7 +1078,10 @@ def run_pair_native(args: argparse.Namespace) -> dict:
             ]
             if needs_external:
                 cmd.append("--hold-for-stdin")
-            starts_out[start] = run_held_process(cmd, args.timeout, needs_external)
+            exclude_gfx = sys.platform == "darwin" and not args.sim_device
+            starts_out[start] = run_held_process(
+                cmd, args.timeout, needs_external, exclude_darwin_driver_gfx=exclude_gfx
+            )
         return {"platform": args.platform, "starts": starts_out}
 
 
@@ -1104,18 +1258,20 @@ def cmd_run_native(args: argparse.Namespace) -> int:
             raise RuntimeError(
                 f"requested --span-secs ({args.span_secs}) != budget span_secs ({budget.span_secs})"
             )
+    if args.watchos_sim and args.ios_sim:
+        raise RuntimeError("--watchos-sim and --ios-sim are mutually exclusive")
+    metal_mode = resolve_metal_cache_mode(args)
     output = Path(args.output) if args.output else None
     if output is not None:
         output.mkdir(parents=True, exist_ok=True)
     count = max(1, args.repeats)
-    if args.watchos_sim and args.ios_sim:
-        raise RuntimeError("--watchos-sim and --ios-sim are mutually exclusive")
-    if args.watchos_sim:
-        reports = run_apple_sim_repeats(args, count, WATCHOS_SIM_SPEC)
-    elif args.ios_sim:
-        reports = run_apple_sim_repeats(args, count, IOS_SIM_SPEC)
-    else:
-        reports = run_native_repeats(args, count)
+    with translate_sigterm_to_exit(), acquire_host_lock():
+        if args.watchos_sim:
+            reports = run_apple_sim_repeats(args, count, WATCHOS_SIM_SPEC)
+        elif args.ios_sim:
+            reports = run_apple_sim_repeats(args, count, IOS_SIM_SPEC)
+        else:
+            reports = run_native_repeats(args, count, metal_mode)
     expected_span = budget.span_secs if budget is not None else args.span_secs
     for rep, report in enumerate(reports, start=1):
         validate_report(report, args.platform, expected_span_secs=expected_span)
@@ -1249,7 +1405,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "budget":
             return cmd_budget(args)
         raise RuntimeError(f"unknown subcommand: {args.cmd}")
-    except RuntimeError as error:
+    except (RuntimeError, TimeoutError) as error:
         print(f"effect_launch_gate: {error}", file=sys.stderr)
         return 2
 

@@ -5,22 +5,140 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 GATE_SCRIPT = Path(__file__).resolve().parent.parent / "effect_launch_gate.py"
 
 
-def run_gate(*args: str) -> subprocess.CompletedProcess[str]:
+def run_gate(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(GATE_SCRIPT), *args],
         text=True,
         capture_output=True,
         check=False,
+        env=env,
     )
+
+
+def isolated_lock_env(root: Path) -> dict[str, str]:
+    env = os.environ.copy()
+    env.pop("CRANPOSE_HOST_LOCK_HELD", None)
+    env.pop("CRANPOSE_HOST_LOCK_HELD_FILE", None)
+    env["CRANPOSE_HOST_LOCK_FILE"] = str(root / "host-capacity.lock")
+    env["CRANPOSE_HOST_LOCK_TURNSTILE_FILE"] = str(root / "host-capacity.turnstile.lock")
+    env["CRANPOSE_HOST_LOCK_MAX_WAIT_SECS"] = "15"
+    return env
+
+
+def write_fake_bench(path: Path) -> Path:
+    script = f"""#!{sys.executable}
+import json, os, pathlib, plistlib, sys, time
+args = dict(a[2:].split("=", 1) for a in sys.argv[1:] if a.startswith("--") and "=" in a)
+flags = {{a for a in sys.argv[1:] if a.startswith("--") and "=" not in a}}
+exe = pathlib.Path(sys.argv[0]).resolve()
+bundle_id = None
+plist_path = exe.parent.parent / "Info.plist"
+if plist_path.is_file():
+    with plist_path.open("rb") as fh:
+        bundle_id = plistlib.load(fh).get("CFBundleIdentifier")
+cache_hit = False
+cache_dir_str = os.environ.get("FAKE_DARWIN_CACHE_DIR", "")
+if bundle_id and cache_dir_str:
+    marker = pathlib.Path(cache_dir_str) / bundle_id / "com.apple.metal" / "entry.bin"
+    cache_hit = marker.is_file()
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_bytes(b"compiled")
+t_enter = time.monotonic()
+ready_file = os.environ.get("FAKE_READY_FILE")
+if ready_file:
+    pathlib.Path(ready_file).write_text(json.dumps({{
+        "pid": os.getpid(),
+        "exe": str(exe),
+        "bundle_id": bundle_id,
+    }}), encoding="utf-8")
+sleep_s = float(os.environ.get("FAKE_SLEEP_SECS", "0"))
+if sleep_s > 0:
+    time.sleep(sleep_s)
+t_leave = time.monotonic()
+log_file = os.environ.get("FAKE_LOG_FILE")
+if log_file:
+    with open(log_file, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({{
+            "start": args["start"],
+            "span": int(args["span-secs"]),
+            "rest": int(args["rest-frames"]),
+            "exe": str(exe),
+            "bundle_id": bundle_id,
+            "cache_hit": cache_hit,
+            "pid": os.getpid(),
+            "enter": t_enter,
+            "leave": t_leave,
+        }}) + "\\n")
+span = int(args["span-secs"])
+entry = {{
+    "benchmark": "effect_layers_launch",
+    "platform": args["platform"],
+    "start": args["start"],
+    "adapter": "FakeGPU (IntegratedGpu)",
+    "backend": "Metal" if sys.platform == "darwin" else "Vulkan",
+    "width": 800,
+    "height": 880,
+    "density": 2.0,
+    "layers": int(args["layers"]),
+    "shader_variants": int(args["shader-variants"]),
+    "rest_frames": int(args["rest-frames"]),
+    "span_secs": span,
+    "span_elapsed_ms": span * 1000,
+    "first_frame_ms": 15 if cache_hit else 60,
+    "launch_duration_ms": 95 if cache_hit else 410,
+    "total_frames": 4,
+    "idle_polls": 100,
+    "resting_trace_start": 4,
+    "resting_frame_count": 0,
+    "resting_idle_polls": 96,
+    "pid": os.getpid(),
+    "fps_by_second": [4] + [0] * (span - 1),
+    "first_frame_passes": [4, 9, 2, 1] + [0] * int(args["rest-frames"]),
+    "frame0_passes": 4,
+    "peak_passes": 9,
+    "resting_passes": 0,
+    "settled_frame": 2,
+    "total_layer_cache_misses": 64,
+    "total_layer_cache_hits": 128,
+    "pipelines_created": 16,
+    "peak_footprint_bytes": None if os.environ.get("FAKE_EXTERNAL_FP") else 128_000_000,
+    "resting_footprint_bytes": None if os.environ.get("FAKE_EXTERNAL_FP") else 44_000_000,
+    "footprint_source": "external" if os.environ.get("FAKE_EXTERNAL_FP") else ("rusage_phys_footprint" if sys.platform == "darwin" else "proc_status_rss_hwm"),
+    "gpu_peak_bytes": max(16_000_000, int(os.environ.get("FAKE_GPU_REST_BYTES", "13000000"))),
+    "gpu_resting_bytes": int(os.environ.get("FAKE_GPU_REST_BYTES", "13000000")),
+    "wasm_peak_bytes": 0,
+    "wasm_resting_bytes": 0,
+    "peak_retained_texture_bytes": 2_000_000,
+    "resting_retained_texture_bytes": 0,
+    "peak_transient_texture_bytes": 1_000_000,
+    "resting_transient_texture_bytes": 0,
+    "layer_cache_bytes": 0,
+    "layer_cache_size": 0,
+    "offscreen_pool_bytes": 0,
+    "distinct_sample_colors": 42,
+}}
+print(json.dumps(entry), flush=True)
+if "--hold-for-stdin" in flags:
+    sys.stdin.read()
+if "--verify-pixels" in flags:
+    print("pixel_verify distinct_sample_colors=42", file=sys.stderr, flush=True)
+"""
+    path.write_text(script, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return path
 
 
 def sample_start(
@@ -255,25 +373,327 @@ class EffectLaunchGateCliTests(unittest.TestCase):
             self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
             self.assertIn("ROSE launch_duration_ms", bad.stdout)
 
-    def test_metal_cache_flag_rejects_simulator_runs(self) -> None:
+    def test_metal_cache_flag_rejects_simulator_and_android_runs(self) -> None:
+        cases = (
+            ("sim-device", ("--platform", "ios-sim-metal", "--sim-device", "fake-udid")),
+            ("ios-sim", ("--platform", "ios-sim-metal", "--ios-sim")),
+            ("watchos-sim", ("--platform", "watchos-sim-pixels", "--watchos-sim")),
+            ("android-serial", ("--platform", "android-emu", "--android-serial", "fake-serial")),
+            ("non-macos-platform", ("--platform", "linux-vulkan")),
+        )
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             fake_bin = root / "bench"
             fake_bin.write_text("", encoding="utf-8")
+            for name, target_flags in cases:
+                for mode in ("cold", "warm"):
+                    with self.subTest(case=name, mode=mode):
+                        out_dir = root / f"out-{name}-{mode}"
+                        res = run_gate(
+                            "run-native",
+                            *target_flags,
+                            "--binary",
+                            str(fake_bin),
+                            "--output",
+                            str(out_dir),
+                            "--metal-cache",
+                            mode,
+                            "--no-compare",
+                        )
+                        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                        self.assertIn("applies only to native macOS runs", res.stderr)
+                        self.assertFalse(out_dir.exists(), "invalid mode must fail before setup")
+
+    @unittest.skipIf(sys.platform == "win32", "host flock applies on Unix hosts")
+    def test_run_native_serializes_overlapping_runs_with_host_lock(self) -> None:
+        platform = "macos-metal" if sys.platform == "darwin" else "linux-vulkan"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bench = write_fake_bench(root / "effect-layers-launch")
+            log_a = root / "a.jsonl"
+            log_b = root / "b.jsonl"
+            base_env = isolated_lock_env(root)
+            base_env["FAKE_SLEEP_SECS"] = "0.2"
+            if sys.platform == "darwin":
+                base_env["FAKE_DARWIN_CACHE_DIR"] = subprocess.check_output(
+                    ["getconf", "DARWIN_USER_CACHE_DIR"], text=True
+                ).strip()
+
+            env_a = {**base_env, "FAKE_LOG_FILE": str(log_a)}
+            env_b = {**base_env, "FAKE_LOG_FILE": str(log_b)}
+            cmd = [
+                sys.executable,
+                str(GATE_SCRIPT),
+                "run-native",
+                "--platform",
+                platform,
+                "--binary",
+                str(bench),
+                "--span-secs",
+                "1",
+                "--no-compare",
+            ]
+            proc_a = subprocess.Popen(cmd, env=env_a, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            proc_b = subprocess.Popen(cmd, env=env_b, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            out_a, err_a = proc_a.communicate(timeout=30)
+            out_b, err_b = proc_b.communicate(timeout=30)
+            self.assertEqual(proc_a.returncode, 0, out_a + err_a)
+            self.assertEqual(proc_b.returncode, 0, out_b + err_b)
+
+            recs_a = [json.loads(line) for line in log_a.read_text(encoding="utf-8").splitlines()]
+            recs_b = [json.loads(line) for line in log_b.read_text(encoding="utf-8").splitlines()]
+            span_a = (min(r["enter"] for r in recs_a), max(r["leave"] for r in recs_a))
+            span_b = (min(r["enter"] for r in recs_b), max(r["leave"] for r in recs_b))
+            self.assertTrue(
+                span_a[1] <= span_b[0] or span_b[1] <= span_a[0],
+                f"concurrent runs overlapped: A={span_a} B={span_b}",
+            )
+
+            shared_env = {**base_env, "CRANPOSE_HOST_LOCK_HELD": "shared"}
+            shared_res = run_gate(
+                "run-native",
+                "--platform",
+                platform,
+                "--binary",
+                str(bench),
+                "--span-secs",
+                "1",
+                "--no-compare",
+                env=shared_env,
+            )
+            self.assertEqual(shared_res.returncode, 2, shared_res.stdout + shared_res.stderr)
+            self.assertIn("shared host lock", shared_res.stderr)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin Metal bundle isolation runs on macOS")
+    def test_repeated_cold_and_warm_starts_isolate_bundle_cache(self) -> None:
+        cache_root = Path(
+            subprocess.check_output(["getconf", "DARWIN_USER_CACHE_DIR"], text=True).strip()
+        )
+        shared_metal = cache_root / "com.apple.metal"
+        shared_before = shared_metal.stat().st_ino if shared_metal.exists() else None
+        shared_files_before = (
+            sorted(p.name for p in shared_metal.iterdir()) if shared_metal.exists() else None
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bench = write_fake_bench(root / "effect-layers-launch")
+            cold_log = root / "cold.jsonl"
+            env = isolated_lock_env(root)
+            env["FAKE_DARWIN_CACHE_DIR"] = str(cache_root)
+            env["FAKE_LOG_FILE"] = str(cold_log)
+
             res = run_gate(
                 "run-native",
                 "--platform",
-                "ios-sim-metal",
+                "macos-metal",
                 "--binary",
-                str(fake_bin),
-                "--sim-device",
-                "fake-udid",
+                str(bench),
                 "--metal-cache",
                 "cold",
+                "--repeats",
+                "2",
+                "--span-secs",
+                "1",
                 "--no-compare",
+                env=env,
             )
-            self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
-            self.assertIn("applies only to native macOS runs", res.stderr)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            cold_recs = [json.loads(line) for line in cold_log.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(cold_recs), 4)
+            r1_first, r1_second, r2_first, r2_second = cold_recs
+            self.assertNotEqual(Path(r1_first["exe"]), bench.resolve())
+            self.assertEqual(r1_first["exe"], r1_second["exe"])
+            self.assertEqual(r2_first["exe"], r2_second["exe"])
+            self.assertNotEqual(r1_first["exe"], r2_first["exe"])
+            self.assertNotEqual(r1_first["bundle_id"], r2_first["bundle_id"])
+            self.assertFalse(r1_first["cache_hit"])
+            self.assertTrue(r1_second["cache_hit"])
+            self.assertFalse(r2_first["cache_hit"])
+            self.assertTrue(r2_second["cache_hit"])
+            for rec in (r1_first, r2_first):
+                self.assertFalse(Path(rec["exe"]).exists(), f"leftover staged exe: {rec['exe']}")
+                self.assertFalse((cache_root / rec["bundle_id"]).exists())
+
+            warm_log = root / "warm.jsonl"
+            env_warm = {**env, "FAKE_LOG_FILE": str(warm_log)}
+            warm_res = run_gate(
+                "run-native",
+                "--platform",
+                "macos-metal-warm",
+                "--binary",
+                str(bench),
+                "--metal-cache",
+                "warm",
+                "--repeats",
+                "2",
+                "--span-secs",
+                "1",
+                "--no-compare",
+                env=env_warm,
+            )
+            self.assertEqual(warm_res.returncode, 0, warm_res.stdout + warm_res.stderr)
+            warm_recs = [json.loads(line) for line in warm_log.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(warm_recs), 5)
+            bundle_ids = {rec["bundle_id"] for rec in warm_recs}
+            self.assertEqual(len(bundle_ids), 1)
+            self.assertFalse(warm_recs[0]["cache_hit"])
+            self.assertTrue(all(rec["cache_hit"] for rec in warm_recs[1:]))
+            warm_bid = warm_recs[0]["bundle_id"]
+            self.assertFalse(Path(warm_recs[0]["exe"]).exists())
+            self.assertFalse((cache_root / warm_bid).exists())
+
+        self.assertEqual(
+            shared_metal.stat().st_ino if shared_metal.exists() else None,
+            shared_before,
+        )
+        self.assertEqual(
+            sorted(p.name for p in shared_metal.iterdir()) if shared_metal.exists() else None,
+            shared_files_before,
+        )
+        self.assertEqual(list(cache_root.glob("com.apple.metal.cranpose-bak*")), [])
+
+    @unittest.skipIf(sys.platform == "win32", "SIGTERM cleanup check runs on Unix hosts")
+    def test_sigterm_interrupt_cleans_staged_copy_and_kills_child(self) -> None:
+        is_darwin = sys.platform == "darwin"
+        cache_root = (
+            Path(subprocess.check_output(["getconf", "DARWIN_USER_CACHE_DIR"], text=True).strip())
+            if is_darwin
+            else None
+        )
+        shared_before = (
+            (cache_root / "com.apple.metal").stat().st_ino
+            if cache_root is not None and (cache_root / "com.apple.metal").exists()
+            else None
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bench = write_fake_bench(root / "effect-layers-launch")
+            ready = root / "ready.json"
+            env = isolated_lock_env(root)
+            env["FAKE_READY_FILE"] = str(ready)
+            env["FAKE_SLEEP_SECS"] = "30"
+            if cache_root is not None:
+                env["FAKE_DARWIN_CACHE_DIR"] = str(cache_root)
+            cmd = [
+                sys.executable,
+                str(GATE_SCRIPT),
+                "run-native",
+                "--platform",
+                "macos-metal" if is_darwin else "linux-vulkan",
+                "--binary",
+                str(bench),
+                "--span-secs",
+                "1",
+                "--no-compare",
+            ]
+            if is_darwin:
+                cmd += ["--metal-cache", "cold"]
+            proc = subprocess.Popen(cmd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            deadline = time.monotonic() + 10.0
+            while not ready.is_file():
+                self.assertIsNone(proc.poll(), "gate exited before fake bench became ready")
+                self.assertLess(time.monotonic(), deadline, "timed out waiting for fake bench")
+                time.sleep(0.02)
+            info = json.loads(ready.read_text(encoding="utf-8"))
+            proc.send_signal(signal.SIGTERM)
+            proc.communicate(timeout=15)
+            self.assertEqual(proc.returncode, 128 + signal.SIGTERM)
+
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(info["pid"]), 0)
+            if is_darwin:
+                assert cache_root is not None
+                self.assertFalse(Path(info["exe"]).exists(), "staged bundle survived SIGTERM")
+                self.assertFalse((cache_root / info["bundle_id"]).exists(), "bundle cache survived SIGTERM")
+                self.assertEqual(
+                    (cache_root / "com.apple.metal").stat().st_ino
+                    if (cache_root / "com.apple.metal").exists()
+                    else None,
+                    shared_before,
+                )
+
+            # Host lock must be released after SIGTERM.
+            quick_env = isolated_lock_env(root)
+            if cache_root is not None:
+                quick_env["FAKE_DARWIN_CACHE_DIR"] = str(cache_root)
+            followup = run_gate(
+                "run-native",
+                "--platform",
+                "macos-metal" if is_darwin else "linux-vulkan",
+                "--binary",
+                str(bench),
+                "--span-secs",
+                "1",
+                "--no-compare",
+                env=quick_env,
+            )
+            self.assertEqual(followup.returncode, 0, followup.stdout + followup.stderr)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin driver graphics accounting runs on macOS")
+    def test_darwin_driver_graphics_accounting_removes_purge_swing_and_catches_leaks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bench = write_fake_bench(root / "effect-layers-launch")
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            fake_fp = bin_dir / "footprint"
+            fake_fp.write_text(
+                f"""#!{sys.executable}
+import json, os, pathlib, sys
+pid = int(sys.argv[sys.argv.index("-p") + 1])
+out = pathlib.Path(sys.argv[sys.argv.index("-j") + 1])
+spec = json.loads(os.environ["FAKE_FOOTPRINT_SPEC"])
+cats = {{
+    "Malloc Small": {{"dirty": spec["cpu"], "swapped": 0}},
+    "Owned physical footprint (unmapped) (graphics)": {{"dirty": spec["unmapped"], "swapped": 0}},
+    "IOAccelerator (graphics)": {{"dirty": spec["ioaccel"], "swapped": 0}},
+}}
+total = spec["cpu"] + spec["unmapped"] + spec["ioaccel"]
+out.write_text(json.dumps({{"processes": [{{"pid": pid, "footprint": total, "categories": cats}}]}}), encoding="utf-8")
+""",
+                encoding="utf-8",
+            )
+            fake_fp.chmod(fake_fp.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+            def measure(name: str, cpu: int, unmapped: int, ioaccel: int, gpu_rest: int) -> dict:
+                out_dir = root / name
+                env = isolated_lock_env(root)
+                env["PATH"] = f"{bin_dir}:{env['PATH']}"
+                env["FAKE_EXTERNAL_FP"] = "1"
+                env["FAKE_GPU_REST_BYTES"] = str(gpu_rest)
+                env["FAKE_FOOTPRINT_SPEC"] = json.dumps(
+                    {"cpu": cpu, "unmapped": unmapped, "ioaccel": ioaccel}
+                )
+                res = run_gate(
+                    "run-native",
+                    "--platform",
+                    "macos-metal",
+                    "--metal-cache",
+                    "cold",
+                    "--binary",
+                    str(bench),
+                    "--output",
+                    str(out_dir),
+                    "--span-secs",
+                    "1",
+                    "--no-compare",
+                    env=env,
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                return json.loads((out_dir / "report.json").read_text(encoding="utf-8"))["starts"]["first"]
+
+            purged = measure("purged", cpu=25_000_000, unmapped=13_000_000, ioaccel=5_000_000, gpu_rest=14_000_000)
+            unpurged = measure("unpurged", cpu=25_000_000, unmapped=113_000_000, ioaccel=47_000_000, gpu_rest=14_000_000)
+            cpu_leak = measure("cpu_leak", cpu=35_000_000, unmapped=13_000_000, ioaccel=5_000_000, gpu_rest=14_000_000)
+            gpu_leak = measure("gpu_leak", cpu=25_000_000, unmapped=23_000_000, ioaccel=5_000_000, gpu_rest=24_000_000)
+
+            self.assertEqual(purged["footprint_source"], "footprint_excl_driver_gfx")
+            self.assertEqual(purged["resting_footprint_bytes"], 39_000_000)
+            self.assertEqual(unpurged["resting_footprint_bytes"], 39_000_000)
+            self.assertEqual(unpurged["raw_resting_footprint_bytes"], 185_000_000)
+            self.assertEqual(unpurged["driver_unowned_graphics_bytes"], 146_000_000)
+            self.assertEqual(cpu_leak["resting_footprint_bytes"], 49_000_000)
+            self.assertEqual(gpu_leak["resting_footprint_bytes"], 49_000_000)
 
     def test_compare_rejects_missing_and_extra_rows(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

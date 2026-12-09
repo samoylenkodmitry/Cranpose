@@ -39,43 +39,49 @@ linux-vulkan       second peak_footprint_bytes       113414144    258048
 linux-vulkan       second resting_footprint_bytes     58589184    577536
 linux-vulkan       second resting_retained_bytes             0         0
 
-# macOS ARM64 Metal: macm3 Apple M3 Pro (`rusage_phys_footprint`, 10 s span).
-# `macos-metal` isolates `com.apple.metal` (`--metal-cache cold`) for 5 repeats
-# (first 375 / 380 / 384 / 387 / 388 ms; second 33 / 33 / 33 / 34 / 34 ms).
-# `macos-metal-warm` warms `com.apple.metal` (`--metal-cache warm`) with a fresh
-# `pipelines.cache` for 5 repeats (first 89 / 91 / 92 / 94 / 95 ms; second 33 /
-# 33 / 33 / 33 / 37 ms). Resting footprint uses spread 0 above the unpurged
-# plateau: `vmmap` shows a 36 MiB `owned unmapped (graphics)` slab that AGXMetal
-# sweeps downward from ~80 MB to ~41 MB near t = 10 s (gpu_resting stays flat at
-# 13.2 to 14.9 MB). Adding that downward drop above max would allow a 40 MB leak.
+# macOS ARM64 Metal: macm3 Apple M3 Pro (`footprint_excl_driver_gfx`, 10 s span).
+# Each run stages the binary inside a disposable `.app` bundle with its own
+# `CFBundleIdentifier`, isolating its Metal cache without touching the shared
+# `com.apple.metal` directory.
+# `macos-metal` (`--metal-cache cold`, 4 repeats): first 476 / 424 / 420 / 427 ms
+# (repeat 1 followed a full test job with cold binary pages); second 43 / 40 / 42 / 40 ms.
+# `macos-metal-warm` (`--metal-cache warm`, 4 repeats after a 1 s warmup in the
+# same bundle with a fresh `pipelines.cache`): first 135 / 135 / 136 / 138 ms;
+# second 40 / 39 / 40 / 40 ms.
+# Resting footprint runs `footprint -p <pid> -f bytes -j`. It subtracts unowned
+# AGXMetal driver graphics slabs (`dirty + swapped` in `Owned physical footprint
+# (unmapped) (graphics)` and `IOAccelerator (graphics)` above
+# `MTLDevice.currentAllocatedSize`). That removes 29 to 40 MB of timer-driven
+# driver purge swings. CPU heap, IOSurface and live Metal leaks stay in full.
+# Spread on resting footprint is max minus min across the 4 repeats (0.27 to 1.02 MiB).
 macos-metal        first  frame0_passes                      4         0
 macos-metal        first  peak_passes                        9         0
 macos-metal        first  resting_passes                     0         0
-macos-metal        first  launch_duration_ms               388        13
+macos-metal        first  launch_duration_ms               476        56
 macos-metal        first  peak_footprint_bytes       302252752   3801112
-macos-metal        first  resting_footprint_bytes     80528080         0
+macos-metal        first  resting_footprint_bytes     40321792    344088
 macos-metal        first  resting_retained_bytes             0         0
 macos-metal        second frame0_passes                     10         0
 macos-metal        second peak_passes                       10         0
 macos-metal        second resting_passes                     0         0
-macos-metal        second launch_duration_ms                34         1
+macos-metal        second launch_duration_ms                43         3
 macos-metal        second peak_footprint_bytes       286507704   1097704
-macos-metal        second resting_footprint_bytes     83755728         0
+macos-metal        second resting_footprint_bytes     41206504    688128
 macos-metal        second resting_retained_bytes             0         0
 
 macos-metal-warm   first  frame0_passes                      4         0
 macos-metal-warm   first  peak_passes                        9         0
 macos-metal-warm   first  resting_passes                     0         0
-macos-metal-warm   first  launch_duration_ms                95         6
-macos-metal-warm   first  peak_footprint_bytes       300368592   2555904
-macos-metal-warm   first  resting_footprint_bytes     80560848         0
+macos-metal-warm   first  launch_duration_ms               138         3
+macos-metal-warm   first  peak_footprint_bytes       298959592   2310144
+macos-metal-warm   first  resting_footprint_bytes     39518952   1064960
 macos-metal-warm   first  resting_retained_bytes             0         0
 macos-metal-warm   second frame0_passes                     10         0
 macos-metal-warm   second peak_passes                       10         0
 macos-metal-warm   second resting_passes                     0         0
-macos-metal-warm   second launch_duration_ms                37         4
+macos-metal-warm   second launch_duration_ms                40         1
 macos-metal-warm   second peak_footprint_bytes       286327504   3981336
-macos-metal-warm   second resting_footprint_bytes     82494136         0
+macos-metal-warm   second resting_footprint_bytes     40829672    278528
 macos-metal-warm   second resting_retained_bytes             0         0
 
 # Web WebGPU: samarch-1, headless Chromium BrowserWebGpu, separate Chrome process

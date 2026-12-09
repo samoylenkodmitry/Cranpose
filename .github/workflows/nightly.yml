@@ -345,9 +345,13 @@ jobs:
         run: scripts/ci/provision_toolchain.sh
       - name: Build both targets and launch the simulator
         run: just watchos
+      - name: Build many-effect-layers launch bench (watchOS)
+        if: ${{ !cancelled() }}
+        run: just build-effect-launch-watchos
       - name: Many-effect-layers launch passes and footprint gate (watchOS)
         if: ${{ !cancelled() }}
-        run: just effect-launch-watchos target/watchos/evidence/effect-launch
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/with_host_lock.sh --exclusive just effect-launch-watchos target/watchos/evidence/effect-launch
       - name: Keep bundles and simulator evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
