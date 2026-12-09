@@ -563,7 +563,7 @@ class FirstFrameTest(unittest.TestCase):
                 'display': {'id': 1, 'active': True, 'refresh_hz': 60.0, 'scale': 2.0}, **shown}
 
     def test_a_window_counts_from_its_first_picture_with_content(self):
-        _, leg = desktop.frame_stats('flutter', self.frames(0.76), self.LAUNCHED, 3.0, None)
+        _, leg = desktop.frame_stats(self.frames(0.76), self.LAUNCHED, 3.0, None, True)
         self.assertEqual(leg['first_frame_s'], 0.76)
         self.assertEqual(leg['interval_p99_ms'], 16.67)
         # Every picture of the run counts toward its rate and its seconds.
@@ -571,12 +571,52 @@ class FirstFrameTest(unittest.TestCase):
         self.assertEqual(leg['fps_by_second'], [8, 0, 0])
 
     def test_a_page_whose_own_parts_show_first_counts_from_its_first_frame_line(self):
-        _, leg = desktop.frame_stats('web', self.frames(0.53), self.LAUNCHED, 3.0, self.LAUNCHED + 0.77)
+        _, leg = desktop.frame_stats(self.frames(0.53), self.LAUNCHED, 3.0, self.LAUNCHED + 0.77, True)
         self.assertEqual(leg['first_frame_s'], 0.777)
 
-    def test_a_window_that_shows_nothing_but_its_background_fails_the_leg(self):
-        with self.assertRaisesRegex(RuntimeError, 'no content shown'):
-            desktop.frame_stats('slint', self.frames(None), self.LAUNCHED, 3.0, None)
+    def test_a_window_that_shows_nothing_but_its_background_is_a_slow_start(self):
+        _, leg = desktop.frame_stats(self.frames(None), self.LAUNCHED, 3.0, None, True)
+        self.assertEqual((leg.get('slow_start'), leg['first_frame_s'], leg['interval_p99_ms']), (True, None, None))
+        # The pictures of the background still count toward the seconds.
+        self.assertEqual((leg['frames'], leg['fps_by_second']), (8, [8, 0, 0]))
+
+    def test_an_app_that_logged_no_first_frame_in_its_span_is_a_slow_start(self):
+        _, leg = desktop.frame_stats(self.frames(0.76), self.LAUNCHED, 3.0, None, False)
+        self.assertEqual((leg.get('slow_start'), leg['first_frame_s']), (True, None))
+
+    def test_an_app_that_showed_no_window_in_its_span_keeps_every_second_at_zero(self):
+        times, leg = desktop.frame_stats(None, self.LAUNCHED, 3.0, None, False)
+        self.assertEqual(times, [])
+        self.assertEqual((leg['slow_start'], leg['fps'], leg['frames'], leg['run_s'], leg['fps_by_second']),
+                         (True, 0.0, 0, 3.0, [0, 0, 0]))
+        self.assertEqual(leg['display_problems'], [])
+
+
+class SlowStartTest(unittest.TestCase):
+    """`account` on the readings of an app that still ran at the end of its
+    span with no window on the screen, as Compose's and SwiftUI's wall at
+    tier 20 on macm3: the leg keeps its span and every second at zero."""
+
+    READINGS = {'name': 'swiftui', 'run_s': 10.0, 'launched': 100.0, 'ended': 110.0,
+                'first_frame_logged': False, 'first_frame_heard': None, 'frames': None,
+                'cpu_before': {}, 'cpu_after': {'7': 14.0}, 'window_server': [], 'mine': [7],
+                'usage': [(100.0, 0.0, 0), (105.0, 7.0, 512 * desktop.MB), (110.0, 14.0, 640 * desktop.MB)],
+                'clocks': {}, 'clock_samples': [], 'memory': {'ram_mb': 640.0}, 'page': None}
+
+    def test_a_launch_that_showed_no_window_in_its_span_is_a_slow_start(self):
+        with tempfile.TemporaryDirectory() as folder:
+            leg = desktop.account(self.READINGS, Path(folder))
+        self.assertEqual((leg['slow_start'], leg['first_frame_s'], leg['fps'], leg['frames']), (True, None, 0.0, 0))
+        self.assertEqual(leg['fps_by_second'], [0] * 10)
+        # The app's work counts, and a leg with no frame has no CPU per frame.
+        self.assertEqual((leg['cpu_cores'], leg['cpu_ms_per_frame']), (1.4, None))
+        self.assertEqual(leg['samples']['cpu_ms_per_frame'], [None, None])
+
+    def test_a_page_that_failed_before_its_first_frame_fails_the_leg(self):
+        page = {'errors': [[0.4, 'console.error a warning'], [2.1, 'error panicked at src/lib.rs:7:5']]}
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(RuntimeError, 'its page failed: error panicked at'):
+                desktop.account({**self.READINGS, 'name': 'web', 'page': page}, Path(folder))
 
 
 class AppStateTest(unittest.TestCase):

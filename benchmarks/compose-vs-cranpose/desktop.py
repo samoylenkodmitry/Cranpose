@@ -27,8 +27,12 @@ once more, with a picture of its window kept beside the results. Every leg
 is one launch measured from its start for `--run` seconds, the same span for
 every app, with nothing left out: the launch, the first frame and the first
 seconds count as the rest of the run does, and the frames of every second
-are kept. A slow app runs the whole span too. A disturbed leg stays in the
-run, marked, out of the medians.
+are kept. A slow app runs the whole span too. An app that still runs at the
+end of its span with no window on the screen, no first frame logged or fewer
+than two frames presented from its first is a slow start: its leg keeps the
+span and the frames of each second, zero where it showed none, is marked
+`slow_start` and has no first frame. An app that ends or panics in its span
+fails the leg. A disturbed leg stays in the run, marked, out of the medians.
 A page's leg keeps what the page said of itself as `page`
 (`BrowserServer.page_record`); a page that loses its GPU device after its
 first frame is measured as it drew.
@@ -707,6 +711,10 @@ def refusal(problems):
     return 'the display is not in the state the gauntlet is calibrated for: ' + '; '.join(problems)
 
 
+class NoWindow(RuntimeError):
+    """FrameCount saw no window of the process by the time it was given."""
+
+
 def framecount(pid, out, *arguments):
     """Runs `FrameCount.app` on the process's window, through `open` so its
     Screen Recording permission applies."""
@@ -715,11 +723,18 @@ def framecount(pid, out, *arguments):
     if out.suffix == '.json':
         result = json.loads(out.read_text())
         if 'error' in result:
-            raise RuntimeError(f'FrameCount: {result["error"]}')
+            failure = NoWindow if result['error'].endswith(' shows no window') else RuntimeError
+            raise failure(f'FrameCount: {result["error"]}')
         return result
     if not out.exists():
         raise RuntimeError(f'FrameCount wrote no {out.name}')
     return out
+
+
+def page_failure(page):
+    """The first uncaught error a page's `record` holds, a Rust panic's among
+    them; None for no page or none."""
+    return next((said for _, said in (page or {}).get('errors', []) if said.startswith('error')), None)
 
 
 def last_words(lines):
@@ -791,14 +806,25 @@ class App:
     def state(self):
         """Whether the app still runs, whether it drew, and the last line it
         logged: what a leg that failed says beside its failure."""
-        try:
-            os.kill(self.pid, 0)
-            running = 'the app was still running'
-        except OSError:
-            running = 'the app had ended'
-        lines = [line.strip() for line in self.log.read_text(errors='replace').splitlines() if line.strip()]
+        running = 'the app was still running' if self.running() else 'the app had ended'
+        lines = self.lines()
         drew = 'drew a first frame' if any('PERF first_frame' in line for line in lines) else 'drew no frame yet'
         return f'{running}, {drew}{last_words(lines)}'
+
+    def running(self):
+        try:
+            os.kill(self.pid, 0)
+        except OSError:
+            return False
+        return True
+
+    def lines(self):
+        return [line.strip() for line in self.log.read_text(errors='replace').splitlines() if line.strip()]
+
+    def starting(self):
+        """Whether the app still runs and has not panicked: an app that shows
+        no window by the end of its span is then still starting."""
+        return self.running() and not any('panicked at' in line for line in self.lines())
 
     def stop(self):
         """Ends the app and keeps its output beside the results."""
@@ -903,10 +929,13 @@ def read_leg(name, args, work, server, stage, label, earlier, profile, program):
         out = stage / f'{label}-frames.json'
         try:
             frames = framecount(app.pid, out, '--until', f'{launched + args.run:.3f}', '--out', str(out))
-        except RuntimeError as failure:
-            # What the app was doing says why it showed nothing: still
-            # starting, or ended, with its last words.
-            raise RuntimeError(f'{failure}; {app.state()}') from failure
+        except NoWindow as failure:
+            # An app still starting at the end of its span is a slow start:
+            # its leg counts no frame. One that ended or panicked failed,
+            # with its last words.
+            if not app.starting():
+                raise RuntimeError(f'{failure}; {app.state()}') from failure
+            frames = None
         after, ended = processes(), time.monotonic()
         taken = usage.stop()
         clocked, clock_samples = clocks.stop()
@@ -914,9 +943,10 @@ def read_leg(name, args, work, server, stage, label, earlier, profile, program):
         page = server.page_record(since, launched, ended)
         mine = tree(app.pid, after, ended - app.started + 1)
         held = memory(mine, stage)
-        shutil.copy(out, work / out.name)
-        shown = sum(1 for time in frames['times'] if launched <= time < launched + args.run)
-        if logged and disagrees(shown / args.run, earlier):
+        if frames is not None:
+            shutil.copy(out, work / out.name)
+        shown = sum(1 for time in frames['times'] if launched <= time < launched + args.run) if frames else 0
+        if logged and frames and disagrees(shown / args.run, earlier):
             screenshot = stage / f'{label}.png'
             framecount(app.pid, screenshot, '--screenshot', str(screenshot))
             shutil.copy(screenshot, work / screenshot.name)
@@ -925,7 +955,8 @@ def read_leg(name, args, work, server, stage, label, earlier, profile, program):
     # A process that spent nothing in the run adds nothing to any share.
     moved = {pid: cpu for pid, (_, cpu, _, _) in after.items() if pid not in before or before[pid][1] != cpu}
     return {'name': name, 'run_s': args.run, 'launched': launched, 'ended': ended, 'first_frame_logged': logged,
-            'first_frame_heard': server.heard_at('PERF first_frame', since), 'frames': out.name,
+            'first_frame_heard': server.heard_at('PERF first_frame', since),
+            'frames': out.name if frames is not None else None,
             'cpu_before': {pid: before[pid][1] for pid in moved if pid in before}, 'cpu_after': moved,
             'window_server': [pid for pid, (_, _, _, command) in after.items() if command.endswith(WINDOW_SERVER)],
             'mine': sorted(mine), 'usage': taken, 'clocks': clocked, 'clock_samples': clock_samples,
@@ -938,16 +969,17 @@ def account(readings, folder):
     the window server and every other process kept busy, the samples through
     the run and the memory at its end. Reads nothing of the machine."""
     name, run_s, launched, ended = readings['name'], readings['run_s'], readings['launched'], readings['ended']
-    if not readings['first_frame_logged']:
-        raise RuntimeError(f'{name} logged no first frame within its {run_s:.0f} s run')
-    frames = json.loads((folder / readings['frames']).read_text())
-    times, counted = frame_stats(name, frames, launched, run_s, readings['first_frame_heard'])
+    frames = json.loads((folder / readings['frames']).read_text()) if readings['frames'] else None
+    times, counted = frame_stats(frames, launched, run_s, readings['first_frame_heard'],
+                                 readings['first_frame_logged'])
+    page = readings['page']
+    if counted.get('slow_start') and (failure := page_failure(page)):
+        raise RuntimeError(f'{name} showed no first frame in its {run_s:.0f} s run; its page failed: {failure}')
     fps = len(times) / run_s
     # Readings read back from a file key their processes by text.
     before = {int(pid): cpu for pid, cpu in readings['cpu_before'].items()}
     after = {int(pid): cpu for pid, cpu in readings['cpu_after'].items()}
     mine, window_server = set(readings['mine']), set(readings['window_server'])
-    page = readings['page']
     # What every other process spent in the run, FrameCount's capture
     # included, tells a run that something else disturbed; a process that
     # ended within the run counts for neither.
@@ -961,35 +993,47 @@ def account(readings, folder):
     cores = sum(value for pid, value in spent.items() if pid in mine) / wall + server_cores
     others = sum(value for pid, value in spent.items() if pid not in mine and pid not in window_server) / wall
     return {**counted, 'cpu_cores': round(cores, 2), 'server_cores': round(server_cores, 2),
-            'other_cores': round(others, 2), 'cpu_ms_per_frame': round(cores * 1000 / fps, 2),
+            'other_cores': round(others, 2), 'cpu_ms_per_frame': round(cores * 1000 / fps, 2) if fps else None,
             # The run at each interval of `Usage`.
             'samples': run_samples(readings['usage'], readings['clock_samples'], launched, times),
             **readings['memory'], **readings['clocks'], **({'page': page} if page else {})}
 
 
-def frame_stats(name, frames, launched, run_s, drawn):
-    """The pictures FrameCount's `frames` counted in the run of `name`, `run_s`
-    seconds from `launched`, and what they say of it. Every picture of the run
-    counts toward its rate and its seconds. The app's first frame is the first
+def frame_stats(frames, launched, run_s, drawn, logged):
+    """The pictures FrameCount's `frames` counted in a run `run_s` seconds
+    from `launched`, and what they say of it. Every picture of the run counts
+    toward its rate and its seconds. The app's first frame is the first
     picture that shows more than the window's background (`first_content`). A
     web view's window also shows the page's own parts before the page draws:
     a page whose first frame's line reached the server at `drawn` counts from
     the first picture at or after it as well. Frame intervals count from the
-    first frame."""
-    times = [time for time in frames['times'] if launched <= time < launched + run_s]
-    content = frames.get('first_content')
+    first frame. A run whose app showed no window (`frames` is None), logged
+    no first frame (`logged` is false) or presented fewer than two frames
+    from its first is a slow start: it keeps its span and the frames of each
+    second, and has no first frame."""
+    times = [time for time in frames['times'] if launched <= time < launched + run_s] if frames else []
+    content = frames.get('first_content') if frames else None
     first = len(times) if content is None else bisect.bisect_left(times, max(content, drawn or 0))
-    if len(times) - first < 2:
-        shown = 'no content shown' if content is None else f'content shown at {content - launched:.2f} s'
-        drew = 'no first frame heard' if drawn is None else f'first frame heard at {drawn - launched:.2f} s'
-        raise RuntimeError(f'{name} presented fewer than two frames from its first in its run (window seen at '
-                           f'{frames["capture_start"] - launched:.2f} s, {shown}, {drew}, {len(times)} pictures)')
+    started = logged and len(times) - first >= 2
     intervals = sorted((later - earlier) * 1000 for earlier, later in zip(times[first:], times[first + 1:]))
-    link = frames['link']
-    captured = launched + run_s - frames['capture_start']
     return times, {
         'fps': round(len(times) / run_s, 1), 'frames': len(times), 'run_s': round(run_s, 3),
-        'first_frame_s': round(times[first] - launched, 3),
+        **({} if started else {'slow_start': True}),
+        'first_frame_s': round(times[first] - launched, 3) if started else None,
+        **(window_stats(frames, launched, run_s) if frames else {'display_problems': []}),
+        # When each frame was presented, in milliseconds since the launch.
+        'frame_ms': [round((time - launched) * 1000, 1) for time in times],
+        'fps_by_second': per_second(times, launched, run_s),
+        'interval_p50_ms': round(percentile(intervals, 0.50), 2) if started else None,
+        'interval_p99_ms': round(percentile(intervals, 0.99), 2) if started else None}
+
+
+def window_stats(frames, launched, run_s):
+    """What FrameCount's `frames` say of the window it counted in a run
+    `run_s` seconds from `launched` and of the display it was on."""
+    link = frames['link']
+    captured = launched + run_s - frames['capture_start']
+    return {
         # The times a second the window server composited the display
         # while the window was counted, which `fps` counts only the ones
         # that changed the window's picture of: more of them say something
@@ -1003,12 +1047,7 @@ def frame_stats(name, frames, launched, run_s, drawn):
         'display_problems': display_problems({'displays': [{**frames['display'], 'main': True}], 'link': link}),
         # Where FrameCount's capture began: it waits for the window, so a
         # second before this one saw no window to count.
-        'capture_start_s': round(frames['capture_start'] - launched, 3),
-        # When each frame was presented, in milliseconds since the launch.
-        'frame_ms': [round((time - launched) * 1000, 1) for time in times],
-        'fps_by_second': per_second(times, launched, run_s),
-        'interval_p50_ms': round(percentile(intervals, 0.50), 2),
-        'interval_p99_ms': round(percentile(intervals, 0.99), 2)}
+        'capture_start_s': round(frames['capture_start'] - launched, 3)}
 
 
 def percentile(ordered, share):

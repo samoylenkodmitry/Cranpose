@@ -19,8 +19,9 @@ from pathlib import Path
 
 BENCHMARK = Path(__file__).resolve().parents[1]
 
-# A Rust app's program: it moves on to `FIXTURE_BURST` frames at once before
-# MangoHud's control socket is there, then to a frame and a present
+# A Rust app's program: with `FIXTURE_SILENT` it runs and draws nothing.
+# Otherwise it moves on to `FIXTURE_BURST` frames at once before MangoHud's
+# control socket is there, then to a frame and a present
 # `FIXTURE_RATE` times a second, each present a row of MangoHud's log from
 # the moment the harness starts the log through the socket, one period of
 # that rate after the one before.
@@ -28,6 +29,8 @@ PROGRAM = '''#!{python}
 import os, socket, threading, time
 config = dict(item.split('=', 1) for item in os.environ['MANGOHUD_CONFIG'].split(',') if '=' in item)
 rate, burst = float(os.environ['FIXTURE_RATE']), int(os.environ['FIXTURE_BURST'])
+if os.environ.get('FIXTURE_SILENT'):
+    time.sleep(3600)
 frame = 0
 print('PERF first_frame', flush=True)
 for _ in range(burst):
@@ -77,9 +80,10 @@ DISPLAY = ':4271'
 
 @unittest.skipUnless(sys.platform == 'linux', 'linux.py reads /proc and inotify')
 class LinuxCommandLineTest(unittest.TestCase):
-    def run_linux(self, rate, burst, run_s):
+    def run_linux(self, rate, burst, run_s, silent=False):
         """Runs `linux.py --apps rune` on the patchwork for `run_s` seconds a
-        leg with vsync requested; returns the run's Rune legs."""
+        leg with vsync requested, the app drawing nothing when `silent`;
+        returns the run's Rune legs."""
         scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
         here, tools = scratch / 'repo/benchmarks/compose-vs-cranpose', scratch / 'tools'
         here.mkdir(parents=True)
@@ -97,7 +101,8 @@ class LinuxCommandLineTest(unittest.TestCase):
             (tools / name).write_text(text)
             (tools / name).chmod(0o755)
         environment = {**os.environ, 'PATH': f"{tools}:{os.environ['PATH']}", 'HOME': str(scratch),
-                       'FIXTURE_RATE': str(rate), 'FIXTURE_BURST': str(burst)}
+                       'FIXTURE_RATE': str(rate), 'FIXTURE_BURST': str(burst),
+                       **({'FIXTURE_SILENT': '1'} if silent else {})}
         output = scratch / 'output'
         run = subprocess.run(
             [sys.executable, str(here / 'linux.py'), '--output', str(output), '--apps', 'rune',
@@ -121,6 +126,12 @@ class LinuxCommandLineTest(unittest.TestCase):
             self.assertEqual(len(leg['fps_by_second']), 7, leg['start'])
             self.assertNotIn('stopped', leg)
         self.assertNotIn('stop_below_fps', report['protocol'])
+
+    def test_an_app_still_starting_at_the_end_of_its_span_is_a_slow_start(self):
+        _, legs = self.run_linux(rate=4, burst=0, run_s=3, silent=True)
+        for leg in legs:
+            self.assertEqual((leg['slow_start'], leg['first_frame_s'], leg['fps'], leg['fps_by_second']),
+                             (True, None, 0.0, [0, 0, 0]), leg['start'])
 
     def test_frames_before_mangohuds_log_mark_a_leg_whose_presents_hold_to_the_refresh(self):
         # A present every refresh of the 60 Hz display: the display held the
