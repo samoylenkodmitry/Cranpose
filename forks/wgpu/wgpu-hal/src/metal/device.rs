@@ -2197,48 +2197,19 @@ impl crate::Device for super::Device {
                                             );
                                         }
                                     }
-                                    // Compile once directly into the writable binary archive, then
-                                    // instantiate from it via FailOnBinaryArchiveMiss to avoid
-                                    // compiling every cache miss twice.
                                     d.setBinaryArchives(None);
-                                    if let Some(writable) = cache.writable_raw(&self.shared.device)
-                                    {
-                                        let added = {
-                                            let _guard = cache.lock.read();
-                                            writable
+                                    let compiled = self
+                                        .shared
+                                        .device
+                                        .newRenderPipelineStateWithDescriptor_error(&d);
+                                    if compiled.is_ok() {
+                                        cache.record(&self.shared.device, |archive| {
+                                            archive
                                                 .addRenderPipelineFunctionsWithDescriptor_error(&d)
                                                 .is_ok()
-                                        };
-                                        if added {
-                                            cache.dirty.store(true, Ordering::Release);
-                                            let writable_only = NSArray::from_slice(&[writable]);
-                                            d.setBinaryArchives(Some(&writable_only));
-                                            let from_archive = {
-                                                let _guard = cache.lock.read();
-                                                self.shared
-                                                    .device
-                                                    .newRenderPipelineStateWithDescriptor_options_reflection_error(
-                                                        &d,
-                                                        MTLPipelineOption::FailOnBinaryArchiveMiss,
-                                                        None,
-                                                    )
-                                            };
-                                            from_archive.or_else(|_| {
-                                                d.setBinaryArchives(None);
-                                                self.shared
-                                                    .device
-                                                    .newRenderPipelineStateWithDescriptor_error(&d)
-                                            })
-                                        } else {
-                                            self.shared
-                                                .device
-                                                .newRenderPipelineStateWithDescriptor_error(&d)
-                                        }
-                                    } else {
-                                        self.shared
-                                            .device
-                                            .newRenderPipelineStateWithDescriptor_error(&d)
+                                        });
                                     }
+                                    compiled
                                 }
                             }
                         } else {
@@ -2392,55 +2363,22 @@ impl crate::Device for super::Device {
                     Some(hit) => Ok(hit),
                     None => {
                         descriptor.setBinaryArchives(None);
-                        if let Some(archive) = cache.writable_raw(&self.shared.device) {
-                            let added = {
-                                let _guard = cache.lock.read();
+                        let compiled = self
+                            .shared
+                            .device
+                            .newComputePipelineStateWithDescriptor_options_reflection_error(
+                                &descriptor,
+                                MTLPipelineOption::empty(),
+                                None,
+                            );
+                        if compiled.is_ok() {
+                            cache.record(&self.shared.device, |archive| {
                                 archive
                                     .addComputePipelineFunctionsWithDescriptor_error(&descriptor)
                                     .is_ok()
-                            };
-                            if added {
-                                cache.dirty.store(true, Ordering::Release);
-                                let archives = NSArray::from_slice(&[archive]);
-                                descriptor.setBinaryArchives(Some(&archives));
-                                let from_archive = {
-                                    let _guard = cache.lock.read();
-                                    self.shared
-                                        .device
-                                        .newComputePipelineStateWithDescriptor_options_reflection_error(
-                                            &descriptor,
-                                            MTLPipelineOption::FailOnBinaryArchiveMiss,
-                                            None,
-                                        )
-                                };
-                                from_archive.or_else(|_| {
-                                    descriptor.setBinaryArchives(None);
-                                    self.shared
-                                        .device
-                                        .newComputePipelineStateWithDescriptor_options_reflection_error(
-                                            &descriptor,
-                                            MTLPipelineOption::empty(),
-                                            None,
-                                        )
-                                })
-                            } else {
-                                self.shared
-                                    .device
-                                    .newComputePipelineStateWithDescriptor_options_reflection_error(
-                                        &descriptor,
-                                        MTLPipelineOption::empty(),
-                                        None,
-                                    )
-                            }
-                        } else {
-                            self.shared
-                                .device
-                                .newComputePipelineStateWithDescriptor_options_reflection_error(
-                                    &descriptor,
-                                    MTLPipelineOption::empty(),
-                                    None,
-                                )
+                            });
                         }
+                        compiled
                     }
                 }
             } else {
@@ -2510,6 +2448,7 @@ impl crate::Device for super::Device {
                 raw: OnceCell::new(),
                 prebuilt: Vec::new(),
                 lock: RwLock::new(()),
+                add_turn: Mutex::new(()),
                 dirty: AtomicBool::new(false),
                 backing_files: Mutex::new(super::BackingArchives::new(None)),
             });
@@ -2551,6 +2490,7 @@ impl crate::Device for super::Device {
                 raw,
                 prebuilt,
                 lock: RwLock::new(()),
+                add_turn: Mutex::new(()),
                 dirty: AtomicBool::new(false),
                 backing_files: Mutex::new(super::BackingArchives::new(backing_file)),
             })

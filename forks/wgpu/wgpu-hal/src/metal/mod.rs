@@ -1611,6 +1611,10 @@ pub struct PipelineCache {
     raw: OnceCell<Option<Retained<ProtocolObject<dyn MTLBinaryArchive>>>>,
     prebuilt: Vec<Retained<ProtocolObject<dyn MTLBinaryArchive>>>,
     lock: RwLock<()>,
+    // Metal on macOS 27.2 corrupts an archive that two threads add to at
+    // once: its next `serializeToURL:error:` retains a null dispatch object
+    // in `materializeAirNTFromOnlineForSlice:entryList:` and crashes.
+    add_turn: Mutex<()>,
     dirty: atomic::AtomicBool,
     backing_files: Mutex<BackingArchives>,
 }
@@ -1618,6 +1622,25 @@ pub struct PipelineCache {
 impl PipelineCache {
     fn loaded_raw(&self) -> Option<&ProtocolObject<dyn MTLBinaryArchive>> {
         self.raw.get().and_then(|opt| opt.as_deref())
+    }
+
+    // Records a pipeline its caller compiled just before, in the writable
+    // archive. The add finds that compile in Metal's compiler cache, so
+    // compiler threads compile side by side and wait only for these short
+    // adds, which take turns.
+    fn record(
+        &self,
+        device: &ProtocolObject<dyn MTLDevice>,
+        add: impl FnOnce(&ProtocolObject<dyn MTLBinaryArchive>) -> bool,
+    ) {
+        let Some(archive) = self.writable_raw(device) else {
+            return;
+        };
+        let _serialize = self.lock.read();
+        let _turn = self.add_turn.lock();
+        if add(archive) {
+            self.dirty.store(true, atomic::Ordering::Release);
+        }
     }
 
     fn writable_raw(
