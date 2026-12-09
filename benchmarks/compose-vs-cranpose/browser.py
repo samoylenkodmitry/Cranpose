@@ -339,6 +339,7 @@ class RendererWatch:
         self.stopped = threading.Event()
         self.connection = None
         self.calls = 0
+        self.page = None
         self.thread = threading.Thread(target=self.watch, daemon=True)
         self.thread.start()
 
@@ -357,15 +358,20 @@ class RendererWatch:
         try:
             port, path = self.port_file.read_text().split()[:2]
             self.connection = devtools_connection(int(port), path)
+            # Until the page loads, Chrome answers within the wait.
+            self.connection.settimeout(DEVTOOLS_WAIT_S)
             self.call('Target.setDiscoverTargets', {'discover': True})
-            page = next(target['targetId'] for target in self.call('Target.getTargets')['targetInfos']
-                        if target['type'] == 'page')
-            session = self.call('Target.attachToTarget', {'targetId': page, 'flatten': True})['sessionId']
+            # Discovery tells of the window's page, now or once it opens.
+            while self.page is None:
+                if self.receive() is None:
+                    raise OSError('Chrome closed its DevTools connection')
+            session = self.call('Target.attachToTarget', {'targetId': self.page, 'flatten': True})['sessionId']
             self.call('Page.navigate', {'url': self.url}, session)
+            self.connection.settimeout(None)
             while self.receive() is not None:
                 pass
             raise OSError('Chrome closed its DevTools connection')
-        except (OSError, ValueError, KeyError, StopIteration) as failure:
+        except (OSError, ValueError, KeyError) as failure:
             if not self.stopped.is_set():
                 self.server.hear(f'PERF error the watch of the page\'s renderer lost Chrome: {failure}')
 
@@ -384,12 +390,16 @@ class RendererWatch:
         raise OSError(f'Chrome closed its DevTools connection before answering {method}')
 
     def receive(self):
-        """The next DevTools message, a crash told to the server; None once
-        Chrome closed the connection."""
+        """The next DevTools message, a crash told to the server and the
+        first page kept; None once Chrome closed the connection."""
         text = receive_text(self.connection)
         if text is None:
             return None
         message = json.loads(text)
+        if message.get('method') == 'Target.targetCreated' and self.page is None:
+            target = message['params']['targetInfo']
+            if target['type'] == 'page':
+                self.page = target['targetId']
         if message.get('method') == 'Target.targetCrashed':
             crash = message['params']
             self.server.hear(f"PERF error the page's renderer crashed: {crash.get('status')} "
