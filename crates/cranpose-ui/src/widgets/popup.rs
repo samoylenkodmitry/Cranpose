@@ -404,17 +404,15 @@ fn PopupLayer(entry: PopupEntry) {
     }
     let (content, locals) = (data.content, data.locals);
     Box(
-        data.position
-            .modifier()
-            .stable_semantics(move |config| {
-                config.is_modal = dismiss.is_some();
-                config.dismiss = dismiss.clone().map(|dismiss| {
-                    cranpose_foundation::SemanticsDismiss::new(move || {
-                        dismiss();
-                        true
-                    })
-                });
-            }),
+        data.position.modifier().stable_semantics(move |config| {
+            config.is_modal = dismiss.is_some();
+            config.dismiss = dismiss.clone().map(|dismiss| {
+                cranpose_foundation::SemanticsDismiss::new(move || {
+                    dismiss();
+                    true
+                })
+            });
+        }),
         BoxSpec::default(),
         move || {
             with_current_composer(|composer| composer.with_captured_locals(&locals, |_| content()));
@@ -478,7 +476,11 @@ pub fn Popup<F>(anchor: Rect, offset: Point, content: F)
 where
     F: Fn() + 'static,
 {
-    popup_impl(PopupPosition::At(placed(anchor, offset)), None, Rc::new(content));
+    popup_impl(
+        PopupPosition::At(placed(anchor, offset)),
+        None,
+        Rc::new(content),
+    );
 }
 
 // A [`Popup`] at the window position `at` names as the scene updates, which
@@ -488,7 +490,11 @@ pub(crate) fn PopupFollowing<F>(at: impl Fn() -> Point + 'static, content: F)
 where
     F: Fn() + 'static,
 {
-    popup_impl(PopupPosition::Following(Rc::new(at)), None, Rc::new(content));
+    popup_impl(
+        PopupPosition::Following(Rc::new(at)),
+        None,
+        Rc::new(content),
+    );
 }
 
 // The place of a popup at `anchor` shifted by `offset`.

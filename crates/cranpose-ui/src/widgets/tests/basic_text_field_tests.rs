@@ -179,9 +179,7 @@ fn render_range_menu_subcomposed(
                     controller.publish(TextFieldHandleMetrics {
                         focused: true,
                         direct_manipulation,
-                        local_to_window: ProjectiveTransform::translation(
-                            0.0, 40.0,
-                        ),
+                        local_to_window: ProjectiveTransform::translation(0.0, 40.0),
                         padding_left: 0.0,
                         padding_top: 0.0,
                         scroll_offset: 0.0,
@@ -266,9 +264,7 @@ fn render_range_menu_lazy_column(
                         controller.publish(TextFieldHandleMetrics {
                             focused: true,
                             direct_manipulation,
-                            local_to_window: ProjectiveTransform::translation(
-                                0.0, 40.0,
-                            ),
+                            local_to_window: ProjectiveTransform::translation(0.0, 40.0),
                             padding_left: 0.0,
                             padding_top: 0.0,
                             scroll_offset: 0.0,
@@ -476,10 +472,7 @@ fn window_offset_roundtrip_holds_under_scroll_offset() {
         let metrics = TextFieldHandleMetrics {
             focused: true,
             direct_manipulation: true,
-            local_to_window: ProjectiveTransform::translation(
-                node_origin.x,
-                node_origin.y,
-            ),
+            local_to_window: ProjectiveTransform::translation(node_origin.x, node_origin.y),
             padding_left: 4.0,
             padding_top: 3.0,
             scroll_offset: 0.0,

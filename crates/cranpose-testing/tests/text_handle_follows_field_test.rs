@@ -45,8 +45,12 @@ impl Page {
         let above = Rc::new(Cell::new(None::<MutableState<f32>>));
         let shift = Rc::new(Cell::new(None::<MutableState<f32>>));
         let field = Rc::new(Cell::new(Rect::from_size(Size::default())));
-        let (scroll_slot, above_slot, shift_slot, report) =
-            (Rc::clone(&scroll), Rc::clone(&above), Rc::clone(&shift), Rc::clone(&field));
+        let (scroll_slot, above_slot, shift_slot, report) = (
+            Rc::clone(&scroll),
+            Rc::clone(&above),
+            Rc::clone(&shift),
+            Rc::clone(&field),
+        );
         let mut robot = create_headless_robot_test(WINDOW.0, WINDOW.1, move || {
             let state = remember(|| TextFieldState::new("hello world")).with(|state| *state);
             let page = remember(|| ScrollState::new(0.0)).with(|scroll| *scroll);
@@ -57,7 +61,9 @@ impl Page {
             shift_slot.set(Some(drawn_down));
             let report = Rc::clone(&report);
             Column(
-                Modifier::empty().fill_max_size().vertical_scroll(page, false),
+                Modifier::empty()
+                    .fill_max_size()
+                    .vertical_scroll(page, false),
                 ColumnSpec::default(),
                 move || {
                     Box(
