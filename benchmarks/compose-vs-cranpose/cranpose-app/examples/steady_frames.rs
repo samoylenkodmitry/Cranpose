@@ -285,9 +285,10 @@ fn main() {
     std::mem::forget(shell);
     std::mem::forget(surface);
     // The heap bytes the process holds at the end of the counted frames.
+    // stats_alloc counts a realloc's growth or shrink in the allocated or
+    // deallocated bytes already; its `bytes_reallocated` repeats it.
     let held = GLOBAL.stats();
-    let live_bytes = held.bytes_allocated as i128 - held.bytes_deallocated as i128
-        + held.bytes_reallocated as i128;
+    let live_bytes = held.bytes_allocated as i128 - held.bytes_deallocated as i128;
     println!(
         "steady_frames warmup={warmup} frames={frames} start_malloc={} start_realloc={} \
          start_free={} nodes={nodes} malloc={} realloc={} free={} live_bytes={live_bytes}",

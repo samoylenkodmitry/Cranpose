@@ -422,8 +422,9 @@ fn run_case(case: Case, config: &Config) {
                 std::mem::forget(composition);
                 std::mem::forget(states);
                 let held = GLOBAL.stats();
-                let live_bytes = held.bytes_allocated as i128 - held.bytes_deallocated as i128
-                    + held.bytes_reallocated as i128;
+                // A realloc's growth or shrink is in the allocated or
+                // deallocated bytes already.
+                let live_bytes = held.bytes_allocated as i128 - held.bytes_deallocated as i128;
                 println!(
                     "steady_frames warmup={} frames={} start_malloc={} start_realloc={} \
                      start_free={} nodes=0 malloc={} realloc={} free={} live_bytes={live_bytes}",
