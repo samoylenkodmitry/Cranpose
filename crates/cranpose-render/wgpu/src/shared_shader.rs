@@ -359,25 +359,19 @@ impl SharedShader {
     /// error scope keeps that error from the device.
     #[cfg(not(target_arch = "wasm32"))]
     fn created(&self, module: naga::Module) -> Option<wgpu::ShaderModule> {
-        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let shader = self
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(self.label),
-                source: wgpu::ShaderSource::Naga(Cow::Owned(module)),
-            });
-        // A native device reports the error as it creates the module, so
-        // the scope's result is ready when popped.
-        let mut popped = std::pin::pin!(scope.pop());
-        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-        match popped.as_mut().poll(&mut context) {
-            std::task::Poll::Ready(None) => Some(shader),
-            std::task::Poll::Ready(Some(error)) => {
+        crate::validated::validated(&self.device, || {
+            self.device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some(self.label),
+                    source: wgpu::ShaderSource::Naga(Cow::Owned(module)),
+                })
+        })
+        .inspect_err(|error| {
+            if let Some(error) = error {
                 log::error!("[shader-flatten] {}: {error}", self.label);
-                None
             }
-            std::task::Poll::Pending => None,
-        }
+        })
+        .ok()
     }
 }
 
