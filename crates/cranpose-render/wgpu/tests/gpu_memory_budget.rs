@@ -1,11 +1,24 @@
-use cranpose_core::NodeId;
+use std::{cell::RefCell, rc::Rc};
+
+use cranpose_app_shell::AppShell;
+use cranpose_core::{MutableState, NodeId, location_key, mutableStateOf};
 use cranpose_render_common::graph::{LayerNode, ProjectiveTransform, RenderNode};
-use cranpose_render_wgpu::GpuMemoryBudget;
+use cranpose_render_wgpu::{GpuMemoryBudget, WgpuRenderer};
+use cranpose_ui::{
+    Point,
+    text::{Shadow, SpanStyle, TextUnit},
+};
 use cranpose_ui_graphics::{
     Color, GraphicsLayer, LayerShape, Rect, RenderEffect, RoundedCornerShape,
 };
 
-use crate::{shared_test_support, support};
+use crate::{
+    shared_test_support,
+    support::{
+        self,
+        page::{FramePage, Modifier, Text, TextStyle, composable},
+    },
+};
 
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 240;
@@ -151,6 +164,184 @@ fn tightening_shared_budget_trims_retained_pools_and_preserves_pixels() {
     );
     support::assert_bytes_within(
         "zero shared budget preserves rendered picture",
+        WIDTH,
+        &zero_frame.pixels,
+        &baseline.pixels,
+        1,
+    );
+}
+
+fn blurred_text_style(blur_radius: f32) -> TextStyle {
+    TextStyle::from_span_style(SpanStyle {
+        color: Some(Color::BLACK),
+        font_size: TextUnit::Sp(28.0),
+        shadow: Some(Shadow {
+            color: Color(0.0, 0.0, 0.0, 0.75),
+            offset: Point::new(2.0, 2.0),
+            blur_radius,
+        }),
+        ..SpanStyle::default()
+    })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct ShadowOverlayStates {
+    show_keep: MutableState<bool>,
+    show_overlay: MutableState<bool>,
+    overlay_text: MutableState<&'static str>,
+    overlay_key: MutableState<u32>,
+    show_all: MutableState<bool>,
+}
+
+#[composable]
+fn ShadowOverlayScene(states: ShadowOverlayStates) {
+    let style = blurred_text_style(4.0);
+    FramePage(WIDTH, HEIGHT, Color(0.9, 0.92, 0.95, 1.0), move || {
+        if states.show_keep.get() {
+            Text("Keep", Modifier::empty().offset(16.0, 12.0), style.clone());
+        }
+        if states.show_overlay.get() {
+            let text = states.overlay_text.get();
+            cranpose_core::key(states.overlay_key.get(), || {
+                Text(text, Modifier::empty().offset(16.0, 64.0), style.clone());
+            });
+        }
+        if states.show_all.get() {
+            Text(
+                "Bravo",
+                Modifier::empty().offset(16.0, 116.0),
+                style.clone(),
+            );
+            Text(
+                "Charlie",
+                Modifier::empty().offset(16.0, 168.0),
+                style.clone(),
+            );
+            Text(
+                "Delta",
+                Modifier::empty().offset(170.0, 116.0),
+                style.clone(),
+            );
+        }
+    });
+}
+
+fn open_shadow_overlay_shell() -> (
+    std::sync::MutexGuard<'static, ()>,
+    AppShell<WgpuRenderer>,
+    ShadowOverlayStates,
+) {
+    let (lock, renderer) = support::headless_renderer_parts().expect("GPU required");
+    let slot: Rc<RefCell<Option<ShadowOverlayStates>>> = Rc::new(RefCell::new(None));
+    let slot_ref = Rc::clone(&slot);
+    let mut shell = AppShell::new(
+        renderer,
+        location_key(file!(), line!(), column!()),
+        move || {
+            let states = cranpose_core::remember(|| ShadowOverlayStates {
+                show_keep: mutableStateOf(true),
+                show_overlay: mutableStateOf(true),
+                overlay_text: mutableStateOf("Alpha"),
+                overlay_key: mutableStateOf(0),
+                show_all: mutableStateOf(false),
+            })
+            .with(|value| *value);
+            *slot_ref.borrow_mut() = Some(states);
+            ShadowOverlayScene(states);
+        },
+    );
+    shell.set_viewport(WIDTH as f32, HEIGHT as f32);
+    shell.set_buffer_size(WIDTH, HEIGHT);
+    shell.update();
+    let states = slot.borrow().expect("shadow overlay states initialized");
+    (lock, shell, states)
+}
+
+#[test]
+fn shadow_surfaces_respect_shared_budget_and_prune_on_unmount() {
+    let (_lock, mut shell, states) = open_shadow_overlay_shell();
+
+    let (shown_first, _) = support::update_and_capture(&mut shell, WIDTH, HEIGHT);
+    assert!(
+        shown_first.shadow_surface_bytes > 0,
+        "blurred text labels must retain shadow surface bytes: {shown_first:?}"
+    );
+
+    states.show_overlay.set(false);
+    let (hidden, _) = support::update_and_capture(&mut shell, WIDTH, HEIGHT);
+    assert!(
+        hidden.shadow_surface_bytes > 0
+            && hidden.shadow_surface_bytes < shown_first.shadow_surface_bytes,
+        "unmounting the blurred overlay must prune its shadow surface while keeping the sibling \
+         (shown={}, hidden={}): {hidden:?}",
+        shown_first.shadow_surface_bytes,
+        hidden.shadow_surface_bytes
+    );
+    assert_eq!(
+        hidden.blur_passes, 0,
+        "unmounting the overlay must not evict the untouched blurred sibling: {hidden:?}"
+    );
+
+    let keep_only_bytes = hidden.shadow_surface_bytes;
+    let labels = ["One", "Two", "Three", "Four", "Five"];
+    for (index, label) in labels.into_iter().enumerate() {
+        states
+            .overlay_key
+            .set(u32::try_from(index).expect("label index fits in u32") + 1);
+        states.overlay_text.set(label);
+        states.show_overlay.set(true);
+        drop(support::update_and_capture(&mut shell, WIDTH, HEIGHT));
+        states.show_overlay.set(false);
+        let (after_cycle, _) = support::update_and_capture(&mut shell, WIDTH, HEIGHT);
+        assert_eq!(
+            after_cycle.shadow_surface_bytes, keep_only_bytes,
+            "toggle cycle {index} leaked unmounted shadow surface bytes: {after_cycle:?}"
+        );
+    }
+
+    states.show_keep.set(false);
+    let (empty, _) = support::update_and_capture(&mut shell, WIDTH, HEIGHT);
+    assert_eq!(
+        empty.shadow_surface_bytes, 0,
+        "unmounting every blurred label drops cached shadow bytes to zero: {empty:?}"
+    );
+
+    states.show_keep.set(true);
+    states.show_overlay.set(true);
+    states.overlay_text.set("Alpha");
+    states.show_all.set(true);
+    let (warmed, baseline) = support::update_and_capture(&mut shell, WIDTH, HEIGHT);
+    assert!(
+        warmed.shadow_surface_bytes > keep_only_bytes,
+        "multiple distinct blurred labels must grow cached shadow bytes: {warmed:?}"
+    );
+
+    let half = GpuMemoryBudget::new(warmed.shadow_surface_bytes / 2);
+    shell.renderer().set_memory_budget(half);
+    let (after_half, half_frame) = support::update_and_capture(&mut shell, WIDTH, HEIGHT);
+    assert!(
+        after_half.shadow_surface_bytes <= half.bytes(),
+        "shared memory budget must clamp shadow surface bytes ({} > {}): {after_half:?}",
+        after_half.shadow_surface_bytes,
+        half.bytes()
+    );
+
+    shell.renderer().set_memory_budget(GpuMemoryBudget::new(0));
+    let (after_zero, zero_frame) = support::update_and_capture(&mut shell, WIDTH, HEIGHT);
+    assert_eq!(
+        after_zero.shadow_surface_bytes, 0,
+        "zero shared memory budget retains no shadow surface bytes: {after_zero:?}"
+    );
+
+    support::assert_bytes_within(
+        "clamped shadow budget preserves rendered picture",
+        WIDTH,
+        &half_frame.pixels,
+        &baseline.pixels,
+        1,
+    );
+    support::assert_bytes_within(
+        "zero shadow budget preserves rendered picture",
         WIDTH,
         &zero_frame.pixels,
         &baseline.pixels,

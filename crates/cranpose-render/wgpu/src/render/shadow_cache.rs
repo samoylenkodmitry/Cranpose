@@ -40,6 +40,8 @@ struct CachedShadowSurface {
     byte_size: u64,
     // The last frame that drew the surface.
     used: u64,
+    // Sole owning layout node. Cleared once another owner reads the surface.
+    owner_node: Option<NodeId>,
     pixels: RetainedPixels,
 }
 
@@ -47,6 +49,7 @@ struct CachedShadowSurface {
 // the next frame, and the frame that set it aside.
 struct Spare {
     target: Rc<OffscreenTarget>,
+    byte_size: u64,
     since: u64,
 }
 
@@ -63,7 +66,7 @@ struct OwnedSurface {
 // edited text or an animated shadow keeps one surface, not one for each
 // frame it changed in. The surface it drew over waits as a spare for the
 // next frame's shadow of its size, which blurs into it where it lies.
-pub(super) struct ShadowSurfaces {
+pub(crate) struct ShadowSurfaces {
     // The scene a shadow source draws through, written again for each; out
     // while a pass draws it, none before the first shadow.
     pub(super) scenes: Option<FrameScenes>,
@@ -71,7 +74,11 @@ pub(super) struct ShadowSurfaces {
     // The surface each owner drew last, for the owners the last frame drew.
     owners: BoundedLruCache<ShadowOwner, OwnedSurface>,
     spares: Vec<Spare>,
+    evict_scratch: Vec<ShadowSurfaceCacheKey>,
+    owner_scratch: Vec<ShadowOwner>,
     bytes: u64,
+    spares_bytes: u64,
+    max_bytes: u64,
     frame: u64,
     interim_reads: u64,
     interim_entries: usize,
@@ -84,11 +91,93 @@ impl ShadowSurfaces {
             cache: BoundedLruCache::with_capacity_at_least_one(MAX_SHADOW_SURFACE_CACHE_ITEMS),
             owners: BoundedLruCache::with_capacity_at_least_one(MAX_SHADOW_SURFACE_CACHE_ITEMS),
             spares: Vec::new(),
+            evict_scratch: Vec::new(),
+            owner_scratch: Vec::new(),
             bytes: 0,
+            spares_bytes: 0,
+            max_bytes: MAX_SHADOW_SURFACE_CACHE_BYTES,
             frame: 0,
             interim_reads: 0,
             interim_entries: 0,
         }
+    }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    pub(crate) fn spares_bytes(&self) -> u64 {
+        self.spares_bytes
+    }
+
+    pub(crate) fn set_budget_bytes(&mut self, max_bytes: u64) {
+        self.max_bytes = max_bytes;
+    }
+
+    pub(crate) fn trim_spares_to_bytes(&mut self, max_bytes: u64) {
+        while self.spares_bytes > max_bytes {
+            let Some(spare) = self.spares.pop() else {
+                self.spares_bytes = 0;
+                break;
+            };
+            self.spares_bytes = self.spares_bytes.saturating_sub(spare.byte_size);
+        }
+    }
+
+    pub(crate) fn trim_cache_to_bytes(&mut self, max_bytes: u64) {
+        while self.bytes > max_bytes {
+            let Some((_, evicted)) = self.cache.pop_lru() else {
+                break;
+            };
+            self.account_removed(&evicted);
+        }
+    }
+
+    pub(crate) fn remove_nodes(&mut self, nodes: &[NodeId]) {
+        if nodes.is_empty() || (self.cache.is_empty() && self.owners.is_empty()) {
+            return;
+        }
+        self.evict_scratch.clear();
+        self.evict_scratch.extend(
+            self.cache
+                .iter()
+                .filter(|(_, cached)| {
+                    cached
+                        .owner_node
+                        .is_some_and(|node| nodes.binary_search(&node).is_ok())
+                })
+                .map(|(key, _)| *key),
+        );
+        let removed_any = !self.evict_scratch.is_empty();
+        for index in 0..self.evict_scratch.len() {
+            let key = self.evict_scratch[index];
+            if let Some(removed) = self.cache.pop(&key) {
+                self.account_removed(&removed);
+            }
+        }
+        self.evict_scratch.clear();
+        self.owner_scratch.clear();
+        self.owner_scratch.extend(
+            self.owners
+                .iter()
+                .filter(|(owner, _)| nodes.binary_search(&owner_node(**owner)).is_ok())
+                .map(|(owner, _)| *owner),
+        );
+        for index in 0..self.owner_scratch.len() {
+            let owner = self.owner_scratch[index];
+            self.owners.pop(&owner);
+        }
+        self.owner_scratch.clear();
+        if removed_any {
+            self.spares.clear();
+            self.spares_bytes = 0;
+        }
+    }
+
+    pub(super) fn record_bytes(&self, stats: &FrameStats) {
+        stats
+            .shadow_surface_bytes
+            .set(self.bytes.saturating_add(self.spares_bytes));
     }
 
     pub(super) fn interim_reads(&self) -> u64 {
@@ -105,6 +194,7 @@ impl ShadowSurfaces {
         self.owners.clear();
         self.spares.clear();
         self.bytes = 0;
+        self.spares_bytes = 0;
         self.interim_entries = 0;
     }
 
@@ -116,6 +206,9 @@ impl ShadowSurfaces {
         let frame = self.frame;
         let cached = self.cache.get_mut(key)?;
         cached.used = frame;
+        if cached.owner_node != owner.map(owner_node) {
+            cached.owner_node = None;
+        }
         if cached.pixels.is_interim() {
             self.interim_reads += 1;
         }
@@ -141,6 +234,7 @@ impl ShadowSurfaces {
         key: ShadowSurfaceCacheKey,
         target: Rc<OffscreenTarget>,
         owner: Option<ShadowOwner>,
+        sole_owner: Option<NodeId>,
         pixels: RetainedPixels,
     ) {
         let used = self.frame;
@@ -161,12 +255,13 @@ impl ShadowSurfaces {
             self.keep_spare(replaced);
         }
         let byte_size = offscreen_byte_size(target.width, target.height);
-        while self.bytes + byte_size > MAX_SHADOW_SURFACE_CACHE_BYTES {
-            let Some((_, evicted)) = self.cache.pop_lru() else {
-                break;
-            };
-            self.account_removed(&evicted);
+        if let Some(existing) = self.cache.pop(&key) {
+            self.account_removed(&existing);
         }
+        if byte_size > self.max_bytes {
+            return;
+        }
+        self.trim_cache_to_bytes(self.max_bytes.saturating_sub(byte_size));
         if pixels.is_interim() {
             self.interim_entries += 1;
         }
@@ -174,6 +269,7 @@ impl ShadowSurfaces {
             target,
             byte_size,
             used,
+            owner_node: sole_owner,
             pixels,
         };
         if let Some((_, replaced)) = self.cache.push(key, cached) {
@@ -184,8 +280,14 @@ impl ShadowSurfaces {
 
     // Sets `target` aside for a shadow of its size in the next frame.
     pub(super) fn keep_spare(&mut self, target: Rc<OffscreenTarget>) {
+        let byte_size = offscreen_byte_size(target.width, target.height);
+        if self.spares_bytes.saturating_add(byte_size) > self.max_bytes {
+            return;
+        }
+        self.spares_bytes = self.spares_bytes.saturating_add(byte_size);
         self.spares.push(Spare {
             target,
+            byte_size,
             since: self.frame,
         });
     }
@@ -196,7 +298,9 @@ impl ShadowSurfaces {
         let index = self.spares.iter().position(|spare| {
             spare.target.matches_size(width, height) && Rc::strong_count(&spare.target) == 1
         })?;
-        Some(self.spares.swap_remove(index).target)
+        let spare = self.spares.swap_remove(index);
+        self.spares_bytes = self.spares_bytes.saturating_sub(spare.byte_size);
+        Some(spare.target)
     }
 
     fn account_removed(&mut self, removed: &CachedShadowSurface) {
@@ -230,6 +334,7 @@ impl ShadowSurfaces {
     fn release_old_spares_slow(&mut self, released: &mut Vec<OffscreenTarget>) {
         let frame = self.frame;
         for spare in self.spares.extract_if(.., |spare| spare.since < frame) {
+            self.spares_bytes = self.spares_bytes.saturating_sub(spare.byte_size);
             if let Ok(target) = Rc::try_unwrap(spare.target) {
                 released.push(target);
             }
@@ -281,6 +386,13 @@ impl ShadowSurfaces {
                 self.account_removed(&removed);
             }
         }
+    }
+}
+
+pub(super) fn owner_node(owner: ShadowOwner) -> NodeId {
+    match owner {
+        ShadowOwner::Text(node_id) => node_id,
+        ShadowOwner::Command(command, _) => command.node_id,
     }
 }
 

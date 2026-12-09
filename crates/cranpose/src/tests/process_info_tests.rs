@@ -22,7 +22,7 @@ fn wrapping(total: Option<u64>) -> ProcessDeviceInfo {
 fn the_wrapped_device_info_still_answers_what_it_knew() {
     assert_eq!(wrapping(Some(6 << 30)).total_memory_bytes(), Some(6 << 30));
     assert_eq!(wrapping(None).total_memory_bytes(), total_memory_bytes());
-    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    #[cfg(any(target_os = "ios", target_os = "macos", target_os = "watchos"))]
     assert!(
         wrapping(None)
             .total_memory_bytes()
@@ -103,5 +103,48 @@ fn process_memory_limit_respects_tighter_wrapped_limit() {
     assert!(
         limit > 0 && limit <= cap,
         "process memory limit {limit} must stay within wrapped cap {cap}"
+    );
+}
+
+#[test]
+fn darwin_unset_remaining_bytes_yields_no_cap() {
+    let footprint = 64 << 20;
+    assert_eq!(
+        darwin_limit_from_remaining(footprint, 0),
+        None,
+        "zero remaining bytes signals an unset XNU memory limit"
+    );
+    assert_eq!(
+        darwin_limit_from_remaining(footprint, -4096),
+        None,
+        "negative remaining bytes must not clamp the limit to footprint"
+    );
+    assert_eq!(
+        darwin_limit_from_remaining(footprint, 113 << 20),
+        Some(177 << 20),
+        "positive remaining bytes adds cleanly to footprint"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_unset_process_limit_matches_physical_memory() {
+    clear_platform_device_info();
+    install();
+    let info = device_info();
+    let total = info
+        .total_memory_bytes()
+        .expect("macos reports total physical memory");
+    let limit = info
+        .process_memory_limit_bytes()
+        .expect("macos reports a process memory limit");
+    clear_platform_device_info();
+    assert_eq!(
+        limit, total,
+        "an uncapped macOS process must fall back to physical memory instead of footprint"
+    );
+    assert!(
+        limit >= 256 << 20,
+        "macOS fallback limit {limit} must not clamp desktop caches below 256 MiB"
     );
 }

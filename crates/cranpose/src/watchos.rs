@@ -54,11 +54,13 @@ impl Application {
         let framebuffer =
             Framebuffer::new(width, height, density, SystemTheme::Dark, &[], content)?;
         pixels.resize(pixels.capacity(), 0);
+        let mut sprites = SpriteFrame::default();
+        apply_sprite_budget(&mut sprites);
         Ok(Self {
             framebuffer,
             pixels,
             areas: Vec::new(),
-            sprites: SpriteFrame::default(),
+            sprites,
             sprites_picture: None,
         })
     }
@@ -161,6 +163,7 @@ impl Application {
         let picture = self.framebuffer.picture();
         if self.sprites_picture != Some(picture) {
             let sprites = &mut self.sprites;
+            apply_sprite_budget(sprites);
             self.framebuffer
                 .with_renderer(|renderer, width, height, density| {
                     renderer.compose_sprites(sprites, width, height, density);
@@ -213,5 +216,11 @@ impl Application {
     /// The host passes `true` when the scene comes back.
     pub fn set_visible(&mut self, visible: bool) {
         self.framebuffer.set_visible(visible);
+    }
+}
+
+fn apply_sprite_budget(sprites: &mut SpriteFrame) {
+    if let Some(limit) = cranpose_services::device_info().process_memory_limit_bytes() {
+        sprites.set_texture_budget_bytes(SpriteFrame::budget_from_process_limit(limit));
     }
 }

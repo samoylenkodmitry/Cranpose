@@ -21,6 +21,7 @@ use cranpose_render_common::{
     brush_sampling::color_to_rgba,
     graph_scene::RenderDiagnostics,
     layer_shadow::{ShadowHole, ShadowRRect},
+    memory_budget::retained_texture_budget_bytes,
 };
 use cranpose_ui_graphics::{
     BlendMode, Brush, Color, FxHashMap, FxHasher, Point, Rect, StrokeCap, StrokeJoin, TileMode,
@@ -110,6 +111,8 @@ pub struct SpriteFrame {
     uploads: Vec<TextureUpload>,
     releases: Vec<u32>,
     textures: FxHashMap<u64, CachedTexture>,
+    texture_bytes: u64,
+    max_texture_bytes: Option<u64>,
     next_texture: u32,
     generation: u64,
 }
@@ -118,6 +121,7 @@ struct CachedTexture {
     id: u32,
     /// Where the texture sits for the item at its canonical place.
     placement: Rect,
+    bytes: u64,
     last_used: u64,
 }
 
@@ -144,6 +148,25 @@ impl SpriteFrame {
     /// Textures no sprite has used for a while; the compositor drops them.
     pub fn releases(&self) -> &[u32] {
         &self.releases
+    }
+
+    /// Sets the retained texture cache limit in bytes.
+    ///
+    /// Cached textures unused in the latest composed frame are queued into
+    /// [`Self::releases`] oldest first until the total fits.
+    pub fn set_texture_budget_bytes(&mut self, max_bytes: u64) {
+        self.max_texture_bytes = Some(max_bytes);
+        self.evict_over_budget();
+    }
+
+    /// Derives the retained texture budget from a process memory limit in bytes.
+    pub const fn budget_from_process_limit(limit_bytes: u64) -> u64 {
+        retained_texture_budget_bytes(limit_bytes)
+    }
+
+    /// Total bytes of rasterized textures currently held in the cache.
+    pub fn texture_bytes(&self) -> u64 {
+        self.texture_bytes
     }
 
     pub(crate) fn compose(
@@ -175,13 +198,37 @@ impl SpriteFrame {
         }
         let generation = self.generation;
         let releases = &mut self.releases;
+        let texture_bytes = &mut self.texture_bytes;
         self.textures.retain(|_, texture| {
             let keep = generation - texture.last_used <= TEXTURE_RETENTION_FRAMES;
             if !keep {
+                *texture_bytes = texture_bytes.saturating_sub(texture.bytes);
                 releases.push(texture.id);
             }
             keep
         });
+        self.evict_over_budget();
+    }
+
+    fn evict_over_budget(&mut self) {
+        let Some(limit) = self.max_texture_bytes else {
+            return;
+        };
+        while self.texture_bytes > limit {
+            let victim = self
+                .textures
+                .iter()
+                .filter(|(_, texture)| texture.last_used < self.generation)
+                .min_by_key(|(_, texture)| (texture.last_used, texture.id))
+                .map(|(&key, _)| key);
+            let Some(key) = victim else {
+                break;
+            };
+            if let Some(removed) = self.textures.remove(&key) {
+                self.texture_bytes = self.texture_bytes.saturating_sub(removed.bytes);
+                self.releases.push(removed.id);
+            }
+        }
     }
 
     /// Shows `item` from a texture the rasterizer drew it into, drawing it
@@ -210,20 +257,27 @@ impl SpriteFrame {
                 };
                 self.next_texture = self.next_texture.wrapping_add(1).max(1);
                 let id = self.next_texture;
+                let width = placement.width as u32;
+                let height = placement.height as u32;
+                let bytes = texture_byte_size(width, height);
                 self.uploads.push(TextureUpload {
                     id,
-                    width: placement.width as u32,
-                    height: placement.height as u32,
+                    width,
+                    height,
                     pixels,
                 });
-                self.textures.insert(
+                if let Some(replaced) = self.textures.insert(
                     key,
                     CachedTexture {
                         id,
                         placement,
+                        bytes,
                         last_used: generation,
                     },
-                );
+                ) {
+                    self.texture_bytes = self.texture_bytes.saturating_sub(replaced.bytes);
+                }
+                self.texture_bytes = self.texture_bytes.saturating_add(bytes);
                 (id, placement)
             }
         };
@@ -238,6 +292,12 @@ impl SpriteFrame {
         put_rect(&mut sprite, field::GEOMETRY, placement);
         self.sprites.extend_from_slice(&sprite);
     }
+}
+
+fn texture_byte_size(width: u32, height: u32) -> u64 {
+    u64::from(width)
+        .saturating_mul(u64::from(height))
+        .saturating_mul(4)
 }
 
 fn put_frame(sprite: &mut [f32; SPRITE_FLOATS], frame: ClipBounds) {

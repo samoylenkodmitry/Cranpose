@@ -87,6 +87,7 @@ pub(crate) struct FrameStats {
     pub layer_cache_size: Cell<u32>,
     pub layer_cache_bytes: Cell<u64>,
     pub shadow_surface_owners: Cell<u32>,
+    pub shadow_surface_bytes: Cell<u64>,
     pub image_cache_size: Cell<u32>,
     top_isolated_layers: RefCell<[Option<IsolatedLayerStat>; TOP_ISOLATED_LAYER_LIMIT]>,
     top_isolated_layer_count: Cell<usize>,
@@ -429,7 +430,8 @@ impl FrameStats {
         let retained_texture_bytes = self
             .offscreen_pool_bytes
             .get()
-            .saturating_add(self.layer_cache_bytes.get());
+            .saturating_add(self.layer_cache_bytes.get())
+            .saturating_add(self.shadow_surface_bytes.get());
         FrameStatsSnapshot {
             submits: self.submits.get(),
             encoder_count: self.command_encoder_count.get(),
@@ -514,6 +516,7 @@ impl FrameStats {
             layer_cache_size: self.layer_cache_size.get(),
             layer_cache_bytes: self.layer_cache_bytes.get(),
             shadow_surface_owners: self.shadow_surface_owners.get(),
+            shadow_surface_bytes: self.shadow_surface_bytes.get(),
             image_cache_size: self.image_cache_size.get(),
             top_isolated_layers: *self.top_isolated_layers.borrow(),
             top_isolated_layer_count: self.top_isolated_layer_count.get(),

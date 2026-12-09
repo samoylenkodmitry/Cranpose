@@ -805,21 +805,24 @@ macro_rules! define_process_info {
     };
 }
 
-define_process_info!(all(
-    feature = "renderer-wgpu",
-    any(
-        all(
-            unix,
-            any(
-                feature = "desktop-shell",
-                feature = "embed",
-                all(feature = "android", target_os = "android"),
-                all(feature = "ios", target_os = "ios")
+define_process_info!(any(
+    all(feature = "watchos", target_os = "watchos"),
+    all(
+        feature = "renderer-wgpu",
+        any(
+            all(
+                unix,
+                any(
+                    feature = "desktop-shell",
+                    feature = "embed",
+                    all(feature = "android", target_os = "android"),
+                    all(feature = "ios", target_os = "ios")
+                )
+            ),
+            all(
+                target_os = "windows",
+                any(feature = "desktop-shell", feature = "embed")
             )
-        ),
-        all(
-            target_os = "windows",
-            any(feature = "desktop-shell", feature = "embed")
         )
     )
 ));

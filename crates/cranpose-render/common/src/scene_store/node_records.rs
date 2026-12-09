@@ -41,7 +41,7 @@ impl NodeRecords {
             && self.records.get(&node) == Some(&record)
         {
             self.records.remove(&node);
-            if self.track_released && kind == RecordKind::Layer {
+            if self.track_released {
                 self.released.push(node);
             }
         }

@@ -237,10 +237,10 @@ fn push_root(
             asked = true;
             continue;
         };
-        // A subtree beneath a frame lies where the frame was pushed: the
-        // frame pushes again in its place.
-        if let Some(frame) = frame_shift::frame_above(scene, store, place) {
-            id = frame;
+        // A subtree beneath a frame or inside a 3D scene lies where that
+        // ancestor pushed it, so the ancestor pushes again in its place.
+        if let Some(ancestor) = enclosing_push_root(scene, store, id, place) {
+            id = ancestor;
             asked = true;
             continue;
         }
@@ -312,6 +312,35 @@ fn passed_down_above(
         return Ok(None);
     };
     passed_down_by(scene, store, parent).map(Some).ok_or(parent)
+}
+
+#[inline]
+fn enclosing_push_root(
+    scene: &RasterScene,
+    store: &SceneStore,
+    record: RecordId,
+    place: usize,
+) -> Option<RecordId> {
+    if store.layer(record).graphics_layer().space.is_some()
+        && let Some(scene_root) = enclosing_scene(store, record)
+    {
+        return Some(scene_root);
+    }
+    frame_shift::frame_above(scene, store, place)
+}
+
+// Finds the nearest ancestor opening a 3D scene so spaced surfaces project
+// through their scene. They never enter the flat 2D traversal path alone.
+#[cold]
+#[inline(never)]
+fn enclosing_scene(store: &SceneStore, mut record: RecordId) -> Option<RecordId> {
+    while let Some(parent) = store.parent(record) {
+        if cranpose_render_common::space::scene_of(store.layer(parent)).is_some() {
+            return Some(parent);
+        }
+        record = parent;
+    }
+    None
 }
 
 // Where the scene holds what the record `parent` passed down to its child
