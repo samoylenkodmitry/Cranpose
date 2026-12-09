@@ -30,6 +30,13 @@ impl ShapeRecorder {
         }
     }
 
+    /// Bytes the recorder holds on the heap, which a cleared recorder keeps
+    /// for its next shapes: the room of its tables and of its gradients'
+    /// lists.
+    pub fn heap_bytes(&self) -> usize {
+        self.tables.heap_bytes() + self.gradient_lists.heap_bytes()
+    }
+
     /// Starts a segment of its own for the next shape, so that a run can
     /// name the shapes recorded after this call apart from those before.
     pub fn end_segment(&mut self) {
