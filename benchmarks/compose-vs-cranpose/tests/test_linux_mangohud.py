@@ -596,10 +596,10 @@ time.sleep(10)
                     self.run_measured(writer)
 
 
-class FirstFrameFromPresentsTest(unittest.TestCase):
-    """A leg's first frame is the first present that showed content on a
-    window of the app's processes, as the X server completed it, whenever the
-    app logs its first frame."""
+class FirstFrameFromServerTest(unittest.TestCase):
+    """A leg's first frame is the X server's first change of a window of the
+    app's processes that showed more than one color, whenever the app logs its
+    first frame."""
 
     # presentwatch's lines as the app below hands them over, without an X
     # server.
@@ -617,25 +617,32 @@ with open(feed) as lines:
             time.sleep(0.002)
 """
 
-    # Logs its first frame at once and shows it 0.2 s later; a window of
-    # another client shows content first.
+    # Logs its first frame at once, shows a cleared window and its first
+    # frame 0.2 s later; a window of another client shows content first.
     APP = """import os, time
 def present(line):
     with open(os.environ['PRESENTWATCH_FEED'], 'a') as feed:
         feed.write(line + '\\n')
 print('PERF first_frame', flush=True)
+def change(window, content):
+    now = int(time.monotonic() * 1e6)
+    present(f'change {window} {now}')
+    if content:
+        present(f'content {window} {now}')
 present('window 9 1 1')
-present(f'content 9 {int(time.monotonic() * 1e6)}')
+change(9, True)
 present(f'window 7 1 {os.getpid()}')
+change(7, False)
 time.sleep(0.2)
-present(f'content 7 {int(time.monotonic() * 1e6)}')
+change(7, True)
+change(7, True)
 for frame in range(1, 30):
     print(f'PERF update {frame}', flush=True)
     time.sleep(0.01)
 time.sleep(10)
 """
 
-    def test_the_first_frame_is_the_apps_first_present_that_shows_content_not_its_log_line(self):
+    def test_the_first_frame_is_the_apps_first_change_that_shows_content_not_its_log_line(self):
         class StubCreated:
             at = None
 

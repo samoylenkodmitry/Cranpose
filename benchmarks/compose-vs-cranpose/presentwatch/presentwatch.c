@@ -1,31 +1,35 @@
-// presentwatch: prints, for each window created after it starts, the first
-// present the X server completed on it that shows more than one color, so
-// linux.py reads an app's first frame from the server itself. MangoHud's log
-// starts too late for that (0.2 to 1.1 s after a launch).
+// presentwatch: prints when the X server changes the picture of each window
+// created after it starts, and the first change that shows more than one
+// color, so linux.py reads an app's first frame from the server itself.
+// MangoHud's log starts too late for that (0.2 to 1.1 s after a launch), and
+// the Damage extension reports a window's changes whatever draws them: a
+// Vulkan or GL present, or a picture a program put on the CPU.
 //
 // Lines on standard output, times in microseconds of CLOCK_MONOTONIC (the
-// clock of Python's time.monotonic on Linux):
+// clock of Python's time.monotonic on Linux), from the X server's own
+// millisecond time of each change:
 //   ready NOW                 selected on the root window
 //   window WINDOW PARENT PID  a window and the process of its client
-//   content WINDOW UST        the server's time of the window's first present
-//                             that shows more than one color
+//   change WINDOW TIME        the window's picture changed
+//   content WINDOW TIME       the first change of the window that shows more
+//                             than one color
 //
 // A window shows one color, its background or a cleared image, until the
 // app's first frame reaches it: Cranpose presents a cleared image as soon as
-// its window has a surface. So after each present of a window that showed no
+// its window has a surface. So after each change of a window that showed no
 // more than that yet, the window's picture is read: a channel that differs by
 // more than 8 from the first pixel's, two pixels in from the edges, is the
-// first frame. The picture holds the last present completed before the
-// server read it, so when a later present of the window came in before the
-// picture did, the first frame is that later one.
+// first frame. The picture holds the last change the server made before it
+// read it, so when a later change of the window came in before the picture
+// did, the first frame is that later one.
 //
-// Build: cc -O2 -o presentwatch presentwatch.c $(pkg-config --cflags --libs xcb xcb-present xcb-res)
+// Build: cc -O2 -o presentwatch presentwatch.c $(pkg-config --cflags --libs xcb xcb-damage xcb-res)
 
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
-#include <xcb/present.h>
+#include <xcb/damage.h>
 #include <xcb/res.h>
 #include <xcb/xcb.h>
 
@@ -37,17 +41,26 @@ static uint64_t now_us(void) {
     return (uint64_t)now.tv_sec * 1000000u + (uint64_t)now.tv_nsec / 1000u;
 }
 
-// The windows selected on, each with whether it showed more than one color:
-// a window found twice (its creation event and its parent's tree) is
-// selected once, so each present prints once.
+// The X server's millisecond time, which Xorg reads from CLOCK_MONOTONIC and
+// wraps at 32 bits, in microseconds of that clock.
+static uint64_t server_us(xcb_timestamp_t time) {
+    uint64_t now_ms = now_us() / 1000u;
+    uint32_t behind = (uint32_t)now_ms - time;
+    return (now_ms - behind) * 1000u;
+}
+
+// The windows selected on, each with its damage object and whether it showed
+// more than one color: a window found twice (its creation event and its
+// parent's tree) is selected once, so each change prints once.
 struct watched {
     xcb_window_t window;
+    xcb_damage_damage_t damage;
     int shown;
 };
 static struct watched *watched;
 static size_t watched_len, watched_cap;
 
-static struct watched *find(xcb_window_t window) {
+static struct watched *find_window(xcb_window_t window) {
     for (size_t i = 0; i < watched_len; i++) {
         if (watched[i].window == window) {
             return &watched[i];
@@ -56,7 +69,7 @@ static struct watched *find(xcb_window_t window) {
     return NULL;
 }
 
-static void add(xcb_window_t window) {
+static struct watched *add(xcb_window_t window, xcb_damage_damage_t damage) {
     if (watched_len == watched_cap) {
         watched_cap = watched_cap ? watched_cap * 2 : 256;
         watched = realloc(watched, watched_cap * sizeof *watched);
@@ -65,7 +78,8 @@ static void add(xcb_window_t window) {
             exit(1);
         }
     }
-    watched[watched_len++] = (struct watched){.window = window, .shown = 0};
+    watched[watched_len] = (struct watched){.window = window, .damage = damage, .shown = 0};
+    return &watched[watched_len++];
 }
 
 static uint32_t client_pid(xcb_connection_t *connection, xcb_window_t window) {
@@ -87,17 +101,17 @@ static uint32_t client_pid(xcb_connection_t *connection, xcb_window_t window) {
     return pid;
 }
 
-// Selects a window's presents and the creation of its children, then takes
+// Selects a window's changes and the creation of its children, then takes
 // the children made before that selection from its tree.
 static void watch(xcb_connection_t *connection, xcb_window_t window, xcb_window_t parent) {
-    if (find(window)) {
+    if (find_window(window)) {
         return;
     }
-    add(window);
+    xcb_damage_damage_t damage = xcb_generate_id(connection);
+    add(window, damage);
     uint32_t mask = XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY;
     xcb_change_window_attributes(connection, window, XCB_CW_EVENT_MASK, &mask);
-    xcb_present_select_input(connection, xcb_generate_id(connection), window,
-                             XCB_PRESENT_EVENT_MASK_COMPLETE_NOTIFY);
+    xcb_damage_create(connection, damage, window, XCB_DAMAGE_REPORT_LEVEL_NON_EMPTY);
     printf("window %u %u %u\n", window, parent, client_pid(connection, window));
     xcb_query_tree_reply_t *tree = xcb_query_tree_reply(connection, xcb_query_tree(connection, window), NULL);
     if (!tree) {
@@ -153,17 +167,10 @@ static int shows_content(xcb_connection_t *connection, xcb_window_t window) {
     return content;
 }
 
-static uint8_t present_opcode;
+static uint8_t damage_notify;
 
-static xcb_present_complete_notify_event_t *as_present(xcb_generic_event_t *event) {
-    if ((event->response_type & 0x7f) != XCB_GE_GENERIC) {
-        return NULL;
-    }
-    xcb_ge_generic_event_t *generic = (xcb_ge_generic_event_t *)event;
-    if (generic->extension != present_opcode || generic->event_type != XCB_PRESENT_COMPLETE_NOTIFY) {
-        return NULL;
-    }
-    return (xcb_present_complete_notify_event_t *)event;
+static xcb_damage_notify_event_t *as_change(xcb_generic_event_t *event) {
+    return (event->response_type & 0x7f) == damage_notify ? (xcb_damage_notify_event_t *)event : NULL;
 }
 
 // Events read while waiting for a picture, handled after it in their order.
@@ -178,25 +185,24 @@ static xcb_generic_event_t *next_event(xcb_connection_t *connection) {
     return xcb_wait_for_event(connection);
 }
 
-static void probe(xcb_connection_t *connection, struct watched *window, uint64_t ust) {
+static void probe(xcb_connection_t *connection, struct watched *window, xcb_timestamp_t time) {
     if (!shows_content(connection, window->window)) {
         return;
     }
     window->shown = 1;
-    // A later present of the window that came in before the picture may be
-    // the one it holds.
+    // A later change of the window that came in before the picture may be the
+    // one it holds.
     xcb_generic_event_t *event;
     while (held_len < HELD_EVENTS && (event = xcb_poll_for_queued_event(connection))) {
         held[held_len++] = event;
     }
     for (size_t i = held_next; i < held_len; i++) {
-        xcb_present_complete_notify_event_t *later = as_present(held[i]);
-        if (later && later->window == window->window && later->kind == XCB_PRESENT_COMPLETE_KIND_PIXMAP &&
-            later->mode != XCB_PRESENT_COMPLETE_MODE_SKIP) {
-            ust = later->ust;
+        xcb_damage_notify_event_t *later = as_change(held[i]);
+        if (later && later->drawable == window->window) {
+            time = later->timestamp;
         }
     }
-    printf("content %u %llu\n", window->window, (unsigned long long)ust);
+    printf("content %u %llu\n", window->window, (unsigned long long)server_us(time));
 }
 
 int main(void) {
@@ -206,14 +212,14 @@ int main(void) {
         fprintf(stderr, "presentwatch: no X display\n");
         return 1;
     }
-    const xcb_query_extension_reply_t *present = xcb_get_extension_data(connection, &xcb_present_id);
+    const xcb_query_extension_reply_t *damage = xcb_get_extension_data(connection, &xcb_damage_id);
     const xcb_query_extension_reply_t *res = xcb_get_extension_data(connection, &xcb_res_id);
-    if (!present || !present->present || !res || !res->present) {
-        fprintf(stderr, "presentwatch: the X server lacks Present or X-Resource\n");
+    if (!damage || !damage->present || !res || !res->present) {
+        fprintf(stderr, "presentwatch: the X server lacks DAMAGE or X-Resource\n");
         return 1;
     }
-    present_opcode = present->major_opcode;
-    free(xcb_present_query_version_reply(connection, xcb_present_query_version(connection, 1, 2), NULL));
+    damage_notify = damage->first_event + XCB_DAMAGE_NOTIFY;
+    free(xcb_damage_query_version_reply(connection, xcb_damage_query_version(connection, 1, 1), NULL));
     free(xcb_res_query_version_reply(connection, xcb_res_query_version(connection, 1, 2), NULL));
     xcb_window_t root = xcb_setup_roots_iterator(xcb_get_setup(connection)).data->root;
     uint32_t mask = XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY;
@@ -226,15 +232,19 @@ int main(void) {
     printf("ready %llu\n", (unsigned long long)now_us());
     xcb_generic_event_t *event;
     while ((event = next_event(connection))) {
-        xcb_present_complete_notify_event_t *done = as_present(event);
+        xcb_damage_notify_event_t *changed = as_change(event);
         if ((event->response_type & 0x7f) == XCB_CREATE_NOTIFY) {
             xcb_create_notify_event_t *created = (xcb_create_notify_event_t *)event;
             watch(connection, created->window, created->parent);
-        } else if (done) {
-            struct watched *window = find(done->window);
-            if (window && !window->shown && done->kind == XCB_PRESENT_COMPLETE_KIND_PIXMAP &&
-                done->mode != XCB_PRESENT_COMPLETE_MODE_SKIP) {
-                probe(connection, window, done->ust);
+        } else if (changed) {
+            struct watched *window = find_window(changed->drawable);
+            if (window) {
+                // The next change reports again once this one is taken.
+                xcb_damage_subtract(connection, window->damage, XCB_NONE, XCB_NONE);
+                printf("change %u %llu\n", window->window, (unsigned long long)server_us(changed->timestamp));
+                if (!window->shown) {
+                    probe(connection, window, changed->timestamp);
+                }
             }
         }
         free(event);
