@@ -80,13 +80,14 @@ readonly LAYOUTS=(
     "movable-unordered movable_content movable_content::steady_frames --steady-ledger --case=movable_unordered_dispose"
     "subcompose-modifiers subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_modifiers"
     "subcompose-lazy-rows subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=lazy_rows_bounded"
+    "subcompose-wear-scaling-scroll subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=wear_scaling_list_scroll"
     "layout-modifier-chain subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=layout_modifier_chain"
 )
 # The layout whose start gets a row of its own, a layout node.
 readonly START_ROW=wall-t20
 # The layouts whose counted frames an A/B also runs under callgrind, beside
 # the start of START_ROW and the dashboard.
-readonly INSTRUCTION_ROWS=" gauntlet-t12 patchwork-t17 feed charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows layout-modifier-chain "
+readonly INSTRUCTION_ROWS=" gauntlet-t12 patchwork-t17 feed charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain "
 # The layouts whose scene changes in the counted window: nodes come and go,
 # texts change and caches fill. The blocks that their window leaves live
 # follow the scene's phase (from -101 to +2 a frame on the gauntlet t16 at

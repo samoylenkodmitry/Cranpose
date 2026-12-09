@@ -408,10 +408,8 @@ impl LayoutBuilderState {
     ) -> Result<AlignmentLines, NodeError> {
         if placements.is_empty() {
             if let Some(measured_children) = composed_children {
-                let mut measured = measured_children.borrow_mut();
-                if measured.has_entries() {
-                    measured.finish();
-                }
+                // No child was placed in this pass; every recorded slot stays unplaced.
+                measured_children.borrow_mut().clear_last_measured();
             }
             return Ok(AlignmentLines::default());
         }
