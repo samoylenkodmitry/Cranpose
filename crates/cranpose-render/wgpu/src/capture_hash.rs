@@ -1,7 +1,9 @@
 use std::hash::{Hash, Hasher};
 
 use cranpose_render_common::geometry::blur_reach;
-use cranpose_ui_graphics::{FRAGMENT_KIND_ARC, FxHasher, Point, RecordLane, Rect, RenderHash};
+use cranpose_ui_graphics::{
+    FRAGMENT_KIND_ARC, FxHasher, Point, RecordLane, RecordSegment, Rect, RenderHash,
+};
 
 use crate::{
     draw_pass::{ResolvedComposite, ResolvedCompositeKind, SourceContent},
@@ -347,12 +349,55 @@ fn hash_rrect_shadow<H: Hasher>(
     );
 }
 
+#[derive(Clone, Copy)]
+enum UnanchoredShapeHash {
+    ExactPlacement,
+    RelativeSolidEdges,
+}
+
+#[derive(Clone, Copy)]
+enum PlacementHash {
+    Anchored,
+    Unanchored(UnanchoredShapeHash),
+}
+
+impl PlacementHash {
+    fn uses_exact_placement(self, segment: &RecordSegment) -> bool {
+        if segment.kinds & ((1u8 << FRAGMENT_KIND_ARC) | LINE_KINDS) != 0 {
+            return true;
+        }
+        match self {
+            Self::Anchored => false,
+            Self::Unanchored(UnanchoredShapeHash::ExactPlacement) => true,
+            Self::Unanchored(UnanchoredShapeHash::RelativeSolidEdges) => {
+                segment.gradient || segment.vertex_gradient
+            }
+        }
+    }
+}
+
 // Hashes what `shadow` casts, its shapes, cutouts and texts, by everything
 // their pixels depend on, their geometry taken from the window's origin.
 pub(crate) fn hash_shadow_casters<H: Hasher>(
     shadow: &ShadowDraw,
     window: CaptureWindow,
     scale: f32,
+    state: &mut H,
+) {
+    hash_shadow_casters_with_mode(
+        shadow,
+        window,
+        scale,
+        UnanchoredShapeHash::RelativeSolidEdges,
+        state,
+    );
+}
+
+fn hash_shadow_casters_with_mode<H: Hasher>(
+    shadow: &ShadowDraw,
+    window: CaptureWindow,
+    scale: f32,
+    unanchored: UnanchoredShapeHash,
     state: &mut H,
 ) {
     for run in shadow.shapes.iter().chain(&shadow.post_blur_cutouts) {
@@ -363,7 +408,7 @@ pub(crate) fn hash_shadow_casters<H: Hasher>(
                 || x + width < window.x + window.width
                 || y + height < window.y + window.height
         });
-        hash_run_item_with_clip(run, clip, window.x, window.y, scale, state);
+        hash_run_item_with_mode(run, clip, (window.x, window.y), scale, unanchored, state);
     }
     for text in &shadow.texts {
         hash_text(text, window, scale, state);
@@ -375,7 +420,13 @@ fn hash_shadow<H: Hasher>(shadow: &ShadowDraw, window: CaptureWindow, scale: f32
         .shapes
         .as_ref()
         .and_then(|run| run.placement.snap_anchor);
-    hash_shadow_casters(shadow, window, scale, state);
+    hash_shadow_casters_with_mode(
+        shadow,
+        window,
+        scale,
+        UnanchoredShapeHash::ExactPlacement,
+        state,
+    );
     hash_f32_for_cache(shadow.blur_radius, state);
     hash_optional_tuple(
         shadow_draw_bounds(shadow)
@@ -620,6 +671,24 @@ pub(crate) fn hash_run_item_with_clip<H: Hasher>(
     root_scale: f32,
     state: &mut H,
 ) {
+    hash_run_item_with_mode(
+        run,
+        clip,
+        (origin_x, origin_y),
+        root_scale,
+        UnanchoredShapeHash::ExactPlacement,
+        state,
+    );
+}
+
+fn hash_run_item_with_mode<H: Hasher>(
+    run: &RunDraw,
+    clip: Option<Rect>,
+    (origin_x, origin_y): (f32, f32),
+    root_scale: f32,
+    unanchored: UnanchoredShapeHash,
+    state: &mut H,
+) {
     let tables = run.tables();
     match run.print {
         Some(print) => print.hash(state),
@@ -631,13 +700,17 @@ pub(crate) fn hash_run_item_with_clip<H: Hasher>(
         .map_or_default(|anchor| snap_delta_for_anchor(anchor, root_scale));
     let offset = Point::new(placement.offset.x + snap.x, placement.offset.y + snap.y);
     let canonicalize = placement.snap_anchor.is_some();
+    let mode = if canonicalize {
+        PlacementHash::Anchored
+    } else {
+        PlacementHash::Unanchored(unanchored)
+    };
     canonicalize.hash(state);
     for segment in &tables.segments[run.segments.start as usize..run.segments.end as usize] {
         if segment.lane != RecordLane::Shapes {
             continue;
         }
-        let exact_placement = segment.kinds & ((1u8 << FRAGMENT_KIND_ARC) | LINE_KINDS) != 0
-            || (!canonicalize && (segment.gradient || segment.vertex_gradient));
+        let exact_placement = mode.uses_exact_placement(segment);
         exact_placement.hash(state);
         if exact_placement {
             for value in [offset.x, offset.y, origin_x, origin_y, root_scale] {

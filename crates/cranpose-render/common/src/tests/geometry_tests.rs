@@ -134,3 +134,55 @@ fn expand_blurred_rect_applies_margin_and_clip() {
         })
     );
 }
+
+#[test]
+fn align_capture_to_blur_grid_expands_outward_to_coarse_block() {
+    use cranpose_ui_graphics::{RenderEffect, RuntimeShader, SubstrateSpec, TileMode};
+
+    let rect = Rect {
+        x: 13.0,
+        y: 19.0,
+        width: 101.0,
+        height: 82.0,
+    };
+    let fine = RenderEffect::Blur {
+        radius_x: 4.0,
+        radius_y: 4.0,
+        edge_treatment: TileMode::Clamp,
+    };
+    assert_eq!(
+        align_capture_to_blur_grid(&fine, rect),
+        rect,
+        "unit-block blur should leave capture rectangle unchanged"
+    );
+
+    let coarse = RenderEffect::Blur {
+        radius_x: 30.0,
+        radius_y: 30.0,
+        edge_treatment: TileMode::Clamp,
+    };
+    assert_eq!(
+        align_capture_to_blur_grid(&coarse, rect),
+        Rect {
+            x: 12.0,
+            y: 16.0,
+            width: 104.0,
+            height: 88.0,
+        },
+        "4-pixel blur block should align all four capture edges outward"
+    );
+
+    let mut shader = RuntimeShader::new("");
+    shader.set_substrates(&[SubstrateSpec::Blur { radius_px: 12.0 }]);
+    let substrate_effect = RenderEffect::runtime_shader(shader);
+    assert_eq!(
+        align_capture_to_blur_grid(&substrate_effect, rect),
+        Rect {
+            x: 12.0,
+            y: 16.0,
+            width: 104.0,
+            height: 88.0,
+        },
+        "4-pixel substrate blur should share the same outward grid alignment"
+    );
+}

@@ -146,6 +146,7 @@ ignores:
   - crates/cranpose/src/ios/back_gesture.rs
   - crates/cranpose/src/ios/background.rs
   - crates/cranpose/src/ios/clipboard.rs
+  - crates/cranpose/src/ios/display_link.rs
   - crates/cranpose/src/ios/downloads.rs
   - crates/cranpose/src/ios/file_picker.rs
   - crates/cranpose/src/ios/host.rs

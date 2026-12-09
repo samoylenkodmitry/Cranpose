@@ -25,6 +25,8 @@ pub(crate) mod clipboard;
 #[cfg(feature = "renderer-wgpu")]
 pub(crate) mod device_info;
 #[cfg(feature = "renderer-wgpu")]
+pub(crate) mod display_link;
+#[cfg(feature = "renderer-wgpu")]
 pub(crate) mod downloads;
 #[cfg(feature = "renderer-wgpu")]
 pub(crate) mod event_loop;
