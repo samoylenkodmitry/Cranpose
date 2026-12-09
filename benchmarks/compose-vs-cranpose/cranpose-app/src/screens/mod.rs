@@ -9,6 +9,7 @@ pub mod heavy;
 pub mod layers;
 pub mod particles;
 pub mod patchwork;
+pub mod shadows;
 pub mod ticker;
 pub mod wall;
 pub mod workspace;

@@ -64,6 +64,15 @@ enum Scene {
     FadedLayer,
     UnderBlur,
     UnderBlurUnderBlur,
+    // Two translucent layers side by side below the glass, each holding two
+    // translucent layers of its own, the second of the first changing colour
+    // a step, with a blur pane over the glass at odd steps: the culled walk
+    // of a frame that shows the pane meets its backdrop and walks again
+    // whole, over the layers of every depth the first walk wrote.
+    NestedSiblings,
+    // The fills of `NestedSiblings` drawn flat, each at the alpha of both
+    // its layers, with the same pane.
+    FlatSiblings,
     UnderLiquidGlass,
     BlurredContent,
     Shadow,
@@ -498,6 +507,8 @@ fn changing_box(scene: Scene, step: MutableState<u32>) -> Option<Modifier> {
         | Scene::WallCursor
         | Scene::ThinRowPair
         | Scene::SlowShaderAndSpot
+        | Scene::NestedSiblings
+        | Scene::FlatSiblings
         | Scene::StatusOverParagraph => return None,
     })
 }
@@ -619,7 +630,9 @@ fn Changing(scene: Scene, step: MutableState<u32>) {
         Scene::TurnedSurface
         | Scene::ShrunkParent
         | Scene::LazyLabel
-        | Scene::StatusOverParagraph => TreeScene(scene, step),
+        | Scene::StatusOverParagraph
+        | Scene::NestedSiblings
+        | Scene::FlatSiblings => TreeScene(scene, step),
         Scene::Picture => {
             let picture = PICTURES.with(|pictures| pictures[(step.get() % 2) as usize].clone());
             Image(
@@ -648,6 +661,86 @@ fn Changing(scene: Scene, step: MutableState<u32>) {
                 });
             }
         }
+    }
+}
+
+// Where `Scene::NestedSiblings` draws its layers, below the glass.
+const SIBLINGS: [f32; 4] = [96.0, 210.0, 76.0, 24.0];
+// The alpha of the two layers that hold each fill of the siblings, outer
+// then inner.
+const SIBLING_ALPHAS: [f32; 2] = [0.8, 0.9];
+
+// The fill of the `child` of the `sibling` at `step`.
+fn sibling_fill(sibling: usize, child: usize, step: u32) -> Color {
+    match (sibling, child) {
+        (0, 0) => Color(0.9, 0.1, 0.1, 1.0),
+        (0, _) => shade(step),
+        (_, 0) => Color(0.1, 0.2, 0.9, 1.0),
+        _ => Color(0.9, 0.8, 0.1, 1.0),
+    }
+}
+
+// `modifier` under a layer of `alpha`, or as it is without one.
+fn translucent(modifier: Modifier, alpha: Option<f32>) -> Modifier {
+    match alpha {
+        Some(alpha) => modifier.graphics_layer(move || GraphicsLayer {
+            alpha,
+            ..Default::default()
+        }),
+        None => modifier,
+    }
+}
+
+// The fills of `Scene::NestedSiblings`: in two translucent layers side by
+// side, each holding two translucent layers, each of those holding a fill,
+// which keeps it a layer, when `nested`; else flat at the alpha of both. A
+// first child's fill covers the top half of its layer, a second child's the
+// bottom half: a fill drawn in another child's layer shows in its empty
+// half. The blur pane over the glass shows at odd steps.
+#[composable]
+fn Siblings(nested: bool, step: MutableState<u32>) {
+    let [x, y, _, height] = SIBLINGS;
+    let [outer, inner] = SIBLING_ALPHAS.map(|alpha| nested.then_some(alpha));
+    for sibling in 0..2 {
+        let left = x + sibling as f32 * 40.0;
+        Box(
+            translucent(rect_modifier([left, y, 36.0, height]), outer),
+            BoxSpec::default(),
+            move || {
+                for child in 0..2 {
+                    let fill = sibling_fill(sibling, child, step.get());
+                    let fill = if nested {
+                        fill
+                    } else {
+                        Color(
+                            fill.0,
+                            fill.1,
+                            fill.2,
+                            SIBLING_ALPHAS[0] * SIBLING_ALPHAS[1],
+                        )
+                    };
+                    Box(
+                        translucent(
+                            rect_modifier([child as f32 * 18.0, 0.0, 16.0, height]),
+                            inner,
+                        ),
+                        BoxSpec::default(),
+                        move || {
+                            let half = height / 2.0;
+                            Box(
+                                rect_modifier([0.0, child as f32 * half, 16.0, half])
+                                    .background(fill),
+                                BoxSpec::default(),
+                                || {},
+                            );
+                        },
+                    );
+                }
+            },
+        );
+    }
+    if step.get() % 2 == 1 {
+        Box(blur_pane(GLASS), BoxSpec::default(), || {});
     }
 }
 
@@ -809,6 +902,9 @@ fn TreeScene(scene: Scene, step: MutableState<u32>) {
         Scene::ShrunkParent => ShrinkingParent(step),
         Scene::LazyLabel => LazyLabels(step),
         Scene::StatusOverParagraph => StatusOverParagraph(step),
+        Scene::NestedSiblings | Scene::FlatSiblings => {
+            Siblings(scene == Scene::NestedSiblings, step);
+        }
         _ => TurningSurface(step),
     }
 }
@@ -1307,6 +1403,10 @@ impl Scene {
     fn reach(self) -> [f32; 4] {
         match self {
             Self::UnderBlur | Self::UnderLiquidGlass => around(GLASS, 32.0),
+            Self::NestedSiblings | Self::FlatSiblings => {
+                let bottom = SIBLINGS[1] + SIBLINGS[3];
+                around([GLASS[0], GLASS[1], GLASS[2], bottom - GLASS[1]], 32.0)
+            }
             Self::UnderBlurUnderBlur => {
                 let right = (UPPER_GLASS[0] + UPPER_GLASS[2]).max(GLASS[0] + GLASS[2]);
                 let bottom = (UPPER_GLASS[1] + UPPER_GLASS[3]).max(GLASS[1] + GLASS[3]);
@@ -1663,6 +1763,17 @@ fn a_specialization_landing_over_universal_draws_draws_nothing_again() {
     support::assert_same_bytes("the change", WIDTH, &changed.kept, &changed.direct);
 }
 
+// The step of each frame a check of `keeper` draws: still frames until a
+// swapchain's frame compares with the one before, or until images that come
+// cleared take frames from the copy, then each step that changes the page.
+fn steps(keeper: Keeper) -> impl Iterator<Item = u32> {
+    let still = match keeper {
+        Keeper::Cleared => CLEARED_START_FRAMES as usize + 1,
+        _ => SWAPCHAIN_IMAGES + START_FRAMES as usize + 1,
+    };
+    std::iter::repeat_n(0, still).chain(1..=STEPS)
+}
+
 /// Draws each frame of `scene` twice: over the frame `keeper` holds, which
 /// draws its damage, and straight into an image that takes the whole frame.
 /// The first must equal the second byte for byte, and what the second
@@ -1676,13 +1787,7 @@ fn assert_damage_holds_the_changes_at(scene: Scene, scale: f32, keeper: Keeper) 
     let whole = u64::from(WIDTH * HEIGHT);
     let mut before: Option<Vec<u8>> = None;
     let (mut partial_frames, mut still_compared) = (0, 0);
-    // Still frames until a swapchain's frame compares with the one before,
-    // or until images that come cleared take frames from the copy.
-    let still = match keeper {
-        Keeper::Cleared => CLEARED_START_FRAMES as usize + 1,
-        _ => SWAPCHAIN_IMAGES + START_FRAMES as usize + 1,
-    };
-    for step in std::iter::repeat_n(0, still).chain(1..=STEPS) {
+    for step in steps(keeper) {
         let frame = harness.frame(step);
         let damage = frame.stats.damage;
         let repainted = frame.stats.repainted_pixels;
@@ -1861,6 +1966,67 @@ fn a_translucent_layer_changing_content() {
 #[test]
 fn a_shape_changing_under_a_blur_pane() {
     assert_damage_holds_the_changes(Scene::UnderBlur);
+}
+
+#[test]
+fn nested_sibling_layers_changing_beside_a_blur_pane_that_comes_and_goes() {
+    assert_damage_holds_the_changes(Scene::NestedSiblings);
+}
+
+// The middle of each half of each child layer of `Scene::NestedSiblings`,
+// as the offset of its pixel in a frame at `scale`.
+fn sibling_middles(scale: f32) -> impl Iterator<Item = usize> {
+    let [x, y, _, height] = SIBLINGS;
+    (0..8).map(move |index| {
+        let left = x + (index / 4) as f32 * 40.0 + (index / 2 % 2) as f32 * 18.0;
+        let top = y + (index % 2) as f32 * height / 2.0;
+        let (column, row) = ((left + 8.0) * scale, (top + height / 4.0) * scale);
+        (row as usize * WIDTH as usize + column as usize) * 4
+    })
+}
+
+// The pixel at the middle of each half of each child layer in each frame
+// `keeper` keeps of `scene` at `scale`; `None` without a renderer.
+fn sibling_pixels(scene: Scene, scale: f32, keeper: Keeper) -> Option<Vec<[u8; 4]>> {
+    let (_lock, renderer) = renderer()?;
+    let mut harness = Harness::new(renderer, scene, scale, keeper);
+    let mut pixels = Vec::new();
+    for step in steps(keeper) {
+        let frame = harness.frame(step);
+        pixels.extend(
+            sibling_middles(scale)
+                .map(|at| <[u8; 4]>::try_from(&frame.kept[at..at + 4]).expect("a pixel")),
+        );
+    }
+    Some(pixels)
+}
+
+// Each child layer of the nested translucent siblings, in the frames whose
+// culled walk is taken again whole and in the frames between them, draws
+// what its fill drawn flat at the alpha of both its layers draws, and
+// nothing in the half its fill leaves empty.
+#[test]
+fn nested_sibling_layers_draw_each_its_own_fill_through_walks_taken_again() {
+    for scale in SCALES {
+        for keeper in KEEPERS {
+            let (Some(nested), Some(flat)) = (
+                sibling_pixels(Scene::NestedSiblings, scale, keeper),
+                sibling_pixels(Scene::FlatSiblings, scale, keeper),
+            ) else {
+                return;
+            };
+            for (index, (nested, flat)) in nested.iter().zip(&flat).enumerate() {
+                assert!(
+                    nested.iter().zip(flat).all(|(a, b)| a.abs_diff(*b) <= 3),
+                    "{keeper:?} at {scale}, frame {}, half {} of child {}: the layers draw \
+                     {nested:?}, the flat fill {flat:?}",
+                    index / 8,
+                    index % 2,
+                    index % 8 / 2
+                );
+            }
+        }
+    }
 }
 
 #[test]

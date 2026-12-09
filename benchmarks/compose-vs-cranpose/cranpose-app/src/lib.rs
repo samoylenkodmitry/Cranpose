@@ -28,6 +28,7 @@ pub enum Scenario {
     Ticker,
     Particles,
     Layers,
+    Shadows,
     Grid,
     GridLayer,
     Deep,
@@ -46,6 +47,7 @@ impl Scenario {
             "ticker" => Self::Ticker,
             "particles" => Self::Particles,
             "layers" => Self::Layers,
+            "shadows" => Self::Shadows,
             "grid" => Self::Grid,
             "grid_layer" => Self::GridLayer,
             "deep" => Self::Deep,
@@ -64,6 +66,7 @@ impl Scenario {
             Self::Ticker => "Cranpose · ticker",
             Self::Particles => "Cranpose · particles",
             Self::Layers => "Cranpose · layers",
+            Self::Shadows => "Cranpose · shadows",
             Self::Grid => "Cranpose · grid",
             Self::GridLayer => "Cranpose · grid + layers",
             Self::Deep => "Cranpose · deep",
@@ -269,6 +272,9 @@ pub fn PerfCompareApp() {
                     launch.tile_columns,
                     launch.tile_rows,
                 ),
+                Scenario::Shadows => {
+                    screens::shadows::ShadowsScreen(launch.tile_columns, launch.tile_rows);
+                }
                 Scenario::Grid | Scenario::GridLayer => screens::heavy::GridScreen(
                     launch.scenario == Scenario::GridLayer,
                     launch.rows,

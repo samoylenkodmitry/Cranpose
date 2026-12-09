@@ -74,6 +74,9 @@
 # the fork's command buffer submission (forks/README.md) on mains ff7c05056
 # and 1e68915ef: the higher of the two runs; spreads as before. The dashboard
 # realloc row moves to the low end of the range above, 0.30.
+# The shadows-present rows come from three runs of that row at the head of
+# the #2914 review fixes on main 52171fa26. Their spreads follow the GPU's
+# completion of earlier frames.
 # row             metric                    budget     spread   (3 runs)
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
@@ -132,6 +135,11 @@ layers           realloc                      0.27       0.00
 layers           live                         0.00       0.00
 layers           copied                      48765        216
 layers           realloc_bytes                1223          0
+shadows-present  malloc                    2171.43      12.43
+shadows-present  realloc                     88.23       1.10
+shadows-present  live                        42.97      42.97
+shadows-present  copied                    1606309        105
+shadows-present  realloc_bytes               93224          0
 grid             malloc                       4.05       0.00
 grid             realloc                      0.30       0.00
 grid             live                         0.00       0.00

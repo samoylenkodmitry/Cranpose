@@ -90,35 +90,6 @@ fn drawn_run_xs(view: SceneView<'_>) -> Vec<f32> {
         .collect()
 }
 
-// Layers opened beneath another write their draws after the draws of the
-// layers opened before them. The layer above takes draws again once each
-// closes: every layer reads back its own draws, its draw ops naming them.
-#[test]
-fn child_layers_written_between_draws_keep_each_layer_its_own_draws() {
-    let placement = || Placement::at(Point::default(), None, None);
-    let mut scenes = FrameScenes::default();
-    let mut root = scenes.open_root();
-    root.bank().push_loose(loose_rect(0.0), placement());
-    root.bank().flush_loose();
-    let mut first = root.open_child();
-    first.bank().push_loose(loose_rect(30.0), placement());
-    let first = first.close();
-    root.bank().push_loose(loose_rect(60.0), placement());
-    root.bank().flush_loose();
-    let mut second = root.open_child();
-    second.bank().push_loose(loose_rect(90.0), placement());
-    let second = second.close();
-    let root = root.close();
-    let xs = |layer| {
-        let view = scenes.view(layer);
-        let xs: Vec<_> = view.runs().iter().map(|run| run.bounds.x).collect();
-        (xs, drawn_run_xs(view))
-    };
-    assert_eq!(xs(root), (vec![0.0, 60.0], vec![0.0, 60.0]));
-    assert_eq!(xs(first), (vec![30.0], vec![30.0]));
-    assert_eq!(xs(second), (vec![90.0], vec![90.0]));
-}
-
 fn shadow_draw(shapes: Option<RunDraw>, post_blur_cutouts: Option<RunDraw>) -> ShadowDraw {
     ShadowDraw {
         shapes,

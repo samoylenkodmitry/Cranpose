@@ -55,8 +55,9 @@ struct OwnedSurface {
 // frame drew once the text draws a new one: an edited or animated text
 // keeps one surface, not one for each frame it changed in.
 pub(super) struct ShadowSurfaces {
-    // The scene a shadow source draws through, written again for each.
-    pub(super) scenes: FrameScenes,
+    // The scene a shadow source draws through, written again for each; out
+    // while a pass draws it, none before the first shadow.
+    pub(super) scenes: Option<FrameScenes>,
     cache: BoundedLruCache<ShadowSurfaceCacheKey, CachedShadowSurface>,
     // The surface each text drew last, for the texts the last frame drew.
     owners: BoundedLruCache<NodeId, OwnedSurface>,
@@ -69,7 +70,7 @@ pub(super) struct ShadowSurfaces {
 impl ShadowSurfaces {
     pub(super) fn new() -> Self {
         Self {
-            scenes: FrameScenes::default(),
+            scenes: None,
             cache: BoundedLruCache::with_capacity_at_least_one(MAX_SHADOW_SURFACE_CACHE_ITEMS),
             owners: BoundedLruCache::with_capacity_at_least_one(MAX_SHADOW_SURFACE_CACHE_ITEMS),
             bytes: 0,
@@ -88,6 +89,7 @@ impl ShadowSurfaces {
     }
 
     pub(super) fn clear(&mut self) {
+        self.scenes = None;
         self.cache.clear();
         self.owners.clear();
         self.bytes = 0;

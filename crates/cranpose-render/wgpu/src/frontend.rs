@@ -2,6 +2,7 @@
 use std::cell::Cell;
 use std::{rc::Weak, sync::Arc};
 
+use cranpose_core::collections::growth_slack::GrowthSlack;
 #[cfg(feature = "layer-tree")]
 use cranpose_render_common::graph::{LayerNode, RenderNode};
 use cranpose_render_common::{
@@ -611,12 +612,15 @@ impl RendererFrontend {
         true
     }
 
-    // Gives back at rest the room the kept scenes took, and the overlays'
-    // records past what they hold.
+    // Gives back at rest the room the kept scenes took, the room of the
+    // records the last walk showed, which the next walk lends again cleared,
+    // and the overlays' records past what they hold.
     pub(crate) fn trim(&mut self) {
         for scenes in &mut self.spare_scenes {
             scenes.trim();
         }
+        self.root_shown.clear();
+        self.root_shown.trim_growth_slack();
         self.dev_overlay.trim();
     }
 
@@ -777,6 +781,12 @@ impl RendererFrontend {
     pub(crate) fn fill_cpu_allocation_stats(&self, stats: &mut crate::DebugCpuAllocationStats) {
         stats.scene_graph_node_count = self.scene.store().node_count();
         stats.scene_graph_heap_bytes = self.scene.store().heap_bytes();
+        stats.frame_scenes_bytes = self
+            .spare_scenes
+            .iter()
+            .map(FrameScenes::heap_bytes)
+            .sum::<usize>()
+            + self.root_shown.capacity() * size_of::<ShownRecord>();
         stats.scene_hits = self.scene.hit_storage();
         stats.producer_damage_allocations = self.damage_pool.allocations();
         stats.retained_metadata_bytes = self.target.retained_metadata_bytes()

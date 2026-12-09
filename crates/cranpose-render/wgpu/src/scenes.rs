@@ -3,6 +3,7 @@
 
 mod draw_marks;
 mod frame_scenes;
+mod room_retention;
 mod scene_bank;
 mod scene_view;
 mod scene_writer;

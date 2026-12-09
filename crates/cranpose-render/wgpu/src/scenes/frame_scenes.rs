@@ -1,8 +1,11 @@
 // The scenes of one frame: its layers, each a part of the bank of its
 // nesting depth.
 
+use cranpose_core::collections::growth_slack::GrowthSlack;
+
 use super::{
     SceneView, SceneWriter,
+    room_retention::{RoomRetention, room},
     scene_bank::{LayerNode, ListMarks, SceneBank},
 };
 use crate::collect::ShownRecord;
@@ -29,6 +32,8 @@ impl LayerIndex {
 #[derive(Default)]
 pub(crate) struct FrameScenes {
     layers: Vec<LayerNode>,
+    // When the room a burst of layers left in their table goes back.
+    layer_retention: RoomRetention,
     // The bank of the first depth, which holds the bank of the next; on
     // the heap, as a packet carries the scenes from thread to thread.
     banks: Box<SceneBank>,
@@ -69,15 +74,34 @@ impl FrameScenes {
         });
     }
 
-    // Drops every layer, keeping the banks' room for the next frame.
+    // Drops every layer, keeping the room of the layer table and the banks
+    // for the next frame, after each gives back what a burst left past what
+    // recent frames take.
     pub(crate) fn clear(&mut self) {
+        if self.layer_retention.settle(room(&self.layers)) {
+            self.layers.trim_growth_slack();
+        }
         self.layers.clear();
         self.banks.for_each_depth(|_, bank| bank.clear());
     }
 
-    // Gives back at rest the room the banks keep past their draws.
+    // Gives back at rest the room the layer table and the banks keep past
+    // what they hold, and the room of the list of records shown, which a
+    // walk lends again cleared.
     pub(crate) fn trim(&mut self) {
+        self.layers.trim_growth_slack();
+        self.shown.clear();
+        self.shown.trim_growth_slack();
         self.banks.for_each_depth(|_, bank| bank.trim());
+    }
+
+    // The bytes of room the layer table, the list of records shown and the
+    // banks keep, with the banks themselves.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        room(&self.layers).1
+            + room(&self.shown).1
+            + room(&self.saved_banks).1
+            + self.banks.heap_bytes()
     }
 
     // Takes the list a window's walk records how it draws each record

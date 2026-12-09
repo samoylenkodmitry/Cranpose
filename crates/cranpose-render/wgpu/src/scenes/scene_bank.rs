@@ -8,7 +8,10 @@ use std::{ops::Range, sync::Arc};
 use cranpose_core::{NodeId, collections::growth_slack::GrowthSlack};
 use cranpose_ui_graphics::{DrawPrimitive, Point, Recorded, ShapeRecorder};
 
-use super::draw_marks::{DrawsMark, DrawsSince, ShadowMark};
+use super::{
+    draw_marks::{DrawsMark, DrawsSince, ShadowMark},
+    room_retention::{RoomRetention, room},
+};
 use crate::{
     collect::ChildLayer,
     retained_pass::{RetainedChunkRef, RetainedSpan},
@@ -17,12 +20,6 @@ use crate::{
         RunDraw, ShadowDraw, TextDraw,
     },
 };
-
-// A bank gives back the room a burst of draws left in its lists once this
-// many frames in a row drew into less than a quarter of it.
-const ROOMY_FRAMES: u8 = 8;
-// The bytes of room a bank keeps however few draws a frame takes.
-const ROOM_KEPT: usize = 64 * 1024;
 
 // The primitives a layer pushes one by one, recorded together under the
 // placement they share until one arrives under another placement or
@@ -60,9 +57,8 @@ pub(crate) struct SceneBank {
     next_z: usize,
     // Recorders of shadows the bank drew before, cleared for the next.
     pub(super) shadow_recorders: Vec<Arc<ShapeRecorder>>,
-    // The frames in a row whose draws took less than a quarter of the
-    // lists' room.
-    roomy_frames: u8,
+    // When the room a burst of draws left in the lists goes back.
+    retention: RoomRetention,
     // The bank of the next depth, once a layer that deep was written.
     pub(super) deeper: Option<Box<Self>>,
 }
@@ -373,22 +369,13 @@ impl SceneBank {
         }
     }
 
-    // Gives back the room a burst of draws left in the lists, once eight
-    // frames in a row drew into less than a quarter of it: a bank kept while
-    // frames go on, which no rest trims, would hold for good the room of the
-    // largest frame it ever carried. Called with the frame's draws still in
-    // the lists.
+    // Gives back the room a burst of draws left in the lists, as
+    // `RoomRetention` judges it. Called with the frame's draws still in the
+    // lists.
     fn settle_room(&mut self) {
-        if !self.roomy() {
-            self.roomy_frames = 0;
-            return;
+        if self.retention.settle(self.room()) {
+            self.give_back_room();
         }
-        self.roomy_frames += 1;
-        if self.roomy_frames < ROOMY_FRAMES {
-            return;
-        }
-        self.roomy_frames = 0;
-        self.give_back_room();
     }
 
     // Gives back at rest the room past the lists' draws, and the kept
@@ -414,29 +401,32 @@ impl SceneBank {
         self.children.trim_growth_slack();
     }
 
-    // Whether the lists keep more than four times the room the frame's
-    // draws take, and more than `ROOM_KEPT`.
-    fn roomy(&self) -> bool {
-        let (used, kept) = self.room();
-        kept > ROOM_KEPT && kept > used.saturating_mul(4)
+    // The bytes of room the lists of this bank and of every deeper bank
+    // keep, with the banks themselves.
+    pub(super) fn heap_bytes(&self) -> usize {
+        let mut bytes = 0;
+        let mut bank = Some(self);
+        while let Some(at) = bank {
+            bytes += size_of::<Self>() + at.room().1 + room(&at.shadow_recorders).1;
+            bank = at.deeper.as_deref();
+        }
+        bytes
     }
 
     // The bytes the lists' draws take, and the bytes of room they keep.
     fn room(&self) -> (usize, usize) {
-        fn bytes<T>(list: &Vec<T>) -> (usize, usize) {
-            let size = size_of::<T>();
-            (list.len() * size, list.capacity() * size)
-        }
         [
-            bytes(&self.runs),
-            bytes(&self.images),
-            bytes(&self.texts),
-            bytes(&self.shadow_draws),
-            bytes(&self.rrect_shadows),
-            bytes(&self.draw_ops),
-            bytes(&self.effect_layers),
-            bytes(&self.backdrop_layers),
-            bytes(&self.children),
+            room(&self.runs),
+            room(&self.images),
+            room(&self.texts),
+            room(&self.shadow_draws),
+            room(&self.rrect_shadows),
+            room(&self.draw_ops),
+            room(&self.retained_chunks),
+            room(&self.retained_spans),
+            room(&self.effect_layers),
+            room(&self.backdrop_layers),
+            room(&self.children),
         ]
         .into_iter()
         .fold((0, 0), |(used, kept), (u, k)| (used + u, kept + k))
