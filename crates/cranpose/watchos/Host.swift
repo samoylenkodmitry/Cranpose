@@ -276,7 +276,12 @@ final class CranposeScene: SKScene {
             }
         }
         for index in sprites..<nodes.count {
-            nodes[index].isHidden = true
+            let node = nodes[index]
+            node.isHidden = true
+            node.texture = nil
+        }
+        if shown.count > count {
+            shown.removeSubrange(count..<shown.count)
         }
     }
 

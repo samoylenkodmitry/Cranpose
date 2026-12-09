@@ -321,7 +321,7 @@ fn enclosing_push_root(
     record: RecordId,
     place: usize,
 ) -> Option<RecordId> {
-    if store.layer(record).graphics_layer().space.is_some()
+    if store.layer(record).has_space()
         && let Some(scene_root) = enclosing_scene(store, record)
     {
         return Some(scene_root);

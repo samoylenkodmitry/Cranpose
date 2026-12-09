@@ -119,3 +119,69 @@ fn texture_budget_evicts_unused_textures_without_waiting_retention_window() {
         "retained sprite texture bytes drop to zero after evicting unused entries"
     );
 }
+
+#[test]
+fn tightening_budget_between_frames_reports_releases_on_next_compose() {
+    let app_context = cranpose_ui::AppContext::new();
+    let first = SharedRenderCase::DrawScopeGroups
+        .fixtures()
+        .pop()
+        .expect("the draw groups case has a fixture");
+    let second = SharedRenderCase::FilledPath
+        .fixtures()
+        .pop()
+        .expect("the filled path case has a fixture");
+
+    let mut renderer = PixelsRenderer::new();
+    let mut frame = SpriteFrame::default();
+    *renderer.scene_mut() = first.scene;
+    app_context.enter(|| {
+        renderer.compose_sprites(&mut frame, first.width, first.height, 1.0);
+    });
+    let first_id = frame
+        .uploads()
+        .first()
+        .expect("first fixture uploads a texture")
+        .id;
+    let first_bytes = frame.texture_bytes();
+
+    *renderer.scene_mut() = second.scene;
+    app_context.enter(|| {
+        renderer.compose_sprites(&mut frame, second.width, second.height, 1.0);
+    });
+    let second_id = frame
+        .uploads()
+        .first()
+        .expect("second fixture uploads a texture")
+        .id;
+    let total_bytes = frame.texture_bytes();
+    let second_bytes = total_bytes.saturating_sub(first_bytes);
+    assert!(
+        second_bytes > 0,
+        "both fixtures stay retained before a texture budget is set"
+    );
+
+    frame.set_texture_budget_bytes(second_bytes);
+    assert_eq!(
+        frame.texture_bytes(),
+        total_bytes,
+        "setting a tighter budget defers eviction until the next compose"
+    );
+
+    app_context.enter(|| {
+        renderer.compose_sprites(&mut frame, second.width, second.height, 1.0);
+    });
+    assert!(
+        frame.releases().contains(&first_id),
+        "next compose must emit evicted texture {first_id} so the compositor drops it"
+    );
+    assert!(
+        !frame.releases().contains(&second_id),
+        "texture {second_id} used by the current frame stays live"
+    );
+    assert_eq!(
+        frame.texture_bytes(),
+        second_bytes,
+        "retained bytes match the current frame texture after deferred eviction"
+    );
+}

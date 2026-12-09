@@ -152,11 +152,10 @@ impl SpriteFrame {
 
     /// Sets the retained texture cache limit in bytes.
     ///
-    /// Cached textures unused in the latest composed frame are queued into
-    /// [`Self::releases`] oldest first until the total fits.
+    /// Takes effect on the next composed frame after the previous release list
+    /// clears so the compositor observes every evicted texture identifier.
     pub fn set_texture_budget_bytes(&mut self, max_bytes: u64) {
         self.max_texture_bytes = Some(max_bytes);
-        self.evict_over_budget();
     }
 
     /// Derives the retained texture budget from a process memory limit in bytes.
