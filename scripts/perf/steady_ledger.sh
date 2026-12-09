@@ -69,6 +69,9 @@ readonly LAYOUTS=(
     "particles steady_frames steady_frames::steady_frames --scenario=particles --particles=20000"
     "layers steady_frames steady_frames::steady_frames --scenario=layers --tcols=12 --trows=22"
     "blurs-present steady_frames steady_frames::steady_frames --scenario=blurs --tcols=4 --trows=6 --present-images=3"
+    "blur-shader-present steady_frames steady_frames::steady_frames --scenario=blur_shader --tcols=4 --trows=6 --present-images=3"
+    "backdrop-hit-present steady_frames steady_frames::steady_frames --scenario=backdrop_hit --tcols=4 --trows=6 --present-images=3"
+    "backdrop-miss-present steady_frames steady_frames::steady_frames --scenario=backdrop_miss --tcols=4 --trows=6 --present-images=3"
     "shadows-present steady_frames steady_frames::steady_frames --scenario=shadows --tcols=4 --trows=6 --present-images=3"
     "grid steady_frames steady_frames::steady_frames --scenario=grid --rows=30 --cols=12"
     "grid-layer steady_frames steady_frames::steady_frames --scenario=grid_layer --rows=30 --cols=12"
@@ -95,7 +98,7 @@ readonly INSTRUCTION_ROWS=" gauntlet-t12 patchwork-t17 feed charts movable-heavy
 # follow the scene's phase (from -101 to +2 a frame on the gauntlet t16 at
 # one commit), so the comparison prints that count and leaves it out of the
 # verdict. Every other row must leave nothing live.
-readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 feed ticker ticker-present blurs-present shadows-present "
+readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 feed ticker ticker-present blurs-present blur-shader-present backdrop-hit-present backdrop-miss-present shadows-present "
 
 # What the A/Bs of all lanes on a host share: the lock that lets one fat LTO
 # build run at a time, and the measured bases. STEADY_LEDGER_SHARED moves

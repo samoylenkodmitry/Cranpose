@@ -117,9 +117,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     // otherwise all share one atlas the kept ones are copied out of.
     pub(super) fn render_surface_batch(
         &mut self,
-        mut batch: Vec<SurfaceBatchMember<'_>>,
-    ) -> Result<Vec<(usize, SurfaceRender)>, String> {
-        let mut surfaces = Vec::with_capacity(batch.len());
+        batch: &mut [SurfaceBatchMember<'_>],
+        surfaces: &mut Vec<(usize, SurfaceRender)>,
+    ) -> Result<(), String> {
         let kept = if self.renderer.copy_free == UploadMode::Mapped {
             batch.sort_by_key(|member| member.retain.is_none());
             batch.partition_point(|member| member.retain.is_some())
@@ -136,10 +136,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 [member] => {
                     surfaces.push((member.index, self.render_member_alone(member)?));
                 }
-                group => self.render_surface_atlas(group, retention, &mut surfaces)?,
+                group => self.render_surface_atlas(group, retention, surfaces)?,
             }
         }
-        Ok(surfaces)
+        Ok(())
     }
 
     fn render_member_alone(
@@ -249,9 +249,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         // surfaces did. A pooled size that serves later frames' atlases
         // held a kept one at up to four times the area its members need.
         let mut atlases = std::mem::take(&mut self.renderer.pass_scratch.blur_batch.dest_atlases);
+        let mut atlas_pixels =
+            std::mem::take(&mut self.renderer.pass_scratch.blur_batch.flat_per_atlas);
         self.acquire_effect_atlases_into(&pack.packer, limit, storage, &mut atlases);
         let result = (|| -> Result<(), String> {
-            let atlas_pixels = self.encode_atlases(group, &pack.slots, &atlases)?;
+            self.encode_atlases(group, &pack.slots, &atlases, &mut atlas_pixels)?;
             for (member, placement) in group.iter().zip(pack.slots.iter().copied()) {
                 let child = member.child;
                 let surface = match placement {
@@ -279,7 +281,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
             Ok(())
         })();
+        atlas_pixels.clear();
         atlases.clear();
+        self.renderer.pass_scratch.blur_batch.flat_per_atlas = atlas_pixels;
         self.renderer.pass_scratch.blur_batch.dest_atlases = atlases;
         self.renderer.pass_scratch.blur_batch.dest_pack = pack;
         result
@@ -292,19 +296,19 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         group: &[SurfaceBatchMember<'_>],
         placements: &[Option<AtlasPlacement>],
         atlases: &[Rc<OffscreenTarget>],
-    ) -> Result<Vec<RetainedPixels>, String> {
-        let ops: Vec<Cow<'_, [DrawOp]>> = group
+        per_atlas: &mut Vec<RetainedPixels>,
+    ) -> Result<(), String> {
+        let ops: smallvec::SmallVec<[Cow<'_, [DrawOp]>; 32]> = group
             .iter()
             .map(|member| z_ordered_ops(member.layer.content(member.child).draw_ops()))
             .collect();
-        let mut per_atlas = Vec::with_capacity(atlases.len());
+        per_atlas.clear();
+        let mut segments: smallvec::SmallVec<[PassSegment<'_>; 32]> = smallvec::SmallVec::new();
         for (atlas_index, atlas) in atlases.iter().enumerate() {
             let mark = self.renderer.stand_in_mark();
-            let segments: Vec<PassSegment<'_>> = group
-                .iter()
-                .zip(placements)
-                .zip(&ops)
-                .filter_map(|((member, placement), ops)| {
+            segments.clear();
+            segments.extend(group.iter().zip(placements).zip(&ops).filter_map(
+                |((member, placement), ops)| {
                     let placement = placement.filter(|placement| placement.atlas == atlas_index)?;
                     let plan = &member.plan;
                     Some(PassSegment {
@@ -320,8 +324,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                         transform: SegmentTransform::IDENTITY,
                         scale: plan.surface_scale,
                     })
-                })
-                .collect();
+                },
+            ));
             let target = PassTarget {
                 view: &atlas.view,
                 width: atlas.width,
@@ -341,7 +345,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             )?;
             per_atlas.push(self.retained_pixels_since(mark));
         }
-        Ok(per_atlas)
+        Ok(())
     }
 
     // The member's surface in `atlas`, kept by the cache when it admits it: in

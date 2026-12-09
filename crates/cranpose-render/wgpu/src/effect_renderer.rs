@@ -141,15 +141,14 @@ pub(crate) struct EffectRenderer {
     offscreen_pool: OffscreenPool,
     pub shader_cache: ShaderPipelineCache,
     pipeline_cache: Option<wgpu::PipelineCache>,
-
     blurs: BlurPipelines,
     recorder: PipelineRecorder,
     skipped: SkippedDraws,
     compiler: PipelineCompiler,
     blur_uniform_bind_group_layout: wgpu::BindGroupLayout,
     blur_prepared_draws: Vec<PreparedBlurDraw>,
+    pub(super) shader_prepared_draws: Vec<PreparedShaderDraw>,
     blur_kernels: RefCell<BoundedLruCache<u32, BlurKernel>>,
-
     offset_shader: SharedShader,
     offset_pipeline: FixedPipeline,
     offset_uniform_bind_group_layout: wgpu::BindGroupLayout,
@@ -459,8 +458,8 @@ struct ChainedSubstrates {
     width: u32,
     height: u32,
     regions: SubstrateRegions,
-    blurs: Vec<BlurRegion>,
-    averages: Vec<SubstrateRegion>,
+    blurs: smallvec::SmallVec<[BlurRegion; MAX_SUBSTRATES]>,
+    averages: smallvec::SmallVec<[SubstrateRegion; MAX_SUBSTRATES]>,
 }
 
 impl ChainedSubstrates {
@@ -469,8 +468,8 @@ impl ChainedSubstrates {
             width,
             height,
             regions: [None; MAX_SUBSTRATES],
-            blurs: Vec::new(),
-            averages: Vec::new(),
+            blurs: smallvec::SmallVec::new(),
+            averages: smallvec::SmallVec::new(),
         };
         for (index, spec) in shader.substrates().iter().enumerate() {
             let (sw, sh) = match *spec {
@@ -948,10 +947,6 @@ impl EffectRenderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let effect_layouts = [
-            &effect_texture_bind_group_layout,
-            &effect_uniform_bind_group_layout,
-        ];
         Self {
             offscreen_pool: OffscreenPool::new(device, surface_format),
             shader_cache: ShaderPipelineCache::new(
@@ -960,7 +955,10 @@ impl EffectRenderer {
                 pipeline_cache.clone(),
                 adapter_backend,
                 surface_format,
-                effect_layouts,
+                [
+                    &effect_texture_bind_group_layout,
+                    &effect_uniform_bind_group_layout,
+                ],
                 recorder.clone(),
             ),
             blurs: BlurPipelines::new(
@@ -976,6 +974,7 @@ impl EffectRenderer {
             compiler,
             blur_uniform_bind_group_layout,
             blur_prepared_draws: Vec::new(),
+            shader_prepared_draws: Vec::new(),
             blur_kernels: RefCell::new(BoundedLruCache::with_capacity_at_least_one(
                 MAX_BLUR_KERNEL_CACHE_ITEMS,
             )),

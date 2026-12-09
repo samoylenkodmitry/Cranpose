@@ -991,7 +991,7 @@ fn stage_diagnostics_enabled() -> bool {
     cranpose_core::DIAGNOSTICS.gpu_stage_diag.flag()
 }
 
-fn log_stage(stage: usize, items: &[&PendingBackdrop<'_>]) {
+fn log_stage(stage: usize, items: &[PendingBackdrop<'_>]) {
     for item in items {
         let capture = item.capture_rect;
         let visible = item.visible;
@@ -1539,71 +1539,73 @@ fn replayed_kind(
 /// The composite of every member of one capture atlas: a blur reads its
 /// blurred region, downscaled by the blur and standing for the capture's
 /// pixels, a shader reads its capture region.
-fn stage_composites(
+fn stage_composites_into(
     texture: &Rc<OffscreenTarget>,
-    side: Option<&StageSideRegions>,
-    items: &[&PendingBackdrop<'_>],
+    side: Option<&StageSideRegions<'_>>,
+    items: &[PendingBackdrop<'_>],
     members: &[(usize, AtlasPlacement)],
     glass_as_blit: bool,
-) -> Vec<ResolvedComposite> {
-    members
-        .iter()
-        .enumerate()
-        .map(|(member, (index, placement))| {
-            let item = items[*index];
-            let (capture_width, capture_height) = item.capture_rect.pixel_size();
-            let capture_size = (capture_width as f32, capture_height as f32);
-            let (source, region, logical_size) =
-                match side.and_then(|side| side.blurred_slot(member)) {
-                    Some((blurred, slot)) => (blurred, region_tuple(slot), Some(capture_size)),
-                    None => (
-                        texture,
-                        (
-                            placement.x as f32,
-                            placement.y as f32,
-                            capture_size.0,
-                            capture_size.1,
+    out: &mut Vec<ResolvedComposite>,
+) {
+    out.extend(
+        members
+            .iter()
+            .enumerate()
+            .map(|(member, (index, placement))| {
+                let item = &items[*index];
+                let (capture_width, capture_height) = item.capture_rect.pixel_size();
+                let capture_size = (capture_width as f32, capture_height as f32);
+                let (source, region, logical_size) =
+                    match side.and_then(|side| side.blurred_slot(member)) {
+                        Some((blurred, slot)) => (blurred, region_tuple(slot), Some(capture_size)),
+                        None => (
+                            texture,
+                            (
+                                placement.x as f32,
+                                placement.y as f32,
+                                capture_size.0,
+                                capture_size.1,
+                            ),
+                            None,
                         ),
-                        None,
-                    ),
-                };
-            let substrate_regions =
-                side.map_or([None; MAX_SUBSTRATES], |side| side.substrates[member]);
-            let blit = ResolvedCompositeKind::Blit {
-                alpha: item.alpha,
-                blend_mode: BlendMode::SrcOver,
-                rounded_mask: item.rounded_mask,
-                sample_mode: CompositeSampleMode::Nearest,
-                source_viewport: Some(region),
-            };
-            let kind = match item.batched.expect("packed items are batched") {
-                _ if glass_as_blit => blit,
-                BatchedEffect::Blur(_) => ResolvedCompositeKind::Blit {
+                    };
+                let substrate_regions =
+                    side.map_or([None; MAX_SUBSTRATES], |side| side.substrates[member]);
+                let blit = ResolvedCompositeKind::Blit {
                     alpha: item.alpha,
                     blend_mode: BlendMode::SrcOver,
                     rounded_mask: item.rounded_mask,
-                    sample_mode: CompositeSampleMode::Linear,
+                    sample_mode: CompositeSampleMode::Nearest,
                     source_viewport: Some(region),
-                },
-                BatchedEffect::Shader(shader) | BatchedEffect::BlurThenShader(_, shader) => {
-                    ResolvedCompositeKind::Shader {
-                        shader: Arc::clone(shader),
-                        layer_pixel_rect: item.layer_pixel_rect(),
-                        source_region: Some(region),
-                        source_logical_size: logical_size,
-                        substrate_regions,
-                        rounded_mask: item.rounded_mask,
+                };
+                let kind = match item.batched.expect("packed items are batched") {
+                    _ if glass_as_blit => blit,
+                    BatchedEffect::Blur(_) => ResolvedCompositeKind::Blit {
                         alpha: item.alpha,
+                        blend_mode: BlendMode::SrcOver,
+                        rounded_mask: item.rounded_mask,
+                        sample_mode: CompositeSampleMode::Linear,
+                        source_viewport: Some(region),
+                    },
+                    BatchedEffect::Shader(shader) | BatchedEffect::BlurThenShader(_, shader) => {
+                        ResolvedCompositeKind::Shader {
+                            shader: Arc::clone(shader),
+                            layer_pixel_rect: item.layer_pixel_rect(),
+                            source_region: Some(region),
+                            source_logical_size: logical_size,
+                            substrate_regions,
+                            rounded_mask: item.rounded_mask,
+                            alpha: item.alpha,
+                        }
                     }
-                }
-            };
-            item.slot(CompositeSource {
-                texture: Rc::clone(source),
-                content: SourceContent::Transient,
-            })
-            .composite(kind)
-        })
-        .collect()
+                };
+                item.slot(CompositeSource {
+                    texture: Rc::clone(source),
+                    content: SourceContent::Transient,
+                })
+                .composite(kind)
+            }),
+    );
 }
 
 /// A rectangle of texels: x, y, width, height.
@@ -1623,7 +1625,7 @@ struct SideRegionSinks<'a> {
 fn stage_blur_regions(
     blurred: &[(usize, BlurSpec)],
     members: &[(usize, AtlasPlacement)],
-    items: &[&PendingBackdrop<'_>],
+    items: &[PendingBackdrop<'_>],
     view: &AtlasView<'_>,
     scale: f32,
     sinks: &mut SideRegionSinks<'_>,
@@ -1643,7 +1645,7 @@ fn stage_blur_regions(
             scratch,
             dest: scratch,
             blur: *blur,
-            read: member_read_texels(items[index], placement, scale),
+            read: member_read_texels(&items[index], placement, scale),
         });
     }
     Ok(())
@@ -1669,7 +1671,7 @@ fn mean_source_region(item: &PendingBackdrop<'_>, placement: AtlasPlacement) -> 
 
 fn stage_substrate_regions(
     members: &[(usize, AtlasPlacement)],
-    items: &[&PendingBackdrop<'_>],
+    items: &[PendingBackdrop<'_>],
     view: &AtlasView<'_>,
     scale: f32,
     ablate: bool,
@@ -1695,12 +1697,12 @@ fn stage_substrate_regions(
             let Some(scratch) = view.side(*index).substrates.get(order).copied().flatten() else {
                 return Err("a substrate outgrew the atlas that held it".into());
             };
-            let read = member_read_texels(items[*index], *placement, scale);
+            let read = member_read_texels(&items[*index], *placement, scale);
             let slot = planned.atlas_slot.map(|(x, y, _, _)| [x, y]);
             match planned.spec {
                 SubstrateSpec::Mean => {
                     averaged.push(SubstrateRegion {
-                        source: mean_source_region(items[*index], *placement),
+                        source: mean_source_region(&items[*index], *placement),
                         scratch,
                         dest: (scratch.0, scratch.1, 1, 1),
                         average: SubstrateAverage::Mean,
@@ -1822,103 +1824,7 @@ fn substrate_size(spec: SubstrateSpec, (width, height): (u32, u32)) -> (u32, u32
 /// the slot of the atlas that receives it when the shader reads the atlas;
 /// a shader after a blur reads its input in the result texture and finds
 /// the substrate there.
-#[derive(Clone, Copy)]
-struct PlannedSubstrate {
-    spec: SubstrateSpec,
-    size: (u32, u32),
-    work_size: (u32, u32),
-    atlas_slot: Option<TexelRect>,
-}
-
-type PlannedSubstrates = SmallVec<[PlannedSubstrate; MAX_SUBSTRATES]>;
-
-#[derive(Clone, Default)]
-struct SideSlots {
-    blur: Option<TexelRect>,
-    substrates: SmallVec<[Option<TexelRect>; MAX_SUBSTRATES]>,
-}
-
-struct AtlasView<'a> {
-    layout: &'a StageLayout,
-    atlas: usize,
-    members: Vec<(usize, AtlasPlacement)>,
-}
-
-impl AtlasView<'_> {
-    fn size(&self) -> (u32, u32) {
-        self.layout.atlas_sizes[self.atlas]
-    }
-
-    fn side_size(&self) -> (u32, u32) {
-        self.layout.side_sizes[self.atlas]
-    }
-
-    fn substrates(&self, index: usize) -> &[PlannedSubstrate] {
-        &self.layout.substrates[index]
-    }
-
-    fn side(&self, index: usize) -> &SideSlots {
-        &self.layout.side[index]
-    }
-}
-
-struct StageLayout {
-    atlas_sizes: Vec<(u32, u32)>,
-    placements: Vec<Option<AtlasPlacement>>,
-    substrates: Vec<PlannedSubstrates>,
-    side_sizes: Vec<(u32, u32)>,
-    side: Vec<SideSlots>,
-}
-
-impl StageLayout {
-    fn signature(&self, index: usize) -> u64 {
-        let mut hasher = capture_hasher();
-        match self.placements[index] {
-            Some(placement) => {
-                1u8.hash(&mut hasher);
-                self.atlas_sizes[placement.atlas].hash(&mut hasher);
-                (placement.x, placement.y).hash(&mut hasher);
-                self.side_sizes[placement.atlas].hash(&mut hasher);
-            }
-            None => 0u8.hash(&mut hasher),
-        }
-        for planned in &self.substrates[index] {
-            match planned.spec {
-                SubstrateSpec::Mean => 2u8.hash(&mut hasher),
-                SubstrateSpec::Average { block } => {
-                    0u8.hash(&mut hasher);
-                    block.hash(&mut hasher);
-                }
-                SubstrateSpec::Blur { radius_px } => {
-                    1u8.hash(&mut hasher);
-                    radius_px.to_bits().hash(&mut hasher);
-                }
-            }
-            planned.size.hash(&mut hasher);
-            planned.atlas_slot.hash(&mut hasher);
-        }
-        self.side[index].blur.hash(&mut hasher);
-        self.side[index].substrates.hash(&mut hasher);
-        hasher.finish()
-    }
-
-    fn atlas_views(&self) -> impl Iterator<Item = AtlasView<'_>> {
-        (0..self.atlas_sizes.len()).map(|atlas| AtlasView {
-            layout: self,
-            atlas,
-            members: self
-                .placements
-                .iter()
-                .enumerate()
-                .filter_map(|(index, placement)| {
-                    placement
-                        .filter(|placement| placement.atlas == atlas)
-                        .map(|placement| (index, placement))
-                })
-                .collect(),
-        })
-    }
-}
+use stage_plan::{AtlasView, StageLayout, StagePlanScratch};
 
 /// What a stage renders beside its capture atlas: the texture holding the
 /// blurred regions, per atlas member the downscaled slot its blur wrote,
@@ -1944,7 +1850,10 @@ pub(crate) struct StageSideScratch {
     average_slots: Vec<Option<[u32; 2]>>,
     slots: Vec<Option<TexelRect>>,
     member_regions: Vec<SubstrateRegions>,
+    plan: StagePlanScratch,
+    transients: Vec<(FrameTextureDescriptor, Rc<OffscreenTarget>)>,
     layer_composites: Vec<(Vec<ResolvedComposite>, Vec<ResolvedComposite>)>,
+    layer_resolved: Vec<Vec<Option<Resolved>>>,
 }
 
 impl StageSideScratch {
@@ -2284,10 +2193,12 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             .shader_cache
             .set_forced_flags(ablation.glass_flags.forced_flags());
         let stand_ins_at_start = renderer.stand_in_mark();
+        let mut transients = std::mem::take(&mut renderer.stage_side_scratch.transients);
+        transients.clear();
         Self {
             renderer,
             recorder,
-            transients: Vec::new(),
+            transients,
             depth: 0,
             prefix_admitted_pixels: 0,
             stand_ins_at_start,
@@ -2424,6 +2335,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                     .release_transient_offscreen(descriptor, target);
             }
         }
+        self.renderer.stage_side_scratch.transients = std::mem::take(&mut self.transients);
     }
 
     fn acquire_transient(
@@ -2486,7 +2398,12 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             drawn_z: 0,
             load_op: Some(load_op),
             segments: 0,
-            resolved: Vec::new(),
+            resolved: self
+                .renderer
+                .stage_side_scratch
+                .layer_resolved
+                .pop()
+                .unwrap_or_default(),
             in_place_allowed: !layer.contains_backdrop() && layer.effect_layers().is_empty(),
             in_place: Vec::new(),
             meshes: Vec::new(),
@@ -2494,7 +2411,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         self.depth += 1;
         let result = self.render_layer_inner(&mut pass);
         self.depth -= 1;
-        self.return_layer_composites(pass.drawn, pass.pending);
+        self.return_layer_composites(pass.drawn, pass.pending, pass.resolved);
         result
     }
 
@@ -2893,34 +2810,45 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
 
     fn run_stages(&mut self, pass: &mut LayerPass<'_>) -> Result<(), String> {
         let mut pending = std::mem::take(&mut pass.stages.pending);
-        pending.sort_by_key(|item| (item.stage, item.z));
+        pending.sort_unstable_by_key(|item| (item.stage, item.z));
         let stage_count = pending.last().map_or(0, |item| item.stage + 1);
         self.renderer.frame_stats.record_stages(stage_count as u32);
         let diagnose = stage_diagnostics_enabled();
-        let mut start = 0;
-        while start < pending.len() {
-            let stage = pending[start].stage;
-            let end = start + pending[start..].partition_point(|item| item.stage == stage);
-            pass.blockers.clear();
-            pass.blockers
-                .extend(pending[start..].iter().map(|item| Blocker {
-                    z: item.z,
-                    rect: item.capture_rect,
-                }));
-            let mut layout = self.plan_stage(&pending[start..end], pass.shelf_width());
-            let items = self.take_uncached(pass, &mut pending[start..end], &mut layout);
-            if !items.is_empty() {
-                if diagnose {
-                    log_stage(stage, &items);
+        let mut plan = std::mem::take(&mut self.renderer.stage_side_scratch.plan);
+        std::mem::swap(&mut pass.blockers, &mut plan.blockers);
+        let limit = self.renderer.max_texture_dim().min(MAX_ATLAS_DIM);
+        let shelf_width = pass.shelf_width();
+        let result = (|| -> Result<(), String> {
+            let mut start = 0;
+            while start < pending.len() {
+                let stage = pending[start].stage;
+                let end = start + pending[start..].partition_point(|item| item.stage == stage);
+                pass.blockers.clear();
+                pass.blockers
+                    .extend(pending[start..].iter().map(|item| Blocker {
+                        z: item.z,
+                        rect: item.capture_rect,
+                    }));
+                plan.plan(&pending[start..end], limit, shelf_width);
+                let items = self.take_uncached(pass, &mut pending[start..end], &mut plan.layout);
+                if !items.is_empty() {
+                    if diagnose {
+                        log_stage(stage, items);
+                    }
+                    self.run_stage_into(pass, items, &mut plan)?;
+                    self.admit_backdrops(items, &mut plan.outputs);
+                    pass.pending.append(&mut plan.outputs);
                 }
-                let mut outputs = self.run_stage(pass, &items, &layout)?;
-                self.admit_backdrops(&items, &mut outputs);
-                pass.pending.extend(outputs);
+                plan.clear_outputs();
+                start = end;
             }
-            start = end;
-        }
+            Ok(())
+        })();
         pass.blockers.clear();
-        Ok(())
+        std::mem::swap(&mut pass.blockers, &mut plan.blockers);
+        plan.clear_outputs();
+        self.renderer.stage_side_scratch.plan = plan;
+        result
     }
 
     fn take_uncached<'a, 'scene>(
@@ -2928,7 +2856,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         pass: &mut LayerPass<'_>,
         items: &'a mut [PendingBackdrop<'scene>],
         layout: &mut StageLayout,
-    ) -> Vec<&'a PendingBackdrop<'scene>> {
+    ) -> &'a [PendingBackdrop<'scene>] {
         let cache_keys_use_pending = backdrop_cache_keys_use_pending(pass);
         if cache_keys_use_pending
             && items
@@ -2945,26 +2873,19 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 cache_keys_use_pending,
             );
         }
-        let mut kept = Vec::new();
-        for (index, item) in items.iter().enumerate() {
-            match self.cached_backdrop(item) {
+        let mut kept = 0;
+        for index in 0..items.len() {
+            match self.cached_backdrop(&items[index]) {
                 Some(composite) => pass.pending.push(composite),
                 None => {
-                    let destination = kept.len();
-                    if destination == 0 {
-                        kept.reserve(items.len() - index);
-                    }
-                    layout.placements.swap(destination, index);
-                    layout.substrates.swap(destination, index);
-                    layout.side.swap(destination, index);
-                    kept.push(item);
+                    items.swap(kept, index);
+                    layout.swap_slots(kept, index);
+                    kept += 1;
                 }
             }
         }
-        layout.placements.truncate(kept.len());
-        layout.substrates.truncate(kept.len());
-        layout.side.truncate(kept.len());
-        kept
+        layout.truncate_slots(kept);
+        &items[..kept]
     }
 
     fn backdrop_cache_key(
@@ -3066,7 +2987,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
 
     fn admit_backdrops(
         &mut self,
-        items: &[&PendingBackdrop<'_>],
+        items: &[PendingBackdrop<'_>],
         outputs: &mut [ResolvedComposite],
     ) {
         for item in items {
@@ -3132,58 +3053,70 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             .map(|(descriptor, _)| *descriptor)
     }
 
-    fn run_stage(
+    fn run_stage_into(
         &mut self,
         pass: &mut LayerPass<'_>,
-        items: &[&PendingBackdrop<'_>],
-        layout: &StageLayout,
-    ) -> Result<Vec<ResolvedComposite>, String> {
+        items: &[PendingBackdrop<'_>],
+        plan: &mut StagePlanScratch,
+    ) -> Result<(), String> {
         let mut scratch = std::mem::take(&mut self.renderer.stage_side_scratch);
+        plan.singles.clear();
+        plan.singles.resize(items.len(), None);
+        plan.outputs.clear();
         let result = (|| {
             let scale = pass.scale;
-            let placements = &layout.placements;
-            let mut singles: Vec<Option<Rc<OffscreenTarget>>> = vec![None; items.len()];
             let stage_end = items.iter().map(|item| item.z).max().unwrap_or(0);
             self.flush_page(pass, stage_end)?;
             for (index, item) in items.iter().enumerate() {
-                if placements[index].is_none() {
-                    singles[index] =
+                if plan.layout.placements[index].is_none() {
+                    plan.singles[index] =
                         Some(self.capture(pass, item.z, item.capture_rect, "Backdrop Capture")?);
                 }
             }
-            let mut outputs = Vec::with_capacity(items.len());
-            for view in layout.atlas_views() {
-                if view.members.is_empty() {
+            let atlas_count = plan.layout.atlas_sizes.len();
+            for atlas_index in 0..atlas_count {
+                if !plan.fill_view_members(atlas_index) {
                     continue;
                 }
+                let view = AtlasView {
+                    layout: &plan.layout,
+                    atlas: atlas_index,
+                    members: &plan.view_members,
+                };
                 let (width, height) = view.size();
                 let texture = &self.acquire_transient("Backdrop Capture Atlas", width, height);
-                let regions: Vec<CaptureRegion> = view
-                    .members
-                    .iter()
-                    .map(|(index, placement)| CaptureRegion {
+                plan.capture_regions.clear();
+                plan.capture_regions
+                    .extend(view.members.iter().map(|(index, placement)| CaptureRegion {
                         z: items[*index].z,
                         rect: items[*index].capture_rect,
                         origin: [placement.x as f32, placement.y as f32],
-                    })
-                    .collect();
-                self.capture_regions(pass, &regions, texture, "Backdrop Capture Atlas Pass")?;
+                    }));
+                self.capture_regions(
+                    pass,
+                    &plan.capture_regions,
+                    texture,
+                    "Backdrop Capture Atlas Pass",
+                )?;
                 let side = self.stage_side_regions(&mut scratch, texture, items, &view, scale)?;
-                outputs.extend(stage_composites(
+                stage_composites_into(
                     texture,
                     side.as_ref(),
                     items,
-                    &view.members,
+                    view.members,
                     self.renderer.ablation.glass,
-                ));
+                    &mut plan.outputs,
+                );
             }
             for (index, item) in items.iter().enumerate() {
-                if let Some(capture) = singles[index].take() {
-                    outputs.push(self.resolve_captured_backdrop(item, capture, scale)?);
+                if let Some(capture) = plan.singles[index].take() {
+                    plan.outputs
+                        .push(self.resolve_captured_backdrop(item, capture, scale)?);
                 }
             }
-            Ok(outputs)
+            Ok(())
         })();
+        plan.singles.clear();
         self.renderer.stage_side_scratch = scratch;
         result
     }
@@ -3241,24 +3174,31 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             .batched
             .is_some_and(|effect| !effect.substrates().is_empty())
         {
-            let layout = self.plan_stage(std::slice::from_ref(&item), pass.shelf_width());
-            if layout.placements[0].is_some() {
-                item.key = self.backdrop_cache_key(
-                    pass,
-                    &item,
-                    layout.signature(0),
-                    cache_keys_use_pending,
-                );
+            let limit = self.renderer.max_texture_dim().min(MAX_ATLAS_DIM);
+            let mut plan = std::mem::take(&mut self.renderer.stage_side_scratch.plan);
+            plan.plan(std::slice::from_ref(&item), limit, pass.shelf_width());
+            let placed = plan.layout.placements[0].is_some();
+            let signature = plan.layout.signature(0);
+            let staged = if placed {
+                item.key = self.backdrop_cache_key(pass, &item, signature, cache_keys_use_pending);
                 if let Some(cached) = self.cached_backdrop(&item) {
-                    return Ok(Some(cached));
+                    Some(Ok(Some(cached)))
+                } else {
+                    let items = std::slice::from_ref(&item);
+                    Some(self.run_stage_into(pass, items, &mut plan).and_then(|()| {
+                        self.admit_backdrops(items, &mut plan.outputs);
+                        plan.outputs.pop().map(Some).ok_or_else(|| {
+                            "a child backdrop substrate produced no composite".into()
+                        })
+                    }))
                 }
-                let items = [&item];
-                let mut outputs = self.run_stage(pass, &items, &layout)?;
-                self.admit_backdrops(&items, &mut outputs);
-                return outputs
-                    .pop()
-                    .map(Some)
-                    .ok_or_else(|| "a child backdrop substrate produced no composite".into());
+            } else {
+                None
+            };
+            plan.clear_outputs();
+            self.renderer.stage_side_scratch.plan = plan;
+            if let Some(result) = staged {
+                return result;
             }
         }
         item.key = self.backdrop_cache_key(pass, &item, 0, cache_keys_use_pending);
@@ -3267,131 +3207,18 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         }
         let capture = self.capture(pass, z, capture_rect, "Child Backdrop Capture")?;
         let mut output = self.resolve_captured_backdrop(&item, capture, scale)?;
-        self.admit_backdrops(&[&item], std::slice::from_mut(&mut output));
+        self.admit_backdrops(
+            std::slice::from_ref(&item),
+            std::slice::from_mut(&mut output),
+        );
         Ok(Some(output))
-    }
-
-    /// Places every batched member of a stage into the atlas, in item order.
-    ///
-    /// The order is load-bearing, not incidental: `StageLayout::signature`
-    /// hashes a member's atlas `(x, y)` into its backdrop cache key, so a
-    /// member that shifts inside the atlas re-renders. Placing a member whose
-    /// capture resizes every frame -- an animating one -- ahead of a still
-    /// member walks the still member's slot and costs it its cache entry every
-    /// frame. Sorting by height packs tighter and loses exactly that.
-    ///
-    /// Shelves end at `shelf_width`, the page's width, so the atlas grows down
-    /// instead of out to the dimension limit: the capture fixup and blur
-    /// passes load the whole atlas, and a 4096-wide one costs them several
-    /// times what its captures cover.
-    fn pack_stage(
-        &self,
-        items: &[PendingBackdrop<'_>],
-        shelf_width: u32,
-    ) -> (
-        AtlasPacker,
-        Vec<Option<AtlasPlacement>>,
-        Vec<PlannedSubstrates>,
-    ) {
-        let limit = self.renderer.max_texture_dim().min(MAX_ATLAS_DIM);
-        let mut packer = AtlasPacker::new(limit).with_shelf_width(shelf_width);
-        let mut placements: Vec<Option<AtlasPlacement>> = vec![None; items.len()];
-        for (index, item) in items.iter().enumerate() {
-            if item.batched.is_none() {
-                continue;
-            }
-            let (width, height) = item.capture_rect.pixel_size();
-            placements[index] = packer.place(width, height);
-        }
-        let mut substrates = vec![PlannedSubstrates::new(); items.len()];
-        for (index, item) in items.iter().enumerate() {
-            let Some(placement) = placements[index] else {
-                continue;
-            };
-            let batched = item.batched.expect("a placed item is batched");
-            let in_atlas = batched.blur().is_none();
-            for spec in batched.substrates() {
-                let size = substrate_size(*spec, item.capture_rect.pixel_size());
-                let atlas_slot = if in_atlas {
-                    let Some(slot) = packer
-                        .place(size.0, size.1)
-                        .filter(|slot| slot.atlas == placement.atlas)
-                    else {
-                        break;
-                    };
-                    Some((slot.x, slot.y, size.0, size.1))
-                } else {
-                    None
-                };
-                substrates[index].push(PlannedSubstrate {
-                    spec: *spec,
-                    size,
-                    work_size: match spec {
-                        SubstrateSpec::Mean => (1, mean_capture_rect(item).pixel_size().1),
-                        _ => size,
-                    },
-                    atlas_slot,
-                });
-            }
-        }
-        (packer, placements, substrates)
-    }
-
-    fn plan_stage(&self, items: &[PendingBackdrop<'_>], shelf_width: u32) -> StageLayout {
-        let (packer, placements, substrates) = self.pack_stage(items, shelf_width);
-        let limit = self.renderer.max_texture_dim().min(MAX_ATLAS_DIM);
-        let atlas_sizes: Vec<(u32, u32)> = packer
-            .atlases()
-            .iter()
-            .map(|atlas| atlas.padded_size(limit))
-            .collect();
-        let mut side_sizes = vec![(0, 0); atlas_sizes.len()];
-        let mut side: Vec<SideSlots> = vec![SideSlots::default(); items.len()];
-        for (atlas_index, side_size) in side_sizes.iter_mut().enumerate() {
-            let mut requests = Vec::new();
-            for (index, slots) in side.iter_mut().enumerate() {
-                if !placements[index].is_some_and(|placement| placement.atlas == atlas_index) {
-                    continue;
-                }
-                if let Some(blur) = items[index].batched.and_then(BatchedEffect::blur) {
-                    let (width, height) = items[index].capture_rect.pixel_size();
-                    let size = blur_scratch_size(blur.radius_x, blur.radius_y, width, height);
-                    requests.push((size, &mut slots.blur));
-                }
-                slots.substrates.resize(substrates[index].len(), None);
-                for (planned, slot) in substrates[index].iter().zip(&mut slots.substrates) {
-                    requests.push((planned.work_size, slot));
-                }
-            }
-            requests.sort_unstable_by_key(|((width, height), _)| {
-                (std::cmp::Reverse(*height), std::cmp::Reverse(*width))
-            });
-            let mut side_packer = AtlasPacker::new(limit);
-            for ((width, height), slot) in requests {
-                *slot = side_packer
-                    .place(width, height)
-                    .filter(|slot| slot.atlas == 0)
-                    .map(|slot| (slot.x, slot.y, width, height));
-            }
-            *side_size = side_packer
-                .atlases()
-                .first()
-                .map_or((0, 0), |atlas| atlas.padded_size(limit));
-        }
-        StageLayout {
-            atlas_sizes,
-            placements,
-            substrates,
-            side_sizes,
-            side,
-        }
     }
 
     fn stage_side_regions<'s>(
         &mut self,
         side_scratch: &'s mut StageSideScratch,
         atlas: &Rc<OffscreenTarget>,
-        items: &[&PendingBackdrop<'_>],
+        items: &[PendingBackdrop<'_>],
         view: &AtlasView<'_>,
         scale: f32,
     ) -> Result<Option<StageSideRegions<'s>>, String> {
@@ -3612,7 +3439,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
     ) -> Result<(), String> {
         let scale = pass.scale;
         ensure_sorted_by_key(&mut pass.pending, composite_z);
-        let fixups: Vec<Cow<'_, [DrawOp]>> = regions
+        let fixups: SmallVec<[Cow<'_, [DrawOp]>; 32]> = regions
             .iter()
             .map(|region| pass.ops_below(region.z))
             .collect();
@@ -3621,7 +3448,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             width: texture.width,
             height: texture.height,
         };
-        let own_segments: Vec<Option<PassSegment<'_>>> = regions
+        let own_segments: SmallVec<[Option<PassSegment<'_>>; 32]> = regions
             .iter()
             .zip(&fixups)
             .map(|(region, fixup)| {
@@ -3660,7 +3487,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             self.renderer.frame_stats.record_capture_fixup_pass();
         }
         let page_untouched = pass.page_untouched();
-        let bases: Vec<Vec<ResolvedComposite>> = regions
+        let bases: SmallVec<[SmallVec<[ResolvedComposite; 2]>; 32]> = regions
             .iter()
             .map(|region| {
                 pass.beneath
@@ -3672,7 +3499,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                     .collect()
             })
             .collect();
-        let mut segments: Vec<PassSegment<'_>> = Vec::with_capacity(regions.len() * 2);
+        let mut segments: SmallVec<[PassSegment<'_>; 64]> = SmallVec::new();
         for ((region, base), own) in regions.iter().zip(&bases).zip(own_segments) {
             let (region_width, region_height) = region.rect.pixel_size();
             segments.push(PassSegment {
@@ -4438,6 +4265,9 @@ pub(crate) fn scene_bounds(layer: SceneView<'_>, scale: f32) -> Option<Rect> {
     }
     bounds
 }
+
+#[path = "frame_stage_plan.rs"]
+mod stage_plan;
 
 #[path = "frame_probe.rs"]
 mod probe;

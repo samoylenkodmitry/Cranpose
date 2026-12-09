@@ -453,15 +453,17 @@ async fn present_post_settled_reuse_frame(
     scrim: &Cell<bool>,
     launch_offset_ms: f64,
 ) -> Result<(), JsValue> {
+    const MIN_POST_SETTLED_CACHED_FRAMES: u64 = 3;
     let performance = window
         .performance()
         .ok_or_else(|| JsValue::from_str("no window.performance"))?;
     let mut last_outcome = StepOutcome::Cancelled;
     let mut last_stats = None;
-    // Show and dismiss a full-window translucent scrim so damage repainting
-    // redraws the full settled scene from its cached layers and ends on the
-    // unscrimmed picture matching the synchronous reference.
-    for visible in [true, false] {
+    let mut cached_presentations = 0_u64;
+    // Toggle a full-window translucent scrim across four presented frames so
+    // at least three post-settlement redraws reuse cached layers and the final
+    // canvas shows the unscrimmed picture matching the synchronous reference.
+    for visible in [true, false, true, false] {
         scrim.set(visible);
         shell.request_root_render();
         next_animation_frame(window).await?;
@@ -496,22 +498,30 @@ async fn present_post_settled_reuse_frame(
             FramePhase::Resting,
             elapsed_ms,
         );
+        if last_outcome == StepOutcome::Presented
+            && stats.as_ref().is_some_and(|s| s.layer_cache_hits > 0)
+        {
+            cached_presentations += 1;
+        }
         last_stats = stats;
     }
     if last_outcome == StepOutcome::Presented
-        && tracker.post_settled_frames > 0
+        && cached_presentations >= MIN_POST_SETTLED_CACHED_FRAMES
+        && tracker.post_settled_frames >= MIN_POST_SETTLED_CACHED_FRAMES
+        && tracker.post_settled_cached_frames >= MIN_POST_SETTLED_CACHED_FRAMES
         && tracker.last_frame_layer_cache_hits > 0
     {
         return Ok(());
     }
     Err(JsValue::from_str(&format!(
-        "post-settlement presented frame reported no layer cache hits \
-         (outcome={last_outcome:?}, settled={:?}, total_frames={}, \
-         post_frames={}, total_hits={}, stats={last_stats:?})",
+        "post-settlement reuse required {MIN_POST_SETTLED_CACHED_FRAMES} cached presented frames \
+         (outcome={last_outcome:?}, settled={:?}, total_frames={}, post_frames={}, \
+         post_cached={}, loop_cached={cached_presentations}, last_hits={}, stats={last_stats:?})",
         tracker.settled_frame,
         tracker.total_frames,
         tracker.post_settled_frames,
-        tracker.total_layer_cache_hits,
+        tracker.post_settled_cached_frames,
+        tracker.last_frame_layer_cache_hits,
     )))
 }
 

@@ -6,6 +6,9 @@ use crate::data::PALETTE;
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum CardEffect {
     Blur,
+    BlurShader,
+    BackdropHit,
+    BackdropMiss,
     Shadow,
 }
 
@@ -47,12 +50,19 @@ fn Card(index: usize, seconds: MutableState<f32>, effect: CardEffect) {
     let base = Modifier::empty().weight(1.0).fill_max_height();
     let styled = match effect {
         CardEffect::Blur => super::blurs::apply_blur(base, phase, seconds, shape),
+        CardEffect::BlurShader => super::blurs::apply_blur_shader(base, phase, seconds, shape),
+        CardEffect::BackdropHit => super::blurs::apply_backdrop_hit(base, shape),
+        CardEffect::BackdropMiss => super::blurs::apply_backdrop_miss(base, phase, seconds, shape),
         CardEffect::Shadow => apply_shadow(base, phase, seconds, shape),
     };
+    let fill = match effect {
+        CardEffect::BackdropHit | CardEffect::BackdropMiss => Color(1.0, 1.0, 1.0, 0.25),
+        CardEffect::Blur | CardEffect::BlurShader | CardEffect::Shadow => {
+            PALETTE[index % PALETTE.len()]
+        }
+    };
     Box(
-        styled
-            .background(PALETTE[index % PALETTE.len()])
-            .rounded_corners(12.0),
+        styled.background(fill).rounded_corners(12.0),
         BoxSpec::default(),
         || {},
     );

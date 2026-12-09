@@ -103,44 +103,57 @@ impl EffectRenderer {
         pass.set_scissor_rect(0, 0, viewport.0, viewport.1);
     }
 
-    pub(crate) fn encode_shader_atlas_pass<C: FrameCommandRecorder>(
+    pub(crate) fn encode_shader_atlas_pass<'a, C, I>(
         &mut self,
         recorder: &mut C,
         device: &wgpu::Device,
         target: &OffscreenTarget,
         label: &'static str,
-        items: &[ShaderCompositeBatchItem<'_>],
-    ) -> Result<u32, String> {
-        if items.is_empty() {
-            return Ok(0);
-        }
-        let mut prepared = Vec::with_capacity(items.len());
-        for item in items {
-            let draw = self
-                .prepare_shader_draw(recorder, device, item)
-                .ok_or_else(|| "shader atlas draw failed to compile".to_string())?;
-            let texture = item
-                .source
-                .cached_bind_group()
-                .ok_or_else(|| "shader atlas draw missing cached texture bind group".to_string())?;
-            prepared.push((draw, texture));
-        }
-        let viewport = (target.width, target.height);
-        {
-            let mut pass = recorder.begin_color_pass(
-                label,
-                &target.view,
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-            );
-            for (draw, texture) in &prepared {
-                self.draw_prepared_shader_src_over(&mut pass, viewport, draw, texture);
+        items: I,
+    ) -> Result<u32, String>
+    where
+        C: FrameCommandRecorder,
+        I: IntoIterator<Item = ShaderCompositeBatchItem<'a>>,
+        I::IntoIter: Clone,
+    {
+        let iter = items.into_iter();
+        let mut prepared = std::mem::take(&mut self.shader_prepared_draws);
+        prepared.clear();
+        let result = (|| -> Result<u32, String> {
+            for item in iter.clone() {
+                let draw = self
+                    .prepare_shader_draw(recorder, device, &item)
+                    .ok_or_else(|| "shader atlas draw failed to compile".to_string())?;
+                if item.source.cached_bind_group().is_none() {
+                    return Err("shader atlas draw missing cached texture bind group".to_string());
+                }
+                prepared.push(draw);
             }
-        }
-        self.debug_effects.set(
+            if prepared.is_empty() {
+                return Ok(0);
+            }
+            let count = u32::try_from(prepared.len()).unwrap_or(u32::MAX);
+            let viewport = (target.width, target.height);
+            {
+                let mut pass = recorder.begin_color_pass(
+                    label,
+                    &target.view,
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                );
+                for (draw, item) in prepared.drain(..).zip(iter) {
+                    let texture = item
+                        .source
+                        .cached_bind_group()
+                        .expect("shader atlas texture bind group prepared above");
+                    self.draw_prepared_shader_src_over(&mut pass, viewport, &draw, texture);
+                }
+            }
             self.debug_effects
-                .get()
-                .saturating_add(u32::try_from(prepared.len()).unwrap_or(u32::MAX)),
-        );
-        Ok(1)
+                .set(self.debug_effects.get().saturating_add(count));
+            Ok(1)
+        })();
+        prepared.clear();
+        self.shader_prepared_draws = prepared;
+        result
     }
 }

@@ -19,7 +19,6 @@ use super::{
 use crate::{
     collect::ChildLayer,
     draw_pass::SourceContent,
-    effect_renderer::ShaderCompositeBatchItem,
     frame_graph::{FrameCommandRecorder, TextureRegionCopy, UploadMode, copy_compatible},
     kept_pixels::disk_key,
     layer_cache::Retained,
@@ -321,51 +320,53 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         pack_sizes_into(&sizes, limit, shelf_width, &mut pack);
         self.renderer.pass_scratch.blur_batch.dest_sizes = sizes;
         let mut atlases = std::mem::take(&mut self.renderer.pass_scratch.blur_batch.dest_atlases);
+        let mut members = std::mem::take(&mut self.renderer.pass_scratch.blur_batch.kept_members);
+        let mut sources = std::mem::take(&mut self.renderer.pass_scratch.blur_batch.kept_sources);
         self.acquire_effect_atlases_into(&pack.packer, limit, storage, &mut atlases);
         let slots = &pack.slots;
         let mut results: Vec<Option<FilledShader>> = vec![None; fills.len()];
         let run = (|| -> Result<(), String> {
             for (atlas_idx, atlas) in atlases.iter().enumerate() {
-                let members: Vec<(usize, AtlasPlacement)> = slots
-                    .iter()
-                    .copied()
-                    .enumerate()
-                    .filter_map(|(i, slot)| Some((i, slot.filter(|s| s.atlas == atlas_idx)?)))
-                    .collect();
+                members.clear();
+                members.extend(
+                    slots
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .filter_map(|(i, slot)| Some((i, slot.filter(|s| s.atlas == atlas_idx)?))),
+                );
                 if members.is_empty() {
                     continue;
                 }
-                let sources: Vec<Rc<OffscreenTarget>> = members
-                    .iter()
-                    .map(|&(i, _)| {
-                        let input = self.transparent_input(fills[i].shader);
-                        self.renderer
-                            .transparent_source(self.recorder, fills[i].size, input)
-                    })
-                    .collect();
+                sources.clear();
+                sources.extend(members.iter().map(|&(i, _)| {
+                    let input = self.transparent_input(fills[i].shader);
+                    self.renderer
+                        .transparent_source(self.recorder, fills[i].size, input)
+                }));
                 let atlas_size = (atlas.width, atlas.height);
-                let batch_items: Vec<ShaderCompositeBatchItem<'_>> = members
-                    .iter()
-                    .zip(&sources)
-                    .filter_map(|(&(i, slot), source)| {
-                        let fill = &fills[i];
-                        shader_atlas_batch_item(
-                            slot,
-                            fill.size,
-                            atlas_size,
-                            ShaderAtlasSlot {
-                                source: source.as_ref(),
-                                shader: fill.shader.as_ref(),
-                                layer_pixel_rect: fill.layer_pixel_rect,
-                                source_region: None,
-                                source_logical_size: None,
-                            },
-                        )
-                    })
-                    .collect();
+                let batch_items =
+                    members
+                        .iter()
+                        .zip(sources.iter())
+                        .filter_map(|(&(i, slot), source)| {
+                            let fill = &fills[i];
+                            shader_atlas_batch_item(
+                                slot,
+                                fill.size,
+                                atlas_size,
+                                ShaderAtlasSlot {
+                                    source: source.as_ref(),
+                                    shader: fill.shader.as_ref(),
+                                    layer_pixel_rect: fill.layer_pixel_rect,
+                                    source_region: None,
+                                    source_logical_size: None,
+                                },
+                            )
+                        });
                 let held =
-                    self.encode_shader_atlas(atlas, "Kept Shader Atlas Pass", &batch_items)?;
-                for (i, slot) in members {
+                    self.encode_shader_atlas(atlas, "Kept Shader Atlas Pass", batch_items)?;
+                for &(i, slot) in &members {
                     let fill = &fills[i];
                     let retained = self.retain_kept_shader_slot(atlas, slot, fill, storage, &held);
                     results[i] = Some(retained);
@@ -373,7 +374,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
             Ok(())
         })();
+        sources.clear();
+        members.clear();
         atlases.clear();
+        self.renderer.pass_scratch.blur_batch.kept_sources = sources;
+        self.renderer.pass_scratch.blur_batch.kept_members = members;
         self.renderer.pass_scratch.blur_batch.dest_atlases = atlases;
         self.renderer.pass_scratch.blur_batch.dest_pack = pack;
         run?;

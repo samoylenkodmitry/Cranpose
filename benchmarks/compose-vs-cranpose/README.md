@@ -41,6 +41,9 @@ model with every comparison because frame capacity varies by device.
 | `particles` | One canvas draws circles and rounded squares at positions computed from the frame time, read in the draw phase only. | 20,000 shapes | Draw recording, GPU fill |
 | `layers` | Tiles with text rotate, scale and fade through a graphics layer block that reads the frame time. Nothing recomposes or redraws. | 12 × 22 tiles | Animated transformed layers |
 | `blurs` | Cards each sit in a foreground blur layer whose radius follows the frame time inside the graphics-layer block, so every frame misses the blur cache. The Cranpose app alone draws it for the steady-frame ledger. | 4 × 6 cards | Foreground blur batch misses |
+| `blur_shader` | Cards chain a foreground blur with a rotated runtime tint shader inside the graphics-layer block, so every frame misses the cache and batches both blur and shader atlas passes. The Cranpose app alone draws it for the steady-frame ledger. | 4 × 6 cards | Foreground blur then shader batching |
+| `backdrop_hit` | Static backdrop-blurred cards sit over colour stripes beneath a translucent top overlay whose alpha moves each frame, so stage packing runs every frame with backdrop cache hits. The Cranpose app alone draws it for the steady-frame ledger. | 4 × 6 cards | Backdrop blur stage hits |
+| `backdrop_miss` | Backdrop-blurred cards over static colour stripes shift blur radius inside the graphics-layer block each frame, so every frame misses the backdrop cache and packs a full stage. The Cranpose app alone draws it for the steady-frame ledger. | 4 × 6 cards | Backdrop blur stage misses |
 | `shadows` | Cards each cast a blurred drop shadow whose colour follows the frame time, read in the shadow's block only, so every frame blurs every shadow again. The Cranpose app alone draws it, for the steady-frame ledger. | 4 × 6 cards | Blurred shadow passes |
 | `grid` | The container width follows the frame clock, so a flat grid of cells with wrapping labels is measured again every frame. | 30 × 12 cells | Flat relayout, text re-measure |
 | `grid_layer` | `grid`, with every cell in a static rotated graphics layer. | 30 × 12 cells | Relayout under many layers |
@@ -59,7 +62,7 @@ Knobs:
 - `particles`: `--ei particles`;
 - `layers`: `--ei tcols` and `--ei trows`, plus `--ez opaque true`, which fixes
   alpha at 1;
-- `blurs`: `--ei tcols` and `--ei trows` (default 6 × 11 cards);
+- `blurs` (`blur_shader` / `backdrop_hit` / `backdrop_miss`): `--ei tcols` and `--ei trows` (default 6 × 11 cards);
 - `shadows`: `--ei tcols` and `--ei trows` (default 6 × 11 cards);
 - `grid` and `grid_layer`: `--ei rows` and `--ei cols`;
 - `deep` and `deep_layer`: `--ei depth` and `--ei chips`;

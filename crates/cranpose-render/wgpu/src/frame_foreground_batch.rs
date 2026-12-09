@@ -159,13 +159,19 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         &mut self,
         mut drawn: Vec<ResolvedComposite>,
         mut pending: Vec<ResolvedComposite>,
+        mut resolved: Vec<Option<Resolved>>,
     ) {
         drawn.clear();
         pending.clear();
+        resolved.clear();
         self.renderer
             .stage_side_scratch
             .layer_composites
             .push((drawn, pending));
+        self.renderer
+            .stage_side_scratch
+            .layer_resolved
+            .push(resolved);
     }
 
     // Resolves isolated foreground layers bottom-up by dependency level into
@@ -219,15 +225,18 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             SurfaceBatchScope::Single
         };
 
-        let mut resolved: Vec<Option<Resolved>> = std::iter::repeat_with(|| None)
-            .take(layer.children().len())
-            .collect();
+        let mut resolved = std::mem::take(&mut pass.resolved);
+        resolved.clear();
+        resolved.resize_with(layer.children().len(), || None);
         let node_cap = if nesting == NestingPlan::FlattenNested {
             count_batch_nodes(layer)
         } else {
             direct_candidates
         };
-        let mut nodes: Vec<FgNode<'_>> = Vec::with_capacity(node_cap);
+        let mut nodes: smallvec::SmallVec<[FgNode<'_>; 32]> = smallvec::SmallVec::new();
+        if node_cap > nodes.inline_size() {
+            nodes.reserve(node_cap);
+        }
         for (index, child) in layer.children().iter().enumerate() {
             self.plan_direct_child(
                 pass,
@@ -237,11 +246,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             );
         }
 
-        if !nodes.is_empty() {
-            self.execute_foreground_tree(&mut nodes, &mut resolved)?;
-        }
+        let run = if nodes.is_empty() {
+            Ok(())
+        } else {
+            self.execute_foreground_tree(&mut nodes, &mut resolved)
+        };
         pass.resolved = resolved;
-        Ok(())
+        run
     }
 
     // Whether the children of `content`, and theirs, batch.
@@ -276,7 +287,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             SurfaceBatchScope,
         ),
         resolved: &mut [Option<Resolved>],
-        nodes: &mut Vec<FgNode<'a>>,
+        nodes: &mut smallvec::SmallVec<[FgNode<'a>; 32]>,
     ) {
         let layer = pass.layer;
         if !child.mesh.is_empty() || composites_nothing(layer, child) {
@@ -382,7 +393,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         candidate: DirectSurfaceCandidate<'a>,
         plan: SurfacePlan,
         resolved: &mut [Option<Resolved>],
-        nodes: &mut Vec<FgNode<'a>>,
+        nodes: &mut smallvec::SmallVec<[FgNode<'a>; 32]>,
     ) -> Option<usize> {
         let gate = self.batch_admission_gate(candidate.mode, candidate.scope);
         match self.source_decision((candidate.layer, candidate.child), &plan, gate) {
@@ -410,7 +421,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         &mut self,
         candidate: DirectSurfaceCandidate<'a>,
         resolved: &mut [Option<Resolved>],
-        nodes: &mut Vec<FgNode<'a>>,
+        nodes: &mut smallvec::SmallVec<[FgNode<'a>; 32]>,
     ) {
         let Some(plan) = self.direct_surface_plan(&candidate, resolved) else {
             return;
@@ -454,7 +465,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         content: SceneView<'a>,
         scale: f32,
         target: &Window,
-        nodes: &mut Vec<FgNode<'a>>,
+        nodes: &mut smallvec::SmallVec<[FgNode<'a>; 32]>,
     ) -> (Vec<usize>, usize) {
         let mut sub_children = Vec::with_capacity(content.children().len());
         let mut max_level = 0;
@@ -577,40 +588,62 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         resolved: &mut [Option<Resolved>],
     ) -> Result<(), String> {
         let max_level = nodes.iter().map(|node| node.level).max().unwrap_or(0);
-        let mut node_composites: Vec<Option<ResolvedComposite>> =
-            std::iter::repeat_with(|| None).take(nodes.len()).collect();
-        let mut node_pixels: Vec<RetainedPixels> = vec![RetainedPixels::Final; nodes.len()];
-
-        let mut level_ids = Vec::with_capacity(nodes.len());
-        for level in 0..=max_level {
-            level_ids.clear();
-            level_ids.extend(
-                nodes
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(id, node)| (node.level == level).then_some(id)),
-            );
-            if level_ids.is_empty() {
-                continue;
+        let mut node_composites =
+            std::mem::take(&mut self.renderer.pass_scratch.blur_batch.fg_node_composites);
+        let mut node_pixels =
+            std::mem::take(&mut self.renderer.pass_scratch.blur_batch.fg_node_pixels);
+        let mut level_ids = std::mem::take(&mut self.renderer.pass_scratch.blur_batch.fg_level_ids);
+        let mut surfaces = std::mem::take(&mut self.renderer.pass_scratch.blur_batch.fg_surfaces);
+        node_composites.clear();
+        node_composites.resize_with(nodes.len(), || None);
+        node_pixels.clear();
+        node_pixels.resize(nodes.len(), RetainedPixels::Final);
+        let run = (|| -> Result<(), String> {
+            for level in 0..=max_level {
+                level_ids.clear();
+                level_ids.extend(
+                    nodes
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(id, node)| (node.level == level).then_some(id)),
+                );
+                if level_ids.is_empty() {
+                    continue;
+                }
+                self.resolve_shader_only_level(
+                    nodes,
+                    &level_ids,
+                    resolved,
+                    &mut node_composites,
+                    &mut node_pixels,
+                )?;
+                surfaces.clear();
+                self.resolve_surface_level(
+                    nodes,
+                    &level_ids,
+                    &mut node_composites,
+                    &node_pixels,
+                    &mut surfaces,
+                )?;
+                self.resolve_effect_level(
+                    nodes,
+                    &mut surfaces,
+                    resolved,
+                    &mut node_composites,
+                    &mut node_pixels,
+                )?;
             }
-            self.resolve_shader_only_level(
-                nodes,
-                &level_ids,
-                resolved,
-                &mut node_composites,
-                &mut node_pixels,
-            )?;
-            let surfaces =
-                self.resolve_surface_level(nodes, &level_ids, &mut node_composites, &node_pixels)?;
-            self.resolve_effect_level(
-                nodes,
-                surfaces,
-                resolved,
-                &mut node_composites,
-                &mut node_pixels,
-            )?;
-        }
-        Ok(())
+            Ok(())
+        })();
+        surfaces.clear();
+        level_ids.clear();
+        node_pixels.clear();
+        node_composites.clear();
+        self.renderer.pass_scratch.blur_batch.fg_surfaces = surfaces;
+        self.renderer.pass_scratch.blur_batch.fg_level_ids = level_ids;
+        self.renderer.pass_scratch.blur_batch.fg_node_pixels = node_pixels;
+        self.renderer.pass_scratch.blur_batch.fg_node_composites = node_composites;
+        run
     }
 
     fn resolve_surface_level<'a>(
@@ -619,17 +652,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         level_ids: &[usize],
         node_composites: &mut [Option<ResolvedComposite>],
         node_pixels: &[RetainedPixels],
-    ) -> Result<Vec<(usize, SurfaceRender)>, String> {
-        let (mut cached_count, mut surface_count) = (0usize, 0usize);
-        for &id in level_ids {
-            match nodes[id].kind {
-                FgNodeKind::CachedSurface(_) => cached_count += 1,
-                FgNodeKind::Surface { .. } => surface_count += 1,
-                FgNodeKind::ShaderOnly(_) | FgNodeKind::Done => {}
-            }
-        }
-        let mut results = Vec::with_capacity(cached_count + surface_count);
-        let mut batch: Vec<SurfaceBatchMember<'a>> = Vec::with_capacity(surface_count);
+        results: &mut Vec<(usize, SurfaceRender)>,
+    ) -> Result<(), String> {
+        let mut batch: smallvec::SmallVec<[SurfaceBatchMember<'a>; 32]> = smallvec::SmallVec::new();
         for &id in level_ids {
             let node = &mut nodes[id];
             match std::mem::replace(&mut node.kind, FgNodeKind::Done) {
@@ -666,25 +691,21 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
         }
         if !batch.is_empty() {
-            results.extend(self.render_surface_batch(batch)?);
+            self.render_surface_batch(&mut batch, results)?;
         }
-        Ok(results)
+        Ok(())
     }
 
     fn resolve_effect_level(
         &mut self,
         nodes: &[FgNode<'_>],
-        surfaces: Vec<(usize, SurfaceRender)>,
+        surfaces: &mut Vec<(usize, SurfaceRender)>,
         resolved: &mut [Option<Resolved>],
         node_composites: &mut [Option<ResolvedComposite>],
         node_pixels: &mut [RetainedPixels],
     ) -> Result<(), String> {
-        let effect_count = surfaces
-            .iter()
-            .filter(|(id, _)| nodes[*id].child.effect.is_some())
-            .count();
-        let mut effect_work = Vec::with_capacity(effect_count);
-        for (id, surface) in surfaces {
+        let mut effect_work: smallvec::SmallVec<[EffectWork<'_>; 32]> = smallvec::SmallVec::new();
+        for (id, surface) in surfaces.drain(..) {
             let node = &nodes[id];
             node_pixels[id] = surface.pixels.clone();
             if node.child.effect.is_some() {
@@ -719,26 +740,36 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if effect_work.is_empty() {
             return Ok(());
         }
-        for (id, outcome) in self.resolve_effect_batch(effect_work)? {
-            let node = &nodes[id];
-            match outcome {
-                EffectOutcome::Composite(composite) => {
-                    if node.parent.is_some() {
-                        node_composites[id] = composite;
-                    } else {
-                        resolved[node.child_index] = Some(Resolved::Composite(composite));
+        let mut batch_outcomes =
+            std::mem::take(&mut self.renderer.pass_scratch.blur_batch.resolved_outcomes);
+        let batch_result = self
+            .resolve_effect_batch(&mut effect_work, &mut batch_outcomes)
+            .and_then(|()| {
+                for (id, outcome) in batch_outcomes.drain(..) {
+                    let node = &nodes[id];
+                    match outcome {
+                        EffectOutcome::Composite(composite) => {
+                            if node.parent.is_some() {
+                                node_composites[id] = composite;
+                            } else {
+                                resolved[node.child_index] = Some(Resolved::Composite(composite));
+                            }
+                        }
+                        EffectOutcome::Fallback(surface) => {
+                            if node.parent.is_some() {
+                                node_composites[id] =
+                                    self.resolve_nested_fallback(node, surface)?;
+                            } else {
+                                resolved[node.child_index] = Some(Resolved::Surface(Some(surface)));
+                            }
+                        }
                     }
                 }
-                EffectOutcome::Fallback(surface) => {
-                    if node.parent.is_some() {
-                        node_composites[id] = self.resolve_nested_fallback(node, surface)?;
-                    } else {
-                        resolved[node.child_index] = Some(Resolved::Surface(Some(surface)));
-                    }
-                }
-            }
-        }
-        Ok(())
+                Ok(())
+            });
+        batch_outcomes.clear();
+        self.renderer.pass_scratch.blur_batch.resolved_outcomes = batch_outcomes;
+        batch_result
     }
 
     fn resolve_nested_fallback(
