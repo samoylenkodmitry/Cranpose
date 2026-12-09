@@ -148,8 +148,9 @@ impl MenuStates {
 
 // Opens the menu at the pointer on a secondary click, and below the content
 // on the menu key or Shift+F10 while focus is inside it, as desktop systems
-// and browsers do. An inner region's menu takes the click first.
-fn desktop_openers(states: MenuStates, source: MutableState<Rect>) -> Modifier {
+// and browsers do, on every platform with a mouse or a keyboard. An inner
+// region's menu takes the click first.
+fn secondary_click_and_menu_key(states: MenuStates, source: MutableState<Rect>) -> Modifier {
     Modifier::empty()
         .pointer_input((), move |scope: PointerInputScope| async move {
             scope
@@ -202,7 +203,7 @@ fn ContextMenuBody(
         .on_long_press(reader_label, move || {
             states.open(Opened::Lifted(source.get_non_reactive()));
         })
-        .then(desktop_openers(states, source));
+        .then(secondary_click_and_menu_key(states, source));
     // While a lifted menu shows, the place the content leaves keeps its
     // size, and content that a preview stands in for hides.
     let (wrapper, in_place) = match (&lift, shown) {

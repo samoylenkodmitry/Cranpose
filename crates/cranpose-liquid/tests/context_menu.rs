@@ -388,11 +388,12 @@ fn subtree_ids(node: &SemanticsNode, ids: &mut Vec<NodeId>) {
 fn a_secondary_click_opens_the_menu_at_the_pointer_with_the_content_in_place() {
     let (mut robot, log) = tile(Layout::default());
     let place = placed_text(&mut robot, "Taps 0")[0];
-    secondary_click(&mut robot, 150.0, 380.0);
+    // The 250 point menu fits right of x 125 inside the 16 point margin.
+    secondary_click(&mut robot, 125.0, 380.0);
     let copy = node(&mut robot, "Copy").target_bounds();
     assert_approx_eq(
         copy.x,
-        150.0,
+        125.0,
         0.5,
         "the menu's left edge stands at the pointer",
     );
@@ -433,6 +434,21 @@ fn near_the_window_corner_a_secondary_click_opens_the_menu_up_and_to_the_left() 
         770.0 - 10.0,
         1.0,
         "Delete's row ends 10 points above the pointer",
+    );
+}
+
+#[test]
+fn a_pointer_menu_that_fits_on_neither_side_keeps_inside_the_margin() {
+    let (mut robot, _) = tile(Layout::default());
+    // A 250 point menu fits neither right nor left of x 150 in the 400 point
+    // window, so it stands against the right margin.
+    secondary_click(&mut robot, 150.0, 380.0);
+    let copy = node(&mut robot, "Copy").target_bounds();
+    assert_approx_eq(
+        copy.x + copy.width,
+        400.0 - 16.0,
+        0.5,
+        "the menu ends at the 16 point margin",
     );
 }
 
