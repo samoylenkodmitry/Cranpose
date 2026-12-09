@@ -3,7 +3,15 @@
 pub struct DebugCpuAllocationStats {
     pub scene_graph_node_count: usize,
     pub scene_graph_heap_bytes: usize,
+    /// The bytes that the frame scenes kept for the next frames hold: their
+    /// layer tables, lists of records shown, banks and the banks' pooled
+    /// shadow recorders, with the recorders' tables. A frame's scenes in
+    /// flight on another thread are not counted.
     pub frame_scenes_bytes: usize,
+    /// The frame scenes the calling thread has built, each with a bank on
+    /// the heap. A renderer that draws on that thread builds one for each
+    /// frame in flight and one for its blurred shadows, then reuses them.
+    pub frame_scenes_built: u64,
     pub scene_hits: cranpose_render_common::graph_scene::HitStorage,
     pub text_renderer_pool_len: usize,
     pub text_renderer_pool_cap: usize,
