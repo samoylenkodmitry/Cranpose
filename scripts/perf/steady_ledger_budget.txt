@@ -79,8 +79,8 @@
 # packers across frames. Their spreads follow the GPU's completion of
 # earlier frames.
 # The shadows-present rows come from three runs of that row at the head of
-# the #2914 review fixes on main 52171fa26. Their spreads follow the GPU's
-# completion of earlier frames.
+# #2944, the shadows' owners and their spare surfaces, on main 9693488f3.
+# Their spreads follow the GPU's completion of earlier frames.
 # row             metric                    budget     spread   (3 runs)
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
@@ -144,11 +144,11 @@ blurs-present    realloc                   50.92       0.20
 blurs-present    live                      11.32      23.30
 blurs-present    copied                   332398        488
 blurs-present    realloc_bytes             32106         30
-shadows-present  malloc                    2171.43      12.43
-shadows-present  realloc                     88.23       1.10
-shadows-present  live                        42.97      42.97
-shadows-present  copied                    1606309        105
-shadows-present  realloc_bytes               93224          0
+shadows-present  malloc                    1624.90      15.32
+shadows-present  realloc                     86.42       0.95
+shadows-present  live                        70.22      63.38
+shadows-present  copied                    1602563         22
+shadows-present  realloc_bytes               91688          0
 grid             malloc                       4.05       0.00
 grid             realloc                      0.30       0.00
 grid             live                         0.00       0.00

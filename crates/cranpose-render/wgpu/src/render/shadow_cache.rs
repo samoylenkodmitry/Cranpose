@@ -43,6 +43,13 @@ struct CachedShadowSurface {
     pixels: RetainedPixels,
 }
 
+// A surface an owner drew over, kept in place for a shadow of its size in
+// the next frame, and the frame that set it aside.
+struct Spare {
+    target: Rc<OffscreenTarget>,
+    since: u64,
+}
+
 // The surface an owner's shadow drew last and the frame that drew it.
 struct OwnedSurface {
     key: ShadowSurfaceCacheKey,
@@ -54,7 +61,8 @@ struct OwnedSurface {
 // [`IDLE_FRAMES`] goes, and so does the surface an owner, a text or a draw
 // command's shadow, drew in an earlier frame once it draws a new one: an
 // edited text or an animated shadow keeps one surface, not one for each
-// frame it changed in.
+// frame it changed in. The surface it drew over waits as a spare for the
+// next frame's shadow of its size, which blurs into it where it lies.
 pub(super) struct ShadowSurfaces {
     // The scene a shadow source draws through, written again for each; out
     // while a pass draws it, none before the first shadow.
@@ -62,6 +70,7 @@ pub(super) struct ShadowSurfaces {
     cache: BoundedLruCache<ShadowSurfaceCacheKey, CachedShadowSurface>,
     // The surface each owner drew last, for the owners the last frame drew.
     owners: BoundedLruCache<ShadowOwner, OwnedSurface>,
+    spares: Vec<Spare>,
     bytes: u64,
     frame: u64,
     interim_reads: u64,
@@ -74,6 +83,7 @@ impl ShadowSurfaces {
             scenes: None,
             cache: BoundedLruCache::with_capacity_at_least_one(MAX_SHADOW_SURFACE_CACHE_ITEMS),
             owners: BoundedLruCache::with_capacity_at_least_one(MAX_SHADOW_SURFACE_CACHE_ITEMS),
+            spares: Vec::new(),
             bytes: 0,
             frame: 0,
             interim_reads: 0,
@@ -93,6 +103,7 @@ impl ShadowSurfaces {
         self.scenes = None;
         self.cache.clear();
         self.owners.clear();
+        self.spares.clear();
         self.bytes = 0;
         self.interim_entries = 0;
     }
@@ -123,15 +134,15 @@ impl ShadowSurfaces {
     }
 
     // Commits a frame-staged blurred shadow surface after GPU submission.
-    // Returns the surface `owner` drew before, which goes unless this frame
-    // drew it: a label of the same text elsewhere shares it.
+    // The surface `owner` drew before becomes a spare unless this frame drew
+    // it: a label of the same text elsewhere shares it.
     pub(super) fn commit_insert(
         &mut self,
         key: ShadowSurfaceCacheKey,
         target: Rc<OffscreenTarget>,
         owner: Option<ShadowOwner>,
         pixels: RetainedPixels,
-    ) -> Option<Rc<OffscreenTarget>> {
+    ) {
         let used = self.frame;
         // The push hands back the owner's earlier entry, or the least recently
         // drawn owner of a full map, which keeps its surface.
@@ -146,6 +157,9 @@ impl ShadowSurfaces {
                     _ => None,
                 },
             );
+        if let Some(replaced) = replaced {
+            self.keep_spare(replaced);
+        }
         let byte_size = offscreen_byte_size(target.width, target.height);
         while self.bytes + byte_size > MAX_SHADOW_SURFACE_CACHE_BYTES {
             let Some((_, evicted)) = self.cache.pop_lru() else {
@@ -166,7 +180,23 @@ impl ShadowSurfaces {
             self.account_removed(&replaced);
         }
         self.bytes = self.bytes.saturating_add(byte_size);
-        replaced
+    }
+
+    // Sets `target` aside for a shadow of its size in the next frame.
+    pub(super) fn keep_spare(&mut self, target: Rc<OffscreenTarget>) {
+        self.spares.push(Spare {
+            target,
+            since: self.frame,
+        });
+    }
+
+    // A spare `width` by `height` that no frame still holds, to blur into
+    // where it lies.
+    pub(super) fn take_spare(&mut self, width: u32, height: u32) -> Option<Rc<OffscreenTarget>> {
+        let index = self.spares.iter().position(|spare| {
+            spare.target.matches_size(width, height) && Rc::strong_count(&spare.target) == 1
+        })?;
+        Some(self.spares.swap_remove(index).target)
     }
 
     fn account_removed(&mut self, removed: &CachedShadowSurface) {
@@ -184,6 +214,18 @@ impl ShadowSurfaces {
         let removed = self.cache.pop(key)?;
         self.account_removed(&removed);
         Some(removed.target)
+    }
+
+    // Hands the spares an earlier frame set aside, which this frame's shadows
+    // did not take, to `released`, the renderer's targets on their way back
+    // to the offscreen pool.
+    pub(super) fn release_old_spares(&mut self, released: &mut Vec<OffscreenTarget>) {
+        let frame = self.frame;
+        for spare in self.spares.extract_if(.., |spare| spare.since < frame) {
+            if let Ok(target) = Rc::try_unwrap(spare.target) {
+                released.push(target);
+            }
+        }
     }
 
     // Ends a frame. The owners the frame did not draw leave the owners, and
