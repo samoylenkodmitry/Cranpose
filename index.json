@@ -225489,6 +225489,122 @@
      }
     }
    }
+  },
+  {
+   "file": "runs/2026-12-09-nightly-372d39e4b-EVR-AL00.json",
+   "kind": "nightly",
+   "started_at": "2026-12-09T02:41:25+00:00",
+   "device": "EVR-AL00",
+   "main": "372d39e4bf5dc95483f57fcb695cce967817ea7d",
+   "release": "v0.32.0",
+   "subjects": [
+    {
+     "name": "cranpose-release",
+     "label": "v0.32.0"
+    },
+    {
+     "name": "cranpose",
+     "label": "372d39e4b"
+    }
+   ],
+   "duration_s": 228,
+   "protocol": {
+    "run_s": 10.0,
+    "starts": [
+     "first",
+     "second"
+    ],
+    "max_pairs": 4,
+    "deciding": {
+     "fps": 0.03,
+     "cpu_ms_per_frame": 0.03,
+     "desired_to_present_p50_ms": 2.0
+    }
+   },
+   "scenarios": {
+    "gauntlet": {
+     "legs": 16,
+     "app_bytes": {
+      "cranpose-release": 21671988,
+      "cranpose": 21763632
+     },
+     "unimplemented": [],
+     "starts": {
+      "first": {
+       "summary": {
+        "cranpose-release": {
+         "fps": 57.6624409056798,
+         "first_frame_s": 0.23160104302223772,
+         "cpu_ms_per_frame": 25.47503239789711,
+         "cpu_cores": 1.4689526542245002,
+         "desired_to_present_p50_ms": 36.5382815,
+         "janky_pct": 1.1794849955994662,
+         "ram_mb": 172.03857421875,
+         "gpu_ram_mb": 55.419921875,
+         "cpu_mhz": 1940.875,
+         "gpu_mhz": 328.5625
+        },
+        "cranpose": {
+         "fps": 58.15436686454563,
+         "first_frame_s": 0.2015744806267321,
+         "cpu_ms_per_frame": 24.680473640205186,
+         "cpu_cores": 1.4333671878877097,
+         "desired_to_present_p50_ms": 35.692707999999996,
+         "janky_pct": 1.2595172297106763,
+         "ram_mb": 178.15478515625,
+         "gpu_ram_mb": 61.82421875,
+         "cpu_mhz": 1978.3125,
+         "gpu_mhz": 333.71875
+        }
+       },
+       "verdicts": {
+        "fps": "same",
+        "cpu_ms_per_frame": "inconclusive",
+        "desired_to_present_p50_ms": "same"
+       },
+       "failures": {},
+       "disturbed": [],
+       "confirmed": []
+      },
+      "second": {
+       "summary": {
+        "cranpose-release": {
+         "fps": 58.24443064618095,
+         "first_frame_s": 0.21825989661738276,
+         "cpu_ms_per_frame": 24.104894620077648,
+         "cpu_cores": 1.4039756905169636,
+         "desired_to_present_p50_ms": 36.3544275,
+         "janky_pct": 0.5841694537346711,
+         "ram_mb": 164.55224609375,
+         "gpu_ram_mb": 53.673828125,
+         "cpu_mhz": 1903.71875,
+         "gpu_mhz": 358.875
+        },
+        "cranpose": {
+         "fps": 58.140755473811716,
+         "first_frame_s": 0.21662395913153887,
+         "cpu_ms_per_frame": 23.468840735414844,
+         "cpu_cores": 1.3648651292729141,
+         "desired_to_present_p50_ms": 34.201302,
+         "janky_pct": 0.7480610941896396,
+         "ram_mb": 160.2490234375,
+         "gpu_ram_mb": 49.158203125,
+         "cpu_mhz": 1836.9375,
+         "gpu_mhz": 320.8125
+        }
+       },
+       "verdicts": {
+        "fps": "same",
+        "cpu_ms_per_frame": "inconclusive",
+        "desired_to_present_p50_ms": "inconclusive"
+       },
+       "failures": {},
+       "disturbed": [],
+       "confirmed": []
+      }
+     }
+    }
+   }
   }
  ]
 }
