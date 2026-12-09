@@ -25,6 +25,8 @@ fi
 target_dir="$cache_root/targets/$RUNNER_NAME"
 
 test -d "$sdk_root"
+# The target lasts between jobs; what no job built for three days goes.
+"$(dirname "${BASH_SOURCE[0]}")/trim_ci_target.sh" "$target_dir" 3
 mkdir -p "$cache_root/sccache" "$target_dir"
 {
     echo "ANDROID_HOME=$sdk_root"

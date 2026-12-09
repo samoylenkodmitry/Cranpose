@@ -279,16 +279,20 @@ opt-level = 3
 [profile.dev.package.ttf-parser]
 opt-level = 3
 
-# CI keeps full dev debuginfo instead of inheriting local iteration settings.
+# CI keeps line tables for every crate, dependencies and build scripts too,
+# so a backtrace from a failing gate names the file and line of each frame,
+# inlined ones included. Full debuginfo made a test binary 676 MB, 582 MB of
+# it variable and type records that no gate reads, and two test jobs filled
+# samarch-1's disk.
 [profile.ci]
 inherits = "dev"
-debug = true
+debug = "line-tables-only"
 
 [profile.ci.package."*"]
-debug = true
+debug = "line-tables-only"
 
 [profile.ci.build-override]
-debug = true
+debug = "line-tables-only"
 
 # Distribution profile optimized for runtime speed.
 [profile.release]

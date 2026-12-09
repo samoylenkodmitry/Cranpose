@@ -886,8 +886,8 @@ hooks:
 
 # --- test ------------------------------------------------------------------
 
-# `--profile ci` keeps the debuginfo that the local dev profile strips, so a
-# backtrace from a failing gate is readable.
+# `--profile ci` keeps the line tables of dependencies that the local dev
+# profile strips, so a backtrace from a failing gate is readable.
 
 # The workspace test suite.
 #
@@ -999,6 +999,8 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     bash scripts/dev_build_common_test.sh
     scripts/wait_until_quiet_test.sh
     scripts/dev/target_gc_test.sh
+    scripts/dev/disk_guard_test.sh
+    scripts/ci/trim_ci_target_test.sh
     scripts/dev/worktree_done_test.sh
     scripts/dev/stale_worktrees_test.sh
     python3 scripts/dev/move_inline_tests_test.py
