@@ -198,7 +198,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .mesh
             .iter()
             .any(|mesh| matches!(mesh.surface.material, Material::Volume(_)));
-        if composites_nothing(child) && (child.alpha == 0.0 || !volume) {
+        let layer = pass.layer;
+        if composites_nothing(layer, child) && (child.alpha == 0.0 || !volume) {
             return Ok(());
         }
         // An app's shader colours a mesh whose node draws nothing on its whole surface. The mesh
@@ -209,19 +210,20 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 Material::Shaded(_) | Material::ShadedGlow(_)
             )
         };
-        let surface = if draws_nothing(&child.content) && child.mesh.iter().all(shaded) {
+        let content = layer.content(child);
+        let surface = if draws_nothing(content) && child.mesh.iter().all(shaded) {
             self.solid_white_surface()
         } else {
             let shown = DeviceRect::from_logical(owner.scene.rect, pass.scale);
             let solid = (child.effect.is_none()
                 && child.backdrop.is_none()
                 && child.rounded_clip.is_none()
-                && child.content.children.is_empty()
-                && child.content.scene.draw_ops.len() == 1)
+                && content.children().is_empty()
+                && content.draw_ops().len() == 1)
                 .then(|| {
-                    let plan = SurfacePlan::of(child, pass.scale, None, shown)?;
+                    let plan = SurfacePlan::of((layer, child), pass.scale, None, shown)?;
                     crate::opaque_prefix::solid_surface_fill(
-                        &child.content,
+                        content,
                         plan.surface_rect,
                         plan.surface_scale,
                     )
@@ -286,7 +288,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return Ok(());
         };
         let same_scene = match event {
-            Event::Child(index) => pass.layer.children[*index]
+            Event::Child(index) => pass.layer.children()[*index]
                 .mesh
                 .first()
                 .is_some_and(|mesh| Arc::ptr_eq(&mesh.scene, &held.mesh.scene)),
@@ -964,5 +966,7 @@ fn solid_texel_render(texture: Rc<OffscreenTarget>) -> SurfaceRender {
         grid_dest: None,
         region: None,
         pixels: RetainedPixels::Final,
+        // A mesh samples its surface through its texture coordinates.
+        flat: false,
     }
 }

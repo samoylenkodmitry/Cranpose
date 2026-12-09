@@ -9,7 +9,7 @@ use super::{
     super::{MAX_RESOLVE_DEPTH, clipped, composites_nothing},
     DamageRects, DeviceRect, snap_delta, window_rect,
 };
-use crate::collect::{ChildLayer, LayerScene};
+use crate::{collect::ChildLayer, scenes::SceneView};
 
 /// What one backdrop reads and writes, in window pixels.
 #[derive(Clone, Copy)]
@@ -56,7 +56,7 @@ impl Place {
 /// window of `viewport` into `captures`; false when the frame holds what
 /// they cannot describe.
 pub(crate) fn collect(
-    root: &LayerScene,
+    root: SceneView<'_>,
     (scale, viewport): (f32, (u32, u32)),
     captures: &mut Vec<Capture>,
 ) -> bool {
@@ -69,13 +69,12 @@ pub(crate) fn collect(
     layer(root, &place, captures)
 }
 
-fn layer(layer: &LayerScene, place: &Place, captures: &mut Vec<Capture>) -> bool {
+fn layer(layer: SceneView<'_>, place: &Place, captures: &mut Vec<Capture>) -> bool {
     if place.depth >= MAX_RESOLVE_DEPTH {
         return false;
     }
-    let scene = &layer.scene;
-    for backdrop in scene
-        .backdrop_layers
+    for backdrop in layer
+        .backdrop_layers()
         .iter()
         .filter(|layer| layer.alpha != 0.0)
     {
@@ -92,7 +91,7 @@ fn layer(layer: &LayerScene, place: &Place, captures: &mut Vec<Capture>) -> bool
             });
             // An effect range around the backdrop spreads a change of it
             // over all the effect writes.
-            for effect in &scene.effect_layers {
+            for effect in layer.effect_layers() {
                 if (effect.z_start..effect.z_end).contains(&backdrop.z_index) {
                     let snap = snap_delta(effect.snap_anchor, place.scale);
                     let padding = effect
@@ -110,13 +109,18 @@ fn layer(layer: &LayerScene, place: &Place, captures: &mut Vec<Capture>) -> bool
         }
     }
     layer
-        .children
+        .children()
         .iter()
-        .all(|child| self::child(child, place, captures))
+        .all(|child| self::child(layer, child, place, captures))
 }
 
-fn child(child: &ChildLayer, place: &Place, captures: &mut Vec<Capture>) -> bool {
-    if !child.reads_backdrop() || composites_nothing(child) {
+fn child(
+    parent: SceneView<'_>,
+    child: &ChildLayer,
+    place: &Place,
+    captures: &mut Vec<Capture>,
+) -> bool {
+    if !parent.reads_backdrop(child) || composites_nothing(parent, child) {
         return true;
     }
     if !child.mesh.is_empty() {
@@ -134,7 +138,7 @@ fn child(child: &ChildLayer, place: &Place, captures: &mut Vec<Capture>) -> bool
         depth: place.depth + 1,
     };
     let first = captures.len();
-    if !layer(&child.content, &inner, captures) {
+    if !layer(parent.content(child), &inner, captures) {
         return false;
     }
     let output = match child

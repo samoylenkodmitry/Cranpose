@@ -1,8 +1,5 @@
 use super::ResolvedComposite;
-use crate::{
-    geometry::SegmentTransform,
-    scene::{CompositorScene, DrawOp},
-};
+use crate::{geometry::SegmentTransform, scene::DrawOp, scenes::SceneView};
 
 /// How a segment's first run is restricted: a record window after a clear or
 /// prefix replaced record 0, or a partial-damage page fill whose record 0
@@ -38,7 +35,7 @@ impl FirstRun {
 /// and the scale from its scene's logical space to device pixels.
 #[derive(Clone)]
 pub(crate) struct PassSegment<'a> {
-    pub(crate) scene: &'a CompositorScene,
+    pub(crate) scene: SceneView<'a>,
     pub(crate) ops: &'a [DrawOp],
     pub(crate) composites: &'a [ResolvedComposite],
     pub(crate) offset: [f32; 2],
@@ -50,10 +47,10 @@ pub(crate) struct PassSegment<'a> {
 
 impl<'a> PassSegment<'a> {
     // All of `scene`'s ops, with no composites or scissor, untransformed.
-    pub(crate) fn plain(scene: &'a CompositorScene, offset: [f32; 2], scale: f32) -> Self {
+    pub(crate) fn plain(scene: SceneView<'a>, offset: [f32; 2], scale: f32) -> Self {
         Self {
             scene,
-            ops: &scene.draw_ops,
+            ops: scene.draw_ops(),
             composites: &[],
             offset,
             scissor: None,

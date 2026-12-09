@@ -22,9 +22,12 @@ use cranpose_ui_graphics::{
     TileMode,
 };
 
-use crate::scene::{
-    ClipRounding, CompositorScene, ContentContext, DrawnText, EffectLayer, ImageDraw, Placement,
-    ShadowDraw, SnapAnchor, TextDraw,
+use crate::{
+    scene::{
+        ClipRounding, ContentContext, DrawnText, EffectLayer, ImageDraw, Placement, ShadowDraw,
+        SnapAnchor, TextDraw,
+    },
+    scenes::SceneBank,
 };
 
 mod shadows;
@@ -479,7 +482,7 @@ trait TextStyleDrawSink {
     fn push_effect_layer(&mut self, layer: EffectLayer);
 }
 
-impl TextStyleDrawSink for CompositorScene {
+impl TextStyleDrawSink for SceneBank {
     fn current_z(&mut self) -> usize {
         self.next_z()
     }
@@ -735,7 +738,7 @@ pub(crate) struct TextPlacement<'a> {
 }
 
 pub(crate) fn push_text_style_draws(
-    scene: &mut CompositorScene,
+    scene: &mut SceneBank,
     node: &TextPrimitiveNode,
     placement: TextPlacement<'_>,
 ) {
@@ -758,9 +761,9 @@ pub(crate) fn push_text_style_draws(
         });
         return;
     }
-    let counts = crate::collect::scene_counts(scene);
+    let mark = crate::collect::snap_mark(scene, placement.snap_anchor);
     emit_text_style_draws(scene, node, placement);
-    crate::collect::assign_snap_anchor_since(scene, counts, placement.snap_anchor);
+    crate::collect::assign_snap_anchor_since(scene, mark);
 }
 
 const DRAW_PRIMITIVE_TEXT_NODE_ID: NodeId = NodeId(0);
@@ -859,7 +862,7 @@ fn blended(primitive: DrawPrimitive, blend_mode: Option<BlendMode>) -> DrawPrimi
 pub(crate) fn push_draw_primitive(
     primitive: &DrawPrimitive,
     content: &ContentContext<'_>,
-    scene: &mut CompositorScene,
+    scene: &mut SceneBank,
     blend_mode: Option<BlendMode>,
 ) {
     let bounds = content.layer_bounds;
@@ -875,7 +878,7 @@ pub(crate) fn push_draw_primitive(
     }
 
     struct SceneEmitter<'a> {
-        scene: &'a mut CompositorScene,
+        scene: &'a mut SceneBank,
         snap_anchor: Option<SnapAnchor>,
         rounding: Option<ClipRounding>,
     }

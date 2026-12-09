@@ -8,15 +8,13 @@ use cranpose_render_common::{
 };
 use cranpose_ui_graphics::{Point, RecordLane};
 
-use super::LayerScene;
 use crate::{
     pipeline::{TextPlacement, push_draw_primitive, push_text_style_draws},
-    scene::{
-        CompositorScene, ContentContext, Placement as RunPlacement, RunDraw, ShadowDraw, SnapAnchor,
-    },
+    scene::{ContentContext, Placement as RunPlacement, RunDraw, ShadowDraw, SnapAnchor},
+    scenes::{DrawsMark, SceneBank, ShadowMark},
 };
 
-pub(super) fn push_content(out: &mut LayerScene, node: ItemRef<'_>, content: &ContentContext<'_>) {
+pub(super) fn push_content(out: &mut SceneBank, node: ItemRef<'_>, content: &ContentContext<'_>) {
     match node {
         ItemRef::Draw(draw) => push_draw(out, draw, content),
         ItemRef::Text(text) => push_text(out, text, content),
@@ -26,7 +24,7 @@ pub(super) fn push_content(out: &mut LayerScene, node: ItemRef<'_>, content: &Co
     }
 }
 
-fn push_draw(out: &mut LayerScene, draw: &DrawPrimitiveNode, content: &ContentContext<'_>) {
+fn push_draw(out: &mut SceneBank, draw: &DrawPrimitiveNode, content: &ContentContext<'_>) {
     let ContentContext {
         layer_bounds,
         local_layer,
@@ -35,7 +33,7 @@ fn push_draw(out: &mut LayerScene, draw: &DrawPrimitiveNode, content: &ContentCo
         anchor: snap_anchor,
         ..
     } = *content;
-    let counts = scene_counts(&out.scene);
+    let mark = snap_mark(out, snap_anchor);
     let clip = resolve_primitive_clip(
         draw.clip,
         layer_bounds,
@@ -53,13 +51,13 @@ fn push_draw(out: &mut LayerScene, draw: &DrawPrimitiveNode, content: &ContentCo
             rounding: rounding.filter(|_| clip == visual_clip),
             ..*content
         },
-        &mut out.scene,
+        out,
         None,
     );
-    assign_snap_anchor_since(&mut out.scene, counts, snap_anchor);
+    assign_snap_anchor_since(out, mark);
 }
 
-fn push_text(out: &mut LayerScene, text: &TextPrimitiveNode, content: &ContentContext<'_>) {
+fn push_text(out: &mut SceneBank, text: &TextPrimitiveNode, content: &ContentContext<'_>) {
     let ContentContext {
         layer_bounds,
         local_layer,
@@ -79,7 +77,7 @@ fn push_text(out: &mut LayerScene, text: &TextPrimitiveNode, content: &ContentCo
         return;
     }
     push_text_style_draws(
-        &mut out.scene,
+        out,
         text,
         TextPlacement {
             bounds: layer_bounds,
@@ -116,14 +114,13 @@ fn run_placement(content: &ContentContext<'_>) -> RunPlacement {
 }
 
 // Places a shape item: its shapes draw as one run of the chunk they sit in.
-fn push_shapes(out: &mut LayerScene, shape: ShapeRef<'_>, content: &ContentContext<'_>) {
+fn push_shapes(out: &mut SceneBank, shape: ShapeRef<'_>, content: &ContentContext<'_>) {
     if shape.shape_count() > 0 {
-        out.scene
-            .push_run(RunDraw::of_shapes(shape, run_placement(content)));
+        out.push_run(RunDraw::of_shapes(shape, run_placement(content)));
     }
 }
 
-fn push_draw_run(out: &mut LayerScene, run: &DrawRunNode, content: &ContentContext<'_>) {
+fn push_draw_run(out: &mut SceneBank, run: &DrawRunNode, content: &ContentContext<'_>) {
     if !run.summary.has_shapes && !run.summary.has_others {
         return;
     }
@@ -132,7 +129,7 @@ fn push_draw_run(out: &mut LayerScene, run: &DrawRunNode, content: &ContentConte
     let recording = &*run.recording;
     // A run of shapes alone draws as one run, read without its segments.
     if run.summary.shapes_only() {
-        out.scene.push_run(RunDraw::of(
+        out.push_run(RunDraw::of(
             recording,
             run.command,
             run.segments.clone(),
@@ -140,11 +137,11 @@ fn push_draw_run(out: &mut LayerScene, run: &DrawRunNode, content: &ContentConte
         ));
         return;
     }
-    let counts = scene_counts(&out.scene);
+    let mark = snap_mark(out, snap_anchor);
     let mut shapes_from: Option<u32> = None;
-    let flush_shapes = |out: &mut LayerScene, end: u32, from: &mut Option<u32>| {
+    let flush_shapes = |out: &mut SceneBank, end: u32, from: &mut Option<u32>| {
         if let Some(start) = from.take() {
-            out.scene.push_run(RunDraw::of(
+            out.push_run(RunDraw::of(
                 recording,
                 run.command,
                 start..end,
@@ -162,51 +159,49 @@ fn push_draw_run(out: &mut LayerScene, run: &DrawRunNode, content: &ContentConte
             RecordLane::Others => {
                 flush_shapes(out, position, &mut shapes_from);
                 for primitive in &recording.others()[segment.range()] {
-                    push_draw_primitive(primitive, content, &mut out.scene, None);
+                    push_draw_primitive(primitive, content, out, None);
                 }
             }
         }
     }
     flush_shapes(out, run.segments.end, &mut shapes_from);
-    assign_snap_anchor_since(&mut out.scene, counts, snap_anchor);
+    assign_snap_anchor_since(out, mark);
 }
 
+// The anchor that the draws of a push snap to, and the draws the layer held
+// before the push.
 #[derive(Clone, Copy)]
-pub(crate) struct SceneCounts {
-    images: usize,
-    texts: usize,
-    shadow_draws: usize,
-    rrect_shadows: usize,
-    effect_layers: usize,
+pub(crate) struct SnapMark {
+    anchor: SnapAnchor,
+    draws: DrawsMark,
 }
 
-pub(crate) fn scene_counts(scene: &CompositorScene) -> SceneCounts {
-    SceneCounts {
-        images: scene.images.len(),
-        texts: scene.texts.len(),
-        shadow_draws: scene.shadow_draws.len(),
-        rrect_shadows: scene.rrect_shadows.len(),
-        effect_layers: scene.effect_layers.len(),
-    }
+// Where the layer's draws stand before a push whose draws snap to
+// `snap_anchor`; `None` when they snap to nothing.
+pub(crate) fn snap_mark(scene: &SceneBank, snap_anchor: Option<SnapAnchor>) -> Option<SnapMark> {
+    snap_anchor.map(|anchor| SnapMark {
+        anchor,
+        draws: scene.draws_mark(),
+    })
 }
 
-pub(crate) fn assign_snap_anchor_since(
-    scene: &mut CompositorScene,
-    counts: SceneCounts,
-    snap_anchor: Option<SnapAnchor>,
-) {
-    let Some(anchor) = snap_anchor else {
+// Snaps the draws pushed since `mark` to its anchor.
+pub(crate) fn assign_snap_anchor_since(scene: &mut SceneBank, mark: Option<SnapMark>) {
+    let Some(SnapMark { anchor, draws }) = mark else {
         return;
     };
-    for image in &mut scene.images[counts.images..] {
+    let since = scene.draws_since(draws);
+    for image in since.images {
         image.snap_anchor = Some(anchor);
     }
-    for text in &mut scene.texts[counts.texts..] {
+    for text in since.texts {
         text.snap_anchor = Some(anchor);
     }
-    anchor_shadows(&mut scene.shadow_draws[counts.shadow_draws..], anchor);
-    assign_shadow_anchor(scene, counts.rrect_shadows, snap_anchor);
-    for layer in &mut scene.effect_layers[counts.effect_layers..] {
+    anchor_shadows(since.shadow_draws, anchor);
+    for shadow in since.rrect_shadows {
+        shadow.snap_anchor = Some(anchor);
+    }
+    for layer in since.effect_layers {
         layer.snap_anchor = Some(anchor);
     }
 }
@@ -214,12 +209,12 @@ pub(crate) fn assign_snap_anchor_since(
 /// Anchors the layer shadows pushed since `shadows_before` with
 /// `snap_anchor`.
 pub(super) fn assign_shadow_anchor(
-    scene: &mut CompositorScene,
-    shadows_before: usize,
+    scene: &mut SceneBank,
+    shadows_before: ShadowMark,
     snap_anchor: Option<SnapAnchor>,
 ) {
     if let Some(anchor) = snap_anchor {
-        for shadow in &mut scene.rrect_shadows[shadows_before..] {
+        for shadow in scene.shadows_since(shadows_before) {
             shadow.snap_anchor = Some(anchor);
         }
     }

@@ -965,6 +965,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     grid_dest: None,
                     region,
                     pixels: item.surface.pixels.clone(),
+                    flat: item.surface.flat,
                 };
                 projected_child_composite(
                     child,

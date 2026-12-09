@@ -8,7 +8,7 @@ use cranpose_ui::{
 use cranpose_ui_graphics::{LayerShape, RoundedCornerShape, ShapeRecorder};
 
 use super::{shadows::record_shadow_caster, *};
-use crate::scene::CompositorScene as Scene;
+use crate::scenes::{FrameScenes, SceneBank, SceneWriter};
 
 #[test]
 fn shadow_casters_preserve_the_requested_cutout_blend() {
@@ -98,7 +98,7 @@ fn placement(
 }
 
 fn push_text_style_draws_for_test(
-    scene: &mut Scene,
+    scene: &mut SceneBank,
     node: &TextPrimitiveNode,
     placement: TextPlacement<'_>,
 ) {
@@ -109,10 +109,12 @@ fn push_text_style_draws_for_test(
 
 /// Every recorded shape of the scene with the placement it draws
 /// under, the open loose run closed first.
-fn shape_records(scene: &mut Scene) -> Vec<(cranpose_ui_graphics::ShapeRecord, Placement)> {
-    scene.flush_loose();
+fn shape_records(
+    scene: &mut SceneWriter<'_>,
+) -> Vec<(cranpose_ui_graphics::ShapeRecord, Placement)> {
+    scene.bank().flush_loose();
     scene
-        .runs
+        .runs()
         .iter()
         .flat_map(|run| {
             run.tables()
@@ -127,19 +129,19 @@ fn record_rect(entry: &(cranpose_ui_graphics::ShapeRecord, Placement)) -> Rect {
     entry.1.translated_bounds(entry.0.stored_rect())
 }
 
-fn scene_bounds_for_test(scene: &mut Scene) -> Option<Rect> {
-    scene.flush_loose();
+fn scene_bounds_for_test(scene: &mut SceneWriter<'_>) -> Option<Rect> {
+    scene.bank().flush_loose();
     let mut bounds = None;
-    for run in &scene.runs {
+    for run in scene.runs() {
         bounds = union_rect(bounds, run.bounds);
     }
-    for image in &scene.images {
+    for image in scene.images() {
         bounds = union_rect(bounds, image.rect);
     }
-    for text in &scene.texts {
+    for text in scene.texts() {
         bounds = union_rect(bounds, text.rect);
     }
-    for shadow in &scene.shadow_draws {
+    for shadow in scene.shadow_draws() {
         let mut shadow_bounds = None;
         if let Some(run) = &shadow.shapes {
             shadow_bounds = union_rect(shadow_bounds, run.bounds);
@@ -155,10 +157,10 @@ fn scene_bounds_for_test(scene: &mut Scene) -> Option<Rect> {
             }
         }
     }
-    for layer in &scene.effect_layers {
+    for layer in scene.effect_layers() {
         bounds = union_rect(bounds, layer.rect);
     }
-    for layer in &scene.backdrop_layers {
+    for layer in scene.backdrop_layers() {
         bounds = union_rect(bounds, layer.rect);
     }
     bounds
@@ -166,7 +168,8 @@ fn scene_bounds_for_test(scene: &mut Scene) -> Option<Rect> {
 
 #[test]
 fn a_layer_shadow_draws_skias_ambient_then_spot_pass() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let layer = GraphicsLayer {
         shadow_elevation: 10.0,
         ambient_shadow_color: Color(0.2, 0.3, 0.4, 0.8),
@@ -182,7 +185,7 @@ fn a_layer_shadow_draws_skias_ambient_then_spot_pass() {
     };
 
     let light = ShadowLight::for_window(200.0, 200.0, 1.0, 1.0);
-    push_layer_shadow(&mut scene, &layer, bounds, bounds, None, light);
+    push_layer_shadow(scene.bank(), &layer, bounds, bounds, None, light);
 
     let geometry = layer_shadow_geometry(
         &layer,
@@ -191,13 +194,13 @@ fn a_layer_shadow_draws_skias_ambient_then_spot_pass() {
         light,
     );
     let drawn: Vec<_> = scene
-        .rrect_shadows
+        .rrect_shadows()
         .iter()
         .map(|draw| (draw.shadow, draw.color))
         .collect();
     assert_eq!(drawn, geometry.passes().collect::<Vec<_>>());
     assert!(
-        scene.shadow_draws.is_empty(),
+        scene.shadow_draws().is_empty(),
         "an elevation shadow takes no blurred surface"
     );
 }
@@ -270,7 +273,8 @@ fn a_described_layer_with_a_click_handler_is_the_scenes_one_hit_target() {
 
 #[test]
 fn push_text_style_draws_emits_background_shadow_and_main_text() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let style = TextStyle {
         span_style: cranpose_ui::SpanStyle {
             color: Some(Color(0.9, 0.95, 1.0, 1.0)),
@@ -298,7 +302,7 @@ fn push_text_style_draws_emits_background_shadow_and_main_text() {
     };
 
     push_text_style_draws_for_test(
-        &mut scene,
+        scene.bank(),
         &text_node(
             NodeId(7),
             &AnnotatedString::from("Decorated shadow text"),
@@ -317,29 +321,38 @@ fn push_text_style_draws_emits_background_shadow_and_main_text() {
         [expected.0, expected.1, expected.2, expected.3]
     );
 
-    assert_eq!(scene.texts.len(), 1, "content text expected");
-    assert_eq!(scene.shadow_draws.len(), 1, "shadow draw expected");
-    assert_eq!(scene.shadow_draws[0].texts.len(), 1, "shadow text expected");
+    assert_eq!(scene.texts().len(), 1, "content text expected");
+    assert_eq!(scene.shadow_draws().len(), 1, "shadow draw expected");
     assert_eq!(
-        scene.shadow_draws[0].texts[0].color,
+        scene.shadow_draws()[0].texts.len(),
+        1,
+        "shadow text expected"
+    );
+    assert_eq!(
+        scene.shadow_draws()[0].texts[0].color,
         Color(0.0, 0.0, 0.0, 0.95).srgb_8bit()
     );
-    assert_eq!(scene.texts[0].color, Color(0.9, 0.95, 1.0, 1.0).srgb_8bit());
-    assert!(scene.shadow_draws[0].texts[0].rect.x > scene.texts[0].rect.x);
-    assert!(scene.shadow_draws[0].texts[0].rect.y > scene.texts[0].rect.y);
+    assert_eq!(
+        scene.texts()[0].color,
+        Color(0.9, 0.95, 1.0, 1.0).srgb_8bit()
+    );
+    assert!(scene.shadow_draws()[0].texts[0].rect.x > scene.texts()[0].rect.x);
+    assert!(scene.shadow_draws()[0].texts[0].rect.y > scene.texts()[0].rect.y);
     assert!(
-        scene.effect_layers.is_empty(),
+        scene.effect_layers().is_empty(),
         "blurred text shadow does not use effect layer"
     );
     assert_eq!(
-        scene.shadow_draws[0].blur_radius, 3.0,
+        scene.shadow_draws()[0].blur_radius,
+        3.0,
         "shadow uses blurred shadow draw radius"
     );
 }
 
 #[test]
 fn push_text_style_draws_hard_shadow_does_not_emit_effect_layer() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let style = TextStyle {
         span_style: cranpose_ui::SpanStyle {
             color: Some(Color(0.9, 0.95, 1.0, 1.0)),
@@ -360,7 +373,7 @@ fn push_text_style_draws_hard_shadow_does_not_emit_effect_layer() {
     };
 
     push_text_style_draws_for_test(
-        &mut scene,
+        scene.bank(),
         &text_node(
             NodeId(7),
             &AnnotatedString::from("Hard shadow"),
@@ -371,22 +384,28 @@ fn push_text_style_draws_hard_shadow_does_not_emit_effect_layer() {
         placement(rect, rect, &GraphicsLayer::default(), None),
     );
 
-    assert_eq!(scene.texts.len(), 1, "content text expected");
-    assert_eq!(scene.shadow_draws.len(), 1, "shadow draw expected");
-    assert_eq!(scene.shadow_draws[0].texts.len(), 1, "shadow text expected");
+    assert_eq!(scene.texts().len(), 1, "content text expected");
+    assert_eq!(scene.shadow_draws().len(), 1, "shadow draw expected");
     assert_eq!(
-        scene.shadow_draws[0].blur_radius, 0.0,
+        scene.shadow_draws()[0].texts.len(),
+        1,
+        "shadow text expected"
+    );
+    assert_eq!(
+        scene.shadow_draws()[0].blur_radius,
+        0.0,
         "hard shadow blur radius"
     );
     assert!(
-        scene.effect_layers.is_empty(),
+        scene.effect_layers().is_empty(),
         "hard shadow should not allocate blur effect layer"
     );
 }
 
 #[test]
 fn estimate_text_style_draw_bounds_matches_scene_emission() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let style = TextStyle {
         span_style: cranpose_ui::SpanStyle {
             brush: Some(Brush::linear_gradient_range(
@@ -423,7 +442,7 @@ fn estimate_text_style_draw_bounds_matches_scene_emission() {
     });
 
     push_text_style_draws_for_test(
-        &mut scene,
+        scene.bank(),
         &text_node(
             NodeId(31),
             &text,
@@ -452,7 +471,8 @@ fn estimate_text_style_draw_bounds_matches_scene_emission() {
 
 #[test]
 fn push_text_style_draws_emits_decoration_shapes() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let style = TextStyle {
         span_style: cranpose_ui::SpanStyle {
             color: Some(Color(0.9, 0.95, 1.0, 1.0)),
@@ -469,7 +489,7 @@ fn push_text_style_draws_emits_decoration_shapes() {
     };
 
     push_text_style_draws_for_test(
-        &mut scene,
+        scene.bank(),
         &text_node(
             NodeId(7),
             &AnnotatedString::from("Decorated"),
@@ -485,7 +505,7 @@ fn push_text_style_draws_emits_decoration_shapes() {
         2,
         "underline + line-through expected"
     );
-    assert_eq!(scene.texts.len(), 1, "main text expected");
+    assert_eq!(scene.texts().len(), 1, "main text expected");
 }
 
 #[test]
@@ -509,10 +529,13 @@ fn push_text_style_draws_preserves_subpixel_decoration_y() {
         ..base_rect
     };
 
-    let mut base_scene = Scene::new();
-    let mut shifted_scene = Scene::new();
+    let mut base_scenes = FrameScenes::default();
+
+    let mut base_scene = base_scenes.open_root();
+    let mut shifted_scenes = FrameScenes::default();
+    let mut shifted_scene = shifted_scenes.open_root();
     push_text_style_draws_for_test(
-        &mut base_scene,
+        base_scene.bank(),
         &text_node(
             NodeId(70),
             &text,
@@ -523,7 +546,7 @@ fn push_text_style_draws_preserves_subpixel_decoration_y() {
         placement(base_rect, base_rect, &GraphicsLayer::default(), None),
     );
     push_text_style_draws_for_test(
-        &mut shifted_scene,
+        shifted_scene.bank(),
         &text_node(
             NodeId(71),
             &text,
@@ -547,7 +570,8 @@ fn push_text_style_draws_preserves_subpixel_decoration_y() {
 
 #[test]
 fn push_text_style_draws_emits_multiline_decoration_shapes_per_visual_line() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let style = TextStyle {
         span_style: cranpose_ui::SpanStyle {
             text_decoration: Some(TextDecoration::UNDERLINE),
@@ -564,7 +588,7 @@ fn push_text_style_draws_emits_multiline_decoration_shapes_per_visual_line() {
     };
 
     push_text_style_draws_for_test(
-        &mut scene,
+        scene.bank(),
         &text_node(
             NodeId(22),
             &text,
@@ -594,7 +618,8 @@ fn push_text_style_draws_emits_multiline_decoration_shapes_per_visual_line() {
 
 #[test]
 fn push_text_style_draws_resolves_decoration_brush_with_span_alpha_and_layer_alpha() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let style = TextStyle::default();
     let text = AnnotatedString::builder()
         .push_style(cranpose_ui::text::SpanStyle {
@@ -618,7 +643,7 @@ fn push_text_style_draws_resolves_decoration_brush_with_span_alpha_and_layer_alp
     };
 
     push_text_style_draws_for_test(
-        &mut scene,
+        scene.bank(),
         &text_node(
             NodeId(23),
             &text,
@@ -643,8 +668,10 @@ fn push_text_style_draws_resolves_decoration_brush_with_span_alpha_and_layer_alp
 
 #[test]
 fn push_text_style_draws_baseline_shift_offsets_decoration_y_position() {
-    let mut base_scene = Scene::new();
-    let mut shifted_scene = Scene::new();
+    let mut base_scenes = FrameScenes::default();
+    let mut base_scene = base_scenes.open_root();
+    let mut shifted_scenes = FrameScenes::default();
+    let mut shifted_scene = shifted_scenes.open_root();
     let base_style = TextStyle {
         span_style: cranpose_ui::SpanStyle {
             text_decoration: Some(TextDecoration::UNDERLINE),
@@ -683,12 +710,12 @@ fn push_text_style_draws_baseline_shift_offsets_decoration_y_position() {
     );
 
     push_text_style_draws_for_test(
-        &mut base_scene,
+        base_scene.bank(),
         &base_node,
         placement(rect, rect, &GraphicsLayer::default(), None),
     );
     push_text_style_draws_for_test(
-        &mut shifted_scene,
+        shifted_scene.bank(),
         &shifted_node,
         placement(rect, rect, &GraphicsLayer::default(), None),
     );
@@ -711,7 +738,8 @@ fn push_text_style_draws_baseline_shift_offsets_decoration_y_position() {
 
 #[test]
 fn push_text_style_draws_applies_baseline_shift() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let style = TextStyle {
         span_style: cranpose_ui::SpanStyle {
             color: Some(Color(0.9, 0.95, 1.0, 1.0)),
@@ -728,7 +756,7 @@ fn push_text_style_draws_applies_baseline_shift() {
     };
 
     push_text_style_draws_for_test(
-        &mut scene,
+        scene.bank(),
         &text_node(
             NodeId(7),
             &AnnotatedString::from("Shifted"),
@@ -739,8 +767,8 @@ fn push_text_style_draws_applies_baseline_shift() {
         placement(rect, rect, &GraphicsLayer::default(), None),
     );
 
-    assert_eq!(scene.texts.len(), 1);
-    let layout = &scene.texts[0].layout;
+    assert_eq!(scene.texts().len(), 1);
+    let layout = &scene.texts()[0].layout;
     let run = layout.glyph_runs(0).next().expect("a run of glyphs");
     assert!(
         run.baseline() < layout.line_baseline(0),
@@ -750,7 +778,8 @@ fn push_text_style_draws_applies_baseline_shift() {
 
 #[test]
 fn push_text_style_draws_non_solid_brush_contract_uses_gpu_shader_mask() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let first_stop = Color(1.0, 0.0, 0.0, 1.0);
     let style = TextStyle {
         span_style: cranpose_ui::SpanStyle {
@@ -771,7 +800,7 @@ fn push_text_style_draws_non_solid_brush_contract_uses_gpu_shader_mask() {
     };
 
     push_text_style_draws_for_test(
-        &mut scene,
+        scene.bank(),
         &text_node(
             NodeId(7),
             &AnnotatedString::from("Gradient text"),
@@ -783,22 +812,22 @@ fn push_text_style_draws_non_solid_brush_contract_uses_gpu_shader_mask() {
     );
 
     assert_eq!(
-        scene.texts.len(),
+        scene.texts().len(),
         1,
         "gradient text should use raster text mask"
     );
     assert_eq!(
-        scene.effect_layers.len(),
+        scene.effect_layers().len(),
         1,
         "gradient text should be wrapped in a shader effect layer"
     );
     assert_eq!(
-        scene.images.len(),
+        scene.images().len(),
         0,
         "gradient text should not fall back to software raster image draws"
     );
 
-    let layer = &scene.effect_layers[0];
+    let layer = &scene.effect_layers()[0];
     assert_eq!(layer.z_start + 1, layer.z_end);
     let Some(RenderEffect::Shader { shader }) = layer.effect.as_ref() else {
         panic!("expected runtime shader effect for non-solid brush text");
@@ -826,7 +855,8 @@ fn push_text_style_draws_non_solid_brush_contract_uses_gpu_shader_mask() {
 
 #[test]
 fn push_text_style_draws_default_linear_gradient_fill_resolves_infinite_endpoints() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let style = TextStyle {
         span_style: cranpose_ui::SpanStyle {
             brush: Some(Brush::linear_gradient(vec![
@@ -846,7 +876,7 @@ fn push_text_style_draws_default_linear_gradient_fill_resolves_infinite_endpoint
     };
 
     push_text_style_draws_for_test(
-        &mut scene,
+        scene.bank(),
         &text_node(
             NodeId(13),
             &AnnotatedString::from("Gradient fill"),
@@ -858,16 +888,16 @@ fn push_text_style_draws_default_linear_gradient_fill_resolves_infinite_endpoint
     );
 
     assert_eq!(
-        scene.images.len(),
+        scene.images().len(),
         0,
         "gradient fill should not route through software image rendering"
     );
     assert_eq!(
-        scene.effect_layers.len(),
+        scene.effect_layers().len(),
         1,
         "gradient fill should emit runtime shader effect layer"
     );
-    let Some(RenderEffect::Shader { shader }) = scene.effect_layers[0].effect.as_ref() else {
+    let Some(RenderEffect::Shader { shader }) = scene.effect_layers()[0].effect.as_ref() else {
         panic!("expected runtime shader effect for gradient fill");
     };
 
@@ -886,7 +916,8 @@ fn push_text_style_draws_default_linear_gradient_fill_resolves_infinite_endpoint
 
 #[test]
 fn push_text_style_draws_stroke_contract_uses_gpu_shader_mask() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let style = TextStyle {
         span_style: cranpose_ui::SpanStyle {
             draw_style: Some(TextDrawStyle::Stroke { width: 5.0 }),
@@ -902,7 +933,7 @@ fn push_text_style_draws_stroke_contract_uses_gpu_shader_mask() {
     };
 
     push_text_style_draws_for_test(
-        &mut scene,
+        scene.bank(),
         &text_node(
             NodeId(8),
             &AnnotatedString::from("Stroke text"),
@@ -914,21 +945,21 @@ fn push_text_style_draws_stroke_contract_uses_gpu_shader_mask() {
     );
 
     assert_eq!(
-        scene.texts.len(),
+        scene.texts().len(),
         1,
         "stroke should emit a glyph mask text draw"
     );
     assert_eq!(
-        scene.effect_layers.len(),
+        scene.effect_layers().len(),
         1,
         "stroke should route through runtime shader effect layer"
     );
     assert_eq!(
-        scene.images.len(),
+        scene.images().len(),
         0,
         "stroke should not render via software image fallback"
     );
-    let Some(RenderEffect::Shader { shader }) = scene.effect_layers[0].effect.as_ref() else {
+    let Some(RenderEffect::Shader { shader }) = scene.effect_layers()[0].effect.as_ref() else {
         panic!("expected runtime shader effect for stroke text");
     };
     let uniforms = shader.uniforms();
@@ -948,15 +979,15 @@ fn push_text_style_draws_stroke_contract_uses_gpu_shader_mask() {
         (uniform(material_slot + 2) - expected_padding).abs() < f32::EPSILON,
         "stroke effect should pack outline padding into shader uniforms"
     );
-    let mask_rect = scene.texts[0].rect;
+    let mask_rect = scene.texts()[0].rect;
     assert!(
-        (scene.effect_layers[0].rect.x - (mask_rect.x - expected_padding)).abs() < f32::EPSILON
-            && (scene.effect_layers[0].rect.y - (mask_rect.y - expected_padding)).abs()
+        (scene.effect_layers()[0].rect.x - (mask_rect.x - expected_padding)).abs() < f32::EPSILON
+            && (scene.effect_layers()[0].rect.y - (mask_rect.y - expected_padding)).abs()
                 < f32::EPSILON
-            && (scene.effect_layers[0].rect.width - (mask_rect.width + expected_padding * 2.0))
+            && (scene.effect_layers()[0].rect.width - (mask_rect.width + expected_padding * 2.0))
                 .abs()
                 < f32::EPSILON
-            && (scene.effect_layers[0].rect.height - (mask_rect.height + expected_padding * 2.0))
+            && (scene.effect_layers()[0].rect.height - (mask_rect.height + expected_padding * 2.0))
                 .abs()
                 < f32::EPSILON,
         "stroke effects should expand effect bounds to avoid outline clipping"
@@ -965,7 +996,8 @@ fn push_text_style_draws_stroke_contract_uses_gpu_shader_mask() {
 
 #[test]
 fn push_text_style_draws_stroke_material_scales_width_with_layer_scale() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let style = TextStyle {
         span_style: cranpose_ui::SpanStyle {
             draw_style: Some(TextDrawStyle::Stroke { width: 3.0 }),
@@ -985,7 +1017,7 @@ fn push_text_style_draws_stroke_material_scales_width_with_layer_scale() {
     };
 
     push_text_style_draws_for_test(
-        &mut scene,
+        scene.bank(),
         &text_node(
             NodeId(18),
             &AnnotatedString::from("Scaled stroke"),
@@ -997,11 +1029,11 @@ fn push_text_style_draws_stroke_material_scales_width_with_layer_scale() {
     );
 
     assert_eq!(
-        scene.effect_layers.len(),
+        scene.effect_layers().len(),
         1,
         "expected one shader effect layer"
     );
-    let Some(RenderEffect::Shader { shader }) = scene.effect_layers[0].effect.as_ref() else {
+    let Some(RenderEffect::Shader { shader }) = scene.effect_layers()[0].effect.as_ref() else {
         panic!("expected runtime shader effect for scaled stroke");
     };
     let uniforms = shader.uniforms();
@@ -1017,15 +1049,15 @@ fn push_text_style_draws_stroke_material_scales_width_with_layer_scale() {
         (uniform(material_slot + 2) - expected_padding).abs() < f32::EPSILON,
         "scaled stroke should update shader padding with scaled width"
     );
-    let mask_rect = scene.texts[0].rect;
+    let mask_rect = scene.texts()[0].rect;
     assert!(
-        (scene.effect_layers[0].rect.x - (mask_rect.x - expected_padding)).abs() < f32::EPSILON
-            && (scene.effect_layers[0].rect.y - (mask_rect.y - expected_padding)).abs()
+        (scene.effect_layers()[0].rect.x - (mask_rect.x - expected_padding)).abs() < f32::EPSILON
+            && (scene.effect_layers()[0].rect.y - (mask_rect.y - expected_padding)).abs()
                 < f32::EPSILON
-            && (scene.effect_layers[0].rect.width - (mask_rect.width + expected_padding * 2.0))
+            && (scene.effect_layers()[0].rect.width - (mask_rect.width + expected_padding * 2.0))
                 .abs()
                 < f32::EPSILON
-            && (scene.effect_layers[0].rect.height - (mask_rect.height + expected_padding * 2.0))
+            && (scene.effect_layers()[0].rect.height - (mask_rect.height + expected_padding * 2.0))
                 .abs()
                 < f32::EPSILON,
         "scaled stroke effects should expand effect bounds by scaled outline padding"
@@ -1034,7 +1066,8 @@ fn push_text_style_draws_stroke_material_scales_width_with_layer_scale() {
 
 #[test]
 fn push_text_style_draws_gradient_stroke_contract_uses_gpu_shader_mask() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let style = TextStyle {
         span_style: cranpose_ui::SpanStyle {
             brush: Some(Brush::linear_gradient_range(
@@ -1055,7 +1088,7 @@ fn push_text_style_draws_gradient_stroke_contract_uses_gpu_shader_mask() {
     };
 
     push_text_style_draws_for_test(
-        &mut scene,
+        scene.bank(),
         &text_node(
             NodeId(12),
             &AnnotatedString::from("Gradient stroke"),
@@ -1067,21 +1100,21 @@ fn push_text_style_draws_gradient_stroke_contract_uses_gpu_shader_mask() {
     );
 
     assert_eq!(
-        scene.texts.len(),
+        scene.texts().len(),
         1,
         "gradient + stroke should emit a glyph mask text draw"
     );
     assert_eq!(
-        scene.effect_layers.len(),
+        scene.effect_layers().len(),
         1,
         "gradient + stroke should emit one runtime shader effect layer"
     );
     assert_eq!(
-        scene.images.len(),
+        scene.images().len(),
         0,
         "gradient + stroke should not use software text image path"
     );
-    let Some(RenderEffect::Shader { shader }) = scene.effect_layers[0].effect.as_ref() else {
+    let Some(RenderEffect::Shader { shader }) = scene.effect_layers()[0].effect.as_ref() else {
         panic!("expected runtime shader effect for gradient stroke");
     };
     let uniforms = shader.uniforms();
@@ -1093,15 +1126,15 @@ fn push_text_style_draws_gradient_stroke_contract_uses_gpu_shader_mask() {
         "gradient + stroke should keep stroke draw mode"
     );
     let expected_padding = stroke_effect_padding_local(2.8);
-    let mask_rect = scene.texts[0].rect;
+    let mask_rect = scene.texts()[0].rect;
     assert!(
-        (scene.effect_layers[0].rect.x - (mask_rect.x - expected_padding)).abs() < f32::EPSILON
-            && (scene.effect_layers[0].rect.y - (mask_rect.y - expected_padding)).abs()
+        (scene.effect_layers()[0].rect.x - (mask_rect.x - expected_padding)).abs() < f32::EPSILON
+            && (scene.effect_layers()[0].rect.y - (mask_rect.y - expected_padding)).abs()
                 < f32::EPSILON
-            && (scene.effect_layers[0].rect.width - (mask_rect.width + expected_padding * 2.0))
+            && (scene.effect_layers()[0].rect.width - (mask_rect.width + expected_padding * 2.0))
                 .abs()
                 < f32::EPSILON
-            && (scene.effect_layers[0].rect.height - (mask_rect.height + expected_padding * 2.0))
+            && (scene.effect_layers()[0].rect.height - (mask_rect.height + expected_padding * 2.0))
                 .abs()
                 < f32::EPSILON,
         "gradient stroke should also expand effect bounds to preserve edges"
@@ -1110,7 +1143,8 @@ fn push_text_style_draws_gradient_stroke_contract_uses_gpu_shader_mask() {
 
 #[test]
 fn push_text_style_draws_span_gradient_without_paint_override_uses_gpu_shader_mask() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let style = TextStyle {
         span_style: cranpose_ui::SpanStyle {
             brush: Some(Brush::linear_gradient_range(
@@ -1139,7 +1173,7 @@ fn push_text_style_draws_span_gradient_without_paint_override_uses_gpu_shader_ma
     };
 
     push_text_style_draws_for_test(
-        &mut scene,
+        scene.bank(),
         &text_node(
             NodeId(19),
             &text,
@@ -1151,17 +1185,17 @@ fn push_text_style_draws_span_gradient_without_paint_override_uses_gpu_shader_ma
     );
 
     assert_eq!(
-        scene.images.len(),
+        scene.images().len(),
         0,
         "span gradient should not use image path"
     );
-    assert_eq!(scene.texts.len(), 1, "expected one mask text draw");
+    assert_eq!(scene.texts().len(), 1, "expected one mask text draw");
     assert_eq!(
-        scene.effect_layers.len(),
+        scene.effect_layers().len(),
         1,
         "span gradient without paint overrides should use gpu effect path"
     );
-    let mask_text = scene.texts[0].text.string();
+    let mask_text = scene.texts()[0].text.string();
     assert!(
         mask_text
             .span_styles()
@@ -1181,9 +1215,24 @@ fn push_text_style_draws_span_gradient_without_paint_override_uses_gpu_shader_ma
     );
 }
 
+// Whether every draw of `texts` holds a span that `check` holds for.
+fn each_has_span(
+    texts: &[TextDraw],
+    check: impl Fn(&cranpose_ui::text::SpanStyle) -> bool,
+) -> bool {
+    texts.iter().all(|draw| {
+        draw.text
+            .string()
+            .span_styles()
+            .iter()
+            .any(|span| check(&span.item))
+    })
+}
+
 #[test]
 fn push_text_style_draws_span_gradient_with_paint_override_uses_gpu_shader_mask_batches() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let style = TextStyle {
         span_style: cranpose_ui::SpanStyle {
             brush: Some(Brush::linear_gradient_range(
@@ -1213,7 +1262,7 @@ fn push_text_style_draws_span_gradient_with_paint_override_uses_gpu_shader_mask_
     };
 
     push_text_style_draws_for_test(
-        &mut scene,
+        scene.bank(),
         &text_node(
             NodeId(20),
             &text,
@@ -1224,62 +1273,54 @@ fn push_text_style_draws_span_gradient_with_paint_override_uses_gpu_shader_mask_
         placement(rect, rect, &GraphicsLayer::default(), None),
     );
 
-    assert_eq!(scene.images.len(), 0, "no software fallback should be used");
+    let layer = scene.close();
+    let layer = scenes.view(layer);
+    let texts = layer.texts();
     assert!(
-        scene.texts.len() >= 2,
+        layer.images().is_empty(),
+        "no software fallback should be used"
+    );
+    assert!(
+        texts.len() >= 2,
         "span paint overrides should split into per-material mask draws"
     );
     assert_eq!(
-        scene.texts.len(),
-        scene.effect_layers.len(),
+        texts.len(),
+        layer.effect_layers().len(),
         "each mask draw should be wrapped by one runtime shader layer"
     );
     assert!(
-        scene
-            .effect_layers
+        layer
+            .effect_layers()
             .iter()
             .all(|layer| layer.z_start + 1 == layer.z_end),
         "each per-span material layer should isolate exactly one mask draw"
     );
     assert!(
-        scene
-            .texts
+        texts
             .iter()
             .all(|draw| draw.color == Color(1.0, 1.0, 1.0, 0.0)),
         "per-material mask draws should default to transparent non-target glyphs"
     );
     assert!(
-        scene
-            .texts
-            .iter()
-            .all(
-                |draw| draw.text_style.span_style.color == Some(Color(1.0, 1.0, 1.0, 0.0))
-                    && draw.text_style.span_style.brush.is_none()
-                    && draw.text_style.span_style.alpha.is_none()
-                    && draw.text_style.span_style.draw_style == Some(TextDrawStyle::Fill)
-            ),
+        texts.iter().all(|draw| draw.text_style.span_style.color
+            == Some(Color(1.0, 1.0, 1.0, 0.0))
+            && draw.text_style.span_style.brush.is_none()
+            && draw.text_style.span_style.alpha.is_none()
+            && draw.text_style.span_style.draw_style == Some(TextDrawStyle::Fill)),
         "mask text style should force fill-mode alpha masks for each batch"
     );
     assert!(
-        scene.texts.iter().all(|draw| draw
-            .text
-            .string()
-            .span_styles()
-            .iter()
-            .any(|span| span.item.color == Some(Color::WHITE))),
+        each_has_span(texts, |span| span.color == Some(Color::WHITE)),
         "each batch should include explicit visible-range white mask spans"
     );
     assert!(
-        scene.texts.iter().all(|draw| draw
-            .text
-            .string()
-            .span_styles()
-            .iter()
-            .any(|span| span.item.font_weight == Some(cranpose_ui::text::FontWeight::BOLD))),
+        each_has_span(texts, |span| span.font_weight
+            == Some(cranpose_ui::text::FontWeight::BOLD)),
         "mask text should preserve non-paint span styling"
     );
     assert!(
-        scene.texts.iter().all(|draw| draw
+        texts.iter().all(|draw| draw
             .text
             .string()
             .span_styles()
@@ -1289,7 +1330,7 @@ fn push_text_style_draws_span_gradient_with_paint_override_uses_gpu_shader_mask_
     );
 
     let mut brush_kinds = Vec::new();
-    for layer in &scene.effect_layers {
+    for layer in layer.effect_layers() {
         let Some(RenderEffect::Shader { shader }) = layer.effect.as_ref() else {
             panic!("expected runtime shader effect for span material batch");
         };
@@ -1304,7 +1345,8 @@ fn push_text_style_draws_span_gradient_with_paint_override_uses_gpu_shader_mask_
 
 #[test]
 fn push_text_style_draws_adjacent_span_color_overrides_use_direct_path() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let style = TextStyle::default();
     let text = AnnotatedString::builder()
         .push_style(cranpose_ui::text::SpanStyle {
@@ -1328,7 +1370,7 @@ fn push_text_style_draws_adjacent_span_color_overrides_use_direct_path() {
     };
 
     push_text_style_draws_for_test(
-        &mut scene,
+        scene.bank(),
         &text_node(
             NodeId(21),
             &text,
@@ -1339,15 +1381,19 @@ fn push_text_style_draws_adjacent_span_color_overrides_use_direct_path() {
         placement(rect, rect, &GraphicsLayer::default(), None),
     );
 
-    assert_eq!(scene.images.len(), 0, "no software fallback should be used");
-    assert_eq!(scene.texts.len(), 1);
     assert_eq!(
-        scene.effect_layers.len(),
+        scene.images().len(),
+        0,
+        "no software fallback should be used"
+    );
+    assert_eq!(scene.texts().len(), 1);
+    assert_eq!(
+        scene.effect_layers().len(),
         0,
         "solid color spans use software text raster colors, no GPU shader needed"
     );
     assert!(
-        scene.texts[0]
+        scene.texts()[0]
             .text
             .string()
             .span_styles()
@@ -1361,7 +1407,8 @@ fn push_text_style_draws_adjacent_span_color_overrides_use_direct_path() {
 
 #[test]
 fn push_text_style_draws_span_color_override_uses_direct_per_glyph_color() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let style = TextStyle::default();
     let text = AnnotatedString::builder()
         .push_style(cranpose_ui::text::SpanStyle {
@@ -1379,7 +1426,7 @@ fn push_text_style_draws_span_color_override_uses_direct_per_glyph_color() {
     };
 
     push_text_style_draws_for_test(
-        &mut scene,
+        scene.bank(),
         &text_node(
             NodeId(24),
             &text,
@@ -1390,15 +1437,19 @@ fn push_text_style_draws_span_color_override_uses_direct_per_glyph_color() {
         placement(rect, rect, &GraphicsLayer::default(), None),
     );
 
-    assert_eq!(scene.images.len(), 0, "no software fallback should be used");
-    assert_eq!(scene.texts.len(), 1);
     assert_eq!(
-        scene.effect_layers.len(),
+        scene.images().len(),
+        0,
+        "no software fallback should be used"
+    );
+    assert_eq!(scene.texts().len(), 1);
+    assert_eq!(
+        scene.effect_layers().len(),
         0,
         "solid color span overrides use software text raster colors, no GPU shader needed"
     );
     assert!(
-        scene.texts[0]
+        scene.texts()[0]
             .text
             .string()
             .span_styles()
@@ -1410,7 +1461,8 @@ fn push_text_style_draws_span_color_override_uses_direct_per_glyph_color() {
 
 #[test]
 fn push_text_style_draws_span_alpha_override_modulates_gpu_material_alpha() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let style = TextStyle {
         span_style: cranpose_ui::SpanStyle {
             color: Some(Color::BLUE),
@@ -1434,7 +1486,7 @@ fn push_text_style_draws_span_alpha_override_modulates_gpu_material_alpha() {
     };
 
     push_text_style_draws_for_test(
-        &mut scene,
+        scene.bank(),
         &text_node(
             NodeId(25),
             &text,
@@ -1445,10 +1497,14 @@ fn push_text_style_draws_span_alpha_override_modulates_gpu_material_alpha() {
         placement(rect, rect, &GraphicsLayer::default(), None),
     );
 
-    assert_eq!(scene.images.len(), 0, "no software fallback should be used");
-    assert_eq!(scene.texts.len(), 1);
-    assert_eq!(scene.effect_layers.len(), 1);
-    let Some(RenderEffect::Shader { shader }) = scene.effect_layers[0].effect.as_ref() else {
+    assert_eq!(
+        scene.images().len(),
+        0,
+        "no software fallback should be used"
+    );
+    assert_eq!(scene.texts().len(), 1);
+    assert_eq!(scene.effect_layers().len(), 1);
+    let Some(RenderEffect::Shader { shader }) = scene.effect_layers()[0].effect.as_ref() else {
         panic!("expected runtime shader effect for span alpha override");
     };
     let uniforms = shader.uniforms();
@@ -1464,7 +1520,8 @@ fn push_text_style_draws_span_alpha_override_modulates_gpu_material_alpha() {
 
 #[test]
 fn push_text_style_draws_wrap_newline_gap_color_spans_use_direct_path() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let style = TextStyle::default();
     let text = AnnotatedString::builder()
         .push_style(cranpose_ui::text::SpanStyle {
@@ -1489,7 +1546,7 @@ fn push_text_style_draws_wrap_newline_gap_color_spans_use_direct_path() {
     };
 
     push_text_style_draws_for_test(
-        &mut scene,
+        scene.bank(),
         &text_node(
             NodeId(26),
             &text,
@@ -1500,14 +1557,18 @@ fn push_text_style_draws_wrap_newline_gap_color_spans_use_direct_path() {
         placement(rect, rect, &GraphicsLayer::default(), None),
     );
 
-    assert_eq!(scene.images.len(), 0, "no software fallback should be used");
-    assert_eq!(scene.texts.len(), 1);
     assert_eq!(
-        scene.effect_layers.len(),
+        scene.images().len(),
+        0,
+        "no software fallback should be used"
+    );
+    assert_eq!(scene.texts().len(), 1);
+    assert_eq!(
+        scene.effect_layers().len(),
         0,
         "solid color spans use software text raster colors, no GPU shader needed"
     );
-    let red_ranges: Vec<_> = scene.texts[0]
+    let red_ranges: Vec<_> = scene.texts()[0]
         .text
         .string()
         .span_styles()
@@ -1524,7 +1585,8 @@ fn push_text_style_draws_wrap_newline_gap_color_spans_use_direct_path() {
 
 #[test]
 fn push_text_style_draws_mixed_bidi_wrapped_color_spans_use_direct_path() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let style = TextStyle::default();
     let source_text = AnnotatedString::builder()
         .push_style(cranpose_ui::text::SpanStyle {
@@ -1554,7 +1616,7 @@ fn push_text_style_draws_mixed_bidi_wrapped_color_spans_use_direct_path() {
     };
 
     push_text_style_draws_for_test(
-        &mut scene,
+        scene.bank(),
         &TextPrimitiveNode {
             layout: prepared.layout.clone(),
             ..text_node(
@@ -1568,15 +1630,19 @@ fn push_text_style_draws_mixed_bidi_wrapped_color_spans_use_direct_path() {
         placement(rect, rect, &GraphicsLayer::default(), None),
     );
 
-    assert_eq!(scene.images.len(), 0, "no software fallback should be used");
-    assert_eq!(scene.texts.len(), 1);
     assert_eq!(
-        scene.effect_layers.len(),
+        scene.images().len(),
+        0,
+        "no software fallback should be used"
+    );
+    assert_eq!(scene.texts().len(), 1);
+    assert_eq!(
+        scene.effect_layers().len(),
         0,
         "solid color spans use software text raster colors, no GPU shader needed"
     );
     assert!(
-        scene.texts[0]
+        scene.texts()[0]
             .text
             .string()
             .span_styles()
@@ -1603,9 +1669,11 @@ fn push_text_style_draws_keeps_static_and_animated_text_geometry_in_scene_space(
         ..Default::default()
     });
 
-    let mut static_scene = Scene::new();
+    let mut static_scenes = FrameScenes::default();
+
+    let mut static_scene = static_scenes.open_root();
     push_text_style_draws_for_test(
-        &mut static_scene,
+        static_scene.bank(),
         &text_node(
             NodeId(9),
             &AnnotatedString::from("Motion"),
@@ -1616,9 +1684,11 @@ fn push_text_style_draws_keeps_static_and_animated_text_geometry_in_scene_space(
         placement(base_rect, base_rect, &GraphicsLayer::default(), None),
     );
 
-    let mut animated_scene = Scene::new();
+    let mut animated_scenes = FrameScenes::default();
+
+    let mut animated_scene = animated_scenes.open_root();
     push_text_style_draws_for_test(
-        &mut animated_scene,
+        animated_scene.bank(),
         &text_node(
             NodeId(10),
             &AnnotatedString::from("Motion"),
@@ -1629,12 +1699,12 @@ fn push_text_style_draws_keeps_static_and_animated_text_geometry_in_scene_space(
         placement(base_rect, base_rect, &GraphicsLayer::default(), None),
     );
 
-    assert_eq!(static_scene.texts.len(), 1);
-    assert_eq!(animated_scene.texts.len(), 1);
-    assert!((static_scene.texts[0].rect.x - base_rect.x).abs() < f32::EPSILON);
-    assert!((static_scene.texts[0].rect.y - base_rect.y).abs() < f32::EPSILON);
-    assert!((animated_scene.texts[0].rect.x - base_rect.x).abs() < f32::EPSILON);
-    assert!((animated_scene.texts[0].rect.y - base_rect.y).abs() < f32::EPSILON);
+    assert_eq!(static_scene.texts().len(), 1);
+    assert_eq!(animated_scene.texts().len(), 1);
+    assert!((static_scene.texts()[0].rect.x - base_rect.x).abs() < f32::EPSILON);
+    assert!((static_scene.texts()[0].rect.y - base_rect.y).abs() < f32::EPSILON);
+    assert!((animated_scene.texts()[0].rect.x - base_rect.x).abs() < f32::EPSILON);
+    assert!((animated_scene.texts()[0].rect.y - base_rect.y).abs() < f32::EPSILON);
 }
 
 #[test]
@@ -1663,9 +1733,11 @@ fn push_text_style_draws_stroke_keeps_mask_and_effect_bounds_in_scene_space() {
         },
     };
 
-    let mut static_scene = Scene::new();
+    let mut static_scenes = FrameScenes::default();
+
+    let mut static_scene = static_scenes.open_root();
     push_text_style_draws_for_test(
-        &mut static_scene,
+        static_scene.bank(),
         &text_node(
             NodeId(22),
             &AnnotatedString::from("Stroke Motion"),
@@ -1676,9 +1748,11 @@ fn push_text_style_draws_stroke_keeps_mask_and_effect_bounds_in_scene_space() {
         placement(base_rect, base_rect, &GraphicsLayer::default(), None),
     );
 
-    let mut animated_scene = Scene::new();
+    let mut animated_scenes = FrameScenes::default();
+
+    let mut animated_scene = animated_scenes.open_root();
     push_text_style_draws_for_test(
-        &mut animated_scene,
+        animated_scene.bank(),
         &text_node(
             NodeId(23),
             &AnnotatedString::from("Stroke Motion"),
@@ -1689,30 +1763,32 @@ fn push_text_style_draws_stroke_keeps_mask_and_effect_bounds_in_scene_space() {
         placement(base_rect, base_rect, &GraphicsLayer::default(), None),
     );
 
-    assert_eq!(static_scene.texts.len(), 1);
-    assert_eq!(static_scene.effect_layers.len(), 1);
-    assert_eq!(animated_scene.texts.len(), 1);
-    assert_eq!(animated_scene.effect_layers.len(), 1);
+    assert_eq!(static_scene.texts().len(), 1);
+    assert_eq!(static_scene.effect_layers().len(), 1);
+    assert_eq!(animated_scene.texts().len(), 1);
+    assert_eq!(animated_scene.effect_layers().len(), 1);
 
     let expected_padding = stroke_effect_padding_local(4.0);
-    assert!((static_scene.texts[0].rect.x - base_rect.x).abs() < f32::EPSILON);
-    assert!((static_scene.texts[0].rect.y - base_rect.y).abs() < f32::EPSILON);
-    let static_mask_rect = static_scene.texts[0].rect;
+    assert!((static_scene.texts()[0].rect.x - base_rect.x).abs() < f32::EPSILON);
+    assert!((static_scene.texts()[0].rect.y - base_rect.y).abs() < f32::EPSILON);
+    let static_mask_rect = static_scene.texts()[0].rect;
     assert!(
-        (static_scene.effect_layers[0].rect.x - (static_mask_rect.x - expected_padding)).abs()
+        (static_scene.effect_layers()[0].rect.x - (static_mask_rect.x - expected_padding)).abs()
             < f32::EPSILON
-            && (static_scene.effect_layers[0].rect.y - (static_mask_rect.y - expected_padding))
+            && (static_scene.effect_layers()[0].rect.y - (static_mask_rect.y - expected_padding))
                 .abs()
                 < f32::EPSILON
     );
 
-    assert!((animated_scene.texts[0].rect.x - base_rect.x).abs() < f32::EPSILON);
-    assert!((animated_scene.texts[0].rect.y - base_rect.y).abs() < f32::EPSILON);
-    let animated_mask_rect = animated_scene.texts[0].rect;
+    assert!((animated_scene.texts()[0].rect.x - base_rect.x).abs() < f32::EPSILON);
+    assert!((animated_scene.texts()[0].rect.y - base_rect.y).abs() < f32::EPSILON);
+    let animated_mask_rect = animated_scene.texts()[0].rect;
     assert!(
-        (animated_scene.effect_layers[0].rect.x - (animated_mask_rect.x - expected_padding)).abs()
+        (animated_scene.effect_layers()[0].rect.x - (animated_mask_rect.x - expected_padding))
+            .abs()
             < f32::EPSILON
-            && (animated_scene.effect_layers[0].rect.y - (animated_mask_rect.y - expected_padding))
+            && (animated_scene.effect_layers()[0].rect.y
+                - (animated_mask_rect.y - expected_padding))
                 .abs()
                 < f32::EPSILON
     );
@@ -1720,7 +1796,8 @@ fn push_text_style_draws_stroke_keeps_mask_and_effect_bounds_in_scene_space() {
 
 #[test]
 fn push_text_style_draws_gradient_keeps_mask_and_effect_bounds_in_scene_space() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let base_rect = Rect {
         x: 8.25,
         y: 10.75,
@@ -1743,7 +1820,7 @@ fn push_text_style_draws_gradient_keeps_mask_and_effect_bounds_in_scene_space() 
     };
 
     push_text_style_draws_for_test(
-        &mut scene,
+        scene.bank(),
         &text_node(
             NodeId(11),
             &AnnotatedString::from("Gradient static"),
@@ -1755,25 +1832,25 @@ fn push_text_style_draws_gradient_keeps_mask_and_effect_bounds_in_scene_space() 
     );
 
     assert!(
-        scene.images.is_empty(),
+        scene.images().is_empty(),
         "gradient text should not use rasterized image fallback"
     );
     assert_eq!(
-        scene.texts.len(),
+        scene.texts().len(),
         1,
         "gradient should emit a raster mask text draw"
     );
     assert_eq!(
-        scene.effect_layers.len(),
+        scene.effect_layers().len(),
         1,
         "gradient should emit one runtime shader effect layer"
     );
 
-    let text_draw = &scene.texts[0];
+    let text_draw = &scene.texts()[0];
     assert!((text_draw.rect.x - base_rect.x).abs() < f32::EPSILON);
     assert!((text_draw.rect.y - base_rect.y).abs() < f32::EPSILON);
 
-    let effect_layer = &scene.effect_layers[0];
+    let effect_layer = &scene.effect_layers()[0];
     assert!((effect_layer.rect.x - base_rect.x).abs() < f32::EPSILON);
     assert!((effect_layer.rect.y - base_rect.y).abs() < f32::EPSILON);
     assert!((effect_layer.rect.width - base_rect.width).abs() < 1e-3);
@@ -1798,7 +1875,8 @@ fn text_draw_primitive(rect: Rect, text: &str) -> DrawPrimitive {
 
 #[test]
 fn a_text_draw_primitive_joins_the_scene_text_list_the_text_nodes_use() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     push_draw_primitive(
         &text_draw_primitive(
             Rect {
@@ -1822,32 +1900,37 @@ fn a_text_draw_primitive_joins_the_scene_text_list_the_text_nodes_use() {
             anchor: None,
             motion_context_animated: false,
         },
-        &mut scene,
+        scene.bank(),
         None,
     );
 
-    assert_eq!(scene.texts.len(), 1, "text must reach the glyph-atlas path");
+    assert_eq!(
+        scene.texts().len(),
+        1,
+        "text must reach the glyph-atlas path"
+    );
     assert!(
-        shape_records(&mut scene).is_empty() && scene.images.is_empty(),
+        shape_records(&mut scene).is_empty() && scene.images().is_empty(),
         "text must not be lowered into a shape or a rasterized image"
     );
-    let text = &scene.texts[0];
+    let text = &scene.texts()[0];
     assert_eq!(text.text.string().text(), "SCORE");
     assert_eq!(text.rect.x, 14.0);
     assert_eq!(text.rect.y, 25.0);
     assert_eq!(text.color, Color::WHITE);
     assert!(
         scene
-            .draw_ops
+            .draw_ops()
             .iter()
-            .any(|op| matches!(op.kind, crate::scene::DrawOpKind::Text(0))),
+            .any(|op| matches!(op.kind, crate::scene::DrawOpKind::Text(_))),
         "the run must be ordered with the rest of the layer's draws"
     );
 }
 
 #[test]
 fn text_draw_primitives_keep_their_z_order_against_the_shapes_around_them() {
-    let mut scene = Scene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let bounds = Rect {
         x: 0.0,
         y: 0.0,
@@ -1881,16 +1964,18 @@ fn text_draw_primitives_keep_their_z_order_against_the_shapes_around_them() {
                 anchor: None,
                 motion_context_animated: false,
             },
-            &mut scene,
+            scene.bank(),
             None,
         );
     }
 
     assert_eq!(shape_records(&mut scene).len(), 1);
-    assert_eq!(scene.texts.len(), 1);
+    assert_eq!(scene.texts().len(), 1);
+    let layer = scene.close();
+    let scene = scenes.view(layer);
     let z_of = |kind: fn(&crate::scene::DrawOpKind) -> bool| {
         scene
-            .draw_ops
+            .draw_ops()
             .iter()
             .find(|op| kind(&op.kind))
             .map(|op| op.z_index)

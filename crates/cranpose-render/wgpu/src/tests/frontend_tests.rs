@@ -41,7 +41,7 @@ fn root_builds_packet_with_frame_scalars() {
     assert_eq!(packet.frame_id, 1);
     assert_eq!(packet.viewport, (320, 240));
     assert_eq!(packet.root_scale, 2.0);
-    assert!(packet.root.children.is_empty());
+    assert!(packet.root().children().is_empty());
     assert!(packet.overlay.is_none());
 
     let next = frontend
@@ -61,8 +61,7 @@ fn dev_overlay_collects_into_packet() {
         .build_frame_packet(320, 240, 0, 0)
         .expect("a graph collects into a packet");
     let overlay = packet
-        .overlay
-        .as_ref()
+        .overlay()
         .expect("the dev overlay is collected producer-side");
-    assert!(overlay.children.is_empty());
+    assert!(overlay.children().is_empty());
 }

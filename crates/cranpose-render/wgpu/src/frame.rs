@@ -21,9 +21,7 @@ use smallvec::SmallVec;
 use crate::{
     ablation::Ablation,
     capture_hash::{CaptureWindow, capture_hasher, hash_capture_composites, hash_capture_ops},
-    collect::{
-        ChildLayer, LayerScene, in_place_content_scale, similarity_scale, uniform_scale_translation,
-    },
+    collect::{ChildLayer, in_place_content_scale, similarity_scale, uniform_scale_translation},
     draw_pass::{
         FirstRun, PassSegment, PassTarget, ResolvedComposite, ResolvedCompositeKind, SegmentLayout,
         SourceContent, op_draw_bounds, segment_draws_anything,
@@ -45,7 +43,8 @@ use crate::{
         GpuRenderer,
         admission_gate::{AdmissionGate, NodeGate},
     },
-    scene::{BackdropLayer, CompositorScene, DrawOp, DrawOpKind, EffectLayer, LayerRoundedClip},
+    scene::{BackdropLayer, DrawOp, DrawOpKind, EffectLayer, LayerRoundedClip},
+    scenes::SceneView,
     scissor::scissor_in_target,
 };
 const MAX_SURFACE_PIXELS: u64 = 16 * 1024 * 1024;
@@ -181,7 +180,7 @@ impl Beneath<'_> {
 
 struct BeneathSegment<'a> {
     base: wgpu::LoadOp<wgpu::Color>,
-    scene: &'a CompositorScene,
+    scene: SceneView<'a>,
     z_end: usize,
     drawn: &'a [ResolvedComposite],
     pending: &'a [ResolvedComposite],
@@ -270,7 +269,7 @@ impl PageBase {
 /// Segments drawing `fill` alone, one within each part of the page's
 /// window.
 fn fill_segments<'a>(
-    scene: &'a CompositorScene,
+    scene: SceneView<'a>,
     fill: &'a ResolvedComposite,
     page: &'a Page,
     scale: f32,
@@ -481,7 +480,7 @@ fn grid_copy<'a>(
 /// renders apart: what they draw is on no composite a capture or effect
 /// could account for.
 struct LayerPass<'a> {
-    layer: &'a LayerScene,
+    layer: SceneView<'a>,
     page: Page,
     scale: f32,
     beneath: &'a Beneath<'a>,
@@ -537,7 +536,7 @@ fn blocked_coverage(holes: &mut Vec<Blocker>, z: usize, coverage: DeviceRect) ->
 
 fn release_op(
     op: DrawOp,
-    scene: &CompositorScene,
+    scene: SceneView<'_>,
     scale: f32,
     holes: &mut Vec<Blocker>,
     deferred: &mut Vec<DrawOp>,
@@ -626,7 +625,7 @@ impl<'scene> LayerPass<'scene> {
 
     /// The children left to draw in place below `z`, in z order.
     fn take_in_place_below(&mut self, z: usize) -> Vec<usize> {
-        let children = &self.layer.children;
+        let children = self.layer.children();
         let end = self
             .in_place
             .partition_point(|&index| children[index].z_index < z);
@@ -637,7 +636,7 @@ impl<'scene> LayerPass<'scene> {
     fn resolve(&mut self, index: usize, resolved: Resolved) {
         if self.resolved.len() <= index {
             self.resolved
-                .resize_with(self.layer.children.len(), || None);
+                .resize_with(self.layer.children().len(), || None);
         }
         self.resolved[index] = Some(resolved);
     }
@@ -658,7 +657,7 @@ impl<'scene> LayerPass<'scene> {
 
     fn ops_below(&self, z: usize) -> Cow<'_, [DrawOp]> {
         pending_draw_ops(
-            &self.layer.scene.draw_ops,
+            self.layer.draw_ops(),
             self.drawn_z,
             z,
             &self.excluded,
@@ -667,8 +666,7 @@ impl<'scene> LayerPass<'scene> {
     }
 
     fn take_ops_below(&mut self, z: usize) -> Cow<'scene, [DrawOp]> {
-        let ops =
-            filtered_ops_in_range(&self.layer.scene.draw_ops, self.drawn_z, z, &self.excluded);
+        let ops = filtered_ops_in_range(self.layer.draw_ops(), self.drawn_z, z, &self.excluded);
         let deferred_end = self.deferred.partition_point(|op| op.z_index < z);
         if deferred_end == 0 {
             return ops;
@@ -693,7 +691,7 @@ impl<'scene> LayerPass<'scene> {
             ensure_sorted_by_key(&mut self.deferred, draw_op_z);
             return (ops, composites);
         }
-        let (scene, scale) = (&self.layer.scene, self.scale);
+        let (scene, scale) = (self.layer, self.scale);
         let (op_count, composite_count) = (ops.len(), composites.len());
         let mut ops = ops.iter().copied().peekable();
         let mut composites = composites.into_iter().peekable();
@@ -1029,19 +1027,18 @@ fn log_stage(stage: usize, items: &[&PendingBackdrop<'_>]) {
 /// Everything a layer scene resolves before its final pass, in the order
 /// it resolves: by z, and at one z a backdrop before the shadow before the
 /// effect range before the child.
-fn layer_events(layer: &LayerScene) -> Vec<(usize, Event)> {
-    let scene = &layer.scene;
+fn layer_events(layer: SceneView<'_>) -> Vec<(usize, Event)> {
     let mut events: Vec<(usize, Event)> = Vec::new();
-    for (index, child) in layer.children.iter().enumerate() {
+    for (index, child) in layer.children().iter().enumerate() {
         events.push((child.z_index, Event::Child(index)));
     }
-    for (index, backdrop) in scene.backdrop_layers.iter().enumerate() {
+    for (index, backdrop) in layer.backdrop_layers().iter().enumerate() {
         events.push((backdrop.z_index, Event::Backdrop(index)));
     }
-    for (index, effect) in scene.effect_layers.iter().enumerate() {
+    for (index, effect) in layer.effect_layers().iter().enumerate() {
         events.push((effect.z_start, Event::Effect(index)));
     }
-    for (index, shadow) in scene.shadow_draws.iter().enumerate() {
+    for (index, shadow) in layer.shadow_draws().iter().enumerate() {
         if shadow.requires_surface() {
             events.push((shadow.z_index, Event::Shadow(index)));
         }
@@ -1490,7 +1487,7 @@ fn projected_child_composite(
             inverse: inverse.matrix(),
             alpha: child.alpha,
             blend_mode: child.blend_mode,
-            sample_mode: if surface.region.is_some() || renders_flat(child) {
+            sample_mode: if surface.region.is_some() || surface.flat {
                 CompositeSampleMode::Texels
             } else {
                 CompositeSampleMode::Linear
@@ -1966,7 +1963,6 @@ pub(crate) struct FrameExecutor<'r, 'c, C: FrameCommandRecorder> {
     renderer: &'r mut GpuRenderer,
     recorder: &'c mut C,
     transients: Vec<(FrameTextureDescriptor, Rc<OffscreenTarget>)>,
-    empty_scene: CompositorScene,
     depth: usize,
     prefix_admitted_pixels: u64,
     // The stand-ins drawn before this frame began.
@@ -1994,6 +1990,8 @@ struct SurfaceRender {
     grid_dest: Option<DeviceRect>,
     region: Option<DeviceRect>,
     pixels: RetainedPixels,
+    // Whether the content renders flat: a projected composite reads texels.
+    flat: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -2030,7 +2028,7 @@ enum FlushPart<'s> {
         composites: Range<usize>,
     },
     InPlace {
-        scene: &'s CompositorScene,
+        scene: SceneView<'s>,
         ops: &'s [DrawOp],
         transform: SegmentTransform,
         scale: f32,
@@ -2042,7 +2040,7 @@ enum FlushPart<'s> {
 /// `in_place` drawn between them at their z, and whether every nested child
 /// was within the resolve depth.
 fn flush_parts<'s>(
-    layer: &'s LayerScene,
+    layer: SceneView<'s>,
     ops: &[DrawOp],
     composites: &[ResolvedComposite],
     in_place: &[usize],
@@ -2053,7 +2051,7 @@ fn flush_parts<'s>(
     let mut complete = true;
     let (mut op_start, mut composite_start) = (0, 0);
     for &index in in_place {
-        let child = &layer.children[index];
+        let child = &layer.children()[index];
         let op_end = ops
             .partition_point(|op| op.z_index < child.z_index)
             .max(op_start);
@@ -2075,7 +2073,7 @@ fn flush_parts<'s>(
         };
         complete &= push_in_place(
             &mut parts,
-            child,
+            (layer, child),
             SegmentTransform::IDENTITY,
             target.scale,
             scissor,
@@ -2101,7 +2099,7 @@ struct Flush<'a> {
 
 /// The segments a flush's parts draw as, in order, at the page's offset.
 fn flush_segments<'a>(
-    scene: &'a CompositorScene,
+    scene: SceneView<'a>,
     parts: &[FlushPart<'a>],
     flush: &Flush<'a>,
     offset: [f32; 2],
@@ -2129,7 +2127,7 @@ fn flush_segments<'a>(
                 scale,
                 scissor,
             } => PassSegment {
-                scene,
+                scene: *scene,
                 ops,
                 composites: &[],
                 offset,
@@ -2148,13 +2146,13 @@ fn push_page_part(parts: &mut Vec<FlushPart<'_>>, ops: Range<usize>, composites:
     }
 }
 
-/// Adds a child drawn in place into a target at `scale` to a flush: its ops,
-/// split around its children (which draw in place too), at its own scale
-/// under its transform composed onto `outer`. `false` when the nesting
-/// passes the resolve depth and the layers below it are left out.
+// Adds a child of `layer` drawn in place into a target at `scale` to a
+// flush: its ops, split around its children (which draw in place too), at
+// its own scale under its transform composed onto `outer`. `false` when the
+// nesting passes the resolve depth and the layers below it are left out.
 fn push_in_place<'s>(
     parts: &mut Vec<FlushPart<'s>>,
-    child: &'s ChildLayer,
+    (layer, child): (SceneView<'s>, &'s ChildLayer),
     outer: SegmentTransform,
     scale: f32,
     scissor: Option<(u32, u32, u32, u32)>,
@@ -2167,8 +2165,8 @@ fn push_in_place<'s>(
         return true;
     };
     let transform = transform.then(outer);
-    let scene = &child.content.scene;
-    let ops = scene.draw_ops.as_slice();
+    let scene = layer.content(child);
+    let ops = scene.draw_ops();
     let push_ops = |parts: &mut Vec<FlushPart<'s>>, ops: &'s [DrawOp]| {
         if !ops.is_empty() {
             parts.push(FlushPart::InPlace {
@@ -2182,14 +2180,14 @@ fn push_in_place<'s>(
     };
     let mut complete = true;
     let mut start = 0;
-    for grandchild in &child.content.children {
+    for grandchild in scene.children() {
         let end = ops
             .partition_point(|op| op.z_index < grandchild.z_index)
             .max(start);
         push_ops(parts, &ops[start..end]);
         complete &= push_in_place(
             parts,
-            grandchild,
+            (scene, grandchild),
             transform,
             content_scale,
             scissor,
@@ -2290,7 +2288,6 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             renderer,
             recorder,
             transients: Vec::new(),
-            empty_scene: CompositorScene::new(),
             depth: 0,
             prefix_admitted_pixels: 0,
             stand_ins_at_start,
@@ -2302,8 +2299,8 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
     /// frame before left there.
     pub(crate) fn render_frame(
         mut self,
-        root: &LayerScene,
-        overlay: Option<&LayerScene>,
+        root: SceneView<'_>,
+        overlay: Option<SceneView<'_>>,
         page: Rc<OffscreenTarget>,
         root_scale: f32,
         load_op: wgpu::LoadOp<wgpu::Color>,
@@ -2343,7 +2340,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 wgpu::LoadOp::Load,
             );
         }
-        self.probe_draw_passes(&page, root_scale)?;
+        self.probe_draw_passes(&page, root.empty(), root_scale)?;
         self.release_transients();
         Ok(())
     }
@@ -2460,7 +2457,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
     /// draws nothing beneath its glass twice.
     fn render_layer(
         &mut self,
-        layer: &LayerScene,
+        layer: SceneView<'_>,
         page: Page,
         scale: f32,
         load_op: wgpu::LoadOp<wgpu::Color>,
@@ -2490,7 +2487,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             load_op: Some(load_op),
             segments: 0,
             resolved: Vec::new(),
-            in_place_allowed: !layer.contains_backdrop() && layer.scene.effect_layers.is_empty(),
+            in_place_allowed: !layer.contains_backdrop() && layer.effect_layers().is_empty(),
             in_place: Vec::new(),
             meshes: Vec::new(),
         };
@@ -2512,7 +2509,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
     }
 
     fn render_layer_inner(&mut self, pass: &mut LayerPass<'_>) -> Result<(), String> {
-        let (layer, scene, scale) = (pass.layer, &pass.layer.scene, pass.scale);
+        let (layer, scale) = (pass.layer, pass.scale);
         let window = pass.window();
         let capture_bounds = pass.capture_bounds();
         self.resolve_foreground_batches(pass)?;
@@ -2521,7 +2518,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             self.end_scene_before(pass, &event)?;
             match event {
                 Event::Backdrop(index) => {
-                    let backdrop = &scene.backdrop_layers[index];
+                    let backdrop = &layer.backdrop_layers()[index];
                     if !self.renderer.ablation.stages
                         && let Some(item) =
                             plan_backdrop(backdrop, z, scale, &window, capture_bounds)
@@ -2534,7 +2531,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                     }
                 }
                 Event::Shadow(index) => {
-                    let shadow = &scene.shadow_draws[index];
+                    let shadow = &layer.shadow_draws()[index];
                     let mut frame = FrameRecording {
                         recorder: self.recorder,
                         transients: &mut self.transients,
@@ -2550,7 +2547,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 }
                 Event::Effect(index) => {
                     self.run_stages(pass)?;
-                    let effect = &scene.effect_layers[index];
+                    let effect = &layer.effect_layers()[index];
                     pass.excluded.push((effect.z_start, effect.z_end));
                     if let Some(composite) = self.resolve_effect_range(pass, effect)? {
                         pass.pending.push(composite);
@@ -2574,7 +2571,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         z: usize,
     ) -> Result<(), String> {
         let layer = pass.layer;
-        let child = &layer.children[index];
+        let child = &layer.children()[index];
         if !child.mesh.is_empty() {
             return self.resolve_mesh_child(pass, child);
         }
@@ -2587,7 +2584,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             pass.in_place.push(index);
             return Ok(());
         }
-        if child.reads_backdrop() {
+        if layer.reads_backdrop(child) {
             self.run_stages(pass)?;
             self.flush_page(pass, z + 1)?;
         }
@@ -2603,7 +2600,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         match self.window_base(&pass.page, load_op) {
             (load_op, Some(fill)) => {
                 let segments: SmallVec<[PassSegment<'_>; MAX_DAMAGE_RECTS]> =
-                    fill_segments(&self.empty_scene, &fill, &pass.page, pass.scale).collect();
+                    fill_segments(pass.layer.empty(), &fill, &pass.page, pass.scale).collect();
                 self.renderer
                     .encode_pass(
                         self.recorder,
@@ -2645,7 +2642,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         }
         let first_in_place_z = in_place
             .first()
-            .map_or(usize::MAX, |&index| pass.layer.children[index].z_index);
+            .map_or(usize::MAX, |&index| pass.layer.children()[index].z_index);
         let first_run_window = match load_op {
             Some(base) => self.reuse_opaque_prefix(
                 pass,
@@ -2697,8 +2694,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         if !complete {
             self.report_nesting_overflow();
         }
-        let mut segments =
-            flush_segments(&pass.layer.scene, &parts, &flush, place.offset, pass.scale);
+        let mut segments = flush_segments(pass.layer, &parts, &flush, place.offset, pass.scale);
         let (load_op, fill) = self.window_base(&pass.page, load_op);
         let mut window_cut = std::mem::take(&mut self.renderer.pass_scratch.window_cut);
         if pass.page.window.is_some() {
@@ -2707,7 +2703,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         if let Some(fill) = &fill {
             segments.splice(
                 0..0,
-                fill_segments(&self.empty_scene, fill, &pass.page, pass.scale),
+                fill_segments(pass.layer.empty(), fill, &pass.page, pass.scale),
             );
         }
         let label = LAYER_PASS_LABELS[pass.segments.min(LAYER_PASS_LABELS.len() - 1)];
@@ -2774,7 +2770,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         base: wgpu::LoadOp<wgpu::Color>,
     ) -> Result<RetainedPixels, String> {
         let segment = PassSegment {
-            scene: &pass.layer.scene,
+            scene: pass.layer,
             ops,
             composites: &[],
             offset: pass.page.offset,
@@ -2808,7 +2804,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         }
         let page_size = (pass.page.texture.width, pass.page.texture.height);
         let context = PrefixContext {
-            scene: &pass.layer.scene,
+            scene: pass.layer,
             base,
             page_offset: pass.page.offset,
             page_size,
@@ -2988,7 +2984,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         hash_base(pass.beneath.base, &mut hasher);
         if let Some(segment) = pass.beneath.source.as_ref() {
             hash_base(segment.base, &mut hasher);
-            let ops = filtered_ops(&segment.scene.draw_ops, segment.z_end, &[]);
+            let ops = filtered_ops(segment.scene.draw_ops(), segment.z_end, &[]);
             let window = capture_window(
                 item.capture_rect
                     .translated(Point::new(-segment.placement[0], -segment.placement[1])),
@@ -3005,8 +3001,8 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             }
         }
         let window = capture_window(item.capture_rect);
-        let ops = filtered_ops(&pass.layer.scene.draw_ops, item.z, &[]);
-        hash_capture_ops(&pass.layer.scene, &ops, window, scale, &mut hasher);
+        let ops = filtered_ops(pass.layer.draw_ops(), item.z, &[]);
+        hash_capture_ops(pass.layer, &ops, window, scale, &mut hasher);
         let pending_end = pass
             .pending
             .partition_point(|composite| composite.z_index < item.z);
@@ -3635,7 +3631,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                     .partition_point(|composite| composite.z_index < region.z);
                 let own = pass.window().cut(region.rect)?;
                 Some(PassSegment {
-                    scene: &pass.layer.scene,
+                    scene: pass.layer,
                     ops: fixup,
                     composites: &pass.pending[..own_end],
                     offset,
@@ -3680,7 +3676,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         for ((region, base), own) in regions.iter().zip(&bases).zip(own_segments) {
             let (region_width, region_height) = region.rect.pixel_size();
             segments.push(PassSegment {
-                scene: &self.empty_scene,
+                scene: pass.layer.empty(),
                 ops: &[],
                 composites: base,
                 offset: region_offset(region),
@@ -3732,7 +3728,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         effect: &EffectLayer,
     ) -> Result<Option<ResolvedComposite>, String> {
         let scale = pass.scale;
-        let scene = &pass.layer.scene;
+        let scene = pass.layer;
         let snap = effect
             .snap_anchor
             .map_or_default(|anchor| snap_delta_for_anchor(anchor, scale));
@@ -3761,7 +3757,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let source_rect = source_rect.snap_out();
         let (width, height) = source_rect.pixel_size();
         let texture = self.acquire_transient("Effect Range Source", width, height);
-        let ops = filtered_ops_in_range(&scene.draw_ops, effect.z_start, effect.z_end, &[]);
+        let ops = filtered_ops_in_range(scene.draw_ops(), effect.z_start, effect.z_end, &[]);
         let below = pass.pending_below(effect.z_end);
         let own_start = below.partition_point(|composite| composite.z_index < effect.z_start);
         let segment = PassSegment {
@@ -3904,7 +3900,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let Some(visible) = frame.visible else {
             return Ok(());
         };
-        if composites_nothing(child) {
+        if composites_nothing(pass.layer, child) {
             return Ok(());
         }
         let shown = child_surface_bound(child, snap, scale, &pass.window()).unwrap_or(visible);
@@ -3915,7 +3911,9 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             }
             Some(Resolved::Surface(resolved)) => resolved,
             Some(Resolved::InPlace) | None => {
-                if let Some(composite) = self.shader_only_child(child, z, scale, &frame, visible) {
+                let shader_only =
+                    self.shader_only_child((pass.layer, child), z, scale, &frame, visible);
+                if let Some(composite) = shader_only {
                     pass.pending.extend(composite);
                     return Ok(());
                 }
@@ -3934,7 +3932,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 ThroughEffect::Source { source, waiting } => (source, waiting),
             };
         // A layer that is all its waiting effect shows the placeholder alone.
-        if let Some(effect) = waiting.filter(|_| draws_nothing(&child.content)) {
+        if let Some(effect) = waiting.filter(|_| draws_nothing(pass.layer.content(child))) {
             pass.pending.extend(
                 self.empty_layer_placeholder(child, effect, layer_rect, visible, snap, scale),
             );
@@ -4114,20 +4112,21 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         grid: Option<Point>,
         shown: DeviceRect,
     ) -> Result<Option<SurfaceRender>, String> {
-        let Some(plan) = SurfacePlan::of(child, pass.scale, grid, shown) else {
+        let layer = pass.layer;
+        let Some(plan) = SurfacePlan::of((layer, child), pass.scale, grid, shown) else {
             return Ok(None);
         };
-        let retain = match self.source_decision(child, &plan, AdmissionGate::rendered) {
+        let retain = match self.source_decision((layer, child), &plan, AdmissionGate::rendered) {
             SourceDecision::Cached(surface) => return Ok(Some(surface)),
             SourceDecision::Render(retain) => retain,
         };
-        let beneath = if child.content.contains_backdrop() {
+        let beneath = if plan.content_backdrop {
             self.start_page(pass)?;
             beneath_for_child(pass, child, z, plan.grid_offset.filter(|_| plan.translated))?
         } else {
             Beneath::over(wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT))
         };
-        self.render_planned_surface(child, &plan, retain, &beneath)
+        self.render_planned_surface((layer, child), &plan, retain, &beneath)
             .map(Some)
     }
 }
@@ -4158,7 +4157,7 @@ fn beneath_for_child<'a>(
     });
     let shift = shift.unwrap_or_default();
     ensure_sorted_by_key(&mut pass.pending, composite_z);
-    let scene = &pass.layer.scene;
+    let scene = pass.layer;
     let drawn = &pass.drawn[..pass
         .drawn
         .partition_point(|composite| composite.z_index <= z)];
@@ -4383,29 +4382,28 @@ fn clipped(rect: Rect, clip: Option<Rect>) -> Option<Rect> {
     }
 }
 
-pub(crate) fn scene_bounds(layer: &LayerScene, scale: f32) -> Option<Rect> {
-    let scene = &layer.scene;
+pub(crate) fn scene_bounds(layer: SceneView<'_>, scale: f32) -> Option<Rect> {
     let mut bounds = None;
-    for op in &scene.draw_ops {
+    for op in layer.draw_ops() {
         let rect = match op.kind {
             DrawOpKind::Run(index) => {
-                let run = &scene.runs[index];
+                let run = layer.run(index);
                 clipped(run.bounds, run.placement.clip)
             }
             DrawOpKind::Image(index) => {
-                let image = &scene.images[index];
+                let image = layer.image(index);
                 clipped(quad_bounds(image.quad), image.clip)
             }
             DrawOpKind::Text(index) => {
-                let text = &scene.texts[index];
+                let text = layer.text(index);
                 clipped(text.rect, text.clip)
             }
             DrawOpKind::RRectShadow(index) => {
-                crate::rrect_shadow::rrect_shadow_bounds(&scene.rrect_shadows[index], scale)
+                crate::rrect_shadow::rrect_shadow_bounds(layer.rrect_shadow(index), scale)
             }
-            DrawOpKind::RetainedChunk(index) => Some(scene.retained_chunks[index].bounds),
+            DrawOpKind::RetainedChunk(index) => Some(layer.retained_chunk(index).bounds),
             DrawOpKind::Shadow(index) => {
-                let shadow = &scene.shadow_draws[index];
+                let shadow = layer.shadow_draw(index);
                 let mut shadow_bounds = None;
                 if let Some(run) = &shadow.shapes {
                     shadow_bounds = union_rect(shadow_bounds, Some(run.bounds));
@@ -4427,14 +4425,14 @@ pub(crate) fn scene_bounds(layer: &LayerScene, scale: f32) -> Option<Rect> {
         };
         bounds = union_rect(bounds, rect);
     }
-    for effect in &scene.effect_layers {
+    for effect in layer.effect_layers() {
         bounds = union_rect(bounds, clipped(effect.rect, effect.clip));
     }
-    for backdrop in &scene.backdrop_layers {
+    for backdrop in layer.backdrop_layers() {
         bounds = union_rect(bounds, clipped(backdrop.rect, backdrop.clip));
     }
-    for child in &layer.children {
-        let surface_rect = child_surface_rect(child, scale).unwrap_or(child.local_bounds);
+    for child in layer.children() {
+        let surface_rect = child_surface_rect((layer, child), scale).unwrap_or(child.local_bounds);
         let child_bounds = child.transform.bounds_for_rect(surface_rect);
         bounds = union_rect(bounds, clipped(child_bounds, child.clip));
     }

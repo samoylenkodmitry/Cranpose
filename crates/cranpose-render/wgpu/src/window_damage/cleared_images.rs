@@ -2,7 +2,7 @@ use super::{
     COPY_COVERAGE, COPY_ITEMS, Damage, DamageRectsPool, DeviceRect, FrameDamages, FrameWindow,
     Held, Since,
 };
-use crate::{collect::LayerScene, draw_pass::op_draw_bounds, scene::DrawOpKind};
+use crate::{draw_pass::op_draw_bounds, scene::DrawOpKind, scenes::SceneView};
 
 // The frames drawn into presentable images whose pixels the renderer does
 // not know: images that come cleared, and the images a swapchain hands out
@@ -115,10 +115,10 @@ fn covers_less(frame: &FrameWindow<'_>) -> bool {
         covered: 0.0,
         items: 0,
     };
-    if !budget.layer_fits(&frame.packet.root) {
+    if !budget.layer_fits(frame.packet.root()) {
         return false;
     }
-    if let Some(overlay) = frame.packet.overlay.as_deref()
+    if let Some(overlay) = frame.packet.overlay()
         && !budget.layer_fits(overlay)
     {
         return false;
@@ -141,21 +141,21 @@ impl WholeBudget {
             .map_or(0.0, |rect| rect.width * rect.height)
     }
 
-    fn layer_fits(&mut self, layer: &LayerScene) -> bool {
+    fn layer_fits(&mut self, layer: SceneView<'_>) -> bool {
         self.items = self
             .items
-            .saturating_add(layer.scene.draw_ops.len())
-            .saturating_add(layer.children.len());
+            .saturating_add(layer.draw_ops().len())
+            .saturating_add(layer.children().len());
         if self.items >= COPY_ITEMS {
             return false;
         }
-        for op in &layer.scene.draw_ops {
+        for op in layer.draw_ops() {
             let extra = match op.kind {
                 DrawOpKind::Run(index) => {
-                    (layer.scene.runs[index].record_count() as usize).saturating_sub(1)
+                    (layer.run(index).record_count() as usize).saturating_sub(1)
                 }
                 DrawOpKind::RetainedChunk(index) => {
-                    (layer.scene.retained_chunks[index].item_count as usize).saturating_sub(1)
+                    (layer.retained_chunk(index).item_count as usize).saturating_sub(1)
                 }
                 _ => 0,
             };
@@ -165,39 +165,39 @@ impl WholeBudget {
                     return false;
                 }
             }
-            if let Some(rect) = op_draw_bounds(&layer.scene, op, self.scale) {
+            if let Some(rect) = op_draw_bounds(layer, op, self.scale) {
                 self.covered += self.area(rect);
                 if self.covered >= self.area_limit {
                     return false;
                 }
             }
         }
-        for child in &layer.children {
+        for child in layer.children() {
             self.covered += self.area(child.transform.bounds_for_rect(child.local_bounds));
-            if self.covered >= self.area_limit || !self.count_items(&child.content) {
+            if self.covered >= self.area_limit || !self.count_items(layer.content(child)) {
                 return false;
             }
         }
         true
     }
 
-    fn count_items(&mut self, layer: &LayerScene) -> bool {
+    fn count_items(&mut self, layer: SceneView<'_>) -> bool {
         self.items = self
             .items
-            .saturating_add(layer.scene.draw_ops.len())
-            .saturating_add(layer.children.len());
+            .saturating_add(layer.draw_ops().len())
+            .saturating_add(layer.children().len());
         if self.items >= COPY_ITEMS {
             return false;
         }
-        for run in &layer.scene.runs {
+        for run in layer.runs() {
             let extra = (run.record_count() as usize).saturating_sub(1);
             self.items = self.items.saturating_add(extra);
             if self.items >= COPY_ITEMS {
                 return false;
             }
         }
-        for child in &layer.children {
-            if !self.count_items(&child.content) {
+        for child in layer.children() {
+            if !self.count_items(layer.content(child)) {
                 return false;
             }
         }

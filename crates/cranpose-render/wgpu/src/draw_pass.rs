@@ -229,7 +229,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         let turns = crate::render::ShapeTurns::of(viewport.transform, self.mixed_turns);
         let run = SegmentRun::new(segment, viewport, binding, ([0.0; 2], None), turns);
         let viewport_rect = segment_viewport_rect(self.target, segment);
-        if !segment.scene.retained_spans.is_empty()
+        if !segment.scene.retained_spans().is_empty()
             && self.can_use_retained_spans(segment, renderer.ablation)
         {
             return self.segment_retained_spans(renderer, segment, &run, viewport_rect, scratch);
@@ -266,7 +266,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             .map(|member| member.ops.len())
             .max()
             .unwrap_or(0);
-        let total_runs: usize = members.iter().map(|member| member.scene.runs.len()).sum();
+        let total_runs: usize = members.iter().map(|member| member.scene.runs().len()).sum();
         renderer.run_store.reserve_arena_placements(total_runs);
         for op_index in 0..ops {
             for segment in members {
@@ -715,7 +715,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             }
             let open = self
                 .chunk
-                .unwrap_or_else(|| self.open_chunk(renderer, run.segment.scene.runs.len()));
+                .unwrap_or_else(|| self.open_chunk(renderer, run.segment.scene.runs().len()));
             let taken = renderer.append_arena_run(
                 open,
                 draw,
@@ -745,7 +745,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         let Some(Item::Image(index)) = items.peek() else {
             unreachable!("an image run starts at an image");
         };
-        let image = &run.segment.scene.images[*index];
+        let image = run.segment.scene.image(*index);
         if supported_blend_mode(image.blend_mode) != BlendMode::SrcOver {
             self.flush(renderer, run.binding, scratch);
             return self.image_run(renderer, items, run, scratch);
@@ -790,13 +790,13 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         let Some(Item::Image(first)) = items.peek() else {
             unreachable!("image run starts at an image");
         };
-        let images = &run.segment.scene.images;
-        let blend_mode = supported_blend_mode(images[*first].blend_mode);
+        let scene = run.segment.scene;
+        let blend_mode = supported_blend_mode(scene.image(*first).blend_mode);
         let mark = scratch.image_mark();
         while let Some(Item::Image(index)) = items.next_if(|item| {
-            matches!(item, Item::Image(index) if supported_blend_mode(images[*index].blend_mode) == blend_mode)
+            matches!(item, Item::Image(index) if supported_blend_mode(scene.image(*index).blend_mode) == blend_mode)
         }) {
-            let image = &images[index];
+            let image = scene.image(index);
             let mut parts = renderer.draw_parts();
             let images = (parts.images, &mut parts.upload);
             scratch.images.push_image_draw(image, run.space(), images)?;

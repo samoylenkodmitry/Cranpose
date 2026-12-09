@@ -18,7 +18,7 @@ use crate::{
     fixed_pipeline::FixedPipeline,
     lazy_resource::{LazyGpuResource, Pending},
     render::ShapePipelineKey,
-    scene::CompositorScene,
+    scenes::SceneView,
 };
 
 // What landed before this frame started.
@@ -282,20 +282,20 @@ impl PendingPipeline {
         }
     }
 
-    pub(crate) fn affects_scene(&self, scene: &CompositorScene) -> bool {
+    pub(crate) fn affects_scene(&self, scene: SceneView<'_>) -> bool {
         let kind = match self {
             Self::Pipeline { kind, .. } | Self::Optional { kind, .. } => *kind,
             Self::DeferredFill | Self::AnyLanding => return true,
         };
         match kind {
-            PendingKind::Shape(key) => scene.runs.iter().any(|run| {
+            PendingKind::Shape(key) => scene.runs().iter().any(|run| {
                 run.segment_records()
                     .any(|segment| key.may_draw_segment(segment))
             }),
-            PendingKind::Glyph => !scene.texts.is_empty(),
+            PendingKind::Glyph => !scene.texts().is_empty(),
             // Large glyphs that miss the glyph atlas draw through image quads.
-            PendingKind::Image => !scene.images.is_empty() || !scene.texts.is_empty(),
-            PendingKind::RRectShadow => !scene.rrect_shadows.is_empty(),
+            PendingKind::Image => !scene.images().is_empty() || !scene.texts().is_empty(),
+            PendingKind::RRectShadow => !scene.rrect_shadows().is_empty(),
             PendingKind::Other => true,
         }
     }
@@ -365,7 +365,7 @@ impl RetainedPixels {
         }
     }
 
-    pub(crate) fn for_scene(&self, scene: &CompositorScene) -> Self {
+    pub(crate) fn for_scene(&self, scene: SceneView<'_>) -> Self {
         match self {
             Self::Final => Self::Final,
             Self::Interim(deps) => {

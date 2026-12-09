@@ -5,10 +5,10 @@ use cranpose_render_common::raster_cache::{LayerRasterCacheKey, RasterScale};
 use cranpose_ui_graphics::{Point, Rect, RenderEffect};
 
 use super::{
-    ChildLayer, CompositeSource, DeviceRect, LayerScene, MAX_SURFACE_PIXELS, SurfaceRender,
-    expand_rect, rendered_surface, scene_bounds, union_rect,
+    ChildLayer, CompositeSource, DeviceRect, MAX_SURFACE_PIXELS, SurfaceRender, expand_rect,
+    rendered_surface, renders_flat, scene_bounds, union_rect,
 };
-use crate::pending_pipelines::RetainedPixels;
+use crate::{pending_pipelines::RetainedPixels, scenes::SceneView};
 
 #[derive(Clone, Copy)]
 pub(super) struct SurfacePlan {
@@ -21,17 +21,23 @@ pub(super) struct SurfacePlan {
     pub(super) translated: bool,
     pub(super) width: u32,
     pub(super) height: u32,
+    // Whether the child renders its content flat.
+    pub(super) flat: bool,
+    // Whether a backdrop in the child's content reads what lies beneath.
+    pub(super) content_backdrop: bool,
 }
 
 impl SurfacePlan {
+    // The surface of `child`, a child of `layer`.
     pub(super) fn of(
-        child: &ChildLayer,
+        (layer, child): (SceneView<'_>, &ChildLayer),
         scale: f32,
         grid: Option<Point>,
         shown: DeviceRect,
     ) -> Option<Self> {
         let translated = (child.surface_scale - 1.0).abs() <= 1e-4;
-        let surface_logical = child_surface_rect(child, scale)?;
+        let surface_logical = child_surface_rect((layer, child), scale)?;
+        let content_backdrop = layer.content(child).contains_backdrop();
         let surface_scale = scale * child.surface_scale;
         // A mesh samples its surface through its texture coordinates, at
         // whatever scale it rastered: past the budget, it rasters at the
@@ -52,8 +58,8 @@ impl SurfacePlan {
         let (surface_rect, grid_dest, device_phase) = match grid_offset {
             Some(offset) => {
                 let whole = child_rect.translated(offset).snap_out();
-                let dest = if child.content.contains_backdrop() && child.effect.is_none() {
-                    let reach = (backdrop_reach(&child.content) * surface_scale).ceil() + 1.0;
+                let dest = if content_backdrop && child.effect.is_none() {
+                    let reach = (backdrop_reach(layer.content(child)) * surface_scale).ceil() + 1.0;
                     rendered_surface(whole, shown, reach)
                 } else {
                     whole
@@ -86,11 +92,13 @@ impl SurfacePlan {
             translated,
             width,
             height,
+            content_backdrop,
+            flat: renders_flat(layer, child),
         })
     }
 
     pub(super) fn cache_key(&self, child: &ChildLayer) -> Option<LayerRasterCacheKey> {
-        (!child.content.contains_backdrop() && child.cache_policy.keeps_pixels()).then(|| {
+        (!self.content_backdrop && child.cache_policy.keeps_pixels()).then(|| {
             LayerRasterCacheKey::source_content(
                 child.node_id,
                 child.content_hash,
@@ -115,37 +123,40 @@ impl SurfacePlan {
             grid_dest: self.grid_dest,
             region,
             pixels,
+            flat: self.flat,
         }
     }
 }
 
-pub(super) fn backdrop_reach(layer: &LayerScene) -> f32 {
+pub(super) fn backdrop_reach(layer: SceneView<'_>) -> f32 {
     let padding = |effect: &RenderEffect| effect.input_padding() + effect.output_padding();
     let own = layer
-        .scene
-        .backdrop_layers
+        .backdrop_layers()
         .iter()
         .map(|backdrop| padding(&backdrop.effect));
-    let children = layer.children.iter().map(|child| {
+    let children = layer.children().iter().map(|child| {
         child
             .backdrop
             .as_ref()
             .map_or(0.0, padding)
-            .max(child.surface_scale * backdrop_reach(&child.content))
+            .max(child.surface_scale * backdrop_reach(layer.content(child)))
     });
     own.chain(children).fold(0.0, f32::max)
 }
 
 /// The logical rect a child's surface covers: everything its content draws,
 /// clipped to its bounds when it clips, expanded for its effect's reach.
-pub(super) fn child_surface_rect(child: &ChildLayer, scale: f32) -> Option<Rect> {
+pub(super) fn child_surface_rect(
+    (layer, child): (SceneView<'_>, &ChildLayer),
+    scale: f32,
+) -> Option<Rect> {
     let surface_scale = scale * child.surface_scale;
     let bounds = if child.rounded_clip.is_some() {
         Some(child.local_bounds)
     } else {
         union_rect(
             Some(child.local_bounds),
-            scene_bounds(&child.content, surface_scale),
+            scene_bounds(layer.content(child), surface_scale),
         )
     }?;
     let padding = child.effect.as_ref().map_or(0.0, |effect| {

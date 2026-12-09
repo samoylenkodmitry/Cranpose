@@ -200,12 +200,12 @@ impl SwapchainHistory {
         let Damage::Part(ref mut rects) = since.damage else {
             return since;
         };
-        if rects.is_empty() || !frame.packet.root.contains_backdrop() {
+        if rects.is_empty() || !frame.packet.root().contains_backdrop() {
             return since;
         }
         self.captures.clear();
         let place = (frame.packet.root_scale, frame.viewport);
-        if collect(&frame.packet.root, place, &mut self.captures) {
+        if collect(frame.packet.root(), place, &mut self.captures) {
             widen(&self.captures, rects.make_mut(pool));
             since.damage.settle(frame.viewport, pool);
         } else {

@@ -214,7 +214,10 @@ fn a_backdrop_keeps_its_capture_and_records_the_part_of_it_inside_the_effects_ou
 use cranpose_render_common::graph::CachePolicy;
 
 use super::*;
-use crate::scene::DrawOpKind;
+use crate::{
+    scene::DrawOpKind,
+    scenes::{FrameScenes, LayerIndex, test_layers::layer_of},
+};
 
 const CHILD_BOUNDS: Rect = Rect {
     x: 0.0,
@@ -223,7 +226,7 @@ const CHILD_BOUNDS: Rect = Rect {
     height: 40.0,
 };
 
-fn child_layer(transform: ProjectiveTransform, content: LayerScene) -> ChildLayer {
+fn child_layer(transform: ProjectiveTransform, content: LayerIndex) -> ChildLayer {
     ChildLayer {
         z_index: 0,
         node_id: None,
@@ -241,29 +244,28 @@ fn child_layer(transform: ProjectiveTransform, content: LayerScene) -> ChildLaye
         content_hash: 0,
         cache_policy: CachePolicy::None,
         in_place: false,
-        content: Box::new(content),
+        content,
         mesh: crate::collect::MeshChildren::new(),
     }
 }
 
-fn scene_of(ops: &[usize], children: Vec<ChildLayer>) -> LayerScene {
-    let mut scene = CompositorScene::new();
-    scene.draw_ops = ops.iter().map(|&z| op(z)).collect();
-    LayerScene::new(scene, children)
-}
-
-fn rounded_child(transform: ProjectiveTransform, surface_scale: f32) -> ChildLayer {
+fn rounded_child(
+    scenes: &mut FrameScenes,
+    transform: ProjectiveTransform,
+    surface_scale: f32,
+) -> ChildLayer {
     ChildLayer {
         rounded_clip: Some(LayerRoundedClip {
             rect: CHILD_BOUNDS,
             radii: [20.0; 4],
         }),
         surface_scale,
-        ..child_layer(transform, scene_of(&[], Vec::new()))
+        ..child_layer(transform, layer_of(scenes, &[], Vec::new()))
     }
 }
 
 fn in_place_child(
+    scenes: &mut FrameScenes,
     z_index: usize,
     transform: ProjectiveTransform,
     ops: &[usize],
@@ -272,7 +274,7 @@ fn in_place_child(
     ChildLayer {
         z_index,
         in_place: true,
-        ..child_layer(transform, scene_of(ops, children))
+        ..child_layer(transform, layer_of(scenes, ops, children))
     }
 }
 
@@ -327,31 +329,26 @@ fn described(parts: &[FlushPart<'_>]) -> Vec<Part> {
 
 #[test]
 fn a_flush_draws_its_children_in_place_between_its_ops_at_their_z() {
-    let layer = scene_of(
-        &[0, 2, 5],
-        vec![
-            in_place_child(
-                1,
-                ProjectiveTransform::translation(10.0, 0.0),
-                &[0, 1],
-                Vec::new(),
-            ),
-            in_place_child(
-                4,
-                ProjectiveTransform::translation(0.0, 3.0),
-                &[0],
-                Vec::new(),
-            ),
-        ],
-    );
-    let (parts, complete) = flush_parts(
-        &layer,
-        &layer.scene.draw_ops,
-        &[],
-        &[0, 1],
-        &page_target(),
-        0,
-    );
+    let mut scenes = FrameScenes::default();
+    let children = vec![
+        in_place_child(
+            &mut scenes,
+            1,
+            ProjectiveTransform::translation(10.0, 0.0),
+            &[0, 1],
+            Vec::new(),
+        ),
+        in_place_child(
+            &mut scenes,
+            4,
+            ProjectiveTransform::translation(0.0, 3.0),
+            &[0],
+            Vec::new(),
+        ),
+    ];
+    let layer = layer_of(&mut scenes, &[0, 2, 5], children);
+    let layer = scenes.view(layer);
+    let (parts, complete) = flush_parts(layer, layer.draw_ops(), &[], &[0, 1], &page_target(), 0);
     assert!(complete);
     assert_eq!(
         described(&parts),
@@ -367,22 +364,27 @@ fn a_flush_draws_its_children_in_place_between_its_ops_at_their_z() {
 
 #[test]
 fn a_child_drawn_in_place_draws_its_children_at_their_z_under_composed_transforms() {
+    let mut scenes = FrameScenes::default();
     let grandchild = in_place_child(
+        &mut scenes,
         2,
         ProjectiveTransform::translation(0.0, 7.0),
         &[0],
         Vec::new(),
     );
     let child = in_place_child(
+        &mut scenes,
         1,
         ProjectiveTransform::translation(5.0, 0.0),
         &[0, 3],
         vec![grandchild],
     );
+    let layer = layer_of(&mut scenes, &[], vec![child]);
+    let layer = scenes.view(layer);
     let mut parts = Vec::new();
     assert!(push_in_place(
         &mut parts,
-        &child,
+        (layer, &layer.children()[0]),
         SegmentTransform::IDENTITY,
         2.0,
         Some((1, 2, 3, 4)),
@@ -400,28 +402,34 @@ fn a_child_drawn_in_place_draws_its_children_at_their_z_under_composed_transform
 
 #[test]
 fn a_clipped_child_draws_in_place_under_its_clip_and_not_at_all_when_clipped_away() {
-    let clipped = |clip: Rect| ChildLayer {
+    let mut scenes = FrameScenes::default();
+    let mut clipped = |clip: Rect| ChildLayer {
         clip: Some(clip),
-        ..in_place_child(1, ProjectiveTransform::identity(), &[0], Vec::new())
+        ..in_place_child(
+            &mut scenes,
+            1,
+            ProjectiveTransform::identity(),
+            &[0],
+            Vec::new(),
+        )
     };
-    let layer = scene_of(
-        &[],
-        vec![
-            clipped(Rect {
-                x: 10.0,
-                y: 10.0,
-                width: 20.0,
-                height: 20.0,
-            }),
-            clipped(Rect {
-                x: 80.0,
-                y: 0.0,
-                width: 10.0,
-                height: 10.0,
-            }),
-        ],
-    );
-    let (parts, _) = flush_parts(&layer, &[], &[], &[0, 1], &page_target(), 0);
+    let children = vec![
+        clipped(Rect {
+            x: 10.0,
+            y: 10.0,
+            width: 20.0,
+            height: 20.0,
+        }),
+        clipped(Rect {
+            x: 80.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        }),
+    ];
+    let layer = layer_of(&mut scenes, &[], children);
+    let layer = scenes.view(layer);
+    let (parts, _) = flush_parts(layer, &[], &[], &[0, 1], &page_target(), 0);
     assert_eq!(
         described(&parts),
         [Part::InPlace(vec![0], [0.0, 0.0], Some((20, 20, 40, 40)))]
@@ -430,14 +438,18 @@ fn a_clipped_child_draws_in_place_under_its_clip_and_not_at_all_when_clipped_awa
 
 #[test]
 fn layers_drawn_in_place_past_the_resolve_depth_are_left_out() {
-    let mut nested = in_place_child(1, ProjectiveTransform::identity(), &[0], Vec::new());
+    let mut scenes = FrameScenes::default();
+    let identity = ProjectiveTransform::identity();
+    let mut nested = in_place_child(&mut scenes, 1, identity, &[0], Vec::new());
     for _ in 0..MAX_RESOLVE_DEPTH + 1 {
-        nested = in_place_child(1, ProjectiveTransform::identity(), &[0], vec![nested]);
+        nested = in_place_child(&mut scenes, 1, identity, &[0], vec![nested]);
     }
+    let layer = layer_of(&mut scenes, &[], vec![nested]);
+    let layer = scenes.view(layer);
     let mut parts = Vec::new();
     assert!(!push_in_place(
         &mut parts,
-        &nested,
+        (layer, &layer.children()[0]),
         SegmentTransform::IDENTITY,
         1.0,
         None,
@@ -453,7 +465,8 @@ fn a_child_drawn_in_place_turns_and_moves_by_its_transform_at_the_page_scale() {
         [[40.0, 0.0], [40.0, 40.0], [0.0, 0.0], [0.0, 40.0]],
     )
     .then(ProjectiveTransform::translation(3.0, 4.0));
-    let child = child_layer(quarter_turn, scene_of(&[], Vec::new()));
+    let mut scenes = FrameScenes::default();
+    let child = child_layer(quarter_turn, layer_of(&mut scenes, &[], Vec::new()));
     let (transform, content_scale) = in_place_transform(&child, 2.0).expect("a turn is invertible");
     assert_eq!(content_scale, 2.0, "a turn draws at the page's scale");
     let (linear, translation, inverse) = transform.uniform_parts();
@@ -468,9 +481,11 @@ fn a_child_drawn_in_place_turns_and_moves_by_its_transform_at_the_page_scale() {
 
 #[test]
 fn a_scaled_child_drawn_in_place_draws_at_its_parent_s_scale_times_its_own() {
-    let scaled = |z_index, scale: f32, children| ChildLayer {
+    let mut scenes = FrameScenes::default();
+    let mut scaled = |z_index, scale: f32, children| ChildLayer {
         surface_scale: scale,
         ..in_place_child(
+            &mut scenes,
             z_index,
             ProjectiveTransform::uniform_scale(scale)
                 .then(ProjectiveTransform::translation(5.0, 0.0)),
@@ -478,11 +493,14 @@ fn a_scaled_child_drawn_in_place_draws_at_its_parent_s_scale_times_its_own() {
             children,
         )
     };
-    let child = scaled(1, 0.5, vec![scaled(2, 0.8, Vec::new())]);
+    let grandchild = scaled(2, 0.8, Vec::new());
+    let child = scaled(1, 0.5, vec![grandchild]);
+    let layer = layer_of(&mut scenes, &[], vec![child]);
+    let layer = scenes.view(layer);
     let mut parts = Vec::new();
     assert!(push_in_place(
         &mut parts,
-        &child,
+        (layer, &layer.children()[0]),
         SegmentTransform::IDENTITY,
         2.0,
         None,
@@ -513,7 +531,9 @@ fn a_scaled_child_drawn_in_place_draws_at_its_parent_s_scale_times_its_own() {
 
 #[test]
 fn a_scaled_child_masks_its_rounded_clip_scaled_with_it() {
+    let mut scenes = FrameScenes::default();
     let scaled = rounded_child(
+        &mut scenes,
         ProjectiveTransform::uniform_scale(1.5)
             .then(ProjectiveTransform::translation(100.0, 200.0)),
         1.5,
@@ -523,7 +543,11 @@ fn a_scaled_child_masks_its_rounded_clip_scaled_with_it() {
     assert_eq!(mask.rect, [201.0, 400.0, 120.0, 120.0]);
     assert_eq!(mask.radii, [60.0; 4]);
 
-    let translated = rounded_child(ProjectiveTransform::translation(10.0, 20.0), 1.0);
+    let translated = rounded_child(
+        &mut scenes,
+        ProjectiveTransform::translation(10.0, 20.0),
+        1.0,
+    );
     let mask = grid_rounded_mask(&translated, Point::default(), 1.0)
         .expect("a translation keeps the clip axis-aligned");
     assert_eq!(mask.rect, [10.0, 20.0, 40.0, 40.0]);
@@ -533,6 +557,7 @@ fn a_scaled_child_masks_its_rounded_clip_scaled_with_it() {
 #[test]
 fn a_rotated_child_has_no_axis_aligned_rounded_mask() {
     let rotated = rounded_child(
+        &mut FrameScenes::default(),
         ProjectiveTransform::from_rect_to_quad(
             Rect {
                 x: 0.0,
@@ -550,7 +575,7 @@ fn a_rotated_child_has_no_axis_aligned_rounded_mask() {
 fn op(z_index: usize) -> DrawOp {
     DrawOp {
         z_index,
-        kind: DrawOpKind::Run(0),
+        kind: DrawOpKind::Run(crate::scenes::DrawIndex::at(0)),
     }
 }
 

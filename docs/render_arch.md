@@ -2,10 +2,13 @@
 
 The WGPU renderer turns a scene's records into ordered GPU passes. A
 `SceneStore` holds one record per layer, wrapper, draw group and leaf, with
-their draws and draw runs in side arenas. The collector builds a `LayerScene`
-for each root and child layer. See
+their draws and draw runs in side arenas. The collector writes each root and
+child layer of a frame into the frame's scenes. These hold one set of lists
+for each nesting depth. Each layer takes one range of each list of its depth.
+See
 [`scene_store`](../crates/cranpose-render/common/src/scene_store/store.rs),
-[`collect.rs`](../crates/cranpose-render/wgpu/src/collect.rs) and
+[`collect.rs`](../crates/cranpose-render/wgpu/src/collect.rs),
+[`scenes.rs`](../crates/cranpose-render/wgpu/src/scenes.rs) and
 [`render.rs`](../crates/cranpose-render/wgpu/src/render.rs).
 
 ## Frame flow

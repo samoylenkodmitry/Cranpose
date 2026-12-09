@@ -21,10 +21,13 @@ use crate::{
     pending_pipelines::RetainedPixels,
     render::admission_gate::AdmissionGate,
     scene::DrawOp,
+    scenes::SceneView,
 };
 
 pub(super) struct SurfaceBatchMember<'a> {
     pub(super) index: usize,
+    // The layer the child is a child of.
+    pub(super) layer: SceneView<'a>,
     pub(super) child: &'a ChildLayer,
     pub(super) plan: SurfacePlan,
     pub(super) retain: Option<LayerRasterCacheKey>,
@@ -38,13 +41,15 @@ enum AtlasRetention {
     Transient,
 }
 
-pub(super) fn renders_flat(child: &ChildLayer) -> bool {
+// Whether `child`, a child of `layer`, renders its content flat.
+pub(super) fn renders_flat(layer: SceneView<'_>, child: &ChildLayer) -> bool {
+    let content = layer.content(child);
     child.effect.is_none()
-        && !child.reads_backdrop()
-        && child.content.children.is_empty()
-        && child.content.scene.backdrop_layers.is_empty()
-        && child.content.scene.effect_layers.is_empty()
-        && child.content.scene.shadow_draws.is_empty()
+        && !layer.reads_backdrop(child)
+        && content.children().is_empty()
+        && content.backdrop_layers().is_empty()
+        && content.effect_layers().is_empty()
+        && content.shadow_draws().is_empty()
 }
 
 pub(super) fn batched_foreground_effect(effect: &RenderEffect) -> Option<BatchedEffect<'_>> {
@@ -60,10 +65,11 @@ pub(super) fn batched_foreground_effect(effect: &RenderEffect) -> Option<Batched
     }
 }
 
-pub(super) fn can_read_atlas_surface(child: &ChildLayer) -> bool {
+// Whether `child`, a child of `layer`, can read its surface from an atlas.
+pub(super) fn can_read_atlas_surface(layer: SceneView<'_>, child: &ChildLayer) -> bool {
     match &child.effect {
-        None => !child.reads_backdrop(),
-        Some(effect) => !child.reads_backdrop() && batched_foreground_effect(effect).is_some(),
+        None => !layer.reads_backdrop(child),
+        Some(effect) => !layer.reads_backdrop(child) && batched_foreground_effect(effect).is_some(),
     }
 }
 
@@ -88,15 +94,17 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return Ok(true);
         };
         let shown = child_surface_bound(child, frame.snap, scale, &target).unwrap_or(visible);
-        let Some(plan) = SurfacePlan::of(child, scale, frame.grid, shown) else {
+        let layer = pass.layer;
+        let Some(plan) = SurfacePlan::of((layer, child), scale, frame.grid, shown) else {
             return Ok(true);
         };
-        let surface = match self.source_decision(child, &plan, AdmissionGate::drawn_in_place) {
+        let gate = AdmissionGate::drawn_in_place;
+        let surface = match self.source_decision((layer, child), &plan, gate) {
             SourceDecision::Cached(surface) => surface,
             SourceDecision::Render(None) => return Ok(true),
             SourceDecision::Render(retain) => {
                 let cleared = Beneath::over(wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
-                self.render_planned_surface(child, &plan, retain, &cleared)?
+                self.render_planned_surface((layer, child), &plan, retain, &cleared)?
             }
         };
         pass.resolve(index, Resolved::Surface(Some(surface)));
@@ -141,7 +149,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if member.composites.is_empty() {
             let cleared = Beneath::over(wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
             return self.render_planned_surface(
-                member.child,
+                (member.layer, member.child),
                 &member.plan,
                 member.retain,
                 &cleared,
@@ -163,9 +171,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             plan.surface_logical,
         );
         let mark = self.renderer.stand_in_mark();
-        let ops = z_ordered_ops(&member.child.content.scene.draw_ops);
+        let content = member.layer.content(member.child);
+        let ops = z_ordered_ops(content.draw_ops());
         let segment = PassSegment {
-            scene: &member.child.content.scene,
+            scene: content,
             ops: &ops,
             composites: &member.composites,
             offset: [plan.surface_rect.x, plan.surface_rect.y],
@@ -260,7 +269,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                         member.plan.surface_logical,
                     );
                     let pixels = if member.composites.is_empty() {
-                        atlas_pixels[placement.atlas].for_scene(&child.content.scene)
+                        atlas_pixels[placement.atlas].for_scene(member.layer.content(child))
                     } else {
                         atlas_pixels[placement.atlas].with(&member.child_pixels)
                     };
@@ -287,7 +296,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     ) -> Result<Vec<RetainedPixels>, String> {
         let ops: Vec<Cow<'_, [DrawOp]>> = group
             .iter()
-            .map(|member| z_ordered_ops(&member.child.content.scene.draw_ops))
+            .map(|member| z_ordered_ops(member.layer.content(member.child).draw_ops()))
             .collect();
         let mut per_atlas = Vec::with_capacity(atlases.len());
         for (atlas_index, atlas) in atlases.iter().enumerate() {
@@ -300,7 +309,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     let placement = placement.filter(|placement| placement.atlas == atlas_index)?;
                     let plan = &member.plan;
                     Some(PassSegment {
-                        scene: &member.child.content.scene,
+                        scene: member.layer.content(member.child),
                         ops,
                         composites: &member.composites,
                         offset: [

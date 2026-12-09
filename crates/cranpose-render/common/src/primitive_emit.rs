@@ -116,9 +116,10 @@ pub struct ImageDrawParams {
 /// A `DrawScope` text run, lowered into the vocabulary the text pipeline
 /// already speaks.
 ///
-/// The fields line up one-for-one with `CompositorScene::push_text` in both
-/// backends, so a text primitive joins the same glyph atlas, run cache and
-/// shader the `Text` composable uses instead of getting a pipeline of its own.
+/// The fields line up one-for-one with the wgpu renderer's
+/// `SceneWriter::push_text`, so a text primitive joins the same glyph atlas,
+/// run cache and shader the `Text` composable uses instead of getting a
+/// pipeline of its own.
 pub struct TextDrawParams {
     /// Layer-transformed block box. Glyphs are laid out from its top-left; the
     /// draw scope already resolved alignment into it.

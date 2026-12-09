@@ -4,15 +4,16 @@
 use cranpose_render_common::graph::ProjectiveTransform;
 use cranpose_ui_graphics::BlendMode;
 
-use super::{ChildLayer, LayerSceneRecycler, direct_translation, uniform_scale_translation};
-use crate::scene::{BackdropLayer, CompositorScene, LayerRoundedClip, SceneCapacityHint};
+use super::{ChildLayer, direct_translation, uniform_scale_translation};
+use crate::{
+    scene::{BackdropLayer, LayerRoundedClip},
+    scenes::SceneWriter,
+};
 
-// Wraps `child` in place in a layer of its own space when its backdrop must
-// read beneath it there: the child goes into the wrapper's content.
-pub(super) fn wrap_backdrop_in_own_space(
-    child: &mut ChildLayer,
-    recycler: &mut LayerSceneRecycler,
-) {
+// Wraps `child` in place in a layer of its own space, a layer beneath
+// `parent`, when its backdrop must read beneath it there: the child goes
+// into the wrapper's content.
+pub(super) fn wrap_backdrop_in_own_space(child: &mut ChildLayer, parent: &mut SceneWriter<'_>) {
     if child.backdrop.is_none()
         || (uniform_scale_translation(child.transform).is_some()
             && child.alpha == 1.0
@@ -20,7 +21,7 @@ pub(super) fn wrap_backdrop_in_own_space(
     {
         return;
     }
-    let content = recycler.take(SceneCapacityHint::default());
+    let mut wrapper = parent.open_child();
     let outer = ChildLayer {
         z_index: child.z_index,
         node_id: child.node_id,
@@ -38,12 +39,11 @@ pub(super) fn wrap_backdrop_in_own_space(
         content_hash: child.content_hash,
         cache_policy: child.cache_policy,
         in_place: false,
-        content,
+        content: child.content,
         mesh: std::mem::take(&mut child.mesh),
     };
     let mut inner = std::mem::replace(child, outer);
-    let outer = child;
-    inner.z_index = outer.content.scene.next_z();
+    inner.z_index = wrapper.bank().next_z();
     inner.transform = ProjectiveTransform::identity();
     inner.clip = None;
     inner.alpha = 1.0;
@@ -51,16 +51,16 @@ pub(super) fn wrap_backdrop_in_own_space(
     inner.snap_anchor = None;
     inner.surface_scale = 1.0;
     inner.in_place = false;
-    detach_flat_backdrop(&mut inner, &mut outer.content.scene);
-    outer.content.scene.next_z += 1;
-    outer.content.children.push(inner);
-    outer.content.refresh_backdrop_summary();
+    detach_flat_backdrop(&mut inner, &mut wrapper);
+    wrapper.bank().advance_z();
+    wrapper.push_child(inner);
+    child.content = wrapper.close();
 }
 
-pub(super) fn detach_flat_backdrop(child: &mut ChildLayer, scene: &mut CompositorScene) {
+pub(super) fn detach_flat_backdrop(child: &mut ChildLayer, scene: &mut SceneWriter<'_>) {
     if child.alpha != 1.0
         || child.blend_mode != BlendMode::SrcOver
-        || child.content.contains_backdrop()
+        || scene.contains_backdrop(child.content)
     {
         return;
     }
@@ -84,5 +84,5 @@ pub(super) fn detach_flat_backdrop(child: &mut ChildLayer, scene: &mut Composito
         effect,
         z_index: 0,
     });
-    child.z_index = scene.next_z();
+    child.z_index = scene.bank().next_z();
 }

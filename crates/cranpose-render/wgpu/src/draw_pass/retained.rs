@@ -53,7 +53,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
     ) -> bool {
         !self.mixed_turns
             && self.depth_keys.is_none()
-            && !segment.scene.retained_spans.is_empty()
+            && !segment.scene.retained_spans().is_empty()
             && segment.transform.is_identity()
             && segment.offset == [0.0, 0.0]
             && segment.scissor.is_none()
@@ -102,7 +102,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
     ) -> Result<(), String> {
         let mut op_cursor = 0usize;
         let mut comp_cursor = 0usize;
-        for span in &segment.scene.retained_spans {
+        for span in segment.scene.retained_spans() {
             let Some((start, end, comp_before)) =
                 locate_span_in_segment(segment, span, op_cursor, comp_cursor)
             else {
@@ -588,7 +588,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             }
             let open = match self.chunk {
                 Some(open) => open,
-                None => self.open_chunk(renderer, run.segment.scene.runs.len()),
+                None => self.open_chunk(renderer, run.segment.scene.runs().len()),
             };
             let depth_skip = self.depth_seq - self.chunk_base;
             let taken = crate::run_store::retained::append_retained_arena(

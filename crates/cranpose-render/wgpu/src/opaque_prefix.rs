@@ -12,11 +12,11 @@ use cranpose_ui_graphics::{
 
 use crate::{
     capture_hash::capture_hasher,
-    collect::LayerScene,
     frame::DeviceRect,
     geometry::{device_rect, snap_delta_for_anchor, unorm8_byte},
     render::hash_f32_for_cache,
-    scene::{CompositorScene, DrawOp, DrawOpKind, RunDraw},
+    scene::{DrawOp, DrawOpKind, RunDraw},
+    scenes::SceneView,
 };
 
 pub(crate) struct OpaquePrefix {
@@ -27,7 +27,7 @@ pub(crate) struct OpaquePrefix {
 }
 
 pub(crate) struct PrefixContext<'a> {
-    pub(crate) scene: &'a CompositorScene,
+    pub(crate) scene: SceneView<'a>,
     pub(crate) base: wgpu::LoadOp<wgpu::Color>,
     pub(crate) page_offset: [f32; 2],
     pub(crate) page_size: (u32, u32),
@@ -108,11 +108,11 @@ fn brush_stops<'a>(
     Some((stops, explicit))
 }
 
-fn candidate<'a>(scene: &'a CompositorScene, op: &DrawOp) -> Option<Candidate<'a>> {
+fn candidate<'a>(scene: SceneView<'a>, op: &DrawOp) -> Option<Candidate<'a>> {
     let DrawOpKind::Run(index) = op.kind else {
         return None;
     };
-    let run = &scene.runs[index];
+    let run = scene.run(index);
     if run.placement.paints() || run.placement.clip_rounded() {
         return None;
     }
@@ -315,7 +315,7 @@ fn is_single_solid_opaque(candidate: &Candidate<'_>) -> bool {
 }
 
 pub(crate) fn capture_solid_rect(
-    scene: &CompositorScene,
+    scene: SceneView<'_>,
     op: &DrawOp,
     capture: Rect,
     scale: f32,
@@ -351,20 +351,20 @@ pub(crate) fn capture_solid_rect(
 // The exact 8-bit RGBA fill when `content` paints nothing except one solid
 // opaque whole-pixel rectangle that covers `surface_rect` at `scale`.
 pub(crate) fn solid_surface_fill(
-    content: &LayerScene,
+    content: SceneView<'_>,
     surface_rect: DeviceRect,
     scale: f32,
 ) -> Option<[u8; 4]> {
-    if !content.children.is_empty()
-        || !content.scene.shadow_draws.is_empty()
-        || !content.scene.backdrop_layers.is_empty()
-        || !content.scene.effect_layers.is_empty()
-        || content.scene.draw_ops.len() != 1
+    if !content.children().is_empty()
+        || !content.shadow_draws().is_empty()
+        || !content.backdrop_layers().is_empty()
+        || !content.effect_layers().is_empty()
+        || content.draw_ops().len() != 1
     {
         return None;
     }
-    let op = content.scene.draw_ops.first()?;
-    let candidate = candidate(&content.scene, op)?;
+    let op = content.draw_ops().first()?;
+    let candidate = candidate(content, op)?;
     if !is_single_solid_opaque(&candidate) || !candidate.record.color.iter().all(|c| c.is_finite())
     {
         return None;

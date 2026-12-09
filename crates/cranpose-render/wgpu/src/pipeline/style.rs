@@ -19,7 +19,7 @@ use cranpose_ui_graphics::{
 };
 
 #[cfg(test)]
-use crate::scene::{CompositorScene, ImageDraw};
+use crate::{scene::ImageDraw, scenes::SceneBank};
 
 #[cfg(test)]
 pub(crate) fn apply_draw_commands(
@@ -29,14 +29,14 @@ pub(crate) fn apply_draw_commands(
     size: Size,
     layer: &GraphicsLayer,
     clip: Option<Rect>,
-    scene: &mut CompositorScene,
+    scene: &mut SceneBank,
 ) {
     fn emit_primitive(
         primitive: DrawPrimitive,
         layer_bounds: Rect,
         layer: &GraphicsLayer,
         clip: Option<Rect>,
-        scene: &mut CompositorScene,
+        scene: &mut SceneBank,
         blend_mode: Option<BlendMode>,
     ) {
         match primitive {

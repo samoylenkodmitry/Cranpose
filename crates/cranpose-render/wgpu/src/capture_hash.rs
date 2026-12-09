@@ -14,9 +14,9 @@ use crate::{
     },
     rrect_shadow::{device_clip, device_shadow, rrect_shadow_bounds},
     scene::{
-        CompositorScene, DrawOp, DrawOpKind, ImageDraw, Placement, RRectShadowDraw, RunDraw,
-        ShadowDraw, TextDraw,
+        DrawOp, DrawOpKind, ImageDraw, Placement, RRectShadowDraw, RunDraw, ShadowDraw, TextDraw,
     },
+    scenes::SceneView,
 };
 
 /// A device rect a capture reads, in the device space of the scene whose
@@ -76,7 +76,7 @@ pub(crate) fn capture_hasher() -> FxHasher {
 /// with its geometry relative to the window's origin, so a window moving
 /// rigidly over the same ops hashes the same.
 pub(crate) fn hash_capture_ops<H: Hasher>(
-    scene: &CompositorScene,
+    scene: SceneView<'_>,
     ops: &[DrawOp],
     window: CaptureWindow,
     scale: f32,
@@ -104,7 +104,7 @@ pub(crate) fn hash_capture_ops<H: Hasher>(
         }
         match op.kind {
             DrawOpKind::Run(index) => {
-                let run = &scene.runs[index];
+                let run = scene.run(index);
                 if window.touches_logical(run.bounds, OP_MARGIN, scale) {
                     0u8.hash(state);
                     hash_run_item_with_clip(
@@ -118,21 +118,21 @@ pub(crate) fn hash_capture_ops<H: Hasher>(
                 }
             }
             DrawOpKind::Image(index) => {
-                let image = &scene.images[index];
+                let image = scene.image(index);
                 if window.touches_logical(image.rect, OP_MARGIN, scale) {
                     1u8.hash(state);
                     hash_image(image, window, scale, state);
                 }
             }
             DrawOpKind::Text(index) => {
-                let text = &scene.texts[index];
+                let text = scene.text(index);
                 if window.touches_logical(text.rect, OP_MARGIN, scale) {
                     2u8.hash(state);
                     hash_text(text, window, scale, state);
                 }
             }
             DrawOpKind::RRectShadow(index) => {
-                let draw = &scene.rrect_shadows[index];
+                let draw = scene.rrect_shadow(index);
                 if rrect_shadow_bounds(draw, scale)
                     .is_some_and(|bounds| window.touches_logical(bounds, OP_MARGIN, scale))
                 {
@@ -141,7 +141,7 @@ pub(crate) fn hash_capture_ops<H: Hasher>(
                 }
             }
             DrawOpKind::Shadow(index) => {
-                let shadow = &scene.shadow_draws[index];
+                let shadow = scene.shadow_draw(index);
                 let margin = blur_reach(shadow.blur_radius, scale) * scale + OP_MARGIN;
                 if shadow_draw_bounds(shadow)
                     .is_some_and(|bounds| window.touches_logical(bounds, margin, scale))
@@ -151,7 +151,7 @@ pub(crate) fn hash_capture_ops<H: Hasher>(
                 }
             }
             DrawOpKind::RetainedChunk(index) => {
-                let chunk = &scene.retained_chunks[index];
+                let chunk = scene.retained_chunk(index);
                 if window.touches_logical(chunk.bounds, OP_MARGIN, scale) {
                     6u8.hash(state);
                     chunk.key.hash(state);

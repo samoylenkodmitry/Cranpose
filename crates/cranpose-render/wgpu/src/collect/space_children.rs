@@ -9,11 +9,11 @@ use cranpose_render_common::{
 };
 
 use super::{
-    LayerMotion, LayerScene, LayerSceneRecycler, MeshChild, MeshChildren, SceneDraw, SeenDraw,
-    WalkContext, WalkSettings, collect_child, collect_inline, collect_isolated_child,
-    layer_has_pixel_sensitive_subtree, push_content,
+    LayerMotion, MeshChild, MeshChildren, SceneDraw, SeenDraw, WalkContext, WalkSettings,
+    collect_child, collect_inline, collect_isolated_child, layer_has_pixel_sensitive_subtree,
+    push_content,
 };
-use crate::scene::ContentContext;
+use crate::{scene::ContentContext, scenes::SceneWriter};
 
 // The scene `layer` shows to the window, as the eye of the scene sees it,
 // with `context` the walk of its children; `None` when it shows none or its
@@ -64,8 +64,7 @@ pub(super) fn collect_space_children(
     layer: LayerRef<'_>,
     motion: &mut LayerMotion,
     (context, content): (&WalkContext<'_>, &ContentContext<'_>),
-    out: &mut LayerScene,
-    recycler: &mut LayerSceneRecycler,
+    out: &mut SceneWriter<'_>,
 ) -> bool {
     // Only a scene outside every other scene's space shows to the window;
     // one inside is a doorway its window scene draws.
@@ -91,14 +90,14 @@ pub(super) fn collect_space_children(
         has_pixel_sensitive_subtree |= match child {
             ItemRef::Layer(child_layer) => {
                 if let Some((draw, view)) = pending.take_if(|_| child_layer.has_space()) {
-                    collect_seen_surfaces(&draw, view, motion, &context, out, recycler);
+                    collect_seen_surfaces(&draw, view, motion, &context, out);
                 }
                 !(in_space && child_layer.graphics_layer().space.is_some())
-                    && collect_child(child_layer, motion, &context, out, recycler)
+                    && collect_child(child_layer, motion, &context, out)
             }
             ItemRef::Leaf(inline) => collect_inline(inline, content_offset, &context, out),
             ItemRef::Draw(_) | ItemRef::Text(_) | ItemRef::Run(_) | ItemRef::Shape(_) => {
-                push_content(out, child, content);
+                push_content(out.bank(), child, content);
                 false
             }
         };
@@ -114,8 +113,7 @@ fn collect_seen_surfaces(
     view: EyeView<'_>,
     motion: &mut LayerMotion,
     context: &WalkContext<'_>,
-    out: &mut LayerScene,
-    recycler: &mut LayerSceneRecycler,
+    out: &mut SceneWriter<'_>,
 ) {
     let mesh_child = |seen: SeenSurface<'_>| {
         Arc::new(MeshChild {
@@ -133,6 +131,6 @@ fn collect_seen_surfaces(
         while let Some(more) = surfaces.next_if(|next| next.mesh != 0) {
             meshes.push(mesh_child(more));
         }
-        collect_isolated_child(layer, motion, context, meshes, out, recycler);
+        collect_isolated_child(layer, motion, context, meshes, out);
     }
 }

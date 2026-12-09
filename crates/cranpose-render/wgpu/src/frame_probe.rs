@@ -4,11 +4,16 @@
 use super::{
     DeviceRect, FrameExecutor, Page, PassSegment, SegmentLayout, SegmentTransform, page_blit,
 };
-use crate::frame_graph::FrameCommandRecorder;
+use crate::{frame_graph::FrameCommandRecorder, scenes::SceneView};
 
 #[expect(clippy::multiple_inherent_impl, reason = "probe passes in their file")]
 impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
-    pub(super) fn probe_draw_passes(&mut self, page: &Page, root_scale: f32) -> Result<(), String> {
+    pub(super) fn probe_draw_passes(
+        &mut self,
+        page: &Page,
+        empty: SceneView<'_>,
+        root_scale: f32,
+    ) -> Result<(), String> {
         let count = cranpose_core::DIAGNOSTICS
             .probe_draw_passes
             .parse::<u32>()
@@ -25,7 +30,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let texel = DeviceRect::from_tuple((0.0, 0.0, 1.0, 1.0));
         let blit = page_blit(&blank, [0.0, 0.0], texel, page.rect());
         let segment = PassSegment {
-            scene: &self.empty_scene,
+            scene: empty,
             ops: &[],
             composites: std::slice::from_ref(&blit),
             offset: page.offset,

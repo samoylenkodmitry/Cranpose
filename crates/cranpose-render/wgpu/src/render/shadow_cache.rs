@@ -15,7 +15,8 @@ use crate::{
     idle_pool::IDLE_FRAMES,
     offscreen::OffscreenTarget,
     pending_pipelines::{DeferredFills, RetainedPixels},
-    scene::{CompositorScene, DrawOp, DrawOpKind, RunDraw, ShadowDraw, SnapAnchor, TextDraw},
+    scene::{RunDraw, ShadowDraw, SnapAnchor, TextDraw},
+    scenes::{FrameScenes, LayerIndex},
 };
 
 const MAX_SHADOW_SURFACE_CACHE_ITEMS: usize = 512;
@@ -54,6 +55,8 @@ struct OwnedSurface {
 // frame drew once the text draws a new one: an edited or animated text
 // keeps one surface, not one for each frame it changed in.
 pub(super) struct ShadowSurfaces {
+    // The scene a shadow source draws through, written again for each.
+    pub(super) scenes: FrameScenes,
     cache: BoundedLruCache<ShadowSurfaceCacheKey, CachedShadowSurface>,
     // The surface each text drew last, for the texts the last frame drew.
     owners: BoundedLruCache<NodeId, OwnedSurface>,
@@ -66,6 +69,7 @@ pub(super) struct ShadowSurfaces {
 impl ShadowSurfaces {
     pub(super) fn new() -> Self {
         Self {
+            scenes: FrameScenes::default(),
             cache: BoundedLruCache::with_capacity_at_least_one(MAX_SHADOW_SURFACE_CACHE_ITEMS),
             owners: BoundedLruCache::with_capacity_at_least_one(MAX_SHADOW_SURFACE_CACHE_ITEMS),
             bytes: 0,
@@ -293,24 +297,21 @@ pub(crate) fn shadow_composite_mask(
     })
 }
 
-/// A scene holding just a shadow's own draws, in the order they arrive, so
-/// the shadow source renders through the same pass encoder as everything
-/// else.
+// A layer of `scenes` holding just a shadow's own draws, in the order they
+// arrive, so the shadow source renders through the same pass encoder as
+// everything else.
 pub(super) fn shadow_scene(
+    scenes: &mut FrameScenes,
     shapes: Option<&RunDraw>,
     texts: &[TextDraw],
     input_margin: f32,
-) -> CompositorScene {
-    let mut scene = CompositorScene::new();
+) -> LayerIndex {
+    let mut scene = scenes.open_root();
+    let bank = scene.bank();
     if let Some(run) = shapes {
-        scene.push_run(run.clone());
+        bank.push_run(run.clone());
     }
     for text in texts {
-        let z_index = scene.next_z();
-        scene.draw_ops.push(DrawOp {
-            z_index,
-            kind: DrawOpKind::Text(scene.texts.len()),
-        });
         let mut source_text = text.clone();
         // Detach the shadow source draw from the foreground label's `NodeId` so
         // rendering the shadow into its offscreen target never collides with
@@ -319,10 +320,9 @@ pub(super) fn shadow_scene(
         source_text.clip = source_text
             .clip
             .map(|clip| expand_rect(clip, input_margin, input_margin));
-        scene.texts.push(source_text);
-        scene.next_z += 1;
+        bank.push_text(source_text);
     }
-    scene
+    scene.close()
 }
 
 /// The whole device pixels a logical rect covers, or `None` when it covers

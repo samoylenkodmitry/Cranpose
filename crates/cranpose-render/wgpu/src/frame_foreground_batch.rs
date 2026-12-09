@@ -20,6 +20,7 @@ use crate::{
     frame_graph::{FrameCommandRecorder, UploadMode},
     pending_pipelines::RetainedPixels,
     render::admission_gate::AdmissionGate,
+    scenes::SceneView,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -42,6 +43,7 @@ enum SurfaceBatchScope {
 
 struct DirectSurfaceCandidate<'a> {
     index: usize,
+    layer: SceneView<'a>,
     child: &'a ChildLayer,
     scale: f32,
     frame: ChildFrame,
@@ -54,6 +56,7 @@ struct DirectSurfaceCandidate<'a> {
 impl<'a> DirectSurfaceCandidate<'a> {
     fn into_node(self, kind: FgNodeKind) -> FgNode<'a> {
         FgNode {
+            layer: self.layer,
             child: self.child,
             parent: None,
             child_index: self.index,
@@ -68,6 +71,8 @@ impl<'a> DirectSurfaceCandidate<'a> {
 }
 
 pub(super) struct FgNode<'a> {
+    // The layer the child is a child of.
+    pub(super) layer: SceneView<'a>,
     pub(super) child: &'a ChildLayer,
     pub(super) parent: Option<usize>,
     pub(super) child_index: usize,
@@ -90,20 +95,23 @@ pub(super) enum FgNodeKind {
     Done,
 }
 
-fn is_plain_content_container(child: &ChildLayer) -> bool {
-    !child.reads_backdrop()
+// Whether `child`, a child of `layer`, holds plain content.
+fn is_plain_content_container(layer: SceneView<'_>, child: &ChildLayer) -> bool {
+    let content = layer.content(child);
+    !layer.reads_backdrop(child)
         && child.mesh.is_empty()
-        && child.content.scene.backdrop_layers.is_empty()
-        && child.content.scene.effect_layers.is_empty()
-        && child.content.scene.shadow_draws.is_empty()
+        && content.backdrop_layers().is_empty()
+        && content.effect_layers().is_empty()
+        && content.shadow_draws().is_empty()
 }
 
-fn count_batch_nodes(children: &[ChildLayer]) -> usize {
-    children.iter().fold(0usize, |total, child| {
-        if composites_nothing(child) {
+// The children of `layer` and of their content that composite anything.
+fn count_batch_nodes(layer: SceneView<'_>) -> usize {
+    layer.children().iter().fold(0usize, |total, child| {
+        if composites_nothing(layer, child) {
             total
         } else {
-            total + 1 + count_batch_nodes(&child.content.children)
+            total + 1 + count_batch_nodes(layer.content(child))
         }
     })
 }
@@ -127,13 +135,12 @@ fn nested_window(plan: &SurfacePlan) -> Window {
 impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     pub(super) fn take_layer_composites(
         &mut self,
-        layer: &crate::collect::LayerScene,
+        layer: SceneView<'_>,
     ) -> (Vec<ResolvedComposite>, Vec<ResolvedComposite>) {
-        let scene = &layer.scene;
-        let expected = layer.children.len()
-            + scene.backdrop_layers.len()
-            + scene.effect_layers.len()
-            + scene.shadow_draws.len();
+        let expected = layer.children().len()
+            + layer.backdrop_layers().len()
+            + layer.effect_layers().len()
+            + layer.shadow_draws().len();
         match self.renderer.stage_side_scratch.layer_composites.pop() {
             Some((mut drawn, mut pending)) => {
                 if expected > drawn.capacity() {
@@ -168,7 +175,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         pass: &mut LayerPass<'_>,
     ) -> Result<(), String> {
         let layer = pass.layer;
-        if layer.children.len() < 2 {
+        if layer.children().len() < 2 {
             return Ok(());
         }
         let scale = pass.scale;
@@ -177,17 +184,18 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let mut isolated_flat = 0usize;
         let mut isolated_nested = 0usize;
         let mut direct_candidates = 0usize;
-        for child in &layer.children {
-            if !child.mesh.is_empty() || composites_nothing(child) {
+        for child in layer.children() {
+            if !child.mesh.is_empty() || composites_nothing(layer, child) {
                 continue;
             }
             direct_candidates += 1;
-            if is_plain_content_container(child) && can_read_atlas_surface(child) {
-                if child.content.children.is_empty() {
+            if is_plain_content_container(layer, child) && can_read_atlas_surface(layer, child) {
+                let content = layer.content(child);
+                if content.children().is_empty() {
                     if !pass.can_draw_in_place(child) {
                         isolated_flat += 1;
                     }
-                } else if self.can_batch_nested_children(child) {
+                } else if self.can_batch_nested_children(content) {
                     nested_containers += 1;
                     if !pass.can_draw_in_place(child) {
                         isolated_nested += 1;
@@ -212,15 +220,15 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         };
 
         let mut resolved: Vec<Option<Resolved>> = std::iter::repeat_with(|| None)
-            .take(layer.children.len())
+            .take(layer.children().len())
             .collect();
         let node_cap = if nesting == NestingPlan::FlattenNested {
-            count_batch_nodes(&layer.children)
+            count_batch_nodes(layer)
         } else {
             direct_candidates
         };
         let mut nodes: Vec<FgNode<'_>> = Vec::with_capacity(node_cap);
-        for (index, child) in layer.children.iter().enumerate() {
+        for (index, child) in layer.children().iter().enumerate() {
             self.plan_direct_child(
                 pass,
                 (index, child, scale, &target, nesting, scope),
@@ -236,28 +244,29 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         Ok(())
     }
 
-    fn can_batch_nested_children(&mut self, parent: &ChildLayer) -> bool {
-        parent.content.children.iter().all(|child| {
-            if composites_nothing(child) {
+    // Whether the children of `content`, and theirs, batch.
+    fn can_batch_nested_children(&mut self, content: SceneView<'_>) -> bool {
+        content.children().iter().all(|child| {
+            if composites_nothing(content, child) {
                 return true;
             }
             if let Some(RenderEffect::Shader { shader }) = &child.effect
-                && draws_nothing(&child.content)
+                && draws_nothing(content.content(child))
                 && child.backdrop.is_none()
                 && self.shader_tail_composites(child, shader)
             {
                 return true;
             }
             !child.in_place
-                && is_plain_content_container(child)
-                && can_read_atlas_surface(child)
-                && self.can_batch_nested_children(child)
+                && is_plain_content_container(content, child)
+                && can_read_atlas_surface(content, child)
+                && self.can_batch_nested_children(content.content(child))
         })
     }
 
     fn plan_direct_child<'a>(
         &mut self,
-        pass: &LayerPass<'_>,
+        pass: &LayerPass<'a>,
         (index, child, scale, target, nesting, scope): (
             usize,
             &'a ChildLayer,
@@ -269,16 +278,18 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         resolved: &mut [Option<Resolved>],
         nodes: &mut Vec<FgNode<'a>>,
     ) {
-        if !child.mesh.is_empty() || composites_nothing(child) {
+        let layer = pass.layer;
+        if !child.mesh.is_empty() || composites_nothing(layer, child) {
             return;
         }
         let frame = ChildFrame::of(child, scale, target);
         let Some(visible) = frame.visible else {
             return;
         };
-        if let Some(place) = self.plan_shader_only(child, scale, &frame, visible) {
+        if let Some(place) = self.plan_shader_only((layer, child), scale, &frame, visible) {
             if child.cache_policy == CachePolicy::Offscreen {
                 nodes.push(FgNode {
+                    layer,
                     child,
                     parent: None,
                     child_index: index,
@@ -292,7 +303,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
             return;
         }
-        if !is_plain_content_container(child) {
+        if !is_plain_content_container(layer, child) {
             return;
         }
         let shown = child_surface_bound(child, frame.snap, scale, target).unwrap_or(visible);
@@ -303,6 +314,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         };
         let candidate = DirectSurfaceCandidate {
             index,
+            layer,
             child,
             scale,
             frame,
@@ -311,13 +323,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             mode,
             scope,
         };
-        if child.content.children.is_empty() {
+        let content = layer.content(child);
+        if content.children().is_empty() {
             self.plan_flat_leaf(candidate, resolved, nodes);
             return;
         }
         if nesting != NestingPlan::FlattenNested
-            || !can_read_atlas_surface(child)
-            || !self.can_batch_nested_children(child)
+            || !can_read_atlas_surface(layer, child)
+            || !self.can_batch_nested_children(content)
         {
             return;
         }
@@ -329,7 +342,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         };
         let child_window = nested_window(&plan);
         let (sub_children, max_sub_level) =
-            self.plan_nested_children(parent_id, child, plan.surface_scale, &child_window, nodes);
+            self.plan_nested_children(parent_id, content, plan.surface_scale, &child_window, nodes);
         let level = if sub_children.is_empty() {
             0
         } else {
@@ -350,7 +363,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         resolved: &mut [Option<Resolved>],
     ) -> Option<SurfacePlan> {
         let Some(plan) = SurfacePlan::of(
-            candidate.child,
+            (candidate.layer, candidate.child),
             candidate.scale,
             candidate.frame.grid,
             candidate.shown,
@@ -372,7 +385,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         nodes: &mut Vec<FgNode<'a>>,
     ) -> Option<usize> {
         let gate = self.batch_admission_gate(candidate.mode, candidate.scope);
-        match self.source_decision(candidate.child, &plan, gate) {
+        match self.source_decision((candidate.layer, candidate.child), &plan, gate) {
             SourceDecision::Cached(surface) => {
                 nodes.push(candidate.into_node(FgNodeKind::CachedSurface(surface)));
                 None
@@ -402,7 +415,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let Some(plan) = self.direct_surface_plan(&candidate, resolved) else {
             return;
         };
-        if !can_read_atlas_surface(candidate.child) {
+        if !can_read_atlas_surface(candidate.layer, candidate.child) {
             if let Some(RenderEffect::Shader { shader }) = &candidate.child.effect
                 && shader.substrates().is_empty()
                 && self
@@ -411,8 +424,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     .shader_cache
                     .position_independent(shader)
                 && let Some(key) = plan.cache_key(candidate.child)
-                && let Some(retained) =
-                    self.cached_source(candidate.child, key, plan.width, plan.height)
+                && let Some(retained) = self.cached_source(
+                    (candidate.layer, candidate.child),
+                    key,
+                    plan.width,
+                    plan.height,
+                )
             {
                 let surface = plan.surface(
                     CompositeSource {
@@ -429,85 +446,71 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         self.plan_direct_surface(candidate, plan, resolved, nodes);
     }
 
+    // Plans the children of `content`, the content of the node at
+    // `parent_id`.
     fn plan_nested_children<'a>(
         &mut self,
         parent_id: usize,
-        parent: &'a ChildLayer,
+        content: SceneView<'a>,
         scale: f32,
         target: &Window,
         nodes: &mut Vec<FgNode<'a>>,
     ) -> (Vec<usize>, usize) {
-        let mut sub_children = Vec::with_capacity(parent.content.children.len());
+        let mut sub_children = Vec::with_capacity(content.children().len());
         let mut max_level = 0;
-        for (child_index, child) in parent.content.children.iter().enumerate() {
-            if composites_nothing(child) {
+        for (child_index, child) in content.children().iter().enumerate() {
+            if composites_nothing(content, child) {
                 continue;
             }
             let frame = ChildFrame::of(child, scale, target);
             let Some(visible) = frame.visible else {
                 continue;
             };
-            if let Some(place) = self.plan_shader_only(child, scale, &frame, visible) {
-                let id = nodes.len();
-                nodes.push(FgNode {
-                    child,
-                    parent: Some(parent_id),
-                    child_index,
-                    scale,
-                    frame,
-                    visible,
-                    shown: visible,
-                    level: 0,
-                    kind: FgNodeKind::ShaderOnly(place),
-                });
-                sub_children.push(id);
+            let node = |shown, kind| FgNode {
+                layer: content,
+                child,
+                parent: Some(parent_id),
+                child_index,
+                scale,
+                frame,
+                visible,
+                shown,
+                level: 0,
+                kind,
+            };
+            if let Some(place) = self.plan_shader_only((content, child), scale, &frame, visible) {
+                sub_children.push(nodes.len());
+                nodes.push(node(visible, FgNodeKind::ShaderOnly(place)));
                 continue;
             }
             let shown = child_surface_bound(child, frame.snap, scale, target).unwrap_or(visible);
-            let Some(plan) = SurfacePlan::of(child, scale, frame.grid, shown) else {
+            let Some(plan) = SurfacePlan::of((content, child), scale, frame.grid, shown) else {
                 continue;
             };
             let gate = self.nested_admission_gate();
-            match self.source_decision(child, &plan, gate) {
+            match self.source_decision((content, child), &plan, gate) {
                 SourceDecision::Cached(surface) => {
-                    let id = nodes.len();
-                    nodes.push(FgNode {
-                        child,
-                        parent: Some(parent_id),
-                        child_index,
-                        scale,
-                        frame,
-                        visible,
-                        shown,
-                        level: 0,
-                        kind: FgNodeKind::CachedSurface(surface),
-                    });
-                    sub_children.push(id);
+                    sub_children.push(nodes.len());
+                    nodes.push(node(shown, FgNodeKind::CachedSurface(surface)));
                 }
                 SourceDecision::Render(retain) => {
                     let id = nodes.len();
-                    nodes.push(FgNode {
-                        child,
-                        parent: Some(parent_id),
-                        child_index,
-                        scale,
-                        frame,
-                        visible,
+                    nodes.push(node(
                         shown,
-                        level: 0,
-                        kind: FgNodeKind::Surface {
+                        FgNodeKind::Surface {
                             plan,
                             retain,
                             sub_children: Vec::new(),
                         },
-                    });
-                    let level = if child.content.children.is_empty() {
+                    ));
+                    let grandchildren = content.content(child);
+                    let level = if grandchildren.children().is_empty() {
                         0
                     } else {
                         let child_window = nested_window(&plan);
                         let (grand, grand_max) = self.plan_nested_children(
                             id,
-                            child,
+                            grandchildren,
                             plan.surface_scale,
                             &child_window,
                             nodes,
@@ -532,7 +535,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     fn plan_shader_only(
         &mut self,
-        child: &ChildLayer,
+        (layer, child): (SceneView<'_>, &ChildLayer),
         scale: f32,
         frame: &ChildFrame,
         visible: DeviceRect,
@@ -541,10 +544,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let RenderEffect::Shader { shader } = effect else {
             return None;
         };
-        if !draws_nothing(&child.content) || !self.shader_tail_composites(child, shader) {
+        if !draws_nothing(layer.content(child)) || !self.shader_tail_composites(child, shader) {
             return None;
         }
-        shader_only_place(child, effect, shader, child.z_index, scale, frame, visible)
+        let z = child.z_index;
+        shader_only_place((layer, child), effect, shader, z, scale, frame, visible)
     }
 
     fn nested_admission_gate(&self) -> fn(LayerRasterCacheKey) -> AdmissionGate {
@@ -648,6 +652,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     ensure_sorted_by_key(&mut composites, composite_z);
                     batch.push(SurfaceBatchMember {
                         index: id,
+                        layer: node.layer,
                         child: node.child,
                         plan,
                         retain,
@@ -752,7 +757,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             super::ThroughEffect::Tail(composite) => return Ok(Some(composite)),
             super::ThroughEffect::Source { source, waiting } => (source, waiting),
         };
-        if let Some(effect) = waiting.filter(|_| draws_nothing(&child.content)) {
+        if let Some(effect) = waiting.filter(|_| draws_nothing(node.layer.content(child))) {
             return Ok(self.empty_layer_placeholder(
                 child,
                 effect,

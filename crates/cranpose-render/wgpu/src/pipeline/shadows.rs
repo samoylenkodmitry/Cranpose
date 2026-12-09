@@ -13,14 +13,17 @@ use cranpose_ui_graphics::{
 };
 
 use super::{loose_shape, style::scale_corner_radii};
-use crate::scene::{CompositorScene, Placement, RRectShadowDraw, RunDraw, ShadowDraw, SnapAnchor};
+use crate::{
+    scene::{Placement, RRectShadowDraw, RunDraw, ShadowDraw, SnapAnchor},
+    scenes::SceneBank,
+};
 
 pub(crate) fn layer_casts_shadow(layer: &GraphicsLayer) -> bool {
     layer.shadow_elevation > 0.0
 }
 
 pub(crate) fn push_layer_shadow(
-    scene: &mut CompositorScene,
+    scene: &mut SceneBank,
     layer: &GraphicsLayer,
     layer_bounds: Rect,
     transformed_bounds: Rect,
@@ -75,7 +78,7 @@ pub(super) fn push_shadow_primitive(
     layer: &GraphicsLayer,
     clip: Option<Rect>,
     snap_anchor: Option<SnapAnchor>,
-    scene: &mut CompositorScene,
+    scene: &mut SceneBank,
 ) {
     let placement = Placement::at(
         Point::new(layer_bounds.x, layer_bounds.y),

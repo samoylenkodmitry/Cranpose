@@ -10,10 +10,11 @@ use cranpose_render_common::{
 };
 use cranpose_ui_graphics::{Point, Rect, RenderEffect};
 
-use super::{LayerScene, WalkContext};
+use super::WalkContext;
 use crate::{
     rrect_shadow::rrect_shadow_bounds,
-    scene::CompositorScene,
+    scene::RRectShadowDraw,
+    scenes::{SceneWriter, ShadowMark},
     target_state::{Cull, Visit},
 };
 
@@ -116,9 +117,13 @@ fn visit<'s>(layer: LayerRef<'_>, cull: &'s Cull<'s>) -> Option<Option<&'s Cull<
 
 // Records that the walk drew nothing of `layer`.
 #[inline]
-pub(super) fn record_hidden(layer: LayerRef<'_>, context: &WalkContext<'_>, out: &mut LayerScene) {
+pub(super) fn record_hidden(
+    layer: LayerRef<'_>,
+    context: &WalkContext<'_>,
+    out: &mut SceneWriter<'_>,
+) {
     if context.settings.shown.is_some() && !context.settings.in_space {
-        out.shown.push(ShownRecord {
+        out.shown().push(ShownRecord {
             record: layer.store().record_ref(layer.id()),
             area: ShownArea::Hidden,
             own: ShownArea::Hidden,
@@ -130,11 +135,11 @@ pub(super) fn record_hidden(layer: LayerRef<'_>, context: &WalkContext<'_>, out:
 // How a walk drew a record.
 #[derive(Clone, Copy)]
 pub(super) enum Drawn {
-    // In place, with the shadows it pushed from the index on.
-    InPlace(usize),
+    // In place, with the shadows it pushed since the mark.
+    InPlace(ShadowMark),
     // Through a surface of its own whose content the walk keeps no areas
-    // of, with the shadows it pushed from the index on.
-    Composite(usize),
+    // of, with the shadows it pushed since the mark.
+    Composite(ShadowMark),
     // In place, as a leaf: a record that holds no records and pushes no
     // shadow.
     Leaf,
@@ -147,36 +152,43 @@ pub(super) fn record_drawn(
     layer: LayerRef<'_>,
     context: &WalkContext<'_>,
     drawn: Drawn,
-    out: &mut LayerScene,
+    out: &mut SceneWriter<'_>,
 ) {
     if let Some(space) = context.settings.shown
         && !context.settings.in_space
     {
-        record_drawn_area(layer, (context, space), drawn, out);
+        let (composite, shadows) = match drawn {
+            Drawn::InPlace(from) => (false, Some(from)),
+            Drawn::Composite(from) => (true, Some(from)),
+            Drawn::Leaf => (false, None),
+        };
+        let leaf = matches!(drawn, Drawn::Leaf);
+        record_drawn_area(
+            layer,
+            (context, space),
+            (composite, leaf),
+            out.shown_with_shadows(shadows),
+        );
     }
 }
 
+// Records into `shown` the areas `layer` takes, with the rounded-rect
+// `shadows` it pushed, drawn through a surface of its own when
+// `composite`.
 #[inline(never)]
 fn record_drawn_area(
     layer: LayerRef<'_>,
     (context, space): (&WalkContext<'_>, ShownSpace),
-    drawn: Drawn,
-    out: &mut LayerScene,
+    (composite, leaf): (bool, bool),
+    (shown, shadows): (&mut Vec<ShownRecord>, &[RRectShadowDraw]),
 ) {
-    let (composite, shadows_from) = match drawn {
-        Drawn::InPlace(from) => (false, from),
-        Drawn::Composite(from) => (true, from),
-        Drawn::Leaf => (false, out.scene.rrect_shadows.len()),
-    };
-    let leaf = matches!(drawn, Drawn::Leaf);
     let offset = context.offset;
     let reach = layer
         .extent()
         .reach
         .mapped(|rect| rect.translate(offset.x, offset.y))
         .union(pushed_shadows(
-            &out.scene,
-            shadows_from,
+            shadows,
             context.settings.raster_scale.nominal(),
         ))
         .within(context.visual_clip);
@@ -208,7 +220,7 @@ fn record_drawn_area(
         });
         (own, origin)
     };
-    out.shown.push(ShownRecord {
+    shown.push(ShownRecord {
         record: layer.store().record_ref(layer.id()),
         area,
         own,
@@ -226,8 +238,8 @@ fn shown_area(reach: Reach, composite: bool) -> ShownArea {
 }
 
 // Where the rounded-rect shadows pushed from `from` on draw.
-fn pushed_shadows(scene: &CompositorScene, from: usize, scale: f32) -> Reach {
-    scene.rrect_shadows[from..]
+fn pushed_shadows(shadows: &[RRectShadowDraw], scale: f32) -> Reach {
+    shadows
         .iter()
         .map(|shadow| match rrect_shadow_bounds(shadow, scale) {
             Some(bounds) => Reach::Finite(bounds),

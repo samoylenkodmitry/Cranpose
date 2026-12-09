@@ -15,6 +15,7 @@ use crate::{
     frame_graph::{FrameCommandRecorder, FrameTextureDescriptor},
     layer_cache::Retained,
     render::admission_gate::{AdmissionGate, NodeGate},
+    scenes::SceneView,
 };
 
 impl SurfaceRender {
@@ -36,17 +37,18 @@ impl SurfaceRender {
     reason = "surface sources in their file"
 )]
 impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
-    /// Whether the child's surface comes from the cache or is rendered, and
-    /// whether a rendered one is kept; `gate` makes a new node's source gate.
+    // Whether the surface of `child`, a child of `layer`, comes from the
+    // cache or is rendered, and whether a rendered one is kept; `gate`
+    // makes a new node's source gate.
     pub(super) fn source_decision(
         &mut self,
-        child: &ChildLayer,
+        (layer, child): (SceneView<'_>, &ChildLayer),
         plan: &SurfacePlan,
         gate: fn(LayerRasterCacheKey) -> AdmissionGate,
     ) -> SourceDecision {
         let key = plan.cache_key(child);
         if let Some(key) = key
-            && let Some(retained) = self.cached_source(child, key, plan.width, plan.height)
+            && let Some(retained) = self.cached_source((layer, child), key, plan.width, plan.height)
         {
             return SourceDecision::Cached(plan.surface(
                 CompositeSource {
@@ -66,7 +68,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     pub(super) fn render_planned_surface(
         &mut self,
-        child: &ChildLayer,
+        (layer, child): (SceneView<'_>, &ChildLayer),
         plan: &SurfacePlan,
         retain: Option<LayerRasterCacheKey>,
         beneath: &Beneath<'_>,
@@ -93,7 +95,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let mark = self.renderer.stand_in_mark();
         let kept = self.renderer.layer_cache.disk.mark();
         self.render_layer(
-            &child.content,
+            layer.content(child),
             child_page,
             plan.surface_scale,
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -125,12 +127,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         ))
     }
 
-    /// The child's retained surface under `key`. A surface kept in place in
-    /// an atlas serves only a child that composites it flat: an effect
-    /// reads its source texture whole.
+    // The retained surface under `key` of `child`, a child of `layer`. A
+    // surface kept in place in an atlas serves only a child that
+    // composites it flat: an effect reads its source texture whole.
     pub(super) fn cached_source(
         &mut self,
-        child: &ChildLayer,
+        (layer, child): (SceneView<'_>, &ChildLayer),
         key: LayerRasterCacheKey,
         width: u32,
         height: u32,
@@ -139,7 +141,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let retained = self
             .renderer
             .cached_layer(&key)
-            .filter(|retained| retained.region.is_none() || can_read_atlas_surface(child))?;
+            .filter(|retained| retained.region.is_none() || can_read_atlas_surface(layer, child))?;
         self.renderer
             .frame_stats
             .record_layer_cache_hit(&key, width, height);

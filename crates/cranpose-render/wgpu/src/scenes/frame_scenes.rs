@@ -1,0 +1,94 @@
+// The scenes of one frame: its layers, each a part of the bank of its
+// nesting depth.
+
+use super::{
+    SceneView, SceneWriter,
+    scene_bank::{LayerNode, ListMarks, SceneBank},
+};
+use crate::collect::ShownRecord;
+
+// A layer of a frame's scenes, by its place among them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LayerIndex(u32);
+
+impl LayerIndex {
+    // The layer at `index` among a frame's layers.
+    pub(super) fn at(index: usize) -> Self {
+        Self(u32::try_from(index).expect("a frame holds fewer than 2^32 layers"))
+    }
+
+    pub(super) fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+// The scenes one collect writes and a frame draws: every layer's draws,
+// in one bank of lists for each nesting depth. A frame's scenes go to the
+// thread that draws them and come back to be written again, their lists'
+// room kept.
+#[derive(Default)]
+pub(crate) struct FrameScenes {
+    layers: Vec<LayerNode>,
+    // The bank of the first depth, which holds the bank of the next; on
+    // the heap, as a packet carries the scenes from thread to thread.
+    banks: Box<SceneBank>,
+    // How the walk of a window's root drew each record it drew in place,
+    // while the walk runs.
+    shown: Vec<ShownRecord>,
+    // Where the layers and every bank stood at the last `save`.
+    saved_layers: usize,
+    saved_banks: Vec<ListMarks>,
+}
+
+impl FrameScenes {
+    // Opens a root layer, at the first depth, for a walk to write.
+    pub(crate) fn open_root(&mut self) -> SceneWriter<'_> {
+        SceneWriter::open(&mut self.banks, (&mut self.layers, &mut self.shown), 0)
+    }
+
+    // The draws of `layer`.
+    #[inline]
+    pub(crate) fn view(&self, layer: LayerIndex) -> SceneView<'_> {
+        SceneView::at(&self.layers, layer, (&self.banks, 0))
+    }
+
+    // Saves where the scenes stand, for [`Self::restore`] to drop what a
+    // walk writes after.
+    pub(crate) fn save(&mut self) {
+        self.saved_layers = self.layers.len();
+        self.saved_banks.clear();
+        self.banks
+            .for_each_depth(|_, bank| self.saved_banks.push(bank.marks()));
+    }
+
+    // Drops the layers written since the last [`Self::save`].
+    pub(crate) fn restore(&mut self) {
+        self.layers.truncate(self.saved_layers);
+        self.banks.for_each_depth(|depth, bank| {
+            bank.truncate(&self.saved_banks.get(depth).copied().unwrap_or_default());
+        });
+    }
+
+    // Drops every layer, keeping the banks' room for the next frame.
+    pub(crate) fn clear(&mut self) {
+        self.layers.clear();
+        self.banks.for_each_depth(|_, bank| bank.clear());
+    }
+
+    // Gives back at rest the room the banks keep past their draws.
+    pub(crate) fn trim(&mut self) {
+        self.banks.for_each_depth(|_, bank| bank.trim());
+    }
+
+    // Takes the list a window's walk records how it draws each record
+    // into, for the walk that writes these scenes next.
+    pub(crate) fn lend_shown(&mut self, shown: &mut Vec<ShownRecord>) {
+        shown.clear();
+        std::mem::swap(&mut self.shown, shown);
+    }
+
+    // Gives back the list [`Self::lend_shown`] lent.
+    pub(crate) fn return_shown(&mut self, shown: &mut Vec<ShownRecord>) {
+        std::mem::swap(&mut self.shown, shown);
+    }
+}
