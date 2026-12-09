@@ -3,6 +3,7 @@
 pub struct DebugCpuAllocationStats {
     pub scene_graph_node_count: usize,
     pub scene_graph_heap_bytes: usize,
+    pub frame_scenes_bytes: usize,
     pub scene_hits: cranpose_render_common::graph_scene::HitStorage,
     pub text_renderer_pool_len: usize,
     pub text_renderer_pool_cap: usize,
