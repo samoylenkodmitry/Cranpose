@@ -132,13 +132,14 @@ pub(super) fn create_runtime_shader_module(
         }
     };
     #[cfg(not(target_arch = "wasm32"))]
-    let kept_parsed = (!parsed.overrides.is_empty()).then(|| (parsed.clone(), info));
+    let kept_parsed = (backend != wgpu::Backend::Noop && !parsed.overrides.is_empty())
+        .then(|| (parsed.clone(), info));
     #[cfg(target_arch = "wasm32")]
     let _ = info;
     Some(RuntimeShaderModule {
         module: device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("RuntimeShader Effect"),
-            source: validated_source(source, parsed),
+            source: validated_source(source, parsed, backend),
         }),
         facts,
         #[cfg(not(target_arch = "wasm32"))]
@@ -411,14 +412,27 @@ fn validate_glsl_portability(
 
 // The shader source wgpu takes: natively the module validation parsed, so
 // wgpu does not parse the text again (the liquid glass shader is 56 KB of
-// WGSL); a browser takes the text.
+// WGSL); browsers and custom (`Backend::Noop`) backends take the text so
+// offline shader archives can match modules verbatim.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn validated_source(_text: &str, parsed: naga::Module) -> wgpu::ShaderSource<'static> {
-    wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(parsed))
+pub(super) fn validated_source(
+    text: &str,
+    parsed: naga::Module,
+    backend: wgpu::Backend,
+) -> wgpu::ShaderSource<'_> {
+    if backend == wgpu::Backend::Noop {
+        wgpu::ShaderSource::Wgsl(text.into())
+    } else {
+        wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(parsed))
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn validated_source(text: &str, _parsed: naga::Module) -> wgpu::ShaderSource<'_> {
+pub(super) fn validated_source(
+    text: &str,
+    _parsed: naga::Module,
+    _backend: wgpu::Backend,
+) -> wgpu::ShaderSource<'_> {
     wgpu::ShaderSource::Wgsl(text.into())
 }
 
@@ -492,7 +506,7 @@ fn create_app_shader_module(
             let fact = analyze(&parsed);
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
-                source: validated_source(&text, parsed),
+                source: validated_source(&text, parsed, backend),
             });
             Some((module, fact))
         }
