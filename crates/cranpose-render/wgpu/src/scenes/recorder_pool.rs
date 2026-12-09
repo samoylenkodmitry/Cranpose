@@ -37,16 +37,21 @@ impl RecorderPool {
         recorder
     }
 
-    // Keeps `recorder`, cleared, when nothing else holds it and the pool
-    // holds fewer than `limit`.
+    // Keeps `recorder`, cleared, when nothing else holds it, among at most
+    // `limit` recorders: the ones given back first go to make room, so a
+    // limit that fell keeps the recorders the latest frames grew.
     pub(super) fn give_back(&mut self, mut recorder: Arc<ShapeRecorder>, limit: usize) {
-        if self.recorders.len() >= limit {
+        if limit == 0 {
             return;
         }
         let Some(cleared) = Arc::get_mut(&mut recorder) else {
             return;
         };
         cleared.clear();
+        let excess = (self.recorders.len() + 1).saturating_sub(limit);
+        for dropped in self.recorders.drain(..excess) {
+            self.bytes -= recorder_bytes(&dropped);
+        }
         let bytes = recorder_bytes(&recorder);
         self.bytes += bytes;
         self.given = (self.given.0 + 1, self.given.1 + bytes);
