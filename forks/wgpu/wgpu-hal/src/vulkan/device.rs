@@ -1060,6 +1060,24 @@ impl super::Device {
 }
 
 impl super::Device {
+    /// The size of `cache`'s data, asked of the driver without the data.
+    ///
+    /// # Safety
+    ///
+    /// `cache` is a live pipeline cache of this device.
+    unsafe fn pipeline_cache_data_size(&self, cache: vk::PipelineCache) -> Option<usize> {
+        let mut size = 0;
+        let result = unsafe {
+            (self.shared.raw.fp_v1_0().get_pipeline_cache_data)(
+                self.shared.raw.handle(),
+                cache,
+                &mut size,
+                core::ptr::null_mut(),
+            )
+        };
+        (result == vk::Result::SUCCESS).then_some(size)
+    }
+
     /// `dedicated` for a resource whose memory takes `size` bytes or more of
     /// [`super::Device::dedicated_allocation_bytes`], a range of a shared
     /// block otherwise.
@@ -2731,8 +2749,12 @@ impl crate::Device for super::Device {
         profiling::scope!("vkCreatePipelineCache");
         let raw = unsafe { self.shared.raw.create_pipeline_cache(&info, None) }
             .map_err(super::map_host_device_oom_err)?;
+        let saved_size = unsafe { self.pipeline_cache_data_size(raw) }.unwrap_or(usize::MAX);
 
-        Ok(super::PipelineCache { raw })
+        Ok(super::PipelineCache {
+            raw,
+            saved_size: core::sync::atomic::AtomicUsize::new(saved_size),
+        })
     }
     fn pipeline_cache_validation_key(&self) -> Option<[u8; 16]> {
         Some(self.shared.pipeline_cache_validation_key)
@@ -2888,8 +2910,16 @@ impl crate::Device for super::Device {
     }
 
     unsafe fn pipeline_cache_get_data(&self, cache: &super::PipelineCache) -> Option<Vec<u8>> {
-        let data = unsafe { self.raw_device().get_pipeline_cache_data(cache.raw) };
-        data.ok()
+        let data = unsafe { self.raw_device().get_pipeline_cache_data(cache.raw) }.ok()?;
+        cache
+            .saved_size
+            .store(data.len(), core::sync::atomic::Ordering::Release);
+        Some(data)
+    }
+
+    unsafe fn pipeline_cache_has_unsaved_data(&self, cache: &super::PipelineCache) -> bool {
+        let saved = cache.saved_size.load(core::sync::atomic::Ordering::Acquire);
+        unsafe { self.pipeline_cache_data_size(cache.raw) }.is_none_or(|size| size != saved)
     }
 
     unsafe fn get_acceleration_structure_build_sizes<'a>(

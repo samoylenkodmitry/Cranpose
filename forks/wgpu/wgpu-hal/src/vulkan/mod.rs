@@ -1559,6 +1559,9 @@ impl crate::DynRayTracingPipeline for RayTracingPipeline {}
 #[derive(Debug)]
 pub struct PipelineCache {
     raw: vk::PipelineCache,
+    // The size of the cache's data when it was created or last read: a
+    // driver adds to the data only for a pipeline it compiled.
+    saved_size: core::sync::atomic::AtomicUsize,
 }
 
 impl crate::DynPipelineCache for PipelineCache {}

@@ -160,6 +160,18 @@ impl LockedRenderer {
         Ok(with_app_context(renderer, None))
     }
 
+    // A renderer on `device` beside the others on it, as each window of a
+    // desktop app draws on the app's one device.
+    pub(crate) fn on_device(device: &device::HeadlessDevice) -> Self {
+        let mut renderer = WgpuRenderer::new(&[TEST_FONT]);
+        device.attach(
+            &mut renderer,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            device::Pipelines::Inline,
+        );
+        with_app_context(renderer, None)
+    }
+
     pub(crate) fn compiling_in_background_beside_locked() -> Result<Self, String> {
         Ok(with_app_context(
             compiling_renderer(device::Pipelines::Background)?,

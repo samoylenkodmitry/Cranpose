@@ -51,8 +51,9 @@ archive-backed shader label filtering so non-archived `.metallib` modules
 never invalidate prebuilt archives, lazy writable archive creation,
 file-descriptor-backed temp archive reads and recovery without an in-RAM
 copy, and none on a device that names no GPU architecture: the iOS
-simulator's and a macOS virtual machine's paravirtual GPU), one Vulkan
-memory allocator and naga IR shared through `Arc` below.
+simulator's and a macOS virtual machine's paravirtual GPU), whether a
+pipeline cache holds pipelines not yet read out (Metal's archive adds, Vulkan's
+data size), one Vulkan memory allocator and naga IR shared through `Arc` below.
 `cranpose-wgpu-core` requires those, makes template modules, allocates
 `zero_buffer` lazily on first zero-fill, initializes `IndirectValidation` lazily
 on first `BufferUsages::INDIRECT` buffer, skips empty `PendingWrites` buffer
@@ -69,7 +70,7 @@ kept swapchain images (`keep_presented_images` and
 `TRANSIENT_ATTACHMENT` stripping, `RenderPipeline::await_ready`, serialized
 background compile pacing, non-blocking GL link polling, the WebGPU feature
 name table and the `ray-tracing` feature below and requires them.
-`cranpose-wgpu` also tracks lost configuration failures on `CoreSurface` and exposes `Device::current_allocated_bytes`.
+`cranpose-wgpu` also tracks lost configuration failures on `CoreSurface` and exposes `Device::current_allocated_bytes` and `PipelineCache::has_unsaved_data`.
 `cranpose-naga` carries the SPIR-V opcode message and the `hit-objects`
 feature below; `cranpose-wgpu-naga-bridge` only requires it.
 

@@ -96,7 +96,7 @@ pub(crate) struct RendererPipelines {
     pub(crate) adapter_backend: wgpu::Backend,
     pub(crate) pipeline_cache: Option<wgpu::PipelineCache>,
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) _pipeline_cache_watcher: Option<crate::pipeline_disk_cache::PersistWatcher>,
+    pub(crate) device_cache: Arc<crate::device_pipeline_cache::DevicePipelineCache>,
     /// The pipelines recent launches of another build drew with, built once
     /// this renderer's first frame is drawn.
     #[cfg(not(target_arch = "wasm32"))]

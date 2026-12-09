@@ -793,6 +793,18 @@ impl PipelineCache {
         })
     }
 
+    /// Whether the cache gained pipelines that [`Self::get_data`] has not
+    /// returned yet. A backend that cannot tell answers `true`.
+    pub fn has_unsaved_data(self: &Arc<Self>) -> bool {
+        let ResourceState::Valid(raw) = &self.raw else {
+            return false;
+        };
+        if !self.device.is_valid() {
+            return false;
+        }
+        unsafe { self.device.raw().pipeline_cache_has_unsaved_data(raw.as_ref()) }
+    }
+
     pub fn get_data(self: &Arc<Self>) -> Option<Vec<u8>> {
         api_log!("PipelineCache::get_data");
 

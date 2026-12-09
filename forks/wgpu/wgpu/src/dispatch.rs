@@ -372,6 +372,9 @@ pub trait RayTracingPipelineInterface: CommonTraits {
 }
 pub trait PipelineCacheInterface: CommonTraits {
     fn get_data(&self) -> Option<Vec<u8>>;
+    fn has_unsaved_data(&self) -> bool {
+        true
+    }
 }
 pub trait CommandEncoderInterface: CommonTraits {
     fn copy_buffer_to_buffer(

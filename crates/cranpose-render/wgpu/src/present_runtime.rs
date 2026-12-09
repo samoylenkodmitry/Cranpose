@@ -209,7 +209,7 @@ impl PresentState {
             .compiler
             .get_or_init(|| gpu_renderer.pipelines.compiler.clone());
         status.has_persist_watcher.store(
-            gpu_renderer.pipelines._pipeline_cache_watcher.is_some(),
+            gpu_renderer.pipelines.device_cache.has_watcher(),
             Ordering::Release,
         );
         // The landing tells the app the frame is due: the present thread

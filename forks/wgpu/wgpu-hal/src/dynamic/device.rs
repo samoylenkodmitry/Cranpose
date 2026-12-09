@@ -200,6 +200,9 @@ pub trait DynDevice: DynResource {
     /// Dynamic version of [Device::pipeline_cache_get_data]
     unsafe fn pipeline_cache_get_data(&self, cache: &dyn DynPipelineCache) -> Option<Vec<u8>>;
 
+    /// Dynamic version of [Device::pipeline_cache_has_unsaved_data]
+    unsafe fn pipeline_cache_has_unsaved_data(&self, cache: &dyn DynPipelineCache) -> bool;
+
     /// Dynamic version of [Device::create_acceleration_structure]
     unsafe fn create_acceleration_structure(
         &self,
@@ -620,6 +623,11 @@ impl<D: Device + DynResource> DynDevice for D {
     unsafe fn pipeline_cache_get_data(&self, cache: &dyn DynPipelineCache) -> Option<Vec<u8>> {
         let cache = cache.expect_downcast_ref();
         unsafe { D::pipeline_cache_get_data(self, cache) }
+    }
+
+    unsafe fn pipeline_cache_has_unsaved_data(&self, cache: &dyn DynPipelineCache) -> bool {
+        let cache = cache.expect_downcast_ref();
+        unsafe { D::pipeline_cache_has_unsaved_data(self, cache) }
     }
 
     unsafe fn create_acceleration_structure(

@@ -88,6 +88,15 @@ impl PipelineCache {
         self.inner.get_data()
     }
 
+    /// Whether the cache gained pipelines that [`Self::get_data`] has not
+    /// returned yet, which tells whether the data saved last is still whole.
+    /// A backend that cannot tell answers `true`.
+    ///
+    /// This function is unique to the Rust API of `wgpu`.
+    pub fn has_unsaved_data(&self) -> bool {
+        self.inner.has_unsaved_data()
+    }
+
     #[cfg(custom)]
     /// Returns custom implementation of PipelineCache (if custom backend and is internally T)
     pub fn as_custom<T: custom::PipelineCacheInterface>(&self) -> Option<&T> {
