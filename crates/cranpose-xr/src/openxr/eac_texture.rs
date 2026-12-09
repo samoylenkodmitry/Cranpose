@@ -1,10 +1,11 @@
-//! Uploads 11-bit Khronos `EAC-NV12` planes into persistent GLES 3.0 textures and draws them into
-//! the projection swapchain images of a streamed scene.
+//! Uploads 11-bit Khronos `EAC-NV12` planes into a triple-buffered GLES 3.0 texture ring and draws
+//! them into the projection swapchain images of a streamed scene.
 //!
 //! Uses core OpenGL ES 3.0 `GL_COMPRESSED_R11_EAC` (`y_plane`) and `GL_COMPRESSED_RG11_EAC`
-//! (`uv_plane`), avoiding MediaCodec entirely. Contiguous dirty horizontal bands upload via
-//! `glCompressedTexSubImage2D`, and neutral chroma centers at `1024 / 2047` so smooth flat gray
-//! blocks decode with zero hue shift.
+//! (`uv_plane`), avoiding MediaCodec entirely. Rotating across three texture pairs with per-slot
+//! dirty-band tracking lets `glCompressedTexSubImage2D` update a slot that the tile GPU is no
+//! longer reading, and neutral chroma centers at `1024 / 2047` so smooth flat gray blocks decode
+//! with zero hue shift.
 #![expect(
     unsafe_code,
     reason = "core GLES 3.0 compressed texture upload and shader draw calls"
@@ -24,6 +25,8 @@ use crate::CompressedFrame;
 // Core OpenGL ES 3.0 Khronos 11-bit unsigned EAC formats.
 const GL_COMPRESSED_R11_EAC: u32 = 0x9270;
 const GL_COMPRESSED_RG11_EAC: u32 = 0x9272;
+// Three texture pairs keep uploads off slots still queued on mobile tile GPUs (2 frames in flight).
+const TEXTURE_SLOTS: usize = 3;
 
 // Neutral chroma offset in 11-bit EAC space (`128 * 8 + 4 - 4 = 1024`, exact under table 6/14).
 const FRAGMENT_HEAD: &str = r"#version 300 es
@@ -83,9 +86,174 @@ impl EacShader {
     }
 }
 
-pub(crate) struct EacTexture {
+struct TextureSlot {
     y_tex: glow::Texture,
     uv_tex: glow::Texture,
+    dirty: u64,
+    allocated: bool,
+}
+
+impl TextureSlot {
+    unsafe fn new(gl: &glow::Context) -> Result<Self, String> {
+        // SAFETY: the caller has the GL context current.
+        unsafe {
+            let y_tex = create_linear_texture(gl, glow::TEXTURE_2D)?;
+            let uv_tex = match create_linear_texture(gl, glow::TEXTURE_2D) {
+                Ok(tex) => tex,
+                Err(err) => {
+                    gl.delete_texture(y_tex);
+                    return Err(err);
+                }
+            };
+            Ok(Self {
+                y_tex,
+                uv_tex,
+                dirty: u64::MAX,
+                allocated: false,
+            })
+        }
+    }
+
+    unsafe fn upload_full(&mut self, gl: &glow::Context, frame: &CompressedFrame) {
+        let (width, height) = frame.size();
+        let (y_tex_w, y_tex_h) = CompressedFrame::y_tex_size(width, height);
+        let (uv_tex_w, uv_tex_h) = CompressedFrame::uv_tex_size(width, height);
+        let y_bytes = frame.y_blocks();
+        let uv_bytes = frame.uv_blocks();
+        // SAFETY: slices have exact `y_byte_len` / `uv_byte_len` enforced by `CompressedFrame`.
+        unsafe {
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.y_tex));
+            gl.compressed_tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                GL_COMPRESSED_R11_EAC as i32,
+                y_tex_w as i32,
+                y_tex_h as i32,
+                0,
+                y_bytes.len() as i32,
+                y_bytes,
+            );
+            gl.active_texture(glow::TEXTURE1);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.uv_tex));
+            gl.compressed_tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                GL_COMPRESSED_RG11_EAC as i32,
+                uv_tex_w as i32,
+                uv_tex_h as i32,
+                0,
+                uv_bytes.len() as i32,
+                uv_bytes,
+            );
+        }
+        self.allocated = true;
+        self.dirty = 0;
+    }
+
+    unsafe fn upload_dirty(&mut self, gl: &glow::Context, frame: &CompressedFrame, mut mask: u64) {
+        let (width, height) = frame.size();
+        let (y_tex_w, y_tex_h) = CompressedFrame::y_tex_size(width, height);
+        let (uv_tex_w, uv_tex_h) = CompressedFrame::uv_tex_size(width, height);
+        let y_bytes = frame.y_blocks();
+        let uv_bytes = frame.uv_blocks();
+        let band_rows = CompressedFrame::band_rows(height);
+        let y_stride = CompressedFrame::y_block_row_bytes(width);
+        let uv_stride = CompressedFrame::uv_block_row_bytes(width);
+        // SAFETY: slices have exact `y_byte_len` / `uv_byte_len` enforced by `CompressedFrame`.
+        unsafe {
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.y_tex));
+            gl.active_texture(glow::TEXTURE1);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.uv_tex));
+            while mask != 0 {
+                let start_band = mask.trailing_zeros();
+                let run_len = (mask >> start_band).trailing_ones();
+                let run_bits = if run_len >= 64 {
+                    u64::MAX
+                } else {
+                    ((1_u64 << run_len) - 1) << start_band
+                };
+                mask &= !run_bits;
+
+                let y_off = start_band * band_rows;
+                let y_end = ((start_band + run_len) * band_rows).min(y_tex_h);
+                if y_end > y_off {
+                    let y_h = y_end - y_off;
+                    let byte_off = (y_off as usize / 4) * y_stride;
+                    let byte_len = (y_h as usize / 4) * y_stride;
+                    gl.active_texture(glow::TEXTURE0);
+                    gl.compressed_tex_sub_image_2d(
+                        glow::TEXTURE_2D,
+                        0,
+                        0,
+                        y_off as i32,
+                        y_tex_w as i32,
+                        y_h as i32,
+                        GL_COMPRESSED_R11_EAC,
+                        glow::CompressedPixelUnpackData::Slice(
+                            &y_bytes[byte_off..byte_off + byte_len],
+                        ),
+                    );
+                }
+
+                let uv_off = (start_band * band_rows) / 2;
+                let uv_end = (((start_band + run_len) * band_rows) / 2).min(uv_tex_h);
+                if uv_end > uv_off {
+                    let uv_h = uv_end - uv_off;
+                    let byte_off = (uv_off as usize / 4) * uv_stride;
+                    let byte_len = (uv_h as usize / 4) * uv_stride;
+                    gl.active_texture(glow::TEXTURE1);
+                    gl.compressed_tex_sub_image_2d(
+                        glow::TEXTURE_2D,
+                        0,
+                        0,
+                        uv_off as i32,
+                        uv_tex_w as i32,
+                        uv_h as i32,
+                        GL_COMPRESSED_RG11_EAC,
+                        glow::CompressedPixelUnpackData::Slice(
+                            &uv_bytes[byte_off..byte_off + byte_len],
+                        ),
+                    );
+                }
+            }
+        }
+        self.dirty = 0;
+    }
+
+    unsafe fn destroy(self, gl: &glow::Context) {
+        // SAFETY: the caller has the GL context current and owns both textures.
+        unsafe {
+            gl.delete_texture(self.y_tex);
+            gl.delete_texture(self.uv_tex);
+        }
+    }
+}
+
+unsafe fn create_slots(gl: &glow::Context) -> Result<[TextureSlot; TEXTURE_SLOTS], String> {
+    let mut created = Vec::with_capacity(TEXTURE_SLOTS);
+    for _ in 0..TEXTURE_SLOTS {
+        // SAFETY: the caller has the GL context current.
+        match unsafe { TextureSlot::new(gl) } {
+            Ok(slot) => created.push(slot),
+            Err(err) => {
+                for slot in created {
+                    // SAFETY: each slot was created on `gl` above and is discarded on error.
+                    unsafe { slot.destroy(gl) };
+                }
+                return Err(err);
+            }
+        }
+    }
+    created
+        .try_into()
+        .map_err(|_| String::from("texture ring size mismatch"))
+}
+
+pub(crate) struct EacTexture {
+    slots: [TextureSlot; TEXTURE_SLOTS],
+    active: usize,
     allocated_size: Option<(u32, u32)>,
     plain: EacShader,
     foveated: Option<EacShader>,
@@ -99,11 +267,16 @@ impl EacTexture {
         // SAFETY: the session's GLES 3.0 context is current on this thread.
         unsafe {
             let plain = EacShader::new(gl, &[FRAGMENT_PLAIN])?;
-            let y_tex = create_linear_texture(gl, glow::TEXTURE_2D)?;
-            let uv_tex = create_linear_texture(gl, glow::TEXTURE_2D)?;
+            let slots = match create_slots(gl) {
+                Ok(slots) => slots,
+                Err(err) => {
+                    gl.delete_program(plain.base.program);
+                    return Err(err);
+                }
+            };
             Ok(Self {
-                y_tex,
-                uv_tex,
+                slots,
+                active: 0,
                 allocated_size: None,
                 plain,
                 foveated: None,
@@ -140,12 +313,13 @@ impl EacTexture {
         unsafe {
             let array = gl.get_parameter_i32(glow::VERTEX_ARRAY_BINDING);
             let unit = gl.get_parameter_i32(glow::ACTIVE_TEXTURE);
-            self.upload(gl, frame, dirty_mask);
+            let slot_idx = self.upload(gl, frame, dirty_mask);
+            let slot = &self.slots[slot_idx];
             gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(self.y_tex));
+            gl.bind_texture(glow::TEXTURE_2D, Some(slot.y_tex));
             gl.bind_sampler(0, None);
             gl.active_texture(glow::TEXTURE1);
-            gl.bind_texture(glow::TEXTURE_2D, Some(self.uv_tex));
+            gl.bind_texture(glow::TEXTURE_2D, Some(slot.uv_tex));
             gl.bind_sampler(1, None);
             begin_fullscreen_state(gl, importer.array());
 
@@ -200,8 +374,9 @@ impl EacTexture {
         let gl = importer.gl();
         // SAFETY: the context is current and every object is owned by `self`.
         unsafe {
-            gl.delete_texture(self.y_tex);
-            gl.delete_texture(self.uv_tex);
+            for slot in self.slots {
+                slot.destroy(gl);
+            }
             gl.delete_program(self.plain.base.program);
             for shader in [&self.foveated, &self.sgsr, &self.foveated_sgsr]
                 .into_iter()
@@ -212,109 +387,49 @@ impl EacTexture {
         }
     }
 
-    unsafe fn upload(&mut self, gl: &glow::Context, frame: &CompressedFrame, dirty_mask: u64) {
+    unsafe fn upload(
+        &mut self,
+        gl: &glow::Context,
+        frame: &CompressedFrame,
+        dirty_mask: u64,
+    ) -> usize {
         let (width, height) = frame.size();
-        let (y_tex_w, y_tex_h) = CompressedFrame::y_tex_size(width, height);
-        let (uv_tex_w, uv_tex_h) = CompressedFrame::uv_tex_size(width, height);
-        let y_bytes = frame.y_blocks();
-        let uv_bytes = frame.uv_blocks();
+        let all_bands = CompressedFrame::all_bands(height);
+        let incoming = dirty_mask & all_bands;
 
         // SAFETY: slices have exact `y_byte_len` / `uv_byte_len` enforced by `CompressedFrame`.
         unsafe {
             if self.allocated_size != Some((width, height)) {
-                gl.active_texture(glow::TEXTURE0);
-                gl.bind_texture(glow::TEXTURE_2D, Some(self.y_tex));
-                gl.compressed_tex_image_2d(
-                    glow::TEXTURE_2D,
-                    0,
-                    GL_COMPRESSED_R11_EAC as i32,
-                    y_tex_w as i32,
-                    y_tex_h as i32,
-                    0,
-                    y_bytes.len() as i32,
-                    y_bytes,
-                );
-                gl.active_texture(glow::TEXTURE1);
-                gl.bind_texture(glow::TEXTURE_2D, Some(self.uv_tex));
-                gl.compressed_tex_image_2d(
-                    glow::TEXTURE_2D,
-                    0,
-                    GL_COMPRESSED_RG11_EAC as i32,
-                    uv_tex_w as i32,
-                    uv_tex_h as i32,
-                    0,
-                    uv_bytes.len() as i32,
-                    uv_bytes,
-                );
+                for slot in &mut self.slots {
+                    slot.allocated = false;
+                    slot.dirty = all_bands;
+                }
                 self.allocated_size = Some((width, height));
-                return;
+                self.active = 0;
+                self.slots[0].upload_full(gl, frame);
+                return 0;
             }
 
-            let mut mask = dirty_mask & CompressedFrame::all_bands(height);
-            if mask == 0 {
-                return;
+            if incoming == 0
+                && self.slots[self.active].allocated
+                && self.slots[self.active].dirty == 0
+            {
+                return self.active;
             }
-            let band_rows = CompressedFrame::band_rows(height);
-            let y_stride = CompressedFrame::y_block_row_bytes(width);
-            let uv_stride = CompressedFrame::uv_block_row_bytes(width);
-            gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(self.y_tex));
-            gl.active_texture(glow::TEXTURE1);
-            gl.bind_texture(glow::TEXTURE_2D, Some(self.uv_tex));
 
-            while mask != 0 {
-                let start_band = mask.trailing_zeros();
-                let shifted = mask >> start_band;
-                let run_len = shifted.trailing_ones();
-                let run_bits = if run_len >= 64 {
-                    u64::MAX
-                } else {
-                    ((1_u64 << run_len) - 1) << start_band
-                };
-                mask &= !run_bits;
-
-                let y_off = start_band * band_rows;
-                let y_end = ((start_band + run_len) * band_rows).min(y_tex_h);
-                if y_end > y_off {
-                    let y_h = y_end - y_off;
-                    let byte_off = (y_off as usize / 4) * y_stride;
-                    let byte_len = (y_h as usize / 4) * y_stride;
-                    gl.active_texture(glow::TEXTURE0);
-                    gl.compressed_tex_sub_image_2d(
-                        glow::TEXTURE_2D,
-                        0,
-                        0,
-                        y_off as i32,
-                        y_tex_w as i32,
-                        y_h as i32,
-                        GL_COMPRESSED_R11_EAC,
-                        glow::CompressedPixelUnpackData::Slice(
-                            &y_bytes[byte_off..byte_off + byte_len],
-                        ),
-                    );
-                }
-
-                let uv_off = (start_band * band_rows) / 2;
-                let uv_end = (((start_band + run_len) * band_rows) / 2).min(uv_tex_h);
-                if uv_end > uv_off {
-                    let uv_h = uv_end - uv_off;
-                    let byte_off = (uv_off as usize / 4) * uv_stride;
-                    let byte_len = (uv_h as usize / 4) * uv_stride;
-                    gl.active_texture(glow::TEXTURE1);
-                    gl.compressed_tex_sub_image_2d(
-                        glow::TEXTURE_2D,
-                        0,
-                        0,
-                        uv_off as i32,
-                        uv_tex_w as i32,
-                        uv_h as i32,
-                        GL_COMPRESSED_RG11_EAC,
-                        glow::CompressedPixelUnpackData::Slice(
-                            &uv_bytes[byte_off..byte_off + byte_len],
-                        ),
-                    );
-                }
+            for slot in &mut self.slots {
+                slot.dirty |= incoming;
             }
+            self.active = (self.active + 1) % TEXTURE_SLOTS;
+            let slot = &mut self.slots[self.active];
+            if !slot.allocated {
+                slot.upload_full(gl, frame);
+                return self.active;
+            }
+
+            let mask = slot.dirty & all_bands;
+            slot.upload_dirty(gl, frame, mask);
+            self.active
         }
     }
 
