@@ -161,6 +161,20 @@ pub(super) fn shape_keys_from_first_screen(
         .filter_map(crate::render::ShapePipelineKey::from_bits)
 }
 
+// The shape pipelines this build's launches drew, which its driver cache
+// holds when it loaded.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn recorded_shape_keys(
+    records: &crate::pipeline_records::PipelineRecords,
+) -> impl Iterator<Item = crate::render::ShapePipelineKey> + '_ {
+    records
+        .shapes
+        .iter()
+        .map(|shape| shape.entry)
+        .filter(|&bits| bits != crate::arc_trig_fill::FIRST_SCREEN_KEY)
+        .filter_map(crate::render::ShapePipelineKey::from_bits)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn first_screen_shape_keys(
     records: &crate::pipeline_records::PipelineRecords,

@@ -824,10 +824,13 @@ impl GpuRenderer {
         if !records.fixed.is_empty() {
             self.warm_fixed_pipelines(records, FixedWarmUp::for_first_screen(first_screen));
         }
-        if first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cached
-            && !records.shaders.is_empty()
-        {
-            self.effect_renderer.trust_cached_shaders(records);
+        if first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cached {
+            self.pipelines
+                .shape_pipelines
+                .trust_cached(warm_up::recorded_shape_keys(records));
+            if !records.shaders.is_empty() {
+                self.effect_renderer.trust_cached_shaders(records);
+            }
         }
         if !has_first_screen {
             return;
@@ -859,13 +862,7 @@ impl GpuRenderer {
     #[cfg(not(target_arch = "wasm32"))]
     fn warm_recent(&mut self, records: &crate::pipeline_records::PipelineRecords) {
         self.warm_fixed_pipelines(records, FixedWarmUp::AllRecorded);
-        let shapes = records
-            .shapes
-            .iter()
-            .map(|shape| shape.entry)
-            .filter(|&bits| bits != crate::arc_trig_fill::FIRST_SCREEN_KEY)
-            .filter_map(ShapePipelineKey::from_bits);
-        for key in shapes {
+        for key in warm_up::recorded_shape_keys(records) {
             self.pipelines.shape_pipelines.warm(key);
         }
         self.effect_renderer
