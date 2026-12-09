@@ -50,7 +50,7 @@ type Check = fn(&Workflows, &Path, &mut Vec<String>) -> Result<(), String>;
 
 pub(crate) fn problems(root: &Path) -> Result<Vec<String>, String> {
     let workflows = Workflows::load(&root.join(WORKFLOWS))?;
-    let checks: [Check; 11] = [
+    let checks: [Check; 12] = [
         overlapping_runs,
         fsmonitor,
         publish_checkout,
@@ -62,6 +62,7 @@ pub(crate) fn problems(root: &Path) -> Result<Vec<String>, String> {
         merge_board,
         robot_suite_split,
         provisioning,
+        device_measures_follow_the_upload,
     ];
     let mut problems = Vec::new();
     for check in checks {
@@ -694,6 +695,63 @@ fn robot_suite_split(
             "the whole robot suite runs again: main runs its parallel class and the nightly its serial class"
                 .to_owned(),
         );
+    }
+    Ok(())
+}
+
+// The Mate and the stick measure the APKs that cranpose-apks uploads. A
+// comparison, publish or report that fails after the upload must not keep
+// them from it, as the job's own result would (review of #2926).
+fn device_measures_follow_the_upload(
+    workflows: &Workflows,
+    _root: &Path,
+    problems: &mut Vec<String>,
+) -> Result<(), String> {
+    const UPLOADER: &str = "cranpose-apks";
+    const UPLOADED: &str = "needs.cranpose-apks.outputs.apks == 'success'";
+    let perf = workflows.named("perf-nightly.yml")?;
+    let uploader = perf.job(UPLOADER)?;
+    let upload = steps(uploader).find(|step| step["id"].as_str() == Some("apks"));
+    let uploads = upload.is_some_and(|step| {
+        step["uses"]
+            .as_str()
+            .is_some_and(|uses| uses.starts_with("actions/upload-artifact@"))
+    });
+    if !uploads || uploader["outputs"]["apks"].as_str() != Some("${{ steps.apks.outcome }}") {
+        problems.push(format!(
+            "perf-nightly.yml: {UPLOADER} must output `apks`, the outcome of its upload step `apks`"
+        ));
+    }
+    let mut measures = 0;
+    for (name, job) in perf
+        .jobs()
+        .filter(|(_, job)| needs(job).contains(&UPLOADER))
+    {
+        let job_condition = job["if"].as_str().unwrap_or_default();
+        let fetches: Vec<&Yaml> = steps(job)
+            .filter(|step| step["with"]["name"].as_str() == Some(UPLOADER))
+            .collect();
+        measures += fetches.len();
+        let fetches_gated = fetches.iter().all(|step| {
+            job_condition.contains(UPLOADED)
+                || step["if"]
+                    .as_str()
+                    .is_some_and(|condition| condition.contains(UPLOADED))
+        });
+        if !job_condition.contains("!cancelled()")
+            || !fetches_gated
+            || mentions(job, "needs.cranpose-apks.result")
+        {
+            problems.push(format!(
+                "perf-nightly.yml: {name} must run once {UPLOADER} uploaded: `!cancelled()` and \
+                 each fetch of its APKs on `{UPLOADED}`, never its result"
+            ));
+        }
+    }
+    if measures == 0 {
+        return Err(format!(
+            "perf-nightly.yml: no job fetches the {UPLOADER} artifact; the check has drifted"
+        ));
     }
     Ok(())
 }

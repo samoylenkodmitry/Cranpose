@@ -74,7 +74,7 @@ fn problems_after_edit(file: &str, after: &str, from: &str, to: &str) -> String 
 
 // Each edit breaks one rule: the file, the text the edit comes after, the text
 // it replaces, its replacement, and a part of the problem that names the rule.
-const EDITS: [(&str, &str, &str, &str, &str); 26] = [
+const EDITS: [(&str, &str, &str, &str, &str); 28] = [
     (
         ".github/workflows/rust.yml",
         "concurrency:",
@@ -95,6 +95,21 @@ const EDITS: [(&str, &str, &str, &str, &str); 26] = [
         "GIT_CONFIG_KEY_0: core.fsmonitor",
         "GIT_CONFIG_KEY_0: core.editor",
         "nightly.yml runs on a self-hosted machine",
+    ),
+    // A comparison that fails after the upload skipped the stick's measure.
+    (
+        ".github/workflows/perf-nightly.yml",
+        "  mitv:",
+        "needs.cranpose-apks.outputs.apks == 'success'",
+        "needs.cranpose-apks.result == 'success'",
+        "mitv must run once cranpose-apks uploaded",
+    ),
+    (
+        ".github/workflows/perf-nightly.yml",
+        "  cranpose-apks:",
+        "apks: ${{ steps.apks.outcome }}",
+        "apks: ${{ job.status }}",
+        "cranpose-apks must output `apks`",
     ),
     // perf-linux.yml runs only on a device's own runner, with no
     // `self-hosted` label.
