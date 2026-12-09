@@ -993,6 +993,30 @@ def is_safe_darwin_staged_dir(staged_dir: Path, mode: str) -> bool:
     return parent_resolved in darwin_allowed_temp_roots()
 
 
+def darwin_staged_executable_prefixes(staged_dir: Path, bundle_id: str) -> set[str]:
+    prefixes = {f"{staged_dir}/{bundle_id}.app/Contents/MacOS/"}
+    try:
+        prefixes.add(f"{staged_dir.resolve()}/{bundle_id}.app/Contents/MacOS/")
+    except OSError:
+        pass
+    return prefixes
+
+
+def kill_and_wait_pid(pid: int) -> bool:
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        if pid_is_dead(pid):
+            return True
+        time.sleep(0.05)
+    return pid_is_dead(pid)
+
+
 def terminate_abandoned_darwin_child(child_pid: int, staged_dir: Path, bundle_id: str) -> bool:
     if child_pid <= 0 or pid_is_dead(child_pid):
         return True
@@ -1006,25 +1030,42 @@ def terminate_abandoned_darwin_child(child_pid: int, staged_dir: Path, bundle_id
     if done.returncode != 0:
         return pid_is_dead(child_pid)
     cmdline = done.stdout.strip()
-    prefixes = {f"{staged_dir}/{bundle_id}.app/Contents/MacOS/"}
-    try:
-        prefixes.add(f"{staged_dir.resolve()}/{bundle_id}.app/Contents/MacOS/")
-    except OSError:
-        pass
+    prefixes = darwin_staged_executable_prefixes(staged_dir, bundle_id)
     if not any(prefix in cmdline for prefix in prefixes):
         return True
-    try:
-        os.kill(child_pid, signal.SIGKILL)
-    except ProcessLookupError:
-        return True
-    except PermissionError:
+    return kill_and_wait_pid(child_pid)
+
+
+def terminate_abandoned_darwin_children_by_path(staged_dir: Path, bundle_id: str) -> bool:
+    done = subprocess.run(
+        ["ps", "-axo", "pid=,args="],
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=5,
+    )
+    if done.returncode != 0:
         return False
-    deadline = time.monotonic() + 2.0
-    while time.monotonic() < deadline:
-        if pid_is_dead(child_pid):
-            return True
-        time.sleep(0.05)
-    return pid_is_dead(child_pid)
+    prefixes = darwin_staged_executable_prefixes(staged_dir, bundle_id)
+    self_pid = os.getpid()
+    all_dead = True
+    for line in done.stdout.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        parts = stripped.split(None, 1)
+        if len(parts) != 2:
+            continue
+        try:
+            pid = int(parts[0])
+        except ValueError:
+            continue
+        if pid <= 0 or pid == self_pid:
+            continue
+        if any(prefix in parts[1] for prefix in prefixes):
+            if not kill_and_wait_pid(pid):
+                all_dead = False
+    return all_dead
 
 
 def sweep_stale_darwin_bundle_caches(cache_root: Path) -> None:
@@ -1089,6 +1130,8 @@ def recover_abandoned_darwin_runs(cache_root: Path) -> None:
             child_done = True
             if isinstance(child_pid, int) and not isinstance(child_pid, bool):
                 child_done = terminate_abandoned_darwin_child(child_pid, staged_dir, bundle_id)
+            if child_done:
+                child_done = terminate_abandoned_darwin_children_by_path(staged_dir, bundle_id)
             cache_gone = remove_darwin_bundle_cache(cache_root, bundle_id)
             staged_gone = True
             if is_safe_darwin_staged_dir(staged_dir, mode) and staged_dir.exists():
@@ -1100,6 +1143,20 @@ def recover_abandoned_darwin_runs(cache_root: Path) -> None:
                 except FileNotFoundError:
                     pass
     sweep_stale_darwin_bundle_caches(cache_root)
+
+
+def allocate_darwin_staged_dir(records_dir: Path, bundle_id: str, mode: str) -> Path:
+    base_tmp = Path(tempfile.gettempdir())
+    for _ in range(16):
+        candidate = base_tmp / f"cranpose-effect-{mode}-{os.getpid()}-{uuid.uuid4().hex[:10]}"
+        # Persist the staging path before mkdir so a SIGKILL right after mkdir is still tracked.
+        write_darwin_run_record(records_dir, bundle_id, candidate, None)
+        try:
+            os.mkdir(candidate, 0o700)
+            return candidate
+        except FileExistsError:
+            remove_darwin_run_record(records_dir, bundle_id)
+    raise RuntimeError(f"failed to create unique staging directory under {base_tmp}")
 
 
 @contextmanager
@@ -1114,8 +1171,7 @@ def staged_darwin_bundle(
     recover_abandoned_darwin_runs(cache_root)
     bundle_id = f"{DARWIN_BUNDLE_ID_PREFIX}{mode}.{os.getpid()}.{uuid.uuid4().hex[:10]}"
     exec_name = binary.name
-    tmp_dir = Path(tempfile.mkdtemp(prefix=f"cranpose-effect-{mode}-"))
-    write_darwin_run_record(records_dir, bundle_id, tmp_dir, None)
+    tmp_dir = allocate_darwin_staged_dir(records_dir, bundle_id, mode)
 
     def set_child_pid(child_pid: int | None) -> None:
         write_darwin_run_record(records_dir, bundle_id, tmp_dir, child_pid)

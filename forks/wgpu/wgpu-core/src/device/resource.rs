@@ -6011,6 +6011,10 @@ impl Device {
     pub fn generate_allocator_report(&self) -> Option<wgt::AllocatorReport> {
         self.raw().generate_allocator_report()
     }
+
+    pub fn current_allocated_bytes(&self) -> Option<u64> {
+        self.raw().current_allocated_bytes()
+    }
 }
 
 crate::impl_resource_type!(Device);

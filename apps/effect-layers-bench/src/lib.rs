@@ -1,7 +1,7 @@
+#![forbid(unsafe_code)]
+
 mod cli;
 mod layout;
-#[cfg(feature = "renderer-wgpu")]
-mod metal_device_memory;
 mod report;
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod web;
@@ -14,8 +14,6 @@ pub use layout::{
     EffectLayersScreen, EffectLayersSpec, GPU_LOGICAL_HEIGHT, GPU_LOGICAL_WIDTH,
     WATCH_LOGICAL_HEIGHT, WATCH_LOGICAL_WIDTH,
 };
-#[cfg(feature = "renderer-wgpu")]
-pub use metal_device_memory::metal_device_allocated_bytes;
 pub use report::{
     DEFAULT_SPAN_SECS, FootprintSnapshot, FramePhase, FrameSample, LaunchMetadata, LaunchReport,
     LaunchTracker, MemorySummary, StepOutcome, distinct_rgba_samples, elapsed_ms_u64,

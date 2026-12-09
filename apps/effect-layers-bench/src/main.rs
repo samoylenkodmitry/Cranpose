@@ -96,7 +96,8 @@ fn gpu_allocated_bytes(device: &wgpu::Device, stats: Option<&RenderStatsSnapshot
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         let _: Option<&RenderStatsSnapshot> = stats;
-        effect_layers_bench::metal_device_allocated_bytes(device)
+        device
+            .current_allocated_bytes()
             .expect("Metal currentAllocatedSize is unavailable for the renderer's active device")
     }
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]

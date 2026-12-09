@@ -1782,6 +1782,10 @@ impl dispatch::DeviceInterface for CoreDevice {
         self.wgpu_device.generate_allocator_report()
     }
 
+    fn current_allocated_bytes(&self) -> Option<u64> {
+        self.wgpu_device.current_allocated_bytes()
+    }
+
     fn destroy(&self) {
         self.wgpu_device.destroy();
     }

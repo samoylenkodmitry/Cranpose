@@ -677,7 +677,8 @@ fn metal_device_allocated_bytes_tracks_real_allocations_and_footprint_catches_le
         let _: Option<wgpu::SubmissionIndex> = queue.submit([]);
         drop(device.poll(wgpu::PollType::wait_indefinitely()));
 
-        let base_gpu = effect_layers_bench::metal_device_allocated_bytes(&device)
+        let base_gpu = device
+            .current_allocated_bytes()
             .expect("Metal currentAllocatedSize available on renderer device");
         assert!(base_gpu > 0, "baseline Metal allocation must be positive");
         let base_resting = read_gate_adjusted_resting_bytes(base_gpu);
@@ -703,7 +704,8 @@ fn metal_device_allocated_bytes_tracks_real_allocations_and_footprint_catches_le
         }
         drop(device.poll(wgpu::PollType::wait_indefinitely()));
 
-        let leaked_gpu = effect_layers_bench::metal_device_allocated_bytes(&device)
+        let leaked_gpu = device
+            .current_allocated_bytes()
             .expect("Metal currentAllocatedSize available after allocation");
         let gpu_delta = leaked_gpu.saturating_sub(base_gpu);
         assert!(
@@ -723,7 +725,8 @@ fn metal_device_allocated_bytes_tracks_real_allocations_and_footprint_catches_le
         drop(leaked);
         let _: Option<wgpu::SubmissionIndex> = queue.submit([]);
         drop(device.poll(wgpu::PollType::wait_indefinitely()));
-        let after_drop_gpu = effect_layers_bench::metal_device_allocated_bytes(&device)
+        let after_drop_gpu = device
+            .current_allocated_bytes()
             .expect("Metal currentAllocatedSize available after drop");
         assert!(
             leaked_gpu.saturating_sub(after_drop_gpu) >= MIN_OBSERVED_DELTA,
@@ -740,7 +743,7 @@ fn metal_device_allocated_bytes_is_none_on_non_apple_backends() {
         return;
     };
     assert_eq!(
-        effect_layers_bench::metal_device_allocated_bytes(&harness.device),
+        harness.device.current_allocated_bytes(),
         None,
         "non-Apple backends must report Metal device memory as unavailable"
     );

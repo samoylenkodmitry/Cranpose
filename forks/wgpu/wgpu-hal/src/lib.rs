@@ -1286,6 +1286,10 @@ pub trait Device: WasmNotSendSync {
         None
     }
 
+    fn current_allocated_bytes(&self) -> Option<u64> {
+        None
+    }
+
     fn check_if_oom(&self) -> Result<(), DeviceError>;
 }
 
