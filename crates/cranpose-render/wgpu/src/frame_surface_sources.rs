@@ -11,11 +11,16 @@ use super::{
     effect_batch::{
         AdmittedEffect, BlurWorkItem, EffectOutcome, EffectWork, PackedEffectSlot, ShaderWorkItem,
     },
+    flat_children::SurfaceBatchMember,
+    foreground_batch::FgNode,
     surface_atlas::{PackScratch, pack_sizes_into},
 };
 use crate::{
     collect::ChildLayer,
-    draw_pass::{ResolvedComposite, SourceContent},
+    draw_pass::{
+        ResolvedComposite, SourceContent,
+        pass_segment::{OpsSpan, PassSegmentScratch},
+    },
     effect_renderer::BlurRegion,
     frame_graph::{
         FrameCommandRecorder, FrameTextureDescriptor, TextureRegionCopy, copy_compatible,
@@ -101,6 +106,16 @@ pub(crate) struct BlurBatchScratch {
     pub(super) fg_surfaces: Vec<(usize, SurfaceRender)>,
     pub(super) emit: BlurEmitScratch,
     pub(super) packing: SourcePackScratch,
+}
+
+#[derive(Default)]
+pub(crate) struct ForegroundBatchScratch {
+    pub(super) fg_nodes: Vec<FgNode>,
+    pub(super) fg_surface_batch: Vec<SurfaceBatchMember>,
+    pub(super) fg_member_composites: Vec<ResolvedComposite>,
+    pub(super) fg_effect_work: Vec<EffectWork>,
+    pub(super) flat_ops: Vec<OpsSpan>,
+    pub(super) flat_segments: PassSegmentScratch,
 }
 
 impl BlurBatchScratch {
@@ -203,7 +218,7 @@ impl BlurBatchScratch {
     // and returns that texture together with whether any member reads a region.
     pub(super) fn next_source_group(
         &mut self,
-        work: &[EffectWork<'_>],
+        work: &[EffectWork],
     ) -> Option<(Rc<OffscreenTarget>, bool)> {
         let source_atlas = Rc::clone(&work[self.blurs.first()?.work_index].surface.source.texture);
         self.group.clear();

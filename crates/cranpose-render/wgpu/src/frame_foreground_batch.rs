@@ -20,7 +20,7 @@ use crate::{
     frame_graph::{FrameCommandRecorder, UploadMode},
     pending_pipelines::RetainedPixels,
     render::admission_gate::AdmissionGate,
-    scenes::SceneView,
+    scenes::{LayerIndex, SceneView},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,11 +53,10 @@ struct DirectSurfaceCandidate<'a> {
     scope: SurfaceBatchScope,
 }
 
-impl<'a> DirectSurfaceCandidate<'a> {
-    fn into_node(self, kind: FgNodeKind) -> FgNode<'a> {
+impl DirectSurfaceCandidate<'_> {
+    fn into_node(self, kind: FgNodeKind) -> FgNode {
         FgNode {
-            layer: self.layer,
-            child: self.child,
+            layer: self.layer.layer(),
             parent: None,
             child_index: self.index,
             scale: self.scale,
@@ -70,10 +69,9 @@ impl<'a> DirectSurfaceCandidate<'a> {
     }
 }
 
-pub(super) struct FgNode<'a> {
+pub(super) struct FgNode {
     // The layer the child is a child of.
-    pub(super) layer: SceneView<'a>,
-    pub(super) child: &'a ChildLayer,
+    pub(super) layer: LayerIndex,
     pub(super) parent: Option<usize>,
     pub(super) child_index: usize,
     scale: f32,
@@ -233,8 +231,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         } else {
             direct_candidates
         };
-        let mut nodes: smallvec::SmallVec<[FgNode<'_>; 32]> = smallvec::SmallVec::new();
-        if node_cap > nodes.inline_size() {
+        let mut nodes = std::mem::take(&mut self.renderer.stage_side_scratch.foreground.fg_nodes);
+        nodes.clear();
+        if node_cap > nodes.capacity() {
             nodes.reserve(node_cap);
         }
         for (index, child) in layer.children().iter().enumerate() {
@@ -249,8 +248,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let run = if nodes.is_empty() {
             Ok(())
         } else {
-            self.execute_foreground_tree(&mut nodes, &mut resolved)
+            self.execute_foreground_tree(layer, &mut nodes, &mut resolved)
         };
+        nodes.clear();
+        self.renderer.stage_side_scratch.foreground.fg_nodes = nodes;
         pass.resolved = resolved;
         run
     }
@@ -287,7 +288,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             SurfaceBatchScope,
         ),
         resolved: &mut [Option<Resolved>],
-        nodes: &mut smallvec::SmallVec<[FgNode<'a>; 32]>,
+        nodes: &mut Vec<FgNode>,
     ) {
         let layer = pass.layer;
         if !child.mesh.is_empty() || composites_nothing(layer, child) {
@@ -300,8 +301,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if let Some(place) = self.plan_shader_only((layer, child), scale, &frame, visible) {
             if child.cache_policy == CachePolicy::Offscreen {
                 nodes.push(FgNode {
-                    layer,
-                    child,
+                    layer: layer.layer(),
                     parent: None,
                     child_index: index,
                     scale,
@@ -388,12 +388,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         Some(plan)
     }
 
-    fn plan_direct_surface<'a>(
+    fn plan_direct_surface(
         &mut self,
-        candidate: DirectSurfaceCandidate<'a>,
+        candidate: DirectSurfaceCandidate<'_>,
         plan: SurfacePlan,
         resolved: &mut [Option<Resolved>],
-        nodes: &mut smallvec::SmallVec<[FgNode<'a>; 32]>,
+        nodes: &mut Vec<FgNode>,
     ) -> Option<usize> {
         let gate = self.batch_admission_gate(candidate.mode, candidate.scope);
         match self.source_decision((candidate.layer, candidate.child), &plan, gate) {
@@ -417,11 +417,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         }
     }
 
-    fn plan_flat_leaf<'a>(
+    fn plan_flat_leaf(
         &mut self,
-        candidate: DirectSurfaceCandidate<'a>,
+        candidate: DirectSurfaceCandidate<'_>,
         resolved: &mut [Option<Resolved>],
-        nodes: &mut smallvec::SmallVec<[FgNode<'a>; 32]>,
+        nodes: &mut Vec<FgNode>,
     ) {
         let Some(plan) = self.direct_surface_plan(&candidate, resolved) else {
             return;
@@ -459,16 +459,17 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     // Plans the children of `content`, the content of the node at
     // `parent_id`.
-    fn plan_nested_children<'a>(
+    fn plan_nested_children(
         &mut self,
         parent_id: usize,
-        content: SceneView<'a>,
+        content: SceneView<'_>,
         scale: f32,
         target: &Window,
-        nodes: &mut smallvec::SmallVec<[FgNode<'a>; 32]>,
+        nodes: &mut Vec<FgNode>,
     ) -> (Vec<usize>, usize) {
         let mut sub_children = Vec::with_capacity(content.children().len());
         let mut max_level = 0;
+        let content_layer = content.layer();
         for (child_index, child) in content.children().iter().enumerate() {
             if composites_nothing(content, child) {
                 continue;
@@ -478,8 +479,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 continue;
             };
             let node = |shown, kind| FgNode {
-                layer: content,
-                child,
+                layer: content_layer,
                 parent: Some(parent_id),
                 child_index,
                 scale,
@@ -584,7 +584,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     fn execute_foreground_tree(
         &mut self,
-        nodes: &mut [FgNode<'_>],
+        root: SceneView<'_>,
+        nodes: &mut [FgNode],
         resolved: &mut [Option<Resolved>],
     ) -> Result<(), String> {
         let max_level = nodes.iter().map(|node| node.level).max().unwrap_or(0);
@@ -611,7 +612,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     continue;
                 }
                 self.resolve_shader_only_level(
-                    nodes,
+                    (root, nodes),
                     &level_ids,
                     resolved,
                     &mut node_composites,
@@ -619,14 +620,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 )?;
                 surfaces.clear();
                 self.resolve_surface_level(
-                    nodes,
+                    (root, nodes),
                     &level_ids,
                     &mut node_composites,
                     &node_pixels,
                     &mut surfaces,
                 )?;
                 self.resolve_effect_level(
-                    nodes,
+                    (root, nodes),
                     &mut surfaces,
                     resolved,
                     &mut node_composites,
@@ -646,15 +647,25 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         run
     }
 
-    fn resolve_surface_level<'a>(
+    fn resolve_surface_level(
         &mut self,
-        nodes: &mut [FgNode<'a>],
+        (root, nodes): (SceneView<'_>, &mut [FgNode]),
         level_ids: &[usize],
         node_composites: &mut [Option<ResolvedComposite>],
         node_pixels: &[RetainedPixels],
         results: &mut Vec<(usize, SurfaceRender)>,
     ) -> Result<(), String> {
-        let mut batch: smallvec::SmallVec<[SurfaceBatchMember<'a>; 32]> = smallvec::SmallVec::new();
+        let mut batch =
+            std::mem::take(&mut self.renderer.stage_side_scratch.foreground.fg_surface_batch);
+        let mut member_composites = std::mem::take(
+            &mut self
+                .renderer
+                .stage_side_scratch
+                .foreground
+                .fg_member_composites,
+        );
+        batch.clear();
+        member_composites.clear();
         for &id in level_ids {
             let node = &mut nodes[id];
             match std::mem::replace(&mut node.kind, FgNodeKind::Done) {
@@ -666,22 +677,23 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     retain,
                     sub_children,
                 } => {
-                    let mut composites = Vec::with_capacity(sub_children.len());
+                    let comp_start = member_composites.len();
                     let mut child_pixels = RetainedPixels::Final;
                     for sub_id in sub_children {
                         if let Some(composite) = node_composites[sub_id].take() {
-                            composites.push(composite);
+                            member_composites.push(composite);
                         }
                         child_pixels = child_pixels.with(&node_pixels[sub_id]);
                     }
-                    ensure_sorted_by_key(&mut composites, composite_z);
+                    let comp_end = member_composites.len();
+                    ensure_sorted_by_key(&mut member_composites[comp_start..comp_end], composite_z);
                     batch.push(SurfaceBatchMember {
                         index: id,
                         layer: node.layer,
-                        child: node.child,
+                        child_index: node.child_index,
                         plan,
                         retain,
-                        composites,
+                        composites: comp_start..comp_end,
                         child_pixels,
                     });
                 }
@@ -690,29 +702,41 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 }
             }
         }
-        if !batch.is_empty() {
-            self.render_surface_batch(&mut batch, results)?;
-        }
-        Ok(())
+        let result = if batch.is_empty() {
+            Ok(())
+        } else {
+            self.render_surface_batch(root, &mut batch, &member_composites, results)
+        };
+        batch.clear();
+        member_composites.clear();
+        self.renderer
+            .stage_side_scratch
+            .foreground
+            .fg_member_composites = member_composites;
+        self.renderer.stage_side_scratch.foreground.fg_surface_batch = batch;
+        result
     }
 
     fn resolve_effect_level(
         &mut self,
-        nodes: &[FgNode<'_>],
+        (root, nodes): (SceneView<'_>, &[FgNode]),
         surfaces: &mut Vec<(usize, SurfaceRender)>,
         resolved: &mut [Option<Resolved>],
         node_composites: &mut [Option<ResolvedComposite>],
         node_pixels: &mut [RetainedPixels],
     ) -> Result<(), String> {
-        let mut effect_work: smallvec::SmallVec<[EffectWork<'_>; 32]> = smallvec::SmallVec::new();
+        let mut effect_work =
+            std::mem::take(&mut self.renderer.stage_side_scratch.foreground.fg_effect_work);
+        effect_work.clear();
         for (id, surface) in surfaces.drain(..) {
             let node = &nodes[id];
+            let (_, child) = root.child_of(node.layer, node.child_index);
             node_pixels[id] = surface.pixels.clone();
-            if node.child.effect.is_some() {
+            if child.effect.is_some() {
                 effect_work.push(EffectWork {
                     node: id,
                     layer: node.layer,
-                    child: node.child,
+                    child_index: node.child_index,
                     surface,
                     frame: node.frame,
                     visible: node.visible,
@@ -723,7 +747,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 let item = EffectWork {
                     node: id,
                     layer: node.layer,
-                    child: node.child,
+                    child_index: node.child_index,
                     surface,
                     frame: node.frame,
                     visible: node.visible,
@@ -732,52 +756,59 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 };
                 let source = item.surface.source.clone();
                 let region = item.surface.region;
-                node_composites[id] = self.composite_effect_surface(&item, source, region);
+                node_composites[id] = self.composite_effect_surface((root, &item), source, region);
             } else {
                 resolved[node.child_index] = Some(Resolved::Surface(Some(surface)));
             }
         }
-        if effect_work.is_empty() {
-            return Ok(());
-        }
-        let mut batch_outcomes =
-            std::mem::take(&mut self.renderer.pass_scratch.blur_batch.resolved_outcomes);
-        let batch_result = self
-            .resolve_effect_batch(&mut effect_work, &mut batch_outcomes)
-            .and_then(|()| {
-                for (id, outcome) in batch_outcomes.drain(..) {
-                    let node = &nodes[id];
-                    match outcome {
-                        EffectOutcome::Composite(composite) => {
-                            if node.parent.is_some() {
-                                node_composites[id] = composite;
-                            } else {
-                                resolved[node.child_index] = Some(Resolved::Composite(composite));
+        let batch_result = if effect_work.is_empty() {
+            Ok(())
+        } else {
+            let mut batch_outcomes =
+                std::mem::take(&mut self.renderer.pass_scratch.blur_batch.resolved_outcomes);
+            let run = self
+                .resolve_effect_batch(root, &mut effect_work, &mut batch_outcomes)
+                .and_then(|()| {
+                    for (id, outcome) in batch_outcomes.drain(..) {
+                        let node = &nodes[id];
+                        match outcome {
+                            EffectOutcome::Composite(composite) => {
+                                if node.parent.is_some() {
+                                    node_composites[id] = composite;
+                                } else {
+                                    resolved[node.child_index] =
+                                        Some(Resolved::Composite(composite));
+                                }
                             }
-                        }
-                        EffectOutcome::Fallback(surface) => {
-                            if node.parent.is_some() {
-                                node_composites[id] =
-                                    self.resolve_nested_fallback(node, surface)?;
-                            } else {
-                                resolved[node.child_index] = Some(Resolved::Surface(Some(surface)));
+                            EffectOutcome::Fallback(surface) => {
+                                if node.parent.is_some() {
+                                    node_composites[id] =
+                                        self.resolve_nested_fallback(root, node, surface)?;
+                                } else {
+                                    resolved[node.child_index] =
+                                        Some(Resolved::Surface(Some(surface)));
+                                }
                             }
                         }
                     }
-                }
-                Ok(())
-            });
-        batch_outcomes.clear();
-        self.renderer.pass_scratch.blur_batch.resolved_outcomes = batch_outcomes;
+                    Ok(())
+                });
+            batch_outcomes.clear();
+            self.renderer.pass_scratch.blur_batch.resolved_outcomes = batch_outcomes;
+            run
+        };
+        effect_work.clear();
+        self.renderer.stage_side_scratch.foreground.fg_effect_work = effect_work;
         batch_result
     }
 
     fn resolve_nested_fallback(
         &mut self,
-        node: &FgNode<'_>,
+        root: SceneView<'_>,
+        node: &FgNode,
         surface: SurfaceRender,
     ) -> Result<Option<ResolvedComposite>, String> {
-        let child = node.child;
+        let (_, child) = root.child_of(node.layer, node.child_index);
         let z = child.z_index;
         let (source, waiting) = match self.surface_through_effect(
             child,
@@ -793,24 +824,24 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let item = EffectWork {
             node: 0,
             layer: node.layer,
-            child,
+            child_index: node.child_index,
             surface,
             frame: node.frame,
             visible: node.visible,
             shown: node.shown,
             scale: node.scale,
         };
-        Ok(self.finish_surface_composite(&item, source, waiting))
+        Ok(self.finish_surface_composite((root, &item), source, waiting))
     }
 
     pub(super) fn finish_surface_composite(
         &mut self,
-        item: &EffectWork<'_>,
+        (root, item): (SceneView<'_>, &EffectWork),
         source: CompositeSource,
         waiting: Option<&RenderEffect>,
     ) -> Option<ResolvedComposite> {
-        let child = item.child;
-        if let Some(effect) = waiting.filter(|_| draws_nothing(item.layer.content(child))) {
+        let (layer, child) = root.child_of(item.layer, item.child_index);
+        if let Some(effect) = waiting.filter(|_| draws_nothing(layer.content(child))) {
             return self.empty_layer_placeholder(
                 child,
                 effect,
@@ -821,7 +852,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             );
         }
         let region = item.surface.region;
-        let mut composite = self.composite_effect_surface(item, source, region);
+        let mut composite = self.composite_effect_surface((root, item), source, region);
         if let Some(composite) = composite.as_mut() {
             clip_to_placeholder(composite, waiting, item.frame.dest, item.scale);
         }

@@ -27,13 +27,13 @@ use crate::{
     offscreen::OffscreenTarget,
     pending_pipelines::RetainedPixels,
     render::admission_gate::{AdmissionGate, NodeGate},
-    scenes::SceneView,
+    scenes::{LayerIndex, SceneView},
 };
 
-pub(super) struct EffectWork<'a> {
+pub(super) struct EffectWork {
     pub(super) node: usize,
-    pub(super) layer: SceneView<'a>,
-    pub(super) child: &'a ChildLayer,
+    pub(super) layer: LayerIndex,
+    pub(super) child_index: usize,
     pub(super) surface: SurfaceRender,
     pub(super) frame: ChildFrame,
     pub(super) visible: DeviceRect,
@@ -84,7 +84,8 @@ struct AtlasRetainSpec<'a> {
 }
 
 struct PureBlurAtlasCtx<'a> {
-    work: &'a [EffectWork<'a>],
+    root: SceneView<'a>,
+    work: &'a [EffectWork],
     source_atlas: &'a Rc<OffscreenTarget>,
     group: &'a [BlurWorkItem],
     dest_atlas: &'a Rc<OffscreenTarget>,
@@ -161,7 +162,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     // atlas passes, leaving unbatched or compiling entries as fallbacks.
     pub(super) fn resolve_effect_batch(
         &mut self,
-        work: &mut smallvec::SmallVec<[EffectWork<'_>; 32]>,
+        root: SceneView<'_>,
+        work: &mut Vec<EffectWork>,
         resolved: &mut Vec<(usize, EffectOutcome)>,
     ) -> Result<(), String> {
         let mut scratch = std::mem::take(&mut self.renderer.pass_scratch.blur_batch);
@@ -170,10 +172,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         outcomes.clear();
         outcomes.resize_with(work.len(), || None);
         for (work_index, item) in work.iter().enumerate() {
-            if let Some(effect) = item.child.effect.as_ref()
+            let (_, child) = root.child_of(item.layer, item.child_index);
+            if let Some(effect) = child.effect.as_ref()
                 && let Some(outcome) = self.classify_effect_item(
                     work_index,
-                    item,
+                    (root, item),
                     effect,
                     &mut scratch.blurs,
                     &mut scratch.shaders,
@@ -183,18 +186,17 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
         }
         let result = self
-            .run_foreground_blur_batches(work, &mut scratch, &mut outcomes)
-            .and_then(|()| self.run_foreground_shader_batches(work, &mut scratch, &mut outcomes));
+            .run_foreground_blur_batches((root, work), &mut scratch, &mut outcomes)
+            .and_then(|()| {
+                self.run_foreground_shader_batches((root, work), &mut scratch, &mut outcomes)
+            });
         resolved.clear();
         if result.is_ok() {
-            resolved.extend(
-                work.drain(..)
-                    .zip(outcomes.drain(..))
-                    .map(|(item, outcome)| {
-                        let outcome = outcome.unwrap_or(EffectOutcome::Fallback(item.surface));
-                        (item.node, outcome)
-                    }),
-            );
+            resolved.reserve(work.len());
+            for (item, outcome) in work.drain(..).zip(outcomes.drain(..)) {
+                let outcome = outcome.unwrap_or_else(|| EffectOutcome::Fallback(item.surface));
+                resolved.push((item.node, outcome));
+            }
         }
         outcomes.clear();
         scratch.outcomes = outcomes;
@@ -206,33 +208,34 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     fn classify_effect_item(
         &mut self,
         work_index: usize,
-        item: &EffectWork<'_>,
+        (root, item): (SceneView<'_>, &EffectWork),
         effect: &RenderEffect,
         blurs: &mut Vec<BlurWorkItem>,
         shaders: &mut Vec<ShaderWorkItem>,
     ) -> Option<EffectOutcome> {
+        let (_, child) = root.child_of(item.layer, item.child_index);
         let surface = &item.surface;
         if let Some(tail) = self.shader_tail_over_surface(
-            item.child,
+            child,
             surface,
             item.frame.snap,
-            item.child.z_index,
+            child.z_index,
             item.scale,
             item.shown,
         ) {
             return tail.map(|composite| EffectOutcome::Composite(Some(composite)));
         }
-        let layer_rect = layer_pixel_rect(item.child, surface.rect, surface.scale);
+        let layer_rect = layer_pixel_rect(child, surface.rect, surface.scale);
         let size = surface.pixel_size();
         if !self.effect_draws_now(effect, layer_rect, size) {
             let source = surface.source.clone();
-            let waiting = self.finish_surface_composite(item, source, Some(effect));
+            let waiting = self.finish_surface_composite((root, item), source, Some(effect));
             return Some(EffectOutcome::Composite(waiting));
         }
         if let Some(BatchedEffect::Blur(blur)) = batched_foreground_effect(effect) {
             return self.plan_blur_effect(
                 work_index,
-                item,
+                (root, item),
                 (effect, blur, None, layer_rect),
                 blurs,
             );
@@ -241,7 +244,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         {
             return self.plan_blur_effect(
                 work_index,
-                item,
+                (root, item),
                 (effect, blur, Some(Arc::clone(shader)), layer_rect),
                 blurs,
             );
@@ -259,11 +262,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         {
             return None;
         }
-        let cache_key = effect_cache_key(item.child, surface, effect, layer_rect);
+        let cache_key = effect_cache_key(child, surface, effect, layer_rect);
         if let Some((source, region)) = self.try_cached_effect(surface, effect, cache_key) {
-            return Some(EffectOutcome::Composite(
-                self.composite_effect_surface(item, source, region),
-            ));
+            return Some(EffectOutcome::Composite(self.composite_effect_surface(
+                (root, item),
+                source,
+                region,
+            )));
         }
         shaders.push(ShaderWorkItem {
             work_index,
@@ -282,7 +287,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     fn plan_blur_effect(
         &mut self,
         work_index: usize,
-        item: &EffectWork<'_>,
+        (root, item): (SceneView<'_>, &EffectWork),
         (effect, blur, tail_shader, layer_rect): (
             &RenderEffect,
             BlurSpec,
@@ -291,18 +296,21 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         ),
         blurs: &mut Vec<BlurWorkItem>,
     ) -> Option<EffectOutcome> {
+        let (_, child) = root.child_of(item.layer, item.child_index);
         let surface = &item.surface;
         let composites_tail = tail_shader.as_ref().is_some_and(|shader| {
-            surface.grid_dest.is_some() && self.shader_tail_composites(item.child, shader)
+            surface.grid_dest.is_some() && self.shader_tail_composites(child, shader)
         });
         let cache_key = if composites_tail {
             None
         } else {
-            let key = effect_cache_key(item.child, surface, effect, layer_rect);
+            let key = effect_cache_key(child, surface, effect, layer_rect);
             if let Some((source, region)) = self.try_cached_effect(surface, effect, key) {
-                return Some(EffectOutcome::Composite(
-                    self.composite_effect_surface(item, source, region),
-                ));
+                return Some(EffectOutcome::Composite(self.composite_effect_surface(
+                    (root, item),
+                    source,
+                    region,
+                )));
             }
             key
         };
@@ -369,7 +377,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     fn run_foreground_blur_batches(
         &mut self,
-        work: &[EffectWork<'_>],
+        (root, work): (SceneView<'_>, &[EffectWork]),
         scratch: &mut BlurBatchScratch,
         outcomes: &mut [Option<EffectOutcome>],
     ) -> Result<(), String> {
@@ -380,7 +388,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         }
         while let Some((source_atlas, needs_region)) = scratch.next_source_group(work) {
             if scratch.group.len() >= 2 || needs_region {
-                self.encode_blur_source_group(work, &source_atlas, scratch, outcomes)?;
+                self.encode_blur_source_group((root, work), &source_atlas, scratch, outcomes)?;
             } else if !scratch.blurs.is_empty() || !scratch.singletons.is_empty() {
                 scratch.singletons.extend(scratch.group.drain(..).map(Some));
             }
@@ -402,14 +410,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         );
         for atlas_index in 0..scratch.packing.atlases.len() {
             let atlas = scratch.take_packed_group(atlas_index);
-            self.encode_blur_source_group(work, &atlas, scratch, outcomes)?;
+            self.encode_blur_source_group((root, work), &atlas, scratch, outcomes)?;
         }
         Ok(())
     }
 
     fn encode_blur_source_group(
         &mut self,
-        work: &[EffectWork<'_>],
+        (root, work): (SceneView<'_>, &[EffectWork]),
         source_atlas: &Rc<OffscreenTarget>,
         scratch: &mut BlurBatchScratch,
         outcomes: &mut [Option<EffectOutcome>],
@@ -424,17 +432,17 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
         }
         if !scratch.pure_blurs.is_empty() {
-            self.encode_pure_blur_group(work, source_atlas, scratch, outcomes);
+            self.encode_pure_blur_group((root, work), source_atlas, scratch, outcomes);
         }
         if !scratch.chain_blurs.is_empty() {
-            self.encode_chain_blur_group(work, source_atlas, scratch, outcomes);
+            self.encode_chain_blur_group((root, work), source_atlas, scratch, outcomes);
         }
         Ok(())
     }
 
     fn encode_pure_blur_group(
         &mut self,
-        work: &[EffectWork<'_>],
+        (root, work): (SceneView<'_>, &[EffectWork]),
         source_atlas: &Rc<OffscreenTarget>,
         scratch: &mut BlurBatchScratch,
         outcomes: &mut [Option<EffectOutcome>],
@@ -451,7 +459,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             (StorageBucket::Transient, EffectAtlasStorage::Transient),
         ] {
             if !scratch.bucket(bucket).is_empty() {
-                self.encode_pure_blur_atlas(work, source_atlas, scratch, bucket, storage, outcomes);
+                self.encode_pure_blur_atlas(
+                    (root, work),
+                    source_atlas,
+                    scratch,
+                    bucket,
+                    storage,
+                    outcomes,
+                );
             }
         }
     }
@@ -480,18 +495,15 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     fn finish_effect_atlas_slot(
         &mut self,
-        entry: &EffectWork<'_>,
+        (root, entry): (SceneView<'_>, &EffectWork),
         spec: AtlasRetainSpec<'_>,
         pixels: RetainedPixels,
     ) -> EffectOutcome {
-        let effect_hash = entry
-            .child
-            .effect
-            .as_ref()
-            .map_or(0, RenderEffect::render_hash);
+        let (_, child) = root.child_of(entry.layer, entry.child_index);
+        let effect_hash = child.effect.as_ref().map_or(0, RenderEffect::render_hash);
         let content = entry.surface.source.content.derived(&effect_hash);
         let (source, region) = self.retain_effect_from_atlas(spec, content, pixels);
-        EffectOutcome::Composite(self.composite_effect_surface(entry, source, region))
+        EffectOutcome::Composite(self.composite_effect_surface((root, entry), source, region))
     }
 
     fn encode_pure_blur_scratch_atlas(
@@ -566,7 +578,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 storage: ctx.storage,
                 admitted: cache,
             };
-            outcomes[item.work_index] = Some(self.finish_effect_atlas_slot(entry, spec, pixels));
+            outcomes[item.work_index] =
+                Some(self.finish_effect_atlas_slot((ctx.root, entry), spec, pixels));
         }
     }
 
@@ -594,7 +607,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     fn encode_pure_blur_atlas(
         &mut self,
-        work: &[EffectWork<'_>],
+        (root, work): (SceneView<'_>, &[EffectWork]),
         source_atlas: &Rc<OffscreenTarget>,
         scratch: &mut BlurBatchScratch,
         bucket: StorageBucket,
@@ -628,6 +641,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             scratch.pack_scratch(limit);
             let dest_atlas = &scratch.dest_atlases[atlas_idx];
             let mut ctx = PureBlurAtlasCtx {
+                root,
                 work,
                 source_atlas,
                 group: &scratch.group,
@@ -651,7 +665,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     fn encode_chain_blur_group(
         &mut self,
-        work: &[EffectWork<'_>],
+        (root, work): (SceneView<'_>, &[EffectWork]),
         source_atlas: &Rc<OffscreenTarget>,
         scratch: &mut BlurBatchScratch,
         outcomes: &mut [Option<EffectOutcome>],
@@ -692,17 +706,17 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             for &(i, rect) in &emit.chain_members {
                 let item = &group[i];
                 let entry = &work[item.work_index];
+                let (_, child) = root.child_of(entry.layer, entry.child_index);
                 let shader = item.tail_shader.as_ref().expect("chain blur tail shader");
-                let layer_rect =
-                    layer_pixel_rect(entry.child, entry.surface.rect, entry.surface.scale);
+                let layer_rect = layer_pixel_rect(child, entry.surface.rect, entry.surface.scale);
                 let region_f = (rect.0 as f32, rect.1 as f32, rect.2 as f32, rect.3 as f32);
                 let logical_size = (item.surface_size.0 as f32, item.surface_size.1 as f32);
                 if let Some(dest) = entry.surface.grid_dest
-                    && self.shader_tail_composites(entry.child, shader)
+                    && self.shader_tail_composites(child, shader)
                     && let Some(visible) = dest.intersect(entry.shown)
                 {
                     let slot = CompositeSlot {
-                        z: entry.child.z_index,
+                        z: child.z_index,
                         source: CompositeSource {
                             texture: Rc::clone(&result),
                             content: SourceContent::Transient,
@@ -716,8 +730,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                         source_region: Some(region_f),
                         source_logical_size: Some(logical_size),
                         substrate_regions: [None; MAX_SUBSTRATES],
-                        rounded_mask: grid_rounded_mask(entry.child, entry.frame.snap, entry.scale),
-                        alpha: entry.child.alpha,
+                        rounded_mask: grid_rounded_mask(child, entry.frame.snap, entry.scale),
+                        alpha: child.alpha,
                     });
                     outcomes[item.work_index] = Some(EffectOutcome::Composite(Some(composite)));
                 } else {
@@ -739,7 +753,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     fn run_foreground_shader_batches(
         &mut self,
-        work: &[EffectWork<'_>],
+        (root, work): (SceneView<'_>, &[EffectWork]),
         scratch: &mut BlurBatchScratch,
         outcomes: &mut [Option<EffectOutcome>],
     ) -> Result<(), String> {
@@ -761,7 +775,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             (StorageBucket::Transient, EffectAtlasStorage::Transient),
         ] {
             if !scratch.bucket(bucket).is_empty() {
-                self.encode_foreground_shader_atlas(work, scratch, bucket, storage, outcomes)?;
+                self.encode_foreground_shader_atlas(
+                    (root, work),
+                    scratch,
+                    bucket,
+                    storage,
+                    outcomes,
+                )?;
             }
         }
         Ok(())
@@ -769,7 +789,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     fn encode_foreground_shader_atlas(
         &mut self,
-        work: &[EffectWork<'_>],
+        (root, work): (SceneView<'_>, &[EffectWork]),
         scratch: &mut BlurBatchScratch,
         bucket: StorageBucket,
         storage: EffectAtlasStorage,
@@ -823,7 +843,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     admitted,
                 };
                 outcomes[item.work_index] =
-                    Some(self.finish_effect_atlas_slot(entry, spec, pixels));
+                    Some(self.finish_effect_atlas_slot((root, entry), spec, pixels));
             }
         }
         scratch.dest_atlases.clear();
@@ -923,11 +943,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     pub(super) fn composite_effect_surface(
         &mut self,
-        item: &EffectWork<'_>,
+        (root, item): (SceneView<'_>, &EffectWork),
         source: CompositeSource,
         region: Option<DeviceRect>,
     ) -> Option<ResolvedComposite> {
-        let child = item.child;
+        let (_, child) = root.child_of(item.layer, item.child_index);
         let z = child.z_index;
         match item.surface.grid_dest {
             Some(dest) => Some(

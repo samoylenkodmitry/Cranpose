@@ -66,9 +66,9 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
     fn prepare_plain_slice(
         &mut self,
         renderer: &mut GpuRenderer,
-        segment: &'s PassSegment<'s>,
+        segment: &PassSegment<'s>,
         (op_range, comp_range): (Range<usize>, Range<usize>),
-        run: &SegmentRun<'s, 's>,
+        run: &SegmentRun<'s, '_>,
         viewport_rect: Rect,
         scratch: &mut PassScratch,
     ) -> Result<(), String> {
@@ -95,8 +95,8 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
     pub(super) fn segment_retained_spans(
         &mut self,
         renderer: &mut GpuRenderer,
-        segment: &'s PassSegment<'s>,
-        run: &SegmentRun<'s, 's>,
+        segment: &PassSegment<'s>,
+        run: &SegmentRun<'s, '_>,
         viewport_rect: Rect,
         scratch: &mut PassScratch,
     ) -> Result<(), String> {
@@ -309,7 +309,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         renderer: &mut GpuRenderer,
         span: &RetainedSpan,
         op_range: Range<usize>,
-        run: &SegmentRun<'s, 's>,
+        run: &SegmentRun<'s, '_>,
         viewport_rect: Rect,
         scratch: &mut PassScratch,
     ) -> Result<(), String> {
@@ -493,7 +493,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         &mut self,
         renderer: &mut GpuRenderer,
         (draw, window, bounds): (&'s RunDraw, Option<FirstRun>, Rect),
-        run: &SegmentRun<'s, 's>,
+        run: &SegmentRun<'s, '_>,
         compiler: &mut SpanCompiler,
         scratch: &mut PassScratch,
     ) -> bool {
@@ -826,13 +826,14 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         scratch: &mut PassScratch,
     ) {
         let mut runs = std::mem::take(&mut self.held_runs);
-        for held in runs.drain(..) {
-            let (snapped, window) = FirstRun::split(held.window);
+        for mut held in runs.drain(..) {
+            let (snapped, window) = FirstRun::split(held.window.take());
+            let run = held.as_run();
             if let Some(color) = snapped {
                 self.span_append_run(
                     renderer,
                     (held.draw, 0..1),
-                    &held.run,
+                    &run,
                     (compiler, scratch),
                     false,
                 );
@@ -842,7 +843,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 self.span_append_run(
                     renderer,
                     (held.draw, window),
-                    &held.run,
+                    &run,
                     (compiler, scratch),
                     false,
                 );

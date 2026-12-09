@@ -1,5 +1,5 @@
 use super::{
-    Batch, PassPrep, PassScratch, PassSegment, PassTarget, RunCalls, SegmentLayout, TrackedPass,
+    Batch, PassPrep, PassScratch, PassTarget, RunCalls, SegmentLayout, TrackedPass,
     batch::{
         PassCmds, RetainedGlyphsBatch, RetainedShapesBatch, RetainedSource, group_glyph_batches,
         stage_scissor,
@@ -7,6 +7,7 @@ use super::{
     interiors_first::takes_depth,
     mixed_turns::turns_mixed,
     pass_buffers::PassBuffers,
+    pass_segment::PassSegments,
     retained::PendingRetained,
     tracked_pass::DrawKind,
 };
@@ -82,7 +83,18 @@ impl GpuRenderer {
         &mut self,
         recorder: &mut C,
         target: PassTarget<'_>,
-        (segments, layout): (&'s [PassSegment<'s>], SegmentLayout),
+        (segments, layout): (impl Into<PassSegments<'s>>, SegmentLayout),
+        load_op: wgpu::LoadOp<wgpu::Color>,
+        label: &'static str,
+    ) -> Result<bool, String> {
+        self.encode_pass_segments(recorder, target, (segments.into(), layout), load_op, label)
+    }
+
+    fn encode_pass_segments<C: FrameCommandRecorder>(
+        &mut self,
+        recorder: &mut C,
+        target: PassTarget<'_>,
+        (segments, layout): (PassSegments<'_>, SegmentLayout),
         load_op: wgpu::LoadOp<wgpu::Color>,
         label: &'static str,
     ) -> Result<bool, String> {
@@ -175,7 +187,7 @@ impl GpuRenderer {
     // The depth a pass over `segments` draws with, and the shape pipelines
     // it collects for a depth buffer when it could take one but its gate is
     // still shut.
-    fn pass_depth(&self, segments: &[PassSegment<'_>]) -> (PassDepth, Option<PipelineDemand>) {
+    fn pass_depth(&self, segments: PassSegments<'_>) -> (PassDepth, Option<PipelineDemand>) {
         let takes_depth = self.depth_gate.may() && takes_depth(segments);
         if takes_depth && self.depth_gate.is_open() {
             (PassDepth::On, None)
@@ -398,7 +410,7 @@ impl GpuRenderer {
         &mut self,
         pass: &mut TrackedPass<'_, '_>,
         frame: PassFrame,
-        (batches, segments): (&[Batch], &[PassSegment<'_>]),
+        (batches, segments): (&[Batch], PassSegments<'_>),
         cmds: PassCmds<'_>,
         buffers: &PassBuffers,
         pending_retained: &[PendingRetained],
@@ -524,7 +536,7 @@ impl GpuRenderer {
         pass: &mut TrackedPass<'_, '_>,
         frame: PassFrame,
         batch: &Batch,
-        segments: &[PassSegment<'_>],
+        segments: PassSegments<'_>,
         buffers: &PassBuffers,
     ) -> Result<(), String> {
         let target_size = frame.size;

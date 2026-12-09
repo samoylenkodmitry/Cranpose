@@ -24,7 +24,7 @@ use crate::{
     collect::{ChildLayer, in_place_content_scale, similarity_scale, uniform_scale_translation},
     draw_pass::{
         FirstRun, PassSegment, PassTarget, ResolvedComposite, ResolvedCompositeKind, SegmentLayout,
-        SourceContent, op_draw_bounds, segment_draws_anything,
+        SourceContent, op_draw_bounds,
     },
     effect_renderer::{
         AtlasBlurOutput, AtlasSideWork, BlurRegion, BlurSpec, CompositeSampleMode, EffectReads,
@@ -653,16 +653,6 @@ impl<'scene> LayerPass<'scene> {
     /// copy.
     fn page_untouched(&self) -> bool {
         is_transparent_clear(self.load_op)
-    }
-
-    fn ops_below(&self, z: usize) -> Cow<'_, [DrawOp]> {
-        pending_draw_ops(
-            self.layer.draw_ops(),
-            self.drawn_z,
-            z,
-            &self.excluded,
-            &self.deferred,
-        )
     }
 
     fn take_ops_below(&mut self, z: usize) -> Cow<'scene, [DrawOp]> {
@@ -1824,7 +1814,7 @@ fn substrate_size(spec: SubstrateSpec, (width, height): (u32, u32)) -> (u32, u32
 /// the slot of the atlas that receives it when the shader reads the atlas;
 /// a shader after a blur reads its input in the result texture and finds
 /// the substrate there.
-use stage_plan::{AtlasView, StageLayout, StagePlanScratch};
+use stage_plan::{AtlasView, CaptureScratch, StageLayout, StagePlanScratch};
 
 /// What a stage renders beside its capture atlas: the texture holding the
 /// blurred regions, per atlas member the downscaled slot its blur wrote,
@@ -1851,6 +1841,8 @@ pub(crate) struct StageSideScratch {
     slots: Vec<Option<TexelRect>>,
     member_regions: Vec<SubstrateRegions>,
     plan: StagePlanScratch,
+    capture: CaptureScratch,
+    pub(super) foreground: surface_sources::ForegroundBatchScratch,
     transients: Vec<(FrameTextureDescriptor, Rc<OffscreenTarget>)>,
     layer_composites: Vec<(Vec<ResolvedComposite>, Vec<ResolvedComposite>)>,
     layer_resolved: Vec<Vec<Option<Resolved>>>,
@@ -1863,6 +1855,7 @@ impl StageSideScratch {
         self.region_slots.clear();
         self.averaged.clear();
         self.average_slots.clear();
+        self.capture.clear();
         self.slots.clear();
         self.member_regions.clear();
     }
@@ -2628,7 +2621,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let encoded = self.renderer.encode_pass(
             self.recorder,
             target,
-            (&segments, SegmentLayout::Stacked),
+            (segments.as_slice(), SegmentLayout::Stacked),
             load_op,
             label,
         );
@@ -3059,7 +3052,6 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         items: &[PendingBackdrop<'_>],
         plan: &mut StagePlanScratch,
     ) -> Result<(), String> {
-        let mut scratch = std::mem::take(&mut self.renderer.stage_side_scratch);
         plan.singles.clear();
         plan.singles.resize(items.len(), None);
         plan.outputs.clear();
@@ -3098,15 +3090,24 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                     texture,
                     "Backdrop Capture Atlas Pass",
                 )?;
-                let side = self.stage_side_regions(&mut scratch, texture, items, &view, scale)?;
-                stage_composites_into(
-                    texture,
-                    side.as_ref(),
-                    items,
-                    view.members,
-                    self.renderer.ablation.glass,
-                    &mut plan.outputs,
-                );
+                let mut scratch = std::mem::take(&mut self.renderer.stage_side_scratch);
+                let side_result =
+                    match self.stage_side_regions(&mut scratch, texture, items, &view, scale) {
+                        Ok(side) => {
+                            stage_composites_into(
+                                texture,
+                                side.as_ref(),
+                                items,
+                                view.members,
+                                self.renderer.ablation.glass,
+                                &mut plan.outputs,
+                            );
+                            Ok(())
+                        }
+                        Err(error) => Err(error),
+                    };
+                self.renderer.stage_side_scratch = scratch;
+                side_result?;
             }
             for (index, item) in items.iter().enumerate() {
                 if let Some(capture) = plan.singles[index].take() {
@@ -3117,7 +3118,6 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             Ok(())
         })();
         plan.singles.clear();
-        self.renderer.stage_side_scratch = scratch;
         result
     }
 
@@ -3437,96 +3437,41 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         texture: &Rc<OffscreenTarget>,
         label: &'static str,
     ) -> Result<(), String> {
-        let scale = pass.scale;
         ensure_sorted_by_key(&mut pass.pending, composite_z);
-        let fixups: SmallVec<[Cow<'_, [DrawOp]>; 32]> = regions
-            .iter()
-            .map(|region| pass.ops_below(region.z))
-            .collect();
+        let mut capture = std::mem::take(&mut self.renderer.stage_side_scratch.capture);
+        capture.clear();
         let target = PassTarget {
             view: &texture.view,
             width: texture.width,
             height: texture.height,
         };
-        let own_segments: SmallVec<[Option<PassSegment<'_>>; 32]> = regions
-            .iter()
-            .zip(&fixups)
-            .map(|(region, fixup)| {
-                let offset = region_offset(region);
-                let own_end = pass
-                    .pending
-                    .partition_point(|composite| composite.z_index < region.z);
-                let own = pass.window().cut(region.rect)?;
-                Some(PassSegment {
-                    scene: pass.layer,
-                    ops: fixup,
-                    composites: &pass.pending[..own_end],
-                    offset,
-                    scissor: Some((
-                        (own.x - offset[0]) as u32,
-                        (own.y - offset[1]) as u32,
-                        own.width as u32,
-                        own.height as u32,
-                    )),
-                    first_run_window: None,
-                    transform: SegmentTransform::IDENTITY,
-                    scale,
-                })
-            })
-            .collect();
-        let fixes_up = own_segments
-            .iter()
-            .flatten()
-            .any(|segment| segment_draws_anything(target, segment));
-        if let ([region], false) = (regions, fixes_up)
-            && self.copy_region(pass, region, texture)
-        {
-            return Ok(());
-        }
-        if fixes_up {
-            self.renderer.frame_stats.record_capture_fixup_pass();
-        }
-        let page_untouched = pass.page_untouched();
-        let bases: SmallVec<[SmallVec<[ResolvedComposite; 2]>; 32]> = regions
-            .iter()
-            .map(|region| {
-                pass.beneath
-                    .page
-                    .as_ref()
-                    .and_then(|base| base.under(region.rect))
-                    .into_iter()
-                    .chain(pass.page.blit(region.rect).filter(|_| !page_untouched))
-                    .collect()
-            })
-            .collect();
-        let mut segments: SmallVec<[PassSegment<'_>; 64]> = SmallVec::new();
-        for ((region, base), own) in regions.iter().zip(&bases).zip(own_segments) {
-            let (region_width, region_height) = region.rect.pixel_size();
-            segments.push(PassSegment {
-                scene: pass.layer.empty(),
-                ops: &[],
-                composites: base,
-                offset: region_offset(region),
-                scissor: Some((
-                    region.origin[0] as u32,
-                    region.origin[1] as u32,
-                    region_width,
-                    region_height,
-                )),
-                first_run_window: None,
-                transform: SegmentTransform::IDENTITY,
-                scale,
-            });
-            segments.extend(own);
-        }
-        self.renderer.encode_pass(
-            self.recorder,
-            target,
-            (&segments, SegmentLayout::Stacked),
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-            label,
-        )?;
-        Ok(())
+        let layer_index = pass.layer.layer();
+        let result = (|| -> Result<(), String> {
+            let fixes_up = capture.prepare(pass, regions, target, layer_index);
+            if let ([region], false) = (regions, fixes_up)
+                && self.copy_region(pass, region, texture)
+            {
+                return Ok(());
+            }
+            if fixes_up {
+                self.renderer.frame_stats.record_capture_fixup_pass();
+            }
+            capture.build_segments(pass, regions, layer_index);
+            let view = capture
+                .segments
+                .view(pass.layer, &pass.deferred, &pass.pending);
+            self.renderer.encode_pass(
+                self.recorder,
+                target,
+                (view, SegmentLayout::Stacked),
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                label,
+            )?;
+            Ok(())
+        })();
+        capture.clear();
+        self.renderer.stage_side_scratch.capture = capture;
+        result
     }
 
     /// Copies `region` of the layer's own page into its place in `texture`
@@ -4145,6 +4090,7 @@ fn filtered_ops_in_range<'a>(
     )
 }
 
+#[cfg(test)]
 fn pending_draw_ops<'a>(
     scene_ops: &'a [DrawOp],
     drawn_z: usize,

@@ -1,7 +1,7 @@
 // Shared surface-atlas batching for isolated foreground layers and the
 // in-place decision for children that may draw straight into their parent.
 
-use std::{borrow::Cow, rc::Rc};
+use std::{ops::Range, rc::Rc};
 
 use cranpose_render_common::raster_cache::LayerRasterCacheKey;
 use cranpose_ui_graphics::RenderEffect;
@@ -9,29 +9,32 @@ use cranpose_ui_graphics::RenderEffect;
 use super::{
     AtlasPlacement, BatchedEffect, Beneath, ChildFrame, CompositeSource, DeviceRect, FrameExecutor,
     LayerPass, Resolved, SourceDecision, SurfacePlan, SurfaceRender, batched_effect,
-    child_surface_bound, pack_sizes_into, square_width, z_ordered_ops,
+    child_surface_bound, pack_sizes_into, square_width, stage_plan::push_z_ordered_ops,
+    z_ordered_ops,
 };
 use crate::{
     collect::ChildLayer,
-    draw_pass::{PassSegment, PassTarget, ResolvedComposite, SegmentLayout, SourceContent},
+    draw_pass::{
+        PassSegment, PassTarget, ResolvedComposite, SegmentLayout, SourceContent,
+        pass_segment::{CompositesSpan, PassSegmentSpec},
+    },
     frame_graph::{FrameCommandRecorder, TextureRegionCopy, UploadMode, copy_compatible},
     geometry::SegmentTransform,
     layer_cache::Retained,
     offscreen::OffscreenTarget,
     pending_pipelines::RetainedPixels,
     render::admission_gate::AdmissionGate,
-    scene::DrawOp,
-    scenes::SceneView,
+    scenes::{LayerIndex, SceneView},
 };
 
-pub(super) struct SurfaceBatchMember<'a> {
+pub(super) struct SurfaceBatchMember {
     pub(super) index: usize,
     // The layer the child is a child of.
-    pub(super) layer: SceneView<'a>,
-    pub(super) child: &'a ChildLayer,
+    pub(super) layer: LayerIndex,
+    pub(super) child_index: usize,
     pub(super) plan: SurfacePlan,
     pub(super) retain: Option<LayerRasterCacheKey>,
-    pub(super) composites: Vec<ResolvedComposite>,
+    pub(super) composites: Range<usize>,
     pub(super) child_pixels: RetainedPixels,
 }
 
@@ -117,11 +120,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     // otherwise all share one atlas the kept ones are copied out of.
     pub(super) fn render_surface_batch(
         &mut self,
-        batch: &mut [SurfaceBatchMember<'_>],
+        root: SceneView<'_>,
+        batch: &mut [SurfaceBatchMember],
+        member_composites: &[ResolvedComposite],
         surfaces: &mut Vec<(usize, SurfaceRender)>,
     ) -> Result<(), String> {
         let kept = if self.renderer.copy_free == UploadMode::Mapped {
-            batch.sort_by_key(|member| member.retain.is_none());
+            batch.sort_unstable_by_key(|member| member.retain.is_none());
             batch.partition_point(|member| member.retain.is_some())
         } else {
             0
@@ -134,9 +139,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             match group {
                 [] => {}
                 [member] => {
-                    surfaces.push((member.index, self.render_member_alone(member)?));
+                    surfaces.push((
+                        member.index,
+                        self.render_member_alone(root, member, member_composites)?,
+                    ));
                 }
-                group => self.render_surface_atlas(group, retention, surfaces)?,
+                group => {
+                    self.render_surface_atlas(root, group, member_composites, retention, surfaces)?;
+                }
             }
         }
         Ok(())
@@ -144,12 +154,16 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     fn render_member_alone(
         &mut self,
-        member: &SurfaceBatchMember<'_>,
+        root: SceneView<'_>,
+        member: &SurfaceBatchMember,
+        member_composites: &[ResolvedComposite],
     ) -> Result<SurfaceRender, String> {
-        if member.composites.is_empty() {
+        let (layer, child) = root.child_of(member.layer, member.child_index);
+        let composites = &member_composites[member.composites.clone()];
+        if composites.is_empty() {
             let cleared = Beneath::over(wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
             return self.render_planned_surface(
-                (member.layer, member.child),
+                (layer, child),
                 &member.plan,
                 member.retain,
                 &cleared,
@@ -167,16 +181,16 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         self.renderer.frame_stats.record_isolated_layer_render(
             plan.width,
             plan.height,
-            member.child.node_id,
+            child.node_id,
             plan.surface_logical,
         );
         let mark = self.renderer.stand_in_mark();
-        let content = member.layer.content(member.child);
+        let content = layer.content(child);
         let ops = z_ordered_ops(content.draw_ops());
         let segment = PassSegment {
             scene: content,
             ops: &ops,
-            composites: &member.composites,
+            composites,
             offset: [plan.surface_rect.x, plan.surface_rect.y],
             scissor: None,
             first_run_window: None,
@@ -198,7 +212,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let pixels = self.retained_pixels_since(mark).with(&member.child_pixels);
         let retained = member.retain.filter(|key| {
             self.retain_source(
-                member.child.node_id,
+                child.node_id,
                 *key,
                 Retained::surface(Rc::clone(&texture), pixels.clone()),
                 None,
@@ -218,7 +232,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     fn render_surface_atlas(
         &mut self,
-        group: &[SurfaceBatchMember<'_>],
+        root: SceneView<'_>,
+        group: &[SurfaceBatchMember],
+        member_composites: &[ResolvedComposite],
         retention: AtlasRetention,
         surfaces: &mut Vec<(usize, SurfaceRender)>,
     ) -> Result<(), String> {
@@ -253,9 +269,15 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             std::mem::take(&mut self.renderer.pass_scratch.blur_batch.flat_per_atlas);
         self.acquire_effect_atlases_into(&pack.packer, limit, storage, &mut atlases);
         let result = (|| -> Result<(), String> {
-            self.encode_atlases(group, &pack.slots, &atlases, &mut atlas_pixels)?;
+            self.encode_atlases(
+                root,
+                (group, member_composites),
+                &pack.slots,
+                &atlases,
+                &mut atlas_pixels,
+            )?;
             for (member, placement) in group.iter().zip(pack.slots.iter().copied()) {
-                let child = member.child;
+                let (layer, child) = root.child_of(member.layer, member.child_index);
                 let surface = match placement {
                     Some(placement) => {
                         self.renderer.frame_stats.record_isolated_layer_render(
@@ -265,17 +287,17 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                             member.plan.surface_logical,
                         );
                         let pixels = if member.composites.is_empty() {
-                            atlas_pixels[placement.atlas].for_scene(member.layer.content(child))
+                            atlas_pixels[placement.atlas].for_scene(layer.content(child))
                         } else {
                             atlas_pixels[placement.atlas].with(&member.child_pixels)
                         };
                         self.retain_from_atlas(
-                            member,
+                            (root, member),
                             &atlases[placement.atlas],
                             (placement, retention, pixels),
                         )
                     }
-                    None => self.render_member_alone(member)?,
+                    None => self.render_member_alone(root, member, member_composites)?,
                 };
                 surfaces.push((member.index, surface));
             }
@@ -293,59 +315,78 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     // returning the pending pipelines recorded for each atlas pass.
     fn encode_atlases(
         &mut self,
-        group: &[SurfaceBatchMember<'_>],
+        root: SceneView<'_>,
+        (group, member_composites): (&[SurfaceBatchMember], &[ResolvedComposite]),
         placements: &[Option<AtlasPlacement>],
         atlases: &[Rc<OffscreenTarget>],
         per_atlas: &mut Vec<RetainedPixels>,
     ) -> Result<(), String> {
-        let ops: smallvec::SmallVec<[Cow<'_, [DrawOp]>; 32]> = group
-            .iter()
-            .map(|member| z_ordered_ops(member.layer.content(member.child).draw_ops()))
-            .collect();
+        let mut ops = std::mem::take(&mut self.renderer.stage_side_scratch.foreground.flat_ops);
+        let mut segments =
+            std::mem::take(&mut self.renderer.stage_side_scratch.foreground.flat_segments);
+        ops.clear();
+        segments.clear();
+        ops.extend(group.iter().map(|member| {
+            let (layer, child) = root.child_of(member.layer, member.child_index);
+            push_z_ordered_ops(layer.content(child).draw_ops(), &mut segments.ops)
+        }));
         per_atlas.clear();
-        let mut segments: smallvec::SmallVec<[PassSegment<'_>; 32]> = smallvec::SmallVec::new();
-        for (atlas_index, atlas) in atlases.iter().enumerate() {
-            let mark = self.renderer.stand_in_mark();
-            segments.clear();
-            segments.extend(group.iter().zip(placements).zip(&ops).filter_map(
-                |((member, placement), ops)| {
-                    let placement = placement.filter(|placement| placement.atlas == atlas_index)?;
-                    let plan = &member.plan;
-                    Some(PassSegment {
-                        scene: member.layer.content(member.child),
-                        ops,
-                        composites: &member.composites,
-                        offset: [
-                            plan.surface_rect.x - placement.x as f32,
-                            plan.surface_rect.y - placement.y as f32,
-                        ],
-                        scissor: Some((placement.x, placement.y, plan.width, plan.height)),
-                        first_run_window: None,
-                        transform: SegmentTransform::IDENTITY,
-                        scale: plan.surface_scale,
-                    })
-                },
-            ));
-            let target = PassTarget {
-                view: &atlas.view,
-                width: atlas.width,
-                height: atlas.height,
-            };
-            let viewport = self
-                .renderer
-                .surface_atlases
-                .pass_viewport((atlas.width, atlas.height));
-            let layout = SegmentLayout::SideBySide { viewport };
-            self.renderer.encode_pass(
-                self.recorder,
-                target,
-                (&segments, layout),
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                "Layer Surface Atlas Pass",
-            )?;
-            per_atlas.push(self.retained_pixels_since(mark));
-        }
-        Ok(())
+        let result = (|| -> Result<(), String> {
+            for (atlas_index, atlas) in atlases.iter().enumerate() {
+                let mark = self.renderer.stand_in_mark();
+                segments.specs.clear();
+                segments
+                    .specs
+                    .extend(group.iter().zip(placements).zip(&ops).filter_map(
+                        |((member, placement), &ops)| {
+                            let placement =
+                                placement.filter(|placement| placement.atlas == atlas_index)?;
+                            let (layer, child) = root.child_of(member.layer, member.child_index);
+                            let plan = &member.plan;
+                            Some(PassSegmentSpec {
+                                scene: Some(layer.content(child).layer()),
+                                ops,
+                                composites: CompositesSpan::Pending(
+                                    member.composites.start,
+                                    member.composites.end,
+                                ),
+                                offset: [
+                                    plan.surface_rect.x - placement.x as f32,
+                                    plan.surface_rect.y - placement.y as f32,
+                                ],
+                                scissor: Some((placement.x, placement.y, plan.width, plan.height)),
+                                first_run_window: None,
+                                transform: SegmentTransform::IDENTITY,
+                                scale: plan.surface_scale,
+                            })
+                        },
+                    ));
+                let target = PassTarget {
+                    view: &atlas.view,
+                    width: atlas.width,
+                    height: atlas.height,
+                };
+                let viewport = self
+                    .renderer
+                    .surface_atlases
+                    .pass_viewport((atlas.width, atlas.height));
+                let layout = SegmentLayout::SideBySide { viewport };
+                self.renderer.encode_pass(
+                    self.recorder,
+                    target,
+                    (segments.view(root, &[], member_composites), layout),
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    "Layer Surface Atlas Pass",
+                )?;
+                per_atlas.push(self.retained_pixels_since(mark));
+            }
+            Ok(())
+        })();
+        segments.clear();
+        ops.clear();
+        self.renderer.stage_side_scratch.foreground.flat_segments = segments;
+        self.renderer.stage_side_scratch.foreground.flat_ops = ops;
+        result
     }
 
     // The member's surface in `atlas`, kept by the cache when it admits it: in
@@ -353,12 +394,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     // texture of its own.
     fn retain_from_atlas(
         &mut self,
-        member: &SurfaceBatchMember<'_>,
+        (root, member): (SceneView<'_>, &SurfaceBatchMember),
         atlas: &Rc<OffscreenTarget>,
         (placement, retention, pixels): (AtlasPlacement, AtlasRetention, RetainedPixels),
     ) -> SurfaceRender {
         let plan = &member.plan;
-        let child = member.child;
+        let (_, child) = root.child_of(member.layer, member.child_index);
         let region = DeviceRect {
             x: placement.x as f32,
             y: placement.y as f32,
@@ -401,7 +442,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     fn copy_out_of_atlas(
         &mut self,
         child: &ChildLayer,
-        member: &SurfaceBatchMember<'_>,
+        member: &SurfaceBatchMember,
         atlas: &Rc<OffscreenTarget>,
         placement: AtlasPlacement,
         key: LayerRasterCacheKey,

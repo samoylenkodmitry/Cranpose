@@ -82,6 +82,10 @@
 # The shadows-present rows come from three runs of that row at the head of
 # #2944, the shadows' owners and their spare surfaces, on main 9693488f3.
 # Their spreads follow the GPU's completion of earlier frames.
+# The five 64-member (8x8) rows come from three runs on samarch-1 on main
+# b8020a3c8 with foreground and backdrop batch scratch kept across frames.
+# The backdrop-miss-present copied budget comes from one run of the same build
+# with its spread kept. Their spreads follow earlier frames finishing on the GPU.
 # row             metric                    budget     spread   (3 runs)
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
@@ -158,13 +162,38 @@ backdrop-hit-present realloc_bytes         38307          1
 backdrop-miss-present malloc              210.17      30.83
 backdrop-miss-present realloc              70.52       1.18
 backdrop-miss-present live                  9.57      15.63
-backdrop-miss-present copied              495858         96
+backdrop-miss-present copied              437554         96
 backdrop-miss-present realloc_bytes        65786         13
 shadows-present  malloc                    1624.90      15.32
 shadows-present  realloc                     86.42       0.95
 shadows-present  live                        70.22      63.38
 shadows-present  copied                    1602563         22
 shadows-present  realloc_bytes               91688          0
+blurs-64-present malloc                     150.45       8.50
+blurs-64-present realloc                     59.02       0.22
+blurs-64-present live                        19.67      10.02
+blurs-64-present copied                     741246        118
+blurs-64-present realloc_bytes               56369          0
+blur-shader-64-present malloc               380.77       9.88
+blur-shader-64-present realloc               72.93       0.35
+blur-shader-64-present live                  35.52      10.48
+blur-shader-64-present copied              1053852        168
+blur-shader-64-present realloc_bytes        101569          0
+backdrop-hit-64-present malloc              108.32      21.60
+backdrop-hit-64-present realloc              39.17       0.70
+backdrop-hit-64-present live                 30.20      27.93
+backdrop-hit-64-present copied              371889          2
+backdrop-hit-64-present realloc_bytes        83702          0
+backdrop-miss-64-present malloc             190.90      12.10
+backdrop-miss-64-present realloc             88.43       0.78
+backdrop-miss-64-present live                18.95      36.88
+backdrop-miss-64-present copied             966228         80
+backdrop-miss-64-present realloc_bytes      136695          0
+shadows-64-present malloc                  6486.07       0.07
+shadows-64-present realloc                  141.17       0.00
+shadows-64-present live                      41.12      41.12
+shadows-64-present copied                  5117925         40
+shadows-64-present realloc_bytes            268538          0
 grid             malloc                       4.05       0.00
 grid             realloc                      0.30       0.00
 grid             live                         0.00       0.00
