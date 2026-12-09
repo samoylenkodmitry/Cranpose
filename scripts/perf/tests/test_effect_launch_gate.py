@@ -88,7 +88,7 @@ entry = {{
     "platform": args["platform"],
     "start": args["start"],
     "adapter": "FakeGPU (IntegratedGpu)",
-    "backend": "Metal" if sys.platform == "darwin" else "Vulkan",
+    "backend": os.environ.get("FAKE_BACKEND", "Metal" if sys.platform == "darwin" else "Vulkan"),
     "width": 800,
     "height": 880,
     "density": 2.0,
@@ -629,6 +629,130 @@ class EffectLaunchGateCliTests(unittest.TestCase):
             )
             self.assertEqual(followup.returncode, 0, followup.stdout + followup.stderr)
 
+    @unittest.skipUnless(sys.platform == "darwin", "SIGKILL staged-bundle recovery runs on macOS")
+    def test_sigkill_interrupt_recovers_staged_copy_cache_and_orphan_child_on_next_run(self) -> None:
+        cache_root = Path(
+            subprocess.check_output(["getconf", "DARWIN_USER_CACHE_DIR"], text=True).strip()
+        )
+        records_dir = cache_root / "dev.cranpose.effect-launch.runs"
+        shared_metal = cache_root / "com.apple.metal"
+        shared_before = shared_metal.stat().st_ino if shared_metal.exists() else None
+        orphan_pid: int | None = None
+        staged_dir: Path | None = None
+        bundle_id: str | None = None
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                bench = write_fake_bench(root / "effect-layers-launch")
+                ready = root / "ready.json"
+                env = isolated_lock_env(root)
+                env["FAKE_READY_FILE"] = str(ready)
+                env["FAKE_SLEEP_SECS"] = "30"
+                env["FAKE_DARWIN_CACHE_DIR"] = str(cache_root)
+                cmd = [
+                    sys.executable,
+                    str(GATE_SCRIPT),
+                    "run-native",
+                    "--platform",
+                    "macos-metal",
+                    "--metal-cache",
+                    "cold",
+                    "--binary",
+                    str(bench),
+                    "--span-secs",
+                    "1",
+                    "--no-compare",
+                ]
+                proc = subprocess.Popen(
+                    cmd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+                )
+                deadline = time.monotonic() + 10.0
+                while not ready.is_file():
+                    self.assertIsNone(proc.poll(), "gate exited before fake bench became ready")
+                    self.assertLess(time.monotonic(), deadline, "timed out waiting for fake bench")
+                    time.sleep(0.02)
+                info = json.loads(ready.read_text(encoding="utf-8"))
+                orphan_pid = int(info["pid"])
+                bundle_id = str(info["bundle_id"])
+                staged_exe = Path(info["exe"])
+                # <staged_dir>/<bundle_id>.app/Contents/MacOS/<name>
+                staged_dir = staged_exe.parents[3]
+                record_path = records_dir / f"{bundle_id}.json"
+
+                # Wait until the gate has persisted child_pid in the run record before SIGKILL.
+                rec_deadline = time.monotonic() + 5.0
+                while time.monotonic() < rec_deadline:
+                    if record_path.is_file():
+                        rec = json.loads(record_path.read_text(encoding="utf-8"))
+                        if rec.get("child_pid") == orphan_pid:
+                            break
+                    time.sleep(0.02)
+                self.assertTrue(record_path.is_file(), "run record missing before SIGKILL")
+                self.assertEqual(
+                    json.loads(record_path.read_text(encoding="utf-8")).get("child_pid"),
+                    orphan_pid,
+                )
+
+                os.kill(proc.pid, signal.SIGKILL)
+                proc.communicate(timeout=15)
+                self.assertEqual(proc.returncode, -signal.SIGKILL)
+
+                # SIGKILL skips finally: staged copy, bundle cache, record, and child remain.
+                self.assertTrue(staged_dir.is_dir(), "expected staged dir left behind after SIGKILL")
+                self.assertTrue(
+                    (cache_root / bundle_id).is_dir(),
+                    "expected bundle cache left behind after SIGKILL",
+                )
+                self.assertTrue(record_path.is_file(), "expected run record left behind after SIGKILL")
+                os.kill(orphan_pid, 0)
+
+                # Next run takes the exclusive lock and recovers every abandoned resource.
+                quick_env = isolated_lock_env(root)
+                quick_env["FAKE_DARWIN_CACHE_DIR"] = str(cache_root)
+                recovery = run_gate(
+                    "run-native",
+                    "--platform",
+                    "macos-metal",
+                    "--metal-cache",
+                    "cold",
+                    "--binary",
+                    str(bench),
+                    "--span-secs",
+                    "1",
+                    "--no-compare",
+                    env=quick_env,
+                )
+                self.assertEqual(recovery.returncode, 0, recovery.stdout + recovery.stderr)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(orphan_pid, 0)
+                orphan_pid = None
+                self.assertFalse(staged_dir.exists(), "staged dir survived recovery run")
+                staged_dir = None
+                self.assertFalse(
+                    (cache_root / bundle_id).exists(), "bundle cache survived recovery run"
+                )
+                self.assertFalse(record_path.exists(), "run record survived recovery run")
+                bundle_id = None
+                self.assertEqual(
+                    shared_metal.stat().st_ino if shared_metal.exists() else None,
+                    shared_before,
+                )
+        finally:
+            if orphan_pid is not None:
+                try:
+                    os.kill(orphan_pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            if staged_dir is not None and staged_dir.exists():
+                shutil.rmtree(staged_dir, ignore_errors=True)
+            if bundle_id is not None:
+                target = cache_root / bundle_id
+                if target.exists():
+                    shutil.rmtree(target, ignore_errors=True)
+                rec = records_dir / f"{bundle_id}.json"
+                if rec.exists():
+                    rec.unlink()
+
     @unittest.skipUnless(sys.platform == "darwin", "Darwin driver graphics accounting runs on macOS")
     def test_darwin_driver_graphics_accounting_removes_purge_swing_and_catches_leaks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -694,6 +818,34 @@ out.write_text(json.dumps({{"processes": [{{"pid": pid, "footprint": total, "cat
             self.assertEqual(unpurged["driver_unowned_graphics_bytes"], 146_000_000)
             self.assertEqual(cpu_leak["resting_footprint_bytes"], 49_000_000)
             self.assertEqual(gpu_leak["resting_footprint_bytes"], 49_000_000)
+
+            for label, extra_env in (
+                ("zero_gpu", {"FAKE_GPU_REST_BYTES": "0"}),
+                ("non_metal", {"FAKE_GPU_REST_BYTES": "14000000", "FAKE_BACKEND": "Gl"}),
+            ):
+                bad_env = isolated_lock_env(root)
+                bad_env["PATH"] = f"{bin_dir}:{bad_env['PATH']}"
+                bad_env["FAKE_EXTERNAL_FP"] = "1"
+                bad_env["FAKE_FOOTPRINT_SPEC"] = json.dumps(
+                    {"cpu": 25_000_000, "unmapped": 13_000_000, "ioaccel": 5_000_000}
+                )
+                bad_env.update(extra_env)
+                bad = run_gate(
+                    "run-native",
+                    "--platform",
+                    "macos-metal",
+                    "--metal-cache",
+                    "cold",
+                    "--binary",
+                    str(bench),
+                    "--output",
+                    str(root / label),
+                    "--span-secs",
+                    "1",
+                    "--no-compare",
+                    env=bad_env,
+                )
+                self.assertEqual(bad.returncode, 2, f"{label}: {bad.stdout}\n{bad.stderr}")
 
     def test_compare_rejects_missing_and_extra_rows(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

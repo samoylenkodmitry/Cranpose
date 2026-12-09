@@ -41,6 +41,7 @@ ignores:
   - crates/cranpose-render/wgpu/src/worker_pool.rs
   - crates/cranpose-storekit/src/apple.rs
   - crates/cranpose-storekit/src/tests/apple_tests.rs
+  - apps/effect-layers-bench/src/metal_device_memory.rs
   - apps/xr-demo/src/pattern_writer.rs
   - crates/cranpose-services/src/external_surface.rs
   - crates/cranpose-services/src/video_decoder/d3d11_frame.rs

@@ -13,7 +13,7 @@ Budget format: span_secs <N>, then PLATFORM START METRIC BUDGET SPREAD
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 import ctypes
 import json
@@ -76,6 +76,11 @@ METAL_CACHE_MODES = ("auto", "cold", "warm")
 DARWIN_BUNDLE_ID_PREFIX = "dev.cranpose.effect-launch."
 DARWIN_BUNDLE_ID_RE = re.compile(
     r"^dev\.cranpose\.effect-launch\.(cold|warm)\.(\d+)\.[0-9a-f]{10}$"
+)
+DARWIN_RUN_RECORDS_DIRNAME = "dev.cranpose.effect-launch.runs"
+DARWIN_RUN_RECORD_VERSION = 1
+DARWIN_RUN_RECORD_TMP_RE = re.compile(
+    r"^dev\.cranpose\.effect-launch\.(cold|warm)\.(\d+)\.[0-9a-f]{10}\.json\.tmp\.(\d+)$"
 )
 # AGXMetal lazily flips driver-internal slabs in these two categories between
 # dirty and reclaimable long after GPU work stops, swinging raw phys_footprint
@@ -466,8 +471,11 @@ def read_darwin_footprint_excl_driver_gfx(
     pid: int, gpu_resting_bytes: int
 ) -> tuple[int, int, str, int, int]:
     """Return resting footprint excluding unowned AGXMetal driver graphics slabs."""
-    if gpu_resting_bytes < 0:
-        raise RuntimeError(f"gpu_resting_bytes must be >= 0 (got {gpu_resting_bytes})")
+    if gpu_resting_bytes <= 0:
+        raise RuntimeError(
+            f"gpu_resting_bytes must be > 0 from the renderer's active Metal device "
+            f"(got {gpu_resting_bytes})"
+        )
     with tempfile.TemporaryDirectory(prefix="cranpose-effect-fp-") as tmp:
         out_path = Path(tmp) / "footprint.json"
         done = subprocess.run(
@@ -485,7 +493,9 @@ def read_darwin_footprint_excl_driver_gfx(
     processes = data.get("processes")
     if not isinstance(processes, list) or not processes:
         raise RuntimeError(f"footprint(pid={pid}) returned no processes")
-    proc_info = next((p for p in processes if p.get("pid") == pid), processes[0])
+    proc_info = next((p for p in processes if p.get("pid") == pid), None)
+    if proc_info is None:
+        raise RuntimeError(f"footprint(pid={pid}) omitted target process from JSON output")
     fp_total = int(proc_info["footprint"])
     categories = proc_info.get("categories")
     if not isinstance(categories, dict):
@@ -713,6 +723,7 @@ def run_held_process(
     needs_external_fp: bool,
     *,
     exclude_darwin_driver_gfx: bool = False,
+    on_spawn: Callable[[int | None], None] | None = None,
 ) -> dict:
     proc = subprocess.Popen(
         cmd,
@@ -737,6 +748,8 @@ def run_held_process(
     reader = threading.Thread(target=pump_stdout, daemon=True)
     reader.start()
     try:
+        if on_spawn is not None:
+            on_spawn(proc.pid)
         assert proc.stdin is not None
         deadline = time.monotonic() + timeout_s
         while True:
@@ -772,7 +785,12 @@ def run_held_process(
         ):
             target_pid = int(entry.get("pid") or proc.pid)
             if exclude_darwin_driver_gfx and sys.platform == "darwin":
-                gpu_rest = require_int(entry, "gpu_resting_bytes", "launch", minimum=0)
+                if entry.get("backend") != "Metal":
+                    raise RuntimeError(
+                        f"native macOS driver graphics accounting requires Metal backend "
+                        f"(got {entry.get('backend')!r})"
+                    )
+                gpu_rest = require_int(entry, "gpu_resting_bytes", "launch", minimum=1)
                 resting, peak, source, raw_rest, unowned_gfx = (
                     read_darwin_footprint_excl_driver_gfx(target_pid, gpu_rest)
                 )
@@ -798,6 +816,9 @@ def run_held_process(
             proc.kill()
             proc.wait(timeout=10)
         raise
+    finally:
+        if on_spawn is not None:
+            on_spawn(None)
     for line in stderr_text.splitlines():
         if line.startswith("pixel_verify distinct_sample_colors="):
             entry["distinct_sample_colors"] = int(line.split("=", 1)[1].strip())
@@ -888,13 +909,122 @@ def pid_is_dead(pid: int) -> bool:
     return False
 
 
-def remove_darwin_bundle_cache(cache_root: Path, bundle_id: str) -> None:
+def remove_darwin_bundle_cache(cache_root: Path, bundle_id: str) -> bool:
     if not DARWIN_BUNDLE_ID_RE.match(bundle_id):
         raise RuntimeError(f"refusing to delete non-gate cache entry: {bundle_id!r}")
+    all_gone = True
     for parent in (cache_root, Path.home() / "Library" / "Caches"):
         target = parent / bundle_id
         if target.exists():
             shutil.rmtree(target, ignore_errors=True)
+        if target.exists():
+            all_gone = False
+    return all_gone
+
+
+def darwin_run_records_dir(cache_root: Path) -> Path:
+    return cache_root / DARWIN_RUN_RECORDS_DIRNAME
+
+
+def write_darwin_run_record(
+    records_dir: Path, bundle_id: str, staged_dir: Path, child_pid: int | None
+) -> None:
+    if not DARWIN_BUNDLE_ID_RE.match(bundle_id):
+        raise RuntimeError(f"refusing to write non-gate run record: {bundle_id!r}")
+    records_dir.mkdir(parents=True, exist_ok=True)
+    record_path = records_dir / f"{bundle_id}.json"
+    tmp_path = records_dir / f"{bundle_id}.json.tmp.{os.getpid()}"
+    payload = {
+        "version": DARWIN_RUN_RECORD_VERSION,
+        "gate_pid": os.getpid(),
+        "bundle_id": bundle_id,
+        "staged_dir": str(staged_dir),
+        "child_pid": child_pid,
+    }
+    tmp_path.write_text(json.dumps(payload), encoding="utf-8")
+    os.replace(tmp_path, record_path)
+
+
+def remove_darwin_run_record(records_dir: Path, bundle_id: str) -> None:
+    if not DARWIN_BUNDLE_ID_RE.match(bundle_id):
+        raise RuntimeError(f"refusing to delete non-gate run record: {bundle_id!r}")
+    for candidate in (
+        records_dir / f"{bundle_id}.json",
+        records_dir / f"{bundle_id}.json.tmp.{os.getpid()}",
+    ):
+        try:
+            candidate.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def darwin_allowed_temp_roots() -> set[Path]:
+    roots = set()
+    for raw in (tempfile.gettempdir(), "/tmp"):
+        try:
+            roots.add(Path(raw).resolve())
+        except OSError:
+            pass
+    done = subprocess.run(
+        ["getconf", "DARWIN_USER_TEMP_DIR"],
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=5,
+    )
+    user_tmp = done.stdout.strip() if done.returncode == 0 else ""
+    if user_tmp:
+        try:
+            roots.add(Path(user_tmp).resolve())
+        except OSError:
+            pass
+    return roots
+
+
+def is_safe_darwin_staged_dir(staged_dir: Path, mode: str) -> bool:
+    if not staged_dir.is_absolute() or staged_dir.is_symlink():
+        return False
+    if not staged_dir.name.startswith(f"cranpose-effect-{mode}-"):
+        return False
+    try:
+        parent_resolved = staged_dir.parent.resolve()
+    except OSError:
+        return False
+    return parent_resolved in darwin_allowed_temp_roots()
+
+
+def terminate_abandoned_darwin_child(child_pid: int, staged_dir: Path, bundle_id: str) -> bool:
+    if child_pid <= 0 or pid_is_dead(child_pid):
+        return True
+    done = subprocess.run(
+        ["ps", "-o", "args=", "-p", str(child_pid)],
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=5,
+    )
+    if done.returncode != 0:
+        return pid_is_dead(child_pid)
+    cmdline = done.stdout.strip()
+    prefixes = {f"{staged_dir}/{bundle_id}.app/Contents/MacOS/"}
+    try:
+        prefixes.add(f"{staged_dir.resolve()}/{bundle_id}.app/Contents/MacOS/")
+    except OSError:
+        pass
+    if not any(prefix in cmdline for prefix in prefixes):
+        return True
+    try:
+        os.kill(child_pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        if pid_is_dead(child_pid):
+            return True
+        time.sleep(0.05)
+    return pid_is_dead(child_pid)
 
 
 def sweep_stale_darwin_bundle_caches(cache_root: Path) -> None:
@@ -912,16 +1042,84 @@ def sweep_stale_darwin_bundle_caches(cache_root: Path) -> None:
                 shutil.rmtree(entry, ignore_errors=True)
 
 
+def recover_abandoned_darwin_runs(cache_root: Path) -> None:
+    """Recover staged `.app` dirs, cache entries, and children left by killed gate runs."""
+    records_dir = darwin_run_records_dir(cache_root)
+    if records_dir.is_dir():
+        try:
+            entries = list(records_dir.iterdir())
+        except OSError:
+            entries = []
+        for entry in entries:
+            tmp_match = DARWIN_RUN_RECORD_TMP_RE.match(entry.name)
+            if tmp_match is not None:
+                if pid_is_dead(int(tmp_match.group(3))):
+                    try:
+                        entry.unlink()
+                    except OSError:
+                        pass
+                continue
+            if not entry.name.endswith(".json"):
+                continue
+            stem = entry.name[:-5]
+            stem_match = DARWIN_BUNDLE_ID_RE.match(stem)
+            if stem_match is None:
+                continue
+            mode, stem_pid = stem_match.group(1), int(stem_match.group(2))
+            if not pid_is_dead(stem_pid):
+                continue
+            try:
+                record = json.loads(entry.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                if remove_darwin_bundle_cache(cache_root, stem):
+                    try:
+                        entry.unlink()
+                    except OSError:
+                        pass
+                continue
+            if not isinstance(record, dict):
+                continue
+            bundle_id = record.get("bundle_id")
+            gate_pid = record.get("gate_pid")
+            staged_raw = record.get("staged_dir")
+            child_pid = record.get("child_pid")
+            if bundle_id != stem or gate_pid != stem_pid or not isinstance(staged_raw, str):
+                continue
+            staged_dir = Path(staged_raw)
+            child_done = True
+            if isinstance(child_pid, int) and not isinstance(child_pid, bool):
+                child_done = terminate_abandoned_darwin_child(child_pid, staged_dir, bundle_id)
+            cache_gone = remove_darwin_bundle_cache(cache_root, bundle_id)
+            staged_gone = True
+            if is_safe_darwin_staged_dir(staged_dir, mode) and staged_dir.exists():
+                shutil.rmtree(staged_dir, ignore_errors=True)
+                staged_gone = not staged_dir.exists()
+            if child_done and cache_gone and staged_gone:
+                try:
+                    entry.unlink()
+                except FileNotFoundError:
+                    pass
+    sweep_stale_darwin_bundle_caches(cache_root)
+
+
 @contextmanager
-def staged_darwin_bundle(binary: Path, mode: str) -> Iterator[Path]:
+def staged_darwin_bundle(
+    binary: Path, mode: str
+) -> Iterator[tuple[Path, Callable[[int | None], None]]]:
     """Stage `binary` inside a disposable `.app` bundle with its own Metal cache domain."""
     if mode not in ("cold", "warm"):
         raise RuntimeError(f"unexpected Metal cache mode: {mode!r}")
     cache_root = darwin_user_cache_dir()
-    sweep_stale_darwin_bundle_caches(cache_root)
+    records_dir = darwin_run_records_dir(cache_root)
+    recover_abandoned_darwin_runs(cache_root)
     bundle_id = f"{DARWIN_BUNDLE_ID_PREFIX}{mode}.{os.getpid()}.{uuid.uuid4().hex[:10]}"
     exec_name = binary.name
     tmp_dir = Path(tempfile.mkdtemp(prefix=f"cranpose-effect-{mode}-"))
+    write_darwin_run_record(records_dir, bundle_id, tmp_dir, None)
+
+    def set_child_pid(child_pid: int | None) -> None:
+        write_darwin_run_record(records_dir, bundle_id, tmp_dir, child_pid)
+
     try:
         app_dir = tmp_dir / f"{bundle_id}.app"
         macos_dir = app_dir / "Contents" / "MacOS"
@@ -940,10 +1138,12 @@ def staged_darwin_bundle(binary: Path, mode: str) -> Iterator[Path]:
         (app_dir / "Contents" / "Info.plist").write_text(plist, encoding="utf-8")
         staged_exe = macos_dir / exec_name
         shutil.copy2(binary, staged_exe)
-        yield staged_exe
+        yield staged_exe, set_child_pid
     finally:
-        remove_darwin_bundle_cache(cache_root, bundle_id)
+        cache_gone = remove_darwin_bundle_cache(cache_root, bundle_id)
         shutil.rmtree(tmp_dir, ignore_errors=True)
+        if cache_gone and not tmp_dir.exists():
+            remove_darwin_run_record(records_dir, bundle_id)
 
 
 @contextmanager
@@ -973,7 +1173,11 @@ def acquire_host_lock():
     return host_flock.exclusive_lock()
 
 
-def warmup_darwin_metal_cache(args: argparse.Namespace, binary: Path) -> None:
+def warmup_darwin_metal_cache(
+    args: argparse.Namespace,
+    binary: Path,
+    on_spawn: Callable[[int | None], None] | None = None,
+) -> None:
     """Run one unmeasured 1 s launch to populate the staged bundle's Metal cache."""
     with tempfile.TemporaryDirectory(prefix="cranpose-effect-warmup-") as tmp:
         cache_file = Path(tmp) / "warmup-pipelines.cache"
@@ -988,7 +1192,7 @@ def warmup_darwin_metal_cache(args: argparse.Namespace, binary: Path) -> None:
             "--span-secs=1",
             "--hold-for-stdin",
         ]
-        run_held_process(cmd, args.timeout, needs_external_fp=False)
+        run_held_process(cmd, args.timeout, needs_external_fp=False, on_spawn=on_spawn)
 
 
 def run_native_repeats(
@@ -998,17 +1202,27 @@ def run_native_repeats(
     if metal_mode == "cold":
         reports: list[dict] = []
         for _ in range(count):
-            with staged_darwin_bundle(binary, "cold") as staged_exe:
-                reports.append(run_pair_native(args, binary_override=staged_exe))
+            with staged_darwin_bundle(binary, "cold") as (staged_exe, set_child_pid):
+                reports.append(
+                    run_pair_native(args, binary_override=staged_exe, on_spawn=set_child_pid)
+                )
         return reports
     if metal_mode == "warm":
-        with staged_darwin_bundle(binary, "warm") as staged_exe:
-            warmup_darwin_metal_cache(args, staged_exe)
-            return [run_pair_native(args, binary_override=staged_exe) for _ in range(count)]
+        with staged_darwin_bundle(binary, "warm") as (staged_exe, set_child_pid):
+            warmup_darwin_metal_cache(args, staged_exe, on_spawn=set_child_pid)
+            return [
+                run_pair_native(args, binary_override=staged_exe, on_spawn=set_child_pid)
+                for _ in range(count)
+            ]
     return [run_pair_native(args, binary_override=binary) for _ in range(count)]
 
 
-def run_pair_native(args: argparse.Namespace, *, binary_override: Path | None = None) -> dict:
+def run_pair_native(
+    args: argparse.Namespace,
+    *,
+    binary_override: Path | None = None,
+    on_spawn: Callable[[int | None], None] | None = None,
+) -> dict:
     binary = binary_override if binary_override is not None else Path(args.binary).resolve(strict=True)
     extra_args = [
         f"--layers={args.layers}",
@@ -1080,7 +1294,11 @@ def run_pair_native(args: argparse.Namespace, *, binary_override: Path | None = 
                 cmd.append("--hold-for-stdin")
             exclude_gfx = sys.platform == "darwin" and not args.sim_device
             starts_out[start] = run_held_process(
-                cmd, args.timeout, needs_external, exclude_darwin_driver_gfx=exclude_gfx
+                cmd,
+                args.timeout,
+                needs_external,
+                exclude_darwin_driver_gfx=exclude_gfx,
+                on_spawn=on_spawn,
             )
         return {"platform": args.platform, "starts": starts_out}
 
@@ -1266,6 +1484,8 @@ def cmd_run_native(args: argparse.Namespace) -> int:
         output.mkdir(parents=True, exist_ok=True)
     count = max(1, args.repeats)
     with translate_sigterm_to_exit(), acquire_host_lock():
+        if sys.platform == "darwin":
+            recover_abandoned_darwin_runs(darwin_user_cache_dir())
         if args.watchos_sim:
             reports = run_apple_sim_repeats(args, count, WATCHOS_SIM_SPEC)
         elif args.ios_sim:
