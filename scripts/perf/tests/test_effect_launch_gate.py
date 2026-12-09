@@ -1205,6 +1205,7 @@ raise SystemExit(gate.main())
         root: Path,
         suffix: str,
         plist_exec: str | None,
+        exe_name: str = "effect-layers-launch",
     ) -> tuple[Path, Path, Path, Path, subprocess.Popen[bytes]]:
         cache_root = Path(
             subprocess.check_output(["getconf", "DARWIN_USER_CACHE_DIR"], text=True).strip()
@@ -1229,7 +1230,7 @@ raise SystemExit(gate.main())
                 "</dict></plist>\n",
                 encoding="utf-8",
             )
-        staged_exe = macos_dir / "effect-layers-launch"
+        staged_exe = macos_dir / exe_name
         shutil.copy2(macho, staged_exe)
         ready = root / f"orphan_ready_{suffix}.json"
         orphan = subprocess.Popen(
@@ -1506,7 +1507,9 @@ raise SystemExit(gate.main())
             record_path.unlink()
 
     @unittest.skipUnless(sys.platform == "darwin", "Darwin bundle recovery runs on macOS")
-    def test_sigkill_recovery_matches_truncated_parenthesized_ps_ucomm(self) -> None:
+    def test_sigkill_recovery_recovers_space_at_byte_16_without_child_pid(self) -> None:
+        exe_name = "effect-layers-a launch"
+        self.assertEqual(exe_name[15], " ")
         cache_dir: Path | None = None
         staged_dir: Path | None = None
         record_path: Path | None = None
@@ -1518,7 +1521,7 @@ raise SystemExit(gate.main())
                 recovery_bench = write_fake_bench(root / "effect-layers-launch-ok")
                 cache_root, staged_dir, record_path, _, orphan = (
                     self._launch_manual_darwin_staged_orphan(
-                        root, "d1d2d3d4d5", plist_exec="effect-layers-launch"
+                        root, "d1d2d3d4d5", plist_exec=exe_name, exe_name=exe_name
                     )
                 )
                 cache_dir = cache_root / record_path.stem
@@ -1529,43 +1532,17 @@ raise SystemExit(gate.main())
                     [sys.executable, "-c", "import time; time.sleep(30)"],
                     text=True,
                 )
-                ps_log = root / "ps_args.txt"
-                fake_bin = root / "bin"
-                fake_bin.mkdir()
-                fake_ps = fake_bin / "ps"
-                fake_ps.write_text(
-                    f"#!{sys.executable}\n"
-                    "import pathlib, subprocess, sys\n"
-                    f"pathlib.Path({str(ps_log)!r}).write_text(' '.join(sys.argv[1:]), encoding='utf-8')\n"
-                    "res = subprocess.run(['/bin/ps', *sys.argv[1:]], text=True, capture_output=True, check=False)\n"
-                    f"targets = {{{orphan.pid}, {decoy.pid}}}\n"
-                    "for line in res.stdout.splitlines():\n"
-                    "    parts = line.lstrip().split(None, 2)\n"
-                    "    if len(parts) >= 2 and parts[0].isdigit() and int(parts[0]) in targets:\n"
-                    "        print(f'{parts[0]} {parts[1]} (effect-layers-la)')\n"
-                    "    else:\n"
-                    "        print(line)\n"
-                    "sys.stderr.write(res.stderr)\n"
-                    "sys.exit(res.returncode)\n",
-                    encoding="utf-8",
-                )
-                fake_ps.chmod(0o755)
-                env = {
-                    **isolated_lock_env(root),
-                    "FAKE_DARWIN_CACHE_DIR": str(cache_root),
-                    "PATH": f"{fake_bin}:{os.environ['PATH']}",
-                }
+                env = {**isolated_lock_env(root), "FAKE_DARWIN_CACHE_DIR": str(cache_root)}
                 recovery = run_gate(*self._darwin_cold_args(recovery_bench), env=env)
                 self.assertEqual(recovery.returncode, 0, recovery.stdout + recovery.stderr)
                 orphan.wait(timeout=5)
                 self.assertEqual(orphan.returncode, -signal.SIGKILL)
                 orphan = None
-                self.assertIsNone(decoy.poll(), "unrelated process sharing wrapped ucomm was killed")
+                self.assertIsNone(decoy.poll(), "unrelated process was killed during user scan")
                 os.kill(decoy.pid, 0)
-                self.assertIn("ucomm=", ps_log.read_text(encoding="utf-8"))
-                self.assertFalse(staged_dir.exists(), "staged dir survived wrapped-ucomm recovery")
-                self.assertFalse(cache_dir.exists(), "bundle cache survived wrapped-ucomm recovery")
-                self.assertFalse(record_path.exists(), "run record survived wrapped-ucomm recovery")
+                self.assertFalse(staged_dir.exists(), "staged dir survived byte-16-space recovery")
+                self.assertFalse(cache_dir.exists(), "bundle cache survived byte-16-space recovery")
+                self.assertFalse(record_path.exists(), "run record survived byte-16-space recovery")
         finally:
             if decoy is not None:
                 if decoy.poll() is None:
