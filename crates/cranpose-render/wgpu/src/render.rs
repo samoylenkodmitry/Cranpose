@@ -693,7 +693,10 @@ impl GpuRenderer {
             warm_up::warm_trig_if_recorded(&fill, &first_screen, &pipeline_compiler);
             run_store.attach_trig_fill(fill);
         }
-        #[cfg_attr(target_arch = "wasm32", expect(unused_mut, reason = "a web launch has no driver cache"))]
+        #[cfg_attr(
+            target_arch = "wasm32",
+            expect(unused_mut, reason = "a web launch has no driver cache")
+        )]
         let mut shape_pipelines = ShapePipelines::new(
             ShapePipelineFactory {
                 device: Arc::clone(&device),
