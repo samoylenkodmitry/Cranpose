@@ -229,6 +229,8 @@ impl SharedShader {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if !constants.is_empty()
+            // Custom `wgpu` backends match offline-compiled blobs by verbatim WGSL source.
+            && self.backend != wgpu::Backend::Noop
             && !cranpose_core::DIAGNOSTICS.no_shader_fold.equals("1")
             && let Some((vertex, fragment)) = self
                 .folded(naga::ShaderStage::Vertex, vertex, constants)
