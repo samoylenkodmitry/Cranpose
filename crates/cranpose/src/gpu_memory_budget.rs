@@ -1,0 +1,33 @@
+use cranpose_render_wgpu::{GpuMemoryBudget, WgpuRenderer, WgpuTextSystem};
+
+#[allow(
+    dead_code,
+    reason = "used by hosts constructing a renderer from a shared WgpuTextSystem"
+)]
+pub(crate) fn with_text(text_system: WgpuTextSystem) -> WgpuRenderer {
+    apply(WgpuRenderer::with_text_system(text_system))
+}
+
+#[allow(
+    dead_code,
+    reason = "used by enabled platform hosts when renderer-wgpu is built with a shell"
+)]
+pub(crate) fn apply(mut renderer: WgpuRenderer) -> WgpuRenderer {
+    refresh(&mut renderer);
+    renderer
+}
+
+#[allow(
+    dead_code,
+    reason = "called when hosts construct a renderer or re-show an extension view"
+)]
+pub(crate) fn refresh(renderer: &mut WgpuRenderer) {
+    let service_limit = cranpose_services::device_info().process_memory_limit_bytes();
+    let limit = match (service_limit, crate::host_process_memory_limit_bytes()) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    if let Some(limit_bytes) = limit {
+        renderer.set_memory_budget(GpuMemoryBudget::from_process_limit(limit_bytes));
+    }
+}

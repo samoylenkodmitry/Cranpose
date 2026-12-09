@@ -7,6 +7,10 @@ use std::{rc::Rc, time::Duration};
 
 use cranpose_services::{DeviceInfo, DeviceInfoRef, device_info, set_platform_device_info};
 
+#[allow(
+    dead_code,
+    reason = "embed queries process_memory_limit_bytes without calling install"
+)]
 pub(crate) fn install() {
     let inner = device_info();
     set_platform_device_info(Rc::new(ProcessDeviceInfo { inner }));
@@ -18,7 +22,7 @@ struct ProcessDeviceInfo {
 
 impl DeviceInfo for ProcessDeviceInfo {
     fn total_memory_bytes(&self) -> Option<u64> {
-        self.inner.total_memory_bytes()
+        self.inner.total_memory_bytes().or_else(total_memory_bytes)
     }
 
     fn resident_memory_bytes(&self) -> Option<u64> {
@@ -27,6 +31,13 @@ impl DeviceInfo for ProcessDeviceInfo {
 
     fn available_memory_bytes(&self) -> Option<u64> {
         available_memory_bytes().or_else(|| self.inner.available_memory_bytes())
+    }
+
+    fn process_memory_limit_bytes(&self) -> Option<u64> {
+        tighter_limit(
+            process_memory_limit_bytes(),
+            self.inner.process_memory_limit_bytes(),
+        )
     }
 
     fn process_cpu_time(&self) -> Option<Duration> {
@@ -58,6 +69,192 @@ fn resident_memory_bytes() -> Option<u64> {
     {
         None
     }
+}
+
+fn total_memory_bytes() -> Option<u64> {
+    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    {
+        darwin_total_memory_bytes()
+    }
+    #[cfg(all(
+        target_os = "windows",
+        any(feature = "desktop-shell", feature = "embed")
+    ))]
+    {
+        windows_memory_status()
+            .map(|status| status.ullTotalPhys)
+            .filter(|&bytes| bytes > 0)
+    }
+    #[cfg(not(any(
+        target_os = "ios",
+        target_os = "macos",
+        all(
+            target_os = "windows",
+            any(feature = "desktop-shell", feature = "embed")
+        )
+    )))]
+    {
+        None
+    }
+}
+
+pub(crate) fn process_memory_limit_bytes() -> Option<u64> {
+    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    {
+        tighter_limit(
+            darwin_process_memory_limit_bytes(),
+            darwin_total_memory_bytes(),
+        )
+    }
+    #[cfg(all(
+        target_os = "windows",
+        any(feature = "desktop-shell", feature = "embed")
+    ))]
+    {
+        windows_process_memory_limit_bytes()
+    }
+    #[cfg(not(any(
+        target_os = "ios",
+        target_os = "macos",
+        all(
+            target_os = "windows",
+            any(feature = "desktop-shell", feature = "embed")
+        )
+    )))]
+    {
+        None
+    }
+}
+
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+fn darwin_total_memory_bytes() -> Option<u64> {
+    let mut mib = [libc::CTL_HW, libc::HW_MEMSIZE];
+    let mut bytes: u64 = 0;
+    let mut len = size_of::<u64>();
+    // SAFETY: `mib` holds two valid sysctl selectors. `bytes` is a live local
+    // `u64` whose byte capacity is passed in `len` and checked after return.
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            2,
+            (&mut bytes as *mut u64).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (rc == 0 && len == size_of::<u64>() && bytes > 0).then_some(bytes)
+}
+
+#[cfg(all(
+    target_os = "windows",
+    any(feature = "desktop-shell", feature = "embed")
+))]
+fn windows_memory_status() -> Option<windows::Win32::System::SystemInformation::MEMORYSTATUSEX> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    let mut status = MEMORYSTATUSEX {
+        dwLength: u32::try_from(size_of::<MEMORYSTATUSEX>()).ok()?,
+        ..Default::default()
+    };
+    // SAFETY: `status` is a live writable struct with `dwLength` set to its size.
+    unsafe { GlobalMemoryStatusEx(&mut status) }.ok()?;
+    Some(status)
+}
+
+#[cfg(all(
+    target_os = "windows",
+    any(feature = "desktop-shell", feature = "embed")
+))]
+fn windows_process_memory_limit_bytes() -> Option<u64> {
+    use windows::Win32::System::JobObjects::{
+        JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        QueryInformationJobObject,
+    };
+
+    let mut limit = windows_memory_status().and_then(|status| {
+        let phys = (status.ullTotalPhys > 0).then_some(status.ullTotalPhys);
+        let virt = (status.ullTotalVirtual > 0).then_some(status.ullTotalVirtual);
+        tighter_limit(phys, virt)
+    });
+    let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    let size = u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()).ok()?;
+    // SAFETY: `None` selects the current process's job; `info` matches `size`.
+    let queried = unsafe {
+        QueryInformationJobObject(
+            None,
+            JobObjectExtendedLimitInformation,
+            (&mut info as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            size,
+            None,
+        )
+    };
+    if queried.is_ok() {
+        let flags = info.BasicLimitInformation.LimitFlags;
+        if (flags & JOB_OBJECT_LIMIT_PROCESS_MEMORY).0 != 0 && info.ProcessMemoryLimit > 0 {
+            limit = tighter_limit(limit, Some(info.ProcessMemoryLimit as u64));
+        }
+        if (flags & JOB_OBJECT_LIMIT_JOB_MEMORY).0 != 0 && info.JobMemoryLimit > 0 {
+            limit = tighter_limit(limit, Some(info.JobMemoryLimit as u64));
+        }
+    }
+    limit
+}
+
+fn tighter_limit(first: Option<u64>, second: Option<u64>) -> Option<u64> {
+    match (first, second) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+fn darwin_process_memory_limit_bytes() -> Option<u64> {
+    use std::mem::{offset_of, size_of};
+
+    use mach2::{
+        kern_return::KERN_SUCCESS,
+        task::task_info,
+        task_info::{TASK_VM_INFO, task_vm_info},
+        traps::mach_task_self,
+        vm_types::natural_t,
+    };
+
+    let mut info = task_vm_info::default();
+    let capacity = u32::try_from(size_of::<task_vm_info>() / size_of::<natural_t>()).ok()?;
+    let mut count = capacity;
+    // SAFETY: `mach_task_self` names this process's task port. `info` is a live
+    // local sized to `count` `natural_t` words. `count` is checked below to
+    // cover `limit_bytes_remaining` before reading unaligned packed fields.
+    let result = unsafe {
+        task_info(
+            mach_task_self(),
+            TASK_VM_INFO,
+            (&mut info as *mut task_vm_info).cast(),
+            &mut count,
+        )
+    };
+    let written_bytes = usize::try_from(count)
+        .ok()?
+        .checked_mul(size_of::<natural_t>())?;
+    let required_bytes = offset_of!(task_vm_info, limit_bytes_remaining) + size_of::<u64>();
+    if result != KERN_SUCCESS || written_bytes < required_bytes {
+        return None;
+    }
+    // SAFETY: `task_vm_info` is `packed(4)` and `written_bytes` covers both fields.
+    let phys_footprint = unsafe { std::ptr::addr_of!(info.phys_footprint).read_unaligned() };
+    // SAFETY: same bounds check and alignment handling as `phys_footprint`.
+    let raw_remaining = unsafe { std::ptr::addr_of!(info.limit_bytes_remaining).read_unaligned() };
+    let remaining = i64::from_ne_bytes(raw_remaining.to_ne_bytes());
+    let vm_limit = u64::try_from(remaining)
+        .ok()
+        .map(|rem| phys_footprint.saturating_add(rem))
+        .filter(|&bytes| bytes > 0);
+    let available_limit = available_memory_bytes()
+        .map(|rem| phys_footprint.saturating_add(rem))
+        .filter(|&bytes| bytes > 0);
+    tighter_limit(vm_limit, available_limit)
 }
 
 #[cfg(any(target_os = "ios", target_os = "macos"))]
@@ -103,20 +300,26 @@ fn page_size_bytes() -> u64 {
 }
 
 fn process_cpu_time() -> Option<Duration> {
-    // SAFETY: `getrusage` fills the caller's `rusage`. `zeroed` is a valid bit
-    // pattern for it beforehand — it is plain integers and `timeval`s — and
-    // the call initializes it on success.
-    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-    // SAFETY: `RUSAGE_SELF` is a valid `who`, and the pointer is to a live,
-    // correctly typed local the call writes at most once.
-    if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } != 0 {
-        return None;
+    #[cfg(unix)]
+    {
+        // SAFETY: `getrusage` fills `usage`. Zeroed bytes are valid for its
+        // integer and `timeval` fields. The call initializes it on success.
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        // SAFETY: `RUSAGE_SELF` is a valid `who`. The pointer targets a live local
+        // written at most once.
+        if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } != 0 {
+            return None;
+        }
+        let spent = |time: libc::timeval| {
+            Duration::from_secs(time.tv_sec.max(0) as u64)
+                + Duration::from_micros(time.tv_usec.max(0) as u64)
+        };
+        Some(spent(usage.ru_utime) + spent(usage.ru_stime))
     }
-    let spent = |time: libc::timeval| {
-        Duration::from_secs(time.tv_sec.max(0) as u64)
-            + Duration::from_micros(time.tv_usec.max(0) as u64)
-    };
-    Some(spent(usage.ru_utime) + spent(usage.ru_stime))
+    #[cfg(not(unix))]
+    {
+        None
+    }
 }
 
 fn available_memory_bytes() -> Option<u64> {

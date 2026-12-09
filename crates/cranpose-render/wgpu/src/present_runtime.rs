@@ -36,11 +36,14 @@ pub(crate) const CONTROL_ACK_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) struct PresentRuntimeInit {
     pub(crate) gpu: GpuRendererInit,
+    pub(crate) memory_budget: crate::GpuMemoryBudget,
     pub(crate) clock: Option<PresentClock>,
     pub(crate) observer: Option<BoxedPresentObserver>,
 }
 
 pub(crate) enum PresentControl {
+    SetMemoryBudget(crate::GpuMemoryBudget),
+    RemoveNodes(Vec<cranpose_core::NodeId>),
     // Nothing waits for it: packets sent after it run on the new surface.
     ReplaceSurface {
         surface: wgpu::Surface<'static>,
@@ -195,13 +198,15 @@ impl PresentState {
     ) -> Self {
         let PresentRuntimeInit {
             gpu,
+            memory_budget,
             clock,
             observer,
         } = init;
         let device = Arc::clone(&gpu.target.device);
         let renderer_epoch = gpu.renderer_epoch;
-        let submit = FrameSubmit::new(&gpu);
-        let gpu_renderer = GpuRenderer::new(gpu);
+        let mut submit = FrameSubmit::new(&gpu);
+        let mut gpu_renderer = GpuRenderer::new(gpu);
+        gpu_renderer.set_memory_budget(memory_budget, &mut submit.executor);
         if let Some(landing) = gpu_renderer.pipelines.landing() {
             let _: &Arc<crate::pipeline_compiler::Landing> = status.landing.get_or_init(|| landing);
         }
@@ -294,10 +299,26 @@ impl PresentState {
     }
 
     fn handle_control(&mut self, control: PresentControl) -> bool {
+        match control {
+            PresentControl::SetMemoryBudget(budget) => {
+                self.gpu_renderer
+                    .set_memory_budget(budget, &mut self.submit.executor);
+                true
+            }
+            PresentControl::RemoveNodes(nodes) => {
+                self.gpu_renderer.remove_nodes(&nodes);
+                true
+            }
+            other => self.handle_surface_control(other),
+        }
+    }
+
+    fn handle_surface_control(&mut self, control: PresentControl) -> bool {
         // Each control changes the surface: an image a refused packet left
         // undrawn goes back unshown first.
         self.undrawn = None;
         match control {
+            PresentControl::SetMemoryBudget(_) | PresentControl::RemoveNodes(_) => return true,
             PresentControl::ReplaceSurface {
                 surface,
                 config,

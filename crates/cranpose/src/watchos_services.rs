@@ -5,21 +5,35 @@
 //! with the `device-motion` feature the watch's rotation, and with the
 //! `wearable` feature the link to the iPhone app.
 
-use std::sync::{Arc, Once};
+use std::{
+    rc::Rc,
+    sync::{Arc, Once},
+};
 
 use cranpose_services::{
-    HapticFeedback, HapticPattern, Haptics, HostController, PlatformDirectories,
-    set_host_controller, set_platform_haptics,
+    DeviceInfo, HapticFeedback, HapticPattern, Haptics, HostController, PlatformDirectories,
+    set_host_controller, set_platform_device_info, set_platform_haptics,
 };
+use objc2_foundation::NSProcessInfo;
 use objc2_watch_kit::{WKHapticType, WKInterfaceDevice};
 
 use crate::apple::mobile::{buzz_starts, on_main_after, sandbox_directories};
+
+struct WatchDeviceInfo;
+
+impl DeviceInfo for WatchDeviceInfo {
+    fn total_memory_bytes(&self) -> Option<u64> {
+        let bytes = NSProcessInfo::processInfo().physicalMemory();
+        (bytes > 0).then_some(bytes)
+    }
+}
 
 /// Installs the services once per process.
 pub(crate) fn register() {
     static REGISTERED: Once = Once::new();
     REGISTERED.call_once(|| {
         crate::apple::mobile::init_logging();
+        set_platform_device_info(Rc::new(WatchDeviceInfo));
         set_host_controller(Arc::new(WatchHost));
         set_platform_haptics(Arc::new(WatchHaptics));
         crate::apple::microphone::register();

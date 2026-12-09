@@ -87,7 +87,7 @@ fn prepare_after_update(data_dir: &Path) {
             return;
         }
     };
-    let mut renderer = WgpuRenderer::default();
+    let mut renderer = crate::gpu_memory_budget::apply(WgpuRenderer::default());
     renderer.init_gpu(cranpose_render_wgpu::GpuTarget {
         device: Arc::new(device),
         queue: Arc::new(queue),

@@ -58,7 +58,7 @@ impl GuestView {
         let max_dimension = gpu.device.limits().max_texture_dimension_2d;
         validate_size(width, height, density, max_dimension)?;
         let text_system = WgpuTextSystem::from_text_fonts(settings.resolve_fonts());
-        let mut renderer = WgpuRenderer::with_text_system(text_system.clone());
+        let mut renderer = crate::gpu_memory_budget::with_text(text_system.clone());
         renderer.init_gpu(GpuTarget::on_adapter(
             &gpu.adapter,
             std::sync::Arc::clone(&gpu.device),
@@ -270,7 +270,7 @@ impl GuestView {
         density: f32,
     ) -> Result<(), GuestViewError> {
         validate_size(width, height, density, self.max_dimension)?;
-        let mut renderer = WgpuRenderer::with_text_system(self.text_system.clone());
+        let mut renderer = crate::gpu_memory_budget::with_text(self.text_system.clone());
         renderer.set_root_scale(density);
         renderer.set_transparent_background(true);
         renderer.init_gpu(GpuTarget::on_adapter(

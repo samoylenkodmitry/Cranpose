@@ -19,6 +19,57 @@ fn install_text_fonts(app_context: &cranpose_ui::AppContext, fonts: &TextFonts) 
     reason = "memory-pressure trimming alongside Renderer impl"
 )]
 impl WgpuRenderer {
+    /// Returns the shared GPU texture retention budget across the layer cache,
+    /// offscreen pool and transient texture pool.
+    pub fn memory_budget(&self) -> crate::GpuMemoryBudget {
+        self.frontend.memory_budget
+    }
+
+    /// Sets the shared GPU texture retention budget and trims pooled textures
+    /// and cached layers immediately to stay within it.
+    pub fn set_memory_budget(&mut self, budget: crate::GpuMemoryBudget) {
+        self.frontend.memory_budget = budget;
+        match &mut self.backend {
+            PresentBackend::Sync(sync) => {
+                sync.renderer
+                    .set_memory_budget(budget, &mut sync.submit.executor);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            PresentBackend::Threaded(handle) => {
+                let _: bool = handle.send_control(
+                    crate::present_runtime::PresentControl::SetMemoryBudget(budget),
+                );
+            }
+            PresentBackend::None => {}
+        }
+    }
+
+    fn prune_unmounted_nodes(&mut self, applier: &MemoryApplier) {
+        self.frontend.unmounted_nodes.clear();
+        self.frontend.scene.take_unmounted_layers(
+            |id| applier.get_ref(id).is_ok(),
+            &mut self.frontend.unmounted_nodes,
+        );
+        if self.frontend.unmounted_nodes.is_empty() {
+            return;
+        }
+        match &mut self.backend {
+            PresentBackend::Sync(sync) => {
+                sync.renderer.remove_nodes(&self.frontend.unmounted_nodes);
+                self.frontend.unmounted_nodes.clear();
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            PresentBackend::Threaded(handle) => {
+                let removed = std::mem::take(&mut self.frontend.unmounted_nodes);
+                let _: bool = handle
+                    .send_control(crate::present_runtime::PresentControl::RemoveNodes(removed));
+            }
+            PresentBackend::None => {
+                self.frontend.unmounted_nodes.clear();
+            }
+        }
+    }
+
     /// Releases idle GPU caches on hide or OS memory warnings.
     pub fn release_idle_memory(&mut self, all: bool) {
         if let PresentBackend::Sync(sync) = &mut self.backend {
@@ -214,6 +265,7 @@ impl Renderer for WgpuRenderer {
     ) -> Result<(), Self::Error> {
         self.frontend.clear_fps_overlay();
         self.frontend.scene.rebuild_from_applier(applier, root);
+        self.prune_unmounted_nodes(applier);
         Ok(())
     }
 
@@ -227,9 +279,17 @@ impl Renderer for WgpuRenderer {
         if updates.is_empty() {
             self.frontend.clear_fps_overlay();
         }
-        self.frontend
+        let applied = self
+            .frontend
             .scene
             .update_from_applier(applier, root, updates);
+        if !applied
+            || updates
+                .iter()
+                .any(|(_, kind)| matches!(kind, cranpose_render_common::NodeUpdate::Content))
+        {
+            self.prune_unmounted_nodes(applier);
+        }
         Ok(())
     }
 

@@ -280,7 +280,7 @@ impl FrameTextureDescriptor {
         pooled.format == self.format && pooled.width == self.width && pooled.height == self.height
     }
 
-    fn estimated_bytes(self) -> u64 {
+    pub(crate) fn estimated_bytes(self) -> u64 {
         (self.width as u64)
             .saturating_mul(self.height as u64)
             .saturating_mul(texture_format_bytes_per_pixel(self.format))
@@ -289,28 +289,23 @@ impl FrameTextureDescriptor {
 
 #[derive(Default)]
 pub(crate) struct TransientTexturePool {
-    available: IdlePool<PooledTransientTexture>,
+    pub(crate) available: IdlePool<PooledTransientTexture>,
     /// The bytes of transient textures the busiest recent frame used. The
     /// pool keeps that much between frames: the frame allocates it anyway,
     /// so keeping it adds nothing to the peak and spares recreating every
     /// texture each frame once a scene outgrows a fixed budget.
     working_set: RecentPeak,
+    pub(crate) max_bytes: Option<u64>,
     acquires: u32,
     news: u32,
 }
 
-struct PooledTransientTexture {
-    descriptor: FrameTextureDescriptor,
+pub(crate) struct PooledTransientTexture {
+    pub(crate) descriptor: FrameTextureDescriptor,
     target: OffscreenTarget,
 }
 
 const MAX_RETAINED_TRANSIENT_TEXTURES: usize = 64;
-
-/// The bytes the pool may keep however small the working set.
-const MIN_RETAINED_TRANSIENT_BYTES: u64 = 32 * 1024 * 1024;
-
-/// The bytes the pool keeps at most, whatever a frame used.
-const MAX_RETAINED_TRANSIENT_BYTES: u64 = 256 * 1024 * 1024;
 
 impl TransientTexturePool {
     fn acquire(
@@ -342,10 +337,10 @@ impl TransientTexturePool {
     /// smaller, so the pool records the texture's own size.
     fn release(&mut self, descriptor: FrameTextureDescriptor, target: OffscreenTarget) {
         let descriptor = descriptor.sized_as(&target);
-        let budget = self
-            .working_set
-            .value()
-            .clamp(MIN_RETAINED_TRANSIENT_BYTES, MAX_RETAINED_TRANSIENT_BYTES);
+        let ceiling = self
+            .max_bytes
+            .unwrap_or(crate::gpu_memory_budget::DEFAULT_BUDGET_BYTES);
+        let budget = self.working_set.value().clamp(ceiling / 8, ceiling);
         self.available.put(
             PooledTransientTexture { descriptor, target },
             MAX_RETAINED_TRANSIENT_TEXTURES,
@@ -378,7 +373,7 @@ impl TransientTexturePool {
         self.available.len()
     }
 
-    fn estimated_bytes(&self) -> u64 {
+    pub(crate) fn estimated_bytes(&self) -> u64 {
         self.available
             .iter()
             .map(|entry| entry.descriptor.estimated_bytes())
@@ -502,6 +497,10 @@ impl WgpuFrameGraphExecutor {
     /// [`crate::idle_pool::IDLE_FRAMES`].
     pub(crate) fn end_transient_frame(&mut self) {
         self.transient_textures.end_frame();
+    }
+
+    pub(crate) fn transient_textures_mut(&mut self) -> &mut TransientTexturePool {
+        &mut self.transient_textures
     }
 
     /// Takes back a transient a cache kept past the frame that acquired it.

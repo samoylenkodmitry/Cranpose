@@ -1,6 +1,6 @@
 use std::cell::OnceCell;
 
-use crate::{gpu_stats::FrameStats, idle_pool::IdlePool};
+use crate::{gpu_memory_budget::GpuMemoryBudget, gpu_stats::FrameStats, idle_pool::IdlePool};
 
 /// Bytes one pixel of a composition target holds: every renderer composites
 /// in an 8-bit format.
@@ -181,6 +181,7 @@ pub(crate) struct OffscreenPool {
     available: IdlePool<OffscreenTarget>,
     format: wgpu::TextureFormat,
     max_texture_dim: u32,
+    max_bytes: u64,
 }
 
 const MAX_POOLED_TARGETS: usize = 64;
@@ -196,8 +197,6 @@ const MAX_POOLED_TARGETS: usize = 64;
 /// no frame takes back costs memory for the rest of the run.
 const MAX_IDLE_TARGETS: usize = 16;
 
-const MAX_POOLED_BYTES: u64 = 128 * 1024 * 1024;
-
 fn target_bytes(width: u32, height: u32, bytes_per_pixel: u64) -> u64 {
     u64::from(width) * u64::from(height) * bytes_per_pixel
 }
@@ -208,6 +207,7 @@ impl OffscreenPool {
             available: IdlePool::default(),
             format,
             max_texture_dim: device.limits().max_texture_dimension_2d,
+            max_bytes: GpuMemoryBudget::default().bytes(),
         }
     }
 
@@ -217,7 +217,19 @@ impl OffscreenPool {
             available: IdlePool::default(),
             format,
             max_texture_dim,
+            max_bytes: GpuMemoryBudget::default().bytes(),
         }
+    }
+
+    pub(crate) fn set_budget_bytes(&mut self, max_bytes: u64) {
+        self.max_bytes = max_bytes;
+    }
+
+    pub(crate) fn trim_to_bytes(&mut self, max_bytes: u64) {
+        let bytes_per_pixel = self.bytes_per_pixel();
+        self.available.trim_to_bytes(max_bytes, |t| {
+            target_bytes(t.width, t.height, bytes_per_pixel)
+        });
     }
 
     pub(crate) fn max_texture_dim(&self) -> u32 {
@@ -264,7 +276,7 @@ impl OffscreenPool {
     pub(crate) fn release(&mut self, target: OffscreenTarget) {
         let bytes_per_pixel = self.bytes_per_pixel();
         self.available
-            .put(target, MAX_POOLED_TARGETS, MAX_POOLED_BYTES, |t| {
+            .put(target, MAX_POOLED_TARGETS, self.max_bytes, |t| {
                 target_bytes(t.width, t.height, bytes_per_pixel)
             });
     }

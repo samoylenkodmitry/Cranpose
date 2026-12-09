@@ -449,6 +449,7 @@ impl<W: KeyboardWindow> Host<W> {
 
 impl<W> Host<W> {
     fn show(&mut self, size: (u32, u32), density: f32) -> Result<(), GuestViewError> {
+        crate::gpu_memory_budget::refresh(self.view.shell().renderer());
         self.view.resize(size.0, size.1, density)?;
         self.view.set_visible(true);
         // A new or reconfigured surface allocates fresh blank swapchain images;

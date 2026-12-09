@@ -58,7 +58,7 @@ impl SampledTargets {
         views
     }
 
-    pub(super) fn end_frame(&mut self) {
+    pub(crate) fn end_frame(&mut self) {
         self.kept.end_frame();
     }
 

@@ -28,7 +28,8 @@ impl GpuRenderer {
         if self.has_warm_shader_cache() {
             self.layer_cache.fills.enable_prebuilt_budget();
         }
-        self.layer_cache.set_limit_budget(limit);
+        self.layer_cache
+            .set_limit_budget(limit, packet.memory_budget);
         self.pipelines.drew_placeholder.set(false);
         self.pipelines.stand_ins.clear_frame_log();
         self.effect_renderer.clear_skipped_pending();

@@ -228,7 +228,7 @@ fn renderer_for(
     scale: f32,
     transparent: bool,
 ) -> WgpuRenderer {
-    let mut renderer = WgpuRenderer::with_text_system(text_system.clone());
+    let mut renderer = crate::gpu_memory_budget::with_text(text_system.clone());
     renderer.set_root_scale(scale);
     renderer.set_transparent_background(transparent);
     renderer.init_gpu(cranpose_render_wgpu::GpuTarget {

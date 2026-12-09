@@ -280,6 +280,45 @@ impl SurfaceAtlases {
             .sum()
     }
 
+    // Bytes of atlas slot textures held solely by `SurfaceAtlases` (not shared
+    // with any live `LayerCache` entry).
+    pub(crate) fn idle_bytes(&self) -> u64 {
+        let bpp = crate::frame_graph::texture_format_bytes_per_pixel(self.format);
+        self.slots
+            .iter()
+            .filter_map(|slot| slot.texture.as_ref())
+            .filter(|texture| Rc::strong_count(texture) == 1)
+            .map(|texture| u64::from(texture.width) * u64::from(texture.height) * bpp)
+            .sum()
+    }
+
+    // Drops oldest unreferenced atlas textures until idle bytes fit `max_bytes`.
+    pub(crate) fn trim_idle_to_bytes(&mut self, max_bytes: u64) {
+        let bpp = crate::frame_graph::texture_format_bytes_per_pixel(self.format);
+        let mut held = self.idle_bytes();
+        while held > max_bytes {
+            let Some(oldest) = self
+                .slots
+                .iter()
+                .enumerate()
+                .filter(|(_, slot)| {
+                    slot.texture
+                        .as_ref()
+                        .is_some_and(|texture| Rc::strong_count(texture) == 1)
+                })
+                .min_by_key(|(_, slot)| slot.last_frame)
+                .map(|(index, _)| index)
+            else {
+                break;
+            };
+            if let Some(texture) = self.slots[oldest].texture.take() {
+                held =
+                    held.saturating_sub(u64::from(texture.width) * u64::from(texture.height) * bpp);
+            }
+            self.slots[oldest] = AtlasSlot::default();
+        }
+    }
+
     fn textures(&self) -> impl Iterator<Item = &OffscreenTarget> {
         self.slots.iter().filter_map(|slot| slot.texture.as_deref())
     }
