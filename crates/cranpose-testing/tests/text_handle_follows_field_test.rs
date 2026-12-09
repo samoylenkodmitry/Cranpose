@@ -202,20 +202,24 @@ impl NarrowingField {
             let wide = rememberMutableStateOf(|| WIDE);
             width_slot.set(Some(wide));
             let report = Rc::clone(&report);
-            Box(Modifier::empty().fill_max_size(), BoxSpec::default(), move || {
-                BasicTextFieldWithOptions(
-                    state,
-                    Modifier::empty()
-                        .offset(FIELD_X, FIELD_TOP)
-                        .width(wide.get())
-                        .height(FIELD_HEIGHT)
-                        .report_window_rect(Rc::clone(&report)),
-                    BasicTextFieldOptions {
-                        line_limits: TextFieldLineLimits::SingleLine,
-                        ..BasicTextFieldOptions::default()
-                    },
-                );
-            });
+            Box(
+                Modifier::empty().fill_max_size(),
+                BoxSpec::default(),
+                move || {
+                    BasicTextFieldWithOptions(
+                        state,
+                        Modifier::empty()
+                            .offset(FIELD_X, FIELD_TOP)
+                            .width(wide.get())
+                            .height(FIELD_HEIGHT)
+                            .report_window_rect(Rc::clone(&report)),
+                        BasicTextFieldOptions {
+                            line_limits: TextFieldLineLimits::SingleLine,
+                            ..BasicTextFieldOptions::default()
+                        },
+                    );
+                },
+            );
         });
         robot.wait_for_idle();
         let line_height = robot.shell_mut().app_context().enter(|| {
@@ -234,7 +238,8 @@ impl NarrowingField {
     }
 
     // Where the cursor handle's tip stands across, from the field's left
-    // edge: the middle of the topmost narrow target on the row of its dot.
+    // edge: the middle of the topmost target narrower than the narrow field
+    // on the row of its dot.
     fn handle_x(&mut self) -> f32 {
         let field = self.field.get();
         let dot_y = field.y + self.line_height + DOT_BELOW_LINE;
@@ -246,7 +251,7 @@ impl NarrowingField {
             .iter()
             .rev()
             .map(|target| target.rect)
-            .find(|rect| rect.y <= dot_y && dot_y <= rect.y + rect.height && rect.width < 60.0)
+            .find(|rect| rect.y <= dot_y && dot_y <= rect.y + rect.height && rect.width < NARROW)
             .expect("the field shows its cursor handle");
         handle.x + 0.5 * handle.width - field.x
     }
