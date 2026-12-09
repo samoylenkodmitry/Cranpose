@@ -58,7 +58,10 @@ Every launch is measured from its start for `--run` seconds, the same span for
 every app, in rounds of two starts as `desktop.py` measures: the first after
 what the app keeps between launches is removed (`APP_STATE`, and Mesa's
 shader cache and Chrome's profile, which sit in a folder of the app's own),
-the second after it. A slow app runs the whole span too.
+the second after it. A slow app runs the whole span too. An app that still
+runs at the end of its span with no first frame logged in it is a slow start:
+its leg keeps the span with every second at zero, is marked `slow_start` and
+has no first frame. An app that ends or panics in its span fails the leg.
 A leg in which other processes spent more than `--max-others` cores above the
 machine's idle load is measured again, up to three times, and marked
 `disturbed` when it stays so.
@@ -1059,6 +1062,11 @@ class App:
         drew = 'drew a first frame' if self.first_frame or self.updates else 'drew no frame yet'
         return f'{running}, {drew}{desktop.last_words([line.strip() for line in self.lines if line.strip()])}'
 
+    def starting(self):
+        """Whether the app still runs and has not panicked: an app with no
+        first frame by the end of its span is then still starting."""
+        return self.process.poll() is None and not any('panicked at' in line for line in self.lines)
+
     def stop(self, work):
         for sent in (signal.SIGTERM, signal.SIGKILL):
             try:
@@ -1172,12 +1180,13 @@ def measure(name, args, server, stage, label, home):
             raise RuntimeError(f'{name} output reader failed: {app.read_error}')
         first = app.first_frame or (app.updates[0][0] if app.updates else None) or \
             (server.heard_at('PERF first_frame', since) if paged else None)
-        # The app's state is read before the harness stops it.
-        if first is None:
-            raise RuntimeError(f'{name} logged no first frame within its {run_s:.0f} s run; {app.state()}')
-        if first >= launched + run_s:
-            raise RuntimeError(f'{name} logged its first frame {first - launched:.1f} s after its launch, after its '
-                               f'{run_s:.0f} s run; {app.state()}')
+        # The app's state is read before the harness stops it. An app still
+        # starting at the end of its span is a slow start: its leg counts no
+        # frame. One that ended or panicked failed.
+        slow_start = first is None or first >= launched + run_s
+        if slow_start and not app.starting():
+            heard = 'no first frame' if first is None else f'its first frame {first - launched:.1f} s after its launch'
+            raise RuntimeError(f'{name} logged {heard}, past its {run_s:.0f} s run; {app.state()}')
         mine = tree(app.pid)
         mine_seen.update(mine)
         cpu = tree_ticks(mine, app.pid) / TICKS
@@ -1214,7 +1223,7 @@ def measure(name, args, server, stage, label, home):
     disturbers = top_disturbers(snapshots, excluded, wall)
     is_cpu_drawn = drawn_on_cpu(render_ms, system.get('gpu'))
     leg = {
-        'run_s': round(run_s, 3), 'first_frame_s': round(first - launched, 3),
+        'run_s': round(run_s, 3), 'first_frame_s': None if slow_start else round(first - launched, 3),
         'cpu_cores': round(cores, 2), 'server_cores': round(server_cpu / wall, 2),
         'other_cores': round(max(0.0, busy - cores), 2), 'ram_mb': ram,
         'gpu_ram_mb': None if is_cpu_drawn else gpu_ram_mb,
@@ -1234,9 +1243,15 @@ def measure(name, args, server, stage, label, home):
     if server and name in PAGE_APPS:
         # What the page said of itself, its frame requests among it.
         leg['page'] = server.page_record(since, launched, ended)
+        if slow_start and (failure := desktop.page_failure(leg['page'])):
+            raise RuntimeError(f'{name} logged no first frame in its {run_s:.0f} s run; its page failed: {failure}')
     xrandr = getattr(args, 'xrandr', None)
     leg_refresh_hz = current_refresh_hz(xrandr, geom) if xrandr is not None else getattr(args, 'refresh_hz', None)
     leg.update(update_counts(updates, launched, run_s))
+    if slow_start:
+        # A slow start presented nothing its span counts: every second of it
+        # is zero.
+        leg.update(slow_start=True, fps=0.0, frames=0, fps_by_second=per_second([], launched, run_s))
     leg.update(present_counts(presents, launched, run_s, updates))
     leg.update(clock_readings(rows, created.at, launched, run_s, cpu_drawn=is_cpu_drawn))
     leg['display_hz'] = leg_refresh_hz
@@ -1246,7 +1261,7 @@ def measure(name, args, server, stage, label, home):
     # on the GPU or the CPU.
     if paced in PACED_MODES and unshown_before_mangohud(leg):
         leg['updates_exceed_presents'] = True
-    leg['shown_fps'] = shown_fps_for(updates, launched, first, run_s, leg_refresh_hz)
+    leg['shown_fps'] = shown_fps_for(updates, launched, None if slow_start else first, run_s, leg_refresh_hz)
     rate = leg['fps'] or leg['mangohud_fps']
     leg['cpu_ms_per_frame'] = round(cores * 1000 / rate, 2) if rate else None
     leg['gpu_ms_per_frame'] = round((render_ms / wall) / rate, 2) if (rate and not leg['drawn_on_cpu']) else None
