@@ -203,8 +203,8 @@ jobs:
         shell: bash --noprofile --norc -eo pipefail {0}
         run: |
           scripts/ci/with_host_lock.sh --exclusive bash -eo pipefail -c '
-            just effect-launch-gate target/effect-launch
-            just effect-launch-gate target/effect-launch-warm --platform macos-metal-warm
+            just effect-launch-gate target/effect-launch --metal-cache cold
+            just effect-launch-gate target/effect-launch-warm --platform macos-metal-warm --metal-cache warm
           '
 
   feature-tests-ui-mac:

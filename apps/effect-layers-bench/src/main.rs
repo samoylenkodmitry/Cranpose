@@ -295,7 +295,7 @@ fn run_launch_span(
             }
             cached_gpu_bytes = gpu_allocated_bytes(device, stats.as_ref());
         }
-        let _ = record_wgpu_step(
+        let _: StepOutcome = record_wgpu_step(
             &mut tracker,
             present,
             stats.as_ref(),
@@ -306,7 +306,7 @@ fn run_launch_span(
             settle.phase,
             elapsed_ms,
         );
-        let _ = settle
+        let _: bool = settle
             .advance(&mut tracker, outcome, stats.as_ref(), elapsed_ms)
             .unwrap_or_else(|msg| panic!("{msg}: {stats:?}"));
         if outcome != StepOutcome::Presented {

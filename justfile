@@ -892,6 +892,7 @@ hooks:
 # full second run to find the second one.
 test: _disk-guard
     cargo nextest run --cargo-profile ci --workspace --no-fail-fast
+    cargo nextest run --cargo-profile ci -p effect-layers-bench --features renderer-wgpu --test launch_counting --no-fail-fast
     cargo test --profile ci --workspace --exclude desktop-app-platform --doc
     cargo nextest run --release -p cranpose-core --no-fail-fast
 
