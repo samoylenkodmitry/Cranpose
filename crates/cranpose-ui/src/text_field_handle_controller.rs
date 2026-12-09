@@ -8,10 +8,10 @@ use std::{
 
 use cranpose_core::{MutableState, mutableStateOf};
 use cranpose_foundation::text::TextFieldState;
-use cranpose_ui_graphics::ProjectiveTransform;
+use cranpose_ui_graphics::{ProjectiveTransform, WindowCoordinates};
 
 use crate::{
-    text_field_modifier_node::PointerPressTrack,
+    text_field_modifier_node::{PointerPressTrack, TextFieldRefs},
     text_field_presentation::{FieldPresentation, PresentationCache},
 };
 
@@ -47,6 +47,7 @@ struct TextFieldHandleControllerInner {
     gesture_claim: RefCell<Option<Rc<Cell<bool>>>>,
     press_track: Cell<Option<MutableState<Option<PointerPressTrack>>>>,
     presentation: RefCell<Option<Rc<PresentationCache>>>,
+    window: RefCell<Option<Rc<Cell<WindowCoordinates>>>>,
 }
 
 impl TextFieldHandleController {
@@ -59,6 +60,7 @@ impl TextFieldHandleController {
                 gesture_claim: RefCell::new(None),
                 press_track: Cell::new(None),
                 presentation: RefCell::new(None),
+                window: RefCell::new(None),
             }),
         }
     }
@@ -118,11 +120,7 @@ impl TextFieldHandleController {
     }
 
     pub(crate) fn adopt_gesture_claim(&self, claim: &Rc<Cell<bool>>) {
-        let mut slot = self.inner.gesture_claim.borrow_mut();
-        let adopted = slot.as_ref().is_some_and(|held| Rc::ptr_eq(held, claim));
-        if !adopted {
-            *slot = Some(Rc::clone(claim));
-        }
+        adopt(&self.inner.gesture_claim, claim);
     }
 
     pub(crate) fn adopt_press_track(&self, press_track: MutableState<Option<PointerPressTrack>>) {
@@ -132,11 +130,18 @@ impl TextFieldHandleController {
         }
     }
 
-    pub(crate) fn adopt_presentation(&self, cache: &Rc<PresentationCache>) {
-        let mut slot = self.inner.presentation.borrow_mut();
-        if !slot.as_ref().is_some_and(|held| Rc::ptr_eq(held, cache)) {
-            *slot = Some(Rc::clone(cache));
-        }
+    // Shares the field's text as shown, and where the scene places the field
+    // in the window.
+    pub(crate) fn adopt_refs(&self, refs: &TextFieldRefs) {
+        adopt(&self.inner.presentation, &refs.presentation);
+        adopt(&self.inner.window, &refs.window);
+    }
+
+    // Maps the field's coordinates to the window as the scene last placed
+    // the field: in a scene update, where that update placed it.
+    pub(crate) fn local_to_window_now(&self) -> Option<ProjectiveTransform> {
+        let window = self.inner.window.borrow();
+        window.as_ref().map(|window| window.get().local_to_window)
     }
 
     /// The field's text as shown, from the field's own cache once its node
@@ -168,5 +173,13 @@ impl TextFieldHandleController {
 impl Default for TextFieldHandleController {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+// Holds `value` in `slot` unless the slot holds it already.
+fn adopt<T>(slot: &RefCell<Option<Rc<T>>>, value: &Rc<T>) {
+    let mut slot = slot.borrow_mut();
+    if !slot.as_ref().is_some_and(|held| Rc::ptr_eq(held, value)) {
+        *slot = Some(Rc::clone(value));
     }
 }

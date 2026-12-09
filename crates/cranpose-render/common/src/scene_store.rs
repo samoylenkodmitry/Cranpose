@@ -31,6 +31,7 @@ mod store;
 mod translate_run;
 mod translated_write;
 mod update_log;
+mod window_followers;
 
 use child_order::ChildOrder;
 use facts::Facts;

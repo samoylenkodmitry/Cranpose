@@ -6,16 +6,19 @@
 //! start/end) and lets a finger drag it: a 2 dp stem spanning the line box
 //! with a 16 dp dot tangent just outside it — above the line for the start
 //! handle, below it for the end and cursor handles. It is composed inside a
-//! [`Popup`] so it draws above the field and is not clipped when it hangs
-//! outside the line. Positioning and drag→text-offset mapping are the
-//! caller's job (see `BasicTextField`); this widget only draws the lollipop
-//! and reports the window-space position of an in-progress drag.
+//! popup so it draws above the field and is not clipped when it hangs
+//! outside the line. The popup follows the field in the frame that moves it.
+//! Positioning and drag→text-offset mapping are the caller's job (see
+//! `BasicTextField`); this widget only draws the lollipop and reports the
+//! window-space position of an in-progress drag.
 
 use std::{cell::Cell, rc::Rc};
 
 use cranpose_core::remember;
 use cranpose_foundation::{PointerEvent, PointerEventKind, PointerUptime};
-use cranpose_ui_graphics::{Brush, Color, DrawScope, Point, Rect, Size, VectorPath};
+use cranpose_ui_graphics::{
+    Brush, Color, DrawScope, Point, ProjectiveTransform, Rect, Size, VectorPath,
+};
 
 use crate::{
     PointerInputScope, composable,
@@ -25,7 +28,7 @@ use crate::{
     },
     widgets::{
         box_widget::{Box, BoxSpec},
-        popup::Popup,
+        popup::PopupFollowing,
     },
 };
 
@@ -161,8 +164,11 @@ fn glide_clock_nanos() -> u64 {
 /// A finger-draggable selection/cursor handle rendered in the overlay.
 ///
 /// * `kind` — which lollipop to draw (cursor dot, selection start/end).
-/// * `tip` — window-space position of the text edge at the line BOTTOM (the
-///   caret/selection endpoint).
+/// * `tip` — position of the text edge at the line BOTTOM (the
+///   caret/selection endpoint) in the field's coordinates.
+/// * `to_window` — maps the field's coordinates to the window where the
+///   field is now; the handle reads it as the scene places it, so it moves
+///   in the frame that moves the field.
 /// * `line_height` — the line box the stem spans (up from `tip`).
 /// * `radius` / `color` — dot radius and accent fill.
 /// * `on_drag` — invoked with the current drag position (window space) on every
@@ -181,6 +187,7 @@ fn glide_clock_nanos() -> u64 {
 pub fn SelectionHandle(
     kind: HandleKind,
     tip: Point,
+    to_window: impl Fn() -> ProjectiveTransform + 'static,
     line_height: f32,
     radius: f32,
     color: Color,
@@ -214,12 +221,10 @@ pub fn SelectionHandle(
             });
         }
     }
-    let anchor = Rect {
-        x: (tip.x - shape.tip_in_box.x).round(),
-        y: (tip.y - shape.tip_in_box.y).round(),
-        width: 0.0,
-        height: 0.0,
-    };
+    // The glide runs in the field's coordinates, so the field moving moves
+    // the handle at once and only the caret moving in the field glides.
+    let placed = to_window();
+    let tip_in_box = shape.tip_in_box;
     let glide_tip = tip;
     let glide_for_draw = Rc::clone(&glide);
     let path_data = shape.path_data;
@@ -229,7 +234,11 @@ pub fn SelectionHandle(
     let on_long_press: Rc<dyn Fn()> = Rc::new(on_long_press);
     let on_tap: Rc<dyn Fn()> = Rc::new(on_tap);
 
-    Popup(anchor, Point { x: 0.0, y: 0.0 }, move || {
+    let at = move || {
+        let at = to_window().map_point(tip);
+        Point::new((at.x - tip_in_box.x).round(), (at.y - tip_in_box.y).round())
+    };
+    PopupFollowing(at, move || {
         let path_data = path_data.clone();
         let on_drag = Rc::clone(&on_drag);
         let on_drag_end = Rc::clone(&on_drag_end);
@@ -287,7 +296,9 @@ pub fn SelectionHandle(
                         crate::request_current_draw_redraw();
                     }
                     let (dx, dy) = if state.x.is_finite() {
-                        (state.x - glide_tip.x, state.y - glide_tip.y)
+                        let drawn = placed.map_point(Point::new(state.x, state.y));
+                        let at = placed.map_point(glide_tip);
+                        (drawn.x - at.x, drawn.y - at.y)
                     } else {
                         (0.0, 0.0)
                     };

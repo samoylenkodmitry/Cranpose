@@ -15,7 +15,7 @@ use cranpose_foundation::{
         InputTransformation, OutputTransformation, TextFieldLineLimits, TextFieldState, TextRange,
     },
 };
-use cranpose_ui_graphics::{Color, Point, Rect};
+use cranpose_ui_graphics::{Color, Point, ProjectiveTransform, Rect};
 
 use crate::{
     bring_into_view::local_bring_into_view_responder,
@@ -159,21 +159,43 @@ fn handle_tip_local_pos(
     }
 }
 
+// Where a caret sits: the tip of its handle, at the bottom of its line, in
+// the field's coordinates and in the window, and the caret's window rect.
+struct CaretPlace {
+    local: Point,
+    tip: Point,
+    rect: Rect,
+}
+
 fn caret_window_geometry(
     text: &str,
     style: &TextStyle,
     metrics: &TextFieldHandleMetrics,
     offset: usize,
     affinity: LineAffinity,
-) -> (Point, Rect) {
-    let tip = handle_tip_local_pos(text, style, metrics, offset, affinity);
-    let bounds = metrics.local_to_window.bounds_for_rect(Rect {
-        x: tip.x,
-        y: tip.y - metrics.glyph_box.1,
+) -> CaretPlace {
+    let local = handle_tip_local_pos(text, style, metrics, offset, affinity);
+    let rect = metrics.local_to_window.bounds_for_rect(Rect {
+        x: local.x,
+        y: local.y - metrics.glyph_box.1,
         width: 2.0,
         height: metrics.glyph_box.1,
     });
-    (metrics.local_to_window.map_point(tip), bounds)
+    CaretPlace {
+        local,
+        tip: metrics.local_to_window.map_point(local),
+        rect,
+    }
+}
+
+// Maps the field's coordinates to the window where the scene places the
+// field now; `placed` until the scene placed it.
+fn field_to_window(
+    controller: &TextFieldHandleController,
+    placed: ProjectiveTransform,
+) -> impl Fn() -> ProjectiveTransform + 'static {
+    let controller = controller.clone();
+    move || controller.local_to_window_now().unwrap_or(placed)
 }
 
 /// Maps a window-space drag position back to the nearest text byte offset in
@@ -425,7 +447,7 @@ fn caret_window_rect(
     metrics: &TextFieldHandleMetrics,
     offset: usize,
 ) -> Rect {
-    caret_window_geometry(text, style, metrics, offset, LineAffinity::Upstream).1
+    caret_window_geometry(text, style, metrics, offset, LineAffinity::Upstream).rect
 }
 
 /// Consumer half of bug 2: while the field is focused, asks the nearest scroll
@@ -599,13 +621,18 @@ fn SelectionHandles(
     let end_tip_y: Rc<Cell<f32>> = remember(|| Rc::new(Cell::new(0.0f32))).with(Rc::clone);
 
     if selection.collapsed() {
-        let (tip, caret_rect) = caret_window_geometry(
+        let CaretPlace {
+            local,
+            tip,
+            rect: caret_rect,
+        } = caret_window_geometry(
             text,
             &style,
             &metrics,
             presentation.to_shown(selection.start),
             LineAffinity::Upstream,
         );
+        let to_window = field_to_window(&controller, metrics.local_to_window);
         let on_drag = drag_caret_closure(state, style.clone(), controller, Rc::clone(&drag_bias));
         let open_caret_menu = {
             let caret_menu_offset = Rc::clone(&caret_menu_offset);
@@ -622,7 +649,8 @@ fn SelectionHandles(
         let tip_y = Rc::clone(&cursor_tip_y);
         SelectionHandle(
             HandleKind::Cursor,
-            tip,
+            local,
+            to_window,
             caret_rect.height,
             HANDLE_RADIUS,
             handle_color,
@@ -678,10 +706,9 @@ fn SelectionHandles(
         }
     } else {
         let (start, end) = presentation.range_to_shown(selection);
-        let (start_tip, start_rect) =
-            caret_window_geometry(text, &style, &metrics, start, LineAffinity::Downstream);
-        let (end_tip, end_rect) =
-            caret_window_geometry(text, &style, &metrics, end, LineAffinity::Upstream);
+        let start = caret_window_geometry(text, &style, &metrics, start, LineAffinity::Downstream);
+        let end = caret_window_geometry(text, &style, &metrics, end, LineAffinity::Upstream);
+        let (start_tip, start_rect, end_tip, end_rect) = (start.tip, start.rect, end.tip, end.rect);
 
         let last_dragged_start = Rc::clone(&last_dragged);
         let last_dragged_end = Rc::clone(&last_dragged);
@@ -698,7 +725,8 @@ fn SelectionHandles(
         let start_tip_live = Rc::clone(&start_tip_y);
         SelectionHandle(
             HandleKind::SelectionStart,
-            start_tip,
+            start.local,
+            field_to_window(&controller, metrics.local_to_window),
             start_rect.height,
             HANDLE_RADIUS,
             handle_color,
@@ -734,7 +762,8 @@ fn SelectionHandles(
         let end_tip_live = Rc::clone(&end_tip_y);
         SelectionHandle(
             HandleKind::SelectionEnd,
-            end_tip,
+            end.local,
+            field_to_window(&controller, metrics.local_to_window),
             end_rect.height,
             HANDLE_RADIUS,
             handle_color,
@@ -806,9 +835,8 @@ fn SelectionHandles(
     let loupe_target = drag_pos.value().and_then(|finger| {
         let bias = drag_bias.get().map_or(0.0, |grab| grab.bias());
         let offset = window_pos_to_offset(text, &style, &metrics, finger, bias);
-        let (_, caret_rect) =
-            caret_window_geometry(text, &style, &metrics, offset, LineAffinity::Upstream);
-        loupe_target_for_drag(finger, caret_rect.y + caret_rect.height, caret_rect.height)
+        let caret = caret_window_geometry(text, &style, &metrics, offset, LineAffinity::Upstream);
+        loupe_target_for_drag(finger, caret.rect.y + caret.rect.height, caret.rect.height)
     });
     SelectionLoupe(loupe_target);
 }

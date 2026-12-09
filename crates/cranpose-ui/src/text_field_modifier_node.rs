@@ -1373,7 +1373,7 @@ impl TextFieldElement {
         refs.presentation
             .set_transformation(self.output_transformation.clone());
         if let Some(controller) = &self.handle_controller {
-            controller.adopt_presentation(&refs.presentation);
+            controller.adopt_refs(refs);
         }
     }
 }

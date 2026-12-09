@@ -67,12 +67,42 @@ impl PartialEq for PopupEntry {
 
 #[derive(Clone)]
 struct PopupContent {
-    position: Point,
+    position: PopupPosition,
     content: Rc<dyn Fn()>,
     on_dismiss: Option<Rc<dyn Fn()>>,
     /// The composition locals at the popup's call site, which its content
     /// reads where the host composes it.
     locals: CapturedCompositionContext,
+}
+
+// Where a popup sits in the window.
+#[derive(Clone)]
+enum PopupPosition {
+    // The place its composition named.
+    At(Point),
+    // The place the closure names as the scene updates: it follows a node
+    // in the frame that moves the node.
+    Following(Rc<dyn Fn() -> Point>),
+}
+
+impl PartialEq for PopupPosition {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::At(left), Self::At(right)) => left == right,
+            (Self::Following(left), Self::Following(right)) => Rc::ptr_eq(left, right),
+            _ => false,
+        }
+    }
+}
+
+impl PopupPosition {
+    // The modifier that puts a popup's content at this place.
+    fn modifier(self) -> Modifier {
+        match self {
+            Self::At(at) => Modifier::empty().absolute_offset(at.x, at.y),
+            Self::Following(at) => Modifier::empty().absolute_offset_following_window(move || at()),
+        }
+    }
 }
 
 impl PartialEq for PopupContent {
@@ -202,7 +232,7 @@ impl PopupRegistry {
     fn upsert(
         &self,
         id: u64,
-        position: Point,
+        position: PopupPosition,
         content: Rc<dyn Fn()>,
         on_dismiss: Option<Rc<dyn Fn()>>,
         locals: CapturedCompositionContext,
@@ -374,8 +404,8 @@ fn PopupLayer(entry: PopupEntry) {
     }
     let (content, locals) = (data.content, data.locals);
     Box(
-        Modifier::empty()
-            .absolute_offset(data.position.x, data.position.y)
+        data.position
+            .modifier()
             .stable_semantics(move |config| {
                 config.is_modal = dismiss.is_some();
                 config.dismiss = dismiss.clone().map(|dismiss| {
@@ -448,7 +478,25 @@ pub fn Popup<F>(anchor: Rect, offset: Point, content: F)
 where
     F: Fn() + 'static,
 {
-    popup_impl(anchor, offset, None, Rc::new(content));
+    popup_impl(PopupPosition::At(placed(anchor, offset)), None, Rc::new(content));
+}
+
+// A [`Popup`] at the window position `at` names as the scene updates, which
+// follows a node in the frame that moves the node.
+#[composable]
+pub(crate) fn PopupFollowing<F>(at: impl Fn() -> Point + 'static, content: F)
+where
+    F: Fn() + 'static,
+{
+    popup_impl(PopupPosition::Following(Rc::new(at)), None, Rc::new(content));
+}
+
+// The place of a popup at `anchor` shifted by `offset`.
+fn placed(anchor: Rect, offset: Point) -> Point {
+    Point {
+        x: anchor.x + offset.x,
+        y: anchor.y + offset.y,
+    }
 }
 
 /// Renders `anchor_content` normally and, while `expanded`, places
@@ -513,28 +561,23 @@ pub fn PopupDismissableWhen<F>(
     F: Fn() + 'static,
 {
     let on_dismiss = popup_dismiss_callback(dismissable, Rc::new(on_dismiss));
-    popup_impl(anchor, offset, on_dismiss, Rc::new(content));
+    popup_impl(
+        PopupPosition::At(placed(anchor, offset)),
+        on_dismiss,
+        Rc::new(content),
+    );
 }
 
 fn popup_dismiss_callback(dismissable: bool, on_dismiss: Rc<dyn Fn()>) -> Option<Rc<dyn Fn()>> {
     dismissable.then_some(on_dismiss)
 }
 
-fn popup_impl(
-    anchor: Rect,
-    offset: Point,
-    on_dismiss: Option<Rc<dyn Fn()>>,
-    content: Rc<dyn Fn()>,
-) {
+fn popup_impl(position: PopupPosition, on_dismiss: Option<Rc<dyn Fn()>>, content: Rc<dyn Fn()>) {
     // A popup whose node becomes a window root, or moves into a window or
     // out of one, changes host: it takes an id of the new host and leaves
     // the old one.
     let registry = local_popup_registry().current();
     let id = cranpose_core::rememberKeyed(registry.clone(), PopupRegistry::allocate_id);
-    let position = Point {
-        x: anchor.x + offset.x,
-        y: anchor.y + offset.y,
-    };
 
     let locals = with_current_composer(cranpose_core::Composer::capture_composition_context);
     let sync_registry = registry.clone();

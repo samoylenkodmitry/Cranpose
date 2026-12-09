@@ -77,6 +77,7 @@ struct RareSlices {
     viewport_window_rect: Option<Rc<dyn crate::modifier_nodes::WindowRectSink>>,
     graphics_layer_resolver: Option<Rc<dyn Fn() -> GraphicsLayer>>,
     placement_offset_resolver: Option<Rc<dyn Fn() -> Point>>,
+    follows_window: bool,
     outer_layers: Vec<OuterLayer>,
     chain_guard: Option<Rc<ChainGuard>>,
     z_index: f32,
@@ -96,6 +97,7 @@ impl RareSlices {
             && self.viewport_window_rect.is_none()
             && self.graphics_layer_resolver.is_none()
             && self.placement_offset_resolver.is_none()
+            && !self.follows_window
             && self.outer_layers.is_empty()
             && self.chain_guard.is_none()
             && self.z_index == 0.0
@@ -114,6 +116,7 @@ impl RareSlices {
         self.viewport_window_rect = None;
         self.graphics_layer_resolver = None;
         self.placement_offset_resolver = None;
+        self.follows_window = false;
         self.outer_layers.clear();
         self.chain_guard = None;
         self.z_index = 0.0;
@@ -693,6 +696,13 @@ impl ModifierNodeSlices {
         &self,
     ) -> Option<&Rc<std::cell::Cell<cranpose_ui_graphics::WindowCoordinates>>> {
         self.rare()?.text_window.as_ref()
+    }
+
+    /// Whether a layer of this node reads where another node is in the window:
+    /// the scene reads its layer again at the end of each update, after it
+    /// published every window geometry.
+    pub fn follows_window(&self) -> bool {
+        self.rare().is_some_and(|rare| rare.follows_window)
     }
 
     /// The write target for a scroll container's composited window rect, if this

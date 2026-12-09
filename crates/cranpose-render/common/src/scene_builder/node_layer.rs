@@ -498,6 +498,9 @@ pub(super) fn write_node_layer(
         window_root: _,
     } = data;
     let size = layout_state.size();
+    if slices.follows_window() {
+        store.window_followers.note(node_id);
+    }
     with_node_layer(
         node_id,
         &slices,
