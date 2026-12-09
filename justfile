@@ -1099,12 +1099,9 @@ doc-open:
 
 # --- architecture budgets --------------------------------------------------
 
-# The winit adapter is the one exception: winit itself requires a windowing
-# backend to be selected, so it is checked per backend instead.
-
 # Check that every crate still builds with no features on.
 featureless:
-    cargo build --workspace --no-default-features --exclude cranpose-platform-desktop-winit
+    cargo build --workspace --no-default-features
     cargo check -p cranpose-platform-desktop-winit --no-default-features --features x11
     cargo check -p cranpose-platform-desktop-winit --no-default-features --features wayland
     cargo check -p cranpose --no-default-features

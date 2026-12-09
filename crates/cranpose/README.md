@@ -95,7 +95,7 @@ DirectX through WGPU. Android and web also support GL/GLES.
 | Target | Features | Host setup |
 | --- | --- | --- |
 | Linux, macOS, Windows | `desktop`, `renderer-wgpu` | `AppLauncher::try_run` |
-| Linux with one display backend | `desktop-x11` or `desktop-wayland`, plus `renderer-wgpu` | Select the session backend |
+| Linux X11 or Wayland-first | `desktop-x11` or `desktop-wayland` plus `renderer-wgpu` | Omit Wayland or extra X11 helpers |
 | Android and Wear OS | `android`, `renderer-wgpu` | `android_main!` and the Android Gradle plugin |
 | iOS | `ios`, `renderer-wgpu` | Xcode host and iOS entry point |
 | Web | `web`, `renderer-wgpu` | Wasm entry point and browser canvas |

@@ -25,6 +25,8 @@ x11 = ["winit/x11"]
 wayland = ["winit/wayland", "winit/wayland-dlopen", "winit/wayland-csd-adwaita"]
 
 [dependencies]
-winit = { version = "=0.31.0-beta.4", default-features = false }
+# winit target-gates x11 to Unix desktop hosts so other targets pay nothing.
+# Keeping it active lets `--no-default-features` build on Linux and BSD.
+winit = { version = "=0.31.0-beta.4", default-features = false, features = ["x11"] }
 cranpose-foundation = { workspace = true }
 cranpose-ui-graphics = { workspace = true }
