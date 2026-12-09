@@ -314,11 +314,11 @@ async function runReferenceAndCompare(profileDir, shots) {
                 }
                 return { differingPixels, maxChannelDiff, firstDiff };
             };
-            return {
-                emptyBands,
-                first: await compare(${JSON.stringify(shots.first)}),
-                second: await compare(${JSON.stringify(shots.second)}),
-            };
+            const results = {};
+            for (const [name, b64] of Object.entries(${JSON.stringify(shots)})) {
+                results[name] = await compare(b64);
+            }
+            return { emptyBands, results };
         })()`);
         const errors = cdp.logs
             .slice(logStart)
@@ -330,8 +330,8 @@ async function runReferenceAndCompare(profileDir, shots) {
         if (comparison.emptyBands.length > 0) {
             errors.push(`reference: empty content bands: ${comparison.emptyBands.join(", ")}`);
         }
-        for (const startName of ["first", "second"]) {
-            const diff = comparison[startName];
+        for (const startName of Object.keys(shots)) {
+            const diff = comparison.results[startName];
             if (diff.sizeMismatch) {
                 errors.push(`${startName}: screenshot size mismatch ${diff.sizeMismatch.join("x")}`);
             } else if (diff.differingPixels > 0) {
@@ -344,14 +344,17 @@ async function runReferenceAndCompare(profileDir, shots) {
                 );
             }
         }
-        return { comparison, errors };
+        return { comparison: comparison.results, errors };
     } finally {
         await close();
         await waitForTreeExit(pid, profileDir);
     }
 }
 
-async function runStart(startName, profileDir) {
+async function runStart(startName, profileDir, options = {}) {
+    const launchStart = options.launchStart ?? startName;
+    const spanSecs = options.spanSecs ?? SPAN_SECS;
+    const delayAsyncPipelinesMs = options.delayAsyncPipelinesMs ?? 0;
     const spawnMonoMs = performance.now();
     const { cdp, close, pid } = await launchChrome(
         [`--window-size=${WIDTH},${HEIGHT}`, ...GPU_FLAGS],
@@ -372,25 +375,39 @@ async function runStart(startName, profileDir) {
     const timer = setInterval(samplePeak, RSS_POLL_MS);
     try {
         await cdp.send("Performance.enable");
-        const pageUrl = new URL(`index.html?backend=${SPEC.arg}&start=${startName}`, url).href;
+        const pageUrl = new URL(`index.html?backend=${SPEC.arg}&start=${launchStart}`, url).href;
         const logStart = cdp.logs.length;
         await cdp.send("Page.navigate", { url: pageUrl });
         await cdp.until(`location.href === ${JSON.stringify(pageUrl)} && document.readyState === 'complete'`);
         const beforeCallElapsedMs = Math.max(0, performance.now() - spawnMonoMs);
-        const rawJson = await cdp.evaluate(`(async () => {
+        const evalJson = await cdp.evaluate(`(async () => {
+            let delayedPipelines = 0;
+            const delayMs = ${delayAsyncPipelinesMs};
+            if (delayMs > 0 && typeof GPUDevice !== 'undefined' && GPUDevice.prototype.createRenderPipelineAsync) {
+                const origAsync = GPUDevice.prototype.createRenderPipelineAsync;
+                GPUDevice.prototype.createRenderPipelineAsync = function (...args) {
+                    delayedPipelines += 1;
+                    const pending = origAsync.apply(this, args);
+                    return pending.then(
+                        pipeline => new Promise(resolve => setTimeout(() => resolve(pipeline), delayMs))
+                    );
+                };
+            }
             const offsetMs = Math.max(0, ${beforeCallElapsedMs} - performance.now());
             const mod = await import('./pkg/effect_layers_bench.js');
             await mod.default();
-            return await mod.run_effect_launch(
+            const raw = await mod.run_effect_launch(
                 ${JSON.stringify(SPEC.arg)},
-                ${JSON.stringify(startName)},
+                ${JSON.stringify(launchStart)},
                 ${LAYERS},
                 ${VARIANTS},
                 ${REST_FRAMES},
-                ${SPAN_SECS},
+                ${spanSecs},
                 offsetMs
             );
+            return JSON.stringify({ raw, delayedPipelines });
         })()`);
+        const { raw: rawJson, delayedPipelines } = JSON.parse(evalJson);
         clearInterval(timer);
         // Read resting memory across Chrome's full process tree while the GPU surface rests,
         // before captureScreenshot allocates readback buffers.
@@ -430,7 +447,23 @@ async function runStart(startName, profileDir) {
         if (entry.gpu_process_peak_rss_bytes <= 0) {
             errors.push("Chrome GPU process RSS was missing from process-tree sample");
         }
-        return { entry, errors, pngBase64: shot.base64 };
+        if (delayAsyncPipelinesMs > 0) {
+            if (delayedPipelines <= 0) {
+                errors.push("expected delayed createRenderPipelineAsync calls on WebGPU");
+            }
+            if (entry.settled_frame <= 0 || entry.total_frames <= entry.settled_frame) {
+                errors.push(
+                    `delayed compile did not present frames past settle ` +
+                    `(settled_frame=${entry.settled_frame}, total_frames=${entry.total_frames})`
+                );
+            }
+            if (entry.total_layer_cache_hits <= 0) {
+                errors.push(
+                    `delayed compile recorded no layer cache reuse (hits=${entry.total_layer_cache_hits})`
+                );
+            }
+        }
+        return { entry, errors, pngBase64: shot.base64, delayedPipelines };
     } finally {
         clearInterval(timer);
         await close();
@@ -439,17 +472,29 @@ async function runStart(startName, profileDir) {
 }
 
 const profileDir = mkdtempSync(join(tmpdir(), "effect-launch-chrome-"));
+const delayedProfileDir =
+    SPEC.arg === "webgpu" ? mkdtempSync(join(tmpdir(), "effect-launch-delayed-")) : null;
 let status = 1;
 try {
     const first = await runStart("first", profileDir);
     const second = await runStart("second", profileDir);
-    const reference = await runReferenceAndCompare(profileDir, {
+    const delayed = delayedProfileDir
+        ? await runStart("delayed", delayedProfileDir, {
+            launchStart: "first",
+            spanSecs: Math.max(6, Math.min(SPAN_SECS, 10)),
+            delayAsyncPipelinesMs: 180,
+        })
+        : null;
+    const shots = {
         first: first.pngBase64,
         second: second.pngBase64,
-    });
+        ...(delayed ? { delayed: delayed.pngBase64 } : {}),
+    };
+    const reference = await runReferenceAndCompare(profileDir, shots);
     const allErrors = [
         ...first.errors.map(e => `first: ${e}`),
         ...second.errors.map(e => `second: ${e}`),
+        ...(delayed ? delayed.errors.map(e => `delayed: ${e}`) : []),
         ...reference.errors,
     ];
     if (first.entry.pid === second.entry.pid) {
@@ -463,6 +508,9 @@ try {
     if (allErrors.length > 0) {
         for (const err of allErrors) console.error(`FAIL (${SPEC.platform}): ${err}`);
     } else {
+        const delayedSummary = delayed
+            ? ` delayed_pipelines=${delayed.delayedPipelines} delayed_settled=${delayed.entry.settled_frame}/${delayed.entry.total_frames} delayed_hits=${delayed.entry.total_layer_cache_hits} delayed_diff_max=${reference.comparison.delayed.maxChannelDiff}`
+            : "";
         console.log(
             `ok   (${SPEC.platform}) pids=${first.entry.pid}/${second.entry.pid} ` +
             `launch_ms=${first.entry.launch_duration_ms}/${second.entry.launch_duration_ms} ` +
@@ -472,11 +520,15 @@ try {
             `gpu_rss_mib=${(first.entry.gpu_process_rss_bytes / 1048576).toFixed(1)}/` +
             `${(second.entry.gpu_process_rss_bytes / 1048576).toFixed(1)} ` +
             `colors=${first.entry.distinct_sample_colors}/${second.entry.distinct_sample_colors} ` +
-            `diff_max=${reference.comparison.first.maxChannelDiff}/${reference.comparison.second.maxChannelDiff}`
+            `diff_max=${reference.comparison.first.maxChannelDiff}/${reference.comparison.second.maxChannelDiff}` +
+            delayedSummary
         );
         status = 0;
     }
 } finally {
     rmSync(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    if (delayedProfileDir) {
+        rmSync(delayedProfileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
 }
 process.exit(status);
