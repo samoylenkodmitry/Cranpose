@@ -1024,7 +1024,6 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 benchmarks/compose-vs-cranpose/tests/test_page_record_in_chrome.py
     python3 benchmarks/compose-vs-cranpose/tests/test_browser_tiers.py
     python3 benchmarks/compose-vs-cranpose/tests/test_shared_apks.py
-    python3 benchmarks/compose-vs-cranpose/tests/test_android_devices.py
     python3 benchmarks/compose-vs-cranpose/tests/test_starts.py
     python3 benchmarks/compose-vs-cranpose/tests/test_android_span.py
     python3 benchmarks/compose-vs-cranpose/tests/test_window_launch.py
@@ -1806,13 +1805,12 @@ liquid-reference-device-test device team results suite:
 liquid-reference-device-run device run results suite architecture="arm64":
     xcodebuild -xctestrun '{{run}}' -destination 'platform=iOS,arch={{architecture}},id={{device}}' -resultBundlePath '{{results}}' -parallel-testing-enabled NO -test-timeouts-enabled NO -only-testing:LiquidReferenceTests/{{suite}} test-without-building
 
-# Measure both boots of each screen on a physical ESP32 board.
+# Measure both boots of each screen on a physical ESP32 board. The firmware
+# counts its own frames on the board's timer, so the measure takes only the
+# board's lock and runs beside builds and the other board.
 perf-esp32 board output:
     . "$HOME/export-{{esp32_toolchain}}.sh" && scripts/ci/with_host_lock.sh --shared python3 scripts/esp32/nightly.py build --board {{quote(board)}} --output {{quote(output)}}
-    scripts/ci/with_host_lock.sh --exclusive python3 scripts/esp32/nightly.py measure --board {{quote(board)}} --output {{quote(output)}}
-
-perf-android-devices output serial:
-    python3 scripts/perf/android_devices.py --output {{quote(output)}} --serial {{quote(serial)}}
+    python3 scripts/esp32/nightly.py measure --board {{quote(board)}} --output {{quote(output)}}
 
 perf-mi-tv output apks:
     scripts/android/mi_tv.sh just perf-measure-frameworks-at {{quote(output)}} {{quote(apks)}} 3

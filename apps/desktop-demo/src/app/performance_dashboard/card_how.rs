@@ -439,7 +439,7 @@ fn android_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
              round trips during the run, reads CPU from /proc, PSS and GL/EGL GPU memory from \
              dumpsys meminfo, and clocks from sysfs."
                 .to_string(),
-            "Repeat: just perf-android-devices OUTPUT SERIAL".to_string(),
+            "Repeat: just perf-frameworks SERIAL OUTPUT APKS".to_string(),
         ],
         None,
     )

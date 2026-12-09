@@ -19,6 +19,7 @@ Usage: publish.py --run RUN_JSON [--tree DIR] [--no-push]
 """
 
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -293,7 +294,16 @@ def publish(tree_path, stage, no_push):
     what it staged under the message it returns and pushes the commit. A
     `stage` that returns no message changes nothing. A refused push stages
     again on the branch's latest commit and tries once more. Returns the
-    message."""
+    message. The jobs of a host's device runners share the tree, so each
+    holds it alone while it publishes."""
+    tree_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(tree_path.parent / f'{tree_path.name}.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return publish_alone(tree_path, stage, no_push)
+
+
+def publish_alone(tree_path, stage, no_push):
+    """`publish` while the tree's lock is held."""
     for attempt in range(1, PUSH_ATTEMPTS + 1):
         tree = data_tree(tree_path)
         message = stage(tree)

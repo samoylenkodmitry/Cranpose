@@ -897,7 +897,10 @@ class HostLockProcesses(unittest.TestCase):
                 header = body.split("steps:", 1)[0]
                 if not any(
                     tag in header
-                    for tag in ("samarch1", "cranpose-heavy", "cranpose-linux", "self-hosted, Linux")
+                    for tag in (
+                        "cranpose-heavy", "cranpose-linux", "self-hosted, Linux",
+                        "display-samarch1", "device-es3c35p", "device-e32r35t",
+                    )
                 ):
                     continue
                 default_locked = "with_host_lock.sh" in header

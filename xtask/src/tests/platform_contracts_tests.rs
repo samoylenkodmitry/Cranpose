@@ -74,7 +74,7 @@ fn problems_after_edit(file: &str, after: &str, from: &str, to: &str) -> String 
 
 // Each edit breaks one rule: the file, the text the edit comes after, the text
 // it replaces, its replacement, and a part of the problem that names the rule.
-const EDITS: [(&str, &str, &str, &str, &str); 25] = [
+const EDITS: [(&str, &str, &str, &str, &str); 26] = [
     (
         ".github/workflows/rust.yml",
         "concurrency:",
@@ -95,6 +95,15 @@ const EDITS: [(&str, &str, &str, &str, &str); 25] = [
         "GIT_CONFIG_KEY_0: core.fsmonitor",
         "GIT_CONFIG_KEY_0: core.editor",
         "nightly.yml runs on a self-hosted machine",
+    ),
+    // perf-linux.yml runs only on a device's own runner, with no
+    // `self-hosted` label.
+    (
+        ".github/workflows/perf-linux.yml",
+        "env:",
+        "GIT_CONFIG_KEY_0: core.fsmonitor",
+        "GIT_CONFIG_KEY_0: core.editor",
+        "perf-linux.yml runs on a self-hosted machine",
     ),
     (
         ".github/workflows/publish.yml",
