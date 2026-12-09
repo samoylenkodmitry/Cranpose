@@ -55,13 +55,12 @@ jobs:
     # scans nothing out, linux.py marks every leg no_scanout and publish.py
     # refuses the run.
     if: vars.SAMARCH_DISPLAY == 'on' && needs.decide.outputs.run == 'true'
-    # Only samarch-1's two GPU runners carry `samarch1`; the overflow runner
-    # on samarch, which takes `cranpose-linux` jobs, has no GPU.
-    runs-on: [self-hosted, Linux, samarch1]
+    # samarch-1's display runner, which takes no other job: the measure never
+    # waits for a runner behind CI.
+    runs-on: display-samarch1
     # The apps hold the host lock about 35 minutes in all, one app at a time;
-    # between apps the job waits for the CI steps, builds and board measures
-    # that took the lock, which on 2026-11-28 came to 43 minutes in 55 and to
-    # 103 in 117.
+    # between apps the job waits for the CI steps and builds that took the
+    # lock.
     timeout-minutes: 120
     # One measure at a time on the one display.
     concurrency:

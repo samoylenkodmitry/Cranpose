@@ -1646,7 +1646,7 @@ fn a_linux_card_ranks_by_shown_fps_shows_frame_cost_and_explains_how_every_card_
         "Repeat: python3 benchmarks/compose-vs-cranpose/desktop.py --output \
          benchmarks/compose-vs-cranpose/results/desktop --tier 16 --run 10",
         "Repeat: just perf-browser SERIAL OUTPUT PAGES_DIR",
-        "Repeat: just perf-android-devices OUTPUT SERIAL",
+        "Repeat: just perf-frameworks SERIAL OUTPUT APKS",
         "Repeat: just perf-esp32 BOARD OUTPUT",
     ] {
         assert!(shows(&texts, expected), "missing `{expected}` in {texts:?}");

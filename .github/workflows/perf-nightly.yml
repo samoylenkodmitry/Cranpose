@@ -1,11 +1,17 @@
 name: perf nightly
 
-# The Mate 20 X and Mi TV Stick measure the same signed framework APKs.
-# macm3 builds the other frameworks and measures their desktop and browser
-# apps. The Mate also measures Chrome and compares Cranpose main with the
-# latest release. Both ESP32 boards measure their own firmware on samarch-1,
-# and perf-linux.yml measures the desktop apps that build on Linux on
-# samarch-1's display with MangoHud.
+# Each device that measures has a runner of its own, which takes only its
+# jobs: `display-macm3` (macm3's display), `device-mate` and `device-mitv`
+# (on the Mac the Mate 20 X is attached to, which reaches the Mi TV Stick
+# over the network), `device-es3c35p` and `device-e32r35t` (the ESP32 boards
+# on samarch-1), and `display-samarch1` for perf-linux.yml. No job waits for
+# a runner behind CI, and each device measures beside the others.
+# macm3 builds the other frameworks' apps and measures their desktop and
+# browser apps. The Mac the Mate is attached to builds Cranpose's APKs,
+# signed by the key its earlier builds carry, and compares Cranpose main
+# with the latest release on the Mate; the Mate and the Mi TV Stick then
+# measure the same APKs, and the Mate measures Chrome. Each ESP32 board
+# builds and measures its own firmware.
 # The Performance tab reads the published results from the perf-data branch.
 
 on:
@@ -50,9 +56,8 @@ jobs:
     name: build Android and browser apps (macm3)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    # macm3's runners carry `recent-repo`; the Mac the phone is attached to
-    # does not.
-    runs-on: [self-hosted, macOS, ARM64, recent-repo]
+    # The display job runs on the same runner after it.
+    runs-on: display-macm3
     timeout-minutes: 150
     defaults:
       run:
@@ -127,9 +132,7 @@ jobs:
           retention-days: 2
           if-no-files-found: error
 
-  # Both Mac measures share one display, so one job runs them in turn and
-  # holds its runner between them: another job took the runner the desktop
-  # measure left and the browser run waited 99 minutes (2026-12-09). The
+  # Both Mac measures share one display, so one job runs them in turn. The
   # browser pages go first and publish before the desktop apps build, so a
   # desktop measure that waits for CI past its limit no longer takes the
   # browser run with it (2026-12-07 and 08).
@@ -139,7 +142,7 @@ jobs:
     if: >-
       needs.decide.outputs.run == 'true' &&
       (needs.build.outputs.browser == 'success' || needs.build.outputs.measured != 'yes')
-    runs-on: [self-hosted, macOS, ARM64, recent-repo]
+    runs-on: display-macm3
     timeout-minutes: 180
     permissions:
       contents: write
@@ -240,69 +243,67 @@ jobs:
             ${{ runner.temp }}/desktop/**/*.log
           retention-days: 30
 
-  # One job measures both boards in turn: their builds share the host's
-  # ESP-IDF installation, and a second job queued for a runner again behind
-  # CI jobs once the first ended (2026-12-09).
+  # Each board builds and measures its own firmware on its runner; the
+  # firmware reports its own frame times, so a board measures beside builds.
   esp32:
-    name: firmware on both boards
+    name: firmware on ${{ matrix.board }}
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, samarch1]
-    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: es3c35p
+            runner: device-es3c35p
+          - board: e32r35t
+            runner: device-e32r35t
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     permissions:
       contents: write
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    env:
+      BOARD: ${{ matrix.board }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Name the board's folder
+        run: echo "ESP32_OUTPUT=$RUNNER_TEMP/esp32-$GITHUB_RUN_ID-$BOARD" >> "$GITHUB_ENV"
       - name: Configure the board toolchain
         run: |
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.cargo/bin:$PATH"
           scripts/esp32/setup.sh --boards-only
-      - name: Measure both boots of each board's firmware
-        # A board that fails leaves the other board's run whole; the step
-        # fails after both.
+      - name: Measure both boots of the board's firmware
+        # Outside the job's shared lock: the recipe takes it for the build.
         shell: bash --noprofile --norc -eo pipefail {0}
-        run: |
-          failed=()
-          for board in es3c35p e32r35t; do
-            just perf-esp32 "$board" "$RUNNER_TEMP/esp32-$GITHUB_RUN_ID-$board" || failed+=("$board")
-          done
-          [ ${#failed[@]} -eq 0 ] || { echo "boards that failed: ${failed[*]}"; exit 1; }
-      - name: Publish the board results
-        if: ${{ !cancelled() }}
+        run: just perf-esp32 "$BOARD" "$ESP32_OUTPUT"
+      - name: Publish the board's run
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          shopt -s nullglob
-          reports=("$RUNNER_TEMP"/esp32-"$GITHUB_RUN_ID"-*/report.json)
-          [ ${#reports[@]} -gt 0 ] || { echo "no board measured"; exit 1; }
-          for report in "${reports[@]}"; do
-            just perf-publish "$report"
-          done
+        run: just perf-publish "$ESP32_OUTPUT/report.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() }}
         with:
-          name: perf-esp32
+          name: perf-esp32-${{ matrix.board }}
           path: |
-            ${{ runner.temp }}/esp32-${{ github.run_id }}-*/*.log
-            ${{ runner.temp }}/esp32-${{ github.run_id }}-*/*.build
-            ${{ runner.temp }}/esp32-${{ github.run_id }}-*/*.json
+            ${{ env.ESP32_OUTPUT }}/*.log
+            ${{ env.ESP32_OUTPUT }}/*.build
+            ${{ env.ESP32_OUTPUT }}/*.json
           retention-days: 30
 
-  android:
-    name: release against main on Mate 20 X and frameworks on both Android devices
-    needs: [decide, build]
-    # The release against main runs even if framework builds fail.
-    if: ${{ !cancelled() && needs.decide.outputs.run == 'true' }}
-    # The Mac the Mate 20 X is attached to; its runner takes jobs while the
-    # Mac sits idle on power.
-    runs-on: [self-hosted, macOS, ARM64, idle-mac]
-    timeout-minutes: 180
+  # The Mac the Mate 20 X is attached to builds Cranpose's APKs, signed by
+  # the key its earlier builds carry, while macm3 builds the other
+  # frameworks', and compares the release with main on the Mate.
+  cranpose-apks:
+    name: Cranpose APKs and the release against main on Mate 20 X
+    needs: decide
+    if: needs.decide.outputs.run == 'true'
+    runs-on: device-mate
+    timeout-minutes: 120
     permissions:
       contents: write
       issues: write
@@ -315,7 +316,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The APKs and firmware must describe the same revision even if main advances.
+          # The APKs must describe the same revision as the other jobs, with
+          # its release tags.
           fetch-depth: 0
           persist-credentials: false
 
@@ -335,43 +337,99 @@ jobs:
           command -v just >/dev/null || cargo install just --locked
           command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
 
-      - name: Fetch the other frameworks' apps
-        if: ${{ !cancelled() && needs.build.outputs.apks == 'success' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: gauntlet-apks
-          path: ${{ env.PERF_OUTPUT }}/apks
+      - name: Build Cranpose main and the release
+        run: |
+          mkdir -p "$PERF_OUTPUT/apks"
+          just perf-framework-apks "$PERF_OUTPUT/apks"
 
-      - name: Add Cranpose to the APKs for both devices
-        id: framework_apks
-        if: ${{ !cancelled() && needs.build.outputs.apks == 'success' }}
-        run: just perf-framework-apks "$PERF_OUTPUT/apks"
+      - name: Hand the APKs to the device jobs
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cranpose-apks
+          path: ${{ env.PERF_OUTPUT }}/apks/
+          retention-days: 2
+          if-no-files-found: error
 
       - name: Compare the release and main on the phone
-        id: compare
-        if: ${{ !cancelled() }}
-        env:
-          PREPARED_APKS: ${{ steps.framework_apks.outcome == 'success' && format('{0}/apks', env.PERF_OUTPUT) || '' }}
-        run: just perf-nightly "$PERF_SERIAL" "$PERF_OUTPUT" "$PREPARED_APKS"
+        run: just perf-nightly "$PERF_SERIAL" "$PERF_OUTPUT" "$PERF_OUTPUT/apks"
 
       - name: Publish the run
-        if: ${{ !cancelled() && steps.compare.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: just perf-publish "$PERF_OUTPUT/run.json"
 
       - name: Report confirmed regressions
-        if: ${{ !cancelled() && steps.compare.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: just perf-report "$PERF_OUTPUT/run.json"
 
-      - name: Measure the shared APKs on Mate and Mi TV Stick
-        if: ${{ !cancelled() && steps.framework_apks.outcome == 'success' }}
+      - name: Keep the run
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: perf-nightly
+          path: |
+            ${{ env.PERF_OUTPUT }}/**/*.json
+            ${{ env.PERF_OUTPUT }}/**/capture.log
+          retention-days: 30
+
+  # Every framework's APK and its pages in Chrome on the Mate, after the
+  # release run, on the same runner.
+  mate:
+    name: frameworks and Chrome on Mate 20 X
+    needs: [decide, build, cranpose-apks]
+    if: >-
+      !cancelled() && needs.decide.outputs.run == 'true' &&
+      (needs.build.outputs.apks == 'success' || needs.build.outputs.browser == 'success')
+    runs-on: device-mate
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    env:
+      PERF_SERIAL: LKN5T19419001735
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The release tags name the run's Cranpose release.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Name the run's folder
+        run: echo "PERF_OUTPUT=$RUNNER_TEMP/perf-nightly-$GITHUB_RUN_ID-mate" >> "$GITHUB_ENV"
+
+      - name: Configure machine-local SDK and cache paths
         env:
-          MI_TV_ENDPOINT: ${{ vars.MI_TV_ENDPOINT }}
+          RUNNER_NAME: ${{ runner.name }}
+          RUNNER_OS: ${{ runner.os }}
+        run: scripts/ci/android_env.sh
+
+      - name: Fetch the other frameworks' apps
+        if: needs.build.outputs.apks == 'success'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: gauntlet-apks
+          path: ${{ env.PERF_OUTPUT }}/apks
+
+      - name: Fetch Cranpose's APKs
+        if: needs.build.outputs.apks == 'success' && needs.cranpose-apks.result == 'success'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: cranpose-apks
+          path: ${{ env.PERF_OUTPUT }}/apks
+
+      - name: Measure the APKs on the Mate
+        id: frameworks
+        if: needs.build.outputs.apks == 'success' && needs.cranpose-apks.result == 'success'
+        run: just perf-measure-frameworks "$PERF_OUTPUT/frameworks" "$PERF_OUTPUT/apks" "$PERF_SERIAL"
+
+      - name: Publish the APKs' run
+        if: steps.frameworks.outcome == 'success'
+        env:
           GH_TOKEN: ${{ github.token }}
-        run: just perf-android-devices "$PERF_OUTPUT" "$PERF_SERIAL"
+        run: just perf-publish "$PERF_OUTPUT/frameworks/frameworks.json"
 
       - name: Fetch the browser builds
         if: ${{ !cancelled() && needs.build.outputs.browser == 'success' }}
@@ -392,7 +450,69 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: perf-nightly
+          name: perf-nightly-mate
+          path: |
+            ${{ env.PERF_OUTPUT }}/**/*.json
+            ${{ env.PERF_OUTPUT }}/**/capture.log
+          retention-days: 30
+
+  # The same APKs on the Mi TV Stick, beside the Mate.
+  mitv:
+    name: frameworks on Mi TV Stick
+    needs: [decide, build, cranpose-apks]
+    if: >-
+      !cancelled() && needs.decide.outputs.run == 'true' &&
+      needs.build.outputs.apks == 'success' && needs.cranpose-apks.result == 'success'
+    runs-on: device-mitv
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The release tags name the run's Cranpose release.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Name the run's folder
+        run: echo "PERF_OUTPUT=$RUNNER_TEMP/perf-nightly-$GITHUB_RUN_ID-mitv" >> "$GITHUB_ENV"
+
+      - name: Configure machine-local SDK and cache paths
+        env:
+          RUNNER_NAME: ${{ runner.name }}
+          RUNNER_OS: ${{ runner.os }}
+        run: scripts/ci/android_env.sh
+
+      - name: Fetch the other frameworks' apps
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: gauntlet-apks
+          path: ${{ env.PERF_OUTPUT }}/apks
+
+      - name: Fetch Cranpose's APKs
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: cranpose-apks
+          path: ${{ env.PERF_OUTPUT }}/apks
+
+      - name: Measure the APKs on the Mi TV Stick
+        env:
+          MI_TV_ENDPOINT: ${{ vars.MI_TV_ENDPOINT }}
+        run: just perf-mi-tv "$PERF_OUTPUT/mi-tv" "$PERF_OUTPUT/apks"
+
+      - name: Publish the run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: just perf-publish "$PERF_OUTPUT/mi-tv/frameworks.json"
+
+      - name: Keep the run
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: perf-nightly-mitv
           path: |
             ${{ env.PERF_OUTPUT }}/**/*.json
             ${{ env.PERF_OUTPUT }}/**/capture.log

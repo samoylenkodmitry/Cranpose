@@ -210,6 +210,37 @@ fn strings(yaml: &Yaml) -> Vec<&str> {
     }
 }
 
+// The labels a job's runner is chosen by: its `runs-on`, or for
+// `${{ matrix.NAME }}` the labels of every matrix entry's NAME.
+fn runner_labels(job: &Yaml) -> Vec<&str> {
+    let runs_on = &job["runs-on"];
+    let Some(name) = runs_on
+        .as_str()
+        .and_then(|text| text.strip_prefix("${{ matrix."))
+        .and_then(|text| text.strip_suffix(" }}"))
+    else {
+        return strings(runs_on);
+    };
+    let matrix = &job["strategy"]["matrix"];
+    let listed = matrix[name].as_vec().into_iter().flatten();
+    let included = matrix["include"]
+        .as_vec()
+        .into_iter()
+        .flatten()
+        .map(|entry| &entry[name]);
+    listed.chain(included).flat_map(strings).collect()
+}
+
+// Whether a job runs on one of the owner's machines: a runner label that
+// names no GitHub-hosted image (`self-hosted`, or a device's own label).
+fn runs_self_hosted(job: &Yaml) -> bool {
+    runner_labels(job).iter().any(|label| {
+        !["ubuntu-", "macos-", "windows-"]
+            .iter()
+            .any(|image| label.starts_with(image))
+    })
+}
+
 // Newer pushes supersede older runs on pull requests and on main so batches of
 // merges do not queue behind stale main runs; nightly runs uncancelled.
 fn overlapping_runs(
@@ -267,9 +298,7 @@ fn fsmonitor(
 ) -> Result<(), String> {
     let mut checked = 0;
     for workflow in &workflows.0 {
-        let self_hosted = workflow
-            .jobs()
-            .any(|(_, job)| mentions(&job["runs-on"], "self-hosted"));
+        let self_hosted = workflow.jobs().any(|(_, job)| runs_self_hosted(job));
         if !self_hosted || workflow.triggers().contains(&"pull_request_target") {
             continue;
         }

@@ -3,6 +3,10 @@ self-hosted-runner:
     - cranpose-heavy
     - cranpose-linux
     - cranpose-mac
-    - idle-mac
+    - device-e32r35t
+    - device-es3c35p
+    - device-mate
+    - device-mitv
+    - display-macm3
+    - display-samarch1
     - recent-repo
-    - samarch1

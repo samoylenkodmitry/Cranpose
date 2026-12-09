@@ -592,10 +592,11 @@ release (`cranpose-release`, once a release draws the gauntlet) and main.
    cache reuses apps with matching sources and toolchains. A failed build
    retries its previous pin. The nightly proposes working updates in
    `perf/framework-versions`.
-2. The Android runner compares the Cranpose release with main on the Mate 20 X.
-   `just perf-android-devices` then installs the same signed APKs on both devices.
-   The Mi TV Stick runs every framework at Gauntlet tier 3. The Mate uses tier 12.
-   The devices capture concurrently. Each start lasts ten seconds. Each report includes the APK size and SHA-256.
+2. The Mac the Mate 20 X is attached to builds Cranpose's APKs and compares the
+   Cranpose release with main on the Mate. A job for each device then installs the
+   same signed APKs: `just perf-measure-frameworks` on the Mate at Gauntlet tier 12
+   and `just perf-mi-tv` on the Mi TV Stick at tier 3. Each device has a runner of
+   its own, so the two capture concurrently. Each start lasts ten seconds. Each report includes the APK size and SHA-256.
 3. `just perf-browser` measures the browser builds in Chrome on the Mate at tiers 8 and 10.
 4. The ES3C35P and E32R35T boards run the animated demo and dashboard
    firmware for five seconds per boot. The [board comparison](../esp32/README.md) lists the frameworks
