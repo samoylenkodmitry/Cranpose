@@ -1075,7 +1075,7 @@ def darwin_process_audit_token(pid: int) -> tuple[str, ctypes.Array[ctypes.c_uin
 
 
 def darwin_audit_token_executable(token: ctypes.Array[ctypes.c_uint32]) -> tuple[str, Path | None]:
-    """Return the executable path for `token` on macOS with status ok / gone / error."""
+    """Return the executable path for `token` on macOS with status ok / gone / unlinked / error."""
     if sys.platform != "darwin":
         return "error", None
     lib, _ = _darwin_libsystem()
@@ -1084,7 +1084,22 @@ def darwin_audit_token_executable(token: ctypes.Array[ctypes.c_uint32]) -> tuple
     length = lib.proc_pidpath_audittoken(ctypes.byref(token), buf, DARWIN_PROC_PIDPATH_MAX)
     if length > 0:
         return "ok", Path(os.fsdecode(buf.raw[:length]))
-    return ("gone", None) if ctypes.get_errno() == errno.ESRCH else ("error", None)
+    err = ctypes.get_errno()
+    if err == errno.ESRCH:
+        return "gone", None
+    if err == errno.ENOENT:
+        return "unlinked", None
+    return "error", None
+
+
+def regular_file_identity(path: Path) -> tuple[int, int] | None:
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return info.st_dev, info.st_ino
 
 
 def read_darwin_bundle_executable_name(contents_dir: Path) -> tuple[str, str | None]:
@@ -1148,12 +1163,21 @@ def kill_and_wait_darwin_token(token: ctypes.Array[ctypes.c_uint32]) -> bool:
         time.sleep(0.05)
 
 
-def terminate_darwin_pid_if_staged(pid: int, expected_exe: Path) -> bool:
+def terminate_darwin_pid_if_staged(
+    pid: int,
+    expected_exe: Path,
+    expected_identity: tuple[int, int] | None = None,
+) -> bool:
     """Validate and signal `pid` with one captured Mach audit token."""
     token_status, token = darwin_process_audit_token(pid)
     if token_status != "ok" or token is None:
         return token_status == "gone"
     path_status, exe_path = darwin_audit_token_executable(token)
+    if path_status == "unlinked":
+        return (
+            expected_identity is not None
+            and regular_file_identity(expected_exe) == expected_identity
+        )
     if path_status != "ok" or exe_path is None:
         return path_status == "gone"
     if exe_path.is_symlink() or expected_exe.is_symlink():
@@ -1167,33 +1191,10 @@ def terminate_darwin_pid_if_staged(pid: int, expected_exe: Path) -> bool:
     return kill_and_wait_darwin_token(token)
 
 
-DARWIN_MAXCOMLEN = 16
-
-
-def darwin_ucomm_could_match(ucomm: str, expected_name: str) -> bool:
-    if (
-        not ucomm
-        or expected_name.startswith(" ")
-        or not all(32 <= ord(ch) < 127 and ch != "\\" for ch in expected_name)
-    ):
-        return True
-    normalized = ucomm if expected_name.endswith(" ") else ucomm.rstrip()
-    candidates = [normalized]
-    if len(normalized) >= 2 and normalized.startswith("(") and normalized.endswith(")"):
-        candidates.append(normalized[1:-1])
-    expected_forms = {expected_name, expected_name[:DARWIN_MAXCOMLEN]}
-    return any(
-        candidate in expected_forms or Path(candidate).name in expected_forms
-        for candidate in candidates
-    )
-
-
 def terminate_abandoned_darwin_children_by_path(expected_exe: Path) -> bool:
     done = subprocess.run(
-        ["ps", "-wwaxo", "pid=,uid=,ucomm="],
+        ["ps", "-axo", "pid=,uid=,svuid="],
         text=True,
-        encoding="utf-8",
-        errors="replace",
         capture_output=True,
         check=False,
         timeout=5,
@@ -1202,22 +1203,27 @@ def terminate_abandoned_darwin_children_by_path(expected_exe: Path) -> bool:
         return False
     self_pid = os.getpid()
     self_uid = os.geteuid()
-    all_dead = True
+    self_svuid = self_uid
+    rows: list[tuple[int, int, int]] = []
     for line in done.stdout.splitlines():
-        parts = line.rstrip("\r\n").lstrip().split(None, 2)
-        if len(parts) < 2:
+        parts = line.split()
+        if not parts:
             continue
+        if len(parts) != 3:
+            return False
         try:
-            pid = int(parts[0])
-            uid = int(parts[1])
+            pid, uid, svuid = int(parts[0]), int(parts[1]), int(parts[2])
         except ValueError:
+            return False
+        if pid == self_pid:
+            self_svuid = svuid
+        rows.append((pid, uid, svuid))
+    expected_identity = regular_file_identity(expected_exe)
+    all_dead = True
+    for pid, uid, svuid in rows:
+        if pid <= 0 or pid == self_pid or uid != self_uid or svuid != self_svuid:
             continue
-        ucomm = parts[2] if len(parts) == 3 else ""
-        if pid <= 0 or pid == self_pid or uid != self_uid:
-            continue
-        if not darwin_ucomm_could_match(ucomm, expected_exe.name):
-            continue
-        if not terminate_darwin_pid_if_staged(pid, expected_exe):
+        if not terminate_darwin_pid_if_staged(pid, expected_exe, expected_identity):
             all_dead = False
     return all_dead
 
@@ -1370,9 +1376,9 @@ def staged_darwin_bundle(
             "<key>CFBundleVersion</key><string>1</string>\n"
             "</dict></plist>\n"
         )
-        (app_dir / "Contents" / "Info.plist").write_text(plist, encoding="utf-8")
         staged_exe = macos_dir / exec_name
         shutil.copy2(binary, staged_exe)
+        (app_dir / "Contents" / "Info.plist").write_text(plist, encoding="utf-8")
         yield staged_exe, set_child_pid
     finally:
         cache_gone = remove_darwin_bundle_cache(cache_root, bundle_id)
