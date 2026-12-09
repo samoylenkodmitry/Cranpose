@@ -1,9 +1,9 @@
 """The console script in a real Chrome: a page served by `BrowserServer` that
 asks for frames for a while, then stops, loses its WebGL context and logs an
 error, leaves all of it in its leg's record, and every frame it moved on to in
-its reports. A page whose renderer crashed while its Chrome lives fails its
-leg, as `RendererWatch` tells the server. Needs Chrome or Chromium (`CHROME`,
-or one on the path); skipped without one."""
+its reports. A page whose renderer ended while its Chrome lives fails its leg
+from what Chrome's log says, as the harnesses read it. Needs Chrome or
+Chromium (`CHROME`, or one on the path); skipped without one."""
 
 import os
 import shutil
@@ -18,7 +18,7 @@ from pathlib import Path
 BENCHMARK = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BENCHMARK))
 
-from browser import DEVTOOLS_SWITCH, BrowserServer, RendererWatch  # noqa: E402
+from browser import BrowserServer  # noqa: E402
 import desktop  # noqa: E402
 
 MAC_CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
@@ -50,11 +50,12 @@ def chrome():
     return found
 
 
-def tied_chrome(arguments):
+def tied_chrome(arguments, log=subprocess.DEVNULL):
     """Headless Chrome that quits once its DevTools pipe on fds 3 and 4
     closes, as `launchChrome` in scripts/a11y/chrome.mjs starts it: this
     process holds the pipe's other ends, so Chrome ends with it even after a
-    SIGKILL, and leaves no Chrome to move a later measure on the host."""
+    SIGKILL, and leaves no Chrome to move a later measure on the host. Its
+    output goes to `log`."""
     commands, to_chrome = os.pipe()
     from_chrome, replies = os.pipe()
 
@@ -68,7 +69,7 @@ def tied_chrome(arguments):
         # waits for a desktop keyring and never loads a page.
         [chrome(), '--headless=new', '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check',
          '--password-store=basic', '--use-mock-keychain', '--enable-unsafe-swiftshader', *arguments],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=wire, pass_fds=(3, 4))
+        stdout=log, stderr=subprocess.STDOUT, preexec_fn=wire, pass_fds=(3, 4))
     os.close(commands)
     os.close(replies)
     return browser, (to_chrome, from_chrome)
@@ -143,8 +144,7 @@ class PageRecordInChromeTest(unittest.TestCase):
         self.assertLess(updates[-1][0], time.monotonic())
         self.assertGreater(covered - updates[-1][0], 1.0)
 
-
-    def test_a_page_whose_renderer_crashed_fails_its_leg_while_chrome_lives(self):
+    def test_a_page_whose_renderer_ended_fails_its_leg_while_chrome_lives(self):
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(folder.cleanup)
         (Path(folder.name) / 'app').mkdir()
@@ -152,29 +152,26 @@ class PageRecordInChromeTest(unittest.TestCase):
         server = BrowserServer(Path(folder.name))
         self.addCleanup(server.server.server_close)
         self.addCleanup(server.server.shutdown)
-        profile = Path(folder.name) / 'profile'
-        RendererWatch.forget_endpoint(profile)
+        log = Path(folder.name) / 'chrome.log'
         since, started = server.mark(), time.monotonic()
-        browser, pipe = tied_chrome([f'--user-data-dir={profile}', DEVTOOLS_SWITCH, f'{server.base}/app/index.html'])
+        with log.open('w') as output:
+            browser, pipe = tied_chrome([f'--user-data-dir={folder.name}/profile', '--enable-logging=stderr',
+                                         f'{server.base}/app/index.html'], output)
         self.addCleanup(stop_chrome, browser, pipe)
-        watch = RendererWatch(server, profile)
-        self.addCleanup(watch.stop)
         server.wait_for('PERF first_frame', 60, since)
-        # The page's frames came; then its renderer dies.
-        time.sleep(1.0)
+        # The renderer dies right after the page's first frame.
         killed = renderers(browser)
         self.assertTrue(killed, 'Chrome started no renderer')
         for pid in killed:
             os.kill(pid, signal.SIGKILL)
         deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            record = server.page_record(since, started, time.monotonic())
-            if record and record['fatal']:
-                break
-            time.sleep(0.2)
+        while 'sad_tab' not in log.read_text(errors='replace') and time.monotonic() < deadline:
+            time.sleep(0.1)
         self.assertIsNone(browser.poll(), 'Chrome lives on')
-        self.assertIn("renderer crashed", (record['fatal'] or [0, ''])[1])
-        with self.assertRaisesRegex(RuntimeError, "its page failed: error the page's renderer crashed"):
+        # What the harnesses do at the end of a leg, before they take its end.
+        server.hear_renderer_end(log.read_text(errors='replace').splitlines())
+        record = server.page_record(since, started, time.monotonic())
+        with self.assertRaisesRegex(RuntimeError, "its page failed: error the page's renderer ended: Tab "):
             desktop.check_page('web', record, 10.0)
 
 
