@@ -607,8 +607,6 @@ fn SelectionHandles(
                 caret_menu_open.set(true);
             }
         };
-        let on_tap = open_caret_menu.clone();
-        let on_long_press = open_caret_menu;
         let grab_bias = Rc::clone(&drag_bias);
         let end_bias = Rc::clone(&drag_bias);
         cursor_tip_y.set(caret.tip.y);
@@ -630,8 +628,8 @@ fn SelectionHandles(
                 end_bias.set(None);
                 crate::cursor_animation::reset_cursor_blink();
             },
-            on_long_press,
-            on_tap,
+            open_caret_menu.clone(),
+            open_caret_menu,
         );
 
         if caret_menu_open.value() {
