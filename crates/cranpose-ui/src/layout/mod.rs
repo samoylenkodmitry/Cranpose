@@ -70,7 +70,7 @@ pub use self::{
 use crate::{
     modifier::{ModifierNodeSlicesDebugStats, Point, Rect as GeometryRect, Size},
     render_state::AppContext,
-    subcompose_layout::SubcomposeLayoutNode,
+    subcompose_layout::{MeasuredChildren, PlacementRemoval, SubcomposeLayoutNode},
     widgets::nodes::{ChildPlacement, IntrinsicKind, LayoutNode, LayoutParts, LayoutState},
 };
 
@@ -1061,7 +1061,7 @@ impl LayoutBuilderState {
         constraints: Constraints,
     ) -> Result<(&'static str, MeasuredNode), NodeError> {
         enum Visit {
-            Keep(MeasuredNode),
+            Keep(MeasuredNode, Option<Rc<MeasuredChildren>>),
             Measure(SubcomposeMeasureStart),
         }
 
@@ -1082,7 +1082,7 @@ impl LayoutBuilderState {
                             && subcompose.cache().epoch() >= self.cache_floor
                             && let Some(cached) = subcompose.cache().get_measurement(constraints)
                         {
-                            Visit::Keep(cached)
+                            Visit::Keep(cached, subcompose.unplaced_measured())
                         } else {
                             Visit::Measure(subcompose.begin_measure(constraints))
                         }
@@ -1094,10 +1094,13 @@ impl LayoutBuilderState {
             };
             drop(applier);
             match visit {
-                Visit::Keep(cached) => {
-                    if let Some(kept) =
-                        self.keep_subcompose_measurement(node_id, constraints, &cached)?
-                    {
+                Visit::Keep(cached, unplaced) => {
+                    if let Some(kept) = self.keep_subcompose_measurement(
+                        node_id,
+                        constraints,
+                        &cached,
+                        unplaced.as_deref(),
+                    )? {
                         return Ok(("subcompose kept", kept));
                     }
                     keep = false;
@@ -1107,37 +1110,6 @@ impl LayoutBuilderState {
         };
         let measured = self.finish_subcompose_measure(node_id, constraints, started)?;
         Ok(("subcompose", measured))
-    }
-
-    /// Keeps a subcompose node's measurement as [`Self::keep_measurement`]
-    /// keeps a layout node's. A subcompose node holds no record of what its
-    /// policy gave each child, so a changed child must have only changed
-    /// nodes below it, and measures again at the constraints its own cache
-    /// holds.
-    fn keep_subcompose_measurement(
-        self: &Rc<Self>,
-        node_id: NodeId,
-        constraints: Constraints,
-        cached: &MeasuredNode,
-    ) -> Result<Option<MeasuredNode>, NodeError> {
-        let kept = self.remeasure_changed_children(
-            node_id,
-            &PlacedChildren::Subcompose(node_id),
-            cached,
-            false,
-            |child_id| self.subcompose_child_change(child_id),
-            |child_id| self.mark_measured_without_policy(child_id),
-        )?;
-        let Some(KeptChildren { measured: kept, .. }) = kept else {
-            return Ok(None);
-        };
-        self.with_applier_result(|applier| {
-            applier.with_node::<SubcomposeLayoutNode, _>(node_id, |node| {
-                node.cache().store_kept_measurement(constraints);
-                node.clear_needs_layout();
-            })
-        })?;
-        Ok(Some(kept))
     }
 
     /// What the walk over a kept subcompose node finds of a child. A changed
@@ -1296,7 +1268,7 @@ impl LayoutBuilderState {
             let child: &MeasuredNode = if let Some(measured) = carried.next_measurement() {
                 measured
             } else {
-                let recorded = measured_children.borrow_mut().remove(&placement.node_id);
+                let recorded = measured_children.borrow_mut().remove(placement.node_id);
                 looked_up = if let Some(measured) = recorded {
                     measured
                 } else {
@@ -1331,6 +1303,12 @@ impl LayoutBuilderState {
         }
         drop(applier);
 
+        let removal = if placed_roots.is_empty() {
+            PlacementRemoval::RemovedDuringPlacement
+        } else {
+            PlacementRemoval::FilterPlacements
+        };
+        measured_children.borrow_mut().finish(&placements, removal);
         node_handle.recycle_placed_roots(placed_roots);
         node_handle.recycle_placement_scratch(placements);
 

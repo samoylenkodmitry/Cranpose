@@ -5,7 +5,7 @@ use std::{
 
 use cranpose_core::{
     ApplierHost, CapturedCompositionContext, Composer, NodeError, NodeId, RuntimeHandle, SlotId,
-    SlotTable, SlotsHost, SubcomposeState, collections::map::HashMap,
+    SlotTable, SlotsHost, SubcomposeState,
 };
 use cranpose_foundation::{
     InvalidationKind, ModifierInvalidation, ModifierInvalidations, NodeCapabilities,
@@ -30,7 +30,7 @@ mod retained_measure_scope;
 mod retained_slot_children;
 mod subcompose_child;
 
-pub(crate) use measure_scratch::MeasureScratch;
+pub(crate) use measure_scratch::{MeasureScratch, MeasuredChildren, PlacementRemoval};
 pub(crate) use retained_measure_scope::RetainedMeasureScope;
 pub(crate) use retained_slot_children::RetainedSlotChildren;
 pub(crate) use subcompose_child::SubcomposeChild;
@@ -42,9 +42,6 @@ fn subcompose_telemetry_enabled() -> bool {
 pub(crate) type SubcomposePlaceable = cranpose_ui_layout::Placeable;
 
 type RetainedMeasureLookup<'a> = Box<dyn FnMut(NodeId) -> Option<MeasuredNode> + 'a>;
-
-// The children a pass that composes measured, by node.
-pub(crate) type MeasuredChildren = RefCell<HashMap<NodeId, MeasuredNode>>;
 
 // A measure scope that lays out lazy items' roots with their measurements:
 // the scope of a pass that composes, and of one that keeps the slots of the
@@ -758,6 +755,11 @@ impl SubcomposeLayoutNode {
         )
     }
 
+    pub(crate) fn unplaced_measured(&self) -> Option<Rc<MeasuredChildren>> {
+        let scratch = &self.inner.borrow().measured_children_scratch;
+        (!scratch.borrow().unplaced().is_empty()).then(|| Rc::clone(scratch))
+    }
+
     pub(crate) fn mark_modifier_slices_dirty(&self) {
         self.modifier_slices_dirty.set(true);
     }
@@ -1351,12 +1353,11 @@ impl SubcomposeLayoutNodeHandle {
         Ok(result)
     }
 
-    pub(crate) fn recycle_placement_scratch(&self, mut placements: Vec<Placement>) {
-        placements.clear();
-        let mut inner = self.inner.borrow_mut();
-        if placements.capacity() > inner.measure_scratch.placements.capacity() {
-            inner.measure_scratch.placements = placements;
-        }
+    pub(crate) fn recycle_placement_scratch(&self, placements: Vec<Placement>) {
+        self.inner
+            .borrow_mut()
+            .measure_scratch
+            .recycle_placements(placements);
     }
 
     /// The lazy items' roots the last pass placed, in the order of its
@@ -1367,12 +1368,11 @@ impl SubcomposeLayoutNodeHandle {
         std::mem::take(&mut self.inner.borrow_mut().measure_scratch.placed_roots)
     }
 
-    pub(crate) fn recycle_placed_roots(&self, mut placed_roots: Vec<Rc<LazyItemRoots>>) {
-        placed_roots.clear();
-        let mut inner = self.inner.borrow_mut();
-        if placed_roots.capacity() > inner.measure_scratch.placed_roots.capacity() {
-            inner.measure_scratch.placed_roots = placed_roots;
-        }
+    pub(crate) fn recycle_placed_roots(&self, placed_roots: Vec<Rc<LazyItemRoots>>) {
+        self.inner
+            .borrow_mut()
+            .measure_scratch
+            .recycle_placed_roots(placed_roots);
     }
 
     pub fn set_active_children<I>(&self, children: I)
@@ -1392,7 +1392,7 @@ struct SubcomposeLayoutNodeInner {
     node_id: Option<NodeId>,
     last_placements: Rc<Vec<NodeId>>,
     measure_scratch: MeasureScratch,
-    measured_children_scratch: Rc<RefCell<HashMap<NodeId, MeasuredNode>>>,
+    measured_children_scratch: Rc<MeasuredChildren>,
     captured_context: Option<CapturedCompositionContext>,
     density: crate::density::Density,
 }
@@ -1450,7 +1450,7 @@ impl SubcomposeLayoutNodeInner {
             node_id: None,
             last_placements: Rc::new(Vec::new()),
             measure_scratch: MeasureScratch::default(),
-            measured_children_scratch: Rc::new(RefCell::new(HashMap::default())),
+            measured_children_scratch: Rc::default(),
             captured_context: None,
             density: crate::density::Density::default(),
         }

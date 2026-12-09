@@ -7,13 +7,17 @@ use cranpose_core::{ApplierHost, NodeError, NodeId};
 use cranpose_ui_layout::{AlignmentLines, Constraints, Placement};
 
 use super::{
-    LayoutBuilderState,
+    KeptChildren, LayoutBuilderState, MeasuredNode,
     coordinator_chain::{CoordinatorChain, CoordinatorFrame, SubcomposeCoordinatorLeaf},
     core::Placeable,
+    live_layout_node::read_live_layout_node,
+    placed_children::PlacedChildren,
 };
 use crate::{
     modifier::{Point, Size},
-    subcompose_layout::{MeasureCallbacks, MeasuredChildren, SubcomposeLayoutNodeHandle},
+    subcompose_layout::{
+        MeasureCallbacks, MeasuredChildren, SubcomposeLayoutNode, SubcomposeLayoutNodeHandle,
+    },
     widgets::nodes::LayoutParts,
 };
 
@@ -305,10 +309,61 @@ impl LayoutBuilderState {
                     }
                 }),
                 retained_measure_lookup: Box::new(|child_id| {
-                    measured_children.borrow().get(&child_id).copied()
+                    measured_children.borrow().get(child_id)
                 }),
                 error: measure_error,
             },
         )
+    }
+
+    pub(super) fn keep_subcompose_measurement(
+        self: &Rc<Self>,
+        node_id: NodeId,
+        constraints: Constraints,
+        cached: &MeasuredNode,
+        unplaced: Option<&MeasuredChildren>,
+    ) -> Result<Option<MeasuredNode>, NodeError> {
+        if let Some(list) = unplaced
+            && self.unplaced_subcompose_child_changed(list)?
+        {
+            return Ok(None);
+        }
+        let kept = self.remeasure_changed_children(
+            node_id,
+            &PlacedChildren::Subcompose(node_id),
+            cached,
+            false,
+            |child_id| self.subcompose_child_change(child_id),
+            |child_id| self.mark_measured_without_policy(child_id),
+        )?;
+        let Some(KeptChildren { measured: kept, .. }) = kept else {
+            return Ok(None);
+        };
+        self.with_applier_result(|applier| {
+            applier.with_node::<SubcomposeLayoutNode, _>(node_id, |node| {
+                node.cache().store_kept_measurement(constraints);
+                node.clear_needs_layout();
+            })
+        })?;
+        Ok(Some(kept))
+    }
+
+    fn unplaced_subcompose_child_changed(
+        &self,
+        unplaced: &MeasuredChildren,
+    ) -> Result<bool, NodeError> {
+        let Ok(mut applier) = self.applier.try_borrow_typed() else {
+            return Ok(true);
+        };
+        let unplaced = unplaced.borrow();
+        for &child_id in unplaced.unplaced() {
+            let dirty =
+                read_live_layout_node(&mut applier, child_id, |node| node.cache().dirt().any())?
+                    .unwrap_or(true);
+            if dirty {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
