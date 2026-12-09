@@ -582,6 +582,7 @@ impl PresentState {
                 }
             }
         }
+        crate::render::count_present();
     }
 
     fn acquire_with_one_retry(&mut self) -> Option<wgpu::SurfaceTexture> {

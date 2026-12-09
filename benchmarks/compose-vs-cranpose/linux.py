@@ -28,6 +28,14 @@ rows from its first sampling after that (`mangohud_from_s`, from the launch).
 A row's time is its `elapsed` past the moment MangoHud created the log file,
 which the harness sees through inotify.
 
+A leg's first frame is the first present the X server completed on a window
+of the app's processes that shows more than one color, read from the server
+itself, as MangoHud's log starts too late for it: `presentwatch` (beside this
+file, built once a run) starts before the app, selects the presents of every
+window made after it, and after each present of a window that showed one
+color so far, reads the window's picture. A window shows its background or a
+cleared image until the app's first frame reaches it.
+
 Beside the presents, each app writes a line for each frame it moves on to,
 `PERF update K` (`perf_data::updates`, with `PERF_UPDATES` set), which the
 harness stamps as it reads it: the content updates. A page (Chrome, Electron,
@@ -59,11 +67,11 @@ every app, in rounds of two starts as `desktop.py` measures: the first after
 what the app keeps between launches is removed (`APP_STATE`, and Mesa's
 shader cache and Chrome's profile, which sit in a folder of the app's own),
 the second after it. A slow app runs the whole span too. An app that still
-runs at the end of its span with no first frame logged in it, or fewer than
-two frames from its first, is a slow start: its leg keeps the span and the
-frames of each second, zero where it moved on to none, is marked `slow_start`
-and has no first frame. An app that ends or panics in its span, or a page
-that logs an uncaught error, fails the leg.
+runs at the end of its span with no first frame logged and shown in it, or
+fewer than two frames from its first, is a slow start: its leg keeps the span
+and the frames of each second, zero where it moved on to none, is marked
+`slow_start` and has no first frame. An app that ends or panics in its span,
+or a page that logs an uncaught error, fails the leg.
 A leg in which other processes spent more than `--max-others` cores above the
 machine's idle load is measured again, up to three times, and marked
 `disturbed` when it stays so.
@@ -639,6 +647,61 @@ class Created:
         os.close(self.fd)
 
 
+# `presentwatch.c` reads, for each window made after it starts, the client
+# process that owns it and the first present that shows more than one color:
+# the harness builds it once a run.
+PRESENTWATCH_SOURCE = HERE / 'presentwatch/presentwatch.c'
+
+
+def build_presentwatch(folder):
+    """`presentwatch` built into `folder` with the system's C compiler."""
+    program = folder / 'presentwatch'
+    flags = subprocess.run(['pkg-config', '--cflags', '--libs', 'xcb', 'xcb-present', 'xcb-res'],
+                           capture_output=True, text=True, check=True).stdout.split()
+    subprocess.run(['cc', '-O2', '-o', str(program), str(PRESENTWATCH_SOURCE), *flags], check=True)
+    return program
+
+
+class PresentWatch:
+    """The X server's presents over one launch: started before the app, so it
+    selects each window of the app from its creation."""
+
+    def __init__(self, program, display, xauthority):
+        environment = {**os.environ, 'DISPLAY': display, 'XAUTHORITY': xauthority}
+        self.process = subprocess.Popen([str(program)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                        env=environment)
+        if not self.process.stdout.readline().startswith('ready'):
+            self.process.kill()
+            raise RuntimeError(f'presentwatch did not start: {self.process.stderr.read().strip()}')
+        self.owners = {}
+        self.shown = []
+        self.thread = threading.Thread(target=self.read, daemon=True)
+        self.thread.start()
+
+    def read(self):
+        for line in self.process.stdout:
+            match line.split():
+                case ['window', window, _, pid]:
+                    self.owners[int(window)] = int(pid)
+                case ['content', window, ust]:
+                    # The server's time of the present, in microseconds of
+                    # the monotonic clock `time.monotonic` reads.
+                    self.shown.append((int(ust) / 1e6, int(window)))
+
+    def stop(self):
+        self.process.terminate()
+        self.process.wait(timeout=5)
+        self.thread.join(timeout=2)
+        self.process.stdout.close()
+        self.process.stderr.close()
+
+    def first_frame(self, pids, since):
+        """The time of the first present at or after `since` that showed more
+        than one color on a window whose client is one of `pids`, or None."""
+        return min((stamp for stamp, window in self.shown
+                    if stamp >= since and self.owners.get(window) in pids), default=None)
+
+
 def proc_stat(pid):
     """A process's CPU ticks and its reaped children's, or None once it
     ended."""
@@ -1163,6 +1226,7 @@ def measure(name, args, server, stage, label, home):
     mine_seen = set()
     # A page says its first frame to the server, not on its program's output.
     since = server.mark() if server else 0
+    watch = PresentWatch(args.presentwatch, args.display, args.xauthority)
     launched = time.monotonic()
     app = App(name, args, server, stage, label, home, folder)
     control = Control(app)
@@ -1186,7 +1250,7 @@ def measure(name, args, server, stage, label, home):
         run_s = args.run
         if app.read_error is not None:
             raise RuntimeError(f'{name} output reader failed: {app.read_error}')
-        first = app.first_frame or (app.updates[0][0] if app.updates else None) or \
+        drew = app.first_frame or (app.updates[0][0] if app.updates else None) or \
             (server.heard_at('PERF first_frame', since) if paged else None)
         mine = tree(app.pid)
         mine_seen.update(mine)
@@ -1207,7 +1271,11 @@ def measure(name, args, server, stage, label, home):
     finally:
         control.stopped.set()
         app.stop(work)
+        watch.stop()
         created.close()
+    # The first frame is the first present that showed more than one color
+    # on a window of the app's processes, as the X server completed it.
+    first = watch.first_frame(mine_seen, launched) if drew is not None else None
     if app.read_error is not None:
         raise RuntimeError(f'{name} output reader failed: {app.read_error}')
     if app.pending_update is not None:
@@ -1221,7 +1289,7 @@ def measure(name, args, server, stage, label, home):
     presents = [stamp for stamp in present_times(rows, created.at) if launched <= stamp < launched + run_s] \
         if created.at else []
     updates = [(stamp, frame) for stamp, frame in counted if launched <= stamp < launched + run_s]
-    # An app with no first frame logged in its span, or fewer than two
+    # An app with no first frame logged and shown in its span, or fewer than two
     # frames from its first, is a slow start, as on a Mac.
     slow_start = first is None or sum(1 for stamp, _ in updates if stamp >= first) < 2
     wall = ended - launched
@@ -1572,6 +1640,10 @@ def driver_name(legs):
 # Version of this file's `PERF update` reader (2 = atomic emitter and validated
 # split-line reader).
 UPDATE_READER_VERSION = 2
+# What a leg's first frame reads (2 = the first present the X server completed
+# on a window of the app's processes that shows more than one color; a run
+# without it took the app's own `PERF first_frame` line).
+FIRST_FRAME_READER_VERSION = 2
 
 
 def main():
@@ -1623,6 +1695,7 @@ def main():
     server = desktop.serve_page() if any(name in PAGE_APPS for name in apps) else None
     with tempfile.TemporaryDirectory(prefix='gauntlet-linux-') as folder:
         stage = Path(folder)
+        args.presentwatch = build_presentwatch(stage)
         shutil.copytree(desktop.FONTS, stage / 'fonts')
         shutil.copytree(desktop.CHAT_ASSETS, stage / 'chat-assets')
         # A screen the run measures at more than one tier is named by its tier.
@@ -1650,7 +1723,7 @@ def main():
                      'present': present_sentence(args.presents, [name for name, _ in screens]),
                      'requested_presents': list(args.presents),
                      'display': mode, 'display_hz': report_refresh_hz(legs, xrandr), 'driver': driver_name(legs),
-                     'update_reader': UPDATE_READER_VERSION,
+                     'update_reader': UPDATE_READER_VERSION, 'first_frame_reader': FIRST_FRAME_READER_VERSION,
                      'scale': args.scale, 'mangohud': mangohud_version(),
                      'mangohud_config': {present: mangohud_config('LEG_FOLDER', present) for present in args.presents}},
         'display': {'name': args.display, 'mode': mode, 'outputs': found, 'scanout': scans_out(found)},

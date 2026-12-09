@@ -2139,6 +2139,7 @@ mod frame_uploads;
 pub(crate) use damage_plan::{PresentDamage, ShowsResult};
 use damage_plan::{admits, count_damage};
 use frame_history::FrameHistory;
+pub(crate) use frame_history::count_present;
 pub use frame_history::frames_presented;
 pub(crate) use frame_submit::FrameSubmit;
 #[cfg(not(target_arch = "wasm32"))]

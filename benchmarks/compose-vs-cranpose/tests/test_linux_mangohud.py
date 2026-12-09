@@ -62,6 +62,20 @@ def patch_writing_created(stack, filename, csv_text, first_row_s):
     stack.enter_context(patch.object(linux.time, 'monotonic', record_monotonic))
 
 
+class PresentAtLaunch:
+    """`linux.PresentWatch` without an X server: the app showed its first
+    frame at its launch."""
+
+    def __init__(self, *_):
+        pass
+
+    def stop(self):
+        pass
+
+    def first_frame(self, _pids, since):
+        return since
+
+
 class MangoHudLogTest(unittest.TestCase):
     def test_rows_count_from_the_moment_mangohud_created_its_log_with_the_first_row(self):
         system, rows = linux.read_log(LOG)
@@ -336,7 +350,7 @@ HDMI-1 connected 1920x1080+1920+0 (normal)
 
             def run_leg(name, present_request):
                 args = argparse.Namespace(
-                    output=work, scenario='wall', key=linux.screen_key('wall', present_request), tier=20,
+                    presentwatch=None, output=work, scenario='wall', key=linux.screen_key('wall', present_request), tier=20,
                     present=present_request, run=run_s, display=':0', xauthority='', scale={},
                     xrandr=DisplayTest.XRANDR, refresh_hz=200.0,
                 )
@@ -346,6 +360,7 @@ HDMI-1 connected 1920x1080+1920+0 (normal)
                     stack.enter_context(patch.object(linux, 'wake_display', lambda *_: None))
                     patch_writing_created(stack, 'app_2026-11-29_00-00-00.csv', csvs[name], 0.02)
                     stack.enter_context(patch.object(linux, 'Control', StubControl))
+                    stack.enter_context(patch.object(linux, 'PresentWatch', PresentAtLaunch))
                     stack.enter_context(patch.object(linux, 'display_server', lambda *_: None))
                     stack.enter_context(patch.object(linux, 'machine_ticks', lambda: (0, 1)))
                     stack.enter_context(patch.object(linux, 'snapshot_processes', lambda: {}))
@@ -474,7 +489,7 @@ class MeasureOutputIntegrationTest(unittest.TestCase):
             for folder in (stage, work, home):
                 folder.mkdir()
             args = argparse.Namespace(
-                output=work, display=':0', xauthority='', scenario='wall', tier=20,
+                presentwatch=None, output=work, display=':0', xauthority='', scenario='wall', tier=20,
                 scale={}, present='uncapped', run=run_s,
             )
             with ExitStack() as stack:
@@ -483,6 +498,7 @@ class MeasureOutputIntegrationTest(unittest.TestCase):
                 stack.enter_context(patch.object(linux, 'wake_display', lambda *_: None))
                 stack.enter_context(patch.object(linux, 'Created', StubCreated))
                 stack.enter_context(patch.object(linux, 'Control', StubControl))
+                stack.enter_context(patch.object(linux, 'PresentWatch', PresentAtLaunch))
                 stack.enter_context(patch.object(linux, 'display_server', lambda *_: None))
                 stack.enter_context(patch.object(linux, 'machine_ticks', lambda: (0, 1)))
                 stack.enter_context(patch.object(linux, 'tree', lambda *_: set()))
@@ -580,6 +596,102 @@ time.sleep(10)
                     self.run_measured(writer)
 
 
+class FirstFrameFromPresentsTest(unittest.TestCase):
+    """A leg's first frame is the first present that showed content on a
+    window of the app's processes, as the X server completed it, whenever the
+    app logs its first frame."""
+
+    # presentwatch's lines as the app below hands them over, without an X
+    # server.
+    WATCH = """import os, time
+print('ready 0', flush=True)
+feed = os.environ['PRESENTWATCH_FEED']
+while not os.path.exists(feed):
+    time.sleep(0.002)
+with open(feed) as lines:
+    while True:
+        line = lines.readline()
+        if line:
+            print(line, end='', flush=True)
+        else:
+            time.sleep(0.002)
+"""
+
+    # Logs its first frame at once and shows it 0.2 s later; a window of
+    # another client shows content first.
+    APP = """import os, time
+def present(line):
+    with open(os.environ['PRESENTWATCH_FEED'], 'a') as feed:
+        feed.write(line + '\\n')
+print('PERF first_frame', flush=True)
+present('window 9 1 1')
+present(f'content 9 {int(time.monotonic() * 1e6)}')
+present(f'window 7 1 {os.getpid()}')
+time.sleep(0.2)
+present(f'content 7 {int(time.monotonic() * 1e6)}')
+for frame in range(1, 30):
+    print(f'PERF update {frame}', flush=True)
+    time.sleep(0.01)
+time.sleep(10)
+"""
+
+    def test_the_first_frame_is_the_apps_first_present_that_shows_content_not_its_log_line(self):
+        class StubCreated:
+            at = None
+
+            def __init__(self, _folder):
+                pass
+
+            def close(self):
+                pass
+
+        class StubControl:
+            def __init__(self, _app):
+                self.stopped = threading.Event()
+
+            def finish(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            bin_dir, stage, work, home = root / 'bin', root / 'stage', root / 'work', root / 'home'
+            for folder in (bin_dir, stage, work, home):
+                folder.mkdir()
+            shim = bin_dir / 'mangohud'
+            shim.write_text('#!/bin/sh\nexec "$@"\n')
+            shim.chmod(0o755)
+            watch = root / 'presentwatch'
+            watch.write_text(f'#!{sys.executable}\n{self.WATCH}')
+            watch.chmod(0o755)
+            app = root / 'app.py'
+            app.write_text(self.APP)
+            args = argparse.Namespace(
+                presentwatch=watch, output=work, display=':0', xauthority='', scenario='wall', tier=20,
+                scale={}, present='vsync', run=0.6,
+            )
+            with ExitStack() as stack:
+                stack.enter_context(patch.dict(os.environ, {
+                    'PATH': f'{bin_dir}:{os.environ.get("PATH", "")}',
+                    'PRESENTWATCH_FEED': str(root / 'feed'),
+                }))
+                stack.enter_context(patch.dict(linux.APPS, {'stub': [sys.executable, str(app)]}))
+                stack.enter_context(patch.object(linux, 'wake_display', lambda *_: None))
+                stack.enter_context(patch.object(linux, 'Created', StubCreated))
+                stack.enter_context(patch.object(linux, 'Control', StubControl))
+                stack.enter_context(patch.object(linux, 'display_server', lambda *_: None))
+                stack.enter_context(patch.object(linux, 'machine_ticks', lambda: (0, 1)))
+                stack.enter_context(patch.object(linux, 'tree', lambda pid: {pid}))
+                stack.enter_context(patch.object(linux, 'tree_ticks', lambda *_: 0))
+                stack.enter_context(patch.object(linux, 'resident_mb', lambda *_: 0.0))
+                stack.enter_context(patch.object(linux, 'attachments', lambda *_: ([], [])))
+                stack.enter_context(patch.object(linux, 'gpu_work', lambda *_: (0.0, [], None)))
+                stack.enter_context(patch.object(linux, 'window_info', lambda *_: (None, None)))
+                stack.enter_context(patch.object(linux, 'outputs', lambda: {}))
+                leg = linux.measure('stub', args, None, stage, 'wall-stub-1-first-1', home)
+        self.assertGreaterEqual(leg['first_frame_s'], 0.2)
+        self.assertLess(leg['first_frame_s'], 0.4)
+
+
 class MeasureShownFpsIntegrationTest(unittest.TestCase):
     """Run real subprocesses through `linux.measure()` to verify shown_fps on
     fractional durations, legs stopped early on the slow-second rule, and
@@ -599,7 +711,7 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
             shim.write_text('#!/bin/sh\nexec "$@"\n')
             shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
             args = argparse.Namespace(
-                output=out, display=':7', xauthority=str(root / 'selected.Xauthority'),
+                presentwatch=None, output=out, display=':7', xauthority=str(root / 'selected.Xauthority'),
                 run=run_s, scenario='gauntlet', key='gauntlet', tier=16,
                 present='uncapped', refresh_hz=refresh_hz, xrandr=xrandr, scale={}, scanout=True,
                 max_others=1.5, max_idle=0.9, max_idle_wait=1.0,
@@ -656,6 +768,7 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
                 stack.enter_context(patch.object(linux, 'outputs', lambda *_: {}))
                 stack.enter_context(patch.object(linux, 'scans_out', lambda *_: True))
                 stack.enter_context(patch.object(linux, 'Control', FakeControl))
+                stack.enter_context(patch.object(linux, 'PresentWatch', PresentAtLaunch))
                 return linux.measure('testapp', args, None, stage, 'leg-1', home)
 
     def test_fractional_duration_keeps_its_partial_second_in_shown_fps(self):
@@ -830,7 +943,7 @@ class DisturbedRetryAndNamingTest(unittest.TestCase):
                 return 0.1
 
             args = argparse.Namespace(
-                output=work, display=':0', xauthority='', scenario='gauntlet', key='gauntlet',
+                presentwatch=None, output=work, display=':0', xauthority='', scenario='gauntlet', key='gauntlet',
                 tier=16, scale={}, present='uncapped', run=0.25, rounds=rounds, host_lock=False,
                 max_others=1.5, max_idle=0.9, max_idle_wait=0.0, scanout=True, refresh_hz=200.0,
                 xrandr=None,
@@ -845,6 +958,7 @@ class DisturbedRetryAndNamingTest(unittest.TestCase):
                 stack.enter_context(patch.object(linux, 'wake_display', lambda *_: None))
                 stack.enter_context(patch.object(linux, 'Created', StubCreated))
                 stack.enter_context(patch.object(linux, 'Control', StubControl))
+                stack.enter_context(patch.object(linux, 'PresentWatch', PresentAtLaunch))
                 stack.enter_context(patch.object(linux, 'display_server', lambda *_: 9002))
                 stack.enter_context(patch.object(linux, 'machine_ticks', fake_machine_ticks))
                 stack.enter_context(patch.object(linux, 'snapshot_processes', fake_snapshot))
@@ -1100,7 +1214,7 @@ class AppSizeClocksAndDrmMemoryTest(unittest.TestCase):
                         pass
 
                 args = argparse.Namespace(
-                    output=work, display=':0', xauthority='', scenario='gauntlet', key='gauntlet',
+                    presentwatch=None, output=work, display=':0', xauthority='', scenario='gauntlet', key='gauntlet',
                     tier=11, scale={}, present='vsync', run=run_s, refresh_hz=200.0, xrandr=None,
                 )
                 with ExitStack() as stack:
@@ -1109,6 +1223,7 @@ class AppSizeClocksAndDrmMemoryTest(unittest.TestCase):
                     stack.enter_context(patch.object(linux, 'wake_display', lambda *_: None))
                     patch_writing_created(stack, 'app.csv', csv_text, first_row_s)
                     stack.enter_context(patch.object(linux, 'Control', StubControl))
+                    stack.enter_context(patch.object(linux, 'PresentWatch', PresentAtLaunch))
                     stack.enter_context(patch.object(linux, 'display_server', lambda *_: None))
                     stack.enter_context(patch.object(linux, 'machine_ticks', lambda: (0, 1)))
                     stack.enter_context(patch.object(linux, 'snapshot_processes', lambda: {}))
@@ -1302,6 +1417,8 @@ class AppSizeClocksAndDrmMemoryTest(unittest.TestCase):
                 stack.enter_context(patch.object(linux, 'quiet_idle', lambda *_: 0.1))
                 stack.enter_context(patch.object(linux, 'Created', StubCreated))
                 stack.enter_context(patch.object(linux, 'Control', StubControl))
+                stack.enter_context(patch.object(linux, 'build_presentwatch', lambda _folder: None))
+                stack.enter_context(patch.object(linux, 'PresentWatch', PresentAtLaunch))
                 stack.enter_context(patch.object(linux, 'display_server', lambda *_: None))
                 stack.enter_context(patch.object(linux, 'machine_ticks', lambda: (0, 1)))
                 stack.enter_context(patch.object(linux, 'snapshot_processes', lambda: {}))
@@ -1318,6 +1435,7 @@ class AppSizeClocksAndDrmMemoryTest(unittest.TestCase):
 
             report = json.loads((work / 'report.json').read_text())
             self.assertEqual(report['protocol']['requested_presents'], ['vsync'])
+            self.assertEqual(report['protocol']['first_frame_reader'], 2)
             entry = publish.index_entry(report, 'runs/partial.json')
             scenario = entry['scenarios']['gauntlet']
             self.assertIn('egui', scenario['app_bytes'])

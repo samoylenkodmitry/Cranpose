@@ -9,9 +9,15 @@ const CACHE_MISS_WARMUP_FRAMES: u8 = 1;
 
 static PRESENTED_FRAMES: AtomicU64 = AtomicU64::new(0);
 
-/// How many frames this process has drawn and presented since it started.
+/// How many frames this process has handed to a swapchain since it started.
+/// A frame drawn into a texture of the app's own, and the cleared image a
+/// new surface shows before the first frame, count as none.
 pub fn frames_presented() -> u64 {
     PRESENTED_FRAMES.load(Ordering::Relaxed)
+}
+
+pub(crate) fn count_present() {
+    PRESENTED_FRAMES.fetch_add(1, Ordering::Relaxed);
 }
 
 // What a renderer keeps of the frames it drew: the last frame's stats, the
@@ -41,7 +47,6 @@ impl FrameHistory {
             );
         }
         self.last = Some(snapshot);
-        PRESENTED_FRAMES.fetch_add(1, Ordering::Relaxed);
         if self.warmup_frames > 0 {
             self.warmup_frames -= 1;
         } else if needs_warmup_frame(&snapshot) {

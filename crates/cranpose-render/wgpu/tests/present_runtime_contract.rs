@@ -16,7 +16,7 @@ use cranpose_render_common::{
 };
 use cranpose_render_wgpu::{
     CancelReason, GpuTarget, PresentOutcome, PresentThread, PublishOutcome, TestImages,
-    WgpuRenderer,
+    WgpuRenderer, frames_presented,
 };
 use cranpose_ui::{Box, BoxSpec, Modifier, composable};
 use cranpose_ui_graphics::{Color, Rect};
@@ -779,6 +779,92 @@ fn a_new_surface_refuses_no_frame() {
             .iter()
             .all(|(_, outcome)| *outcome == PresentOutcome::Presented),
         "every frame of the new surface draws: {outcomes:?}"
+    );
+}
+
+// An app reads `frames_presented` to tell when its first frame is on the
+// screen: a frame drawn into a texture of its own is none, each frame the
+// present thread hands to the swapchain is one.
+#[test]
+fn only_frames_handed_to_a_swapchain_count_as_presented() {
+    {
+        let Ok(mut renderer) = support::headless_renderer() else {
+            eprintln!("skipping presented frames: headless WGPU init failed");
+            return;
+        };
+        let graph = support::page_graph(
+            16,
+            16,
+            vec![support::solid_rect(
+                Rect {
+                    x: 2.0,
+                    y: 2.0,
+                    width: 12.0,
+                    height: 12.0,
+                },
+                Color::WHITE,
+            )],
+        );
+        let before = frames_presented();
+        support::capture_graph(&mut renderer, &graph, 16, 16);
+        assert_eq!(
+            frames_presented(),
+            before,
+            "a frame drawn into a texture is no present"
+        );
+    }
+
+    let Ok((_lock, mut renderer, target)) = threaded_parts(wgpu::TextureFormat::Rgba8Unorm) else {
+        eprintln!("skipping presented frames: headless WGPU init failed");
+        return;
+    };
+    let mut runtime = renderer.init_gpu_inline_for_tests(target);
+    let step: Rc<RefCell<Option<MutableState<u32>>>> = Rc::new(RefCell::new(None));
+    let slot = Rc::clone(&step);
+    let mut shell = AppShell::new(renderer, location_key(file!(), line!(), column!()), {
+        move || {
+            let state = rememberMutableStateOf(|| 0u32);
+            *slot.borrow_mut() = Some(state);
+            MovingSpot(state);
+        }
+    });
+    shell.set_buffer_size(WIDTH, HEIGHT);
+    shell.set_viewport(WIDTH as f32, HEIGHT as f32);
+    shell.update();
+    let state = step.borrow().expect("the page remembers its step");
+    let ack = shell
+        .renderer()
+        .present_thread()
+        .and_then(|thread| {
+            thread.send_attach_offscreen_unacked_for_tests(WIDTH, HEIGHT, TestImages::Kept(3))
+        })
+        .expect("inline runtime must accept controls");
+    runtime.pump();
+    ack.try_recv().expect("the test swapchain is attached");
+
+    let before = frames_presented();
+    let mut outcomes = Vec::new();
+    for frame in 1..=6 {
+        shell.debug_enter_app_context(|| state.set(frame));
+        shell.update();
+        assert_eq!(
+            shell.renderer().publish_frame(WIDTH, HEIGHT),
+            PublishOutcome::Published
+        );
+        runtime.step_one_message();
+        outcomes.extend(drain_outcomes(shell.renderer()));
+    }
+    runtime.consume_waiting();
+    outcomes.extend(drain_outcomes(shell.renderer()));
+    let presented = outcomes
+        .iter()
+        .filter(|(_, outcome)| *outcome == PresentOutcome::Presented)
+        .count() as u64;
+    assert!(presented > 0, "the swapchain took frames: {outcomes:?}");
+    assert_eq!(
+        frames_presented() - before,
+        presented,
+        "each frame handed to the swapchain counts once: {outcomes:?}"
     );
 }
 
