@@ -1,7 +1,8 @@
 """The console script in a real Chrome: a page served by `BrowserServer` that
 asks for frames for a while, then stops, loses its WebGL context and logs an
 error, leaves all of it in its leg's record, and every frame it moved on to in
-its reports. Needs Chrome or Chromium (`CHROME`,
+its reports. A page whose renderer crashed while its Chrome lives fails its
+leg, as `RendererWatch` tells the server. Needs Chrome or Chromium (`CHROME`,
 or one on the path); skipped without one."""
 
 import os
@@ -17,7 +18,8 @@ from pathlib import Path
 BENCHMARK = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BENCHMARK))
 
-from browser import BrowserServer  # noqa: E402
+from browser import DEVTOOLS_SWITCH, BrowserServer, RendererWatch  # noqa: E402
+import desktop  # noqa: E402
 
 MAC_CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 # Frames for half a second, then none; the context is lost after a second.
@@ -85,6 +87,22 @@ def stop_chrome(browser, pipe):
         os.close(end)
 
 
+def renderers(browser):
+    """The renderer processes Chrome `browser` started."""
+    table = [line.split(None, 2) for line in subprocess.run(
+        ['ps', '-A', '-o', 'pid=,ppid=,command='], capture_output=True, text=True, check=True).stdout.splitlines()]
+    children = {}
+    for pid, parent, *command in table:
+        children.setdefault(int(parent), []).append((int(pid), command[0] if command else ''))
+    found, pending = [], [browser.pid]
+    while pending:
+        for pid, command in children.get(pending.pop(), []):
+            pending.append(pid)
+            if '--type=renderer' in command:
+                found.append(pid)
+    return found
+
+
 @unittest.skipUnless(chrome(), 'no Chrome or Chromium')
 class PageRecordInChromeTest(unittest.TestCase):
     def test_a_page_that_stops_asking_for_frames_and_loses_its_context_says_so(self):
@@ -124,6 +142,40 @@ class PageRecordInChromeTest(unittest.TestCase):
         self.assertGreater(updates[0][0], started)
         self.assertLess(updates[-1][0], time.monotonic())
         self.assertGreater(covered - updates[-1][0], 1.0)
+
+
+    def test_a_page_whose_renderer_crashed_fails_its_leg_while_chrome_lives(self):
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        (Path(folder.name) / 'app').mkdir()
+        (Path(folder.name) / 'app' / 'index.html').write_text(PAGE)
+        server = BrowserServer(Path(folder.name))
+        self.addCleanup(server.server.server_close)
+        self.addCleanup(server.server.shutdown)
+        profile = Path(folder.name) / 'profile'
+        RendererWatch.forget_endpoint(profile)
+        since, started = server.mark(), time.monotonic()
+        browser, pipe = tied_chrome([f'--user-data-dir={profile}', DEVTOOLS_SWITCH, f'{server.base}/app/index.html'])
+        self.addCleanup(stop_chrome, browser, pipe)
+        watch = RendererWatch(server, profile)
+        self.addCleanup(watch.stop)
+        server.wait_for('PERF first_frame', 60, since)
+        # The page's frames came; then its renderer dies.
+        time.sleep(1.0)
+        killed = renderers(browser)
+        self.assertTrue(killed, 'Chrome started no renderer')
+        for pid in killed:
+            os.kill(pid, signal.SIGKILL)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            record = server.page_record(since, started, time.monotonic())
+            if record and record['fatal']:
+                break
+            time.sleep(0.2)
+        self.assertIsNone(browser.poll(), 'Chrome lives on')
+        self.assertIn("renderer crashed", (record['fatal'] or [0, ''])[1])
+        with self.assertRaisesRegex(RuntimeError, "its page failed: error the page's renderer crashed"):
+            desktop.check_page('web', record, 10.0)
 
 
 if __name__ == '__main__':

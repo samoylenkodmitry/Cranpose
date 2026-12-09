@@ -10,9 +10,14 @@ it. The script forwards the app's `PERF` console lines to the server, which a
 phone's Chrome needs: it logs a page's console nowhere a harness can read.
 """
 
+import base64
 import http.server
+import json
+import os
 import re
+import socket
 import socketserver
+import struct
 import threading
 import time
 import urllib.parse
@@ -305,3 +310,132 @@ class BrowserServer:
                     said = ' | '.join(line[:200] for _, line in self.heard[max(since, len(self.heard) - 3):])
                     raise RuntimeError(f'no "{text}" within {timeout} s' + (f'; the page said: {said}' if said else ''))
                 self.condition.wait(remaining)
+
+
+# The switch that makes Chrome open its DevTools endpoint on a free local port
+# and name it in `DevToolsActivePort` in its profile, for `RendererWatch`.
+DEVTOOLS_SWITCH = '--remote-debugging-port=0'
+# How long Chrome may take to name its DevTools endpoint.
+DEVTOOLS_WAIT_S = 60.0
+
+
+class RendererWatch:
+    """Watches the targets of a Chrome started with `DEVTOOLS_SWITCH` on the
+    profile `profile`, and tells `server` of each target whose renderer
+    crashed as an uncaught error of its page: a dead renderer sends nothing
+    itself, and its Chrome lives on. Call `forget_endpoint` before Chrome
+    starts, so that the watch reads no earlier launch's endpoint."""
+
+    def __init__(self, server, profile):
+        self.server = server
+        self.port_file = Path(profile) / 'DevToolsActivePort'
+        self.stopped = threading.Event()
+        self.connection = None
+        self.thread = threading.Thread(target=self.watch, daemon=True)
+        self.thread.start()
+
+    @staticmethod
+    def forget_endpoint(profile):
+        (Path(profile) / 'DevToolsActivePort').unlink(missing_ok=True)
+
+    def watch(self):
+        deadline = time.monotonic() + DEVTOOLS_WAIT_S
+        while not self.port_file.exists():
+            if self.stopped.wait(0.1) or time.monotonic() > deadline:
+                return
+        try:
+            port, path = self.port_file.read_text().split()[:2]
+            self.connection = devtools_connection(int(port), path)
+            send_text(self.connection, json.dumps(
+                {'id': 1, 'method': 'Target.setDiscoverTargets', 'params': {'discover': True}}))
+            while (text := receive_text(self.connection)) is not None:
+                message = json.loads(text)
+                if message.get('method') == 'Target.targetCrashed':
+                    crash = message['params']
+                    self.server.hear(f"PERF error the page's renderer crashed: {crash.get('status')} "
+                                     f"(code {crash.get('errorCode')})")
+        except (OSError, ValueError):
+            pass  # Chrome ended, or the watch stopped.
+
+    def stop(self):
+        self.stopped.set()
+        if self.connection is not None:
+            try:
+                self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            self.connection.close()
+        self.thread.join(timeout=5)
+
+
+def devtools_connection(port, path):
+    """A WebSocket to Chrome's DevTools endpoint at `path` on local `port`."""
+    connection = socket.create_connection(('127.0.0.1', port), timeout=10)
+    key = base64.b64encode(os.urandom(16)).decode()
+    connection.sendall((f'GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n'
+                        f'Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n'
+                        ).encode())
+    head = b''
+    while b'\r\n\r\n' not in head:
+        chunk = connection.recv(1024)
+        if not chunk:
+            raise OSError('DevTools closed its connection')
+        head += chunk
+    if b' 101 ' not in head.split(b'\r\n', 1)[0]:
+        raise OSError(f'DevTools refused the connection: {head[:80]!r}')
+    connection.settimeout(None)
+    return connection
+
+
+def send_frame(connection, opcode, payload):
+    """One masked WebSocket frame, as a client sends it."""
+    mask = os.urandom(4)
+    length = len(payload)
+    if length < 126:
+        head = struct.pack('!BB', 0x80 | opcode, 0x80 | length)
+    elif length < 1 << 16:
+        head = struct.pack('!BBH', 0x80 | opcode, 0x80 | 126, length)
+    else:
+        head = struct.pack('!BBQ', 0x80 | opcode, 0x80 | 127, length)
+    connection.sendall(head + mask + bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload)))
+
+
+def send_text(connection, text):
+    send_frame(connection, 0x1, text.encode())
+
+
+def receive_exactly(connection, size):
+    data = b''
+    while len(data) < size:
+        chunk = connection.recv(size - len(data))
+        if not chunk:
+            raise OSError('DevTools closed its connection')
+        data += chunk
+    return data
+
+
+def receive_text(connection):
+    """The next whole text message, answering pings; None once the endpoint
+    closes."""
+    message = b''
+    while True:
+        first, second = receive_exactly(connection, 2)
+        length = second & 0x7F
+        if length == 126:
+            length = struct.unpack('!H', receive_exactly(connection, 2))[0]
+        elif length == 127:
+            length = struct.unpack('!Q', receive_exactly(connection, 8))[0]
+        mask = receive_exactly(connection, 4) if second & 0x80 else None
+        payload = receive_exactly(connection, length)
+        if mask:
+            payload = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+        opcode = first & 0x0F
+        if opcode == 0x8:
+            return None
+        if opcode == 0x9:
+            send_frame(connection, 0xA, payload)
+            continue
+        if opcode in (0x0, 0x1, 0x2):
+            message += payload
+            if first & 0x80:
+                return message.decode(errors='replace')

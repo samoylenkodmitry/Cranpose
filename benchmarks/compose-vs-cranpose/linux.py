@@ -103,6 +103,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from app_size import artifact_bytes
+from browser import DEVTOOLS_SWITCH, RendererWatch
 import desktop
 import versions
 from timelines import STARTS, per_second
@@ -133,7 +134,7 @@ APPS = {
     # never loads the page.
     'web': [CHROME, '--user-data-dir={profile}', '--no-first-run', '--no-default-browser-check',
             '--password-store=basic', '--force-device-scale-factor=1', '--enable-logging=stderr',
-            '--window-size=1280,820',
+            '--window-size=1280,820', DEVTOOLS_SWITCH,
             '--app={page}?tier={tier}&freeze={freeze}&scenario={scenario}&title={title}'],
 }
 # Each toolkit's own switch for a scale of 1, so every window is 1280 x 820
@@ -1012,9 +1013,14 @@ class App:
         self.lines = []
         self.pending_update = None
         self.read_error = None
+        # Chrome tells of a page whose renderer crashed through DevTools.
+        chrome = DEVTOOLS_SWITCH in APPS[name]
+        if chrome:
+            RendererWatch.forget_endpoint(profile)
         self.process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment,
                                         cwd=WORKING_DIRECTORY.get(name, home), start_new_session=True)
         self.pid = self.process.pid
+        self.watch = RendererWatch(server, profile) if chrome else None
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
 
@@ -1071,6 +1077,8 @@ class App:
         return self.process.poll() is None and not any('panicked at' in line for line in self.lines)
 
     def stop(self, work):
+        if self.watch is not None:
+            self.watch.stop()
         for sent in (signal.SIGTERM, signal.SIGKILL):
             try:
                 os.killpg(self.pid, sent)
