@@ -728,23 +728,16 @@ fn device_measures_follow_the_upload(
         .filter(|(_, job)| needs(job).contains(&UPLOADER))
     {
         let job_condition = job["if"].as_str().unwrap_or_default();
-        let fetches: Vec<&Yaml> = steps(job)
-            .filter(|step| step["with"]["name"].as_str() == Some(UPLOADER))
-            .collect();
-        measures += fetches.len();
-        let fetches_gated = fetches.iter().all(|step| {
-            job_condition.contains(UPLOADED)
-                || step["if"]
-                    .as_str()
-                    .is_some_and(|condition| condition.contains(UPLOADED))
-        });
+        let (fetches, gated) = fetches_gated(job, UPLOADER, UPLOADED);
+        measures += fetches;
         if !job_condition.contains("!cancelled()")
-            || !fetches_gated
+            || !gated
             || mentions(job, "needs.cranpose-apks.result")
         {
             problems.push(format!(
                 "perf-nightly.yml: {name} must run once {UPLOADER} uploaded: `!cancelled()` and \
-                 each fetch of its APKs on `{UPLOADED}`, never its result"
+                 each fetch of its APKs and each step that reads them on `{UPLOADED}`, never \
+                 its result"
             ));
         }
     }
@@ -754,6 +747,53 @@ fn device_measures_follow_the_upload(
         ));
     }
     Ok(())
+}
+
+// The steps of `job` that fetch `uploader`'s artifact, and whether each of
+// them and each step that reads the folder one writes run only on
+// `uploaded`, the job's condition or their own.
+fn fetches_gated(job: &Yaml, uploader: &str, uploaded: &str) -> (usize, bool) {
+    let job_condition = job["if"].as_str().unwrap_or_default();
+    let fetches: Vec<&Yaml> = steps(job)
+        .filter(|step| step["with"]["name"].as_str() == Some(uploader))
+        .collect();
+    // Where the fetches put the artifact, as a step's shell names it.
+    let places: Vec<String> = fetches
+        .iter()
+        .filter_map(|step| step["with"]["path"].as_str())
+        .map(shell_path)
+        .collect();
+    let readers = steps(job).filter(|step| {
+        step["run"]
+            .as_str()
+            .is_some_and(|run| places.iter().any(|place| run.contains(place.as_str())))
+    });
+    let gated = fetches.iter().copied().chain(readers).all(|step| {
+        job_condition.contains(uploaded)
+            || step["if"]
+                .as_str()
+                .is_some_and(|condition| condition.contains(uploaded))
+    });
+    (fetches.len(), gated)
+}
+
+// A workflow path as a step's shell names it: `${{ env.NAME }}` is `$NAME`.
+fn shell_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    let mut rest = path;
+    while let Some(start) = rest.find("${{ env.") {
+        out.push_str(&rest[..start]);
+        let name = &rest[start + "${{ env.".len()..];
+        let Some(end) = name.find(" }}") else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        out.push('$');
+        out.push_str(&name[..end]);
+        rest = &name[end + " }}".len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn provisioning(
