@@ -2882,6 +2882,10 @@ impl crate::Device for super::Device {
         self.counters.as_ref().clone()
     }
 
+    fn current_allocated_bytes(&self) -> Option<u64> {
+        u64::try_from(self.shared.device.currentAllocatedSize()).ok()
+    }
+
     fn check_if_oom(&self) -> Result<(), crate::DeviceError> {
         // TODO: see https://github.com/gfx-rs/wgpu/issues/7460
 

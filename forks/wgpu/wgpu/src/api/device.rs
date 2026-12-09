@@ -1003,6 +1003,13 @@ impl Device {
         self.inner.generate_allocator_report()
     }
 
+    /// Returns the bytes currently allocated by the underlying graphics device
+    /// when the active backend exposes that query (Metal `currentAllocatedSize`).
+    #[must_use]
+    pub fn current_allocated_bytes(&self) -> Option<u64> {
+        self.inner.current_allocated_bytes()
+    }
+
     /// Get the [`wgpu_hal`] device from this `Device`.
     ///
     /// Find the Api struct corresponding to the active backend in [`wgpu_hal::api`],

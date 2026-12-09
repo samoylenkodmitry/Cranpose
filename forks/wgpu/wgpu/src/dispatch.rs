@@ -226,6 +226,9 @@ pub trait DeviceInterface: CommonTraits {
 
     fn get_internal_counters(&self) -> crate::InternalCounters;
     fn generate_allocator_report(&self) -> Option<crate::AllocatorReport>;
+    fn current_allocated_bytes(&self) -> Option<u64> {
+        None
+    }
 
     fn destroy(&self);
 }

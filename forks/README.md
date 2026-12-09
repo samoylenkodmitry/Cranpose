@@ -69,7 +69,7 @@ kept swapchain images (`keep_presented_images` and
 `TRANSIENT_ATTACHMENT` stripping, `RenderPipeline::await_ready`, serialized
 background compile pacing, non-blocking GL link polling, the WebGPU feature
 name table and the `ray-tracing` feature below and requires them.
-`cranpose-wgpu` also tracks lost configuration failures on `CoreSurface`.
+`cranpose-wgpu` also tracks lost configuration failures on `CoreSurface` and exposes `Device::current_allocated_bytes`.
 `cranpose-naga` carries the SPIR-V opcode message and the `hit-objects`
 feature below; `cranpose-wgpu-naga-bridge` only requires it.
 
@@ -788,6 +788,12 @@ A failed `configure` with `DeviceError::Lost` or an invalid device stores `Lost`
 `get_current_texture` returns `SurfaceStatus::Lost` when `configured_device` is `Lost`. That matches `WebSurface`.
 A later successful `configure` replaces `Lost` with `Ready(device)`.
 Never-configured surfaces still keep upstream fatal behavior.
+
+### On-demand backend allocated bytes on `Device`
+
+Metal returns `None` from `Device::generate_allocator_report`, because `wgpu-hal`'s Metal backend delegates sub-allocation to the Metal driver. Upstream offers no safe way to read `MTLDevice::currentAllocatedSize` from the renderer's active `wgpu::Device` without `unsafe` `Device::as_hal`.
+
+The fork adds `current_allocated_bytes(&self) -> Option<u64>` across `wgpu_hal::Device` through `wgpu::Device`. Backends default to `None`. The Metal HAL device reads `self.shared.device.currentAllocatedSize()`. Callers read active device GPU memory safely with zero per-frame work and no `unsafe` code outside the fork.
 
 ### Update the fork
 

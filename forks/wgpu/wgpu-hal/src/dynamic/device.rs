@@ -227,6 +227,8 @@ pub trait DynDevice: DynResource {
     fn get_internal_counters(&self) -> wgt::HalCounters;
     /// Dynamic version of [Device::generate_allocator_report]
     fn generate_allocator_report(&self) -> Option<wgt::AllocatorReport>;
+    /// Dynamic version of [Device::current_allocated_bytes]
+    fn current_allocated_bytes(&self) -> Option<u64>;
 
     /// Dynamic version of [Device::check_if_oom]
     fn check_if_oom(&self) -> Result<(), DeviceError>;
@@ -665,6 +667,10 @@ impl<D: Device + DynResource> DynDevice for D {
 
     fn generate_allocator_report(&self) -> Option<wgt::AllocatorReport> {
         D::generate_allocator_report(self)
+    }
+
+    fn current_allocated_bytes(&self) -> Option<u64> {
+        D::current_allocated_bytes(self)
     }
 
     fn check_if_oom(&self) -> Result<(), DeviceError> {

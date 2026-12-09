@@ -7,6 +7,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import stat
 import subprocess
@@ -738,6 +739,265 @@ class EffectLaunchGateCliTests(unittest.TestCase):
                     shared_before,
                 )
         finally:
+            if orphan_pid is not None:
+                try:
+                    os.kill(orphan_pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            if staged_dir is not None and staged_dir.exists():
+                shutil.rmtree(staged_dir, ignore_errors=True)
+            if bundle_id is not None:
+                target = cache_root / bundle_id
+                if target.exists():
+                    shutil.rmtree(target, ignore_errors=True)
+                rec = records_dir / f"{bundle_id}.json"
+                if rec.exists():
+                    rec.unlink()
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin staging recovery runs on macOS")
+    def test_sigkill_right_after_staging_mkdir_recovers_staged_dir_and_record(self) -> None:
+        cache_root = Path(
+            subprocess.check_output(["getconf", "DARWIN_USER_CACHE_DIR"], text=True).strip()
+        )
+        records_dir = cache_root / "dev.cranpose.effect-launch.runs"
+        shared_metal = cache_root / "com.apple.metal"
+        shared_before = shared_metal.stat().st_ino if shared_metal.exists() else None
+        staged_dir: Path | None = None
+        record_path: Path | None = None
+        proc: subprocess.Popen[str] | None = None
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                bench = write_fake_bench(root / "effect-layers-launch")
+                gap_ready = root / "gap_mkdir.json"
+                driver = root / "driver_mkdir_gap.py"
+                driver.write_text(
+                    f"""import json, os, pathlib, sys, time
+sys.path.insert(0, {str(GATE_SCRIPT.parent)!r})
+import effect_launch_gate as gate
+orig_mkdir = os.mkdir
+def hooked_mkdir(path, mode=0o777, *args, **kwargs):
+    orig_mkdir(path, mode, *args, **kwargs)
+    name = pathlib.Path(path).name
+    if name.startswith("cranpose-effect-cold-"):
+        os.mkdir = orig_mkdir
+        out = pathlib.Path({str(gap_ready)!r})
+        tmp_out = out.with_suffix(".tmp")
+        tmp_out.write_text(json.dumps({{"staged_dir": str(path), "gate_pid": os.getpid()}}), encoding="utf-8")
+        os.replace(tmp_out, out)
+        time.sleep(30)
+os.mkdir = hooked_mkdir
+sys.argv = [{str(GATE_SCRIPT)!r}] + sys.argv[1:]
+raise SystemExit(gate.main())
+""",
+                    encoding="utf-8",
+                )
+                env = isolated_lock_env(root)
+                proc = subprocess.Popen(
+                    [
+                        sys.executable,
+                        str(driver),
+                        "run-native",
+                        "--platform",
+                        "macos-metal",
+                        "--metal-cache",
+                        "cold",
+                        "--binary",
+                        str(bench),
+                        "--span-secs",
+                        "1",
+                        "--no-compare",
+                    ],
+                    env=env,
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                deadline = time.monotonic() + 10.0
+                while not gap_ready.is_file():
+                    self.assertIsNone(proc.poll(), "driver exited before staging mkdir")
+                    self.assertLess(time.monotonic(), deadline, "timed out waiting for mkdir gap")
+                    time.sleep(0.02)
+                info = json.loads(gap_ready.read_text(encoding="utf-8"))
+                staged_dir = Path(info["staged_dir"])
+                gate_pid = int(info["gate_pid"])
+                self.assertTrue(staged_dir.is_dir(), "staged dir missing right after mkdir")
+                matches = list(records_dir.glob(f"dev.cranpose.effect-launch.cold.{gate_pid}.*.json"))
+                self.assertEqual(
+                    len(matches),
+                    1,
+                    f"expected run record written before mkdir for pid {gate_pid}, got {matches}",
+                )
+                record_path = matches[0]
+                rec = json.loads(record_path.read_text(encoding="utf-8"))
+                self.assertEqual(rec.get("staged_dir"), str(staged_dir))
+                self.assertIsNone(rec.get("child_pid"))
+
+                os.kill(proc.pid, signal.SIGKILL)
+                proc.communicate(timeout=15)
+                self.assertEqual(proc.returncode, -signal.SIGKILL)
+                self.assertTrue(staged_dir.is_dir(), "staged dir should remain after SIGKILL")
+                self.assertTrue(record_path.is_file(), "record should remain after SIGKILL")
+
+                recovery = run_gate(
+                    "run-native",
+                    "--platform",
+                    "macos-metal",
+                    "--metal-cache",
+                    "cold",
+                    "--binary",
+                    str(bench),
+                    "--span-secs",
+                    "1",
+                    "--no-compare",
+                    env=isolated_lock_env(root),
+                )
+                self.assertEqual(recovery.returncode, 0, recovery.stdout + recovery.stderr)
+                self.assertFalse(staged_dir.exists(), "staged dir survived mkdir-gap recovery")
+                staged_dir = None
+                self.assertFalse(record_path.exists(), "record survived mkdir-gap recovery")
+                record_path = None
+                self.assertEqual(
+                    shared_metal.stat().st_ino if shared_metal.exists() else None,
+                    shared_before,
+                )
+        finally:
+            if proc is not None and proc.poll() is None:
+                try:
+                    os.kill(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.communicate(timeout=5)
+            if staged_dir is not None and staged_dir.exists():
+                shutil.rmtree(staged_dir, ignore_errors=True)
+            if record_path is not None and record_path.exists():
+                record_path.unlink()
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin staging recovery runs on macOS")
+    def test_sigkill_after_popen_before_child_pid_record_recovers_orphan_and_dir(self) -> None:
+        cache_root = Path(
+            subprocess.check_output(["getconf", "DARWIN_USER_CACHE_DIR"], text=True).strip()
+        )
+        records_dir = cache_root / "dev.cranpose.effect-launch.runs"
+        shared_metal = cache_root / "com.apple.metal"
+        shared_before = shared_metal.stat().st_ino if shared_metal.exists() else None
+        orphan_pid: int | None = None
+        staged_dir: Path | None = None
+        bundle_id: str | None = None
+        proc: subprocess.Popen[str] | None = None
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                bench = write_fake_bench(root / "effect-layers-launch")
+                ready = root / "ready.json"
+                gap_ready = root / "gap_popen.json"
+                driver = root / "driver_popen_gap.py"
+                driver.write_text(
+                    f"""import json, os, pathlib, sys, time
+sys.path.insert(0, {str(GATE_SCRIPT.parent)!r})
+import effect_launch_gate as gate
+orig_write = gate.write_darwin_run_record
+def hooked_write(rec_dir, bid, sdir, child_pid):
+    if child_pid is not None:
+        out = pathlib.Path({str(gap_ready)!r})
+        tmp_out = out.with_suffix(".tmp")
+        tmp_out.write_text(
+            json.dumps({{"child_pid": child_pid, "bundle_id": bid, "staged_dir": str(sdir)}}),
+            encoding="utf-8",
+        )
+        os.replace(tmp_out, out)
+        time.sleep(30)
+    return orig_write(rec_dir, bid, sdir, child_pid)
+gate.write_darwin_run_record = hooked_write
+sys.argv = [{str(GATE_SCRIPT)!r}] + sys.argv[1:]
+raise SystemExit(gate.main())
+""",
+                    encoding="utf-8",
+                )
+                env = isolated_lock_env(root)
+                env["FAKE_READY_FILE"] = str(ready)
+                env["FAKE_SLEEP_SECS"] = "30"
+                env["FAKE_DARWIN_CACHE_DIR"] = str(cache_root)
+                proc = subprocess.Popen(
+                    [
+                        sys.executable,
+                        str(driver),
+                        "run-native",
+                        "--platform",
+                        "macos-metal",
+                        "--metal-cache",
+                        "cold",
+                        "--binary",
+                        str(bench),
+                        "--span-secs",
+                        "1",
+                        "--no-compare",
+                    ],
+                    env=env,
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                deadline = time.monotonic() + 10.0
+                while not (gap_ready.is_file() and ready.is_file()):
+                    self.assertIsNone(proc.poll(), "driver exited before popen gap")
+                    self.assertLess(time.monotonic(), deadline, "timed out waiting for popen gap")
+                    time.sleep(0.02)
+                info = json.loads(gap_ready.read_text(encoding="utf-8"))
+                orphan_pid = int(info["child_pid"])
+                bundle_id = str(info["bundle_id"])
+                staged_dir = Path(info["staged_dir"])
+                record_path = records_dir / f"{bundle_id}.json"
+                self.assertTrue(record_path.is_file(), "initial run record missing")
+                self.assertIsNone(
+                    json.loads(record_path.read_text(encoding="utf-8")).get("child_pid"),
+                    "child_pid must still be absent when killing inside Popen gap",
+                )
+
+                os.kill(proc.pid, signal.SIGKILL)
+                proc.communicate(timeout=15)
+                self.assertEqual(proc.returncode, -signal.SIGKILL)
+                os.kill(orphan_pid, 0)
+                self.assertTrue(staged_dir.is_dir(), "staged dir missing after SIGKILL")
+                self.assertTrue((cache_root / bundle_id).is_dir(), "bundle cache missing")
+
+                quick_env = isolated_lock_env(root)
+                quick_env["FAKE_DARWIN_CACHE_DIR"] = str(cache_root)
+                recovery = run_gate(
+                    "run-native",
+                    "--platform",
+                    "macos-metal",
+                    "--metal-cache",
+                    "cold",
+                    "--binary",
+                    str(bench),
+                    "--span-secs",
+                    "1",
+                    "--no-compare",
+                    env=quick_env,
+                )
+                self.assertEqual(recovery.returncode, 0, recovery.stdout + recovery.stderr)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(orphan_pid, 0)
+                orphan_pid = None
+                self.assertFalse(staged_dir.exists(), "staged dir survived popen-gap recovery")
+                staged_dir = None
+                self.assertFalse(
+                    (cache_root / bundle_id).exists(), "bundle cache survived popen-gap recovery"
+                )
+                self.assertFalse(record_path.exists(), "record survived popen-gap recovery")
+                bundle_id = None
+                self.assertEqual(
+                    shared_metal.stat().st_ino if shared_metal.exists() else None,
+                    shared_before,
+                )
+        finally:
+            if proc is not None and proc.poll() is None:
+                try:
+                    os.kill(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.communicate(timeout=5)
             if orphan_pid is not None:
                 try:
                     os.kill(orphan_pid, signal.SIGKILL)

@@ -3406,6 +3406,10 @@ impl dispatch::DeviceInterface for WebDevice {
         None
     }
 
+    fn current_allocated_bytes(&self) -> Option<u64> {
+        None
+    }
+
     fn destroy(&self) {
         self.inner.destroy();
     }
