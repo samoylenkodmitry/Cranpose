@@ -108,11 +108,13 @@ fi
 
 # 3. A process in it: its command line names the worktree, or its working
 #    directory or executable lies inside it. This script and the processes
-#    below it are skipped, since its git and ps calls carry the path; another
-#    process of the caller's group is not.
+#    below it are skipped, since its git and ps calls carry the path; so is a
+#    caller above it whose command line names the path, as `just worktree-done
+#    <path>` does. A caller standing inside it and another process of the
+#    caller's group still count.
 # shellcheck source=live_process.sh
 . "$(dirname "${BASH_SOURCE[0]}")/live_process.sh"
-if busy="$(live_process_in "$path" $$ "$(process_places)")"; then
+if busy="$(live_process_in "$path" $$ "$(process_places)" named)"; then
     refuse "a live process uses it ($busy)"
 fi
 
