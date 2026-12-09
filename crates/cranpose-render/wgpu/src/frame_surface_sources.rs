@@ -8,12 +8,13 @@ use cranpose_render_common::raster_cache::LayerRasterCacheKey;
 use super::{
     AtlasPlacement, Beneath, CompositeSource, FrameExecutor, Page, SourceDecision, SurfacePlan,
     SurfaceRender, can_read_atlas_surface,
-    effect_batch::{BlurWorkItem, EffectWork},
+    effect_batch::{AdmittedEffect, BlurWorkItem, EffectWork, PackedEffectSlot, ShaderWorkItem},
     surface_atlas::{PackScratch, pack_sizes_into},
 };
 use crate::{
     collect::ChildLayer,
     draw_pass::SourceContent,
+    effect_renderer::BlurRegion,
     frame_graph::{
         FrameCommandRecorder, FrameTextureDescriptor, TextureRegionCopy, copy_compatible,
     },
@@ -44,7 +45,29 @@ impl SourcePackScratch {
     }
 }
 
-// Reused scratch storage for grouping foreground blur items across frames.
+#[derive(Clone, Copy)]
+pub(super) enum StorageBucket {
+    Kept,
+    Transient,
+}
+
+#[derive(Default)]
+pub(super) struct BlurEmitScratch {
+    pub(super) regions: Vec<BlurRegion>,
+    pub(super) pure_members: Vec<PackedEffectSlot>,
+    pub(super) chain_members: Vec<(usize, (u32, u32, u32, u32))>,
+}
+
+impl BlurEmitScratch {
+    fn clear(&mut self) {
+        self.regions.clear();
+        self.pure_members.clear();
+        self.chain_members.clear();
+    }
+}
+
+// Reused scratch storage for grouping and packing foreground effect batches
+// across frames without reallocating atlas or shelf vectors on cache misses.
 #[derive(Default)]
 pub(crate) struct BlurBatchScratch {
     pub(super) blurs: Vec<BlurWorkItem>,
@@ -53,10 +76,92 @@ pub(crate) struct BlurBatchScratch {
     pub(super) singletons: Vec<Option<BlurWorkItem>>,
     pub(super) pure_blurs: Vec<usize>,
     pub(super) chain_blurs: Vec<usize>,
+    pub(super) shaders: Vec<ShaderWorkItem>,
+    pub(super) admitted: Vec<AdmittedEffect>,
+    pub(super) kept_admitted: Vec<AdmittedEffect>,
+    pub(super) transient_admitted: Vec<AdmittedEffect>,
+    pub(super) dest_sizes: Vec<(u32, u32)>,
+    pub(super) dest_pack: PackScratch,
+    pub(super) dest_atlases: Vec<Rc<OffscreenTarget>>,
+    pub(super) scratch_sizes: Vec<(u32, u32)>,
+    pub(super) scratch_pack: PackScratch,
+    pub(super) scratch_extents: Vec<(u32, u32)>,
+    pub(super) members: Vec<PackedEffectSlot>,
+    pub(super) emit: BlurEmitScratch,
     pub(super) packing: SourcePackScratch,
 }
 
 impl BlurBatchScratch {
+    pub(super) fn bucket(&self, bucket: StorageBucket) -> &[AdmittedEffect] {
+        match bucket {
+            StorageBucket::Kept => &self.kept_admitted,
+            StorageBucket::Transient => &self.transient_admitted,
+        }
+    }
+
+    pub(super) fn split_admitted(&mut self, copy_free: crate::frame_graph::UploadMode) {
+        self.kept_admitted.clear();
+        self.transient_admitted.clear();
+        if copy_free == crate::frame_graph::UploadMode::Mapped {
+            for item in self.admitted.drain(..) {
+                if item.1.is_some() {
+                    self.kept_admitted.push(item);
+                } else {
+                    self.transient_admitted.push(item);
+                }
+            }
+        } else {
+            std::mem::swap(&mut self.transient_admitted, &mut self.admitted);
+        }
+    }
+
+    pub(super) fn collect_members(&mut self, bucket: StorageBucket, atlas_idx: usize) {
+        let members_in = match bucket {
+            StorageBucket::Kept => &self.kept_admitted,
+            StorageBucket::Transient => &self.transient_admitted,
+        };
+        self.members.clear();
+        for (&(i, cache), &slot) in members_in.iter().zip(&self.dest_pack.slots) {
+            if let Some(slot) = slot.filter(|s| s.atlas == atlas_idx) {
+                self.members.push((i, cache, slot));
+            }
+        }
+    }
+
+    pub(super) fn pack_scratch(&mut self, limit: u32) {
+        let shelf = super::square_width(&self.scratch_sizes, limit);
+        pack_sizes_into(&self.scratch_sizes, limit, shelf, &mut self.scratch_pack);
+        self.scratch_extents.clear();
+        self.scratch_extents.extend(
+            self.scratch_pack
+                .packer
+                .atlases()
+                .iter()
+                .map(|atlas| atlas.padded_size(limit)),
+        );
+    }
+
+    pub(super) fn fill_chain_blur_slice(&mut self, atlas_idx: usize) -> bool {
+        self.emit.regions.clear();
+        self.emit.chain_members.clear();
+        for (&i, &slot) in self.chain_blurs.iter().zip(&self.scratch_pack.slots) {
+            let Some(slot) = slot.filter(|s| s.atlas == atlas_idx) else {
+                continue;
+            };
+            let item = &self.group[i];
+            let rect = (slot.x, slot.y, item.scratch_size.0, item.scratch_size.1);
+            self.emit.regions.push(BlurRegion {
+                source: item.source_region,
+                scratch: rect,
+                dest: rect,
+                blur: item.blur,
+                read: None,
+            });
+            self.emit.chain_members.push((i, rect));
+        }
+        !self.emit.regions.is_empty()
+    }
+
     pub(super) fn clear(&mut self) {
         self.blurs.clear();
         self.group.clear();
@@ -64,6 +169,16 @@ impl BlurBatchScratch {
         self.singletons.clear();
         self.pure_blurs.clear();
         self.chain_blurs.clear();
+        self.shaders.clear();
+        self.admitted.clear();
+        self.kept_admitted.clear();
+        self.transient_admitted.clear();
+        self.dest_sizes.clear();
+        self.dest_atlases.clear();
+        self.scratch_sizes.clear();
+        self.scratch_extents.clear();
+        self.members.clear();
+        self.emit.clear();
         self.packing.clear_outputs();
     }
 

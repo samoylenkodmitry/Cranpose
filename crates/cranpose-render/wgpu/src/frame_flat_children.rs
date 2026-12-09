@@ -9,7 +9,7 @@ use cranpose_ui_graphics::RenderEffect;
 use super::{
     AtlasPlacement, BatchedEffect, Beneath, ChildFrame, CompositeSource, DeviceRect, FrameExecutor,
     LayerPass, Resolved, SourceDecision, SurfacePlan, SurfaceRender, batched_effect,
-    child_surface_bound, pack_sizes, square_width, z_ordered_ops,
+    child_surface_bound, pack_sizes_into, square_width, z_ordered_ops,
 };
 use crate::{
     collect::ChildLayer,
@@ -223,10 +223,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         surfaces: &mut Vec<(usize, SurfaceRender)>,
     ) -> Result<(), String> {
         let limit = self.renderer.surface_atlases.limit();
-        let sizes: Vec<(u32, u32)> = group
-            .iter()
-            .map(|member| (member.plan.width, member.plan.height))
-            .collect();
+        let mut sizes = std::mem::take(&mut self.renderer.pass_scratch.blur_batch.dest_sizes);
+        let mut pack = std::mem::take(&mut self.renderer.pass_scratch.blur_batch.dest_pack);
+        sizes.clear();
+        sizes.extend(
+            group
+                .iter()
+                .map(|member| (member.plan.width, member.plan.height)),
+        );
         let shelf_width = match retention {
             AtlasRetention::KeptInPlace => square_width(&sizes, limit),
             AtlasRetention::Transient => self.renderer.surface_atlases.shelf_width(&sizes, limit),
@@ -234,56 +238,51 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         // A kept surface is read in place or copied out, so where it lands
         // costs nothing later: the tallest go first, into an atlas near
         // square.
-        let (packer, placements) = pack_sizes(&sizes, limit, shelf_width);
+        pack_sizes_into(&sizes, limit, shelf_width, &mut pack);
+        self.renderer.pass_scratch.blur_batch.dest_sizes = sizes;
+        let storage = match retention {
+            AtlasRetention::KeptInPlace => super::effect_batch::EffectAtlasStorage::KeptInPlace,
+            AtlasRetention::Transient => super::effect_batch::EffectAtlasStorage::Transient,
+        };
         // A kept atlas stays in the cache for as long as its members do: it
         // takes its own size from the retained surfaces' pool, as the kept
         // surfaces did. A pooled size that serves later frames' atlases
         // held a kept one at up to four times the area its members need.
-        let atlases: Vec<Rc<OffscreenTarget>> = packer
-            .atlases()
-            .iter()
-            .map(|atlas| {
-                let renderer = &mut *self.renderer;
-                match retention {
-                    AtlasRetention::KeptInPlace => {
-                        let size = atlas.padded_size(limit);
-                        Rc::new(renderer.acquire_retained_surface(size.0, size.1))
+        let mut atlases = std::mem::take(&mut self.renderer.pass_scratch.blur_batch.dest_atlases);
+        self.acquire_effect_atlases_into(&pack.packer, limit, storage, &mut atlases);
+        let result = (|| -> Result<(), String> {
+            let atlas_pixels = self.encode_atlases(group, &pack.slots, &atlases)?;
+            for (member, placement) in group.iter().zip(pack.slots.iter().copied()) {
+                let child = member.child;
+                let surface = match placement {
+                    Some(placement) => {
+                        self.renderer.frame_stats.record_isolated_layer_render(
+                            member.plan.width,
+                            member.plan.height,
+                            child.node_id,
+                            member.plan.surface_logical,
+                        );
+                        let pixels = if member.composites.is_empty() {
+                            atlas_pixels[placement.atlas].for_scene(member.layer.content(child))
+                        } else {
+                            atlas_pixels[placement.atlas].with(&member.child_pixels)
+                        };
+                        self.retain_from_atlas(
+                            member,
+                            &atlases[placement.atlas],
+                            (placement, retention, pixels),
+                        )
                     }
-                    AtlasRetention::Transient => {
-                        let stats = &renderer.frame_stats;
-                        let atlases = &mut renderer.surface_atlases;
-                        atlases.acquire(&renderer.device, atlas, limit, stats)
-                    }
-                }
-            })
-            .collect();
-        let atlas_pixels = self.encode_atlases(group, &placements, &atlases)?;
-        for (member, placement) in group.iter().zip(placements) {
-            let child = member.child;
-            let surface = match placement {
-                Some(placement) => {
-                    self.renderer.frame_stats.record_isolated_layer_render(
-                        member.plan.width,
-                        member.plan.height,
-                        child.node_id,
-                        member.plan.surface_logical,
-                    );
-                    let pixels = if member.composites.is_empty() {
-                        atlas_pixels[placement.atlas].for_scene(member.layer.content(child))
-                    } else {
-                        atlas_pixels[placement.atlas].with(&member.child_pixels)
-                    };
-                    self.retain_from_atlas(
-                        member,
-                        &atlases[placement.atlas],
-                        (placement, retention, pixels),
-                    )
-                }
-                None => self.render_member_alone(member)?,
-            };
-            surfaces.push((member.index, surface));
-        }
-        Ok(())
+                    None => self.render_member_alone(member)?,
+                };
+                surfaces.push((member.index, surface));
+            }
+            Ok(())
+        })();
+        atlases.clear();
+        self.renderer.pass_scratch.blur_batch.dest_atlases = atlases;
+        self.renderer.pass_scratch.blur_batch.dest_pack = pack;
+        result
     }
 
     // Draws `group`'s members into `atlases` where `placements` put them,

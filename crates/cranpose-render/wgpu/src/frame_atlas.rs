@@ -325,18 +325,6 @@ pub(super) fn pack_sizes_into(
     }
 }
 
-// Packs `sizes` tallest-first into shelves up to `shelf_width`, returning the
-// resulting packer and each input's placement in original index order.
-pub(super) fn pack_sizes(
-    sizes: &[(u32, u32)],
-    limit: u32,
-    shelf_width: u32,
-) -> (AtlasPacker, Vec<Option<AtlasPlacement>>) {
-    let mut scratch = PackScratch::default();
-    pack_sizes_into(sizes, limit, shelf_width, &mut scratch);
-    (scratch.packer, scratch.slots)
-}
-
 // The padded dimension one padding step under `value`, a padded dimension.
 fn step_below(value: u32) -> u32 {
     value.saturating_sub(padding_step(value))

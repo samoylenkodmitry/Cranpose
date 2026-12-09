@@ -4449,7 +4449,7 @@ use surface_plan::{SurfacePlan, child_surface_rect};
 #[path = "frame_atlas.rs"]
 mod surface_atlas;
 pub(crate) use surface_atlas::SurfaceAtlases;
-use surface_atlas::{AtlasPacker, AtlasPlacement, pack_sizes, square_width};
+use surface_atlas::{AtlasPacker, AtlasPlacement, pack_sizes_into, square_width};
 
 #[path = "frame_composites.rs"]
 mod composites;

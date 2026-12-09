@@ -28,6 +28,7 @@ pub enum Scenario {
     Ticker,
     Particles,
     Layers,
+    Blurs,
     Shadows,
     Grid,
     GridLayer,
@@ -47,6 +48,7 @@ impl Scenario {
             "ticker" => Self::Ticker,
             "particles" => Self::Particles,
             "layers" => Self::Layers,
+            "blurs" => Self::Blurs,
             "shadows" => Self::Shadows,
             "grid" => Self::Grid,
             "grid_layer" => Self::GridLayer,
@@ -66,6 +68,7 @@ impl Scenario {
             Self::Ticker => "Cranpose · ticker",
             Self::Particles => "Cranpose · particles",
             Self::Layers => "Cranpose · layers",
+            Self::Blurs => "Cranpose · blurs",
             Self::Shadows => "Cranpose · shadows",
             Self::Grid => "Cranpose · grid",
             Self::GridLayer => "Cranpose · grid + layers",
@@ -272,6 +275,9 @@ pub fn PerfCompareApp() {
                     launch.tile_columns,
                     launch.tile_rows,
                 ),
+                Scenario::Blurs => {
+                    screens::blurs::BlursScreen(launch.tile_columns, launch.tile_rows);
+                }
                 Scenario::Shadows => {
                     screens::shadows::ShadowsScreen(launch.tile_columns, launch.tile_rows);
                 }

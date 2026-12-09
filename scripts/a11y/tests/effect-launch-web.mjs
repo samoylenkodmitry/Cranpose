@@ -396,15 +396,23 @@ async function runStart(startName, profileDir, options = {}) {
             const offsetMs = Math.max(0, ${beforeCallElapsedMs} - performance.now());
             const mod = await import('./pkg/effect_layers_bench.js');
             await mod.default();
-            const raw = await mod.run_effect_launch(
-                ${JSON.stringify(SPEC.arg)},
-                ${JSON.stringify(launchStart)},
-                ${LAYERS},
-                ${VARIANTS},
-                ${REST_FRAMES},
-                ${spanSecs},
-                offsetMs
-            );
+            const raw = delayMs > 0
+                ? await mod.render_effect_delayed_reuse(
+                    ${JSON.stringify(SPEC.arg)},
+                    ${LAYERS},
+                    ${VARIANTS},
+                    ${REST_FRAMES},
+                    ${spanSecs}
+                )
+                : await mod.run_effect_launch(
+                    ${JSON.stringify(SPEC.arg)},
+                    ${JSON.stringify(launchStart)},
+                    ${LAYERS},
+                    ${VARIANTS},
+                    ${REST_FRAMES},
+                    ${spanSecs},
+                    offsetMs
+                );
             return JSON.stringify({ raw, delayedPipelines });
         })()`);
         const { raw: rawJson, delayedPipelines } = JSON.parse(evalJson);
@@ -451,15 +459,16 @@ async function runStart(startName, profileDir, options = {}) {
             if (delayedPipelines <= 0) {
                 errors.push("expected delayed createRenderPipelineAsync calls on WebGPU");
             }
-            if (entry.settled_frame <= 0 || entry.total_frames <= entry.settled_frame) {
+            if (entry.settled_frame <= 0 || entry.total_frames <= entry.settled_frame + 1 || entry.post_settled_frames <= 0) {
                 errors.push(
-                    `delayed compile did not present frames past settle ` +
-                    `(settled_frame=${entry.settled_frame}, total_frames=${entry.total_frames})`
+                    `delayed compile presented no frame after settle ` +
+                    `(settled_frame=${entry.settled_frame}, total_frames=${entry.total_frames}, post_settled_frames=${entry.post_settled_frames})`
                 );
             }
-            if (entry.total_layer_cache_hits <= 0) {
+            if (entry.post_settled_layer_cache_hits <= 0 || entry.last_frame_layer_cache_hits <= 0) {
                 errors.push(
-                    `delayed compile recorded no layer cache reuse (hits=${entry.total_layer_cache_hits})`
+                    `delayed compile captured frame lacked post-settlement layer cache hits ` +
+                    `(post_settled_hits=${entry.post_settled_layer_cache_hits}, last_frame_hits=${entry.last_frame_layer_cache_hits})`
                 );
             }
         }
@@ -509,7 +518,7 @@ try {
         for (const err of allErrors) console.error(`FAIL (${SPEC.platform}): ${err}`);
     } else {
         const delayedSummary = delayed
-            ? ` delayed_pipelines=${delayed.delayedPipelines} delayed_settled=${delayed.entry.settled_frame}/${delayed.entry.total_frames} delayed_hits=${delayed.entry.total_layer_cache_hits} delayed_diff_max=${reference.comparison.delayed.maxChannelDiff}`
+            ? ` delayed_pipelines=${delayed.delayedPipelines} delayed_settled=${delayed.entry.settled_frame}/${delayed.entry.total_frames} delayed_post_frames=${delayed.entry.post_settled_frames} delayed_post_hits=${delayed.entry.post_settled_layer_cache_hits} delayed_last_hits=${delayed.entry.last_frame_layer_cache_hits} delayed_diff_max=${reference.comparison.delayed.maxChannelDiff}`
             : "";
         console.log(
             `ok   (${SPEC.platform}) pids=${first.entry.pid}/${second.entry.pid} ` +

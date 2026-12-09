@@ -8,6 +8,7 @@ use cranpose_render_common::{
     graph::{CachePolicy, LayerNode, ProjectiveTransform, RenderNode},
     layer_transform::layer_transform_to_parent,
 };
+use cranpose_render_wgpu::WgpuRenderer;
 use cranpose_ui_graphics::{
     Color, CompositingStrategy, GraphicsLayer, Point, RUNTIME_SHADER_PRELUDE_WGSL, Rect,
     RenderEffect, RuntimeShader, ShaderPlaceholder, TileMode,
@@ -682,6 +683,85 @@ fn single_cached_foreground_blur_takes_no_source_copy() {
         WIDTH,
         &frame.pixels,
         &expected.pixels,
+        1,
+    );
+}
+
+#[test]
+fn foreground_blur_atlas_overflow_and_shrink_preserve_pixels() {
+    let _lock = support::gpu_test_lock();
+    let device = support::device::HeadlessDevice::request(
+        wgpu::Backends::all(),
+        wgpu::Limits::default(),
+        "blur-atlas-overflow-shrink-test",
+    )
+    .expect("GPU device");
+    let mut renderer = WgpuRenderer::new(&[]);
+    renderer.set_max_viewport_dims(Some([128, 128]));
+    device.attach(
+        &mut renderer,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        support::device::Pipelines::Inline,
+    );
+
+    let bg = support::solid_rect(
+        rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
+        Color(0.04, 0.05, 0.07, 1.0),
+    );
+    let overflow_spec = BlurSpec {
+        radius: 3.0,
+        edge: TileMode::default(),
+    };
+    let shrunk_spec = BlurSpec {
+        radius: 4.5,
+        edge: TileMode::default(),
+    };
+    let overflow_graph = blur_cards_graph(&bg, 32, overflow_spec);
+    let shrunk_graph = blur_cards_graph(&bg, 4, shrunk_spec);
+
+    let app_context = cranpose_ui::AppContext::new();
+    renderer.scene_mut().describe(&overflow_graph);
+    let overflow_frame = app_context
+        .enter(|| renderer.capture_frame(WIDTH, HEIGHT))
+        .expect("overflow frame");
+    let overflow_stats = renderer.last_frame_stats().expect("overflow stats");
+    renderer.scene_mut().describe(&shrunk_graph);
+    let shrunk_frame = app_context
+        .enter(|| renderer.capture_frame(WIDTH, HEIGHT))
+        .expect("shrunk frame");
+    let shrunk_stats = renderer.last_frame_stats().expect("shrunk stats");
+    drop(renderer);
+
+    assert!(
+        overflow_stats.pass_count > shrunk_stats.pass_count,
+        "32 blurred cards capped to a 128 px atlas must split across more passes than 4 cards (overflow={}, shrunk={})",
+        overflow_stats.pass_count,
+        shrunk_stats.pass_count
+    );
+    assert_blur_cards_match_single(
+        &bg,
+        &overflow_frame.pixels,
+        &[0, 7, 15, 24, 31],
+        overflow_spec,
+        1,
+        "overflow 128px atlas",
+    );
+    assert_blur_cards_match_single(
+        &bg,
+        &shrunk_frame.pixels,
+        &[0, 1, 2, 3],
+        shrunk_spec,
+        1,
+        "shrunk after overflow",
+    );
+    let mut fresh_shrunk = support::LockedRenderer::beside_locked().expect("reference GPU");
+    let expected_shrunk = support::capture_graph(&mut fresh_shrunk, &shrunk_graph, WIDTH, HEIGHT);
+    drop(fresh_shrunk);
+    support::assert_bytes_within(
+        "full shrunk frame after atlas overflow matches fresh renderer",
+        WIDTH,
+        &shrunk_frame.pixels,
+        &expected_shrunk.pixels,
         1,
     );
 }

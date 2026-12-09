@@ -4,7 +4,9 @@ use std::{
     sync::Arc,
 };
 
+use cranpose::prelude::{Box as UiBox, BoxSpec, Color, Modifier};
 use cranpose_app_shell::AppShell;
+use cranpose_core::location_key;
 use cranpose_render_wgpu::{GpuTarget, WgpuRenderer, optional_device_features};
 use wasm_bindgen::{JsCast as _, closure::Closure, prelude::*};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -12,8 +14,8 @@ use web_sys::HtmlCanvasElement;
 
 use crate::{
     layout::{
-        DEFAULT_DENSITY, DEFAULT_DENSITY_SCALE, EffectLayersSpec, GPU_LOGICAL_HEIGHT,
-        GPU_LOGICAL_WIDTH,
+        DEFAULT_DENSITY, DEFAULT_DENSITY_SCALE, EffectLayersScreen, EffectLayersSpec,
+        GPU_LOGICAL_HEIGHT, GPU_LOGICAL_WIDTH,
     },
     report::{FootprintSnapshot, FramePhase, LaunchMetadata, LaunchTracker, StepOutcome},
     wgpu_shell::{
@@ -259,6 +261,41 @@ struct WebRunOptions {
     rest_count: usize,
     span_secs: u32,
     launch_offset_ms: f64,
+    mode: LaunchMode,
+}
+
+fn advance_post_settled_pipelines(
+    session: &WebGpuSession,
+    shell: &mut AppShell<WgpuRenderer>,
+    landed: &Rc<Cell<bool>>,
+    started_background: &mut bool,
+    async_pipelines: bool,
+    phase: FramePhase,
+    settled: bool,
+) -> bool {
+    if !*started_background && async_pipelines {
+        shell.renderer().compile_pipelines_in_background();
+        *started_background = true;
+    }
+    if async_pipelines && let Some(compiling) = session.device.take_background_pipelines() {
+        let landed_flag = Rc::clone(landed);
+        spawn_local(async move {
+            compiling.await;
+            landed_flag.set(true);
+        });
+    }
+    if phase == FramePhase::Settling
+        && !settled
+        && async_pipelines
+        && session.device.deliver_background_pipelines().is_none()
+        && shell
+            .renderer()
+            .last_frame_stats()
+            .is_some_and(|s| s.repainted_pixels == 0)
+    {
+        landed.set(true);
+    }
+    phase == FramePhase::Resting
 }
 
 async fn run_web_span(
@@ -281,6 +318,7 @@ async fn run_web_span(
     };
     let delivering = Rc::new(Cell::new(false));
     let landed = Rc::new(Cell::new(false));
+    let mut started_background = false;
     let mut settle = SettleState::new(WEB_SETTLED_STREAK);
 
     while (process_elapsed_ms(&performance, opts.launch_offset_ms) as u64) < span_ms {
@@ -291,7 +329,19 @@ async fn run_web_span(
             WebFrameStep::SpanEnded => break,
             WebFrameStep::Recorded { settled } => settled,
         };
-        if settle.phase == FramePhase::Settling
+        if opts.mode == LaunchMode::PostSettledReuse {
+            if advance_post_settled_pipelines(
+                session,
+                shell,
+                &landed,
+                &mut started_background,
+                opts.async_pipelines,
+                settle.phase,
+                settled,
+            ) {
+                break;
+            }
+        } else if settle.phase == FramePhase::Settling
             && !settled
             && opts.async_pipelines
             && !delivering.get()
@@ -320,7 +370,7 @@ async fn run_web_span(
             shell.renderer().last_frame_stats()
         )));
     }
-    if tracker.resting_checks() < opts.rest_count as u64 {
+    if opts.mode == LaunchMode::Timed && tracker.resting_checks() < opts.rest_count as u64 {
         return Err(JsValue::from_str(&format!(
             "web effect launch recorded only {} resting checks within {}s (need {})",
             tracker.resting_checks(),
@@ -378,7 +428,10 @@ pub async fn render_effect_reference(
         let (present, stats) = present_web_frame(&session.surface, &session.queue, &mut shell, 0)?;
         if step_outcome(present, stats.as_ref()) == StepOutcome::Presented {
             frames += 1;
-            if stats.as_ref().is_some_and(|s| s.pipelines_settled()) {
+            if stats
+                .as_ref()
+                .is_some_and(cranpose_render_wgpu::RenderStatsSnapshot::pipelines_settled)
+            {
                 return Ok(format!(
                     "{{\"backend\":\"{:?}\",\"frames\":{frames}}}",
                     session.adapter_info.backend
@@ -392,6 +445,115 @@ pub async fn render_effect_reference(
     ))
 }
 
+async fn present_post_settled_reuse_frame(
+    window: &web_sys::Window,
+    session: &WebGpuSession,
+    shell: &mut AppShell<WgpuRenderer>,
+    tracker: &mut LaunchTracker,
+    scrim: &Cell<bool>,
+    launch_offset_ms: f64,
+) -> Result<(), JsValue> {
+    let performance = window
+        .performance()
+        .ok_or_else(|| JsValue::from_str("no window.performance"))?;
+    let mut last_outcome = StepOutcome::Cancelled;
+    let mut last_stats = None;
+    // Show and dismiss a full-window translucent scrim so damage repainting
+    // redraws the full settled scene from its cached layers and ends on the
+    // unscrimmed picture matching the synchronous reference.
+    for visible in [true, false] {
+        scrim.set(visible);
+        shell.request_root_render();
+        next_animation_frame(window).await?;
+        let now_ms = process_elapsed_ms(&performance, launch_offset_ms);
+        let (present, stats) = present_web_frame(
+            &session.surface,
+            &session.queue,
+            shell,
+            (now_ms * 1_000_000.0) as u64,
+        )?;
+        if !stats
+            .as_ref()
+            .is_some_and(cranpose_render_wgpu::RenderStatsSnapshot::pipelines_settled)
+        {
+            return Err(JsValue::from_str(&format!(
+                "post-settlement reuse frame lost pipeline readiness: {stats:?}"
+            )));
+        }
+        let elapsed_ms = process_elapsed_ms(&performance, launch_offset_ms) as u64;
+        let gpu_bytes = stats.as_ref().map_or(0, |s| {
+            s.retained_texture_bytes
+                .saturating_add(s.transient_texture_bytes)
+        });
+        last_outcome = record_wgpu_step(
+            tracker,
+            present,
+            stats.as_ref(),
+            StepMemory {
+                gpu_allocated_bytes: gpu_bytes,
+                wasm_memory_bytes: wasm_linear_bytes(),
+            },
+            FramePhase::Resting,
+            elapsed_ms,
+        );
+        last_stats = stats;
+    }
+    if last_outcome == StepOutcome::Presented
+        && tracker.post_settled_frames > 0
+        && tracker.last_frame_layer_cache_hits > 0
+    {
+        return Ok(());
+    }
+    Err(JsValue::from_str(&format!(
+        "post-settlement presented frame reported no layer cache hits \
+         (outcome={last_outcome:?}, settled={:?}, total_frames={}, \
+         post_frames={}, total_hits={}, stats={last_stats:?})",
+        tracker.settled_frame,
+        tracker.total_frames,
+        tracker.post_settled_frames,
+        tracker.total_layer_cache_hits,
+    )))
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum LaunchMode {
+    Timed,
+    PostSettledReuse,
+}
+
+struct LaunchRequest {
+    backend_name: String,
+    start: String,
+    spec: EffectLayersSpec,
+    rest_frames: usize,
+    span_secs: u32,
+    launch_offset_ms: f64,
+    mode: LaunchMode,
+}
+
+#[wasm_bindgen]
+pub async fn render_effect_delayed_reuse(
+    backend_name: String,
+    layers: usize,
+    shader_variants: usize,
+    rest_frames: usize,
+    span_secs: u32,
+) -> Result<String, JsValue> {
+    run_effect_launch_request(LaunchRequest {
+        backend_name,
+        start: "first".to_owned(),
+        spec: EffectLayersSpec {
+            layers,
+            shader_variants,
+        },
+        rest_frames,
+        span_secs,
+        launch_offset_ms: 0.0,
+        mode: LaunchMode::PostSettledReuse,
+    })
+    .await
+}
+
 #[wasm_bindgen]
 pub async fn run_effect_launch(
     backend_name: String,
@@ -402,12 +564,68 @@ pub async fn run_effect_launch(
     span_secs: u32,
     launch_offset_ms: f64,
 ) -> Result<String, JsValue> {
+    run_effect_launch_request(LaunchRequest {
+        backend_name,
+        start,
+        spec: EffectLayersSpec {
+            layers,
+            shader_variants,
+        },
+        rest_frames,
+        span_secs,
+        launch_offset_ms,
+        mode: LaunchMode::Timed,
+    })
+    .await
+}
+
+fn init_scrimmed_effect_shell(
+    target: GpuTarget,
+    spec: EffectLayersSpec,
+    phys_size: (u32, u32),
+    first_frame: FirstFrameMode,
+    scrim: Rc<Cell<bool>>,
+) -> AppShell<WgpuRenderer> {
+    let mut renderer = WgpuRenderer::new(&[]);
+    renderer.init_gpu(target);
+    if first_frame == FirstFrameMode::AsyncWeb {
+        renderer.begin_first_frame();
+    }
+    AppShell::new_with_size_and_density(
+        renderer,
+        location_key(file!(), line!(), column!()),
+        move || {
+            let show_scrim = scrim.get();
+            UiBox(
+                Modifier::empty().fill_max_size(),
+                BoxSpec::default(),
+                move || {
+                    EffectLayersScreen(spec);
+                    if show_scrim {
+                        UiBox(
+                            Modifier::empty()
+                                .fill_max_size()
+                                .background(Color(0.0, 0.0, 0.0, 0.1)),
+                            BoxSpec::default(),
+                            || {},
+                        );
+                    }
+                },
+            );
+        },
+        phys_size,
+        (GPU_LOGICAL_WIDTH as f32, GPU_LOGICAL_HEIGHT as f32),
+        DEFAULT_DENSITY,
+    )
+}
+
+async fn run_effect_launch_request(request: LaunchRequest) -> Result<String, JsValue> {
     console_error_panic_hook::set_once();
-    if span_secs == 0 {
+    if request.span_secs == 0 {
         return Err(JsValue::from_str("span_secs must be at least 1"));
     }
 
-    let (platform, backends) = parse_backend(&backend_name)?;
+    let (platform, backends) = parse_backend(&request.backend_name)?;
     let window = web_sys::window().ok_or_else(|| JsValue::from_str("no browser window"))?;
     let phys_w = GPU_LOGICAL_WIDTH * DEFAULT_DENSITY_SCALE;
     let phys_h = GPU_LOGICAL_HEIGHT * DEFAULT_DENSITY_SCALE;
@@ -415,29 +633,34 @@ pub async fn run_effect_launch(
 
     let is_webgl = session.adapter_info.backend == wgpu::Backend::Gl;
     let async_pipelines = !is_webgl && session.device.compile_pipelines_in_background();
-    let spec = EffectLayersSpec {
-        layers,
-        shader_variants,
-    };
+    let spec = request.spec;
     let first_frame = if async_pipelines {
         FirstFrameMode::AsyncWeb
     } else {
         FirstFrameMode::Standard
     };
-    let mut shell = init_effect_shell(
-        GpuTarget::on_adapter(
-            &session.adapter,
-            Arc::clone(&session.device),
-            Arc::clone(&session.queue),
-            session.format,
-        ),
-        spec,
-        (phys_w, phys_h),
-        first_frame,
+    let target = GpuTarget::on_adapter(
+        &session.adapter,
+        Arc::clone(&session.device),
+        Arc::clone(&session.queue),
+        session.format,
     );
+    let scrim = Rc::new(Cell::new(false));
+    let mut shell = if request.mode == LaunchMode::PostSettledReuse {
+        init_scrimmed_effect_shell(
+            target,
+            spec,
+            (phys_w, phys_h),
+            first_frame,
+            Rc::clone(&scrim),
+        )
+    } else {
+        init_effect_shell(target, spec, (phys_w, phys_h), first_frame)
+    };
 
-    let rest_count = rest_frames.max(3);
-    let mut tracker = LaunchTracker::new(span_secs, rest_count);
+    let rest_count = request.rest_frames.max(3);
+    let mut tracker = LaunchTracker::new(request.span_secs, rest_count);
+    let offset = request.launch_offset_ms.max(0.0);
     let span_elapsed_ms = run_web_span(
         &window,
         &session,
@@ -446,11 +669,27 @@ pub async fn run_effect_launch(
         WebRunOptions {
             async_pipelines,
             rest_count,
-            span_secs,
-            launch_offset_ms: launch_offset_ms.max(0.0),
+            span_secs: request.span_secs,
+            launch_offset_ms: offset,
+            mode: request.mode,
         },
     )
     .await?;
+    if request.mode == LaunchMode::PostSettledReuse {
+        present_post_settled_reuse_frame(
+            &window,
+            &session,
+            &mut shell,
+            &mut tracker,
+            &scrim,
+            offset,
+        )
+        .await?;
+    }
+    let start = request.start;
+    let layers = spec.layers;
+    let shader_variants = spec.shader_variants;
+    let span_secs = request.span_secs;
 
     let resting_gpu = tracker.memory.resting_retained_texture_bytes;
     let report = tracker.finish(

@@ -3,12 +3,23 @@ use cranpose::prelude::*;
 use super::rememberFrameSeconds;
 use crate::data::PALETTE;
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum CardEffect {
+    Blur,
+    Shadow,
+}
+
 /// `columns × rows` cards fill the screen, each casting a blurred drop
 /// shadow whose colour the frame time moves: each frame blurs every shadow
 /// again, as an animated elevation does, while nothing recomposes and the
 /// shadows keep their size.
 #[composable]
 pub fn ShadowsScreen(columns: usize, rows: usize) {
+    AnimatedCardGrid(columns, rows, CardEffect::Shadow);
+}
+
+#[composable]
+pub(super) fn AnimatedCardGrid(columns: usize, rows: usize, effect: CardEffect) {
     let seconds = rememberFrameSeconds();
     Column(
         Modifier::empty().fill_max_width().weight(1.0).padding(16.0),
@@ -20,7 +31,7 @@ pub fn ShadowsScreen(columns: usize, rows: usize) {
                     RowSpec::new().horizontal_arrangement(LinearArrangement::spaced_by(24.0)),
                     move || {
                         for column in 0..columns {
-                            Card(row * columns + column, seconds);
+                            Card(row * columns + column, seconds, effect);
                         }
                     },
                 );
@@ -30,24 +41,35 @@ pub fn ShadowsScreen(columns: usize, rows: usize) {
 }
 
 #[composable]
-fn Card(index: usize, seconds: MutableState<f32>) {
-    let phase = index as f32 * 0.7;
+fn Card(index: usize, seconds: MutableState<f32>, effect: CardEffect) {
+    let phase = f32::from(u16::try_from(index).unwrap_or(0)) * 0.7;
     let shape = RoundedCornerShape::uniform(12.0);
+    let base = Modifier::empty().weight(1.0).fill_max_height();
+    let styled = match effect {
+        CardEffect::Blur => super::blurs::apply_blur(base, phase, seconds, shape),
+        CardEffect::Shadow => apply_shadow(base, phase, seconds, shape),
+    };
     Box(
-        Modifier::empty()
-            .weight(1.0)
-            .fill_max_height()
-            // Read in the shadow's block only: frames draw the shadow
-            // again, nothing recomposes.
-            .drop_shadow(LayerShape::Rounded(shape), move |shadow| {
-                let t = seconds.get();
-                shadow.radius = 10.0;
-                shadow.offset.y = 4.0;
-                shadow.color = Color(0.0, 0.0, 0.0, 0.3 + 0.15 * (t * 2.0 + phase).sin());
-            })
+        styled
             .background(PALETTE[index % PALETTE.len()])
             .rounded_corners(12.0),
         BoxSpec::default(),
         || {},
     );
+}
+
+fn apply_shadow(
+    modifier: Modifier,
+    phase: f32,
+    seconds: MutableState<f32>,
+    shape: RoundedCornerShape,
+) -> Modifier {
+    // Read in the shadow's block only: frames draw the shadow
+    // again, nothing recomposes.
+    modifier.drop_shadow(LayerShape::Rounded(shape), move |shadow| {
+        let t = seconds.get();
+        shadow.radius = 10.0;
+        shadow.offset.y = 4.0;
+        shadow.color = Color(0.0, 0.0, 0.0, 0.3 + 0.15 * (t * 2.0 + phase).sin());
+    })
 }
