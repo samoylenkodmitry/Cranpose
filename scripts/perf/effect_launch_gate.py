@@ -16,6 +16,7 @@ import argparse
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 import ctypes
+import errno
 import json
 import os
 from pathlib import Path
@@ -995,47 +996,91 @@ def is_safe_darwin_staged_dir(staged_dir: Path, mode: str) -> bool:
 
 
 DARWIN_PROC_PIDPATH_MAX = 4096
-_DARWIN_PROC_PIDPATH: ctypes._FuncPtr | None = None
+DARWIN_TASK_AUDIT_TOKEN = 15
+DARWIN_AUDIT_TOKEN_COUNT = 8
+DARWIN_AUDIT_TOKEN = ctypes.c_uint32 * DARWIN_AUDIT_TOKEN_COUNT
+_DARWIN_LIBSYSTEM: ctypes.CDLL | None = None
+_DARWIN_SELF_TASK: int = 0
 
 
-def darwin_process_executable(pid: int) -> Path | None:
-    """Return the kernel-reported executable path for `pid` on macOS, or `None`."""
-    global _DARWIN_PROC_PIDPATH
+def _darwin_libsystem() -> tuple[ctypes.CDLL, int]:
+    global _DARWIN_LIBSYSTEM, _DARWIN_SELF_TASK
+    if _DARWIN_LIBSYSTEM is None:
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        token_ptr = ctypes.POINTER(DARWIN_AUDIT_TOKEN)
+        lib.task_name_for_pid.argtypes = [
+            ctypes.c_uint32,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        lib.task_name_for_pid.restype = ctypes.c_int
+        lib.task_info.argtypes = [
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        lib.task_info.restype = ctypes.c_int
+        lib.mach_port_deallocate.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+        lib.mach_port_deallocate.restype = ctypes.c_int
+        lib.proc_pidpath_audittoken.argtypes = [token_ptr, ctypes.c_void_p, ctypes.c_uint32]
+        lib.proc_pidpath_audittoken.restype = ctypes.c_int
+        lib.proc_signal_with_audittoken.argtypes = [token_ptr, ctypes.c_int]
+        lib.proc_signal_with_audittoken.restype = ctypes.c_int
+        _DARWIN_SELF_TASK = ctypes.c_uint32.in_dll(lib, "mach_task_self_").value
+        _DARWIN_LIBSYSTEM = lib
+    return _DARWIN_LIBSYSTEM, _DARWIN_SELF_TASK
+
+
+def darwin_process_audit_token(pid: int) -> ctypes.Array[ctypes.c_uint32] | None:
+    """Capture the current Mach audit token for `pid` on macOS, or `None`."""
     if sys.platform != "darwin" or pid <= 0:
         return None
-    if _DARWIN_PROC_PIDPATH is None:
-        libsystem = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
-        fn = libsystem.proc_pidpath
-        fn.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
-        fn.restype = ctypes.c_int
-        _DARWIN_PROC_PIDPATH = fn
+    lib, self_task = _darwin_libsystem()
+    port = ctypes.c_uint32(0)
+    if lib.task_name_for_pid(self_task, pid, ctypes.byref(port)) != 0:
+        return None
+    try:
+        token = DARWIN_AUDIT_TOKEN()
+        count = ctypes.c_uint32(DARWIN_AUDIT_TOKEN_COUNT)
+        kr = lib.task_info(
+            port.value, DARWIN_TASK_AUDIT_TOKEN, ctypes.byref(token), ctypes.byref(count)
+        )
+        if kr != 0 or count.value != DARWIN_AUDIT_TOKEN_COUNT:
+            return None
+        return token
+    finally:
+        lib.mach_port_deallocate(self_task, port.value)
+
+
+def darwin_audit_token_executable(token: ctypes.Array[ctypes.c_uint32]) -> Path | None:
+    """Return the kernel-reported executable path bound to `token` on macOS, or `None`."""
+    if sys.platform != "darwin":
+        return None
+    lib, _ = _darwin_libsystem()
     buf = ctypes.create_string_buffer(DARWIN_PROC_PIDPATH_MAX)
-    length = _DARWIN_PROC_PIDPATH(pid, buf, DARWIN_PROC_PIDPATH_MAX)
+    length = lib.proc_pidpath_audittoken(ctypes.byref(token), buf, DARWIN_PROC_PIDPATH_MAX)
     if length <= 0:
         return None
     return Path(os.fsdecode(buf.raw[:length]))
 
 
-def read_darwin_bundle_executable_name(contents_dir: Path) -> tuple[bool, str | None]:
+def read_darwin_bundle_executable_name(contents_dir: Path) -> str | None:
     plist_path = contents_dir / "Info.plist"
-    if plist_path.is_symlink():
-        return False, None
-    if not plist_path.exists():
-        return True, None
+    if plist_path.is_symlink() or not plist_path.is_file():
+        return None
     try:
         with plist_path.open("rb") as handle:
             info = plistlib.load(handle)
     except (OSError, plistlib.InvalidFileException, ValueError):
-        return False, None
+        return None
     name = info.get("CFBundleExecutable") if isinstance(info, dict) else None
     if not isinstance(name, str) or Path(name).name != name or name in ("", ".", ".."):
-        return False, None
-    return True, name
+        return None
+    return name
 
 
-def validated_darwin_staged_target(
-    staged_dir: Path, bundle_id: str, mode: str
-) -> tuple[Path, str | None] | None:
+def validated_darwin_staged_executable(staged_dir: Path, bundle_id: str, mode: str) -> Path | None:
     if not is_safe_darwin_staged_dir(staged_dir, mode):
         return None
     app_dir = staged_dir / f"{bundle_id}.app"
@@ -1052,52 +1097,48 @@ def validated_darwin_staged_target(
         return None
     if staged_parent not in darwin_allowed_temp_roots():
         return None
-    valid_plist, exec_name = read_darwin_bundle_executable_name(contents_dir)
-    if not valid_plist:
+    exec_name = read_darwin_bundle_executable_name(contents_dir)
+    if exec_name is None:
         return None
-    return macos_resolved, exec_name
+    expected_exe = macos_resolved / exec_name
+    if expected_exe.is_symlink():
+        return None
+    return expected_exe
 
 
-def darwin_pid_matches_staged_executable(pid: int, target: tuple[Path, str | None]) -> bool:
-    """Verify `pid`'s actual executable image lies inside the validated staged bundle copy."""
-    macos_resolved, expected_name = target
-    exe_path = darwin_process_executable(pid)
-    if exe_path is None or exe_path.is_symlink():
-        return False
-    try:
-        resolved = exe_path.resolve(strict=False)
-    except OSError:
-        return False
-    if expected_name is not None:
-        expected_exe = macos_resolved / expected_name
-        return not expected_exe.is_symlink() and resolved == expected_exe
-    return resolved.parent == macos_resolved and not (macos_resolved / resolved.name).is_symlink()
-
-
-def kill_and_wait_pid(pid: int) -> bool:
-    try:
-        os.kill(pid, signal.SIGKILL)
-    except ProcessLookupError:
+def kill_and_wait_darwin_token(token: ctypes.Array[ctypes.c_uint32]) -> bool:
+    lib, _ = _darwin_libsystem()
+    rc = lib.proc_signal_with_audittoken(ctypes.byref(token), signal.SIGKILL)
+    if rc == errno.ESRCH:
         return True
-    except PermissionError:
+    if rc != 0:
         return False
     deadline = time.monotonic() + 2.0
     while time.monotonic() < deadline:
-        if pid_is_dead(pid):
+        if darwin_audit_token_executable(token) is None:
             return True
         time.sleep(0.05)
-    return pid_is_dead(pid)
+    return darwin_audit_token_executable(token) is None
 
 
-def terminate_abandoned_darwin_child(child_pid: int, target: tuple[Path, str | None]) -> bool:
-    if child_pid <= 0 or pid_is_dead(child_pid):
+def terminate_darwin_pid_if_staged(pid: int, expected_exe: Path) -> bool:
+    """Validate and signal `pid` with one captured Mach audit token."""
+    token = darwin_process_audit_token(pid)
+    if token is None:
         return True
-    if not darwin_pid_matches_staged_executable(child_pid, target):
+    exe_path = darwin_audit_token_executable(token)
+    if exe_path is None or exe_path.is_symlink():
         return True
-    return kill_and_wait_pid(child_pid)
+    try:
+        resolved = exe_path.resolve(strict=False)
+    except OSError:
+        return True
+    if expected_exe.is_symlink() or resolved != expected_exe:
+        return True
+    return kill_and_wait_darwin_token(token)
 
 
-def terminate_abandoned_darwin_children_by_path(target: tuple[Path, str | None]) -> bool:
+def terminate_abandoned_darwin_children_by_path(expected_exe: Path) -> bool:
     done = subprocess.run(
         ["ps", "-axo", "pid="],
         text=True,
@@ -1119,9 +1160,8 @@ def terminate_abandoned_darwin_children_by_path(target: tuple[Path, str | None])
             continue
         if pid <= 0 or pid == self_pid:
             continue
-        if darwin_pid_matches_staged_executable(pid, target):
-            if not kill_and_wait_pid(pid):
-                all_dead = False
+        if not terminate_darwin_pid_if_staged(pid, expected_exe):
+            all_dead = False
     return all_dead
 
 
@@ -1184,13 +1224,13 @@ def recover_abandoned_darwin_runs(cache_root: Path) -> None:
             if bundle_id != stem or gate_pid != stem_pid or not isinstance(staged_raw, str):
                 continue
             staged_dir = Path(staged_raw)
-            target = validated_darwin_staged_target(staged_dir, bundle_id, mode)
+            expected_exe = validated_darwin_staged_executable(staged_dir, bundle_id, mode)
             child_done = True
-            if target is not None:
+            if expected_exe is not None:
                 if isinstance(child_pid, int) and not isinstance(child_pid, bool):
-                    child_done = terminate_abandoned_darwin_child(child_pid, target)
+                    child_done = terminate_darwin_pid_if_staged(child_pid, expected_exe)
                 if child_done:
-                    child_done = terminate_abandoned_darwin_children_by_path(target)
+                    child_done = terminate_abandoned_darwin_children_by_path(expected_exe)
             cache_gone = remove_darwin_bundle_cache(cache_root, bundle_id)
             staged_gone = True
             if is_safe_darwin_staged_dir(staged_dir, mode) and staged_dir.exists():
