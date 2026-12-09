@@ -194,13 +194,14 @@ class EffectLaunchGateCliTests(unittest.TestCase):
     def test_check_report_rejects_over_budget_and_allows_slack_and_improvement(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            # Shared runner keeps 25% share and 100 ms minimum floor.
             base_a = write_json(
                 root / "a.json",
-                sample_report("macos-metal", peak=8, launch_ms=400, peak_fp=100_000_000, retained=4_000_000),
+                sample_report("windows-dx12", peak=8, launch_ms=400, peak_fp=100_000_000, retained=4_000_000),
             )
             base_b = write_json(
                 root / "b.json",
-                sample_report("macos-metal", peak=8, launch_ms=380, peak_fp=99_000_000, retained=3_000_000),
+                sample_report("windows-dx12", peak=8, launch_ms=380, peak_fp=99_000_000, retained=3_000_000),
             )
             bud_res = run_gate("budget", str(base_a), str(base_b))
             self.assertEqual(bud_res.returncode, 0, bud_res.stderr)
@@ -212,14 +213,14 @@ class EffectLaunchGateCliTests(unittest.TestCase):
             # retained budget=4M, spread=1M, 0% slack -> 5M allowed.
             within = write_json(
                 root / "within.json",
-                sample_report("macos-metal", peak=8, launch_ms=520, peak_fp=106_000_000, retained=5_000_000),
+                sample_report("windows-dx12", peak=8, launch_ms=520, peak_fp=106_000_000, retained=5_000_000),
             )
             ok = run_gate("check-report", str(within), "--budget", str(bud_path))
             self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
 
             regressed = write_json(
                 root / "regressed.json",
-                sample_report("macos-metal", peak=9, launch_ms=521, peak_fp=106_000_001, retained=5_000_001),
+                sample_report("windows-dx12", peak=9, launch_ms=521, peak_fp=106_000_001, retained=5_000_001),
             )
             bad = run_gate("check-report", str(regressed), "--budget", str(bud_path))
             self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
@@ -230,11 +231,49 @@ class EffectLaunchGateCliTests(unittest.TestCase):
 
             improved = write_json(
                 root / "improved.json",
-                sample_report("macos-metal", rest_fp=35_000_000),
+                sample_report("windows-dx12", rest_fp=35_000_000),
             )
             imp = run_gate("check-report", str(improved), "--budget", str(bud_path))
             self.assertEqual(imp.returncode, 0, imp.stdout + imp.stderr)
             self.assertIn("fell resting_footprint_bytes", imp.stdout)
+
+    def test_exclusive_host_drops_100ms_timing_floor(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            a = write_json(root / "a.json", sample_report("macos-metal-warm", launch_ms=100))
+            b = write_json(root / "b.json", sample_report("macos-metal-warm", launch_ms=95))
+            bud_path = root / "budget.txt"
+            bud_path.write_text(run_gate("budget", str(a), str(b)).stdout, encoding="utf-8")
+
+            # budget=100, spread=5, exclusive 10% share=10 (no 100 ms floor) -> 115 allowed, 116 fails.
+            ok_rep = write_json(root / "ok.json", sample_report("macos-metal-warm", launch_ms=115))
+            ok = run_gate("check-report", str(ok_rep), "--budget", str(bud_path))
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+
+            bad_rep = write_json(root / "bad.json", sample_report("macos-metal-warm", launch_ms=116))
+            bad = run_gate("check-report", str(bad_rep), "--budget", str(bud_path))
+            self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+            self.assertIn("ROSE launch_duration_ms", bad.stdout)
+
+    def test_metal_cache_flag_rejects_simulator_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_bin = root / "bench"
+            fake_bin.write_text("", encoding="utf-8")
+            res = run_gate(
+                "run-native",
+                "--platform",
+                "ios-sim-metal",
+                "--binary",
+                str(fake_bin),
+                "--sim-device",
+                "fake-udid",
+                "--metal-cache",
+                "cold",
+                "--no-compare",
+            )
+            self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+            self.assertIn("applies only to native macOS runs", res.stderr)
 
     def test_compare_rejects_missing_and_extra_rows(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -13,6 +13,8 @@ Budget format: span_secs <N>, then PLATFORM START METRIC BUDGET SPREAD
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 import ctypes
 import json
 import os
@@ -25,6 +27,7 @@ import tempfile
 import threading
 import time
 from typing import NamedTuple
+import uuid
 
 STARTS = ("first", "second")
 METRICS = (
@@ -51,11 +54,22 @@ BYTE_METRICS = frozenset({
 MIN_DISTINCT_COLORS = 8
 DEFAULT_SPAN_SECS = 10
 # OS kernel and driver memory accounting drifts slightly across runs and runner states.
-# Wall-clock launch duration also shifts under shared CI runner contention.
-# Pass counts and resting_retained_bytes keep zero percentage slack.
+# Shared CI runners add a 25% (minimum 100 ms) duration slack for scheduling contention.
+# Exclusive self-hosted platforms skip the 100 ms floor and keep a 10% share on top of
+# the measured repeat spread. Pass counts and resting_retained_bytes keep zero slack.
 FOOTPRINT_SHARE = 0.05
 TIME_SHARE = 0.25
 TIME_MIN_SLACK_MS = 100
+EXCLUSIVE_TIME_SHARE = 0.10
+EXCLUSIVE_TIME_PLATFORMS = frozenset({
+    "linux-vulkan",
+    "macos-metal",
+    "macos-metal-warm",
+    "web-webgpu",
+    "web-webgl",
+    "ios-sim-metal",
+})
+METAL_CACHE_MODES = ("auto", "cold", "warm")
 WEB_FOOTPRINT_SOURCE = "chrome_process_tree_rss"
 
 
@@ -83,10 +97,12 @@ def parse_span_directive(parts: list[str], path: Path, current: int | None) -> i
     return span_secs
 
 
-def metric_slack(metric: str, budget: int) -> int:
+def metric_slack(metric: str, budget: int, platform: str = "") -> int:
     if metric in FOOTPRINT_METRICS:
         return int(budget * FOOTPRINT_SHARE)
     if metric in TIME_METRICS:
+        if platform in EXCLUSIVE_TIME_PLATFORMS:
+            return int(budget * EXCLUSIVE_TIME_SHARE)
         return max(TIME_MIN_SLACK_MS, int(budget * TIME_SHARE))
     return 0
 
@@ -573,7 +589,7 @@ def compare_rows(
             failed = True
             continue
         budget, spread = budgets[key]
-        slack = metric_slack(metric, budget)
+        slack = metric_slack(metric, budget, platform)
         margin = spread + slack
         limit = budget + margin
         low = budget - margin
@@ -747,6 +763,98 @@ def run_android_once(
         if line.startswith("pixel_verify distinct_sample_colors="):
             entry["distinct_sample_colors"] = int(line.split("=", 1)[1].strip())
     return entry
+
+
+def resolve_metal_cache_mode(args: argparse.Namespace) -> str | None:
+    mode = getattr(args, "metal_cache", "auto")
+    is_native_macos = (
+        sys.platform == "darwin"
+        and not args.sim_device
+        and not args.watchos_sim
+        and not args.ios_sim
+        and not args.android_serial
+    )
+    if not is_native_macos:
+        if mode != "auto":
+            raise RuntimeError(f"--metal-cache={mode} applies only to native macOS runs")
+        return None
+    if mode != "auto":
+        return mode
+    if args.platform == "macos-metal":
+        return "cold"
+    if args.platform == "macos-metal-warm":
+        return "warm"
+    return None
+
+
+def darwin_metal_cache_dir() -> Path:
+    done = subprocess.run(
+        ["getconf", "DARWIN_USER_CACHE_DIR"],
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=10,
+    )
+    base = done.stdout.strip()
+    if not base:
+        raise RuntimeError("getconf DARWIN_USER_CACHE_DIR returned an empty path")
+    return Path(base) / "com.apple.metal"
+
+
+@contextmanager
+def isolated_darwin_metal_cache(cache_dir: Path | None = None) -> Iterator[Callable[[], None]]:
+    """Temporarily move `com.apple.metal` aside and wipe throwaway files between cold repeats."""
+    metal_dir = cache_dir if cache_dir is not None else darwin_metal_cache_dir()
+    backup = metal_dir.with_name(f"{metal_dir.name}.cranpose-bak-{os.getpid()}-{uuid.uuid4().hex[:8]}")
+    moved = False
+
+    def reset_empty() -> None:
+        if metal_dir.exists():
+            shutil.rmtree(metal_dir)
+
+    try:
+        if metal_dir.exists():
+            os.replace(metal_dir, backup)
+            moved = True
+        yield reset_empty
+    finally:
+        if metal_dir.exists():
+            shutil.rmtree(metal_dir, ignore_errors=True)
+        if moved and backup.exists():
+            os.replace(backup, metal_dir)
+
+
+def warmup_darwin_metal_cache(args: argparse.Namespace) -> None:
+    """Run one unmeasured 1 s launch to populate `com.apple.metal` and Mach-O pages."""
+    binary = Path(args.binary).resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="cranpose-effect-warmup-") as tmp:
+        cache_file = Path(tmp) / "warmup-pipelines.cache"
+        cmd = [
+            str(binary),
+            f"--platform={args.platform}",
+            "--start=first",
+            f"--cache-file={cache_file}",
+            f"--layers={args.layers}",
+            f"--shader-variants={args.shader_variants}",
+            "--rest-frames=1",
+            "--span-secs=1",
+            "--hold-for-stdin",
+        ]
+        run_held_process(cmd, args.timeout, needs_external_fp=False)
+
+
+def run_native_repeats(args: argparse.Namespace, count: int) -> list[dict]:
+    metal_mode = resolve_metal_cache_mode(args)
+    if metal_mode == "cold":
+        reports: list[dict] = []
+        with isolated_darwin_metal_cache() as reset_empty:
+            for _ in range(count):
+                reset_empty()
+                reports.append(run_pair_native(args))
+        return reports
+    if metal_mode == "warm":
+        warmup_darwin_metal_cache(args)
+    return [run_pair_native(args) for _ in range(count)]
 
 
 def run_pair_native(args: argparse.Namespace) -> dict:
@@ -1007,7 +1115,7 @@ def cmd_run_native(args: argparse.Namespace) -> int:
     elif args.ios_sim:
         reports = run_apple_sim_repeats(args, count, IOS_SIM_SPEC)
     else:
-        reports = [run_pair_native(args) for _ in range(count)]
+        reports = run_native_repeats(args, count)
     expected_span = budget.span_secs if budget is not None else args.span_secs
     for rep, report in enumerate(reports, start=1):
         validate_report(report, args.platform, expected_span_secs=expected_span)
@@ -1102,6 +1210,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--span-secs", type=int, default=DEFAULT_SPAN_SECS)
     run_p.add_argument("--timeout", type=int, default=120)
     run_p.add_argument("--repeats", type=int, default=1)
+    run_p.add_argument("--metal-cache", choices=METAL_CACHE_MODES, default="auto")
     run_p.add_argument("--print-budget", action="store_true")
     run_p.add_argument("--no-compare", action="store_true")
 

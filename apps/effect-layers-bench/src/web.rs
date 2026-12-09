@@ -118,7 +118,7 @@ fn draw_web_frame(
                 .saturating_add(s.transient_texture_bytes)
         },
     );
-    let _ = record_wgpu_step(
+    let _: StepOutcome = record_wgpu_step(
         tracker,
         present,
         stats.as_ref(),

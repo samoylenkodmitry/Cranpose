@@ -1217,7 +1217,7 @@ fn draw(
                 .expect("the frame renders");
         }
         Draw::Swapchain(index, kept) => {
-            let _ = renderer
+            let _: cranpose_render_wgpu::PresentOutcome = renderer
                 .render_swapchain_image_for_tests(
                     &image.texture,
                     &image.view,
@@ -1229,7 +1229,7 @@ fn draw(
         }
         Draw::Cleared => {
             clear(&device, &queue, image);
-            let _ = renderer
+            let _: cranpose_render_wgpu::PresentOutcome = renderer
                 .render_cleared_image_for_tests(&image.texture, &image.view)
                 .expect("the frame renders");
         }
