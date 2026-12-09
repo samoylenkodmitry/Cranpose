@@ -518,7 +518,19 @@ impl Flow {
             if full {
                 continue;
             }
-            let child_size = natural_size!(ctx, child, Some(width));
+            // As wide as the flow lets it, as a column lays out its children:
+            // a code panel takes the whole width, a prompt row its spare room.
+            let context = LayoutSize::NONE;
+            let fit = LenDef::FitContent(Length::px(width.max(0.0)));
+            let child_width = ctx.compute_length(child, fit, context, Axis::Horizontal, None);
+            let child_height = ctx.compute_length(
+                child,
+                LenDef::MaxContent,
+                context,
+                Axis::Vertical,
+                Some(child_width),
+            );
+            let child_size = Size::new(child_width.get(), child_height.get());
             ctx.run_layout(child, child_size);
             let edge = below + child_size.height;
             self.edges.push(edge);
@@ -1031,8 +1043,10 @@ impl Widget for Drawing {
                 area.close_path();
                 let fade = Gradient::new_linear((0.0, 0.0), (0.0, size.height))
                     .with_stops([color.with_alpha(0.25), color.with_alpha(0.0)]);
-                painter.fill(&area, &fade).draw();
-                painter.stroke(&line, &Stroke::new(stroke), color).draw();
+                // Owned paths move into the painter's scene, which copies a
+                // borrowed one.
+                painter.fill(area, &fade).draw();
+                painter.stroke(line, &Stroke::new(stroke), color).draw();
             }
         }
     }

@@ -312,6 +312,9 @@ fn card_view(card: usize, frame: u32) -> impl WidgetView<App> + use<> {
                 stroke: f64::from(1.5 * s),
             }),
             memoize((card, s.to_bits()), |&(card, s)| {
+                card_chips(card, f32::from_bits(s))
+            }),
+            memoize((card, s.to_bits()), |&(card, s)| {
                 card_footer(card, f32::from_bits(s))
             }),
         ))
@@ -369,6 +372,32 @@ fn card_header(card: usize, s: f32) -> impl WidgetView<App> + use<> {
         ),
     ))
     .gap(px(0.0));
+    flex_col((
+        flex_row((
+            drawing(Picture::Avatar {
+                index: card % AVATAR_COUNT,
+                side: f64::from(32.0 * s),
+            }),
+            flex_col((
+                paragraph(post.title.clone(), 13.0 * s, INK, true, 2),
+                subtitle,
+            ))
+            .cross_axis_alignment(CrossAxisAlignment::Start)
+            .gap(px(0.0))
+            .flex(1.0),
+        ))
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .gap(px(8.0 * s)),
+        paragraph(post.body.clone(), 12.0 * s, BODY, false, 4),
+    ))
+    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+    .gap(px(6.0 * s))
+}
+
+/// The post's tags as chips, after the sparkline as the reference apps lay
+/// them.
+fn card_chips(card: usize, s: f32) -> impl WidgetView<App> + use<> {
+    let post = &desktop_gauntlet().posts[card % POST_COUNT];
     let chips = post
         .tags
         .iter()
@@ -389,27 +418,7 @@ fn card_header(card: usize, s: f32) -> impl WidgetView<App> + use<> {
             .background_color(rgb(CHIP_BACKGROUND_RGB[*color]))
         })
         .collect::<Vec<_>>();
-    flex_col((
-        flex_row((
-            drawing(Picture::Avatar {
-                index: card % AVATAR_COUNT,
-                side: f64::from(32.0 * s),
-            }),
-            flex_col((
-                paragraph(post.title.clone(), 13.0 * s, INK, true, 2),
-                subtitle,
-            ))
-            .cross_axis_alignment(CrossAxisAlignment::Start)
-            .gap(px(0.0))
-            .flex(1.0),
-        ))
-        .cross_axis_alignment(CrossAxisAlignment::Center)
-        .gap(px(8.0 * s)),
-        paragraph(post.body.clone(), 12.0 * s, BODY, false, 4),
-        flow(chips, f64::from(4.0 * s)),
-    ))
-    .cross_axis_alignment(CrossAxisAlignment::Stretch)
-    .gap(px(6.0 * s))
+    flow(chips, f64::from(4.0 * s))
 }
 
 fn progress(card: usize, frame: u32) -> impl WidgetView<App> + use<> {
