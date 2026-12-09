@@ -127,6 +127,111 @@ impl StageLayout {
     }
 }
 
+pub(super) fn backdrop_cache_keys_use_pending(pass: &super::LayerPass<'_>) -> bool {
+    !cranpose_core::DIAGNOSTICS.no_backdrop_cache.flag()
+        && matches!(pass.beneath.base, wgpu::LoadOp::Clear(_))
+        && pass
+            .beneath
+            .source
+            .as_ref()
+            .is_none_or(|source| matches!(source.base, wgpu::LoadOp::Clear(_)))
+        && !matches!(
+            pass.beneath.page,
+            Some(super::PageBase {
+                placement: super::PagePlacement::Projected { .. },
+                ..
+            })
+        )
+}
+
+pub(super) fn to_rect(rect: super::DeviceRect) -> cranpose_ui_graphics::Rect {
+    cranpose_ui_graphics::Rect {
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+    }
+}
+
+pub(super) fn expanded_backdrop_rect(
+    effect: &cranpose_ui_graphics::RenderEffect,
+    visible: super::DeviceRect,
+    bound: Option<super::DeviceRect>,
+    scale: f32,
+) -> super::DeviceRect {
+    let bound_rect = match bound {
+        Some(rect) => to_rect(rect),
+        None => cranpose_ui_graphics::Rect {
+            x: visible.x,
+            y: visible.y,
+            width: 0.0,
+            height: 0.0,
+        },
+    };
+    super::DeviceRect::from_rect(cranpose_ui_graphics::effect_capture_rect(
+        effect,
+        to_rect(visible),
+        bound_rect,
+        scale,
+    ))
+}
+
+pub(super) fn hash_beneath<H: Hasher>(
+    pass: &super::LayerPass<'_>,
+    capture_rect: super::DeviceRect,
+    scale: f32,
+    hasher: &mut H,
+) -> bool {
+    if pass.start_z > 0 {
+        return true;
+    }
+    super::hash_base(pass.beneath.base, hasher);
+    let Some(segment) = pass.beneath.source.as_ref() else {
+        return true;
+    };
+    super::hash_base(segment.base, hasher);
+    let ops = super::filtered_ops(segment.scene.draw_ops(), segment.z_end, &[]);
+    let shift = cranpose_ui_graphics::Point::new(-segment.placement[0], -segment.placement[1]);
+    let window = super::capture_window(capture_rect.translated(shift));
+    super::hash_capture_ops(segment.scene, &ops, window, scale, hasher);
+    let drawn_end = segment
+        .drawn
+        .partition_point(|composite| composite.z_index < segment.z_end);
+    let pending_end = segment
+        .pending
+        .partition_point(|composite| composite.z_index < segment.z_end);
+    super::hash_capture_composites(
+        &segment.drawn[..drawn_end],
+        &segment.pending[..pending_end],
+        window,
+        hasher,
+    )
+}
+
+pub(super) fn item_cache_signature(
+    item: &PendingBackdrop<'_>,
+    layout: Option<&StageLayout>,
+    index: usize,
+    limit: u32,
+) -> u64 {
+    match layout {
+        Some(layout) if !atlas_independent(item) => layout.signature(index),
+        _ => {
+            let (width, height) = item.capture_rect.pixel_size();
+            u64::from(width <= limit && height <= limit)
+        }
+    }
+}
+
+pub(super) fn atlas_independent(item: &PendingBackdrop<'_>) -> bool {
+    item.batched.is_some_and(|effect| {
+        effect
+            .shader()
+            .is_some_and(|shader| shader.position_independent())
+            && effect.substrates().is_empty()
+    })
+}
+
 #[derive(Default)]
 pub(super) struct StagePlanScratch {
     packer: AtlasPacker,

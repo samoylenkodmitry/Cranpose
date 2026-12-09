@@ -377,6 +377,34 @@ pub(crate) fn solid_surface_fill(
     covers.then(|| candidate.record.color.map(unorm8_byte))
 }
 
+// Highest draw op z whose first solid opaque rectangle fills `cover` cleanly.
+pub(crate) fn opaque_cover_z(scene: SceneView<'_>, cover: Rect, scale: f32) -> usize {
+    if scene.children().iter().any(|child| !child.mesh.is_empty()) {
+        return 0;
+    }
+    let effects = scene.effect_layers();
+    scene
+        .draw_ops()
+        .iter()
+        .rev()
+        .find_map(|op| {
+            let candidate = candidate(scene, op)?;
+            if candidate.brush.is_some() || !is_opaque(&candidate) {
+                return None;
+            }
+            let (edges, _) = placed_edges(&candidate, scale)?;
+            let covers = edges.left <= cover.x
+                && edges.top <= cover.y
+                && edges.right >= cover.x + cover.width
+                && edges.bottom >= cover.y + cover.height;
+            let split = effects
+                .iter()
+                .any(|effect| effect.z_start < op.z_index && effect.z_end > op.z_index);
+            (covers && !split).then_some(op.z_index)
+        })
+        .unwrap_or(0)
+}
+
 pub(crate) fn opaque_prefix(context: &PrefixContext<'_>, ops: &[DrawOp]) -> Option<OpaquePrefix> {
     let op = ops.first()?;
     let candidate = candidate(context.scene, op)?;

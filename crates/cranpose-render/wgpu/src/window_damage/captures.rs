@@ -3,7 +3,7 @@
 // reads the page beneath it again, which must be drawn again then too.
 
 use cranpose_render_common::graph::ProjectiveTransform;
-use cranpose_ui_graphics::{Rect, expand_rect};
+use cranpose_ui_graphics::{Rect, RenderEffect, effect_capture_rect, expand_rect};
 
 use super::{
     super::{MAX_RESOLVE_DEPTH, clipped, composites_nothing},
@@ -69,6 +69,32 @@ pub(crate) fn collect(
     layer(root, &place, captures)
 }
 
+fn logical_capture_rect(
+    effect: &RenderEffect,
+    visible: Rect,
+    layer_rect: Rect,
+    scale: f32,
+) -> Rect {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let to_device = |rect: Rect| Rect {
+        x: rect.x * scale,
+        y: rect.y * scale,
+        width: rect.width * scale,
+        height: rect.height * scale,
+    };
+    let captured = effect_capture_rect(effect, to_device(visible), to_device(layer_rect), scale);
+    Rect {
+        x: captured.x / scale,
+        y: captured.y / scale,
+        width: captured.width / scale,
+        height: captured.height / scale,
+    }
+}
+
 fn layer(layer: SceneView<'_>, place: &Place, captures: &mut Vec<Capture>) -> bool {
     if place.depth >= MAX_RESOLVE_DEPTH {
         return false;
@@ -83,7 +109,7 @@ fn layer(layer: SceneView<'_>, place: &Place, captures: &mut Vec<Capture>) -> bo
         let reach = expand_rect(rect, backdrop.effect.output_padding());
         let clip = backdrop.clip.map(|clip| clip.translate(snap.x, snap.y));
         if let Some(visible) = clipped(reach, clip) {
-            let reads = expand_rect(visible, backdrop.effect.input_padding());
+            let reads = logical_capture_rect(&backdrop.effect, visible, rect, place.scale);
             let first = captures.len();
             captures.push(Capture {
                 reads: place.reach(reads),
@@ -97,7 +123,7 @@ fn layer(layer: SceneView<'_>, place: &Place, captures: &mut Vec<Capture>) -> bo
                     let padding = effect
                         .effect
                         .as_ref()
-                        .map_or(0.0, cranpose_ui_graphics::RenderEffect::output_padding);
+                        .map_or(0.0, RenderEffect::output_padding);
                     let written = expand_rect(effect.rect.translate(snap.x, snap.y), padding);
                     let clip = effect.clip.map(|clip| clip.translate(snap.x, snap.y));
                     if let Some(writes) = clipped(written, clip).and_then(|rect| place.window(rect))
@@ -148,12 +174,11 @@ fn child(
     {
         Some(backdrop) => {
             let output = backdrop.output_padding();
+            let written = expand_rect(child.local_bounds, output);
+            let reads = logical_capture_rect(backdrop, written, child.local_bounds, inner.scale);
             captures.push(Capture {
-                reads: inner.reach(expand_rect(
-                    child.local_bounds,
-                    backdrop.input_padding() + output,
-                )),
-                writes: inner.reach(expand_rect(child.local_bounds, output)),
+                reads: inner.reach(reads),
+                writes: inner.reach(written),
             });
             output
         }

@@ -765,3 +765,103 @@ fn shader_substrate_setters_preserve_float_bits_when_detaching() {
     };
     assert_eq!(radius_px.to_bits(), 0.0_f32.to_bits());
 }
+
+#[test]
+fn effect_capture_rect_keeps_device_units_and_bounds_inward_reach() {
+    let rect = Rect {
+        x: 100.0,
+        y: 200.0,
+        width: 300.0,
+        height: 150.0,
+    };
+    let blur = crate::effect_capture_rect(&RenderEffect::blur(30.0), rect, rect, 3.0);
+    assert_eq!(
+        blur,
+        Rect {
+            x: 70.0,
+            y: 170.0,
+            width: 360.0,
+            height: 210.0,
+        },
+        "blur radius is already in device pixels and must not multiply by scale"
+    );
+    let offset = crate::effect_capture_rect(&RenderEffect::offset(12.0, -8.0), rect, rect, 3.0);
+    assert_eq!(
+        offset,
+        Rect {
+            x: 88.0,
+            y: 192.0,
+            width: 324.0,
+            height: 166.0,
+        },
+        "offset shift is already in device pixels and must not multiply by scale"
+    );
+    let mut shader = RuntimeShader::new("fn effect_fs() {}");
+    shader.set_input_padding(2.0);
+    shader.set_inward_input_padding(31.0);
+    let effect = RenderEffect::blur(30.0).then(RenderEffect::runtime_shader(shader.clone()));
+    assert_eq!(
+        shader.input_padding(),
+        33.0,
+        "scalar input_padding preserves total upper bound"
+    );
+    assert_eq!(
+        crate::effect_capture_rect(&effect, rect, rect, 3.0),
+        Rect {
+            x: 64.0,
+            y: 164.0,
+            width: 372.0,
+            height: 222.0,
+        },
+        "unclipped layer expands only by outward logical padding plus device blur radius"
+    );
+    let clipped = Rect {
+        x: 100.0,
+        y: 320.0,
+        width: 300.0,
+        height: 30.0,
+    };
+    assert_eq!(
+        crate::effect_capture_rect(&effect, clipped, rect, 3.0),
+        Rect {
+            x: 64.0,
+            y: 191.0,
+            width: 372.0,
+            height: 195.0,
+        },
+        "clipped edge expands inward up to the inward reach inside the layer rect"
+    );
+    let small = Rect {
+        x: 100.0,
+        y: 200.0,
+        width: 60.0,
+        height: 60.0,
+    };
+    assert_eq!(
+        crate::effect_capture_rect(&RenderEffect::runtime_shader(shader), small, small, 3.0),
+        Rect {
+            x: 61.0,
+            y: 161.0,
+            width: 138.0,
+            height: 138.0,
+        },
+        "inward reach wider than the layer preserves overshoot past the opposite edge"
+    );
+    let mut device_shader = RuntimeShader::new("fn effect_fs() {}");
+    device_shader.set_device_input_padding(40.0);
+    assert_eq!(
+        crate::effect_capture_rect(
+            &RenderEffect::runtime_shader(device_shader),
+            rect,
+            rect,
+            3.0
+        ),
+        Rect {
+            x: 60.0,
+            y: 160.0,
+            width: 380.0,
+            height: 230.0,
+        },
+        "device_input_padding stays in device pixels"
+    );
+}

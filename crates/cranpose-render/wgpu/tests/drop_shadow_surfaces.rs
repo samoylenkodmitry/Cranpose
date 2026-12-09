@@ -38,7 +38,12 @@ fn Cards(tint: MutableState<i32>, narrow: MutableState<bool>) {
                         move |shadow| {
                             shadow.radius = 8.0;
                             shadow.offset.y = 3.0;
-                            shadow.color = Color(0.0, 0.0, 0.0, 0.3 + tint.get() as f32 * 0.03);
+                            shadow.color = Color(
+                                0.0,
+                                0.0,
+                                0.0,
+                                0.3 + tint.get() as f32 * 0.03 + card as f32 * 0.01,
+                            );
                         },
                     )
                     .background(Color::WHITE),

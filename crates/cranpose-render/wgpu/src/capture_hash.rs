@@ -356,7 +356,14 @@ pub(crate) fn hash_shadow_casters<H: Hasher>(
     state: &mut H,
 ) {
     for run in shadow.shapes.iter().chain(&shadow.post_blur_cutouts) {
-        hash_run_item_with_clip(run, run.placement.clip, window.x, window.y, scale, state);
+        let clip = run.placement.clip.filter(|clip| {
+            let [x, y, width, height] = run.placement.device_rect(*clip, scale);
+            x > window.x
+                || y > window.y
+                || x + width < window.x + window.width
+                || y + height < window.y + window.height
+        });
+        hash_run_item_with_clip(run, clip, window.x, window.y, scale, state);
     }
     for text in &shadow.texts {
         hash_text(text, window, scale, state);
@@ -629,8 +636,8 @@ pub(crate) fn hash_run_item_with_clip<H: Hasher>(
         if segment.lane != RecordLane::Shapes {
             continue;
         }
-        let exact_placement =
-            !canonicalize || segment.kinds & ((1u8 << FRAGMENT_KIND_ARC) | LINE_KINDS) != 0;
+        let exact_placement = segment.kinds & ((1u8 << FRAGMENT_KIND_ARC) | LINE_KINDS) != 0
+            || (!canonicalize && (segment.gradient || segment.vertex_gradient));
         exact_placement.hash(state);
         if exact_placement {
             for value in [offset.x, offset.y, origin_x, origin_y, root_scale] {

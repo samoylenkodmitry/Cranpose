@@ -8,13 +8,16 @@
     reason = "a benchmark prints its measurements"
 )]
 
-use std::{hint::black_box, sync::Arc, time::Instant};
+use std::{hint::black_box, time::Instant};
 
 use cranpose_render_common::{
     Renderer,
     graph::{DrawRunNode, LayerNode, PrimitivePhase, RenderNode},
 };
-use cranpose_render_wgpu::{GpuTarget, WgpuRenderer, optional_device_features};
+use cranpose_render_wgpu::{GpuTarget, WgpuRenderer};
+
+#[path = "support/headless.rs"]
+mod headless;
 use cranpose_ui_graphics::{Brush, Color, CornerRadii, DrawPrimitive, Rect, Size, Stroke};
 
 const WIDTH: u32 = 800;
@@ -124,34 +127,11 @@ struct HeadlessSurface {
 
 impl HeadlessSurface {
     fn new() -> Option<Self> {
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = wgpu::Backends::from_env().unwrap_or_else(wgpu::Backends::all);
-        let instance = wgpu::Instance::new(descriptor);
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference:
-                wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower),
-            ..Default::default()
-        }))
-        .or_else(|_| {
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::LowPower,
-                force_fallback_adapter: true,
-                ..Default::default()
-            }))
-        })
-        .ok()?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("occlusion_cut_scan"),
-            required_features: optional_device_features(&adapter),
-            required_limits: wgpu::Limits::default(),
-            default_queue: wgpu::QueueDescriptor::default(),
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::default(),
-            trace: wgpu::Trace::Off,
-        }))
-        .ok()?;
-        let device = Arc::new(device);
-        let queue = Arc::new(queue);
+        let (adapter, device, queue) = headless::create_device(
+            "occlusion_cut_scan",
+            headless::DeviceLimits::Default,
+            wgpu::PowerPreference::LowPower,
+        )?;
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let tex_desc = wgpu::TextureDescriptor {
             label: Some("occlusion_cut_scan swapchain"),

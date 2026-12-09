@@ -700,6 +700,11 @@ steady-ledger *args:
 bench-occlusion-cut-scan *args:
     cargo bench -p cranpose-render-wgpu --bench occlusion_cut_scan -- {{args}}
 
+# Stacked LiquidCard scroll and keyboard snippet scroll over glass keys (#2779).
+# Nightly runs it.
+bench-liquid-card-scroll *args:
+    cargo bench -p cranpose-render-wgpu --bench liquid_card_scroll -- {{args}}
+
 # Scrolled column of charts and hoverable text rows (#2576): wheel scroll
 # without synthetic hover or Canvas redraws, and animated translucent curves
 # without CPU coverage-mask fallback. Nightly runs it.

@@ -227,3 +227,8 @@ required-features = ["wgpu-custom", "test-support"]
 name = "occlusion_cut_scan"
 path = "benches/occlusion_cut_scan.rs"
 harness = false
+
+[[bench]]
+name = "liquid_card_scroll"
+path = "benches/liquid_card_scroll.rs"
+harness = false
