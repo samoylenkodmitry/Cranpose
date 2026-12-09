@@ -777,6 +777,49 @@ fn a_relaunch_of_the_same_build_draws_what_it_recorded_from_the_driver_cache() {
     );
 }
 
+// The offset of the key of the driver's version and the OS's in the header
+// wgpu writes before the compiled pipelines: past its magic, header version,
+// ABI, backend and adapter key.
+const DRIVER_KEY_OFFSET: usize = 8 + 4 + 4 + 1 + 15;
+
+/// What an update of the driver or of the OS does to the compiled pipelines
+/// a cache file holds: the key of the driver's version in wgpu's header no
+/// longer matches.
+fn refuse_compiled_pipelines(bytes: &mut [u8]) {
+    if let Some(header) = bytes.windows(8).position(|window| window == b"WGPUPLCH") {
+        bytes[header + DRIVER_KEY_OFFSET] ^= 0xff;
+    }
+}
+
+/// A driver or OS update makes the driver refuse the compiled pipelines the
+/// last launch left. The launch is cold: no recorded pipeline builds in a
+/// frame as a cache hit, which would compile it there and hold the frame,
+/// and a later screen draws its stand-ins while its pipelines compile.
+#[test]
+fn a_launch_on_a_refused_driver_cache_draws_stand_ins_while_it_compiles() {
+    relaunch_after_a_later_screen(|bytes| refuse_compiled_pipelines(bytes), |relaunch| {
+        if !relaunch
+            .try_device()
+            .expect("GPU initialized")
+            .features()
+            .contains(wgpu::Features::PIPELINE_CACHE)
+        {
+            eprintln!("the driver cache needs PIPELINE_CACHE support");
+            return;
+        }
+        first_frame_waits(relaunch);
+        wait_for_warm_ups();
+        frosted_frame_waits(relaunch);
+        let stats = relaunch
+            .last_frame_stats()
+            .expect("frosted frame statistics");
+        assert!(
+            stats.placeholder_draws > 0,
+            "a refused cache builds no recorded pipeline in a frame: {stats:?}"
+        );
+    });
+}
+
 /// After an update an app builds every pipeline its last launches drew
 /// before it draws a frame, its later screens' included, so a screen it
 /// opens later finds them built.
