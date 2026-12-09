@@ -9,6 +9,8 @@ pub(crate) struct WgpuThreadState {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) frame_needs_start: Cell<bool>,
     pub(crate) thread_builds: Cell<u64>,
+    // The frame scenes this thread built, each with a bank on the heap.
+    pub(crate) frame_scenes_built: Cell<u64>,
     pub(crate) upload_write_calls: Cell<u32>,
     pub(crate) render_pass_pixels: Cell<u64>,
     pub(crate) render_pass_labels: RefCell<Vec<(String, u32)>>,
@@ -24,6 +26,7 @@ impl WgpuThreadState {
             #[cfg(not(target_arch = "wasm32"))]
             frame_needs_start: Cell::new(false),
             thread_builds: Cell::new(0),
+            frame_scenes_built: Cell::new(0),
             upload_write_calls: Cell::new(0),
             render_pass_pixels: Cell::new(0),
             render_pass_labels: RefCell::new(Vec::new()),

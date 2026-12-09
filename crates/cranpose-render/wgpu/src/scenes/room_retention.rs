@@ -31,6 +31,11 @@ impl RoomRetention {
         self.roomy_frames = 0;
         true
     }
+
+    // The frames in a row so far that used less than a quarter of the room.
+    pub(super) fn roomy_frames(&self) -> u8 {
+        self.roomy_frames
+    }
 }
 
 // The bytes `list`'s items take, and the bytes of room it keeps.

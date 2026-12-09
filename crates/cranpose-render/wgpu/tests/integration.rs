@@ -9,6 +9,7 @@ mod support;
 mod absolute_offset_text_redraw;
 mod alpha_mask_pixels;
 mod animated_layer_transform;
+mod animated_shadow_scenes;
 mod annotated_text_baselines;
 mod arc_tessellation;
 mod arc_trig_fill;

@@ -787,6 +787,7 @@ impl RendererFrontend {
             .map(FrameScenes::heap_bytes)
             .sum::<usize>()
             + self.root_shown.capacity() * size_of::<ShownRecord>();
+        stats.frame_scenes_built = crate::scenes::frame_scenes_built();
         stats.scene_hits = self.scene.hit_storage();
         stats.producer_damage_allocations = self.damage_pool.allocations();
         stats.retained_metadata_bytes = self.target.retained_metadata_bytes()

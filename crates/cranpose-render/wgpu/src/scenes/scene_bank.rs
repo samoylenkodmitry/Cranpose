@@ -10,6 +10,7 @@ use cranpose_ui_graphics::{DrawPrimitive, Point, Recorded, ShapeRecorder};
 
 use super::{
     draw_marks::{DrawsMark, DrawsSince, ShadowMark},
+    recorder_pool::RecorderPool,
     room_retention::{RoomRetention, room},
 };
 use crate::{
@@ -56,7 +57,7 @@ pub(crate) struct SceneBank {
     // The z the next draw of the layer open at this depth takes.
     next_z: usize,
     // Recorders of shadows the bank drew before, cleared for the next.
-    pub(super) shadow_recorders: Vec<Arc<ShapeRecorder>>,
+    recorders: RecorderPool,
     // When the room a burst of draws left in the lists goes back.
     retention: RoomRetention,
     // The bank of the next depth, once a layer that deep was written.
@@ -273,7 +274,7 @@ impl SceneBank {
     }
 
     pub(crate) fn take_shadow_recorder(&mut self) -> Arc<ShapeRecorder> {
-        self.shadow_recorders.pop().unwrap_or_default()
+        self.recorders.take()
     }
 
     pub(crate) fn push_shadow_draw(&mut self, mut draw: ShadowDraw) {
@@ -342,29 +343,25 @@ impl SceneBank {
         self.loose.recorder.clear();
     }
 
-    // Drops every draw, keeping the lists' room, after it gives back what
-    // a burst left past what recent frames take.
+    // Drops every draw, keeping the lists' room and the shadows' recorders,
+    // after each gives back what a burst left past what recent frames take.
     pub(super) fn clear(&mut self) {
         self.settle_room();
         self.truncate(&ListMarks::default());
+        self.recorders.settle();
     }
 
     // Keeps the recorders of the shadows past `from` that nothing else
     // holds, cleared, for the shadows of later frames, up to twice the
     // shadows the bank holds room for.
     fn recycle_shadows(&mut self, from: usize) {
-        let recorder_limit = self.shadow_draws.capacity().saturating_mul(2);
+        let limit = self.shadow_draws.capacity().saturating_mul(2);
         for shadow in self.shadow_draws.drain(from..) {
-            for mut run in [shadow.shapes, shadow.post_blur_cutouts]
+            for run in [shadow.shapes, shadow.post_blur_cutouts]
                 .into_iter()
                 .flatten()
             {
-                if self.shadow_recorders.len() < recorder_limit
-                    && let Some(recorder) = Arc::get_mut(&mut run.recorder)
-                {
-                    recorder.clear();
-                    self.shadow_recorders.push(run.recorder);
-                }
+                self.recorders.give_back(run.recorder, limit);
             }
         }
     }
@@ -382,8 +379,7 @@ impl SceneBank {
     // shadow recorders.
     pub(super) fn trim(&mut self) {
         self.give_back_room();
-        self.shadow_recorders.clear();
-        self.shadow_recorders.trim_growth_slack();
+        self.recorders.trim();
     }
 
     // Gives back the room past the lists' draws, past an eighth of them.
@@ -407,7 +403,7 @@ impl SceneBank {
         let mut bytes = 0;
         let mut bank = Some(self);
         while let Some(at) = bank {
-            bytes += size_of::<Self>() + at.room().1 + room(&at.shadow_recorders).1;
+            bytes += size_of::<Self>() + at.room().1 + at.recorders.heap_bytes();
             bank = at.deeper.as_deref();
         }
         bytes

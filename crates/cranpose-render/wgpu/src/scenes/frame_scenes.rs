@@ -8,7 +8,7 @@ use super::{
     room_retention::{RoomRetention, room},
     scene_bank::{LayerNode, ListMarks, SceneBank},
 };
-use crate::collect::ShownRecord;
+use crate::{collect::ShownRecord, thread_state};
 
 // A layer of a frame's scenes, by its place among them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,7 +29,6 @@ impl LayerIndex {
 // in one bank of lists for each nesting depth. A frame's scenes go to the
 // thread that draws them and come back to be written again, their lists'
 // room kept.
-#[derive(Default)]
 pub(crate) struct FrameScenes {
     layers: Vec<LayerNode>,
     // When the room a burst of layers left in their table goes back.
@@ -43,6 +42,29 @@ pub(crate) struct FrameScenes {
     // Where the layers and every bank stood at the last `save`.
     saved_layers: usize,
     saved_banks: Vec<ListMarks>,
+}
+
+// The frame scenes the calling thread built.
+pub(crate) fn frame_scenes_built() -> u64 {
+    thread_state::with(|state| state.frame_scenes_built.get())
+}
+
+impl Default for FrameScenes {
+    fn default() -> Self {
+        thread_state::with(|state| {
+            state
+                .frame_scenes_built
+                .set(state.frame_scenes_built.get() + 1);
+        });
+        Self {
+            layers: Vec::new(),
+            layer_retention: RoomRetention::default(),
+            banks: Box::default(),
+            shown: Vec::new(),
+            saved_layers: 0,
+            saved_banks: Vec::new(),
+        }
+    }
 }
 
 impl FrameScenes {
