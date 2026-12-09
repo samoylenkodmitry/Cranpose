@@ -86,9 +86,12 @@ fn logical_capture_rect(
         width: rect.width * scale,
         height: rect.height * scale,
     };
+    let visible_device = to_device(visible);
+    let layer_device = to_device(layer_rect);
     let captured = align_capture_to_blur_grid(
         effect,
-        effect_capture_rect(effect, to_device(visible), to_device(layer_rect), scale),
+        layer_device,
+        effect_capture_rect(effect, visible_device, layer_device, scale),
     );
     Rect {
         x: captured.x / scale,

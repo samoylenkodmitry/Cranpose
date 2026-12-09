@@ -50,24 +50,30 @@ pub fn effect_blur_block(effect: &RenderEffect) -> u32 {
     }
 }
 
-/// Expands device-pixel capture rectangle `rect` outward onto the coarse blur
-/// downsample lattice of `effect` so capture padding changes do not skew blur
-/// sampling phase or pitch.
-pub fn align_capture_to_blur_grid(effect: &RenderEffect, rect: Rect) -> Rect {
+/// Expands device-pixel capture rectangle `rect` outward from `anchor`'s
+/// floored device origin so leading padding and total pixel span are whole
+/// multiples of `effect`'s coarse blur downsample block.
+pub fn align_capture_to_blur_grid(effect: &RenderEffect, anchor: Rect, rect: Rect) -> Rect {
     let block = effect_blur_block(effect);
     if block <= 1 {
         return rect;
     }
     let step = block as f32;
-    let x0 = (rect.x.floor() / step).floor() * step;
-    let y0 = (rect.y.floor() / step).floor() * step;
-    let x1 = ((rect.x + rect.width).ceil() / step).ceil() * step;
-    let y1 = ((rect.y + rect.height).ceil() / step).ceil() * step;
+    let align_axis = |origin: f32, start: f32, extent: f32| {
+        let base = origin.floor();
+        let leading = ((base - start.floor()) / step).ceil() * step;
+        let aligned_start = base - leading;
+        let end = (start + extent).ceil().max(aligned_start);
+        let span = ((end - aligned_start) / step).ceil() * step;
+        (aligned_start, span)
+    };
+    let (x, width) = align_axis(anchor.x, rect.x, rect.width);
+    let (y, height) = align_axis(anchor.y, rect.y, rect.height);
     Rect {
-        x: x0,
-        y: y0,
-        width: (x1 - x0).max(0.0),
-        height: (y1 - y0).max(0.0),
+        x,
+        y,
+        width,
+        height,
     }
 }
 

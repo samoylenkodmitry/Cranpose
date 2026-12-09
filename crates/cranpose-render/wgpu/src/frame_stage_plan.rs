@@ -159,19 +159,26 @@ pub(super) fn expanded_backdrop_rect(
     bound: Option<super::DeviceRect>,
     scale: f32,
 ) -> super::DeviceRect {
-    let bound_rect = match bound {
-        Some(rect) => to_rect(rect),
-        None => cranpose_ui_graphics::Rect {
-            x: visible.x,
-            y: visible.y,
-            width: 0.0,
-            height: 0.0,
-        },
+    let visible_rect = to_rect(visible);
+    let (anchor, bound_rect) = match bound {
+        Some(rect) => {
+            let rect = to_rect(rect);
+            (rect, rect)
+        }
+        None => (
+            visible_rect,
+            cranpose_ui_graphics::Rect {
+                x: visible.x,
+                y: visible.y,
+                width: 0.0,
+                height: 0.0,
+            },
+        ),
     };
     let captured =
-        cranpose_ui_graphics::effect_capture_rect(effect, to_rect(visible), bound_rect, scale);
+        cranpose_ui_graphics::effect_capture_rect(effect, visible_rect, bound_rect, scale);
     super::DeviceRect::from_rect(
-        cranpose_render_common::geometry::align_capture_to_blur_grid(effect, captured),
+        cranpose_render_common::geometry::align_capture_to_blur_grid(effect, anchor, captured),
     )
 }
 

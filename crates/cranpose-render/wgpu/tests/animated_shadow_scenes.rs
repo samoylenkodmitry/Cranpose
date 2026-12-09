@@ -43,24 +43,34 @@ fn Cards(tint: MutableState<i32>) {
     });
 }
 
-// Draws a frame and returns the frame scenes this thread built so far and
-// the shadows that missed the cache in the frame.
-fn frame(shell: &mut AppShell<WgpuRenderer>) -> (u64, u32) {
+const PAGE_BLUE_BYTE: u8 = 230;
+
+// Sample slice directly beneath `card`'s white body inside its drop shadow.
+fn shadow_row(pixels: &[u8], card: u32) -> &[u8] {
+    let y = (12 + card * 48 + 33) as usize;
+    let start = (y * FRAME as usize + 34) * 4;
+    let end = (y * FRAME as usize + 116) * 4;
+    &pixels[start..end]
+}
+
+// Draws one frame. Returns scenes built so far with shadow cache counts plus pixels.
+fn frame(shell: &mut AppShell<WgpuRenderer>) -> (u64, u32, u32, Vec<u8>) {
     shell.update();
-    shell
+    let capture = shell
         .renderer()
         .capture_frame(FRAME, FRAME)
         .expect("the frame draws");
-    let misses = shell
-        .renderer()
-        .last_frame_stats()
-        .expect("frame stats")
-        .shadow_shape_cache_misses;
+    let stats = shell.renderer().last_frame_stats().expect("frame stats");
     let built = shell
         .renderer()
         .debug_cpu_allocation_stats()
         .frame_scenes_built;
-    (built, misses)
+    (
+        built,
+        stats.shadow_shape_cache_misses,
+        stats.shadow_shape_cache_hits,
+        capture.pixels,
+    )
 }
 
 #[test]
@@ -85,14 +95,50 @@ fn animated_blurred_shadows_build_no_frame_scenes() {
     shell.set_buffer_size(FRAME, FRAME);
     let tint = (*remembered.borrow()).expect("the page remembers its tint");
     let mut built_by_frame = Vec::new();
+    let mut first_step_shadow = None;
+    let mut last_step_shadow = None;
     for step in 0..=FRAMES {
         tint.set(step);
-        let (built, misses) = frame(&mut shell);
+        let (built, misses, hits, pixels) = frame(&mut shell);
         if step > 0 {
-            assert_eq!(misses, CARDS, "frame {step} blurs each changed shadow");
+            // All three cards share the same 90x32 size at integer offsets.
+            // Their blur radius (8), offset (y = 3) and shadow color also match.
+            // Card 0 blurs the tint once; the other two reuse it.
+            assert_eq!(misses, 1, "frame {step} blurs the shared shadow once");
+            assert_eq!(
+                hits,
+                CARDS - 1,
+                "frame {step} reuses the blurred shadow for matching cards"
+            );
+            let reference = shadow_row(&pixels, 0);
+            assert!(
+                reference
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|px| px[2] < PAGE_BLUE_BYTE),
+                "frame {step} darkens the shadow beneath card 0"
+            );
+            for card in 1..CARDS {
+                assert_eq!(
+                    shadow_row(&pixels, card),
+                    reference,
+                    "frame {step} card {card} draws the same blurred shadow as card 0"
+                );
+            }
+            if step == 1 {
+                first_step_shadow = Some(reference[2]);
+            }
+            if step == FRAMES {
+                last_step_shadow = Some(reference[2]);
+            }
         }
         built_by_frame.push(built);
     }
+    assert!(
+        last_step_shadow.expect("final shadow") < first_step_shadow.expect("first shadow"),
+        "shared blurred shadow darkens as tint increases"
+    );
     let settled = &built_by_frame[3..];
     assert!(
         settled.iter().all(|&built| built == settled[0]),

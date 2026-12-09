@@ -2547,18 +2547,14 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 return Ok(());
             }
         }
-        let first_in_place_z = in_place
+        let first_z = in_place
             .first()
-            .map_or(usize::MAX, |&index| pass.layer.children()[index].z_index);
+            .map_or(usize::MAX, |&i| pass.layer.children()[i].z_index);
+        let prior = composites.len();
         let first_run_window = match load_op {
-            Some(base) => self.reuse_opaque_prefix(
-                pass,
-                &ops,
-                base,
-                &mut composites,
-                &mut load_op,
-                first_in_place_z,
-            )?,
+            Some(base) => {
+                self.reuse_opaque_prefix(pass, &ops, base, &mut composites, &mut load_op, first_z)?
+            }
             None => None,
         };
         let flush = Flush {
@@ -2568,7 +2564,9 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             first_run_window,
         };
         self.encode_flush(pass, flush, load_op.unwrap_or(wgpu::LoadOp::Load))?;
-        pass.drawn.append(&mut composites);
+        let replayed = composites.len() - prior;
+        // Omit the replayed prefix blit; `draw_ops` already hashes record 0.
+        pass.drawn.extend(composites.drain(..).skip(replayed));
         if pass.pending.capacity() == 0 && composites.capacity() > 0 {
             pass.pending = composites;
         }
@@ -2743,8 +2741,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             if let Some(gate) = self.renderer.gates.fills.get_mut(&prefix.command) {
                 gate.hit(prefix.key);
             }
-            composites.push(prefix_blit(&prefix, retained.texture));
-            ensure_sorted_by_key(composites, composite_z);
+            composites.insert(0, prefix_blit(&prefix, retained.texture));
             return Ok(Some(FirstRun::Window(1..u32::MAX)));
         }
         // A frame that draws a window of the page draws only that part of
