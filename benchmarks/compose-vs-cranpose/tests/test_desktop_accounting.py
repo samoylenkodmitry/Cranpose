@@ -594,6 +594,24 @@ class FirstFrameTest(unittest.TestCase):
                          (True, 0.0, 0, 3.0, [0, 0, 0]))
         self.assertEqual(leg['display_problems'], [])
 
+    def test_a_span_that_ends_inside_a_second_keeps_that_second(self):
+        frames = {**self.frames(0.2), 'times': [self.LAUNCHED + 0.2, self.LAUNCHED + 2.2]}
+        _, leg = desktop.frame_stats(frames, self.LAUNCHED, 2.5, None, True)
+        self.assertEqual(leg['fps_by_second'], [1, 0, 1])
+
+
+def failed_page(folder):
+    """The record of a page that tells the harness's server of an uncaught
+    error after more console errors than its record keeps."""
+    server = browser.BrowserServer(Path(folder))
+    started = time.monotonic()
+    for line in ['PERF page visible', *(f'PERF console.error warning {index}' for index in range(25)),
+                 'PERF error panicked at src/lib.rs:7:5']:
+        urllib.request.urlopen(urllib.request.Request(server.base, data=line.encode(), method='POST'))
+    page = server.page_record(0, started, time.monotonic())
+    server.server.shutdown()
+    return page
+
 
 class SlowStartTest(unittest.TestCase):
     """`account` on the readings of an app that still ran at the end of its
@@ -616,18 +634,23 @@ class SlowStartTest(unittest.TestCase):
         self.assertEqual(leg['samples']['cpu_ms_per_frame'], [None, None])
 
     def test_a_page_that_failed_before_its_first_frame_fails_the_leg(self):
-        # The page says so to the harness's server after more console errors
-        # than its record keeps.
         with tempfile.TemporaryDirectory() as folder:
-            server = browser.BrowserServer(Path(folder))
-            started = time.monotonic()
-            for line in ['PERF page visible', *(f'PERF console.error warning {index}' for index in range(25)),
-                         'PERF error panicked at src/lib.rs:7:5']:
-                urllib.request.urlopen(urllib.request.Request(server.base, data=line.encode(), method='POST'))
-            page = server.page_record(0, started, time.monotonic())
-            server.server.shutdown()
+            page = failed_page(folder)
             with self.assertRaisesRegex(RuntimeError, 'its page failed: error panicked at src/lib.rs:7:5'):
                 desktop.account({**self.READINGS, 'name': 'web', 'page': page}, Path(folder))
+
+    def test_a_page_that_failed_after_drawing_its_frames_fails_the_leg(self):
+        with tempfile.TemporaryDirectory() as folder:
+            launched = self.READINGS['launched']
+            shown = [launched + 0.5 + n / 60 for n in range(120)]
+            frames = {'times': shown, 'first_content': shown[0], 'capture_start': launched + 0.25,
+                      'composited': len(shown), 'link': {'hz': 60.0, 'max_gap_ms': 17.0, 'nominal_hz': 60.0},
+                      'display': {'id': 1, 'active': True, 'refresh_hz': 60.0, 'scale': 2.0}}
+            (Path(folder) / 'web-frames.json').write_text(json.dumps(frames))
+            readings = {**self.READINGS, 'name': 'web', 'first_frame_logged': True, 'frames': 'web-frames.json',
+                        'page': failed_page(folder)}
+            with self.assertRaisesRegex(RuntimeError, 'its page failed: error panicked at src/lib.rs:7:5'):
+                desktop.account(readings, Path(folder))
 
 
 class LegHealthTest(unittest.TestCase):

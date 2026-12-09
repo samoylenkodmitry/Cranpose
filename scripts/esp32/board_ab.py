@@ -18,7 +18,9 @@ build different code, as cargo hashes a path crate's metadata from its path.
 A build and its links stay under that worktree's target/esp32-ab, kept by
 commit, so the base of the next comparison does not build again. A revision's
 checkout, build and links hold the lock on ESP-IDF's tools until its images
-are kept; the runs of every leg hold the board's lock.
+are copied into the run's own folder, from which the run flashes them while
+another run builds into the cache; the runs of every leg hold the board's
+lock.
 
 `--no-hot-code` builds every revision with the IRAM lists off
 (`sdkconfig.no_hot_code`), so all code runs from flash and neither side's
@@ -57,6 +59,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "benchmarks/esp32"))
 import board_run  # noqa: E402
@@ -120,16 +123,23 @@ def relink(kept, order, elf):
         sys.exit(f"relink of {elf} failed:\n{linked.stdout[-2000:]}{linked.stderr[-2000:]}")
 
 
-def build(tree, board, commit, placements, hot_code):
+def build(tree, board, commit, placements, hot_code, run):
     """The ELFs of `commit`, one a placement, built in `tree` unless kept:
-    with the hot-code lists, or with all code in flash."""
-    out = tree / "target/esp32-ab" / f"{commit[:12]}-{board}{'' if hot_code else '-flash'}"
+    with the hot-code lists, or with all code in flash. Returns the copies of
+    the images, the bootloader and the partition table in the run's folder
+    `run`, and the folder of the cached build, which keeps the runs' logs."""
+    name = f"{commit[:12]}-{board}{'' if hot_code else '-flash'}"
+    out = tree / "target/esp32-ab" / name
     elves = [out / f"p{seed}.elf" for seed in range(placements)]
+    copy = run / name
+    copy.mkdir()
     with board_run.sdk_lock():
         if not all(path.exists() for path in [*elves, out / "p0.bootloader"]):
             make_images(tree, board, commit, hot_code, out, elves)
         distinct_images(commit, elves)
-    return out, elves
+        for path in [*elves, out / "p0.bootloader", out / "partitions.csv"]:
+            shutil.copyfile(path, copy / path.name)
+    return copy, [copy / elf.name for elf in elves], out
 
 
 def make_images(tree, board, commit, hot_code, out, elves):
@@ -186,9 +196,8 @@ def distinct_images(commit, elves):
         sys.exit(f"two placements of {commit[:12]} are one image: the gaps moved no code")
 
 
-def run(board, port, out, elf, seconds):
-    log = elf.with_suffix(".log")
-    board_run.flash(board, port, elf, out / "p0.bootloader", out / "partitions.csv", log)
+def run(board, port, images, elf, log, seconds):
+    board_run.flash(board, port, elf, images / "p0.bootloader", images / "partitions.csv", log)
     capture = board_run.capture_usb if board_run.BOARDS[board]["console"] == "usb" else board_run.capture_uart
     log.write_text(f"MCU {board_run.BOARDS[board]['mcu']}\n{capture(port, seconds)}")
     return log
@@ -312,7 +321,9 @@ def main():
     if args.null and args.null not in names[1:]:
         sys.exit(f"the null leg {args.null} is not among the revisions after the base")
     tree = worktree(args.board)
-    builds = {commit: build(tree, args.board, commit, args.placements, not args.no_hot_code)
+    run_folder = tempfile.TemporaryDirectory(prefix="run-", dir=tree / "target/esp32-ab")
+    run_dir = pathlib.Path(run_folder.name)
+    builds = {commit: build(tree, args.board, commit, args.placements, not args.no_hot_code, run_dir)
               for commit in dict.fromkeys(commits)}
     screens = 4 + 4 * LARGE_SCREENS[args.board]
     seconds = screens * SCREEN_SECONDS + BOOT_SECONDS
@@ -320,8 +331,9 @@ def main():
     with board_run.board_lock(port):
         for seed in range(args.placements):
             for name, commit in zip(names, commits):
-                out, elves = builds[commit]
-                results[name].append(figures(run(args.board, port, out, elves[seed], seconds)))
+                images, elves, out = builds[commit]
+                log = out / f"p{seed}.log"
+                results[name].append(figures(run(args.board, port, images, elves[seed], log, seconds)))
             print(f"placement {seed + 1} of {args.placements}:\n{report(results, names)}\n", flush=True)
     lacks = incomplete(results, names, screens, args.placements)
     if lacks:

@@ -35,7 +35,8 @@ span and the frames of each second, zero where it showed none, is marked
 fails the leg. A disturbed leg stays in the run, marked, out of the medians.
 A page's leg keeps what the page said of itself as `page`
 (`BrowserServer.page_record`); a page that loses its GPU device after its
-first frame is measured as it drew.
+first frame is measured as it drew, and one that logs an uncaught error
+fails the leg.
 
 Before the first leg and after the last, `FrameCount.app` reports the state of
 the main display and how often the window server composites it for a window
@@ -731,6 +732,13 @@ def framecount(pid, out, *arguments):
     return out
 
 
+def check_page(name, page, run_s):
+    """Fails the leg of `name` whose page logged an uncaught error in its
+    `run_s` second run, however many frames it drew."""
+    if failure := page_failure(page):
+        raise RuntimeError(f'{name} failed in its {run_s:.0f} s run; its page failed: {failure}')
+
+
 def page_failure(page):
     """The first uncaught error a page's `record` holds, a Rust panic's among
     them, however many console errors came before it; None for no page or
@@ -984,8 +992,7 @@ def account(readings, folder):
     times, counted = frame_stats(frames, launched, run_s, readings['first_frame_heard'],
                                  readings['first_frame_logged'])
     page = readings['page']
-    if counted.get('slow_start') and (failure := page_failure(page)):
-        raise RuntimeError(f'{name} showed no first frame in its {run_s:.0f} s run; its page failed: {failure}')
+    check_page(name, page, run_s)
     fps = len(times) / run_s
     # Readings read back from a file key their processes by text.
     before = {int(pid): cpu for pid, cpu in readings['cpu_before'].items()}

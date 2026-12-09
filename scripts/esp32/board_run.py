@@ -5,10 +5,11 @@ The apps are the Cranpose demo (apps/esp32-demo) and the LVGL and Slint
 benchmarks (benchmarks/esp32/lvgl-app, benchmarks/esp32/slint-app). `--component` links an ESP-IDF component into
 either, with the settings of its sdkconfig.defaults, such as
 scripts/esp32/sampler or benchmarks/esp32/perfstats. The ELF and the
-bootloader are copied beside the log while the build holds the lock on
-ESP-IDF's tools, so a later build cannot replace them: the board is flashed
-from those copies and a profile in the log can be read later. Flashing and
-reading the board hold the board's own lock.
+bootloader are copied to the run's own files while the build holds the lock
+on ESP-IDF's tools, so a later build, another run's too, cannot replace them:
+the board is flashed from those copies. Flashing and reading the board hold
+the board's own lock. The ELF is then copied beside the log, so a profile in
+the log can be read later.
 
 Run it in the Xtensa Rust environment (`. ~/export-esp-1.100.0.sh`); the LVGL
 build takes ESP-IDF from ~/.espressif, where the demo's first build put it.
@@ -27,6 +28,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import termios
 import time
 
@@ -284,21 +286,25 @@ def main():
     # reads, come before the ones the command line adds.
     if component and (component / "sdkconfig.defaults").exists():
         extra.insert(0, component / "sdkconfig.defaults")
-    if args.app == "demo":
-        elf, bootloader, partitions = build_rust(DEMO, "esp32-demo", args.board, [component] if component else [],
-                                                 extra, [args.board, *args.feature], args.log, args.log)
-    elif args.feature:
+    if args.feature and args.app != "demo":
         sys.exit("--feature builds the demo; the LVGL app takes its options from --sdkconfig")
-    elif args.app == "slint":
-        components = [SLINT.parent / "panel", *([component] if component else [])]
-        elf, bootloader, partitions = build_rust(SLINT, "slint-bench", args.board, components,
-                                                 [SLINT / "sdkconfig.slint", *extra], [], args.log, args.log)
-    else:
-        elf, bootloader, partitions = build_lvgl(args.board, component, extra, args.log, args.log)
-    capture = capture_usb if config["console"] == "usb" else capture_uart
-    with board_lock(port):
-        flash(args.board, port, elf, bootloader, partitions, args.log)
-        text = capture(port, args.seconds)
+    with tempfile.TemporaryDirectory(prefix="board-run-") as work:
+        firmware = pathlib.Path(work) / "firmware"
+        if args.app == "demo":
+            elf, bootloader, partitions = build_rust(
+                DEMO, "esp32-demo", args.board, [component] if component else [], extra,
+                [args.board, *args.feature], args.log, firmware)
+        elif args.app == "slint":
+            components = [SLINT.parent / "panel", *([component] if component else [])]
+            elf, bootloader, partitions = build_rust(SLINT, "slint-bench", args.board, components,
+                                                     [SLINT / "sdkconfig.slint", *extra], [], args.log, firmware)
+        else:
+            elf, bootloader, partitions = build_lvgl(args.board, component, extra, args.log, firmware)
+        capture = capture_usb if config["console"] == "usb" else capture_uart
+        with board_lock(port):
+            flash(args.board, port, elf, bootloader, partitions, args.log)
+            text = capture(port, args.seconds)
+        shutil.copy(elf, args.log.with_suffix(".elf"))
     # profile.py names the ROM's functions from the chip.
     args.log.write_text(f"MCU {config['mcu']}\n{text}")
     for line in text.splitlines():

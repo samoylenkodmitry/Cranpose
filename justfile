@@ -229,13 +229,15 @@ esp32-build-e32r35t: _disk-guard
 
 # The bootloader ESP-IDF built turns the flash's quad mode on; espflash's own
 # does not. Its header says DIO, as ESP-IDF writes it for a QIO app.
-# Flashes the ES3C35P demo with its bootloader to the board on `port`, shows the log.
+# Flashes the ES3C35P demo with its bootloader to the board on `port`, shows the log,
+# holding the board's lock as the measuring scripts do.
 esp32-flash-es3c35p port: esp32-build-es3c35p
-    . "$HOME/export-{{esp32_toolchain}}.sh" && cd {{esp32_demo}} && espflash flash --monitor --port {{port}} --flash-mode dio --flash-freq 80mhz --bootloader target/xtensa-esp32s3-espidf/release/build/bootloader.bin --partition-table partitions.csv target/xtensa-esp32s3-espidf/release/esp32-demo
+    . "$HOME/export-{{esp32_toolchain}}.sh" && cd {{esp32_demo}} && python3 {{justfile_directory()}}/scripts/esp32/board_locked.py {{port}} espflash flash --monitor --port {{port}} --flash-mode dio --flash-freq 80mhz --bootloader target/xtensa-esp32s3-espidf/release/build/bootloader.bin --partition-table partitions.csv target/xtensa-esp32s3-espidf/release/esp32-demo
 
-# Flashes the E32R35T demo with its bootloader to the board on `port`, shows the log.
+# Flashes the E32R35T demo with its bootloader to the board on `port`, shows the log,
+# holding the board's lock as the measuring scripts do.
 esp32-flash-e32r35t port: esp32-build-e32r35t
-    . "$HOME/export-{{esp32_toolchain}}.sh" && cd {{esp32_demo}} && espflash flash --monitor --baud 460800 --port {{port}} --flash-mode dio --flash-freq 80mhz --bootloader target/xtensa-esp32-espidf/release/build/bootloader.bin --partition-table partitions_4mb.csv target/xtensa-esp32-espidf/release/esp32-demo
+    . "$HOME/export-{{esp32_toolchain}}.sh" && cd {{esp32_demo}} && python3 {{justfile_directory()}}/scripts/esp32/board_locked.py {{port}} espflash flash --monitor --baud 460800 --port {{port}} --flash-mode dio --flash-freq 80mhz --bootloader target/xtensa-esp32-espidf/release/build/bootloader.bin --partition-table partitions_4mb.csv target/xtensa-esp32-espidf/release/esp32-demo
 
 # Compares revisions of the demo on a board, every screen over 4 placements
 # of the code, the base first: `just esp32-ab e32r35t origin/main HEAD`.

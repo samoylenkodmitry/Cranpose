@@ -62,7 +62,8 @@ the second after it. A slow app runs the whole span too. An app that still
 runs at the end of its span with no first frame logged in it, or fewer than
 two frames from its first, is a slow start: its leg keeps the span and the
 frames of each second, zero where it moved on to none, is marked `slow_start`
-and has no first frame. An app that ends or panics in its span fails the leg.
+and has no first frame. An app that ends or panics in its span, or a page
+that logs an uncaught error, fails the leg.
 A leg in which other processes spent more than `--max-others` cores above the
 machine's idle load is measured again, up to three times, and marked
 `disturbed` when it stays so.
@@ -1245,8 +1246,7 @@ def measure(name, args, server, stage, label, home):
     if server and name in PAGE_APPS:
         # What the page said of itself, its frame requests among it.
         leg['page'] = server.page_record(since, launched, ended)
-        if slow_start and (failure := desktop.page_failure(leg['page'])):
-            raise RuntimeError(f'{name} logged no first frame in its {run_s:.0f} s run; its page failed: {failure}')
+        desktop.check_page(name, leg['page'], run_s)
     xrandr = getattr(args, 'xrandr', None)
     leg_refresh_hz = current_refresh_hz(xrandr, geom) if xrandr is not None else getattr(args, 'refresh_hz', None)
     leg.update(update_counts(updates, launched, run_s))

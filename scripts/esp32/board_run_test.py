@@ -150,7 +150,7 @@ class CommandLine(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root)
         scripts = pathlib.Path(__file__).resolve().parent
         (root / "repo/scripts/esp32").mkdir(parents=True)
-        for name in ("board_run.py", "sdk_locked.py"):
+        for name in ("board_run.py", "sdk_locked.py", "board_locked.py"):
             shutil.copy(scripts / name, root / "repo/scripts/esp32" / name)
         shutil.copy(scripts.parent / "android_robot_device.py", root / "repo/scripts")
         demo = root / "repo/apps/esp32-demo"
@@ -170,11 +170,13 @@ class CommandLine(unittest.TestCase):
                     "FAKE_JOURNAL": str(self.journal), "FAKE_ESP_IDF_SYS": "0.39.0",
                     "FAKE_PACKAGE_ID": "registry+https://github.com/rust-lang/crates.io-index#esp-idf-sys@{version}"}
 
-    def start(self, name, port):
-        """Starts a run of the demo with the feature `name` on `port`."""
+    def start(self, name, port, log=None):
+        """Starts a run of the demo with the feature `name` on `port`, its
+        log `log`, or `name`.log."""
+        log = log or f"{name}.log"
         return subprocess.Popen(
             [sys.executable, str(self.root / "repo/scripts/esp32/board_run.py"), "--board", "es3c35p",
-             "--feature", name, "--port", str(port), "--seconds", "1", "--log", str(self.root / f"{name}.log")],
+             "--feature", name, "--port", str(port), "--seconds", "1", "--log", str(self.root / log)],
             env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
     def events(self):
@@ -194,19 +196,41 @@ class CommandLine(unittest.TestCase):
         for name in ("one", "two"):
             self.assertEqual((self.root / f"{name}.elf").read_text(), f"es3c35p,{name}")
 
-    def test_a_run_flashes_a_board_only_after_the_measurement_on_it(self):
+    def test_two_runs_with_one_log_each_flash_the_firmware_they_built(self):
+        runs = [self.start("one", self.root / "port-a", "bench.log")]
+        time.sleep(0.1)
+        runs.append(self.start("two", self.root / "port-b", "bench.log"))
+        for run in runs:
+            self.assertEqual(run.wait(timeout=60), 0, run.stdout.read())
+        flashed = sorted(event[2] for event in self.events() if event[1] == "flash")
+        self.assertEqual(flashed, ["es3c35p,one", "es3c35p,two"])
+
+    def flashes_after_the_measurement(self, flash):
+        """Whether `flash`, started on a board while a run measures it,
+        flashes it only after that measurement."""
         port = self.root / "port"
         runs = [self.start("one", port)]
         while not self.journal.exists() or "monitor" not in self.journal.read_text():
             time.sleep(0.05)
-        runs.append(self.start("two", port))
+        runs.append(flash(port))
         for run in runs:
             self.assertEqual(run.wait(timeout=60), 0, run.stdout.read())
         events = self.events()
         first = next(event[-1] for event in events if event[1] == "monitor")
         measured = max(float(event[0]) for event in events if event[1] == "monitor" and event[-1] == first)
         flashed = next(float(event[0]) for event in events if event[1] == "flash-start" and event[-1] != first)
-        self.assertGreater(flashed, measured)
+        return flashed > measured
+
+    def test_a_run_flashes_a_board_only_after_the_measurement_on_it(self):
+        self.assertTrue(self.flashes_after_the_measurement(lambda port: self.start("two", port)))
+
+    def test_a_recipe_s_flash_waits_for_the_measurement_of_its_board(self):
+        elf = self.root / "recipe.elf"
+        elf.write_text("recipe")
+        self.assertTrue(self.flashes_after_the_measurement(lambda port: subprocess.Popen(
+            [sys.executable, str(self.root / "repo/scripts/esp32/board_locked.py"), str(port), "espflash", "flash",
+             "--port", str(port), str(elf)],
+            env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)))
 
 
 if __name__ == "__main__":
