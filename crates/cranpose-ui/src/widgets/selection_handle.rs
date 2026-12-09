@@ -153,6 +153,75 @@ struct GlideState {
     last_nanos: u64,
 }
 
+impl GlideState {
+    // At rest at `at`.
+    fn resting(at: Point) -> Self {
+        Self {
+            x: at.x,
+            y: at.y,
+            vx: 0.0,
+            vy: 0.0,
+            last_nanos: 0,
+        }
+    }
+
+    // The state a handle at `tip` glides from: this one, unless it has no
+    // place yet or `tip` jumped farther than a glide covers.
+    fn toward(self, tip: Point, line_height: f32) -> Self {
+        let snap_distance = (line_height * 1.5).max(24.0);
+        let jump = ((tip.x - self.x).powi(2) + (tip.y - self.y).powi(2)).sqrt();
+        if !self.x.is_finite() || !self.y.is_finite() || jump > snap_distance {
+            Self::resting(tip)
+        } else {
+            self
+        }
+    }
+
+    // The state one draw later on the way to `tip`, and whether it still
+    // moves.
+    fn advanced(mut self, tip: Point) -> (Self, bool) {
+        let settled = self.x.is_finite()
+            && (self.x - tip.x).abs() < 0.25
+            && (self.y - tip.y).abs() < 0.25
+            && self.vx.abs() < 2.0
+            && self.vy.abs() < 2.0;
+        if settled {
+            return (Self::resting(tip), false);
+        }
+        let now_nanos = glide_clock_nanos();
+        let dt = if self.last_nanos == 0 {
+            0.0
+        } else {
+            ((now_nanos - self.last_nanos) as f32 / 1.0e9).min(0.05)
+        };
+        self.last_nanos = now_nanos;
+        if dt > 0.0 && self.x.is_finite() {
+            let omega = 40.0f32;
+            let decay = (-omega * dt).exp();
+            let sx = self.x - tip.x;
+            let sy = self.y - tip.y;
+            let cx = self.vx + omega * sx;
+            let cy = self.vy + omega * sy;
+            self.x = tip.x + (sx + cx * dt) * decay;
+            self.y = tip.y + (sy + cy * dt) * decay;
+            self.vx = (self.vx - omega * cx * dt) * decay;
+            self.vy = (self.vy - omega * cy * dt) * decay;
+        }
+        (self, true)
+    }
+
+    // How far the drawn handle sits from `tip`, in the window `placed` maps
+    // the field to.
+    fn offset_from(self, tip: Point, placed: ProjectiveTransform) -> (f32, f32) {
+        if !self.x.is_finite() {
+            return (0.0, 0.0);
+        }
+        let drawn = placed.map_point(Point::new(self.x, self.y));
+        let at = placed.map_point(tip);
+        (drawn.x - at.x, drawn.y - at.y)
+    }
+}
+
 fn glide_clock_nanos() -> u64 {
     use std::sync::OnceLock;
 
@@ -198,29 +267,10 @@ pub fn SelectionHandle(
 ) {
     let shape = handle_shape(kind, radius, line_height);
     let glide: Rc<Cell<GlideState>> = remember(|| {
-        Rc::new(Cell::new(GlideState {
-            x: f32::NAN,
-            y: f32::NAN,
-            vx: 0.0,
-            vy: 0.0,
-            last_nanos: 0,
-        }))
+        Rc::new(Cell::new(GlideState::resting(Point::new(f32::NAN, f32::NAN))))
     })
     .with(Rc::clone);
-    {
-        let state = glide.get();
-        let snap_distance = (line_height * 1.5).max(24.0);
-        let jump = ((tip.x - state.x).powi(2) + (tip.y - state.y).powi(2)).sqrt();
-        if !state.x.is_finite() || !state.y.is_finite() || jump > snap_distance {
-            glide.set(GlideState {
-                x: tip.x,
-                y: tip.y,
-                vx: 0.0,
-                vy: 0.0,
-                last_nanos: 0,
-            });
-        }
-    }
+    glide.set(glide.get().toward(tip, line_height));
     // The glide runs in the field's coordinates, so the field moving moves
     // the handle at once and only the caret moving in the field glides.
     let placed = to_window();
@@ -255,53 +305,12 @@ pub fn SelectionHandle(
                         }
                         return;
                     }
-                    let mut state = glide_for_draw.get();
-                    let settled = state.x.is_finite()
-                        && (state.x - glide_tip.x).abs() < 0.25
-                        && (state.y - glide_tip.y).abs() < 0.25
-                        && state.vx.abs() < 2.0
-                        && state.vy.abs() < 2.0;
-                    if settled {
-                        if state.last_nanos != 0 {
-                            state = GlideState {
-                                x: glide_tip.x,
-                                y: glide_tip.y,
-                                vx: 0.0,
-                                vy: 0.0,
-                                last_nanos: 0,
-                            };
-                            glide_for_draw.set(state);
-                        }
-                    } else {
-                        let now_nanos = glide_clock_nanos();
-                        let dt = if state.last_nanos == 0 {
-                            0.0
-                        } else {
-                            ((now_nanos - state.last_nanos) as f32 / 1.0e9).min(0.05)
-                        };
-                        state.last_nanos = now_nanos;
-                        if dt > 0.0 && state.x.is_finite() {
-                            let omega = 40.0f32;
-                            let decay = (-omega * dt).exp();
-                            let sx = state.x - glide_tip.x;
-                            let sy = state.y - glide_tip.y;
-                            let cx = state.vx + omega * sx;
-                            let cy = state.vy + omega * sy;
-                            state.x = glide_tip.x + (sx + cx * dt) * decay;
-                            state.y = glide_tip.y + (sy + cy * dt) * decay;
-                            state.vx = (state.vx - omega * cx * dt) * decay;
-                            state.vy = (state.vy - omega * cy * dt) * decay;
-                        }
-                        glide_for_draw.set(state);
+                    let (state, moving) = glide_for_draw.get().advanced(glide_tip);
+                    glide_for_draw.set(state);
+                    if moving {
                         crate::request_current_draw_redraw();
                     }
-                    let (dx, dy) = if state.x.is_finite() {
-                        let drawn = placed.map_point(Point::new(state.x, state.y));
-                        let at = placed.map_point(glide_tip);
-                        (drawn.x - at.x, drawn.y - at.y)
-                    } else {
-                        (0.0, 0.0)
-                    };
+                    let (dx, dy) = state.offset_from(glide_tip, placed);
                     if let Ok(path) = VectorPath::parse(&path_data) {
                         scope.draw_vector_path(&path.translated(dx, dy), Brush::solid(color));
                     }
