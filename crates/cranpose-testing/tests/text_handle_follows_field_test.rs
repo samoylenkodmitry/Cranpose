@@ -92,10 +92,10 @@ impl Page {
         }
     }
 
-    /// The top of the cursor handle's box, which sits on the caret's line
-    /// bottom: the smallest box laid out around the handle's dot below the
-    /// caret at the start of the text.
-    fn handle_top(&mut self) -> f32 {
+    /// The cursor handle's box under the caret at the start of the text, at
+    /// the field's place now: the smallest box laid out around the handle's
+    /// dot, when it is smaller than the field. None when no handle is there.
+    fn handle(&mut self) -> Option<Rect> {
         let field = self.field.get();
         let dot = Point::new(field.x, field.y + self.line_height + DOT_BELOW_LINE);
         let found = self.robot.shell_mut().with_layout_tree(|tree| {
@@ -116,24 +116,23 @@ impl Page {
             }
             best
         });
-        let handle = found.expect("a box lies around the handle's dot");
-        assert!(
-            handle.width < field.width,
-            "the box around the dot is the handle, not the field: {handle:?}"
-        );
-        handle.y
+        found.filter(|handle| handle.width < field.width)
     }
 
-    /// Runs one frame and returns how far the field and its handle moved
-    /// down in it.
+    /// Runs one frame after `change` and returns how far the field and its
+    /// cursor handle moved down in it.
     fn one_frame(&mut self, change: impl FnOnce(&Self)) -> (f32, f32) {
-        let (field_before, handle_before) = (self.field.get().y, self.handle_top());
+        let field_before = self.field.get().y;
+        let handle_before = self.handle().expect("the tap shows the cursor handle").y;
         change(self);
         self.robot.advance_time(FRAME_NANOS);
-        (
-            self.field.get().y - field_before,
-            self.handle_top() - handle_before,
-        )
+        let field = self.field.get().y - field_before;
+        let handle = self.handle().unwrap_or_else(|| {
+            panic!(
+                "the frame that moved the field {field} px drew no cursor handle under its caret"
+            )
+        });
+        (field, handle.y - handle_before)
     }
 }
 
