@@ -278,4 +278,13 @@ fn a_narrowing_field_keeps_the_cursor_handle_under_the_caret_it_scrolls_into_vie
         "the handle stays under the caret, which the field scrolled into view in the frame it \
          narrowed: the handle stands at {after}, past the {NARROW} px field"
     );
+    // The frames after it place the handle by the caret too: the frame that
+    // narrowed the field had it there already.
+    page.robot.wait_for_idle();
+    let settled = page.handle_x();
+    assert!(
+        (after - settled).abs() <= PIXEL,
+        "the handle stands under the caret in the frame the field narrowed: at {after} then, at \
+         {settled} once the field settled"
+    );
 }
