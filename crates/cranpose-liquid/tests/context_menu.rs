@@ -45,6 +45,7 @@ struct Layout {
     insets: EdgeInsets,
     // Whether the long press lifts a 240 by 160 preview in place of the tile.
     preview: bool,
+    size: Size,
 }
 
 impl Default for Layout {
@@ -54,6 +55,7 @@ impl Default for Layout {
             offset: Point::ZERO,
             insets: EdgeInsets::default(),
             preview: false,
+            size: TILE,
         }
     }
 }
@@ -83,7 +85,7 @@ fn tile(layout: Layout) -> (Robot, Log) {
                     };
                     let modifier = Modifier::empty()
                         .offset(layout.offset.x, layout.offset.y)
-                        .size(TILE);
+                        .size(layout.size);
                     if layout.preview {
                         LiquidContextMenuWithPreview(
                             modifier,
@@ -510,5 +512,48 @@ fn the_open_menu_is_a_modal_dialog_that_takes_focus_and_gives_it_back() {
         focused(&mut robot),
         Some(before),
         "focus comes back to the tile"
+    );
+}
+
+#[test]
+fn a_secondary_press_while_the_primary_button_is_held_opens_no_menu() {
+    let (mut robot, log) = tile(Layout::default());
+    robot.mouse_move(200.0, 400.0);
+    robot.mouse_down();
+    let mut surface = robot.shell_mut().primary();
+    surface.mouse_button_pressed(PointerButton::Secondary);
+    surface.mouse_button_released(PointerButton::Secondary);
+    robot.mouse_up();
+    robot.wait_for_motion();
+    assert_eq!(
+        shown(&mut robot, "Copy"),
+        0,
+        "a secondary press that does not start the gesture opens no menu"
+    );
+    assert_eq!(
+        placed_text(&mut robot, "Taps 1").len(),
+        1,
+        "the primary press clicks the tile as it would alone"
+    );
+    assert!(log.borrow().is_empty(), "no action ran");
+}
+
+#[test]
+fn a_menu_that_fits_on_neither_side_of_the_focused_content_keeps_inside_the_window() {
+    // A 700 point tall tile leaves 34 points above and below it, and the
+    // menu fits on neither side.
+    let (mut robot, _) = tile(Layout {
+        size: Size::new(160.0, 700.0),
+        ..Layout::default()
+    });
+    press_key(&mut robot, Key::Tab, "\t", Modifiers::NONE);
+    press_key(&mut robot, Key::Menu, "", Modifiers::NONE);
+    let copy = node(&mut robot, "Copy").target_bounds();
+    let delete = node(&mut robot, "Delete").target_bounds();
+    assert!(
+        copy.y >= 16.0 && delete.y + delete.height <= 800.0 - 16.0,
+        "the menu's rows keep inside the 16 point margin: Copy at {}, Delete ends at {}",
+        copy.y,
+        delete.y + delete.height
     );
 }
