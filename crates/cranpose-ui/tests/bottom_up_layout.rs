@@ -423,9 +423,29 @@ fn changes_below_subcompose_nodes_lay_out_as_a_fresh_composition_does() {
     }
 }
 
+fn leaf_slot_content(leaf_width: MutableState<f32>, wrap_leaf: bool) {
+    if wrap_leaf {
+        Box(
+            Modifier::empty().content_description("child"),
+            BoxSpec::default(),
+            move || {
+                tagged_box(
+                    Modifier::empty().size_points(leaf_width.get(), 10.0),
+                    "leaf",
+                );
+            },
+        );
+    } else {
+        tagged_box(
+            Modifier::empty().size_points(leaf_width.get(), 10.0),
+            "leaf",
+        );
+    }
+}
+
 // A subcompose layout as wide as its one child, which it places only
-// while `place` holds. The child wraps a leaf `leaf_width` wide.
-fn measuring_parent(leaf_width: MutableState<f32>, place: bool) {
+// while `place` holds. When `wrap_leaf` holds, the child wraps the leaf.
+fn measuring_parent(leaf_width: MutableState<f32>, place: bool, wrap_leaf: bool) {
     Column(
         Modifier::empty().fill_max_size(),
         ColumnSpec::default(),
@@ -434,16 +454,7 @@ fn measuring_parent(leaf_width: MutableState<f32>, place: bool) {
                 Modifier::empty().content_description("parent"),
                 move |scope, constraints| {
                     let children = scope.subcompose(SlotId::new(0), (), move || {
-                        Box(
-                            Modifier::empty().content_description("child"),
-                            BoxSpec::default(),
-                            move || {
-                                tagged_box(
-                                    Modifier::empty().size_points(leaf_width.get(), 10.0),
-                                    "leaf",
-                                );
-                            },
-                        );
+                        leaf_slot_content(leaf_width, wrap_leaf);
                     });
                     let child = scope.measure(children[0], constraints);
                     let placements = place
@@ -456,23 +467,18 @@ fn measuring_parent(leaf_width: MutableState<f32>, place: bool) {
     );
 }
 
-// A subcompose node that measured a child without placing it lays out
-// again when the child resizes, whatever the child's last placement read.
-#[test]
-fn a_subcompose_layout_sizes_itself_by_a_child_it_measured_without_placing() {
+fn assert_unplaced_parent_resizes(wrap_leaf: bool, steps: &[(f32, bool)]) {
     let slot = Rc::new(Cell::new(None));
     let states = Rc::clone(&slot);
     let mut composition = cranpose_ui::run_test_composition(move || {
         let leaf_width = cranpose_core::rememberMutableStateOf(|| 10.0);
         let place = cranpose_core::rememberMutableStateOf(|| true);
         states.set(Some((leaf_width, place)));
-        measuring_parent(leaf_width, place.get());
+        measuring_parent(leaf_width, place.get(), wrap_leaf);
     });
     layout_composition(&mut composition, VIEWPORT);
     let (leaf_width, place) = slot.take().expect("states");
-    // The parent placed the child at 10, then measures it at 20 without
-    // placing it, then the child goes back to 10.
-    for (width, placed) in [(20.0, false), (10.0, false)] {
+    for &(width, placed) in steps {
         leaf_width.set(width);
         place.set(placed);
         while composition.process_invalid_scopes().expect("recompose") {}
@@ -481,7 +487,147 @@ fn a_subcompose_layout_sizes_itself_by_a_child_it_measured_without_placing() {
         assert_eq!(
             rect(&layout, "parent"),
             (0.0, 0.0, width, 10.0),
-            "the parent of a child {width} wide"
+            "the parent of a child {width} wide (wrap_leaf={wrap_leaf})"
         );
     }
+}
+
+// A subcompose node that measured a child without placing it lays out
+// again when the child resizes, whatever the child's last placement read.
+#[test]
+fn a_subcompose_layout_sizes_itself_by_a_child_it_measured_without_placing() {
+    assert_unplaced_parent_resizes(true, &[(20.0, false), (10.0, false)]);
+}
+
+#[test]
+fn a_subcompose_layout_sizes_itself_by_a_leaf_it_measured_without_placing() {
+    assert_unplaced_parent_resizes(false, &[(20.0, false), (10.0, false), (30.0, false)]);
+}
+
+#[test]
+fn a_subcompose_layout_remeasures_unplaced_measured_child_on_walk_down() {
+    for wrap_leaf in [false, true] {
+        let slot = Rc::new(Cell::new(None));
+        let states = Rc::clone(&slot);
+        let mut composition = cranpose_ui::run_test_composition(move || {
+            let leaf_width = cranpose_core::rememberMutableStateOf(|| 20.0);
+            states.set(Some(leaf_width));
+            // Root SubcomposeLayout forces Plan::WalkDown on child changes.
+            SubcomposeLayout(
+                Modifier::empty().content_description("parent"),
+                move |scope, constraints| {
+                    let children = scope.subcompose(SlotId::new(0), (), move || {
+                        leaf_slot_content(leaf_width, wrap_leaf);
+                    });
+                    let child = scope.measure(children[0], constraints);
+                    scope.layout(child.width(), child.height(), std::iter::empty())
+                },
+            );
+        });
+        let initial = layout_composition(&mut composition, VIEWPORT);
+        assert_eq!(
+            rect(&initial, "parent"),
+            (0.0, 0.0, 20.0, 10.0),
+            "initial root width (wrap_leaf={wrap_leaf})"
+        );
+        let leaf_width = slot.take().expect("leaf_width state");
+        for width in [10.0, 25.0] {
+            leaf_width.set(width);
+            while composition.process_invalid_scopes().expect("recompose") {}
+            let layout = layout_composition(&mut composition, VIEWPORT);
+            assert_no_layout_left(&mut composition, width);
+            assert_eq!(
+                rect(&layout, "parent"),
+                (0.0, 0.0, width, 10.0),
+                "walk-down root width {width} (wrap_leaf={wrap_leaf})"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_subcompose_layout_keeps_measurement_when_unplaced_measured_child_stays_clean() {
+    let slot = Rc::new(Cell::new(None));
+    let states = Rc::clone(&slot);
+    let policy_runs = Rc::new(Cell::new(0usize));
+    let runs = Rc::clone(&policy_runs);
+    let mut composition = cranpose_ui::run_test_composition(move || {
+        let unplaced_width = cranpose_core::rememberMutableStateOf(|| 20.0);
+        let inner_width = cranpose_core::rememberMutableStateOf(|| 5.0);
+        states.set(Some((unplaced_width, inner_width)));
+        let runs = Rc::clone(&runs);
+        SubcomposeLayout(
+            Modifier::empty().content_description("parent"),
+            move |scope, constraints| {
+                runs.set(runs.get() + 1);
+                let unplaced = scope.subcompose(SlotId::new(0), (), move || {
+                    tagged_box(
+                        Modifier::empty().size_points(unplaced_width.get(), 10.0),
+                        "unplaced",
+                    );
+                });
+                let placed = scope.subcompose(SlotId::new(1), (), move || {
+                    Box(
+                        Modifier::empty()
+                            .size_points(30.0, 10.0)
+                            .content_description("placed"),
+                        BoxSpec::default(),
+                        move || {
+                            tagged_box(
+                                Modifier::empty().size_points(inner_width.get(), 4.0),
+                                "inner",
+                            );
+                        },
+                    );
+                });
+                let unplaced_m = scope.measure(unplaced[0], constraints);
+                let placed_m = scope.measure(placed[0], constraints);
+                scope.layout(
+                    unplaced_m.width() + placed_m.width(),
+                    10.0,
+                    [Placement::new(placed_m.node_id(), 0.0, 0.0, 0.0)],
+                )
+            },
+        );
+    });
+    let initial = layout_composition(&mut composition, VIEWPORT);
+    assert_eq!(
+        rect(&initial, "parent"),
+        (0.0, 0.0, 50.0, 10.0),
+        "initial combined width"
+    );
+    let runs_after_initial = policy_runs.get();
+    let (unplaced_width, inner_width) = slot.take().expect("states");
+
+    // Changing only a fixed-size placed child's descendant keeps the parent measurement.
+    inner_width.set(8.0);
+    while composition.process_invalid_scopes().expect("recompose") {}
+    let kept = layout_composition(&mut composition, VIEWPORT);
+    assert_no_layout_left(&mut composition, 8.0);
+    assert_eq!(
+        rect(&kept, "parent"),
+        (0.0, 0.0, 50.0, 10.0),
+        "width after fixed placed descendant changed"
+    );
+    assert_eq!(
+        policy_runs.get(),
+        runs_after_initial,
+        "policy must not rerun when unplaced measured child is clean"
+    );
+
+    // Changing the unplaced measured child itself forces the parent policy to run.
+    unplaced_width.set(12.0);
+    while composition.process_invalid_scopes().expect("recompose") {}
+    let updated = layout_composition(&mut composition, VIEWPORT);
+    assert_no_layout_left(&mut composition, 12.0);
+    assert_eq!(
+        rect(&updated, "parent"),
+        (0.0, 0.0, 42.0, 10.0),
+        "width after unplaced measured child resized"
+    );
+    assert_eq!(
+        policy_runs.get(),
+        runs_after_initial + 1,
+        "policy must rerun when unplaced measured child changes"
+    );
 }
