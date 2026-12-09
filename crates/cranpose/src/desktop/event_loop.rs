@@ -180,6 +180,8 @@ fn open_urls(_urls: &[String]) -> Result<(), String> {
 
 #[path = "device_loss.rs"]
 mod device_loss;
+#[path = "held_press.rs"]
+mod held_press;
 #[path = "native_frame.rs"]
 mod native_frame;
 #[path = "native_window_wakes.rs"]
@@ -193,6 +195,10 @@ mod primary_surface;
 mod robot_driver;
 #[path = "robot_seat.rs"]
 mod robot_seat;
+use held_press::{
+    HandedPress, HeldPressStep, PressBelongsHere, PressToHandOver, held_press_after_step,
+    held_press_step, press_belongs_here,
+};
 use native_window_wakes::native_window_wakes;
 use primary_surface::{
     PrimarySurface, apply_primary_surface_resize, headless_requested_viewport,
@@ -3749,63 +3755,6 @@ pub(super) struct NativeWindowPointerState {
     pub(super) primary_down: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct HandedPress {
-    holder: WinitWindowId,
-    taker: WinitWindowId,
-}
-
-impl HandedPress {
-    fn taker_for(self, holder: WinitWindowId) -> Option<WinitWindowId> {
-        (self.holder == holder).then_some(self.taker)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum HeldPressStep {
-    Pressed(PhysicalPosition<f64>),
-    Moved(PhysicalPosition<f64>),
-    Released(PhysicalPosition<f64>),
-}
-
-impl HeldPressStep {
-    fn position(self) -> PhysicalPosition<f64> {
-        match self {
-            Self::Pressed(position) | Self::Moved(position) | Self::Released(position) => position,
-        }
-    }
-}
-
-fn held_press_step(event: &WindowEvent) -> Option<HeldPressStep> {
-    match event {
-        WindowEvent::PointerButton {
-            state: ElementState::Pressed,
-            position,
-            button,
-            ..
-        } if is_primary_pointer_button(button) => Some(HeldPressStep::Pressed(*position)),
-        WindowEvent::PointerButton {
-            state: ElementState::Released,
-            position,
-            button,
-            ..
-        } if is_primary_pointer_button(button) => Some(HeldPressStep::Released(*position)),
-        WindowEvent::PointerMoved { position, .. } => Some(HeldPressStep::Moved(*position)),
-        _ => None,
-    }
-}
-
-fn held_press_after_step(
-    held: Option<PhysicalPosition<f64>>,
-    step: HeldPressStep,
-) -> Option<PhysicalPosition<f64>> {
-    match step {
-        HeldPressStep::Pressed(position) => Some(position),
-        HeldPressStep::Moved(position) => held.map(|_| position),
-        HeldPressStep::Released(_) => None,
-    }
-}
-
 fn native_window_press_anchor(
     platform_probe: &NativeWindowPlatformProbe,
     native: &NativeWindowSurface,
@@ -3824,32 +3773,6 @@ fn held_press_on_screen(
         position,
         primary_down: true,
     })
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct PressToHandOver {
-    pointer: NativeWindowPointerState,
-    relayed_by: Option<WinitWindowId>,
-}
-
-/// Whose the press is, as the application itself says.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PressBelongsHere {
-    /// The node that took the press now draws in this window, so the press
-    /// came here with it and the window takes it wherever it is on screen.
-    ItsNodeMovedHere,
-    /// No node of this window took the press. It may still belong here — a
-    /// gesture can be carried by a node that stays where it is, as a tab's
-    /// drag-and-drop source stays in the strip the tab was pulled out of —
-    /// so the pointer and the window's rectangle are all there is to go on.
-    AskTheRectangle,
-}
-
-fn press_belongs_here(holder: Option<RootId>, window: RootId) -> PressBelongsHere {
-    match holder == Some(window) {
-        true => PressBelongsHere::ItsNodeMovedHere,
-        false => PressBelongsHere::AskTheRectangle,
-    }
 }
 
 fn press_to_hand_over(
