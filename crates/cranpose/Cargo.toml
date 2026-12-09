@@ -933,13 +933,14 @@ objc2-core-motion = { version = "0.3.2", default-features = false, optional = tr
     "CMAttitude",
     "CMLogItem",
 ] }
-# The system keyboard's extension draws into a CAMetalLayer on each frame of a
-# CADisplayLink (`ios::input_method`).
+# The iOS app host and system keyboard extension pace active redraws on a
+# CADisplayLink (`ios::display_link`).
 objc2-quartz-core = { version = "0.3", default-features = false, optional = true, features = [
     "std",
     "CALayer",
     "CAMetalLayer",
     "CADisplayLink",
+    "CAFrameRateRange",
     "objc2-core-foundation",
 ] }
 

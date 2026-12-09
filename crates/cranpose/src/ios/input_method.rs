@@ -28,19 +28,20 @@ use objc2::{
     sel,
 };
 use objc2_core_foundation::CGRect;
-use objc2_foundation::{
-    NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSSet, NSString, NSUUID,
-};
-use objc2_quartz_core::{CADisplayLink, CAMetalLayer};
+use objc2_foundation::{NSObjectProtocol, NSSet, NSString, NSUUID};
+use objc2_quartz_core::CAMetalLayer;
 use objc2_ui_kit::{
-    NSLayoutConstraint, UIEvent, UIInputViewController, UIKeyInput, UIResponder, UIScreen,
+    NSLayoutConstraint, UIEvent, UIInputViewController, UIKeyInput, UIResponder,
     UITextDocumentProxy, UITextInput, UITextInputDelegate, UITextInputTraits, UITouch, UIView,
     UIViewController,
 };
 
-use super::input_method_uikit::{
-    ProxyCursor, adjust_proxy_cursor, delete_surrounding_proxy, dispatch_special_key,
-    effective_backing_scale, field_line_mode,
+use super::{
+    display_link::{FramePacer, FrameRateMode, main_screen},
+    input_method_uikit::{
+        ProxyCursor, adjust_proxy_cursor, delete_surrounding_proxy, dispatch_special_key,
+        effective_backing_scale, field_line_mode,
+    },
 };
 use crate::{
     AppSettings, GpuContext, LaunchError,
@@ -152,7 +153,8 @@ const HEIGHT_SETTLE_TOLERANCE_PT: f64 = 16.0;
 pub(crate) struct KeyboardSession {
     controller: Weak<KeyboardController>,
     view: Retained<KeyboardView>,
-    link: Option<Retained<CADisplayLink>>,
+    link: Option<FramePacer>,
+    touch_moved: bool,
     height: Option<Retained<NSLayoutConstraint>>,
     // The document of the focused field, which changes with the field.
     document: Option<Retained<NSUUID>>,
@@ -163,6 +165,14 @@ pub(crate) struct KeyboardSession {
     settle_gen: u64,
     settle_timer_gen: u64,
     cursor_nav: crate::cursor_move::CursorNavigator,
+}
+
+impl KeyboardSession {
+    fn set_link_mode(&self, mtm: MainThreadMarker, mode: FrameRateMode) {
+        if let Some(link) = &self.link {
+            link.set_for_view(Some(&self.view), mtm, mode);
+        }
+    }
 }
 
 fn with_keyboard<R>(f: impl FnOnce(&KeyboardState<KeyboardLayer>) -> R) -> R {
@@ -400,6 +410,11 @@ impl KeyboardView {
                 );
             });
         }
+        with_session(|session| match phase {
+            TouchPhase::Move => session.touch_moved = true,
+            TouchPhase::Up | TouchPhase::Cancel => session.touch_moved = false,
+            TouchPhase::Down => {}
+        });
         wake();
     }
 }
@@ -441,16 +456,13 @@ define_class!(
             view.pin_to(&root);
             let replaced = crate::thread_state::with(|thread| {
                 let mut slot = thread.ios.keyboard_session.borrow_mut();
+                // Dropping the replaced session invalidates its old display link.
                 let had_previous = slot.is_some();
-                // UIKit may load a new controller before the old one leaves;
-                // the old link would keep firing and keep the old controller.
-                if let Some(link) = slot.as_mut().and_then(|old| old.link.take()) {
-                    link.invalidate();
-                }
                 *slot = Some(KeyboardSession {
                     controller: Weak::new(self),
                     view,
                     link: None,
+                    touch_moved: false,
                     height: None,
                     document: None,
                     appeared: false,
@@ -473,6 +485,7 @@ define_class!(
             with_own_session(self, |session| {
                 session.document = None;
                 session.appeared = false;
+                session.touch_moved = false;
                 session.settle_deadline = Some(Instant::now() + HEIGHT_SETTLE_GRACE);
                 session.settle_gen = session.settle_gen.wrapping_add(1);
                 session.cursor_nav.reset_session();
@@ -532,12 +545,9 @@ define_class!(
         #[unsafe(method(viewWillDisappear:))]
         fn view_will_disappear(&self, animated: bool) {
             let _: () = unsafe { msg_send![super(self), viewWillDisappear: animated] };
-            let own = with_own_session(self, |session| {
-                session.appeared = false;
-                session.settle_deadline = None;
-                if let Some(link) = session.link.take() {
-                    link.invalidate();
-                }
+            let own = with_own_session(self, |s| {
+                s.settle_deadline = None;
+                (s.appeared, s.touch_moved, s.link) = (false, false, None);
             });
             if own.is_some() {
                 #[cfg(feature = "device-motion")]
@@ -548,13 +558,7 @@ define_class!(
         #[unsafe(method(viewDidDisappear:))]
         fn view_did_disappear(&self, animated: bool) {
             let _: () = unsafe { msg_send![super(self), viewDidDisappear: animated] };
-            let own = with_own_session(self, |session| {
-                session.appeared = false;
-                // The link holds its target, so it goes before the controller can.
-                if let Some(link) = session.link.take() {
-                    link.invalidate();
-                }
-            });
+            let own = with_own_session(self, |s| (s.appeared, s.touch_moved, s.link) = (false, false, None));
             if own.is_some() {
                 #[cfg(feature = "device-motion")]
                 crate::apple::device_motion::set_suspended(true);
@@ -573,30 +577,31 @@ define_class!(
                 }
             }
         }
-
-        #[unsafe(method(step:))]
-        fn step(&self, _link: &CADisplayLink) {
-            // Drain Metal drawables, encoders and UIKit temporaries at the end
-            // of every display-link tick instead of waiting for the run loop.
-            objc2::rc::autoreleasepool(|_| {
-                let request = with_keyboard(KeyboardState::frame);
-                let paused = request != FrameRequest::Next;
-                with_own_session(self, |session| {
-                    if let Some(link) = &session.link {
-                        link.setPaused(paused);
-                    }
-                });
-                if let FrameRequest::After(wait) = request
-                    && let Ok(when) = DispatchTime::try_from(wait)
-                {
-                    let _ = DispatchQueue::main().after(when, wake);
-                }
-            });
-        }
     }
 );
 
 impl KeyboardController {
+    fn step_frame(&self) {
+        // Drain Metal drawables, encoders and UIKit temporaries at the end
+        // of every display-link tick before returning to the run loop.
+        objc2::rc::autoreleasepool(|_| {
+            let request = with_keyboard(KeyboardState::frame);
+            with_own_session(self, |session| {
+                let mode =
+                    if request == FrameRequest::Next || std::mem::take(&mut session.touch_moved) {
+                        FrameRateMode::DisplayMax
+                    } else {
+                        FrameRateMode::Idle
+                    };
+                session.set_link_mode(self.mtm(), mode);
+            });
+            if let FrameRequest::After(wait) = request
+                && let Ok(when) = DispatchTime::try_from(wait)
+            {
+                let _ = DispatchQueue::main().after(when, wake);
+            }
+        });
+    }
     // Keeps the board at the height the application names for this screen.
     fn hold_height(&self) {
         let Some(root) = self.view() else {
@@ -648,13 +653,19 @@ impl KeyboardController {
     }
 
     fn start_frames(&self) {
-        let link = unsafe { CADisplayLink::displayLinkWithTarget_selector(self, sel!(step:)) };
-        // SAFETY: the main run loop runs as long as the extension.
-        unsafe { link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes) };
+        let mtm = self.mtm();
+        let weak = Weak::new(self);
+        let link = FramePacer::new(
+            mtm,
+            Box::new(move || {
+                if let Some(controller) = weak.load() {
+                    controller.step_frame();
+                }
+            }),
+        );
         with_own_session(self, |session| {
-            if let Some(old) = session.link.replace(link) {
-                old.invalidate();
-            }
+            link.set_for_view(Some(&session.view), mtm, FrameRateMode::DisplayMax);
+            session.link = Some(link);
         });
     }
 
@@ -721,21 +732,12 @@ impl KeyboardController {
     }
 }
 
-#[expect(
-    deprecated,
-    reason = "a keyboard extension's view has no window scene before it appears"
-)]
-fn main_screen(mtm: MainThreadMarker) -> Retained<UIScreen> {
-    UIScreen::mainScreen(mtm)
-}
-
-// Lets the display link draw the next frame.
+// Lets the display link draw the next frame at the screen maximum rate.
 fn wake() {
-    with_session(|session| {
-        if let Some(link) = &session.link {
-            link.setPaused(false);
-        }
-    });
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    with_session(|session| session.set_link_mode(mtm, FrameRateMode::DisplayMax));
 }
 
 fn with_proxy(f: impl FnOnce(&ProtocolObject<dyn UITextDocumentProxy>)) {

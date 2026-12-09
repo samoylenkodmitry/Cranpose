@@ -1,4 +1,4 @@
-use cranpose_render_common::geometry::blur_scratch_block;
+use cranpose_render_common::geometry::{blur_scratch_block, substrate_scratch_block};
 use cranpose_ui_graphics::RenderEffect;
 
 use super::ChainedSubstrates;
@@ -151,14 +151,7 @@ pub(crate) fn blur_scratch_size(
 /// read once per fragment tolerates a coarser grid than a blur that is the
 /// picture, so the scale doubles at half the radius the blur's does.
 pub(crate) fn substrate_scratch_size(radius_px: f32, width: u32, height: u32) -> (u32, u32) {
-    let scale = if radius_px < 3.0 {
-        1
-    } else if radius_px < 8.0 {
-        2
-    } else {
-        4
-    };
-    scratch_size_at(scale, width, height)
+    scratch_size_at(substrate_scratch_block(radius_px), width, height)
 }
 
 fn scratch_size_at(mut scale: u32, width: u32, height: u32) -> (u32, u32) {

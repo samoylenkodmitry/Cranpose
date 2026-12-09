@@ -71,6 +71,8 @@ struct IosApp<F: FnMut() + 'static> {
     launch_error: Rc<RefCell<Option<LaunchError>>>,
     touch_router: cranpose_app_shell::TouchRouter<winit::event::FingerId>,
     touch_clock: Option<objc2::rc::Retained<super::touch_clock::TouchClock>>,
+    display_link: Option<super::display_link::FramePacer>,
+    touch_moved: bool,
     next_off_screen_render: Option<Instant>,
     device_loss: crate::gpu_loss::LossSignal,
     device_loss_drill: crate::gpu_loss::LossDrill,
@@ -163,6 +165,8 @@ impl<F: FnMut() + 'static> IosApp<F> {
             launch_error,
             touch_router: cranpose_app_shell::TouchRouter::default(),
             touch_clock: None,
+            display_link: None,
+            touch_moved: false,
             next_off_screen_render: None,
             device_loss,
             device_loss_drill,
@@ -474,13 +478,19 @@ impl<F: FnMut() + 'static> IosApp<F> {
             Redraw::Presented => self.request_owed_frame(),
             // Nothing else asks iOS to draw this frame again.
             Redraw::Owed => self.event_proxy.wake_up(),
-            Redraw::Settled => {}
+            Redraw::Settled => {
+                self.touch_moved = false;
+                self.set_frame_pacing(super::display_link::FrameRateMode::Idle);
+            }
         });
     }
 
     fn handle_occlusion(&mut self, window: &Arc<dyn Window>, occluded: bool) {
         follow_occlusion(occluded);
-        if !occluded {
+        if occluded {
+            self.touch_moved = false;
+            self.set_frame_pacing(super::display_link::FrameRateMode::Idle);
+        } else {
             if let Some(gpu) = self.gpu.as_mut() {
                 gpu.surface.forget_presented_images();
                 gpu.surface_dirty = true;
@@ -532,12 +542,27 @@ impl<F: FnMut() + 'static> IosApp<F> {
         (shell, accessibility)
     }
 
-    fn request_owed_frame(&self) {
-        if self
+    fn set_frame_pacing(&self, mode: super::display_link::FrameRateMode) -> bool {
+        let (Some(link), Some(mtm)) = (&self.display_link, objc2::MainThreadMarker::new()) else {
+            return false;
+        };
+        let view = self.window.as_deref().and_then(super::scene::winit_view);
+        link.set_for_view(view.as_deref(), mtm, mode);
+        true
+    }
+
+    fn request_owed_frame(&mut self) {
+        let needs_frame = self
             .shell
             .as_ref()
-            .is_some_and(|shell| shell.frame_schedule().needs_frame)
-        {
+            .is_some_and(|shell| shell.frame_schedule().needs_frame);
+        let keep_active = needs_frame || std::mem::take(&mut self.touch_moved);
+        let mode = if keep_active {
+            super::display_link::FrameRateMode::DisplayMax
+        } else {
+            super::display_link::FrameRateMode::Idle
+        };
+        if !self.set_frame_pacing(mode) && needs_frame {
             self.event_proxy.wake_up();
         }
     }
@@ -549,6 +574,8 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
     }
 
     fn suspended(&mut self, _event_loop: &dyn ActiveEventLoop) {
+        self.touch_moved = false;
+        self.set_frame_pacing(super::display_link::FrameRateMode::Idle);
         // UIKit makes the app inactive under a system sheet such as Face ID,
         // under Control Center and in the app switcher. The app stays on the
         // screen there; `Occluded` reports when it leaves.
@@ -683,6 +710,10 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
         self.shell = Some(shell);
         self.accessibility = accessibility;
         self.window = Some(Arc::clone(&window));
+        self.display_link = objc2::MainThreadMarker::new().map(|mtm| {
+            let proxy = self.event_proxy.clone();
+            super::display_link::FramePacer::new(mtm, Box::new(move || proxy.wake_up()))
+        });
         super::scene::hold_window(Arc::clone(&window));
         window.request_redraw();
     }
@@ -721,6 +752,8 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
                 if let Some(shell) = self.shell.as_mut() {
                     shell.set_pointer_source(pointer_source_from_winit(&source));
                     if self.touch_router.moved(shell, finger, sample) {
+                        self.touch_moved = true;
+                        self.set_frame_pacing(super::display_link::FrameRateMode::DisplayMax);
                         window.request_redraw();
                     }
                 }
@@ -731,11 +764,15 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
                 button,
                 ..
             } => {
+                if state == ElementState::Released {
+                    self.touch_moved = false;
+                }
                 if self.pointer_button(state, position, &button) {
                     window.request_redraw();
                 }
             }
             WindowEvent::PointerLeft { position, kind, .. } => {
+                self.touch_moved = false;
                 let logical = position.map(|position| {
                     let point = self.platform.pointer_position(position);
                     (point.x, point.y)

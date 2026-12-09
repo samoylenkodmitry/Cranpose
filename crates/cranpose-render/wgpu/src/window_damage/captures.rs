@@ -2,7 +2,7 @@
 // a backdrop reads changes every pixel it writes, and a backdrop drawn again
 // reads the page beneath it again, which must be drawn again then too.
 
-use cranpose_render_common::graph::ProjectiveTransform;
+use cranpose_render_common::{geometry::align_capture_to_blur_grid, graph::ProjectiveTransform};
 use cranpose_ui_graphics::{Rect, RenderEffect, effect_capture_rect, expand_rect};
 
 use super::{
@@ -86,7 +86,10 @@ fn logical_capture_rect(
         width: rect.width * scale,
         height: rect.height * scale,
     };
-    let captured = effect_capture_rect(effect, to_device(visible), to_device(layer_rect), scale);
+    let captured = align_capture_to_blur_grid(
+        effect,
+        effect_capture_rect(effect, to_device(visible), to_device(layer_rect), scale),
+    );
     Rect {
         x: captured.x / scale,
         y: captured.y / scale,

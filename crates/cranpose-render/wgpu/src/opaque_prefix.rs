@@ -397,10 +397,13 @@ pub(crate) fn opaque_cover_z(scene: SceneView<'_>, cover: Rect, scale: f32) -> u
                 && edges.top <= cover.y
                 && edges.right >= cover.x + cover.width
                 && edges.bottom >= cover.y + cover.height;
+            if !covers {
+                return None;
+            }
             let split = effects
                 .iter()
                 .any(|effect| effect.z_start < op.z_index && effect.z_end > op.z_index);
-            (covers && !split).then_some(op.z_index)
+            (!split).then_some(op.z_index)
         })
         .unwrap_or(0)
 }

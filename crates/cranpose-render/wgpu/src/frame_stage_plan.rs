@@ -168,12 +168,11 @@ pub(super) fn expanded_backdrop_rect(
             height: 0.0,
         },
     };
-    super::DeviceRect::from_rect(cranpose_ui_graphics::effect_capture_rect(
-        effect,
-        to_rect(visible),
-        bound_rect,
-        scale,
-    ))
+    let captured =
+        cranpose_ui_graphics::effect_capture_rect(effect, to_rect(visible), bound_rect, scale);
+    super::DeviceRect::from_rect(
+        cranpose_render_common::geometry::align_capture_to_blur_grid(effect, captured),
+    )
 }
 
 pub(super) fn hash_beneath<H: Hasher>(

@@ -6,6 +6,8 @@
 //! surface on the GPU. On iOS a keyboard extension's main function calls
 //! [`AppLauncher::run_keyboard_extension`](crate::AppLauncher), and the
 //! extension's `NSExtensionPrincipalClass` is `CranposeInputViewController`.
+//! Set `CADisableMinimumFrameDurationOnPhone` to `true` in the extension plist
+//! so ProMotion phones allow rates above 60 Hz.
 //! The board reads [`local_input_connection`] to type into the focused text
 //! field and to learn what that field asks for.
 //!

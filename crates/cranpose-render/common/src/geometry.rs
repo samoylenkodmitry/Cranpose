@@ -1,4 +1,4 @@
-use cranpose_ui_graphics::Rect;
+use cranpose_ui_graphics::{Rect, RenderEffect, SubstrateSpec};
 
 /// The most taps a blur pass takes on one side of a pixel; a kernel wider
 /// than this in scratch texels truncates there.
@@ -13,6 +13,61 @@ pub fn blur_scratch_block(radius_px: f32) -> u32 {
         2
     } else {
         4
+    }
+}
+
+/// The block of device pixels one scratch texel of a blurred substrate stands
+/// for.
+pub fn substrate_scratch_block(radius_px: f32) -> u32 {
+    if radius_px < 3.0 {
+        1
+    } else if radius_px < 8.0 {
+        2
+    } else {
+        4
+    }
+}
+
+/// Largest coarse blur downsample block used anywhere in `effect`.
+pub fn effect_blur_block(effect: &RenderEffect) -> u32 {
+    match effect {
+        RenderEffect::Blur {
+            radius_x, radius_y, ..
+        } => blur_scratch_block(radius_x.max(*radius_y)),
+        RenderEffect::Offset { .. } => 1,
+        RenderEffect::Shader { shader } => shader
+            .substrates()
+            .iter()
+            .map(|spec| match spec {
+                SubstrateSpec::Blur { radius_px } => substrate_scratch_block(*radius_px),
+                SubstrateSpec::Average { .. } | SubstrateSpec::Mean => 1,
+            })
+            .max()
+            .unwrap_or(1),
+        RenderEffect::Chain { first, second } => {
+            effect_blur_block(first).max(effect_blur_block(second))
+        }
+    }
+}
+
+/// Expands device-pixel capture rectangle `rect` outward onto the coarse blur
+/// downsample lattice of `effect` so capture padding changes do not skew blur
+/// sampling phase or pitch.
+pub fn align_capture_to_blur_grid(effect: &RenderEffect, rect: Rect) -> Rect {
+    let block = effect_blur_block(effect);
+    if block <= 1 {
+        return rect;
+    }
+    let step = block as f32;
+    let x0 = (rect.x.floor() / step).floor() * step;
+    let y0 = (rect.y.floor() / step).floor() * step;
+    let x1 = ((rect.x + rect.width).ceil() / step).ceil() * step;
+    let y1 = ((rect.y + rect.height).ceil() / step).ceil() * step;
+    Rect {
+        x: x0,
+        y: y0,
+        width: (x1 - x0).max(0.0),
+        height: (y1 - y0).max(0.0),
     }
 }
 

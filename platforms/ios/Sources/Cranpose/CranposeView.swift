@@ -20,6 +20,7 @@ import CranposeBindings
     private let image = UIImageView()
     private let relay = FrameRelay()
     private var displayLink: CADisplayLink?
+    private var highFrameRate = false
     private var timer: DispatchWorkItem?
     private var inFlight = false
     private var pending = false
@@ -45,8 +46,9 @@ import CranposeBindings
         relay.view = self
         let link = CADisplayLink(target: relay, selector: #selector(FrameRelay.displayFrame))
         link.isPaused = true
-        link.add(to: .main, forMode: .common)
         displayLink = link
+        setFrameRateActive(false)
+        link.add(to: .main, forMode: .common)
         command { try session.setListener(listener: relay) }
         NotificationCenter.default.addObserver(self, selector: #selector(visibilityChanged),
             name: UIApplication.didEnterBackgroundNotification, object: nil)
@@ -85,7 +87,11 @@ import CranposeBindings
 
     public override var isHidden: Bool { didSet { visibilityChanged() } }
     public override var alpha: CGFloat { didSet { visibilityChanged() } }
-    public override func didMoveToWindow() { super.didMoveToWindow(); visibilityChanged() }
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if highFrameRate { setFrameRateActive(true) }
+        visibilityChanged()
+    }
     public override func didMoveToSuperview() { super.didMoveToSuperview(); visibilityChanged() }
     public override func layoutSubviews() { super.layoutSubviews(); image.frame = bounds; requestFrame() }
 
@@ -114,8 +120,22 @@ import CranposeBindings
         if !next {
             timer?.cancel()
             timer = nil
+            setFrameRateActive(false)
             displayLink?.isPaused = true
             fingers.removeAll()
+        }
+    }
+
+    private func setFrameRateActive(_ active: Bool) {
+        highFrameRate = active
+        guard #available(iOS 15.0, *), let link = displayLink else { return }
+        if active {
+            let maximum = Float((window?.screen ?? UIScreen.main).maximumFramesPerSecond)
+            let rate = maximum > 0 ? maximum : 60
+            link.preferredFrameRateRange = CAFrameRateRange(
+                minimum: rate, maximum: rate, preferred: rate)
+        } else {
+            link.preferredFrameRateRange = .default
         }
     }
 
@@ -125,6 +145,7 @@ import CranposeBindings
         pending = true
         timer?.cancel()
         timer = nil
+        setFrameRateActive(true)
         if !inFlight { displayLink?.isPaused = false }
     }
 
@@ -147,19 +168,26 @@ import CranposeBindings
                     try self.registry.reconcile(frame.slots)
                 }
                 for event in frame.events { self.onEvent?(event) }
-                guard !self.closed, self.contentVisible else { return }
+                guard !self.closed, self.contentVisible else {
+                    self.setFrameRateActive(false)
+                    return
+                }
                 if self.pending { self.requestFrame() }
                 else if let delay = frame.nextFrameMs {
                     if delay == 0 { self.requestFrame() }
                     else {
+                        self.setFrameRateActive(false)
                         let work = DispatchWorkItem { [weak self] in self?.requestFrame() }
                         self.timer = work
                         DispatchQueue.main.asyncAfter(deadline: .now() + Double(delay) / 1000, execute: work)
                     }
+                } else {
+                    self.setFrameRateActive(false)
                 }
             } catch {
                 guard let self, !self.closed else { return }
                 self.inFlight = false
+                self.setFrameRateActive(false)
                 self.onError?(error.localizedDescription)
             }
         }
