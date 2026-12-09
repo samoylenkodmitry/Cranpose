@@ -72,6 +72,7 @@ idle_incremental_minutes=60
 include_locked=0
 include_self=0
 include_main=0
+skip_dirty=0
 idle_only=0
 max_idle_minutes=""
 idle_checkouts=""
@@ -117,6 +118,8 @@ usage: target_gc.sh [options]
                       cost only a rebuild, but the primary checkout is the
                       durable workspace someone returns to.
   --include-self      Also consider the worktree this script runs from.
+  --skip-dirty        Leave alone the build output of a checkout that holds
+                      uncommitted work: someone is in the middle of it.
   -h, --help          This text.
 USAGE
 }
@@ -127,6 +130,7 @@ while [ $# -gt 0 ]; do
         --include-locked) include_locked=1 ;;
         --include-main) include_main=1 ;;
         --include-self) include_self=1 ;;
+        --skip-dirty) skip_dirty=1 ;;
         --min-free-gb) min_free_gb="${2:?--min-free-gb needs a value}"; shift ;;
         --busy-minutes) busy_minutes="${2:?--busy-minutes needs a value}"; shift ;;
         --min-size-mb) min_size_mb="${2:?--min-size-mb needs a value}"; shift ;;
@@ -269,6 +273,14 @@ idle_rule_applies() {
     case "/$target/" in */_work/*) return 1 ;; esac
     own="$(git -C "$(dirname "$target")" rev-parse --show-toplevel 2>/dev/null)" || return 1
     [ "$(cd "$own" 2>/dev/null && pwd -P)" = "$(cd "$wt" 2>/dev/null && pwd -P)" ]
+}
+
+# Whether checkout WT holds changes or untracked files git does not ignore, or
+# git cannot tell: its build output is then nobody's to take.
+has_uncommitted_work() {
+    local status
+    status="$(git -C "$1" status --porcelain 2>/dev/null)" || return 0
+    [ -n "$status" ]
 }
 
 # Whether WT is a linked worktree git reports as locked.
@@ -507,6 +519,8 @@ emit_candidate() {
         protect="live build (written <${busy_minutes}m ago)"
     elif [ "$locked" = "1" ] && [ "$include_locked" -eq 0 ]; then
         protect="git-locked worktree"
+    elif [ "$skip_dirty" -eq 1 ] && has_uncommitted_work "$wt"; then
+        protect="uncommitted work in the checkout"
     else
         wt_real="$(cd "$wt" 2>/dev/null && pwd -P || echo "$wt")"
         if [ "$include_self" -eq 0 ] && [ "$wt_real" = "$self_root" ]; then

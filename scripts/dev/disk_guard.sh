@@ -46,6 +46,41 @@ sweep() {
         --busy-minutes "$SWEEP_BUSY_MINUTES" >&2 || true
 }
 
+# owner/name of a GitHub repository URL or slug, lower-cased:
+# git@github.com:o/n.git, https://github.com/o/n and o/n all give o/n.
+repo_slug() {
+    printf '%s\n' "$1" | sed -E 's#\.git/?$##; s#/$##; s#.*[:/]([^/:]+/[^/:]+)$#\1#' | tr '[:upper:]' '[:lower:]'
+}
+
+# The clones of this repository that agents build in on this host: git clones
+# within two levels of $HOME whose origin is this repository, outside any
+# GitHub Actions work directory.
+agent_clones() {
+    local repo dir origin
+    repo="$(repo_slug "${GITHUB_REPOSITORY:-$(git remote get-url origin 2>/dev/null || true)}")"
+    [ -n "$repo" ] || return 0
+    for dir in "$HOME"/*/ "$HOME"/*/*/; do
+        [ -d "${dir}.git" ] || continue
+        case "$dir" in */_work/*) continue ;; esac
+        origin="$(git -C "$dir" remote get-url origin 2>/dev/null)" || continue
+        [ "$(repo_slug "$origin")" = "$repo" ] && printf '%s\n' "${dir%/}"
+    done
+    return 0
+}
+
+# Sweeps the idle build output of each agent clone's linked worktrees, least
+# recently built first: never a clone itself, never a target written within
+# the busy window, never a checkout holding uncommitted work.
+sweep_agent_clones() {
+    local clone
+    while IFS= read -r clone; do
+        echo "disk guard: sweeping idle build output of the worktrees of $clone..." >&2
+        "$SCRIPT_DIR/target_gc.sh" --apply --repo "$clone" --skip-dirty \
+            --min-free-gb "$SWEEP_TARGET_GB" \
+            --busy-minutes "$SWEEP_BUSY_MINUTES" >&2 || true
+    done < <(agent_clones)
+}
+
 main() {
     local label="${1:-this build}"
     local free
@@ -57,13 +92,17 @@ main() {
 
     echo "disk guard: ${free}G free, under the ${SOFT_FLOOR_GB}G comfort floor." >&2
 
-    # Advisory only in CI. The runners are shared -- samarch-1 carries nineteen
-    # repositories' runners -- so a sweep there would delete build state this
-    # job does not own the decision for, and a hard refusal would turn a runner
-    # that has always built fine near its floor into a red build. Locally the
-    # disk belongs to one person and both actions are wanted.
+    # CI never refuses: the runners are shared -- samarch-1 carries nineteen
+    # repositories' runners -- and a refusal would turn a runner that has
+    # always built fine near its floor into a red build. It sweeps only what
+    # this repository's agents left on the host, never another repository's
+    # build output nor a runner's work directory. Locally the disk belongs to
+    # one person and both actions are wanted.
     if is_ci_env; then
-        echo "disk guard: CI, so reporting only -- not sweeping, not refusing." >&2
+        if [ "${CRANPOSE_DISK_AUTOSWEEP:-1}" = "1" ]; then
+            sweep_agent_clones
+            echo "disk guard: CI, ${free}G free before the sweep, $(free_gb "$PWD")G after; not refusing." >&2
+        fi
         return 0
     fi
 
