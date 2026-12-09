@@ -34,13 +34,22 @@ def write_fake_darwin_macho_bench(path: Path) -> Path:
     src.write_text(
         r"""#include <limits.h>
 #include <mach-o/dyld.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+static volatile sig_atomic_t g_exec_sleep = 0;
+
+static void on_sigusr1(int sig) {
+    (void)sig;
+    g_exec_sleep = 1;
+}
+
 int main(void) {
+    signal(SIGUSR1, on_sigusr1);
     char raw[PATH_MAX];
     char resolved[PATH_MAX];
     uint32_t size = sizeof(raw);
@@ -88,9 +97,13 @@ int main(void) {
         rename(tmp, ready);
     }
     const char *sleep_env = getenv("FAKE_SLEEP_SECS");
-    unsigned int secs = sleep_env != NULL ? (unsigned int)atoi(sleep_env) : 0U;
-    if (secs > 0U) {
-        sleep(secs);
+    unsigned int remaining = sleep_env != NULL ? (unsigned int)atoi(sleep_env) : 0U;
+    while (!g_exec_sleep && remaining > 0U) {
+        remaining = sleep(remaining);
+    }
+    if (g_exec_sleep) {
+        execl("/bin/sleep", "sleep", "30", (char *)NULL);
+        _exit(99);
     }
     return 0;
 }
@@ -1186,6 +1199,193 @@ raise SystemExit(gate.main())
                 shutil.rmtree(staged_dir, ignore_errors=True)
             if record_path.exists():
                 record_path.unlink()
+
+    def _launch_manual_darwin_staged_orphan(
+        self,
+        root: Path,
+        suffix: str,
+        plist_exec: str | None,
+    ) -> tuple[Path, Path, Path, Path, subprocess.Popen[bytes]]:
+        cache_root = Path(
+            subprocess.check_output(["getconf", "DARWIN_USER_CACHE_DIR"], text=True).strip()
+        )
+        records_dir = cache_root / "dev.cranpose.effect-launch.runs"
+        records_dir.mkdir(parents=True, exist_ok=True)
+        dead_proc = subprocess.Popen([sys.executable, "-c", ""])
+        dead_pid = dead_proc.pid
+        dead_proc.wait(timeout=5)
+        bundle_id = f"dev.cranpose.effect-launch.cold.{dead_pid}.{suffix}"
+        staged_dir = Path(tempfile.gettempdir()) / f"cranpose-effect-cold-{dead_pid}-{suffix}"
+        record_path = records_dir / f"{bundle_id}.json"
+        macho = write_fake_darwin_macho_bench(root / f"effect-layers-launch-{suffix}")
+        contents_dir = staged_dir / f"{bundle_id}.app" / "Contents"
+        macos_dir = contents_dir / "MacOS"
+        macos_dir.mkdir(parents=True, mode=0o700)
+        if plist_exec is not None:
+            (contents_dir / "Info.plist").write_text(
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                "<plist version=\"1.0\"><dict>"
+                f"<key>CFBundleExecutable</key><string>{plist_exec}</string>"
+                "</dict></plist>\n",
+                encoding="utf-8",
+            )
+        staged_exe = macos_dir / "effect-layers-launch"
+        shutil.copy2(macho, staged_exe)
+        ready = root / f"orphan_ready_{suffix}.json"
+        orphan = subprocess.Popen(
+            [str(staged_exe)],
+            env={**os.environ, "FAKE_READY_FILE": str(ready), "FAKE_SLEEP_SECS": "30"},
+        )
+        deadline = time.monotonic() + 10.0
+        while not ready.is_file():
+            self.assertIsNone(orphan.poll(), "staged Mach-O orphan exited early")
+            self.assertLess(time.monotonic(), deadline, "timed out waiting for orphan")
+            time.sleep(0.02)
+        record_path.write_text(
+            json.dumps(
+                {
+                    "bundle_id": bundle_id,
+                    "gate_pid": dead_pid,
+                    "staged_dir": str(staged_dir),
+                    "child_pid": orphan.pid,
+                }
+            ),
+            encoding="utf-8",
+        )
+        return cache_root, staged_dir, record_path, staged_exe, orphan
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin bundle recovery runs on macOS")
+    def test_sigkill_recovery_skips_bundle_without_info_plist(self) -> None:
+        staged_dir: Path | None = None
+        record_path: Path | None = None
+        orphan: subprocess.Popen[bytes] | None = None
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                recovery_bench = write_fake_bench(root / "effect-layers-launch-ok")
+                cache_root, staged_dir, record_path, _, orphan = (
+                    self._launch_manual_darwin_staged_orphan(root, "a0b1c2d3e4", plist_exec=None)
+                )
+                recovery = run_gate(
+                    "run-native",
+                    "--platform",
+                    "macos-metal",
+                    "--metal-cache",
+                    "cold",
+                    "--binary",
+                    str(recovery_bench),
+                    "--span-secs",
+                    "1",
+                    "--no-compare",
+                    env={**isolated_lock_env(root), "FAKE_DARWIN_CACHE_DIR": str(cache_root)},
+                )
+                self.assertEqual(recovery.returncode, 0, recovery.stdout + recovery.stderr)
+                self.assertFalse(record_path.exists(), "missing-plist record was not processed")
+                self.assertIsNone(orphan.poll(), "process in bundle lacking Info.plist was killed")
+                os.kill(orphan.pid, 0)
+        finally:
+            if orphan is not None:
+                if orphan.poll() is None:
+                    orphan.kill()
+                orphan.wait(timeout=5)
+            if staged_dir is not None and staged_dir.exists():
+                shutil.rmtree(staged_dir, ignore_errors=True)
+            if record_path is not None and record_path.exists():
+                record_path.unlink()
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin bundle recovery runs on macOS")
+    def test_sigkill_recovery_handles_identity_change_during_validation(self) -> None:
+        staged_dirs: list[Path] = []
+        records: list[Path] = []
+        procs: list[subprocess.Popen[bytes]] = []
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                recovery_bench = write_fake_bench(root / "effect-layers-launch-ok")
+                cache_root, dir_exec, rec_exec, exe_exec, proc_exec = (
+                    self._launch_manual_darwin_staged_orphan(
+                        root, "e1e2e3e4e5", plist_exec="effect-layers-launch"
+                    )
+                )
+                staged_dirs.append(dir_exec)
+                records.append(rec_exec)
+                procs.append(proc_exec)
+                _, dir_exit, rec_exit, exe_exit, proc_exit = (
+                    self._launch_manual_darwin_staged_orphan(
+                        root, "f1f2f3f4f5", plist_exec="effect-layers-launch"
+                    )
+                )
+                staged_dirs.append(dir_exit)
+                records.append(rec_exit)
+                procs.append(proc_exit)
+                driver = root / "run_with_race.py"
+                driver.write_text(
+                    "import os, pathlib, signal, sys, time\n"
+                    f"sys.path.insert(0, {str(GATE_SCRIPT.parent)!r})\n"
+                    "import effect_launch_gate as gate\n"
+                    f"exec_pid, exec_path = {proc_exec.pid}, {str(exe_exec.resolve())!r}\n"
+                    f"exit_pid, exit_path = {proc_exit.pid}, {str(exe_exit.resolve())!r}\n"
+                    "seen = set()\n"
+                    "orig = gate.darwin_audit_token_executable\n"
+                    "def wrapped(token):\n"
+                    "    path = orig(token)\n"
+                    "    if path is not None:\n"
+                    "        resolved = str(path.resolve(strict=False))\n"
+                    "        if resolved == exec_path and 'exec' not in seen:\n"
+                    "            seen.add('exec')\n"
+                    "            os.kill(exec_pid, signal.SIGUSR1)\n"
+                    "            while orig(token) is not None:\n"
+                    "                time.sleep(0.01)\n"
+                    "        elif resolved == exit_path and 'exit' not in seen:\n"
+                    "            seen.add('exit')\n"
+                    "            os.kill(exit_pid, signal.SIGKILL)\n"
+                    "            while orig(token) is not None:\n"
+                    "                time.sleep(0.01)\n"
+                    "    return path\n"
+                    "gate.darwin_audit_token_executable = wrapped\n"
+                    "rc = gate.main(sys.argv[1:])\n"
+                    "assert seen == {'exec', 'exit'}, f'expected both races, saw {seen}'\n"
+                    "sys.exit(rc)\n",
+                    encoding="utf-8",
+                )
+                recovery = subprocess.run(
+                    [
+                        sys.executable,
+                        str(driver),
+                        "run-native",
+                        "--platform",
+                        "macos-metal",
+                        "--metal-cache",
+                        "cold",
+                        "--binary",
+                        str(recovery_bench),
+                        "--span-secs",
+                        "1",
+                        "--no-compare",
+                    ],
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                    timeout=30,
+                    env={**isolated_lock_env(root), "FAKE_DARWIN_CACHE_DIR": str(cache_root)},
+                )
+                self.assertEqual(recovery.returncode, 0, recovery.stdout + recovery.stderr)
+                self.assertIsNone(proc_exec.poll(), "re-execed process sharing PID was killed")
+                os.kill(proc_exec.pid, 0)
+                proc_exit.wait(timeout=5)
+                self.assertFalse(dir_exit.exists(), "exited orphan staged dir survived recovery")
+                self.assertFalse(rec_exit.exists(), "exited orphan record survived recovery")
+        finally:
+            for proc in procs:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=5)
+            for staged_dir in staged_dirs:
+                if staged_dir.exists():
+                    shutil.rmtree(staged_dir, ignore_errors=True)
+            for record_path in records:
+                if record_path.exists():
+                    record_path.unlink()
 
     @unittest.skipUnless(sys.platform == "darwin", "Darwin driver graphics accounting runs on macOS")
     def test_darwin_driver_graphics_accounting_removes_purge_swing_and_catches_leaks(self) -> None:
