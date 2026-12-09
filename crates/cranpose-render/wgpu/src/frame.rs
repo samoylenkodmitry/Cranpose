@@ -3341,7 +3341,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let (packer, placements, substrates) = self.pack_stage(items, shelf_width);
         let limit = self.renderer.max_texture_dim().min(MAX_ATLAS_DIM);
         let atlas_sizes: Vec<(u32, u32)> = packer
-            .atlases
+            .atlases()
             .iter()
             .map(|atlas| atlas.padded_size(limit))
             .collect();
@@ -3374,7 +3374,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                     .map(|slot| (slot.x, slot.y, width, height));
             }
             *side_size = side_packer
-                .atlases
+                .atlases()
                 .first()
                 .map_or((0, 0), |atlas| atlas.padded_size(limit));
         }

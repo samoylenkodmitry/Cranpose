@@ -651,7 +651,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 dest_atlas,
                 storage,
             };
-            for (s_atlas_idx, s_atlas) in scratch_packer.atlases.iter().enumerate() {
+            for (s_atlas_idx, s_atlas) in scratch_packer.atlases().iter().enumerate() {
                 self.encode_pure_blur_scratch_atlas(
                     &ctx,
                     &members,
@@ -677,7 +677,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let limit = self.renderer.surface_atlases.limit();
         let sizes: Vec<(u32, u32)> = indices.iter().map(|&i| group[i].scratch_size).collect();
         let (packer, slots) = pack_sizes(&sizes, limit, square_width(&sizes, limit));
-        for (atlas_idx, atlas_spec) in packer.atlases.iter().enumerate() {
+        for (atlas_idx, atlas_spec) in packer.atlases().iter().enumerate() {
             let (sw, sh) = atlas_spec.padded_size(limit);
             let scratch = self.acquire_transient("Foreground Chain Blur Scratch", sw, sh);
             let result = self.acquire_transient("Foreground Chain Blur Result", sw, sh);
@@ -861,7 +861,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         storage: EffectAtlasStorage,
     ) -> Vec<Rc<OffscreenTarget>> {
         packer
-            .atlases
+            .atlases()
             .iter()
             .map(|atlas| {
                 let renderer = &mut *self.renderer;

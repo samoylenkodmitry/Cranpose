@@ -240,7 +240,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         // surfaces did. A pooled size that serves later frames' atlases
         // held a kept one at up to four times the area its members need.
         let atlases: Vec<Rc<OffscreenTarget>> = packer
-            .atlases
+            .atlases()
             .iter()
             .map(|atlas| {
                 let renderer = &mut *self.renderer;

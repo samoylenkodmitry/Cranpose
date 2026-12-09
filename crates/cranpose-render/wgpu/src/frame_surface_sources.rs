@@ -363,7 +363,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .surface_atlases
             .shelf_width(&scratch.sizes, limit);
         pack_sizes_into(&scratch.sizes, limit, shelf, &mut scratch.pack);
-        for (atlas_idx, spec) in scratch.pack.packer.atlases.iter().enumerate() {
+        for (atlas_idx, spec) in scratch.pack.packer.atlases().iter().enumerate() {
             scratch.members.clear();
             scratch.members.extend(
                 scratch

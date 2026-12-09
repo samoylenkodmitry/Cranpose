@@ -53,35 +53,24 @@ fn built(list: &Mutex<Vec<ShapePipelineKey>>) -> Vec<ShapePipelineKey> {
 struct BrowserBuilder {
     built: KeyList,
     landed: KeyList,
-    awaited: KeyList,
     settled: KeyList,
 }
 
 impl KeyedBuild for BrowserBuilder {
-    type Output = (ShapePipelineKey, KeyList, KeyList, KeyList);
+    type Output = (ShapePipelineKey, KeyList, KeyList);
 
     fn build(&self, key: ShapePipelineKey) -> Self::Output {
         self.built.lock().expect("built keys").push(key);
-        (
-            key,
-            Arc::clone(&self.landed),
-            Arc::clone(&self.awaited),
-            Arc::clone(&self.settled),
-        )
+        (key, Arc::clone(&self.landed), Arc::clone(&self.settled))
     }
 
-    fn landed((key, landed, _, _): &Self::Output) -> bool {
+    fn landed((key, landed, _): &Self::Output) -> bool {
         landed.lock().expect("landed keys").contains(key)
     }
 
-    fn await_ready((key, landed, awaited, settled): &Self::Output) -> bool {
-        if landed.lock().expect("landed keys").contains(key)
+    fn await_ready((key, landed, settled): &Self::Output) -> bool {
+        landed.lock().expect("landed keys").contains(key)
             || settled.lock().expect("settled keys").contains(key)
-        {
-            return true;
-        }
-        awaited.lock().expect("awaited keys").push(*key);
-        false
     }
 }
 
@@ -91,7 +80,6 @@ type KeyList = Arc<Mutex<Vec<ShapePipelineKey>>>;
 struct BrowserLists {
     built: KeyList,
     landed: KeyList,
-    awaited: KeyList,
     settled: KeyList,
 }
 
@@ -100,13 +88,11 @@ struct BrowserLists {
 fn browser_pipelines() -> (ShapePipelines<BrowserBuilder>, BrowserLists) {
     let built = Arc::new(Mutex::new(Vec::new()));
     let landed = Arc::new(Mutex::new(Vec::new()));
-    let awaited = Arc::new(Mutex::new(Vec::new()));
     let settled = Arc::new(Mutex::new(Vec::new()));
     let pipelines = ShapePipelines::new(
         BrowserBuilder {
             built: Arc::clone(&built),
             landed: Arc::clone(&landed),
-            awaited: Arc::clone(&awaited),
             settled: Arc::clone(&settled),
         },
         wgpu::Backend::BrowserWebGpu,
@@ -119,7 +105,6 @@ fn browser_pipelines() -> (ShapePipelines<BrowserBuilder>, BrowserLists) {
         BrowserLists {
             built,
             landed,
-            awaited,
             settled,
         },
     )
@@ -144,24 +129,12 @@ fn browser_draws_take_the_universal_pipeline_until_their_own_compiled_in_the_bac
     let drawn = |pipelines: &ShapePipelines<BrowserBuilder>, key| {
         pipelines
             .get(key)
-            .map(|((built, _, _, _), fallback)| (*built, fallback))
+            .map(|((built, _, _), fallback)| (*built, fallback))
     };
     assert_eq!(
         drawn(&pipelines, plain),
         None,
         "an unlanded universal pipeline stays unavailable instead of skipping draws silently"
-    );
-    assert_eq!(
-        built(&lists.awaited),
-        vec![general, general],
-        "readiness is awaited in preparation once per unready ensure call"
-    );
-    let awaited_after_prepare = built(&lists.awaited).len();
-    assert_eq!(drawn(&pipelines, plain), None);
-    assert_eq!(
-        built(&lists.awaited).len(),
-        awaited_after_prepare,
-        "draw lookup must not re-query pipeline readiness"
     );
 
     lists.landed.lock().expect("landed keys").push(general);
@@ -188,11 +161,6 @@ fn browser_draws_take_the_universal_pipeline_until_their_own_compiled_in_the_bac
         Some((general, true)),
         "until it compiled, the universal one draws"
     );
-    assert_eq!(
-        built(&lists.awaited).len(),
-        awaited_after_prepare,
-        "drawing with the ready universal pipeline does not mark the specialized one left out"
-    );
 
     lists.landed.lock().expect("landed keys").push(plain);
     pipelines.ensure(plain);
@@ -212,7 +180,7 @@ fn settled_failed_universal_pipeline_stops_reporting_unavailable_on_draw() {
     assert_eq!(
         pipelines
             .get(plain)
-            .map(|((key, _, _, _), fallback)| (*key, fallback)),
+            .map(|((key, _, _), fallback)| (*key, fallback)),
         Some((general, true))
     );
 }

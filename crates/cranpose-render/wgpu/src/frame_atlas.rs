@@ -359,7 +359,8 @@ pub(super) fn padded_dimension(value: u32, limit: u32) -> u32 {
 pub(super) struct AtlasPacker {
     limit: u32,
     shelf_width: u32,
-    pub(super) atlases: Vec<Atlas>,
+    atlases: Vec<Atlas>,
+    active_atlases: usize,
 }
 
 impl AtlasPacker {
@@ -368,13 +369,18 @@ impl AtlasPacker {
             limit,
             shelf_width: limit,
             atlases: Vec::new(),
+            active_atlases: 0,
         }
+    }
+
+    pub(super) fn atlases(&self) -> &[Atlas] {
+        &self.atlases[..self.active_atlases]
     }
 
     pub(super) fn reset(&mut self, limit: u32, shelf_width: u32) {
         self.limit = limit;
         self.shelf_width = shelf_width.clamp(1, limit);
-        self.atlases.clear();
+        self.active_atlases = 0;
     }
 
     /// A packer whose shelves end at `width`, or at the limit when that is
@@ -390,7 +396,7 @@ impl AtlasPacker {
         if width > self.limit || height > self.limit {
             return None;
         }
-        for (atlas_index, atlas) in self.atlases.iter_mut().enumerate() {
+        for (atlas_index, atlas) in self.atlases[..self.active_atlases].iter_mut().enumerate() {
             for shelf in &mut atlas.shelves {
                 if shelf.height >= height && shelf.x + width <= self.shelf_width.max(width) {
                     let placement = AtlasPlacement {
@@ -419,17 +425,27 @@ impl AtlasPacker {
                 return Some(placement);
             }
         }
-        self.atlases.push(Atlas {
-            width,
+        let shelf = Shelf {
+            y: 0,
             height,
-            shelves: vec![Shelf {
-                y: 0,
+            x: width,
+        };
+        let atlas_index = self.active_atlases;
+        if let Some(atlas) = self.atlases.get_mut(atlas_index) {
+            atlas.width = width;
+            atlas.height = height;
+            atlas.shelves.clear();
+            atlas.shelves.push(shelf);
+        } else {
+            self.atlases.push(Atlas {
+                width,
                 height,
-                x: width,
-            }],
-        });
+                shelves: vec![shelf],
+            });
+        }
+        self.active_atlases += 1;
         Some(AtlasPlacement {
-            atlas: self.atlases.len() - 1,
+            atlas: atlas_index,
             x: 0,
             y: 0,
         })
