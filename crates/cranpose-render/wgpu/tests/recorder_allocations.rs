@@ -119,7 +119,9 @@ fn frame(shell: &mut AppShell<WgpuRenderer>, page: &Page, shown: Shown) {
 
 // The allocations of `COUNTED` frames of the gradient shadows after their
 // first, which a frame of the burst comes before when `burst`; `None`
-// without a renderer.
+// without a renderer. Both runs count the same frames of the gradients,
+// from their second on: the second frame makes the surfaces that the frames
+// after it draw over in turn, in both runs.
 fn counted_allocations(burst: bool) -> Option<usize> {
     let (_lock, renderer) = match support::headless_renderer_parts() {
         Ok(parts) => parts,
@@ -150,10 +152,12 @@ fn counted_allocations(burst: bool) -> Option<usize> {
     shell.set_viewport(WIDTH as f32, HEIGHT as f32);
     shell.set_buffer_size(WIDTH, HEIGHT);
     frame(&mut shell, &page, first);
-    frame(&mut shell, &page, gradients(1));
+    if burst {
+        frame(&mut shell, &page, gradients(0));
+    }
     support::wait_for_background_compiler_idle();
     let region = Region::new(GLOBAL);
-    for step in 2..=COUNTED + 1 {
+    for step in 1..=COUNTED {
         frame(&mut shell, &page, gradients(step));
     }
     Some(region.change().allocations)
