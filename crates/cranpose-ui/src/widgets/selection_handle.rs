@@ -16,9 +16,9 @@ use std::{cell::Cell, rc::Rc};
 
 use cranpose_core::remember;
 use cranpose_foundation::{PointerEvent, PointerEventKind, PointerUptime};
-use cranpose_ui_graphics::{
-    Brush, Color, DrawScope, Point, ProjectiveTransform, Size, VectorPath,
-};
+#[cfg(test)]
+use cranpose_ui_graphics::Rect;
+use cranpose_ui_graphics::{Brush, Color, DrawScope, Point, ProjectiveTransform, Size, VectorPath};
 
 use crate::{
     PointerInputScope, composable,
@@ -132,9 +132,9 @@ pub(crate) fn handle_grab_rect(
     tip: Point,
     radius: f32,
     line_height: f32,
-) -> cranpose_ui_graphics::Rect {
+) -> Rect {
     let shape = handle_shape(kind, radius, line_height);
-    cranpose_ui_graphics::Rect {
+    Rect {
         x: tip.x - shape.tip_in_box.x,
         y: tip.y - shape.tip_in_box.y,
         width: shape.box_size.width,
