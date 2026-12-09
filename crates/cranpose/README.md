@@ -101,6 +101,10 @@ DirectX through WGPU. Android and web also support GL/GLES.
 | Web | `web`, `renderer-wgpu` | Wasm entry point and browser canvas |
 | watchOS, experimental | `watchos` | SwiftUI host and SpriteKit renderer |
 
+Standalone `desktop-menus` and `global-shortcuts` enable `desktop-x11` on Linux.
+Apps running in a pure Wayland session without XWayland also turn on
+`desktop-wayland`.
+
 The [platform guide](https://docs.rs/cranpose/latest/cranpose/_docs/platforms/index.html)
 links the target-specific setup. The
 [Android plugin guide](https://github.com/samoylenkodmitry/Cranpose/blob/main/crates/cranpose/android/README.md)

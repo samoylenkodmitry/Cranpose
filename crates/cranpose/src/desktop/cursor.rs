@@ -57,7 +57,7 @@ enum Reuse {
 // own copy at the next change, so a cached copy handed over again names a freed
 // cursor and the window keeps the one it had. The X server keeps a cursor a
 // window shows until the window stops showing it.
-#[cfg(all(target_os = "linux", feature = "desktop-x11"))]
+#[cfg(target_os = "linux")]
 fn reuse_under(window: &dyn Window) -> Reuse {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -70,7 +70,7 @@ fn reuse_under(window: &dyn Window) -> Reuse {
     if x11 { Reuse::Never } else { Reuse::Cached }
 }
 
-#[cfg(not(all(target_os = "linux", feature = "desktop-x11")))]
+#[cfg(not(target_os = "linux"))]
 fn reuse_under(_window: &dyn Window) -> Reuse {
     Reuse::Cached
 }
@@ -321,6 +321,6 @@ impl DesktopCursors {
 #[path = "tests/cursor_tests.rs"]
 mod tests;
 
-#[cfg(all(test, target_os = "linux", feature = "desktop-x11"))]
+#[cfg(all(test, target_os = "linux"))]
 #[path = "tests/x11_cursor_tests.rs"]
 mod x11_tests;

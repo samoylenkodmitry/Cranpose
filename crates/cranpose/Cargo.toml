@@ -82,6 +82,8 @@ desktop-wayland = [
 ]
 # Internal: the winit desktop shell shared by the per-backend features. Use
 # desktop / desktop-x11 / desktop-wayland instead of enabling this directly.
+# Includes only X11 on Linux through cranpose-platform-desktop-winit. Turn on
+# desktop-wayland for a pure Wayland session without XWayland.
 # Enables the desktop service backends (URI opener, file picker, system
 # theme) so apps get working services without re-listing cranpose-services
 # features themselves.
@@ -100,7 +102,6 @@ desktop-shell = [
     "dep:zbus",
     "cranpose-platform-desktop-winit",
     "dep:winit",
-    "winit/x11",
     "dep:accesskit",
     "cranpose-services/uri-native",
     "cranpose-services/file-picker-native",
@@ -326,11 +327,13 @@ preview = ["embed", "dep:inventory", "cranpose-ui/inspection"]
 # the default feature set are unaffected.
 hot-reload = ["cranpose-core/hot-reload", "cranpose-macros/hot-reload"]
 webview = ["dep:wry", "dep:gtk"]
-# A tray icon on macOS, Windows and Linux and a native menu bar on macOS
-# (`Tray`, `MenuBar`). Linux trays go over D-Bus, without GTK.
-desktop-menus = ["desktop-shell", "dep:tray-icon", "dep:muda"]
-# Key combinations that reach the app while another app has the keyboard
-# focus (`GlobalShortcut`), on macOS, Windows and X11.
+# A tray icon on macOS, Windows and Linux plus a native menu bar on macOS
+# (`Tray`, `MenuBar`). Linux trays go over D-Bus without GTK. Enables
+# `desktop-x11`; turn on `desktop-wayland` for pure Wayland without XWayland.
+desktop-menus = ["desktop-x11", "dep:tray-icon", "dep:muda"]
+# Key combinations that reach the app when another app has keyboard focus
+# (`GlobalShortcut`) on macOS, Windows and X11. Inherits `desktop-x11` from
+# `desktop-menus`; turn on `desktop-wayland` for pure Wayland without XWayland.
 global-shortcuts = ["desktop-menus", "dep:global-hotkey"]
 # Screenshots of a display (`cranpose_services::screen_capture`): through
 # ScreenCaptureKit on macOS, the X server or the desktop portal on Linux and
@@ -1047,8 +1050,8 @@ stats_alloc = "0.1.10"
 png = { version = "0.18.1", optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-# Reads the cursor the X server shows (`x11_cursor_tests`).
-x11rb = { version = "0.14.0", features = ["xfixes"] }
+# Drives pointer motion and reads the cursor the X server shows (`x11_cursor`).
+x11rb = { version = "0.14.0", features = ["xfixes", "xtest"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # Pumps the main NSRunLoop in the harness-less AVPlayer integration test.
@@ -1086,6 +1089,12 @@ harness = false
 name = "player_memory"
 path = "tests/player_memory/main.rs"
 required-features = ["video"]
+harness = false
+
+[[test]]
+name = "x11_cursor"
+path = "tests/x11_cursor.rs"
+required-features = ["desktop-shell", "renderer-wgpu"]
 harness = false
 
 [[bench]]

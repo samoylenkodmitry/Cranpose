@@ -1652,6 +1652,9 @@ vulkan-sync:
 # image when a window drops its copy, against a disposable X server.
 x11-cursor:
     xvfb-run -a cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,embedded-default-font --lib x11_tests -- --include-ignored
+    xvfb-run -a cargo test --profile ci -p cranpose --no-default-features --features desktop-menus,renderer-wgpu --test x11_cursor -- --include-ignored
+    xvfb-run -a cargo test --profile ci -p cranpose --no-default-features --features desktop-shell,renderer-wgpu --test x11_cursor -- --include-ignored
+    env -u WAYLAND_DISPLAY xvfb-run -a cargo test --profile ci -p cranpose --no-default-features --features desktop-wayland,renderer-wgpu --test x11_cursor -- --include-ignored
 
 # Render the liquid-glass cheatsheet montages.
 cheatsheets:

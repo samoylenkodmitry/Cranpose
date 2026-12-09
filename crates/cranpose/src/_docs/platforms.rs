@@ -18,8 +18,10 @@
 //! and omit extra X11 helpers (winit keeps its target-gated X11 backend as the
 //! Unix base). When both `desktop-x11` and `desktop-wayland` are present,
 //! a reachable X display takes precedence; `env -u DISPLAY` selects Wayland
-//! for a single launch. Native window position and drag behavior depend on the
-//! display protocol.
+//! for a single launch. Standalone `desktop-menus` and `global-shortcuts` turn
+//! on `desktop-x11`. Neither they nor internal `desktop-shell` can start in a
+//! pure Wayland session without XWayland; add `desktop-wayland` there. Native
+//! window position and drag behavior depend on the display protocol.
 //!
 //! A Windows app can select the GUI subsystem in `main.rs`:
 //!
