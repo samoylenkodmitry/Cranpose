@@ -11,8 +11,8 @@
 //! and builds the tree again; the parts that never change are memoized, so
 //! Xilem skips them. The list builds the rows from the first one on screen
 //! down to the window's bottom, and each row reports its height once Masonry
-//! has laid it out. Xilem has no wrapping row, no box that clips, scrolls
-//! or turns about its centre, and no canvas: `widgets` adds them.
+//! has laid it out. Xilem has no wrapping row and no box that clips,
+//! scrolls or turns about its centre: `widgets` adds them.
 
 mod chat;
 mod patchwork;
@@ -21,14 +21,16 @@ mod widgets;
 
 use std::collections::HashMap;
 
+use masonry_winit::app::WgpuLimits;
 use perf_data::*;
 use widgets::{Hold, Picture, drawing, flow, frame_clock, hold, ignore_height};
 use xilem::{
-    AnyWidgetView, Blob, Color, EventLoop, FontWeight, Vec2, WidgetView, WindowOptions, Xilem,
+    AnyWidgetView, Blob, Color, EventLoop, FontWeight, WidgetView, WindowOptions, Xilem,
     core::{memoize, one_of::Either},
-    masonry::properties::{
-        LineBreaking,
-        types::{Length, UnitPoint},
+    masonry::{
+        kurbo::Vec2,
+        layout::{Dim, Length, UnitPoint},
+        properties::{BoxShadow, LineBreaking},
     },
     style::{Padding, Style as _},
     view::{
@@ -95,9 +97,9 @@ fn top_bar<State: 'static>(title: &'static str) -> impl WidgetView<State> + use<
         Hold::Align(UnitPoint::LEFT),
         ignore_height,
     ))
-    .expand_width()
+    .width(Dim::Stretch)
     .height(px(56.0))
-    .padding(Padding::horizontal(16.0))
+    .padding(Padding::horizontal(px(16.0)))
     .background_color(TOP_BAR)
 }
 
@@ -181,8 +183,8 @@ fn app_logic(app: &mut App) -> impl WidgetView<App> + use<> {
         )
         .flex(1.0),
     ))
-    .gap(px(0.0))
-    .cross_axis_alignment(CrossAxisAlignment::Fill);
+    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+    .gap(px(0.0));
     flex_col((
         frame_clock(App::advance),
         top_bar("Gauntlet"),
@@ -190,8 +192,8 @@ fn app_logic(app: &mut App) -> impl WidgetView<App> + use<> {
             .width(px((width as f32 * width_fraction(app.frame)).round()))
             .flex(1.0),
     ))
-    .gap(px(0.0))
     .cross_axis_alignment(CrossAxisAlignment::Start)
+    .gap(px(0.0))
     .background_color(BACKGROUND)
 }
 
@@ -204,8 +206,8 @@ fn ticker_panel(frame: u32) -> impl WidgetView<App> + use<> {
         .map(|(index, ticker)| ticker_tile(index, ticker, frame))
         .collect::<Vec<_>>();
     sized_box(flow(tiles, f64::from(4.0 * s)))
-        .expand_width()
-        .padding(f64::from(6.0 * s))
+        .width(Dim::Stretch)
+        .padding(px(6.0 * s))
         .background_color(PANEL)
 }
 
@@ -233,16 +235,16 @@ fn ticker_tile(index: usize, ticker: &Ticker, frame: u32) -> impl WidgetView<App
                 fill: palette(index),
             }),
         ))
-        .gap(px(4.0 * s))
-        .cross_axis_alignment(CrossAxisAlignment::Center),
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .gap(px(4.0 * s)),
     )
     .padding(Padding {
-        top: f64::from(3.0 * s),
-        bottom: f64::from(3.0 * s),
-        left: f64::from(6.0 * s),
-        right: f64::from(6.0 * s),
+        top: px(3.0 * s),
+        bottom: px(3.0 * s),
+        left: px(6.0 * s),
+        right: px(6.0 * s),
     })
-    .corner_radius(f64::from(6.0 * s))
+    .corner_radius(px(6.0 * s))
     .background_color(Color::WHITE)
 }
 
@@ -267,8 +269,8 @@ fn list(app: &App) -> impl WidgetView<App> + use<> {
                             .map(|card| card_view(card, app.frame).flex(1.0))
                             .collect::<Vec<_>>(),
                     )
-                    .gap(px(gap))
-                    .cross_axis_alignment(CrossAxisAlignment::Start),
+                    .cross_axis_alignment(CrossAxisAlignment::Start)
+                    .gap(px(gap)),
                 ),
                 GauntletRow::Cluster(cluster) => Either::B(memoize(
                     (cluster, tier.depth, s.to_bits()),
@@ -283,10 +285,10 @@ fn list(app: &App) -> impl WidgetView<App> + use<> {
     hold(
         sized_box(
             flex_col(rows)
-                .gap(px(gap))
-                .cross_axis_alignment(CrossAxisAlignment::Fill),
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .gap(px(gap)),
         )
-        .padding(Padding::horizontal(f64::from(gap))),
+        .padding(Padding::horizontal(px(gap))),
         Hold::Viewport {
             shift: f64::from(app.anchor.top - offset),
         },
@@ -314,25 +316,16 @@ fn card_view(card: usize, frame: u32) -> impl WidgetView<App> + use<> {
                 card_footer(card, f32::from_bits(s))
             }),
         ))
-        .gap(px(6.0 * s))
-        .cross_axis_alignment(CrossAxisAlignment::Fill),
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .gap(px(6.0 * s)),
     )
-    .expand_width()
-    .padding(f64::from(10.0 * s))
-    .corner_radius(f64::from(12.0 * s))
-    .border(HAIRLINE, 1.0)
-    .background_color(Color::WHITE);
-    // Only Masonry's buttons and text inputs cast shadows: the card's box
-    // holder paints its own.
-    let body = hold(
-        body,
-        Hold::Shadow {
-            radius: f64::from(12.0 * s),
-            offset_y: f64::from(s),
-            blur: f64::from(3.0 * s),
-            color: Color::BLACK.with_alpha(0.24),
-        },
-        ignore_height,
+    .width(Dim::Stretch)
+    .padding(px(10.0 * s))
+    .corner_radius(px(12.0 * s))
+    .border(HAIRLINE, Length::px(1.0))
+    .background_color(Color::WHITE)
+    .box_shadow(
+        BoxShadow::new(Color::BLACK.with_alpha(0.24), (0.0, f64::from(s))).blur(px(3.0 * s)),
     );
     let badge = card.is_multiple_of(5).then(|| {
         // A translucent tag tilting with the frame: turned, never laid out
@@ -340,12 +333,12 @@ fn card_view(card: usize, frame: u32) -> impl WidgetView<App> + use<> {
         sized_box(hold(
             sized_box(text("HOT", 9.0 * s, Color::WHITE.with_alpha(0.9), true))
                 .padding(Padding {
-                    top: f64::from(2.0 * s),
-                    bottom: f64::from(2.0 * s),
-                    left: f64::from(6.0 * s),
-                    right: f64::from(6.0 * s),
+                    top: px(2.0 * s),
+                    bottom: px(2.0 * s),
+                    left: px(6.0 * s),
+                    right: px(6.0 * s),
                 })
-                .corner_radius(f64::from(8.0 * s))
+                .corner_radius(px(8.0 * s))
                 .background_color(palette(0).with_alpha(0.9)),
             Hold::Turn {
                 offset: Vec2::ZERO,
@@ -353,7 +346,7 @@ fn card_view(card: usize, frame: u32) -> impl WidgetView<App> + use<> {
             },
             ignore_height,
         ))
-        .padding(f64::from(6.0 * s))
+        .padding(px(6.0 * s))
         .alignment(UnitPoint::TOP_RIGHT)
     });
     zstack((body, badge)).alignment(UnitPoint::TOP_LEFT)
@@ -388,12 +381,12 @@ fn card_header(card: usize, s: f32) -> impl WidgetView<App> + use<> {
                 false,
             ))
             .padding(Padding {
-                top: f64::from(3.0 * s),
-                bottom: f64::from(3.0 * s),
-                left: f64::from(8.0 * s),
-                right: f64::from(8.0 * s),
+                top: px(3.0 * s),
+                bottom: px(3.0 * s),
+                left: px(8.0 * s),
+                right: px(8.0 * s),
             })
-            .corner_radius(f64::from(10.0 * s))
+            .corner_radius(px(10.0 * s))
             .background_color(rgb(CHIP_BACKGROUND_RGB[*color]))
         })
         .collect::<Vec<_>>();
@@ -407,17 +400,17 @@ fn card_header(card: usize, s: f32) -> impl WidgetView<App> + use<> {
                 paragraph(post.title.clone(), 13.0 * s, INK, true, 2),
                 subtitle,
             ))
-            .gap(px(0.0))
             .cross_axis_alignment(CrossAxisAlignment::Start)
+            .gap(px(0.0))
             .flex(1.0),
         ))
-        .gap(px(8.0 * s))
-        .cross_axis_alignment(CrossAxisAlignment::Center),
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .gap(px(8.0 * s)),
         paragraph(post.body.clone(), 12.0 * s, BODY, false, 4),
         flow(chips, f64::from(4.0 * s)),
     ))
+    .cross_axis_alignment(CrossAxisAlignment::Stretch)
     .gap(px(6.0 * s))
-    .cross_axis_alignment(CrossAxisAlignment::Fill)
 }
 
 fn progress(card: usize, frame: u32) -> impl WidgetView<App> + use<> {
@@ -434,8 +427,8 @@ fn progress(card: usize, frame: u32) -> impl WidgetView<App> + use<> {
         .flex(1.0),
         text(format!("{}%", permille / 10), 10.0 * s, MUTED, false),
     ))
-    .gap(px(6.0 * s))
     .cross_axis_alignment(CrossAxisAlignment::Center)
+    .gap(px(6.0 * s))
 }
 
 /// Three counters split by dividers as tall as the tallest counter.
@@ -446,8 +439,8 @@ fn card_footer(card: usize, s: f32) -> impl WidgetView<App> + use<> {
             text(post.stats[index].clone(), 12.0 * s, INK, true),
             text(FOOTER_LABELS[index], 9.0 * s, MUTED, false),
         ))
-        .gap(px(0.0))
         .cross_axis_alignment(CrossAxisAlignment::Center)
+        .gap(px(0.0))
         .flex(1.0)
     };
     let divider = || {
@@ -456,8 +449,8 @@ fn card_footer(card: usize, s: f32) -> impl WidgetView<App> + use<> {
             .background_color(HAIRLINE)
     };
     flex_row((counter(0), divider(), counter(1), divider(), counter(2)))
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
         .gap(px(0.0))
-        .cross_axis_alignment(CrossAxisAlignment::Fill)
 }
 
 /// Levels nested inside one another, each a row of three labels above the
@@ -475,8 +468,8 @@ fn level(cluster: usize, remaining: usize, s: f32) -> Box<AnyWidgetView<App>> {
                 Color::WHITE,
                 false,
             ))
-            .expand_width()
-            .corner_radius(f64::from(2.0 * s))
+            .width(Dim::Stretch)
+            .corner_radius(px(2.0 * s))
             .background_color(palette(remaining + chip + cluster))
             .flex(1.0)
         })
@@ -486,21 +479,21 @@ fn level(cluster: usize, remaining: usize, s: f32) -> Box<AnyWidgetView<App>> {
         sized_box(
             flex_col((
                 flex_row(chips)
-                    .gap(px(2.0 * s))
-                    .cross_axis_alignment(CrossAxisAlignment::Start),
+                    .cross_axis_alignment(CrossAxisAlignment::Start)
+                    .gap(px(2.0 * s)),
                 inner,
             ))
-            .gap(px(s))
-            .cross_axis_alignment(CrossAxisAlignment::Start),
+            .cross_axis_alignment(CrossAxisAlignment::Start)
+            .gap(px(s)),
         )
-        .expand_width()
+        .width(Dim::Stretch)
         .padding(Padding {
-            top: f64::from(s),
-            bottom: f64::from(s),
-            left: f64::from(3.0 * s),
-            right: f64::from(s),
+            top: px(s),
+            bottom: px(s),
+            left: px(3.0 * s),
+            right: px(s),
         })
-        .corner_radius(f64::from(4.0 * s))
+        .corner_radius(px(4.0 * s))
         .background_color(rgb(LEVEL_BACKGROUND_RGB[remaining % 2])),
     )
 }
@@ -521,12 +514,12 @@ fn stacked_layer(layer: usize, frame: u32) -> impl WidgetView<App> + use<> {
                             text(format!("Nested in layer {}", layer + 1), 11.0, INK, true),
                             text("Tilts against its panel", 11.0, BODY, false),
                         ))
-                        .gap(px(2.0))
-                        .cross_axis_alignment(CrossAxisAlignment::Start),
+                        .cross_axis_alignment(CrossAxisAlignment::Start)
+                        .gap(px(2.0)),
                     )
-                    .expand_width()
-                    .padding(8.0)
-                    .corner_radius(8.0)
+                    .width(Dim::Stretch)
+                    .padding(px(8.0))
+                    .corner_radius(px(8.0))
                     .background_color(NESTED_BACKGROUND),
                     Hold::Turn {
                         offset: Vec2::ZERO,
@@ -535,12 +528,12 @@ fn stacked_layer(layer: usize, frame: u32) -> impl WidgetView<App> + use<> {
                     ignore_height,
                 ),
             ))
-            .gap(px(8.0))
-            .cross_axis_alignment(CrossAxisAlignment::Fill),
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .gap(px(8.0)),
         )
         .width(px(220.0))
-        .padding(10.0)
-        .corner_radius(12.0)
+        .padding(px(10.0))
+        .corner_radius(px(12.0))
         .background_color(LAYER_BACKGROUND),
         Hold::Turn {
             offset: Vec2::new(
@@ -567,7 +560,7 @@ fn layer_cells(layer: usize, rows: usize) -> impl WidgetView<App> + use<> {
                         ))
                         .width(px(22.0))
                         .height(px(22.0))
-                        .corner_radius(4.0)
+                        .corner_radius(px(4.0))
                         .background_color(palette(layer_cell_color(layer, cell)))
                     })
                     .collect::<Vec<_>>(),
@@ -578,11 +571,11 @@ fn layer_cells(layer: usize, rows: usize) -> impl WidgetView<App> + use<> {
     flex_col((
         text(format!("Layer {}", layer + 1), 13.0, Color::WHITE, true),
         flex_col(lines)
-            .gap(px(3.0))
-            .cross_axis_alignment(CrossAxisAlignment::Start),
+            .cross_axis_alignment(CrossAxisAlignment::Start)
+            .gap(px(3.0)),
     ))
-    .gap(px(8.0))
     .cross_axis_alignment(CrossAxisAlignment::Start)
+    .gap(px(8.0))
 }
 
 fn main() {
@@ -614,7 +607,14 @@ fn run<State: 'static, View: WidgetView<State>>(state: State, logic: fn(&mut Sta
     let window = WindowOptions::new(perf_data::launch().window_title("Xilem"))
         .with_initial_inner_size(LogicalSize::new(f64::from(width), f64::from(height)))
         .with_resizable(false);
-    let mut xilem = Xilem::new_simple(state, logic, window);
+    // Vello's buffers for the still wall pass wgpu's default 128 MiB
+    // binding limit; the adapter's own limits hold them.
+    let mut xilem = Xilem::new_simple(state, logic, window).with_on_start(|masonry| {
+        assert!(
+            masonry.set_wgpu_limits(WgpuLimits::Adapter),
+            "the wgpu limits are set before the device exists"
+        );
+    });
     let mono =
         (perf_data::launch().scenario == Scenario::Patchwork).then_some("DejaVuSansMono.ttf");
     for file in ["Roboto-Regular.ttf", "Roboto-Bold.ttf"]
