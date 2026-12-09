@@ -17,7 +17,7 @@ use crate::{
     },
     report::{FootprintSnapshot, FramePhase, LaunchMetadata, LaunchTracker, StepOutcome},
     wgpu_shell::{
-        FirstFrameMode, frame_sample_from_stats, init_effect_shell, step_outcome_from_stats,
+        FirstFrameMode, SettleState, StepMemory, init_effect_shell, record_wgpu_step, step_outcome,
     },
 };
 
@@ -53,22 +53,20 @@ struct WebFrameContext<'a> {
     surface: &'a wgpu::Surface<'a>,
     queue: &'a wgpu::Queue,
     performance: &'a web_sys::Performance,
-    is_webgl: bool,
     launch_offset_ms: f64,
     span_ms: u64,
 }
 
 enum WebFrameStep {
     SpanEnded,
-    Recorded { settled: bool, elapsed_ms: u64 },
+    Recorded { settled: bool },
 }
 
 fn draw_web_frame(
     ctx: &WebFrameContext<'_>,
     shell: &mut AppShell<WgpuRenderer>,
     tracker: &mut LaunchTracker,
-    presented: &mut usize,
-    phase: FramePhase,
+    settle: &mut SettleState,
 ) -> Result<WebFrameStep, JsValue> {
     let now_ms = process_elapsed_ms(ctx.performance, ctx.launch_offset_ms);
     let frame_time_nanos = (now_ms * 1_000_000.0) as u64;
@@ -85,22 +83,17 @@ fn draw_web_frame(
     let view = frame
         .texture
         .create_view(&wgpu::TextureViewDescriptor::default());
-    let kept = ctx.is_webgl && *presented > 0;
-    let render_res = if ctx.is_webgl {
-        shell
-            .renderer()
-            .render_swapchain_image_for_tests(&frame.texture, &view, 0, 1, kept)
-    } else {
-        shell
-            .renderer()
-            .render_cleared_image_for_tests(&frame.texture, &view)
-    };
-    render_res.map_err(|e| JsValue::from_str(&format!("render failed: {e:?}")))?;
-    let stats = shell
+    let present = shell
         .renderer()
-        .last_frame_stats()
-        .ok_or_else(|| JsValue::from_str("missing frame stats"))?;
-    let outcome = step_outcome_from_stats(&stats);
+        .render_surface_texture(&frame, &view, frame.texture.width(), frame.texture.height())
+        .map_err(|e| JsValue::from_str(&format!("render failed: {e:?}")))?;
+    let stats = shell.renderer().last_frame_stats();
+    if present == cranpose_render_wgpu::PresentOutcome::Presented && stats.is_none() {
+        return Err(JsValue::from_str(
+            "missing frame stats after presented frame",
+        ));
+    }
+    let outcome = step_outcome(present, stats.as_ref());
     if outcome == StepOutcome::Presented {
         ctx.queue.present(frame);
     } else {
@@ -111,20 +104,35 @@ fn draw_web_frame(
     if elapsed_ms >= ctx.span_ms {
         return Ok(WebFrameStep::SpanEnded);
     }
-    if outcome == StepOutcome::Presented {
-        *presented += 1;
-    }
 
     let wasm_bytes = wasm_linear_bytes();
-    let gpu_bytes = stats
-        .retained_texture_bytes
-        .saturating_add(stats.transient_texture_bytes);
-    let sample = frame_sample_from_stats(&stats, gpu_bytes, wasm_bytes);
-    tracker.record(&sample, phase, outcome, elapsed_ms);
-    Ok(WebFrameStep::Recorded {
-        settled: stats.pipelines_settled(),
+    let gpu_bytes = stats.as_ref().map_or_else(
+        || {
+            tracker
+                .memory
+                .resting_retained_texture_bytes
+                .saturating_add(tracker.memory.resting_transient_texture_bytes)
+        },
+        |s| {
+            s.retained_texture_bytes
+                .saturating_add(s.transient_texture_bytes)
+        },
+    );
+    let _ = record_wgpu_step(
+        tracker,
+        present,
+        stats.as_ref(),
+        StepMemory {
+            gpu_allocated_bytes: gpu_bytes,
+            wasm_memory_bytes: wasm_bytes,
+        },
+        settle.phase,
         elapsed_ms,
-    })
+    );
+    let settled = settle
+        .advance(tracker, outcome, stats.as_ref(), elapsed_ms)
+        .map_err(JsValue::from_str)?;
+    Ok(WebFrameStep::Recorded { settled })
 }
 
 struct WebGpuSession {
@@ -231,7 +239,6 @@ async fn open_web_surface(
 }
 
 struct WebRunOptions {
-    is_webgl: bool,
     async_pipelines: bool,
     rest_count: usize,
     span_secs: u32,
@@ -253,69 +260,47 @@ async fn run_web_span(
         surface: &session.surface,
         queue: &session.queue,
         performance: &performance,
-        is_webgl: opts.is_webgl,
         launch_offset_ms: opts.launch_offset_ms,
         span_ms,
     };
     let delivering = Rc::new(Cell::new(false));
     let landed = Rc::new(Cell::new(false));
-    let mut presented = 0usize;
-    let mut phase = FramePhase::Settling;
-    let mut settled_streak = 0usize;
+    let mut settle = SettleState::new(WEB_SETTLED_STREAK);
 
     while (process_elapsed_ms(&performance, opts.launch_offset_ms) as u64) < span_ms {
         if landed.replace(false) {
             shell.renderer().background_pipelines_landed();
         }
-        let step = draw_web_frame(&ctx, shell, tracker, &mut presented, phase)?;
-        let (settled, elapsed_ms) = match step {
+        let settled = match draw_web_frame(&ctx, shell, tracker, &mut settle)? {
             WebFrameStep::SpanEnded => break,
-            WebFrameStep::Recorded {
-                settled,
-                elapsed_ms,
-            } => (settled, elapsed_ms),
+            WebFrameStep::Recorded { settled } => settled,
         };
-        match phase {
-            FramePhase::Settling => {
-                if settled && presented > 0 {
-                    tracker.mark_settled_candidate(presented - 1, elapsed_ms);
-                    settled_streak += 1;
-                    if settled_streak >= WEB_SETTLED_STREAK {
-                        phase = FramePhase::Resting;
-                    }
-                } else {
-                    settled_streak = 0;
-                    tracker.clear_settled_candidate();
-                    if opts.async_pipelines
-                        && !delivering.get()
-                        && let Some(delivered) = session.device.deliver_background_pipelines()
-                    {
-                        delivering.set(true);
-                        let delivering_flag = Rc::clone(&delivering);
-                        let landed_flag = Rc::clone(&landed);
-                        spawn_local(async move {
-                            delivered.await;
-                            delivering_flag.set(false);
-                            landed_flag.set(true);
-                        });
-                    }
-                }
-            }
-            FramePhase::Resting => {
-                if !settled {
-                    return Err(JsValue::from_str("resting frame lost pipeline readiness"));
-                }
-            }
+        if settle.phase == FramePhase::Settling
+            && !settled
+            && opts.async_pipelines
+            && !delivering.get()
+            && let Some(delivered) = session.device.deliver_background_pipelines()
+        {
+            delivering.set(true);
+            let delivering_flag = Rc::clone(&delivering);
+            let landed_flag = Rc::clone(&landed);
+            spawn_local(async move {
+                delivered.await;
+                delivering_flag.set(false);
+                landed_flag.set(true);
+            });
         }
         next_animation_frame(window).await?;
     }
 
     let span_elapsed_ms =
         (process_elapsed_ms(&performance, opts.launch_offset_ms) as u64).max(span_ms);
-    if phase != FramePhase::Resting {
+    if settle.phase != FramePhase::Resting {
         return Err(JsValue::from_str(&format!(
-            "web effect launch did not settle within {}s (presented={presented}, settled_streak={settled_streak}): {:?}",
+            "web effect launch did not settle within {}s (presented={}, settled_streak={}): {:?}",
             opts.span_secs,
+            tracker.total_frames,
+            settle.streak,
             shell.renderer().last_frame_stats()
         )));
     }
@@ -395,7 +380,6 @@ pub async fn run_effect_launch(
         &mut shell,
         &mut tracker,
         WebRunOptions {
-            is_webgl,
             async_pipelines,
             rest_count,
             span_secs,
