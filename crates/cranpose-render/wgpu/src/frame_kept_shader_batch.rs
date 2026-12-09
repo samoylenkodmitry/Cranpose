@@ -64,7 +64,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     // fresh `Offscreen` fills into shared atlas passes.
     pub(super) fn resolve_shader_only_level(
         &mut self,
-        nodes: &[FgNode<'_>],
+        (root, nodes): (crate::scenes::SceneView<'_>, &[FgNode]),
         level_ids: &[usize],
         resolved: &mut [Option<Resolved>],
         node_composites: &mut [Option<ResolvedComposite>],
@@ -74,7 +74,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         for &id in level_ids {
             self.classify_shader_only_node(
                 id,
-                &nodes[id],
+                (root, &nodes[id]),
                 resolved,
                 &mut node_composites[id],
                 &mut node_pixels[id],
@@ -83,7 +83,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         }
 
         if plan.fills.len() < 2 {
-            self.finish_unbatched_nested_shaders(nodes, &plan.candidates, node_composites);
+            self.finish_unbatched_nested_shaders(root, nodes, &plan.candidates, node_composites);
             return Ok(());
         }
 
@@ -104,8 +104,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 );
             }
             node_pixels[candidate.node_id] = entry.pixels.clone();
+            let (_, child) = root.child_of(node.layer, node.child_index);
             let composite = composite_kept_shader(
-                node.child,
+                child,
                 place,
                 candidate.key,
                 Rc::clone(&entry.texture),
@@ -124,7 +125,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     fn classify_shader_only_node<'a>(
         &mut self,
         id: usize,
-        node: &FgNode<'a>,
+        (root, node): (crate::scenes::SceneView<'a>, &FgNode),
         resolved: &mut [Option<Resolved>],
         nested_slot: &mut Option<ResolvedComposite>,
         pixels_slot: &mut RetainedPixels,
@@ -133,16 +134,16 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let FgNodeKind::ShaderOnly(place) = &node.kind else {
             return;
         };
-        let Some(effect) = node.child.effect.as_ref() else {
+        let (_, child) = root.child_of(node.layer, node.child_index);
+        let Some(effect) = child.effect.as_ref() else {
             return;
         };
         let RenderEffect::Shader { shader } = effect else {
             return;
         };
-        if node.child.cache_policy != CachePolicy::Offscreen {
+        if child.cache_policy != CachePolicy::Offscreen {
             if node.parent.is_some() {
-                *nested_slot =
-                    self.resolve_transient_shader_only(node.child, effect, shader, place);
+                *nested_slot = self.resolve_transient_shader_only(child, effect, shader, place);
             }
             return;
         }
@@ -153,15 +154,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 .frame_stats
                 .record_layer_cache_hit(&key, width, height);
             *pixels_slot = cached.pixels;
-            let composite =
-                composite_kept_shader(node.child, place, key, cached.texture, cached.region);
+            let composite = composite_kept_shader(child, place, key, cached.texture, cached.region);
             record_shader_only_outcome(node, composite, resolved, nested_slot);
             return;
         }
         if !self.renderer.layer_cache.fits(width, height) {
             if node.parent.is_some() {
-                *nested_slot =
-                    self.resolve_transient_shader_only(node.child, effect, shader, place);
+                *nested_slot = self.resolve_transient_shader_only(child, effect, shader, place);
             }
             return;
         }
@@ -173,7 +172,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .disk
             .holds(stored_key, place.size, format)
         {
-            if let Some(composite) = self.kept_shader_output(node.child, effect, shader, place) {
+            if let Some(composite) = self.kept_shader_output(child, effect, shader, place) {
                 record_shader_only_outcome(node, composite, resolved, nested_slot);
             }
             return;
@@ -181,17 +180,23 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let pixels = u64::from(width) * u64::from(height);
         if !self.shader_draws_or_paces(effect, shader, place.layer_pixel_rect, place.size, pixels) {
             if node.parent.is_some() {
-                *nested_slot = self.shader_placeholder(node.child, shader, place);
+                *nested_slot = self.shader_placeholder(child, shader, place);
             }
             return;
         }
-        self.plan_fresh_kept_shader(id, node, (effect, shader, place, key), nested_slot, plan);
+        self.plan_fresh_kept_shader(
+            id,
+            (node, child),
+            (effect, shader, place, key),
+            nested_slot,
+            plan,
+        );
     }
 
     fn plan_fresh_kept_shader<'a>(
         &mut self,
         id: usize,
-        node: &FgNode<'a>,
+        (node, child): (&FgNode, &ChildLayer),
         (effect, shader, place, key): (
             &RenderEffect,
             &'a Arc<RuntimeShader>,
@@ -219,7 +224,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .can_admit(unique_count, plan.planned_pixels, pixels)
         {
             if node.parent.is_some()
-                && let Some(composite) = self.kept_shader_output(node.child, effect, shader, place)
+                && let Some(composite) = self.kept_shader_output(child, effect, shader, place)
             {
                 *nested_slot = composite;
             }
@@ -244,17 +249,19 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     fn finish_unbatched_nested_shaders(
         &mut self,
-        nodes: &[FgNode<'_>],
+        root: crate::scenes::SceneView<'_>,
+        nodes: &[FgNode],
         candidates: &[ShaderOnlyCandidate],
         node_composites: &mut [Option<ResolvedComposite>],
     ) {
         for candidate in candidates {
             let node = &nodes[candidate.node_id];
+            let (_, child) = root.child_of(node.layer, node.child_index);
             if node.parent.is_some()
                 && let FgNodeKind::ShaderOnly(place) = &node.kind
-                && let Some(effect) = node.child.effect.as_ref()
+                && let Some(effect) = child.effect.as_ref()
                 && let RenderEffect::Shader { shader } = effect
-                && let Some(composite) = self.kept_shader_output(node.child, effect, shader, place)
+                && let Some(composite) = self.kept_shader_output(child, effect, shader, place)
             {
                 node_composites[candidate.node_id] = composite;
             }
@@ -452,7 +459,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 }
 
 fn record_shader_only_outcome(
-    node: &FgNode<'_>,
+    node: &FgNode,
     composite: Option<ResolvedComposite>,
     resolved: &mut [Option<Resolved>],
     nested_slot: &mut Option<ResolvedComposite>,

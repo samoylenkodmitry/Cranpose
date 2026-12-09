@@ -15,7 +15,17 @@ use super::{
     PendingBackdrop, TexelRect, blur_scratch_size, capture_hasher, mean_capture_rect,
     substrate_size,
 };
-use crate::{draw_pass::ResolvedComposite, offscreen::OffscreenTarget};
+use crate::{
+    draw_pass::{
+        PassTarget, ResolvedComposite,
+        pass_segment::{CompositesSpan, OpsSpan, PassSegmentScratch, PassSegmentSpec},
+        segment_draws_anything,
+    },
+    geometry::SegmentTransform,
+    offscreen::OffscreenTarget,
+    scene::DrawOp,
+    scenes::LayerIndex,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct PlannedSubstrate {
@@ -272,4 +282,213 @@ impl StagePlanScratch {
             );
         !self.view_members.is_empty()
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct CaptureOwn {
+    pub(super) offset: [f32; 2],
+    pub(super) own_end: usize,
+    pub(super) scissor: (u32, u32, u32, u32),
+}
+
+#[derive(Default)]
+pub(super) struct CaptureScratch {
+    pub(super) fixups: Vec<OpsSpan>,
+    pub(super) own: Vec<Option<CaptureOwn>>,
+    pub(super) segments: PassSegmentScratch,
+}
+
+impl CaptureScratch {
+    pub(super) fn clear(&mut self) {
+        self.fixups.clear();
+        self.own.clear();
+        self.segments.clear();
+    }
+
+    pub(super) fn prepare(
+        &mut self,
+        pass: &super::LayerPass<'_>,
+        regions: &[CaptureRegion],
+        target: PassTarget<'_>,
+        layer_index: LayerIndex,
+    ) -> bool {
+        let mut fixes_up = false;
+        for region in regions {
+            let fixup = push_pending_draw_ops(
+                pass.layer.draw_ops(),
+                (pass.drawn_z, region.z),
+                &pass.excluded,
+                &pass.deferred,
+                &mut self.segments.ops,
+            );
+            let own = pass.window().cut(region.rect).map(|own| {
+                let offset = super::region_offset(region);
+                let own_end = pass.pending.partition_point(|c| c.z_index < region.z);
+                let scissor = (
+                    (own.x - offset[0]) as u32,
+                    (own.y - offset[1]) as u32,
+                    own.width as u32,
+                    own.height as u32,
+                );
+                let spec =
+                    own_segment_spec(layer_index, fixup, own_end, offset, scissor, pass.scale);
+                let seg = spec.resolve(
+                    pass.layer,
+                    &pass.deferred,
+                    &pass.pending,
+                    &self.segments.ops,
+                    &[],
+                );
+                fixes_up |= segment_draws_anything(target, &seg);
+                CaptureOwn {
+                    offset,
+                    own_end,
+                    scissor,
+                }
+            });
+            self.fixups.push(fixup);
+            self.own.push(own);
+        }
+        fixes_up
+    }
+
+    pub(super) fn build_segments(
+        &mut self,
+        pass: &super::LayerPass<'_>,
+        regions: &[CaptureRegion],
+        layer_index: LayerIndex,
+    ) {
+        let page_untouched = pass.page_untouched();
+        for ((region, &fixup), &own) in regions.iter().zip(&self.fixups).zip(&self.own) {
+            let base_start = self.segments.composites.len();
+            if let Some(base) = pass
+                .beneath
+                .page
+                .as_ref()
+                .and_then(|b| b.under(region.rect))
+            {
+                self.segments.composites.push(base);
+            }
+            if !page_untouched && let Some(blit) = pass.page.blit(region.rect) {
+                self.segments.composites.push(blit);
+            }
+            let base_end = self.segments.composites.len();
+            let (region_width, region_height) = region.rect.pixel_size();
+            self.segments.specs.push(PassSegmentSpec {
+                scene: None,
+                ops: OpsSpan::Empty,
+                composites: CompositesSpan::Scratch(base_start, base_end),
+                offset: super::region_offset(region),
+                scissor: Some((
+                    region.origin[0] as u32,
+                    region.origin[1] as u32,
+                    region_width,
+                    region_height,
+                )),
+                first_run_window: None,
+                transform: SegmentTransform::IDENTITY,
+                scale: pass.scale,
+            });
+            if let Some(own) = own {
+                self.segments.specs.push(own_segment_spec(
+                    layer_index,
+                    fixup,
+                    own.own_end,
+                    own.offset,
+                    own.scissor,
+                    pass.scale,
+                ));
+            }
+        }
+    }
+}
+
+fn own_segment_spec(
+    layer_index: LayerIndex,
+    ops: OpsSpan,
+    own_end: usize,
+    offset: [f32; 2],
+    scissor: (u32, u32, u32, u32),
+    scale: f32,
+) -> PassSegmentSpec {
+    PassSegmentSpec {
+        scene: Some(layer_index),
+        ops,
+        composites: CompositesSpan::Pending(0, own_end),
+        offset,
+        scissor: Some(scissor),
+        first_run_window: None,
+        transform: SegmentTransform::IDENTITY,
+        scale,
+    }
+}
+
+pub(super) fn push_z_ordered_ops(ops: &[DrawOp], scratch: &mut Vec<DrawOp>) -> OpsSpan {
+    let end = ops.partition_point(|op| op.z_index < usize::MAX);
+    let range = &ops[..end];
+    if range.is_empty() {
+        return OpsSpan::Empty;
+    }
+    if range.is_sorted_by_key(super::draw_op_z) {
+        return OpsSpan::Layer(0, end);
+    }
+    let start = scratch.len();
+    scratch.extend_from_slice(range);
+    super::ensure_sorted_by_key(&mut scratch[start..], super::draw_op_z);
+    OpsSpan::Scratch(start, scratch.len())
+}
+
+pub(super) fn push_pending_draw_ops(
+    scene_ops: &[DrawOp],
+    (drawn_z, z): (usize, usize),
+    excluded: &[(usize, usize)],
+    deferred: &[DrawOp],
+    scratch: &mut Vec<DrawOp>,
+) -> OpsSpan {
+    let (base_start, base_end) = if z <= drawn_z {
+        (0, 0)
+    } else {
+        (
+            scene_ops.partition_point(|op| op.z_index < drawn_z),
+            scene_ops.partition_point(|op| op.z_index < z),
+        )
+    };
+    let deferred_end = deferred.partition_point(|op| op.z_index < z);
+    if base_start == base_end {
+        return if deferred_end == 0 {
+            OpsSpan::Empty
+        } else {
+            OpsSpan::Deferred(0, deferred_end)
+        };
+    }
+    if excluded.is_empty() && deferred_end == 0 {
+        return OpsSpan::Layer(base_start, base_end);
+    }
+    let out_start = scratch.len();
+    if excluded.is_empty() {
+        scratch.extend_from_slice(&scene_ops[base_start..base_end]);
+    } else {
+        scratch.extend(
+            scene_ops[base_start..base_end]
+                .iter()
+                .copied()
+                .filter(|op| {
+                    !excluded
+                        .iter()
+                        .any(|(from, to)| op.z_index >= *from && op.z_index < *to)
+                }),
+        );
+    }
+    if scratch.len() == out_start {
+        return if deferred_end == 0 {
+            OpsSpan::Empty
+        } else {
+            OpsSpan::Deferred(0, deferred_end)
+        };
+    }
+    if deferred_end > 0 {
+        scratch.extend_from_slice(&deferred[..deferred_end]);
+        super::ensure_sorted_by_key(&mut scratch[out_start..], super::draw_op_z);
+    }
+    OpsSpan::Scratch(out_start, scratch.len())
 }

@@ -1,6 +1,8 @@
 use cranpose_ui_graphics::BlendMode;
 
-use super::{PassScratch, PassSegment, ResolvedComposite, tracked_pass::DrawKind};
+use super::{
+    PassScratch, PassSegment, ResolvedComposite, pass_segment::PassSegments, tracked_pass::DrawKind,
+};
 use crate::{
     effect_renderer::{PreparedCompositeDraw, PreparedProjectiveComposite, PreparedShaderDraw},
     instant_triangles::InstantDraw,
@@ -100,13 +102,10 @@ impl CompositeSlot {
     }
 
     #[inline]
-    pub(super) fn bind_group<'s>(
-        self,
-        segments: &'s [PassSegment<'s>],
-    ) -> Result<&'s wgpu::BindGroup, String> {
+    pub(super) fn bind_group(self, segments: PassSegments<'_>) -> Result<&wgpu::BindGroup, String> {
         segments
-            .get(self.segment as usize)
-            .and_then(|segment| segment.composites.get(self.composite as usize))
+            .composites_at(self.segment as usize)
+            .and_then(|composites| composites.get(self.composite as usize))
             .and_then(|composite| composite.source.cached_bind_group())
             .ok_or_else(Self::missing_bind_group)
     }
@@ -237,17 +236,25 @@ impl<'a> PassCmds<'a> {
     }
 }
 
-pub(super) fn side_by_side_groups<'s>(
-    segments: &'s [PassSegment<'s>],
-) -> impl Iterator<Item = (usize, &'s [PassSegment<'s>])> {
+pub(super) fn side_by_side_groups(
+    segments: PassSegments<'_>,
+) -> impl Iterator<Item = (usize, PassSegments<'_>)> {
     let mut base = 0;
-    segments
-        .chunk_by(super::pass_segment::joins_members)
-        .map(move |members| {
-            let start = base;
-            base += members.len();
-            (start, members)
-        })
+    let total = segments.len();
+    std::iter::from_fn(move || {
+        if base >= total {
+            return None;
+        }
+        let start = base;
+        let first_member = segments.is_member_at(start);
+        base += 1;
+        if first_member {
+            while base < total && segments.is_member_at(base) {
+                base += 1;
+            }
+        }
+        Some((start, segments.slice(start..base)))
+    })
 }
 
 #[inline]
@@ -259,7 +266,7 @@ pub(super) fn reserve_single_batch(batches: &mut Vec<Batch>, segment: &PassSegme
 }
 
 #[inline]
-pub(super) fn reserve_planned_batches(batches: &mut Vec<Batch>, segments: &[PassSegment<'_>]) {
+pub(super) fn reserve_planned_batches(batches: &mut Vec<Batch>, segments: PassSegments<'_>) {
     let planned = segments.len()
         + segments
             .iter()

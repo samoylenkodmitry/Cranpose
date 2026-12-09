@@ -40,8 +40,8 @@ mod op_bounds;
 pub(crate) use op_bounds::{op_draw_bounds, op_is_visible_in_rect};
 mod pass_target;
 pub(crate) use pass_target::PassTarget;
-mod pass_segment;
-pub(crate) use pass_segment::{FirstRun, PassSegment, SegmentLayout};
+pub(crate) mod pass_segment;
+pub(crate) use pass_segment::{FirstRun, PassSegment, PassSegments, SegmentLayout};
 mod resolved_composite;
 pub(crate) use resolved_composite::{ResolvedComposite, ResolvedCompositeKind, SourceContent};
 mod encode_pass;
@@ -145,26 +145,26 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
     fn segments(
         &mut self,
         renderer: &mut GpuRenderer,
-        segments: &'s [PassSegment<'s>],
+        segments: PassSegments<'s>,
         scratch: &mut PassScratch,
     ) -> Result<(), String> {
-        if let [only] = segments {
-            batch::reserve_single_batch(&mut self.batches, only);
-            return self.segment(renderer, only, scratch);
+        if let Some(only) = segments.single() {
+            batch::reserve_single_batch(&mut self.batches, &only);
+            return self.segment(renderer, &only, scratch);
         }
         batch::reserve_planned_batches(&mut self.batches, segments);
         match self.layout {
             SegmentLayout::Stacked => segments.iter().enumerate().try_for_each(|(i, s)| {
-                CompositeSlot::begin(scratch, i, s);
-                self.segment(renderer, s, scratch)
+                CompositeSlot::begin(scratch, i, &s);
+                self.segment(renderer, &s, scratch)
             }),
             SegmentLayout::SideBySide { .. } => {
-                batch::side_by_side_groups(segments).try_for_each(|(i, m)| match m {
-                    [s] => {
-                        CompositeSlot::begin(scratch, i, s);
-                        self.segment(renderer, s, scratch)
+                batch::side_by_side_groups(segments).try_for_each(|(i, m)| match m.single() {
+                    Some(s) => {
+                        CompositeSlot::begin(scratch, i, &s);
+                        self.segment(renderer, &s, scratch)
                     }
-                    m => self.members(renderer, m, scratch),
+                    None => self.members(renderer, m, scratch),
                 })
             }
         }
@@ -213,7 +213,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
     fn segment(
         &mut self,
         renderer: &mut GpuRenderer,
-        segment: &'s PassSegment<'s>,
+        segment: &PassSegment<'s>,
         scratch: &mut PassScratch,
     ) -> Result<(), String> {
         debug_assert!(
@@ -249,7 +249,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
     fn members(
         &mut self,
         renderer: &mut GpuRenderer,
-        members: &'s [PassSegment<'s>],
+        members: PassSegments<'s>,
         scratch: &mut PassScratch,
     ) -> Result<(), String> {
         let Some(first) = members.first() else {
@@ -257,27 +257,23 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         };
         let bound = ViewportUniformParams {
             offset: [0.0; 2],
-            ..self.viewport_of(first)
+            ..self.viewport_of(&first)
         };
         let binding = self.bind((renderer, scratch), bound, None);
         let turns = crate::render::ShapeTurns::of(SegmentTransform::IDENTITY, self.mixed_turns);
-        let ops = members
-            .iter()
-            .map(|member| member.ops.len())
-            .max()
-            .unwrap_or(0);
-        let total_runs: usize = members.iter().map(|member| member.scene.runs().len()).sum();
+        let ops = members.max_ops();
+        let total_runs: usize = (0..members.len()).map(|i| members.runs_len_at(i)).sum();
         renderer.run_store.reserve_arena_placements(total_runs);
         for op_index in 0..ops {
-            for segment in members {
+            for segment in members.iter() {
                 let Some(op) = segment.ops.get(op_index) else {
                     continue;
                 };
-                let run = SegmentRun::member(segment, self.viewport_of(segment), binding, turns);
+                let run = SegmentRun::member(&segment, self.viewport_of(&segment), binding, turns);
                 let window = (op_index == 0)
                     .then(|| segment.first_run_window.clone())
                     .flatten();
-                let viewport_rect = segment_viewport_rect(self.target, segment);
+                let viewport_rect = segment_viewport_rect(self.target, &segment);
                 let mut items = OpItems::of(
                     segment.scene,
                     op,
@@ -300,7 +296,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         &mut self,
         renderer: &mut GpuRenderer,
         items: &mut Peekable<impl Iterator<Item = Item<'s>>>,
-        run: &SegmentRun<'s, 's>,
+        run: &SegmentRun<'s, '_>,
         scratch: &mut PassScratch,
     ) -> Result<(), String> {
         while let Some(item) = items.peek() {
@@ -437,15 +433,16 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         scratch: &mut PassScratch,
     ) -> Option<u32> {
         let mut runs = std::mem::take(&mut self.held_runs);
-        for held in runs.drain(..) {
-            let mut reach = RunReach::new(held.draw, held.bounds, &held.run);
-            let (snapped, window) = FirstRun::split(held.window);
+        for mut held in runs.drain(..) {
+            let (snapped, window) = FirstRun::split(held.window.take());
+            let run = held.as_run();
+            let mut reach = RunReach::new(held.draw, held.bounds, &run);
             if let Some(color) = snapped {
-                self.append_run(renderer, (held.draw, 0..1), &mut reach, &held.run);
+                self.append_run(renderer, (held.draw, 0..1), &mut reach, &run);
                 renderer.run_store.recolor_last_arena_body(color);
             }
             if held.draw.record_count() > window.start {
-                self.append_run(renderer, (held.draw, window), &mut reach, &held.run);
+                self.append_run(renderer, (held.draw, window), &mut reach, &run);
             }
         }
         self.held_runs = runs;
@@ -607,7 +604,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         &mut self,
         renderer: &mut GpuRenderer,
         items: &mut Peekable<impl Iterator<Item = Item<'s>>>,
-        (run, scratch): (&SegmentRun<'s, 's>, &mut PassScratch),
+        (run, scratch): (&SegmentRun<'s, '_>, &mut PassScratch),
     ) {
         while let Some(Item::Run(draw, window, bounds)) =
             items.next_if(|item| matches!(item, Item::Run(..)))

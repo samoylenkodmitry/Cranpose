@@ -1,4 +1,4 @@
-use super::{FirstRun, PassSegment, ResolvedCompositeKind};
+use super::{FirstRun, PassSegment, ResolvedCompositeKind, pass_segment::PassSegments};
 use crate::scene::DrawOpKind;
 
 /// Whether passes on `backend` may lay opaque interiors down first. On GL
@@ -15,7 +15,7 @@ pub(crate) fn lays_interiors_first(backend: wgpu::Backend) -> bool {
 /// through a runtime shader, whose pipelines draw into passes without a
 /// depth buffer alone. A blit takes its place in the pass's order as glyphs
 /// and images do.
-pub(super) fn takes_depth(segments: &[PassSegment<'_>]) -> bool {
+pub(super) fn takes_depth(segments: PassSegments<'_>) -> bool {
     !cranpose_core::DIAGNOSTICS.no_interiors_first.equals("1")
         && segments.iter().all(|segment| {
             segment
@@ -23,7 +23,9 @@ pub(super) fn takes_depth(segments: &[PassSegment<'_>]) -> bool {
                 .iter()
                 .all(|composite| !matches!(composite.kind, ResolvedCompositeKind::Shader { .. }))
         })
-        && segments.iter().any(segment_has_occluders)
+        && segments
+            .iter()
+            .any(|segment| segment_has_occluders(&segment))
 }
 
 /// Whether a run `segment` draws holds an opaque fill with an interior worth

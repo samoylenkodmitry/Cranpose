@@ -19,6 +19,7 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(crate) struct SceneView<'a> {
     layers: &'a Vec<LayerNode>,
+    layer: LayerIndex,
     node: &'a LayerNode,
     bank: &'a SceneBank,
     // The depth of `bank`.
@@ -47,10 +48,27 @@ impl<'a> SceneView<'a> {
         }
         Self {
             layers,
+            layer,
             node,
             bank,
             depth: node.depth,
         }
+    }
+
+    #[inline]
+    pub(crate) fn layer(self) -> LayerIndex {
+        self.layer
+    }
+
+    #[inline]
+    pub(crate) fn resolve(self, layer: LayerIndex) -> Self {
+        Self::at(self.layers, layer, (self.bank, self.depth))
+    }
+
+    #[inline]
+    pub(crate) fn child_of(self, layer: LayerIndex, child_index: usize) -> (Self, &'a ChildLayer) {
+        let parent = self.resolve(layer);
+        (parent, &parent.children()[child_index])
     }
 
     #[inline]
