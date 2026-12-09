@@ -1,6 +1,6 @@
 use super::{
-    FrameTextureDescriptor, MIN_RETAINED_TRANSIENT_BYTES, MIN_UPLOAD_BUFFER_BYTES, UploadPlacement,
-    WgpuFrameGraph, WgpuFrameGraphExecutor, build_pass_schedule, place_upload, ring_outlives_frame,
+    FrameTextureDescriptor, MIN_UPLOAD_BUFFER_BYTES, UploadPlacement, WgpuFrameGraph,
+    WgpuFrameGraphExecutor, build_pass_schedule, place_upload, ring_outlives_frame,
 };
 use crate::{idle_pool::IDLE_FRAMES, offscreen::OffscreenTarget};
 
@@ -106,7 +106,8 @@ fn the_pool_keeps_a_frame_s_textures_past_the_floor() {
     let mut executor = WgpuFrameGraphExecutor::default();
     let side = 2048;
     let texture_bytes = u64::from(side) * u64::from(side) * 4;
-    let count = MIN_RETAINED_TRANSIENT_BYTES / texture_bytes + 2;
+    let floor = crate::gpu_memory_budget::DEFAULT_BUDGET_BYTES / 8;
+    let count = floor / texture_bytes + 2;
     let descriptors: Vec<_> = (0..count)
         .map(|index| exact(side, side - index as u32))
         .collect();
@@ -118,7 +119,7 @@ fn the_pool_keeps_a_frame_s_textures_past_the_floor() {
         executor.return_cached_transient(*descriptor, target);
     }
     executor.end_transient_frame();
-    assert!(executor.retained_texture_bytes() > MIN_RETAINED_TRANSIENT_BYTES);
+    assert!(executor.retained_texture_bytes() > floor);
     for descriptor in &descriptors {
         let (_, created) = acquire(&mut executor, &device, *descriptor);
         assert!(
@@ -134,7 +135,8 @@ fn a_texture_a_cache_returns_counts_toward_the_frame_s_working_set() {
     let mut executor = WgpuFrameGraphExecutor::default();
     let side = 2048;
     let texture_bytes = u64::from(side) * u64::from(side) * 4;
-    let frame_count = MIN_RETAINED_TRANSIENT_BYTES / texture_bytes;
+    let floor = crate::gpu_memory_budget::DEFAULT_BUDGET_BYTES / 8;
+    let frame_count = floor / texture_bytes;
     let frame: Vec<_> = (0..frame_count)
         .map(|index| exact(side, side - index as u32))
         .collect();

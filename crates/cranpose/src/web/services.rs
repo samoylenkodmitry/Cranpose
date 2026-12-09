@@ -223,6 +223,12 @@ impl DeviceInfo for WebDeviceInfo {
         }
         Some((value * 1024.0 * 1024.0 * 1024.0) as u64)
     }
+
+    fn process_memory_limit_bytes(&self) -> Option<u64> {
+        const WEB_PROCESS_LIMIT_CAP_BYTES: u64 = 1024 * 1024 * 1024;
+        self.total_memory_bytes()
+            .map(|bytes| bytes.min(WEB_PROCESS_LIMIT_CAP_BYTES))
+    }
 }
 
 struct WebNetworkMonitor;

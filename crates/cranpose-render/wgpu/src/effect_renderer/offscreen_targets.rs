@@ -44,4 +44,8 @@ impl EffectRenderer {
     pub(crate) fn clear_offscreen_pool(&mut self) {
         self.offscreen_pool.clear();
     }
+
+    pub(crate) fn offscreen_pool_mut(&mut self) -> &mut crate::offscreen::OffscreenPool {
+        &mut self.offscreen_pool
+    }
 }

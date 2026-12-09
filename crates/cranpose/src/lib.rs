@@ -786,16 +786,46 @@ pub use raw_window_handle;
 ))]
 mod host_surface_resize;
 
-#[cfg(all(
-    unix,
+macro_rules! define_process_info {
+    ($($pred:tt)+) => {
+        #[cfg($($pred)+)]
+        mod process_info;
+
+        #[cfg(feature = "renderer-wgpu")]
+        pub(crate) fn host_process_memory_limit_bytes() -> Option<u64> {
+            #[cfg($($pred)+)]
+            {
+                process_info::process_memory_limit_bytes()
+            }
+            #[cfg(not($($pred)+))]
+            {
+                None
+            }
+        }
+    };
+}
+
+define_process_info!(all(
     feature = "renderer-wgpu",
     any(
-        feature = "desktop-shell",
-        all(feature = "android", target_os = "android"),
-        all(feature = "ios", target_os = "ios")
+        all(
+            unix,
+            any(
+                feature = "desktop-shell",
+                feature = "embed",
+                all(feature = "android", target_os = "android"),
+                all(feature = "ios", target_os = "ios")
+            )
+        ),
+        all(
+            target_os = "windows",
+            any(feature = "desktop-shell", feature = "embed")
+        )
     )
-))]
-mod process_info;
+));
+
+#[cfg(feature = "renderer-wgpu")]
+mod gpu_memory_budget;
 
 #[cfg(any(
     all(feature = "desktop-shell", feature = "renderer-wgpu"),

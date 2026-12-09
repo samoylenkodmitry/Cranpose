@@ -181,7 +181,7 @@ impl DepthTargets {
         view
     }
 
-    pub(super) fn end_frame(&mut self) {
+    pub(crate) fn end_frame(&mut self) {
         self.interior.end_frame();
         self.placeholders.end_frame();
     }

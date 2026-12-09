@@ -48,6 +48,7 @@ mod gl_templates {
 mod gles_lowering;
 mod glyph_run;
 mod glyph_run_arena;
+pub(crate) mod gpu_memory_budget;
 pub(crate) mod gpu_stats;
 mod initial_present;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
@@ -115,6 +116,7 @@ use frame_packet::RenderReturns;
 pub use frame_packet::{CancelReason, PresentOutcome, PresentTimings};
 use frontend::RendererFrontend;
 pub(crate) use geometry::rect_to_quad;
+pub use gpu_memory_budget::GpuMemoryBudget;
 pub use gpu_stats::{
     BatchBreaks, FrameDamage, FrameStatsSnapshot as RenderStatsSnapshot, WindowRects,
 };
@@ -285,9 +287,9 @@ impl WgpuRenderer {
 
     fn install_gpu(&mut self, target: GpuTarget, pipeline_compilation: PipelineCompilation) {
         let init = self.next_gpu_init(target, pipeline_compilation);
-        let submit = FrameSubmit::new(&init);
-        #[allow(unused_mut, reason = "wasm32 installs the submit-settled waker")]
+        let mut submit = FrameSubmit::new(&init);
         let mut renderer = GpuRenderer::new(init);
+        renderer.set_memory_budget(self.frontend.memory_budget, &mut submit.executor);
         #[cfg(target_arch = "wasm32")]
         if let Some(waker) = &self.on_submit_settled {
             renderer
@@ -342,6 +344,7 @@ impl WgpuRenderer {
         gpu.startup_workers = gpu_target::StartupWorkers::Defer;
         let init = PresentRuntimeInit {
             gpu,
+            memory_budget: self.frontend.memory_budget,
             clock,
             observer,
         };
@@ -357,6 +360,7 @@ impl WgpuRenderer {
         gpu.startup_workers = gpu_target::StartupWorkers::Defer;
         let init = PresentRuntimeInit {
             gpu,
+            memory_budget: self.frontend.memory_budget,
             clock: None,
             observer: None,
         };

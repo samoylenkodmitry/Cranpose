@@ -83,3 +83,71 @@ fn an_unreadable_statm_line_is_unknown_rather_than_no_memory() {
         );
     }
 }
+
+#[test]
+fn process_memory_limit_tracks_reported_device_bounds() {
+    clear_platform_device_info();
+    struct Silent;
+    impl DeviceInfo for Silent {
+        fn total_memory_bytes(&self) -> Option<u64> {
+            None
+        }
+    }
+    set_platform_device_info(Rc::new(Silent));
+    assert_eq!(
+        device_info().process_memory_limit_bytes(),
+        None,
+        "unknown device memory yields no process limit"
+    );
+
+    struct Bounded;
+    impl DeviceInfo for Bounded {
+        fn total_memory_bytes(&self) -> Option<u64> {
+            Some(4 << 30)
+        }
+        fn resident_memory_bytes(&self) -> Option<u64> {
+            Some(64 << 20)
+        }
+        fn available_memory_bytes(&self) -> Option<u64> {
+            Some(113 << 20)
+        }
+    }
+    set_platform_device_info(Rc::new(Bounded));
+    assert_eq!(
+        device_info().process_memory_limit_bytes(),
+        Some(177 << 20),
+        "resident plus available bounds the process below physical RAM"
+    );
+    clear_platform_device_info();
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    assert!(
+        device_info().process_memory_limit_bytes().unwrap_or(0) > 0,
+        "default linux/android device info reports a positive process memory limit"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+#[test]
+fn cgroup_memory_limit_parser_ignores_unlimited_sentinels() {
+    assert_eq!(
+        parse_cgroup_memory_limit("max\n"),
+        None,
+        "cgroup v2 max means unlimited"
+    );
+    assert_eq!(
+        parse_cgroup_memory_limit("0\n"),
+        None,
+        "zero cgroup limit is treated as unknown"
+    );
+    assert_eq!(
+        parse_cgroup_memory_limit("9223372036854771712\n"),
+        None,
+        "cgroup v1 sentinel near i64::MAX means unlimited"
+    );
+    assert_eq!(
+        parse_cgroup_memory_limit("134217728\n"),
+        Some(134_217_728),
+        "finite cgroup byte limit parses verbatim"
+    );
+}

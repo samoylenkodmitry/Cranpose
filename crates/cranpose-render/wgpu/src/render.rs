@@ -1105,12 +1105,7 @@ impl GpuRenderer {
                 None => self.effect_renderer.release_offscreen(target),
             }
         }
-        self.effect_renderer.end_frame();
-        executor.end_transient_frame();
-        self.depth_targets.end_frame();
-        self.sampled_targets.end_frame();
-        self.scene_pass.end_frame();
-        self.surface_atlases.end_frame();
+        self.end_frame_pools(executor);
     }
 
     pub(crate) fn render(

@@ -6,7 +6,7 @@ use cranpose_ui_graphics::{
     BlendMode, ColorFilter, FxHasher, GraphicsLayer, Point, Rect, RenderEffect, RenderHash,
 };
 
-use super::{ItemRef, LayerRef};
+use super::{ItemRef, LayerRef, RecordKind};
 use crate::{
     graph::{DrawPrimitiveNode, DrawRunNode, ProjectiveTransform, TextPrimitiveNode},
     layer_composition::{layer_composite_params, local_content_layer_for},
@@ -34,6 +34,54 @@ pub(super) fn translated_target_content_hash(layer: LayerRef<'_>) -> u64 {
 
 pub(super) fn motion_source_content_hash(layer: LayerRef<'_>) -> u64 {
     finish_hash(|state| hash_content(layer, state, false, MotionHash::Included))
+}
+
+// A hash of a record's own draw items with their count and positions.
+// Child layers and leaves are skipped except inline draw groups.
+pub(crate) fn own_draws_hash(layer: LayerRef<'_>) -> u64 {
+    finish_hash(|state| hash_own_draws(layer, state))
+}
+
+fn hash_own_draws<H: Hasher>(layer: LayerRef<'_>, state: &mut H) {
+    layer.item_count().hash(state);
+    for (position, item) in layer.items().enumerate() {
+        if !matches!(item, ItemRef::Layer(_) | ItemRef::Leaf(_)) {
+            position.hash(state);
+            hash_own_item(item, state);
+        } else if let ItemRef::Layer(child) = item
+            && child.kind() == RecordKind::DrawGroup
+        {
+            position.hash(state);
+            3u8.hash(state);
+            hash_projective_transform(child.transform_to_parent(), state);
+            hash_optional_rect(child.shadow_clip(), state);
+            hash_child_composite(child.graphics_layer(), state);
+            hash_content(child, state, true, MotionHash::Included);
+        }
+    }
+}
+
+fn hash_own_item<H: Hasher>(item: ItemRef<'_>, state: &mut H) -> bool {
+    match item {
+        ItemRef::Draw(draw) => {
+            0u8.hash(state);
+            hash_draw(draw, state);
+        }
+        ItemRef::Text(text) => {
+            1u8.hash(state);
+            hash_text(text, state);
+        }
+        ItemRef::Run(run) => {
+            2u8.hash(state);
+            hash_run(run, state);
+        }
+        ItemRef::Shape(shape) => {
+            5u8.hash(state);
+            shape.print().hash(state);
+        }
+        ItemRef::Layer(_) | ItemRef::Leaf(_) => return false,
+    }
+    true
 }
 
 // A hash of what an own draw of a record draws; `None` for a child.
@@ -84,23 +132,11 @@ fn hash_items<H: Hasher>(
 ) {
     layer.item_count().hash(state);
     for item in layer.items() {
+        if hash_own_item(item, state) {
+            continue;
+        }
         match item {
-            ItemRef::Draw(draw) => {
-                0u8.hash(state);
-                hash_draw(draw, state);
-            }
-            ItemRef::Text(text) => {
-                1u8.hash(state);
-                hash_text(text, state);
-            }
-            ItemRef::Run(run) => {
-                2u8.hash(state);
-                hash_run(run, state);
-            }
-            ItemRef::Shape(shape) => {
-                5u8.hash(state);
-                shape.print().hash(state);
-            }
+            ItemRef::Draw(_) | ItemRef::Text(_) | ItemRef::Run(_) | ItemRef::Shape(_) => {}
             ItemRef::Layer(child) => {
                 3u8.hash(state);
                 hash_child_layer(child, translated_offset, motion, state);

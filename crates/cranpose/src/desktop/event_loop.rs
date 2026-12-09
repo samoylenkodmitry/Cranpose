@@ -3537,7 +3537,7 @@ fn wgpu_renderer(
     on_device_lost: cranpose_render_wgpu::DeviceLostHandler,
     target: GpuTarget,
 ) -> WgpuRenderer {
-    let mut renderer = WgpuRenderer::with_text_system(text_system);
+    let mut renderer = crate::gpu_memory_budget::with_text(text_system);
     renderer.set_root_scale(scale_factor as f32);
     renderer.set_device_lost_handler(on_device_lost);
     renderer.init_gpu(target);
@@ -5282,7 +5282,7 @@ pub fn try_run(
 
     super::incoming::publish_launch_arguments();
 
-    #[cfg(unix)]
+    #[cfg(any(unix, target_os = "windows"))]
     crate::process_info::install();
 
     settings.start_process();

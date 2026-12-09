@@ -46,6 +46,16 @@ impl<T> IdlePool<T> {
         }
     }
 
+    // Drops oldest items until total weight fits `max_bytes`, including the
+    // final entry when even one item exceeds the shared renderer budget.
+    pub(crate) fn trim_to_bytes(&mut self, max_bytes: u64, bytes: impl Fn(&T) -> u64) {
+        let mut held: u64 = self.iter().map(&bytes).sum();
+        while held > max_bytes && !self.available.is_empty() {
+            let (dropped, _) = self.available.remove(0);
+            held = held.saturating_sub(bytes(&dropped));
+        }
+    }
+
     /// Ends a frame like [`Self::end_frame`], after dropping the oldest of
     /// the items handed back before this frame while more than `max_idle` of
     /// them are held. The items this frame handed back all wait for the

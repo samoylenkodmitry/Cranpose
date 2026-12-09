@@ -43,8 +43,9 @@ fn a_frame_worth_of_small_surfaces_stays_pooled() {
     let bytes: u64 = (0..20)
         .map(|_| target_bytes(132, 132, COMPOSITION_BYTES_PER_PIXEL))
         .sum();
+    let pool = OffscreenPool::new_with_limit(wgpu::TextureFormat::Rgba8Unorm, 4096);
     assert!(
-        bytes < MAX_POOLED_BYTES,
+        bytes < pool.max_bytes,
         "twenty control surfaces must fit the pool budget"
     );
     const _: () = assert!(20 < MAX_POOLED_TARGETS);
@@ -54,9 +55,9 @@ fn a_frame_worth_of_small_surfaces_stays_pooled() {
 fn the_byte_budget_bounds_full_screen_surfaces() {
     let pool = OffscreenPool::new_with_limit(wgpu::TextureFormat::Rgba8Unorm, 4096);
     let full_screen = target_bytes(1080, 2244, pool.bytes_per_pixel());
-    let held = MAX_POOLED_BYTES / full_screen;
+    let held = pool.max_bytes / full_screen;
     assert!(
-        (2..=16).contains(&held),
+        (2..=32).contains(&held),
         "the budget should hold some full-screen surfaces, not dozens: {held}"
     );
 }

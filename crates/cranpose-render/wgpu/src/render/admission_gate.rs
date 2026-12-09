@@ -256,6 +256,12 @@ impl AdmissionGates {
         }
     }
 
+    pub(crate) fn remove_nodes(&mut self, nodes: &[NodeId]) {
+        for id in nodes {
+            self.nodes.remove(id);
+        }
+    }
+
     // Ends a frame: a gate no draw reached goes, and the cache entry it held.
     pub(crate) fn end_frame(&mut self, layer_cache: &mut LayerCache) {
         let mut retire = |gate: &mut AdmissionGate| {

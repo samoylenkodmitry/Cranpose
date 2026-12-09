@@ -39,6 +39,19 @@ pub trait DeviceInfo {
         None
     }
 
+    /// Hard memory limit of this process in bytes, or `None` if unknown.
+    ///
+    /// Differs from [`Self::total_memory_bytes`] whenever the platform caps
+    /// this process below physical RAM (such as an iOS app extension or a
+    /// cgroup container or a Windows job object).
+    fn process_memory_limit_bytes(&self) -> Option<u64> {
+        match (self.resident_memory_bytes(), self.available_memory_bytes()) {
+            (Some(resident), Some(available)) => Some(resident.saturating_add(available)),
+            (None, Some(available)) => Some(available),
+            (_, None) => self.total_memory_bytes(),
+        }
+    }
+
     /// Processor time this process has used, user and system together.
     ///
     /// Wall-clock time says how long something took; this says how much of a
@@ -94,6 +107,55 @@ impl DeviceInfo for DefaultDeviceInfo {
             None
         }
     }
+
+    fn process_memory_limit_bytes(&self) -> Option<u64> {
+        let total = self.total_memory_bytes();
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            tighter_limit(total, cgroup_memory_limit_bytes())
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            total
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn tighter_limit(first: Option<u64>, second: Option<u64>) -> Option<u64> {
+    match (first, second) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+// Kernel cgroup v1 reports near-i64::MAX sentinels when no limit is set.
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+const UNLIMITED_CGROUP_SENTINEL: u64 = 1 << 60;
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn cgroup_memory_limit_bytes() -> Option<u64> {
+    for path in [
+        "/sys/fs/cgroup/memory.max",
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+    ] {
+        if let Ok(text) = std::fs::read_to_string(path)
+            && let Some(limit) = parse_cgroup_memory_limit(&text)
+        {
+            return Some(limit);
+        }
+    }
+    None
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn parse_cgroup_memory_limit(text: &str) -> Option<u64> {
+    let trimmed = text.trim();
+    if trimmed == "max" {
+        return None;
+    }
+    let bytes: u64 = trimmed.parse().ok()?;
+    (bytes > 0 && bytes < UNLIMITED_CGROUP_SENTINEL).then_some(bytes)
 }
 
 #[cfg(any(target_os = "linux", target_os = "android", test))]

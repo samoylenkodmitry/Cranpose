@@ -12,6 +12,7 @@ use crate::{
     layer_transform::layer_transform_to_parent,
     scene_store::{
         HeadKind, Item, LayerHead, LayerRef, MotionState, RecordFlags, RecordKind, SceneStore,
+        own_draws_hash,
     },
 };
 
@@ -532,6 +533,7 @@ fn redraw_retained_layer(
         {
             return false;
         }
+        let before_own = own_draws_hash(store.layer(container));
         let parts = ItemParts::of(store, container);
         let mut list = store.lists.take();
         list.extend_from_slice(parts.children());
@@ -543,11 +545,13 @@ fn redraw_retained_layer(
             &data.modifier_slices,
             data.layout_state.size(),
         );
-        store.write_items(container, &list);
+        store.replace_redrawn_items(container, &list);
         own.finish(store);
         store.lists.give(list);
         parts.give_back(store);
-        store.note_content_change(container);
+        if own_draws_hash(store.layer(container)) != before_own {
+            store.note_content_change(container);
+        }
         true
     })
     .unwrap_or(false)

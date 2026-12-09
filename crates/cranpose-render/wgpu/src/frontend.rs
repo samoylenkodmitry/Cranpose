@@ -69,6 +69,7 @@ pub(crate) struct RendererFrontend {
     // Whether a pointer is held for the next packet's frame.
     pub(crate) pointer_held: bool,
     pub(crate) fresh_fill_limit: Option<FreshFillLimit>,
+    pub(crate) memory_budget: crate::GpuMemoryBudget,
     // The packet a surface did not show yet, kept by `keep_packet` for the
     // frame drawn next.
     kept_packet: Option<FramePacket>,
@@ -98,6 +99,7 @@ pub(crate) struct RendererFrontend {
     retained_catalog: RetainedCatalog,
     recompile_retained_next: bool,
     retained_ready: bool,
+    pub(crate) unmounted_nodes: Vec<cranpose_core::NodeId>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) pending_background_work: Cell<bool>,
 }
@@ -159,8 +161,10 @@ impl RendererFrontend {
         self.refresh_dev_overlay();
     }
     pub(crate) fn new(text_fonts: TextFonts) -> Self {
+        let mut scene = Scene::new();
+        scene.track_released_layers();
         Self {
-            scene: Scene::new(),
+            scene,
             text_fonts,
             app_context: None,
             root_scale: 1.0,
@@ -177,6 +181,7 @@ impl RendererFrontend {
             held_still: false,
             pointer_held: false,
             fresh_fill_limit: None,
+            memory_budget: crate::GpuMemoryBudget::default(),
             kept_packet: None,
             target: TargetState::default(),
             overlay_target: TargetState::default(),
@@ -190,6 +195,7 @@ impl RendererFrontend {
             retained_catalog: RetainedCatalog::default(),
             recompile_retained_next: false,
             retained_ready: true,
+            unmounted_nodes: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             pending_background_work: Cell::new(false),
         }
@@ -263,19 +269,11 @@ impl RendererFrontend {
         let mut scenes = self.spare_scenes.pop().unwrap_or_default();
         // The region starts from the areas the targets drew the changed
         // records in, which their ends add the new areas to.
-        let mut cull: Option<Arc<OwnedRects>> = None;
-        if window {
-            let mut region = self.damage_pool.take();
-            if self.cull_region(
-                Arc::get_mut(&mut region)
-                    .expect("cull buffer is uniquely owned")
-                    .rects_mut(),
-            ) {
-                cull = Some(region);
-            } else {
-                self.damage_pool.give(region);
-            }
-        }
+        let mut cull = if window {
+            self.take_cull_region()
+        } else {
+            None
+        };
         let mut overlay_damage = Damage::Full;
         let overlay = self.collect_overlays(root_scale, purpose, &mut overlay_damage, &mut scenes);
         let mut damage = PacketDamage::WHOLE;
@@ -324,6 +322,7 @@ impl RendererFrontend {
             debug_toggles,
             pointer_held: std::mem::take(&mut self.pointer_held),
             fresh_fill_limit: self.fresh_fill_limit,
+            memory_budget: self.memory_budget,
             scene_update,
             damage,
             skipped: window && !self.target.records(),
@@ -338,6 +337,20 @@ impl RendererFrontend {
             );
         }
         Some(packet)
+    }
+
+    fn take_cull_region(&mut self) -> Option<Arc<OwnedRects>> {
+        let mut region = self.damage_pool.take();
+        if self.cull_region(
+            Arc::get_mut(&mut region)
+                .expect("cull buffer is uniquely owned")
+                .rects_mut(),
+        ) {
+            Some(region)
+        } else {
+            self.damage_pool.give(region);
+            None
+        }
     }
 
     // The overlays' scene for a frame at `root_scale` for `purpose`; writes

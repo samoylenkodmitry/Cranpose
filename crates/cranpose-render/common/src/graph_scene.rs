@@ -767,6 +767,22 @@ impl Scene {
         true
     }
 
+    /// Enables recording of layer node identities dropped from the scene store
+    /// so [`Self::take_unmounted_layers`] can evict GPU rasters once unmounted.
+    pub fn track_released_layers(&mut self) {
+        self.store.track_released_layers();
+    }
+
+    /// Appends sorted layer node identities released from the scene store for
+    /// which `is_live` returns `false`.
+    pub fn take_unmounted_layers(
+        &mut self,
+        is_live: impl FnMut(NodeId) -> bool,
+        out: &mut Vec<NodeId>,
+    ) {
+        self.store.take_unmounted_layers(is_live, out);
+    }
+
     // Adds an interactive target in draw order, ignoring targets that neither
     // handle a pointer nor name a pointer icon.
     pub(crate) fn push_hit(

@@ -33,6 +33,7 @@ mod translated_write;
 mod update_log;
 
 use child_order::ChildOrder;
+pub(crate) use content_hash::own_draws_hash;
 use facts::Facts;
 #[cfg(feature = "window-damage")]
 pub use facts::OwnDrawFacts;

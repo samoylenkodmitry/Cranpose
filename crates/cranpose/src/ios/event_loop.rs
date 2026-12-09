@@ -642,7 +642,7 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
         self.refresh_environment(&window);
 
         let fonts = self.settings.resolve_fonts();
-        let mut renderer = WgpuRenderer::with_text_fonts(fonts);
+        let mut renderer = crate::gpu_memory_budget::apply(WgpuRenderer::with_text_fonts(fonts));
         let loss_proxy = self.event_proxy.clone();
         renderer.set_device_lost_handler(self.device_loss.handler(move || loss_proxy.wake_up()));
         renderer.init_gpu(cranpose_render_wgpu::GpuTarget::on_adapter(

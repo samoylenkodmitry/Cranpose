@@ -116,6 +116,7 @@ embed = [
     "dep:serde_json",
     "renderer-wgpu",
     "native-windows",
+    "dep:windows",
     "cranpose-app-shell/clipboard-native",
     "cranpose-services/uri-native",
     # The host's inspector reads each node's modifier, which the layout tree
@@ -572,7 +573,9 @@ windows = { version = "0.62", optional = true, features = [
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_JobObjects",
     "Win32_System_Ole",
+    "Win32_System_SystemInformation",
     "Win32_System_Variant",
     "Win32_System_WinRT",
 ] }

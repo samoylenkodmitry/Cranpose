@@ -1,6 +1,9 @@
 use std::rc::Rc;
 
-use cranpose_core::collections::{bounded_lru::BoundedLruCache, map::HashMap};
+use cranpose_core::{
+    NodeId,
+    collections::{bounded_lru::BoundedLruCache, map::HashMap},
+};
 use cranpose_render_common::raster_cache::LayerRasterCacheKey;
 
 use crate::{
@@ -9,6 +12,7 @@ use crate::{
     frame::DeviceRect,
     frame_graph::FrameTextureDescriptor,
     geometry::offscreen_byte_size,
+    gpu_memory_budget::GpuMemoryBudget,
     idle_pool::IDLE_FRAMES,
     kept_pixels::{KeptPixels, KeptSurface},
     offscreen::OffscreenTarget,
@@ -16,7 +20,6 @@ use crate::{
 };
 
 const MAX_ENTRIES: usize = 4096;
-const MAX_BYTES: u64 = 96 * 1024 * 1024;
 const CONSTRAINED_IDLE_FRAMES: u64 = 4;
 
 #[derive(Clone)]
@@ -178,6 +181,7 @@ pub(crate) struct LayerCache {
     /// Shared textures whose holders mostly left: their last entries go
     /// at the frame's end, so the texture goes back to its pool.
     sparse: Vec<usize>,
+    shared_budget: GpuMemoryBudget,
     max_bytes: u64,
     // The bytes idle rasters stay within: one no frame read for
     // `idle_frames` leaves only while the cache holds more.
@@ -188,13 +192,15 @@ pub(crate) struct LayerCache {
     // holds it too.
     interim_reads: u64,
     interim_entries: usize,
+    node_keyed_entries: usize,
+    evict_scratch: Vec<LayerRasterCacheKey>,
     pub(crate) fills: FillBudget,
     pub(crate) disk: KeptPixels,
 }
 
 impl LayerCache {
     pub(crate) fn new() -> Self {
-        Self::with_budget(MAX_BYTES)
+        Self::with_budget(GpuMemoryBudget::default().bytes())
     }
 
     fn with_budget(max_bytes: u64) -> Self {
@@ -203,12 +209,15 @@ impl LayerCache {
             ledger: AllocationLedger::default(),
             retired: Vec::new(),
             sparse: Vec::new(),
+            shared_budget: GpuMemoryBudget::new(max_bytes),
             max_bytes,
             idle_floor: 0,
             idle_frames: IDLE_FRAMES,
             frame: 0,
             interim_reads: 0,
             interim_entries: 0,
+            node_keyed_entries: 0,
+            evict_scratch: Vec::new(),
             fills: FillBudget::default(),
             disk: KeptPixels::load(),
         }
@@ -281,7 +290,7 @@ impl LayerCache {
             retained.area(),
         );
         while self.ledger.bytes > self.max_bytes {
-            let Some((_, evicted)) = self.entries.pop_lru() else {
+            let Some((_, evicted)) = self.pop_lru_entry() else {
                 break;
             };
             self.release(evicted.retained);
@@ -290,7 +299,13 @@ impl LayerCache {
         if retained.pixels.is_interim() {
             self.interim_entries += 1;
         }
-        if let Some((_, replaced)) = self.entries.push(key, Entry { retained, used }) {
+        if key.stable_id().is_some() {
+            self.node_keyed_entries += 1;
+        }
+        if let Some((replaced_key, replaced)) = self.entries.push(key, Entry { retained, used }) {
+            if replaced_key.stable_id().is_some() {
+                self.node_keyed_entries = self.node_keyed_entries.saturating_sub(1);
+            }
             self.release(replaced.retained);
         }
         true
@@ -301,30 +316,50 @@ impl LayerCache {
         self.idle_floor = bytes;
     }
 
-    // Tightens capacity and idle eviction when a memory-constrained host sets a
-    // FreshFillLimit so theme switches drop old GPU textures within a few frames.
-    pub(crate) fn set_limit_budget(&mut self, limit: Option<crate::FreshFillLimit>) {
+    pub(crate) fn shared_budget(&self) -> GpuMemoryBudget {
+        self.shared_budget
+    }
+
+    pub(crate) fn set_budget_bytes(&mut self, bytes: u64) {
+        self.shared_budget = GpuMemoryBudget::new(bytes);
+        self.max_bytes = bytes;
+        self.idle_floor = self.idle_floor.min(bytes);
+    }
+
+    pub(crate) fn trim_to_bytes(&mut self, max_bytes: u64) {
+        while self.ledger.bytes > max_bytes {
+            let Some((_, evicted)) = self.pop_lru_entry() else {
+                break;
+            };
+            self.release(evicted.retained);
+        }
+    }
+
+    pub(crate) fn discard_released(&mut self) {
+        self.retired.clear();
+    }
+
+    // Applies the shared GPU memory budget and, when a host sets a
+    // FreshFillLimit, caps idle retention within that shared budget.
+    pub(crate) fn set_limit_budget(
+        &mut self,
+        limit: Option<crate::FreshFillLimit>,
+        budget: GpuMemoryBudget,
+    ) {
+        let shared = budget.bytes();
+        self.shared_budget = budget;
+        self.max_bytes = shared;
         match limit {
             Some(limit) => {
-                self.idle_floor = limit.idle_bytes;
-                self.max_bytes = limit
-                    .idle_bytes
-                    .saturating_mul(4)
-                    .clamp(16 * 1024 * 1024, MAX_BYTES);
+                self.idle_floor = limit.idle_bytes.min(shared);
                 self.idle_frames = CONSTRAINED_IDLE_FRAMES;
-                while self.ledger.bytes > self.max_bytes {
-                    let Some((_, evicted)) = self.entries.pop_lru() else {
-                        break;
-                    };
-                    self.release(evicted.retained);
-                }
             }
             None => {
                 self.idle_floor = 0;
-                self.max_bytes = MAX_BYTES;
                 self.idle_frames = IDLE_FRAMES;
             }
         }
+        self.trim_to_bytes(shared);
     }
 
     // Evicts cached rasters not read on the latest frame, trims constrained
@@ -342,7 +377,7 @@ impl LayerCache {
         }
         if self.idle_floor > 0 {
             while self.ledger.bytes > self.idle_floor {
-                let Some((_, evicted)) = self.entries.pop_lru() else {
+                let Some((_, evicted)) = self.pop_lru_entry() else {
                     break;
                 };
                 self.release(evicted.retained);
@@ -351,10 +386,53 @@ impl LayerCache {
         self.retired.clear();
     }
 
+    // Drops every cached raster owned by a sorted slice of unmounted node ids,
+    // ignoring `idle_floor` because removed node ids are never mounted again.
+    pub(crate) fn remove_nodes(&mut self, nodes: &[NodeId]) {
+        if self.node_keyed_entries == 0 || nodes.is_empty() {
+            return;
+        }
+        let mut stale = std::mem::take(&mut self.evict_scratch);
+        stale.clear();
+        stale.extend(
+            self.entries
+                .iter()
+                .filter(|(key, _)| {
+                    key.stable_id()
+                        .is_some_and(|id| nodes.binary_search(&id).is_ok())
+                })
+                .map(|(key, _)| *key),
+        );
+        let removed_any = !stale.is_empty();
+        for key in stale.drain(..) {
+            self.commit_remove(&key);
+        }
+        self.evict_scratch = stale;
+        if removed_any {
+            self.retired.clear();
+        }
+    }
+
+    fn pop_lru_entry(&mut self) -> Option<(LayerRasterCacheKey, Entry)> {
+        let (key, entry) = self.entries.pop_lru()?;
+        if key.stable_id().is_some() {
+            self.node_keyed_entries = self.node_keyed_entries.saturating_sub(1);
+        }
+        Some((key, entry))
+    }
+
+    fn pop_entry(&mut self, key: &LayerRasterCacheKey) -> Option<Entry> {
+        let entry = self.entries.pop(key)?;
+        if key.stable_id().is_some() {
+            self.node_keyed_entries = self.node_keyed_entries.saturating_sub(1);
+        }
+        Some(entry)
+    }
+
     // Drops all cached offscreen rasters on platform memory pressure; entries
     // saved to `.pixels` upload back on the next show without shader compiles.
     pub(crate) fn clear_for_memory_pressure(&mut self) {
-        while let Some((_, evicted)) = self.entries.pop_lru() {
+        while let Some((_, evicted)) = self.pop_lru_entry() {
             self.release(evicted.retained);
         }
         self.retired.clear();
@@ -373,7 +451,7 @@ impl LayerCache {
                 .peek_lru()
                 .is_some_and(|(_, entry)| entry.used < oldest_kept)
         {
-            let Some((_, idle)) = self.entries.pop_lru() else {
+            let Some((_, idle)) = self.pop_lru_entry() else {
                 break;
             };
             self.release(idle.retained);
@@ -432,7 +510,7 @@ impl LayerCache {
 
     // Commits a frame-staged or end-of-frame layer removal.
     pub(crate) fn commit_remove(&mut self, key: &LayerRasterCacheKey) {
-        if let Some(entry) = self.entries.pop(key) {
+        if let Some(entry) = self.pop_entry(key) {
             self.release(entry.retained);
         }
     }

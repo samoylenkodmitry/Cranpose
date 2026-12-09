@@ -73,7 +73,8 @@ impl KeyboardWindow for KeyboardLayer {
     // span inside `FillBudget::compile_deferral`, while allowing 128 warm or
     // prebuilt offscreen fill slots per 200 ms lets rapid back-to-back material
     // switches (each ~45 layers batched into a shared atlas pass) land on Frame
-    // 0 with zero blinking waves; a 48 MB idle floor keeps recent materials warm.
+    // 0 with zero blinking waves; the 48 MB idle floor is clamped to the
+    // renderer's shared `GpuMemoryBudget` derived from the process limit.
     const FRESH_FILL_LIMIT: Option<FreshFillLimit> = Some(FreshFillLimit {
         fills: NonZeroU32::new(128).unwrap(),
         span: Duration::from_millis(200),
