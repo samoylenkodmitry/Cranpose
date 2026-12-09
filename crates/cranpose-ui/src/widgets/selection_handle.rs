@@ -271,10 +271,8 @@ pub fn SelectionHandle(
     on_tap: impl Fn() + 'static,
 ) {
     let shape = handle_shape(kind, radius, line_height);
-    let glide: Rc<Cell<GlideState>> = remember(|| {
-        Rc::new(Cell::new(GlideState::unplaced()))
-    })
-    .with(Rc::clone);
+    let glide: Rc<Cell<GlideState>> =
+        remember(|| Rc::new(Cell::new(GlideState::unplaced()))).with(Rc::clone);
     glide.set(glide.get().toward(tip, line_height));
     // The glide runs in the field's coordinates, so the field moving moves
     // the handle at once and only the caret moving in the field glides.
