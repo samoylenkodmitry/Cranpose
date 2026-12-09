@@ -141,8 +141,11 @@ APPS = {
 # GPUI's, Avalonia's and FerroUI's (the first screen's factor), BUI's, Fyne's
 # and GTK's. Chrome and Electron take `--force-device-scale-factor=1`;
 # WebKitGTK scales a page by the font DPI, which `scale_one` sets to 96.
+# Cranpose scales its text by GNOME's `text-scaling-factor`, as GTK scales it
+# by the font DPI: `CRANPOSE_FONT_SCALE` sets it to 1.
 SCALE_ONE = {'WINIT_X11_SCALE_FACTOR': '1', 'GPUI_X11_SCALE_FACTOR': '1', 'AVALONIA_SCREEN_SCALE_FACTORS': '1',
-             'FERROUI_SCREEN_SCALE_FACTORS': '1', 'BUI_UI_SCALE': '1', 'FYNE_SCALE': '1', 'GDK_SCALE': '1'}
+             'FERROUI_SCREEN_SCALE_FACTORS': '1', 'BUI_UI_SCALE': '1', 'FYNE_SCALE': '1', 'GDK_SCALE': '1',
+             'CRANPOSE_FONT_SCALE': '1'}
 # The apps that show the web page and read it from the harness's server.
 PAGE_APPS = {'web', 'tauri', 'electron'}
 # Apps whose executable loads sibling libraries or assets from its own folder.
