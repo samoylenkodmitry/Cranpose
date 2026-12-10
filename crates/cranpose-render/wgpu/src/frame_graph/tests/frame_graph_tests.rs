@@ -526,7 +526,7 @@ fn mapped_upload_ring_caps_retained_buffers_after_burst() {
     );
     let payload = [7u8; 64];
     for _ in 0..(super::MAX_POOLED_GENERATIONS + 5) {
-        let _ = ring.stage(&device, payload.len() as u64, &payload);
+        let _: (usize, u64) = ring.stage(&device, payload.len() as u64, &payload);
         ring.finish_frame();
     }
     ring.recall();

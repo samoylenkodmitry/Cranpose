@@ -57,7 +57,10 @@ data size), one Vulkan memory allocator and naga IR shared through `Arc` below.
 `cranpose-wgpu-core` requires those, makes template modules, allocates
 `zero_buffer` lazily on first zero-fill, initializes `IndirectValidation` lazily
 on first `BufferUsages::INDIRECT` buffer, skips empty `PendingWrites` buffer
-transit encoders on `Metal` and `Noop`, uses unretained `Metal` command buffers
+transit encoders on `Metal` and `Noop`, reuses one open `Metal` / `Noop`
+command buffer across adjacent passes when no pre-pass clear or query work is
+due (and opens queue submit `Transit` buffers lazily only for zero-fills), uses
+unretained `Metal` command buffers
 (retaining HAL-created blit views and residency sets on `CommandBuffer`), lets
 render pipelines drop their shader modules on every `wgpu-core` backend (`Vulkan` / `Metal` / `Dx12` / `Gl` / `Noop`), hands presented images back as they presented (and
 forgets them on occlusion or request), encodes a buffer copy without a heap
@@ -528,6 +531,32 @@ alive until the signal fence completes. `CommandBuffer` keeps HAL-created
 objects alive (`_icb_resources` and format-reinterpreted blit views in
 `_retained_textures` plus residency sets in `retained_residency_sets`).
 `Queue::present` still uses a retaining command buffer for `presentDrawable`.
+
+### Metal and Noop reuse one command buffer across adjacent passes
+
+`wgpu-core` normally ends the HAL command buffer around every render and
+compute pass so it can prepend a `(wgpu internal) Pre Pass` buffer for resource
+transitions, plus a `(wgpu internal) Transit` buffer at submit time. On `Metal`
+(where inter-pass hazards are tracked inside one `MTLCommandBuffer`) and `Noop`,
+`transition_buffers` and `transition_textures` are no-ops. Splitting each pass
+created extra render command buffers (`38` commits across a 3-frame warm second
+start on Apple M3 Pro; `157` across a warm first start), each allocating AGX
+driver memory (`1024K` plus `768K` and auxiliary `IOAccelerator` chunks).
+
+When `Device::needs_transition_barriers` is `false` (`Metal` / `Noop`):
+
+- `encode_render_pass` keeps recording into the already-open encoder whenever
+  the pass has no timestamp or occlusion queries, no active indirect draw
+  validation, no indirect draw or query or bundle commands and no pending
+  discard fixup (`pass_avoids_discard_fixup` splits whenever a discarded
+  surface is 3D, bindable or loaded with `LoadOp::Load`). Tracker scopes merge
+  and drain pending transitions without building barrier vectors.
+- `encode_compute_pass` reuses the already-open encoder whenever no pending
+  discarded surface carries `TEXTURE_BINDING` or `STORAGE_BINDING`.
+- `Queue::submit` opens `(wgpu internal) Transit` lazily via
+  `InnerCommandEncoder::open_transit` only when buffer or texture zero-fill
+  initialization writes a clear command. Device tracker transitions still merge
+  and drain without building barrier vectors.
 
 ### Swapchain images come back as they presented
 

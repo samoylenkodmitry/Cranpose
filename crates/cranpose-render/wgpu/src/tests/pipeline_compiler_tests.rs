@@ -483,7 +483,11 @@ fn slow_compile_expands_warm_up_workers_to_ceiling() {
     let (slow_tx, slow_rx) = mpsc::channel();
     let delay = super::worker_pool::SLOW_COMPILE_EXPAND + Duration::from_millis(15);
     compiler.enqueue(CompileLane::WarmUp, move || {
-        std::thread::sleep(delay);
+        let (_hold_tx, hold_rx) = mpsc::channel::<()>();
+        assert_eq!(
+            hold_rx.recv_timeout(delay),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
         slow_tx.send(()).unwrap();
     });
     slow_rx.recv_timeout(Duration::from_secs(5)).unwrap();

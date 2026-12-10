@@ -29,6 +29,7 @@ mod chunk_across_glyphs;
 mod chunk_across_overlays;
 mod clipped_out_layer;
 mod clipped_text_batching;
+mod coalesced_render_passes;
 mod compile_rules;
 mod conditional_overlay_cache;
 mod device_error_survival;
