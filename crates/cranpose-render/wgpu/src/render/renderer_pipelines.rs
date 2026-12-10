@@ -7,17 +7,16 @@ use std::{cell::Cell, sync::Arc};
 use cranpose_ui_graphics::{BlendMode, ImagePixelFormat};
 
 use super::{
-    CompileLane, CompilerSend, FixedPipeline, GlyphDrawCmd, GlyphInstances, GlyphQuads,
-    ImageBindGroups, ImageDrawCmd, ImageVariant, PassDepth, PassFrame, Pending, ShapePipelines,
-    SharedShader, TurnedGlyph, ViewportUniforms, create_glyph_atlas_pipeline,
-    create_image_pipeline,
+    CompileLane, CompilerSend, FixedPipeline, GlyphDrawCmd, GlyphQuads, ImageBindGroups,
+    ImageDrawCmd, ImageVariant, PassDepth, PassFrame, Pending, ShapePipelines, SharedShader,
+    ViewportUniforms, create_glyph_atlas_pipeline, create_image_pipeline,
 };
 pub(crate) use crate::pending_pipelines::StandIns;
 use crate::{
     draw_pass::TrackedPass,
     fill_budget::Deferral,
     gpu_stats::FrameStats,
-    instant_triangles::{InstantBuffers, InstantDraw, InstantStandIn, InstantTriangles},
+    instant_triangles::{InstantBlend, InstantBuffers, InstantDraw, InstantStandIn},
     pending_pipelines::{DeferredFills, FrameLanding, PendingKind, PendingPipeline},
     pipeline_compiler::PipelineCompiler,
     rrect_shadow::create_rrect_shadow_pipeline,
@@ -25,28 +24,6 @@ use crate::{
     shaders,
     shape_pipelines::PipelineDemand,
 };
-
-pub(super) const IMAGE_SRC_OVER_PIPELINES: [&str; 8] = [
-    "image/src-over",
-    "image/src-over/depth",
-    "image/src-over/alpha-mask",
-    "image/src-over/alpha-mask/depth",
-    "image/src-over/rounded",
-    "image/src-over/rounded/depth",
-    "image/src-over/alpha-mask/rounded",
-    "image/src-over/alpha-mask/rounded/depth",
-];
-
-pub(super) const IMAGE_DST_OUT_PIPELINES: [&str; 8] = [
-    "image/dst-out",
-    "image/dst-out/depth",
-    "image/dst-out/alpha-mask",
-    "image/dst-out/alpha-mask/depth",
-    "image/dst-out/rounded",
-    "image/dst-out/rounded/depth",
-    "image/dst-out/alpha-mask/rounded",
-    "image/dst-out/alpha-mask/rounded/depth",
-];
 
 pub(super) const RRECT_SHADOW_PIPELINES: [&str; 2] = ["shadow/rrect", "shadow/rrect/depth"];
 
@@ -119,8 +96,7 @@ pub(crate) struct RendererPipelines {
     pub(crate) stand_ins: StandIns,
     pub(crate) shape_pipelines: ShapePipelines,
     /// Image and glyph pipelines for passes without and with a depth buffer.
-    pub(crate) image_pipeline: [FixedPipeline; 8],
-    pub(crate) image_pipeline_dst_out: [FixedPipeline; 8],
+    pub(crate) image_pipelines: [[FixedPipeline; 8]; 3],
     /// Indexed by depth, then turned: see [`Self::glyph_atlas_pipeline`].
     pub(crate) glyph_atlas_pipeline: [FixedPipeline; 6],
     /// Round rect shadow pipelines without and with a depth buffer.
@@ -323,10 +299,7 @@ impl RendererPipelines {
         blend_mode: BlendMode,
         variant: ImageVariant,
     ) -> &FixedPipeline {
-        let pipelines = match blend_mode {
-            BlendMode::DstOut => &self.image_pipeline_dst_out,
-            _ => &self.image_pipeline,
-        };
+        let pipelines = &self.image_pipelines[InstantBlend::of(blend_mode).index()];
         &pipelines[variant.depth.index()
             + 2 * usize::from(variant.alpha_mask)
             + 4 * usize::from(variant.rounded)]
@@ -381,16 +354,30 @@ impl RendererPipelines {
                     )
                 },
             ));
-            awaited.extend(self.instant.pipeline(PassDepth::On).prefetch(
-                CompileLane::Demanded,
-                &self.compiler,
-                self.adapter_backend,
-                || {
-                    let cache = self.pipeline_cache.clone();
-                    self.instant
-                        .job(&self.device, cache, self.composition_format, PassDepth::On)
-                },
-            ));
+            for blend in InstantBlend::ALL {
+                if blend != InstantBlend::SrcOver
+                    && !self
+                        .instant
+                        .pipeline(PassDepth::Off, blend)
+                        .is_queued_or_built()
+                {
+                    continue;
+                }
+                awaited.extend(self.instant.pipeline(PassDepth::On, blend).prefetch(
+                    CompileLane::Demanded,
+                    &self.compiler,
+                    self.adapter_backend,
+                    || {
+                        let cache = self.pipeline_cache.clone();
+                        self.instant.job(
+                            &self.device,
+                            cache,
+                            self.composition_format,
+                            (PassDepth::On, blend),
+                        )
+                    },
+                ));
+            }
         }
     }
 
@@ -528,8 +515,8 @@ impl RendererPipelines {
         }
     }
 
-    /// The image pipeline for a draw; while it compiles, the instant one for
-    /// a source-over draw, else nothing: the draw is left out.
+    /// Returns the image pipeline or its matching instant stand-in until the
+    /// compile finishes; queues that stand-in lazily when absent.
     pub(crate) fn image_pipeline(
         &self,
         stats: &FrameStats,
@@ -543,41 +530,43 @@ impl RendererPipelines {
         {
             return FixedDraw::Own(pipeline);
         }
-        match self.instant_stand_in(variant.depth) {
-            Some(stand_in) if blend_mode == BlendMode::SrcOver => {
+        let blend = InstantBlend::of(blend_mode);
+        match self.instant_stand_in(variant.depth, blend) {
+            Some(stand_in) => {
                 self.note_instant(stats, PendingPipeline::fixed(own, PendingKind::Image));
                 FixedDraw::Instant(stand_in)
             }
-            _ => {
+            None => {
                 #[cfg(not(target_arch = "wasm32"))]
-                if blend_mode == BlendMode::SrcOver && variant.depth == PassDepth::Off {
-                    self.queue_instant_stand_in(PassDepth::Off);
-                }
+                self.queue_instant_stand_in(variant.depth, blend);
                 self.note_placeholder(stats, PendingPipeline::fixed(own, PendingKind::Image));
                 FixedDraw::LeftOut
             }
         }
     }
 
-    // The instant pipeline for a pass with a depth buffer or not, once it is
-    // built; none on the web, which builds every pipeline where it draws.
+    // The instant pipeline for `depth` and `blend` once built; none on the web.
     #[cfg_attr(
         target_arch = "wasm32",
         expect(unused_variables, reason = "no stand-ins")
     )]
-    pub(crate) fn instant_stand_in(&self, depth: PassDepth) -> Option<InstantStandIn<'_>> {
+    pub(crate) fn instant_stand_in(
+        &self,
+        depth: PassDepth,
+        blend: InstantBlend,
+    ) -> Option<InstantStandIn<'_>> {
         #[cfg(not(target_arch = "wasm32"))]
-        return self.instant.stand_in(depth);
+        return self.instant.stand_in(depth, blend);
         #[cfg(target_arch = "wasm32")]
         None
     }
 
-    pub(crate) fn has_instant_stand_in(&self, depth: PassDepth) -> bool {
+    pub(crate) fn has_instant_stand_in(&self, depth: PassDepth, blend: InstantBlend) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        return self.instant.is_ready(depth);
+        return self.instant.is_ready(depth, blend);
         #[cfg(target_arch = "wasm32")]
         {
-            let _: PassDepth = depth;
+            let _: (PassDepth, InstantBlend) = (depth, blend);
             false
         }
     }
@@ -586,21 +575,11 @@ impl RendererPipelines {
     #[inline]
     pub(crate) fn shadows_stand_in(&self, depth: PassDepth) -> Option<PendingPipeline> {
         let pipeline = &self.rrect_shadow_pipeline[depth.index()];
-        let stand_in = self.has_instant_stand_in(depth)
+        let stand_in = self.has_instant_stand_in(depth, InstantBlend::SrcOver)
             && !pipeline.ready_or_queue(&self.compiler, self.adapter_backend, || {
                 self.rrect_shadow_pipeline_job(depth)
             });
         stand_in.then(|| PendingPipeline::fixed(pipeline, PendingKind::RRectShadow))
-    }
-
-    // Whether a pass with a depth buffer or not draws its turned glyphs with
-    // their own pipeline, built or in the driver's cache; when it does not,
-    // the pipeline is queued on the demand lane.
-    pub(crate) fn turned_glyphs_ready(&self, depth: PassDepth) -> bool {
-        self.glyph_atlas_pipeline_resource(depth, GlyphQuads::Turned)
-            .ready_or_queue(&self.compiler, self.adapter_backend, || {
-                self.glyph_atlas_pipeline_job(depth, GlyphQuads::Turned)
-            })
     }
 
     /// `pipeline` for a draw, or `None` while it compiles, noting the draw
@@ -663,7 +642,7 @@ impl RendererPipelines {
         if ready.is_none() {
             #[cfg(not(target_arch = "wasm32"))]
             if quads == GlyphQuads::Turned && depth == PassDepth::Off {
-                self.queue_instant_stand_in(PassDepth::Off);
+                self.queue_instant_stand_in(PassDepth::Off, InstantBlend::SrcOver);
             }
             self.note_placeholder(stats, PendingPipeline::fixed(resource, PendingKind::Glyph));
         }
@@ -694,7 +673,7 @@ impl RendererPipelines {
         );
         #[cfg(not(target_arch = "wasm32"))]
         if ready.is_none() && depth == PassDepth::Off {
-            self.queue_instant_stand_in(PassDepth::Off);
+            self.queue_instant_stand_in(PassDepth::Off, InstantBlend::SrcOver);
         }
         ready
     }
@@ -806,22 +785,6 @@ impl RendererPipelines {
         self.await_landing_over_stand_ins();
     }
 
-    // Lays a pass's turned glyphs as instant triangles while their pipeline
-    // for `depth` compiles and the instant one is built.
-    pub(crate) fn lay_turned_glyphs(
-        &self,
-        depth: PassDepth,
-        glyphs: &GlyphInstances,
-        instant: &mut InstantTriangles,
-    ) {
-        if !glyphs.turned.is_empty()
-            && self.has_instant_stand_in(depth)
-            && !self.turned_glyphs_ready(depth)
-        {
-            instant.lay_turned_glyphs(glyphs.turned.iter().map(TurnedGlyph::instant_corners));
-        }
-    }
-
     // Draws `draw`'s instant triangles of `buffers` in a pass `frame`, under
     // the viewport slot `uniforms` holds for it.
     pub(crate) fn draw_instant(
@@ -835,7 +798,7 @@ impl RendererPipelines {
             return Ok(());
         }
         let stand_in = self
-            .instant_stand_in(frame.depth)
+            .instant_stand_in(frame.depth, draw.blend)
             .ok_or_else(|| "instant draw without the instant pipeline".to_string())?;
         let buffers = buffers.ok_or_else(|| "instant draw without its triangles".to_string())?;
         let (x, y, width, height) = frame.scissor(draw.scissor);
@@ -878,9 +841,14 @@ impl RendererPipelines {
         self.note_mesh_fallback(stats, self.pending_shape(key));
     }
 
-    pub(super) fn note_turned_glyph(&self, stats: &FrameStats, depth: PassDepth) {
-        let turned = self.glyph_atlas_pipeline_resource(depth, GlyphQuads::Turned);
-        self.note_instant(stats, PendingPipeline::fixed(turned, PendingKind::Glyph));
+    pub(super) fn note_glyph_stand_in(
+        &self,
+        stats: &FrameStats,
+        depth: PassDepth,
+        quads: GlyphQuads,
+    ) {
+        let resource = self.glyph_atlas_pipeline_resource(depth, quads);
+        self.note_instant(stats, PendingPipeline::fixed(resource, PendingKind::Glyph));
     }
 
     /// Asks for the frame after the next pipeline lands: this one drew

@@ -142,6 +142,24 @@ impl GlyphInstance {
             ..self
         })
     }
+
+    // The glyph's four corners as image vertices for `crate::instant_triangles`.
+    pub(crate) fn instant_corners(&self) -> [super::Vertex; 4] {
+        let [left, top, right, bottom] = self.rect;
+        let [u_left, v_top, u_right, v_bottom] = self.uv;
+        let corner = |position: [f32; 2], uv: [f32; 2]| super::Vertex {
+            position,
+            color: self.color,
+            uv,
+            uv_bounds: self.uv_bounds,
+        };
+        [
+            corner([left, top], [u_left, v_top]),
+            corner([right, top], [u_right, v_top]),
+            corner([left, bottom], [u_left, v_bottom]),
+            corner([right, bottom], [u_right, v_bottom]),
+        ]
+    }
 }
 
 /// Hands `sink` each quad of a glyph run at `source_raster_rect` that the
@@ -228,51 +246,50 @@ impl TurnedGlyph {
     // them: turned and moved in the space of the viewport its batch binds,
     // which is unturned. See `crate::instant_triangles`.
     pub(crate) fn instant_corners(&self) -> [super::Vertex; 4] {
-        let [left, top, right, bottom] = self.glyph.rect;
-        let [u_left, v_top, u_right, v_bottom] = self.glyph.uv;
         let [a, b, c, d] = self.turn;
-        let corner = |(x, y): (f32, f32), uv: [f32; 2]| super::Vertex {
-            position: [
+        self.glyph.instant_corners().map(|mut vertex| {
+            let [x, y] = vertex.position;
+            vertex.position = [
                 a * x + b * y + self.translation[0],
                 c * x + d * y + self.translation[1],
-            ],
-            color: self.glyph.color,
-            uv,
-            uv_bounds: self.glyph.uv_bounds,
-        };
-        [
-            corner((left, top), [u_left, v_top]),
-            corner((right, top), [u_right, v_top]),
-            corner((left, bottom), [u_left, v_bottom]),
-            corner((right, bottom), [u_right, v_bottom]),
-        ]
+            ];
+            vertex
+        })
     }
 }
 
-// Where a pass draws its turned glyphs from: their instances, with their
-// own pipeline, or the instant triangles it laid while that compiles.
+// Source for a shared glyph batch: its instanced buffer plus optional instant
+// triangles laid until an atlas pipeline compiles.
 #[derive(Clone, Copy)]
-pub(crate) enum TurnedGlyphs<'a> {
+pub(crate) enum SharedGlyphs<'a> {
     Own(Option<&'a BufferUpload>),
-    Instant(InstantGlyphs<'a>),
+    Instant {
+        own: Option<&'a BufferUpload>,
+        laid: InstantGlyphs<'a>,
+    },
 }
 
-impl<'a> TurnedGlyphs<'a> {
-    pub(crate) fn instances(self) -> Option<&'a BufferUpload> {
-        match self {
-            Self::Own(instances) => instances,
-            Self::Instant(_) => None,
+impl<'a> SharedGlyphs<'a> {
+    pub(super) fn pick(quads: GlyphQuads, (plain, turned): (Self, Self)) -> Self {
+        match quads.kind() {
+            GlyphKind::Plain => plain,
+            GlyphKind::Turned => turned,
         }
     }
 
-    // The instant triangles of `step`'s turned glyphs, and which they are,
-    // when the pass laid them.
+    pub(crate) fn instances(self) -> Option<&'a BufferUpload> {
+        match self {
+            Self::Own(instances) | Self::Instant { own: instances, .. } => instances,
+        }
+    }
+
+    // The instant triangles and instance range for a shared `step`, when laid.
     pub(super) fn laid(
         self,
         step: &GlyphDrawStep<'_>,
     ) -> Option<(InstantGlyphs<'a>, std::ops::Range<u32>)> {
         match (self, step) {
-            (Self::Instant(laid), GlyphDrawStep::Shared(instances, GlyphQuads::Turned)) => {
+            (Self::Instant { laid, .. }, GlyphDrawStep::Shared(instances, _)) => {
                 Some((laid, instances.clone()))
             }
             _ => None,
@@ -499,6 +516,10 @@ pub(crate) enum GlyphKind {
 }
 
 impl GlyphKind {
+    pub(crate) fn index(self) -> usize {
+        self as usize
+    }
+
     fn other(self) -> Self {
         match self {
             Self::Plain => Self::Turned,

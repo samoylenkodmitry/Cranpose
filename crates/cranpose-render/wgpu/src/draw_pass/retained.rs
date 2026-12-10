@@ -637,7 +637,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let mut parts = renderer.draw_parts();
         let drew_glyphs = parts.text.append_retained_text_glyph_draws(
             (text, geometry),
-            viewport,
+            (viewport, self.depth),
             run.segment.scale,
             &mut scratch.glyph_instances,
             &mut scratch.glyph_cmds,

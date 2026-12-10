@@ -148,6 +148,7 @@ fn queue_run(
                 depth_base: 0.0,
                 viewport: None,
             },
+            PassDepth::Off,
             Rect {
                 x,
                 y: 0.0,
@@ -186,7 +187,7 @@ fn draw_queued(renderer: &mut GpuRenderer, commands: &mut [GlyphDrawCmd]) -> wgp
         );
         renderer.draw_glyph_cmds(
             &mut TrackedPass::new(&mut pass, (8, 8), crate::AtlasViewportBounds::FixedLimit),
-            (None, TurnedGlyphs::Own(None)),
+            (SharedGlyphs::Own(None), SharedGlyphs::Own(None)),
             0,
             commands,
             None,

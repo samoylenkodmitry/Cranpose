@@ -13,9 +13,10 @@ use super::{
 };
 use crate::{
     frame_graph::FrameCommandRecorder,
+    instant_triangles::InstantBlend,
     lazy_resource::Pending,
     pipeline_compiler::CompileLane,
-    render::{GpuRenderer, ImageSlot, PassDepth, PassFrame, RunStage},
+    render::{GlyphKind, GpuRenderer, ImageSlot, PassDepth, PassFrame, RunStage},
     retained_pass::RetainedChunk,
     run_store::RunDrawCall,
     shape_pipelines::PipelineDemand,
@@ -128,8 +129,11 @@ impl GpuRenderer {
             self.await_depth_pipelines(&prep.batches, &scratch, &depth_keys);
         }
         self.pipelines.ensure_run_pipelines(&mut prep.pipelines);
-        let laid = (&scratch.glyph_instances, &mut scratch.instant);
-        self.pipelines.lay_turned_glyphs(depth, laid.0, laid.1);
+        self.pipelines.lay_glyphs(
+            depth,
+            (&scratch.glyph_instances, &scratch.glyph_cmds),
+            &mut scratch.instant,
+        );
         let mut batches = prep.batches;
         scratch.arena_draws = prep.arena_draws;
         scratch.meshes = prep.meshes;
@@ -453,17 +457,13 @@ impl GpuRenderer {
                     cmds: range,
                     uniform_slot,
                     scissor,
-                } => {
-                    let stand_in = self.pipelines.instant_stand_in(frame.depth);
-                    self.draw_glyph_cmds(
-                        pass,
-                        (buffers.glyphs.as_ref(), buffers.turned_glyphs(stand_in)),
-                        *uniform_slot,
-                        &cmds.glyphs[range.clone()],
-                        *scissor,
-                        frame,
-                    )?;
-                }
+                } => self.draw_glyphs_batch(
+                    pass,
+                    buffers,
+                    &cmds.glyphs[range.clone()],
+                    (*uniform_slot, *scissor),
+                    frame,
+                )?,
                 Batch::RetainedGlyphs(index) => {
                     self.draw_retained_glyphs_batch(
                         pass,
@@ -502,6 +502,24 @@ impl GpuRenderer {
             self.frame_stats.add_batch_breaks(breaks);
         }
         Ok(())
+    }
+
+    fn draw_glyphs_batch(
+        &mut self,
+        pass: &mut TrackedPass<'_, '_>,
+        buffers: &PassBuffers,
+        glyphs: &[crate::render::GlyphDrawCmd],
+        (uniform_slot, scissor): (usize, Option<(u32, u32, u32, u32)>),
+        frame: PassFrame,
+    ) -> Result<(), String> {
+        let stand_in = self
+            .pipelines
+            .instant_stand_in(frame.depth, InstantBlend::SrcOver);
+        let shared = (
+            buffers.shared_glyphs(GlyphKind::Plain, stand_in),
+            buffers.shared_glyphs(GlyphKind::Turned, stand_in),
+        );
+        self.draw_glyph_cmds(pass, shared, uniform_slot, glyphs, scissor, frame)
     }
 
     #[cold]

@@ -2,9 +2,9 @@ use bytemuck::{Pod, Zeroable};
 use cranpose_ui_graphics::{BlendMode, ColorFilter, ImageBitmap, ImageSampling, Point, Rect};
 
 use super::{
-    DrawSpace, FrameCommandRecorder, ImageTextures, PassDepth, TargetRect, blend_state_for_mode,
-    confined_scissor, create_render_pipeline_logged, frame_uploads::FrameUploads,
-    scissor_rect_for_layer,
+    DrawSpace, FixedPipeline, FrameCommandRecorder, ImageTextures, PassDepth, TargetRect,
+    blend_state_for_mode, confined_scissor, create_render_pipeline_logged,
+    frame_uploads::FrameUploads, scissor_rect_for_layer,
 };
 use crate::{
     frame_graph::{BufferUpload, UploadAllocatorSpec},
@@ -12,11 +12,48 @@ use crate::{
         SegmentTransform, axis_aligned_quad_rect, canonicalized_scaled_quad, scaled_quad,
         snap_delta_for_anchor, translate_quad,
     },
-    instant_triangles::InstantTexels,
+    instant_triangles::{InstantBlend, InstantTexels},
     rect_to_quad,
     scene::ImageDraw,
     shared_shader::SharedShader,
 };
+
+const IMAGE_PIPELINES: [[&str; 8]; 3] = [
+    [
+        "image/src-over",
+        "image/src-over/depth",
+        "image/src-over/alpha-mask",
+        "image/src-over/alpha-mask/depth",
+        "image/src-over/rounded",
+        "image/src-over/rounded/depth",
+        "image/src-over/alpha-mask/rounded",
+        "image/src-over/alpha-mask/rounded/depth",
+    ],
+    [
+        "image/src",
+        "image/src/depth",
+        "image/src/alpha-mask",
+        "image/src/alpha-mask/depth",
+        "image/src/rounded",
+        "image/src/rounded/depth",
+        "image/src/alpha-mask/rounded",
+        "image/src/alpha-mask/rounded/depth",
+    ],
+    [
+        "image/dst-out",
+        "image/dst-out/depth",
+        "image/dst-out/alpha-mask",
+        "image/dst-out/alpha-mask/depth",
+        "image/dst-out/rounded",
+        "image/dst-out/rounded/depth",
+        "image/dst-out/alpha-mask/rounded",
+        "image/dst-out/alpha-mask/rounded/depth",
+    ],
+];
+
+pub(super) fn new_image_pipelines() -> [[FixedPipeline; 8]; 3] {
+    IMAGE_PIPELINES.map(|group| group.map(FixedPipeline::new))
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -323,11 +360,12 @@ pub(crate) struct ImageVariant {
 
 impl ImageVariant {
     // How the instant pipeline reads the image while this variant compiles.
-    pub(super) fn texels(self) -> InstantTexels {
-        if self.alpha_mask {
-            InstantTexels::Coverage
-        } else {
-            InstantTexels::Straight
+    pub(super) fn texels(self, blend: InstantBlend) -> InstantTexels {
+        match (self.alpha_mask, blend == InstantBlend::Src) {
+            (false, false) => InstantTexels::Straight,
+            (true, false) => InstantTexels::Coverage,
+            (false, true) => InstantTexels::Premultiplied,
+            (true, true) => InstantTexels::CoverageStraight,
         }
     }
 }

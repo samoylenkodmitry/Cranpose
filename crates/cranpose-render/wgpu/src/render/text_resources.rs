@@ -17,10 +17,10 @@ use super::{
     DrawSpace, FrameUploads, GlyphAtlasSlotKey, GlyphDrawCmd, GlyphExtent, GlyphInstances,
     GlyphQuads, GlyphRunBounds, GlyphRunQuads, GlyphSamplers, ImageBatch, ImageTextures,
     MAX_TEXT_GLYPH_GPU_RUN_CACHE_ITEMS, MAX_TEXT_GLYPH_MASK_CACHE_ITEMS,
-    MAX_TEXT_IMAGE_CACHE_ITEMS, MIN_TEXT_GLYPH_RUN_CACHE_ITEMS, RETAINED_TEXT_GLYPH_RUN_MIN_QUADS,
-    RunAtlasEntries, TEXT_GLYPH_GPU_RUN_IDLE_FRAMES, TEXT_GLYPH_RUN_IDLE_FRAMES, TextGlyphRunDraw,
-    TextGlyphRunLookup, TurnedGlyph, ViewportUniformParams, draw_rect_is_visible_in_viewport,
-    for_each_visible_glyph,
+    MAX_TEXT_IMAGE_CACHE_ITEMS, MIN_TEXT_GLYPH_RUN_CACHE_ITEMS, PassDepth,
+    RETAINED_TEXT_GLYPH_RUN_MIN_QUADS, RunAtlasEntries, TEXT_GLYPH_GPU_RUN_IDLE_FRAMES,
+    TEXT_GLYPH_RUN_IDLE_FRAMES, TextGlyphRunDraw, TextGlyphRunLookup, TurnedGlyph,
+    ViewportUniformParams, draw_rect_is_visible_in_viewport, for_each_visible_glyph,
     glyph_atlas::{GlyphAtlasEntry, TextGlyphAtlas},
     glyph_cut_edges, glyph_rect_aligned, hash_text_draw_for_cache,
     hash_text_raster_geometry_for_cache, log_text_atlas_fallback, sampling_under,
@@ -520,29 +520,28 @@ impl TextResources {
         &mut self,
         cache_key: TextGlyphRunCacheKey,
         quads: GlyphRunQuads<'_>,
-        (viewport, source_raster_rect): (ViewportUniformParams, Rect),
+        (viewport, depth, source_raster_rect): (ViewportUniformParams, PassDepth, Rect),
         scissor: (u32, u32, u32, u32),
         glyph_cmds: &mut Vec<GlyphDrawCmd>,
         upload: &mut FrameUploads<'_>,
     ) -> bool {
+        let Some(kind) = upload.pipelines.retained_glyph_quads(
+            depth,
+            viewport,
+            [source_raster_rect.x, source_raster_rect.y],
+        ) else {
+            return false;
+        };
         let Some(run) = self.retained_text_glyph_run(cache_key).or_else(|| {
-            if self.ensure_retained_text_glyph_run(cache_key, quads, &upload.pipelines.device) {
-                self.retained_text_glyph_run(cache_key)
-            } else {
-                None
-            }
+            self.ensure_retained_text_glyph_run(cache_key, quads, &upload.pipelines.device)
+                .then(|| self.retained_text_glyph_run(cache_key))
+                .flatten()
         }) else {
             return false;
         };
-        upload
-            .stats
-            .record_text_glyph_atlas_hits(u32::try_from(quads.len()).unwrap_or(u32::MAX));
-        // The run's quads sit at whole texels from its raster origin.
-        let aligned = viewport.transform.is_identity()
-            && glyph_rect_aligned(
-                [source_raster_rect.x, source_raster_rect.y, 0.0, 0.0],
-                [viewport.offset[0], viewport.offset[1]],
-            );
+        let aligned = kind == GlyphQuads::Aligned;
+        let hits = u32::try_from(quads.len()).unwrap_or(u32::MAX);
+        upload.stats.record_text_glyph_atlas_hits(hits);
         glyph_cmds.push(GlyphDrawCmd::retained(
             (
                 run,
@@ -558,7 +557,7 @@ impl TextResources {
     pub(crate) fn append_text_glyph_draws(
         &mut self,
         (text_draw, logical): (&TextDraw, (Rect, f32)),
-        viewport: ViewportUniformParams,
+        (viewport, depth): (ViewportUniformParams, PassDepth),
         root_scale: f32,
         glyph_instances: &mut GlyphInstances,
         glyph_cmds: &mut Vec<GlyphDrawCmd>,
@@ -604,7 +603,7 @@ impl TextResources {
                     }
                     CachedEmit::Fallback => self.append_text_glyph_draws_miss(
                         (text_draw, logical),
-                        viewport,
+                        (viewport, depth),
                         root_scale,
                         glyph_instances,
                         glyph_cmds,
@@ -614,7 +613,7 @@ impl TextResources {
             }
             TextItemHit::Miss => self.append_text_glyph_draws_miss(
                 (text_draw, logical),
-                viewport,
+                (viewport, depth),
                 root_scale,
                 glyph_instances,
                 glyph_cmds,
@@ -628,7 +627,7 @@ impl TextResources {
     pub(crate) fn append_retained_text_glyph_draws(
         &mut self,
         text_and_logical: (&TextDraw, (Rect, f32)),
-        viewport: ViewportUniformParams,
+        viewport_depth: (ViewportUniformParams, PassDepth),
         root_scale: f32,
         glyph_instances: &mut GlyphInstances,
         glyph_cmds: &mut Vec<GlyphDrawCmd>,
@@ -640,7 +639,7 @@ impl TextResources {
         self.item_cache.sync_atlas(self.glyph_atlas.generation());
         self.append_text_glyph_draws_miss(
             text_and_logical,
-            viewport,
+            viewport_depth,
             root_scale,
             glyph_instances,
             glyph_cmds,
@@ -652,7 +651,7 @@ impl TextResources {
     fn append_text_glyph_draws_miss(
         &mut self,
         (text_draw, logical): (&TextDraw, (Rect, f32)),
-        viewport: ViewportUniformParams,
+        (viewport, depth): (ViewportUniformParams, PassDepth),
         root_scale: f32,
         glyph_instances: &mut GlyphInstances,
         glyph_cmds: &mut Vec<GlyphDrawCmd>,
@@ -683,7 +682,7 @@ impl TextResources {
                         run_key,
                         run,
                     },
-                    (viewport, root_scale),
+                    (viewport, depth, root_scale),
                     (&collected_run, &mut generated_entries),
                     glyph_instances,
                     glyph_cmds,
@@ -702,7 +701,7 @@ impl TextResources {
     fn append_text_glyph_run(
         &mut self,
         draw: TextGlyphRunDraw<'_>,
-        (viewport, root_scale): (ViewportUniformParams, f32),
+        (viewport, depth, root_scale): (ViewportUniformParams, PassDepth, f32),
         (collected_run, generated_entries): (&[AtlasGlyph], &mut Vec<GlyphAtlasEntry>),
         glyph_instances: &mut GlyphInstances,
         glyph_cmds: &mut Vec<GlyphDrawCmd>,
@@ -729,7 +728,7 @@ impl TextResources {
                     texel: self.glyph_atlas.texel(),
                     bounds: draw.run.bounds,
                 },
-                (viewport, draw.raster_rect),
+                (viewport, depth, draw.raster_rect),
                 scissor,
                 glyph_cmds,
                 upload,
