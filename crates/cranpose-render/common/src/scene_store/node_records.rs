@@ -98,6 +98,10 @@ impl NodeRecords {
             self.records.clear();
             return;
         }
+        #[expect(
+            clippy::iter_over_hash_type,
+            reason = "take_unmounted sorts the nodes it hands out"
+        )]
         for (&node, slot) in &mut self.records {
             if let NodeSlot::Live { queued_release, .. } = *slot {
                 *slot = NodeSlot::Released;
