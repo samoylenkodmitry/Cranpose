@@ -9,7 +9,7 @@
 //! loader without the extension, a driver the loader would not take directly
 //! and an instance that finds no device leave the drivers to the loader.
 
-use alloc::{vec, vec::Vec};
+use alloc::{borrow::ToOwned as _, vec, vec::Vec};
 use core::{ffi::c_char, mem, ptr};
 use std::{
     env,

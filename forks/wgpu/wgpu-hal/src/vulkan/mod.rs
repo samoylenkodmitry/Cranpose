@@ -230,6 +230,8 @@ impl fmt::Debug for InstanceShared {
             swapchain_kind,
             #[cfg(windows)]
                 dxgi_instance: _,
+            #[cfg(target_os = "linux")]
+                direct_drivers: _,
             drop_guard: _,
         } = self;
         f.debug_struct("InstanceShared")
