@@ -215,6 +215,26 @@ impl LockedRenderer {
         })
     }
 
+    // Draws the scene whole into `texture`, as into a swapchain image handed
+    // out cleared, and waits for nothing.
+    pub(crate) fn draw_unpaced(
+        &mut self,
+        texture: &wgpu::Texture,
+        view: &wgpu::TextureView,
+    ) -> Result<(PresentOutcome, RenderStatsSnapshot), String> {
+        self.app_context.enter(|| {
+            let outcome = self
+                .renderer
+                .render_swapchain_image_for_tests(texture, view, 0, 1, false)
+                .map_err(|err| format!("{err:?}"))?;
+            let stats = self
+                .renderer
+                .last_frame_stats()
+                .ok_or_else(|| "renderer did not publish frame stats".to_string())?;
+            Ok((outcome, stats))
+        })
+    }
+
     pub(crate) fn display_into(
         &mut self,
         texture: &wgpu::Texture,

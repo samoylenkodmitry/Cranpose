@@ -43,6 +43,11 @@ pub enum CancelReason {
     /// The asynchronous browser submit-validation queue is full: this frame
     /// was deferred unsubmitted until an in-flight slot settles.
     SubmitQueueFull,
+    /// The GPU still reads the upload buffers of so many earlier frames that
+    /// this frame would make new ones: it was deferred unencoded. Frames that
+    /// nothing paces, drawn into textures faster than the GPU finishes them,
+    /// meet it; a surface's acquire paces its frames before.
+    UploadsBehind,
 }
 
 /// What the present stage did with a packet. `NotRun` is the `Default` so a

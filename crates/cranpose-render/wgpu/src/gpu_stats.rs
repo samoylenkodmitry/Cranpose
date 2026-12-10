@@ -205,6 +205,9 @@ pub struct FrameStatsSnapshot {
     /// Buffer writes the frame staged: uploads that reach the GPU as one
     /// write each, however many draws they carry.
     pub upload_writes: u32,
+    /// Upload buffers the renderer held as the frame started: free ones and
+    /// those still waiting for the GPU to finish an earlier frame.
+    pub upload_buffers: u32,
     /// Layers the frame drew into an offscreen texture of their own.
     pub isolated_layer_renders: u32,
     /// Pixels of the offscreen textures of those layers.

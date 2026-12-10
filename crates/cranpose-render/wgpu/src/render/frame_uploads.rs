@@ -112,7 +112,7 @@ impl GpuRenderer {
     #[inline]
     pub(super) fn preflight_frame(
         &mut self,
-        submit: &FrameSubmit,
+        submit: &mut FrameSubmit,
         packet: &FramePacket,
         viewport: (u32, u32),
         surface_epoch: u64,
@@ -131,8 +131,11 @@ impl GpuRenderer {
             self.frame_txn.note_deferred_for_slot();
             return Err(CancelReason::SubmitQueueFull);
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        let _: &FrameSubmit = submit;
+        let uploads = &mut submit.executor.upload_allocators;
+        if uploads.behind_gpu(&self.device) {
+            return Err(CancelReason::UploadsBehind);
+        }
+        self.frame_stats.upload_buffers.set(uploads.buffer_count());
         self.device_errors.begin_frame().map_err(|failure| {
             #[cfg(not(target_arch = "wasm32"))]
             let failure = self.resolve_submit_failure(failure);
