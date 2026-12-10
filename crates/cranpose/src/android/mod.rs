@@ -183,4 +183,6 @@ mod ycbcr_pipeline;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub use event_loop::*;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
-pub(crate) use pipeline_cache::{keep_pipeline_cache_in, name_pipeline_cache_file};
+pub(crate) use pipeline_cache::{
+    keep_pipeline_cache_in, name_pipeline_cache_file, seed_pipeline_cache,
+};

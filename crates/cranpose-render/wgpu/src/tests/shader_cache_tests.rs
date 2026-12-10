@@ -3,7 +3,9 @@ use std::sync::atomic::Ordering;
 use cranpose_ui_graphics::RuntimeShader;
 use web_time::{Duration, Instant};
 
-use super::{ShaderPipelineCache, ShaderPipelineFit, validate_runtime_shader_source};
+use super::{
+    PipelineCacheTarget, ShaderPipelineCache, ShaderPipelineFit, validate_runtime_shader_source,
+};
 use crate::{
     effect_renderer::{EffectRenderer, framework_shader_sources},
     pipeline_compiler::{CompileLane, PipelineCompiler, tests::hold_warm_ups},
@@ -17,7 +19,7 @@ fn cache(device: &wgpu::Device, compiler: PipelineCompiler) -> ShaderPipelineCac
     let renderer = EffectRenderer::new(
         device,
         PipelineCompiler::inactive(),
-        None,
+        PipelineCacheTarget::unshared(None),
         FORMAT,
         device.adapter_info().backend,
         crate::pipeline_recorder::PipelineRecorder::default(),
@@ -25,7 +27,7 @@ fn cache(device: &wgpu::Device, compiler: PipelineCompiler) -> ShaderPipelineCac
     ShaderPipelineCache::new(
         device,
         compiler,
-        None,
+        PipelineCacheTarget::unshared(None),
         device.adapter_info().backend,
         FORMAT,
         [

@@ -154,7 +154,7 @@ impl PrecompiledJob {
 pub(crate) fn prepare_job(
     device: &wgpu::Device,
     backend: wgpu::Backend,
-    modules: &mut FxHashMap<u64, LazyGpuResource<Option<wgpu::ShaderModule>>>,
+    get_slot: impl FnOnce(u64) -> LazyGpuResource<Option<wgpu::ShaderModule>>,
     (source_hash, overrides_hash, forced_hash): (u64, u64, u64),
     precompiled: Option<&Arc<PrecompiledShader>>,
 ) -> Option<PrecompiledJob> {
@@ -163,10 +163,7 @@ pub(crate) fn prepare_job(
     }
     let pre = lookup_precompiled(source_hash, overrides_hash, precompiled)?;
     let lib_key = precompiled_module_key(device, backend, &pre)?;
-    let shared = modules
-        .entry(lib_key)
-        .or_insert_with(|| LazyGpuResource::new("runtime-shader precompiled"))
-        .clone();
+    let shared = get_slot(lib_key);
     Some(PrecompiledJob {
         precompiled: pre,
         module: shared,

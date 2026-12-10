@@ -99,8 +99,13 @@ mod external_frames;
 pub use external_frames::{ExternalFrames, FrameTexture, FrameWriter, external_frame_gpu_bytes};
 #[cfg(feature = "renderer-wgpu")]
 mod gpu_context;
+#[cfg(all(feature = "renderer-wgpu", not(target_arch = "wasm32")))]
+mod shared_gpu;
 #[cfg(feature = "renderer-wgpu")]
 pub use gpu_context::{GpuContext, GpuRequirements, gpu_context};
+#[cfg(all(feature = "renderer-wgpu", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub use shared_gpu::ProcessGpuOwner;
 #[cfg(all(
     feature = "renderer-wgpu",
     any(

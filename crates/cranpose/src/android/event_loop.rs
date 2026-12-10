@@ -27,7 +27,7 @@ use super::{
     jni::{clear_pending_android_jni_exception, with_android_activity_env},
     keyboard::{self, AndroidSoftKeyboard, dispatch_android_ime_event},
     overlay_window,
-    pipeline_cache::{keep_pipeline_cache, name_pipeline_cache_file, seed_pipeline_cache},
+    pipeline_cache::keep_pipeline_cache,
     shell_creation::share_gpu_context,
     surface::{AndroidSurfaceError, create_android_wgpu_surface},
     text_input,
@@ -900,12 +900,14 @@ fn recover_lost_device<F>(
     let Some(lost) = gpu_resources.as_mut() else {
         return;
     };
+    let lost_device = Arc::clone(&lost.device);
     let (window, owner) = (lost.native_window_ptr, lost._native_window.take());
     let (width, height) = (lost.config.width, lost.config.height);
     drop_android_surface(gpu_resources, app_shell, inputs.present_thread);
     if let Some(shell) = app_shell.as_mut() {
         shell.renderer().drain_present_returns();
     }
+    super::device::invalidate_shared_gpu(&lost_device);
     *gpu_resources = None;
     let Some(window) = window else {
         return;
@@ -969,7 +971,7 @@ fn hand_surface_to_present_thread(renderer: &mut WgpuRenderer, setup: &mut Andro
 }
 
 fn initialize_android_rendering<F>(
-    instance: &wgpu::Instance,
+    ctx: &mut AndroidWgpuContext,
     existing_resources: Option<GpuResources>,
     app_shell: &mut Option<AppShell<WgpuRenderer>>,
     inputs: &ShellInputs<'_, F>,
@@ -982,13 +984,14 @@ where
     let (frame_driver, present_thread) = (inputs.frame_driver, inputs.present_thread);
     let (width, height, density) = (window.width, window.height, window.density);
     let mut setup = create_android_gpu_resources(
-        instance,
+        ctx,
         existing_resources,
         window.ptr,
         window.owner,
         width,
         height,
     )?;
+    let instance = &ctx.instance;
     share_gpu_context(inputs.gpu, instance, &setup.resources, app_shell.as_mut());
 
     let mut surface_handed = false;
@@ -1090,7 +1093,7 @@ where
 {
     if existing_resources.is_some() || wgpu_context.backend == AndroidGpuBackend::OpenGlEs {
         return initialize_android_rendering(
-            &wgpu_context.instance,
+            wgpu_context,
             existing_resources,
             app_shell,
             inputs,
@@ -1100,7 +1103,7 @@ where
     }
 
     match initialize_android_rendering(
-        &wgpu_context.instance,
+        wgpu_context,
         None,
         app_shell,
         inputs,
@@ -1109,22 +1112,15 @@ where
     ) {
         Err(AndroidSurfaceError::RequestAdapter(error)) => {
             log::warn!("No compatible Vulkan adapter ({error}); retrying with a fresh GL instance");
-            *wgpu_context = AndroidWgpuContext::new(AndroidGpuBackend::OpenGlEs);
-            initialize_android_rendering(
-                &wgpu_context.instance,
-                None,
-                app_shell,
-                inputs,
-                window,
-                device_lost,
-            )
+            wgpu_context.backend = AndroidGpuBackend::OpenGlEs;
+            initialize_android_rendering(wgpu_context, None, app_shell, inputs, window, device_lost)
         }
         result => result,
     }
 }
 
 fn create_android_gpu_resources(
-    instance: &wgpu::Instance,
+    wgpu_context: &mut AndroidWgpuContext,
     existing_resources: Option<GpuResources>,
     native_window_ptr: NonNull<c_void>,
     native_window_owner: Option<NativeWindow>,
@@ -1132,59 +1128,51 @@ fn create_android_gpu_resources(
     height: u32,
 ) -> Result<AndroidGpuSetup, AndroidSurfaceError> {
     if let Some(mut resources) = existing_resources {
-        if resources.native_window_ptr == Some(native_window_ptr) {
-            resources.config.width = width;
-            resources.config.height = height;
-            if let Some(native_window_owner) = native_window_owner {
-                resources._native_window = Some(native_window_owner);
+        if !resources.device.is_valid() {
+            super::device::invalidate_shared_gpu(&resources.device);
+        } else {
+            if resources.native_window_ptr == Some(native_window_ptr) {
+                resources.config.width = width;
+                resources.config.height = height;
+                if let Some(native_window_owner) = native_window_owner {
+                    resources._native_window = Some(native_window_owner);
+                }
+                return Ok(AndroidGpuSetup {
+                    resources,
+                    surface: None,
+                    renderer_needs_init: false,
+                });
             }
-            return Ok(AndroidGpuSetup {
-                resources,
-                surface: None,
-                renderer_needs_init: false,
-            });
+            return create_android_gpu_resources_for_existing_device(
+                &wgpu_context.instance,
+                &resources,
+                native_window_ptr,
+                native_window_owner,
+                width,
+                height,
+            );
         }
-
-        return create_android_gpu_resources_for_existing_device(
-            instance,
-            &resources,
-            native_window_ptr,
-            native_window_owner,
-            width,
-            height,
-        );
     }
 
-    let surface = create_android_wgpu_surface(instance, native_window_ptr)?;
-
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface: Some(&surface),
-        force_fallback_adapter: false,
-        apply_limit_buckets: false,
-    }))?;
-
-    let adapter_info = adapter.get_info();
-    log::info!("Found adapter: {:?}", adapter_info.backend);
-    let adapter = Arc::new(adapter);
-
-    name_pipeline_cache_file(&adapter_info);
-    seed_pipeline_cache();
-    let (device, queue) = super::device::request_device(&adapter)?;
-
-    let device = Arc::new(device);
-    let queue = Arc::new(queue);
-    let config = create_android_surface_config(&surface, &adapter, width, height)?;
+    let (gpu, surface) =
+        super::device::acquire_shared_gpu(wgpu_context.backend, Some(native_window_ptr))?;
+    wgpu_context.instance = gpu.instance;
+    let surface = match surface {
+        Some(surface) => surface,
+        None => create_android_wgpu_surface(&wgpu_context.instance, native_window_ptr)?,
+    };
+    let backend = gpu.adapter.get_info().backend;
+    let config = create_android_surface_config(&surface, &gpu.adapter, width, height)?;
 
     Ok(AndroidGpuSetup {
         resources: GpuResources {
             surface: None,
             native_window_ptr: Some(native_window_ptr),
-            adapter,
-            device,
-            queue,
+            adapter: Arc::new(gpu.adapter),
+            device: gpu.device,
+            queue: gpu.queue,
             surface_format: crate::surface_format::display_surface_view_format(config.format),
-            backend: adapter_info.backend,
+            backend,
             config,
             _native_window: native_window_owner,
             surface_dirty: true,
@@ -1416,13 +1404,8 @@ pub fn run(
 
     let should_exit = Arc::new(AtomicBool::new(false));
 
-    let mut wgpu_context = AndroidWgpuContext::new(
-        settings.android_gpu_backend.with_override(
-            std::env::var("CRANPOSE_ANDROID_GPU_BACKEND")
-                .ok()
-                .as_deref(),
-        ),
-    );
+    let mut wgpu_context =
+        AndroidWgpuContext::new(super::device::resolve_backend(settings.android_gpu_backend));
 
     let mut android_platform = AndroidPlatform::new();
     let mut current_host_window_size = Size::ZERO;

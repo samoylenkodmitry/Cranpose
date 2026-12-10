@@ -140,7 +140,7 @@ fn mixed_blur_tile_modes_preserve_dynamic_shader_pixels() {
             let mut renderer = EffectRenderer::new(
                 &device,
                 PipelineCompiler::inactive(),
-                None,
+                PipelineCacheTarget::unshared(None),
                 format,
                 device.adapter_info().backend,
                 PipelineRecorder::default(),
@@ -228,7 +228,7 @@ fn blit_specialization_preserves_sampling_masks_and_blending() {
             let renderer = EffectRenderer::new(
                 &device,
                 PipelineCompiler::inactive(),
-                None,
+                PipelineCacheTarget::unshared(None),
                 format,
                 backend,
                 PipelineRecorder::default(),
@@ -330,7 +330,7 @@ fn cached_blur_kernels_preserve_fractional_radii_axes_and_eviction() {
     let renderer = EffectRenderer::new(
         &device,
         PipelineCompiler::inactive(),
-        None,
+        PipelineCacheTarget::unshared(None),
         wgpu::TextureFormat::Rgba8Unorm,
         device.adapter_info().backend,
         PipelineRecorder::default(),

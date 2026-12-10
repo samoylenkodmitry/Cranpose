@@ -95,6 +95,10 @@ impl HeadlessDevice {
         self
     }
 
+    pub(crate) fn device(&self) -> &Arc<wgpu::Device> {
+        &self.device
+    }
+
     pub(crate) fn attach(
         &self,
         renderer: &mut WgpuRenderer,

@@ -37,7 +37,7 @@ pub(super) fn keep_pipeline_cache(app: &android_activity::AndroidApp) {
 /// Starts the named pipeline cache file from the caches the app ships,
 /// unless it exists: the one written on a device with this GPU and driver,
 /// whole, or else another device's, for its records.
-pub(super) fn seed_pipeline_cache() {
+pub(crate) fn seed_pipeline_cache() {
     let (Some(assets), Some(path)) = (
         APP_ASSETS.get(),
         cranpose_core::debug_toggles::debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE"),
