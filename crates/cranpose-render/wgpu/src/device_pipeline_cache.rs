@@ -5,7 +5,7 @@
 // write the file with its own records, over the other renderers' records.
 
 use std::sync::{
-    Arc, Mutex, OnceLock, PoisonError, Weak,
+    Arc, Condvar, Mutex, OnceLock, PoisonError, Weak,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -287,8 +287,34 @@ pub(crate) struct DevicePipelineCache {
 
 // The caches of the devices that renderers draw on now.
 static LIVE: Mutex<Vec<Weak<DevicePipelineCache>>> = Mutex::new(Vec::new());
-// Serializes cold disk-cache reads when two hosts initialize the same device concurrently.
-static LOAD_LOCK: Mutex<()> = Mutex::new(());
+// Serializes cold disk-cache reads when two hosts initialize the same device
+// concurrently without keeping a `MutexGuard` locked across disk I/O or driver
+// validation callbacks.
+static LOAD_STATE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+struct LoadClaim;
+
+impl LoadClaim {
+    fn acquire() -> Self {
+        let (lock, ready) = &LOAD_STATE;
+        let mut loading = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        while *loading {
+            loading = ready.wait(loading).unwrap_or_else(PoisonError::into_inner);
+        }
+        *loading = true;
+        Self
+    }
+}
+
+impl Drop for LoadClaim {
+    fn drop(&mut self) {
+        let (lock, ready) = &LOAD_STATE;
+        let mut loading = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        *loading = false;
+        drop(loading);
+        ready.notify_one();
+    }
+}
 
 impl DevicePipelineCache {
     fn find_live(live: &mut Vec<Weak<Self>>, device: &Arc<wgpu::Device>) -> Option<Arc<Self>> {
@@ -307,7 +333,7 @@ impl DevicePipelineCache {
                 return cache;
             }
         }
-        let _loading = LOAD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let _loading = LoadClaim::acquire();
         {
             let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(cache) = Self::find_live(&mut live, device) {
