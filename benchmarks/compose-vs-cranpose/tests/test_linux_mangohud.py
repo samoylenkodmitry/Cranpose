@@ -597,12 +597,12 @@ time.sleep(10)
 
 
 class FirstFrameFromServerTest(unittest.TestCase):
-    """A leg's first frame is the X server's first change of a window of the
-    app's processes that showed more than one color, whenever the app logs its
-    first frame."""
+    """A leg's first frame is the first present the X server completed on a
+    window of the app's processes that showed more than one color, or its
+    first such change when its windows had no present, whenever the app logs
+    its first frame."""
 
-    # presentwatch's lines as the app below hands them over, without an X
-    # server.
+    # presentwatch's lines as the app hands them over, without an X server.
     WATCH = """import os, time
 print('ready 0', flush=True)
 feed = os.environ['PRESENTWATCH_FEED']
@@ -617,32 +617,29 @@ with open(feed) as lines:
             time.sleep(0.002)
 """
 
-    # Logs its first frame at once, shows a cleared window and its first
-    # frame 0.2 s later; a window of another client shows content first.
+    # Logs its first frame at once and shows it 0.2 s later through `show`,
+    # after a window of another client showed content.
     APP = """import os, time
-def present(line):
+def say(line):
     with open(os.environ['PRESENTWATCH_FEED'], 'a') as feed:
         feed.write(line + '\\n')
-print('PERF first_frame', flush=True)
-def change(window, content):
+def seen(kind, window, content):
     now = int(time.monotonic() * 1e6)
-    present(f'change {window} {now}')
+    say(f'{kind} {window} {now}')
     if content:
-        present(f'content {window} {now}')
-present('window 9 1 1')
-change(9, True)
-present(f'window 7 1 {os.getpid()}')
-change(7, False)
-time.sleep(0.2)
-change(7, True)
-change(7, True)
+        say(f'content {kind} {window} {now}')
+print('PERF first_frame', flush=True)
+say('window 9 1 1')
+seen('present', 9, True)
+say(f'window 7 1 {os.getpid()}')
+SHOW
 for frame in range(1, 30):
     print(f'PERF update {frame}', flush=True)
     time.sleep(0.01)
 time.sleep(10)
 """
 
-    def test_the_first_frame_is_the_apps_first_change_that_shows_content_not_its_log_line(self):
+    def first_frame(self, show):
         class StubCreated:
             at = None
 
@@ -671,7 +668,7 @@ time.sleep(10)
             watch.write_text(f'#!{sys.executable}\n{self.WATCH}')
             watch.chmod(0o755)
             app = root / 'app.py'
-            app.write_text(self.APP)
+            app.write_text(self.APP.replace('SHOW', show))
             args = argparse.Namespace(
                 presentwatch=watch, output=work, display=':0', xauthority='', scenario='wall', tier=20,
                 scale={}, present='vsync', run=0.6,
@@ -694,9 +691,27 @@ time.sleep(10)
                 stack.enter_context(patch.object(linux, 'gpu_work', lambda *_: (0.0, [], None)))
                 stack.enter_context(patch.object(linux, 'window_info', lambda *_: (None, None)))
                 stack.enter_context(patch.object(linux, 'outputs', lambda: {}))
-                leg = linux.measure('stub', args, None, stage, 'wall-stub-1-first-1', home)
-        self.assertGreaterEqual(leg['first_frame_s'], 0.2)
-        self.assertLess(leg['first_frame_s'], 0.4)
+                return linux.measure('stub', args, None, stage, 'wall-stub-1-first-1', home)['first_frame_s']
+
+    def test_the_first_frame_is_the_apps_first_present_that_shows_content_not_its_log_line(self):
+        # The server maps the window with what its memory held, then the app
+        # presents a cleared image and its first frame.
+        first = self.first_frame("""seen('change', 7, True)
+seen('present', 7, False)
+time.sleep(0.2)
+seen('change', 7, True)
+seen('present', 7, True)
+seen('present', 7, True)""")
+        self.assertGreaterEqual(first, 0.2)
+        self.assertLess(first, 0.4)
+
+    def test_an_app_whose_windows_had_no_present_counts_its_first_change_that_shows_content(self):
+        first = self.first_frame("""seen('change', 7, False)
+time.sleep(0.2)
+seen('change', 7, True)
+seen('change', 7, True)""")
+        self.assertGreaterEqual(first, 0.2)
+        self.assertLess(first, 0.4)
 
 
 class MeasureShownFpsIntegrationTest(unittest.TestCase):

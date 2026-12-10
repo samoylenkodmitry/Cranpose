@@ -28,15 +28,18 @@ rows from its first sampling after that (`mangohud_from_s`, from the launch).
 A row's time is its `elapsed` past the moment MangoHud created the log file,
 which the harness sees through inotify.
 
-A leg's first frame is the X server's first change of a window of the app's
-processes that shows more than one color, read from the server itself, as
-MangoHud's log starts too late for it: `presentwatch` (beside this file,
-built once a run) starts before the app, selects the changes of every window
-made after it through the Damage extension, whatever draws them, and after
-each change of a window that showed one color so far, reads the window's
-picture. A window shows its background or a cleared image until the app's
-first frame reaches it. A page counts from the first change at or after its
-first frame's line, as `desktop.py` counts it.
+A leg's first frame is the first present the X server completed on a window
+of the app's processes that shows more than one color, read from the server
+itself, as MangoHud's log starts too late for it: `presentwatch` (beside this
+file, built once a run) starts before the app, selects the presents and the
+changes of every window made after it, and after each of a window that
+showed one color so far, reads the window's picture. A window shows its
+background or a cleared image until the app's first frame reaches it. An app
+whose windows had no present, as a picture put on the CPU reaches a window
+without one, counts its first change (Damage extension) that shows more than
+one color; a change of an app that presents can be the server's own, a mapped
+window showing what its memory held before. A page counts from the first
+present at or after its first frame's line, as `desktop.py` counts it.
 
 Beside the presents, each app writes a line for each frame it moves on to,
 `PERF update K` (`perf_data::updates`, with `PERF_UPDATES` set), which the
@@ -650,24 +653,25 @@ class Created:
 
 
 # `presentwatch.c` reads, from the X server, the client process of each
-# window made after it starts, each change of the window's picture and its
-# first change that shows more than one color: the harness builds it once a
-# run.
+# window made after it starts and the presents and changes of each window,
+# with the first of each kind that showed more than one color: the harness
+# builds it once a run.
 PRESENTWATCH_SOURCE = HERE / 'presentwatch/presentwatch.c'
 
 
 def build_presentwatch(folder):
     """`presentwatch` built into `folder` with the system's C compiler."""
     program = folder / 'presentwatch'
-    flags = subprocess.run(['pkg-config', '--cflags', '--libs', 'xcb', 'xcb-damage', 'xcb-res'],
+    flags = subprocess.run(['pkg-config', '--cflags', '--libs', 'xcb', 'xcb-damage', 'xcb-present', 'xcb-res'],
                            capture_output=True, text=True, check=True).stdout.split()
     subprocess.run(['cc', '-O2', '-o', str(program), str(PRESENTWATCH_SOURCE), *flags], check=True)
     return program
 
 
 class PresentWatch:
-    """The X server's changes of each window over one launch: started before
-    the app, so it selects each window of the app from its creation."""
+    """The X server's presents and changes of each window over one launch:
+    started before the app, so it selects each window of the app from its
+    creation."""
 
     def __init__(self, program, display, xauthority):
         environment = {**os.environ, 'DISPLAY': display, 'XAUTHORITY': xauthority}
@@ -677,7 +681,7 @@ class PresentWatch:
             self.process.kill()
             raise RuntimeError(f'presentwatch did not start: {self.process.stderr.read().strip()}')
         self.owners = {}
-        self.changes = []
+        self.seen = {'present': [], 'change': []}
         self.content = {}
         self.thread = threading.Thread(target=self.read, daemon=True)
         self.thread.start()
@@ -688,10 +692,10 @@ class PresentWatch:
             match line.split():
                 case ['window', window, _, pid]:
                     self.owners[int(window)] = int(pid)
-                case ['change', window, time]:
-                    self.changes.append((int(time) / 1e6, int(window)))
-                case ['content', window, time]:
-                    self.content[int(window)] = int(time) / 1e6
+                case [('present' | 'change') as kind, window, time]:
+                    self.seen[kind].append((int(time) / 1e6, int(window)))
+                case ['content', kind, window, time]:
+                    self.content[kind, int(window)] = int(time) / 1e6
 
     def stop(self):
         self.process.terminate()
@@ -701,12 +705,16 @@ class PresentWatch:
         self.process.stderr.close()
 
     def first_frame(self, pids, since):
-        """The first change at or after `since` of a window whose client is
-        one of `pids`, from the window's first change that showed more than
-        one color on, or None."""
-        return min((stamp for stamp, window in self.changes
-                    if self.owners.get(window) in pids and window in self.content
-                    and stamp >= max(since, self.content[window])), default=None)
+        """The first present at or after `since` on a window whose client is
+        one of `pids`, from the window's first present that showed more than
+        one color on, or None. The changes of the windows stand in for their
+        presents when they had none: a picture put on the CPU reaches a window
+        without a present."""
+        windows = {window for window, pid in self.owners.items() if pid in pids}
+        kind = 'present' if any(window in windows for _, window in self.seen['present']) else 'change'
+        return min((stamp for stamp, window in self.seen[kind]
+                    if window in windows and (kind, window) in self.content
+                    and stamp >= max(since, self.content[kind, window])), default=None)
 
 
 def proc_stat(pid):
@@ -1280,10 +1288,10 @@ def measure(name, args, server, stage, label, home):
         app.stop(work)
         watch.stop()
         created.close()
-    # The first frame is the X server's first change of a window of the app's
-    # processes that showed more than one color. A web view shows the page's
-    # own parts before the page draws: a page counts from its first frame's
-    # line on, as on a Mac.
+    # The first frame is the X server's first present on a window of the
+    # app's processes that showed more than one color. A web view shows the
+    # page's own parts before the page draws: a page counts from its first
+    # frame's line on, as on a Mac.
     first = watch.first_frame(mine_seen, drew if paged else launched) if drew is not None else None
     if app.read_error is not None:
         raise RuntimeError(f'{name} output reader failed: {app.read_error}')
@@ -1649,9 +1657,10 @@ def driver_name(legs):
 # Version of this file's `PERF update` reader (2 = atomic emitter and validated
 # split-line reader).
 UPDATE_READER_VERSION = 2
-# What a leg's first frame reads (2 = the X server's first change of a window
-# of the app's processes that shows more than one color; a run without it took
-# the app's own `PERF first_frame` line).
+# What a leg's first frame reads (2 = the first present the X server completed
+# on a window of the app's processes that shows more than one color, or its
+# first such change when it had no present; a run without it took the app's own
+# `PERF first_frame` line).
 FIRST_FRAME_READER_VERSION = 2
 
 
