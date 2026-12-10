@@ -92,10 +92,14 @@ struct ShortCircuitBranches<'a> {
     consumed: usize,
 }
 
+fn leading_indent(line: &str) -> &str {
+    let trimmed = line.trim_start();
+    line.get(..line.len() - trimmed.len()).unwrap_or("")
+}
+
 fn match_short_circuit(lines: &[String], start: usize) -> Option<(String, usize)> {
     let header = lines.get(start)?;
-    let indent_len = header.len() - header.trim_start().len();
-    let indent = &header[..indent_len];
+    let indent = leading_indent(header);
     let cond = header.trim().strip_prefix("if (")?.strip_suffix(") {")?;
     if !is_simple_expr(cond) {
         return None;
@@ -196,10 +200,7 @@ fn try_combine_local_read(lines: &[String], index: usize) -> Option<(String, Str
         && rhs.strip_suffix(';') == Some(local)
         && is_ssa_temp(temp)
     {
-        format!(
-            "{}bool {temp} = {expr};",
-            &second[..second.len() - next.len()]
-        )
+        format!("{}bool {temp} = {expr};", leading_indent(second))
     } else if next.starts_with(&format!("{local} = ")) {
         return None;
     } else {
@@ -231,8 +232,7 @@ fn inline_adjacent_bool_temps(lines: &mut Vec<String>) -> bool {
 fn try_inline_bool_temp(lines: &[String], index: usize) -> Option<String> {
     let first = lines.get(index)?;
     let second = lines.get(index + 1)?;
-    let indent_len = second.len() - second.trim_start().len();
-    let indent = &second[..indent_len];
+    let indent = leading_indent(second);
     let rest = first.trim().strip_prefix("bool ")?;
     let (temp, expr) = rest.split_once(" = ")?;
     let expr = expr.strip_suffix(';')?;
@@ -274,19 +274,13 @@ fn replace_single_ident(text: &str, ident: &str, replacement: &str) -> Option<St
         return None;
     }
     let pos = offsets[0];
+    let prefix = text.get(..pos)?;
+    let suffix = text.get(pos + ident.len()..)?;
     let wrapped = replacement.bytes().all(|b| is_ident_byte(b) || b == b'.');
     if wrapped {
-        Some(format!(
-            "{}{replacement}{}",
-            &text[..pos],
-            &text[pos + ident.len()..]
-        ))
+        Some(format!("{prefix}{replacement}{suffix}"))
     } else {
-        Some(format!(
-            "{}({replacement}){}",
-            &text[..pos],
-            &text[pos + ident.len()..]
-        ))
+        Some(format!("{prefix}({replacement}){suffix}"))
     }
 }
 
@@ -368,7 +362,7 @@ fn ident_offsets(line: &str, ident: &str) -> Vec<usize> {
     let bytes = line.as_bytes();
     let mut offsets = Vec::new();
     let mut start = 0;
-    while let Some(rel) = line[start..].find(ident) {
+    while let Some(rel) = line.get(start..).and_then(|tail| tail.find(ident)) {
         let pos = start + rel;
         let end = pos + ident.len();
         let left_ok = pos == 0 || !is_ident_byte(bytes[pos - 1]);
