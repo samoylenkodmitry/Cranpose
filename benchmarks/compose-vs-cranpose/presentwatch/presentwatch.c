@@ -182,6 +182,9 @@ static xcb_generic_event_t *next_event(xcb_connection_t *connection) {
         return held[held_next++];
     }
     held_len = held_next = 0;
+    // The requests of the last event, such as its damage subtract, reach the
+    // server before the wait: XCB sends nothing while it waits for an event.
+    xcb_flush(connection);
     return xcb_wait_for_event(connection);
 }
 
