@@ -144,7 +144,7 @@ impl PrecompiledJob {
             crate::shared_shader::StripStages {
                 vertex: (raw_module, self.precompiled.vertex_entry.as_ref()),
                 fragment: (raw_module, self.precompiled.fragment_entry.as_ref()),
-                constants: &[],
+                fragment_constants: &[],
             },
             (color, None),
         ))

@@ -796,10 +796,9 @@ fn projective_pipeline_job(
                             format: wgpu::VertexFormat::Float32x2,
                         }],
                     })],
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: stages.constants,
-                        ..wgpu::PipelineCompilationOptions::default()
-                    },
+                    // `projective_blit_vs` reads no override constants; only
+                    // the fragment stage reads `PROJECTIVE_TEXELS`.
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &stages.fragment,

@@ -75,13 +75,7 @@ impl DevOverlay {
         if !self.needs_refresh(viewport_size, now) {
             return;
         }
-        let (text, controls) = self.build_text(app, viewport_size);
-        let layout = prepare_text_layout(
-            &AnnotatedString::from(text.as_str()),
-            &TextStyle::default(),
-            TextLayoutOptions::default(),
-            None,
-        );
+        let (text, controls, layout) = build_fitting_overlay(app, viewport_size);
         self.controls = place_controls(&layout, viewport_size, controls);
         self.layout = Some(layout);
         self.text = text;
@@ -98,77 +92,107 @@ impl DevOverlay {
             now.checked_duration_since(last).unwrap_or_default() >= DEV_OVERLAY_REFRESH_INTERVAL
         })
     }
+}
 
-    // The line of statistics that fits `viewport_size`, and the text each
-    // frame pacing control takes in it.
-    fn build_text(
-        &mut self,
-        app: &ShellApp,
-        viewport_size: Size,
-    ) -> (String, Vec<(usize, usize, FramePacingMode)>) {
-        let stats = app.fps_monitor.stats();
-        // Each field with its rank: a viewport too narrow for the whole line,
-        // such as a phone browser's, drops the highest ranks first.
-        let fields = [
-            (0, format!("{:.0} FPS", stats.fps)),
-            (3, format!("avg {:.1}ms", stats.avg_ms)),
-            (2, format!("p95 {:.1}ms", stats.p95_ms)),
-            (4, format!("max {:.1}ms", stats.max_ms)),
-            (1, format!("work {:.1}ms", stats.work_avg_ms)),
-            (5, format!("{} recomp/s", stats.recomps_per_second)),
-        ];
-        let line_len = |max_rank: u8| {
-            let (count, chars) = fields
-                .iter()
-                .filter(|(rank, _)| *rank <= max_rank)
-                .fold((0_usize, 0_usize), |(count, chars), (_, field)| {
-                    (count + 1, chars + field.len())
-                });
-            chars + count.saturating_sub(1) * DEV_OVERLAY_SEPARATOR.len()
-        };
-        let fitting_chars = ((viewport_size.width - DEV_OVERLAY_PADDING * 2.0)
-            / DEV_OVERLAY_CHAR_WIDTH)
-            .max(0.0) as usize;
-        let controls_chars = if app.dev_options.frame_pacing_controls {
-            DEV_OVERLAY_SEPARATOR.len() + frame_pacing_controls_len()
-        } else {
-            0
-        };
-        let mut max_rank = 5;
-        while max_rank > 0 && line_len(max_rank) + controls_chars > fitting_chars {
-            max_rank -= 1;
-        }
-        let mut text = String::with_capacity(line_len(max_rank) + controls_chars);
-        for (_, field) in fields.iter().filter(|(rank, _)| *rank <= max_rank) {
-            if !text.is_empty() {
-                text.push_str(DEV_OVERLAY_SEPARATOR);
-            }
-            text.push_str(field);
-        }
-
-        if !app.dev_options.frame_pacing_controls {
-            return (text, Vec::new());
-        }
-
-        text.push_str(DEV_OVERLAY_SEPARATOR);
-        let mut controls = Vec::with_capacity(FramePacingMode::ALL.len());
-        for (index, mode) in FramePacingMode::ALL.into_iter().enumerate() {
-            if index > 0 {
-                text.push(' ');
-            }
-            let start = text.len();
-            if mode == app.dev_options.frame_pacing_mode {
-                text.push('[');
-                text.push_str(mode.label());
-                text.push(']');
-            } else {
-                text.push_str(mode.label());
-            }
-            controls.push((start, text.len(), mode));
-        }
-
-        (text, controls)
+// The highest-ranked statistics line whose laid-out width fits inside
+// `viewport_size`, along with the byte spans of any frame pacing controls.
+fn build_fitting_overlay(
+    app: &ShellApp,
+    viewport_size: Size,
+) -> (
+    String,
+    Vec<(usize, usize, FramePacingMode)>,
+    Rc<PreparedTextLayout>,
+) {
+    let stats = app.fps_monitor.stats();
+    // Each field with its rank: a viewport too narrow for the whole line,
+    // such as a phone browser's, drops the highest ranks first.
+    let fields = [
+        (0, format!("{:.0} FPS", stats.fps)),
+        (3, format!("avg {:.1}ms", stats.avg_ms)),
+        (2, format!("p95 {:.1}ms", stats.p95_ms)),
+        (4, format!("max {:.1}ms", stats.max_ms)),
+        (1, format!("work {:.1}ms", stats.work_avg_ms)),
+        (5, format!("{} recomp/s", stats.recomps_per_second)),
+    ];
+    let max_text_width = (viewport_size.width - DEV_OVERLAY_PADDING * 2.0).max(0.0);
+    let fitting_chars = (max_text_width / DEV_OVERLAY_CHAR_WIDTH) as usize;
+    let controls_chars = if app.dev_options.frame_pacing_controls {
+        DEV_OVERLAY_SEPARATOR.len() + frame_pacing_controls_len()
+    } else {
+        0
+    };
+    let line_len = |max_rank: u8| {
+        let (count, chars) = fields
+            .iter()
+            .filter(|(rank, _)| *rank <= max_rank)
+            .fold((0_usize, 0_usize), |(count, chars), (_, field)| {
+                (count + 1, chars + field.len())
+            });
+        chars + count.saturating_sub(1) * DEV_OVERLAY_SEPARATOR.len()
+    };
+    let mut max_rank = 5;
+    while max_rank > 0 && line_len(max_rank) + controls_chars > fitting_chars {
+        max_rank -= 1;
     }
+    loop {
+        let (text, controls) = format_overlay_line(
+            &fields,
+            max_rank,
+            line_len(max_rank) + controls_chars,
+            app.dev_options
+                .frame_pacing_controls
+                .then_some(app.dev_options.frame_pacing_mode),
+        );
+        let layout = prepare_text_layout(
+            &AnnotatedString::from(text.as_str()),
+            &TextStyle::default(),
+            TextLayoutOptions::default(),
+            None,
+        );
+        if max_rank == 0 || layout.size().width <= max_text_width {
+            return (text, controls, layout);
+        }
+        max_rank -= 1;
+    }
+}
+
+fn format_overlay_line(
+    fields: &[(u8, String)],
+    max_rank: u8,
+    capacity: usize,
+    active_pacing_mode: Option<FramePacingMode>,
+) -> (String, Vec<(usize, usize, FramePacingMode)>) {
+    let mut text = String::with_capacity(capacity);
+    for (_, field) in fields.iter().filter(|(rank, _)| *rank <= max_rank) {
+        if !text.is_empty() {
+            text.push_str(DEV_OVERLAY_SEPARATOR);
+        }
+        text.push_str(field);
+    }
+
+    let Some(frame_pacing_mode) = active_pacing_mode else {
+        return (text, Vec::new());
+    };
+
+    text.push_str(DEV_OVERLAY_SEPARATOR);
+    let mut controls = Vec::with_capacity(FramePacingMode::ALL.len());
+    for (index, mode) in FramePacingMode::ALL.into_iter().enumerate() {
+        if index > 0 {
+            text.push(' ');
+        }
+        let start = text.len();
+        if mode == frame_pacing_mode {
+            text.push('[');
+            text.push_str(mode.label());
+            text.push(']');
+        } else {
+            text.push_str(mode.label());
+        }
+        controls.push((start, text.len(), mode));
+    }
+
+    (text, controls)
 }
 
 // The bounds of each control at `controls`' text in the overlay `layout`

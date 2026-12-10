@@ -47,7 +47,8 @@ pub(crate) struct Stages<'c> {
 }
 
 impl Stages<'_> {
-    // These stages at their `entries`, the vertex entry first.
+    // These stages at their `entries`, the vertex entry first. Strip vertex
+    // shaders take no pipeline override constants.
     pub(crate) fn strip(
         &self,
         (vertex, fragment): (&'static str, &'static str),
@@ -55,18 +56,18 @@ impl Stages<'_> {
         StripStages {
             vertex: (&self.vertex, vertex),
             fragment: (&self.fragment, fragment),
-            constants: self.constants,
+            fragment_constants: self.constants,
         }
     }
 }
 
 // A strip pipeline's two stages, each a module and its entry point, and the
-// override constants both read.
+// override constants the fragment entry point reads.
 #[derive(Clone, Copy)]
 pub(crate) struct StripStages<'a> {
     pub(crate) vertex: (&'a wgpu::ShaderModule, &'a str),
     pub(crate) fragment: (&'a wgpu::ShaderModule, &'a str),
-    pub(crate) constants: &'a [(&'a str, f64)],
+    pub(crate) fragment_constants: &'a [(&'a str, f64)],
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -548,7 +549,7 @@ pub(crate) fn create_fullscreen_strip_pipeline(
     let StripStages {
         vertex: (vertex_module, vertex_entry),
         fragment: (fragment_module, fragment_entry),
-        constants,
+        fragment_constants,
     } = stages;
     crate::render::create_render_pipeline_logged(
         device,
@@ -561,17 +562,16 @@ pub(crate) fn create_fullscreen_strip_pipeline(
                 module: vertex_module,
                 entry_point: Some(vertex_entry),
                 buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants,
-                    ..wgpu::PipelineCompilationOptions::default()
-                },
+                // Strip vertex entries reference no override constants; Safari
+                // WebGPU rejects pipelines when unreferenced keys are passed.
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
                 module: fragment_module,
                 entry_point: Some(fragment_entry),
                 targets: &[Some(target)],
                 compilation_options: wgpu::PipelineCompilationOptions {
-                    constants,
+                    constants: fragment_constants,
                     ..wgpu::PipelineCompilationOptions::default()
                 },
             }),

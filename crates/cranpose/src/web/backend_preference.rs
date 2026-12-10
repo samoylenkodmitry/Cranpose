@@ -103,7 +103,61 @@ export function probeWebGl2() {
 "#)]
 extern "C" {
     #[wasm_bindgen(js_name = probeWebGl2)]
-    fn raw_probe_webgl2() -> JsValue;
+    pub(super) fn raw_probe_webgl2() -> JsValue;
+}
+
+#[wasm_bindgen(inline_js = r#"
+const FALLBACK_KEY = "cranpose_webgpu_pipeline_fallback";
+export function webgpuPipelineFallbackFlag() {
+    try { return sessionStorage.getItem(FALLBACK_KEY) === "1"; }
+    catch (_) { return false; }
+}
+export function setWebgpuPipelineFallbackFlag() {
+    try {
+        if (sessionStorage.getItem(FALLBACK_KEY) === "1") return false;
+        sessionStorage.setItem(FALLBACK_KEY, "1");
+        return sessionStorage.getItem(FALLBACK_KEY) === "1";
+    } catch (_) {
+        return false;
+    }
+}
+"#)]
+extern "C" {
+    #[wasm_bindgen(js_name = webgpuPipelineFallbackFlag)]
+    fn webgpu_pipeline_fallback_active() -> bool;
+    #[cfg(feature = "renderer-wgpu")]
+    #[wasm_bindgen(js_name = setWebgpuPipelineFallbackFlag)]
+    fn set_webgpu_pipeline_fallback_flag() -> bool;
+}
+
+#[cfg(feature = "renderer-wgpu")]
+pub(super) fn is_core_webgpu_pipeline(label: &str) -> bool {
+    matches!(
+        label,
+        "Shape Pipeline"
+            | "Glyph Atlas Pipeline"
+            | "Image Pipeline"
+            | "Blit Pipeline"
+            | "Projective Blit Pipeline"
+            | "Blur Pipeline"
+            | "Blur Downsample Pipeline"
+    )
+}
+
+#[cfg(feature = "renderer-wgpu")]
+pub(super) fn request_webgpu_pipeline_fallback(
+    window: &web_sys::Window,
+    pipeline_label: &str,
+) -> bool {
+    if !set_webgpu_pipeline_fallback_flag() {
+        log::error!(
+            "WebGPU core pipeline failed ({pipeline_label}); session storage unavailable for WebGL2 reload fallback"
+        );
+        return false;
+    }
+    log::warn!("WebGPU core pipeline failed ({pipeline_label}); reloading with WebGL2 fallback");
+    let _ = window.location().reload();
+    true
 }
 
 #[cfg(not(all(feature = "renderer-wgpu", cranpose_first_screen_glsl)))]
@@ -153,13 +207,17 @@ pub(super) async fn resolve_web_backend(
         webgl2 = Some(gl);
     }
 
-    #[cfg(all(feature = "renderer-wgpu", cranpose_first_screen_glsl))]
-    let promise = super::first_screen_glsl::webgpu_adapter_promise();
-    #[cfg(not(all(feature = "renderer-wgpu", cranpose_first_screen_glsl)))]
-    let promise = raw_probe_webgpu_adapter();
-    let webgpu = wasm_bindgen_futures::JsFuture::from(promise)
-        .await
-        .unwrap_or_else(|error| error);
+    let webgpu = if preference == WebBackendPreference::Auto && webgpu_pipeline_fallback_active() {
+        JsValue::from_str("pipeline-failed")
+    } else {
+        #[cfg(all(feature = "renderer-wgpu", cranpose_first_screen_glsl))]
+        let promise = super::first_screen_glsl::webgpu_adapter_promise();
+        #[cfg(not(all(feature = "renderer-wgpu", cranpose_first_screen_glsl)))]
+        let promise = raw_probe_webgpu_adapter();
+        wasm_bindgen_futures::JsFuture::from(promise)
+            .await
+            .unwrap_or_else(|error| error)
+    };
 
     #[cfg(feature = "renderer-wgpu")]
     if preference != WebBackendPreference::Gl

@@ -436,10 +436,15 @@ fn arc_band_bounds_preserve_the_original_coverage() {
 fn strips_at_a_fraction_of_the_recorded_scale_cover_their_arcs_as_quads_do() {
     let _lock = support::gpu_test_lock();
     let raster = ArcRaster::new(&tiny_arcs());
-    let quads = SHAPE_WGSL.replace(
-        "override SHAPE_BANDS: bool = true;",
-        "override SHAPE_BANDS: bool = false;",
-    );
+    let quads = SHAPE_WGSL
+        .replace(
+            "override SHAPE_BANDS: bool = true;",
+            "override SHAPE_BANDS: bool = false;",
+        )
+        .replace(
+            "override DRAWS_BANDS: bool = true;",
+            "override DRAWS_BANDS: bool = false;",
+        );
     assert_ne!(quads, SHAPE_WGSL);
     for segments in [2, 8] {
         let reference = pipeline(&raster.device, &quads, segments, -1);

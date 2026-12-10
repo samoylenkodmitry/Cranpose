@@ -604,6 +604,16 @@ impl Device {
             .and_then(crate::backend::webgpu::WebDevice::take_background_pipelines)
     }
 
+    /// Returns and clears the labels of background render pipelines whose
+    /// creation rejected on WebGPU.
+    #[cfg(webgpu)]
+    pub fn take_failed_background_pipelines(&self) -> alloc::vec::Vec<String> {
+        self.inner
+            .as_webgpu_opt()
+            .map(crate::backend::webgpu::WebDevice::take_failed_background_pipelines)
+            .unwrap_or_default()
+    }
+
     /// Asks the browser for the render pipelines that compile in the
     /// background ([`Self::compile_pipelines_in_background`]). Returns a
     /// future that resolves once the page holds every one of them compiled

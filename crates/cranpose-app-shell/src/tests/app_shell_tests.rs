@@ -6345,6 +6345,23 @@ fn dev_overlay_fits_a_phone_width_viewport() {
         narrow.starts_with("50 FPS") && narrow.contains("work 1.0ms"),
         "a narrow viewport keeps the frame rate and frame work: {narrow}"
     );
+    for width in [360.0_f32, 220.0_f32] {
+        let fitted = draw_overlay(&mut shell, width);
+        let measured = shell.debug_enter_app_context(|| {
+            cranpose_ui::text::prepare_text_layout(
+                &cranpose_ui::text::AnnotatedString::from(fitted.as_str()),
+                &TextStyle::default(),
+                cranpose_ui::TextLayoutOptions::default(),
+                None,
+            )
+            .size()
+            .width
+        });
+        assert!(
+            measured + 16.0 <= width || fitted == "50 FPS",
+            "measured overlay width ({measured} + 16) must fit viewport {width}: {fitted}"
+        );
+    }
 }
 
 #[test]

@@ -905,3 +905,28 @@ fn article_scroll_rotates_the_wheel_to_the_current_section() {
     }
     panic!("reading into Get started must select and rotate its wheel entry");
 }
+
+#[test]
+fn compact_header_clears_the_fps_overlay_band_without_overlapping_picker() {
+    let mut robot = RobotTestRule::new(393, 695, TestRenderer::default(), || {
+        combined_app_with_initial_tab(Some(DemoTab::Guide));
+    });
+    robot.shell_mut().set_semantics_enabled(true);
+    robot.wait_for_idle();
+    let tree = cranpose_testing::placed_semantics_from_shell(robot.shell_mut())
+        .expect("compact header semantics");
+    let picker = semantic_bounds(&tree, "Cranpose Guide");
+    let toggle = semantic_bounds(&tree, "Show source");
+    assert!(
+        picker.y >= 38.0,
+        "compact tab picker must sit below the top FPS overlay pill band: {picker:?}"
+    );
+    assert!(
+        toggle.y >= 38.0,
+        "compact Show source toggle must sit below the top FPS overlay pill band: {toggle:?}"
+    );
+    assert!(
+        picker.x + picker.width <= toggle.x,
+        "compact tab picker {picker:?} must not overlap Show source {toggle:?}"
+    );
+}
