@@ -27,6 +27,7 @@ struct SharedSourceEntry {
     module: Weak<OnceLock<Option<RuntimeShaderModule>>>,
     // Keeps a shared module alive across host drop until registered pipelines settle.
     pending_module: Option<LazyGpuResource<Option<RuntimeShaderModule>>>,
+    unsettled_pipelines: usize,
     facts: Option<ModuleFacts>,
 }
 
@@ -113,7 +114,8 @@ impl SharedRuntimeShaders {
             }
         }
         sources.retain(|_, entry| {
-            entry.pending_module.is_some()
+            entry.unsettled_pipelines > 0
+                || entry.pending_module.is_some()
                 || entry.module.strong_count() > 0
                 || entry.facts.is_some()
         });
@@ -160,24 +162,20 @@ impl SharedRuntimeShaders {
                 .pipelines
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if !std::thread::panicking()
-                && let Some(entry) = pipelines.get_mut(&finished)
-            {
-                entry.settled = true;
-            }
-            let all_settled = pipelines.iter().all(|(key, entry)| {
-                key.0 != finished.0 || entry.settled || entry.slot.resource.get().is_some()
+            let newly_settled = !std::thread::panicking()
+                && pipelines
+                    .get_mut(&finished)
+                    .is_some_and(|entry| !std::mem::replace(&mut entry.settled, true));
+            let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
+            let prev = sources.get_mut(&finished.0).and_then(|entry| {
+                if newly_settled {
+                    entry.unsettled_pipelines = entry.unsettled_pipelines.saturating_sub(1);
+                }
+                (entry.unsettled_pipelines == 0)
+                    .then(|| entry.pending_module.take())
+                    .flatten()
             });
-            let prev = if all_settled {
-                let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
-                let prev = sources
-                    .get_mut(&finished.0)
-                    .and_then(|entry| entry.pending_module.take());
-                drop(sources);
-                prev
-            } else {
-                None
-            };
+            drop(sources);
             drop(pipelines);
             prev
         };
@@ -214,17 +212,28 @@ impl SharedRuntimeShaders {
             .pipelines
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        pipelines
+        let mut inserted = false;
+        let slot = pipelines
             .entry(key)
-            .or_insert_with(|| SharedPipelineEntry {
-                slot: SharedPipelineSlot {
-                    resource: LazyGpuResource::new("runtime-shader"),
-                    warm_queued: Arc::new(AtomicBool::new(false)),
-                },
-                settled: false,
+            .or_insert_with(|| {
+                inserted = true;
+                SharedPipelineEntry {
+                    slot: SharedPipelineSlot {
+                        resource: LazyGpuResource::new("runtime-shader"),
+                        warm_queued: Arc::new(AtomicBool::new(false)),
+                    },
+                    settled: false,
+                }
             })
             .slot
-            .clone()
+            .clone();
+        if inserted {
+            let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
+            sources.entry(key.0).or_default().unsettled_pipelines += 1;
+            drop(sources);
+        }
+        drop(pipelines);
+        slot
     }
 
     pub(crate) fn is_ready(&self, key: SharedPipelineKey) -> bool {
