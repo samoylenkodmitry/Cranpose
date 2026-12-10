@@ -87,18 +87,31 @@ pub fn effect_capture_rect(
         1.0
     };
     let expanded = expand_capture(effect, visible, layer_rect, scale);
-    let left = (visible.x - expanded.x).max(0.0).ceil();
-    let top = (visible.y - expanded.y).max(0.0).ceil();
-    let right = ((expanded.x + expanded.width) - (visible.x + visible.width))
-        .max(0.0)
-        .ceil();
-    let bottom = ((expanded.y + expanded.height) - (visible.y + visible.height))
-        .max(0.0)
-        .ceil();
+    let (right_edge, bottom_edge) = (visible.x + visible.width, visible.y + visible.height);
+    let left = whole_pixels(visible.x, expanded.x);
+    let top = whole_pixels(visible.y, expanded.y);
+    let right = whole_pixels(expanded.x + expanded.width, right_edge);
+    let bottom = whole_pixels(expanded.y + expanded.height, bottom_edge);
     Rect {
         x: visible.x - left,
         y: visible.y - top,
         width: visible.width + left + right,
         height: visible.height + top + bottom,
+    }
+}
+
+// The whole pixels that cover `from - to`, a margin the expansion added to
+// an edge. Both edges carry the rounding of their position, so a margin of
+// whole pixels can come out a hair over or under them, which depends on
+// where the layer sits: a margin within that rounding of a whole pixel is
+// that pixel, so a layer that moves keeps its capture size.
+fn whole_pixels(from: f32, to: f32) -> f32 {
+    let margin = (from - to).max(0.0);
+    let whole = margin.round();
+    let rounding = from.abs().max(to.abs()).max(1.0) * f32::EPSILON * 4.0;
+    if (margin - whole).abs() <= rounding {
+        whole
+    } else {
+        margin.ceil()
     }
 }
