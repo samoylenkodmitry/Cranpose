@@ -49,9 +49,7 @@ impl FixedPipeline {
         backend: wgpu::Backend,
         create: impl FnOnce() -> wgpu::RenderPipeline,
     ) -> &wgpu::RenderPipeline {
-        if !self.drawn.replace(true) {
-            recorder.note_fixed(self.resource.label(), recorder.in_first_screen());
-        }
+        self.note_drawn(recorder);
         self.resource.for_draw(recorder, backend, create)
     }
 
@@ -84,9 +82,7 @@ impl FixedPipeline {
     where
         J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
     {
-        if !self.drawn.replace(true) {
-            recorder.note_fixed(self.resource.label(), recorder.in_first_screen());
-        }
+        self.note_drawn(recorder);
         if let Some(pipeline) = self.resource.get() {
             return pipeline.await_ready().then_some(pipeline);
         }
@@ -126,6 +122,15 @@ impl FixedPipeline {
             } else {
                 self.queue(compiler, lane, backend, create);
             }
+        }
+    }
+
+    // Notes with `recorder` the first draw that takes this pipeline, or
+    // another in its place, for the next launches to build it ahead.
+    #[inline]
+    pub(crate) fn note_drawn(&self, recorder: &PipelineRecorder) {
+        if !self.drawn.replace(true) {
+            recorder.note_fixed(self.resource.label(), recorder.in_first_screen());
         }
     }
 

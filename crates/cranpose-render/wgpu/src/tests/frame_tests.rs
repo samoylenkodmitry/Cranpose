@@ -467,7 +467,7 @@ fn a_child_drawn_in_place_turns_and_moves_by_its_transform_at_the_page_scale() {
     .then(ProjectiveTransform::translation(3.0, 4.0));
     let mut scenes = FrameScenes::default();
     let child = child_layer(quarter_turn, layer_of(&mut scenes, &[], Vec::new()));
-    let (transform, content_scale) = in_place_transform(&child, 2.0).expect("a turn is invertible");
+    let (transform, content_scale) = in_place_space(&child, 2.0).expect("a turn is invertible");
     assert_eq!(content_scale, 2.0, "a turn draws at the page's scale");
     let (linear, translation, inverse) = transform.uniform_parts();
     let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5);

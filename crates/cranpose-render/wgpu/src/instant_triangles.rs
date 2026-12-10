@@ -27,7 +27,7 @@ use crate::{
     draw_pass::TrackedPass,
     frame_graph::BufferUpload,
     offscreen::OffscreenTarget,
-    render::{GlyphKind, Vertex},
+    render::{GlyphKind, GlyphQuads, GlyphQuadsSet, Vertex},
 };
 
 // Blend mode slot and pending pipeline returned for layer composite stand-ins.
@@ -71,12 +71,9 @@ impl InstantBlend {
             Self::Src => "src",
             Self::DstOut => "dst-out",
         };
-        let extra = self == Self::SrcOver
-            && (entry.starts_with("glyph/atlas/turned") || entry.starts_with("shadow/rrect"));
-        extra
-            || ["image/", "effect/blit-", "effect/projective-"]
-                .into_iter()
-                .any(|prefix| has_blend_tag(entry, prefix, tag))
+        ["image/", "effect/blit-", "effect/projective-"]
+            .into_iter()
+            .any(|prefix| has_blend_tag(entry, prefix, tag))
     }
 }
 
@@ -412,17 +409,22 @@ pub(crate) struct InstantTriangles {
     indices: Vec<u32>,
     // First index offset for plain and turned glyphs (six indices per quad).
     glyphs: [Option<u32>; 2],
+    // The glyph quads whose draws take the laid glyphs, decided as they were
+    // laid: a pipeline that lands while the pass encodes waits for the next.
+    stood_in: GlyphQuadsSet,
     // The lines of a shadow part's grid across and down.
     grid: (Vec<f32>, Vec<f32>),
     // Whether a pass of the frame laid any.
     laid: bool,
 }
 
-// The pass's instant triangles on the GPU, plus glyph slice offsets per kind.
+// The pass's instant triangles on the GPU, plus glyph slice offsets per kind
+// and the glyph quads that draw them.
 pub(crate) struct InstantBuffers {
     vertices: BufferUpload,
     indices: BufferUpload,
     glyphs: [Option<u32>; 2],
+    stood_in: GlyphQuadsSet,
 }
 
 impl InstantBuffers {
@@ -497,6 +499,11 @@ pub(crate) struct InstantGlyphs<'a> {
 }
 
 impl InstantGlyphs<'_> {
+    // Whether draws of `quads` take these glyphs.
+    pub(crate) fn stand_in_for(self, quads: GlyphQuads) -> bool {
+        self.buffers.stood_in.contains(quads)
+    }
+
     // Draws the turned glyphs `glyphs` of the pass with the atlas bound at
     // group 1, under the viewport bound at group 0.
     pub(crate) fn draw(self, pass: &mut TrackedPass<'_, '_>, glyphs: Range<u32>) {
@@ -527,6 +534,7 @@ impl InstantTriangles {
         self.vertices.clear();
         self.indices.clear();
         self.glyphs = [None; 2];
+        self.stood_in = GlyphQuadsSet::default();
     }
 
     // The pass's triangles in buffers of their own, dropped with the frame.
@@ -551,6 +559,7 @@ impl InstantTriangles {
         };
         (!self.indices.is_empty()).then(|| InstantBuffers {
             glyphs: self.glyphs,
+            stood_in: self.stood_in,
             vertices: buffer(
                 "Instant Vertices",
                 bytemuck::cast_slice(&self.vertices),
@@ -571,13 +580,15 @@ impl InstantTriangles {
         self.vertices.extend(corners);
     }
 
-    // Lays the pass's glyphs of `kind`, each by its four corners.
+    // Lays the pass's glyphs of `kind`, each by its four corners, for the
+    // draws of `stood_in` quads.
     pub(crate) fn lay_glyphs(
         &mut self,
-        kind: GlyphKind,
+        (kind, stood_in): (GlyphKind, GlyphQuadsSet),
         glyphs: impl Iterator<Item = [Vertex; 4]>,
     ) {
         self.glyphs[kind.index()] = Some(index(self.indices.len()));
+        self.stood_in = self.stood_in.union(stood_in);
         for corners in glyphs {
             self.quad(corners);
         }

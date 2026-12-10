@@ -1,5 +1,6 @@
-// Pipeline readiness checks for effects, blurs and substrates, reporting the
-// exact compiling pipelines a stand-in waited on.
+// Pipeline readiness for effects, blurs and substrates: the checks reporting
+// the exact compiling pipelines a stand-in waited on, and the composites a
+// launch with no record builds as its first frame starts.
 
 use cranpose_ui_graphics::{RenderEffect, SubstrateSpec, TileMode};
 
@@ -14,6 +15,33 @@ use crate::pending_pipelines::{PendingKind, PendingPipeline};
     reason = "effect readiness checks in their file"
 )]
 impl EffectRenderer {
+    // Queues on the warm-up lane the source-over `composite` a launch's
+    // first scene draws a layer with, without a depth buffer.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn warm_composite(
+        &self,
+        device: &wgpu::Device,
+        composite: crate::render::scene_families::LayerComposite,
+    ) {
+        use cranpose_ui_graphics::BlendMode::SrcOver;
+
+        use super::{CompositeSampleMode, CompositeVariant, unmasked_nearest};
+        use crate::{pipeline_compiler::CompileLane, render::scene_families::LayerComposite};
+
+        let (lane, depth) = (CompileLane::WarmUp, crate::render::PassDepth::Off);
+        drop(match composite {
+            LayerComposite::GridBlit { masked } => {
+                let sampling = unmasked_nearest(CompositeSampleMode::Nearest, masked);
+                let variant = CompositeVariant::new(sampling, depth);
+                self.prefetch_blit(lane, device, SrcOver, variant)
+            }
+            LayerComposite::FlatProjective => {
+                let texels = CompositeVariant::new(true, depth);
+                self.prefetch_projective(lane, device, SrcOver, texels)
+            }
+        });
+    }
+
     // Whether `effect` draws without waiting for a pipeline to compile,
     // recording every compiling pipeline it misses into `missing`.
     pub(crate) fn effect_ready_or_pending(

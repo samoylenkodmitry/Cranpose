@@ -119,6 +119,14 @@ impl GpuRenderer {
         prep.finish(self, &mut scratch);
         let mut parts = self.draw_parts();
         parts.text.flush_glyph_uploads(&mut parts.upload);
+        // Text whose pipeline is not built stands in before the builds this
+        // pass starts: one that lands as the pass encodes draws the next
+        // frame.
+        self.pipelines.lay_glyphs(
+            depth,
+            (&scratch.glyph_instances, &scratch.glyph_cmds),
+            &mut scratch.instant,
+        );
         self.prefetch_overlay_pipelines(
             &prep.batches,
             &scratch,
@@ -129,11 +137,6 @@ impl GpuRenderer {
             self.await_depth_pipelines(&prep.batches, &scratch, &depth_keys);
         }
         self.pipelines.ensure_run_pipelines(&mut prep.pipelines);
-        self.pipelines.lay_glyphs(
-            depth,
-            (&scratch.glyph_instances, &scratch.glyph_cmds),
-            &mut scratch.instant,
-        );
         let mut batches = prep.batches;
         scratch.arena_draws = prep.arena_draws;
         scratch.meshes = prep.meshes;

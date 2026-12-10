@@ -1153,6 +1153,16 @@ pub(crate) fn pause(wait: Duration) {
     std::thread::sleep(wait);
 }
 
+// A launch with no record builds its stand-ins, its text pipeline and its
+// solid rect pipeline as it starts. Once they land and its startup workers
+// exit after their 2 s idle span, its compiler holds no live worker and no
+// job.
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+pub(crate) fn settle_startup_warm_ups() {
+    wait_for_background_compiler_idle();
+    pause(Duration::from_millis(2400));
+}
+
 pub(crate) fn wait_for_background_compiler_idle() {
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let mut seen = cranpose_render_wgpu::pipelines_created_off_frame();
@@ -2034,4 +2044,62 @@ pub(crate) fn run_without_requested_warm_ups(test_name: &str) -> bool {
         return false;
     }
     run_isolated_test(test_name)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+// A pipeline cache file of the test's own, in a folder removed on drop, which
+// the renderers created while it lives read and write.
+pub(crate) struct TempCacheToggle {
+    dir: std::path::PathBuf,
+    pub(crate) path: std::path::PathBuf,
+    prev_file: Option<std::ffi::OsString>,
+    prev_enabled: Option<std::ffi::OsString>,
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+impl TempCacheToggle {
+    pub(crate) fn new(name: &str) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        use cranpose_core::debug_toggles::{debug_toggle_os, set_debug_toggle_os};
+
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../target/test-output")
+            .join(format!(
+                "cranpose-lifecycle-state-{}-{}-{stamp}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed),
+            ));
+        std::fs::create_dir_all(&dir).expect("create temp cache dir");
+        let path = dir.join(name);
+        let prev_file = debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE");
+        let prev_enabled = debug_toggle_os("CRANPOSE_PIPELINE_DISK_CACHE");
+        set_debug_toggle_os(
+            "CRANPOSE_PIPELINE_DISK_CACHE",
+            Some(std::ffi::OsStr::new("1")),
+        );
+        set_debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE", Some(path.as_os_str()));
+        Self {
+            dir,
+            path,
+            prev_file,
+            prev_enabled,
+        }
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+impl Drop for TempCacheToggle {
+    fn drop(&mut self) {
+        use cranpose_core::debug_toggles::set_debug_toggle_os;
+
+        set_debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE", self.prev_file.as_deref());
+        set_debug_toggle_os("CRANPOSE_PIPELINE_DISK_CACHE", self.prev_enabled.as_deref());
+        let _: Option<()> = std::fs::remove_dir_all(&self.dir).ok();
+    }
 }

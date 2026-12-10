@@ -65,7 +65,7 @@ fn page(children: Vec<RenderNode>) -> LayerNode {
 }
 
 // A colour image and an alpha mask, side by side, scaled up three times.
-fn images() -> RenderNode {
+pub(crate) fn images() -> RenderNode {
     blended_images(BlendMode::SrcOver)
 }
 
@@ -112,7 +112,7 @@ fn blended_images(blend_mode: BlendMode) -> RenderNode {
 
 // A layer at `bounds` drawn with `layer`, holding `children`, which its
 // own space places.
-fn layer(bounds: Rect, layer: GraphicsLayer, children: Vec<RenderNode>) -> RenderNode {
+pub(crate) fn layer(bounds: Rect, layer: GraphicsLayer, children: Vec<RenderNode>) -> RenderNode {
     let local = Rect::from_size(Size::new(bounds.width, bounds.height));
     let placement = Point::new(bounds.x, bounds.y);
     RenderNode::Layer(Box::new(shared_test_support::layer_node(
@@ -124,7 +124,7 @@ fn layer(bounds: Rect, layer: GraphicsLayer, children: Vec<RenderNode>) -> Rende
 }
 
 // A layer holding a card and a label.
-fn card(bounds: Rect, graphics: GraphicsLayer, label: &str) -> RenderNode {
+pub(crate) fn card(bounds: Rect, graphics: GraphicsLayer, label: &str) -> RenderNode {
     let local = Rect::from_size(Size::new(bounds.width, bounds.height));
     let card = support::solid_rect(local, Color(0.85, 0.85, 0.8, 1.0));
     layer(
@@ -414,8 +414,26 @@ fn assert_blend_stand_in(blend_mode: BlendMode, mode: PassMode) -> Vec<u8> {
     landed
 }
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+// Leaves the record of a launch whose first screen drew one flat rect: a later
+// launch finds its text, shadow and composite pipelines cold, where a launch
+// with no record builds them as it starts.
+fn seed_first_screen_of_a_rect() {
+    let mut seed = support::headless_renderer_compiling_in_background().expect("GPU required");
+    let rect_page = flat_page(vec![support::solid_rect(
+        rect(1.0, 1.0, 2.0, 2.0),
+        Color(0.2, 0.2, 0.3, 1.0),
+    )]);
+    support::capture_graph_settled(&mut seed, &rect_page, WIDTH, HEIGHT);
+    drop(seed);
+    support::wait_for_background_compiler_idle();
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 #[test]
 fn shared_plain_glyphs_use_the_instant_pipeline_before_atlas_lands() {
+    let _cache = support::TempCacheToggle::new("shared-plain-glyphs.bin");
+    seed_first_screen_of_a_rect();
     let shadow_prime = flat_page(vec![composite_patch(
         rect(112.0, 8.0, 36.0, 20.0),
         GraphicsLayer {
@@ -433,8 +451,11 @@ fn shared_plain_glyphs_use_the_instant_pipeline_before_atlas_lands() {
     assert_stood_in((&first, stats), &landed, None);
 }
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 #[test]
 fn unaligned_plain_glyphs_use_the_instant_pipeline_when_aligned_is_built() {
+    let _cache = support::TempCacheToggle::new("unaligned-plain-glyphs.bin");
+    seed_first_screen_of_a_rect();
     let aligned_prime = flat_page(vec![
         support::solid_rect(rect(1.0, 1.0, 2.0, 2.0), Color(0.2, 0.2, 0.3, 1.0)),
         card(

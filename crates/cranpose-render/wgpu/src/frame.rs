@@ -50,7 +50,7 @@ use crate::{
     scissor::scissor_in_target,
 };
 const MAX_SURFACE_PIXELS: u64 = 16 * 1024 * 1024;
-const MAX_RESOLVE_DEPTH: usize = 128;
+pub(crate) const MAX_RESOLVE_DEPTH: usize = 128;
 
 /// Device-space rectangle: origin and size in pixels of some scene's device
 /// space.
@@ -2053,7 +2053,7 @@ fn push_in_place<'s>(
     if depth >= MAX_RESOLVE_DEPTH {
         return false;
     }
-    let Some((transform, content_scale)) = in_place_transform(child, scale) else {
+    let Some((transform, content_scale)) = in_place_space(child, scale) else {
         return true;
     };
     let transform = transform.then(outer);
@@ -2097,7 +2097,7 @@ fn push_in_place<'s>(
 /// applies, its even scale taken into the content's scale, as Skia redraws a
 /// scaled render node, so glyphs and edges raster at the size they show.
 /// `None` for a transform that does more than scale evenly, turn and move.
-fn in_place_transform(child: &ChildLayer, scale: f32) -> Option<(SegmentTransform, f32)> {
+pub(crate) fn in_place_space(child: &ChildLayer, scale: f32) -> Option<(SegmentTransform, f32)> {
     let snap = child_snap(child, scale);
     let content = similarity_scale(child.transform)
         .and_then(|uniform| in_place_content_scale(uniform, child.surface_scale))?;
@@ -4225,7 +4225,7 @@ mod scene_surfaces;
 
 #[path = "frame_flat_children.rs"]
 mod flat_children;
-use flat_children::{can_read_atlas_surface, renders_flat};
+pub(crate) use flat_children::{can_read_atlas_surface, renders_flat};
 
 #[path = "frame_effect_batch.rs"]
 mod effect_batch;

@@ -3,8 +3,8 @@ use crate::{
     instant_triangles::{InstantBlend, InstantGlyphs, InstantTriangles, LayerStandIn},
     pipeline_compiler::CompileLane,
     render::{
-        GlyphDrawCmd, GlyphInstance, GlyphInstances, GlyphKind, GlyphQuads, GpuRenderer, PassDepth,
-        RendererPipelines, TurnedGlyph,
+        GlyphDrawCmd, GlyphInstance, GlyphInstances, GlyphKind, GlyphQuads, GlyphQuadsSet,
+        GpuRenderer, PassDepth, RendererPipelines, TurnedGlyph,
     },
 };
 
@@ -19,20 +19,26 @@ impl GpuRenderer {
         (uniform_slot, depth, quads): (usize, PassDepth, GlyphQuads),
         stand_in: Option<(InstantGlyphs<'_>, std::ops::Range<u32>)>,
     ) -> Result<Option<&'a wgpu::RenderPipeline>, String> {
-        let own = self.pipelines.built_glyph_atlas_pipeline(depth, quads);
-        if own.is_none()
-            && let Some((laid, instances)) = stand_in
-        {
+        // The pass laid the glyphs of quads whose pipeline was not built,
+        // and draws them so even when that pipeline lands as it encodes.
+        if let Some((laid, instances)) = stand_in {
             self.viewport_uniforms.bind(pass, uniform_slot)?;
             laid.draw(pass, instances);
             self.pipelines
                 .note_glyph_stand_in(&self.frame_stats, depth, quads);
             return Ok(None);
         }
-        Ok(own.or_else(|| {
+        if let Some(own) = self.pipelines.built_glyph_atlas_pipeline(depth, quads) {
+            // A pipeline built ahead, at setup or by a prefetch, draws with
+            // no ask that would note it for the next launches.
             self.pipelines
-                .glyph_atlas_pipeline(&self.frame_stats, depth, quads)
-        }))
+                .glyph_atlas_pipeline_resource(depth, quads)
+                .note_drawn(&self.pipelines.recorder);
+            return Ok(Some(own));
+        }
+        Ok(self
+            .pipelines
+            .glyph_atlas_pipeline(&self.frame_stats, depth, quads))
     }
 }
 
@@ -132,26 +138,24 @@ impl RendererPipelines {
                 .built_glyph_atlas_pipeline(depth, GlyphQuads::Plain)
                 .is_none()
         {
-            let (mut has_plain, mut has_aligned) = (false, false);
-            for cmd in cmds {
-                match cmd.quads() {
-                    GlyphQuads::Plain => has_plain = true,
-                    GlyphQuads::Aligned => has_aligned = true,
-                    GlyphQuads::Turned => {}
-                }
-            }
-            let need_plain = has_plain && !self.glyph_quads_ready(depth, GlyphQuads::Plain);
-            let need_aligned = has_aligned && !self.glyph_quads_ready(depth, GlyphQuads::Aligned);
-            if need_plain || need_aligned {
+            let drawn = cmds
+                .iter()
+                .fold(GlyphQuadsSet::default(), |set, cmd| set.with(cmd.quads()));
+            let stood_in = [GlyphQuads::Plain, GlyphQuads::Aligned]
+                .into_iter()
+                .filter(|&quads| drawn.contains(quads) && !self.glyph_quads_ready(depth, quads))
+                .fold(GlyphQuadsSet::default(), GlyphQuadsSet::with);
+            if !stood_in.is_empty() {
                 instant.lay_glyphs(
-                    GlyphKind::Plain,
+                    (GlyphKind::Plain, stood_in),
                     glyphs.plain.iter().map(GlyphInstance::instant_corners),
                 );
             }
         }
         if !glyphs.turned.is_empty() && !self.glyph_quads_ready(depth, GlyphQuads::Turned) {
+            let stood_in = GlyphQuadsSet::default().with(GlyphQuads::Turned);
             instant.lay_glyphs(
-                GlyphKind::Turned,
+                (GlyphKind::Turned, stood_in),
                 glyphs.turned.iter().map(TurnedGlyph::instant_corners),
             );
         }
@@ -240,30 +244,41 @@ impl RendererPipelines {
         );
     }
 
+    // Queues the instant tier, what draws take while their own pipelines
+    // compile. Every launch builds the source-over stand-in: a draw whose
+    // pipeline no record names takes it. A launch with no record builds the
+    // mesh stand-in and the glyph pipeline of whole pixels too; one whose
+    // first screen is recorded with no driver cache builds the mesh stand-in
+    // and the glyph pipelines its first screen drew with.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn warm_instant_tier_for_records(
+    pub(super) fn warm_instant_tier(
         &self,
         records: &crate::pipeline_records::PipelineRecords,
+        first_screen: crate::pipeline_disk_cache::FirstScreenPipelines,
     ) {
-        if records.shapes.iter().any(|shape| shape.first_screen) {
+        let unrecorded = records.is_empty();
+        let recorded_cold = records.has_first_screen()
+            && first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cold;
+        let first_screen_drew = |drew: &dyn Fn(&str) -> bool| {
+            recorded_cold
+                && records
+                    .fixed
+                    .iter()
+                    .any(|fixed| fixed.first_screen && drew(&fixed.entry))
+        };
+        if unrecorded || (recorded_cold && records.shapes.iter().any(|shape| shape.first_screen)) {
             self.queue_mesh_stand_in(PassDepth::Off);
         }
-        for blend in InstantBlend::ALL {
-            if records
-                .fixed
-                .iter()
-                .any(|fixed| fixed.first_screen && blend.matches_first_screen(&fixed.entry))
-            {
+        self.queue_instant_stand_in(PassDepth::Off, InstantBlend::SrcOver);
+        for blend in [InstantBlend::Src, InstantBlend::DstOut] {
+            if first_screen_drew(&|entry| blend.matches_first_screen(entry)) {
                 self.queue_instant_stand_in(PassDepth::Off, blend);
             }
         }
         for quads in [GlyphQuads::Aligned, GlyphQuads::Plain] {
             let resource = self.glyph_atlas_pipeline_resource(PassDepth::Off, quads);
-            if records
-                .fixed
-                .iter()
-                .any(|fixed| fixed.first_screen && fixed.entry == resource.label())
-            {
+            let unrecorded_aligned = unrecorded && quads == GlyphQuads::Aligned;
+            if unrecorded_aligned || first_screen_drew(&|entry| entry == resource.label()) {
                 resource.queue(
                     &self.compiler,
                     CompileLane::StandIn,
@@ -324,6 +339,23 @@ pub(super) fn first_screen_shape_keys(
     reason = "off-frame launcher lives beside warm-up logic"
 )]
 impl GpuRenderer {
+    // A launch whose records hold no first screen. With no record at all the
+    // first screen is unknown, which is not an empty one: beside the instant
+    // tier (`warm_instant_tier`), the flat solid rect fill every screen draws
+    // builds while it composes, and its first frame queues what its scene
+    // draws with (`scene_families`).
+    pub(super) fn warm_unrecorded_first_screen(
+        &mut self,
+        records: &crate::pipeline_records::PipelineRecords,
+    ) {
+        if records.is_empty() {
+            let compiler = self.effect_renderer.compiler();
+            self.pipelines
+                .shape_pipelines
+                .warm_with(crate::render::ShapePipelineKey::SOLID_RECT, compiler);
+        }
+    }
+
     pub(super) fn finish_init(
         &mut self,
         records: &crate::pipeline_records::PipelineRecords,
@@ -331,9 +363,9 @@ impl GpuRenderer {
         setup_guard: crate::pipeline_compiler::FrameGuard,
         workers: crate::gpu_target::StartupWorkers,
     ) {
-        self.pipelines.recorder.note_previous_records(
-            !records.shapes.is_empty() || !records.shaders.is_empty() || !records.fixed.is_empty(),
-        );
+        self.pipelines
+            .recorder
+            .note_previous_records(!records.is_empty());
         self.warm_first_screen(records, first_screen_pipelines);
         self.warm_requested_shaders();
         drop(setup_guard);

@@ -283,13 +283,16 @@ impl<'a> SharedGlyphs<'a> {
         }
     }
 
-    // The instant triangles and instance range for a shared `step`, when laid.
+    // The instant triangles and instance range for a shared `step`, when
+    // laid for its quads.
     pub(super) fn laid(
         self,
         step: &GlyphDrawStep<'_>,
     ) -> Option<(InstantGlyphs<'a>, std::ops::Range<u32>)> {
         match (self, step) {
-            (Self::Instant { laid, .. }, GlyphDrawStep::Shared(instances, _)) => {
+            (Self::Instant { laid, .. }, GlyphDrawStep::Shared(instances, quads))
+                if laid.stand_in_for(*quads) =>
+            {
                 Some((laid, instances.clone()))
             }
             _ => None,
@@ -504,6 +507,28 @@ impl GlyphQuads {
             Self::Plain | Self::Aligned => GlyphKind::Plain,
             Self::Turned => GlyphKind::Turned,
         }
+    }
+}
+
+// Glyph quads as a set of bits, one per `GlyphQuads`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GlyphQuadsSet(u8);
+
+impl GlyphQuadsSet {
+    pub(crate) fn with(self, quads: GlyphQuads) -> Self {
+        Self(self.0 | (1 << quads as u8))
+    }
+
+    pub(crate) fn contains(self, quads: GlyphQuads) -> bool {
+        self.0 & (1 << quads as u8) != 0
+    }
+
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub(crate) fn is_empty(self) -> bool {
+        self.0 == 0
     }
 }
 
