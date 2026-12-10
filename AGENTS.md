@@ -146,6 +146,7 @@ Each section holds the rules for one kind of operation. They are project require
 ### Bugs and performance
 
 - Follow the [performance coding guide](#performance-coding-guide); reduce measured work and preserve exact pictures on shipped targets.
+- A change that moves pixels is judged by eye: render the scene before and after at full size, with crops of the most changed region and an amplified diff, and look at them. A difference the eye cannot see and that shows no artifact (no seam, block, edge, banding or shift) is accepted; record the images with the decision.
 - For nontrivial bugs: explore, record evidence, rank causes, compare architecture options, implement, verify and iterate.
 - Start bugs with a failing integration regression that exercises observable behavior; for a device UI bug, write the robot e2e test first.
 - Verify optimizations with integration tests of observable behavior and measured performance. When using a deliberate correctness mutation, it must change an observable result rather than an internal representation.
