@@ -850,60 +850,74 @@ async function deferredSubmitLifecycle() {
         await waitIdle();
         await cdp.evaluate("window.__deferred.holdPops = true; window.__deferred.offscreenPasses = 0;");
         const popsBeforeIdleCache = await cdp.evaluate("window.__deferred.popScopes");
-        for (let i = 0; i < 6; i++) {
+        let hitA = null;
+        let hitB = null;
+        for (let i = 0; i < 8; i++) {
+            const x = 100 + i * 30;
+            const y = 300 + i * 20;
             await cdp.send("Input.dispatchMouseEvent", {
                 type: "mouseMoved",
-                x: 100 + i * 30,
-                y: 300 + i * 20,
+                x,
+                y,
             });
             await pause(55);
             const got = await cdp.evaluate(`window.__deferred.popScopes - ${popsBeforeIdleCache}`);
-            if (got > 0) break;
+            if (got > 0) {
+                hitA = { x: 100, y: 300 };
+                hitB = i === 0 ? { x: 130, y: 320 } : { x, y };
+                break;
+            }
         }
         await waitIdle();
-        await cdp.evaluate("window.__deferred.offscreenPasses = 0;");
-        const beforeStillHeld = await cdp.evaluate("({ pops: window.__deferred.popScopes, submits: window.__deferred.submits })");
-        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 100, y: 300 });
-        await pause(100);
-        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 130, y: 320 });
-        await waitIdle();
-        const stillHeld = await cdp.evaluate(`({
-            submitsDelta: window.__deferred.submits - ${beforeStillHeld.submits},
-            popsDelta: window.__deferred.popScopes - ${beforeStillHeld.pops},
-            offscreenPasses: window.__deferred.offscreenPasses,
-            submitsBeforeRelease: window.__deferred.submits,
-        })`);
-        if (stillHeld.popsDelta === 0 || stillHeld.offscreenPasses === 0) {
-            errors.push(
-                `held hover did not re-stage uncommitted cache entries before release (pops=${stillHeld.popsDelta}, offscreen=${stillHeld.offscreenPasses})`
-            );
-        }
-        await cdp.evaluate("window.__releaseDeferredPops();");
-        await pause(300);
-        const afterIdleSettle = await cdp.evaluate("({ submits: window.__deferred.submits })");
-        if (afterIdleSettle.submits !== stillHeld.submitsBeforeRelease) {
-            errors.push(
-                `successful idle settlement spun ${afterIdleSettle.submits - stillHeld.submitsBeforeRelease} extra submit(s)`
-            );
-        }
-        await cdp.evaluate("window.__deferred.offscreenPasses = 0;");
-        const beforeReuse = await cdp.evaluate("({ pops: window.__deferred.popScopes, submits: window.__deferred.submits })");
-        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 100, y: 300 });
-        await pause(100);
-        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 130, y: 320 });
-        await waitIdle();
-        const idleReuse = await cdp.evaluate(`({
-            submitsDelta: window.__deferred.submits - ${beforeReuse.submits},
-            popsDelta: window.__deferred.popScopes - ${beforeReuse.pops},
-            offscreenPasses: window.__deferred.offscreenPasses,
-        })`);
-        if (idleReuse.submitsDelta === 0) {
-            errors.push("idle-cache-reuse hover triggered no repaint frame");
-        }
-        if (idleReuse.popsDelta > 0 || idleReuse.offscreenPasses > 0) {
-            errors.push(
-                `idle-settled cache was not reused on follow-up hover (submits=${idleReuse.submitsDelta}, pops=${idleReuse.popsDelta}, offscreenPasses=${idleReuse.offscreenPasses})`
-            );
+        if (!hitA || !hitB) {
+            errors.push("initial mobile performance hover triggered no deferred pop");
+            await cdp.evaluate("window.__releaseDeferredPops();");
+            await pause(300);
+        } else {
+            await cdp.evaluate("window.__deferred.offscreenPasses = 0;");
+            const beforeStillHeld = await cdp.evaluate("({ pops: window.__deferred.popScopes, submits: window.__deferred.submits })");
+            await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: hitA.x, y: hitA.y });
+            await pause(100);
+            await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: hitB.x, y: hitB.y });
+            await waitIdle();
+            const stillHeld = await cdp.evaluate(`({
+                submitsDelta: window.__deferred.submits - ${beforeStillHeld.submits},
+                popsDelta: window.__deferred.popScopes - ${beforeStillHeld.pops},
+                offscreenPasses: window.__deferred.offscreenPasses,
+                submitsBeforeRelease: window.__deferred.submits,
+            })`);
+            if (stillHeld.popsDelta === 0 || stillHeld.offscreenPasses === 0) {
+                errors.push(
+                    `held hover did not re-stage uncommitted cache entries before release (pops=${stillHeld.popsDelta}, offscreen=${stillHeld.offscreenPasses}, hit=${hitB.x},${hitB.y})`
+                );
+            }
+            await cdp.evaluate("window.__releaseDeferredPops();");
+            await pause(300);
+            const afterIdleSettle = await cdp.evaluate("({ submits: window.__deferred.submits })");
+            if (afterIdleSettle.submits !== stillHeld.submitsBeforeRelease) {
+                errors.push(
+                    `successful idle settlement spun ${afterIdleSettle.submits - stillHeld.submitsBeforeRelease} extra submit(s)`
+                );
+            }
+            await cdp.evaluate("window.__deferred.offscreenPasses = 0;");
+            const beforeReuse = await cdp.evaluate("({ pops: window.__deferred.popScopes, submits: window.__deferred.submits })");
+            await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: hitA.x, y: hitA.y });
+            await pause(100);
+            await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: hitB.x, y: hitB.y });
+            await waitIdle();
+            const idleReuse = await cdp.evaluate(`({
+                submitsDelta: window.__deferred.submits - ${beforeReuse.submits},
+                popsDelta: window.__deferred.popScopes - ${beforeReuse.pops},
+                offscreenPasses: window.__deferred.offscreenPasses,
+            })`);
+            if (idleReuse.submitsDelta === 0) {
+                errors.push(`idle-cache-reuse hover triggered no repaint frame (hit=${hitB.x},${hitB.y})`);
+            }
+            if (idleReuse.popsDelta > 0 || idleReuse.offscreenPasses > 0) {
+                errors.push(
+                    `idle-settled cache was not reused on follow-up hover (submits=${idleReuse.submitsDelta}, pops=${idleReuse.popsDelta}, offscreenPasses=${idleReuse.offscreenPasses})`
+                );
+            }
         }
         // Partial-repaint reuse survives a deferred commit across further hover motion.
         await cdp.evaluate("window.__deferred.seq = []; window.__deferred.trackSeq = true;");
