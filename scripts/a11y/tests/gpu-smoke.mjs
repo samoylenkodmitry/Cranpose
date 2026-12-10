@@ -852,21 +852,34 @@ async function deferredSubmitLifecycle() {
         await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: hitA.x, y: hitA.y });
         await waitIdle();
         await cdp.evaluate("window.__deferred.holdPops = true; window.__deferred.offscreenPasses = 0;");
+        const popsBeforeIdleCache = await cdp.evaluate("window.__deferred.popScopes");
+        let hoverPoint = null;
+        for (const y of [280, 300, 318, 336, 354, 372, 396]) {
+            const beforeSubmits = await cdp.evaluate("window.__deferred.submits");
+            await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 90, y });
+            await waitIdle();
+            const afterSubmits = await cdp.evaluate("window.__deferred.submits");
+            if (afterSubmits > beforeSubmits) {
+                hoverPoint = { x: 90, y };
+                break;
+            }
+        }
         let hitB = null;
-        for (const y of [280, 300, 318, 336, 354, 372, 396, 420]) {
-            for (const x of [90, 180, 270]) {
-                const stepBefore = await cdp.evaluate("({ pops: window.__deferred.popScopes, offscreen: window.__deferred.offscreenPasses })");
-                await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
-                await waitIdle();
-                const matched = await cdp.evaluate(
-                    `window.__deferred.popScopes > ${stepBefore.pops} && window.__deferred.offscreenPasses > ${stepBefore.offscreen}`
+        let lastTarget = hoverPoint;
+        if (hoverPoint) {
+            for (let attempt = 0; attempt < 12; attempt++) {
+                const staged = await cdp.evaluate(
+                    `window.__deferred.popScopes > ${popsBeforeIdleCache} && window.__deferred.offscreenPasses > 0`
                 );
-                if (matched) {
-                    hitB = { x, y };
+                if (staged) {
+                    hitB = hoverPoint;
                     break;
                 }
+                const target = attempt % 2 === 0 ? hitA : hoverPoint;
+                lastTarget = target;
+                await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: target.x, y: target.y });
+                await waitIdle();
             }
-            if (hitB) break;
         }
         let idleReuse = { offscreenPasses: -1 };
         if (!hitB) {
@@ -874,11 +887,15 @@ async function deferredSubmitLifecycle() {
             await cdp.evaluate("window.__releaseDeferredPops();");
             await pause(300);
         } else {
+            // Start from the endpoint the cursor is not already on so neither
+            // transition is coalesced into a no-op mouseMoved event.
+            const first = lastTarget === hitA ? hitB : hitA;
+            const second = lastTarget;
             await cdp.evaluate("window.__deferred.offscreenPasses = 0;");
             const beforeStillHeld = await cdp.evaluate("({ pops: window.__deferred.popScopes, submits: window.__deferred.submits })");
-            await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: hitA.x, y: hitA.y });
-            await waitIdle();
-            await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: hitB.x, y: hitB.y });
+            await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: first.x, y: first.y });
+            await pause(100);
+            await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: second.x, y: second.y });
             await waitIdle();
             const stillHeld = await cdp.evaluate(`({
                 submitsDelta: window.__deferred.submits - ${beforeStillHeld.submits},
@@ -902,9 +919,9 @@ async function deferredSubmitLifecycle() {
             }
             await cdp.evaluate("window.__deferred.offscreenPasses = 0;");
             const beforeReuse = await cdp.evaluate("({ pops: window.__deferred.popScopes, submits: window.__deferred.submits })");
-            await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: hitA.x, y: hitA.y });
-            await waitIdle();
-            await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: hitB.x, y: hitB.y });
+            await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: first.x, y: first.y });
+            await pause(100);
+            await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: second.x, y: second.y });
             await waitIdle();
             idleReuse = await cdp.evaluate(`({
                 submitsDelta: window.__deferred.submits - ${beforeReuse.submits},
