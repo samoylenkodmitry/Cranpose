@@ -628,6 +628,7 @@ where
     }
 
     surface.scene_dirty = false;
+    app.fps_monitor.set_suppress_next_frame(false);
     let structure_changed = !dirt.render_only_dirty && !dirt.use_visual_update();
     rebuild_surface_scene(app, surface, frame, scene_dirty, &dirt);
     if dev_overlay_belongs_on(surface.id, app.dev_options.fps_counter) {
@@ -680,12 +681,19 @@ where
     surface.scoped_layer_property_nodes = dirt.layer_property_nodes;
     surface.structural_scene_nodes = dirt.structural_parents;
     surface.scene_updates = dirt.scene_updates;
-    if dirt.render_only_dirty && app.dev_options.fps_counter {
+    let overlay_on_surface = dev_overlay_belongs_on(surface.id, app.dev_options.fps_counter);
+    let overlay_idle_due = overlay_on_surface && surface.dev_overlay.idle_refresh_due(app);
+    if (dirt.render_only_dirty || overlay_idle_due) && overlay_on_surface {
         draw_dev_overlay(app, surface);
+    }
+    if dirt.render_only_dirty {
+        app.fps_monitor.set_suppress_next_frame(false);
+    } else if overlay_idle_due {
+        app.fps_monitor.set_suppress_next_frame(true);
     }
     SurfaceFrame {
         result: FrameUpdateResult {
-            visual_changed: dirt.render_only_dirty,
+            visual_changed: dirt.render_only_dirty || overlay_idle_due,
             ..FrameUpdateResult::default()
         },
         rebuilt: false,

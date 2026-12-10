@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use cranpose_render_common::Renderer;
 use cranpose_ui::{
@@ -8,13 +8,14 @@ use cranpose_ui::{
 use cranpose_ui_graphics::{Rect, Size};
 use web_time::Instant;
 
-use crate::{FramePacingMode, RootSurface, ShellApp};
+use crate::{FramePacingMode, FrameSchedule, RootSurface, ShellApp, fps_monitor};
 
 const DEV_OVERLAY_PADDING: f32 = 8.0;
 // What a character is taken to measure when the fields to show are picked.
 const DEV_OVERLAY_CHAR_WIDTH: f32 = 7.0;
 const DEV_OVERLAY_SEPARATOR: &str = " | ";
-const DEV_OVERLAY_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+const DEV_OVERLAY_IDLE_LABEL: &str = "idle";
+const DEV_OVERLAY_REFRESH_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug)]
 struct DevOverlayControl {
@@ -33,12 +34,18 @@ pub(crate) struct DevOverlay {
     layout: Option<Rc<PreparedTextLayout>>,
     pub(crate) last_refresh: Option<Instant>,
     viewport: Option<Size>,
+    showing_rate: bool,
+}
+
+fn overlay_now(app: &ShellApp) -> Instant {
+    let frame_clock = app.start_time + Duration::from_nanos(app.last_frame_time_nanos);
+    Instant::now().max(frame_clock)
 }
 
 pub(crate) fn draw_dev_overlay<R: Renderer>(app: &ShellApp, surface: &mut RootSurface<R>) {
     let viewport_size = surface.viewport_size();
     let overlay = &mut surface.dev_overlay;
-    overlay.refresh_for_frame_at(app, viewport_size, Instant::now());
+    overlay.refresh_for_frame_at(app, viewport_size, overlay_now(app));
     if let Some(layout) = &overlay.layout {
         surface.renderer.draw_dev_overlay(layout, viewport_size);
     }
@@ -50,6 +57,46 @@ impl DevOverlay {
         self.layout = None;
         self.last_refresh = None;
         self.viewport = None;
+        self.showing_rate = false;
+    }
+
+    #[inline]
+    pub(crate) fn idle_refresh_due(&self, app: &ShellApp) -> bool {
+        app.dev_options.fps_counter && self.showing_rate && self.idle_due_passed(app)
+    }
+
+    #[inline]
+    pub(crate) fn schedule(&self, app: &ShellApp, schedule: FrameSchedule) -> FrameSchedule {
+        if !app.dev_options.fps_counter
+            || !self.showing_rate
+            || schedule.needs_frame
+            || schedule.needs_update
+        {
+            return schedule;
+        }
+        self.schedule_idle_due(app, schedule)
+    }
+
+    #[inline(never)]
+    fn idle_due_passed(&self, app: &ShellApp) -> bool {
+        app.fps_monitor
+            .last_frame_at()
+            .is_none_or(|last| overlay_now(app) >= last + fps_monitor::OVERLAY_IDLE_AFTER)
+    }
+
+    #[inline(never)]
+    fn schedule_idle_due(&self, app: &ShellApp, mut schedule: FrameSchedule) -> FrameSchedule {
+        let Some(last) = app.fps_monitor.last_frame_at() else {
+            schedule.needs_update = true;
+            return schedule;
+        };
+        let due = last + fps_monitor::OVERLAY_IDLE_AFTER;
+        if overlay_now(app) >= due {
+            schedule.needs_update = true;
+        } else {
+            schedule.next_deadline = Some(schedule.next_deadline.map_or(due, |cur| cur.min(due)));
+        }
+        schedule
     }
 
     pub(crate) fn control_center(&self, mode: FramePacingMode) -> Option<(f32, f32)> {
@@ -72,25 +119,30 @@ impl DevOverlay {
     }
 
     fn refresh_for_frame_at(&mut self, app: &ShellApp, viewport_size: Size, now: Instant) {
-        if !self.needs_refresh(viewport_size, now) {
+        let stats = app.fps_monitor.overlay_stats(now);
+        let has_rate = stats.is_some();
+        if !self.needs_refresh(viewport_size, now, has_rate) {
             return;
         }
-        let (text, controls, layout) = build_fitting_overlay(app, viewport_size);
+        let (text, controls, layout) = build_fitting_overlay(app, stats, viewport_size);
         self.controls = place_controls(&layout, viewport_size, controls);
         self.layout = Some(layout);
         self.text = text;
         self.last_refresh = Some(now);
         self.viewport = Some(viewport_size);
+        self.showing_rate = has_rate;
     }
 
-    fn needs_refresh(&self, viewport_size: Size, now: Instant) -> bool {
-        if self.text.is_empty() || self.viewport != Some(viewport_size) {
-            return true;
+    fn needs_refresh(&self, viewport_size: Size, now: Instant, has_rate: bool) -> bool {
+        if !self.text.is_empty()
+            && self.viewport == Some(viewport_size)
+            && self.showing_rate == has_rate
+        {
+            return self.last_refresh.is_none_or(|last| {
+                now.checked_duration_since(last).unwrap_or_default() >= DEV_OVERLAY_REFRESH_INTERVAL
+            });
         }
-
-        self.last_refresh.is_none_or(|last| {
-            now.checked_duration_since(last).unwrap_or_default() >= DEV_OVERLAY_REFRESH_INTERVAL
-        })
+        true
     }
 }
 
@@ -98,13 +150,32 @@ impl DevOverlay {
 // `viewport_size`, along with the byte spans of any frame pacing controls.
 fn build_fitting_overlay(
     app: &ShellApp,
+    stats: Option<crate::FpsStats>,
     viewport_size: Size,
 ) -> (
     String,
     Vec<(usize, usize, FramePacingMode)>,
     Rc<PreparedTextLayout>,
 ) {
-    let stats = app.fps_monitor.stats();
+    let active_pacing_mode = app
+        .dev_options
+        .frame_pacing_controls
+        .then_some(app.dev_options.frame_pacing_mode);
+    let Some(stats) = stats else {
+        let idle = [(0, String::from(DEV_OVERLAY_IDLE_LABEL))];
+        let extra = active_pacing_mode.map_or(0, |_| {
+            DEV_OVERLAY_SEPARATOR.len() + frame_pacing_controls_len()
+        });
+        let capacity = DEV_OVERLAY_IDLE_LABEL.len() + extra;
+        let (text, controls) = format_overlay_line(&idle, 0, capacity, active_pacing_mode);
+        let layout = prepare_text_layout(
+            &AnnotatedString::from(text.as_str()),
+            &TextStyle::default(),
+            TextLayoutOptions::default(),
+            None,
+        );
+        return (text, controls, layout);
+    };
     // Each field with its rank: a viewport too narrow for the whole line,
     // such as a phone browser's, drops the highest ranks first.
     let fields = [
@@ -140,9 +211,7 @@ fn build_fitting_overlay(
             &fields,
             max_rank,
             line_len(max_rank) + controls_chars,
-            app.dev_options
-                .frame_pacing_controls
-                .then_some(app.dev_options.frame_pacing_mode),
+            active_pacing_mode,
         );
         let layout = prepare_text_layout(
             &AnnotatedString::from(text.as_str()),

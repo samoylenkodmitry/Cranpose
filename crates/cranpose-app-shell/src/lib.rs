@@ -805,7 +805,7 @@ where
         self.app.app_context.enter(|| {
             self.app
                 .needs_ui_update_in_context(self.any_surface_dirty())
-        }) || self.rest.passed(&self.app)
+        }) || self.rest_or_overlay_due()
     }
 
     /// Returns whether queued UI, state, layout, semantics, due cursor work or a due trim at rest can
@@ -822,7 +822,7 @@ where
                     .surfaces
                     .iter()
                     .any(|surface| surface.renderer_warmup_due(&self.app))
-        }) || self.rest.passed(&self.app)
+        }) || self.rest_or_overlay_due()
     }
 
     /// Returns true when the runtime holds work for the UI thread: posted tasks,
