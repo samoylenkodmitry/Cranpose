@@ -10,9 +10,9 @@ use cranpose_ui_graphics::{
 use crate::{
     arc_trig_fill::{ArcTrigFill, TrigBindings},
     frame_graph::{
-        FrameCommandRecorder, FrameCommandStats, MapRequests, MappedBuffers, MappedPool,
-        TEST_READBACK, UploadMode, UploadPlacement, align_u64_to, create_filled_buffer,
-        place_upload, write_mapped,
+        FrameCommandRecorder, FrameCommandStats, MAX_POOLED_GENERATIONS, MapRequests,
+        MappedBuffers, MappedPool, TEST_READBACK, UploadMode, UploadPlacement, align_u64_to,
+        create_filled_buffer, place_upload, write_mapped,
     },
     geometry::SegmentTransform,
     idle_pool::IDLE_FRAMES,

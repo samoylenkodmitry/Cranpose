@@ -65,8 +65,8 @@ use objc2_metal::{
     MTLComputePipelineState, MTLCounterSampleBuffer, MTLCullMode, MTLDepthClipMode,
     MTLDepthStencilState, MTLDevice, MTLDrawable, MTLIndexType, MTLLanguageVersion, MTLLibrary,
     MTLPrimitiveType, MTLReadWriteTextureTier, MTLRenderCommandEncoder, MTLRenderPipelineState,
-    MTLRenderStages, MTLResource, MTLResourceUsage, MTLSamplerState, MTLSharedEvent, MTLSize,
-    MTLTexture, MTLTextureType, MTLTriangleFillMode, MTLWinding,
+    MTLRenderStages, MTLResidencySet, MTLResource, MTLResourceUsage, MTLSamplerState,
+    MTLSharedEvent, MTLSize, MTLTexture, MTLTextureType, MTLTriangleFillMode, MTLWinding,
 };
 use objc2_quartz_core::CAMetalLayer;
 use wgpu_sync::{atomic, Condvar, Mutex, OnceCell, RwLock};
@@ -445,7 +445,12 @@ struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            retain_command_buffer_references: true,
+            // `wgpu-core` keeps submitted resources alive until the signal
+            // fence completes. `CommandBuffer` holds HAL-created objects
+            // (`_icb_resources` plus `_retained_textures` and
+            // `retained_residency_sets`). Skipping Metal's retain list cuts
+            // per-device `MTLResourceListPool` growth.
+            retain_command_buffer_references: false,
         }
     }
 }
@@ -933,7 +938,11 @@ impl crate::Queue for Queue {
 
     unsafe fn wait_for_idle(&self) -> Result<(), crate::DeviceError> {
         autoreleasepool(|_| {
-            let command_buffer = self.shared.raw.commandBuffer().unwrap();
+            let command_buffer = self
+                .shared
+                .raw
+                .commandBufferWithUnretainedReferences()
+                .unwrap();
             command_buffer.setLabel(Some(ns_string!("(wgpu internal) wait_for_idle")));
             command_buffer.commit();
             command_buffer.waitUntilCompleted();
@@ -1492,6 +1501,9 @@ pub struct CommandEncoder {
     /// [`CommandBuffer`] so submission keep-alive doesn't depend on
     /// [`Settings::retain_command_buffer_references`].
     deferred_multi_draw_resources: Vec<icb::IcbExecutionResources>,
+    // Format-reinterpreted texture views created during blit copies; moved
+    // onto the finished `CommandBuffer` so unretained submission stays valid.
+    retained_textures: Vec<Retained<ProtocolObject<dyn MTLTexture>>>,
     /// The device's ICB lowering state; see [`Device::icb`].
     icb: Option<Arc<icb::IcbContext>>,
 }
@@ -1514,6 +1526,8 @@ pub struct CommandBuffer {
     /// Keeps ICBs and their argument buffers alive for the lifetime of this
     /// command buffer even when Metal is not retaining encoded references.
     _icb_resources: Vec<icb::IcbExecutionResources>,
+    _retained_textures: Vec<Retained<ProtocolObject<dyn MTLTexture>>>,
+    retained_residency_sets: Mutex<Vec<Retained<ProtocolObject<dyn MTLResidencySet>>>>,
 }
 
 impl crate::DynCommandBuffer for CommandBuffer {}

@@ -9,8 +9,8 @@ use std::fmt;
 
 use buffer_uploads::{BeforePassWriter, BufferUploads};
 pub(crate) use mapped_pool::{
-    MapRequests, MappedBuffers, MappedPool, UploadGeneration, mapped_open_capacity,
-    ring_outlives_frame, take_largest_fitting,
+    MAX_POOLED_GENERATIONS, MapRequests, MappedBuffers, MappedPool, UploadGeneration,
+    mapped_open_capacity, ring_outlives_frame, take_largest_fitting,
 };
 use pass_timing::{GpuPassTimingReport, PassTimer};
 use texture_copies::encode_texture_region_copy;

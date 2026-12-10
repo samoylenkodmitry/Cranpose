@@ -207,7 +207,16 @@ impl GpuRenderer {
         self.warm_requested_shaders();
         drop(setup_guard);
         if matches!(workers, crate::gpu_target::StartupWorkers::StartNow) {
-            let _: bool = self.pipelines.compiler.start_pending_off_frame();
+            let started = self.pipelines.compiler.start_pending_off_frame();
+            #[cfg(not(target_arch = "wasm32"))]
+            if !started
+                && first_screen_pipelines
+                    == crate::pipeline_disk_cache::FirstScreenPipelines::Cached
+            {
+                crate::pipeline_compiler::clear_parsed_shaders_if_all_idle();
+            }
+            #[cfg(target_arch = "wasm32")]
+            let _ = started;
         }
     }
 

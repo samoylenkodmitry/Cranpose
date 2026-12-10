@@ -4,8 +4,9 @@
 use super::{
     ArcTrigFill, ArenaChunk, ArenaGeneration, BODY_BUFFER, BRUSH_CHUNK, BUFFER_COUNT, CURVE_BUFFER,
     ELEMENT_SIZES, FrameCommandRecorder, FrameCommandStats, INITIAL_ARENA_RECORDS, INITIAL_BRUSHES,
-    INITIAL_PLACEMENTS, INITIAL_STOPS, MapRequests, MappedPool, PLACEMENT_CHUNK, RECORD_CHUNK,
-    RunBufferMode, STOP_CHUNK, UploadMode, UploadPlacement, align_u64_to, place_upload,
+    INITIAL_PLACEMENTS, INITIAL_STOPS, MAX_POOLED_GENERATIONS, MapRequests, MappedPool,
+    PLACEMENT_CHUNK, RECORD_CHUNK, RunBufferMode, STOP_CHUNK, UploadMode, UploadPlacement,
+    align_u64_to, place_upload,
 };
 use crate::idle_pool::RecentPeak;
 
@@ -284,7 +285,8 @@ impl ArenaTables {
         }
         if std::mem::take(&mut self.sealed) {
             for generation in self.generations.drain(..) {
-                self.pool.recycle(generation, &mut self.requests);
+                self.pool
+                    .recycle_bounded(generation, MAX_POOLED_GENERATIONS, &mut self.requests);
             }
             return;
         }

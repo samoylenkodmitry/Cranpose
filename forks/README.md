@@ -57,8 +57,9 @@ data size), one Vulkan memory allocator and naga IR shared through `Arc` below.
 `cranpose-wgpu-core` requires those, makes template modules, allocates
 `zero_buffer` lazily on first zero-fill, initializes `IndirectValidation` lazily
 on first `BufferUsages::INDIRECT` buffer, skips empty `PendingWrites` buffer
-transit encoders on `Metal` and `Noop`, lets render pipelines drop
-their shader modules on every `wgpu-core` backend (`Vulkan` / `Metal` / `Dx12` / `Gl` / `Noop`), hands presented images back as they presented (and
+transit encoders on `Metal` and `Noop`, uses unretained `Metal` command buffers
+(retaining HAL-created blit views and residency sets on `CommandBuffer`), lets
+render pipelines drop their shader modules on every `wgpu-core` backend (`Vulkan` / `Metal` / `Dx12` / `Gl` / `Noop`), hands presented images back as they presented (and
 forgets them on occlusion or request), encodes a buffer copy without a heap
 list, validates each submitted command buffer where it lies, exposes the GL
 viewport limit and non-blocking GL link polling, hands each pipeline stage
@@ -517,6 +518,16 @@ pipeline creation. `wgpu_core::device::Device::get_internal_counters` includes
 live deferred `NagaModule` shader modules in `hal.shader_modules` through
 `wgt::InternalCounter` (zero-sized without the `counters` feature). Tests can
 still detect retained shader IR.
+
+### Metal command buffers skip redundant reference lists
+
+`wgpu-hal`'s Metal backend defaults `Settings::retain_command_buffer_references`
+to `false`. Encoded command buffers and `Queue::wait_for_idle` use
+`commandBufferWithUnretainedReferences`. `wgpu-core` keeps submitted resources
+alive until the signal fence completes. `CommandBuffer` keeps HAL-created
+objects alive (`_icb_resources` and format-reinterpreted blit views in
+`_retained_textures` plus residency sets in `retained_residency_sets`).
+`Queue::present` still uses a retaining command buffer for `presentDrawable`.
 
 ### Swapchain images come back as they presented
 

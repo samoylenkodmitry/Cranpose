@@ -456,3 +456,42 @@ fn single_worker_role_prioritizes_demanded_over_warm_up_without_spread() {
     }
     assert_eq!(*order.lock().unwrap(), vec!["demanded", "warm"]);
 }
+
+#[test]
+fn slow_compile_expands_warm_up_workers_to_ceiling() {
+    let ceiling = super::worker_pool::INITIAL_WARM_UPS + 2;
+    let compiler = PipelineCompiler {
+        workers: Some(Arc::new(super::Workers {
+            pool: Arc::new(super::Pool::new(ceiling)),
+        })),
+    };
+    assert_eq!(
+        compiler.warm_up_threads(),
+        super::worker_pool::INITIAL_WARM_UPS
+    );
+
+    let (fast_tx, fast_rx) = mpsc::channel();
+    compiler.enqueue(CompileLane::WarmUp, move || {
+        fast_tx.send(()).unwrap();
+    });
+    fast_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(
+        compiler.warm_up_threads(),
+        super::worker_pool::INITIAL_WARM_UPS
+    );
+
+    let (slow_tx, slow_rx) = mpsc::channel();
+    let delay = super::worker_pool::SLOW_COMPILE_EXPAND + Duration::from_millis(15);
+    compiler.enqueue(CompileLane::WarmUp, move || {
+        std::thread::sleep(delay);
+        slow_tx.send(()).unwrap();
+    });
+    slow_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while compiler.warm_up_threads() != ceiling && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert_eq!(compiler.warm_up_threads(), ceiling);
+    let _held = hold(&compiler, CompileLane::WarmUp, ceiling);
+}

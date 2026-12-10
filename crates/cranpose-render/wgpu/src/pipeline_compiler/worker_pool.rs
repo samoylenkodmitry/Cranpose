@@ -20,6 +20,8 @@ const LANE_FINISH_WAIT: web_time::Duration = web_time::Duration::from_secs(5);
 // stack and allocator caches. Once the primary worker has built a demanded
 // pipeline it stays warm so later compiles after idle avoid spawning again.
 const WORKER_IDLE_EXIT: web_time::Duration = web_time::Duration::from_secs(2);
+pub(super) const INITIAL_WARM_UPS: usize = 4;
+pub(super) const SLOW_COMPILE_EXPAND: web_time::Duration = web_time::Duration::from_millis(75);
 
 #[cfg(feature = "test-support")]
 static FAIL_WORKER_SPAWNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -125,28 +127,46 @@ fn register_active_pool(pool: &Arc<Pool>) {
     }
 }
 
-// Wakes a live off-frame worker to activate dormant persistence watchers.
-// Returns `false` when no compiler worker is currently running.
-pub(crate) fn wake_worker_for_persist() -> bool {
-    let target = {
-        let mut pools = ACTIVE_POOLS.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut chosen = None;
-        pools.retain(|entry| {
+fn for_each_active_pool(mut visit: impl FnMut(&Arc<Pool>)) {
+    ACTIVE_POOLS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|entry| {
             let Some(pool) = entry.upgrade() else {
                 return false;
             };
-            if chosen.is_none() && pool.mark_persist_if_alive() {
-                chosen = Some(pool);
-            }
+            visit(&pool);
             true
         });
-        chosen
-    };
+}
+
+// Wakes a live off-frame worker to activate dormant persistence watchers.
+// Returns `false` when no compiler worker is currently running.
+pub(crate) fn wake_worker_for_persist() -> bool {
+    let mut target = None;
+    for_each_active_pool(|pool| {
+        if target.is_none() && pool.mark_persist_if_alive() {
+            target = Some(Arc::clone(pool));
+        }
+    });
     if let Some(pool) = target {
         pool.queued.notify_all();
         true
     } else {
         false
+    }
+}
+
+pub(crate) fn clear_parsed_shaders_if_all_idle() {
+    let mut all_idle = true;
+    for_each_active_pool(|pool| {
+        if all_idle {
+            let q = pool.queues();
+            all_idle = q.active_jobs == 0 && q.stand_ins_pending == 0 && !q.has_any_job();
+        }
+    });
+    if all_idle {
+        crate::shared_shader::clear_parsed_cache();
     }
 }
 
@@ -209,6 +229,7 @@ pub(super) struct Pool {
     start_pending: AtomicBool,
     has_later: AtomicBool,
     pub(super) max_warm_ups: usize,
+    expanded_warm_ups: AtomicBool,
     pub(super) landing: Arc<Landing>,
 }
 
@@ -224,6 +245,7 @@ impl Pool {
             start_pending: AtomicBool::new(false),
             has_later: AtomicBool::new(false),
             max_warm_ups,
+            expanded_warm_ups: AtomicBool::new(false),
             landing: Arc::default(),
         }
     }
@@ -273,6 +295,23 @@ impl Pool {
             .store(queues.start_pending, Ordering::Release);
         self.has_later
             .store(!queues.later.is_empty(), Ordering::Release);
+    }
+
+    pub(super) fn warm_up_limit(&self) -> usize {
+        if self.expanded_warm_ups.load(Ordering::Acquire) {
+            self.max_warm_ups
+        } else {
+            self.max_warm_ups.min(INITIAL_WARM_UPS)
+        }
+    }
+
+    fn expand_warm_ups(&self) {
+        if !self.expanded_warm_ups.swap(true, Ordering::AcqRel) {
+            let mut queues = self.queues();
+            if queues.has_any_job() {
+                queues.spawn_dirty = true;
+            }
+        }
     }
 
     fn primary_role(&self) -> WorkerRole {
@@ -494,32 +533,27 @@ impl Pool {
                     return NextStep::Run(job);
                 }
             }
-            if role == WorkerRole::WarmUp {
-                if waited_idle {
+            if role == WorkerRole::WarmUp || !queues.ran_demanded {
+                if waited_idle
+                    && (role == WorkerRole::WarmUp || queues.idle_warm_ups == queues.warm_up_alive)
+                {
                     self.mark_worker_exited(&mut queues, role);
                     drop(queues);
+                    clear_parsed_shaders_if_all_idle();
                     return NextStep::Exit;
                 }
-                queues.idle_warm_ups += 1;
-                let (next, timeout) = self
-                    .queued
-                    .wait_timeout(queues, WORKER_IDLE_EXIT)
-                    .unwrap_or_else(PoisonError::into_inner);
-                queues = next;
-                waited_idle = timeout.timed_out();
-                queues.idle_warm_ups -= 1;
-            } else if !queues.ran_demanded {
-                if waited_idle && queues.idle_warm_ups == queues.warm_up_alive {
-                    self.mark_worker_exited(&mut queues, role);
+                queues.idle_warm_ups += usize::from(role == WorkerRole::WarmUp);
+                (queues, waited_idle) = self.wait_idle(queues);
+                queues.idle_warm_ups -= usize::from(role == WorkerRole::WarmUp);
+            } else if crate::shared_shader::has_parsed_cache() {
+                let timed_out;
+                waited_idle = false;
+                (queues, timed_out) = self.wait_idle(queues);
+                if timed_out {
                     drop(queues);
-                    return NextStep::Exit;
+                    clear_parsed_shaders_if_all_idle();
+                    queues = self.queues();
                 }
-                let (next, timeout) = self
-                    .queued
-                    .wait_timeout(queues, WORKER_IDLE_EXIT)
-                    .unwrap_or_else(PoisonError::into_inner);
-                queues = next;
-                waited_idle = timeout.timed_out();
             } else {
                 waited_idle = false;
                 queues = self
@@ -528,6 +562,14 @@ impl Pool {
                     .unwrap_or_else(PoisonError::into_inner);
             }
         }
+    }
+
+    fn wait_idle<'a>(&self, queues: MutexGuard<'a, Queues>) -> (MutexGuard<'a, Queues>, bool) {
+        let (next, timeout) = self
+            .queued
+            .wait_timeout(queues, WORKER_IDLE_EXIT)
+            .unwrap_or_else(PoisonError::into_inner);
+        (next, timeout.timed_out())
     }
 
     fn needed_workers(&self, queues: &Queues) -> SpawnPlan {
@@ -544,7 +586,8 @@ impl Pool {
         if needs_primary && !queues.primary_alive {
             plan.primary = true;
         }
-        if self.max_warm_ups > 0 && queues.warm_up_alive < self.max_warm_ups {
+        let limit = self.warm_up_limit();
+        if limit > 0 && queues.warm_up_alive < limit {
             let primary_takes = usize::from(
                 queues.primary_alive
                     && !queues.primary_busy
@@ -562,7 +605,7 @@ impl Pool {
             .saturating_sub(primary_takes);
             plan.warm_ups = eligible
                 .saturating_sub(queues.idle_warm_ups)
-                .min(self.max_warm_ups - queues.warm_up_alive);
+                .min(limit - queues.warm_up_alive);
         }
         plan
     }
@@ -936,8 +979,14 @@ fn spawn_worker_thread(name: &str, role: WorkerRole, pool: &Arc<Pool>) -> std::i
             match pool.take(role) {
                 NextStep::Service => {}
                 NextStep::Run(job) => {
+                    let started = (pool.max_warm_ups > INITIAL_WARM_UPS
+                        && !pool.expanded_warm_ups.load(Ordering::Relaxed))
+                    .then(web_time::Instant::now);
                     let _in_flight = FinishInFlight { pool: &pool };
                     crate::apple_pool::drain_after(job);
+                    if started.is_some_and(|t| t.elapsed() >= SLOW_COMPILE_EXPAND) {
+                        pool.expand_warm_ups();
+                    }
                     pool.landing.after_build();
                 }
                 NextStep::Exit => break,

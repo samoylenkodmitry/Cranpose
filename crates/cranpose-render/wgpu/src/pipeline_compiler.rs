@@ -13,7 +13,9 @@ pub use worker_pool::WorkerSpawnFailureGuard;
 #[cfg(not(target_arch = "wasm32"))]
 use worker_pool::{CallContext, Pool, StandInLanded, Workers};
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use worker_pool::{spawn_named_thread_with_stack, wake_worker_for_persist};
+pub(crate) use worker_pool::{
+    clear_parsed_shaders_if_all_idle, spawn_named_thread_with_stack, wake_worker_for_persist,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum QueueState {
@@ -158,15 +160,10 @@ impl Landing {
     }
 }
 
-/// The warm-up lane's threads: a launch after an update compiles the last
-/// launch's first screen there, dozens of pipelines of a few hundred
-/// milliseconds each on a slow device's driver, and one thread left its
-/// first frame waiting for them one at a time. Metal compiles in the
-/// system's compiler service, side by side, while the thread that asked
-/// waits: with no Metal shader cached, the gauntlet's first frame on an
-/// Apple M3 Pro (12 cores) waits for 14 pipelines of 40 to 140 ms each, up
-/// to five of them for one pass, and on 10 threads each pass starts all of
-/// its own at once.
+// Warm-up workers compile recorded and demanded shaders off-frame so the first
+// frame avoids serial waits. Desktop Metal starts at `INITIAL_WARM_UPS` (4) to
+// limit overlapping driver buffers on warm binary-archive loads, then expands
+// to this ceiling once a compile job reaches `SLOW_COMPILE_EXPAND` (75 ms).
 #[cfg(not(target_arch = "wasm32"))]
 fn warm_up_threads(backend: wgpu::Backend) -> usize {
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
@@ -468,7 +465,7 @@ impl PipelineCompiler {
     pub(crate) fn warm_up_threads(&self) -> usize {
         self.workers
             .as_ref()
-            .map_or(0, |workers| workers.pool.max_warm_ups)
+            .map_or(0, |workers| workers.pool.warm_up_limit())
     }
 
     /// Where the background threads say a pipeline landed; none for an

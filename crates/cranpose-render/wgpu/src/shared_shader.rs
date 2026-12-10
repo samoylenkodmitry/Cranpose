@@ -1,6 +1,9 @@
 use std::borrow::Cow;
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::{Arc, OnceLock};
+use std::sync::{
+    Arc, Condvar, Mutex, PoisonError, Weak,
+    atomic::{AtomicBool, Ordering},
+};
 
 use crate::lazy_resource::LazyGpuResource;
 
@@ -15,7 +18,7 @@ static STAGES_FLATTENED: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 pub fn shader_stages_folded() -> u64 {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        STAGES_FOLDED.load(std::sync::atomic::Ordering::Relaxed)
+        STAGES_FOLDED.load(Ordering::Relaxed)
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -28,7 +31,7 @@ pub fn shader_stages_folded() -> u64 {
 pub fn shader_stages_flattened() -> u64 {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        STAGES_FLATTENED.load(std::sync::atomic::Ordering::Relaxed)
+        STAGES_FLATTENED.load(Ordering::Relaxed)
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -66,10 +69,159 @@ pub(crate) struct StripStages<'a> {
     pub(crate) constants: &'a [(&'a str, f64)],
 }
 
-/// A shader's naga module and what validating it found, which each stage
-/// is specialized from.
 #[cfg(not(target_arch = "wasm32"))]
-type Parsed = Option<(naga::Module, naga::valid::ModuleInfo)>;
+type ParsedModule = (naga::Module, naga::valid::ModuleInfo);
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+enum ParsedState {
+    #[default]
+    Empty,
+    Parsing,
+    Ready(Arc<ParsedModule>),
+    Failed,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct ParsedCache {
+    state: Mutex<ParsedState>,
+    ready: Condvar,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct ParseReset<'a> {
+    cache: &'a ParsedCache,
+    armed: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for ParseReset<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut state = self
+                .cache
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if matches!(*state, ParsedState::Parsing) {
+                *state = ParsedState::Empty;
+            }
+            drop(state);
+            self.cache.ready.notify_all();
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static PARSED_CACHES: Mutex<Vec<Weak<ParsedCache>>> = Mutex::new(Vec::new());
+#[cfg(not(target_arch = "wasm32"))]
+static HAS_PARSED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn register_parsed_cache(cache: &Arc<ParsedCache>) {
+    let weak = Arc::downgrade(cache);
+    let mut caches = PARSED_CACHES.lock().unwrap_or_else(PoisonError::into_inner);
+    caches.retain(|entry| entry.strong_count() > 0);
+    if !caches.iter().any(|entry| Weak::ptr_eq(entry, &weak)) {
+        caches.push(weak);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn has_parsed_cache() -> bool {
+    HAS_PARSED.load(Ordering::Acquire)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn clear_parsed_cache() {
+    HAS_PARSED.store(false, Ordering::SeqCst);
+    let live: Vec<Arc<ParsedCache>> = {
+        let mut caches = PARSED_CACHES.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut upgraded = Vec::with_capacity(caches.len());
+        caches.retain(|entry| match entry.upgrade() {
+            Some(cache) => {
+                upgraded.push(cache);
+                true
+            }
+            None => false,
+        });
+        upgraded
+    };
+    let mut dropped = Vec::new();
+    for cache in live {
+        let mut state = cache.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(*state, ParsedState::Ready(_))
+            && let ParsedState::Ready(module) = std::mem::replace(&mut *state, ParsedState::Empty)
+        {
+            dropped.push(module);
+        }
+    }
+    drop(dropped);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_wgsl(label: &str, code: ShaderCode) -> Option<ParsedModule> {
+    let source = (code.wgsl)();
+    let module = naga::front::wgsl::parse_str(&source)
+        .inspect_err(|error| {
+            log::error!("[shader-fold] {label} does not parse: {error}");
+        })
+        .ok()?;
+    let info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .inspect_err(|error| {
+        log::error!("[shader-fold] {label} does not validate: {error:?}");
+    })
+    .ok()?;
+    Some((module, info))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ParsedCache {
+    fn get_or_parse(self: &Arc<Self>, label: &str, code: ShaderCode) -> Option<Arc<ParsedModule>> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            match &*state {
+                ParsedState::Ready(parsed) => return Some(Arc::clone(parsed)),
+                ParsedState::Failed => return None,
+                ParsedState::Parsing => {
+                    state = self
+                        .ready
+                        .wait(state)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+                ParsedState::Empty => {
+                    *state = ParsedState::Parsing;
+                    break;
+                }
+            }
+        }
+        drop(state);
+        let mut reset = ParseReset {
+            cache: self,
+            armed: true,
+        };
+        let parsed = parse_wgsl(label, code).map(Arc::new);
+        let next = match &parsed {
+            Some(entry) => ParsedState::Ready(Arc::clone(entry)),
+            None => ParsedState::Failed,
+        };
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        *state = next;
+        reset.armed = false;
+        drop(state);
+        self.ready.notify_all();
+        if parsed.is_some() {
+            register_parsed_cache(self);
+            HAS_PARSED.store(true, Ordering::SeqCst);
+        }
+        parsed
+    }
+}
 
 /// A shader module's code: its WGSL, and on the web the GLSL templates of
 /// its entry points, which a WebGL device builds its pipelines from without
@@ -144,7 +296,7 @@ pub(crate) struct SharedShader {
     code: ShaderCode,
     module: LazyGpuResource<wgpu::ShaderModule>,
     #[cfg(not(target_arch = "wasm32"))]
-    parsed: Arc<OnceLock<Parsed>>,
+    parsed: Arc<ParsedCache>,
     layout: wgpu::PipelineLayout,
 }
 
@@ -250,29 +402,9 @@ impl SharedShader {
         }
     }
 
-    /// The shader parsed by naga once, by the first build that needs it.
     #[cfg(not(target_arch = "wasm32"))]
-    fn parsed(&self) -> Option<&(naga::Module, naga::valid::ModuleInfo)> {
-        self.parsed
-            .get_or_init(|| {
-                let source = (self.code.wgsl)();
-                let module = naga::front::wgsl::parse_str(&source)
-                    .inspect_err(|error| {
-                        log::error!("[shader-fold] {} does not parse: {error}", self.label);
-                    })
-                    .ok()?;
-                let info = naga::valid::Validator::new(
-                    naga::valid::ValidationFlags::all(),
-                    naga::valid::Capabilities::all(),
-                )
-                .validate(&module)
-                .inspect_err(|error| {
-                    log::error!("[shader-fold] {} does not validate: {error:?}", self.label);
-                })
-                .ok()?;
-                Some((module, info))
-            })
-            .as_ref()
+    fn parsed(&self) -> Option<Arc<ParsedModule>> {
+        self.parsed.get_or_parse(self.label, self.code)
     }
 
     /// The `stage` of entry point `entry` with `constants`, specialized and
@@ -291,8 +423,8 @@ impl SharedShader {
                 Ok(()) => {
                     naga::compact::compact(&mut module, naga::compact::KeepUnused::No);
                     if let Some(shader) = self.created(module) {
-                        STAGES_FOLDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        STAGES_FLATTENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        STAGES_FOLDED.fetch_add(1, Ordering::Relaxed);
+                        STAGES_FLATTENED.fetch_add(1, Ordering::Relaxed);
                         return Some(shader);
                     }
                     log::error!(
@@ -312,7 +444,7 @@ impl SharedShader {
             module = self.specialized(stage, entry, constants)?;
         }
         naga::compact::compact(&mut module, naga::compact::KeepUnused::No);
-        STAGES_FOLDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        STAGES_FOLDED.fetch_add(1, Ordering::Relaxed);
         Some(
             self.device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -331,7 +463,8 @@ impl SharedShader {
         entry: &str,
         constants: &[(&str, f64)],
     ) -> Option<naga::Module> {
-        let (module, info) = self.parsed()?;
+        let parsed = self.parsed()?;
+        let (module, info) = &*parsed;
         let constants: naga::back::PipelineConstants = constants
             .iter()
             .map(|&(name, value)| (name.to_string(), value))
