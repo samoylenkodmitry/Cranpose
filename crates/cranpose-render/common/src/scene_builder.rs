@@ -11,8 +11,8 @@ use crate::{
     graph::ProjectiveTransform,
     layer_transform::layer_transform_to_parent,
     scene_store::{
-        HeadKind, Item, LayerHead, LayerRef, MotionState, RecordFlags, RecordKind, SceneStore,
-        own_draws_hash,
+        HeadKind, Item, LayerHead, LayerRef, MotionState, OwnDrawsStamp, RecordFlags, RecordKind,
+        SceneStore,
     },
 };
 
@@ -567,7 +567,7 @@ fn redraw_retained_layer(
         {
             return false;
         }
-        let before_own = own_draws_hash(store.layer(container));
+        let before_own = OwnDrawsStamp::of(store.layer(container));
         let parts = ItemParts::of(store, container);
         let mut list = store.lists.take();
         list.extend_from_slice(parts.children());
@@ -583,7 +583,7 @@ fn redraw_retained_layer(
         own.finish(store);
         store.lists.give(list);
         parts.give_back(store);
-        if own_draws_hash(store.layer(container)) != before_own {
+        if before_own.changed(store.layer(container)) {
             store.note_content_change(container);
         }
         true

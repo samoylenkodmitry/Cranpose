@@ -17,8 +17,8 @@ pub(crate) struct TranslatedWrite<'a> {
     pub(crate) items: Option<&'a [Item]>,
     pub(crate) hit_test: Option<HitTestNode>,
     pub(crate) origin_sinks: bool,
-    // Hash of the record's own draw items before the translate step rewrote them.
-    pub(crate) before_own_draws: u64,
+    // Snapshot of the record's own draw items before the translate step rewrote them.
+    pub(crate) before_own_draws: super::OwnDrawsStamp,
 }
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
@@ -50,7 +50,7 @@ impl SceneStore {
         let children_changed =
             items.is_some_and(|items| !super::facts::same_children(self.items(id), items));
         let items_replaced = items.is_some_and(|items| self.replace_items(id, items));
-        let own_draws_changed = super::own_draws_hash(self.layer(id)) != before_own_draws;
+        let own_draws_changed = before_own_draws.changed(self.layer(id));
         let flags = self.tree[index].flags;
         let flags = if origin_sinks {
             flags.with(RecordFlags::ORIGIN_SINKS)

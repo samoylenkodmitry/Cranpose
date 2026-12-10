@@ -6,7 +6,9 @@ use cranpose_ui_graphics::{
     BlendMode, ColorFilter, FxHasher, GraphicsLayer, Point, Rect, RenderEffect, RenderHash,
 };
 
-use super::{ItemRef, LayerRef, RecordKind};
+#[cfg(feature = "window-damage")]
+use super::RecordKind;
+use super::{ItemRef, LayerRef};
 use crate::{
     graph::{DrawPrimitiveNode, DrawRunNode, ProjectiveTransform, TextPrimitiveNode},
     layer_composition::{layer_composite_params, local_content_layer_for},
@@ -36,12 +38,40 @@ pub(super) fn motion_source_content_hash(layer: LayerRef<'_>) -> u64 {
     finish_hash(|state| hash_content(layer, state, false, MotionHash::Included))
 }
 
-// A hash of a record's own draw items with their count and positions.
-// Child layers and leaves are skipped except inline draw groups.
-pub(crate) fn own_draws_hash(layer: LayerRef<'_>) -> u64 {
-    finish_hash(|state| hash_own_draws(layer, state))
+// Own-draw snapshot checked under `window-damage` so unchanged records skip
+// `note_content_change` to avoid tripping `content_churns`. Without that
+// feature no caller reads `content_churns`. Redraws then count as changed so
+// draw hashing stays unreferenced in firmware builds.
+#[derive(Clone, Copy)]
+pub(crate) struct OwnDrawsStamp(#[cfg(feature = "window-damage")] u64);
+
+impl OwnDrawsStamp {
+    pub(crate) fn of(layer: LayerRef<'_>) -> Self {
+        #[cfg(feature = "window-damage")]
+        {
+            Self(finish_hash(|state| hash_own_draws(layer, state)))
+        }
+        #[cfg(not(feature = "window-damage"))]
+        {
+            let _ = layer;
+            Self()
+        }
+    }
+
+    pub(crate) fn changed(self, layer: LayerRef<'_>) -> bool {
+        #[cfg(feature = "window-damage")]
+        {
+            Self::of(layer).0 != self.0
+        }
+        #[cfg(not(feature = "window-damage"))]
+        {
+            let _ = layer;
+            true
+        }
+    }
 }
 
+#[cfg(feature = "window-damage")]
 fn hash_own_draws<H: Hasher>(layer: LayerRef<'_>, state: &mut H) {
     layer.item_count().hash(state);
     for (position, item) in layer.items().enumerate() {

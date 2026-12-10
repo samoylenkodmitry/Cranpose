@@ -24,7 +24,7 @@ use crate::{
     NodeUpdate,
     graph::graphics_layers_read_alike,
     scene_store::{
-        Item, LayerRef, MotionState, RecordKind, SceneStore, TranslatedWrite, own_draws_hash,
+        Item, LayerRef, MotionState, OwnDrawsStamp, RecordKind, SceneStore, TranslatedWrite,
     },
 };
 
@@ -101,9 +101,9 @@ fn try_translate_scrolled_layer(
             motion_context_animated: store.layer(inner).motion_context_animated(),
             paint: None,
         };
-        let before_wrappers: smallvec::SmallVec<[u64; 4]> = wrappers
+        let before_wrappers: smallvec::SmallVec<[OwnDrawsStamp; 4]> = wrappers
             .iter()
-            .map(|&wrapper| own_draws_hash(store.layer(wrapper)))
+            .map(|&wrapper| OwnDrawsStamp::of(store.layer(wrapper)))
             .collect();
         for index in 0..wrappers.len() {
             let kept = wrappers.get(index + 1).copied().unwrap_or(inner);
@@ -115,7 +115,7 @@ fn try_translate_scrolled_layer(
         };
         write_wrapper_chain(store, &wrappers, inner, &levels, place, draws);
         for (&wrapper, &before_own) in wrappers.iter().zip(before_wrappers.iter()).rev() {
-            if own_draws_hash(store.layer(wrapper)) != before_own {
+            if before_own.changed(store.layer(wrapper)) {
                 store.note_content_change(wrapper);
             }
         }
@@ -713,7 +713,7 @@ pub(super) fn translate_layer_from_data(
     // The container's own draws and text are recorded again around the
     // children it keeps: an unchanged draw reuses its recording, while
     // building the container anew lowered every child layer beneath it too.
-    let before_own = own_draws_hash(store.layer(container));
+    let before_own = OwnDrawsStamp::of(store.layer(container));
     let mut parts = ItemParts::of(store, container);
     let mut list = store.lists.take();
     let translated = with_translate_scratch(|scratch| {
@@ -790,7 +790,7 @@ fn finish_translated_container(
     (mut list, own): (Vec<Item>, &mut OwnDraws<'_>),
     modifier_slices: &Rc<ModifierNodeSlices>,
     size: Size,
-    before_own: u64,
+    before_own: OwnDrawsStamp,
 ) {
     write_own_content_around_children(store, container, (&mut list, own), modifier_slices, size);
     let write = translated_write(store, container, modifier_slices, Some(&list), before_own);
@@ -806,7 +806,7 @@ pub(super) fn translated_write<'a>(
     container: RecordId,
     slices: &Rc<ModifierNodeSlices>,
     items: Option<&'a [Item]>,
-    before_own_draws: u64,
+    before_own_draws: OwnDrawsStamp,
 ) -> TranslatedWrite<'a> {
     let translated = store.layer(container).translated_content_context();
     TranslatedWrite {

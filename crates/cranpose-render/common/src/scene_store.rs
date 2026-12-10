@@ -34,7 +34,7 @@ mod update_log;
 mod window_followers;
 
 use child_order::ChildOrder;
-pub(crate) use content_hash::own_draws_hash;
+pub(crate) use content_hash::OwnDrawsStamp;
 use facts::Facts;
 #[cfg(feature = "window-damage")]
 pub use facts::OwnDrawFacts;
