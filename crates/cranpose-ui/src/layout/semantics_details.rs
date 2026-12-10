@@ -6,7 +6,7 @@ use cranpose_foundation::{
     SemanticsSetProgress, SemanticsSetSelection, SemanticsSetText, text::TextRange,
 };
 
-use super::SemanticsNode;
+use super::{SemanticsNode, Size, modal_takes_space};
 
 /// What a semantics node reports beyond its place, its name, its value and
 /// its click: the properties few nodes set. A node holds them only when it
@@ -90,6 +90,26 @@ pub struct SemanticsDetails {
     pub test_tags_as_resource_id: Option<bool>,
 }
 
+#[derive(Clone, Copy)]
+enum ModalState {
+    Inactive,
+    Active,
+}
+
+impl ModalState {
+    fn from_config(config: &SemanticsConfiguration, size: Size) -> Self {
+        if config.is_modal && modal_takes_space(size) {
+            Self::Active
+        } else {
+            Self::Inactive
+        }
+    }
+
+    fn is_active(self) -> bool {
+        matches!(self, Self::Active)
+    }
+}
+
 impl SemanticsDetails {
     /// Details with nothing set: what a node that holds none reports.
     pub const NONE: Self = Self {
@@ -129,48 +149,190 @@ impl SemanticsDetails {
         test_tags_as_resource_id: None,
     };
 
-    pub(super) fn from_configuration(
-        config: SemanticsConfiguration,
+    pub(super) fn write_from_configuration(
+        slot: &mut Option<Box<Self>>,
+        config: &mut SemanticsConfiguration,
         on_click_label: Option<String>,
-        is_modal: bool,
-    ) -> Self {
-        Self {
-            state_description: config.state_description,
-            on_click_label,
-            on_long_click: config.on_long_click,
-            on_long_click_label: config.on_long_click_label,
-            on_magic_tap: config.on_magic_tap,
-            on_magic_tap_label: config.on_magic_tap_label,
-            input_labels: config.input_labels,
-            language: config.language,
-            custom_actions: config.custom_actions,
-            canvas_children: config.canvas_children,
-            editable_text: config.is_editable_text,
-            multiline: config.multiline,
-            is_modal,
-            selectable_group: config.selectable_group,
-            pane_title: config.pane_title,
-            error: config.error,
-            hint_text: config.hint_text,
-            password: config.password,
-            text_selection: config.text_selection,
-            live_region: config.live_region,
-            progress: config.progress,
-            set_progress: config.set_progress,
-            set_text: config.set_text,
-            set_selection: config.set_selection,
-            expand: config.expand,
-            collapse: config.collapse,
-            dismiss: config.dismiss,
-            vertical_scroll: config.vertical_scroll,
-            horizontal_scroll: config.horizontal_scroll,
-            scroll_by: config.scroll_by,
-            scroll_to_index: config.scroll_to_index,
-            collection: config.collection,
-            test_tag: config.test_tag,
-            test_tags_as_resource_id: config.test_tags_as_resource_id,
+        size: Size,
+    ) {
+        let modal = ModalState::from_config(config, size);
+        if !has_configuration_details(config, on_click_label.as_deref(), modal) {
+            *slot = None;
+            return;
         }
+        let details = slot.get_or_insert_with(|| Box::new(Self::NONE));
+        details.apply_from_configuration(config, on_click_label, modal);
     }
+
+    fn apply_from_configuration(
+        &mut self,
+        config: &mut SemanticsConfiguration,
+        new_on_click_label: Option<String>,
+        new_modal: ModalState,
+    ) {
+        let Self {
+            state_description,
+            on_click_label,
+            on_long_click,
+            on_long_click_label,
+            on_magic_tap,
+            on_magic_tap_label,
+            input_labels,
+            language,
+            custom_actions,
+            canvas_children,
+            editable_text,
+            multiline,
+            is_modal,
+            selectable_group,
+            pane_title,
+            error,
+            hint_text,
+            password,
+            text_selection,
+            live_region,
+            progress,
+            set_progress,
+            set_text,
+            set_selection,
+            expand,
+            collapse,
+            dismiss,
+            vertical_scroll,
+            horizontal_scroll,
+            scroll_by,
+            scroll_to_index,
+            collection,
+            test_tag,
+            test_tags_as_resource_id,
+        } = self;
+        *state_description = config.state_description.take();
+        *on_click_label = new_on_click_label;
+        *on_long_click = config.on_long_click.take();
+        *on_long_click_label = config.on_long_click_label.take();
+        *on_magic_tap = config.on_magic_tap.take();
+        *on_magic_tap_label = config.on_magic_tap_label.take();
+        *input_labels = std::mem::take(&mut config.input_labels);
+        *language = config.language.take();
+        *custom_actions = std::mem::take(&mut config.custom_actions);
+        *canvas_children = std::mem::take(&mut config.canvas_children);
+        *editable_text = config.is_editable_text;
+        *multiline = config.multiline;
+        *is_modal = new_modal.is_active();
+        *selectable_group = config.selectable_group;
+        *pane_title = config.pane_title.take();
+        *error = config.error.take();
+        *hint_text = config.hint_text.take();
+        *password = config.password;
+        *text_selection = config.text_selection.take();
+        *live_region = config.live_region.take();
+        *progress = config.progress.take();
+        *set_progress = config.set_progress.take();
+        *set_text = config.set_text.take();
+        *set_selection = config.set_selection.take();
+        *expand = config.expand.take();
+        *collapse = config.collapse.take();
+        *dismiss = config.dismiss.take();
+        *vertical_scroll = config.vertical_scroll.take();
+        *horizontal_scroll = config.horizontal_scroll.take();
+        *scroll_by = config.scroll_by.take();
+        *scroll_to_index = config.scroll_to_index.take();
+        *collection = config.collection.take();
+        *test_tag = config.test_tag.take();
+        *test_tags_as_resource_id = config.test_tags_as_resource_id.take();
+    }
+}
+
+fn has_configuration_details(
+    config: &SemanticsConfiguration,
+    resolved_on_click_label: Option<&str>,
+    modal: ModalState,
+) -> bool {
+    let SemanticsConfiguration {
+        content_description: _,
+        state_description,
+        on_click_label: _,
+        on_click: _,
+        on_long_click,
+        on_long_click_label,
+        on_magic_tap,
+        on_magic_tap_label,
+        input_labels,
+        language,
+        role: _,
+        selected: _,
+        toggled: _,
+        enabled: _,
+        is_clickable: _,
+        is_editable_text,
+        multiline,
+        text: _,
+        text_selection,
+        custom_actions,
+        canvas_children,
+        is_modal: _,
+        hidden: _,
+        merge_descendants: _,
+        selectable_group,
+        pane_title,
+        error,
+        hint_text,
+        password,
+        traversal_index: _,
+        test_tag,
+        test_tags_as_resource_id,
+        live_region,
+        progress,
+        set_progress,
+        set_text,
+        set_selection,
+        expand,
+        dismiss,
+        collapse,
+        vertical_scroll,
+        horizontal_scroll,
+        scroll_by,
+        scroll_to_index,
+        collection,
+    } = config;
+    [
+        state_description.is_some(),
+        resolved_on_click_label.is_some(),
+        on_long_click.is_some(),
+        on_long_click_label.is_some(),
+        on_magic_tap.is_some(),
+        on_magic_tap_label.is_some(),
+        !input_labels.is_empty(),
+        language.is_some(),
+        !custom_actions.is_empty(),
+        !canvas_children.is_empty(),
+        *is_editable_text,
+        *multiline,
+        modal.is_active(),
+        *selectable_group,
+        pane_title.is_some(),
+        error.is_some(),
+        hint_text.is_some(),
+        *password,
+        text_selection.is_some(),
+        live_region.is_some(),
+        progress.is_some(),
+        set_progress.is_some(),
+        set_text.is_some(),
+        set_selection.is_some(),
+        expand.is_some(),
+        collapse.is_some(),
+        dismiss.is_some(),
+        vertical_scroll.is_some(),
+        horizontal_scroll.is_some(),
+        scroll_by.is_some(),
+        scroll_to_index.is_some(),
+        collection.is_some(),
+        test_tag.is_some(),
+        test_tags_as_resource_id.is_some(),
+    ]
+    .into_iter()
+    .any(std::convert::identity)
 }
 
 impl Default for SemanticsDetails {

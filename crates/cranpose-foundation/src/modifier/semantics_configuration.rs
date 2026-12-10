@@ -219,6 +219,22 @@ impl SemanticsConfiguration {
         Self::default()
     }
 
+    /// Resets every field to its default and keeps list capacity.
+    pub fn reset(&mut self) {
+        let mut input_labels = std::mem::take(&mut self.input_labels);
+        let mut custom_actions = std::mem::take(&mut self.custom_actions);
+        let mut canvas_children = std::mem::take(&mut self.canvas_children);
+        input_labels.clear();
+        custom_actions.clear();
+        canvas_children.clear();
+        *self = Self {
+            input_labels,
+            custom_actions,
+            canvas_children,
+            ..Self::default()
+        };
+    }
+
     /// The name a screen reader reads for the control. Compose's
     /// `contentDescription`.
     pub fn content_description(mut self, name: impl Into<String>) -> Self {

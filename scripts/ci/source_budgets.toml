@@ -11,7 +11,7 @@ source_text_checks = 324
 half_state_words = 0
 
 [ast_grep]
-"bool-parameter" = 116
+"bool-parameter" = 115
 "cfg-on-robot-app-feature" = 0
 "drain-collect" = 8
 "get-prefix" = 69
@@ -65,7 +65,7 @@ limit = 1000
 "crates/cranpose-testing/src/robot_helpers.rs" = 1430
 "crates/cranpose-ui-graphics/src/geometry.rs" = 1860
 "crates/cranpose-ui-graphics/src/record.rs" = 1702
-"crates/cranpose-ui/src/layout/mod.rs" = 1988
+"crates/cranpose-ui/src/layout/mod.rs" = 1940
 "crates/cranpose-ui/src/modifier_nodes.rs" = 1161
 "crates/cranpose-ui/src/render_state.rs" = 1284
 "crates/cranpose-ui/src/subcompose_layout.rs" = 1472
