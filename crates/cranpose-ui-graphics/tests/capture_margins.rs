@@ -23,7 +23,9 @@ fn a_layer_scrolled_by_whole_pixels_keeps_its_capture_size() {
         })
         .collect();
     assert!(
-        sizes.iter().all(|size| *size == (365.75 + 286.0, 287.75 + 286.0)),
+        sizes
+            .iter()
+            .all(|size| *size == (365.75 + 286.0, 287.75 + 286.0)),
         "the capture of a layer that only moved changed size: {sizes:?}"
     );
 }
