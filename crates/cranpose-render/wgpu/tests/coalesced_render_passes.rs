@@ -195,10 +195,13 @@ fn metal_coalesces_adjacent_render_passes_into_one_command_buffer() {
     let Some((device, queue)) = request_test_device() else {
         return;
     };
-    let counter = crate::metal_kept_surface::command_buffer_counter::QueueCounter::attach(&queue);
-    let (_first, _second, commands) = encode_six_depth_discard_passes(&device);
-    queue.submit([commands]);
-    let created = counter.count();
+    let created = {
+        let counter =
+            crate::metal_kept_surface::command_buffer_counter::QueueCounter::attach(&queue);
+        let (_first, _second, commands) = encode_six_depth_discard_passes(&device);
+        queue.submit([commands]);
+        counter.count()
+    };
     assert_eq!(
         created, 1,
         "six adjacent Metal render passes should reuse one command buffer, created {created}"

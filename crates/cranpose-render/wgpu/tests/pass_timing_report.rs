@@ -83,9 +83,9 @@ fn timed_report(
         eprintln!("adapter lacks TIMESTAMP_QUERY; skipping pass-timing report test");
         return None;
     }
-    let (_lock, _toggle, renderer) =
-        support::headless_renderer_parts_configured(pipelines, support::GpuPassTimingGuard::set)
-            .expect("headless renderer");
+    let _lock = support::lock_gpu_test();
+    let _toggle = support::GpuPassTimingGuard::set();
+    let renderer = support::compiling_renderer(pipelines).expect("headless renderer");
     let mut harness = Harness::new(renderer);
     (0..32).map(|_| harness.frame()).last()
 }
@@ -158,11 +158,10 @@ fn a_clear_only_direct_surface_frame_is_counted_without_timed_passes() {
         eprintln!("adapter lacks TIMESTAMP_QUERY; skipping clear-only pass-timing test");
         return;
     }
-    let (_lock, _toggle, renderer) = support::headless_renderer_parts_configured(
-        support::device::Pipelines::Inline,
-        support::GpuPassTimingGuard::set,
-    )
-    .expect("headless renderer");
+    let _lock = support::lock_gpu_test();
+    let _toggle = support::GpuPassTimingGuard::set();
+    let renderer =
+        support::compiling_renderer(support::device::Pipelines::Inline).expect("headless renderer");
     let device = renderer.try_device().expect("device").clone();
     let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
         | wgpu::TextureUsages::COPY_SRC
