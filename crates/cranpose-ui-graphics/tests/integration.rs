@@ -1,5 +1,6 @@
 mod after_translation;
 mod arc_recording_speed;
+mod capture_margins;
 mod eye_pose;
 mod glass_placeholder;
 mod kept_segments;
