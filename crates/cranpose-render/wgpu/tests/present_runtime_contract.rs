@@ -3,7 +3,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc, Barrier, MutexGuard,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -884,12 +884,12 @@ fn what_waits_for_the_first_present_runs_right_after_it() {
         return;
     };
     assert_eq!(frames_presented(), 0, "the process presented nothing yet");
-    let seen = Arc::new(AtomicUsize::new(usize::MAX));
+    let seen = Arc::new(AtomicU64::new(u64::MAX));
     let runs = Arc::new(AtomicUsize::new(0));
     {
         let (seen, runs) = (Arc::clone(&seen), Arc::clone(&runs));
         after_first_present(move || {
-            seen.store(frames_presented() as usize, Ordering::SeqCst);
+            seen.store(frames_presented(), Ordering::SeqCst);
             runs.fetch_add(1, Ordering::SeqCst);
         });
     }
@@ -910,18 +910,28 @@ fn what_waits_for_the_first_present_runs_right_after_it() {
         .expect("inline runtime must accept controls");
     runtime.pump();
     ack.try_recv().expect("the test swapchain is attached");
-    assert_eq!(runs.load(Ordering::SeqCst), 0, "no frame was presented yet");
-
-    assert_eq!(
-        shell.renderer().publish_frame(WIDTH, HEIGHT),
-        PublishOutcome::Published
-    );
-    runtime.step_one_message();
-    assert_eq!(
-        (runs.load(Ordering::SeqCst), seen.load(Ordering::SeqCst)),
-        (1, 1),
-        "the first present ran what waited once, right after it counted"
-    );
+    // The first frames may go to the swapchain's kept images; each step
+    // checks that what waits ran exactly when the first present counted.
+    for _ in 0..6 {
+        assert_eq!(
+            shell.renderer().publish_frame(WIDTH, HEIGHT),
+            PublishOutcome::Published
+        );
+        runtime.step_one_message();
+        let _: usize = shell.renderer().drain_present_returns();
+        let expected = if frames_presented() == 0 {
+            (0, u64::MAX)
+        } else {
+            (1, 1)
+        };
+        assert_eq!(
+            (runs.load(Ordering::SeqCst), seen.load(Ordering::SeqCst)),
+            expected,
+            "the first present runs what waited once, right after it counted"
+        );
+        shell.update();
+    }
+    assert!(frames_presented() > 0, "the swapchain took a frame");
     let late = Arc::new(AtomicUsize::new(0));
     {
         let late = Arc::clone(&late);
