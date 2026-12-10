@@ -1,8 +1,8 @@
-//! An update that holds a dirty node and a dirty node beneath it updates the
-//! one above first: a node the update of the one above takes out of the scene
-//! has nothing left to update. That holds also when the record above was made
-//! after the record of its parent, in a slot an earlier update freed, so the
-//! records of the two nodes no longer sort by their depth.
+// An update that holds a dirty node and a dirty node beneath it updates the
+// one above first: a node the update of the one above takes out of the scene
+// has nothing left to update. That holds also when the record above was made
+// after the record of its parent, in a slot an earlier update freed, so the
+// records of the two nodes no longer sort by their depth.
 
 use std::{cell::Cell, rc::Rc};
 
