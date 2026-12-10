@@ -869,6 +869,7 @@ async function deferredSubmitLifecycle() {
             }
         }
         await waitIdle();
+        let idleReuse = { offscreenPasses: -1 };
         if (!hitA || !hitB) {
             errors.push("initial mobile performance hover triggered no deferred pop");
             await cdp.evaluate("window.__releaseDeferredPops();");
@@ -905,7 +906,7 @@ async function deferredSubmitLifecycle() {
             await pause(100);
             await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: hitB.x, y: hitB.y });
             await waitIdle();
-            const idleReuse = await cdp.evaluate(`({
+            idleReuse = await cdp.evaluate(`({
                 submitsDelta: window.__deferred.submits - ${beforeReuse.submits},
                 popsDelta: window.__deferred.popScopes - ${beforeReuse.pops},
                 offscreenPasses: window.__deferred.offscreenPasses,
