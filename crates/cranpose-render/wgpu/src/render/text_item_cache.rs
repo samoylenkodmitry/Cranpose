@@ -21,6 +21,11 @@ const NO_PAINT: u32 = u32::MAX;
 const MIN_ENTRY_TRIM: usize = 512;
 const MIN_PLAIN_TRIM: usize = 8192;
 const MIN_EXACT_TRIM: usize = 2048;
+// Frames an entry may go undrawn and still serve its text. Longer than the
+// glyph runs' span, which frees their quads: the entries' storage follows
+// the busiest recent frames whatever the span, and texts that come back on
+// screen after 62 to 84 frames still find their entry.
+const TEXT_ITEM_IDLE_FRAMES: u64 = 90;
 // Sentinel or synthetic ids far above real node ranges skip the radix table so
 // `IdPages`'s directory vector stays small.
 pub(crate) const MAX_INDEXED_NODE_ID: usize = 1 << 22;
@@ -442,7 +447,7 @@ impl TextItemCache {
         let entry = &mut self.entries[slot.0 as usize];
         if entry.state == EntryState::Volatile
             || self.frame.saturating_sub(entry.last_frame)
-                > super::text_glyph_cache::TEXT_GLYPH_RUN_IDLE_FRAMES
+                > TEXT_ITEM_IDLE_FRAMES
             || !entry
                 .content
                 .matches(text_draw, root_scale, entry.paint_slot, &self.paints)

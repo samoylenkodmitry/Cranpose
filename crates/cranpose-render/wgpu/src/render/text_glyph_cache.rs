@@ -32,8 +32,8 @@ pub(super) const MIN_TEXT_GLYPH_RUN_CACHE_ITEMS: usize = 1024;
 
 pub(super) const MAX_TEXT_GLYPH_GPU_RUN_CACHE_ITEMS: usize = 1024;
 
-/// Frames a text run may go undrawn before its glyphs and quads are freed,
-/// on the CPU and in retained GPU buffers alike. Shorter than the shape
+/// Frames a text run may go undrawn before its glyphs and quads are freed.
+/// Shorter than the shape
 /// store's span: a list scrolling at speed leaves several screens of text
 /// behind each second, which at 120 frames held 12 to 19 MB of GPU quads on
 /// a scrolling feed, and the CPU runs, bounded only by their count, held
