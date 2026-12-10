@@ -27,6 +27,7 @@ use crate::{
     pending_pipelines::RetainedPixels,
 };
 
+#[derive(Clone, Copy)]
 pub(super) struct KeptShaderFill<'a> {
     key: LayerRasterCacheKey,
     pub(super) shader: &'a Arc<RuntimeShader>,
@@ -89,13 +90,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     }
 
     // Completes a planned shader-only level using fills already drawn inside
-    // the level's shared surface atlas when provided, otherwise encoding its
-    // own atlas pass (or single-fill output) before recording deferred nodes.
+    // spare space of eligible surface atlas passes, encoding any remaining
+    // fills through the separate shader path before recording deferred nodes.
     pub(super) fn finish_shader_only_level(
         &mut self,
         (root, nodes): (crate::scenes::SceneView<'_>, &[FgNode]),
         plan: FillPlan<'_>,
-        shared_fills: Option<&[Option<FilledShader>]>,
+        shared_fills: &mut Vec<Option<FilledShader>>,
         (resolved, node_composites, node_pixels): (
             &mut [Option<Resolved>],
             &mut [Option<ResolvedComposite>],
@@ -103,33 +104,36 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         ),
         blur_batch: &mut super::surface_sources::BlurBatchScratch,
     ) -> Result<(), String> {
-        let encoded;
-        let filled = match shared_fills {
-            Some(filled) => Some(filled),
-            None if plan.fills.len() >= 2 => {
-                encoded = self.encode_kept_shader_atlas(&plan.fills, blur_batch)?;
-                Some(encoded.as_slice())
+        let mut remaining: smallvec::SmallVec<[usize; 16]> = (0..plan.fills.len())
+            .filter(|&index| shared_fills.get(index).and_then(Option::as_ref).is_none())
+            .collect();
+        if remaining.len() >= 2 {
+            if shared_fills.is_empty() {
+                *shared_fills = self.encode_kept_shader_atlas(&plan.fills, blur_batch)?;
+            } else {
+                let rest: smallvec::SmallVec<[KeptShaderFill<'_>; 16]> =
+                    remaining.iter().map(|&index| plan.fills[index]).collect();
+                let encoded = self.encode_kept_shader_atlas(&rest, blur_batch)?;
+                for (index, entry) in remaining.iter().copied().zip(encoded) {
+                    shared_fills[index] = entry;
+                }
             }
-            None => None,
-        };
-        match filled {
-            Some(filled) => {
-                self.record_filled_shaders(
-                    (root, nodes),
-                    &plan.candidates,
-                    filled,
-                    (resolved, node_composites, node_pixels),
-                );
-            }
-            None => {
-                self.finish_unbatched_shaders(
-                    root,
-                    nodes,
-                    &plan.candidates,
-                    resolved,
-                    node_composites,
-                );
-            }
+            remaining.clear();
+        }
+        if !shared_fills.is_empty() {
+            self.record_filled_shaders(
+                (root, nodes),
+                &plan.candidates,
+                shared_fills,
+                (resolved, node_composites, node_pixels),
+            );
+        }
+        if !remaining.is_empty() {
+            self.finish_unbatched_shaders(
+                (root, nodes),
+                (&plan.candidates, shared_fills),
+                (resolved, node_composites),
+            );
         }
         self.finish_deferred_shaders(root, nodes, &plan.deferred, resolved, node_composites);
         Ok(())
@@ -292,13 +296,18 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     fn finish_unbatched_shaders(
         &mut self,
-        root: crate::scenes::SceneView<'_>,
-        nodes: &[FgNode],
-        candidates: &[ShaderOnlyCandidate],
-        resolved: &mut [Option<Resolved>],
-        node_composites: &mut [Option<ResolvedComposite>],
+        (root, nodes): (crate::scenes::SceneView<'_>, &[FgNode]),
+        (candidates, filled): (&[ShaderOnlyCandidate], &[Option<FilledShader>]),
+        (resolved, node_composites): (&mut [Option<Resolved>], &mut [Option<ResolvedComposite>]),
     ) {
         for candidate in candidates {
+            if filled
+                .get(candidate.fill_idx)
+                .and_then(Option::as_ref)
+                .is_some()
+            {
+                continue;
+            }
             let node = &nodes[candidate.node_id];
             let (_, child) = root.child_of(node.layer, node.child_index);
             if let FgNodeKind::ShaderOnly(place) = &node.kind

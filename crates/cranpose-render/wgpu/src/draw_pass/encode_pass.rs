@@ -196,6 +196,10 @@ impl GpuRenderer {
         result
     }
 
+    pub(crate) fn pass_uses_depth(&self, segments: PassSegments<'_>) -> bool {
+        matches!(self.pass_depth(segments).0, PassDepth::On)
+    }
+
     // The depth a pass over `segments` draws with, and the shape pipelines
     // it collects for a depth buffer when it could take one but its gate is
     // still shut.

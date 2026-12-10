@@ -636,12 +636,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     &mut surfaces,
                     blur_batch,
                 )?;
-                let shared_fills =
-                    (!filled_shaders.is_empty()).then_some(filled_shaders.as_slice());
                 self.finish_shader_only_level(
                     (root, nodes),
                     shader_plan,
-                    shared_fills,
+                    &mut filled_shaders,
                     (resolved, &mut node_composites, &mut node_pixels),
                     blur_batch,
                 )?;
