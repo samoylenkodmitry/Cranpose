@@ -1,4 +1,7 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 
 use crate::{
     frame_graph::FrameCommandStats,
@@ -8,6 +11,9 @@ use crate::{
 const CACHE_MISS_WARMUP_FRAMES: u8 = 1;
 
 static PRESENTED_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+// What waits for the process's first present; emptied by it.
+static AFTER_FIRST_PRESENT: Mutex<Vec<Box<dyn FnOnce() + Send>>> = Mutex::new(Vec::new());
 
 /// How many frames this process has handed to a swapchain since it started.
 /// A frame drawn into a texture of the app's own, and the cleared image a
@@ -22,8 +28,38 @@ pub(crate) fn present(queue: &wgpu::Queue, frame: wgpu::SurfaceTexture) {
     count_present();
 }
 
+/// Runs `action` once the process hands its first frame to a swapchain, on
+/// the thread that presents it, right after the present; at once when a
+/// frame was presented already. A launch measures its first frame with it,
+/// as the frame clock may not tick again until something changes.
+pub fn after_first_present(action: impl FnOnce() + Send + 'static) {
+    let mut waiting = AFTER_FIRST_PRESENT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if PRESENTED_FRAMES.load(Ordering::Acquire) == 0 {
+        waiting.push(Box::new(action));
+        return;
+    }
+    drop(waiting);
+    action();
+}
+
 pub(crate) fn count_present() {
-    PRESENTED_FRAMES.fetch_add(1, Ordering::Relaxed);
+    if PRESENTED_FRAMES.fetch_add(1, Ordering::AcqRel) == 0 {
+        run_after_first_present();
+    }
+}
+
+#[cold]
+fn run_after_first_present() {
+    let waiting = std::mem::take(
+        &mut *AFTER_FIRST_PRESENT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    for action in waiting {
+        action();
+    }
 }
 
 // What a renderer keeps of the frames it drew: the last frame's stats, the

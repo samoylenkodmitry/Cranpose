@@ -257,19 +257,15 @@ thread_local! {
 }
 
 /// The app as a window launches it: [`PerfCompareApp`], and the
-/// `PERF first_frame` line a harness waits for once the window presented its
-/// first frame. The benches draw [`PerfCompareApp`] alone, as they present
-/// nothing.
+/// `PERF first_frame` line a harness waits for, logged right after the
+/// window presented its first frame. The benches draw [`PerfCompareApp`]
+/// alone, as they present nothing.
 #[cfg(not(target_arch = "wasm32"))]
 #[composable]
 pub fn PerfCompareWindow() {
     #[cfg(feature = "renderer-wgpu")]
-    LaunchedEffect((), async move |scope| {
-        let clock = scope.runtime().frame_clock();
-        while cranpose::frames_presented() == 0 {
-            clock.next_frame().await;
-        }
-        log::info!("PERF first_frame");
+    LaunchedEffect((), async move |_| {
+        cranpose::after_first_present(|| log::info!("PERF first_frame"));
     });
     PerfCompareApp();
 }
