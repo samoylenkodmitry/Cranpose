@@ -37,8 +37,9 @@ pub(crate) fn exact(
     naga::compact::compact(&mut stage, naga::compact::KeepUnused::No);
     let info = crate::generate::validate(&stage)?;
     let written = crate::written::write(&stage, &info, entry_point, naga_stage)?;
+    let simplified = crate::simplify::run(&written.glsl);
     Ok(Generated {
-        glsl: crate::written::compact(&written.glsl),
+        glsl: crate::written::compact(&simplified),
         macros: Vec::new(),
         blocks: written.blocks,
         textures: written.textures,

@@ -1582,8 +1582,8 @@ override DRAWS_ARCS: bool = (SHAPE_KINDS & (1u << SHAPE_KIND_ARC)) != 0u;
 // the code of only those it draws.
 override DRAWS_SEGMENTS: bool = (SHAPE_KINDS & (1u << SHAPE_KIND_LINE)) != 0u;
 override DRAWS_TRAPEZOIDS: bool = (SHAPE_KINDS & (1u << SHAPE_KIND_TRAPEZOID)) != 0u;
-override DRAWS_LINES: bool = DRAWS_SEGMENTS || DRAWS_TRAPEZOIDS;
-override DRAWS_BANDS: bool = SHAPE_BANDS && (DRAWS_ARCS || DRAWS_STROKES);
+override DRAWS_LINES: bool = DRAWS_SEGMENTS | DRAWS_TRAPEZOIDS;
+override DRAWS_BANDS: bool = SHAPE_BANDS & (DRAWS_ARCS | DRAWS_STROKES);
 override SHAPE_SOLID: bool = false;
 // Whether a fill's interior is shaded apart, off for a solid batch and for
 // one none of whose rounded fills has an interior big enough to repay the

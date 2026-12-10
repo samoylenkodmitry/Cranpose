@@ -517,9 +517,89 @@ fn ends(statement: &Statement) -> bool {
     }
 }
 
+fn single_local_store(
+    expressions: &naga::Arena<Expression>,
+    block: &Block,
+) -> Option<(
+    Handle<naga::LocalVariable>,
+    Handle<Expression>,
+    Handle<Expression>,
+)> {
+    let mut store = None;
+    for statement in block {
+        match *statement {
+            Statement::Emit(_) => {}
+            Statement::Store { pointer, value } if store.is_none() => {
+                let Expression::LocalVariable(local) = expressions[pointer] else {
+                    return None;
+                };
+                store = Some((local, pointer, value));
+            }
+            _ => return None,
+        }
+    }
+    store
+}
+
+// Collapses Naga's lowered short-circuit `if` storing into one bool local when
+// both paths write the same constant or reduce directly to `condition`.
+fn collapse_branch_store(
+    expressions: &naga::Arena<Expression>,
+    values: &[Option<Value>],
+    condition: Handle<Expression>,
+    accept: &Block,
+    reject: &Block,
+) -> Option<Statement> {
+    let (acc_local, acc_ptr, acc_val) = single_local_store(expressions, accept)?;
+    let (rej_local, rej_ptr, rej_val) = single_local_store(expressions, reject)?;
+    if acc_local != rej_local {
+        return None;
+    }
+    let (Some(left), Some(right)) = (values[acc_val.index()], values[rej_val.index()]) else {
+        return None;
+    };
+    if left == right {
+        if !evaluated_in_place(&expressions[rej_val]) {
+            return Some(Statement::Store {
+                pointer: rej_ptr,
+                value: rej_val,
+            });
+        }
+        if !evaluated_in_place(&expressions[acc_val]) {
+            return Some(Statement::Store {
+                pointer: acc_ptr,
+                value: acc_val,
+            });
+        }
+        return None;
+    }
+    match (left, right) {
+        (Value::Bool(true), Value::Bool(false)) => Some(Statement::Store {
+            pointer: rej_ptr,
+            value: condition,
+        }),
+        (Value::Bool(false), Value::Bool(true)) => match expressions[condition] {
+            Expression::Unary {
+                op: UnaryOperator::LogicalNot,
+                expr,
+            } => Some(Statement::Store {
+                pointer: rej_ptr,
+                value: expr,
+            }),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// `block` with each branch its constants decide replaced by the side it
 /// takes, and nothing after a statement that leaves it.
-fn fold_block(block: Block, values: &[Option<Value>], changed: &mut bool) -> Block {
+fn fold_block(
+    expressions: &naga::Arena<Expression>,
+    block: Block,
+    values: &[Option<Value>],
+    changed: &mut bool,
+) -> Block {
     let mut folded = Block::with_capacity(block.len());
     for (statement, span) in block.span_into_iter() {
         let statement = match statement {
@@ -530,26 +610,44 @@ fn fold_block(block: Block, values: &[Option<Value>], changed: &mut bool) -> Blo
             } => match values[condition.index()] {
                 Some(Value::Bool(taken)) => {
                     *changed = true;
-                    let kept = fold_block(if taken { accept } else { reject }, values, changed);
+                    let kept = fold_block(
+                        expressions,
+                        if taken { accept } else { reject },
+                        values,
+                        changed,
+                    );
                     if kept.is_empty() {
                         continue;
                     }
                     Statement::Block(kept)
                 }
-                _ => Statement::If {
-                    condition,
-                    accept: fold_block(accept, values, changed),
-                    reject: fold_block(reject, values, changed),
-                },
+                _ => {
+                    let accept = fold_block(expressions, accept, values, changed);
+                    let reject = fold_block(expressions, reject, values, changed);
+                    if let Some(store) =
+                        collapse_branch_store(expressions, values, condition, &accept, &reject)
+                    {
+                        *changed = true;
+                        store
+                    } else {
+                        Statement::If {
+                            condition,
+                            accept,
+                            reject,
+                        }
+                    }
+                }
             },
-            Statement::Block(inner) => Statement::Block(fold_block(inner, values, changed)),
+            Statement::Block(inner) => {
+                Statement::Block(fold_block(expressions, inner, values, changed))
+            }
             Statement::Loop {
                 body,
                 continuing,
                 break_if,
             } => Statement::Loop {
-                body: fold_block(body, values, changed),
-                continuing: fold_block(continuing, values, changed),
+                body: fold_block(expressions, body, values, changed),
+                continuing: fold_block(expressions, continuing, values, changed),
                 break_if,
             },
             Statement::Switch { selector, cases } => Statement::Switch {
@@ -557,7 +655,7 @@ fn fold_block(block: Block, values: &[Option<Value>], changed: &mut bool) -> Blo
                 cases: cases
                     .into_iter()
                     .map(|case| naga::SwitchCase {
-                        body: fold_block(case.body, values, changed),
+                        body: fold_block(expressions, case.body, values, changed),
                         ..case
                     })
                     .collect(),
@@ -630,7 +728,7 @@ fn fold_function(module: &Module, callees: &naga::Arena<Function>, function: &mu
         let values = decided_with_callees(module, callees, function, &[], 4);
         let body = std::mem::take(&mut function.body);
         let mut changed = false;
-        function.body = fold_block(body, &values, &mut changed);
+        function.body = fold_block(&function.expressions, body, &values, &mut changed);
         if !changed {
             break;
         }

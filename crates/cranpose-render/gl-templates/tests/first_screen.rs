@@ -1,5 +1,5 @@
-use cranpose_gl_templates::first_screen_glsl;
-use cranpose_ui_graphics::framework_shaders::{MODULES, SOURCES_KEY};
+use cranpose_gl_templates::{first_screen_glsl, module_templates, rust_source};
+use cranpose_ui_graphics::framework_shaders::{MODULES, RUNTIME_MODULES, SOURCES_KEY};
 
 const BLIT: &str = "BLIT|blit_vs|blit_fs|BLIT_UNMASKED_NEAREST=1";
 
@@ -31,4 +31,120 @@ fn the_file_names_the_shaders_it_was_written_from() {
         file.starts_with(&format!("{}:{header}", header.len())),
         "{file}"
     );
+}
+
+#[test]
+fn short_circuit_constant_operands_fold_out_dead_branches() {
+    let wgsl = "
+        override ENABLE_TINT: bool = false;
+        override FORCE_OPAQUE: bool = true;
+        @group(0) @binding(0) var<uniform> params: vec4<f32>;
+        @vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }
+        @fragment fn fs() -> @location(0) vec4<f32> {
+            var color = vec4<f32>(0.1, 0.2, 0.3, 1.0);
+            if params.x > 0.5 && ENABLE_TINT {
+                color.r = 0.9123;
+            }
+            if params.y > 0.5 || FORCE_OPAQUE {
+                return color;
+            }
+            return vec4<f32>(0.7654);
+        }
+    ";
+    let out = first_screen_glsl(
+        &[("PROBE", wgsl)],
+        1,
+        "PROBE|vs|fs|ENABLE_TINT=0,FORCE_OPAQUE=1",
+    )
+    .unwrap();
+    assert!(!out.contains("0.9123"), "dead && branch remained:\n{out}");
+    assert!(!out.contains("0.7654"), "dead || branch remained:\n{out}");
+    assert!(
+        !out.contains("local_"),
+        "short-circuit local remained:\n{out}"
+    );
+}
+
+#[test]
+fn runtime_short_circuit_locals_collapse_to_inline_operators() {
+    let wgsl = "
+        @group(0) @binding(0) var<uniform> params: vec4<f32>;
+        @vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }
+        @fragment fn fs() -> @location(0) vec4<f32> {
+            if (params.x > 0.2 && params.y > 0.3) || !(params.z > 0.4) {
+                return vec4<f32>(1.0);
+            }
+            return vec4<f32>(0.0);
+        }
+    ";
+    let exact = first_screen_glsl(&[("LOGIC", wgsl)], 1, "LOGIC|vs|fs|").unwrap();
+    assert!(exact.contains("&&"), "expected inline &&:\n{exact}");
+    assert!(exact.contains("||"), "expected inline ||:\n{exact}");
+    assert!(
+        !exact.contains("bool local"),
+        "bool local temp remained:\n{exact}"
+    );
+
+    let templates = module_templates(wgsl).unwrap();
+    let generated = rust_source(&[("LOGIC", templates)]);
+    assert!(
+        !generated.contains("bool local"),
+        "template kept bool local:\n{generated}"
+    );
+}
+
+#[test]
+fn blur_clamp_and_vibrancy_mask_drop_dead_branches_and_keep_balanced_parens() {
+    let blur = first_screen_glsl(
+        &MODULES,
+        SOURCES_KEY,
+        "BLUR|fullscreen_vs|blur_downsample_fs|BLUR_BLOCK=4,BLUR_TILE_MODE=0",
+    )
+    .unwrap();
+    assert!(
+        !blur.contains("tiled_sample"),
+        "clamp blur kept tiled_sample:\n{blur}"
+    );
+
+    let vibrancy = first_screen_glsl(
+        &RUNTIME_MODULES,
+        SOURCES_KEY,
+        "LIQUID_VIBRANCY|fullscreen_vs|effect_fs|VIBRANCY_MASK=1",
+    )
+    .unwrap();
+    assert!(
+        !vibrancy.contains("base_ink"),
+        "vibrancy mask kept early-return base_ink:\n{vibrancy}"
+    );
+
+    let (_, blur_wgsl) = MODULES.iter().find(|(name, _)| *name == "BLUR").unwrap();
+    let blur_templates = module_templates(blur_wgsl).unwrap();
+    let blur_src = rust_source(&[("BLUR", blur_templates)]);
+    assert!(
+        blur_src.contains("CP_BLUR_TILE_MODE == 2"),
+        "missing mirror #if guard"
+    );
+    assert!(
+        blur_src.contains("CP_BLUR_TILE_MODE == 1"),
+        "missing repeat #if guard"
+    );
+    assert!(
+        !blur_src.contains("bool local"),
+        "blur template kept bool local:\n{blur_src}"
+    );
+
+    for &(name, source) in MODULES.iter().chain(RUNTIME_MODULES.iter()) {
+        if let Ok(templates) = module_templates(source) {
+            for template in templates {
+                let text = rust_source(&[(name, vec![template.clone()])]);
+                let opens = text.bytes().filter(|&b| b == b'(').count();
+                let closes = text.bytes().filter(|&b| b == b')').count();
+                assert_eq!(
+                    opens, closes,
+                    "unbalanced parens in {name}::{}",
+                    template.entry_point
+                );
+            }
+        }
+    }
 }

@@ -23,6 +23,7 @@ mod exact;
 mod first_screen;
 mod generate;
 mod rust_source;
+mod simplify;
 mod written;
 
 pub use first_screen::first_screen_glsl;
