@@ -43,6 +43,13 @@ struct PresentOptions {
 
 struct PresentSurface {
     images: Vec<(wgpu::Texture, wgpu::TextureView)>,
+    // The work submitted after each image was last drawn. A swapchain hands
+    // an image out again once the GPU is done with it, which bounds how far
+    // the CPU runs ahead; drawing into textures does not, so the surface
+    // waits for that work before it draws into the image again.
+    drawn: Vec<Option<wgpu::SubmissionIndex>>,
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
     presented: usize,
     force_full_repaint: bool,
     print_stats: bool,
@@ -97,9 +104,17 @@ impl PresentSurface {
                 (texture, view)
             })
             .collect();
-        renderer.init_gpu(GpuTarget::on_adapter(&adapter, device, queue, format));
+        renderer.init_gpu(GpuTarget::on_adapter(
+            &adapter,
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            format,
+        ));
         Self {
             images,
+            drawn: vec![None; count],
+            device,
+            queue,
             presented: 0,
             force_full_repaint: options.force_full_repaint,
             print_stats: options.print_stats,
@@ -115,12 +130,21 @@ impl PresentSurface {
         let kept = !self.force_full_repaint && self.presented >= count;
         let frame_idx = self.presented;
         self.presented += 1;
+        if let Some(at) = self.drawn[index].take() {
+            self.device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: Some(at),
+                    timeout: None,
+                })
+                .expect("the GPU finishes the image's last frame");
+        }
         let (texture, view) = &self.images[index];
         let t1 = std::time::Instant::now();
         shell
             .renderer()
             .render_swapchain_image_for_tests(texture, view, index as u32, count as u32, kept)
             .expect("swapchain frame renders");
+        self.drawn[index] = self.queue.submit(std::iter::empty());
         let render_ms = t1.elapsed().as_secs_f64() * 1000.0;
         if self.print_stats
             && let Some(s) = shell.renderer().last_frame_stats()
@@ -243,22 +267,26 @@ fn start(
     }
 }
 
+// The most `malloc` calls one frame made: a burst every few frames shows
+// there and hides in the window's mean.
 #[inline(never)]
 fn steady_frames(
     shell: &mut AppShell<WgpuRenderer>,
     window: DesktopWindow,
-    surface: Option<&mut PresentSurface>,
+    mut surface: Option<&mut PresentSurface>,
     frames: usize,
-) {
-    if let Some(surface) = surface {
-        for _ in 0..frames {
+) -> usize {
+    let mut peak = 0;
+    for _ in 0..frames {
+        let region = Region::new(GLOBAL);
+        if let Some(surface) = surface.as_deref_mut() {
             surface.frame(shell);
-        }
-    } else {
-        for _ in 0..frames {
+        } else {
             window.frame(shell);
         }
+        peak = peak.max(region.change().allocations);
     }
+    peak
 }
 
 fn main() {
@@ -296,7 +324,7 @@ fn main() {
     }
     begin("steady");
     let region = Region::new(GLOBAL);
-    steady_frames(&mut shell, window, surface.as_mut(), frames);
+    let peak_malloc = steady_frames(&mut shell, window, surface.as_mut(), frames);
     let steady = region.change();
     begin("end");
     black_box(&mut shell);
@@ -310,7 +338,8 @@ fn main() {
     let live_bytes = held.bytes_allocated as i128 - held.bytes_deallocated as i128;
     println!(
         "steady_frames warmup={warmup} frames={frames} start_malloc={} start_realloc={} \
-         start_free={} nodes={nodes} malloc={} realloc={} free={} live_bytes={live_bytes}",
+         start_free={} nodes={nodes} malloc={} realloc={} free={} peak_malloc={peak_malloc} \
+         live_bytes={live_bytes}",
         started.allocations,
         started.reallocations,
         started.deallocations,

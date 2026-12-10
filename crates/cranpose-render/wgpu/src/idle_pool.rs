@@ -38,11 +38,32 @@ impl<T> IdlePool<T> {
         max_bytes: u64,
         bytes: impl Fn(&T) -> u64,
     ) {
+        self.put_keeping(item, (max_len, max_bytes), bytes, |_| false, drop);
+    }
+
+    // `put`, where the byte rule passes over the items `kept` accepts and
+    // hands each item it drops to `dropped`.
+    pub(crate) fn put_keeping(
+        &mut self,
+        item: T,
+        (max_len, max_bytes): (usize, u64),
+        bytes: impl Fn(&T) -> u64,
+        kept: impl Fn(&T) -> bool,
+        mut dropped: impl FnMut(T),
+    ) {
         self.available.push((item, self.frame));
+        let excess = self.available.len().saturating_sub(max_len);
+        self.available.drain(..excess);
         let mut held: u64 = self.iter().map(&bytes).sum();
-        while self.available.len() > max_len || (held > max_bytes && self.available.len() > 1) {
-            let (dropped, _) = self.available.remove(0);
-            held = held.saturating_sub(bytes(&dropped));
+        let mut index = 0;
+        while held > max_bytes && index + 1 < self.available.len() {
+            if kept(&self.available[index].0) {
+                index += 1;
+                continue;
+            }
+            let (item, _) = self.available.remove(index);
+            held = held.saturating_sub(bytes(&item));
+            dropped(item);
         }
     }
 

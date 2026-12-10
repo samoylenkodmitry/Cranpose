@@ -4,6 +4,7 @@ mod mapped_pool;
 pub(crate) mod pass_timing;
 pub(crate) mod submit_nothing;
 pub(crate) mod texture_copies;
+mod transient_pool;
 
 use std::fmt;
 
@@ -15,12 +16,10 @@ pub(crate) use mapped_pool::{
 use pass_timing::{GpuPassTimingReport, PassTimer};
 use texture_copies::encode_texture_region_copy;
 pub(crate) use texture_copies::{TextureCopyStats, TextureRegionCopy, copy_compatible};
+pub(crate) use transient_pool::TransientTexturePool;
 use web_time::Instant;
 
-use crate::{
-    idle_pool::{IdlePool, RecentPeak},
-    offscreen::OffscreenTarget,
-};
+use crate::{idle_pool::RecentPeak, offscreen::OffscreenTarget};
 
 #[derive(Default)]
 pub(crate) struct WgpuFrameGraphExecutor {
@@ -284,100 +283,6 @@ impl FrameTextureDescriptor {
         (self.width as u64)
             .saturating_mul(self.height as u64)
             .saturating_mul(texture_format_bytes_per_pixel(self.format))
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct TransientTexturePool {
-    pub(crate) available: IdlePool<PooledTransientTexture>,
-    /// The bytes of transient textures the busiest recent frame used. The
-    /// pool keeps that much between frames: the frame allocates it anyway,
-    /// so keeping it adds nothing to the peak and spares recreating every
-    /// texture each frame once a scene outgrows a fixed budget.
-    working_set: RecentPeak,
-    pub(crate) max_bytes: Option<u64>,
-    acquires: u32,
-    news: u32,
-}
-
-pub(crate) struct PooledTransientTexture {
-    pub(crate) descriptor: FrameTextureDescriptor,
-    target: OffscreenTarget,
-}
-
-const MAX_RETAINED_TRANSIENT_TEXTURES: usize = 64;
-
-impl TransientTexturePool {
-    fn acquire(
-        &mut self,
-        device: &wgpu::Device,
-        descriptor: FrameTextureDescriptor,
-    ) -> OffscreenTarget {
-        self.acquires = self.acquires.saturating_add(1);
-        if let Some(entry) = self
-            .available
-            .take(|entry| descriptor.served_by(entry.descriptor))
-        {
-            self.working_set.add(entry.descriptor.estimated_bytes());
-            return entry.target;
-        }
-
-        self.news = self.news.saturating_add(1);
-        self.working_set.add(descriptor.estimated_bytes());
-        OffscreenTarget::new_labeled(
-            device,
-            descriptor.format,
-            descriptor.width,
-            descriptor.height,
-            descriptor.label,
-        )
-    }
-
-    /// Takes `target` back. The request that acquired it may have been
-    /// smaller, so the pool records the texture's own size.
-    fn release(&mut self, descriptor: FrameTextureDescriptor, target: OffscreenTarget) {
-        let descriptor = descriptor.sized_as(&target);
-        let ceiling = self
-            .max_bytes
-            .unwrap_or(crate::gpu_memory_budget::DEFAULT_BUDGET_BYTES);
-        let budget = self.working_set.value().clamp(ceiling / 8, ceiling);
-        self.available.put(
-            PooledTransientTexture { descriptor, target },
-            MAX_RETAINED_TRANSIENT_TEXTURES,
-            budget,
-            |entry| entry.descriptor.estimated_bytes(),
-        );
-    }
-
-    /// Takes back a texture that stayed in use through this frame outside
-    /// the pool, counting it toward the frame's working set.
-    fn return_held(&mut self, descriptor: FrameTextureDescriptor, target: OffscreenTarget) {
-        self.working_set
-            .add(descriptor.sized_as(&target).estimated_bytes());
-        self.release(descriptor, target);
-    }
-
-    fn end_frame(&mut self) {
-        self.available.end_frame();
-        self.working_set.end_frame();
-    }
-
-    fn take_counts(&mut self) -> (u32, u32) {
-        (
-            std::mem::take(&mut self.acquires),
-            std::mem::take(&mut self.news),
-        )
-    }
-
-    fn len(&self) -> usize {
-        self.available.len()
-    }
-
-    pub(crate) fn estimated_bytes(&self) -> u64 {
-        self.available
-            .iter()
-            .map(|entry| entry.descriptor.estimated_bytes())
-            .sum()
     }
 }
 

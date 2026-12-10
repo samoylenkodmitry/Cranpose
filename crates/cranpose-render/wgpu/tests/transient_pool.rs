@@ -5,6 +5,7 @@ use cranpose_render_common::{
         ProjectiveTransform, RenderNode,
     },
 };
+use cranpose_render_wgpu::{GpuMemoryBudget, RenderStatsSnapshot};
 use cranpose_ui_graphics::{
     BlendMode, Brush, Color, DrawPrimitive, GraphicsLayer, LayerShape, Rect, RenderEffect,
     RoundedCornerShape, ShadowPrimitive,
@@ -240,6 +241,49 @@ fn glasses_scrolling_back_and_forth_under_the_top_edge_create_no_textures() {
              instead of reusing the sweep's",
             stats.offscreen_news, stats.offscreen_acquires
         );
+    }
+}
+
+fn render_scrolled(renderer: &mut support::LockedRenderer, offset: f32) -> RenderStatsSnapshot {
+    renderer.scene_mut().describe(&scrolled_glass_page(offset));
+    renderer
+        .render_current_scene_to_texture(FRAME_WIDTH, FRAME_HEIGHT)
+        .expect("render should succeed")
+}
+
+// A scene that flips between two packings uses more textures over two frames
+// than in one. Under a budget whose eighth, the pool's floor, holds one
+// frame's textures, the pool dropped the other packing's textures at every
+// flip and made them again at the next.
+#[test]
+fn glasses_flipping_between_two_packings_under_a_tight_budget_stop_creating_textures() {
+    let Ok(mut renderer) = support::headless_renderer() else {
+        eprintln!("skipping (headless WGPU init failed)");
+        return;
+    };
+    let (near, far) = (SCROLL_OFFSETS[0], SCROLL_OFFSETS[SCROLL_OFFSETS.len() - 1]);
+    let near_bytes = render_scrolled(&mut renderer, near).transient_texture_bytes;
+    let far_frame = render_scrolled(&mut renderer, far);
+    assert!(
+        far_frame.offscreen_news > 0,
+        "the far scroll must pack its captures into other sizes: {far_frame:?}"
+    );
+    let frame_bytes = near_bytes.max(far_frame.transient_texture_bytes);
+    renderer.set_memory_budget(GpuMemoryBudget::new(frame_bytes * 8));
+    for _ in 0..3 {
+        render_scrolled(&mut renderer, near);
+        render_scrolled(&mut renderer, far);
+    }
+    for flip in 0..4 {
+        for offset in [near, far] {
+            let stats = render_scrolled(&mut renderer, offset);
+            assert_eq!(
+                stats.offscreen_news, 0,
+                "flip {flip} to {offset} px created {} textures (acquired {}) after three \
+                 flips: the pool keeps dropping the textures of the other packing",
+                stats.offscreen_news, stats.offscreen_acquires
+            );
+        }
     }
 }
 

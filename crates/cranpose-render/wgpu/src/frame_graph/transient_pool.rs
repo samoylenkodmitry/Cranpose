@@ -1,0 +1,126 @@
+use super::FrameTextureDescriptor;
+use crate::{
+    idle_pool::{IdlePool, RecentPeak},
+    offscreen::OffscreenTarget,
+};
+
+#[derive(Default)]
+pub(crate) struct TransientTexturePool {
+    pub(crate) available: IdlePool<PooledTransientTexture>,
+    /// The bytes of transient textures the busiest recent frame used. The
+    /// pool keeps that much between frames: the frame allocates it anyway,
+    /// so keeping it adds nothing to the peak and spares recreating every
+    /// texture each frame once a scene outgrows a fixed budget.
+    working_set: RecentPeak,
+    // The sizes the byte budget dropped, and the sizes a frame made again
+    // after such a drop: a scene that cycles through more textures than one
+    // frame uses, such as an atlas whose packing flips between two sizes,
+    // made those again every cycle, so the budget keeps them.
+    dropped: IdlePool<FrameTextureDescriptor>,
+    cycled: IdlePool<FrameTextureDescriptor>,
+    pub(crate) max_bytes: Option<u64>,
+    acquires: u32,
+    news: u32,
+}
+
+pub(crate) struct PooledTransientTexture {
+    pub(crate) descriptor: FrameTextureDescriptor,
+    target: OffscreenTarget,
+}
+
+const MAX_RETAINED_TRANSIENT_TEXTURES: usize = 64;
+
+// Notes `size` once in `sizes` as of this frame, which keeps it for
+// IDLE_FRAMES.
+fn mark_size(sizes: &mut IdlePool<FrameTextureDescriptor>, size: FrameTextureDescriptor) {
+    sizes.take(|noted| size.served_by(*noted));
+    sizes.put(size, MAX_RETAINED_TRANSIENT_TEXTURES, u64::MAX, |_| 0);
+}
+
+impl TransientTexturePool {
+    pub(super) fn acquire(
+        &mut self,
+        device: &wgpu::Device,
+        descriptor: FrameTextureDescriptor,
+    ) -> OffscreenTarget {
+        self.acquires = self.acquires.saturating_add(1);
+        if let Some(entry) = self
+            .available
+            .take(|entry| descriptor.served_by(entry.descriptor))
+        {
+            self.working_set.add(entry.descriptor.estimated_bytes());
+            if self.cycled.iter().any(|size| descriptor.served_by(*size)) {
+                mark_size(&mut self.cycled, descriptor);
+            }
+            return entry.target;
+        }
+
+        self.news = self.news.saturating_add(1);
+        if let Some(size) = self.dropped.take(|size| descriptor.served_by(*size)) {
+            mark_size(&mut self.cycled, size);
+        }
+        self.working_set.add(descriptor.estimated_bytes());
+        OffscreenTarget::new_labeled(
+            device,
+            descriptor.format,
+            descriptor.width,
+            descriptor.height,
+            descriptor.label,
+        )
+    }
+
+    /// Takes `target` back. The request that acquired it may have been
+    /// smaller, so the pool records the texture's own size.
+    pub(super) fn release(&mut self, descriptor: FrameTextureDescriptor, target: OffscreenTarget) {
+        let descriptor = descriptor.sized_as(&target);
+        let ceiling = self
+            .max_bytes
+            .unwrap_or(crate::gpu_memory_budget::DEFAULT_BUDGET_BYTES);
+        let budget = self.working_set.value().clamp(ceiling / 8, ceiling);
+        let (cycled, dropped) = (&self.cycled, &mut self.dropped);
+        self.available.put_keeping(
+            PooledTransientTexture { descriptor, target },
+            (MAX_RETAINED_TRANSIENT_TEXTURES, budget),
+            |entry| entry.descriptor.estimated_bytes(),
+            |entry| cycled.iter().any(|size| entry.descriptor.served_by(*size)),
+            |entry| mark_size(dropped, entry.descriptor),
+        );
+    }
+
+    /// Takes back a texture that stayed in use through this frame outside
+    /// the pool, counting it toward the frame's working set.
+    pub(super) fn return_held(
+        &mut self,
+        descriptor: FrameTextureDescriptor,
+        target: OffscreenTarget,
+    ) {
+        self.working_set
+            .add(descriptor.sized_as(&target).estimated_bytes());
+        self.release(descriptor, target);
+    }
+
+    pub(super) fn end_frame(&mut self) {
+        self.available.end_frame();
+        self.dropped.end_frame();
+        self.cycled.end_frame();
+        self.working_set.end_frame();
+    }
+
+    pub(super) fn take_counts(&mut self) -> (u32, u32) {
+        (
+            std::mem::take(&mut self.acquires),
+            std::mem::take(&mut self.news),
+        )
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.available.len()
+    }
+
+    pub(crate) fn estimated_bytes(&self) -> u64 {
+        self.available
+            .iter()
+            .map(|entry| entry.descriptor.estimated_bytes())
+            .sum()
+    }
+}
