@@ -134,9 +134,9 @@ pub fn create_app() -> AppLauncher<AppFonts> {
 pub fn run_desktop() -> Result<(), cranpose::LaunchError> {
     let faces = roboto_faces();
     if faces.is_empty() {
-        launcher().try_run(PerfCompareApp)
+        launcher().try_run(PerfCompareWindow)
     } else {
-        launcher().with_fonts(faces).try_run(PerfCompareApp)
+        launcher().with_fonts(faces).try_run(PerfCompareWindow)
     }
 }
 
@@ -256,11 +256,14 @@ thread_local! {
     static FIRST_FRAME_LOGGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The app as a window launches it: [`PerfCompareApp`], and the
+/// `PERF first_frame` line a harness waits for once the window presented its
+/// first frame. The benches draw [`PerfCompareApp`] alone, as they present
+/// nothing.
+#[cfg(not(target_arch = "wasm32"))]
 #[composable]
-pub fn PerfCompareApp() {
-    let launch = remember(Launch::from_args).with(|launch| *launch);
-    // A window logs its first frame once it presented it.
-    #[cfg(all(feature = "renderer-wgpu", not(target_arch = "wasm32")))]
+pub fn PerfCompareWindow() {
+    #[cfg(feature = "renderer-wgpu")]
     LaunchedEffect((), async move |scope| {
         let clock = scope.runtime().frame_clock();
         while cranpose::frames_presented() == 0 {
@@ -268,6 +271,13 @@ pub fn PerfCompareApp() {
         }
         log::info!("PERF first_frame");
     });
+    PerfCompareApp();
+}
+
+/// The bench layouts and their top bar, picked by the launch arguments.
+#[composable]
+pub fn PerfCompareApp() {
+    let launch = remember(Launch::from_args).with(|launch| *launch);
     let root = Modifier::empty()
         .fill_max_size()
         .background(Color::from_rgb_u8(0xEE, 0xF0, 0xF5));
@@ -328,5 +338,5 @@ fn ScenarioScreen(launch: Launch) {
 #[cfg(feature = "entry")]
 cranpose::android_main! {
     launcher: create_app(),
-    content: PerfCompareApp,
+    content: PerfCompareWindow,
 }
