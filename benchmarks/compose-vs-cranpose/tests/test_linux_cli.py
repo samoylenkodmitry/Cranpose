@@ -33,6 +33,9 @@ config = dict(item.split('=', 1) for item in os.environ['MANGOHUD_CONFIG'].split
 rate, burst = float(os.environ['FIXTURE_RATE']), int(os.environ['FIXTURE_BURST'])
 if os.environ.get('FIXTURE_SILENT'):
     time.sleep(3600)
+now_us = round(time.monotonic() * 1e6)
+with open(os.environ['FIXTURE_PRESENT_LOG'], 'a') as present_log:
+    present_log.write(f'window 1 0 {{os.getpid()}}\\npresent 1 {{now_us}}\\ncontent present 1 {{now_us}}\\n')
 if 'FIXTURE_UPDATES' in os.environ:
     print('PERF first_frame', flush=True)
     for frame in range(1, int(os.environ['FIXTURE_UPDATES']) + 1):
@@ -75,7 +78,42 @@ while True:
     time.sleep(max(0.0, began + row / rate - time.monotonic()))
 '''
 
+PRESENTWATCH = '''#!{python}
+import os, signal, sys, time
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+path = os.environ['FIXTURE_PRESENT_LOG']
+offset = os.path.getsize(path) if os.path.exists(path) else 0
+print('ready', flush=True)
+while True:
+    if os.path.exists(path):
+        with open(path) as handle:
+            handle.seek(offset)
+            chunk = handle.read()
+            offset = handle.tell()
+        if chunk:
+            sys.stdout.write(chunk)
+            sys.stdout.flush()
+    time.sleep(0.01)
+'''
+
+CC_TOOL = '''#!/bin/sh
+out=""
+src=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -o) out="$2"; shift 2 ;;
+        *.c) src="$1"; shift ;;
+        *) shift ;;
+    esac
+done
+test -n "$out" && test -f "$src" || exit 1
+cp "$(dirname "$0")/presentwatch-stub" "$out"
+chmod 755 "$out"
+'''
+
 TOOLS = {
+    'cc': CC_TOOL,
+    'pkg-config': '#!/bin/sh\nexit 0\n',
     'mangohud': '#!/bin/sh\nif [ "$1" = --version ]; then echo v0.8.4; exit 0; fi\nexec "$@"\n',
     'xrandr': ('#!/bin/sh\ncat <<EOF\nScreen 0: minimum 8 x 8, current 1920 x 1080, maximum 32767 x 32767\n'
                'DP-1 connected primary 1920x1080+0+0 597mm x 336mm\n   1920x1080     60.00*+\nEOF\n'),
@@ -102,16 +140,19 @@ class LinuxCommandLineTest(unittest.TestCase):
         (scratch / 'repo/scripts').symlink_to(BENCHMARK.parents[1] / 'scripts')
         for module in BENCHMARK.glob('*.py'):
             shutil.copy(module, here / module.name)
-        for data in ('fonts', 'chat-assets'):
+        for data in ('fonts', 'chat-assets', 'presentwatch'):
             (here / data).symlink_to(BENCHMARK / data)
         program = here / 'rune-app/target/release/perf-compare-rune'
         program.parent.mkdir(parents=True)
         program.write_text(PROGRAM.format(python=sys.executable))
         program.chmod(0o755)
+        (tools / 'presentwatch-stub').write_text(PRESENTWATCH.format(python=sys.executable))
+        (tools / 'presentwatch-stub').chmod(0o755)
         for name, text in TOOLS.items():
             (tools / name).write_text(text)
             (tools / name).chmod(0o755)
         environment = {**os.environ, 'PATH': f"{tools}:{os.environ['PATH']}", 'HOME': str(scratch),
+                       'FIXTURE_PRESENT_LOG': str(scratch / 'present.log'),
                        'FIXTURE_RATE': str(rate), 'FIXTURE_BURST': str(burst),
                        **({'FIXTURE_SILENT': '1'} if silent else {}), **(fixture or {})}
         output = scratch / 'output'
