@@ -43,6 +43,13 @@ struct PresentOptions {
 
 struct PresentSurface {
     images: Vec<(wgpu::Texture, wgpu::TextureView)>,
+    // The work submitted after each image was last drawn. A swapchain hands
+    // an image out again once the GPU is done with it, which bounds how far
+    // the CPU runs ahead; drawing into textures does not, so the surface
+    // waits for that work before it draws into the image again.
+    drawn: Vec<Option<wgpu::SubmissionIndex>>,
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
     presented: usize,
     force_full_repaint: bool,
     print_stats: bool,
@@ -97,9 +104,17 @@ impl PresentSurface {
                 (texture, view)
             })
             .collect();
-        renderer.init_gpu(GpuTarget::on_adapter(&adapter, device, queue, format));
+        renderer.init_gpu(GpuTarget::on_adapter(
+            &adapter,
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            format,
+        ));
         Self {
             images,
+            drawn: vec![None; count],
+            device,
+            queue,
             presented: 0,
             force_full_repaint: options.force_full_repaint,
             print_stats: options.print_stats,
@@ -115,12 +130,21 @@ impl PresentSurface {
         let kept = !self.force_full_repaint && self.presented >= count;
         let frame_idx = self.presented;
         self.presented += 1;
+        if let Some(submission_index) = self.drawn[index].take() {
+            self.device
+                .poll(wgpu::PollType::Wait {
+                    submission_index,
+                    timeout: None,
+                })
+                .expect("the GPU finishes the image's last frame");
+        }
         let (texture, view) = &self.images[index];
         let t1 = std::time::Instant::now();
         shell
             .renderer()
             .render_swapchain_image_for_tests(texture, view, index as u32, count as u32, kept)
             .expect("swapchain frame renders");
+        self.drawn[index] = Some(self.queue.submit(std::iter::empty()));
         let render_ms = t1.elapsed().as_secs_f64() * 1000.0;
         if self.print_stats
             && let Some(s) = shell.renderer().last_frame_stats()
