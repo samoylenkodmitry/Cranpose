@@ -4096,7 +4096,7 @@ fn show_primary_when_it_has_content(
         shown.store(show, std::sync::atomic::Ordering::Relaxed);
         trace_native_window!("primary window {}", if show { "shown" } else { "hidden" });
         if show {
-            show_primary_window(window, !app.renderer().first_screen_recorded());
+            show_primary_window(window);
         } else {
             window.set_visible(false);
         }
@@ -4114,15 +4114,11 @@ fn reveal_staged_primary(staged: &mut bool, ready: bool, window: &dyn Window) {
 }
 
 /// Shows the primary window as its content arrives: at once, without the
-/// animation macOS plays as a window opens (`macos_window`). A window whose
-/// first frame `builds_pipelines` goes to the window server before it.
-#[cfg_attr(
-    not(target_os = "macos"),
-    expect(unused_variables, reason = "only macOS skips the open animation")
-)]
-fn show_primary_window(window: &dyn Window, builds_pipelines: bool) {
+/// animation macOS plays as a window opens (`macos_window`), and before its
+/// first frame.
+fn show_primary_window(window: &dyn Window) {
     #[cfg(target_os = "macos")]
-    super::macos_window::show_without_open_animation(window, builds_pipelines);
+    super::macos_window::show_without_open_animation(window);
     #[cfg(not(target_os = "macos"))]
     window.set_visible(true);
 }

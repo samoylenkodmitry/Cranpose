@@ -53,27 +53,24 @@ pub(crate) fn reveal(window: &dyn Window) {
 
 /// Shows `window` without the animation AppKit plays as a window opens, then
 /// hands the window its own animation back for the times it is shown later.
-/// A window whose first frame `builds_pipelines` goes to the window server at
-/// once, before that frame.
+/// The window goes to the window server at once, before the first frame.
 ///
 /// Starting that animation held the main thread 14 ms on an Apple M5, with
 /// the launch's first frame waiting behind it (median of six launches).
-pub(crate) fn show_without_open_animation(window: &dyn Window, builds_pipelines: bool) {
+pub(crate) fn show_without_open_animation(window: &dyn Window) {
     let Some(ns_window) = ns_window(window) else {
         window.set_visible(true);
         return;
     };
     set_visible_without_open_animation(&ns_window, window);
     // AppKit sends a shown window to the window server when the run loop
-    // pass ends, and draws its view inside that commit: a first frame that
-    // compiles its shaders kept the window off the screen for as long. On an
-    // Apple M5 with no shader cached, the gauntlet's window came up at
-    // ~200 ms after exec with the flush and ~450-600 without. A first frame
-    // drawn from built pipelines comes ~10 ms later, and the window comes up
-    // with it, not with one frame of the clear color before it.
-    if builds_pipelines {
-        CATransaction::flush();
-    }
+    // pass ends, and draws its view inside that commit: the first frame,
+    // drawn in the same pass, kept the window off the screen for as long. On
+    // an Apple M5 with no shader cached, the gauntlet's window came up at
+    // ~200 ms after exec with the flush and ~450-600 without. With its
+    // shaders built, the still wall's first frame takes 112 ms on macm3, and
+    // its window came up some 60 ms after that frame without the flush.
+    CATransaction::flush();
 }
 
 fn set_visible_without_open_animation(ns_window: &NSWindow, window: &dyn Window) {
