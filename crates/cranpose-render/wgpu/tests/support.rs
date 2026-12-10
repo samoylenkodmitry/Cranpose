@@ -84,7 +84,7 @@ static STDERR_WARNINGS: StderrWarnings = StderrWarnings;
 /// what hold them byte-identical to the plain shader, so every renderer
 /// test runs them whatever the platform. A test of the plain path turns
 /// them off itself, under this lock, and puts them back.
-fn lock_gpu_test() -> MutexGuard<'static, ()> {
+pub(crate) fn lock_gpu_test() -> MutexGuard<'static, ()> {
     if log::set_logger(&STDERR_WARNINGS).is_ok() {
         log::set_max_level(log::LevelFilter::Warn);
     }
@@ -370,7 +370,11 @@ pub(crate) fn is_vulkan() -> bool {
 }
 
 pub(crate) fn headless_renderer_copying_uploads() -> Result<LockedRenderer, String> {
-    headless_renderer_on(copying_upload_device)
+    let lock = lock_gpu_test();
+    Ok(with_app_context(
+        inline_renderer(&copying_upload_device()?),
+        Some(lock),
+    ))
 }
 
 pub(crate) fn headless_renderer_parts_copying_uploads()
@@ -391,24 +395,14 @@ fn copying_upload_device() -> Result<device::HeadlessDevice, String> {
 pub(crate) fn headless_renderer_without(
     flags: wgpu::DownlevelFlags,
 ) -> Result<LockedRenderer, String> {
-    headless_renderer_on(|| {
-        Ok(device::HeadlessDevice::request(
-            wgpu::Backends::all(),
-            wgpu::Limits::default(),
-            "Downlevel Path Test Device",
-        )?
-        .without(flags))
-    })
-}
-
-/// A renderer compiling inline on the device `request` makes under the GPU
-/// test lock.
-fn headless_renderer_on(
-    request: impl FnOnce() -> Result<device::HeadlessDevice, String>,
-) -> Result<LockedRenderer, String> {
     let lock = lock_gpu_test();
-    let renderer = inline_renderer(&request()?);
-    Ok(with_app_context(renderer, Some(lock)))
+    let device = device::HeadlessDevice::request(
+        wgpu::Backends::all(),
+        wgpu::Limits::default(),
+        "Downlevel Path Test Device",
+    )?
+    .without(flags);
+    Ok(with_app_context(inline_renderer(&device), Some(lock)))
 }
 
 /// A renderer on `device` compiling every pipeline where first needed.
@@ -473,16 +467,6 @@ impl Drop for GpuPassTimingGuard {
     }
 }
 
-pub(crate) fn headless_renderer_parts_configured<T>(
-    pipelines: device::Pipelines,
-    configure: impl FnOnce() -> T,
-) -> Result<(MutexGuard<'static, ()>, T, WgpuRenderer), String> {
-    let lock = lock_gpu_test();
-    let configured = configure();
-    let renderer = compiling_renderer(pipelines)?;
-    Ok((lock, configured, renderer))
-}
-
 pub(crate) fn reinit_gpu(renderer: &mut LockedRenderer) -> Result<(), String> {
     device::HeadlessDevice::request(
         wgpu::Backends::all(),
@@ -519,7 +503,7 @@ pub(crate) fn headless_renderer_beside_locked() -> Result<WgpuRenderer, String> 
     Ok(renderer)
 }
 
-fn compiling_renderer(pipelines: device::Pipelines) -> Result<WgpuRenderer, String> {
+pub(crate) fn compiling_renderer(pipelines: device::Pipelines) -> Result<WgpuRenderer, String> {
     create_headless_renderer_configured(
         wgpu::TextureFormat::Bgra8UnormSrgb,
         wgpu::Limits::default(),

@@ -23,15 +23,14 @@ use cranpose_ui_graphics::shader_warm_ups_after;
 /// thread and queues only the warm-ups explicitly requested so far.
 #[test]
 fn a_new_renderer_builds_only_the_requested_warm_ups() {
-    let (_lock, (created, created_off_frame, requested), _renderer) =
-        support::headless_renderer_parts_configured(support::device::Pipelines::Background, || {
-            support::wait_for_background_compiler_idle();
-            (
-                pipelines_created(),
-                pipelines_created_off_frame(),
-                shader_warm_ups_after(0).len(),
-            )
-        })
+    let _lock = support::lock_gpu_test();
+    support::wait_for_background_compiler_idle();
+    let (created, created_off_frame, requested) = (
+        pipelines_created(),
+        pipelines_created_off_frame(),
+        shader_warm_ups_after(0).len(),
+    );
+    let _renderer = support::compiling_renderer(support::device::Pipelines::Background)
         .expect("GPU required for the startup contract");
     assert_eq!(
         pipelines_created(),

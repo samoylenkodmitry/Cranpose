@@ -27,17 +27,21 @@ pub(crate) struct DevicePipelineCache {
 static LIVE: Mutex<Vec<Weak<DevicePipelineCache>>> = Mutex::new(Vec::new());
 
 impl DevicePipelineCache {
+    fn find_live(live: &mut Vec<Weak<Self>>, device: &Arc<wgpu::Device>) -> Option<Arc<Self>> {
+        live.retain(|cache| cache.strong_count() > 0);
+        live.iter()
+            .filter_map(Weak::upgrade)
+            .find(|cache| Arc::ptr_eq(&cache.device, device))
+    }
+
     // The cache of `device`, loaded from the cache file for the first
     // renderer on it and kept while any renderer on it lives.
     pub(crate) fn of(device: &Arc<wgpu::Device>) -> Arc<Self> {
-        let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
-        live.retain(|cache| cache.strong_count() > 0);
-        if let Some(cache) = live
-            .iter()
-            .filter_map(Weak::upgrade)
-            .find(|cache| Arc::ptr_eq(&cache.device, device))
         {
-            return cache;
+            let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(cache) = Self::find_live(&mut live, device) {
+                return cache;
+            }
         }
         let Loaded {
             cache,
@@ -45,6 +49,10 @@ impl DevicePipelineCache {
             updated,
             first_screen,
         } = pipeline_disk_cache::load(device);
+        let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(cache) = Self::find_live(&mut live, device) {
+            return cache;
+        }
         let recorder = PipelineRecorder::default();
         let watcher = pipeline_disk_cache::spawn_persist_watcher(
             cache.clone(),

@@ -546,10 +546,9 @@ fn translucent_only_soft_scene_skips_half_mask_pass_and_keeps_shadow() {
 
     SCENE.with(|slot| slot.set(TiltedScene::TranslucentOnly));
     LIGHT_KIND.with(|slot| slot.set(LightKind::Soft));
-    let Ok((_lock, _toggle, renderer)) = support::headless_renderer_parts_configured(
-        support::device::Pipelines::Inline,
-        support::GpuPassTimingGuard::set,
-    ) else {
+    let _lock = support::lock_gpu_test();
+    let _toggle = support::GpuPassTimingGuard::set();
+    let Ok(renderer) = support::compiling_renderer(support::device::Pipelines::Inline) else {
         return;
     };
     let root_key = cranpose_core::location_key(file!(), line!(), column!());
