@@ -195,6 +195,20 @@ impl FixedPipeline {
     where
         J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
     {
+        self.ready_or_queue_on_lane(compiler, CompileLane::Demanded, backend, job)
+    }
+
+    // Whether the pipeline is built; when it is not, its build queues on `lane`.
+    pub(crate) fn ready_or_queue_on_lane<J>(
+        &self,
+        compiler: &PipelineCompiler,
+        lane: CompileLane,
+        backend: wgpu::Backend,
+        job: impl FnOnce() -> J,
+    ) -> bool
+    where
+        J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
+    {
         if let Some(pipeline) = self.resource.get() {
             return pipeline.await_ready();
         }
@@ -202,7 +216,7 @@ impl FixedPipeline {
             return true;
         }
         if compiler.queue_state(self.queued_epoch.get()) != QueueState::BuildInline {
-            self.queue(compiler, CompileLane::Demanded, backend, job());
+            self.queue(compiler, lane, backend, job());
             return false;
         }
         #[cfg(target_arch = "wasm32")]
@@ -210,6 +224,11 @@ impl FixedPipeline {
             return self.resource.get_or_init(backend, || job()()).await_ready();
         }
         true
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn is_queued_or_built(&self) -> bool {
+        self.built().is_some() || self.queued_epoch.get() != 0
     }
 
     /// Trusts the loaded driver cache with this pipeline.

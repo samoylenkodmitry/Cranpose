@@ -10,7 +10,7 @@ use cranpose_render_common::{
 };
 use cranpose_render_wgpu::RenderStatsSnapshot;
 use cranpose_ui_graphics::{
-    Color, DrawPrimitive, GraphicsLayer, ImageBitmap, ImageSampling, Point, Rect, Size,
+    BlendMode, Color, DrawPrimitive, GraphicsLayer, ImageBitmap, ImageSampling, Point, Rect, Size,
 };
 
 use crate::{shared_test_support, support};
@@ -66,6 +66,10 @@ fn page(children: Vec<RenderNode>) -> LayerNode {
 
 // A colour image and an alpha mask, side by side, scaled up three times.
 fn images() -> RenderNode {
+    blended_images(BlendMode::SrcOver)
+}
+
+fn blended_images(blend_mode: BlendMode) -> RenderNode {
     let checker = (0..64u32)
         .flat_map(|texel| match (texel % 8 + texel / 8) % 2 {
             0 => [230, 80, 40, 255],
@@ -73,13 +77,23 @@ fn images() -> RenderNode {
         })
         .collect();
     let mask = (0..64u8).map(|texel| texel * 4).collect();
-    let image = |rect, image| DrawPrimitive::Image {
-        rect,
-        image,
-        alpha: 1.0,
-        color_filter: None,
-        sampling: ImageSampling::Nearest,
-        src_rect: None,
+    let image = |rect, image| {
+        let primitive = DrawPrimitive::Image {
+            rect,
+            image,
+            alpha: 1.0,
+            color_filter: None,
+            sampling: ImageSampling::Nearest,
+            src_rect: None,
+        };
+        if blend_mode == BlendMode::SrcOver {
+            primitive
+        } else {
+            DrawPrimitive::Blend {
+                primitive: Box::new(primitive),
+                blend_mode,
+            }
+        }
     };
     RenderNode::DrawRun(DrawRunNode::new(
         PrimitivePhase::BeforeChildren,
@@ -257,4 +271,241 @@ fn a_pass_laying_interiors_first_draws_new_content_through_the_instant_pipeline(
         "the new content draws in a pass laying interiors first: {stats:?}"
     );
     assert_stood_in((&first, stats), &landed, Some(LIFT_SHADOW));
+}
+
+fn flat_page(children: Vec<RenderNode>) -> LayerNode {
+    let frame = Rect::from_size(Size::new(WIDTH as f32, HEIGHT as f32));
+    let fill = Color(0.1, 0.12, 0.2, 1.0);
+    let mut nodes = vec![support::solid_rect(frame, fill)];
+    nodes.extend(children);
+    shared_test_support::layer_node(
+        frame,
+        ProjectiveTransform::identity(),
+        GraphicsLayer::default(),
+        nodes,
+    )
+}
+
+fn plain_text_nodes() -> Vec<RenderNode> {
+    let long_line = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    vec![
+        support::text_node(10, "Plain", rect(6.0, 8.0, 96.0, 18.0), 12.0),
+        layer(
+            rect(6.0, 30.0, 26.0, 10.0),
+            GraphicsLayer {
+                clip: true,
+                translation_x: 0.4,
+                translation_y: 0.3,
+                ..GraphicsLayer::default()
+            },
+            vec![support::text_node(
+                11,
+                "Clipped label",
+                rect(0.0, 0.0, 96.0, 18.0),
+                12.0,
+            )],
+        ),
+        support::text_node(12, long_line, rect(4.0, 52.0, 150.0, 32.0), 9.0),
+    ]
+}
+
+fn composite_patch(bounds: Rect, graphics: GraphicsLayer) -> RenderNode {
+    let local = Rect::from_size(Size::new(bounds.width, bounds.height));
+    let inset = rect(4.0, 4.0, bounds.width - 8.0, bounds.height - 8.0);
+    layer(
+        bounds,
+        graphics,
+        vec![
+            support::solid_rect(local, Color(0.9, 0.4, 0.2, 0.8)),
+            support::solid_rect(inset, Color(0.2, 0.8, 0.5, 0.6)),
+        ],
+    )
+}
+
+fn pixel_at(pixels: &[u8], x: u32, y: u32) -> [u8; 4] {
+    let start = ((y * WIDTH + x) * 4) as usize;
+    [
+        pixels[start],
+        pixels[start + 1],
+        pixels[start + 2],
+        pixels[start + 3],
+    ]
+}
+
+fn single_blended_image(blend_mode: BlendMode) -> RenderNode {
+    let checker = (0..64u32)
+        .flat_map(|texel| match (texel % 8 + texel / 8) % 2 {
+            0 => [230, 80, 40, 255],
+            _ => [40, 160, 220, 200],
+        })
+        .collect();
+    let primitive = DrawPrimitive::Image {
+        rect: rect(108.0, 8.0, 24.0, 24.0),
+        image: ImageBitmap::from_rgba8(8, 8, checker).expect("checker"),
+        alpha: 1.0,
+        color_filter: None,
+        sampling: ImageSampling::Nearest,
+        src_rect: None,
+    };
+    RenderNode::DrawRun(DrawRunNode::new(
+        PrimitivePhase::BeforeChildren,
+        vec![DrawPrimitive::Blend {
+            primitive: Box::new(primitive),
+            blend_mode,
+        }],
+    ))
+}
+
+fn blended_nodes(blend_mode: BlendMode) -> Vec<RenderNode> {
+    vec![
+        blended_images(blend_mode),
+        composite_patch(
+            rect(8.5, 48.5, 48.0, 28.0),
+            GraphicsLayer {
+                alpha: 0.7,
+                blend_mode,
+                ..GraphicsLayer::default()
+            },
+        ),
+        composite_patch(
+            rect(84.0, 44.0, 52.0, 32.0),
+            GraphicsLayer {
+                alpha: 0.7,
+                rotation_z: 12.0,
+                blend_mode,
+                ..GraphicsLayer::default()
+            },
+        ),
+    ]
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PassMode {
+    Flat,
+    Depth,
+}
+
+fn assert_blend_stand_in(blend_mode: BlendMode, mode: PassMode) -> Vec<u8> {
+    let wrap = |children| match mode {
+        PassMode::Depth => page(children),
+        PassMode::Flat => flat_page(children),
+    };
+    let prime = wrap(vec![
+        support::solid_rect(rect(1.0, 1.0, 2.0, 2.0), Color(0.2, 0.2, 0.3, 1.0)),
+        single_blended_image(blend_mode),
+    ]);
+    let subject = wrap(blended_nodes(blend_mode));
+    let ((first, stats), landed) = first_and_landed(
+        |renderer| {
+            support::capture_graph_settled(renderer, &prime, WIDTH, HEIGHT);
+            if mode == PassMode::Depth {
+                support::wait_for_background_compiler_idle();
+                capture(renderer, &prime);
+            }
+        },
+        &subject,
+    );
+    assert_eq!(stats.depth_passes > 0, mode == PassMode::Depth, "{stats:?}");
+    assert!(
+        stats.instant_draws >= 3,
+        "expected instant stand-ins for {blend_mode:?} mask image and composites: {stats:?}"
+    );
+    assert_stood_in((&first, stats), &landed, None);
+    landed
+}
+
+#[test]
+fn shared_plain_glyphs_use_the_instant_pipeline_before_atlas_lands() {
+    let shadow_prime = flat_page(vec![composite_patch(
+        rect(112.0, 8.0, 36.0, 20.0),
+        GraphicsLayer {
+            shadow_elevation: 8.0,
+            ..GraphicsLayer::default()
+        },
+    )]);
+    let ((first, stats), landed) = first_and_landed(
+        |renderer| {
+            support::capture_graph_settled(renderer, &shadow_prime, WIDTH, HEIGHT);
+        },
+        &flat_page(plain_text_nodes()),
+    );
+    assert_eq!(stats.depth_passes, 0, "{stats:?}");
+    assert_stood_in((&first, stats), &landed, None);
+}
+
+#[test]
+fn unaligned_plain_glyphs_use_the_instant_pipeline_when_aligned_is_built() {
+    let aligned_prime = flat_page(vec![
+        support::solid_rect(rect(1.0, 1.0, 2.0, 2.0), Color(0.2, 0.2, 0.3, 1.0)),
+        card(
+            rect(100.0, 48.0, 32.0, 16.0),
+            GraphicsLayer {
+                alpha: 0.7,
+                scale_x: 1.5,
+                scale_y: 1.5,
+                ..GraphicsLayer::default()
+            },
+            "Prime",
+        ),
+    ]);
+    let long_line = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let mut outer = shared_test_support::layer_node(
+        Rect::from_size(Size::new(WIDTH as f32, HEIGHT as f32)),
+        ProjectiveTransform::translation(1.0, 0.0),
+        GraphicsLayer {
+            translation_x: 1.0,
+            ..GraphicsLayer::default()
+        },
+        vec![layer(
+            rect(30.4, 16.3, 80.0, 24.0),
+            GraphicsLayer {
+                alpha: 0.7,
+                scale_x: 1.5,
+                scale_y: 1.5,
+                ..GraphicsLayer::default()
+            },
+            vec![
+                support::solid_rect(rect(0.0, 0.0, 80.0, 24.0), Color(0.2, 0.22, 0.3, 1.0)),
+                support::text_node(13, "Subpixel plain", rect(2.0, 2.0, 76.0, 11.0), 9.0),
+                support::text_node(14, long_line, rect(2.0, 12.0, 76.0, 10.0), 6.0),
+            ],
+        )],
+    );
+    outer.translated_content_context = true;
+    let unaligned = flat_page(vec![RenderNode::Layer(Box::new(outer))]);
+    let ((first, stats), landed) = first_and_landed(
+        |renderer| {
+            support::capture_graph_settled(renderer, &aligned_prime, WIDTH, HEIGHT);
+        },
+        &unaligned,
+    );
+    assert_eq!(
+        stats.composite_passes, 1,
+        "composite uses its own pipeline: {stats:?}"
+    );
+    assert_stood_in((&first, stats), &landed, None);
+}
+
+#[test]
+fn src_blend_images_and_composites_use_the_instant_pipeline() {
+    for mode in [PassMode::Flat, PassMode::Depth] {
+        let landed = assert_blend_stand_in(BlendMode::Src, mode);
+        let replaced = pixel_at(&landed, 8, 5);
+        assert!(
+            replaced[3].abs_diff(200) <= ROUNDING,
+            "Src image should replace destination alpha: got {replaced:?}"
+        );
+    }
+}
+
+#[test]
+fn dst_out_blend_images_and_composites_use_the_instant_pipeline() {
+    for mode in [PassMode::Flat, PassMode::Depth] {
+        let landed = assert_blend_stand_in(BlendMode::DstOut, mode);
+        let erased = pixel_at(&landed, 5, 5);
+        assert_eq!(
+            erased[3], 0,
+            "opaque DstOut image texel should clear destination alpha: got {erased:?}"
+        );
+    }
 }

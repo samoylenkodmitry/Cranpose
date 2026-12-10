@@ -736,8 +736,7 @@ impl GpuRenderer {
                 drew_placeholder: Cell::new(false),
                 stand_ins: StandIns::default(),
                 shape_pipelines,
-                image_pipeline: IMAGE_SRC_OVER_PIPELINES.map(FixedPipeline::new),
-                image_pipeline_dst_out: IMAGE_DST_OUT_PIPELINES.map(FixedPipeline::new),
+                image_pipelines: image_draws::new_image_pipelines(),
                 glyph_atlas_pipeline: glyph_atlas::GLYPH_ATLAS_PIPELINES.map(FixedPipeline::new),
                 rrect_shadow_pipeline: RRECT_SHADOW_PIPELINES.map(FixedPipeline::new),
                 #[cfg(not(target_arch = "wasm32"))]
@@ -911,7 +910,7 @@ impl GpuRenderer {
                     alpha_mask,
                     rounded,
                 };
-                for blend_mode in [BlendMode::SrcOver, BlendMode::DstOut] {
+                for blend_mode in [BlendMode::SrcOver, BlendMode::Src, BlendMode::DstOut] {
                     visit(
                         self.pipelines.image_pipeline_resource(blend_mode, variant),
                         &|| Box::new(self.pipelines.image_pipeline_job(blend_mode, variant)),
@@ -1838,7 +1837,7 @@ impl GpuRenderer {
                 {
                     FixedDraw::Own(pipeline) => pass.set_pipeline(pipeline),
                     FixedDraw::Instant(stand_in) => {
-                        stand_in.bind(pass, variant.texels());
+                        stand_in.bind(pass, variant.texels(InstantBlend::of(blend_mode)));
                     }
                     FixedDraw::LeftOut => continue,
                 }
@@ -1871,7 +1870,7 @@ impl GpuRenderer {
     pub(crate) fn draw_glyph_cmds(
         &self,
         pass: &mut TrackedPass<'_, '_>,
-        (glyph_slot, turned_slot): (Option<&BufferUpload>, TurnedGlyphs<'_>),
+        (plain_slot, turned_slot): (SharedGlyphs<'_>, SharedGlyphs<'_>),
         uniform_slot: usize,
         cmds: &[GlyphDrawCmd],
         bound: Option<(u32, u32, u32, u32)>,
@@ -1902,20 +1901,16 @@ impl GpuRenderer {
                 bound_atlas = Some(draw.atlas);
             }
             draws += 1;
-            if let Some((laid, instances)) = turned_slot.laid(&draw.step) {
-                self.viewport_uniforms.bind(pass, uniform_slot)?;
-                laid.draw(pass, instances);
-                self.pipelines
-                    .note_turned_glyph(&self.frame_stats, frame.depth);
-                (bound_pipeline, shared_bound, bound_run_instances) = (None, None, None);
-                continue;
-            }
             let quads = draw.step.quads();
+            let slot = SharedGlyphs::pick(quads, (plain_slot, turned_slot));
             if bound_pipeline != Some(quads) {
-                let pipeline =
-                    self.pipelines
-                        .glyph_atlas_pipeline(&self.frame_stats, frame.depth, quads);
-                let Some(pipeline) = pipeline else {
+                let Some(pipeline) = self.glyph_pipeline_or_stand_in(
+                    pass,
+                    (uniform_slot, frame.depth, quads),
+                    slot.laid(&draw.step),
+                )?
+                else {
+                    (bound_pipeline, shared_bound, bound_run_instances) = (None, None, None);
                     continue;
                 };
                 pass.set_pipeline(pipeline);
@@ -1925,11 +1920,9 @@ impl GpuRenderer {
                 GlyphDrawStep::Shared(instances, quads) => {
                     let kind = quads.kind();
                     if shared_bound != Some(kind) {
-                        let slot = match kind {
-                            GlyphKind::Plain => glyph_slot,
-                            GlyphKind::Turned => turned_slot.instances(),
-                        }
-                        .ok_or_else(|| "shared glyph draw without glyph instances".to_string())?;
+                        let slot = slot.instances().ok_or_else(|| {
+                            "shared glyph draw without glyph instances".to_string()
+                        })?;
                         self.viewport_uniforms.bind(pass, uniform_slot)?;
                         pass.set_vertex_buffer(0, slot.slice());
                         shared_bound = Some(kind);
@@ -2087,8 +2080,8 @@ mod glyph_draws;
 mod pipeline_builds;
 mod stage_telemetry;
 pub(crate) use glyph_draws::{
-    GlyphDrawCmd, GlyphDrawStep, GlyphDraws, GlyphInstance, GlyphInstances, GlyphQuads,
-    RunViewport, TurnedGlyphs, defer_retained_glyph_runs, group_glyph_kinds,
+    GlyphDrawCmd, GlyphDrawStep, GlyphDraws, GlyphInstance, GlyphInstances, GlyphKind, GlyphQuads,
+    RunViewport, SharedGlyphs, defer_retained_glyph_runs, group_glyph_kinds,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use pipeline_builds::mark_thread_off_frame;
@@ -2103,12 +2096,11 @@ mod landings;
 mod renderer_pipelines;
 pub(crate) mod transparent_sources;
 mod warm_up;
-use renderer_pipelines::{
-    FixedDraw, IMAGE_DST_OUT_PIPELINES, IMAGE_SRC_OVER_PIPELINES, RRECT_SHADOW_PIPELINES,
-    RendererPipelines, StandIns,
-};
+use renderer_pipelines::{FixedDraw, RRECT_SHADOW_PIPELINES, RendererPipelines, StandIns};
 #[cfg(not(target_arch = "wasm32"))]
 use renderer_pipelines::{FixedWarmUp, MESH_FALLBACK_PIPELINES};
+
+use crate::instant_triangles::InstantBlend;
 mod draw_space;
 mod interior_run_draws;
 pub(crate) use interior_run_draws::interior_run_draws;
@@ -2153,8 +2145,8 @@ use glyph_atlas::{
     TextGlyphAtlas, create_glyph_atlas_pipeline, glyph_atlas_uv_rect,
 };
 use glyph_draws::{
-    GLYPH_QUAD_CORNERS, GlyphExtent, GlyphKind, TurnedGlyph, for_each_visible_glyph,
-    glyph_cut_edges, glyph_instance_spec, glyph_rect_aligned, shared_glyph_clip, turned_glyph_spec,
+    GLYPH_QUAD_CORNERS, GlyphExtent, TurnedGlyph, for_each_visible_glyph, glyph_cut_edges,
+    glyph_instance_spec, glyph_rect_aligned, shared_glyph_clip, turned_glyph_spec,
 };
 use image_draws::{
     ImageBindGroups, ImageBinding, ImageUvRect, ImageVariant, create_image_pipeline,

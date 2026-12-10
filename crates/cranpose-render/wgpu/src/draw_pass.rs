@@ -9,7 +9,7 @@ use crate::{
     },
     frame_graph::FrameCommandRecorder,
     geometry::SegmentTransform,
-    instant_triangles::{InstantDraw, LayerTexels},
+    instant_triangles::{InstantBlend, InstantDraw, LayerTexels},
     pending_pipelines::PendingPipeline,
     render::{
         ArenaPlacement, GlyphDrawCmd, GpuRenderer, PassDepth, TargetRect, ViewportUniformParams,
@@ -503,18 +503,18 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
     fn push_layer(
         &mut self,
         (renderer, run): (&mut GpuRenderer, &SegmentRun<'s, '_>),
-        (composite, stand_in): (Batch, Option<PendingPipeline>),
+        (composite, stand_in): (Batch, Option<(InstantBlend, PendingPipeline)>),
         (scissor, place): (Option<TargetRect>, Option<u32>),
         lay: impl FnOnce() -> std::ops::Range<u32>,
     ) -> bool {
         let pipelines = &renderer.pipelines;
-        let Some(waiting) = pipelines.take_composite_stand_in(self.depth, stand_in) else {
+        let Some((blend, waiting)) = pipelines.take_composite_stand_in(self.depth, stand_in) else {
             self.batches.push(composite);
             return true;
         };
         let slot = composite.composite_slot();
         let uniform_slot = self.placed_slot(renderer, run.binding, run.binding.bound, place);
-        let draw = InstantDraw::layer(uniform_slot, lay(), scissor, waiting);
+        let draw = InstantDraw::layer(uniform_slot, blend, lay(), scissor, waiting);
         self.batches.push(Batch::Instant(slot, draw));
         false
     }
@@ -856,7 +856,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         let mut parts = renderer.draw_parts();
         let drew_glyphs = parts.text.append_text_glyph_draws(
             (text, geometry),
-            viewport,
+            (viewport, self.depth),
             run.segment.scale,
             &mut scratch.glyph_instances,
             &mut scratch.glyph_cmds,

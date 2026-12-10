@@ -1,10 +1,40 @@
-#[cfg(not(target_arch = "wasm32"))]
-use crate::render::GpuRenderer;
 use crate::{
-    pending_pipelines::PendingPipeline,
+    draw_pass::TrackedPass,
+    instant_triangles::{InstantBlend, InstantGlyphs, InstantTriangles, LayerStandIn},
     pipeline_compiler::CompileLane,
-    render::{GlyphQuads, PassDepth, RendererPipelines},
+    render::{
+        GlyphDrawCmd, GlyphInstance, GlyphInstances, GlyphKind, GlyphQuads, GpuRenderer, PassDepth,
+        RendererPipelines, TurnedGlyph,
+    },
 };
+
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "glyph stand-in dispatch lives alongside glyph stand-in warm-up"
+)]
+impl GpuRenderer {
+    pub(super) fn glyph_pipeline_or_stand_in<'a>(
+        &'a self,
+        pass: &mut TrackedPass<'_, '_>,
+        (uniform_slot, depth, quads): (usize, PassDepth, GlyphQuads),
+        stand_in: Option<(InstantGlyphs<'_>, std::ops::Range<u32>)>,
+    ) -> Result<Option<&'a wgpu::RenderPipeline>, String> {
+        let own = self.pipelines.built_glyph_atlas_pipeline(depth, quads);
+        if own.is_none()
+            && let Some((laid, instances)) = stand_in
+        {
+            self.viewport_uniforms.bind(pass, uniform_slot)?;
+            laid.draw(pass, instances);
+            self.pipelines
+                .note_glyph_stand_in(&self.frame_stats, depth, quads);
+            return Ok(None);
+        }
+        Ok(own.or_else(|| {
+            self.pipelines
+                .glyph_atlas_pipeline(&self.frame_stats, depth, quads)
+        }))
+    }
+}
 
 #[expect(
     clippy::multiple_inherent_impl,
@@ -46,22 +76,101 @@ impl RendererPipelines {
         default
     }
 
-    // Returns `stand_in` when the instant pipeline is ready for `depth`, or
-    // lazily queues the depth-off instant stand-in when a composite misses.
+    pub(crate) fn built_glyph_atlas_pipeline(
+        &self,
+        depth: PassDepth,
+        quads: GlyphQuads,
+    ) -> Option<&wgpu::RenderPipeline> {
+        self.glyph_atlas_pipeline_resource(depth, quads)
+            .built()
+            .or_else(|| {
+                (quads == GlyphQuads::Aligned).then_some(())?;
+                self.glyph_atlas_pipeline_resource(depth, GlyphQuads::Plain)
+                    .built()
+            })
+    }
+
+    pub(crate) fn retained_glyph_quads(
+        &self,
+        depth: PassDepth,
+        viewport: super::ViewportUniformParams,
+        origin: [f32; 2],
+    ) -> Option<GlyphQuads> {
+        let aligned = viewport.transform.is_identity()
+            && super::glyph_rect_aligned([origin[0], origin[1], 0.0, 0.0], viewport.offset);
+        let quads = if aligned {
+            GlyphQuads::Aligned
+        } else {
+            GlyphQuads::Plain
+        };
+        (!self.has_instant_stand_in(depth, InstantBlend::SrcOver)
+            || self.built_glyph_atlas_pipeline(depth, quads).is_some())
+        .then_some(quads)
+    }
+
+    fn glyph_quads_ready(&self, depth: PassDepth, quads: GlyphQuads) -> bool {
+        let lane = self.glyph_lane(depth, quads, CompileLane::Demanded);
+        self.glyph_atlas_pipeline_resource(depth, quads)
+            .ready_or_queue_on_lane(&self.compiler, lane, self.adapter_backend, || {
+                self.glyph_atlas_pipeline_job(depth, quads)
+            })
+    }
+
+    // Lays shared plain and turned glyphs as instant triangles when the
+    // source-over stand-in is built and a referenced glyph pipeline compiles.
+    pub(crate) fn lay_glyphs(
+        &self,
+        depth: PassDepth,
+        (glyphs, cmds): (&GlyphInstances, &[GlyphDrawCmd]),
+        instant: &mut InstantTriangles,
+    ) {
+        if !self.has_instant_stand_in(depth, InstantBlend::SrcOver) {
+            return;
+        }
+        if !glyphs.plain.is_empty()
+            && self
+                .built_glyph_atlas_pipeline(depth, GlyphQuads::Plain)
+                .is_none()
+        {
+            let (mut has_plain, mut has_aligned) = (false, false);
+            for cmd in cmds {
+                match cmd.quads() {
+                    GlyphQuads::Plain => has_plain = true,
+                    GlyphQuads::Aligned => has_aligned = true,
+                    GlyphQuads::Turned => {}
+                }
+            }
+            let need_plain = has_plain && !self.glyph_quads_ready(depth, GlyphQuads::Plain);
+            let need_aligned = has_aligned && !self.glyph_quads_ready(depth, GlyphQuads::Aligned);
+            if need_plain || need_aligned {
+                instant.lay_glyphs(
+                    GlyphKind::Plain,
+                    glyphs.plain.iter().map(GlyphInstance::instant_corners),
+                );
+            }
+        }
+        if !glyphs.turned.is_empty() && !self.glyph_quads_ready(depth, GlyphQuads::Turned) {
+            instant.lay_glyphs(
+                GlyphKind::Turned,
+                glyphs.turned.iter().map(TurnedGlyph::instant_corners),
+            );
+        }
+    }
+
+    // Returns `stand_in` when the matching instant pipeline is ready for
+    // `depth`, or queues it lazily when a composite misses.
     #[inline]
     pub(crate) fn take_composite_stand_in(
         &self,
         depth: PassDepth,
-        stand_in: Option<PendingPipeline>,
-    ) -> Option<PendingPipeline> {
-        let waiting = stand_in?;
-        if self.has_instant_stand_in(depth) {
-            return Some(waiting);
+        stand_in: Option<LayerStandIn>,
+    ) -> Option<LayerStandIn> {
+        let (blend, waiting) = stand_in?;
+        if self.has_instant_stand_in(depth, blend) {
+            return Some((blend, waiting));
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if depth == PassDepth::Off {
-            self.queue_instant_stand_in(PassDepth::Off);
-        }
+        self.queue_instant_stand_in(depth, blend);
         None
     }
 
@@ -87,12 +196,12 @@ impl RendererPipelines {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[cold]
-    pub(crate) fn queue_instant_stand_in(&self, depth: PassDepth) {
+    pub(crate) fn queue_instant_stand_in(&self, depth: PassDepth, blend: InstantBlend) {
         let lane = match depth {
             PassDepth::Off => CompileLane::StandIn,
             PassDepth::On => CompileLane::Demanded,
         };
-        self.instant.pipeline(depth).queue(
+        self.instant.pipeline(depth, blend).queue(
             &self.compiler,
             lane,
             self.adapter_backend,
@@ -100,7 +209,7 @@ impl RendererPipelines {
                 &self.device,
                 self.pipeline_cache.clone(),
                 self.composition_format,
-                depth,
+                (depth, blend),
             ),
         );
     }
@@ -113,16 +222,14 @@ impl RendererPipelines {
         if records.shapes.iter().any(|shape| shape.first_screen) {
             self.queue_mesh_stand_in(PassDepth::Off);
         }
-        let needs_instant = records.fixed.iter().any(|fixed| {
-            fixed.first_screen
-                && (fixed.entry.starts_with("image/src-over")
-                    || fixed.entry.starts_with("glyph/atlas/turned")
-                    || fixed.entry.starts_with("shadow/rrect")
-                    || fixed.entry.starts_with("effect/blit-src-over")
-                    || fixed.entry.starts_with("effect/projective-src-over"))
-        });
-        if needs_instant {
-            self.queue_instant_stand_in(PassDepth::Off);
+        for blend in InstantBlend::ALL {
+            if records
+                .fixed
+                .iter()
+                .any(|fixed| fixed.first_screen && blend.matches_first_screen(&fixed.entry))
+            {
+                self.queue_instant_stand_in(PassDepth::Off, blend);
+            }
         }
         for quads in [GlyphQuads::Aligned, GlyphQuads::Plain] {
             let resource = self.glyph_atlas_pipeline_resource(PassDepth::Off, quads);

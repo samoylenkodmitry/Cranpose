@@ -1,6 +1,6 @@
 use crate::{
     instant_triangles::InstantStandIn,
-    render::{ImageSlot, TurnedGlyphs},
+    render::{GlyphKind, ImageSlot, SharedGlyphs},
 };
 
 /// The quads a pass drew from its scratch, uploaded for its draws: fallback
@@ -16,19 +16,24 @@ pub(super) struct PassBuffers {
 }
 
 impl PassBuffers {
-    // Where the pass draws its turned glyphs from: see `TurnedGlyphs`.
-    pub(super) fn turned_glyphs<'a>(
+    // Where the pass draws shared glyph quads of `kind` from.
+    pub(super) fn shared_glyphs<'a>(
         &'a self,
+        kind: GlyphKind,
         stand_in: Option<InstantStandIn<'a>>,
-    ) -> TurnedGlyphs<'a> {
+    ) -> SharedGlyphs<'a> {
+        let own = match kind {
+            GlyphKind::Plain => self.glyphs.as_ref(),
+            GlyphKind::Turned => self.turned_glyphs.as_ref(),
+        };
         let laid = self
             .instant
             .as_ref()
-            .and_then(|laid| laid.glyphs(stand_in?));
-        laid.map_or(
-            TurnedGlyphs::Own(self.turned_glyphs.as_ref()),
-            TurnedGlyphs::Instant,
-        )
+            .and_then(|laid| laid.glyphs(kind, stand_in?));
+        match laid {
+            Some(laid) => SharedGlyphs::Instant { own, laid },
+            None => SharedGlyphs::Own(own),
+        }
     }
 
     /// The pass's fallback triangles, with the index range of each run draw

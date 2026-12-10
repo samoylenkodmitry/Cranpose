@@ -12,31 +12,99 @@
 // layer composites lay triangles here while their pipelines compile. It
 // draws what theirs draw, except that a rounded clip cuts as its scissor, a
 // shadow's falloff runs straight from its edge to its umbra, and a tilted
-// layer's texels follow its corners without perspective. Draws that blend
-// other than source-over, and plain glyph quads, which only text off whole
-// pixels takes, wait for their own pipeline. The frame after a stand-in's
-// pipeline lands draws it exactly.
+// layer's texels follow its corners without perspective. `Src` pipelines
+// and `DstOut` pipelines reuse the same shader. They queue only on a miss
+// or from first-screen records. Shared glyph quads reuse the source-over
+// stand-in until their atlas pipeline lands. The next frame replaces each
+// stand-in with the real pipeline.
 
 use std::ops::Range;
 
 use cranpose_render_common::layer_shadow::ShadowRRect;
+use cranpose_ui_graphics::BlendMode;
 
 use crate::{
-    draw_pass::TrackedPass, frame_graph::BufferUpload, offscreen::OffscreenTarget, render::Vertex,
+    draw_pass::TrackedPass,
+    frame_graph::BufferUpload,
+    offscreen::OffscreenTarget,
+    render::{GlyphKind, Vertex},
 };
+
+// Blend mode slot and pending pipeline returned for layer composite stand-ins.
+pub(crate) type LayerStandIn = (InstantBlend, crate::pending_pipelines::PendingPipeline);
+
+// Blend mode slot shared by native instant and image pipelines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InstantBlend {
+    SrcOver,
+    Src,
+    DstOut,
+}
+
+impl InstantBlend {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) const ALL: [Self; 3] = [Self::SrcOver, Self::Src, Self::DstOut];
+
+    pub(crate) fn of(mode: BlendMode) -> Self {
+        match mode {
+            BlendMode::Src => Self::Src,
+            BlendMode::DstOut => Self::DstOut,
+            _ => Self::SrcOver,
+        }
+    }
+
+    pub(crate) fn index(self) -> usize {
+        self as usize
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn blend_state(self) -> wgpu::BlendState {
+        match self {
+            Self::SrcOver => wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            Self::Src => wgpu::BlendState::REPLACE,
+            Self::DstOut => crate::render::blend_state_for_mode(BlendMode::DstOut),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn matches_first_screen(self, entry: &str) -> bool {
+        let tag = match self {
+            Self::SrcOver => "src-over",
+            Self::Src => "src",
+            Self::DstOut => "dst-out",
+        };
+        let extra = self == Self::SrcOver
+            && (entry.starts_with("glyph/atlas/turned") || entry.starts_with("shadow/rrect"));
+        extra
+            || ["image/", "effect/blit-", "effect/projective-"]
+                .into_iter()
+                .any(|prefix| has_blend_tag(entry, prefix, tag))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn has_blend_tag(entry: &str, prefix: &str, tag: &str) -> bool {
+    entry.strip_prefix(prefix).is_some_and(|rest| {
+        !(tag == "src" && rest.starts_with("src-over"))
+            && rest.strip_prefix(tag).is_some_and(|tail| {
+                tail.is_empty() || tail.starts_with('/') || tail.starts_with('-')
+            })
+    })
+}
 
 // How the instant fragment reads a draw's texture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InstantTexels {
-    // A straight colour the vertex colour tints: an image.
+    // A straight colour premultiplied by alpha in the fragment stage.
     Straight,
-    // An alpha mask whose red channel scales the vertex colour: glyphs and
-    // alpha-mask images.
+    // An alpha mask whose red channel scales the vertex colour, premultiplied.
     Coverage,
-    // A premultiplied colour the vertex colour scales: a layer's surface.
+    // A sampled colour written without extra alpha premultiplication.
     Premultiplied,
     // No texel: the vertex colour alone, as a shadow's.
     Solid,
+    // An alpha mask written straight without premultiplying RGB (for `Src`).
+    CoverageStraight,
 }
 
 // The instant pipelines and what their draws bind beside their own. The
@@ -48,7 +116,7 @@ mod pipelines {
         sync::{Arc, OnceLock},
     };
 
-    use super::{InstantStandIn, InstantTexels};
+    use super::{InstantBlend, InstantStandIn, InstantTexels};
     use crate::{
         fixed_pipeline::{FixedPipeline, FixedPipelineJob},
         render::{PassDepth, Vertex},
@@ -56,9 +124,8 @@ mod pipelines {
     };
 
     const INSTANT_FS_WGSL: &str = r"
-    // How `instant_fs_main` takes its texel: 0 a straight colour, 1 the red
-    // channel of an alpha mask, 2 a premultiplied colour, 3 none, for a solid
-    // colour. The pipeline blends premultiplied colours.
+    // Mode values: 0 = straight premultiplied; 1 = mask premultiplied;
+    // 2 = sampled unscaled; 3 = solid vertex colour; 4 = mask unscaled.
     @group(2) @binding(0)
     var<uniform> instant_texels: vec4<u32>;
 
@@ -67,10 +134,10 @@ mod pipelines {
         let mode = instant_texels.x;
         let uv = clamp(input.uv, input.uv_bounds.xy, input.uv_bounds.zw);
         let sampled = textureSampleLevel(image_texture, image_sampler, uv, 0.0);
-        var texel = select(sampled, vec4<f32>(1.0, 1.0, 1.0, sampled.r), mode == 1u);
+        var texel = select(sampled, vec4<f32>(1.0, 1.0, 1.0, sampled.r), (mode == 1u) | (mode == 4u));
         texel = select(texel, vec4<f32>(1.0), mode == 3u);
         let color = texel * input.color;
-        return vec4<f32>(color.rgb * select(color.a, 1.0, mode == 2u), color.a);
+        return vec4<f32>(color.rgb * select(color.a, 1.0, (mode == 2u) | (mode == 4u)), color.a);
     }
     ";
 
@@ -83,27 +150,37 @@ mod pipelines {
 
     const INSTANT: ShaderCode = ShaderCode::wgsl(instant_wgsl);
 
-    const INSTANT_PIPELINES: [&str; 2] = ["instant", "instant/depth"];
+    const INSTANT_PIPELINES: [&str; 6] = [
+        "instant",
+        "instant/depth",
+        "instant/src",
+        "instant/src/depth",
+        "instant/dst-out",
+        "instant/dst-out/depth",
+    ];
 
-    const TEXELS: [InstantTexels; 4] = [
+    const TEXELS: [InstantTexels; 5] = [
         InstantTexels::Straight,
         InstantTexels::Coverage,
         InstantTexels::Premultiplied,
         InstantTexels::Solid,
+        InstantTexels::CoverageStraight,
     ];
 
+    fn slot(depth: PassDepth, blend: InstantBlend) -> usize {
+        blend.index() * 2 + depth.index()
+    }
+
     struct InstantBindings {
-        texels: [wgpu::BindGroup; 4],
+        texels: [wgpu::BindGroup; 5],
         untextured: wgpu::BindGroup,
     }
 
-    // The instant pipelines, for passes without and with a depth buffer, and
-    // what their draws bind beside their own: a bind group for each way of
-    // reading texels, and a texture for draws that read none. Bindings are
-    // prepared off-frame inside `job()` before any instant pipeline publishes,
-    // so readiness queries and `stand_in()` stay strictly read-only.
+    // The instant pipelines across depth and blend modes, sharing one shader
+    // module and texel bind groups prepared off-frame inside `job()` so
+    // readiness queries and `stand_in()` stay strictly read-only.
     pub(crate) struct InstantPipelines {
-        pipelines: [FixedPipeline; 2],
+        pipelines: [FixedPipeline; 6],
         shader: SharedShader,
         texels_layout: wgpu::BindGroupLayout,
         texture_layout: wgpu::BindGroupLayout,
@@ -204,19 +281,22 @@ mod pipelines {
             }
         }
 
-        pub(crate) fn pipeline(&self, depth: PassDepth) -> &FixedPipeline {
-            &self.pipelines[depth.index()]
+        pub(crate) fn pipeline(&self, depth: PassDepth, blend: InstantBlend) -> &FixedPipeline {
+            &self.pipelines[slot(depth, blend)]
         }
 
         // Read-only readiness check: never allocates GPU bindings.
-        pub(crate) fn is_ready(&self, depth: PassDepth) -> bool {
-            self.pipeline(depth).built().is_some() && self.bindings.get().is_some()
+        pub(crate) fn is_ready(&self, depth: PassDepth, blend: InstantBlend) -> bool {
+            self.pipeline(depth, blend).built().is_some() && self.bindings.get().is_some()
         }
 
-        // What a draw needs to stand in for its own pipeline in a pass with a
-        // depth buffer or not, once the instant pipeline and its bindings are built.
-        pub(crate) fn stand_in(&self, depth: PassDepth) -> Option<InstantStandIn<'_>> {
-            let pipeline = self.pipeline(depth).built()?;
+        // What a draw needs to stand in for its own pipeline once built.
+        pub(crate) fn stand_in(
+            &self,
+            depth: PassDepth,
+            blend: InstantBlend,
+        ) -> Option<InstantStandIn<'_>> {
+            let pipeline = self.pipeline(depth, blend).built()?;
             let bindings = self.bindings.get()?;
             Some(InstantStandIn {
                 pipeline,
@@ -225,15 +305,14 @@ mod pipelines {
             })
         }
 
-        // The creation of the instant pipeline for targets of `format`, in a
-        // pass with a depth buffer when `depth`. Prepares shared bindings before
-        // returning the pipeline so `stand_in` stays read-only on frame threads.
+        // Builds the instant pipeline for `format` at `(depth, blend)`.
+        // Prepares shared bindings before publishing so `stand_in` stays read-only.
         pub(crate) fn job(
             &self,
             device: &Arc<wgpu::Device>,
             cache: Option<wgpu::PipelineCache>,
             format: wgpu::TextureFormat,
-            depth: PassDepth,
+            (depth, blend): (PassDepth, InstantBlend),
         ) -> FixedPipelineJob {
             let device = Arc::clone(device);
             let shader = self.shader.clone();
@@ -247,7 +326,7 @@ mod pipelines {
                 crate::render::create_render_pipeline_logged(
                     &device,
                     cache.as_ref(),
-                    INSTANT_PIPELINES[depth.index()],
+                    INSTANT_PIPELINES[slot(depth, blend)],
                     wgpu::RenderPipelineDescriptor {
                         label: Some("Instant Pipeline"),
                         layout: Some(shader.layout()),
@@ -263,7 +342,7 @@ mod pipelines {
                             compilation_options: wgpu::PipelineCompilationOptions::default(),
                             targets: &[Some(wgpu::ColorTargetState {
                                 format,
-                                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                                blend: Some(blend.blend_state()),
                                 write_mask: wgpu::ColorWrites::ALL,
                             })],
                         }),
@@ -286,7 +365,7 @@ pub(crate) use pipelines::InstantPipelines;
 #[derive(Clone, Copy)]
 pub(crate) struct InstantStandIn<'a> {
     pipeline: &'a wgpu::RenderPipeline,
-    texels: &'a [wgpu::BindGroup; 4],
+    texels: &'a [wgpu::BindGroup; 5],
     untextured: &'a wgpu::BindGroup,
 }
 
@@ -321,38 +400,39 @@ impl InstantStandIn<'_> {
 pub(crate) struct InstantTriangles {
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
-    // Where the pass's turned glyphs start, six indices a glyph, when it
-    // laid them.
-    turned_glyphs: Option<u32>,
+    // First index offset for plain and turned glyphs (six indices per quad).
+    glyphs: [Option<u32>; 2],
     // The lines of a shadow part's grid across and down.
     grid: (Vec<f32>, Vec<f32>),
     // Whether a pass of the frame laid any.
     laid: bool,
 }
 
-// The pass's instant triangles on the GPU, and where its turned glyphs
-// start among them when it laid those.
+// The pass's instant triangles on the GPU, plus glyph slice offsets per kind.
 pub(crate) struct InstantBuffers {
     vertices: BufferUpload,
     indices: BufferUpload,
-    turned_glyphs: Option<u32>,
+    glyphs: [Option<u32>; 2],
 }
 
 impl InstantBuffers {
-    // The pass's turned glyphs, when it laid them.
-    pub(crate) fn glyphs<'a>(&'a self, stand_in: InstantStandIn<'a>) -> Option<InstantGlyphs<'a>> {
+    // The pass's laid glyphs for `kind`, when present.
+    pub(crate) fn glyphs<'a>(
+        &'a self,
+        kind: GlyphKind,
+        stand_in: InstantStandIn<'a>,
+    ) -> Option<InstantGlyphs<'a>> {
         Some(InstantGlyphs {
             stand_in,
             buffers: self,
-            first: self.turned_glyphs?,
+            first: self.glyphs[kind.index()]?,
         })
     }
 }
 
-// Instant triangles a pass draws in place of a draw whose pipeline compiles:
-// the texture they shade with, or none, how they read it, the viewport slot
-// they draw under, their indices and their scissor.
+// Instant triangles drawn until a batch's dedicated pipeline compiles.
 pub(crate) struct InstantDraw {
+    pub(crate) blend: InstantBlend,
     pub(crate) texels: InstantTexels,
     pub(crate) uniform_slot: usize,
     pub(crate) indices: Range<u32>,
@@ -364,11 +444,13 @@ impl InstantDraw {
     // A layer's surface composited via a caller-supplied texture bind group.
     pub(crate) fn layer(
         uniform_slot: usize,
+        blend: InstantBlend,
         indices: Range<u32>,
         scissor: Option<(u32, u32, u32, u32)>,
         waiting: crate::pending_pipelines::PendingPipeline,
     ) -> Self {
         Self {
+            blend,
             texels: InstantTexels::Premultiplied,
             uniform_slot,
             indices,
@@ -385,6 +467,7 @@ impl InstantDraw {
         waiting: crate::pending_pipelines::PendingPipeline,
     ) -> Self {
         Self {
+            blend: InstantBlend::SrcOver,
             texels: InstantTexels::Solid,
             uniform_slot,
             indices,
@@ -433,7 +516,7 @@ impl InstantTriangles {
         self.laid |= !self.indices.is_empty();
         self.vertices.clear();
         self.indices.clear();
-        self.turned_glyphs = None;
+        self.glyphs = [None; 2];
     }
 
     // The pass's triangles in buffers of their own, dropped with the frame.
@@ -457,7 +540,7 @@ impl InstantTriangles {
             }
         };
         (!self.indices.is_empty()).then(|| InstantBuffers {
-            turned_glyphs: self.turned_glyphs,
+            glyphs: self.glyphs,
             vertices: buffer(
                 "Instant Vertices",
                 bytemuck::cast_slice(&self.vertices),
@@ -478,9 +561,13 @@ impl InstantTriangles {
         self.vertices.extend(corners);
     }
 
-    // Lays the pass's turned glyphs, each by its four corners.
-    pub(crate) fn lay_turned_glyphs(&mut self, glyphs: impl Iterator<Item = [Vertex; 4]>) {
-        self.turned_glyphs = Some(index(self.indices.len()));
+    // Lays the pass's glyphs of `kind`, each by its four corners.
+    pub(crate) fn lay_glyphs(
+        &mut self,
+        kind: GlyphKind,
+        glyphs: impl Iterator<Item = [Vertex; 4]>,
+    ) {
+        self.glyphs[kind.index()] = Some(index(self.indices.len()));
         for corners in glyphs {
             self.quad(corners);
         }

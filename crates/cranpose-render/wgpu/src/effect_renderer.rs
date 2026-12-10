@@ -2480,42 +2480,41 @@ impl EffectRenderer {
         })
     }
 
-    // The surface `draw` composites, for the instant pipeline to draw while
-    // its own compiles, which this queues on the demand lane; none once it
-    // is built or in the driver's cache, or for a draw that replaces or
-    // erases what it covers, as the instant pipeline cannot.
-    pub(crate) fn composite_stand_in(
+    fn layer_stand_in(
         &self,
-        device: &wgpu::Device,
-        draw: &PreparedCompositeDraw,
-    ) -> Option<crate::pending_pipelines::PendingPipeline> {
-        let (blit, _, _) = self.blit_pipeline_target(draw.blend_mode, draw.variant);
-        let job = || self.blit_pipeline_job(device, draw.blend_mode, draw.variant);
-        let own = matches!(draw.blend_mode, BlendMode::Src | BlendMode::DstOut)
-            || blit.ready_or_queue(&self.compiler, self.adapter_backend, job);
+        mode: BlendMode,
+        pipeline: &FixedPipeline,
+        job: impl FnOnce() -> FixedPipelineJob,
+    ) -> Option<crate::instant_triangles::LayerStandIn> {
+        use crate::pending_pipelines::{PendingKind, PendingPipeline};
+        let own = pipeline.ready_or_queue(&self.compiler, self.adapter_backend, job);
         (!own).then(|| {
-            crate::pending_pipelines::PendingPipeline::fixed(
-                blit,
-                crate::pending_pipelines::PendingKind::Other,
+            (
+                crate::instant_triangles::InstantBlend::of(mode),
+                PendingPipeline::fixed(pipeline, PendingKind::Other),
             )
         })
     }
 
-    // `composite_stand_in` for a tilted layer's composite.
+    pub(crate) fn composite_stand_in(
+        &self,
+        device: &wgpu::Device,
+        draw: &PreparedCompositeDraw,
+    ) -> Option<crate::instant_triangles::LayerStandIn> {
+        let (blit, _, _) = self.blit_pipeline_target(draw.blend_mode, draw.variant);
+        self.layer_stand_in(draw.blend_mode, blit, || {
+            self.blit_pipeline_job(device, draw.blend_mode, draw.variant)
+        })
+    }
+
     pub(crate) fn projective_stand_in(
         &self,
         device: &wgpu::Device,
         draw: &PreparedProjectiveComposite,
-    ) -> Option<crate::pending_pipelines::PendingPipeline> {
+    ) -> Option<crate::instant_triangles::LayerStandIn> {
         let (pipeline, _, _) = self.projective_pipeline_target(draw.blend_mode, draw.variant);
-        let job = || self.projective_pipeline_job(device, draw.blend_mode, draw.variant);
-        let own = matches!(draw.blend_mode, BlendMode::Src | BlendMode::DstOut)
-            || pipeline.ready_or_queue(&self.compiler, self.adapter_backend, job);
-        (!own).then(|| {
-            crate::pending_pipelines::PendingPipeline::fixed(
-                pipeline,
-                crate::pending_pipelines::PendingKind::Other,
-            )
+        self.layer_stand_in(draw.blend_mode, pipeline, || {
+            self.projective_pipeline_job(device, draw.blend_mode, draw.variant)
         })
     }
 
