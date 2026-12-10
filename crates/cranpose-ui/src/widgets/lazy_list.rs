@@ -364,7 +364,7 @@ fn measure_lazy_list_item(
                     children,
                     inputs.measured_item_cache,
                     item_context,
-                    Instant::now(),
+                    crate::lazy_prefetch::lazy_prefetch_now(),
                 );
             }
             None => {
@@ -383,7 +383,7 @@ fn measure_lazy_list_item(
 
     // An item the cache keeps reads no clock: only composing and measuring
     // one costs time worth recording.
-    let measure_start = Instant::now();
+    let measure_start = crate::lazy_prefetch::lazy_prefetch_now();
     let Some(root_children) = subcompose_lazy_list_item(scope, index, key, inputs) else {
         return LazyListMeasuredItem::new(
             index,
@@ -426,7 +426,7 @@ fn measure_lazy_list_item(
         item_context,
         measure_start,
     );
-    crate::lazy_prefetch::record_lazy_item_cost(measure_start.elapsed());
+    crate::lazy_prefetch::record_lazy_item_cost(measure_start);
     item
 }
 
@@ -502,8 +502,8 @@ fn measure_lazy_list_children(
     measured_item_cache
         .borrow_mut()
         .insert(item.clone(), context.cross_axis_size);
-    let elapsed = measure_start.elapsed();
     if cranpose_core::DIAGNOSTICS.lazy_item_telemetry.is_set() {
+        let elapsed = crate::lazy_prefetch::lazy_prefetch_now().saturating_duration_since(measure_start);
         log::warn!(
             "[lazy-item-telemetry] index={} children={} main={:.2} cross={:.2} elapsed_ms={:.2}",
             context.index,

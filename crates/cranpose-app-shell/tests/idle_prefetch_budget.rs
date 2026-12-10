@@ -17,7 +17,19 @@ use cranpose_render_common::{RenderScene, Renderer, graph_scene::Scene};
 use cranpose_ui::{Box, BoxSpec, Column, ColumnSpec, LazyColumn, LazyColumnSpec, Modifier};
 use cranpose_ui_graphics::Size;
 
-const SLICE_FACTORY_DELAY: Duration = Duration::from_millis(160);
+// What each slice factory call costs on the shell's idle prefetch clock, a
+// manual one the tests advance: the passes cost what the scheduling rule
+// sees, whatever the machine's speed.
+const SLICE_FACTORY_COST: Duration = Duration::from_millis(160);
+
+thread_local! {
+    static CLOCK_START: Instant = Instant::now();
+    static CLOCK_ELAPSED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+fn manual_now() -> Instant {
+    CLOCK_START.with(|start| *start) + CLOCK_ELAPSED.with(Cell::get)
+}
 
 #[derive(Default)]
 struct EmptyRenderer(Scene);
@@ -63,7 +75,7 @@ impl ModifierNode for SliceFactoryNode {
 impl DrawModifierNode for SliceFactoryNode {
     fn create_draw_closure(&self) -> Option<NodeDrawClosure> {
         self.calls.set(self.calls.get() + 1);
-        std::thread::sleep(SLICE_FACTORY_DELAY);
+        CLOCK_ELAPSED.with(|elapsed| elapsed.set(elapsed.get() + SLICE_FACTORY_COST));
         Some(Rc::new(|_| {}))
     }
 }
@@ -192,18 +204,19 @@ fn shell_with(content: impl FnMut() + 'static) -> AppShell<EmptyRenderer> {
         (320, 120),
         (320.0, 120.0),
     );
+    shell.set_idle_prefetch_clock(manual_now);
     shell.update();
     shell
 }
 
 fn run_one_idle_pass(shell: &mut AppShell<EmptyRenderer>, deadline: Option<Instant>) -> Duration {
-    let started = Instant::now();
+    let started = manual_now();
     let mut frame_checks = 0;
     assert!(shell.run_idle_prefetch(deadline, |_| {
         frame_checks += 1;
         frame_checks > 1
     }));
-    started.elapsed()
+    manual_now() - started
 }
 
 #[test]
@@ -233,7 +246,7 @@ fn idle_prefetch_budget_accounts_for_slice_warming_before_starting_another_pass(
         "the list still has another deferred item"
     );
 
-    let deadline = Instant::now() + first_pass_cost * 3 / 4;
+    let deadline = manual_now() + first_pass_cost * 3 / 4;
     assert!(
         !shell.run_idle_prefetch(Some(deadline), |_| false),
         "a later pass must be rejected when its known full cost exceeds the remaining wait"
@@ -268,7 +281,7 @@ fn idle_prefetch_cost_scales_with_lists_pending_after_a_multi_list_pass() {
         "the long list still has a deferred item"
     );
 
-    let deadline = Instant::now() + first_pass_cost * 3 / 4;
+    let deadline = manual_now() + first_pass_cost * 3 / 4;
     assert!(
         !shell.run_idle_prefetch(Some(deadline), |_| false),
         "the prior full pass remains the estimate until a smaller pass is measured"
@@ -278,9 +291,9 @@ fn idle_prefetch_cost_scales_with_lists_pending_after_a_multi_list_pass() {
     let single_list_pass_cost = run_one_idle_pass(&mut shell, None);
     assert_eq!(slice_factory_calls.get(), 3);
 
-    let deadline = Instant::now() + first_pass_cost * 3 / 4;
+    let deadline = manual_now() + first_pass_cost * 3 / 4;
     assert!(
-        single_list_pass_cost < deadline.saturating_duration_since(Instant::now()),
+        single_list_pass_cost < deadline.saturating_duration_since(manual_now()),
         "the one-list pass is materially cheaper than the two-list pass"
     );
     run_one_idle_pass(&mut shell, Some(deadline));

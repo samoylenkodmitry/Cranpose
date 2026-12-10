@@ -370,9 +370,20 @@ where
             .enter(cranpose_ui::has_lazy_prefetch_requests)
     }
 
+    /// Sets the time source [`Self::run_idle_prefetch`] reads: the costs of
+    /// composing a lazy list item and of an idle prefetch pass, and the
+    /// instant its deadline is checked against. It is the monotonic clock
+    /// until set.
+    pub fn set_idle_prefetch_clock(&self, now: fn() -> Instant) {
+        self.app
+            .app_context
+            .enter(|| cranpose_ui::set_lazy_prefetch_clock(now));
+    }
+
     /// Composes lazy list items that frames left beyond their viewports for
     /// later, in layout passes, at most four of them. A pass runs while
-    /// `deadline`, if any, still leaves room for the recent cost of one full pass
+    /// `deadline`, an instant of the clock [`Self::set_idle_prefetch_clock`]
+    /// sets, if any, still leaves room for the recent cost of one full pass
     /// and `frame_can_start`, asked before each pass, says the next frame
     /// cannot start yet. None runs while the next frame owes a measure or a
     /// layout, as a scroll leaves one ([`cranpose_ui::lazy_prefetch_pass_due`]).
@@ -387,7 +398,7 @@ where
         while passes < IDLE_PREFETCH_MAX_PASSES
             && cranpose_ui::lazy_prefetch_pass_due()
             && deadline.is_none_or(|deadline| {
-                Instant::now() + cranpose_ui::lazy_prefetch_pass_cost() <= deadline
+                cranpose_ui::lazy_prefetch_now() + cranpose_ui::lazy_prefetch_pass_cost() <= deadline
             })
             && !frame_can_start(self.renderer())
         {

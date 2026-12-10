@@ -1,6 +1,21 @@
 use super::*;
 use crate::render_state::app_context_test_scope;
 
+thread_local! {
+    static CLOCK_START: Instant = Instant::now();
+    static CLOCK_ELAPSED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+fn manual_now() -> Instant {
+    CLOCK_START.with(|start| *start) + CLOCK_ELAPSED.with(Cell::get)
+}
+
+fn record_item_taking(cost: Duration) {
+    let started = lazy_prefetch_now();
+    CLOCK_ELAPSED.with(|elapsed| elapsed.set(elapsed.get() + cost));
+    record_lazy_item_cost(started);
+}
+
 fn drained_requests() -> Vec<NodeId> {
     let mut drained = Vec::new();
     drain_lazy_prefetch_requests(|node| drained.push(node));
@@ -23,10 +38,11 @@ fn a_request_is_drained_once_and_names_each_list_once() {
 #[test]
 fn the_initial_pass_estimate_uses_the_recent_item_cost() {
     let _scope = app_context_test_scope();
+    set_lazy_prefetch_clock(manual_now);
     assert_eq!(lazy_prefetch_pass_cost(), Duration::ZERO);
-    record_lazy_item_cost(Duration::from_millis(4));
+    record_item_taking(Duration::from_millis(4));
     assert_eq!(lazy_prefetch_pass_cost(), Duration::from_millis(4));
-    record_lazy_item_cost(Duration::ZERO);
+    record_item_taking(Duration::ZERO);
     assert_eq!(
         lazy_prefetch_pass_cost(),
         Duration::from_millis(3),
