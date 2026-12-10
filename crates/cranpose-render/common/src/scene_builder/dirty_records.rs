@@ -2,7 +2,10 @@
 //! store's table of node records, with what each record's parent passes to
 //! its children worked out from the records above it.
 
-use cranpose_core::{MemoryApplier, NodeId, RecordId, collections::map::HashMap};
+use cranpose_core::{
+    MemoryApplier, NodeId, RecordId,
+    collections::{growth_slack::GrowthSlack, map::HashMap},
+};
 
 use super::{
     AbsOrigin, GraphChanges, Inherited, Level, LowerContext, ParentOrigin,
@@ -18,7 +21,41 @@ use crate::{
 
 // A dirty node in the order its update takes: the depth of its outermost
 // record, the record that holds that one, and the node.
-pub(crate) type DirtyPlace = (u32, RecordId, NodeId);
+type DirtyPlace = (u32, RecordId, NodeId);
+
+// The room an update puts its dirty nodes in order with: the nodes, and the
+// depths of the records the walks towards the root passed, which the
+// siblings and cousins of a node share.
+#[derive(Default)]
+pub(crate) struct DirtyOrder {
+    places: Vec<DirtyPlace>,
+    depths: HashMap<RecordId, u32>,
+    walk: Vec<RecordId>,
+}
+
+impl DirtyOrder {
+    pub(super) fn trim(&mut self) {
+        self.places.trim_growth_slack();
+        self.depths.trim_growth_slack();
+        self.walk.trim_growth_slack();
+    }
+
+    // Sorts the places by the depth of the record that holds each node's
+    // record. A walk towards the root stops at the first record an earlier
+    // walk of this sort passed.
+    fn sort(&mut self, store: &SceneStore) {
+        let Self {
+            places,
+            depths,
+            walk,
+        } = self;
+        for (depth_of, parent, _) in places.iter_mut() {
+            *depth_of = depth(store, *parent, depths, walk);
+        }
+        depths.clear();
+        places.sort_unstable();
+    }
+}
 
 // Updates the records of the nodes in `dirty` that the store draws, each
 // with its update, and takes those nodes out of `dirty`: the nodes the store
@@ -28,25 +65,22 @@ pub(super) fn update_dirty_records(
     applier: &MemoryApplier,
     store: &mut SceneStore,
     dirty: &mut HashMap<NodeId, NodeUpdate>,
-    order: &mut Vec<DirtyPlace>,
+    order: &mut DirtyOrder,
 ) -> Option<GraphChanges> {
-    order.clear();
-    order.extend(dirty.keys().filter_map(|&node| {
+    order.places.clear();
+    order.places.extend(dirty.keys().filter_map(|&node| {
         let record = outer_record(store, node)?;
         Some((0, store.parent(record)?, node))
     }));
     // The update of a record may rewrite or drop the records beneath it, so
     // the records nearest the root go first. Siblings come together, and
     // share what the records above them pass down.
-    if order.len() > 1 {
-        for (depth_of, parent, _) in order.iter_mut() {
-            *depth_of = depth(store, *parent);
-        }
-        order.sort_unstable();
+    if order.places.len() > 1 {
+        order.sort(store);
     }
     let mut changes = GraphChanges::default();
     let mut last: Option<Lineage> = None;
-    for &(_, _, node) in order.iter() {
+    for &(_, _, node) in order.places.iter() {
         let Some(record) = outer_record(store, node) else {
             continue;
         };
@@ -81,14 +115,33 @@ fn outer_record(store: &SceneStore, node: NodeId) -> Option<RecordId> {
     Some(record)
 }
 
-// How many records hold `record`.
-fn depth(store: &SceneStore, mut record: RecordId) -> u32 {
-    let mut depth = 0;
-    while let Some(parent) = store.parent(record) {
+// How many records hold `record`. The walk towards the root stops at the
+// first record in `depths`, and puts the records it passed there; `walk` is
+// room for them.
+fn depth(
+    store: &SceneStore,
+    record: RecordId,
+    depths: &mut HashMap<RecordId, u32>,
+    walk: &mut Vec<RecordId>,
+) -> u32 {
+    walk.clear();
+    let mut current = record;
+    // The depth of the last record the walk passed.
+    let mut depth = loop {
+        if let Some(&known) = depths.get(&current) {
+            break known + 1;
+        }
+        walk.push(current);
+        match store.parent(current) {
+            Some(parent) => current = parent,
+            None => break 0,
+        }
+    };
+    for &passed in walk.iter().rev() {
+        depths.insert(passed, depth);
         depth += 1;
-        record = parent;
     }
-    depth
+    depth - 1
 }
 
 fn update_dirty_record(

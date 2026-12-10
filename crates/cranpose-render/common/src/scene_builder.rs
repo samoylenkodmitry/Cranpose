@@ -17,7 +17,7 @@ use crate::{
 };
 
 mod dirty_records;
-use dirty_records::{DirtyPlace, update_dirty_records};
+use dirty_records::{DirtyOrder, update_dirty_records};
 mod draw_recording;
 #[cfg(feature = "layer-tree")]
 pub(crate) use draw_recording::draw_command_items;
@@ -142,7 +142,7 @@ impl GraphUpdateReport {
 #[derive(Default)]
 pub(crate) struct DirtyRoom {
     nodes: HashMap<NodeId, NodeUpdate>,
-    order: Vec<DirtyPlace>,
+    order: DirtyOrder,
     ancestors: Vec<NodeId>,
 }
 
@@ -150,7 +150,7 @@ impl DirtyRoom {
     // Gives back the room a burst of dirty nodes took.
     fn trim(&mut self) {
         self.nodes.trim_growth_slack();
-        self.order.trim_growth_slack();
+        self.order.trim();
         self.ancestors.trim_growth_slack();
     }
 }
@@ -310,7 +310,7 @@ fn update_window_followers(
     applier: &MemoryApplier,
     store: &mut SceneStore,
     nodes: &mut HashMap<NodeId, NodeUpdate>,
-    order: &mut Vec<DirtyPlace>,
+    order: &mut DirtyOrder,
 ) -> Result<GraphChanges, GraphRebuildReason> {
     let mut followers = std::mem::take(&mut store.window_followers);
     followers.each_kept(
@@ -333,7 +333,7 @@ fn update_named_nodes(
     applier: &MemoryApplier,
     store: &mut SceneStore,
     nodes: &mut HashMap<NodeId, NodeUpdate>,
-    order: &mut Vec<DirtyPlace>,
+    order: &mut DirtyOrder,
 ) -> Result<GraphChanges, GraphRebuildReason> {
     let root = store
         .root()
