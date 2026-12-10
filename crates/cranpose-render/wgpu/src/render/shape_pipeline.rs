@@ -589,9 +589,20 @@ impl ShapePipelineKey {
             depth,
             ..
         } = self;
+        let draws_strokes = variant.kinds & (1 << FRAGMENT_KIND_STROKE) != 0;
+        let draws_arcs = variant.kinds & (1 << FRAGMENT_KIND_ARC) != 0;
+        let draws_segments = variant.kinds & (1 << FRAGMENT_KIND_LINE) != 0;
+        let draws_trapezoids = variant.kinds & (1 << FRAGMENT_KIND_TRAPEZOID) != 0;
+        let draws_lines = draws_segments || draws_trapezoids;
+        let draws_bands = mode.storage && (draws_arcs || draws_strokes);
         let constants = [
             ("SHAPE_KIND_FIXED", variant.kind().map_or(-1.0, f64::from)),
-            ("SHAPE_KINDS", f64::from(variant.kinds)),
+            ("DRAWS_STROKES", f64::from(u8::from(draws_strokes))),
+            ("DRAWS_ARCS", f64::from(u8::from(draws_arcs))),
+            ("DRAWS_SEGMENTS", f64::from(u8::from(draws_segments))),
+            ("DRAWS_TRAPEZOIDS", f64::from(u8::from(draws_trapezoids))),
+            ("DRAWS_LINES", f64::from(u8::from(draws_lines))),
+            ("DRAWS_BANDS", f64::from(u8::from(draws_bands))),
             ("BRUSH_KIND_FIXED", variant.brush.map_or(-1.0, f64::from)),
             ("SHAPE_SOLID", f64::from(u8::from(variant.solid))),
             (
@@ -685,15 +696,19 @@ impl ViewportSnap {
 pub(crate) struct ShapeProgram {
     pub(crate) vertex_entry: &'static str,
     pub(crate) fragment_entry: &'static str,
-    pub(crate) constants: [(&'static str, f64); 14],
+    pub(crate) constants: [(&'static str, f64); 19],
 }
 
 const GENERAL_VERTEX_CONSTANTS: &[&str] = &[
-    "SHAPE_BANDS",
+    "DRAWS_ARCS",
+    "DRAWS_BANDS",
+    "DRAWS_LINES",
+    "DRAWS_SEGMENTS",
+    "DRAWS_STROKES",
+    "DRAWS_TRAPEZOIDS",
     "SHAPE_CLIPPED",
     "SHAPE_DITHER",
     "SHAPE_INTERIOR",
-    "SHAPE_KINDS",
     "SHAPE_ROUNDED_CLIP",
     "SHAPE_SOLID",
     "SHAPE_TIER",
@@ -704,8 +719,10 @@ const GENERAL_VERTEX_CONSTANTS: &[&str] = &[
 const SLICE_VERTEX_CONSTANTS: &[&str] = &["SHAPE_CLIPPED", "SHAPE_TIER", "SHAPE_TURNS"];
 
 const INTERIOR_VERTEX_CONSTANTS: &[&str] = &[
-    "SHAPE_BANDS",
-    "SHAPE_KINDS",
+    "DRAWS_ARCS",
+    "DRAWS_BANDS",
+    "DRAWS_LINES",
+    "DRAWS_STROKES",
     "SHAPE_TIER",
     "SHAPE_TRIG_FILLED",
     "SHAPE_TURNS",
@@ -713,13 +730,17 @@ const INTERIOR_VERTEX_CONSTANTS: &[&str] = &[
 
 const GENERAL_FRAGMENT_CONSTANTS: &[&str] = &[
     "BRUSH_KIND_FIXED",
+    "DRAWS_ARCS",
+    "DRAWS_LINES",
+    "DRAWS_SEGMENTS",
+    "DRAWS_STROKES",
+    "DRAWS_TRAPEZOIDS",
     "SHAPE_BANDS",
     "SHAPE_CLIPPED",
     "SHAPE_DISCARD",
     "SHAPE_DITHER",
     "SHAPE_FLAT",
     "SHAPE_INTERIOR",
-    "SHAPE_KINDS",
     "SHAPE_KIND_FIXED",
     "SHAPE_ROUNDED_CLIP",
     "SHAPE_SOLID",
@@ -733,7 +754,7 @@ const SLICE_FRAGMENT_CONSTANTS: &[&str] = &["SHAPE_CLIPPED", "SHAPE_DISCARD", "S
 pub(crate) fn stage_constants<'a>(
     entry: &str,
     constants: &[(&'a str, f64)],
-) -> smallvec::SmallVec<[(&'a str, f64); 14]> {
+) -> smallvec::SmallVec<[(&'a str, f64); 19]> {
     if constants.is_empty() {
         return smallvec::SmallVec::new();
     }

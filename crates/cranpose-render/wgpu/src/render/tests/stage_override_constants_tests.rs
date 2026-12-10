@@ -344,3 +344,38 @@ fn strip_and_projective_vertex_entries_reach_no_overrides_and_fragments_match() 
         );
     }
 }
+
+#[test]
+fn builtin_wgsl_overrides_do_not_reference_other_overrides() {
+    let storage = shaders::storage_shape_shader();
+    let filling = shaders::filling_shape_shader();
+    let modules = [
+        ("SHADER", shaders::SHADER),
+        ("STORAGE_SHADER", storage.as_ref()),
+        ("FILLING_SHADER", filling.as_ref()),
+        ("BLIT", wgsl::BLIT_WGSL),
+        ("BLUR", wgsl::BLUR_WGSL),
+        ("PROJECTIVE_BLIT", wgsl::PROJECTIVE_BLIT_WGSL),
+        ("OFFSET", wgsl::OFFSET_WGSL),
+    ];
+    for (label, source) in modules
+        .into_iter()
+        .chain(wgsl::RUNTIME_MODULES.iter().copied())
+    {
+        let module = naga::front::wgsl::parse_str(source)
+            .unwrap_or_else(|error| panic!("failed to parse {label}: {error}"));
+        for (_, item) in module.overrides.iter() {
+            let Some(init) = item.init else {
+                continue;
+            };
+            let mut visited_exprs = BTreeSet::new();
+            let mut referenced = BTreeSet::new();
+            collect_global_overrides(&module, init, &mut visited_exprs, &mut referenced);
+            assert!(
+                referenced.is_empty(),
+                "{label} override `{:?}` derives from other override(s); Safari 26.5 WebGPU rejects derived overrides",
+                item.name
+            );
+        }
+    }
+}

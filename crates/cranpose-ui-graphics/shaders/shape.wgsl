@@ -1564,9 +1564,6 @@ const SHAPE_KIND_FILL: u32 = 0u;
 const SHAPE_KIND_STROKE: u32 = 1u;
 const SHAPE_KIND_ARC: u32 = 2u;
 const SHAPE_KIND_LINE: u32 = 3u;
-// A kind only `SHAPE_KINDS` names: a slice is a line record whose cap is
-// `TRAPEZOID_CAP`.
-const SHAPE_KIND_TRAPEZOID: u32 = 4u;
 const TRAPEZOID_CAP: u32 = 3u;
 
 // Pipeline constants a batch fixes when every record it draws agrees: the
@@ -1574,16 +1571,17 @@ const TRAPEZOID_CAP: u32 = 3u;
 // and whether any record carries a clip. A fixed value folds the branches
 // the batch cannot take out of the program; the record data stays the same,
 // so the general program and every specialised one shade one record alike.
+// Declare each flag with a literal default rather than deriving it from
+// another override because Safari 26.5 WebGPU fails derived override initializers.
 override SHAPE_KIND_FIXED: i32 = -1;
-override SHAPE_KINDS: u32 = 31u;
-override DRAWS_STROKES: bool = (SHAPE_KINDS & (1u << SHAPE_KIND_STROKE)) != 0u;
-override DRAWS_ARCS: bool = (SHAPE_KINDS & (1u << SHAPE_KIND_ARC)) != 0u;
+override DRAWS_STROKES: bool = true;
+override DRAWS_ARCS: bool = true;
 // Line records are segments or slices of path fills; a pipeline compiles in
 // the code of only those it draws.
-override DRAWS_SEGMENTS: bool = (SHAPE_KINDS & (1u << SHAPE_KIND_LINE)) != 0u;
-override DRAWS_TRAPEZOIDS: bool = (SHAPE_KINDS & (1u << SHAPE_KIND_TRAPEZOID)) != 0u;
-override DRAWS_LINES: bool = DRAWS_SEGMENTS | DRAWS_TRAPEZOIDS;
-override DRAWS_BANDS: bool = SHAPE_BANDS & (DRAWS_ARCS | DRAWS_STROKES);
+override DRAWS_SEGMENTS: bool = true;
+override DRAWS_TRAPEZOIDS: bool = true;
+override DRAWS_LINES: bool = true;
+override DRAWS_BANDS: bool = true;
 override SHAPE_SOLID: bool = false;
 // Whether a fill's interior is shaded apart, off for a solid batch and for
 // one none of whose rounded fills has an interior big enough to repay the
