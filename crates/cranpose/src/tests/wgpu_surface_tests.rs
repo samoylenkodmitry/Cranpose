@@ -2,11 +2,16 @@ use super::{PresentStep, PresentSurface, surface_present_step};
 
 // A surface that owes a frame or not, and shows the scene or not.
 struct Surface {
+    has_scene: bool,
     owes: bool,
     shows: bool,
 }
 
 impl PresentSurface for Surface {
+    fn has_scene(&mut self) -> bool {
+        self.has_scene
+    }
+
     fn needs_redraw(&self) -> bool {
         self.owes
     }
@@ -17,7 +22,11 @@ impl PresentSurface for Surface {
 }
 
 fn surface(owes: bool, shows: bool) -> Surface {
-    Surface { owes, shows }
+    Surface {
+        has_scene: true,
+        owes,
+        shows,
+    }
 }
 
 fn presents(surface_dirty: bool, update_visual_changed: bool, surface: &mut Surface) -> bool {
@@ -49,4 +58,49 @@ fn a_skipped_frame_says_whether_it_was_asked_for() {
     assert_eq!(step(false, false, false, true), PresentStep::Unasked);
     assert_eq!(step(false, false, false, false), PresentStep::Unasked);
     assert_eq!(step(true, false, false, true), PresentStep::Present);
+}
+
+#[test]
+fn a_surface_without_a_scene_takes_no_image() {
+    let mut empty = Surface {
+        has_scene: false,
+        owes: true,
+        shows: false,
+    };
+    assert_eq!(
+        surface_present_step(true, true, &mut empty),
+        PresentStep::Unasked
+    );
+    assert_eq!(
+        surface_present_step(true, false, &mut empty),
+        PresentStep::Unasked
+    );
+    assert_eq!(
+        surface_present_step(false, true, &mut empty),
+        PresentStep::Unasked
+    );
+}
+
+#[test]
+fn a_window_surface_without_a_root_takes_no_image() {
+    let mut shell = cranpose_app_shell::AppShell::new(
+        cranpose_render_wgpu::WgpuRenderer::new(&[]),
+        cranpose_core::location_key(file!(), line!(), column!()),
+        || {},
+    );
+    let missing_root = cranpose_core::NodeId(99);
+    shell.add_window_surface(
+        missing_root,
+        cranpose_render_wgpu::WgpuRenderer::new(&[]),
+        (64, 64),
+        (64.0, 64.0),
+    );
+    shell.update();
+    let mut surface = shell
+        .surface(cranpose_app_shell::RootId::Window(missing_root))
+        .expect("window surface");
+    assert_eq!(
+        surface_present_step(true, true, &mut surface),
+        PresentStep::Unasked
+    );
 }

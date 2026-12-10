@@ -173,6 +173,9 @@ impl App {
         }
         let frame_started_at = Instant::now();
         update_app_with_native_window_registry(app, registry);
+        if !registry.declares(native.key) {
+            return NativeRedraw::Settled;
+        }
         let after_update = Instant::now();
         let Some(mut surface) = native_surface(app, native) else {
             return NativeRedraw::Settled;

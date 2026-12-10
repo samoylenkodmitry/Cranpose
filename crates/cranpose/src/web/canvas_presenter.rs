@@ -3,23 +3,18 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_app_shell::{AppShell, FrameUpdateResult, SurfaceMut};
+use cranpose_app_shell::{AppShell, FrameUpdateResult};
+use cranpose_render_common::Renderer;
 
 use super::{device_loss::WebDeviceLoss, pipeline_landing::PipelineLanding, renderer::WebRenderer};
 use crate::wgpu_surface::{
-    PresentStep, PresentSurface, SurfaceFrame, SurfaceRenderAction, current_surface_texture,
+    PresentStep, ShowsScene, SurfaceFrame, SurfaceRenderAction, current_surface_texture,
     render_surface_frame, surface_present_step, surface_render_action, surface_view,
 };
 
-impl PresentSurface for SurfaceMut<'_, WebRenderer> {
-    fn needs_redraw(&self) -> bool {
-        Self::needs_redraw(self)
-    }
-
-    fn shows_scene(&mut self) -> bool {
-        let (width, height) = self.buffer_size();
-        self.renderer()
-            .as_wgpu()
+impl ShowsScene for WebRenderer {
+    fn shows_scene_at(&mut self, width: u32, height: u32) -> bool {
+        self.as_wgpu()
             .is_some_and(|renderer| renderer.shows_scene(width, height))
     }
 }
@@ -122,6 +117,9 @@ impl CanvasPresenter {
         }
         {
             let mut app_mut = app.borrow_mut();
+            if app_mut.renderer().scene().root_layer().is_none() {
+                return false;
+            }
             if app_mut
                 .renderer()
                 .as_wgpu()

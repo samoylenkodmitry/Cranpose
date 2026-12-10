@@ -2927,16 +2927,15 @@ impl App {
                 }
             }
             WindowEvent::RedrawRequested => {
-                let frame_cap_deadline = native.last_frame_start_time.and_then(|started_at| {
-                    native
-                        .frame_interval(app.frame_pacing_mode())
-                        .map(|interval| started_at + interval)
-                });
-                if defer_window_redraw(event_loop, native.presentable(), frame_cap_deadline) {
+                let start = native.last_frame_start_time;
+                let dt = native.frame_interval(app.frame_pacing_mode());
+                let deadline = start.zip(dt).map(|(s, i)| s + i);
+                if defer_window_redraw(event_loop, native.presentable(), deadline) {
                     return (true, NativeWindowEventSettlement::default());
                 }
                 let mut target = self.device_loss.native_target(&self.native_window_registry);
                 Self::draw_native(app, native, &mut target);
+                sync_after_event = true;
             }
             event => {
                 if pointer_icon_is_owed_again(&event)

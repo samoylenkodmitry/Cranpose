@@ -1,4 +1,5 @@
 use cranpose_app_shell::SurfaceMut;
+use cranpose_render_common::Renderer;
 use cranpose_render_wgpu::WgpuRenderer;
 
 pub(crate) enum SurfaceFrame {
@@ -223,6 +224,8 @@ pub(crate) fn present_initial_placeholder_frame_cleared_to(
 
 // What a platform asks of a surface of the app before a frame takes an image.
 pub(crate) trait PresentSurface {
+    // Whether the surface holds a scene root that can be drawn.
+    fn has_scene(&mut self) -> bool;
     // Whether the surface still owes the display a frame.
     fn needs_redraw(&self) -> bool;
     // Whether the surface already shows the app's scene at its buffer size
@@ -230,14 +233,33 @@ pub(crate) trait PresentSurface {
     fn shows_scene(&mut self) -> bool;
 }
 
-impl PresentSurface for SurfaceMut<'_, WgpuRenderer> {
+// Renderer check behind `PresentSurface::shows_scene`.
+pub(crate) trait ShowsScene {
+    fn shows_scene_at(&mut self, width: u32, height: u32) -> bool;
+}
+
+impl ShowsScene for WgpuRenderer {
+    fn shows_scene_at(&mut self, width: u32, height: u32) -> bool {
+        self.shows_scene(width, height)
+    }
+}
+
+impl<R> PresentSurface for SurfaceMut<'_, R>
+where
+    R: Renderer<Scene = cranpose_render_common::graph_scene::Scene> + ShowsScene,
+    R::Error: std::fmt::Debug,
+{
+    fn has_scene(&mut self) -> bool {
+        self.renderer().scene().root_layer().is_some()
+    }
+
     fn needs_redraw(&self) -> bool {
-        Self::needs_redraw(self)
+        SurfaceMut::needs_redraw(self)
     }
 
     fn shows_scene(&mut self) -> bool {
         let (width, height) = self.buffer_size();
-        self.renderer().shows_scene(width, height)
+        self.renderer().shows_scene_at(width, height)
     }
 }
 
@@ -251,15 +273,16 @@ pub(crate) enum PresentStep {
     Unasked,
 }
 
-// A frame takes an image when the surface was dirtied, or when the update
-// changed what it draws or the surface still owes a frame and the surface
-// does not show the scene yet.
+// A frame takes an image once the surface holds a scene root and owes a redraw
+// or was dirtied.
 pub(crate) fn surface_present_step(
     surface_dirty: bool,
     update_visual_changed: bool,
     surface: &mut impl PresentSurface,
 ) -> PresentStep {
-    if surface_dirty {
+    if !surface.has_scene() {
+        PresentStep::Unasked
+    } else if surface_dirty {
         PresentStep::Present
     } else if !update_visual_changed && !surface.needs_redraw() {
         PresentStep::Unasked
