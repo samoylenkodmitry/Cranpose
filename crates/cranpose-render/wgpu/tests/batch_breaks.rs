@@ -1,6 +1,7 @@
 // Each draw of a frame's passes counts the one reason it starts a draw of
-// its own, so the reasons of a frame add up to its draws. A label that lies
-// over its card and under the card's dot breaks the shapes' draws by kind.
+// its own, so the reasons of a frame add up to its draws, and counts each
+// state it sets anew. A label that lies over its card and under the card's
+// dot breaks the shapes' draws by kind.
 
 use cranpose_ui::text::{SpanStyle, TextUnit};
 use support::page::*;
@@ -50,11 +51,7 @@ fn the_reasons_the_draws_of_a_frame_start_add_up_to_its_draws() {
     let reasons = [
         breaks.first,
         breaks.kind,
-        breaks.pipeline,
-        breaks.bind_group,
-        breaks.scissor,
-        breaks.uniform,
-        breaks.buffers,
+        breaks.state,
         breaks.unchanged,
         breaks.untracked,
     ];
@@ -70,5 +67,22 @@ fn the_reasons_the_draws_of_a_frame_start_add_up_to_its_draws() {
     assert!(
         breaks.kind >= 1,
         "the labels between the cards and their dots break the shapes: {breaks:?}"
+    );
+    let states = [
+        breaks.pipeline,
+        breaks.bind_group,
+        breaks.scissor,
+        breaks.uniform,
+        breaks.buffers,
+    ];
+    assert!(
+        states
+            .iter()
+            .all(|&count| count <= stats.draw_calls - breaks.first),
+        "a state counts a draw past the first of its pass at most once: {breaks:?}"
+    );
+    assert!(
+        breaks.bind_group >= 1,
+        "the text's glyph atlas and the cards' shape tables bind apart: {breaks:?}"
     );
 }

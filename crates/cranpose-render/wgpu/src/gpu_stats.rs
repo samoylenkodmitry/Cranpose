@@ -118,9 +118,11 @@ impl WindowRects {
     }
 }
 
-/// Why each draw of a frame's render passes starts a draw of its own: the
-/// first of these reasons, in the order of the fields, that holds between it
-/// and the draw before it in its pass.
+/// Why each draw of a frame's render passes starts a draw of its own. Each
+/// draw counts in one of `first`, `kind`, `state`, `unchanged` and
+/// `untracked`, so those add up to the frame's draws; a draw past the first
+/// of its pass also counts under each state it sets anew, from `pipeline` to
+/// `buffers`, whatever its kind.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BatchBreaks {
     /// The first draw of a pass.
@@ -128,21 +130,24 @@ pub struct BatchBreaks {
     /// A draw of another kind than the draw before it: shapes, images, text,
     /// shadows, layers or stand-ins, as their z order interleaves them.
     pub kind: u32,
-    /// A draw of the same kind with another pipeline.
-    pub pipeline: u32,
-    /// A draw that binds another bind group past the uniforms: an image, a
-    /// glyph atlas or a shape store's tables.
-    pub bind_group: u32,
-    /// A draw under another scissor.
-    pub scissor: u32,
-    /// A draw under another uniform buffer or offset.
-    pub uniform: u32,
-    /// A draw from other vertex or index buffers.
-    pub buffers: u32,
+    /// A draw of the same kind as the draw before it that sets some state
+    /// anew.
+    pub state: u32,
     /// A draw under the state of the draw before it.
     pub unchanged: u32,
     /// A layer draw that binds its state itself.
     pub untracked: u32,
+    /// Draws that set another pipeline.
+    pub pipeline: u32,
+    /// Draws that bind another bind group past the uniforms: an image, a
+    /// glyph atlas or a shape store's tables.
+    pub bind_group: u32,
+    /// Draws under another scissor.
+    pub scissor: u32,
+    /// Draws under another uniform buffer or offset.
+    pub uniform: u32,
+    /// Draws from other vertex or index buffers.
+    pub buffers: u32,
 }
 
 impl BatchBreaks {
@@ -150,13 +155,14 @@ impl BatchBreaks {
         let sums = [
             (&mut self.first, other.first),
             (&mut self.kind, other.kind),
+            (&mut self.state, other.state),
+            (&mut self.unchanged, other.unchanged),
+            (&mut self.untracked, other.untracked),
             (&mut self.pipeline, other.pipeline),
             (&mut self.bind_group, other.bind_group),
             (&mut self.scissor, other.scissor),
             (&mut self.uniform, other.uniform),
             (&mut self.buffers, other.buffers),
-            (&mut self.unchanged, other.unchanged),
-            (&mut self.untracked, other.untracked),
         ];
         for (total, count) in sums {
             *total = total.saturating_add(count);

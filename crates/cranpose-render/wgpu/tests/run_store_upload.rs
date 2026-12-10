@@ -1,3 +1,4 @@
+use cranpose_render_common::graph::LayerNode;
 use cranpose_ui_graphics::{Brush, Color, Point};
 
 use crate::support;
@@ -203,4 +204,98 @@ fn stored_runs_that_take_gradients_after_solid_frames_paint_their_own() {
         "the second run paints its own gradient, not the first's: {second_blue:?}"
     );
     assert!(is_red(at(&second, 0)) && is_red(at(&second, PER_RUN)));
+}
+
+// Runs whose recordings change most of their records every frame draw from
+// the frame arena after two such frames, all of them in a shared draw, and
+// go back to their own tables once frames leave their recordings as they
+// were. Every frame draws each record as recorded, with partial frames
+// keeping what the frames before drew.
+#[test]
+fn runs_recorded_anew_every_frame_share_a_draw_until_they_settle() {
+    const RUNS: usize = 8;
+    const PER_RUN: usize = 64;
+    const TALL: u32 = 590;
+    type Renderer = fn() -> Result<support::LockedRenderer, String>;
+    let renderers: [(&str, Renderer); 2] = [
+        ("default uploads", support::headless_renderer),
+        ("copied uploads", support::headless_renderer_copying_uploads),
+    ];
+    let green = |frame: usize, run: usize| (frame * 5 + run) % PER_RUN;
+    // Every record of a run moves its color one place each frame.
+    let colors = |frame: usize, run: usize| {
+        (0..PER_RUN)
+            .map(|index| {
+                if index == green(frame, run) {
+                    Brush::solid(GREEN)
+                } else {
+                    Brush::solid(Color(
+                        0.8,
+                        0.2 + 0.001 * ((index + frame) % 7) as f32,
+                        0.2,
+                        1.0,
+                    ))
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let graph = |frames: [usize; RUNS]| {
+        support::stored_runs_graph_of::<RUNS>(
+            WIDTH,
+            TALL,
+            std::array::from_fn(|run| colors(frames[run], run)),
+        )
+    };
+    for (uploads, renderer) in renderers {
+        let mut renderer = match renderer() {
+            Ok(renderer) => renderer,
+            Err(err) => {
+                eprintln!("skipping run store upload: headless WGPU init failed: {err}");
+                return;
+            }
+        };
+        let mut present = |graph: &LayerNode, frames: [usize; RUNS], label: &str| {
+            let pixels = support::present_and_read(&mut renderer, WIDTH, TALL, graph);
+            for (run, &frame) in frames.iter().enumerate() {
+                for index in 0..PER_RUN {
+                    let pixel = pixel_at_record(&pixels, run * PER_RUN + index);
+                    let drawn = if index == green(frame, run) {
+                        is_green(pixel)
+                    } else {
+                        is_red(pixel)
+                    };
+                    assert!(
+                        drawn,
+                        "{uploads}, {label}: run {run} must draw record {index} of frame \
+                         {frame}, drew {pixel:?}"
+                    );
+                }
+            }
+            renderer
+                .last_frame_stats()
+                .expect("frame statistics")
+                .draw_calls
+        };
+        let draws: Vec<u32> = (0..5)
+            .map(|frame| present(&graph([frame; RUNS]), [frame; RUNS], "recorded anew"))
+            .collect();
+        assert!(
+            draws[4] < draws[1],
+            "{uploads}: runs recorded anew every frame share the arena's draws: {draws:?}"
+        );
+        // All runs but the last keep their recordings from here on: they
+        // draw from their own tables again, which still hold an older frame.
+        let mut settled = graph([4; RUNS]);
+        for frame in 5..10 {
+            let mut frames = [4; RUNS];
+            frames[RUNS - 1] = frame;
+            settled.children[RUNS - 1] = graph(frames).children.swap_remove(RUNS - 1);
+            present(&settled, frames, "settled");
+        }
+        present(
+            &graph([10; RUNS]),
+            [10; RUNS],
+            "changed once after settling",
+        );
+    }
 }

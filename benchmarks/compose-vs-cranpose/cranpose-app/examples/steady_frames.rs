@@ -130,8 +130,7 @@ impl PresentSurface {
                  uploads={:.2}MB writes={} draws={} passes={} shape_passes={} shape_verts={} \
                  text_passes={} glyph_atlas_hit={} glyph_atlas_miss={} runs_collected={} \
                  text_exact={} text_shifted={} layer_hit={} layer_miss={} \
-                 shadow_hit={} shadow_miss={} \
-                 breaks=first:{} kind:{} pipe:{} bg:{} scis:{} uni:{} buf:{} unch:{} untrk:{}",
+                 shadow_hit={} shadow_miss={} breaks={}",
                 s.upload_bytes as f64 / (1024.0 * 1024.0),
                 s.upload_writes,
                 s.draw_calls,
@@ -148,15 +147,7 @@ impl PresentSurface {
                 s.layer_cache_misses,
                 s.shadow_shape_cache_hits,
                 s.shadow_shape_cache_misses,
-                s.batch_breaks.first,
-                s.batch_breaks.kind,
-                s.batch_breaks.pipeline,
-                s.batch_breaks.bind_group,
-                s.batch_breaks.scissor,
-                s.batch_breaks.uniform,
-                s.batch_breaks.buffers,
-                s.batch_breaks.unchanged,
-                s.batch_breaks.untracked,
+                BreaksText(s.batch_breaks),
             );
         }
     }
@@ -192,6 +183,34 @@ impl PresentSurface {
                 .is_some_and(|stats| stats.pipelines_settled());
             settled = if complete { settled + 1 } else { 0 };
         }
+    }
+}
+
+// A frame's batch breaks as `--print-stats` prints them: `off` unless the
+// build has the diagnostic switches (`--features cranpose-core/diagnostics`)
+// and `CRANPOSE_GPU_STATS=1` turns them on.
+struct BreaksText(cranpose_render_wgpu::BatchBreaks);
+
+impl std::fmt::Display for BreaksText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if !cranpose_core::DIAGNOSTICS.gpu_stats.flag() {
+            return f.write_str("off");
+        }
+        let b = self.0;
+        write!(
+            f,
+            "first:{} kind:{} state:{} unch:{} untrk:{} pipe:{} bg:{} scis:{} uni:{} buf:{}",
+            b.first,
+            b.kind,
+            b.state,
+            b.unchanged,
+            b.untracked,
+            b.pipeline,
+            b.bind_group,
+            b.scissor,
+            b.uniform,
+            b.buffers,
+        )
     }
 }
 
