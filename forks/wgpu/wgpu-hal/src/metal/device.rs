@@ -1155,6 +1155,7 @@ impl crate::Device for super::Device {
             counters: Arc::clone(&self.counters),
             deferred_multi_draws: Vec::new(),
             deferred_multi_draw_resources: Vec::new(),
+            retained_textures: Vec::new(),
             icb: self.icb.clone(),
         })
     }

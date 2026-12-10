@@ -319,9 +319,8 @@ impl GlyphRunArena {
             let chunk = &self.chunks[index];
             if chunk.live == 0 && !chunk.open {
                 let chunk = self.chunks.swap_remove(index);
-                if self.pool.len() < MAX_FREE_CHUNKS {
-                    self.pool.recycle(chunk, &mut self.requests);
-                }
+                self.pool
+                    .recycle_bounded(chunk, MAX_FREE_CHUNKS, &mut self.requests);
             } else {
                 index += 1;
             }

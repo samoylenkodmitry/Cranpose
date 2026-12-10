@@ -33,6 +33,10 @@ impl MapRequests {
     }
 }
 
+// Triple-buffered ceiling matching `run_store::MAX_SPARE_VERSIONS` so rapid
+// launch bursts do not leave dozens of mapped GPU upload buffers pooled at rest.
+pub(crate) const MAX_POOLED_GENERATIONS: usize = 3;
+
 /// Items of mapped buffers out of use: free ones the CPU may write, and
 /// ones waiting for their maps.
 pub(crate) struct MappedPool<T> {
@@ -50,6 +54,15 @@ impl<T> Default for MappedPool<T> {
 }
 
 impl<T: MappedBuffers> MappedPool<T> {
+    // Reconciles completed or failed maps before pooling `item`. Excess burst
+    // buffers drop once their submitted GPU work completes.
+    pub(crate) fn recycle_bounded(&mut self, item: T, limit: usize, requests: &mut MapRequests) {
+        self.collect();
+        if self.len() < limit {
+            self.recycle(item, requests);
+        }
+    }
+
     /// Takes back `item`, unmapped and read by the frame about to be
     /// submitted, and asks for its buffers once `requests` is recalled.
     pub(crate) fn recycle(&mut self, item: T, requests: &mut MapRequests) {
@@ -180,7 +193,7 @@ pub(crate) fn recycle_ring(
     for generation in generations.drain(..) {
         generation.buffer.unmap();
         if ring_outlives_frame(generation.capacity, keep, super::UploadMode::Mapped) {
-            chunks.recycle(generation, requests);
+            chunks.recycle_bounded(generation, MAX_POOLED_GENERATIONS, requests);
         }
     }
 }

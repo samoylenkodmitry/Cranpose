@@ -509,3 +509,38 @@ fn command_nodes_declare_wgpu_pass_count() {
     assert_eq!(graph.node_count(), 1);
     assert_eq!(graph.declared_pass_count(), 1);
 }
+
+#[test]
+fn mapped_upload_ring_caps_retained_buffers_after_burst() {
+    let (_lock, device, _queue) = super::upload_test_device();
+    if super::UploadMode::for_device(&device) != super::UploadMode::Mapped {
+        return;
+    }
+    let baseline = device.get_internal_counters().hal.buffers.read();
+    let mut ring = super::UploadRing::new(
+        wgpu::BufferUsages::COPY_SRC,
+        "Mapped Ring Cap Test",
+        256,
+        super::RingWrites::Staged,
+        super::UploadMode::Mapped,
+    );
+    let payload = [7u8; 64];
+    for _ in 0..(super::MAX_POOLED_GENERATIONS + 5) {
+        let _ = ring.stage(&device, payload.len() as u64, &payload);
+        ring.finish_frame();
+    }
+    ring.recall();
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        })
+        .expect("idle device");
+    let retained = device.get_internal_counters().hal.buffers.read() - baseline;
+    drop(ring);
+    assert!(
+        retained <= super::MAX_POOLED_GENERATIONS as isize,
+        "retained {retained} mapped upload buffers after burst, cap is {}",
+        super::MAX_POOLED_GENERATIONS
+    );
+}

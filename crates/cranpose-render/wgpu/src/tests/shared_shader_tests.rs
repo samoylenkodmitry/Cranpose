@@ -26,24 +26,26 @@ fn counted_source() -> Cow<'static, str> {
     Cow::Borrowed(SHADER)
 }
 
-fn pipeline(device: &wgpu::Device, shader: &SharedShader, tint: f64) -> wgpu::RenderPipeline {
-    let constants = [("TINT", tint)];
-    let module = shader.module();
+fn pipeline_from_stages(
+    device: &wgpu::Device,
+    shader: &SharedShader,
+    stages: &super::Stages<'_>,
+) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("shared shader test"),
         layout: Some(shader.layout()),
         vertex: wgpu::VertexState {
-            module,
+            module: &stages.vertex,
             entry_point: Some("vs_main"),
             buffers: &[],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
-            module,
+            module: &stages.fragment,
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &constants,
+                constants: stages.constants,
                 ..wgpu::PipelineCompilationOptions::default()
             },
         }),
@@ -53,6 +55,17 @@ fn pipeline(device: &wgpu::Device, shader: &SharedShader, tint: f64) -> wgpu::Re
         multiview_mask: None,
         cache: None,
     })
+}
+
+fn pipeline(device: &wgpu::Device, shader: &SharedShader, tint: f64) -> wgpu::RenderPipeline {
+    let constants = [("TINT", tint)];
+    let module = shader.module().clone();
+    let stages = super::Stages {
+        vertex: module.clone(),
+        fragment: module,
+        constants: &constants,
+    };
+    pipeline_from_stages(device, shader, &stages)
 }
 
 #[test]
@@ -80,4 +93,42 @@ fn every_variant_and_clone_builds_from_one_parse() {
 
     assert_eq!(SOURCE_BUILDS.load(Ordering::Relaxed), 1);
     assert!(shader.module() == clone.module());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn clearing_parsed_cache_drops_cached_parse_and_reparses_next_variant() {
+    static FOLDED_BUILDS: AtomicUsize = AtomicUsize::new(0);
+    fn counted_folded_source() -> Cow<'static, str> {
+        FOLDED_BUILDS.fetch_add(1, Ordering::Relaxed);
+        Cow::Borrowed(SHADER)
+    }
+
+    let (_lock, device, _queue) = crate::frame_graph::upload_test_device();
+    let backend = device.adapter_info().backend;
+    if backend == wgpu::Backend::Noop {
+        return;
+    }
+    super::clear_parsed_cache();
+    let before = FOLDED_BUILDS.load(Ordering::Relaxed);
+    let shader = SharedShader::new(
+        &device,
+        backend,
+        "shared shader parsed clear test",
+        ShaderCode::wgsl(counted_folded_source),
+        &[],
+    );
+
+    let _first = shader.stages(("vs_main", "fs_main"), &[("TINT", 0.25)]);
+    let _second = shader.stages(("vs_main", "fs_main"), &[("TINT", 0.75)]);
+    assert_eq!(FOLDED_BUILDS.load(Ordering::Relaxed), before + 1);
+    assert!(super::has_parsed_cache());
+
+    super::clear_parsed_cache();
+    assert!(!super::has_parsed_cache());
+
+    let third = shader.stages(("vs_main", "fs_main"), &[("TINT", 1.0)]);
+    assert_eq!(FOLDED_BUILDS.load(Ordering::Relaxed), before + 2);
+    let _pipeline = pipeline_from_stages(&device, &shader, &third);
+    super::clear_parsed_cache();
 }

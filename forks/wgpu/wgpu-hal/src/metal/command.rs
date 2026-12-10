@@ -549,6 +549,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         self.state.pending_timer_queries.clear();
         self.deferred_multi_draws.clear();
         self.deferred_multi_draw_resources.clear();
+        self.retained_textures.clear();
         let had_command_buffer = self.raw_cmd_buf.is_some();
         // Clear the Option first so the underlying `metal::CommandBuffer` is
         // dropped before we update the counter.
@@ -577,6 +578,8 @@ impl crate::CommandEncoder for super::CommandEncoder {
             raw: self.raw_cmd_buf.take().unwrap(),
             queue_shared: Arc::clone(&self.queue_shared),
             _icb_resources: core::mem::take(&mut self.deferred_multi_draw_resources),
+            _retained_textures: core::mem::take(&mut self.retained_textures),
+            retained_residency_sets: super::Mutex::new(Vec::new()),
         })
     }
 
@@ -590,6 +593,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         // pass begins its own command buffer before encoding that pass's work.
         self.deferred_multi_draws.clear();
         self.deferred_multi_draw_resources.clear();
+        self.retained_textures.clear();
     }
 
     unsafe fn transition_buffers<'a, T>(&mut self, _barriers: T)
@@ -689,6 +693,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
                     dst_origin,
                 )
             };
+        }
+        if let Some(view) = reinterpreted_dst {
+            self.retained_textures.push(view);
         }
     }
 
@@ -1985,6 +1992,10 @@ impl crate::CommandEncoder for super::CommandEncoder {
             .unwrap();
         for command_buffer in command_buffers {
             command_buffer.raw.useResidencySet(&residency_set);
+            command_buffer
+                .retained_residency_sets
+                .lock()
+                .push(residency_set.clone());
         }
         for dependency in dependencies {
             residency_set.addAllocation(ProtocolObject::from_ref(&*dependency.raw));

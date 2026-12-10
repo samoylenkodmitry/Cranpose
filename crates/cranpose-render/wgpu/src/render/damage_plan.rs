@@ -695,6 +695,8 @@ impl GpuRenderer {
         self.sampled_targets.clear();
         self.shadow_surfaces.clear();
         self.transparent_sources.clear_sized();
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::shared_shader::clear_parsed_cache();
         if all {
             self.layer_cache.clear_for_memory_pressure();
         } else {
