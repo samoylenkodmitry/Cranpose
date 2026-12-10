@@ -17,7 +17,7 @@ use crate::{
     fill_budget::Deferral,
     gpu_stats::FrameStats,
     instant_triangles::{InstantBlend, InstantBuffers, InstantDraw, InstantStandIn},
-    pending_pipelines::{DeferredFills, FrameLanding, PendingKind, PendingPipeline},
+    pending_pipelines::{FrameLanding, PendingKind, PendingPipeline},
     pipeline_compiler::PipelineCompiler,
     rrect_shadow::create_rrect_shadow_pipeline,
     run_store::RunDrawCall,
@@ -195,7 +195,7 @@ impl RendererPipelines {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let deferred = self.stand_ins.take_deferred();
-            let deferred_due = deferred == DeferredFills::Due;
+            let deferred_due = deferred.is_due();
             let Some(landing) = &self.landing else {
                 return FrameLanding {
                     any_landed: deferred_due,
@@ -248,8 +248,7 @@ impl RendererPipelines {
             let landings = self.landings();
             let started = std::mem::replace(&mut self.built_at_frame_start, landings);
             FrameLanding {
-                any_landed: (started != landings && self.stand_ins.kept())
-                    || deferred == DeferredFills::Due,
+                any_landed: (started != landings && self.stand_ins.kept()) || deferred.is_due(),
                 deferred,
                 live_epoch: 1,
             }
@@ -742,7 +741,8 @@ impl RendererPipelines {
     // Notes a kept shader output left to the fill of a later frame: a
     // stand-in that frame replaces, as if a pipeline it waited for landed.
     pub(crate) fn note_deferred_fill(&self, stats: &FrameStats, deferral: Deferral) {
-        self.note_placeholder(stats, PendingPipeline::deferred_fill());
+        let target = self.stand_ins.next_deferral();
+        self.note_placeholder(stats, PendingPipeline::deferred_fill(target));
         if self.stand_ins.deferred.get() != Some(Deferral::NextFrame) {
             self.stand_ins.deferred.set(Some(deferral));
         }
