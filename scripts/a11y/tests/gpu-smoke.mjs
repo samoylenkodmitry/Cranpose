@@ -848,48 +848,48 @@ async function deferredSubmitLifecycle() {
         });
         await open("tab=performance", "webgpu");
         await waitIdle();
-        await cdp.evaluate("window.__deferred.holdPops = true; window.__deferred.offscreenPasses = 0;");
-        const popsBeforeIdleCache = await cdp.evaluate("window.__deferred.popScopes");
-        let hitA = null;
-        let hitB = null;
-        for (let i = 0; i < 8; i++) {
-            const x = 100 + i * 30;
-            const y = 300 + i * 20;
-            await cdp.send("Input.dispatchMouseEvent", {
-                type: "mouseMoved",
-                x,
-                y,
-            });
-            await pause(55);
-            const got = await cdp.evaluate(`window.__deferred.popScopes - ${popsBeforeIdleCache}`);
-            if (got > 0) {
-                hitA = { x: 100, y: 300 };
-                hitB = i === 0 ? { x: 130, y: 320 } : { x, y };
-                break;
-            }
-        }
+        const hitA = { x: 4, y: 200 };
+        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: hitA.x, y: hitA.y });
         await waitIdle();
+        await cdp.evaluate("window.__deferred.holdPops = true; window.__deferred.offscreenPasses = 0;");
+        let hitB = null;
+        for (const y of [280, 300, 318, 336, 354, 372, 396, 420]) {
+            for (const x of [90, 180, 270]) {
+                const stepBefore = await cdp.evaluate("({ pops: window.__deferred.popScopes, offscreen: window.__deferred.offscreenPasses })");
+                await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+                await waitIdle();
+                const matched = await cdp.evaluate(
+                    `window.__deferred.popScopes > ${stepBefore.pops} && window.__deferred.offscreenPasses > ${stepBefore.offscreen}`
+                );
+                if (matched) {
+                    hitB = { x, y };
+                    break;
+                }
+            }
+            if (hitB) break;
+        }
         let idleReuse = { offscreenPasses: -1 };
-        if (!hitA || !hitB) {
-            errors.push("initial mobile performance hover triggered no deferred pop");
+        if (!hitB) {
+            errors.push("initial mobile performance hover triggered no deferred offscreen pop");
             await cdp.evaluate("window.__releaseDeferredPops();");
             await pause(300);
         } else {
             await cdp.evaluate("window.__deferred.offscreenPasses = 0;");
             const beforeStillHeld = await cdp.evaluate("({ pops: window.__deferred.popScopes, submits: window.__deferred.submits })");
             await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: hitA.x, y: hitA.y });
-            await pause(100);
+            await waitIdle();
             await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: hitB.x, y: hitB.y });
             await waitIdle();
             const stillHeld = await cdp.evaluate(`({
                 submitsDelta: window.__deferred.submits - ${beforeStillHeld.submits},
                 popsDelta: window.__deferred.popScopes - ${beforeStillHeld.pops},
                 offscreenPasses: window.__deferred.offscreenPasses,
+                held: window.__deferred.heldReleases.length,
                 submitsBeforeRelease: window.__deferred.submits,
             })`);
             if (stillHeld.popsDelta === 0 || stillHeld.offscreenPasses === 0) {
                 errors.push(
-                    `held hover did not re-stage uncommitted cache entries before release (pops=${stillHeld.popsDelta}, offscreen=${stillHeld.offscreenPasses}, hit=${hitB.x},${hitB.y})`
+                    `held hover did not re-stage uncommitted cache entries before release (pops=${stillHeld.popsDelta}, offscreen=${stillHeld.offscreenPasses}, held=${stillHeld.held}, hit=${hitB.x},${hitB.y})`
                 );
             }
             await cdp.evaluate("window.__releaseDeferredPops();");
@@ -903,7 +903,7 @@ async function deferredSubmitLifecycle() {
             await cdp.evaluate("window.__deferred.offscreenPasses = 0;");
             const beforeReuse = await cdp.evaluate("({ pops: window.__deferred.popScopes, submits: window.__deferred.submits })");
             await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: hitA.x, y: hitA.y });
-            await pause(100);
+            await waitIdle();
             await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: hitB.x, y: hitB.y });
             await waitIdle();
             idleReuse = await cdp.evaluate(`({
