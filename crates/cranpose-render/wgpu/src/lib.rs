@@ -127,8 +127,6 @@ use pipeline_compiler::PipelineCompilation;
 use present_handle::PresentHandle;
 #[cfg(not(target_arch = "wasm32"))]
 use present_runtime::PresentRuntimeInit;
-#[cfg(not(target_arch = "wasm32"))]
-pub use {present_observer::PresentObserver, present_thread::PresentThread};
 use render::{FrameOutput, FrameSubmit, GpuRenderer};
 pub use render::{
     after_first_present, frame_clear_color, frames_presented, pipelines_created,
@@ -145,6 +143,8 @@ pub use {
     pipeline_compiler::{WorkerSpawnFailureGuard, background_compiles_in_flight},
     test_target::TestImages,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use {present_observer::PresentObserver, present_thread::PresentThread};
 
 /// Why a [`WgpuRenderer`] call failed.
 #[derive(Debug)]
