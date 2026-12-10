@@ -1,3 +1,5 @@
+use cranpose_ui_graphics::whole;
+
 use super::{TargetRect, ViewportUniformParams};
 use crate::scene::Placement;
 
@@ -138,7 +140,7 @@ fn first_past(edge: f32, on: bool, (from, extent): (u32, u32), offset: f32) -> u
             centre(pixel) <= edge
         }
     };
-    let guess = (edge - offset - 0.5).ceil().clamp(0.0, extent as f32) as u32;
+    let guess = whole::ceil(edge - offset - 0.5).clamp(0.0, extent as f32) as u32;
     let mut pixel = guess.max(from);
     while pixel > from && past(pixel - 1) {
         pixel -= 1;

@@ -3,6 +3,7 @@
 use cranpose_ui_graphics::{
     Rect,
     space::{Light, Mat4, Material, Mesh, MeshSurface, Shaded, TextureEdges, Vec3, Volume},
+    whole,
 };
 
 use super::{
@@ -161,8 +162,8 @@ pub(crate) fn surface_uniforms(
         shadow: [
             1.0 / SHADOW_MAP_SIZE as f32,
             SHADOW_DEPTH_BIAS,
-            (scene.rect.x * page.scale - page.offset[0]).floor(),
-            (scene.rect.y * page.scale - page.offset[1]).floor(),
+            whole::floor(scene.rect.x * page.scale - page.offset[0]),
+            whole::floor(scene.rect.y * page.scale - page.offset[1]),
         ],
         shadow_soft: {
             let penumbra = penumbra_scale(scene, surface.light_projection);
@@ -191,8 +192,8 @@ impl SceneSurfaceUniforms {
         let mut next = *self;
         next.clip_from_model = transform.then(&clip_from_scene).transpose().rows();
         next.clip_from_scene = clip_from_scene.transpose().rows();
-        next.shadow[2] = (scene.rect.x * page.scale - page.offset[0]).floor();
-        next.shadow[3] = (scene.rect.y * page.scale - page.offset[1]).floor();
+        next.shadow[2] = whole::floor(scene.rect.x * page.scale - page.offset[0]);
+        next.shadow[3] = whole::floor(scene.rect.y * page.scale - page.offset[1]);
         next.shadow_soft[2] = shift[0];
         next.shadow_soft[3] = shift[1];
         next.glass[2] = page.size.0 as f32;
@@ -209,7 +210,7 @@ pub(crate) fn soft_mask_shift(scene: &SceneDraw, page: ScenePage) -> [f32; 2] {
             clippy::cast_possible_truncation,
             reason = "floored device pixel coordinates fit comfortably in i64"
         )]
-        let origin = (coord * page.scale - offset).floor() as i64;
+        let origin = whole::floor(coord * page.scale - offset) as i64;
         if origin.rem_euclid(2) != 0 { -1.0 } else { 0.0 }
     };
     [
@@ -331,14 +332,12 @@ pub(crate) fn scene_scissor(
     for cut in [scene.clip, clip].into_iter().flatten() {
         rect = rect.intersect(cut)?;
     }
-    let left = (rect.x * page.scale - page.offset[0]).floor().max(0.0);
-    let top = (rect.y * page.scale - page.offset[1]).floor().max(0.0);
-    let right = ((rect.x + rect.width) * page.scale - page.offset[0])
-        .ceil()
-        .min(page.size.0 as f32);
-    let bottom = ((rect.y + rect.height) * page.scale - page.offset[1])
-        .ceil()
-        .min(page.size.1 as f32);
+    let left = whole::floor(rect.x * page.scale - page.offset[0]).max(0.0);
+    let top = whole::floor(rect.y * page.scale - page.offset[1]).max(0.0);
+    let right =
+        whole::ceil((rect.x + rect.width) * page.scale - page.offset[0]).min(page.size.0 as f32);
+    let bottom =
+        whole::ceil((rect.y + rect.height) * page.scale - page.offset[1]).min(page.size.1 as f32);
     (right > left && bottom > top).then_some((
         left as u32,
         top as u32,

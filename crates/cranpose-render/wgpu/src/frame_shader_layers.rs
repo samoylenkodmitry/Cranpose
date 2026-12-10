@@ -7,7 +7,9 @@ use cranpose_render_common::{
     graph::{CachePolicy, ProjectiveTransform},
     raster_cache::{LayerRasterCacheKey, RasterScale},
 };
-use cranpose_ui_graphics::{BlendMode, Point, Rect, RenderEffect, RenderHash, RuntimeShader};
+use cranpose_ui_graphics::{
+    BlendMode, Point, Rect, RenderEffect, RenderHash, RuntimeShader, whole,
+};
 
 use super::{
     ChildFrame, ChildLayer, CompositeSlot, CompositeSource, DeviceRect, FrameExecutor,
@@ -375,8 +377,8 @@ pub(super) fn shader_only_place(
     }
     let placement = match frame.translation {
         Some(translation) => ShaderPlacement::Grid(DeviceRect {
-            x: (surface_rect.x + translation.x * scale).round(),
-            y: (surface_rect.y + translation.y * scale).round(),
+            x: whole::round(surface_rect.x + translation.x * scale),
+            y: whole::round(surface_rect.y + translation.y * scale),
             width: surface_rect.width,
             height: surface_rect.height,
         }),

@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use cranpose_core::collections::map::HashMap;
-use cranpose_ui_graphics::Color;
+use cranpose_ui_graphics::{Color, whole};
 
 use super::GpuRenderer;
 use crate::{
@@ -103,7 +103,7 @@ fn channel_u8(value: f32) -> u8 {
         clippy::cast_sign_loss,
         reason = "clamped to 0.0..=255.0 before rounding"
     )]
-    let byte = (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let byte = whole::round(value.clamp(0.0, 1.0) * 255.0) as u8;
     byte
 }
 

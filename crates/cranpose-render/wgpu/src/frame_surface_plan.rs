@@ -2,7 +2,7 @@
 // pixel budget.
 
 use cranpose_render_common::raster_cache::{LayerRasterCacheKey, RasterScale};
-use cranpose_ui_graphics::{Point, Rect, RenderEffect};
+use cranpose_ui_graphics::{Point, Rect, RenderEffect, whole};
 
 use super::{
     ChildLayer, CompositeSource, DeviceRect, MAX_SURFACE_PIXELS, SurfaceRender, expand_rect,
@@ -50,7 +50,7 @@ impl SurfacePlan {
         let grid_offset = grid.map(|grid| {
             let offset = Point::new(grid.x * scale, grid.y * scale);
             if translated {
-                Point::new(offset.x.round(), offset.y.round())
+                Point::new(whole::round(offset.x), whole::round(offset.y))
             } else {
                 offset
             }
@@ -59,7 +59,8 @@ impl SurfacePlan {
             Some(offset) => {
                 let whole = child_rect.translated(offset).snap_out();
                 let dest = if content_backdrop && child.effect.is_none() {
-                    let reach = (backdrop_reach(layer.content(child)) * surface_scale).ceil() + 1.0;
+                    let reach =
+                        whole::ceil(backdrop_reach(layer.content(child)) * surface_scale) + 1.0;
                     rendered_surface(whole, shown, reach)
                 } else {
                     whole
@@ -67,7 +68,10 @@ impl SurfacePlan {
                 (
                     dest.translated(Point::new(-offset.x, -offset.y)),
                     Some(dest),
-                    Point::new(offset.x - offset.x.floor(), offset.y - offset.y.floor()),
+                    Point::new(
+                        offset.x - whole::floor(offset.x),
+                        offset.y - whole::floor(offset.y),
+                    ),
                 )
             }
             None => (child_rect, None, Point::default()),
@@ -172,8 +176,8 @@ pub(super) fn child_surface_rect(
 }
 
 pub(super) fn surface_pixels(rect: Rect, scale: f32) -> u64 {
-    let width = (rect.width * scale).ceil().max(0.0) as u64;
-    let height = (rect.height * scale).ceil().max(0.0) as u64;
+    let width = whole::ceil(rect.width * scale).max(0.0) as u64;
+    let height = whole::ceil(rect.height * scale).max(0.0) as u64;
     width * height
 }
 

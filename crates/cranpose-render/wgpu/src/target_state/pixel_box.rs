@@ -2,7 +2,7 @@
 // record areas to whole target pixels.
 
 use cranpose_render_common::scene_store::BLUR_PIXEL_SLACK;
-use cranpose_ui_graphics::Rect;
+use cranpose_ui_graphics::{Rect, whole};
 
 use super::TargetSetting;
 use crate::frame::DeviceRect;
@@ -54,10 +54,10 @@ impl PixelBox {
             width,
             height,
         } = grid;
-        let x0 = pixel((rect.x * scale - margin).floor(), width);
-        let y0 = pixel((rect.y * scale - margin).floor(), height);
-        let x1 = pixel(((rect.x + rect.width) * scale + margin).ceil(), width);
-        let y1 = pixel(((rect.y + rect.height) * scale + margin).ceil(), height);
+        let x0 = pixel(whole::floor(rect.x * scale - margin), width);
+        let y0 = pixel(whole::floor(rect.y * scale - margin), height);
+        let x1 = pixel(whole::ceil((rect.x + rect.width) * scale + margin), width);
+        let y1 = pixel(whole::ceil((rect.y + rect.height) * scale + margin), height);
         (x0 < x1 && y0 < y1).then_some(Self { x0, y0, x1, y1 })
     }
 

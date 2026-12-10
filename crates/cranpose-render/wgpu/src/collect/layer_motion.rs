@@ -3,6 +3,7 @@
 
 use cranpose_core::{NodeId, RecordRef, collections::map::HashMap};
 use cranpose_render_common::scene_store::{LayerRef, SceneStore};
+use cranpose_ui_graphics::whole;
 
 pub(super) const ANIMATED_RASTER_STEPS_PER_OCTAVE: f32 = 8.0;
 
@@ -70,7 +71,7 @@ fn held_raster_scale(held: f32, scale: f32) -> f32 {
 }
 
 pub(crate) fn animated_raster_scale(scale: f32) -> f32 {
-    let step =
-        (scale.log2() * ANIMATED_RASTER_STEPS_PER_OCTAVE).ceil() / ANIMATED_RASTER_STEPS_PER_OCTAVE;
+    let step = whole::ceil(scale.log2() * ANIMATED_RASTER_STEPS_PER_OCTAVE)
+        / ANIMATED_RASTER_STEPS_PER_OCTAVE;
     step.exp2().max(scale)
 }

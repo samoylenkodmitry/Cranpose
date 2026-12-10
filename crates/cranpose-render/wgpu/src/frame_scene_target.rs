@@ -23,6 +23,7 @@ use std::rc::Rc;
 use cranpose_ui_graphics::{
     BlendMode, Rect,
     space::{Material, Multisample},
+    whole,
 };
 
 use super::{
@@ -202,8 +203,8 @@ impl LayerPass<'_> {
             && self.page.window.is_none()
             && is_transparent_clear(self.load_op)
             && scene_scissor(scene, None, page) == Some((0, 0, size.0, size.1))
-            && (scene.rect.x * self.scale - self.page.offset[0]).floor() == 0.0
-            && (scene.rect.y * self.scale - self.page.offset[1]).floor() == 0.0
+            && whole::floor(scene.rect.x * self.scale - self.page.offset[0]) == 0.0
+            && whole::floor(scene.rect.y * self.scale - self.page.offset[1]) == 0.0
             && self.deferred.iter().all(|op| draw_op_z(op) >= z)
             && self
                 .pending
@@ -463,8 +464,8 @@ fn sampled_axis_layout(
         reason = "scene lengths are positive finite pixel extents clamped by max_dim"
     )]
     let (anchor, span) = (
-        scene_start.floor() as i64,
-        (scene_len.ceil().max(1.0) as u32 + 1).next_multiple_of(2),
+        whole::floor(scene_start) as i64,
+        (whole::ceil(scene_len).max(1.0) as u32 + 1).next_multiple_of(2),
     );
     let max_even = (max_dim & !1).max(2);
     if span <= page_len.saturating_add(2)

@@ -15,7 +15,7 @@
 
 use cranpose_ui_graphics::{
     BlendMode, FRAGMENT_KIND_FILL, OCCLUDER_MIN_AREA, ShapeRecordBody, ShapeRecordCurve,
-    band_class_segments, interior_occludes, record_fragment_kind, strip_vertices,
+    band_class_segments, interior_occludes, record_fragment_kind, strip_vertices, whole,
 };
 
 use super::{DrawnSegment, PlacementData, RunDrawCall};
@@ -410,7 +410,12 @@ fn opaque_interior(
         interior = interior.intersection(clip);
     }
     let [left, top, right, bottom] = interior.0;
-    let snapped = DeviceRect([left.ceil(), top.ceil(), right.floor(), bottom.floor()]);
+    let snapped = DeviceRect([
+        whole::ceil(left),
+        whole::ceil(top),
+        whole::floor(right),
+        whole::floor(bottom),
+    ]);
     let [left, top, right, bottom] = snapped.0;
     (right > left && bottom > top).then_some(snapped)
 }
