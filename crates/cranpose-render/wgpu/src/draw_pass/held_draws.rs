@@ -37,18 +37,61 @@ pub(super) fn held_cells(rect: TargetRect) -> (std::ops::Range<usize>, u64) {
     (first_row..last_row + 1, mask)
 }
 
+// Cells to a band: one for each bit of a band's mask of columns.
+const BAND_CELLS: usize = u64::BITS as usize;
+
+// The columns set in `mask`, lowest first.
+fn columns(mut mask: u64) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        (mask != 0).then(|| {
+            let column = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            column
+        })
+    })
+}
+
+// Held draws at most this many cells wide are chained in each cell they
+// touch; wider ones, such as a text line across the window, sit once in each
+// band's list of wide draws.
+const CHAINED_COLUMNS: u32 = 8;
+
+// One band of cell rows of a lane.
+struct Band {
+    // The cell columns the band's narrow held draws touch, and per column
+    // the last entry of a narrow held draw touching that cell.
+    narrow: u64,
+    heads: [Option<u32>; BAND_CELLS],
+    // The cell columns its wide held draws touch, and their pixels.
+    wide: u64,
+    wide_draws: Vec<TargetRect>,
+}
+
+impl Default for Band {
+    fn default() -> Self {
+        Self {
+            narrow: 0,
+            heads: [None; BAND_CELLS],
+            wide: 0,
+            wide_draws: Vec::new(),
+        }
+    }
+}
+
 // The target pixels one lane of held draws touches.
 #[derive(Default)]
 struct LaneCells {
     union: Option<TargetRect>,
-    // Per band of cell rows, the cell columns a held draw touches. A shape
-    // touching none of them overlaps no held draw.
-    cells: Vec<u64>,
-    // Per band of cell rows, the target pixels of each held draw touching
-    // it: a shape that touches a held cell is checked only against the
-    // draws of its own bands. A list's tickers held a few hundred glyph
-    // draws, which every background after them was checked against.
-    rows: Vec<Vec<TargetRect>>,
+    // The bands of cell rows, of which the first `used` hold draws. A shape
+    // is checked only against the narrow draws of the cells it touches and
+    // the wide draws of its bands. A list's tickers held a few hundred glyph
+    // draws, and a card grid's held glyphs filled whole bands, which every
+    // background after them was checked against.
+    bands: Vec<Band>,
+    used: usize,
+    // A narrow held draw's pixels once for each cell it touches, with the
+    // entry of the draw before it in that cell.
+    entries: Vec<(TargetRect, Option<u32>)>,
 }
 
 impl LaneCells {
@@ -58,18 +101,23 @@ impl LaneCells {
                 .map_or(rect, |union| target_rect_union(union, rect)),
         );
         let (rows, mask) = held_cells(rect);
-        if self.cells.len() < rows.end {
-            self.cells.resize(rows.end, 0);
+        if self.bands.len() < rows.end {
+            self.bands.resize_with(rows.end, Band::default);
         }
-        if self.rows.len() < rows.end {
-            self.rows.resize_with(rows.end, Vec::new);
-        }
-        for (cells, held) in self.cells[rows.clone()]
-            .iter_mut()
-            .zip(&mut self.rows[rows])
-        {
-            *cells |= mask;
-            held.push(rect);
+        self.used = self.used.max(rows.end);
+        let narrow = mask.count_ones() <= CHAINED_COLUMNS;
+        for band in &mut self.bands[rows] {
+            if !narrow {
+                band.wide |= mask;
+                band.wide_draws.push(rect);
+                continue;
+            }
+            band.narrow |= mask;
+            for column in columns(mask) {
+                let entry = u32::try_from(self.entries.len()).expect("held cell entries fit u32");
+                self.entries.push((rect, band.heads[column]));
+                band.heads[column] = Some(entry);
+            }
         }
     }
 
@@ -78,7 +126,7 @@ impl LaneCells {
     }
 
     // Whether a draw touching `rect` would cover a held draw: one that
-    // overlaps it shares a band of cell rows with it.
+    // shares a pixel with it shares that pixel's cell.
     fn overlaps(&self, rect: TargetRect) -> bool {
         if !self
             .union
@@ -87,21 +135,39 @@ impl LaneCells {
             return false;
         }
         let (rows, mask) = held_cells(rect);
-        let end = rows.end.min(self.cells.len());
+        let end = rows.end.min(self.used);
         let start = rows.start.min(end);
-        self.cells[start..end]
-            .iter()
-            .zip(&self.rows[start..end])
-            .any(|(cells, held)| {
-                cells & mask != 0 && held.iter().any(|held| target_rects_overlap(*held, rect))
-            })
+        self.bands[start..end].iter().any(|band| {
+            (band.wide & mask != 0
+                && band
+                    .wide_draws
+                    .iter()
+                    .any(|held| target_rects_overlap(*held, rect)))
+                || columns(band.narrow & mask).any(|column| {
+                    let mut entry = band.heads[column];
+                    while let Some(at) = entry {
+                        let (held, before) = self.entries[at as usize];
+                        if target_rects_overlap(held, rect) {
+                            return true;
+                        }
+                        entry = before;
+                    }
+                    false
+                })
+        })
     }
 
     fn clear(&mut self) {
-        for held in &mut self.rows[..self.cells.len()] {
-            held.clear();
+        for band in &mut self.bands[..self.used] {
+            for column in columns(band.narrow) {
+                band.heads[column] = None;
+            }
+            band.narrow = 0;
+            band.wide = 0;
+            band.wide_draws.clear();
         }
-        self.cells.clear();
+        self.used = 0;
+        self.entries.clear();
         self.union = None;
     }
 }
