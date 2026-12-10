@@ -18,6 +18,98 @@ use crate::{
 const RECORDED_LAUNCHES: u8 = 4;
 const MAX_RECORDS: usize = 256;
 const PERSIST_QUIET: Duration = Duration::from_millis(500);
+// Bounded checkpoint interval while background pipeline warm-up is running so
+// compiles longer than `PERSIST_QUIET` do not dump the full cache after each job.
+const PERSIST_WARMUP_CHECKPOINT: Duration = Duration::from_secs(4);
+// Tracks same-process writes per cache path so independent devices reload and
+// merge recorded pipeline entries only when another watcher wrote the file.
+static PATH_GENERATIONS: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
+
+fn current_path_generation(path: &Path) -> u64 {
+    let entries = PATH_GENERATIONS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    entries
+        .iter()
+        .find_map(|(stored, generation)| (stored == path).then_some(*generation))
+        .unwrap_or(0)
+}
+
+fn bump_path_generation(path: &Path) -> u64 {
+    let mut entries = PATH_GENERATIONS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, generation)) = entries.iter_mut().find(|(stored, _)| stored == path) {
+        *generation += 1;
+        return *generation;
+    }
+    entries.push((path.to_path_buf(), 1));
+    1
+}
+
+fn merge_recorded_entries<T: Clone + PartialEq>(
+    base: &[Recorded<T>],
+    mut on_disk: Vec<Recorded<T>>,
+) -> Vec<Recorded<T>> {
+    for entry in base {
+        if let Some(existing) = on_disk.iter_mut().find(|seen| seen.entry == entry.entry) {
+            existing.age = existing.age.min(entry.age);
+            existing.first_screen |= entry.first_screen;
+        } else if on_disk.len() < MAX_RECORDS {
+            on_disk.push(entry.clone());
+        }
+    }
+    on_disk.truncate(MAX_RECORDS);
+    on_disk
+}
+
+fn merge_records(base: &PipelineRecords, on_disk: PipelineRecords) -> PipelineRecords {
+    let shaders = if base.from_other_build {
+        on_disk.shaders
+    } else {
+        merge_recorded_entries(&base.shaders, on_disk.shaders)
+    };
+    PipelineRecords {
+        shapes: merge_recorded_entries(&base.shapes, on_disk.shapes),
+        shaders,
+        fixed: merge_recorded_entries(&base.fixed, on_disk.fixed),
+        from_other_build: false,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CompileActivity {
+    Idle,
+    Active,
+}
+
+impl CompileActivity {
+    fn current() -> Self {
+        if crate::pipeline_compiler::has_background_compiles_in_flight() {
+            Self::Active
+        } else {
+            Self::Idle
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct WaitWindows {
+    quiet: Duration,
+    checkpoint: Duration,
+}
+
+impl WaitWindows {
+    fn for_activity(self, activity: CompileActivity, dirty_since: Instant) -> (Duration, Duration) {
+        match activity {
+            CompileActivity::Idle => (self.quiet, self.quiet),
+            CompileActivity::Active => (
+                self.checkpoint,
+                self.checkpoint.saturating_sub(dirty_since.elapsed()),
+            ),
+        }
+    }
+}
 // The persistence thread only serializes and writes cache files, so a 256 KiB
 // stack replaces the OS 2 MiB default when it spawns on the first cache write.
 const PERSIST_STACK_BYTES: usize = 256 * 1024;
@@ -49,14 +141,20 @@ fn file_matches(path: &Path, bytes: &[u8]) -> bool {
     true
 }
 
-fn write_file(
-    cache: Option<&wgpu::PipelineCache>,
-    path: &Path,
-    previous: &PipelineRecords,
-    recorder: &PipelineRecorder,
-) {
+fn write_file(job: &mut WatcherJob) {
     let started = Instant::now();
     let _guard = PERSIST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let disk_generation = current_path_generation(&job.path);
+    if disk_generation != job.path_generation {
+        if let Some(disk_records) = crate::pipeline_disk_cache::read_records(&job.path) {
+            job.previous = Arc::new(merge_records(&job.previous, disk_records));
+        }
+        job.path_generation = disk_generation;
+    }
+    let cache = job.cache.as_ref();
+    let path = &job.path;
+    let previous = &job.previous;
+    let recorder = &job.recorder;
     let blob = cache
         .and_then(|cache| {
             crate::pipeline_disk_cache::note_whole_read();
@@ -118,12 +216,15 @@ fn write_file(
         return;
     }
     match write_atomic(path, &bytes) {
-        Ok(()) => log::info!(
-            "[pipeline-cache] persisted {} B and {} recorded pipelines in {:.1} ms",
-            blob.len(),
-            key_count,
-            crate::render::instant_ms(started, Instant::now()),
-        ),
+        Ok(()) => {
+            job.path_generation = bump_path_generation(path);
+            log::info!(
+                "[pipeline-cache] persisted {} B and {} recorded pipelines in {:.1} ms",
+                blob.len(),
+                key_count,
+                crate::render::instant_ms(started, Instant::now()),
+            );
+        }
         Err(error) => log::warn!("[pipeline-cache] write {path:?}: {error}"),
     }
 }
@@ -224,6 +325,11 @@ pub(crate) fn note_change() {
     CHANGES.note_change();
 }
 
+pub(crate) fn note_compile_state_changed() {
+    let _held = CHANGES.lock();
+    CHANGES.changed.notify_all();
+}
+
 pub(crate) fn activate_dormant_with_scratch(scratch: &mut Vec<Weak<DormantWatcher>>) {
     CHANGES.activate_dormant_with_scratch(scratch);
 }
@@ -267,6 +373,7 @@ struct PersistSignal {
     changed: Condvar,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum Wake {
     Quiet(u64),
     Stopped(u64),
@@ -396,19 +503,27 @@ impl PersistSignal {
         self.changed.notify_all();
     }
 
-    fn wait_for_quiet(&self, written: u64, quiet: Duration, stopped: &AtomicBool) -> Wake {
+    fn wait_for_quiet(&self, written: u64, windows: WaitWindows, stopped: &AtomicBool) -> Wake {
         let mut state = self
             .changed
             .wait_while(self.lock(), |state| {
                 state.revision == written && !stopped.load(Ordering::Acquire)
             })
             .unwrap_or_else(PoisonError::into_inner);
+        let dirty_since = Instant::now();
         loop {
             if stopped.load(Ordering::Acquire) {
                 return Wake::Stopped(state.revision);
             }
             let seen = state.revision;
-            let (next, timed_out) = self.wait_quiet_window(state, seen, quiet, stopped);
+            let activity = CompileActivity::current();
+            let (reported_wait, real_wait) = windows.for_activity(activity, dirty_since);
+            let (next, timed_out) = self.wait_quiet_window(
+                state,
+                (seen, activity),
+                (reported_wait, real_wait),
+                stopped,
+            );
             state = next;
             if timed_out {
                 return Wake::Quiet(state.revision);
@@ -419,44 +534,55 @@ impl PersistSignal {
     fn wait_quiet_window<'a>(
         &'a self,
         state: MutexGuard<'a, SignalState>,
-        seen: u64,
-        quiet: Duration,
+        (seen, activity): (u64, CompileActivity),
+        (reported_wait, real_wait): (Duration, Duration),
         stopped: &AtomicBool,
     ) -> (MutexGuard<'a, SignalState>, bool) {
         #[cfg(feature = "test-support")]
         if let Some(clock) = quiet_clock::active() {
-            clock.begin_wait(seen, quiet);
+            clock.begin_wait(seen, reported_wait);
             let next = self
                 .changed
                 .wait_while(state, |state| {
                     state.revision == seen
                         && !stopped.load(Ordering::Acquire)
+                        && CompileActivity::current() == activity
                         && !clock.is_expired_or_released(seen)
                 })
                 .unwrap_or_else(PoisonError::into_inner);
             clock.end_wait();
-            if stopped.load(Ordering::Acquire) || next.revision != seen {
+            if stopped.load(Ordering::Acquire)
+                || next.revision != seen
+                || CompileActivity::current() != activity
+            {
                 return (next, false);
             }
             if clock.is_expired(seen) {
                 return (next, true);
             }
-            return self.wait_real_quiet_window(next, seen, quiet, stopped);
+            return self.wait_real_quiet_window(next, (seen, activity), real_wait, stopped);
         }
-        self.wait_real_quiet_window(state, seen, quiet, stopped)
+        #[cfg(not(feature = "test-support"))]
+        let _ = reported_wait;
+        self.wait_real_quiet_window(state, (seen, activity), real_wait, stopped)
     }
 
     fn wait_real_quiet_window<'a>(
         &'a self,
         state: MutexGuard<'a, SignalState>,
-        seen: u64,
-        quiet: Duration,
+        (seen, activity): (u64, CompileActivity),
+        wait: Duration,
         stopped: &AtomicBool,
     ) -> (MutexGuard<'a, SignalState>, bool) {
+        if wait.is_zero() {
+            return (state, true);
+        }
         let (next, waited) = self
             .changed
-            .wait_timeout_while(state, quiet, |state| {
-                state.revision == seen && !stopped.load(Ordering::Acquire)
+            .wait_timeout_while(state, wait, |state| {
+                state.revision == seen
+                    && !stopped.load(Ordering::Acquire)
+                    && CompileActivity::current() == activity
             })
             .unwrap_or_else(PoisonError::into_inner);
         (next, waited.timed_out())
@@ -471,6 +597,8 @@ struct WatcherJob {
     written: u64,
     // The recorder's revision the file was last written or found at.
     records_written: Option<u64>,
+    // Same-process write generation of `path` when last loaded or persisted.
+    path_generation: u64,
     stopped: Arc<AtomicBool>,
 }
 
@@ -487,12 +615,7 @@ impl WatcherJob {
         if !unsaved && self.records_written == Some(records) {
             return;
         }
-        write_file(
-            self.cache.as_ref(),
-            &self.path,
-            &self.previous,
-            &self.recorder,
-        );
+        write_file(self);
         self.records_written = Some(records);
     }
 }
@@ -566,8 +689,12 @@ impl DormantWatcher {
 }
 
 fn run_watcher(mut job: WatcherJob) {
+    let windows = WaitWindows {
+        quiet: PERSIST_QUIET,
+        checkpoint: PERSIST_WARMUP_CHECKPOINT,
+    };
     loop {
-        match CHANGES.wait_for_quiet(job.written, PERSIST_QUIET, &job.stopped) {
+        match CHANGES.wait_for_quiet(job.written, windows, &job.stopped) {
             Wake::Quiet(revision) => {
                 job.persist();
                 job.written = revision;
@@ -633,6 +760,7 @@ pub(crate) fn spawn_persist_watcher(
     recorder: PipelineRecorder,
 ) -> Option<PersistWatcher> {
     let path = file_path()?;
+    let path_generation = current_path_generation(&path);
     let dormant = CHANGES.register_dormant(WatcherJob {
         cache,
         path,
@@ -640,6 +768,7 @@ pub(crate) fn spawn_persist_watcher(
         recorder,
         written: 0,
         records_written: None,
+        path_generation,
         stopped: Arc::new(AtomicBool::new(false)),
     });
     Some(PersistWatcher { dormant })
@@ -841,3 +970,7 @@ mod quiet_clock {
 
 #[cfg(feature = "test-support")]
 pub use quiet_clock::QuietClock;
+
+#[cfg(test)]
+#[path = "tests/pipeline_persist_tests.rs"]
+mod tests;

@@ -315,6 +315,13 @@ impl ExactSizeIterator for FirstScreenKeys<'_> {
     }
 }
 
+pub(crate) fn read_records(path: &Path) -> Option<PipelineRecords> {
+    let bytes = std::fs::read(path).ok()?;
+    current_contents(&bytes)
+        .filter(|contents| contents.this_build)
+        .map(Contents::into_records)
+}
+
 fn current_contents(file: &[u8]) -> Option<Contents<'_>> {
     let (build, rest) = file.split_first_chunk::<8>()?;
     let rest = rest.strip_prefix(crate::render::ShapePipelineKey::DISK_LAYOUT.as_slice())?;
