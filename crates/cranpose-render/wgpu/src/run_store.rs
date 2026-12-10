@@ -26,8 +26,8 @@ pub(crate) const STOP_CHUNK: usize = 256;
 pub(crate) const PLACEMENT_CHUNK: usize = 64; // 10 KB of a WebGL 2 block's sure 16 KB
 
 /// Runs with at least this many records keep retained GPU buffers keyed by
-/// their command; smaller runs are copied into the frame arena, where
-/// consecutive runs share a draw.
+/// their command; smaller runs and runs recorded anew frame after frame are
+/// copied into the frame arena, where consecutive runs share a draw.
 pub(crate) const STORE_RUN_MIN_RECORDS: u32 = 64;
 const STORE_IDLE_FRAMES: u64 = 120;
 const STORES_RUNS: bool = cfg!(not(target_arch = "wasm32"));
@@ -44,6 +44,7 @@ mod occlusion_cut;
 mod paint;
 mod placement_data;
 pub(crate) mod retained;
+mod seen;
 mod strip_index_buffer;
 mod table_update;
 pub(crate) use empty_tables::EmptyRunTables;
@@ -53,6 +54,7 @@ mod uniform_placement_chunks;
 use arena_staging::{ArenaStaging, FillTracking};
 use arena_tables::ArenaTables;
 use draw_call::DrawnSegment;
+use seen::Seen;
 use strip_index_buffer::StripIndexBuffer;
 use table_update::TableUpdate;
 #[cfg(test)]
@@ -458,6 +460,7 @@ pub(crate) struct StoredRun {
     update: u64,
     last_changed_frame: u64,
     recorder: Arc<cranpose_ui_graphics::ShapeRecorder>,
+    seen: Seen,
     paint: PaintKey,
     fill: Option<ShapeFill>,
     fill_scale_bits: u32,
@@ -934,8 +937,24 @@ impl RunStore {
     pub(crate) fn is_stored(&self, run: &RunDraw) -> bool {
         STORES_RUNS
             && self.mode.storage
-            && run.command.is_some()
             && run.record_count() >= STORE_RUN_MIN_RECORDS
+            && run.command.is_some_and(|command| {
+                self.stored
+                    .get(&command)
+                    .is_none_or(|stored| !stored.seen.volatile(self.frame))
+            })
+    }
+
+    // Notes the recording of `run`, which draws from the arena, for the run
+    // stored under its command: the run goes back to its tables once a frame
+    // leaves its recording as it was.
+    fn note_arena_run(&mut self, run: &RunDraw) {
+        if let Some(command) = run.command
+            && let Some(stored) = self.stored.get_mut(&command)
+        {
+            stored.seen.note_arena(run, self.frame);
+            stored.last_used_frame = self.frame;
+        }
     }
 
     pub(crate) fn upload_stored(
@@ -964,7 +983,7 @@ impl RunStore {
         let (entry, stats) = match self.stored.entry(command) {
             Entry::Occupied(entry) => {
                 let entry = entry.into_mut();
-                let mut stats = FrameCommandStats::default();
+                let (mut stats, mut rewrote) = (FrameCommandStats::default(), false);
                 if !Arc::ptr_eq(&entry.recorder, &run.recorder) || entry.paint != paint {
                     let previous_recorder =
                         std::mem::replace(&mut entry.recorder, Arc::clone(&run.recorder));
@@ -978,6 +997,8 @@ impl RunStore {
                         stops_changed,
                     };
                     stats = entry.write(&context, recorder, &update, trig_fill, &mut self.requests);
+                    let bytes = (0..STORED_TABLES).map(|table| update.bytes(table).len());
+                    rewrote = bytes.sum::<usize>() <= 2 * stats.upload_bytes as usize;
                     if fill_stats && previous.segments != tables.segments {
                         entry.fill = None;
                     }
@@ -987,6 +1008,7 @@ impl RunStore {
                     }
                     entry.paint = paint;
                 }
+                entry.seen.note(run, frame, rewrote);
                 (entry, stats)
             }
             Entry::Vacant(slot) => {
@@ -1020,6 +1042,7 @@ impl RunStore {
                     update: 1,
                     last_changed_frame: frame,
                     recorder: Arc::clone(&run.recorder),
+                    seen: Seen::of(run, frame),
                     paint,
                     fill: None,
                     fill_scale_bits: 0,
@@ -1098,6 +1121,9 @@ impl RunStore {
         mut key_for: impl FnMut(&RecordSegment) -> crate::render::ShapePipelineKey,
         pipelines: &mut crate::shape_pipelines::PipelineDemand,
     ) -> u32 {
+        if STORES_RUNS && run.record_count() >= STORE_RUN_MIN_RECORDS {
+            self.note_arena_run(run);
+        }
         let (from, mode, fill_tracking) = (window.start, self.mode, self.fill_tracking());
         debug_assert_eq!(
             chunk + 1,
