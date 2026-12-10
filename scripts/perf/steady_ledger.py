@@ -440,6 +440,9 @@ def diff(budget_path, groups_path, base_path, head_path):
             continue
         line, marked = f"{row:<16}", False
         for metric in COLUMNS:
+            if metric not in values or metric not in base.get(row, {}):
+                line += f" {cell(metric, values):>10} {'-':>8}"
+                continue
             delta, past = change(row, metric)
             marked |= past
             sign = f"{delta:+.0f}" if metric in BYTES or metric == PEAK else f"{delta:+.2f}"
