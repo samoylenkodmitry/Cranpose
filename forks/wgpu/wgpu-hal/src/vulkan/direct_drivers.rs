@@ -6,8 +6,9 @@
 //! installed beside a software one, the instance names the hardware drivers
 //! itself through `VK_LUNARG_direct_driver_loading` in exclusive mode, so the
 //! software drivers stay unloaded. A driver selection in the environment, a
-//! loader without the extension, a driver the loader would not take directly
-//! and an instance that finds no device leave the drivers to the loader.
+//! loader without the extension, a driver with a device that the loader would
+//! not take directly and a host where no hardware driver finds a device leave
+//! the drivers to the loader.
 
 use alloc::{borrow::ToOwned as _, vec, vec::Vec};
 use core::{ffi::c_char, mem, ptr};
@@ -53,9 +54,9 @@ pub(super) struct DirectDrivers {
 }
 
 impl DirectDrivers {
-    /// The installed hardware drivers, when a software driver is installed
-    /// too and every hardware driver can be loaded directly, for a loader of
-    /// `loader_version`.
+    /// The installed hardware drivers that find a device, when a software
+    /// driver is installed too and the loader of `loader_version` takes each
+    /// of them directly.
     pub(super) fn find(loader_version: u32) -> Option<Self> {
         if loader_version < FIRST_LOADER
             || elevated()
@@ -85,31 +86,27 @@ impl DirectDrivers {
         (!drivers.infos.is_empty()).then_some(drivers)
     }
 
-    /// Adds the driver in `library`, or says `None` when the loader would
-    /// not take it directly.
+    /// Adds the driver in `library` when it finds a device, or says `None`
+    /// when the loader would not take it directly.
     fn add(&mut self, library: libloading::Library) -> Option<()> {
         let gipa = *unsafe { library.get::<GetInstanceProcAddr>(b"vk_icdGetInstanceProcAddr\0") }
             .ok()?;
-        let negotiate = unsafe {
-            gipa(
-                vk::Instance::null(),
-                c"vk_icdNegotiateLoaderICDInterfaceVersion".as_ptr(),
-            )
-        }?;
-        let negotiate: NegotiateInterfaceVersion = unsafe { mem::transmute(negotiate) };
+        let negotiate: NegotiateInterfaceVersion =
+            unsafe { mem::transmute(global(gipa, c"vk_icdNegotiateLoaderICDInterfaceVersion")?) };
         let mut version = INTERFACE_VERSION;
-        if unsafe { negotiate(&mut version) } != vk::Result::SUCCESS || version < INTERFACE_VERSION
-        {
+        if unsafe { negotiate(&mut version) } != vk::Result::SUCCESS {
             return None;
         }
-        let enumerate = unsafe {
-            gipa(
-                vk::Instance::null(),
-                c"vkEnumerateInstanceExtensionProperties".as_ptr(),
-            )
-        }?;
+        // A driver without a device here, such as NVIDIA's on an Intel host,
+        // is unloaded as the loader unloads it.
+        if !unsafe { finds_device(gipa) }? {
+            return Some(());
+        }
+        if version < INTERFACE_VERSION {
+            return None;
+        }
         let enumerate: vk::PFN_vkEnumerateInstanceExtensionProperties =
-            unsafe { mem::transmute(enumerate) };
+            unsafe { mem::transmute(global(gipa, c"vkEnumerateInstanceExtensionProperties")?) };
         for extension in unsafe { driver_extensions(enumerate) }? {
             if !self
                 .extensions
@@ -204,6 +201,36 @@ fn library_path(manifest: &Path) -> Option<PathBuf> {
     } else {
         Some(library.to_owned())
     }
+}
+
+/// The driver function `name` that needs no instance.
+unsafe fn global(gipa: GetInstanceProcAddr, name: &core::ffi::CStr) -> Option<unsafe extern "system" fn()> {
+    unsafe { gipa(vk::Instance::null(), name.as_ptr()) }
+}
+
+/// Whether the driver behind `gipa` finds a physical device, from an
+/// instance of its own; `None` when it made an instance it cannot destroy.
+unsafe fn finds_device(gipa: GetInstanceProcAddr) -> Option<bool> {
+    let Some(create) = (unsafe { global(gipa, c"vkCreateInstance") }) else {
+        return Some(false);
+    };
+    let create: vk::PFN_vkCreateInstance = unsafe { mem::transmute(create) };
+    let mut instance = vk::Instance::null();
+    let info = vk::InstanceCreateInfo::default();
+    if unsafe { create(&info, ptr::null(), &mut instance) } != vk::Result::SUCCESS {
+        return Some(false);
+    }
+    let function = |name: &core::ffi::CStr| unsafe { gipa(instance, name.as_ptr()) };
+    let destroy: vk::PFN_vkDestroyInstance = unsafe { mem::transmute(function(c"vkDestroyInstance")?) };
+    let mut count = 0;
+    if let Some(enumerate) = function(c"vkEnumeratePhysicalDevices") {
+        let enumerate: vk::PFN_vkEnumeratePhysicalDevices = unsafe { mem::transmute(enumerate) };
+        if unsafe { enumerate(instance, &mut count, ptr::null_mut()) } != vk::Result::SUCCESS {
+            count = 0;
+        }
+    }
+    unsafe { destroy(instance, ptr::null()) };
+    Some(count > 0)
 }
 
 /// The instance extensions a driver offers through `enumerate`.
