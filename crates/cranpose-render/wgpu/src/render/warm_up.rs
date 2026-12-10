@@ -169,22 +169,47 @@ impl RendererPipelines {
         if self.has_instant_stand_in(depth, blend) {
             return Some((blend, waiting));
         }
-        #[cfg(not(target_arch = "wasm32"))]
         self.queue_instant_stand_in(depth, blend);
         None
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    fn supports_stand_in_queue(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            true
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.adapter_backend == wgpu::Backend::BrowserWebGpu
+                && self.compiler.is_compiling_in_background()
+        }
+    }
+
     #[cold]
-    pub(super) fn queue_mesh_stand_in(&self, depth: PassDepth) {
+    fn queue_stand_in(
+        &self,
+        pipeline: &crate::fixed_pipeline::FixedPipeline,
+        depth: PassDepth,
+        create: crate::fixed_pipeline::FixedPipelineJob,
+    ) {
         let lane = match depth {
             PassDepth::Off => CompileLane::StandIn,
             PassDepth::On => CompileLane::Demanded,
         };
-        self.mesh_pipelines[depth.index()].queue(
-            &self.compiler,
-            lane,
-            self.adapter_backend,
+        #[cfg(not(target_arch = "wasm32"))]
+        pipeline.queue(&self.compiler, lane, self.adapter_backend, create);
+        #[cfg(target_arch = "wasm32")]
+        pipeline.queue_or_start_background(&self.compiler, (lane, self.adapter_backend), create);
+    }
+
+    #[cold]
+    pub(super) fn queue_mesh_stand_in(&self, depth: PassDepth) {
+        if !self.supports_stand_in_queue() {
+            return;
+        }
+        self.queue_stand_in(
+            &self.mesh_pipelines[depth.index()],
+            depth,
             crate::mesh_fallback::mesh_pipeline_job(
                 &self.device,
                 self.pipeline_cache.clone(),
@@ -194,18 +219,19 @@ impl RendererPipelines {
         );
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[cold]
     pub(crate) fn queue_instant_stand_in(&self, depth: PassDepth, blend: InstantBlend) {
-        let lane = match depth {
-            PassDepth::Off => CompileLane::StandIn,
-            PassDepth::On => CompileLane::Demanded,
+        let Some(instant) = self
+            .instant
+            .as_ref()
+            .filter(|_| self.supports_stand_in_queue())
+        else {
+            return;
         };
-        self.instant.pipeline(depth, blend).queue(
-            &self.compiler,
-            lane,
-            self.adapter_backend,
-            self.instant.job(
+        self.queue_stand_in(
+            instant.pipeline(depth, blend),
+            depth,
+            instant.job(
                 &self.device,
                 self.pipeline_cache.clone(),
                 self.composition_format,

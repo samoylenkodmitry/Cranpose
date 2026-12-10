@@ -27,14 +27,7 @@ pub(crate) struct FixedPipeline {
 }
 
 fn demands_priority(lane: CompileLane) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        matches!(lane, CompileLane::StandIn | CompileLane::Demanded)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        matches!(lane, CompileLane::Demanded)
-    }
+    matches!(lane, CompileLane::StandIn | CompileLane::Demanded)
 }
 
 impl FixedPipeline {
@@ -110,6 +103,30 @@ impl FixedPipeline {
     /// The pipeline when it is built and ready to draw without stalling.
     pub(crate) fn built(&self) -> Option<&wgpu::RenderPipeline> {
         self.resource.get().filter(|pipeline| pipeline.is_ready())
+    }
+
+    // Returns the ready pipeline, marking an async background build as awaited
+    // so landing fires a redraw while a caller waits on it.
+    pub(crate) fn built_or_await(&self) -> Option<&wgpu::RenderPipeline> {
+        self.resource
+            .get()
+            .filter(|pipeline| pipeline.await_ready())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn queue_or_start_background(
+        &self,
+        compiler: &PipelineCompiler,
+        (lane, backend): (CompileLane, wgpu::Backend),
+        create: FixedPipelineJob,
+    ) {
+        if self.resource.get().is_none() {
+            if compiler.queue_state(self.queued_epoch.get()) == QueueState::BuildInline {
+                let _: bool = self.resource.get_or_init(backend, create).await_ready();
+            } else {
+                self.queue(compiler, lane, backend, create);
+            }
+        }
     }
 
     // Whether drawing with this pipeline now will use the real pipeline without
@@ -226,9 +243,8 @@ impl FixedPipeline {
         true
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn is_queued_or_built(&self) -> bool {
-        self.built().is_some() || self.queued_epoch.get() != 0
+        self.resource.get().is_some() || self.queued_epoch.get() != 0
     }
 
     /// Trusts the loaded driver cache with this pipeline.

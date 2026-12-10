@@ -271,12 +271,11 @@ impl<B: KeyedBuild> ShapePipelines<B> {
                 self.slots.build(target);
             });
         }
-        if self.checks_readiness
-            && !self.slots.refresh_ready(target, B::await_ready)
-            && target != key
-            && need.ready
-        {
-            let _: bool = self.slots.refresh_ready(key, B::await_ready);
+        if self.checks_readiness && !self.slots.refresh_ready(target, B::await_ready) {
+            if target != key && need.ready {
+                let _: bool = self.slots.refresh_ready(key, B::await_ready);
+            }
+            return true;
         }
         false
     }

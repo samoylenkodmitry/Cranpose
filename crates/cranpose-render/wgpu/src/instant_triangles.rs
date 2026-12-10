@@ -42,7 +42,6 @@ pub(crate) enum InstantBlend {
 }
 
 impl InstantBlend {
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) const ALL: [Self; 3] = [Self::SrcOver, Self::Src, Self::DstOut];
 
     pub(crate) fn of(mode: BlendMode) -> Self {
@@ -57,7 +56,6 @@ impl InstantBlend {
         self as usize
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn blend_state(self) -> wgpu::BlendState {
         match self {
             Self::SrcOver => wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
@@ -107,9 +105,9 @@ pub(crate) enum InstantTexels {
     CoverageStraight,
 }
 
-// The instant pipelines and what their draws bind beside their own. The
-// web builds every pipeline where it draws, and takes none of this.
-#[cfg(not(target_arch = "wasm32"))]
+// The instant pipelines and what their draws bind beside their own. On wasm32
+// only WebGPU allocates them (once background compilation begins); WebGL2 stays
+// untouched.
 mod pipelines {
     use std::{
         borrow::Cow,
@@ -246,9 +244,22 @@ mod pipelines {
     }
 
     impl InstantPipelines {
+        pub(crate) fn for_backend(
+            device: &wgpu::Device,
+            backend: wgpu::Backend,
+            layouts: (&wgpu::BindGroupLayout, &wgpu::BindGroupLayout),
+        ) -> Option<Self> {
+            #[cfg(target_arch = "wasm32")]
+            if backend != wgpu::Backend::BrowserWebGpu {
+                let _ = (device, layouts);
+                return None;
+            }
+            Some(Self::new(device, backend, layouts))
+        }
+
         // `layouts` are the viewport uniform's and the image texture's, which
         // the instant draws share with the image pipelines.
-        pub(crate) fn new(
+        fn new(
             device: &wgpu::Device,
             backend: wgpu::Backend,
             (uniform, texture): (&wgpu::BindGroupLayout, &wgpu::BindGroupLayout),
@@ -287,7 +298,7 @@ mod pipelines {
 
         // Read-only readiness check: never allocates GPU bindings.
         pub(crate) fn is_ready(&self, depth: PassDepth, blend: InstantBlend) -> bool {
-            self.pipeline(depth, blend).built().is_some() && self.bindings.get().is_some()
+            self.pipeline(depth, blend).built_or_await().is_some() && self.bindings.get().is_some()
         }
 
         // What a draw needs to stand in for its own pipeline once built.
@@ -296,7 +307,7 @@ mod pipelines {
             depth: PassDepth,
             blend: InstantBlend,
         ) -> Option<InstantStandIn<'_>> {
-            let pipeline = self.pipeline(depth, blend).built()?;
+            let pipeline = self.pipeline(depth, blend).built_or_await()?;
             let bindings = self.bindings.get()?;
             Some(InstantStandIn {
                 pipeline,
@@ -358,7 +369,6 @@ mod pipelines {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use pipelines::InstantPipelines;
 
 // The built instant pipeline and what its draws bind beside their own.

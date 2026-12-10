@@ -739,10 +739,8 @@ impl GpuRenderer {
                 image_pipelines: image_draws::new_image_pipelines(),
                 glyph_atlas_pipeline: glyph_atlas::GLYPH_ATLAS_PIPELINES.map(FixedPipeline::new),
                 rrect_shadow_pipeline: RRECT_SHADOW_PIPELINES.map(FixedPipeline::new),
-                #[cfg(not(target_arch = "wasm32"))]
                 mesh_pipelines: MESH_FALLBACK_PIPELINES.map(FixedPipeline::new),
-                #[cfg(not(target_arch = "wasm32"))]
-                instant: crate::instant_triangles::InstantPipelines::new(
+                instant: crate::instant_triangles::InstantPipelines::for_backend(
                     &device,
                     adapter_backend,
                     layouts,
@@ -2096,9 +2094,11 @@ mod landings;
 mod renderer_pipelines;
 pub(crate) mod transparent_sources;
 mod warm_up;
-use renderer_pipelines::{FixedDraw, RRECT_SHADOW_PIPELINES, RendererPipelines, StandIns};
 #[cfg(not(target_arch = "wasm32"))]
-use renderer_pipelines::{FixedWarmUp, MESH_FALLBACK_PIPELINES};
+use renderer_pipelines::FixedWarmUp;
+use renderer_pipelines::{
+    FixedDraw, MESH_FALLBACK_PIPELINES, RRECT_SHADOW_PIPELINES, RendererPipelines, StandIns,
+};
 
 use crate::instant_triangles::InstantBlend;
 mod draw_space;
