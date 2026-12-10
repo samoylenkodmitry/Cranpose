@@ -11,12 +11,29 @@ use std::{
 use cranpose_ui_graphics::FxHasher;
 use web_time::Instant;
 
+pub use crate::device_pipeline_cache::{DeviceCacheHandle, retain_device_cache};
 #[cfg(feature = "test-support")]
 pub use crate::pipeline_persist::QuietClock;
 pub(crate) use crate::pipeline_persist::{PersistWatcher, note_change, spawn_persist_watcher};
 use crate::pipeline_records::{self, PipelineRecords, Recorded, ShaderPipelineRecord};
 
 static WHOLE_READS: AtomicU64 = AtomicU64::new(0);
+static PRECOMPILED_MODULES_CREATED: AtomicU64 = AtomicU64::new(0);
+static RUNTIME_MODULES_CREATED: AtomicU64 = AtomicU64::new(0);
+
+/// Returns how many precompiled passthrough shader modules this process created.
+pub fn precompiled_modules_created() -> u64 {
+    PRECOMPILED_MODULES_CREATED.load(Ordering::Relaxed)
+}
+
+/// Returns how many WGSL runtime shader modules this process created.
+pub fn runtime_modules_created() -> u64 {
+    RUNTIME_MODULES_CREATED.load(Ordering::Relaxed)
+}
+
+pub(crate) fn note_runtime_module_created() {
+    RUNTIME_MODULES_CREATED.fetch_add(1, Ordering::Relaxed);
+}
 
 /// How many times this process has read a pipeline cache whole: each load of
 /// the cache file and each read of the driver's compiled pipelines for a
@@ -457,6 +474,7 @@ pub(crate) fn create_passthrough_shader_module(
     // against Cranpose's fixed RuntimeShader bind group layout.
     #[expect(unsafe_code, reason = "wgpu passthrough loads precompiled bytecode")]
     let module = unsafe { device.create_shader_module_passthrough(desc) };
+    PRECOMPILED_MODULES_CREATED.fetch_add(1, Ordering::Relaxed);
     log::info!(
         "[module-precompiled] {:x} {:.1}ms on {}",
         precompiled.library_hash,

@@ -4,13 +4,167 @@
 // Each renderer of its own would read the file again, and its watcher would
 // write the file with its own records, over the other renderers' records.
 
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{
+    Arc, Mutex, OnceLock, PoisonError, Weak,
+    atomic::{AtomicBool, Ordering},
+};
+
+use cranpose_ui_graphics::FxHashMap;
 
 use crate::{
+    device_error_sentry::DeviceErrorSentry,
+    lazy_resource::LazyGpuResource,
     pipeline_disk_cache::{self, FirstScreenPipelines, Loaded, PersistWatcher},
     pipeline_recorder::PipelineRecorder,
     pipeline_records::PipelineRecords,
+    shader_cache::{ModuleFacts, RuntimeShaderModule},
 };
+
+pub(crate) type SharedPipelineKey = (u64, u64, u64, wgpu::TextureFormat);
+
+#[derive(Default)]
+struct SharedSourceEntry {
+    module: Weak<OnceLock<Option<RuntimeShaderModule>>>,
+    facts: Option<ModuleFacts>,
+}
+
+#[derive(Clone)]
+pub(crate) struct SharedPipelineSlot {
+    pub(crate) resource: LazyGpuResource<Option<wgpu::RenderPipeline>>,
+    pub(crate) warm_queued: Arc<AtomicBool>,
+}
+
+// Releases a cross-renderer warm-up claim if the queued job drops without populating the pipeline.
+pub(crate) struct WarmClaimGuard {
+    claimed: Arc<AtomicBool>,
+    resource: LazyGpuResource<Option<wgpu::RenderPipeline>>,
+}
+
+impl WarmClaimGuard {
+    pub(crate) fn try_acquire(
+        claimed: &Arc<AtomicBool>,
+        resource: &LazyGpuResource<Option<wgpu::RenderPipeline>>,
+    ) -> Option<Self> {
+        claimed
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()?;
+        Some(Self {
+            claimed: Arc::clone(claimed),
+            resource: resource.clone(),
+        })
+    }
+}
+
+impl Drop for WarmClaimGuard {
+    fn drop(&mut self) {
+        if self.resource.get().is_none() {
+            self.claimed.store(false, Ordering::Release);
+        }
+    }
+}
+
+// Deduplicates runtime shader modules, parsed facts, and pipelines across renderers on one device.
+#[derive(Default)]
+pub(crate) struct SharedRuntimeShaders {
+    sources: Mutex<FxHashMap<u64, SharedSourceEntry>>,
+    precompiled_modules: Mutex<FxHashMap<u64, LazyGpuResource<Option<wgpu::ShaderModule>>>>,
+    pipelines: Mutex<FxHashMap<SharedPipelineKey, SharedPipelineSlot>>,
+}
+
+impl SharedRuntimeShaders {
+    pub(crate) fn module(
+        &self,
+        source_hash: u64,
+        label: &'static str,
+    ) -> LazyGpuResource<Option<RuntimeShaderModule>> {
+        let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(existing) = sources
+            .get(&source_hash)
+            .and_then(|entry| entry.module.upgrade())
+        {
+            return LazyGpuResource::from_shared(label, existing);
+        }
+        sources.retain(|_, entry| entry.module.strong_count() > 0 || entry.facts.is_some());
+        let resource = LazyGpuResource::new(label);
+        sources.entry(source_hash).or_default().module = resource.downgrade();
+        resource
+    }
+
+    pub(crate) fn facts(&self, source_hash: u64) -> Option<ModuleFacts> {
+        let sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
+        sources.get(&source_hash).and_then(|entry| entry.facts)
+    }
+
+    pub(crate) fn record_facts(&self, source_hash: u64, facts: ModuleFacts) {
+        let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
+        sources.entry(source_hash).or_default().facts = Some(facts);
+    }
+
+    pub(crate) fn precompiled_module(
+        &self,
+        lib_key: u64,
+        label: &'static str,
+    ) -> LazyGpuResource<Option<wgpu::ShaderModule>> {
+        let mut modules = self
+            .precompiled_modules
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        modules
+            .entry(lib_key)
+            .or_insert_with(|| LazyGpuResource::new(label))
+            .clone()
+    }
+
+    pub(crate) fn pipeline(&self, key: SharedPipelineKey) -> SharedPipelineSlot {
+        let mut pipelines = self
+            .pipelines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        pipelines
+            .entry(key)
+            .or_insert_with(|| SharedPipelineSlot {
+                resource: LazyGpuResource::new("runtime-shader"),
+                warm_queued: Arc::new(AtomicBool::new(false)),
+            })
+            .clone()
+    }
+
+    pub(crate) fn is_ready(&self, key: SharedPipelineKey) -> bool {
+        let resource = {
+            let pipelines = self
+                .pipelines
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            pipelines.get(&key).map(|slot| slot.resource.clone())
+        };
+        resource.is_some_and(|slot| {
+            slot.get()
+                .is_some_and(|built| built.as_ref().is_none_or(wgpu::RenderPipeline::await_ready))
+        })
+    }
+}
+
+/// Keeps a shared device pipeline cache and its loss listener alive across host transitions.
+pub struct DeviceCacheHandle {
+    _cache: Arc<DevicePipelineCache>,
+    _sentry: Arc<DeviceErrorSentry>,
+    _loss_guard: crate::DeviceLostHandler,
+}
+
+/// Pins the in-memory pipeline cache of `device` and calls `on_lost` when `device` is lost.
+pub fn retain_device_cache(
+    device: &Arc<wgpu::Device>,
+    on_lost: impl Fn() + Send + Sync + 'static,
+) -> DeviceCacheHandle {
+    let cache = DevicePipelineCache::of(device);
+    let loss_guard: crate::DeviceLostHandler = Arc::new(on_lost);
+    let sentry = DeviceErrorSentry::watching(device, Some(Arc::clone(&loss_guard)));
+    DeviceCacheHandle {
+        _cache: cache,
+        _sentry: sentry,
+        _loss_guard: loss_guard,
+    }
+}
 
 pub(crate) struct DevicePipelineCache {
     // Held so the cache of a lost device is never taken for its successor's.
@@ -20,11 +174,14 @@ pub(crate) struct DevicePipelineCache {
     pub(crate) updated: bool,
     pub(crate) first_screen: FirstScreenPipelines,
     pub(crate) recorder: PipelineRecorder,
+    pub(crate) runtime_shaders: Arc<SharedRuntimeShaders>,
     watcher: Option<PersistWatcher>,
 }
 
 // The caches of the devices that renderers draw on now.
 static LIVE: Mutex<Vec<Weak<DevicePipelineCache>>> = Mutex::new(Vec::new());
+// Serializes cold disk-cache reads when two hosts initialize the same device concurrently.
+static LOAD_LOCK: Mutex<()> = Mutex::new(());
 
 impl DevicePipelineCache {
     fn find_live(live: &mut Vec<Weak<Self>>, device: &Arc<wgpu::Device>) -> Option<Arc<Self>> {
@@ -37,6 +194,13 @@ impl DevicePipelineCache {
     // The cache of `device`, loaded from the cache file for the first
     // renderer on it and kept while any renderer on it lives.
     pub(crate) fn of(device: &Arc<wgpu::Device>) -> Arc<Self> {
+        {
+            let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(cache) = Self::find_live(&mut live, device) {
+                return cache;
+            }
+        }
+        let _loading = LOAD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         {
             let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(cache) = Self::find_live(&mut live, device) {
@@ -66,6 +230,7 @@ impl DevicePipelineCache {
             updated,
             first_screen,
             recorder,
+            runtime_shaders: Arc::default(),
             watcher,
         });
         live.push(Arc::downgrade(&shared));

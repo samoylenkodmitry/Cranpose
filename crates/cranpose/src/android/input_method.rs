@@ -48,15 +48,18 @@ impl KeyboardWindow for AndroidWindow {
         wgpu::Instance::new(descriptor)
     }
 
+    fn gpu(
+        settings: &AppSettings,
+    ) -> Result<GpuContext, crate::keyboard_host::KeyboardError<Self::Error>> {
+        super::device::shared_gpu(settings.android_gpu_backend)
+            .map_err(crate::keyboard_host::KeyboardError::Platform)
+    }
+
+    fn invalidate_gpu(device: &Arc<wgpu::Device>) {
+        super::device::invalidate_shared_gpu(device);
+    }
+
     fn device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), AndroidSurfaceError> {
-        // Align the IME's Vulkan pipeline cache path with the main activity and
-        // `CranposePipelines` (`MY_PACKAGE_REPLACED`) using the unscoped
-        // `Context.getFilesDir()` path so compiled pipelines and kept pixels
-        // are shared across the activity, update receiver, and keyboard service.
-        if let Some(data_dir) = super::host::internal_data_path() {
-            super::keep_pipeline_cache_in(&data_dir);
-            super::name_pipeline_cache_file(&adapter.get_info());
-        }
         Ok(super::device::request_device(adapter)?)
     }
 

@@ -1,7 +1,238 @@
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::AtomicBool;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+use cranpose_ui_graphics::{FxHashMap, PrecompiledShader};
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::device_pipeline_cache::{SharedRuntimeShaders, WarmClaimGuard};
 use crate::{
     lazy_resource::LazyGpuResource,
     pipeline_compiler::{CompileLane, PipelineCompiler, QueueState},
 };
+
+#[derive(Clone)]
+pub(super) struct PipelineFactory {
+    pub(super) device: wgpu::Device,
+    pub(super) pipeline_cache: Option<wgpu::PipelineCache>,
+    pub(super) layout: wgpu::PipelineLayout,
+    pub(super) format: wgpu::TextureFormat,
+    pub(super) backend: wgpu::Backend,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) shared: Arc<SharedRuntimeShaders>,
+    #[cfg(test)]
+    pub(super) counters: Arc<BuildCounters>,
+}
+
+impl PipelineFactory {
+    pub(super) fn module(
+        &self,
+        source: &str,
+        source_hash: u64,
+    ) -> Option<super::validation::RuntimeShaderModule> {
+        #[cfg(test)]
+        self.counters.modules.fetch_add(1, Relaxed);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::pipeline_disk_cache::note_runtime_module_created();
+        let started = web_time::Instant::now();
+        let module = super::validation::create_runtime_shader_module(
+            &self.device,
+            source,
+            source_hash,
+            self.backend,
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(built) = module.as_ref() {
+            self.shared.record_facts(source_hash, built.facts);
+        }
+        log::info!(
+            "[module] {source_hash:x} {} bytes {:.1}ms on {}",
+            source.len(),
+            started.elapsed().as_secs_f64() * 1000.0,
+            std::thread::current().name().unwrap_or("unnamed thread"),
+        );
+        module
+    }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct BuildCounters {
+    pub(super) modules: AtomicUsize,
+    pub(super) pipelines: AtomicUsize,
+}
+
+pub(super) struct ShaderSource {
+    pub(super) text: Arc<str>,
+    pub(super) precompiled: Option<Arc<PrecompiledShader>>,
+    pub(super) module: LazyGpuResource<Option<super::validation::RuntimeShaderModule>>,
+    pub(super) facts: Option<super::validation::ModuleFacts>,
+    #[cfg(target_arch = "wasm32")]
+    pub(super) module_ahead: bool,
+}
+
+impl ShaderSource {
+    pub(super) fn from_parts(
+        text: &str,
+        precompiled: Option<Arc<PrecompiledShader>>,
+        module: LazyGpuResource<Option<super::validation::RuntimeShaderModule>>,
+    ) -> Self {
+        let facts = precompiled
+            .as_ref()
+            .map(|pre| super::validation::ModuleFacts {
+                position_independent: pre.position_independent,
+                sizes_input: pre.sizes_input,
+            });
+        Self {
+            text: Arc::from(text),
+            precompiled,
+            module,
+            facts,
+            #[cfg(target_arch = "wasm32")]
+            module_ahead: false,
+        }
+    }
+}
+
+// Bundles the driver cache with the device-wide runtime shader table on native targets.
+#[derive(Clone)]
+pub(crate) struct PipelineCacheTarget {
+    pub(crate) cache: Option<wgpu::PipelineCache>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) shared: Arc<SharedRuntimeShaders>,
+}
+
+impl PipelineCacheTarget {
+    pub(crate) fn of(
+        #[cfg_attr(
+            target_arch = "wasm32",
+            expect(
+                unused_variables,
+                reason = "web keeps runtime shader tables per renderer"
+            )
+        )]
+        device: &Arc<wgpu::Device>,
+        cache: Option<wgpu::PipelineCache>,
+    ) -> Self {
+        Self {
+            cache,
+            #[cfg(not(target_arch = "wasm32"))]
+            shared: Arc::clone(
+                &crate::device_pipeline_cache::DevicePipelineCache::of(device).runtime_shaders,
+            ),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unshared(cache: Option<wgpu::PipelineCache>) -> Self {
+        Self {
+            cache,
+            #[cfg(not(target_arch = "wasm32"))]
+            shared: Arc::default(),
+        }
+    }
+}
+
+pub(super) struct SharedRuntimeStore {
+    #[cfg(not(target_arch = "wasm32"))]
+    shared: Arc<SharedRuntimeShaders>,
+    #[cfg(target_arch = "wasm32")]
+    precompiled: FxHashMap<u64, LazyGpuResource<Option<wgpu::ShaderModule>>>,
+}
+
+impl SharedRuntimeStore {
+    pub(super) fn new(
+        #[cfg_attr(
+            target_arch = "wasm32",
+            expect(
+                unused_variables,
+                reason = "web keeps runtime shader tables per renderer"
+            )
+        )]
+        target: &PipelineCacheTarget,
+    ) -> Self {
+        Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            shared: Arc::clone(&target.shared),
+            #[cfg(target_arch = "wasm32")]
+            precompiled: FxHashMap::default(),
+        }
+    }
+
+    pub(super) fn facts(&self, source_hash: u64) -> Option<super::validation::ModuleFacts> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.shared.facts(source_hash);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = source_hash;
+            None
+        }
+    }
+
+    pub(super) fn module(
+        &self,
+        source_hash: u64,
+        label: &'static str,
+    ) -> LazyGpuResource<Option<super::validation::RuntimeShaderModule>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.shared.module(source_hash, label);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = source_hash;
+            LazyGpuResource::new(label)
+        }
+    }
+
+    pub(super) fn precompiled_slot(
+        &mut self,
+        lib_key: u64,
+        label: &'static str,
+    ) -> LazyGpuResource<Option<wgpu::ShaderModule>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.shared.precompiled_module(lib_key, label);
+        #[cfg(target_arch = "wasm32")]
+        self.precompiled
+            .entry(lib_key)
+            .or_insert_with(|| LazyGpuResource::new(label))
+            .clone()
+    }
+
+    pub(super) fn is_ready(&self, key: PipelineKey, format: wgpu::TextureFormat) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self
+            .shared
+            .is_ready((key.source, key.overrides, key.forced, format));
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (key, format);
+            false
+        }
+    }
+
+    pub(super) fn slot_mut<'a>(
+        &self,
+        pipelines: &'a mut FxHashMap<PipelineKey, PipelineSlot>,
+        key: PipelineKey,
+        format: wgpu::TextureFormat,
+    ) -> &'a mut PipelineSlot {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            pipelines.entry(key).or_insert_with(|| {
+                let entry = self
+                    .shared
+                    .pipeline((key.source, key.overrides, key.forced, format));
+                PipelineSlot::with_shared(entry.resource, entry.warm_queued)
+            })
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = format;
+            pipelines.entry(key).or_insert_with(PipelineSlot::new)
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) struct PipelineKey {
@@ -33,17 +264,41 @@ impl PipelineKey {
 
 pub(super) struct PipelineSlot {
     pub(super) resource: LazyGpuResource<Option<wgpu::RenderPipeline>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    warm_queued: Arc<AtomicBool>,
     pub(super) queued_epoch: u64,
     pub(super) demanded_epoch: u64,
 }
 
 impl PipelineSlot {
+    #[cfg(target_arch = "wasm32")]
     pub(super) fn new() -> Self {
         Self {
             resource: LazyGpuResource::new("runtime-shader"),
             queued_epoch: 0,
             demanded_epoch: 0,
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn with_shared(
+        resource: LazyGpuResource<Option<wgpu::RenderPipeline>>,
+        warm_queued: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            resource,
+            warm_queued,
+            queued_epoch: 0,
+            demanded_epoch: 0,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn try_claim_warm(&self) -> Option<WarmClaimGuard> {
+        if self.resource.get().is_some() {
+            return None;
+        }
+        WarmClaimGuard::try_acquire(&self.warm_queued, &self.resource)
     }
 
     pub(super) fn is_ready(&self) -> bool {

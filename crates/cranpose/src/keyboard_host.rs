@@ -43,6 +43,14 @@ pub(crate) trait KeyboardWindow: Sized + 'static {
     // The device and queue the board draws with, on `adapter`.
     fn device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), Self::Error>;
 
+    // Returns the GPU context for this keyboard host; Android overrides this to share one device.
+    fn gpu(settings: &AppSettings) -> Result<GpuContext, KeyboardError<Self::Error>> {
+        new_gpu::<Self>(settings)
+    }
+
+    // Clears any cached process-wide GPU referencing `device` after loss.
+    fn invalidate_gpu(_device: &Arc<wgpu::Device>) {}
+
     // A surface on this window, configured at `size` pixels.
     fn surface(
         &self,
@@ -216,6 +224,12 @@ impl<W: KeyboardWindow> KeyboardState<W> {
         let settings = settings.as_ref().ok_or(KeyboardError::NoKeyboard)?;
         let keyboard = settings.input_method.ok_or(KeyboardError::NoKeyboard)?;
         let mut slot = self.host.borrow_mut();
+        if let Some(host) = slot.as_ref()
+            && !host.gpu.device.is_valid()
+        {
+            W::invalidate_gpu(&host.gpu.device);
+            *slot = None;
+        }
         if let Some(host) = slot.as_mut()
             && host.reuse_or_detach(&window, size, density)?
         {
@@ -223,7 +237,7 @@ impl<W: KeyboardWindow> KeyboardState<W> {
         }
         let gpu = match slot.as_ref() {
             Some(host) => host.gpu.clone(),
-            None => new_gpu::<W>(settings)?,
+            None => W::gpu(settings)?,
         };
         let (surface, config) = window
             .surface(&gpu, size)
@@ -324,6 +338,37 @@ impl<W: KeyboardWindow> KeyboardState<W> {
 
     // Draws a frame when the board changed and says when the next is due.
     pub(crate) fn frame(&self) -> FrameRequest {
+        let recovery = {
+            let mut slot = self.host.borrow_mut();
+            let Some(host) = slot.as_mut() else {
+                return FrameRequest::Idle;
+            };
+            if !host.gpu.device.is_valid() {
+                W::invalidate_gpu(&host.gpu.device);
+                let lost = slot.take();
+                lost.and_then(|host| {
+                    let density = host.density;
+                    host.target.map(|target| {
+                        (
+                            target.window,
+                            (target.config.width, target.config.height),
+                            density,
+                        )
+                    })
+                })
+            } else {
+                None
+            }
+        };
+        if let Some((window, size, density)) = recovery {
+            return match self.surface_changed(window, size, density) {
+                Ok(()) => FrameRequest::Next,
+                Err(error) => {
+                    log::error!("the keyboard could not recover its GPU device: {error}");
+                    FrameRequest::After(Duration::from_millis(100))
+                }
+            };
+        }
         let mut slot = self.host.borrow_mut();
         let Some(host) = slot.as_mut() else {
             return FrameRequest::Idle;

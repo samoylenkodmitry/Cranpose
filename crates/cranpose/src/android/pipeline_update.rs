@@ -6,10 +6,7 @@
 
 use std::{
     path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -60,40 +57,24 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposePipelines_native
 fn prepare_after_update(data_dir: &Path) {
     let started = Instant::now();
     super::keep_pipeline_cache_in(data_dir);
-    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-    descriptor.backends = wgpu::Backends::VULKAN;
-    descriptor.flags = wgpu::InstanceFlags::empty();
-    let instance = wgpu::Instance::new(descriptor);
-    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface: None,
-        force_fallback_adapter: false,
-        apply_limit_buckets: false,
-    })) {
-        Ok(adapter) => adapter,
-        Err(error) => {
-            log::warn!("[pipeline-cache] no Vulkan adapter to prepare pipelines on: {error}");
-            return;
-        }
-    };
-    let info = adapter.get_info();
-    super::name_pipeline_cache_file(&info);
-    let (device, queue) = match pollster::block_on(
-        adapter.request_device(&super::device::android_device(&adapter)),
+    let (gpu, _) = match super::device::acquire_shared_gpu(
+        crate::app_launcher::AndroidGpuBackend::Vulkan,
+        None,
     ) {
-        Ok(device) => device,
+        Ok(shared) => shared,
         Err(error) => {
-            log::warn!("[pipeline-cache] no device to prepare pipelines on: {error}");
+            log::warn!("[pipeline-cache] no Vulkan device to prepare pipelines on: {error}");
             return;
         }
     };
+    let info = gpu.adapter.get_info();
     let mut renderer = crate::gpu_memory_budget::apply(WgpuRenderer::default());
     renderer.init_gpu(cranpose_render_wgpu::GpuTarget {
-        device: Arc::new(device),
-        queue: Arc::new(queue),
+        device: gpu.device,
+        queue: gpu.queue,
         surface_format: wgpu::TextureFormat::Rgba8Unorm,
         adapter_backend: info.backend,
-        adapter_downlevel: adapter.get_downlevel_capabilities().flags,
+        adapter_downlevel: gpu.adapter.get_downlevel_capabilities().flags,
     });
     let built = renderer
         .prepare_recorded_pipelines(PREPARE_TIMEOUT, &|| APP_LAUNCHED.load(Ordering::Acquire));

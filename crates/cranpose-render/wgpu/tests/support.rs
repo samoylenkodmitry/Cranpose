@@ -172,6 +172,16 @@ impl LockedRenderer {
         with_app_context(renderer, None)
     }
 
+    pub(crate) fn on_device_compiling_in_background(device: &device::HeadlessDevice) -> Self {
+        let mut renderer = WgpuRenderer::new(&[TEST_FONT]);
+        device.attach(
+            &mut renderer,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            device::Pipelines::Background,
+        );
+        with_app_context(renderer, None)
+    }
+
     pub(crate) fn compiling_in_background_beside_locked() -> Result<Self, String> {
         Ok(with_app_context(
             compiling_renderer(device::Pipelines::Background)?,

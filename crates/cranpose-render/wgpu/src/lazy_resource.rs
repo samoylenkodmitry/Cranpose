@@ -1,3 +1,5 @@
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Weak;
 use std::sync::{Arc, OnceLock};
 
 use web_time::Instant;
@@ -31,6 +33,16 @@ impl<T> LazyGpuResource<T> {
             label,
             value: Arc::new(OnceLock::new()),
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn from_shared(label: &'static str, value: Arc<OnceLock<T>>) -> Self {
+        Self { label, value }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn downgrade(&self) -> Weak<OnceLock<T>> {
+        Arc::downgrade(&self.value)
     }
 
     pub(crate) fn get_or_init(&self, backend: wgpu::Backend, create: impl FnOnce() -> T) -> &T {

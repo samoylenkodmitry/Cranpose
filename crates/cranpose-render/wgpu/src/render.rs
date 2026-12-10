@@ -666,7 +666,7 @@ impl GpuRenderer {
         let effect_renderer = EffectRenderer::new(
             &device,
             pipeline_compiler.clone(),
-            pipeline_cache.clone(),
+            crate::shader_cache::PipelineCacheTarget::of(&device, pipeline_cache.clone()),
             composition_format,
             adapter_backend,
             recorder.clone(),

@@ -20,7 +20,9 @@ use crate::{
     pipeline_recorder::PipelineRecorder,
     render::PassDepth,
     scissor::{read_scissor, scaled_scissor, widened_scissor},
-    shader_cache::{ShaderPipelineCache, ShaderPipelineFit, shader_specialization_enabled},
+    shader_cache::{
+        PipelineCacheTarget, ShaderPipelineCache, ShaderPipelineFit, shader_specialization_enabled,
+    },
     shaders,
     shared_shader::SharedShader,
 };
@@ -832,7 +834,7 @@ impl EffectRenderer {
     pub(crate) fn new(
         device: &wgpu::Device,
         compiler: PipelineCompiler,
-        pipeline_cache: Option<wgpu::PipelineCache>,
+        pipeline_cache: PipelineCacheTarget,
         surface_format: wgpu::TextureFormat,
         adapter_backend: wgpu::Backend,
         recorder: PipelineRecorder,
@@ -845,13 +847,11 @@ impl EffectRenderer {
             "Blur Uniform Bind Group Layout",
             wgpu::ShaderStages::FRAGMENT,
         );
-
         let offset_uniform_bind_group_layout = crate::offscreen::dynamic_uniform_layout(
             device,
             "Offset Uniform Bind Group Layout",
             wgpu::ShaderStages::FRAGMENT,
         );
-
         let blit_uniform_bind_group_layout = crate::offscreen::dynamic_uniform_layout(
             device,
             "Blit Uniform Bind Group Layout",
@@ -964,13 +964,13 @@ impl EffectRenderer {
             blurs: BlurPipelines::new(
                 blur_shader,
                 compiler.paced(adapter_backend, device),
-                pipeline_cache.clone(),
+                pipeline_cache.cache.clone(),
                 recorder.clone(),
                 surface_format,
                 adapter_backend,
             ),
             recorder,
-            pipeline_cache,
+            pipeline_cache: pipeline_cache.cache,
             compiler,
             blur_uniform_bind_group_layout,
             blur_prepared_draws: Vec::new(),
@@ -1008,8 +1008,7 @@ impl EffectRenderer {
         }
     }
 
-    /// Queues the recorded runtime shader pipelines of the framework's own
-    /// shaders.
+    /// Queues recorded built-in runtime shader pipelines.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn warm_recorded_shaders<'a>(
         &mut self,
@@ -1019,8 +1018,7 @@ impl EffectRenderer {
             .warm_recorded(records, framework_shader_sources());
     }
 
-    /// Queues the runtime shader pipelines the last launch drew its first
-    /// screen with, behind the stand-ins they share.
+    /// Queues recorded first-screen shader pipelines behind shared stand-ins.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn warm_first_screen_shaders<'a>(
         &mut self,

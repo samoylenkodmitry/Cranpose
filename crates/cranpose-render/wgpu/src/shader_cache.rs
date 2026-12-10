@@ -1,5 +1,5 @@
 #[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::Ordering::Relaxed;
 use std::{
     hash::{Hash, Hasher},
     sync::Arc,
@@ -11,6 +11,9 @@ use cranpose_ui_graphics::{
     DrawSpecialization, FxHashMap, FxHashSet, PrecompiledShader, RuntimeShader,
     runtime_shader_source_hash,
 };
+pub(crate) use slot::PipelineCacheTarget;
+use slot::{PipelineFactory, ShaderSource, SharedRuntimeStore};
+pub(crate) use validation::{ModuleFacts, RuntimeShaderModule};
 
 use crate::{
     lazy_resource::LazyGpuResource,
@@ -36,71 +39,7 @@ pub(crate) enum ShaderPipelineFit {
     Fallback,
 }
 
-struct ShaderSource {
-    text: Arc<str>,
-    precompiled: Option<Arc<PrecompiledShader>>,
-    module: LazyGpuResource<Option<RuntimeShaderModule>>,
-    facts: Option<ModuleFacts>,
-    #[cfg(target_arch = "wasm32")]
-    module_ahead: bool,
-}
-
-impl ShaderSource {
-    fn from_parts(text: &str, precompiled: Option<Arc<PrecompiledShader>>) -> Self {
-        let facts = precompiled.as_ref().map(|pre| ModuleFacts {
-            position_independent: pre.position_independent,
-            sizes_input: pre.sizes_input,
-        });
-        Self {
-            text: Arc::from(text),
-            precompiled,
-            module: LazyGpuResource::new(MODULE_LABEL),
-            facts,
-            #[cfg(target_arch = "wasm32")]
-            module_ahead: false,
-        }
-    }
-
-    fn from_shader(shader: &RuntimeShader) -> Self {
-        Self::from_parts(shader.source(), shader.precompiled().cloned())
-    }
-}
-
 const MODULE_LABEL: &str = "runtime-shader module";
-
-#[derive(Clone)]
-struct PipelineFactory {
-    device: wgpu::Device,
-    pipeline_cache: Option<wgpu::PipelineCache>,
-    layout: wgpu::PipelineLayout,
-    format: wgpu::TextureFormat,
-    backend: wgpu::Backend,
-    #[cfg(test)]
-    counters: Arc<BuildCounters>,
-}
-
-impl PipelineFactory {
-    fn module(&self, source: &str, source_hash: u64) -> Option<RuntimeShaderModule> {
-        #[cfg(test)]
-        self.counters.modules.fetch_add(1, Relaxed);
-        let started = web_time::Instant::now();
-        let module = create_runtime_shader_module(&self.device, source, source_hash, self.backend);
-        log::info!(
-            "[module] {source_hash:x} {} bytes {:.1}ms on {}",
-            source.len(),
-            started.elapsed().as_secs_f64() * 1000.0,
-            std::thread::current().name().unwrap_or("unnamed thread"),
-        );
-        module
-    }
-}
-
-#[cfg(test)]
-#[derive(Default)]
-struct BuildCounters {
-    modules: AtomicUsize,
-    pipelines: AtomicUsize,
-}
 
 struct PipelineJob {
     factory: PipelineFactory,
@@ -189,7 +128,7 @@ pub(crate) struct ShaderPipelineCache {
     factory: PipelineFactory,
     compiler: PipelineCompiler,
     sources: FxHashMap<u64, ShaderSource>,
-    precompiled_modules: FxHashMap<u64, LazyGpuResource<Option<wgpu::ShaderModule>>>,
+    shared: SharedRuntimeStore,
     pipelines: FxHashMap<PipelineKey, PipelineSlot>,
     forced: Vec<&'static str>,
     forced_hash: u64,
@@ -216,7 +155,7 @@ impl ShaderPipelineCache {
     pub(crate) fn new(
         device: &wgpu::Device,
         compiler: PipelineCompiler,
-        pipeline_cache: Option<wgpu::PipelineCache>,
+        pipeline_cache: PipelineCacheTarget,
         backend: wgpu::Backend,
         format: wgpu::TextureFormat,
         bind_group_layouts: [&wgpu::BindGroupLayout; 2],
@@ -227,19 +166,22 @@ impl ShaderPipelineCache {
             bind_group_layouts: &bind_group_layouts.map(Some),
             immediate_size: 0,
         });
+        let shared = SharedRuntimeStore::new(&pipeline_cache);
         Self {
             factory: PipelineFactory {
                 device: device.clone(),
-                pipeline_cache,
+                pipeline_cache: pipeline_cache.cache,
                 layout,
                 format,
                 backend,
+                #[cfg(not(target_arch = "wasm32"))]
+                shared: Arc::clone(&pipeline_cache.shared),
                 #[cfg(test)]
                 counters: Arc::default(),
             },
             compiler,
             sources: FxHashMap::default(),
-            precompiled_modules: FxHashMap::default(),
+            shared,
             pipelines: FxHashMap::default(),
             forced: Vec::new(),
             forced_hash: 0,
@@ -287,10 +229,7 @@ impl ShaderPipelineCache {
         specialization: DrawSpecialization<'_>,
         key: PipelineKey,
     ) -> PipelineJob {
-        let entry = self
-            .sources
-            .entry(key.source)
-            .or_insert_with(|| ShaderSource::from_shader(shader));
+        let entry = self.ensure_source(key.source, shader.source(), shader.precompiled().cloned());
         if entry.precompiled.is_none()
             && let Some(pre) = shader.precompiled()
         {
@@ -328,7 +267,10 @@ impl ShaderPipelineCache {
         let precompiled = crate::precompiled_shaders::prepare_job(
             &self.factory.device,
             self.factory.backend,
-            &mut self.precompiled_modules,
+            |lib_key| {
+                self.shared
+                    .precompiled_slot(lib_key, "runtime-shader precompiled")
+            },
             (key.source, key.overrides, key.forced),
             precompiled_ref.as_ref(),
         );
@@ -365,10 +307,13 @@ impl ShaderPipelineCache {
                 sizes_input: pre.sizes_input,
             };
         }
-        let source = self
-            .sources
-            .entry(hash)
-            .or_insert_with(|| ShaderSource::from_shader(shader));
+        if let Some(known) = self.shared.facts(hash) {
+            return known;
+        }
+        self.ensure_source(hash, shader.source(), shader.precompiled().cloned());
+        let Some(source) = self.sources.get_mut(&hash) else {
+            return ModuleFacts::UNKNOWN;
+        };
         if let Some(known) = source.facts {
             return known;
         }
@@ -413,12 +358,25 @@ impl ShaderPipelineCache {
         });
     }
 
+    fn ensure_source(
+        &mut self,
+        source_hash: u64,
+        text: &str,
+        precompiled: Option<Arc<PrecompiledShader>>,
+    ) -> &mut ShaderSource {
+        let shared = &self.shared;
+        self.sources.entry(source_hash).or_insert_with(|| {
+            ShaderSource::from_parts(text, precompiled, shared.module(source_hash, MODULE_LABEL))
+        })
+    }
+
+    fn slot_mut(&mut self, key: PipelineKey) -> &mut PipelineSlot {
+        self.shared
+            .slot_mut(&mut self.pipelines, key, self.factory.format)
+    }
+
     fn slot(&mut self, key: PipelineKey) -> LazyGpuResource<Option<wgpu::RenderPipeline>> {
-        self.pipelines
-            .entry(key)
-            .or_insert_with(PipelineSlot::new)
-            .resource
-            .clone()
+        self.slot_mut(key).resource.clone()
     }
 
     fn queued_epoch(&self, key: PipelineKey) -> u64 {
@@ -426,7 +384,27 @@ impl ShaderPipelineCache {
     }
 
     fn ready(&self, key: PipelineKey) -> bool {
-        self.pipelines.get(&key).is_some_and(PipelineSlot::is_ready)
+        self.pipelines.get(&key).map_or_else(
+            || self.shared.is_ready(key, self.factory.format),
+            PipelineSlot::is_ready,
+        )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn claim_if_unbuilt(
+        &mut self,
+        key: PipelineKey,
+        lane: CompileLane,
+    ) -> Option<Option<crate::device_pipeline_cache::WarmClaimGuard>> {
+        let slot = self.slot_mut(key);
+        if slot.resource.get().is_some() {
+            return None;
+        }
+        if lane == CompileLane::WarmUp {
+            Some(Some(slot.try_claim_warm()?))
+        } else {
+            Some(None)
+        }
     }
 
     fn request(
@@ -440,6 +418,10 @@ impl ShaderPipelineCache {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
+        let Some(warm_claim) = self.claim_if_unbuilt(key, lane) else {
+            return;
+        };
+        #[cfg(not(target_arch = "wasm32"))]
         let mut job = self.job(shader, specialization, key);
         #[cfg(target_arch = "wasm32")]
         let job = self.job(shader, specialization, key);
@@ -451,10 +433,16 @@ impl ShaderPipelineCache {
         if lane == CompileLane::WarmUp && key.forced == 0 {
             job.warm_recorder = Some(self.recorder.clone());
         }
-        let slot = self.pipelines.entry(key).or_insert_with(PipelineSlot::new);
+        let slot = self
+            .shared
+            .slot_mut(&mut self.pipelines, key, self.factory.format);
         let assigned = slot
             .resource
-            .queue(&self.compiler, lane, self.factory.backend, || job.build());
+            .queue(&self.compiler, lane, self.factory.backend, move || {
+                #[cfg(not(target_arch = "wasm32"))]
+                let _warm_claim = warm_claim;
+                job.build()
+            });
         slot.mark_queued(assigned, lane);
     }
 
@@ -509,7 +497,7 @@ impl ShaderPipelineCache {
         if !self.ready(build) {
             self.build_now(shader, specialization, build, stand_in);
         }
-        self.pipelines[&build]
+        self.slot_mut(build)
             .resource
             .get()
             .and_then(Option::as_ref)
@@ -902,9 +890,7 @@ impl ShaderPipelineCache {
                 overrides: record.overrides,
                 forced: 0,
             };
-            self.sources
-                .entry(key.source)
-                .or_insert_with(|| ShaderSource::from_parts(text, None));
+            self.ensure_source(key.source, text, None);
             decoded.push((key, constants));
         }
         decoded
@@ -936,14 +922,22 @@ impl ShaderPipelineCache {
         ) {
             return;
         }
+        let Some(warm_claim) = self.slot_mut(key).try_claim_warm() else {
+            return;
+        };
         let mut job = self.source_job(key, constants);
         job.warm_recorder = warm_recorder;
-        let slot = self.pipelines.entry(key).or_insert_with(PipelineSlot::new);
+        let slot = self
+            .shared
+            .slot_mut(&mut self.pipelines, key, self.factory.format);
         let assigned = slot.resource.queue(
             &self.compiler,
             CompileLane::WarmUp,
             self.factory.backend,
-            || job.build(),
+            move || {
+                let _warm_claim = warm_claim;
+                job.build()
+            },
         );
         slot.mark_queued(assigned, CompileLane::WarmUp);
     }
@@ -974,12 +968,12 @@ mod validation;
 #[cfg(not(target_arch = "wasm32"))]
 use slot::PipelineIdentity;
 use slot::{PipelineKey, PipelineSlot};
+use validation::holds;
 #[cfg(test)]
 use validation::validate_runtime_shader_source;
 pub(crate) use validation::{
     BuiltAppShader, create_shaded_shader_module, create_volume_shader_module,
 };
-use validation::{ModuleFacts, RuntimeShaderModule, create_runtime_shader_module, holds};
 
 #[cfg(test)]
 #[path = "tests/shader_cache_tests.rs"]

@@ -77,14 +77,14 @@ fn webgl_builtin_runtime_templates(
 
 // What a runtime shader's module tells of the shader.
 #[derive(Clone, Copy)]
-pub(super) struct ModuleFacts {
+pub(crate) struct ModuleFacts {
     // its fragment stage ignores the pixel position
     pub(super) position_independent: bool,
     // it asks `textureDimensions` of its input texture
     pub(super) sizes_input: bool,
 }
 
-pub(super) struct RuntimeShaderModule {
+pub(crate) struct RuntimeShaderModule {
     pub(super) module: wgpu::ShaderModule,
     pub(super) facts: ModuleFacts,
     #[cfg(not(target_arch = "wasm32"))]
