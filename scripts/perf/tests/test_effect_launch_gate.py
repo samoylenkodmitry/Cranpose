@@ -17,6 +17,10 @@ import time
 import unittest
 
 GATE_SCRIPT = Path(__file__).resolve().parent.parent / "effect_launch_gate.py"
+DISTURBER_SCRIPT = Path(__file__).resolve().parent.parent / "host_disturber.py"
+sys.path.insert(0, str(GATE_SCRIPT.parent))
+import effect_launch_gate as gate
+import host_disturber
 
 
 def run_gate(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -121,6 +125,10 @@ def isolated_lock_env(root: Path) -> dict[str, str]:
     env["CRANPOSE_HOST_LOCK_FILE"] = str(root / "host-capacity.lock")
     env["CRANPOSE_HOST_LOCK_TURNSTILE_FILE"] = str(root / "host-capacity.turnstile.lock")
     env["CRANPOSE_HOST_LOCK_MAX_WAIT_SECS"] = "15"
+    # Keep unrelated fake-bench contract tests insulated from parallel CI builds.
+    env.setdefault("EFFECT_LAUNCH_MAX_OTHER_CORES", "1000")
+    env.setdefault("EFFECT_LAUNCH_MAX_FORKS_PER_SEC", "100000")
+    env.setdefault("EFFECT_LAUNCH_QUIET_WAIT_SECS", "0")
     return env
 
 
@@ -1973,6 +1981,277 @@ out.write_text(json.dumps({{"processes": [{{"pid": pid, "footprint": total, "cat
             )
             self.assertEqual(bad_run.returncode, 2, bad_run.stdout + bad_run.stderr)
             self.assertIn("requested --span-secs (1) != budget span_secs (10)", bad_run.stderr)
+
+
+class HostDisturbanceTest(unittest.TestCase):
+    def test_disturbed_cpu_burst_excludes_measured_tree_and_markers(self) -> None:
+        cfg = host_disturber.DisturbanceConfig(max_other_cores=1.5, max_forks_per_sec=100.0)
+        before = host_disturber.HostSnapshot(
+            monotonic_s=10.0,
+            procs={
+                100: host_disturber.ProcEntry(ppid=1, starttime=1, command="bench", cpu_secs=0.0),
+                200: host_disturber.ProcEntry(
+                    ppid=1, starttime=2, command="helper", cpu_secs=0.0, cmdline="/tmp/profile-a/helper"
+                ),
+                300: host_disturber.ProcEntry(ppid=1, starttime=3, command="rustc", cpu_secs=1.0),
+            },
+            machine_busy_secs=50.0,
+            total_forks=1000,
+        )
+        quiet_after = host_disturber.HostSnapshot(
+            monotonic_s=20.0,
+            procs={
+                100: host_disturber.ProcEntry(ppid=1, starttime=1, command="bench", cpu_secs=12.0),
+                101: host_disturber.ProcEntry(ppid=100, starttime=4, command="worker", cpu_secs=8.0),
+                200: host_disturber.ProcEntry(
+                    ppid=1, starttime=2, command="helper", cpu_secs=10.0, cmdline="/tmp/profile-a/helper"
+                ),
+                300: host_disturber.ProcEntry(ppid=1, starttime=3, command="rustc", cpu_secs=1.5),
+            },
+            machine_busy_secs=80.5,
+            total_forks=1350,
+        )
+        quiet = host_disturber.evaluate_snapshots(
+            [before, quiet_after], {100}, cfg, profile_markers=("/tmp/profile-a",)
+        )
+        self.assertFalse(quiet["disturbed"], quiet)
+        self.assertEqual(quiet["other_cores"], 0.05)
+
+        busy_after = host_disturber.HostSnapshot(
+            monotonic_s=20.0,
+            procs={
+                100: host_disturber.ProcEntry(ppid=1, starttime=1, command="bench", cpu_secs=4.0),
+                300: host_disturber.ProcEntry(ppid=1, starttime=3, command="rustc", cpu_secs=26.0),
+            },
+            machine_busy_secs=79.0,
+            total_forks=1300,
+        )
+        busy = host_disturber.evaluate_snapshots([before, busy_after], {100}, cfg)
+        self.assertTrue(busy["disturbed"], busy)
+        self.assertEqual(busy["other_cores"], 2.5)
+        self.assertEqual(busy["disturbers"], [{"command": "rustc", "cores": 2.5}])
+        self.assertTrue(any("other_cores" in reason for reason in busy["disturbance_reasons"]))
+
+    def test_disturbed_fork_burst_detected_from_proc_stat_and_process_table(self) -> None:
+        cfg = host_disturber.DisturbanceConfig(max_other_cores=1.5, max_forks_per_sec=100.0)
+        s0 = host_disturber.HostSnapshot(monotonic_s=0.0, procs={}, machine_busy_secs=10.0, total_forks=5000)
+        s1 = host_disturber.HostSnapshot(monotonic_s=10.0, procs={}, machine_busy_secs=10.5, total_forks=6631)
+        linux_burst = host_disturber.evaluate_snapshots([s0, s1], {1}, cfg)
+        self.assertTrue(linux_burst["disturbed"], linux_burst)
+        self.assertEqual(linux_burst["other_forks"], 1631)
+        self.assertEqual(linux_burst["forks_per_sec"], 163.1)
+
+        # Fallback without total_forks counts newly observed external PIDs across snapshots.
+        d0 = host_disturber.HostSnapshot(monotonic_s=0.0, procs={10: host_disturber.ProcEntry(1, 0, "app", 0.0)})
+        many = {10: host_disturber.ProcEntry(1, 0, "app", 0.2)}
+        for pid in range(1000, 1120):
+            many[pid] = host_disturber.ProcEntry(1, 0, "cc", 0.0)
+        d1 = host_disturber.HostSnapshot(monotonic_s=1.0, procs=many)
+        darwin_burst = host_disturber.evaluate_snapshots([d0, d1], {10}, cfg)
+        self.assertTrue(darwin_burst["disturbed"], darwin_burst)
+        self.assertEqual(darwin_burst["other_forks"], 120)
+
+    def test_proc_root_snapshot_and_parsers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            proc_root = Path(td)
+            (proc_root / "stat").write_text(
+                "cpu  1000 100 400 9000 200 50 50 0 0 0\nprocesses 4200\n",
+                encoding="utf-8",
+            )
+            pid_dir = proc_root / "42"
+            pid_dir.mkdir()
+            fields = ["S", "1", "42", "42", "0", "-1", "0", "0", "0", "0", "0", "150", "50", "20", "10", "20", "0", "1", "0", "999"]
+            (pid_dir / "stat").write_text(f"42 (my (app)) {' '.join(fields)}\n", encoding="utf-8")
+            (pid_dir / "cmdline").write_bytes(b"/bin/app\0--user-data-dir=/tmp/prof\0")
+            snap = host_disturber.snapshot_linux(proc_root, ticks_per_sec=100.0, now=5.0, include_cmdline=True)
+            self.assertEqual(snap.machine_busy_secs, 16.0)
+            self.assertEqual(snap.total_forks, 4200)
+            self.assertEqual(snap.procs[42].command, "my (app)")
+            self.assertEqual(snap.procs[42].cpu_secs, 2.0)
+            self.assertEqual(snap.procs[42].children_cpu_secs, 0.3)
+            self.assertIn("/tmp/prof", snap.procs[42].cmdline)
+
+        self.assertAlmostEqual(host_disturber.parse_ps_duration_secs("1-02:03:04.5"), 93784.5)
+        self.assertAlmostEqual(host_disturber.parse_shell_times_secs("0m0.10s 0m0.20s\n0m1.50s 0m0.20s\n"), 2.0)
+        pair = host_disturber.evaluate_proc_stat_pair(
+            "cpu  100 0 100 1000 0 0 0 0\nprocesses 100\n",
+            "cpu  2200 0 500 1000 0 0 0 0\nprocesses 200\n",
+            wall_secs=10.0,
+            own_cpu_secs=5.0,
+            ticks_per_sec=100.0,
+        )
+        self.assertTrue(pair["disturbed"], pair)
+        self.assertEqual(pair["other_cores"], 2.0)
+
+    def test_single_retry_clears_first_cache_and_stops_after_two_attempts(self) -> None:
+        cfg = host_disturber.DisturbanceConfig(quiet_wait_secs=0.0)
+        cleared = []
+        seen = []
+
+        def recover(attempt: int) -> dict:
+            seen.append(attempt)
+            return {"disturbed": attempt == 1, "disturbance_reasons": ["other_cores 3.00 > 1.5"]}
+
+        recovered = host_disturber.run_with_single_retry(
+            "linux-vulkan first", recover, cfg, prepare_retry=lambda: cleared.append(True), quiet_fn=lambda _c: None
+        )
+        self.assertEqual(seen, [1, 2])
+        self.assertEqual(cleared, [True])
+        self.assertFalse(recovered["disturbed"])
+        self.assertEqual(recovered["attempts"], 2)
+
+        cold_calls = []
+
+        def always_busy_pair() -> dict:
+            cold_calls.append(1)
+            return {
+                "platform": "ios-sim-metal",
+                "starts": {
+                    "first": {"disturbed": True, "disturbance_reasons": ["other_cores 2.50 > 1.5"]},
+                    "second": {"disturbed": False},
+                },
+            }
+
+        stayed = gate._rerun_cold_first_if_disturbed("ios-sim-metal", "a new device set", always_busy_pair, cfg)
+        self.assertEqual(len(cold_calls), 2)
+        self.assertTrue(stayed["starts"]["first"]["disturbed"])
+        self.assertEqual(stayed["starts"]["first"]["attempts"], 2)
+
+    def test_run_native_reruns_disturbed_legs_once_under_zero_threshold(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            first_json = json.dumps(sample_start("first", platform="linux-vulkan", pid=1, span_secs=4))
+            second_json = json.dumps(
+                sample_start("second", platform="linux-vulkan", pid=1, span_secs=4, launch_ms=900)
+            )
+            bench = root / "slow-fake-bench"
+            bench.write_text(
+                f"#!{sys.executable}\n"
+                "import json, os, sys, time\n"
+                "args = dict(a[2:].split('=', 1) for a in sys.argv[1:] if a.startswith('--') and '=' in a)\n"
+                "time.sleep(0.25)\n"
+                f"payload = json.loads({first_json!r} if args['start'] == 'first' else {second_json!r})\n"
+                "payload['pid'] = os.getpid()\n"
+                "print(json.dumps(payload), flush=True)\n"
+                "if '--hold-for-stdin' in sys.argv:\n"
+                "    sys.stdin.read()\n",
+                encoding="utf-8",
+            )
+            bench.chmod(0o755)
+            out_dir = root / "out"
+            env = isolated_lock_env(root)
+            baseline = write_json(root / "base.json", sample_report("linux-vulkan", span_secs=4))
+            bud = run_gate("budget", str(baseline), env=env)
+            self.assertEqual(bud.returncode, 0, bud.stderr)
+            budget_path = root / "budget.txt"
+            budget_path.write_text(bud.stdout, encoding="utf-8")
+
+            spinner = subprocess.Popen(
+                [sys.executable, "-c", "import time\nend = time.monotonic() + 10\nx = 0\nwhile time.monotonic() < end:\n    x += 1\n"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                res = run_gate(
+                    "run-native",
+                    "--platform",
+                    "linux-vulkan",
+                    "--binary",
+                    str(bench),
+                    "--budget",
+                    str(budget_path),
+                    "--output",
+                    str(out_dir),
+                    "--span-secs",
+                    "4",
+                    "--max-other-cores",
+                    "0.0",
+                    "--quiet-wait-secs",
+                    "0",
+                    env=env,
+                )
+            finally:
+                spinner.terminate()
+                spinner.wait(timeout=5)
+            report = json.loads((out_dir / "report.json").read_text(encoding="utf-8"))
+            self.assertTrue(report["starts"]["second"]["disturbed"], report["starts"]["second"])
+            self.assertEqual(report["starts"]["second"]["attempts"], 2)
+            self.assertEqual(res.returncode, gate.DISTURBED_EXIT_CODE, res.stdout + res.stderr)
+            self.assertIn("disturbed launch_duration_ms", res.stdout)
+            self.assertNotIn("ROSE", res.stdout)
+
+    def test_check_report_and_budget_distinguish_disturbed_from_rose(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            base_path = write_json(root / "base.json", sample_report("web-webgpu", span_secs=4))
+            bud_res = run_gate("budget", str(base_path))
+            self.assertEqual(bud_res.returncode, 0, bud_res.stderr)
+            budget_path = root / "budget.txt"
+            budget_path.write_text(bud_res.stdout, encoding="utf-8")
+
+            disturbed_rep = sample_report("web-webgpu", span_secs=4)
+            disturbed_rep["starts"]["second"]["launch_duration_ms"] = 1773
+            disturbed_rep["starts"]["second"]["disturbed"] = True
+            disturbed_rep["starts"]["second"]["attempts"] = 2
+            disturbed_rep["starts"]["second"]["other_cores"] = 2.8
+            disturbed_rep["starts"]["second"]["forks_per_sec"] = 215.0
+            disturbed_rep["starts"]["second"]["other_forks"] = 860
+            disturbed_rep["starts"]["second"]["disturbance_reasons"] = ["forks_per_sec 215.0 > 100"]
+            disturbed_rep["starts"]["second"]["disturbers"] = [{"command": "rustc", "cores": 2.8}]
+            disturbed_path = write_json(root / "disturbed.json", disturbed_rep)
+
+            checked = run_gate("check-report", str(disturbed_path), "--budget", str(budget_path))
+            self.assertEqual(checked.returncode, gate.DISTURBED_EXIT_CODE, checked.stdout + checked.stderr)
+            self.assertIn("disturbed launch_duration_ms (forks_per_sec 215.0 > 100; top: rustc 2.8c)", checked.stdout)
+            self.assertIn("attempts=2", checked.stdout)
+            self.assertIn("disturbed=true(", checked.stdout)
+            self.assertNotIn("ROSE", checked.stdout)
+
+            # A mixed report with an undisturbed regression keeps exit code 1 and ROSE.
+            mixed_rep = copy.deepcopy(disturbed_rep)
+            mixed_rep["starts"]["first"]["launch_duration_ms"] = 1800
+            mixed_path = write_json(root / "mixed.json", mixed_rep)
+            mixed = run_gate("check-report", str(mixed_path), "--budget", str(budget_path))
+            self.assertEqual(mixed.returncode, 1, mixed.stdout + mixed.stderr)
+            self.assertIn("ROSE launch_duration_ms", mixed.stdout)
+            self.assertIn("disturbed launch_duration_ms", mixed.stdout)
+
+            # Disturbed leg that still meets budget stays exit 0 and notes disturbance.
+            ok_disturbed = sample_report("web-webgpu", span_secs=4)
+            ok_disturbed["starts"]["second"]["disturbed"] = True
+            ok_disturbed["starts"]["second"]["other_cores"] = 2.1
+            ok_disturbed_path = write_json(root / "ok-disturbed.json", ok_disturbed)
+            ok_res = run_gate("check-report", str(ok_disturbed_path), "--budget", str(budget_path))
+            self.assertEqual(ok_res.returncode, 0, ok_res.stdout + ok_res.stderr)
+            self.assertIn("ok (disturbed)", ok_res.stdout)
+
+            # Budget computation skips disturbed legs and rejects all-disturbed starts.
+            filtered = run_gate("budget", str(base_path), str(disturbed_path))
+            self.assertEqual(filtered.returncode, 0, filtered.stderr)
+            self.assertEqual(filtered.stdout, bud_res.stdout)
+            all_bad = run_gate("budget", str(disturbed_path))
+            self.assertEqual(all_bad.returncode, 2, all_bad.stdout + all_bad.stderr)
+            self.assertIn("were disturbed", all_bad.stderr)
+
+    def test_host_disturber_cli_monitor_protocol(self) -> None:
+        with subprocess.Popen(
+            [sys.executable, str(DISTURBER_SCRIPT), "monitor", "--sample-interval-s", "0.05"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as proc:
+            assert proc.stdin is not None and proc.stdout is not None
+            banner = proc.stdout.readline().strip()
+            self.assertEqual(banner, "ready")
+            proc.stdin.write(f"exclude {os.getpid()}\nstop\n")
+            proc.stdin.flush()
+            payload = proc.stdout.readline().strip()
+            proc.wait(timeout=10)
+            self.assertEqual(proc.returncode, 0)
+        summary = json.loads(payload)
+        for key in ("disturbed", "other_cores", "forks_per_sec", "other_forks", "wall_secs"):
+            self.assertIn(key, summary)
 
 
 if __name__ == "__main__":

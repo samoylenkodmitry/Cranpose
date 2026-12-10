@@ -5,12 +5,114 @@
 // new Chrome process against that same user-data directory so on-disk caches stay
 // warm with no live browser or GPU process memory carried over (#2513).
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
 import { GPU_FLAGS, launchChrome } from "../chrome.mjs";
+
+const DISTURBER_SCRIPT = fileURLToPath(new URL("../../perf/host_disturber.py", import.meta.url));
+const DISTURBER_ARGS = [
+    ...(process.env.EFFECT_LAUNCH_MAX_OTHER_CORES
+        ? ["--max-other-cores", process.env.EFFECT_LAUNCH_MAX_OTHER_CORES]
+        : []),
+    ...(process.env.EFFECT_LAUNCH_MAX_FORKS_PER_SEC
+        ? ["--max-forks-per-sec", process.env.EFFECT_LAUNCH_MAX_FORKS_PER_SEC]
+        : []),
+];
+
+async function startHostMonitor(profileDir) {
+    const child = spawn(
+        "python3",
+        [DISTURBER_SCRIPT, "monitor", "--profile-marker", profileDir, ...DISTURBER_ARGS],
+        { stdio: ["pipe", "pipe", "pipe"] },
+    );
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", chunk => { stderr += chunk; });
+    const ready = new Promise((resolve, reject) => {
+        const onData = chunk => {
+            stdout += chunk;
+            const newline = stdout.indexOf("\n");
+            if (newline >= 0) {
+                const line = stdout.slice(0, newline).trim();
+                stdout = stdout.slice(newline + 1);
+                child.stdout.off("data", onData);
+                if (line === "ready") resolve();
+                else reject(new Error(`host monitor returned unexpected banner: ${line}`));
+            }
+        };
+        child.stdout.on("data", onData);
+        child.once("error", reject);
+        child.once("exit", code => reject(new Error(`host monitor exited before ready (${code}): ${stderr.trim()}`)));
+    });
+    await ready;
+    child.stdout.on("data", chunk => { stdout += chunk; });
+    let stopped = false;
+    return {
+        excludePid(pid) {
+            if (!stopped && child.stdin.writable) {
+                child.stdin.write(`exclude ${pid}\n`);
+            }
+        },
+        async stop() {
+            if (stopped) return null;
+            stopped = true;
+            const exited = new Promise((resolve, reject) => {
+                child.once("error", reject);
+                child.once("close", code => resolve(code));
+            });
+            if (child.stdin.writable) child.stdin.end("stop\n");
+            const code = await exited;
+            if (code !== 0) {
+                throw new Error(`host monitor exited (${code}): ${stderr.trim()}`);
+            }
+            const line = stdout.trim().split("\n").pop();
+            return JSON.parse(line);
+        },
+        abort() {
+            if (!stopped) {
+                stopped = true;
+                child.kill();
+            }
+        },
+    };
+}
+
+function waitForQuietHost() {
+    const waitArgs = process.env.EFFECT_LAUNCH_QUIET_WAIT_SECS
+        ? ["--quiet-wait-secs", process.env.EFFECT_LAUNCH_QUIET_WAIT_SECS]
+        : [];
+    execFileSync("python3", [DISTURBER_SCRIPT, "wait-quiet", ...DISTURBER_ARGS, ...waitArgs], {
+        stdio: "ignore",
+    });
+}
+
+function applyDisturbance(entry, summary, attempts) {
+    entry.disturbed = Boolean(summary.disturbed);
+    entry.other_cores = summary.other_cores;
+    entry.forks_per_sec = summary.forks_per_sec;
+    entry.other_forks = summary.other_forks;
+    entry.attempts = attempts;
+    if (summary.disturbance_reasons?.length) {
+        entry.disturbance_reasons = summary.disturbance_reasons;
+    }
+    if (summary.disturbed && summary.disturbers?.length) {
+        entry.disturbers = summary.disturbers;
+    }
+}
+
+function formatDisturbance(entry) {
+    const parts = [...(entry.disturbance_reasons ?? [])];
+    if (entry.disturbers?.length) {
+        parts.push(`top: ${entry.disturbers.slice(0, 3).map(row => `${row.command} ${row.cores}c`).join(", ")}`);
+    }
+    return parts.join("; ");
+}
 
 const url = process.argv[2];
 const output = process.argv[3];
@@ -355,12 +457,23 @@ async function runStart(startName, profileDir, options = {}) {
     const launchStart = options.launchStart ?? startName;
     const spanSecs = options.spanSecs ?? SPAN_SECS;
     const delayAsyncPipelinesMs = options.delayAsyncPipelinesMs ?? 0;
+    const monitorHost = options.monitorHost ?? false;
+    const attempts = options.attempts ?? 1;
+    const monitor = monitorHost ? await startHostMonitor(profileDir) : null;
     const spawnMonoMs = performance.now();
-    const { cdp, close, pid } = await launchChrome(
-        [`--window-size=${WIDTH},${HEIGHT}`, ...GPU_FLAGS],
-        output,
-        { profileDir, logName: `chrome-${startName}.log` }
-    );
+    let launched;
+    try {
+        launched = await launchChrome(
+            [`--window-size=${WIDTH},${HEIGHT}`, ...GPU_FLAGS],
+            output,
+            { profileDir, logName: `chrome-${startName}.log` }
+        );
+    } catch (error) {
+        monitor?.abort();
+        throw error;
+    }
+    const { cdp, close, pid } = launched;
+    monitor?.excludePid(pid);
     let peakTotalBytes = 0;
     let peakGpuBytes = 0;
     let peakProcessCount = 0;
@@ -417,10 +530,14 @@ async function runStart(startName, profileDir, options = {}) {
         })()`);
         const { raw: rawJson, delayedPipelines } = JSON.parse(evalJson);
         clearInterval(timer);
+        const disturbance = monitor ? await monitor.stop() : null;
         // Read resting memory across Chrome's full process tree while the GPU surface rests,
         // before captureScreenshot allocates readback buffers.
         const restingSnap = samplePeak();
         const entry = JSON.parse(rawJson);
+        if (disturbance) {
+            applyDisturbance(entry, disturbance, attempts);
+        }
         entry.pid = pid;
         entry.resting_footprint_bytes = restingSnap.totalBytes;
         entry.peak_footprint_bytes = Math.max(peakTotalBytes, restingSnap.totalBytes);
@@ -484,18 +601,31 @@ async function runStart(startName, profileDir, options = {}) {
         return { entry, errors, pngBase64: shot.base64, delayedPipelines };
     } finally {
         clearInterval(timer);
+        monitor?.abort();
         await close();
         await waitForTreeExit(pid, profileDir);
     }
 }
 
-const profileDir = mkdtempSync(join(tmpdir(), "effect-launch-chrome-"));
+let profileDir = mkdtempSync(join(tmpdir(), "effect-launch-chrome-"));
 const delayedProfileDir =
     SPEC.arg === "webgpu" ? mkdtempSync(join(tmpdir(), "effect-launch-delayed-")) : null;
 let status = 1;
 try {
-    const first = await runStart("first", profileDir);
-    const second = await runStart("second", profileDir);
+    let first = await runStart("first", profileDir, { monitorHost: true, attempts: 1 });
+    if (first.entry.disturbed) {
+        console.log(`[${SPEC.platform} first] attempt 1 disturbed (${formatDisturbance(first.entry)}); rerunning once`);
+        waitForQuietHost();
+        rmSync(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        profileDir = mkdtempSync(join(tmpdir(), "effect-launch-chrome-"));
+        first = await runStart("first", profileDir, { monitorHost: true, attempts: 2 });
+    }
+    let second = await runStart("second", profileDir, { monitorHost: true, attempts: 1 });
+    if (second.entry.disturbed) {
+        console.log(`[${SPEC.platform} second] attempt 1 disturbed (${formatDisturbance(second.entry)}); rerunning once`);
+        waitForQuietHost();
+        second = await runStart("second", profileDir, { monitorHost: true, attempts: 2 });
+    }
     const delayed = delayedProfileDir
         ? await runStart("delayed", delayedProfileDir, {
             launchStart: "first",
