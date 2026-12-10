@@ -39,6 +39,11 @@ use crate::idle_pool::IDLE_FRAMES;
 // in-flight GPU pipelining stays pooled until `IDLE_FRAMES` keep surplus free.
 pub(crate) const MAX_POOLED_GENERATIONS: usize = 3;
 
+// More buffers than a surface's frames in flight: its acquire paces those
+// first, so only frames drawn into textures, which nothing paces, wait on
+// this many maps.
+const MAX_GENERATIONS_MAPPING: usize = 2 * MAX_POOLED_GENERATIONS;
+
 /// Items of mapped buffers out of use: free ones the CPU may write, and
 /// ones waiting for their maps.
 pub(crate) struct MappedPool<T> {
@@ -155,6 +160,19 @@ impl<T: MappedBuffers> MappedPool<T> {
         taken
     }
 
+    // Whether every item waits for its map and `limit` do: the GPU runs that
+    // far behind the frames, and a frame now would make another item. Polls
+    // the device once without waiting before it says so.
+    fn behind(&mut self, device: &wgpu::Device, limit: usize) -> bool {
+        self.collect();
+        if !self.free.is_empty() || self.mapping.len() < limit {
+            return false;
+        }
+        let _ = device.poll(wgpu::PollType::Poll);
+        self.collect();
+        self.free.is_empty() && self.mapping.len() >= limit
+    }
+
     fn collect(&mut self) {
         let mut index = 0;
         while index < self.mapping.len() {
@@ -257,6 +275,26 @@ pub(crate) fn recycle_ring(
         MAX_POOLED_GENERATIONS,
         requests,
     );
+}
+
+// Whether a mapped ring's buffers all wait for the GPU, as many as
+// `MAX_GENERATIONS_MAPPING`: the frame about to start would make a new one.
+pub(super) fn rings_behind(rings: &mut Option<[super::UploadRing; 3]>, device: &wgpu::Device) -> bool {
+    rings.iter_mut().flatten().any(|ring| {
+        ring.chunks
+            .as_mut()
+            .is_some_and(|chunks| chunks.behind(device, MAX_GENERATIONS_MAPPING))
+    })
+}
+
+// The buffers the rings hold: in use, free and waiting for their maps.
+pub(super) fn ring_buffer_count(rings: &Option<[super::UploadRing; 3]>) -> u32 {
+    let count: usize = rings
+        .iter()
+        .flatten()
+        .map(|ring| ring.generations.len() + ring.chunks.as_ref().map_or(0, MappedPool::len))
+        .sum();
+    u32::try_from(count).unwrap_or(u32::MAX)
 }
 
 pub(super) fn trim_idle_rings(rings: &mut Option<[super::UploadRing; 3]>) {

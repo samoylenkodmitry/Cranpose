@@ -25,6 +25,7 @@ pub(crate) struct FrameStats {
     pub offscreen_news: Cell<u32>,
     pub offscreen_total_bytes: Cell<u64>,
     pub upload_writes: Cell<u32>,
+    pub upload_buffers: Cell<u32>,
     pub isolated_layer_renders: Cell<u32>,
     pub isolated_layer_pixels: Cell<u64>,
     pub layer_cache_hits: Cell<u32>,
@@ -169,6 +170,8 @@ impl FrameStats {
         );
         self.upload_writes
             .set(self.upload_writes.get().saturating_add(stats.upload_writes));
+        self.upload_buffers
+            .set(self.upload_buffers.get().max(stats.upload_buffers));
         self.offscreen_acquires.set(
             self.offscreen_acquires
                 .get()
@@ -450,6 +453,7 @@ impl FrameStats {
             retained_texture_bytes,
             upload_bytes: self.command_upload_bytes.get(),
             upload_writes: self.upload_writes.get(),
+            upload_buffers: self.upload_buffers.get(),
             isolated_layer_renders: self.isolated_layer_renders.get(),
             isolated_layer_pixels: self.isolated_layer_pixels.get(),
             layer_cache_hits: self.layer_cache_hits.get(),
@@ -534,6 +538,7 @@ impl FrameStats {
         self.command_transient_texture_bytes.set(0);
         self.command_upload_bytes.set(0);
         self.upload_writes.set(0);
+        self.upload_buffers.set(0);
         self.offscreen_acquires.set(0);
         self.offscreen_news.set(0);
         self.offscreen_total_bytes.set(0);

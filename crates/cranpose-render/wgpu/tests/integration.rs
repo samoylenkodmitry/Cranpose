@@ -148,6 +148,7 @@ mod text_layer_color_filter;
 mod text_shadow_cache;
 mod transient_pool;
 mod transparent_child;
+mod unpaced_frames;
 mod vertex_gradient_parity;
 mod viewport_crop;
 mod viewport_uniform_growth;
