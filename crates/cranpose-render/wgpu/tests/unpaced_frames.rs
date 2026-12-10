@@ -1,7 +1,10 @@
 // Frames drawn into textures, which no swapchain acquire paces, faster than
 // the GPU finishes them.
 
-use cranpose_render_common::graph::{ProjectiveTransform, RenderNode};
+use cranpose_render_common::{
+    Renderer,
+    graph::{ProjectiveTransform, RenderNode},
+};
 use cranpose_render_wgpu::{CancelReason, PresentOutcome};
 use cranpose_ui_graphics::{Color, GraphicsLayer, Rect, RenderEffect};
 
