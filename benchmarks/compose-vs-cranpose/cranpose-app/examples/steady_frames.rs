@@ -267,22 +267,26 @@ fn start(
     }
 }
 
+// The most `malloc` calls one frame made: a burst every few frames shows
+// there and hides in the window's mean.
 #[inline(never)]
 fn steady_frames(
     shell: &mut AppShell<WgpuRenderer>,
     window: DesktopWindow,
-    surface: Option<&mut PresentSurface>,
+    mut surface: Option<&mut PresentSurface>,
     frames: usize,
-) {
-    if let Some(surface) = surface {
-        for _ in 0..frames {
+) -> usize {
+    let mut peak = 0;
+    for _ in 0..frames {
+        let region = Region::new(GLOBAL);
+        if let Some(surface) = surface.as_deref_mut() {
             surface.frame(shell);
-        }
-    } else {
-        for _ in 0..frames {
+        } else {
             window.frame(shell);
         }
+        peak = peak.max(region.change().allocations);
     }
+    peak
 }
 
 fn main() {
@@ -320,7 +324,7 @@ fn main() {
     }
     begin("steady");
     let region = Region::new(GLOBAL);
-    steady_frames(&mut shell, window, surface.as_mut(), frames);
+    let peak_malloc = steady_frames(&mut shell, window, surface.as_mut(), frames);
     let steady = region.change();
     begin("end");
     black_box(&mut shell);
@@ -334,7 +338,8 @@ fn main() {
     let live_bytes = held.bytes_allocated as i128 - held.bytes_deallocated as i128;
     println!(
         "steady_frames warmup={warmup} frames={frames} start_malloc={} start_realloc={} \
-         start_free={} nodes={nodes} malloc={} realloc={} free={} live_bytes={live_bytes}",
+         start_free={} nodes={nodes} malloc={} realloc={} free={} peak_malloc={peak_malloc} \
+         live_bytes={live_bytes}",
         started.allocations,
         started.reallocations,
         started.deallocations,

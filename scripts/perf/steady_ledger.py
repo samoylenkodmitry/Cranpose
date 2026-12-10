@@ -24,6 +24,11 @@ METRICS = ("malloc", "realloc", "live", "copied", "realloc_bytes")
 LABELS = ("malloc", "realloc", "live", "copied B", "realloc B")
 GROUP = "group:"
 BYTES = ("copied", "realloc_bytes")
+# The most `malloc` calls one counted frame made, a value of the steady rows
+# alone: a burst every few frames passes it and hides in the mean.
+PEAK = "peak_malloc"
+COLUMNS = METRICS + (PEAK,)
+COLUMN_LABELS = LABELS + ("peak",)
 
 
 def tolerance(metric):
@@ -299,6 +304,7 @@ def rows(run, frames, start_row, groups_path, tree):
             "realloc_bytes": traced["steady"]["realloc_bytes"] + inside,
         }
         out.extend((row, metric, values[metric] / steady) for metric in METRICS)
+        out.append((row, PEAK, counts[PEAK]))
         out.extend(instructions(row, f"{base}.instr.out", steady))
         if row == start_row:
             nodes = counts["nodes"]
@@ -340,12 +346,15 @@ def read_budget(path):
     return budget
 
 
-def cell(metric, value):
-    return f"{value:.0f}" if metric in BYTES else f"{value:.2f}"
+def cell(metric, values):
+    if metric not in values:
+        return "-"
+    value = values[metric]
+    return f"{value:.0f}" if metric in BYTES or metric == PEAK else f"{value:.2f}"
 
 
 def header():
-    return f"{'row':<16}" + "".join(f" {label:>10}" for label in LABELS)
+    return f"{'row':<16}" + "".join(f" {label:>10}" for label in COLUMN_LABELS)
 
 
 def group_line(row, values, groups, extra=lambda name: ""):
@@ -381,7 +390,7 @@ def compare(rows_path, budget_path, groups_path, phased):
         failed |= bool(rose)
         verdict = ("ROSE " + " ".join(rose) if rose
                    else "fell " + " ".join(fell) if fell else "ok")
-        print(f"{row:<16}" + "".join(f" {cell(m, values.get(m, 0)):>10}" for m in METRICS)
+        print(f"{row:<16}" + "".join(f" {cell(m, values):>10}" for m in COLUMNS)
               + f"   {verdict}")
         if any(metric.startswith(GROUP) for metric in values):
             print("  " + group_line(row, values, groups))
@@ -422,17 +431,17 @@ def diff(budget_path, groups_path, base_path, head_path):
         return delta, abs(delta) > spread + tolerance(metric)
 
     print("head values, then head minus base; * marks a change past its spread")
-    print(f"{'row':<16}" + "".join(f" {label:>10} {'diff':>8}" for label in LABELS))
+    print(f"{'row':<16}" + "".join(f" {label:>10} {'diff':>8}" for label in COLUMN_LABELS))
     for row, values in head.items():
         # A row of instructions alone prints in the table below.
         if not any(metric in values for metric in METRICS):
             continue
         line, marked = f"{row:<16}", False
-        for metric in METRICS:
+        for metric in COLUMNS:
             delta, past = change(row, metric)
             marked |= past
-            sign = f"{delta:+.0f}" if metric in BYTES else f"{delta:+.2f}"
-            line += f" {cell(metric, values.get(metric, 0)):>10} {sign:>8}"
+            sign = f"{delta:+.0f}" if metric in BYTES or metric == PEAK else f"{delta:+.2f}"
+            line += f" {cell(metric, values):>10} {sign:>8}"
         print(line + (" *" if marked else ""))
         if any(metric.startswith(GROUP) for metric in values):
             def extra(name):
