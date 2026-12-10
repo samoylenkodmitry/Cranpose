@@ -222,7 +222,7 @@ pub(super) fn build_wgsl_pipeline(
                 crate::shared_shader::StripStages {
                     vertex: (&exact_module, crate::render::FULLSCREEN_VS),
                     fragment: (&exact_module, "effect_fs"),
-                    constants: &[],
+                    fragment_constants: &[],
                 },
                 (color, None),
             );
@@ -256,7 +256,7 @@ pub(super) fn build_wgsl_pipeline(
             crate::shared_shader::StripStages {
                 vertex: (&vertex, crate::render::FULLSCREEN_VS),
                 fragment: (&fragment, "effect_fs"),
-                constants: &[],
+                fragment_constants: &[],
             },
             (color, None),
         );
@@ -270,7 +270,7 @@ pub(super) fn build_wgsl_pipeline(
         crate::shared_shader::StripStages {
             vertex: (&module.module, crate::render::FULLSCREEN_VS),
             fragment: (&module.module, "effect_fs"),
-            constants,
+            fragment_constants: constants,
         },
         (color, None),
     )

@@ -670,6 +670,17 @@ def reported_only(key: tuple[str, str, str], rows: dict[tuple[str, str, str], in
     return anon is not None and (platform, start, anon) in rows
 
 
+def budgeted_by_total(
+    key: tuple[str, str, str], budgets: dict[tuple[str, str, str], tuple[int, int]]
+) -> bool:
+    """Whether the row is anonymous pages of a start whose budget checks the total."""
+    platform, start, metric = key
+    return any(
+        anon == metric and (platform, start, total) in budgets
+        for total, anon in ANON_OF_TOTAL.items()
+    )
+
+
 def render_rows_text(rows: dict[tuple[str, str, str], int], span_secs: int) -> str:
     lines = [f"span_secs {span_secs}"]
     lines.extend(
@@ -756,7 +767,7 @@ def compare_rows(
             failed = True
             continue
         actual = rows[key]
-        if key not in budgets and reported_only(key, rows):
+        if key not in budgets and (reported_only(key, rows) or budgeted_by_total(key, budgets)):
             lines.append(f"{prefix} {format_value(metric, actual)}  reported")
             continue
         if key not in budgets:

@@ -17,21 +17,73 @@ pub(crate) struct SpirvEntry {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "build-script crate reads optional SPIRV_OPT tool path"
+    reason = "build-script crate reads optional SPIRV_OPT and Android NDK tool paths"
 )]
-fn find_spirv_opt() -> Option<PathBuf> {
-    if let Ok(path) = std::env::var("SPIRV_OPT")
-        && !path.is_empty()
-        && Path::new(&path).is_file()
-    {
-        return Some(PathBuf::from(path));
-    }
-    if Command::new("spirv-opt")
+pub(crate) fn find_spirv_opt() -> Option<PathBuf> {
+    let explicit = std::env::var("SPIRV_OPT").ok();
+    let ndk_home = std::env::var("ANDROID_NDK_HOME").ok();
+    let ndk_root = std::env::var("ANDROID_NDK_ROOT").ok();
+    let ndk_roots = [ndk_home.as_deref(), ndk_root.as_deref()];
+    resolve_spirv_opt(
+        explicit.as_deref(),
+        &ndk_roots,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        spirv_opt_runs,
+    )
+}
+
+fn spirv_opt_runs(tool: &Path) -> bool {
+    Command::new(tool)
         .arg("--version")
         .output()
         .is_ok_and(|out| out.status.success())
+}
+
+fn ndk_host_layout(os: &str, arch: &str) -> (&'static [&'static str], &'static str) {
+    match (os, arch) {
+        ("macos", "aarch64") => (
+            &["darwin-aarch64", "darwin-arm64", "darwin-x86_64"],
+            "spirv-opt",
+        ),
+        ("macos", _) => (&["darwin-x86_64"], "spirv-opt"),
+        ("linux", "aarch64") => (&["linux-aarch64", "linux-x86_64"], "spirv-opt"),
+        ("linux", _) => (&["linux-x86_64"], "spirv-opt"),
+        ("windows", "aarch64") => (&["windows-aarch64", "windows-x86_64"], "spirv-opt.exe"),
+        ("windows", _) => (&["windows-x86_64"], "spirv-opt.exe"),
+        _ => (&[], "spirv-opt"),
+    }
+}
+
+fn resolve_spirv_opt(
+    explicit: Option<&str>,
+    ndk_roots: &[Option<&str>],
+    os: &str,
+    arch: &str,
+    mut is_runnable: impl FnMut(&Path) -> bool,
+) -> Option<PathBuf> {
+    if let Some(path) = explicit
+        && !path.is_empty()
+        && Path::new(path).is_file()
     {
-        return Some(PathBuf::from("spirv-opt"));
+        return Some(PathBuf::from(path));
+    }
+    let on_path = Path::new("spirv-opt");
+    if is_runnable(on_path) {
+        return Some(on_path.to_path_buf());
+    }
+    let (host_tags, binary) = ndk_host_layout(os, arch);
+    for root in ndk_roots.iter().flatten() {
+        if root.is_empty() {
+            continue;
+        }
+        let shader_tools = Path::new(root).join("shader-tools");
+        for tag in host_tags {
+            let candidate = shader_tools.join(tag).join(binary);
+            if candidate.is_file() && is_runnable(&candidate) {
+                return Some(candidate);
+            }
+        }
     }
     None
 }
@@ -235,3 +287,7 @@ pub(crate) fn compile_spirv_bundle(
         .map(|entry| entry.ok_or_else(|| "missing compiled SPIR-V entry".to_owned()))
         .collect()
 }
+
+#[cfg(test)]
+#[path = "tests/spirv_tests.rs"]
+mod tests;

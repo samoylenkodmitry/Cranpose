@@ -4,11 +4,13 @@ use std::{
 };
 
 use cranpose_app_shell::{AppShell, FrameUpdateResult};
-#[cfg(all(feature = "renderer-wgpu", feature = "renderer-pixels"))]
+#[cfg(feature = "renderer-wgpu")]
 use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
 use web_sys::HtmlCanvasElement;
 
+#[cfg(feature = "renderer-wgpu")]
+use super::backend_preference::raw_probe_webgl2;
 #[cfg(feature = "renderer-pixels")]
 use super::{
     backend_preference::CpuFallbackReason,
@@ -128,11 +130,11 @@ impl WebPresenter {
     }
 }
 
-#[cfg(all(feature = "renderer-wgpu", feature = "renderer-pixels"))]
-fn replace_canvas_for_2d(canvas: &mut HtmlCanvasElement) {
-    // A canvas that already acquired a WebGL2 or WebGPU context cannot later
-    // return a 2D context per the HTML canvas spec; swap in a fresh clone
-    // keeping id, attributes, and inline styles intact.
+#[cfg(feature = "renderer-wgpu")]
+fn replace_canvas(canvas: &mut HtmlCanvasElement) {
+    // A canvas bound to one rendering context type cannot switch to another
+    // (for example WebGPU to WebGL2 or 2D) per the HTML canvas spec; swap in a
+    // fresh clone keeping id, attributes, and inline styles intact.
     if let Ok(cloned) = canvas.clone_node_with_deep(false)
         && let Ok(fresh) = cloned.dyn_into::<HtmlCanvasElement>()
         && let Some(parent) = canvas.parent_node()
@@ -221,20 +223,48 @@ pub(super) async fn start_backend(
                 Ok(wgpu) => Ok(BackendStart::Wgpu(wgpu)),
                 Err(error) => {
                     if preference == WebBackendPreference::Auto {
-                        let detail = JsValue::from_str(&format!("error:{error:?}"));
+                        let webgpu_detail = JsValue::from_str(&format!("error:{error:?}"));
+                        let webgl2_detail = if matches!(resolved, ResolvedWebBackend::WebGpu) {
+                            let probe = raw_probe_webgl2();
+                            if probe == "ok" {
+                                log::warn!(
+                                    "WebGPU startup failed after probe ({error:?}); falling back to WebGL2"
+                                );
+                                replace_canvas(canvas);
+                                match wgpu_host::start(
+                                    window,
+                                    canvas,
+                                    settings,
+                                    preference,
+                                    &ResolvedWebBackend::Gl,
+                                    &metrics,
+                                )
+                                .await
+                                {
+                                    Ok(wgpu) => return Ok(BackendStart::Wgpu(wgpu)),
+                                    Err(gl_error) => {
+                                        JsValue::from_str(&format!("error:{gl_error:?}"))
+                                    }
+                                }
+                            } else {
+                                probe
+                            }
+                        } else {
+                            webgpu_detail.clone()
+                        };
                         #[cfg(feature = "renderer-pixels")]
                         {
                             log::warn!(
                                 "GPU startup failed after probe ({error:?}); falling back to CPU renderer"
                             );
-                            replace_canvas_for_2d(canvas);
+                            replace_canvas(canvas);
                             return start_pixels(
                                 canvas,
                                 settings,
                                 preference,
                                 CpuFallbackReason::NoGpu {
-                                    webgpu: detail.clone(),
-                                    webgl2: detail,
+                                    webgpu: webgpu_detail,
+                                    webgl2: webgl2_detail,
                                 },
                                 &metrics,
                                 Rc::clone(surface_dirty),
@@ -244,8 +274,8 @@ pub(super) async fn start_backend(
                         return Err(super::no_gpu::show_startup_error(
                             canvas,
                             preference.query_name(),
-                            &detail,
-                            &detail,
+                            &webgpu_detail,
+                            &webgl2_detail,
                         ));
                     }
                     Err(error)

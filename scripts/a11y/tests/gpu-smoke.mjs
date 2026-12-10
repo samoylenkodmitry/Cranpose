@@ -118,6 +118,75 @@ const RECOVERED = "[gpu-device] opened a new device after the last one was lost"
 // The drill loses the device at the first frame two seconds after start.
 const LOSS_WAIT_MS = 20000;
 
+const EXPECTED_PIPELINE_FALLBACK = /WebGPU (render pipeline creation failed|core pipeline failed) \(Shape Pipeline\)/;
+
+async function corePipelineFailureFallsBackToWebGl() {
+    const start = cdp.logs.length;
+    const errors = [];
+    const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+            if (window.name !== "cranpose-pipeline-fallback-test") {
+                window.name = "cranpose-pipeline-fallback-test";
+                try { sessionStorage.removeItem("cranpose_webgpu_pipeline_fallback"); } catch (_) {}
+            }
+            if (typeof GPUDevice !== "undefined" && GPUDevice.prototype.createRenderPipelineAsync) {
+                const origAsync = GPUDevice.prototype.createRenderPipelineAsync;
+                GPUDevice.prototype.createRenderPipelineAsync = function(desc) {
+                    if (desc?.label === "Shape Pipeline") {
+                        return Promise.reject(new Error("injected Shape Pipeline failure"));
+                    }
+                    return origAsync.call(this, desc);
+                };
+            }
+        })()`,
+    });
+    let colors = 0;
+    try {
+        const autoUrl = new URL(url);
+        autoUrl.search = "";
+        await cdp.send("Page.navigate", { url: autoUrl.href });
+        const deadline = Date.now() + LOSS_WAIT_MS;
+        let landed = null;
+        while (Date.now() < deadline) {
+            try {
+                landed = await cdp.evaluate(`({
+                    phase: window.__cranposeAppState?.phase ?? "",
+                    backend: document.getElementById("cranpose-canvas")?.getAttribute("data-cranpose-backend") ?? "",
+                })`);
+                if (landed.phase === "running" && landed.backend === "gl") break;
+            } catch (_) {
+                // Reload replacing the WebGPU document briefly discards the JS context.
+            }
+            await pause(150);
+        }
+        if (!landed || landed.phase !== "running" || landed.backend !== "gl") {
+            errors.push(`expected automatic fallback to WebGL2 after Shape Pipeline failure, got ${JSON.stringify(landed)}`);
+        } else {
+            await pause(SETTLE_MS);
+            colors = await distinctColors("pipeline-fallback.png");
+            if (colors < MIN_COLORS) {
+                errors.push(`after WebGL2 fallback the page drew ${colors} distinct colors`);
+            }
+        }
+    } finally {
+        await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+        try {
+            await cdp.evaluate(`(() => {
+                window.name = "";
+                sessionStorage.removeItem("cranpose_webgpu_pipeline_fallback");
+            })()`);
+        } catch (_) {}
+        await cdp.send("Page.navigate", { url: "about:blank" });
+        await cdp.until("location.href === 'about:blank'");
+        await pause(LEAVE_MS);
+    }
+    const lines = cdp.logs.slice(start);
+    errors.push(...lines.filter(line => FAILURE.test(line) && !EXPECTED_PIPELINE_FALLBACK.test(line)));
+    results.push({ page: "(pipeline failure fallback)", colors, errors, console: lines });
+    console.log(`${errors.length ? "FAIL" : "ok  "} (pipeline failure fallback) colors=${colors}`);
+    for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
+}
+
 async function deviceLoss() {
     const page = new URL(url);
     page.searchParams.set("backend", backend);
@@ -779,62 +848,94 @@ async function deferredSubmitLifecycle() {
         });
         await open("tab=performance", "webgpu");
         await waitIdle();
+        const hitA = { x: 4, y: 200 };
+        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: hitA.x, y: hitA.y });
+        await waitIdle();
         await cdp.evaluate("window.__deferred.holdPops = true; window.__deferred.offscreenPasses = 0;");
         const popsBeforeIdleCache = await cdp.evaluate("window.__deferred.popScopes");
-        for (let i = 0; i < 6; i++) {
-            await cdp.send("Input.dispatchMouseEvent", {
-                type: "mouseMoved",
-                x: 100 + i * 30,
-                y: 300 + i * 20,
-            });
-            await pause(55);
-            const got = await cdp.evaluate(`window.__deferred.popScopes - ${popsBeforeIdleCache}`);
-            if (got > 0) break;
+        let hoverPoint = null;
+        for (const y of [280, 300, 318, 336, 354, 372, 396]) {
+            const beforeSubmits = await cdp.evaluate("window.__deferred.submits");
+            await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 90, y });
+            await waitIdle();
+            const afterSubmits = await cdp.evaluate("window.__deferred.submits");
+            if (afterSubmits > beforeSubmits) {
+                hoverPoint = { x: 90, y };
+                break;
+            }
         }
-        await waitIdle();
-        await cdp.evaluate("window.__deferred.offscreenPasses = 0;");
-        const beforeStillHeld = await cdp.evaluate("({ pops: window.__deferred.popScopes, submits: window.__deferred.submits })");
-        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 100, y: 300 });
-        await pause(100);
-        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 130, y: 320 });
-        await waitIdle();
-        const stillHeld = await cdp.evaluate(`({
-            submitsDelta: window.__deferred.submits - ${beforeStillHeld.submits},
-            popsDelta: window.__deferred.popScopes - ${beforeStillHeld.pops},
-            offscreenPasses: window.__deferred.offscreenPasses,
-            submitsBeforeRelease: window.__deferred.submits,
-        })`);
-        if (stillHeld.popsDelta === 0 || stillHeld.offscreenPasses === 0) {
-            errors.push(
-                `held hover did not re-stage uncommitted cache entries before release (pops=${stillHeld.popsDelta}, offscreen=${stillHeld.offscreenPasses})`
-            );
+        let hitB = null;
+        let lastTarget = hoverPoint;
+        if (hoverPoint) {
+            for (let attempt = 0; attempt < 12; attempt++) {
+                const staged = await cdp.evaluate(
+                    `window.__deferred.popScopes > ${popsBeforeIdleCache} && window.__deferred.offscreenPasses > 0`
+                );
+                if (staged) {
+                    hitB = hoverPoint;
+                    break;
+                }
+                const target = attempt % 2 === 0 ? hitA : hoverPoint;
+                lastTarget = target;
+                await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: target.x, y: target.y });
+                await waitIdle();
+            }
         }
-        await cdp.evaluate("window.__releaseDeferredPops();");
-        await pause(300);
-        const afterIdleSettle = await cdp.evaluate("({ submits: window.__deferred.submits })");
-        if (afterIdleSettle.submits !== stillHeld.submitsBeforeRelease) {
-            errors.push(
-                `successful idle settlement spun ${afterIdleSettle.submits - stillHeld.submitsBeforeRelease} extra submit(s)`
-            );
-        }
-        await cdp.evaluate("window.__deferred.offscreenPasses = 0;");
-        const beforeReuse = await cdp.evaluate("({ pops: window.__deferred.popScopes, submits: window.__deferred.submits })");
-        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 100, y: 300 });
-        await pause(100);
-        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 130, y: 320 });
-        await waitIdle();
-        const idleReuse = await cdp.evaluate(`({
-            submitsDelta: window.__deferred.submits - ${beforeReuse.submits},
-            popsDelta: window.__deferred.popScopes - ${beforeReuse.pops},
-            offscreenPasses: window.__deferred.offscreenPasses,
-        })`);
-        if (idleReuse.submitsDelta === 0) {
-            errors.push("idle-cache-reuse hover triggered no repaint frame");
-        }
-        if (idleReuse.popsDelta > 0 || idleReuse.offscreenPasses > 0) {
-            errors.push(
-                `idle-settled cache was not reused on follow-up hover (submits=${idleReuse.submitsDelta}, pops=${idleReuse.popsDelta}, offscreenPasses=${idleReuse.offscreenPasses})`
-            );
+        let idleReuse = { offscreenPasses: -1 };
+        if (!hitB) {
+            errors.push("initial mobile performance hover triggered no deferred offscreen pop");
+            await cdp.evaluate("window.__releaseDeferredPops();");
+            await pause(300);
+        } else {
+            // Start from the endpoint the cursor is not already on so neither
+            // transition is coalesced into a no-op mouseMoved event.
+            const first = lastTarget === hitA ? hitB : hitA;
+            const second = lastTarget;
+            await cdp.evaluate("window.__deferred.offscreenPasses = 0;");
+            const beforeStillHeld = await cdp.evaluate("({ pops: window.__deferred.popScopes, submits: window.__deferred.submits })");
+            await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: first.x, y: first.y });
+            await pause(100);
+            await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: second.x, y: second.y });
+            await waitIdle();
+            const stillHeld = await cdp.evaluate(`({
+                submitsDelta: window.__deferred.submits - ${beforeStillHeld.submits},
+                popsDelta: window.__deferred.popScopes - ${beforeStillHeld.pops},
+                offscreenPasses: window.__deferred.offscreenPasses,
+                held: window.__deferred.heldReleases.length,
+                submitsBeforeRelease: window.__deferred.submits,
+            })`);
+            if (stillHeld.popsDelta === 0 || stillHeld.offscreenPasses === 0) {
+                errors.push(
+                    `held hover did not re-stage uncommitted cache entries before release (pops=${stillHeld.popsDelta}, offscreen=${stillHeld.offscreenPasses}, held=${stillHeld.held}, hit=${hitB.x},${hitB.y})`
+                );
+            }
+            await cdp.evaluate("window.__releaseDeferredPops();");
+            await pause(300);
+            const afterIdleSettle = await cdp.evaluate("({ submits: window.__deferred.submits })");
+            if (afterIdleSettle.submits !== stillHeld.submitsBeforeRelease) {
+                errors.push(
+                    `successful idle settlement spun ${afterIdleSettle.submits - stillHeld.submitsBeforeRelease} extra submit(s)`
+                );
+            }
+            await cdp.evaluate("window.__deferred.offscreenPasses = 0;");
+            const beforeReuse = await cdp.evaluate("({ pops: window.__deferred.popScopes, submits: window.__deferred.submits })");
+            await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: first.x, y: first.y });
+            await pause(100);
+            await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: second.x, y: second.y });
+            await waitIdle();
+            idleReuse = await cdp.evaluate(`({
+                submitsDelta: window.__deferred.submits - ${beforeReuse.submits},
+                popsDelta: window.__deferred.popScopes - ${beforeReuse.pops},
+                offscreenPasses: window.__deferred.offscreenPasses,
+            })`);
+            if (idleReuse.submitsDelta === 0) {
+                errors.push(`idle-cache-reuse hover triggered no repaint frame (hit=${hitB.x},${hitB.y})`);
+            }
+            if (idleReuse.popsDelta > 0 || idleReuse.offscreenPasses > 0) {
+                errors.push(
+                    `idle-settled cache was not reused on follow-up hover (submits=${idleReuse.submitsDelta}, pops=${idleReuse.popsDelta}, offscreenPasses=${idleReuse.offscreenPasses})`
+                );
+            }
         }
         // Partial-repaint reuse survives a deferred commit across further hover motion.
         await cdp.evaluate("window.__deferred.seq = []; window.__deferred.trackSeq = true;");
@@ -1063,6 +1164,7 @@ try {
     if (backend === "webgpu") {
         await liquidPlaceholdersWhileCompiling();
         await deferredSubmitLifecycle();
+        await corePipelineFailureFallsBackToWebGl();
     }
     if (backend === "gl") {
         await sameAsWebGpu();

@@ -112,7 +112,10 @@ impl CanvasPresenter {
         app: &RefCell<AppShell<WebRenderer>>,
         started_at: web_time::Instant,
     ) -> bool {
-        if !self.landing.may_draw() || self.landing.yields_first_frame(&self.draw_now) {
+        if self.landing.check_failed_pipelines()
+            || !self.landing.may_draw()
+            || self.landing.yields_first_frame(&self.draw_now)
+        {
             return false;
         }
         {

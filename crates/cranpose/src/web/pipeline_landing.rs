@@ -42,6 +42,10 @@ use std::{
 
 use cranpose_render_wgpu::WgpuRenderer;
 
+use super::backend_preference::{
+    WebBackendPreference, is_core_webgpu_pipeline, request_webgpu_pipeline_fallback,
+};
+
 // The pipelines the app's first screen drew with in a recording run of an
 // earlier build of the same app (`__cranposeRecordFirstScreen`). The build
 // embeds them from the file named by `CRANPOSE_FIRST_SCREEN_PIPELINES`. A
@@ -121,6 +125,9 @@ pub(crate) struct PipelineLanding {
     saved_revision: Cell<u64>,
     // Whether pipelines left out of a frame landed since the last frame.
     landed: Rc<Cell<bool>>,
+    preference: WebBackendPreference,
+    // Whether a rejected core WebGPU pipeline already triggered fallback.
+    fallback_triggered: Rc<Cell<bool>>,
 }
 
 pub(super) fn recording_requested() -> bool {
@@ -129,7 +136,7 @@ pub(super) fn recording_requested() -> bool {
 }
 
 impl PipelineLanding {
-    pub(crate) fn new(target: GpuTarget) -> Self {
+    pub(super) fn new(target: GpuTarget, preference: WebBackendPreference) -> Self {
         let recording = recording_requested();
         // A recording run opens the build without records, so a build with
         // them carries no listing (`first_screen_glsl`).
@@ -148,7 +155,17 @@ impl PipelineLanding {
             visited_warmed: Cell::new(false),
             saved_revision: Cell::new(0),
             landed: Rc::default(),
+            preference,
+            fallback_triggered: Rc::default(),
         }
+    }
+
+    pub(crate) fn check_failed_pipelines(&self) -> bool {
+        let (device, backend) = {
+            let target = self.target.borrow();
+            (Arc::clone(&target.device), target.backend)
+        };
+        trigger_core_pipeline_fallback(&device, backend, self.preference, &self.fallback_triggered)
     }
 
     // Installs the first renderer, finishes the overlapped IndexedDB cache read,
@@ -269,26 +286,39 @@ impl PipelineLanding {
     // pipelines compiled so far, nor while a frame that showed none of
     // itself waits for the pipelines left out of it.
     pub(crate) fn may_draw(&self) -> bool {
-        !matches!(*self.stage.borrow(), Stage::Delivering | Stage::Waiting)
+        !self.fallback_triggered.get()
+            && !matches!(*self.stage.borrow(), Stage::Delivering | Stage::Waiting)
     }
 
     // Whether the first frame, about to draw while pipelines compile, waits.
     // It waits until the page holds the pipelines compiled so far, then
     // draws through `draw_now`.
     pub(crate) fn yields_first_frame(&self, draw_now: &Rc<dyn Fn()>) -> bool {
+        if self.check_failed_pipelines() {
+            return true;
+        }
         let mut stage = self.stage.borrow_mut();
         if *stage != Stage::Cold {
             return false;
         }
-        let Some(delivered) = self.target.borrow().device.deliver_background_pipelines() else {
+        let (device, backend) = {
+            let target = self.target.borrow();
+            (Arc::clone(&target.device), target.backend)
+        };
+        let Some(delivered) = device.deliver_background_pipelines() else {
             *stage = Stage::Unshown;
             return false;
         };
         *stage = Stage::Delivering;
         let waiting = Rc::clone(&self.stage);
         let draw_now = Rc::clone(draw_now);
+        let preference = self.preference;
+        let fallback_triggered = Rc::clone(&self.fallback_triggered);
         wasm_bindgen_futures::spawn_local(async move {
             delivered.await;
+            if trigger_core_pipeline_fallback(&device, backend, preference, &fallback_triggered) {
+                return;
+            }
             Stage::leave(&waiting, Stage::Delivering);
             draw_now();
         });
@@ -432,7 +462,14 @@ impl PipelineLanding {
             let redraw = Rc::clone(redraw);
             wasm_bindgen_futures::spawn_local(async move { redraw() });
         }
-        let compiling = self.target.borrow().device.take_background_pipelines();
+        if self.check_failed_pipelines() {
+            return true;
+        }
+        let (device, backend) = {
+            let target = self.target.borrow();
+            (Arc::clone(&target.device), target.backend)
+        };
+        let compiling = device.take_background_pipelines();
         let mut stage = self.stage.borrow_mut();
         let unshown = matches!(*stage, Stage::Cold | Stage::Unshown);
         let hides = unshown && compiling.is_some();
@@ -443,8 +480,14 @@ impl PipelineLanding {
             let landed = Rc::clone(&self.landed);
             let waiting = Rc::clone(&self.stage);
             let again = Rc::clone(if hides { draw_now } else { redraw });
+            let preference = self.preference;
+            let fallback_triggered = Rc::clone(&self.fallback_triggered);
             wasm_bindgen_futures::spawn_local(async move {
                 compiling.await;
+                if trigger_core_pipeline_fallback(&device, backend, preference, &fallback_triggered)
+                {
+                    return;
+                }
                 landed.set(true);
                 Stage::leave(&waiting, Stage::Waiting);
                 again();
@@ -452,4 +495,27 @@ impl PipelineLanding {
         }
         hides
     }
+}
+
+fn trigger_core_pipeline_fallback(
+    device: &wgpu::Device,
+    backend: wgpu::Backend,
+    preference: WebBackendPreference,
+    triggered: &Cell<bool>,
+) -> bool {
+    if triggered.get() {
+        return true;
+    }
+    if backend != wgpu::Backend::BrowserWebGpu || preference != WebBackendPreference::Auto {
+        return false;
+    }
+    let failed = device.take_failed_background_pipelines();
+    let Some(label) = failed.iter().find(|label| is_core_webgpu_pipeline(label)) else {
+        return false;
+    };
+    triggered.set(true);
+    if let Some(window) = super::frame_host::window() {
+        request_webgpu_pipeline_fallback(&window, label);
+    }
+    true
 }

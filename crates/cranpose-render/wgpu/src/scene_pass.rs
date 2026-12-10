@@ -808,7 +808,7 @@ fn app_pipeline_job<const N: usize>(
         let stages = crate::shared_shader::StripStages {
             vertex: (&built.module, vertex),
             fragment: (&built.module, fragment),
-            constants: &[],
+            fragment_constants: &[],
         };
         Some(create_scene_pipeline(
             &device,

@@ -1726,6 +1726,14 @@ out.write_text(json.dumps({{"processes": [{{"pid": pid, "footprint": total, "cat
             self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
             self.assertIn("ROSE peak_anon_bytes", bad.stdout)
 
+            # A budget that checks the total reports the anonymous pages.
+            total_base = write_json(root / "total.json", sample_report("linux-vulkan", peak_fp=110 * mib))
+            total_bud = root / "total-budget.txt"
+            total_bud.write_text(run_gate("budget", str(total_base)).stdout, encoding="utf-8")
+            by_total = run_gate("check-report", str(more_anon), "--budget", str(total_bud))
+            self.assertEqual(by_total.returncode, 0, by_total.stdout + by_total.stderr)
+            self.assertNotIn("peak_anon_bytes (no budget)", by_total.stdout)
+
     def test_compare_rejects_missing_and_extra_rows(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

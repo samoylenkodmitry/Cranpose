@@ -113,6 +113,7 @@ use wsz::{remember_wsz_tab_state, WszTab, WszTabState};
 const DEMO_PAGE_PADDING: f32 = 20.0;
 const DEMO_TAB_BAR_PADDING: f32 = 8.0;
 const FLOATING_TOGGLE_TOP: f32 = 2.0;
+const COMPACT_APP_BAR_TOP: f32 = 38.0; // Clears the top-right FPS pill band on phones.
 
 const COMPACT_WINDOW_SIZE_CLASS_MAX_WIDTH: f32 = 600.0;
 
@@ -328,31 +329,28 @@ fn TabBarHorizontal(active_tab: MutableState<DemoTab>) {
     );
 }
 
-fn compact_tab_row_background(is_active: bool) -> Color {
-    if is_active {
-        Color(0.2, 0.45, 0.9, 1.0)
-    } else {
-        Color(0.0, 0.0, 0.0, 0.0)
-    }
-}
-
 #[composable]
-fn CompactAppBar(active_tab: MutableState<DemoTab>, picker_open: MutableState<bool>) {
+fn CompactAppBar(
+    active_tab: MutableState<DemoTab>,
+    picker_open: MutableState<bool>,
+    showing_source: MutableState<bool>,
+) {
+    let (p, b) = (DEMO_PAGE_PADDING, DEMO_TAB_BAR_PADDING);
+    let m = Modifier::empty()
+        .fill_max_width()
+        .padding_each(p, COMPACT_APP_BAR_TOP, p, b);
     Row(
-        Modifier::empty().fill_max_width().padding_each(
-            DEMO_PAGE_PADDING,
-            DEMO_PAGE_PADDING,
-            DEMO_PAGE_PADDING,
-            DEMO_TAB_BAR_PADDING,
-        ),
-        RowSpec::new().horizontal_arrangement(LinearArrangement::SpaceBetween),
+        m,
+        RowSpec::new()
+            .horizontal_arrangement(LinearArrangement::SpaceBetween)
+            .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
             let label = active_tab.get().label();
             let is_open = picker_open.get();
             let picker = Modifier::empty()
                 .rounded_corners(12.0)
-                .draw_behind(move |scope| {
-                    scope.draw_round_rect(
+                .draw_behind(move |s| {
+                    s.draw_round_rect(
                         Brush::solid(Color(0.3, 0.3, 0.3, 0.5)),
                         CornerRadii::uniform(12.0),
                     );
@@ -360,16 +358,14 @@ fn CompactAppBar(active_tab: MutableState<DemoTab>, picker_open: MutableState<bo
                 .padding(10.0)
                 .content_description(label.to_string())
                 .dropdown_list();
+            let toggle_open = move || {
+                picker_open.set(!is_open);
+                true
+            };
             let picker = if is_open {
-                picker.collapse(move || {
-                    picker_open.set(false);
-                    true
-                })
+                picker.collapse(toggle_open)
             } else {
-                picker.expand(move || {
-                    picker_open.set(true);
-                    true
-                })
+                picker.expand(toggle_open)
             };
             Button(
                 picker,
@@ -384,6 +380,7 @@ fn CompactAppBar(active_tab: MutableState<DemoTab>, picker_open: MutableState<bo
                     );
                 },
             );
+            source_view::SourceToggleButton(showing_source, Modifier::empty(), true);
         },
     );
 }
@@ -404,10 +401,12 @@ fn CompactTabPicker(active_tab: MutableState<DemoTab>, picker_open: MutableState
                     Modifier::empty()
                         .fill_max_width()
                         .draw_behind(move |scope| {
-                            scope.draw_round_rect(
-                                Brush::solid(compact_tab_row_background(is_active)),
-                                CornerRadii::uniform(0.0),
-                            );
+                            let fill = if is_active {
+                                Color(0.2, 0.45, 0.9, 1.0)
+                            } else {
+                                Color(0.0, 0.0, 0.0, 0.0)
+                            };
+                            scope.draw_round_rect(Brush::solid(fill), CornerRadii::uniform(0.0));
                         })
                         .padding_each(DEMO_PAGE_PADDING, 14.0, DEMO_PAGE_PADDING, 14.0)
                         .semantics(move |config| config.selected = Some(is_active)),
@@ -535,27 +534,26 @@ fn AppHeader(
     showing_source: MutableState<bool>,
     is_compact: bool,
 ) {
+    if is_compact {
+        CompactAppBar(active_tab, picker_open, showing_source);
+        return;
+    }
     cranpose_ui::Box(
         Modifier::empty().fill_max_width(),
         BoxSpec::default(),
         move || {
-            if is_compact {
-                CompactAppBar(active_tab, picker_open);
+            let default_x = DEMO_PAGE_PADDING + DEMO_TAB_BAR_PADDING;
+            let x = if active_tab.get() == DemoTab::Guide {
+                12.0
             } else {
-                TabBarHorizontal(active_tab);
-            }
+                default_x
+            };
+            TabBarHorizontal(active_tab);
             source_view::SourceToggleButton(
                 showing_source,
                 Modifier::empty()
                     .align(cranpose_ui::Alignment::TOP_START)
-                    .offset(
-                        if active_tab.get() == DemoTab::Guide {
-                            12.0
-                        } else {
-                            DEMO_PAGE_PADDING + DEMO_TAB_BAR_PADDING
-                        },
-                        FLOATING_TOGGLE_TOP,
-                    ),
+                    .offset(x, FLOATING_TOGGLE_TOP),
                 true,
             );
         },

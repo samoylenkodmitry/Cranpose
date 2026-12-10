@@ -589,9 +589,20 @@ impl ShapePipelineKey {
             depth,
             ..
         } = self;
+        let draws_strokes = variant.kinds & (1 << FRAGMENT_KIND_STROKE) != 0;
+        let draws_arcs = variant.kinds & (1 << FRAGMENT_KIND_ARC) != 0;
+        let draws_segments = variant.kinds & (1 << FRAGMENT_KIND_LINE) != 0;
+        let draws_trapezoids = variant.kinds & (1 << FRAGMENT_KIND_TRAPEZOID) != 0;
+        let draws_lines = draws_segments || draws_trapezoids;
+        let draws_bands = mode.storage && (draws_arcs || draws_strokes);
         let constants = [
             ("SHAPE_KIND_FIXED", variant.kind().map_or(-1.0, f64::from)),
-            ("SHAPE_KINDS", f64::from(variant.kinds)),
+            ("DRAWS_STROKES", f64::from(u8::from(draws_strokes))),
+            ("DRAWS_ARCS", f64::from(u8::from(draws_arcs))),
+            ("DRAWS_SEGMENTS", f64::from(u8::from(draws_segments))),
+            ("DRAWS_TRAPEZOIDS", f64::from(u8::from(draws_trapezoids))),
+            ("DRAWS_LINES", f64::from(u8::from(draws_lines))),
+            ("DRAWS_BANDS", f64::from(u8::from(draws_bands))),
             ("BRUSH_KIND_FIXED", variant.brush.map_or(-1.0, f64::from)),
             ("SHAPE_SOLID", f64::from(u8::from(variant.solid))),
             (
@@ -685,7 +696,92 @@ impl ViewportSnap {
 pub(crate) struct ShapeProgram {
     pub(crate) vertex_entry: &'static str,
     pub(crate) fragment_entry: &'static str,
-    pub(crate) constants: [(&'static str, f64); 14],
+    pub(crate) constants: [(&'static str, f64); 19],
+}
+
+const GENERAL_VERTEX_CONSTANTS: &[&str] = &[
+    "DRAWS_ARCS",
+    "DRAWS_BANDS",
+    "DRAWS_LINES",
+    "DRAWS_SEGMENTS",
+    "DRAWS_STROKES",
+    "DRAWS_TRAPEZOIDS",
+    "SHAPE_CLIPPED",
+    "SHAPE_DITHER",
+    "SHAPE_INTERIOR",
+    "SHAPE_ROUNDED_CLIP",
+    "SHAPE_SOLID",
+    "SHAPE_TIER",
+    "SHAPE_TRIG_FILLED",
+    "SHAPE_TURNS",
+];
+
+const SLICE_VERTEX_CONSTANTS: &[&str] = &["SHAPE_CLIPPED", "SHAPE_TIER", "SHAPE_TURNS"];
+
+const INTERIOR_VERTEX_CONSTANTS: &[&str] = &[
+    "DRAWS_ARCS",
+    "DRAWS_BANDS",
+    "DRAWS_LINES",
+    "DRAWS_STROKES",
+    "SHAPE_TIER",
+    "SHAPE_TRIG_FILLED",
+    "SHAPE_TURNS",
+];
+
+const GENERAL_FRAGMENT_CONSTANTS: &[&str] = &[
+    "BRUSH_KIND_FIXED",
+    "DRAWS_ARCS",
+    "DRAWS_LINES",
+    "DRAWS_SEGMENTS",
+    "DRAWS_STROKES",
+    "DRAWS_TRAPEZOIDS",
+    "SHAPE_BANDS",
+    "SHAPE_CLIPPED",
+    "SHAPE_DISCARD",
+    "SHAPE_DITHER",
+    "SHAPE_FLAT",
+    "SHAPE_INTERIOR",
+    "SHAPE_KIND_FIXED",
+    "SHAPE_ROUNDED_CLIP",
+    "SHAPE_SOLID",
+    "SHAPE_TURNS",
+];
+
+const SLICE_FRAGMENT_CONSTANTS: &[&str] = &["SHAPE_CLIPPED", "SHAPE_DISCARD", "SHAPE_FLAT"];
+
+// Keeps only override constants reachable from `entry` so WebGPU backends such
+// as Safari do not reject a stage for receiving another stage's overrides.
+pub(crate) fn stage_constants<'a>(
+    entry: &str,
+    constants: &[(&'a str, f64)],
+) -> smallvec::SmallVec<[(&'a str, f64); 19]> {
+    if constants.is_empty() {
+        return smallvec::SmallVec::new();
+    }
+    let used: &[&str] = match entry {
+        "vs_record"
+        | "vs_record_solid"
+        | "vs_record_plain_fill"
+        | "vs_record_clipped_fill"
+        | "vs_record_rounded_fill"
+        | "vs_record_rounded_stroke"
+        | "vs_record_dithered_fill"
+        | "vs_record_gradient_fill" => GENERAL_VERTEX_CONSTANTS,
+        "vs_record_slice" | "vs_record_gradient_slice" => SLICE_VERTEX_CONSTANTS,
+        "vs_record_interior" => INTERIOR_VERTEX_CONSTANTS,
+        "fs_main" | "fs_solid" | "fs_plain_fill" | "fs_clipped_fill" | "fs_rounded_fill"
+        | "fs_rounded_stroke" | "fs_dithered_fill" | "fs_gradient_fill" => {
+            GENERAL_FRAGMENT_CONSTANTS
+        }
+        "fs_slice" | "fs_gradient_slice" => SLICE_FRAGMENT_CONSTANTS,
+        "fs_interior" => &[],
+        _ => return smallvec::SmallVec::from_slice(constants),
+    };
+    constants
+        .iter()
+        .copied()
+        .filter(|(name, _)| used.contains(name))
+        .collect()
 }
 
 pub(crate) fn create_shape_pipeline(
@@ -711,6 +807,8 @@ pub(crate) fn create_shape_pipeline(
     let blend = (depth != ShapeDepth::Interior).then(|| blend_state_for_mode(blend_mode));
     let instance_layout = record_vertex_layouts().map(Some);
     let stages = shader.stages((vertex_entry, fragment_entry), &constants);
+    let vertex_constants = stage_constants(vertex_entry, stages.constants);
+    let fragment_constants = stage_constants(fragment_entry, stages.constants);
 
     create_render_pipeline_logged(
         device,
@@ -725,7 +823,7 @@ pub(crate) fn create_shape_pipeline(
                 module: &stages.vertex,
                 entry_point: Some(vertex_entry),
                 compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: stages.constants,
+                    constants: &vertex_constants,
                     ..wgpu::PipelineCompilationOptions::default()
                 },
                 buffers: &instance_layout,
@@ -734,7 +832,7 @@ pub(crate) fn create_shape_pipeline(
                 module: &stages.fragment,
                 entry_point: Some(fragment_entry),
                 compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: stages.constants,
+                    constants: &fragment_constants,
                     ..wgpu::PipelineCompilationOptions::default()
                 },
                 targets: &[Some(wgpu::ColorTargetState {
@@ -763,3 +861,7 @@ pub(crate) fn create_shape_pipeline(
 #[cfg(test)]
 #[path = "tests/shape_variant_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/stage_override_constants_tests.rs"]
+mod stage_override_constants_tests;
