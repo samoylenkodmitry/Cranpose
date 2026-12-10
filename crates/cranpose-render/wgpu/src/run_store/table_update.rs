@@ -25,8 +25,9 @@ impl TableUpdate<'_> {
 
     // How much of the tables an update that wrote `written` bytes changed.
     pub(super) fn change(&self, written: u64) -> TablesChange {
-        let bytes: usize = (0..STORED_TABLES).map(|table| self.bytes(table).len()).sum();
-        if bytes <= usize::try_from(written).unwrap_or(usize::MAX).saturating_mul(2) {
+        let tables = (0..STORED_TABLES).map(|table| self.bytes(table).len());
+        let written = usize::try_from(written).unwrap_or(usize::MAX);
+        if tables.sum::<usize>() <= written.saturating_mul(2) {
             TablesChange::Most
         } else {
             TablesChange::Little
