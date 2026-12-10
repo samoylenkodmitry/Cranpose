@@ -53,7 +53,9 @@ file-descriptor-backed temp archive reads and recovery without an in-RAM
 copy, and none on a device that names no GPU architecture: the iOS
 simulator's and a macOS virtual machine's paravirtual GPU), whether a
 pipeline cache holds pipelines not yet read out (Metal's archive adds, Vulkan's
-data size), one Vulkan memory allocator and naga IR shared through `Arc` below.
+data size), one Vulkan memory allocator, naga IR shared through `Arc` and,
+on Linux, the hardware Vulkan drivers loaded directly beside a software
+driver below.
 `cranpose-wgpu-core` requires those, makes template modules, allocates
 `zero_buffer` lazily on first zero-fill, initializes `IndirectValidation` lazily
 on first `BufferUsages::INDIRECT` buffer, skips empty `PendingWrites` buffer
@@ -700,6 +702,24 @@ beside the free space of the general allocator's blocks. On a Mate 20 X the
 GPU memory Android reports rose by 4.1 MB in 7 of 8 paired runs. The fork
 sends every allocation to one allocator, as wgpu 30 did; `MemoryAllocation`
 is gpu-allocator's `Allocation` again.
+
+### Linux loads the hardware Vulkan drivers directly beside a software driver
+
+The Vulkan loader loads every installed driver into a process that makes an
+instance. Lavapipe, the CPU driver in the default Vulkan driver packages of
+Ubuntu and Fedora, brings LLVM with it. Where a hardware driver is installed
+too, `vulkan/direct_drivers.rs` reads the driver manifests from the loader's
+directories, loads each hardware driver, keeps those that find a device and
+hands them to the instance through `VK_LUNARG_direct_driver_loading` in
+exclusive mode, so lavapipe and SwiftShader stay unloaded. A driver selection
+in the environment (`VK_DRIVER_FILES`, `VK_ICD_FILENAMES`,
+`VK_ADD_DRIVER_FILES`, `VK_LOADER_DRIVERS_SELECT`,
+`VK_LOADER_DRIVERS_DISABLE`), a loader older than 1.3.238, a process with
+elevated privileges, a driver with a device that refuses loader interface
+version 7 and a host where no hardware driver finds a device leave the
+drivers to the loader. On an Intel host with lavapipe and NVIDIA's driver
+installed, the bench app's launch held 20.6 MiB less at rest and 21.3 MiB
+less at its peak.
 
 ### Pipeline stages share the shader module's naga IR
 
