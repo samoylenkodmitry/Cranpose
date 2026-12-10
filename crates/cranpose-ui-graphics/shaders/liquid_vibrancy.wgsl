@@ -52,7 +52,7 @@ fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {
     let base_gain = select(u[0].x, 0.95, light_ink);
     let base_offset = select(0.0, 0.95, light_ink);
     let base_ink = clamp(source.rgb - vec3<f32>(luminance * base_gain) + vec3<f32>(base_offset * source.a), vec3<f32>(0.0), vec3<f32>(1.0));
-    if u[1].z <= 0.0 && !VIBRANCY_MASK {
+    if !VIBRANCY_MASK & (u[1].z <= 0.0) {
         return vec4<f32>(base_ink, source.a);
     }
     let scale = u[62].zw / max(u[0].yz, vec2<f32>(0.001));

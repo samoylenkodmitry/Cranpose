@@ -48,8 +48,7 @@ fn region_texture_uv(local: vec2<f32>) -> vec2<f32> {
 // The texture value at a region-local coordinate under the tile mode:
 // mirrored or repeated into [0, 1], or held to the region's edge.
 fn tiled_sample(uv: vec2<f32>) -> vec4<f32> {
-    let tile_mode = f32(BLUR_TILE_MODE);
-    if (tile_mode >= 1.5 && tile_mode < 2.5) {
+    if (BLUR_TILE_MODE == 2u) {
         // Mirror: ... 0->1, 1->0, repeat.
         let wrap_x = uv.x - floor(uv.x / 2.0) * 2.0;
         let wrap_y = uv.y - floor(uv.y / 2.0) * 2.0;
@@ -59,7 +58,7 @@ fn tiled_sample(uv: vec2<f32>) -> vec4<f32> {
         );
         return textureSampleLevel(input_texture, input_sampler, region_texture_uv(mirrored_uv), 0.0);
     }
-    if (tile_mode >= 0.5 && tile_mode < 1.5) {
+    if (BLUR_TILE_MODE == 1u) {
         // Repeated: wrap to [0,1).
         let repeated_uv = vec2<f32>(uv.x - floor(uv.x), uv.y - floor(uv.y));
         return textureSampleLevel(input_texture, input_sampler, region_texture_uv(repeated_uv), 0.0);
@@ -119,7 +118,7 @@ fn kernel_frame(input: VertexOutput) -> KernelFrame {
 
 // The texture `offset` source texels from the fragment, under the tile mode.
 fn kernel_tap(frame: KernelFrame, offset: vec2<f32>) -> vec4<f32> {
-    if (BLUR_TILE_MODE == 0u || BLUR_TILE_MODE == 3u) {
+    if ((BLUR_TILE_MODE == 0u) | (BLUR_TILE_MODE == 3u)) {
         let uv = clamp(frame.center + frame.texel * offset, frame.low, frame.high);
         return textureSampleLevel(input_texture, input_sampler, uv, 0.0);
     }

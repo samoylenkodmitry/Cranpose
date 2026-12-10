@@ -132,7 +132,7 @@ pub fn generate(
     mark_constants(&mut module).map_err(|error| format!("{entry_point}: {error}"))?;
     let written = crate::written::write(&module, &info, entry_point, naga_stage)?;
     Ok(Generated {
-        glsl: finish(&written.glsl, &texts, &macros, &definitions)?,
+        glsl: crate::simplify::run(&finish(&written.glsl, &texts, &macros, &definitions)?),
         macros: macros
             .iter()
             .filter(|constant| constant.settable)
