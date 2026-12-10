@@ -23,20 +23,22 @@
 span_secs 10
 
 # Linux x86_64 Vulkan: samarch-1, Intel UHD Graphics 730 (ADL-S GT1),
-# /proc/self/status VmHWM/VmRSS, 3 repeats (10 s wall-clock span).
+# 3 repeats (10 s wall-clock span). Footprints are the anonymous resident
+# pages, RssAnon of /proc/PID/status sampled every 2 ms; the total, mostly
+# GPU driver libraries that the host's page cache decides, is reported only.
 linux-vulkan       first  frame0_passes                      4         0
 linux-vulkan       first  peak_passes                       10         0
 linux-vulkan       first  resting_passes                     0         0
 linux-vulkan       first  launch_duration_ms               150         2
-linux-vulkan       first  peak_footprint_bytes       113319936    278528
-linux-vulkan       first  resting_footprint_bytes     65957888     36864
+linux-vulkan       first  peak_anon_bytes             22552576    581632
+linux-vulkan       first  resting_anon_bytes          22523904    581632
 linux-vulkan       first  resting_retained_bytes             0         0
 linux-vulkan       second frame0_passes                     10         0
 linux-vulkan       second peak_passes                       10         0
 linux-vulkan       second resting_passes                     0         0
 linux-vulkan       second launch_duration_ms               137         2
-linux-vulkan       second peak_footprint_bytes       113414144    258048
-linux-vulkan       second resting_footprint_bytes     58589184    577536
+linux-vulkan       second peak_anon_bytes             18661376      4096
+linux-vulkan       second resting_anon_bytes          16457728    528384
 linux-vulkan       second resting_retained_bytes             0         0
 
 # macOS ARM64 Metal: macm3 Apple M3 Pro (`footprint_excl_driver_gfx`, 10 s span).

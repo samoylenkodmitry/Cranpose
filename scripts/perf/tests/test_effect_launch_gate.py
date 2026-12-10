@@ -1692,6 +1692,40 @@ out.write_text(json.dumps({{"processes": [{{"pid": pid, "footprint": total, "cat
                 )
                 self.assertEqual(bad.returncode, 2, f"{label}: {bad.stdout}\n{bad.stderr}")
 
+    def test_anonymous_pages_gate_a_launch_and_its_total_is_reported(self) -> None:
+        def with_anon(peak_fp: int, peak_anon: int) -> dict:
+            rep = sample_report("linux-vulkan", peak_fp=peak_fp)
+            for entry in rep["starts"].values():
+                entry["peak_footprint_bytes"] = peak_fp
+                entry["peak_anon_bytes"] = peak_anon
+                entry["peak_sample_file_bytes"] = peak_fp - peak_anon
+                entry["resting_anon_bytes"] = 16 * 1024 * 1024
+                entry["resting_file_bytes"] = entry["resting_footprint_bytes"] - 16 * 1024 * 1024
+            return rep
+
+        mib = 1024 * 1024
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = write_json(root / "base.json", with_anon(110 * mib, 20 * mib))
+            bud_res = run_gate("budget", str(base))
+            self.assertEqual(bud_res.returncode, 0, bud_res.stderr)
+            self.assertIn("peak_anon_bytes", bud_res.stdout)
+            self.assertNotIn("peak_footprint_bytes", bud_res.stdout)
+            bud_path = root / "budget.txt"
+            bud_path.write_text(bud_res.stdout, encoding="utf-8")
+
+            # Mapped file pages raise the total alone: reported, not checked.
+            more_files = write_json(root / "files.json", with_anon(120 * mib, 20 * mib))
+            ok = run_gate("check-report", str(more_files), "--budget", str(bud_path))
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            self.assertIn("reported", ok.stdout)
+
+            # 5% slack over 20 MiB allows 21 MiB of anonymous pages, no more.
+            more_anon = write_json(root / "anon.json", with_anon(110 * mib, 21 * mib + 1))
+            bad = run_gate("check-report", str(more_anon), "--budget", str(bud_path))
+            self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+            self.assertIn("ROSE peak_anon_bytes", bad.stdout)
+
     def test_compare_rejects_missing_and_extra_rows(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
