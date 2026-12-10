@@ -59,9 +59,18 @@ METRICS = (
     "resting_footprint_bytes",
     "resting_retained_bytes",
 )
+# The anonymous resident pages of a Linux launch, sampled by the gate: the
+# total also counts the pages of mapped files, mostly the GPU driver's, whose
+# count follows what the page cache and the other processes of the host hold.
+# Where a run has them, the gate checks them and only reports the total.
+ANON_OF_TOTAL = {
+    "peak_footprint_bytes": "peak_anon_bytes",
+    "resting_footprint_bytes": "resting_anon_bytes",
+}
 FOOTPRINT_METRICS = frozenset({
     "peak_footprint_bytes",
     "resting_footprint_bytes",
+    *ANON_OF_TOTAL.values(),
 })
 TIME_METRICS = frozenset({
     "launch_duration_ms",
@@ -70,6 +79,7 @@ BYTE_METRICS = frozenset({
     "peak_footprint_bytes",
     "resting_footprint_bytes",
     "resting_retained_bytes",
+    *ANON_OF_TOTAL.values(),
 })
 MIN_DISTINCT_COLORS = 8
 DEFAULT_SPAN_SECS = 10
@@ -647,7 +657,17 @@ def rows_from_report(
         rows[(platform, start, "peak_footprint_bytes")] = entry["peak_footprint_bytes"]
         rows[(platform, start, "resting_footprint_bytes")] = entry["resting_footprint_bytes"]
         rows[(platform, start, "resting_retained_bytes")] = entry["resting_retained_texture_bytes"]
+        for anon in ANON_OF_TOTAL.values():
+            if anon in entry:
+                rows[(platform, start, anon)] = require_int(entry, anon, f"{platform} {start}", minimum=1)
     return rows
+
+
+def reported_only(key: tuple[str, str, str], rows: dict[tuple[str, str, str], int]) -> bool:
+    """Whether the row is a total footprint the run checks by its anonymous pages."""
+    platform, start, metric = key
+    anon = ANON_OF_TOTAL.get(metric)
+    return anon is not None and (platform, start, anon) in rows
 
 
 def render_rows_text(rows: dict[tuple[str, str, str], int], span_secs: int) -> str:
@@ -736,6 +756,9 @@ def compare_rows(
             failed = True
             continue
         actual = rows[key]
+        if key not in budgets and reported_only(key, rows):
+            lines.append(f"{prefix} {format_value(metric, actual)}  reported")
+            continue
         if key not in budgets:
             lines.append(f"{prefix} {format_value(metric, actual)}  ROSE {metric} (no budget)")
             failed = True
@@ -799,6 +822,13 @@ def print_launch_summary(report: dict) -> None:
             extra += f" other_cores={entry['other_cores']:.2f}"
         if "forks_per_sec" in entry:
             extra += f" forks_per_s={entry['forks_per_sec']:.1f}"
+        if "peak_anon_bytes" in entry and "resting_anon_bytes" in entry:
+            extra += (
+                f" anon_peak={entry['peak_anon_bytes'] / (1024 * 1024):.2f}MiB"
+                f" file_at_peak={entry['peak_sample_file_bytes'] / (1024 * 1024):.2f}MiB"
+                f" anon_rest={entry['resting_anon_bytes'] / (1024 * 1024):.2f}MiB"
+                f" file_rest={entry['resting_file_bytes'] / (1024 * 1024):.2f}MiB"
+            )
         if entry.get("disturbed"):
             detail = host_disturber.format_disturbance(entry)
             extra += f" disturbed=true({detail})" if detail else " disturbed=true"
@@ -1944,7 +1974,10 @@ def compute_budget_lines(reports: list[dict]) -> list[str]:
             raise RuntimeError(
                 f"budget reports disagree on span_secs: {span_secs}s vs {rep_span}s"
             )
-        for key, value in rows_from_report(validated, expected_span_secs=span_secs).items():
+        rows = rows_from_report(validated, expected_span_secs=span_secs)
+        for key, value in rows.items():
+            if reported_only(key, rows):
+                continue
             if key not in series:
                 series[key] = []
                 order.append(key)
