@@ -58,6 +58,7 @@ fn heavy_page(frame: usize) -> cranpose_render_common::graph::LayerNode {
 
 // The renderer defers a frame while the GPU still reads the upload buffers
 // of many earlier frames, so their number stays bounded and no frame waits.
+// Once the GPU catches up, frames draw again.
 // Before, each frame that found every buffer waiting made new ones.
 #[test]
 fn frames_drawn_faster_than_the_gpu_keep_their_upload_buffers_bounded() {
@@ -90,5 +91,17 @@ fn frames_drawn_faster_than_the_gpu_keep_their_upload_buffers_bounded() {
         most <= MOST_UPLOAD_BUFFERS,
         "{FRAMES} unpaced frames held {most} upload buffers ({deferred} deferred): \
          more than {MOST_UPLOAD_BUFFERS}"
+    );
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("the GPU finishes the frames");
+    renderer.scene_mut().describe(&heavy_page(FRAMES));
+    let (outcome, _) = renderer
+        .draw_unpaced(&texture, &view)
+        .expect("frame renders");
+    assert_eq!(
+        outcome,
+        PresentOutcome::Presented,
+        "a frame after the GPU caught up was not drawn"
     );
 }
