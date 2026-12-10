@@ -312,6 +312,14 @@ impl super::Instance {
         flags: wgt::InstanceFlags,
     ) -> Result<Vec<&'static CStr>, crate::InstanceError> {
         let instance_extensions = Self::enumerate_instance_extension_properties(entry, None)?;
+        Ok(Self::wanted_extensions(&instance_extensions, flags))
+    }
+
+    /// The extensions of `instance_extensions` wgpu would like to enable.
+    fn wanted_extensions(
+        instance_extensions: &[vk::ExtensionProperties],
+        flags: wgt::InstanceFlags,
+    ) -> Vec<&'static CStr> {
 
         // Check our extensions against the available extensions
         let mut extensions: Vec<&'static CStr> = Vec::new();
@@ -388,7 +396,7 @@ impl super::Instance {
                 false
             }
         });
-        Ok(extensions)
+        extensions
     }
 
     /// # Safety
@@ -479,6 +487,8 @@ impl super::Instance {
             shared: Arc::new(super::InstanceShared {
                 raw: raw_instance,
                 extensions,
+                #[cfg(target_os = "linux")]
+                direct_drivers: None,
                 drop_guard,
                 flags,
                 memory_budget_thresholds,
@@ -493,6 +503,22 @@ impl super::Instance {
                 dxgi_instance,
             }),
         })
+    }
+
+    /// Whether the instance finds a physical device.
+    #[cfg(target_os = "linux")]
+    fn has_devices(&self) -> bool {
+        unsafe { self.shared.raw.enumerate_physical_devices() }
+            .is_ok_and(|devices| !devices.is_empty())
+    }
+
+    /// Keeps the code of `drivers` loaded while the instance made on them
+    /// lives.
+    #[cfg(target_os = "linux")]
+    fn keep(&mut self, drivers: super::direct_drivers::DirectDrivers) {
+        Arc::get_mut(&mut self.shared)
+            .expect("a new instance is not shared yet")
+            .direct_drivers = Some(drivers);
     }
 
     fn create_surface_from_xlib(
@@ -847,6 +873,34 @@ impl super::Instance {
             }
         };
 
+        #[cfg(target_os = "linux")]
+        if callback.is_none() {
+            if let Some(drivers) = super::direct_drivers::DirectDrivers::find(instance_api_version) {
+                let mut list = drivers.list();
+                let direct = Some((drivers.extensions.as_slice(), &mut list));
+                match unsafe { Self::create(desc, entry.clone(), instance_api_version, direct, None) } {
+                    Ok(mut instance) if instance.has_devices() => {
+                        instance.keep(drivers);
+                        return Ok(instance);
+                    }
+                    Ok(_) => log::debug!("The directly loaded Vulkan drivers have no device"),
+                    Err(err) => log::debug!("No instance on directly loaded Vulkan drivers: {err:?}"),
+                }
+            }
+        }
+        unsafe { Self::create(desc, entry, instance_api_version, None, callback) }
+    }
+
+    /// An instance on `entry`'s loader. `direct` names the extensions and
+    /// the list of the drivers the instance loads itself, in place of the
+    /// installed ones.
+    unsafe fn create(
+        desc: &crate::InstanceDescriptor<'_>,
+        entry: ash::Entry,
+        instance_api_version: u32,
+        direct: Option<(&[vk::ExtensionProperties], &mut vk::DirectDriverLoadingListLUNARG<'_>)>,
+        callback: Option<Box<super::CreateInstanceCallback>>,
+    ) -> Result<Self, crate::InstanceError> {
         let app_name = CString::new(desc.name).unwrap();
         let app_info = vk::ApplicationInfo::default()
             .application_name(app_name.as_c_str())
@@ -870,7 +924,18 @@ impl super::Instance {
                 },
             );
 
-        let mut extensions = Self::desired_extensions(&entry, instance_api_version, desc.flags)?;
+        let loader_extensions;
+        let available = match &direct {
+            Some((extensions, _)) => *extensions,
+            None => {
+                loader_extensions = Self::enumerate_instance_extension_properties(&entry, None)?;
+                loader_extensions.as_slice()
+            }
+        };
+        let mut extensions = Self::wanted_extensions(available, desc.flags);
+        if direct.is_some() {
+            extensions.push(ash::lunarg::direct_driver_loading::NAME);
+        }
         let mut create_info = vk::InstanceCreateInfo::default();
 
         if let Some(callback) = callback {
@@ -1092,6 +1157,10 @@ impl super::Instance {
                 validation_features = vk::ValidationFeaturesEXT::default()
                     .enabled_validation_features(&validation_feature_list);
                 create_info = create_info.push_next(&mut validation_features);
+            }
+
+            if let Some((_, list)) = direct {
+                create_info = create_info.push_next(list);
             }
 
             unsafe {

@@ -1,0 +1,223 @@
+//! The drivers a Linux instance loads itself.
+//!
+//! The Vulkan loader loads every installed driver into each process that
+//! makes an instance. Lavapipe, the CPU driver in the default driver packages
+//! of common distributions, brings LLVM with it. Where a hardware driver is
+//! installed beside a software one, the instance names the hardware drivers
+//! itself through `VK_LUNARG_direct_driver_loading` in exclusive mode, so the
+//! software drivers stay unloaded. A driver selection in the environment, a
+//! loader without the extension, a driver the loader would not take directly
+//! and an instance that finds no device leave the drivers to the loader.
+
+use alloc::{vec, vec::Vec};
+use core::{ffi::c_char, mem, ptr};
+use std::{
+    env,
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+};
+
+use ash::vk;
+
+/// The loader's driver selection variables: a user who sets one chooses the
+/// drivers.
+const SELECTION_VARIABLES: [&str; 5] = [
+    "VK_DRIVER_FILES",
+    "VK_ICD_FILENAMES",
+    "VK_ADD_DRIVER_FILES",
+    "VK_LOADER_DRIVERS_SELECT",
+    "VK_LOADER_DRIVERS_DISABLE",
+];
+
+/// File name prefixes of the drivers that run on the CPU.
+const SOFTWARE_DRIVERS: [&str; 2] = ["libvulkan_lvp", "libvk_swiftshader"];
+
+/// The first loader that offers `VK_LUNARG_direct_driver_loading`.
+const FIRST_LOADER: u32 = vk::make_api_version(0, 1, 3, 238);
+
+/// The loader-driver interface version the loader requires of a driver it
+/// loads directly.
+const INTERFACE_VERSION: u32 = 7;
+
+type GetInstanceProcAddr =
+    unsafe extern "system" fn(vk::Instance, *const c_char) -> vk::PFN_vkVoidFunction;
+type NegotiateInterfaceVersion = unsafe extern "system" fn(*mut u32) -> vk::Result;
+
+pub(super) struct DirectDrivers {
+    infos: Vec<vk::DirectDriverLoadingInfoLUNARG<'static>>,
+    /// The instance extensions the drivers offer.
+    pub(super) extensions: Vec<vk::ExtensionProperties>,
+    // The code behind `infos`, loaded while an instance made with them lives.
+    _libraries: Vec<libloading::Library>,
+}
+
+impl DirectDrivers {
+    /// The installed hardware drivers, when a software driver is installed
+    /// too and every hardware driver can be loaded directly, for a loader of
+    /// `loader_version`.
+    pub(super) fn find(loader_version: u32) -> Option<Self> {
+        if loader_version < FIRST_LOADER
+            || elevated()
+            || SELECTION_VARIABLES
+                .iter()
+                .any(|name| env::var_os(name).is_some())
+        {
+            return None;
+        }
+        let libraries = driver_libraries();
+        if !libraries.iter().any(|library| is_software(library)) {
+            return None;
+        }
+        let mut drivers = Self {
+            infos: Vec::new(),
+            extensions: Vec::new(),
+            _libraries: Vec::new(),
+        };
+        for path in libraries.iter().filter(|library| !is_software(library)) {
+            // The loader skips a library it cannot open, such as the 32-bit
+            // driver of a multilib system.
+            let Ok(library) = (unsafe { libloading::Library::new(path) }) else {
+                continue;
+            };
+            drivers.add(library)?;
+        }
+        (!drivers.infos.is_empty()).then_some(drivers)
+    }
+
+    /// Adds the driver in `library`, or says `None` when the loader would
+    /// not take it directly.
+    fn add(&mut self, library: libloading::Library) -> Option<()> {
+        let gipa = *unsafe { library.get::<GetInstanceProcAddr>(b"vk_icdGetInstanceProcAddr\0") }
+            .ok()?;
+        let negotiate = unsafe {
+            gipa(
+                vk::Instance::null(),
+                c"vk_icdNegotiateLoaderICDInterfaceVersion".as_ptr(),
+            )
+        }?;
+        let negotiate: NegotiateInterfaceVersion = unsafe { mem::transmute(negotiate) };
+        let mut version = INTERFACE_VERSION;
+        if unsafe { negotiate(&mut version) } != vk::Result::SUCCESS || version < INTERFACE_VERSION
+        {
+            return None;
+        }
+        let enumerate = unsafe {
+            gipa(
+                vk::Instance::null(),
+                c"vkEnumerateInstanceExtensionProperties".as_ptr(),
+            )
+        }?;
+        let enumerate: vk::PFN_vkEnumerateInstanceExtensionProperties =
+            unsafe { mem::transmute(enumerate) };
+        for extension in unsafe { driver_extensions(enumerate) }? {
+            if !self
+                .extensions
+                .iter()
+                .any(|known| known.extension_name == extension.extension_name)
+            {
+                self.extensions.push(extension);
+            }
+        }
+        self.infos
+            .push(vk::DirectDriverLoadingInfoLUNARG::default().pfn_get_instance_proc_addr(Some(gipa)));
+        self._libraries.push(library);
+        Some(())
+    }
+
+    /// The list an instance's create info carries to load only these
+    /// drivers.
+    pub(super) fn list(&self) -> vk::DirectDriverLoadingListLUNARG<'_> {
+        vk::DirectDriverLoadingListLUNARG::default()
+            .mode(vk::DirectDriverLoadingModeLUNARG::EXCLUSIVE)
+            .drivers(&self.infos)
+    }
+}
+
+/// Whether the process runs with privileges its user lacks: the loader then
+/// ignores the user's directories.
+fn elevated() -> bool {
+    unsafe { libc::geteuid() != libc::getuid() || libc::getegid() != libc::getgid() }
+}
+
+fn is_software(library: &Path) -> bool {
+    library
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| SOFTWARE_DRIVERS.iter().any(|prefix| name.starts_with(prefix)))
+}
+
+/// The directories the loader reads driver manifests from, in its order.
+fn manifest_dirs() -> Vec<PathBuf> {
+    let home = env::var_os("HOME").map(PathBuf::from);
+    let set = |name: &str| env::var_os(name).filter(|value| !value.is_empty());
+    let user = |name: &str, below_home: &str| {
+        set(name)
+            .map(PathBuf::from)
+            .or_else(|| home.as_ref().map(|home| home.join(below_home)))
+    };
+    let system = |name: &str, fallback: &str| {
+        env::split_paths(&set(name).unwrap_or_else(|| OsString::from(fallback))).collect::<Vec<_>>()
+    };
+    let mut dirs = Vec::new();
+    dirs.extend(user("XDG_CONFIG_HOME", ".config"));
+    dirs.extend(system("XDG_CONFIG_DIRS", "/etc/xdg"));
+    dirs.push(PathBuf::from("/etc"));
+    dirs.extend(user("XDG_DATA_HOME", ".local/share"));
+    dirs.extend(system("XDG_DATA_DIRS", "/usr/local/share/:/usr/share/"));
+    dirs.into_iter()
+        .map(|dir| dir.join("vulkan/icd.d"))
+        .collect()
+}
+
+/// The driver libraries the manifests name, each once.
+fn driver_libraries() -> Vec<PathBuf> {
+    let mut libraries = Vec::new();
+    for dir in manifest_dirs() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut manifests: Vec<PathBuf> = entries
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.extension().is_some_and(|extension| extension == "json"))
+            .collect();
+        manifests.sort();
+        for manifest in manifests {
+            if let Some(library) = library_path(&manifest) {
+                if !libraries.contains(&library) {
+                    libraries.push(library);
+                }
+            }
+        }
+    }
+    libraries
+}
+
+/// The library `manifest` names: a path with a directory is relative to the
+/// manifest's, and a bare file name is left to the dynamic linker's search.
+fn library_path(manifest: &Path) -> Option<PathBuf> {
+    let text = fs::read(manifest).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&text).ok()?;
+    let library = Path::new(value.get("ICD")?.get("library_path")?.as_str()?);
+    if library.is_relative() && library.components().count() > 1 {
+        Some(manifest.parent()?.join(library))
+    } else {
+        Some(library.to_owned())
+    }
+}
+
+/// The instance extensions a driver offers through `enumerate`.
+unsafe fn driver_extensions(
+    enumerate: vk::PFN_vkEnumerateInstanceExtensionProperties,
+) -> Option<Vec<vk::ExtensionProperties>> {
+    let mut count = 0;
+    if unsafe { enumerate(ptr::null(), &mut count, ptr::null_mut()) } != vk::Result::SUCCESS {
+        return None;
+    }
+    let mut extensions = vec![vk::ExtensionProperties::default(); count as usize];
+    if unsafe { enumerate(ptr::null(), &mut count, extensions.as_mut_ptr()) } != vk::Result::SUCCESS {
+        return None;
+    }
+    extensions.truncate(count as usize);
+    Some(extensions)
+}

@@ -135,6 +135,7 @@ vulkan = [
     "naga/spv-out",
     "wgpu-sync/std",
     "dep:android_system_properties",
+    "dep:serde_json",
     "dep:arrayvec",
     "dep:ash",
     "dep:bytemuck",
@@ -370,6 +371,10 @@ optional = true
 [target.'cfg(not(target_family = "wasm"))'.dependencies.smallvec]
 version = "1.14"
 features = ["union"]
+optional = true
+
+[target.'cfg(target_os = "linux")'.dependencies.serde_json]
+version = "1.0.140"
 optional = true
 
 [target.'cfg(target_os = "android")'.dependencies.android_system_properties]
