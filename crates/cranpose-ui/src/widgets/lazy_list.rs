@@ -503,7 +503,7 @@ fn measure_lazy_list_children(
         .borrow_mut()
         .insert(item.clone(), context.cross_axis_size);
     if cranpose_core::DIAGNOSTICS.lazy_item_telemetry.is_set() {
-        let elapsed = crate::lazy_prefetch::lazy_prefetch_now().saturating_duration_since(measure_start);
+        let elapsed = crate::lazy_prefetch::elapsed_since(measure_start);
         log::warn!(
             "[lazy-item-telemetry] index={} children={} main={:.2} cross={:.2} elapsed_ms={:.2}",
             context.index,

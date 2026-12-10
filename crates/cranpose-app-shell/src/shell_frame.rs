@@ -398,7 +398,8 @@ where
         while passes < IDLE_PREFETCH_MAX_PASSES
             && cranpose_ui::lazy_prefetch_pass_due()
             && deadline.is_none_or(|deadline| {
-                cranpose_ui::lazy_prefetch_now() + cranpose_ui::lazy_prefetch_pass_cost() <= deadline
+                cranpose_ui::lazy_prefetch_now() + cranpose_ui::lazy_prefetch_pass_cost()
+                    <= deadline
             })
             && !frame_can_start(self.renderer())
         {

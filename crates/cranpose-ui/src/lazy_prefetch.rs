@@ -81,6 +81,11 @@ pub(crate) fn in_lazy_prefetch_pass() -> bool {
     current_app_context().is_some_and(|context| context.lazy_prefetch().idle_pass.get())
 }
 
+// The time since `start`, an instant of `lazy_prefetch_now`.
+pub(crate) fn elapsed_since(start: Instant) -> Duration {
+    lazy_prefetch_now().saturating_duration_since(start)
+}
+
 // Records the cost of the item whose composition started at `started`, an
 // instant of `lazy_prefetch_now`.
 pub(crate) fn record_lazy_item_cost(started: Instant) {
