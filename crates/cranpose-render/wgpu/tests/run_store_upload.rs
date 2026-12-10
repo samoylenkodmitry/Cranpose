@@ -229,7 +229,12 @@ fn runs_recorded_anew_every_frame_share_a_draw_until_they_settle() {
                 if index == green(frame, run) {
                     Brush::solid(GREEN)
                 } else {
-                    Brush::solid(Color(0.8, 0.2 + 0.001 * ((index + frame) % 7) as f32, 0.2, 1.0))
+                    Brush::solid(Color(
+                        0.8,
+                        0.2 + 0.001 * ((index + frame) % 7) as f32,
+                        0.2,
+                        1.0,
+                    ))
                 }
             })
             .collect::<Vec<_>>()
@@ -291,6 +296,10 @@ fn runs_recorded_anew_every_frame_share_a_draw_until_they_settle() {
             settled.children[RUNS - 1] = graph(frames).children.swap_remove(RUNS - 1);
             present(&settled, frames, "settled");
         }
-        present(&graph([10; RUNS]), [10; RUNS], "changed once after settling");
+        present(
+            &graph([10; RUNS]),
+            [10; RUNS],
+            "changed once after settling",
+        );
     }
 }

@@ -54,14 +54,14 @@ mod uniform_placement_chunks;
 use arena_staging::{ArenaStaging, FillTracking};
 use arena_tables::ArenaTables;
 use draw_call::DrawnSegment;
-use seen::Seen;
-use strip_index_buffer::StripIndexBuffer;
-use table_update::TableUpdate;
 #[cfg(test)]
 use draw_call::JOINED_PLAIN_RECORDS;
 pub(crate) use draw_call::RunDrawCall;
 use paint::{PaintKey, painted_stops};
 pub(crate) use placement_data::PlacementData;
+use seen::Seen;
+use strip_index_buffer::StripIndexBuffer;
+use table_update::TableUpdate;
 
 /// The run-table binding mode the device supports: storage buffers hold a
 /// recording whole and draw wide arcs as bands; the uniform fallback (the

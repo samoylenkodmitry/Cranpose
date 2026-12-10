@@ -76,7 +76,9 @@ fn the_reasons_the_draws_of_a_frame_start_add_up_to_its_draws() {
         breaks.buffers,
     ];
     assert!(
-        states.iter().all(|&count| count <= stats.draw_calls - breaks.first),
+        states
+            .iter()
+            .all(|&count| count <= stats.draw_calls - breaks.first),
         "a state counts a draw past the first of its pass at most once: {breaks:?}"
     );
     assert!(
