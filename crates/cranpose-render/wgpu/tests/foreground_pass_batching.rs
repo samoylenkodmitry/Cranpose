@@ -855,6 +855,35 @@ fn mixed_blur_and_shader_graph(
     support::page_graph(WIDTH, HEIGHT, children)
 }
 
+fn capture_until_warm(
+    renderer: &mut support::LockedRenderer,
+    graph: &LayerNode,
+    max_pass_count: Option<u32>,
+    label: &str,
+) -> cranpose_render_wgpu::CapturedFrame {
+    let mut frame = None;
+    for _ in 0..16 {
+        let captured = support::capture_graph(renderer, graph, WIDTH, HEIGHT);
+        let stats = renderer.last_frame_stats().expect("frame stats");
+        if let Some(limit) = max_pass_count {
+            assert!(
+                stats.pass_count <= limit,
+                "{label} (got {}, blur_only={limit})",
+                stats.pass_count
+            );
+        }
+        frame = Some(captured);
+        if stats.pipelines_settled() && !renderer.needs_frame_warmup() {
+            break;
+        }
+    }
+    assert!(
+        !renderer.needs_frame_warmup(),
+        "{label}: warm-up did not finish within 16 frames"
+    );
+    frame.expect("at least one frame")
+}
+
 #[test]
 fn offscreen_shader_layers_share_surface_atlas_pass_with_sibling_surfaces() {
     // Ten 44x44 blurred cards (56x56 padded) pack 3 per shelf across 4 shelves,
@@ -885,6 +914,11 @@ fn offscreen_shader_layers_share_surface_atlas_pass_with_sibling_surfaces() {
         .last_frame_stats()
         .expect("blur-only stats")
         .pass_count;
+    support::capture_graph(&mut blur_only_renderer, &blur_only, WIDTH, HEIGHT);
+    let blur_only_hits = blur_only_renderer
+        .last_frame_stats()
+        .expect("blur-only cached stats")
+        .layer_cache_hits;
     drop(blur_only_renderer);
 
     // Separate offscreen shaders open the adaptive per-frame pixel budget so
@@ -903,6 +937,7 @@ fn offscreen_shader_layers_share_surface_atlas_pass_with_sibling_surfaces() {
         let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
         support::capture_graph_settled(&mut renderer, &warm_blur_card, WIDTH, HEIGHT);
         support::capture_graph_settled(&mut renderer, &warm_budget, WIDTH, HEIGHT);
+        capture_until_warm(&mut renderer, &warm_budget, None, "warm fill budget");
         support::capture_graph_settled(&mut renderer, &warm_shaders, WIDTH, HEIGHT);
 
         let mixed = mixed_blur_and_shader_graph(
@@ -911,20 +946,18 @@ fn offscreen_shader_layers_share_surface_atlas_pass_with_sibling_surfaces() {
             0..shader_count,
             CompositingStrategy::Offscreen,
         );
-        let frame = support::capture_graph(&mut renderer, &mixed, WIDTH, HEIGHT);
-        let stats = renderer.last_frame_stats().expect("mixed stats");
-        assert!(
-            stats.pass_count <= blur_only_passes,
-            "shader_count={shader_count} should share spare depth-off surface atlas space (got {}, blur_only={blur_only_passes})",
-            stats.pass_count
-        );
+        // Under CI load the adaptive fill pace (24 ms) can split the four fills
+        // across frames; keep enforcing the shared pass cap until every fill lands.
+        let label =
+            format!("shader_count={shader_count} should share spare depth-off surface atlas space");
+        let frame = capture_until_warm(&mut renderer, &mixed, Some(blur_only_passes), &label);
 
         support::capture_graph(&mut renderer, &mixed, WIDTH, HEIGHT);
         let cached = renderer.last_frame_stats().expect("cached stats");
         drop(renderer);
         assert!(
-            cached.layer_cache_hits >= shader_count,
-            "shader_count={shader_count} folded fills should populate the layer cache: {cached:?}"
+            cached.layer_cache_hits >= blur_only_hits + shader_count,
+            "shader_count={shader_count} folded fills should populate the layer cache above blur_only ({blur_only_hits}): {cached:?}"
         );
         support::assert_same_bytes(
             "folded offscreen shader fills match direct render",
