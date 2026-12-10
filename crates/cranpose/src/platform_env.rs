@@ -151,7 +151,11 @@ impl PlatformEnvironment {
             ],
             || {
                 RootBackHandler();
-                #[cfg(target_os = "android")]
+                #[cfg(any(
+                    target_os = "android",
+                    target_os = "ios",
+                    all(test, not(feature = "framebuffer"))
+                ))]
                 HeadroomFromPressure();
                 let content = || {
                     #[cfg(feature = "webview")]
@@ -183,19 +187,96 @@ fn RootBackHandler() {
     });
 }
 
-// Turns the memory pressure Android reports into the headroom lazy layouts
-// read: tight from a low or critical report until a minute passes without
-// one. A host that measures its heap reports that instead.
-#[cfg(target_os = "android")]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    all(test, not(feature = "framebuffer"))
+))]
+fn is_tight_pressure(report: cranpose_services::MemoryPressure) -> bool {
+    matches!(
+        report,
+        cranpose_services::MemoryPressure::Low | cranpose_services::MemoryPressure::Critical
+    )
+}
+
+#[cfg(all(
+    feature = "renderer-wgpu",
+    any(
+        all(feature = "android", target_os = "android"),
+        all(feature = "ios", target_os = "ios")
+    )
+))]
+pub(crate) struct PressureSignal {
+    pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    _observer: cranpose_services::MemoryPressureObserver,
+}
+
+#[cfg(all(
+    feature = "renderer-wgpu",
+    any(
+        all(feature = "android", target_os = "android"),
+        all(feature = "ios", target_os = "ios")
+    )
+))]
+impl PressureSignal {
+    pub(crate) fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let pending = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&pending);
+        let observer = cranpose_services::observe_memory_pressure(move |report| {
+            if is_tight_pressure(report) {
+                flag.store(true, std::sync::atomic::Ordering::Release);
+                wake();
+            }
+        });
+        Self {
+            pending,
+            _observer: observer,
+        }
+    }
+
+    pub(crate) fn take(&self) -> bool {
+        self.pending
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn clear(&self) {
+        self.pending
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+#[cfg(all(
+    feature = "renderer-wgpu",
+    any(
+        all(feature = "android", target_os = "android"),
+        all(feature = "ios", target_os = "ios")
+    )
+))]
+pub(crate) fn apply_memory_pressure(
+    shell: &mut cranpose_app_shell::AppShell<cranpose_render_wgpu::WgpuRenderer>,
+) {
+    shell
+        .app_context()
+        .enter(|| cranpose_ui::set_memory_headroom(cranpose_ui::MemoryHeadroom::Tight));
+    shell.trim_for_memory_pressure();
+    shell.renderer().release_idle_memory(true);
+}
+
+// Turns platform memory pressure into the headroom lazy layouts and text caches
+// read: tight after a low or critical warning until a minute passes cleanly. A
+// host that measures its heap reports that headroom straight to its shell.
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    all(test, not(feature = "framebuffer"))
+))]
 #[composable]
-fn HeadroomFromPressure() {
+pub(crate) fn HeadroomFromPressure() {
     let reports = cranpose_services::rememberMemoryPressure();
     let tight_reports = cranpose_core::rememberMutableStateOf(|| 0u32);
     cranpose_core::CollectEvents(reports, (), move |report| {
-        if matches!(
-            report,
-            cranpose_services::MemoryPressure::Low | cranpose_services::MemoryPressure::Critical
-        ) {
+        if is_tight_pressure(report) {
             cranpose_ui::set_memory_headroom(cranpose_ui::MemoryHeadroom::Tight);
             tight_reports.set(tight_reports.get().wrapping_add(1));
         }
@@ -209,10 +290,14 @@ fn HeadroomFromPressure() {
     });
 }
 
-// How long a low or critical memory report keeps lazy layouts tight.
-#[cfg(target_os = "android")]
+// How long a low or critical memory warning keeps headroom tight.
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    all(test, not(feature = "framebuffer"))
+))]
 const TIGHT_AFTER_PRESSURE: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[cfg(test)]
 #[path = "tests/platform_env_tests.rs"]
-mod tests;
+pub(crate) mod tests;

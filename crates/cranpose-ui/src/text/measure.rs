@@ -569,7 +569,9 @@ impl TextService {
         self.retired.borrow_mut().clear();
         self.retired_strings.borrow_mut().clear();
         self.layouts.borrow_mut().rest();
-        self.layouter.borrow_mut().rest();
+        let mut layouter = self.layouter.borrow_mut();
+        layouter.set_memory_headroom(crate::current_memory_headroom());
+        layouter.rest();
     }
 
     /// A frame starts: the first use of the service in it outside a layout

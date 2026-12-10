@@ -1,13 +1,17 @@
-use std::sync::Arc;
+#![expect(unsafe_code, reason = "Objective-C observer for UIKit memory warnings")]
+
+use std::sync::{Arc, OnceLock};
 
 use cranpose_services::{
-    HostController, PlatformDirectories, SystemBarIcons, set_application_id, set_host_controller,
-    system_bar_icons,
+    HostController, MemoryPressure, PlatformDirectories, SystemBarIcons, publish_memory_pressure,
+    set_application_id, set_host_controller, system_bar_icons,
 };
 use dispatch2::DispatchQueue;
-use objc2::MainThreadMarker;
-use objc2_foundation::NSBundle;
-use objc2_ui_kit::UIApplication;
+use objc2::{AnyThread, MainThreadMarker, define_class, msg_send, rc::Retained, sel};
+use objc2_foundation::{
+    NSBundle, NSNotification, NSNotificationCenter, NSNotificationName, NSObject, NSObjectProtocol,
+};
+use objc2_ui_kit::{UIApplication, UIApplicationDidReceiveMemoryWarningNotification};
 use winit::{
     platform::ios::{StatusBarStyle, WindowExtIOS},
     window::Window,
@@ -86,6 +90,64 @@ fn bundle_identifier() -> Option<String> {
         .map(|identifier| identifier.to_string())
 }
 
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = AnyThread]
+    #[name = "CranposeMemoryWarningObserver"]
+    #[ivars = ()]
+    struct MemoryWarningObserver;
+
+    unsafe impl NSObjectProtocol for MemoryWarningObserver {}
+
+    impl MemoryWarningObserver {
+        #[unsafe(method(didReceiveMemoryWarning:))]
+        fn did_receive_memory_warning(&self, _notification: &NSNotification) {
+            publish_memory_pressure(MemoryPressure::Critical);
+        }
+    }
+);
+
+struct SendObserver {
+    _observer: Retained<MemoryWarningObserver>,
+}
+
+// SAFETY: This observer holds no ivars under `AnyThread`. Its selector only
+// invokes thread-safe `publish_memory_pressure`.
+unsafe impl Send for SendObserver {}
+// SAFETY: Shared references never mutate state inside this observer.
+unsafe impl Sync for SendObserver {}
+
+fn memory_warning_notification_name() -> &'static NSNotificationName {
+    // SAFETY: UIKit exposes this notification name as an immutable global.
+    unsafe { UIApplicationDidReceiveMemoryWarningNotification }
+}
+
+// Registers one process-wide observer for UIKit memory warnings.
+fn register_memory_warning_observer() {
+    static OBSERVER: OnceLock<SendObserver> = OnceLock::new();
+    let _: &SendObserver = OBSERVER.get_or_init(|| {
+        let allocated = MemoryWarningObserver::alloc().set_ivars(());
+        // SAFETY: The observer inherits directly from `NSObject` with empty
+        // ivars. Sending `init` returns a valid instance.
+        let observer: Retained<MemoryWarningObserver> =
+            unsafe { msg_send![super(allocated), init] };
+        let center = NSNotificationCenter::defaultCenter();
+        let name = memory_warning_notification_name();
+        // SAFETY: `OBSERVER` retains `observer` for the full process lifetime.
+        unsafe {
+            center.addObserver_selector_name_object(
+                &observer,
+                sel!(didReceiveMemoryWarning:),
+                Some(name),
+                None,
+            );
+        }
+        SendObserver {
+            _observer: observer,
+        }
+    });
+}
+
 pub(crate) fn register() {
     if let Some(identifier) = bundle_identifier()
         && let Err(error) = set_application_id(&identifier)
@@ -93,7 +155,21 @@ pub(crate) fn register() {
         log::warn!("cranpose: the iOS bundle identifier is not a usable application id: {error}");
     }
     set_host_controller(Arc::new(IosHost));
+    register_memory_warning_observer();
     crate::pipeline_cache_file::publish();
     #[cfg(feature = "video")]
     crate::install_player();
 }
+
+#[cfg(test)]
+fn post_memory_warning_notification() {
+    let center = NSNotificationCenter::defaultCenter();
+    let name = memory_warning_notification_name();
+    // SAFETY: Posting UIKit's memory warning with no sender passes only a
+    // static notification name to the process notification center.
+    unsafe { center.postNotificationName_object(name, None) };
+}
+
+#[cfg(test)]
+#[path = "tests/memory_pressure_tests.rs"]
+mod tests;
