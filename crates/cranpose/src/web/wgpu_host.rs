@@ -47,9 +47,13 @@ pub(super) async fn start(
     backend: &ResolvedWebBackend,
     metrics: &CanvasMetrics,
 ) -> Result<WgpuStart, JsValue> {
-    let Some(backends) = backend.wgpu_backends() else {
+    let (Some(backends), Some(expected_backend)) =
+        (backend.wgpu_backends(), backend.expected_wgpu_backend())
+    else {
         return Err(JsValue::from_str("non-GPU backend passed to wgpu startup"));
     };
+    let pending_cache = (!super::pipeline_landing::recording_requested())
+        .then(|| super::gpu_cache::begin_load(expected_backend));
     limit_webgl_extensions(settings.gpu_requirements);
     let mut descriptor =
         wgpu::InstanceDescriptor::new_with_display_handle(Box::new(BrowserDisplayHandle));
@@ -124,7 +128,7 @@ pub(super) async fn start(
         surface_size: (buffer_width, buffer_height),
         atlas_viewport_bounds,
     }));
-    landing.start(&mut renderer).await;
+    landing.start(&mut renderer, pending_cache).await;
 
     surface.configure(&device, &surface_config);
 

@@ -260,3 +260,147 @@ fn a_launch_given_first_screen_records_builds_builtin_runtime_shaders_ahead() {
     );
     assert_eq!(frame.pixels, drawn.pixels);
 }
+
+#[test]
+fn merging_first_screen_records_keeps_distinct_viewports_and_replaces_match() {
+    let Ok(mut small) = support::headless_renderer() else {
+        return;
+    };
+    let mut large = support::LockedRenderer::beside_locked().expect("a second renderer");
+    let mut small_gradient = support::LockedRenderer::beside_locked().expect("a third renderer");
+    support::capture_graph(&mut small, &screen(), WIDTH, HEIGHT);
+    support::capture_graph(
+        &mut large,
+        &gradient_screen(WIDTH * 4, HEIGHT * 4),
+        WIDTH * 4,
+        HEIGHT * 4,
+    );
+    support::capture_graph(
+        &mut small_gradient,
+        &gradient_screen(WIDTH, HEIGHT),
+        WIDTH,
+        HEIGHT,
+    );
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test waits out real FIRST_SCREEN_ENDED window"
+    )]
+    std::thread::sleep(FIRST_SCREEN_ENDED);
+    let small_bytes = small.first_screen_pipelines().expect("small recorded");
+    let large_bytes = large.first_screen_pipelines().expect("large recorded");
+    drop(large);
+    let replaced_small = small_gradient
+        .first_screen_pipelines()
+        .expect("replacement small recorded");
+    drop(small_gradient);
+
+    let mut stale = small_bytes.clone();
+    stale[KEY_LAYOUT.start] ^= 0xff;
+    let combined = cranpose_render_wgpu::WgpuRenderer::merge_first_screen_pipelines(
+        &cranpose_render_wgpu::WgpuRenderer::merge_first_screen_pipelines(&stale, &small_bytes),
+        &large_bytes,
+    );
+    assert_eq!(first_frame_after_at(&combined, (WIDTH, HEIGHT)).0, 0);
+    assert_eq!(
+        combined.len(),
+        small_bytes.len() + large_bytes.len(),
+        "stale layout bytes must be dropped while keeping both live viewports"
+    );
+
+    let updated = cranpose_render_wgpu::WgpuRenderer::merge_first_screen_pipelines(
+        &combined,
+        &replaced_small,
+    );
+    assert_eq!(
+        updated.len(),
+        large_bytes.len() + replaced_small.len(),
+        "re-recording one viewport must replace only its section"
+    );
+    assert!(
+        first_frame_after_at(&updated, (WIDTH, HEIGHT)).0 > 0,
+        "the replaced small viewport now holds the gradient set"
+    );
+}
+
+#[test]
+fn visited_pipelines_merge_after_first_screen_and_warm_in_background() {
+    let Ok(mut session_one) = support::headless_renderer() else {
+        return;
+    };
+    let mut session_two = support::LockedRenderer::beside_locked().expect("a second renderer");
+    support::capture_graph(&mut session_one, &screen(), WIDTH, HEIGHT);
+    support::capture_graph(&mut session_two, &screen(), WIDTH, HEIGHT);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test waits out real FIRST_SCREEN_ENDED window"
+    )]
+    std::thread::sleep(FIRST_SCREEN_ENDED);
+    assert!(
+        session_one.visited_pipelines(&[]).is_none(),
+        "a single-screen launch writes no visited-screen record"
+    );
+
+    let rev_before = session_one.pipeline_record_revision();
+    let second_screen = gradient_screen(WIDTH, HEIGHT);
+    let expected = support::capture_graph(&mut session_one, &second_screen, WIDTH, HEIGHT);
+    assert!(session_one.pipeline_record_revision() > rev_before);
+    let first_bytes = session_one
+        .first_screen_pipelines()
+        .expect("first screen recorded");
+    let visited = session_one
+        .visited_pipelines(&[])
+        .expect("post-first-screen pipelines recorded");
+    assert_eq!(
+        session_two.visited_pipelines(&visited).as_deref(),
+        Some(visited.as_slice()),
+        "revisiting only the first screen keeps earlier visited-screen records"
+    );
+
+    let mut wrong_backend = visited.clone();
+    wrong_backend[BACKEND] ^= 0xff;
+    let mut isolated = support::LockedRenderer::beside_locked_compiling_in_background()
+        .expect("a renderer for wrong backend check");
+    let before_wrong = pipelines_created();
+    isolated.warm_visited_pipelines(&wrong_backend);
+    assert!(isolated.wait_for_background_pipelines(Duration::from_secs(10)));
+    assert_eq!(pipelines_created(), before_wrong);
+    drop(isolated);
+
+    let mut unwarmed = support::LockedRenderer::beside_locked().expect("an unwarmed renderer");
+    unwarmed.build_first_screen_pipelines(&first_bytes, (WIDTH, HEIGHT));
+    support::capture_graph(
+        &mut unwarmed,
+        &support::page_graph(WIDTH, HEIGHT, Vec::new()),
+        WIDTH,
+        HEIGHT,
+    );
+    let unwarmed_before = pipelines_created();
+    support::capture_graph(&mut unwarmed, &second_screen, WIDTH, HEIGHT);
+    assert!(
+        pipelines_created() > unwarmed_before,
+        "without visited-screen warming the second screen must build a new pipeline"
+    );
+    drop(unwarmed);
+
+    let mut warmed = support::LockedRenderer::beside_locked_compiling_in_background()
+        .expect("a renderer compiling in background");
+    warmed.build_first_screen_pipelines(&first_bytes, (WIDTH, HEIGHT));
+    warmed.warm_visited_pipelines(&visited);
+    assert!(warmed.wait_for_background_pipelines(Duration::from_secs(15)));
+    support::capture_graph(
+        &mut warmed,
+        &support::page_graph(WIDTH, HEIGHT, Vec::new()),
+        WIDTH,
+        HEIGHT,
+    );
+    let built_before = pipelines_created();
+    let drawn = support::capture_graph(&mut warmed, &second_screen, WIDTH, HEIGHT);
+    drop(warmed);
+    let built_after = pipelines_created();
+    assert_eq!(
+        built_after - built_before,
+        0,
+        "warmed visited-screen pipelines must already be ready on the next launch"
+    );
+    assert_eq!(drawn.pixels, expected.pixels);
+}

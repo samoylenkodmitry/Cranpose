@@ -4,8 +4,11 @@
 //! the page instead (see [`crate::WgpuRenderer::first_screen_pipelines`]).
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::AtomicBool;
+use std::sync::{
+    Arc, Mutex, MutexGuard, PoisonError,
+    atomic::{AtomicU64, Ordering},
+};
 
 use web_time::{Duration, Instant};
 
@@ -34,7 +37,6 @@ struct RecorderState {
     #[cfg(not(target_arch = "wasm32"))]
     has_previous: AtomicBool,
     // How many times the records changed.
-    #[cfg(not(target_arch = "wasm32"))]
     revision: AtomicU64,
 }
 
@@ -104,6 +106,18 @@ impl PipelineRecorder {
         }
         let viewport = self.first_screen().viewport;
         crate::pipeline_records::encode_first_screen(&self.drawn(), backend, viewport)
+    }
+
+    // Encodes pipelines seen after the first screen on `backend`, merged onto `existing`.
+    pub(crate) fn visited_records(
+        &self,
+        backend: wgpu::Backend,
+        existing: &[u8],
+    ) -> Option<Vec<u8>> {
+        if self.in_first_screen() {
+            return None;
+        }
+        crate::pipeline_records::merge_visited(existing, &self.drawn(), backend)
     }
 
     /// Moves the first screen's end later by `waited`, the time a draw spent
@@ -203,21 +217,16 @@ impl PipelineRecorder {
         }
     }
 
-    // How many times the records changed: the cache file is behind them
-    // while this differs from the count it was written at.
-    #[cfg(not(target_arch = "wasm32"))]
+    // How many times the records changed.
     pub(crate) fn revision(&self) -> u64 {
         self.state.revision.load(Ordering::Acquire)
     }
 
-    // Counts a change of the records and tells the cache file's watcher; the
-    // web keeps no file.
+    // Counts a change of the records and wakes the native cache watcher.
     fn changed(&self) {
+        self.state.revision.fetch_add(1, Ordering::AcqRel);
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.state.revision.fetch_add(1, Ordering::AcqRel);
-            crate::pipeline_disk_cache::note_change();
-        }
+        crate::pipeline_disk_cache::note_change();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

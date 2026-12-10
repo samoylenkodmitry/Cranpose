@@ -179,11 +179,9 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         }
     }
 
-    /// Queues `key`'s build on the warm-up lane unless it is already queued
-    /// or built.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn warm(&mut self, key: ShapePipelineKey) {
-        self.slots.warm(key);
+    // Queues `key`'s build on the warm-up lane unless already queued or built.
+    pub(crate) fn warm_with(&mut self, key: ShapePipelineKey, compiler: &PipelineCompiler) {
+        self.slots.warm_on_with(key, CompileLane::WarmUp, compiler);
     }
 
     // A draw of one of `keys`, which the loaded driver cache holds, builds
@@ -450,28 +448,30 @@ impl<B: KeyedBuild> Slots<B> {
         key: ShapePipelineKey,
         lane: CompileLane,
     ) -> Option<Pending<B::Output>> {
-        use crate::pipeline_compiler::QueueState;
-        let builder = Arc::clone(&self.builder);
-        let stopped = Arc::clone(&self.stopped);
-        let entry = Self::entry(&mut self.entries, key);
-        if entry.value.get().is_some() {
-            return None;
-        }
-        let state = self.compiler.queue_state(entry.queued_epoch);
-        let value = Arc::clone(&entry.value);
-        match state {
-            QueueState::BuildInline => return None,
-            QueueState::InFlight => {}
-            QueueState::Enqueue => {
-                let building = Arc::clone(&value);
-                entry.queued_epoch = self.compiler.enqueue(lane, move || {
-                    if !stopped.load(Ordering::Acquire) {
-                        building.get_or_init(|| builder.build(key));
-                    }
-                });
-            }
-        }
-        Some(Pending::new(value, entry.queued_epoch))
+        warm_entry(
+            &mut self.entries,
+            &self.builder,
+            &self.stopped,
+            &self.compiler,
+            key,
+            lane,
+        )
+    }
+
+    pub(crate) fn warm_on_with(
+        &mut self,
+        key: ShapePipelineKey,
+        lane: CompileLane,
+        compiler: &PipelineCompiler,
+    ) -> Option<Pending<B::Output>> {
+        warm_entry(
+            &mut self.entries,
+            &self.builder,
+            &self.stopped,
+            compiler,
+            key,
+            lane,
+        )
     }
 
     /// Builds `key`'s value here unless a job already built it, or waits
@@ -545,6 +545,42 @@ impl<B: KeyedBuild> Slots<B> {
     pub(crate) fn begin_frame(&mut self) {
         self.wanted.0.clear();
     }
+}
+
+fn warm_entry<B: KeyedBuild>(
+    entries: &mut HashMap<ShapePipelineKey, Entry<B::Output>>,
+    builder: &Arc<B>,
+    stopped: &Arc<AtomicBool>,
+    compiler: &PipelineCompiler,
+    key: ShapePipelineKey,
+    lane: CompileLane,
+) -> Option<Pending<B::Output>> {
+    use crate::pipeline_compiler::QueueState;
+    let entry = Slots::<B>::entry(entries, key);
+    if entry.value.get().is_some() {
+        return None;
+    }
+    let state = if lane == CompileLane::WarmUp {
+        compiler.warm_queue_state(entry.queued_epoch)
+    } else {
+        compiler.queue_state(entry.queued_epoch)
+    };
+    let value = Arc::clone(&entry.value);
+    match state {
+        QueueState::BuildInline => return None,
+        QueueState::InFlight => {}
+        QueueState::Enqueue => {
+            let builder = Arc::clone(builder);
+            let stopped = Arc::clone(stopped);
+            let building = Arc::clone(&value);
+            entry.queued_epoch = compiler.enqueue(lane, move || {
+                if !stopped.load(Ordering::Acquire) {
+                    building.get_or_init(|| builder.build(key));
+                }
+            });
+        }
+    }
+    Some(Pending::new(value, entry.queued_epoch))
 }
 
 impl<B: KeyedBuild> Drop for Slots<B> {

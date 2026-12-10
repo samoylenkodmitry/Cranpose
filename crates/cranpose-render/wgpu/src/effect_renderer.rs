@@ -1008,8 +1008,7 @@ impl EffectRenderer {
         }
     }
 
-    /// Queues recorded built-in runtime shader pipelines.
-    #[cfg(not(target_arch = "wasm32"))]
+    // Queues recorded built-in runtime shader pipelines.
     pub(crate) fn warm_recorded_shaders<'a>(
         &mut self,
         records: impl IntoIterator<Item = &'a crate::pipeline_records::ShaderPipelineRecord>,
@@ -1071,9 +1070,8 @@ impl EffectRenderer {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn compiler(&self) -> &PipelineCompiler {
-        &self.compiler
+        self.shader_cache.warm_up_compiler()
     }
 
     pub(crate) fn warm_shaders(&mut self, shaders: &[RuntimeShader]) {

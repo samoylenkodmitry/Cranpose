@@ -403,6 +403,17 @@ impl RendererPipelines {
         self.recorder.first_screen_records(self.adapter_backend)
     }
 
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn visited_pipelines(&self, existing: &[u8]) -> Option<Vec<u8>> {
+        self.recorder
+            .visited_records(self.adapter_backend, existing)
+    }
+
+    pub(crate) fn pipeline_record_revision(&self) -> u64 {
+        self.recorder.revision()
+    }
+
     /// One of an app shader's pipelines once built; `None` while `job`
     /// builds it, which the frame notes, or when the shader does not build.
     pub(super) fn app_shader_pipeline<'p, J>(
@@ -931,10 +942,11 @@ impl RendererPipelines {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FixedWarmUp {
+    #[cfg(not(target_arch = "wasm32"))]
     FirstScreen,
+    #[cfg(not(target_arch = "wasm32"))]
     FirstScreenCached,
     AllRecorded,
 }

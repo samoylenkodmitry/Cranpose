@@ -44,6 +44,15 @@ impl ResolvedWebBackend {
             Self::Cpu(_) => None,
         }
     }
+
+    pub(super) fn expected_wgpu_backend(&self) -> Option<wgpu::Backend> {
+        match self {
+            Self::WebGpu => Some(wgpu::Backend::BrowserWebGpu),
+            Self::Gl => Some(wgpu::Backend::Gl),
+            #[cfg(feature = "renderer-pixels")]
+            Self::Cpu(_) => None,
+        }
+    }
 }
 
 pub(super) fn requested_web_backend(window: &web_sys::Window) -> WebBackendPreference {

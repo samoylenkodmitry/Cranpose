@@ -52,31 +52,33 @@ function readKey(store, key) {
     });
 }
 
-export function loadGpuCache(firstScreenKey, keptPixelsKey) {
+export function loadGpuCache(firstScreenKey, visitedKey, keptPixelsKey) {
+    const empty = [null, null, null];
     const work = openDb().then((db) => {
-        if (!db) return [null, null];
+        if (!db) return empty;
         return new Promise((resolve) => {
             try {
                 const tx = db.transaction(STORE, "readonly");
                 const store = tx.objectStore(STORE);
                 Promise.all([
                     readKey(store, firstScreenKey),
+                    readKey(store, visitedKey),
                     readKey(store, keptPixelsKey),
-                ]).then((pair) => {
+                ]).then((triple) => {
                     db.close();
-                    resolve(pair);
+                    resolve(triple);
                 });
                 tx.onerror = () => {
                     db.close();
-                    resolve([null, null]);
+                    resolve(empty);
                 };
             } catch (_) {
                 try { db.close(); } catch (_) {}
-                resolve([null, null]);
+                resolve(empty);
             }
         });
     });
-    const timeout = new Promise((resolve) => setTimeout(() => resolve([null, null]), 250));
+    const timeout = new Promise((resolve) => setTimeout(() => resolve(empty), 250));
     return Promise.race([work, timeout]);
 }
 
@@ -108,7 +110,11 @@ export function saveGpuCacheBlob(prefix, key, bytes) {
 "#)]
 extern "C" {
     #[wasm_bindgen(js_name = loadGpuCache)]
-    fn load_gpu_cache(first_screen_key: &str, kept_pixels_key: &str) -> js_sys::Promise;
+    fn load_gpu_cache(
+        first_screen_key: &str,
+        visited_key: &str,
+        kept_pixels_key: &str,
+    ) -> js_sys::Promise;
 
     #[wasm_bindgen(js_name = saveGpuCacheBlob)]
     fn save_gpu_cache_blob(prefix: &str, key: &str, bytes: &[u8]);
@@ -116,7 +122,31 @@ extern "C" {
 
 pub(super) struct CachedBlobs {
     pub(super) first_screen: Option<Vec<u8>>,
+    pub(super) visited: Option<Vec<u8>>,
     pub(super) kept_pixels: Option<Vec<u8>>,
+}
+
+pub(super) struct PendingGpuCache {
+    backend: wgpu::Backend,
+    promise: js_sys::Promise,
+}
+
+impl PendingGpuCache {
+    pub(super) fn backend(&self) -> wgpu::Backend {
+        self.backend
+    }
+
+    pub(super) async fn finish(self) -> CachedBlobs {
+        let triple = wasm_bindgen_futures::JsFuture::from(self.promise)
+            .await
+            .unwrap_or(JsValue::NULL);
+        let arr = js_sys::Array::from(&triple);
+        CachedBlobs {
+            first_screen: js_bytes(arr.get(0)),
+            visited: js_bytes(arr.get(1)),
+            kept_pixels: js_bytes(arr.get(2)),
+        }
+    }
 }
 
 fn backend_tag(backend: wgpu::Backend) -> &'static str {
@@ -149,31 +179,33 @@ fn js_bytes(value: JsValue) -> Option<Vec<u8>> {
     (!bytes.is_empty()).then_some(bytes)
 }
 
-pub(super) async fn load(backend: wgpu::Backend) -> CachedBlobs {
+// Starts the single IndexedDB read early so it overlaps with adapter and device setup.
+pub(super) fn begin_load(backend: wgpu::Backend) -> PendingGpuCache {
     let (_, first_key) = key_parts("first-screen", backend);
+    let (_, visited_key) = key_parts("visited", backend);
     let (_, pixels_key) = key_parts("kept-pixels", backend);
-    let pair = wasm_bindgen_futures::JsFuture::from(load_gpu_cache(&first_key, &pixels_key))
-        .await
-        .unwrap_or(JsValue::NULL);
-    let arr = js_sys::Array::from(&pair);
-    CachedBlobs {
-        first_screen: js_bytes(arr.get(0)),
-        kept_pixels: js_bytes(arr.get(1)),
+    PendingGpuCache {
+        backend,
+        promise: load_gpu_cache(&first_key, &visited_key, &pixels_key),
     }
 }
 
 pub(super) fn save_first_screen(backend: wgpu::Backend, bytes: &[u8]) {
-    if bytes.is_empty() {
-        return;
-    }
-    let (prefix, key) = key_parts("first-screen", backend);
-    save_gpu_cache_blob(&prefix, &key, bytes);
+    save_kind("first-screen", backend, bytes);
+}
+
+pub(super) fn save_visited(backend: wgpu::Backend, bytes: &[u8]) {
+    save_kind("visited", backend, bytes);
 }
 
 pub(super) fn save_kept_pixels(backend: wgpu::Backend, bytes: &[u8]) {
+    save_kind("kept-pixels", backend, bytes);
+}
+
+fn save_kind(kind: &str, backend: wgpu::Backend, bytes: &[u8]) {
     if bytes.is_empty() {
         return;
     }
-    let (prefix, key) = key_parts("kept-pixels", backend);
+    let (prefix, key) = key_parts(kind, backend);
     save_gpu_cache_blob(&prefix, &key, bytes);
 }

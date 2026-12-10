@@ -853,33 +853,31 @@ impl GpuRenderer {
         self.effect_renderer.warm_shaders(&requested);
     }
 
-    /// Queues every pipeline recent launches of another build drew with:
-    /// after an update their compiled pipelines are gone, and each would
-    /// otherwise compile inside the first frame that draws with it.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn warm_recent(&mut self, records: &crate::pipeline_records::PipelineRecords) {
+    pub(super) fn warm_recent(&mut self, records: &crate::pipeline_records::PipelineRecords) {
         self.warm_fixed_pipelines(records, FixedWarmUp::AllRecorded);
+        let shapes = &mut self.pipelines.shape_pipelines;
+        let compiler = self.effect_renderer.compiler();
         for key in warm_up::recorded_shape_keys(records) {
-            self.pipelines.shape_pipelines.warm(key);
+            shapes.warm_with(key, compiler);
         }
         self.effect_renderer
-            .warm_recorded_shaders(records.shaders.iter().map(|shader| &shader.entry));
+            .warm_recorded_shaders(records.shaders.iter().map(|s| &s.entry));
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn warm_fixed_pipelines(
         &self,
         records: &crate::pipeline_records::PipelineRecords,
         mode: FixedWarmUp,
     ) {
         let compiler = self.effect_renderer.compiler();
-        let backend = self.pipelines.adapter_backend;
         self.for_each_fixed_pipeline(&mut |pipeline, job| {
             if let Some(fixed) = records.fixed.iter().find(|f| f.entry == pipeline.label()) {
+                #[cfg(not(target_arch = "wasm32"))]
                 if mode == FixedWarmUp::FirstScreenCached {
                     pipeline.trust_cached();
                 }
                 if mode == FixedWarmUp::AllRecorded || fixed.first_screen {
+                    let backend = self.pipelines.adapter_backend;
                     pipeline.queue(compiler, CompileLane::WarmUp, backend, job());
                 }
             }
@@ -2094,10 +2092,9 @@ mod landings;
 mod renderer_pipelines;
 pub(crate) mod transparent_sources;
 mod warm_up;
-#[cfg(not(target_arch = "wasm32"))]
-use renderer_pipelines::FixedWarmUp;
 use renderer_pipelines::{
-    FixedDraw, MESH_FALLBACK_PIPELINES, RRECT_SHADOW_PIPELINES, RendererPipelines, StandIns,
+    FixedDraw, FixedWarmUp, MESH_FALLBACK_PIPELINES, RRECT_SHADOW_PIPELINES, RendererPipelines,
+    StandIns,
 };
 
 use crate::instant_triangles::InstantBlend;
