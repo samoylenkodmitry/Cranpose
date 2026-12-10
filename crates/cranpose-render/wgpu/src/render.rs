@@ -805,9 +805,9 @@ impl GpuRenderer {
         renderer
     }
 
-    // Prepares only the pipelines the last launch's recorded first screen drew
-    // with. An empty setup with no record queues zero warm-ups and spawns no
-    // compiler threads.
+    // Prepares the pipelines the last launch's recorded first screen drew with.
+    // With no record the first screen is unknown and takes the stand-ins; a
+    // record whose first screen drew nothing queues nothing.
     #[cfg(not(target_arch = "wasm32"))]
     fn warm_first_screen(
         &mut self,
@@ -815,9 +815,7 @@ impl GpuRenderer {
         first_screen: crate::pipeline_disk_cache::FirstScreenPipelines,
     ) {
         let has_first_screen = records.has_first_screen();
-        if has_first_screen
-            && first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cold
-        {
+        if first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cold {
             self.pipelines.warm_instant_tier_for_records(records);
         }
         if !records.fixed.is_empty() {

@@ -281,14 +281,11 @@ impl Drop for TempCacheToggle {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 #[test]
-fn empty_setup_queues_zero_warm_ups_and_spawns_no_threads() {
-    use cranpose_render_wgpu::{
-        WorkerSpawnFailureGuard, background_compiles_in_flight, pipelines_created,
-        pipelines_created_off_frame,
-    };
+fn a_setup_with_no_record_builds_the_stand_ins_and_its_first_frame_draws() {
+    use cranpose_render_wgpu::{pipelines_created, pipelines_created_off_frame};
 
     if support::run_without_requested_warm_ups(
-        "empty_launch_resources::empty_setup_queues_zero_warm_ups_and_spawns_no_threads",
+        "empty_launch_resources::a_setup_with_no_record_builds_the_stand_ins_and_its_first_frame_draws",
     ) {
         return;
     }
@@ -296,30 +293,73 @@ fn empty_setup_queues_zero_warm_ups_and_spawns_no_threads() {
     support::wait_for_background_compiler_idle();
     let inline_before = pipelines_created();
     let off_frame_before = pipelines_created_off_frame();
-    let cache = TempCacheToggle::new("empty-setup.bin");
-    let thread_guard = WorkerSpawnFailureGuard::install_on_current_thread();
+    let _cache = TempCacheToggle::new("no-record-setup.bin");
     let mut renderer =
         support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
-    let frame = support::capture_graph(&mut renderer, &empty_page(), WIDTH, HEIGHT);
-    assert_eq!(support::distinct_colors(&frame.pixels), 1);
+    support::wait_for_background_compiler_idle();
+    assert_eq!(
+        pipelines_created(),
+        inline_before,
+        "a setup with no record compiles nothing on the caller thread"
+    );
+    assert!(
+        pipelines_created_off_frame() > off_frame_before,
+        "a setup with no record does not know its first screen and builds the stand-ins off-frame"
+    );
+    let first = support::capture_graph(&mut renderer, &text_page(), WIDTH, HEIGHT);
+    assert!(
+        support::distinct_colors(&first.pixels) > 1,
+        "the first frame of a launch with no record draws its content"
+    );
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
+fn a_record_whose_first_screen_drew_nothing_queues_nothing_and_spawns_no_thread() {
+    use cranpose_render_wgpu::{
+        WorkerSpawnFailureGuard, background_compiles_in_flight, pipelines_created,
+        pipelines_created_off_frame,
+    };
+
+    if support::run_without_requested_warm_ups(
+        "empty_launch_resources::a_record_whose_first_screen_drew_nothing_queues_nothing_and_spawns_no_thread",
+    ) {
+        return;
+    }
+    let _lock = support::gpu_test_lock();
+    let cache = TempCacheToggle::new("empty-first-screen.bin");
+    let mut first =
+        support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
+    let empty = support::capture_graph(&mut first, &empty_page(), WIDTH, HEIGHT);
+    assert_eq!(support::distinct_colors(&empty.pixels), 1);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the first screen ends after its real two-second span"
+    )]
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    support::capture_graph_settled(&mut first, &text_page(), WIDTH, HEIGHT);
+    drop(first);
+    assert!(
+        std::fs::read(&cache.path).is_ok_and(|bytes| !bytes.is_empty()),
+        "the launch records the pipelines it drew after its first screen"
+    );
+
+    support::wait_for_background_compiler_idle();
+    let inline_before = pipelines_created();
+    let off_frame_before = pipelines_created_off_frame();
+    let thread_guard = WorkerSpawnFailureGuard::install_on_current_thread();
+    let relaunch =
+        support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
     assert_eq!(
         thread_guard.rejected_spawns(),
         0,
-        "empty setup and empty render must never spawn a compiler or persistence thread"
+        "a record whose first screen drew nothing starts no compiler thread"
     );
-    assert_eq!(
-        background_compiles_in_flight(),
-        0,
-        "empty launch must queue zero compiles"
-    );
+    assert_eq!(background_compiles_in_flight(), 0);
     assert_eq!(pipelines_created(), inline_before);
     assert_eq!(pipelines_created_off_frame(), off_frame_before);
     drop(thread_guard);
-    drop(renderer);
-    assert!(
-        !cache.path.exists(),
-        "empty launch with zero pipeline builds must not write a cache file"
-    );
+    drop(relaunch);
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]

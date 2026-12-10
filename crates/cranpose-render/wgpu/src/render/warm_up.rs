@@ -215,28 +215,35 @@ impl RendererPipelines {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    // Queues the stand-ins the recorded first screen draws with while its own
+    // pipelines compile. With no record the first screen is unknown: it takes
+    // the mesh, source-over and glyph atlas stand-ins every screen of shapes
+    // and text draws with, so a cold first frame never goes without them.
     pub(super) fn warm_instant_tier_for_records(
         &self,
         records: &crate::pipeline_records::PipelineRecords,
     ) {
-        if records.shapes.iter().any(|shape| shape.first_screen) {
+        let unknown = records.is_empty();
+        if unknown || records.shapes.iter().any(|shape| shape.first_screen) {
             self.queue_mesh_stand_in(PassDepth::Off);
         }
         for blend in InstantBlend::ALL {
-            if records
-                .fixed
-                .iter()
-                .any(|fixed| fixed.first_screen && blend.matches_first_screen(&fixed.entry))
+            if (unknown && blend == InstantBlend::SrcOver)
+                || records
+                    .fixed
+                    .iter()
+                    .any(|fixed| fixed.first_screen && blend.matches_first_screen(&fixed.entry))
             {
                 self.queue_instant_stand_in(PassDepth::Off, blend);
             }
         }
         for quads in [GlyphQuads::Aligned, GlyphQuads::Plain] {
             let resource = self.glyph_atlas_pipeline_resource(PassDepth::Off, quads);
-            if records
-                .fixed
-                .iter()
-                .any(|fixed| fixed.first_screen && fixed.entry == resource.label())
+            if unknown
+                || records
+                    .fixed
+                    .iter()
+                    .any(|fixed| fixed.first_screen && fixed.entry == resource.label())
             {
                 resource.queue(
                     &self.compiler,
@@ -307,9 +314,9 @@ impl GpuRenderer {
         setup_guard: crate::pipeline_compiler::FrameGuard,
         workers: crate::gpu_target::StartupWorkers,
     ) {
-        self.pipelines.recorder.note_previous_records(
-            !records.shapes.is_empty() || !records.shaders.is_empty() || !records.fixed.is_empty(),
-        );
+        self.pipelines
+            .recorder
+            .note_previous_records(!records.is_empty());
         self.warm_first_screen(records, first_screen_pipelines);
         self.warm_requested_shaders();
         drop(setup_guard);
