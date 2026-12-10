@@ -1,7 +1,8 @@
 mod skin;
 pub(crate) mod sprites;
+mod window_config;
 
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use cranpose::{rememberWindowState, WindowConfig, WindowModifierExt, WindowState};
 use cranpose_core::{self, MutableState};
@@ -13,6 +14,10 @@ use cranpose_ui::{
 use cranpose_ui_graphics::{ImageBitmap, Rect};
 use skin::{load_skin, WszSkin};
 use sprites::*;
+use window_config::{
+    native_wsz_windows_available, wsz_window_config, WszInitialWindowPosition, WszWindowPlacement,
+    WszWindowPlaces,
+};
 
 fn wsz_press_debug_enabled() -> bool {
     std::env::var_os("WSZ_PRESS_DEBUG").is_some()
@@ -249,35 +254,16 @@ impl WszPeerWindowStates {
     }
 }
 
-#[derive(Clone, Copy)]
-struct WszWindowPlacement {
-    title: &'static str,
-    initial_position: WszInitialWindowPosition,
-    state: WindowState,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum WszInitialWindowPosition {
-    Host(Point),
-    Screen(Point),
-}
-
-#[derive(Clone, Copy, PartialEq)]
-struct WszWindowPlaces {
-    main: WszInitialWindowPosition,
-    equalizer: WszInitialWindowPosition,
-    playlist: WszInitialWindowPosition,
-}
-
 #[derive(Clone, Copy, PartialEq)]
 struct WszNativeWindows {
     peers: WszPeerWindowStates,
     places: WszWindowPlaces,
+    visible: bool,
 }
 
 impl WszNativeWindows {
     fn pane_config(self, pane: WszPane, scale: f32) -> WindowConfig {
-        match pane {
+        let config = match pane {
             WszPane::Equalizer => wsz_window_config(WszWindowPlacement {
                 title: WSZ_EQUALIZER_TITLE,
                 initial_position: self.places.equalizer,
@@ -292,7 +278,8 @@ impl WszNativeWindows {
                 scaled(PLAYLIST_WIDTH, scale),
                 scaled(PLAYLIST_HEIGHT, scale),
             ),
-        }
+        };
+        config.with_visible(self.visible)
     }
 }
 
@@ -317,6 +304,13 @@ impl WszStageWindows {
         }
     }
 
+    fn shows_content(self) -> bool {
+        match self {
+            Self::Inline(_) => true,
+            Self::Native(native) => native.visible,
+        }
+    }
+
     fn stack_modifier(self) -> Modifier {
         match self {
             Self::Inline(_) => Modifier::empty()
@@ -324,13 +318,14 @@ impl WszStageWindows {
                 .clip_to_bounds()
                 .background(Color(0.02, 0.02, 0.03, 1.0))
                 .rounded_corners(8.0),
-            Self::Native(native) => {
-                Modifier::empty().window(wsz_window_config(WszWindowPlacement {
+            Self::Native(native) => Modifier::empty().window(
+                wsz_window_config(WszWindowPlacement {
                     title: WSZ_MAIN_TITLE,
                     initial_position: native.places.main,
                     state: native.peers.main,
-                }))
-            }
+                })
+                .with_visible(native.visible),
+            ),
         }
     }
 
@@ -415,17 +410,23 @@ pub(crate) fn WszTab(tab_state: WszTabState) {
         }
     };
     let inline = tab_state.inline_windows;
-    let windows = if detached {
-        WszStageWindows::Native(WszNativeWindows {
-            peers: tab_state.peer_windows,
-            places: WszWindowPlaces {
-                main: WszInitialWindowPosition::Host(inline.main.get()),
-                equalizer: WszInitialWindowPosition::Host(inline.equalizer.get()),
-                playlist: WszInitialWindowPosition::Host(inline.playlist.get()),
-            },
-        })
-    } else {
-        WszStageWindows::Inline(inline)
+    // Keep detached peer windows hidden once created while this tab stays
+    // mounted, so Undock shows the same OS windows instead of recreating them.
+    // Leaving the tab removes these nodes and releases their native surfaces.
+    let keep_native = cranpose_core::remember(|| Cell::new(detached)).with(|seen| {
+        if detached {
+            seen.set(true);
+        }
+        seen.get()
+    });
+    let native = WszNativeWindows {
+        peers: tab_state.peer_windows,
+        places: WszWindowPlaces {
+            main: WszInitialWindowPosition::Host(inline.main.get()),
+            equalizer: WszInitialWindowPosition::Host(inline.equalizer.get()),
+            playlist: WszInitialWindowPosition::Host(inline.playlist.get()),
+        },
+        visible: detached,
     };
 
     Column(
@@ -452,14 +453,33 @@ pub(crate) fn WszTab(tab_state: WszTabState) {
                 DockToggleButton(tab_state.detached, detached);
             }
 
-            WszStage(WszStageSpec {
-                skin: skin.clone(),
-                state,
-                dock: tab_state.dock,
-                windows,
-                close: WszCloseAction::SetStatus,
-                scale,
-            });
+            let skin = skin.clone();
+            Box(
+                Modifier::empty().fill_max_size(),
+                BoxSpec::default(),
+                move || {
+                    if keep_native {
+                        WszStage(WszStageSpec {
+                            skin: skin.clone(),
+                            state,
+                            dock: tab_state.dock,
+                            windows: WszStageWindows::Native(native),
+                            close: WszCloseAction::SetStatus,
+                            scale,
+                        });
+                    }
+                    if !detached {
+                        WszStage(WszStageSpec {
+                            skin: skin.clone(),
+                            state,
+                            dock: tab_state.dock,
+                            windows: WszStageWindows::Inline(inline),
+                            close: WszCloseAction::SetStatus,
+                            scale,
+                        });
+                    }
+                },
+            );
         },
     );
 }
@@ -523,24 +543,29 @@ fn WszStage(spec: WszStageSpec) {
     let snapshot = state.get();
     let playlist_size = playlist_skin_size(playlist_window_size(windows.playlist_window()), scale);
     let layout = wsz_stack_layout(&snapshot, &dock.get(), playlist_size);
+    let shows_content = windows.shows_content();
     if let WszStageWindows::Native(native) = windows {
-        let size = Size::new(
-            scaled(layout.size.width, scale),
-            scaled(layout.size.height, scale),
-        );
-        if native.peers.main.size_non_reactive() != size {
-            native.peers.main.set_size(size);
+        if native.visible {
+            let size = Size::new(
+                scaled(layout.size.width, scale),
+                scaled(layout.size.height, scale),
+            );
+            if native.peers.main.size_non_reactive() != size {
+                native.peers.main.set_size(size);
+            }
         }
     }
 
     Box(windows.stack_modifier(), BoxSpec::default(), move || {
-        MainWindow(
-            skin.clone(),
-            state,
-            windows.main_drag_target(),
-            close,
-            scale,
-        );
+        if shows_content {
+            MainWindow(
+                skin.clone(),
+                state,
+                windows.main_drag_target(),
+                close,
+                scale,
+            );
+        }
         if let Some(slot) = layout.equalizer {
             let place = WszPanePlace {
                 pane: WszPane::Equalizer,
@@ -552,7 +577,14 @@ fn WszStage(spec: WszStageSpec) {
                 windows.pane_modifier(place, scale),
                 BoxSpec::default(),
                 move || {
-                    EqualizerWindow(skin.clone(), state, windows.pane_drag_target(place), scale);
+                    if shows_content {
+                        EqualizerWindow(
+                            skin.clone(),
+                            state,
+                            windows.pane_drag_target(place),
+                            scale,
+                        );
+                    }
                 },
             );
         }
@@ -567,13 +599,15 @@ fn WszStage(spec: WszStageSpec) {
                 windows.pane_modifier(place, scale),
                 BoxSpec::default(),
                 move || {
-                    PlaylistWindow(
-                        pledit.clone(),
-                        state,
-                        windows.pane_drag_target(place),
-                        playlist_size,
-                        scale,
-                    );
+                    if shows_content {
+                        PlaylistWindow(
+                            pledit.clone(),
+                            state,
+                            windows.pane_drag_target(place),
+                            playlist_size,
+                            scale,
+                        );
+                    }
                 },
             );
         }
@@ -614,6 +648,7 @@ pub fn WszStandaloneApp() {
                     120.0 + MAIN_HEIGHT,
                 )),
             },
+            visible: true,
         }),
         close: WszCloseAction::CloseApp,
         scale: ui_scale(),
@@ -1825,48 +1860,6 @@ fn TransportButtons(cbuttons: ImageBitmap, state: MutableState<WszState>, scale:
             },
         );
     }
-}
-
-const WSZ_NATIVE_HOST_OFFSET_X: f32 = 640.0;
-const WSZ_NATIVE_HOST_OFFSET_Y: f32 = 118.0;
-
-fn native_wsz_windows_available() -> bool {
-    #[cfg(all(
-        not(target_arch = "wasm32"),
-        not(target_os = "android"),
-        not(target_os = "ios")
-    ))]
-    {
-        std::env::var_os("CRANPOSE_WSZ_INLINE").is_none()
-    }
-
-    #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
-    {
-        false
-    }
-}
-
-fn base_wsz_window_config(placement: WszWindowPlacement) -> WindowConfig {
-    let state_size = placement.state.size();
-    let config = WindowConfig::borderless(placement.title, state_size.width, state_size.height);
-    let config = match placement.initial_position {
-        WszInitialWindowPosition::Host(position) => config.with_host_window_position(
-            snap_to_pixel(position.x + WSZ_NATIVE_HOST_OFFSET_X),
-            snap_to_pixel(position.y + WSZ_NATIVE_HOST_OFFSET_Y),
-        ),
-        WszInitialWindowPosition::Screen(position) => {
-            config.with_position(snap_to_pixel(position.x), snap_to_pixel(position.y))
-        }
-    };
-    config
-        .with_transparent(false)
-        .with_resizable(false)
-        .with_visible(true)
-}
-
-fn wsz_window_config(placement: WszWindowPlacement) -> WindowConfig {
-    let state = placement.state;
-    base_wsz_window_config(placement).with_state(state)
 }
 
 pub(crate) fn playlist_window_size(window: Option<WindowState>) -> Size {

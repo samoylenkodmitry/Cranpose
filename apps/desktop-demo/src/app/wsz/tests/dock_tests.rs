@@ -282,8 +282,26 @@ fn the_panes_draw_inside_the_main_window_until_one_is_torn_off() {
 }
 
 #[test]
-fn undocking_makes_the_same_nodes_windows_again() {
-    let (mut composition, tab) = undocked_wsz_tab();
+fn undocking_keeps_the_same_window_nodes_until_the_tab_leaves() {
+    let mounted = Rc::new(Cell::new(None));
+    let tab = Rc::new(Cell::new(None));
+    let mut composition = cranpose_ui::run_test_composition({
+        let mounted = Rc::clone(&mounted);
+        let tab = Rc::clone(&tab);
+        move || {
+            let show_tab = cranpose_core::rememberMutableStateOf(|| true);
+            let tab_state = remember_wsz_tab_state();
+            mounted.set(Some(show_tab));
+            tab.set(Some(tab_state));
+            if show_tab.get() {
+                WszTab(tab_state);
+            }
+        }
+    });
+    let show_tab = mounted.get().expect("mount flag composed");
+    let tab = tab.get().expect("the WSZ tab composed");
+    tab.detached.set(true);
+    settle(&mut composition);
     tab.dock.update(|held| held.tear(WszPane::Playlist));
     settle(&mut composition);
     let undocked = window_root_nodes();
@@ -295,9 +313,11 @@ fn undocking_makes_the_same_nodes_windows_again() {
 
     tab.detached.set(false);
     settle(&mut composition);
-    assert!(
-        window_root_nodes().is_empty(),
-        "docked in the tab, everything draws inline"
+    assert_eq!(
+        window_root_nodes(),
+        undocked,
+        "docked inside the live tab, the peer window nodes stay registered (hidden) so Undock \
+         reuses the same OS windows"
     );
 
     tab.detached.set(true);
@@ -305,7 +325,13 @@ fn undocking_makes_the_same_nodes_windows_again() {
     assert_eq!(
         window_root_nodes(),
         undocked,
-        "a window is the node that carries it, so the desktop shows the windows docking put \
-         away only when undocking makes the same nodes windows again"
+        "undocking keeps the same stack and torn playlist window nodes"
+    );
+
+    show_tab.set(false);
+    settle(&mut composition);
+    assert!(
+        window_root_nodes().is_empty(),
+        "leaving the WSZ tab removes its peer window nodes so the shell releases their surfaces"
     );
 }
