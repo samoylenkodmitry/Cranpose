@@ -16,7 +16,7 @@ use cranpose_render_common::{
 };
 use cranpose_render_wgpu::{
     CancelReason, GpuTarget, PresentOutcome, PresentThread, PublishOutcome, TestImages,
-    WgpuRenderer, frames_presented,
+    WgpuRenderer, after_first_present, frames_presented,
 };
 use cranpose_ui::{Box, BoxSpec, Modifier, composable};
 use cranpose_ui_graphics::{Color, Rect};
@@ -865,6 +865,74 @@ fn only_frames_handed_to_a_swapchain_count_as_presented() {
         frames_presented() - before,
         presented,
         "each frame handed to the swapchain counts once: {outcomes:?}"
+    );
+}
+
+// A launch logs its first frame with `after_first_present`: the present
+// thread runs what waits right after it hands the first frame to the
+// swapchain, with that present counted, and no later frame has to come.
+// What waits once a frame was presented runs at once.
+#[test]
+fn what_waits_for_the_first_present_runs_right_after_it() {
+    if support::run_isolated_test(
+        "present_runtime_contract::what_waits_for_the_first_present_runs_right_after_it",
+    ) {
+        return;
+    }
+    let Ok((_lock, mut renderer, target)) = threaded_parts(wgpu::TextureFormat::Rgba8Unorm) else {
+        eprintln!("skipping the first present: headless WGPU init failed");
+        return;
+    };
+    assert_eq!(frames_presented(), 0, "the process presented nothing yet");
+    let seen = Arc::new(AtomicUsize::new(usize::MAX));
+    let runs = Arc::new(AtomicUsize::new(0));
+    {
+        let (seen, runs) = (Arc::clone(&seen), Arc::clone(&runs));
+        after_first_present(move || {
+            seen.store(frames_presented() as usize, Ordering::SeqCst);
+            runs.fetch_add(1, Ordering::SeqCst);
+        });
+    }
+    let mut runtime = renderer.init_gpu_inline_for_tests(target);
+    let mut shell = AppShell::new(renderer, location_key(file!(), line!(), column!()), || {
+        let state = rememberMutableStateOf(|| 1u32);
+        MovingSpot(state);
+    });
+    shell.set_buffer_size(WIDTH, HEIGHT);
+    shell.set_viewport(WIDTH as f32, HEIGHT as f32);
+    shell.update();
+    let ack = shell
+        .renderer()
+        .present_thread()
+        .and_then(|thread| {
+            thread.send_attach_offscreen_unacked_for_tests(WIDTH, HEIGHT, TestImages::Kept(3))
+        })
+        .expect("inline runtime must accept controls");
+    runtime.pump();
+    ack.try_recv().expect("the test swapchain is attached");
+    assert_eq!(runs.load(Ordering::SeqCst), 0, "no frame was presented yet");
+
+    assert_eq!(
+        shell.renderer().publish_frame(WIDTH, HEIGHT),
+        PublishOutcome::Published
+    );
+    runtime.step_one_message();
+    assert_eq!(
+        (runs.load(Ordering::SeqCst), seen.load(Ordering::SeqCst)),
+        (1, 1),
+        "the first present ran what waited once, right after it counted"
+    );
+    let late = Arc::new(AtomicUsize::new(0));
+    {
+        let late = Arc::clone(&late);
+        after_first_present(move || {
+            late.fetch_add(1, Ordering::SeqCst);
+        });
+    }
+    assert_eq!(
+        late.load(Ordering::SeqCst),
+        1,
+        "what waits once a frame was presented runs at once"
     );
 }
 

@@ -126,14 +126,13 @@ use pipeline_compiler::PipelineCompilation;
 #[cfg(not(target_arch = "wasm32"))]
 use present_handle::PresentHandle;
 #[cfg(not(target_arch = "wasm32"))]
-pub use present_observer::PresentObserver;
-#[cfg(not(target_arch = "wasm32"))]
 use present_runtime::PresentRuntimeInit;
 #[cfg(not(target_arch = "wasm32"))]
-pub use present_thread::PresentThread;
+pub use {present_observer::PresentObserver, present_thread::PresentThread};
 use render::{FrameOutput, FrameSubmit, GpuRenderer};
 pub use render::{
-    frame_clear_color, frames_presented, pipelines_created, pipelines_created_off_frame,
+    after_first_present, frame_clear_color, frames_presented, pipelines_created,
+    pipelines_created_off_frame,
 };
 pub use scene::{HitRegion, Scene};
 pub use scene_pass::SCENE_DEPTH_FORMAT;
