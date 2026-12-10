@@ -706,7 +706,7 @@ impl RendererPipelines {
     /// is built; none on the web, which leaves every fallback out of its
     /// build.
     pub(super) fn mesh_pipeline(&self, depth: PassDepth) -> Option<&wgpu::RenderPipeline> {
-        self.mesh_pipelines[depth.index()].built_or_await()
+        self.mesh_pipelines[depth.index()].built()
     }
 
     /// Lays out as fallback triangles the run draws of `draws` in `range`

@@ -295,7 +295,7 @@ mod pipelines {
 
         // Read-only readiness check: never allocates GPU bindings.
         pub(crate) fn is_ready(&self, depth: PassDepth, blend: InstantBlend) -> bool {
-            self.pipeline(depth, blend).built_or_await().is_some() && self.bindings.get().is_some()
+            self.pipeline(depth, blend).built().is_some() && self.bindings.get().is_some()
         }
 
         // What a draw needs to stand in for its own pipeline once built.
@@ -304,7 +304,7 @@ mod pipelines {
             depth: PassDepth,
             blend: InstantBlend,
         ) -> Option<InstantStandIn<'_>> {
-            let pipeline = self.pipeline(depth, blend).built_or_await()?;
+            let pipeline = self.pipeline(depth, blend).built()?;
             let bindings = self.bindings.get()?;
             Some(InstantStandIn {
                 pipeline,
