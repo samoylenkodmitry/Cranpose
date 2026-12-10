@@ -1676,6 +1676,46 @@ fn a_linux_card_ranks_by_shown_fps_shows_frame_cost_and_explains_how_every_card_
 }
 
 #[test]
+fn a_linux_card_says_whether_its_first_frame_is_the_first_present_or_the_apps_line() {
+    let run = |reader: &str| {
+        format!(
+            r#"{{"runs": [{{
+      "file": "runs/2026-12-10-frameworks-abc-Intel-Linux.json", "kind": "frameworks",
+      "started_at": "2026-12-10T02:00:00+00:00",
+      "device": "12th Gen Intel Core i5-12400 · UHD Graphics 730 · Linux",
+      "protocol": {{
+        "run_s": 10, "rounds": 1, "starts": ["first", "second"], "mangohud": "v0.8.4",
+        "display": "DP-1 1920 x 1080 at 60 Hz", "display_hz": 60.0, "update_reader": 2{reader},
+        "mangohud_config": {{"vsync": "vsync=3,gl_vsync=1"}}
+      }},
+      "subjects": [{{"name": "cranpose", "label": "Cranpose"}}],
+      "scenarios": {{"wall": {{"legs": 2, "starts": {{
+        "first": {{"summary": {{"cranpose": {{"fps": 60.0, "shown_fps": 60.0, "first_frame_s": 1.08}}}}}},
+        "second": {{"summary": {{"cranpose": {{"fps": 60.0, "shown_fps": 60.0, "first_frame_s": 0.91}}}}}}
+      }}}}}}
+    }}]}}"#
+        )
+    };
+    let presented = labels_of(
+        &run(r#", "first_frame_reader": 2"#),
+        FrameSource::Files(Rc::default()),
+    );
+    assert!(
+        presented.iter().any(|text| text.contains(
+            "First frame: the first present the X server completed on a window of the app"
+        )),
+        "a run that reads presents says so: {presented:?}"
+    );
+    let logged = labels_of(&run(""), FrameSource::Files(Rc::default()));
+    assert!(
+        logged
+            .iter()
+            .any(|text| text.contains("First frame: the moment each app logged its first frame")),
+        "an older run says its first frame is the app's own line: {logged:?}"
+    );
+}
+
+#[test]
 fn a_linux_run_without_update_reader_2_keeps_the_update_reader_provisional_warning() {
     let index = r#"{"runs": [{
       "file": "runs/2026-11-30-frameworks-abc-Intel-Linux.json", "kind": "frameworks",

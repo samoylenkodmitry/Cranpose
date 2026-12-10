@@ -14,7 +14,7 @@ use crate::{TestImages, test_target::TestTarget};
 use crate::{
     frame_packet::{CancelReason, FramePacket, PresentOutcome, PresentTimings, RenderReturns},
     gpu_target::GpuRendererInit,
-    render::{FrameOutput, FrameSubmit, GpuRenderer},
+    render::{FrameOutput, FrameSubmit, GpuRenderer, frame_history},
 };
 
 // The image a present thread's frame draws into: the surface's next image,
@@ -579,6 +579,7 @@ impl PresentState {
             PresentImage::Test(index) => {
                 if let Some(swapchain) = self.test_target.as_mut().and_then(TestTarget::swapchain) {
                     swapchain.present(index);
+                    frame_history::count_present();
                 }
             }
         }
@@ -718,10 +719,10 @@ impl PresentState {
         let observed = self.observer.as_mut().zip(self.surface.as_ref());
         if let Some((observer, surface)) = observed {
             observer.before_present(surface);
-            self.gpu_renderer.queue.present(frame);
+            frame_history::present(&self.gpu_renderer.queue, frame);
             observer.after_present(surface);
         } else {
-            self.gpu_renderer.queue.present(frame);
+            frame_history::present(&self.gpu_renderer.queue, frame);
         }
     }
 

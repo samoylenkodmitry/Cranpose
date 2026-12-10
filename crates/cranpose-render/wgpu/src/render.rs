@@ -2125,7 +2125,7 @@ pub(crate) use pass_depth::PassDepth;
 use sampled_targets::SampledTargets;
 use viewport_uniform::Uniforms;
 mod damage_plan;
-mod frame_history;
+pub(crate) mod frame_history;
 mod frame_submit;
 mod frame_uploads;
 pub(crate) use damage_plan::{PresentDamage, ShowsResult};

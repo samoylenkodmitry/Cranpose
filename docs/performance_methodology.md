@@ -64,9 +64,12 @@ Two patterns appear in every app and are not measurement logic:
    framework therefore performs the same work per frame.
 2. **One-shot lifecycle markers:**
    - `PERF first_frame` logs once as a liveness check. On native desktop and
-     Android, `first_frame_s` comes from `FrameCount.app` (`showsContent`) or
-     SurfaceFlinger. On desktop browser runs, `PERF first_frame` acts only as a
-     lower bound so Chrome's own shell does not count as page content.
+     Android, `first_frame_s` comes from `FrameCount.app` (`showsContent`), from
+     the X server on Linux (`presentwatch`: the app's first present that shows
+     more than one color, or its first such change when its windows had no
+     present) or from SurfaceFlinger. On desktop browser runs, `PERF
+     first_frame` acts only as a lower bound so the browser's own shell does
+     not count as page content.
    - `PERF frozen frame=N` fires only when `PERF_FREEZE > 0` during `--parity`
      screenshot comparisons. Nightly performance runs set `freeze = 0`.
 

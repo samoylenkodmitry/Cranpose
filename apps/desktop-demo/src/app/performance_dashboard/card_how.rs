@@ -9,6 +9,7 @@ use super::{text_style, Palette, PerfProtocol, PerfRun, DATA_TREE_URL, SOURCE_UR
 // Version of `linux.py`'s update reader that validates split lines and pairs
 // with the atomic single-write update emitters.
 const VALIDATED_UPDATE_READER: u32 = 2;
+const PRESENTED_FIRST_FRAME_READER: u32 = 2;
 
 const GAUNTLET_PROFILE_DOC_PATH: &str = "docs/benchmarks/linux_gauntlet_t16_profile.md";
 const PROFILED_LINUX_GAUNTLET_RUN: &str =
@@ -66,6 +67,17 @@ fn linux_provisional_warnings(run: &PerfRun) -> Vec<&'static str> {
         }
     }
     warnings
+}
+
+fn linux_first_frame(run: &PerfRun) -> &'static str {
+    if run.protocol.first_frame_reader.unwrap_or(1) >= PRESENTED_FIRST_FRAME_READER {
+        "First frame: the first present the X server completed on a window of the app that \
+         shows more than one color."
+    } else {
+        "First frame: the moment each app logged its first frame (before \
+         protocol.first_frame_reader 2, which reads the first present that shows more than one \
+         color from the X server and comes later)."
+    }
 }
 
 pub(super) fn provisional_note(palette: Palette, run: &PerfRun) -> Option<NoteContent> {
@@ -330,6 +342,7 @@ fn linux_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
             version,
             " counts presents outside the app in Vulkan or OpenGL calls.",
         ]),
+        linux_first_frame(run).to_string(),
         cat(&[
             "Headline and cost: ",
             &headline,

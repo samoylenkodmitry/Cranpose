@@ -12,8 +12,6 @@ mod web;
 #[global_allocator]
 static HEAP: cranpose::web::Heap = cranpose::web::Heap::new();
 
-use std::cell::Cell;
-
 use cranpose::prelude::*;
 pub use screens::{
     gauntlet::{GauntletLoad, GauntletScreen},
@@ -136,9 +134,9 @@ pub fn create_app() -> AppLauncher<AppFonts> {
 pub fn run_desktop() -> Result<(), cranpose::LaunchError> {
     let faces = roboto_faces();
     if faces.is_empty() {
-        launcher().try_run(PerfCompareApp)
+        launcher().try_run(PerfCompareWindow)
     } else {
-        launcher().with_fonts(faces).try_run(PerfCompareApp)
+        launcher().with_fonts(faces).try_run(PerfCompareWindow)
     }
 }
 
@@ -253,31 +251,52 @@ impl Launch {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 thread_local! {
-    static FIRST_FRAME_LOGGED: Cell<bool> = const { Cell::new(false) };
+    static FIRST_FRAME_LOGGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The app as a window launches it: [`PerfCompareApp`], and the
+/// `PERF first_frame` line a harness waits for once the window presented its
+/// first frame. The benches draw [`PerfCompareApp`] alone, as they present
+/// nothing.
+#[cfg(not(target_arch = "wasm32"))]
+#[composable]
+pub fn PerfCompareWindow() {
+    #[cfg(feature = "renderer-wgpu")]
+    LaunchedEffect((), async move |scope| {
+        let clock = scope.runtime().frame_clock();
+        while cranpose::frames_presented() == 0 {
+            clock.next_frame().await;
+        }
+        log::info!("PERF first_frame");
+    });
+    PerfCompareApp();
+}
+
+/// The bench layouts and their top bar, picked by the launch arguments.
 #[composable]
 pub fn PerfCompareApp() {
     let launch = remember(Launch::from_args).with(|launch| *launch);
-    Column(
-        Modifier::empty()
-            .fill_max_size()
-            .background(Color::from_rgb_u8(0xEE, 0xF0, 0xF5))
-            .draw_behind(|_| {
-                if !FIRST_FRAME_LOGGED.with(|logged| logged.replace(true)) {
-                    log::info!("PERF first_frame");
-                }
-            }),
-        ColumnSpec::default(),
-        move || {
-            // The workspace brings the showcase's own toolbar.
-            if launch.scenario != Scenario::Workspace {
-                screens::TopBar(launch.scenario.title());
-            }
-            ScenarioScreen(launch);
-        },
-    );
+    let root = Modifier::empty()
+        .fill_max_size()
+        .background(Color::from_rgb_u8(0xEE, 0xF0, 0xF5));
+    // A page logs it as it draws it: the browser shows the frame once the
+    // page's callback returns, and a page's harness counts from the first
+    // picture at or after the line.
+    #[cfg(target_arch = "wasm32")]
+    let root = root.draw_behind(|_| {
+        if !FIRST_FRAME_LOGGED.with(|logged| logged.replace(true)) {
+            log::info!("PERF first_frame");
+        }
+    });
+    Column(root, ColumnSpec::default(), move || {
+        // The workspace brings the showcase's own toolbar.
+        if launch.scenario != Scenario::Workspace {
+            screens::TopBar(launch.scenario.title());
+        }
+        ScenarioScreen(launch);
+    });
 }
 
 #[composable]
@@ -319,5 +338,5 @@ fn ScenarioScreen(launch: Launch) {
 #[cfg(feature = "entry")]
 cranpose::android_main! {
     launcher: create_app(),
-    content: PerfCompareApp,
+    content: PerfCompareWindow,
 }

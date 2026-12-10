@@ -468,7 +468,7 @@ impl WgpuRenderer {
     /// released without being shown.
     pub fn present(&self, frame: wgpu::SurfaceTexture) {
         apple_pool::drain_after(|| match self.sync_gpu_renderer() {
-            Some(gpu_renderer) => gpu_renderer.queue.present(frame),
+            Some(gpu_renderer) => render::frame_history::present(&gpu_renderer.queue, frame),
             None => log::debug!("surface image released: the renderer has no GPU queue"),
         });
         #[cfg(not(target_arch = "wasm32"))]
