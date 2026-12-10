@@ -304,7 +304,9 @@ def rows(run, frames, start_row, groups_path, tree):
             "realloc_bytes": traced["steady"]["realloc_bytes"] + inside,
         }
         out.extend((row, metric, values[metric] / steady) for metric in METRICS)
-        out.append((row, PEAK, counts[PEAK]))
+        # A base built before the bench counted its busiest frame has none.
+        if PEAK in counts:
+            out.append((row, PEAK, counts[PEAK]))
         out.extend(instructions(row, f"{base}.instr.out", steady))
         if row == start_row:
             nodes = counts["nodes"]
