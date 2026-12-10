@@ -446,8 +446,7 @@ impl TextItemCache {
         }
         let entry = &mut self.entries[slot.0 as usize];
         if entry.state == EntryState::Volatile
-            || self.frame.saturating_sub(entry.last_frame)
-                > TEXT_ITEM_IDLE_FRAMES
+            || self.frame.saturating_sub(entry.last_frame) > TEXT_ITEM_IDLE_FRAMES
             || !entry
                 .content
                 .matches(text_draw, root_scale, entry.paint_slot, &self.paints)

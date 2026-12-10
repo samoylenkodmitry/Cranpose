@@ -587,3 +587,27 @@ fn changing_text_redraws_every_frame_and_reuses_again_once_still() {
         frames[6].1
     );
 }
+
+// A text off screen for a second, as a list item scrolled away and back,
+// still finds its prepared draw when it returns.
+#[test]
+fn text_back_on_screen_after_sixty_frames_reuses_its_prepared_draw() {
+    let shown = ProbeState::base();
+    let away = ProbeState { x: 4000.0, ..shown };
+    let mut states = vec![shown];
+    states.extend(std::iter::repeat_n(away, 60));
+    states.push(shown);
+    let Some(frames) = render_sequence_with_stats(&states, 1.0) else {
+        return;
+    };
+    let fresh = render_sequence(&[shown], 1.0).expect("headless WGPU init failed mid-suite");
+    let (back, stats) = frames.last().expect("the returning frame");
+    assert_eq!(
+        back.pixels, fresh[0].pixels,
+        "the returning text must match a fresh render"
+    );
+    assert!(
+        stats.text_item_exact_hits + stats.text_item_shifted_hits >= 1,
+        "a text back on screen after 60 frames must reuse its prepared draw: {stats:?}"
+    );
+}
