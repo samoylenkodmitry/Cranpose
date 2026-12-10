@@ -64,6 +64,7 @@ impl PipelineJob {
             warm_recorder,
             constants,
         } = self;
+        let _pending_module = factory.pending_module_guard(key);
         let label = format!(
             "runtime-shader source={:016x} overrides={:016x} forced={:016x} constants={}",
             key.source,
@@ -255,15 +256,13 @@ impl ShaderPipelineCache {
         mut constants: Vec<(&'static str, f64)>,
     ) -> PipelineJob {
         self.note_module_out(key.source);
-        let (text, module, precompiled_ref) = {
-            let source = &self.sources[&key.source];
-            validation::force_declared_flags(&self.forced, &source.text, &mut constants);
-            (
-                Arc::clone(&source.text),
-                source.module.clone(),
-                source.precompiled.clone(),
-            )
-        };
+        let source = self
+            .sources
+            .get_mut(&key.source)
+            .expect("registered shader");
+        validation::force_declared_flags(&self.forced, &source.text, &mut constants);
+        let module = source.shared_module(&self.shared, key.source, MODULE_LABEL);
+        let (text, precompiled_ref) = (Arc::clone(&source.text), source.precompiled.clone());
         let precompiled = crate::precompiled_shaders::prepare_job(
             &self.factory.device,
             self.factory.backend,
@@ -274,6 +273,10 @@ impl ShaderPipelineCache {
             (key.source, key.overrides, key.forced),
             precompiled_ref.as_ref(),
         );
+        if precompiled.is_none() {
+            self.shared
+                .retain_module_if_unbuilt(key, self.factory.format, &module);
+        }
         PipelineJob {
             factory: self.factory.clone(),
             source: text,
@@ -319,6 +322,7 @@ impl ShaderPipelineCache {
         }
         let known = source
             .module
+            .get_or_insert_with(|| self.shared.module(hash, MODULE_LABEL))
             .for_draw(&self.recorder, self.factory.backend, || {
                 self.factory.module(&source.text, hash)
             })
@@ -343,13 +347,12 @@ impl ShaderPipelineCache {
             let Some(source) = sources.get_mut(hash) else {
                 return false;
             };
-            match source.module.get() {
+            match source.module.as_ref().and_then(LazyGpuResource::get) {
                 // a queued job makes it
-                None => true,
+                None => source.module.is_some(),
                 Some(Some(module)) => {
-                    let facts = module.facts;
-                    source.facts.get_or_insert(facts);
-                    source.module = LazyGpuResource::new(MODULE_LABEL);
+                    source.facts.get_or_insert(module.facts);
+                    source.module = None;
                     false
                 }
                 // an invalid source holds nothing and stays known
@@ -364,10 +367,9 @@ impl ShaderPipelineCache {
         text: &str,
         precompiled: Option<Arc<PrecompiledShader>>,
     ) -> &mut ShaderSource {
-        let shared = &self.shared;
-        self.sources.entry(source_hash).or_insert_with(|| {
-            ShaderSource::from_parts(text, precompiled, shared.module(source_hash, MODULE_LABEL))
-        })
+        self.sources
+            .entry(source_hash)
+            .or_insert_with(|| ShaderSource::from_parts(text, precompiled))
     }
 
     fn slot_mut(&mut self, key: PipelineKey) -> &mut PipelineSlot {
@@ -461,17 +463,15 @@ impl ShaderPipelineCache {
             });
             return;
         }
+        let shared = &self.shared;
         let Some(source) = self.sources.get_mut(&source_hash) else {
             return;
         };
         if std::mem::replace(&mut source.module_ahead, true) {
             return;
         }
-        let (factory, text, module) = (
-            self.factory.clone(),
-            Arc::clone(&source.text),
-            source.module.clone(),
-        );
+        let module = source.shared_module(shared, source_hash, MODULE_LABEL);
+        let (factory, text) = (self.factory.clone(), Arc::clone(&source.text));
         self.compiler.make_module_ahead(move || {
             module.get_or_init(factory.backend, || factory.module(&text, source_hash));
         });

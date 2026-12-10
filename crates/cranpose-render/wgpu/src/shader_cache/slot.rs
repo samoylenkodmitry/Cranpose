@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use cranpose_ui_graphics::{FxHashMap, PrecompiledShader};
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::device_pipeline_cache::{SharedRuntimeShaders, WarmClaimGuard};
+use crate::device_pipeline_cache::{PendingModuleGuard, SharedRuntimeShaders, WarmClaimGuard};
 use crate::{
     lazy_resource::LazyGpuResource,
     pipeline_compiler::{CompileLane, PipelineCompiler, QueueState},
@@ -55,6 +55,25 @@ impl PipelineFactory {
         );
         module
     }
+
+    pub(super) fn pending_module_guard(&self, key: PipelineKey) -> impl Drop {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            PendingModuleGuard::new(
+                Arc::clone(&self.shared),
+                (key.source, key.overrides, key.forced, self.format),
+            )
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            struct NoopGuard;
+            impl Drop for NoopGuard {
+                fn drop(&mut self) {}
+            }
+            let _ = key;
+            NoopGuard
+        }
+    }
 }
 
 #[cfg(test)]
@@ -67,18 +86,14 @@ pub(super) struct BuildCounters {
 pub(super) struct ShaderSource {
     pub(super) text: Arc<str>,
     pub(super) precompiled: Option<Arc<PrecompiledShader>>,
-    pub(super) module: LazyGpuResource<Option<super::validation::RuntimeShaderModule>>,
+    pub(super) module: Option<LazyGpuResource<Option<super::validation::RuntimeShaderModule>>>,
     pub(super) facts: Option<super::validation::ModuleFacts>,
     #[cfg(target_arch = "wasm32")]
     pub(super) module_ahead: bool,
 }
 
 impl ShaderSource {
-    pub(super) fn from_parts(
-        text: &str,
-        precompiled: Option<Arc<PrecompiledShader>>,
-        module: LazyGpuResource<Option<super::validation::RuntimeShaderModule>>,
-    ) -> Self {
+    pub(super) fn from_parts(text: &str, precompiled: Option<Arc<PrecompiledShader>>) -> Self {
         let facts = precompiled
             .as_ref()
             .map(|pre| super::validation::ModuleFacts {
@@ -88,11 +103,22 @@ impl ShaderSource {
         Self {
             text: Arc::from(text),
             precompiled,
-            module,
+            module: None,
             facts,
             #[cfg(target_arch = "wasm32")]
             module_ahead: false,
         }
+    }
+
+    pub(super) fn shared_module(
+        &mut self,
+        shared: &SharedRuntimeStore,
+        source_hash: u64,
+        label: &'static str,
+    ) -> LazyGpuResource<Option<super::validation::RuntimeShaderModule>> {
+        self.module
+            .get_or_insert_with(|| shared.module(source_hash, label))
+            .clone()
     }
 }
 
@@ -183,6 +209,19 @@ impl SharedRuntimeStore {
             let _ = source_hash;
             LazyGpuResource::new(label)
         }
+    }
+
+    pub(super) fn retain_module_if_unbuilt(
+        &self,
+        key: PipelineKey,
+        format: wgpu::TextureFormat,
+        module: &LazyGpuResource<Option<super::validation::RuntimeShaderModule>>,
+    ) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.shared
+            .retain_module_if_unbuilt((key.source, key.overrides, key.forced, format), module);
+        #[cfg(target_arch = "wasm32")]
+        let _ = (key, format, module);
     }
 
     pub(super) fn precompiled_slot(
