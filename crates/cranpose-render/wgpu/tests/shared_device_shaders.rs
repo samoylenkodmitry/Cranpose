@@ -34,16 +34,7 @@ fn unique_shader(tag: &str) -> RuntimeShader {
 }
 
 fn shader_scene(shader: RuntimeShader) -> LayerNode {
-    let layer = shared_test_support::layer_node(
-        BOUNDS,
-        ProjectiveTransform::identity(),
-        GraphicsLayer {
-            render_effect: Some(RenderEffect::runtime_shader(shader)),
-            ..Default::default()
-        },
-        vec![support::solid_rect(BOUNDS, Color::WHITE)],
-    );
-    support::page_graph(WIDTH, HEIGHT, vec![RenderNode::Layer(Box::new(layer))])
+    shader_grid([shader])
 }
 
 fn total_modules() -> u64 {
@@ -118,4 +109,92 @@ fn two_hosts_sharing_device_compile_each_runtime_shader_module_and_pipeline_once
         total_modules() > modules_before_replacement,
         "a replacement device after loss must build its own shader module"
     );
+}
+
+fn tagged_glass_shader(tag: &str) -> RuntimeShader {
+    RuntimeShader::new(&format!(
+        "{LIQUID_GLASS_WGSL}\n// shared-device-filler:{tag}"
+    ))
+}
+
+fn shader_grid(shaders: impl IntoIterator<Item = RuntimeShader>) -> LayerNode {
+    let nodes = shaders
+        .into_iter()
+        .map(|shader| {
+            let layer = shared_test_support::layer_node(
+                BOUNDS,
+                ProjectiveTransform::identity(),
+                GraphicsLayer {
+                    render_effect: Some(RenderEffect::runtime_shader(shader)),
+                    ..Default::default()
+                },
+                vec![support::solid_rect(BOUNDS, Color::WHITE)],
+            );
+            RenderNode::Layer(Box::new(layer))
+        })
+        .collect();
+    support::page_graph(WIDTH, HEIGHT, nodes)
+}
+
+#[test]
+fn dropping_first_host_before_pipeline_finishes_reuses_compiled_module_and_releases_it() {
+    let _guard = support::gpu_test_lock();
+    let Ok(device) = request_device("shared-device-drop-before-build") else {
+        return;
+    };
+    let _pin = retain_device_cache(device.device(), || {});
+    let empty = support::page_graph(WIDTH, HEIGHT, Vec::new());
+    let mut receiver = support::LockedRenderer::on_device_compiling_in_background(&device);
+    support::capture_graph_settled(&mut receiver, &empty, WIDTH, HEIGHT);
+    assert!(receiver.wait_for_background_pipelines(Duration::from_secs(20)));
+    support::wait_for_background_compiler_idle();
+    support::capture_graph(&mut receiver, &empty, WIDTH, HEIGHT);
+    let live_before = device
+        .device()
+        .get_internal_counters()
+        .hal
+        .shader_modules
+        .read();
+
+    let fillers = shader_grid((0..8).map(|i| tagged_glass_shader(&format!("drop-race-{i}"))));
+    let target = shader_scene(unique_shader("drop-before-pipeline-build"));
+    let total_before = total_modules();
+
+    let mut sender = support::LockedRenderer::on_device_compiling_in_background(&device);
+    // Populates filler shader modules synchronously and saturates sender's pipeline workers
+    // so the target pipeline stays queued when sender drops.
+    support::capture_graph(&mut sender, &fillers, WIDTH, HEIGHT);
+    let modules_before_target = total_modules();
+    support::capture_graph(&mut sender, &target, WIDTH, HEIGHT);
+    drop(sender);
+
+    let frame = support::capture_graph_settled(&mut receiver, &target, WIDTH, HEIGHT);
+    assert!(receiver.wait_for_background_pipelines(Duration::from_secs(20)));
+    assert_eq!(frame.pixels.len(), (WIDTH * HEIGHT * 4) as usize);
+    assert_eq!(
+        total_modules(),
+        modules_before_target + 1,
+        "dropping the first host before its queued pipeline finishes must not recompile the target shader module"
+    );
+
+    support::capture_graph_settled(&mut receiver, &fillers, WIDTH, HEIGHT);
+    assert!(receiver.wait_for_background_pipelines(Duration::from_secs(20)));
+    support::wait_for_background_compiler_idle();
+    support::capture_graph(&mut receiver, &empty, WIDTH, HEIGHT);
+    assert_eq!(
+        total_modules(),
+        total_before + 9,
+        "every unique shader module across filler and target layers must compile exactly once"
+    );
+    assert_eq!(
+        device
+            .device()
+            .get_internal_counters()
+            .hal
+            .shader_modules
+            .read(),
+        live_before,
+        "retained pending runtime shader modules must be released once pipelines settle"
+    );
+    drop(receiver);
 }
