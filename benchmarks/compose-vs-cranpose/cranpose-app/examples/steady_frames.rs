@@ -130,10 +130,10 @@ impl PresentSurface {
         let kept = !self.force_full_repaint && self.presented >= count;
         let frame_idx = self.presented;
         self.presented += 1;
-        if let Some(submission_index) = self.drawn[index].take() {
+        if let Some(at) = self.drawn[index].take() {
             self.device
                 .poll(wgpu::PollType::Wait {
-                    submission_index,
+                    submission_index: Some(at),
                     timeout: None,
                 })
                 .expect("the GPU finishes the image's last frame");
@@ -144,7 +144,7 @@ impl PresentSurface {
             .renderer()
             .render_swapchain_image_for_tests(texture, view, index as u32, count as u32, kept)
             .expect("swapchain frame renders");
-        self.drawn[index] = Some(self.queue.submit(std::iter::empty()));
+        self.drawn[index] = self.queue.submit(std::iter::empty());
         let render_ms = t1.elapsed().as_secs_f64() * 1000.0;
         if self.print_stats
             && let Some(s) = shell.renderer().last_frame_stats()
