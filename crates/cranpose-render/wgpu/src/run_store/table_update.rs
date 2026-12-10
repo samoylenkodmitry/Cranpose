@@ -1,6 +1,8 @@
 use cranpose_ui_graphics::{GradientStopRecord, RecordTables};
 
-use super::{BODY_BUFFER, BRUSH_BUFFER, CURVE_BUFFER, UPLOAD_CHUNK_BYTES};
+use super::{
+    BODY_BUFFER, BRUSH_BUFFER, CURVE_BUFFER, STORED_TABLES, TablesChange, UPLOAD_CHUNK_BYTES,
+};
 
 /// A run's tables as the update writes them: the recorded ones it compares
 /// against `previous`, and the stops painted with the run's paint.
@@ -18,6 +20,16 @@ impl TableUpdate<'_> {
             CURVE_BUFFER => bytemuck::cast_slice(self.tables.shapes.curves()),
             BRUSH_BUFFER => bytemuck::cast_slice(self.tables.brushes()),
             _ => bytemuck::cast_slice(self.painted_stops),
+        }
+    }
+
+    // How much of the tables an update that wrote `written` bytes changed.
+    pub(super) fn change(&self, written: u64) -> TablesChange {
+        let bytes: usize = (0..STORED_TABLES).map(|table| self.bytes(table).len()).sum();
+        if bytes <= usize::try_from(written).unwrap_or(usize::MAX).saturating_mul(2) {
+            TablesChange::Most
+        } else {
+            TablesChange::Little
         }
     }
 

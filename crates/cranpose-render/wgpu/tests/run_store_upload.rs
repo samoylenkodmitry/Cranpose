@@ -258,11 +258,7 @@ fn runs_recorded_anew_every_frame_share_a_draw_until_they_settle() {
             let pixels = support::present_and_read(&mut renderer, WIDTH, TALL, graph);
             for (run, &frame) in frames.iter().enumerate() {
                 for index in 0..PER_RUN {
-                    let rect = support::stored_run_rect(run * PER_RUN + index);
-                    let x = (rect.x + rect.width * 0.5) as usize;
-                    let y = (rect.y + rect.height * 0.5) as usize;
-                    let at = (y * WIDTH as usize + x) * 4;
-                    let pixel = [pixels[at + 2], pixels[at + 1], pixels[at]];
+                    let pixel = pixel_at_record(&pixels, run * PER_RUN + index);
                     let drawn = if index == green(frame, run) {
                         is_green(pixel)
                     } else {

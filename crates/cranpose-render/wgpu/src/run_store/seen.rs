@@ -13,6 +13,16 @@ const VOLATILE_CHANGES: u32 = 2;
 // the bytes its update writes there tell again whether most of it changes.
 const VOLATILE_PROBE: u32 = 32;
 
+// How much of a stored run's tables the recording a frame drew changed.
+#[derive(Clone, Copy)]
+pub(super) enum TablesChange {
+    // Most of them: the update wrote at least half of their bytes, or the
+    // run drew a new recording from the arena.
+    Most,
+    // Less than that.
+    Little,
+}
+
 // The recording a stored run's command drew last, from its tables or from
 // the arena, the frame it drew it in and the frames in a row its recording
 // changed.
@@ -32,15 +42,15 @@ impl Seen {
     }
 
     // Notes the recording `run` draws from its tables in `frame`, once a
-    // frame: `rewrote` when the update wrote most of its tables.
-    pub(super) fn note(&mut self, run: &RunDraw, frame: u64, rewrote: bool) {
+    // frame, and how much of its tables that recording changed.
+    pub(super) fn note(&mut self, run: &RunDraw, frame: u64, change: TablesChange) {
         if self.frame == frame {
             return;
         }
-        self.changes = match (rewrote, self.frame + 1 == frame) {
-            (false, _) => 0,
-            (true, true) => self.changes.saturating_add(1),
-            (true, false) => 1,
+        self.changes = match (change, self.frame + 1 == frame) {
+            (TablesChange::Little, _) => 0,
+            (TablesChange::Most, true) => self.changes.saturating_add(1),
+            (TablesChange::Most, false) => 1,
         };
         if !Arc::ptr_eq(&self.recording, &run.recorder) {
             self.recording = Arc::clone(&run.recorder);
@@ -51,8 +61,12 @@ impl Seen {
     // Notes the recording `run` draws from the arena in `frame`: a new
     // recording counts as one that changed most of its tables.
     pub(super) fn note_arena(&mut self, run: &RunDraw, frame: u64) {
-        let rewrote = !Arc::ptr_eq(&self.recording, &run.recorder);
-        self.note(run, frame, rewrote);
+        let change = if Arc::ptr_eq(&self.recording, &run.recorder) {
+            TablesChange::Little
+        } else {
+            TablesChange::Most
+        };
+        self.note(run, frame, change);
     }
 
     // Whether the run draws from the arena in `frame`: its recording changed

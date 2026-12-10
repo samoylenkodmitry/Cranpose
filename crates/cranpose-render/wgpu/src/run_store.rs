@@ -59,7 +59,7 @@ use draw_call::JOINED_PLAIN_RECORDS;
 pub(crate) use draw_call::RunDrawCall;
 use paint::{PaintKey, painted_stops};
 pub(crate) use placement_data::PlacementData;
-use seen::Seen;
+use seen::{Seen, TablesChange};
 use strip_index_buffer::StripIndexBuffer;
 use table_update::TableUpdate;
 
@@ -983,7 +983,7 @@ impl RunStore {
         let (entry, stats) = match self.stored.entry(command) {
             Entry::Occupied(entry) => {
                 let entry = entry.into_mut();
-                let (mut stats, mut rewrote) = (FrameCommandStats::default(), false);
+                let (mut stats, mut change) = (FrameCommandStats::default(), TablesChange::Little);
                 if !Arc::ptr_eq(&entry.recorder, &run.recorder) || entry.paint != paint {
                     let previous_recorder =
                         std::mem::replace(&mut entry.recorder, Arc::clone(&run.recorder));
@@ -997,8 +997,7 @@ impl RunStore {
                         stops_changed,
                     };
                     stats = entry.write(&context, recorder, &update, trig_fill, &mut self.requests);
-                    let bytes = (0..STORED_TABLES).map(|table| update.bytes(table).len());
-                    rewrote = bytes.sum::<usize>() <= 2 * stats.upload_bytes as usize;
+                    change = update.change(stats.upload_bytes);
                     if fill_stats && previous.segments != tables.segments {
                         entry.fill = None;
                     }
@@ -1008,7 +1007,7 @@ impl RunStore {
                     }
                     entry.paint = paint;
                 }
-                entry.seen.note(run, frame, rewrote);
+                entry.seen.note(run, frame, change);
                 (entry, stats)
             }
             Entry::Vacant(slot) => {
