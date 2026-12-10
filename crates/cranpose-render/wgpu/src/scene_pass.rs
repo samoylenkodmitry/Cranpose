@@ -697,8 +697,8 @@ pub(crate) fn scene_pipeline_job(
         shader.layout().clone()
     };
     move || {
-        let module = shader.module();
         let spec = kind.spec(samples);
+        let stages = shader.stages(spec.entry_points, &[]);
         let color_target = color_target(format, spec.color);
         let shadow = kind == ScenePipeline::Shadow;
         let targets: &[Option<wgpu::ColorTargetState>] = if shadow { &[] } else { &color_target };
@@ -706,7 +706,7 @@ pub(crate) fn scene_pipeline_job(
             &device,
             cache.as_ref(),
             spec.label,
-            (&layout, module, spec.entry_points),
+            (&layout, stages.strip(spec.entry_points)),
             (targets, depth_state(&spec, shadow), spec.samples),
         )
     }
@@ -804,11 +804,17 @@ fn app_pipeline_job<const N: usize>(
         let built = module
             .get_or_init(backend, || module_of(&device, &source, backend))
             .as_ref()?;
+        let (vertex, fragment) = spec.entry_points;
+        let stages = crate::shared_shader::StripStages {
+            vertex: (&built.module, vertex),
+            fragment: (&built.module, fragment),
+            constants: &[],
+        };
         Some(create_scene_pipeline(
             &device,
             cache.as_ref(),
             spec.label,
-            (&layout, &built.module, spec.entry_points),
+            (&layout, stages),
             (
                 &color_target(format, spec.color),
                 depth_state(&spec, false),
@@ -857,11 +863,7 @@ fn create_scene_pipeline(
     device: &wgpu::Device,
     cache: Option<&wgpu::PipelineCache>,
     label: &'static str,
-    (layout, module, (vertex, fragment)): (
-        &wgpu::PipelineLayout,
-        &wgpu::ShaderModule,
-        (&'static str, &'static str),
-    ),
+    (layout, stages): (&wgpu::PipelineLayout, crate::shared_shader::StripStages<'_>),
     (targets, depth_stencil, samples): (
         &[Option<wgpu::ColorTargetState>],
         wgpu::DepthStencilState,
@@ -876,8 +878,8 @@ fn create_scene_pipeline(
             label: Some(label),
             layout: Some(layout),
             vertex: wgpu::VertexState {
-                module,
-                entry_point: Some(vertex),
+                module: stages.vertex.0,
+                entry_point: Some(stages.vertex.1),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: size_of::<SceneVertex>() as u64,
@@ -890,8 +892,8 @@ fn create_scene_pipeline(
                 })],
             },
             fragment: Some(wgpu::FragmentState {
-                module,
-                entry_point: Some(fragment),
+                module: stages.fragment.0,
+                entry_point: Some(stages.fragment.1),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets,
             }),

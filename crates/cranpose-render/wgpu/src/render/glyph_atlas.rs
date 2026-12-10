@@ -45,7 +45,12 @@ pub(super) fn create_glyph_atlas_pipeline(
     shader: &SharedShader,
     (depth, quads): (PassDepth, GlyphQuads),
 ) -> wgpu::RenderPipeline {
-    let module = shader.module();
+    let entries = match quads {
+        GlyphQuads::Plain => ("glyph_atlas_vs_main", "glyph_atlas_fs_main"),
+        GlyphQuads::Aligned => ("glyph_atlas_aligned_vs_main", "glyph_atlas_aligned_fs_main"),
+        GlyphQuads::Turned => ("glyph_atlas_turned_vs_main", "glyph_atlas_fs_main"),
+    };
+    let stages = shader.stages(entries, &[]);
     create_render_pipeline_logged(
         device,
         cache,
@@ -61,12 +66,8 @@ pub(super) fn create_glyph_atlas_pipeline(
             label: Some("Glyph Atlas Pipeline"),
             layout: Some(shader.layout()),
             vertex: wgpu::VertexState {
-                module,
-                entry_point: Some(match quads {
-                    GlyphQuads::Plain => "glyph_atlas_vs_main",
-                    GlyphQuads::Aligned => "glyph_atlas_aligned_vs_main",
-                    GlyphQuads::Turned => "glyph_atlas_turned_vs_main",
-                }),
+                module: &stages.vertex,
+                entry_point: Some(entries.0),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &[Some(match quads {
                     GlyphQuads::Turned => TurnedGlyph::desc(),
@@ -74,11 +75,8 @@ pub(super) fn create_glyph_atlas_pipeline(
                 })],
             },
             fragment: Some(wgpu::FragmentState {
-                module,
-                entry_point: Some(match quads {
-                    GlyphQuads::Aligned => "glyph_atlas_aligned_fs_main",
-                    GlyphQuads::Plain | GlyphQuads::Turned => "glyph_atlas_fs_main",
-                }),
+                module: &stages.fragment,
+                entry_point: Some(entries.1),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: surface_format,

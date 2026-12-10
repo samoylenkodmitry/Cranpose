@@ -63,11 +63,12 @@ struct FillBuilder {
 impl FillBuilder {
     fn build(&self) -> wgpu::ComputePipeline {
         build_pipeline_logged("arc trig fill", || {
+            let module = self.shader.compute_stage("cs_arc_trig");
             self.device
                 .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                     label: Some("Arc Trig Fill Pipeline"),
                     layout: Some(&self.layout),
-                    module: self.shader.module(),
+                    module: &module,
                     entry_point: Some("cs_arc_trig"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     cache: self.cache.as_ref(),

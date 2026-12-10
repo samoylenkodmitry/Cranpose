@@ -7,7 +7,9 @@ use cranpose_render_common::{
     graph::{DrawRunNode, LayerNode, PrimitivePhase, ProjectiveTransform, RenderNode},
     layer_transform::layer_transform_to_parent,
 };
-use cranpose_ui_graphics::{DrawScope, DrawScopeDefault, GraphicsLayer, Point, Rect, Size};
+use cranpose_ui_graphics::{
+    DrawScope, DrawScopeDefault, GraphicsLayer, ImageBitmap, Point, Rect, Size,
+};
 
 use crate::{
     shared_test_support,
@@ -60,15 +62,52 @@ fn scene() -> LayerNode {
     )
 }
 
-#[test]
-fn folded_stages_draw_what_stages_the_device_specializes_draw() {
+fn constant_free_scene() -> LayerNode {
+    let mut recording = cranpose_ui_graphics::CommandRecording::default();
+    let mut scope = DrawScopeDefault::new(Size::new(SIZE as f32, SIZE as f32), &mut recording);
+    let rgba = (0_u8..=255)
+        .flat_map(|i| {
+            [
+                i.wrapping_mul(13),
+                i.wrapping_mul(29),
+                i.wrapping_mul(53),
+                220,
+            ]
+        })
+        .collect();
+    let image = ImageBitmap::from_rgba8(16, 16, rgba).expect("rgba test image");
+    let mask = ImageBitmap::from_alpha8(16, 16, [24, 140, 232], (0..=255).collect())
+        .expect("alpha mask test image");
+    scope.draw_image_at(
+        Rect::from_origin_size(Point::new(8.0, 8.0), Size::new(48.0, 48.0)),
+        image,
+        0.9,
+        None,
+    );
+    scope.draw_image_at(
+        Rect::from_origin_size(Point::new(64.0, 20.0), Size::new(48.0, 48.0)),
+        mask,
+        1.0,
+        None,
+    );
+    support::page_graph(
+        SIZE,
+        SIZE,
+        vec![RenderNode::DrawRun(DrawRunNode::new(
+            PrimitivePhase::BeforeChildren,
+            scope.into_primitives(),
+        ))],
+    )
+}
+
+fn assert_folded_matches_shared(build_scene: fn() -> LayerNode) {
     let before = cranpose_render_wgpu::shader_stages_folded();
     let flattened_before = cranpose_render_wgpu::shader_stages_flattened();
     let folded = {
         let Ok(mut renderer) = support::headless_renderer() else {
             return;
         };
-        support::capture_graph(&mut renderer, &scene(), SIZE, SIZE).pixels
+        support::capture_graph(&mut renderer, &build_scene(), SIZE, SIZE).pixels
     };
     assert!(
         cranpose_render_wgpu::shader_stages_folded() > before,
@@ -82,7 +121,7 @@ fn folded_stages_draw_what_stages_the_device_specializes_draw() {
     // drawing while this one is on.
     let shared = support::headless_renderer().map(|mut renderer| {
         cranpose_core::debug_toggles::set_debug_toggle(NO_SHADER_FOLD, Some("1"));
-        let pixels = support::capture_graph(&mut renderer, &scene(), SIZE, SIZE).pixels;
+        let pixels = support::capture_graph(&mut renderer, &build_scene(), SIZE, SIZE).pixels;
         cranpose_core::debug_toggles::set_debug_toggle(NO_SHADER_FOLD, None);
         pixels
     });
@@ -95,4 +134,14 @@ fn folded_stages_draw_what_stages_the_device_specializes_draw() {
         "folded stages changed pixels: {}",
         support::describe_differing(&differing)
     );
+}
+
+#[test]
+fn folded_stages_draw_what_stages_the_device_specializes_draw() {
+    assert_folded_matches_shared(scene);
+}
+
+#[test]
+fn constant_free_stages_fold_and_match_shared_module() {
+    assert_folded_matches_shared(constant_free_scene);
 }

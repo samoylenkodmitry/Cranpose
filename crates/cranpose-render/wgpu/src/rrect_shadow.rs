@@ -183,7 +183,7 @@ pub(crate) fn create_rrect_shadow_pipeline(
     shader: &SharedShader,
     depth: PassDepth,
 ) -> wgpu::RenderPipeline {
-    let module = shader.module();
+    let stages = shader.stages(("rrect_shadow_vs_main", "rrect_shadow_fs_main"), &[]);
     create_render_pipeline_logged(
         device,
         cache,
@@ -195,13 +195,13 @@ pub(crate) fn create_rrect_shadow_pipeline(
             label: Some("Round Rect Shadow Pipeline"),
             layout: Some(shader.layout()),
             vertex: wgpu::VertexState {
-                module,
+                module: &stages.vertex,
                 entry_point: Some("rrect_shadow_vs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &[Some(ShadowInstance::desc())],
             },
             fragment: Some(wgpu::FragmentState {
-                module,
+                module: &stages.fragment,
                 entry_point: Some("rrect_shadow_fs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {

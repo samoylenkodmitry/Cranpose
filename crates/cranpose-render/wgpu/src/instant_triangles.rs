@@ -330,7 +330,7 @@ mod pipelines {
             Box::new(move || {
                 let _: &InstantBindings = bindings
                     .get_or_init(|| create_bindings(&device, &texels_layout, &texture_layout));
-                let module = shader.module();
+                let stages = shader.stages(("image_vs_main", "instant_fs_main"), &[]);
                 crate::render::create_render_pipeline_logged(
                     &device,
                     cache.as_ref(),
@@ -339,13 +339,13 @@ mod pipelines {
                         label: Some("Instant Pipeline"),
                         layout: Some(shader.layout()),
                         vertex: wgpu::VertexState {
-                            module,
+                            module: &stages.vertex,
                             entry_point: Some("image_vs_main"),
                             compilation_options: wgpu::PipelineCompilationOptions::default(),
                             buffers: &[Some(Vertex::desc())],
                         },
                         fragment: Some(wgpu::FragmentState {
-                            module,
+                            module: &stages.fragment,
                             entry_point: Some("instant_fs_main"),
                             compilation_options: wgpu::PipelineCompilationOptions::default(),
                             targets: &[Some(wgpu::ColorTargetState {
