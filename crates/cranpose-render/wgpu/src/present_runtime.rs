@@ -457,7 +457,10 @@ impl PresentState {
             self.cancel_packet(packet, CancelReason::DeviceLost);
             return;
         }
-        let displaced = match self.gpu_renderer.shows(&packet, (width, height)) {
+        let displaced = match self
+            .gpu_renderer
+            .shows(&mut self.submit, &packet, (width, height))
+        {
             crate::render::ShowsResult::Shown(displaced) => {
                 self.finish_returns(RenderReturns {
                     scene: Some(packet.scenes),

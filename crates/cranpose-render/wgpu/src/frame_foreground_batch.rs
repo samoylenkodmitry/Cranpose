@@ -256,7 +256,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let run = if nodes.is_empty() {
             Ok(())
         } else {
-            self.execute_foreground_tree(layer, &mut nodes, &mut resolved)
+            self.execute_foreground_tree(layer, &mut nodes, &mut resolved, pass.blur_batch)
         };
         nodes.clear();
         self.renderer.stage_side_scratch.foreground.fg_nodes = nodes;
@@ -595,14 +595,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         root: SceneView<'_>,
         nodes: &mut [FgNode],
         resolved: &mut [Option<Resolved>],
+        blur_batch: &mut super::surface_sources::BlurBatchScratch,
     ) -> Result<(), String> {
         let max_level = nodes.iter().map(|node| node.level).max().unwrap_or(0);
-        let mut node_composites =
-            std::mem::take(&mut self.renderer.pass_scratch.blur_batch.fg_node_composites);
-        let mut node_pixels =
-            std::mem::take(&mut self.renderer.pass_scratch.blur_batch.fg_node_pixels);
-        let mut level_ids = std::mem::take(&mut self.renderer.pass_scratch.blur_batch.fg_level_ids);
-        let mut surfaces = std::mem::take(&mut self.renderer.pass_scratch.blur_batch.fg_surfaces);
+        let mut node_composites = std::mem::take(&mut blur_batch.fg_node_composites);
+        let mut node_pixels = std::mem::take(&mut blur_batch.fg_node_pixels);
+        let mut level_ids = std::mem::take(&mut blur_batch.fg_level_ids);
+        let mut surfaces = std::mem::take(&mut blur_batch.fg_surfaces);
         node_composites.clear();
         node_composites.resize_with(nodes.len(), || None);
         node_pixels.clear();
@@ -625,6 +624,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     resolved,
                     &mut node_composites,
                     &mut node_pixels,
+                    blur_batch,
                 )?;
                 surfaces.clear();
                 self.resolve_surface_level(
@@ -633,6 +633,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     &mut node_composites,
                     &node_pixels,
                     &mut surfaces,
+                    blur_batch,
                 )?;
                 self.resolve_effect_level(
                     (root, nodes),
@@ -640,6 +641,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     resolved,
                     &mut node_composites,
                     &mut node_pixels,
+                    blur_batch,
                 )?;
             }
             Ok(())
@@ -648,10 +650,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         level_ids.clear();
         node_pixels.clear();
         node_composites.clear();
-        self.renderer.pass_scratch.blur_batch.fg_surfaces = surfaces;
-        self.renderer.pass_scratch.blur_batch.fg_level_ids = level_ids;
-        self.renderer.pass_scratch.blur_batch.fg_node_pixels = node_pixels;
-        self.renderer.pass_scratch.blur_batch.fg_node_composites = node_composites;
+        blur_batch.fg_surfaces = surfaces;
+        blur_batch.fg_level_ids = level_ids;
+        blur_batch.fg_node_pixels = node_pixels;
+        blur_batch.fg_node_composites = node_composites;
         run
     }
 
@@ -662,6 +664,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         node_composites: &mut [Option<ResolvedComposite>],
         node_pixels: &[RetainedPixels],
         results: &mut Vec<(usize, SurfaceRender)>,
+        blur_batch: &mut super::surface_sources::BlurBatchScratch,
     ) -> Result<(), String> {
         let mut batch =
             std::mem::take(&mut self.renderer.stage_side_scratch.foreground.fg_surface_batch);
@@ -713,7 +716,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let result = if batch.is_empty() {
             Ok(())
         } else {
-            self.render_surface_batch(root, &mut batch, &member_composites, results)
+            self.render_surface_batch(root, &mut batch, &member_composites, results, blur_batch)
         };
         batch.clear();
         member_composites.clear();
@@ -732,6 +735,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         resolved: &mut [Option<Resolved>],
         node_composites: &mut [Option<ResolvedComposite>],
         node_pixels: &mut [RetainedPixels],
+        blur_batch: &mut super::surface_sources::BlurBatchScratch,
     ) -> Result<(), String> {
         let mut effect_work =
             std::mem::take(&mut self.renderer.stage_side_scratch.foreground.fg_effect_work);
@@ -772,10 +776,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let batch_result = if effect_work.is_empty() {
             Ok(())
         } else {
-            let mut batch_outcomes =
-                std::mem::take(&mut self.renderer.pass_scratch.blur_batch.resolved_outcomes);
+            let mut batch_outcomes = std::mem::take(&mut blur_batch.resolved_outcomes);
             let run = self
-                .resolve_effect_batch(root, &mut effect_work, &mut batch_outcomes)
+                .resolve_effect_batch(root, &mut effect_work, blur_batch, &mut batch_outcomes)
                 .and_then(|()| {
                     for (id, outcome) in batch_outcomes.drain(..) {
                         let node = &nodes[id];
@@ -802,7 +805,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     Ok(())
                 });
             batch_outcomes.clear();
-            self.renderer.pass_scratch.blur_batch.resolved_outcomes = batch_outcomes;
+            blur_batch.resolved_outcomes = batch_outcomes;
             run
         };
         effect_work.clear();

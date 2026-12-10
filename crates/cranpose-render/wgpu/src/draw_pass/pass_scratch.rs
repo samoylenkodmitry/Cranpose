@@ -8,6 +8,22 @@ use crate::{
     shape_pipelines::PipelineDemand,
 };
 
+// Reusable frame-encoding scratch held beside `GpuRenderer` in `FrameSubmit`
+// so render passes, window clipping and blur batching borrow their buffers
+// disjointly by `&mut` without moving or boxing them per pass.
+#[derive(Default)]
+pub(crate) struct EncodeScratch {
+    pub(crate) pass: PassWindowScratch,
+    pub(crate) blur_batch: crate::frame::surface_sources::BlurBatchScratch,
+}
+
+#[derive(Default)]
+pub(crate) struct PassWindowScratch {
+    pub(crate) pass: PassScratch,
+    // The ops of each part of a page drawn in several parts.
+    pub(crate) window_cut: super::WindowCut,
+}
+
 #[derive(Default)]
 pub(crate) struct PassScratch {
     pub(crate) images: crate::render::ImageBatch,
@@ -22,12 +38,9 @@ pub(crate) struct PassScratch {
     pub(super) held: HeldDraws,
     pub(crate) meshes: crate::mesh_fallback::PassMeshes,
     pub(super) instant: InstantTriangles,
-    // The ops of each part of a page drawn in several parts.
-    pub(crate) window_cut: super::WindowCut,
     pub(super) pending_retained: Vec<PendingRetained>,
     pub(super) retained_shapes: Vec<RetainedShapesBatch>,
     pub(super) retained_glyphs: Vec<RetainedGlyphsBatch>,
-    pub(crate) blur_batch: crate::frame::surface_sources::BlurBatchScratch,
     pub(super) span_held: Option<Box<SpanHeldDraws>>,
     pub(super) retained_miss: bool,
     pub(super) current_segment: u32,
@@ -44,8 +57,8 @@ pub(super) struct ImageMark {
 }
 
 impl PassScratch {
-    // The scratch with what a pass drew last cleared, its storage kept.
-    pub(super) fn cleared(mut self) -> Self {
+    // Clears what a pass drew last in place, keeping its heap storage.
+    pub(super) fn clear(&mut self) {
         self.meshes.clear();
         self.arena_draws.clear();
         self.batches.clear();
@@ -64,7 +77,6 @@ impl PassScratch {
         self.current_segment = 0;
         self.next_composite = 0;
         self.composite_draws = 0;
-        self
     }
 
     // Opens a frame: stand-in triangles keep their storage only while

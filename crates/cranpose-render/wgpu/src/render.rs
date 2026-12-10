@@ -528,8 +528,6 @@ pub(crate) struct GpuRenderer {
     /// How run tables and retained glyph runs reach the GPU, and whether
     /// kept layer surfaces stay in their atlas: see [`UploadMode::copy_free`].
     pub(crate) copy_free: UploadMode,
-    /// Text runs the frame has drawn so far, cached or not.
-    pub(crate) pass_scratch: crate::draw_pass::PassScratch,
     pub(crate) stage_side_scratch: StageSideScratch,
     deferred_offscreen_releases: Vec<OffscreenTarget>,
     pub(crate) effect_renderer: EffectRenderer,
@@ -766,7 +764,6 @@ impl GpuRenderer {
             retained_miss: false,
             images: ImageTextures::new(),
             copy_free,
-            pass_scratch: crate::draw_pass::PassScratch::default(),
             stage_side_scratch: StageSideScratch::default(),
             deferred_offscreen_releases: Vec::new(),
             effect_renderer,
@@ -1129,6 +1126,7 @@ impl GpuRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         let frame_guard = self.enter_frame(&packet);
         let stand_ins_at_start = self.begin_frame_state((width, height), &packet);
+        submit.scratch.pass.pass.begin_frame();
 
         let mut frame_root = self.frame_root(output, (width, height), &packet, surface_epoch);
         let plan = self.damage_of(
@@ -1171,7 +1169,7 @@ impl GpuRenderer {
         if self.effect_renderer.take_skipped_draw() {
             self.pipelines.note_skipped_composite(&self.frame_stats);
         }
-        self.pass_scratch.glyph_instances.end_frame();
+        submit.scratch.pass.pass.glyph_instances.end_frame();
         let result =
             self.finish_render_outcome(outcome, plan, scope, stand_ins_at_start, submit, returns);
         submit.executor.reset_upload_allocators();
@@ -1200,7 +1198,6 @@ impl GpuRenderer {
         self.run_store.begin_frame(gpu_stats_enabled());
         self.text.begin_frame(packet);
         self.begin_retained_frame();
-        self.pass_scratch.begin_frame();
         stand_ins_at_start
     }
 
@@ -1275,7 +1272,10 @@ impl GpuRenderer {
         self.history.last()
     }
 
-    pub(crate) fn debug_cpu_allocation_stats(&self) -> DebugCpuAllocationStats {
+    pub(crate) fn debug_cpu_allocation_stats(
+        &self,
+        scratch: &crate::draw_pass::EncodeScratch,
+    ) -> DebugCpuAllocationStats {
         DebugCpuAllocationStats {
             text_renderer_pool_len: self.text.image_cache.len(),
             text_renderer_pool_cap: self.text.image_cache.cap().get(),
@@ -1284,11 +1284,11 @@ impl GpuRenderer {
             run_arena_staging_bytes: self.run_store.arena_staging_bytes(),
             run_store_bytes: self.run_store.stored_bytes(),
             run_store_runs: self.run_store.stored_count(),
-            scratch_image_vertices_cap: self.pass_scratch.images.vertices.capacity(),
-            scratch_image_indices_cap: self.pass_scratch.images.indices.capacity(),
-            scratch_image_cmds_cap: self.pass_scratch.images.cmds.capacity(),
-            scratch_glyph_instances_cap: self.pass_scratch.glyph_instances.plain.capacity()
-                + self.pass_scratch.glyph_instances.turned.capacity(),
+            scratch_image_vertices_cap: scratch.pass.pass.images.vertices.capacity(),
+            scratch_image_indices_cap: scratch.pass.pass.images.indices.capacity(),
+            scratch_image_cmds_cap: scratch.pass.pass.images.cmds.capacity(),
+            scratch_glyph_instances_cap: scratch.pass.pass.glyph_instances.plain.capacity()
+                + scratch.pass.pass.glyph_instances.turned.capacity(),
             layer_cache_len: self.layer_cache.len(),
             layer_cache_bytes: self.layer_cache.bytes(),
             render_damage_allocations: self.damage.pool.allocations(),

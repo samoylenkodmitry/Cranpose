@@ -241,7 +241,7 @@ impl GpuRenderer {
             height,
         };
         let drew = self.encode_shadow_scene(
-            frame.recorder,
+            (frame.recorder, frame.pass_scratch),
             target,
             (
                 shadow.shapes.as_ref(),
@@ -273,7 +273,7 @@ impl GpuRenderer {
         }
         if let Some(cutout_run) = &shadow.post_blur_cutouts
             && let Err(error) = self.encode_shadow_scene(
-                frame.recorder,
+                (frame.recorder, frame.pass_scratch),
                 target,
                 (Some(cutout_run), &[], 0.0),
                 (offset, root_scale),
@@ -290,7 +290,7 @@ impl GpuRenderer {
     // which holds none of them after.
     fn encode_shadow_scene<C: FrameCommandRecorder>(
         &mut self,
-        recorder: &mut C,
+        (recorder, scratch): (&mut C, &mut crate::draw_pass::PassScratch),
         target: PassTarget<'_>,
         (shapes, texts, input_margin): (Option<&RunDraw>, &[TextDraw], f32),
         (offset, root_scale): ([f32; 2], f32),
@@ -300,7 +300,7 @@ impl GpuRenderer {
         let layer = shadow_scene(&mut scenes, shapes, texts, input_margin);
         let segment = PassSegment::plain(scenes.view(layer), offset, root_scale);
         let drew = self.encode_pass(
-            recorder,
+            (recorder, scratch),
             target,
             (std::slice::from_ref(&segment), SegmentLayout::Stacked),
             load_op,

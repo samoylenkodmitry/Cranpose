@@ -69,6 +69,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         resolved: &mut [Option<Resolved>],
         node_composites: &mut [Option<ResolvedComposite>],
         node_pixels: &mut [RetainedPixels],
+        blur_batch: &mut super::surface_sources::BlurBatchScratch,
     ) -> Result<(), String> {
         let mut plan = FillPlan::default();
         for &id in level_ids {
@@ -87,7 +88,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return Ok(());
         }
 
-        let filled = self.encode_kept_shader_atlas(&plan.fills)?;
+        let filled = self.encode_kept_shader_atlas(&plan.fills, blur_batch)?;
         for candidate in plan.candidates {
             let node = &nodes[candidate.node_id];
             let FgNodeKind::ShaderOnly(place) = &node.kind else {
@@ -307,6 +308,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     fn encode_kept_shader_atlas(
         &mut self,
         fills: &[KeptShaderFill<'_>],
+        blur_batch: &mut super::surface_sources::BlurBatchScratch,
     ) -> Result<Vec<Option<FilledShader>>, String> {
         let limit = self.renderer.surface_atlases.limit();
         let storage = if self.renderer.copy_free == UploadMode::Mapped {
@@ -314,8 +316,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         } else {
             EffectAtlasStorage::Transient
         };
-        let mut sizes = std::mem::take(&mut self.renderer.pass_scratch.blur_batch.dest_sizes);
-        let mut pack = std::mem::take(&mut self.renderer.pass_scratch.blur_batch.dest_pack);
+        let mut sizes = std::mem::take(&mut blur_batch.dest_sizes);
+        let mut pack = std::mem::take(&mut blur_batch.dest_pack);
         sizes.clear();
         sizes.extend(fills.iter().map(|fill| fill.size));
         let shelf_width = match storage {
@@ -325,10 +327,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
         };
         pack_sizes_into(&sizes, limit, shelf_width, &mut pack);
-        self.renderer.pass_scratch.blur_batch.dest_sizes = sizes;
-        let mut atlases = std::mem::take(&mut self.renderer.pass_scratch.blur_batch.dest_atlases);
-        let mut members = std::mem::take(&mut self.renderer.pass_scratch.blur_batch.kept_members);
-        let mut sources = std::mem::take(&mut self.renderer.pass_scratch.blur_batch.kept_sources);
+        blur_batch.dest_sizes = sizes;
+        let mut atlases = std::mem::take(&mut blur_batch.dest_atlases);
+        let mut members = std::mem::take(&mut blur_batch.kept_members);
+        let mut sources = std::mem::take(&mut blur_batch.kept_sources);
         self.acquire_effect_atlases_into(&pack.packer, limit, storage, &mut atlases);
         let slots = &pack.slots;
         let mut results: Vec<Option<FilledShader>> = vec![None; fills.len()];
@@ -384,10 +386,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         sources.clear();
         members.clear();
         atlases.clear();
-        self.renderer.pass_scratch.blur_batch.kept_sources = sources;
-        self.renderer.pass_scratch.blur_batch.kept_members = members;
-        self.renderer.pass_scratch.blur_batch.dest_atlases = atlases;
-        self.renderer.pass_scratch.blur_batch.dest_pack = pack;
+        blur_batch.kept_sources = sources;
+        blur_batch.kept_members = members;
+        blur_batch.dest_atlases = atlases;
+        blur_batch.dest_pack = pack;
         run?;
         Ok(results)
     }

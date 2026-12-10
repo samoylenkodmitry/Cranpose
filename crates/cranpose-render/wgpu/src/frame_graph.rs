@@ -25,7 +25,7 @@ use crate::{
 #[derive(Default)]
 pub(crate) struct WgpuFrameGraphExecutor {
     transient_textures: TransientTexturePool,
-    upload_allocators: FrameUploadAllocators,
+    pub(crate) upload_allocators: FrameUploadAllocators,
     pass_timer: Option<PassTimer>,
 }
 
@@ -2123,8 +2123,6 @@ impl FrameUploadAllocators {
         }
     }
 
-    /// Writes what the frame's rings still hold, the copied ones' staged
-    /// bytes through `write`, and reports the frame's writes.
     pub(crate) fn stage_pending(
         &mut self,
         mut write: impl FnMut(&wgpu::Buffer, u64, &[u8]) -> FrameCommandStats,
@@ -2146,8 +2144,6 @@ impl FrameUploadAllocators {
         write_before_passes(writer, &mut self.buffers, buffer, offset, bytes)
     }
 
-    /// Writes the staged rings' bytes through `writer` and reports the
-    /// frame's writes.
     fn encode_pending(&mut self, writer: &impl BeforePassWriter) -> FrameCommandStats {
         let Self { buffers, rings } = self;
         let mut stats = FrameCommandStats::default();
@@ -2159,14 +2155,18 @@ impl FrameUploadAllocators {
         stats
     }
 
-    /// Ends the frame's uploads before its submit, once they are staged.
     pub(crate) fn finish_frame(&mut self) {
         for ring in self.rings.iter_mut().flatten() {
-            ring.finish_frame();
+            if ring.chunks.is_none() {
+                ring.finish_frame();
+            }
         }
     }
 
-    // Asks the frame's buffers back after its submit.
+    pub(crate) fn trim_idle(&mut self) {
+        mapped_pool::trim_idle_rings(&mut self.rings);
+    }
+
     pub(crate) fn recall(&mut self) {
         self.buffers.recall();
         for ring in self.rings.iter_mut().flatten() {

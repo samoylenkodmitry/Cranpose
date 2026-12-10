@@ -4,7 +4,7 @@ use std::cell::Cell;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::present_handle::PresentHandle;
 use crate::{
-    WgpuRendererError,
+    DebugCpuAllocationStats, WgpuRendererError,
     render::{FrameSubmit, GpuRenderer},
 };
 
@@ -23,6 +23,15 @@ pub(crate) enum PresentBackend {
 }
 
 impl PresentBackend {
+    pub(crate) fn debug_cpu_allocation_stats(&self) -> DebugCpuAllocationStats {
+        match self {
+            Self::Sync(sync) => sync
+                .renderer
+                .debug_cpu_allocation_stats(&sync.submit.scratch),
+            _ => DebugCpuAllocationStats::default(),
+        }
+    }
+
     // The synchronous renderer, or the error a call that needs one reports.
     pub(crate) fn sync_mut(&mut self) -> Result<&mut SyncPresenter, WgpuRendererError> {
         match self {

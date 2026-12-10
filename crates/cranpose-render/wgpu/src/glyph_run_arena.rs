@@ -350,6 +350,10 @@ impl GlyphRunArena {
         }
     }
 
+    pub(crate) fn trim_idle(&mut self) {
+        self.pool.trim_idle(MAX_FREE_CHUNKS);
+    }
+
     /// Writes the frame's new runs: a copied arena's staged spans through
     /// the recorder, joined where adjacent; a mapped arena wrote them as
     /// they came and unmaps its open chunks for the submit.

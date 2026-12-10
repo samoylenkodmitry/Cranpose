@@ -593,7 +593,9 @@ impl WgpuRenderer {
         else {
             return false;
         };
-        let outcome = sync.renderer.shows(&packet, (width, height));
+        let outcome = sync
+            .renderer
+            .shows(&mut sync.submit, &packet, (width, height));
         self.frontend.finish_shows(packet, outcome)
     }
 
@@ -897,9 +899,7 @@ impl WgpuRenderer {
     /// caches, for memory diagnostics. The members of a renderer that does not draw on the
     /// calling thread cover the scene only.
     pub fn debug_cpu_allocation_stats(&self) -> DebugCpuAllocationStats {
-        let mut stats = self
-            .sync_gpu_renderer()
-            .map_or_default(GpuRenderer::debug_cpu_allocation_stats);
+        let mut stats = self.backend.debug_cpu_allocation_stats();
         #[cfg(not(target_arch = "wasm32"))]
         if let PresentBackend::Threaded(handle) = &self.backend {
             stats.render_damage_allocations = handle.render_damage_allocations();

@@ -3,16 +3,18 @@
 use std::{ops::Range, rc::Rc};
 
 use cranpose_core::NodeId;
-use cranpose_render_common::raster_cache::LayerRasterCacheKey;
+use cranpose_render_common::{graph::ProjectiveTransform, raster_cache::LayerRasterCacheKey};
+use cranpose_ui_graphics::Rect;
 
 use super::{
-    AtlasPlacement, Beneath, CompositeSource, FrameExecutor, Page, SourceDecision, SurfacePlan,
-    SurfaceRender, can_read_atlas_surface,
+    AtlasPlacement, Beneath, CompositeSource, FrameExecutor, Page, PagePlacement, SourceDecision,
+    SurfacePlan, SurfaceRender, can_read_atlas_surface,
     effect_batch::{
         AdmittedEffect, BlurWorkItem, EffectOutcome, EffectWork, PackedEffectSlot, ShaderWorkItem,
     },
     flat_children::SurfaceBatchMember,
     foreground_batch::FgNode,
+    quad_device_bounds, snap_delta_for_anchor,
     surface_atlas::{PackScratch, pack_sizes_into},
 };
 use crate::{
@@ -318,6 +320,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         plan: &SurfacePlan,
         retain: Option<LayerRasterCacheKey>,
         beneath: &Beneath<'_>,
+        blur_batch: &mut BlurBatchScratch,
     ) -> Result<SurfaceRender, String> {
         let texture = if retain.is_some() {
             Rc::new(
@@ -346,6 +349,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             plan.surface_scale,
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
             beneath,
+            blur_batch,
         )?;
         let pixels = self.retained_pixels_since(mark);
         let retained = retain.filter(|key| {
@@ -550,4 +554,43 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 .push((atlas, start..scratch.placements.len()));
         }
     }
+}
+
+// The parent page's pixels under a transformed child, mapped into the child's
+// device space.
+pub(super) fn projected_placement(
+    (parent_rect, origin): (super::DeviceRect, [f32; 2]),
+    child: &ChildLayer,
+    scale: f32,
+) -> Result<PagePlacement, String> {
+    let snap = child
+        .snap_anchor
+        .map_or_default(|anchor| snap_delta_for_anchor(anchor, scale));
+    let surface_scale = scale * child.surface_scale;
+    let child_device_to_parent_device = ProjectiveTransform::uniform_scale(1.0 / surface_scale)
+        .then(child.transform)
+        .then(ProjectiveTransform::translation(snap.x, snap.y))
+        .then(ProjectiveTransform::uniform_scale(scale));
+    let parent_device_to_page = ProjectiveTransform::translation(-origin[0], -origin[1]);
+    let child_device_to_page = child_device_to_parent_device.then(parent_device_to_page);
+    let page_to_child_device = child_device_to_page
+        .inverse()
+        .ok_or_else(|| "child transform is not invertible".to_string())?;
+    let source_rect = Rect {
+        x: parent_rect.x - origin[0],
+        y: parent_rect.y - origin[1],
+        width: parent_rect.width,
+        height: parent_rect.height,
+    };
+    let row = page_to_child_device.matrix()[2];
+    let denominators = ProjectiveTransform::identity()
+        .map_rect(source_rect)
+        .map(|[x, y]| row[0] * x + row[1] * y + row[2]);
+    let bounded = denominators.iter().all(|&w| w > f32::EPSILON)
+        || denominators.iter().all(|&w| w < -f32::EPSILON);
+    let bounds = bounded.then(|| quad_device_bounds(page_to_child_device.map_rect(source_rect)));
+    Ok(PagePlacement::Projected {
+        bounds,
+        inverse: child_device_to_page.matrix(),
+    })
 }

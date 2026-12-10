@@ -41,7 +41,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         };
         for _ in 0..count {
             self.renderer.encode_pass(
-                self.recorder,
+                (self.recorder, &mut self.scratch.pass),
                 page.pass_target(),
                 (std::slice::from_ref(&segment), SegmentLayout::Stacked),
                 wgpu::LoadOp::Load,

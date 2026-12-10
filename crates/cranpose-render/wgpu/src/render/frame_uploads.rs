@@ -276,6 +276,9 @@ impl GpuRenderer {
                     self.frame_txn.clear_retry_needed();
                     self.frame_txn.clear_deferred_for_slot();
                 }
+                if submitted == FrameGraphSubmit::Empty {
+                    self.trim_idle_uploads(submit);
+                }
                 self.flush_deferred_offscreen_releases(&mut submit.executor);
                 self.record_pool_sizes(&submit.executor);
                 self.effect_renderer
@@ -352,10 +355,14 @@ impl GpuRenderer {
             0
         };
         let (encode_outcome, finish) = {
-            let mut frame_encoder = submit.begin(Some("Renderer Frame Encoder"));
+            let (mut frame_encoder, scratch) = submit.begin(Some("Renderer Frame Encoder"));
             let initial_pass_count = frame_encoder.recorded_pass_count();
-            let encode_outcome =
-                self.encode_frame(&mut frame_encoder, draw, Rc::clone(page), target.output);
+            let encode_outcome = self.encode_frame(
+                (&mut frame_encoder, scratch),
+                draw,
+                Rc::clone(page),
+                target.output,
+            );
             let finish = if encode_outcome.is_ok()
                 && frame_encoder.recorded_pass_count() > initial_pass_count
             {
@@ -432,16 +439,22 @@ impl GpuRenderer {
     ) -> Result<FrameGraphSubmit, String> {
         let graph_start = Instant::now();
         let mut encode_outcome = Ok(());
-        let execution =
-            submit.execute_single_recorded_pass(Some("Renderer Frame Graph"), |frame_encoder| {
-                encode_outcome =
-                    self.encode_frame(frame_encoder, draw, Rc::clone(page), target.output);
+        let execution = submit.execute_single_recorded_pass(
+            Some("Renderer Frame Graph"),
+            |frame_encoder, scratch| {
+                encode_outcome = self.encode_frame(
+                    (frame_encoder, scratch),
+                    draw,
+                    Rc::clone(page),
+                    target.output,
+                );
                 match &encode_outcome {
                     Ok(()) => Ok(()),
                     Err(FrameEncodeError::RetainedMiss) => Err(String::new()),
                     Err(FrameEncodeError::Failed(msg)) => Err(msg.clone()),
                 }
-            });
+            },
+        );
         let after_execute = Instant::now();
         self.recall_frame_uploads();
         if let Some(total_ms) = should_log_wgpu_render_stage(graph_start, after_execute) {
@@ -479,17 +492,17 @@ impl GpuRenderer {
     // image, and the viewport uniforms the recorded passes claimed.
     fn encode_frame<C: FrameCommandRecorder>(
         &mut self,
-        recorder: &mut C,
+        (recorder, scratch): (&mut C, &mut crate::draw_pass::EncodeScratch),
         draw: FrameDraw<'_>,
         page: Rc<OffscreenTarget>,
         output: OutputStep<'_>,
     ) -> Result<(), FrameEncodeError> {
         let scene_motion = draw.scene_motion;
-        FrameExecutor::new(self, recorder)
+        FrameExecutor::new(self, &mut scratch.pass, recorder)
             .render_frame(
                 draw.root,
                 draw.overlay,
-                page,
+                (page, &mut scratch.blur_batch),
                 draw.root_scale,
                 wgpu::LoadOp::Clear(draw.clear),
                 draw.repaint,

@@ -23,8 +23,8 @@ use crate::{
     capture_hash::{CaptureWindow, capture_hasher, hash_capture_composites, hash_capture_ops},
     collect::{ChildLayer, in_place_content_scale, similarity_scale, uniform_scale_translation},
     draw_pass::{
-        FirstRun, PassSegment, PassTarget, ResolvedComposite, ResolvedCompositeKind, SegmentLayout,
-        SourceContent, op_draw_bounds,
+        FirstRun, PassScratch, PassSegment, PassTarget, PassWindowScratch, ResolvedComposite,
+        ResolvedCompositeKind, SegmentLayout, SourceContent, op_draw_bounds,
     },
     effect_renderer::{
         AtlasBlurOutput, AtlasSideWork, BlurRegion, BlurSpec, CompositeSampleMode, EffectReads,
@@ -498,6 +498,7 @@ struct LayerPass<'a> {
     segments: usize,
     resolved: Vec<Option<Resolved>>,
     in_place_allowed: bool,
+    pub(super) blur_batch: &'a mut surface_sources::BlurBatchScratch,
     in_place: Vec<usize>,
     /// The mesh surfaces of a scene rendered and waiting for the scene's
     /// pass.
@@ -1853,6 +1854,7 @@ impl StageSideScratch {
 
 pub(crate) struct FrameExecutor<'r, 'c, C: FrameCommandRecorder> {
     renderer: &'r mut GpuRenderer,
+    scratch: &'r mut PassWindowScratch,
     recorder: &'c mut C,
     transients: Vec<(FrameTextureDescriptor, Rc<OffscreenTarget>)>,
     depth: usize,
@@ -1864,6 +1866,7 @@ pub(crate) struct FrameExecutor<'r, 'c, C: FrameCommandRecorder> {
 // Where a frame records its commands and keeps the transients it frees at its end.
 pub(crate) struct FrameRecording<'a, C> {
     pub(crate) recorder: &'a mut C,
+    pub(crate) pass_scratch: &'a mut PassScratch,
     pub(crate) transients: &'a mut Vec<(FrameTextureDescriptor, Rc<OffscreenTarget>)>,
 }
 
@@ -2156,7 +2159,11 @@ enum Event {
 }
 
 impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
-    pub(crate) fn new(renderer: &'r mut GpuRenderer, recorder: &'c mut C) -> Self {
+    pub(crate) fn new(
+        renderer: &'r mut GpuRenderer,
+        scratch: &'r mut PassWindowScratch,
+        recorder: &'c mut C,
+    ) -> Self {
         let ablation = Ablation::current();
         let changed = ablation != renderer.ablation;
         renderer.ablation_frames = if changed {
@@ -2180,6 +2187,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         transients.clear();
         Self {
             renderer,
+            scratch,
             recorder,
             transients,
             depth: 0,
@@ -2195,7 +2203,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         mut self,
         root: SceneView<'_>,
         overlay: Option<SceneView<'_>>,
-        page: Rc<OffscreenTarget>,
+        (page, blur_batch): (Rc<OffscreenTarget>, &mut surface_sources::BlurBatchScratch),
         root_scale: f32,
         load_op: wgpu::LoadOp<wgpu::Color>,
         repaint: &Repaint,
@@ -2211,7 +2219,14 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             window,
         };
         let beneath = Beneath::over(load_op);
-        self.render_layer(root, page.clone(), root_scale, load_op, &beneath)?;
+        self.render_layer(
+            root,
+            page.clone(),
+            root_scale,
+            load_op,
+            &beneath,
+            blur_batch,
+        )?;
         if let Some(overlay) = overlay.filter(|_| !self.renderer.retained_miss) {
             let beneath = Beneath::over(wgpu::LoadOp::Load);
             self.render_layer(
@@ -2220,6 +2235,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 root_scale,
                 wgpu::LoadOp::Load,
                 &beneath,
+                blur_batch,
             )?;
         }
         for _ in 0..cranpose_core::DIAGNOSTICS
@@ -2357,6 +2373,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         scale: f32,
         load_op: wgpu::LoadOp<wgpu::Color>,
         beneath: &Beneath<'_>,
+        blur_batch: &mut surface_sources::BlurBatchScratch,
     ) -> Result<(), String> {
         if self.depth >= MAX_RESOLVE_DEPTH {
             self.report_nesting_overflow();
@@ -2389,6 +2406,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 .pop()
                 .unwrap_or_default(),
             in_place_allowed: !layer.contains_backdrop() && layer.effect_layers().is_empty(),
+            blur_batch,
             in_place: Vec::new(),
             meshes: Vec::new(),
         };
@@ -2441,6 +2459,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                     let shadow = &layer.shadow_draws()[index];
                     let mut frame = FrameRecording {
                         recorder: self.recorder,
+                        pass_scratch: &mut self.scratch.pass,
                         transients: &mut self.transients,
                     };
                     self.renderer.resolve_blurred_shadow(
@@ -2510,7 +2529,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                     fill_segments(pass.layer.empty(), &fill, &pass.page, pass.scale).collect();
                 self.renderer
                     .encode_pass(
-                        self.recorder,
+                        (self.recorder, &mut self.scratch.pass),
                         pass.page.pass_target(),
                         (&segments[..], SegmentLayout::Stacked),
                         load_op,
@@ -2601,9 +2620,10 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         }
         let mut segments = flush_segments(pass.layer, &parts, &flush, place.offset, pass.scale);
         let (load_op, fill) = self.window_base(&pass.page, load_op);
-        let mut window_cut = std::mem::take(&mut self.renderer.pass_scratch.window_cut);
         if pass.page.window.is_some() {
-            window_cut.cut(&mut segments, pass.page.window_scissors(), target);
+            self.scratch
+                .window_cut
+                .cut(&mut segments, pass.page.window_scissors(), target);
         }
         if let Some(fill) = &fill {
             segments.splice(
@@ -2614,14 +2634,13 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let label = LAYER_PASS_LABELS[pass.segments.min(LAYER_PASS_LABELS.len() - 1)];
         pass.segments += 1;
         let encoded = self.renderer.encode_pass(
-            self.recorder,
+            (self.recorder, &mut self.scratch.pass),
             target,
             (segments.as_slice(), SegmentLayout::Stacked),
             load_op,
             label,
         );
         drop(segments);
-        self.renderer.pass_scratch.window_cut = window_cut;
         encoded.map(drop)
     }
 
@@ -2686,7 +2705,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         };
         let mark = self.renderer.stand_in_mark();
         self.renderer.encode_pass(
-            self.recorder,
+            (self.recorder, &mut self.scratch.pass),
             pass.page.pass_target(),
             (std::slice::from_ref(&segment), SegmentLayout::Stacked),
             base,
@@ -3450,7 +3469,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 .segments
                 .view(pass.layer, &pass.deferred, &pass.pending);
             self.renderer.encode_pass(
-                self.recorder,
+                (self.recorder, &mut self.scratch.pass),
                 target,
                 (view, SegmentLayout::Stacked),
                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -3537,7 +3556,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             height,
         };
         self.renderer.encode_pass(
-            self.recorder,
+            (self.recorder, &mut self.scratch.pass),
             target,
             (std::slice::from_ref(&segment), SegmentLayout::Stacked),
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -3883,11 +3902,20 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         };
         let beneath = if plan.content_backdrop {
             self.start_page(pass)?;
-            beneath_for_child(pass, child, z, plan.grid_offset.filter(|_| plan.translated))?
+            let parent_rect = pass.window().bounds;
+            ensure_sorted_by_key(&mut pass.pending, composite_z);
+            let shift = plan.grid_offset.filter(|_| plan.translated);
+            beneath_for_child(
+                (pass.layer, &pass.page, pass.scale, pass.beneath.base),
+                (&pass.drawn, &pass.pending),
+                (child, parent_rect),
+                z,
+                shift,
+            )?
         } else {
             Beneath::over(wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT))
         };
-        self.render_planned_surface((layer, child), &plan, retain, &beneath)
+        self.render_planned_surface((layer, child), &plan, retain, &beneath, pass.blur_batch)
             .map(Some)
     }
 }
@@ -3897,19 +3925,19 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
 /// the child only translates at the parent's scale and projected into it
 /// otherwise; and the parent's content described for the cache key.
 fn beneath_for_child<'a>(
-    pass: &'a mut LayerPass<'_>,
-    child: &ChildLayer,
+    (scene, page_ref, scale, base): (SceneView<'a>, &Page, f32, wgpu::LoadOp<wgpu::Color>),
+    (drawn_all, pending_all): (&'a [ResolvedComposite], &'a [ResolvedComposite]),
+    (child, parent_rect): (&ChildLayer, DeviceRect),
     z: usize,
     shift: Option<Point>,
 ) -> Result<Beneath<'a>, String> {
-    let scale = pass.scale;
-    let source = Rc::clone(&pass.page.texture);
-    let origin = pass.page.offset;
+    let source = Rc::clone(&page_ref.texture);
+    let origin = page_ref.offset;
     let placement = match shift {
         Some(shift) => PagePlacement::Translated {
             shift: [shift.x, shift.y],
         },
-        None => projected_placement(pass, child, scale)?,
+        None => surface_sources::projected_placement((parent_rect, origin), child, scale)?,
     };
     let page = Some(PageBase {
         source,
@@ -3917,16 +3945,10 @@ fn beneath_for_child<'a>(
         placement,
     });
     let shift = shift.unwrap_or_default();
-    ensure_sorted_by_key(&mut pass.pending, composite_z);
-    let scene = pass.layer;
-    let drawn = &pass.drawn[..pass
-        .drawn
-        .partition_point(|composite| composite.z_index <= z)];
-    let pending = &pass.pending[..pass
-        .pending
-        .partition_point(|composite| composite.z_index <= z)];
+    let drawn = &drawn_all[..drawn_all.partition_point(|composite| composite.z_index <= z)];
+    let pending = &pending_all[..pending_all.partition_point(|composite| composite.z_index <= z)];
     let source = Some(BeneathSegment {
-        base: pass.beneath.base,
+        base,
         scene,
         z_end: z + 1,
         drawn,
@@ -3937,47 +3959,6 @@ fn beneath_for_child<'a>(
         base: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
         page,
         source,
-    })
-}
-
-/// The parent page's pixels under a transformed child, mapped into the
-/// child's device space.
-fn projected_placement(
-    pass: &LayerPass<'_>,
-    child: &ChildLayer,
-    scale: f32,
-) -> Result<PagePlacement, String> {
-    let snap = child
-        .snap_anchor
-        .map_or_default(|anchor| snap_delta_for_anchor(anchor, scale));
-    let parent_rect = pass.window().bounds;
-    let surface_scale = scale * child.surface_scale;
-    let child_device_to_parent_device = ProjectiveTransform::uniform_scale(1.0 / surface_scale)
-        .then(child.transform)
-        .then(ProjectiveTransform::translation(snap.x, snap.y))
-        .then(ProjectiveTransform::uniform_scale(scale));
-    let parent_device_to_page =
-        ProjectiveTransform::translation(-pass.page.offset[0], -pass.page.offset[1]);
-    let child_device_to_page = child_device_to_parent_device.then(parent_device_to_page);
-    let page_to_child_device = child_device_to_page
-        .inverse()
-        .ok_or_else(|| "child transform is not invertible".to_string())?;
-    let source_rect = Rect {
-        x: parent_rect.x - pass.page.offset[0],
-        y: parent_rect.y - pass.page.offset[1],
-        width: parent_rect.width,
-        height: parent_rect.height,
-    };
-    let row = page_to_child_device.matrix()[2];
-    let denominators = ProjectiveTransform::identity()
-        .map_rect(source_rect)
-        .map(|[x, y]| row[0] * x + row[1] * y + row[2]);
-    let bounded = denominators.iter().all(|&w| w > f32::EPSILON)
-        || denominators.iter().all(|&w| w < -f32::EPSILON);
-    let bounds = bounded.then(|| quad_device_bounds(page_to_child_device.map_rect(source_rect)));
-    Ok(PagePlacement::Projected {
-        bounds,
-        inverse: child_device_to_page.matrix(),
     })
 }
 
