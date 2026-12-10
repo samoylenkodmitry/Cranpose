@@ -26,7 +26,7 @@ pub(crate) enum QueueState {
 
 use crate::frame_packet::SceneMotion;
 
-#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[cfg(not(target_arch = "wasm32"))]
 static JOBS_IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
@@ -36,28 +36,21 @@ pub fn background_compiles_in_flight() -> usize {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn note_jobs_queued(
-    #[cfg_attr(
-        not(feature = "test-support"),
-        expect(unused_variables, reason = "only test-support tracks queued job count")
-    )]
-    count: usize,
-) {
-    #[cfg(feature = "test-support")]
-    JOBS_IN_FLIGHT.fetch_add(count, Ordering::AcqRel);
+pub(crate) fn has_background_compiles_in_flight() -> bool {
+    JOBS_IN_FLIGHT.load(Ordering::Acquire) > 0
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn note_jobs_skipped(
-    #[cfg_attr(
-        not(feature = "test-support"),
-        expect(unused_variables, reason = "only test-support tracks queued job count")
-    )]
-    count: usize,
-) {
-    #[cfg(feature = "test-support")]
-    if count > 0 {
-        JOBS_IN_FLIGHT.fetch_sub(count, Ordering::AcqRel);
+pub(crate) fn note_jobs_queued(count: usize) {
+    if count > 0 && JOBS_IN_FLIGHT.fetch_add(count, Ordering::AcqRel) == 0 {
+        crate::pipeline_persist::note_compile_state_changed();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn note_jobs_skipped(count: usize) {
+    if count > 0 && JOBS_IN_FLIGHT.fetch_sub(count, Ordering::AcqRel) == count {
+        crate::pipeline_persist::note_compile_state_changed();
     }
 }
 
@@ -70,8 +63,7 @@ struct FinishInFlight<'a> {
 impl Drop for FinishInFlight<'_> {
     fn drop(&mut self) {
         self.pool.finish_job();
-        #[cfg(feature = "test-support")]
-        JOBS_IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
+        note_jobs_skipped(1);
     }
 }
 
