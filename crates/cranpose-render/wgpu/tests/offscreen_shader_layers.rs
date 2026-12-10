@@ -776,3 +776,77 @@ fn a_fresh_fill_limit_paces_cold_live_shader_compiles() {
     let page = support::page_graph(W, H, cells);
     assert_cold_compiles_paced(&page, W, H, "paced live compiles settle identically");
 }
+
+// Regression test: an interim cached parent waiting on both a deferred fill and
+// a compiling child shader must still drop and re-render when the child shader
+// finishes on a later frame with no fresh deferral.
+#[test]
+fn cached_parent_with_deferred_fill_and_compiling_shader_settles() {
+    let _lock = support::gpu_test_lock();
+    const COUNT: u32 = 3;
+    const TILE: u32 = 16;
+    const W: u32 = COUNT * TILE;
+    const H: u32 = TILE;
+    let mut parent = shared_test_support::layer_node(
+        Rect::from_size(cranpose_ui_graphics::Size::new(W as f32, H as f32)),
+        ProjectiveTransform::identity(),
+        GraphicsLayer {
+            alpha: 0.9,
+            compositing_strategy: CompositingStrategy::Offscreen,
+            ..GraphicsLayer::default()
+        },
+        distinct_offscreen_shader_cells(COUNT, TILE),
+    );
+    parent.node_id = Some(cranpose_core::NodeId(901));
+    parent.cache_policy = CachePolicy::Offscreen;
+    let page = support::page_graph(W, H, vec![RenderNode::Layer(Box::new(parent))]);
+
+    let mut reference = support::LockedRenderer::beside_locked().expect("GPU required");
+    let expected = settle_page(&mut reference, &page, W, H);
+    drop(reference);
+
+    let mut renderer =
+        support::LockedRenderer::beside_locked_compiling_in_background().expect("GPU required");
+    renderer.set_fresh_fill_limit(Some(FreshFillLimit {
+        fills: NonZeroU32::new(1).expect("one fill"),
+        span: Duration::from_millis(40),
+        idle_bytes: 0,
+    }));
+    support::wait_for_background_compiler_idle();
+
+    let started = Instant::now();
+    // Draw a follow-up frame immediately after each demand so `take_deferred`
+    // advances the deferral turn before background shader compilation lands.
+    let settled = loop {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "cached parent stuck on interim stand-in: {:?}",
+            renderer.last_frame_stats()
+        );
+        let frame = support::capture_graph(&mut renderer, &page, W, H);
+        if renderer
+            .last_frame_stats()
+            .is_some_and(|stats| stats.pipelines_settled())
+        {
+            break frame;
+        }
+        let follow_up = support::capture_graph(&mut renderer, &page, W, H);
+        if renderer
+            .last_frame_stats()
+            .is_some_and(|stats| stats.pipelines_settled())
+        {
+            break follow_up;
+        }
+        support::wait_for_background_compiler_idle();
+        if let Some(wait) = renderer.frame_warmup_due_in() {
+            support::pause(wait);
+        }
+    };
+    drop(renderer);
+    support::assert_same_bytes(
+        "cached parent waiting on deferred fill and compiling shader",
+        W,
+        &expected.pixels,
+        &settled.pixels,
+    );
+}

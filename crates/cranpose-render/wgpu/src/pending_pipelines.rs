@@ -122,21 +122,43 @@ impl StandIns {
         self.kept.set(retention == InterimRetention::Retained);
     }
 
+    pub(crate) fn next_deferral(&self) -> DeferralGeneration {
+        DeferralGeneration(self.deferrals.get().saturating_add(1))
+    }
+
     pub(crate) fn take_deferred(&self) -> DeferredFills {
-        let deferred = self.deferred.replace(None).is_some();
-        if deferred {
-            self.deferrals.set(self.deferrals.get() + 1);
-            DeferredFills::Due
+        let due = self.deferred.replace(None).is_some();
+        let generation = if due {
+            let bumped = self.deferrals.get().saturating_add(1);
+            self.deferrals.set(bumped);
+            bumped
         } else {
-            DeferredFills::Waiting
+            self.deferrals.get()
+        };
+        DeferredFills {
+            generation: DeferralGeneration(generation),
+            due,
         }
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct DeferralGeneration(u64);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DeferredFills {
-    Waiting,
-    Due,
+pub(crate) struct DeferredFills {
+    generation: DeferralGeneration,
+    due: bool,
+}
+
+impl DeferredFills {
+    pub(crate) fn is_due(self) -> bool {
+        self.due
+    }
+
+    pub(crate) fn satisfied(self, target: DeferralGeneration) -> bool {
+        self.generation >= target
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,8 +188,10 @@ pub(crate) enum PendingPipeline {
         kind: PendingKind,
         queued_epoch: u64,
     },
-    // Left out by `FillBudget`; retried once the deferral fires.
-    DeferredFill,
+    // Left out by `FillBudget`; satisfied once `StandIns::deferrals` reaches
+    // this generation, even when a sibling pipeline lands on a later frame with
+    // no new deferral.
+    DeferredFill(DeferralGeneration),
     // Conservative stand-in without a narrower pipeline handle; replaced on the
     // next landing.
     AnyLanding,
@@ -211,8 +235,8 @@ impl PendingPipeline {
         }
     }
 
-    pub(crate) fn deferred_fill() -> Self {
-        Self::DeferredFill
+    pub(crate) fn deferred_fill(target: DeferralGeneration) -> Self {
+        Self::DeferredFill(target)
     }
 
     pub(crate) fn any_landing() -> Self {
@@ -245,7 +269,8 @@ impl PendingPipeline {
                     queued_epoch: epoch_b,
                 },
             ) => kind_a == kind_b && epoch_a == epoch_b && Arc::ptr_eq(a, b),
-            (Self::DeferredFill, Self::DeferredFill) | (Self::AnyLanding, Self::AnyLanding) => true,
+            (Self::DeferredFill(a), Self::DeferredFill(b)) => a == b,
+            (Self::AnyLanding, Self::AnyLanding) => true,
             _ => false,
         }
     }
@@ -260,7 +285,7 @@ impl PendingPipeline {
                 Self::Optional {
                     slot, queued_epoch, ..
                 } => (slot.get().is_none(), *queued_epoch),
-                Self::DeferredFill | Self::AnyLanding => return false,
+                Self::DeferredFill(_) | Self::AnyLanding => return false,
             };
             empty && epoch > 0 && epoch != live_epoch
         }
@@ -277,7 +302,7 @@ impl PendingPipeline {
             Self::Optional { slot, .. } => slot
                 .get()
                 .is_some_and(|built| built.as_ref().is_none_or(wgpu::RenderPipeline::is_ready)),
-            Self::DeferredFill => deferred == DeferredFills::Due,
+            Self::DeferredFill(target) => deferred.satisfied(*target),
             Self::AnyLanding => true,
         }
     }
@@ -285,7 +310,7 @@ impl PendingPipeline {
     pub(crate) fn affects_scene(&self, scene: SceneView<'_>) -> bool {
         let kind = match self {
             Self::Pipeline { kind, .. } | Self::Optional { kind, .. } => *kind,
-            Self::DeferredFill | Self::AnyLanding => return true,
+            Self::DeferredFill(_) | Self::AnyLanding => return true,
         };
         match kind {
             PendingKind::Shape(key) => scene.runs().iter().any(|run| {
