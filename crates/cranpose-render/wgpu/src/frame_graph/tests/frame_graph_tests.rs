@@ -510,37 +510,119 @@ fn command_nodes_declare_wgpu_pass_count() {
     assert_eq!(graph.declared_pass_count(), 1);
 }
 
+fn dynamic_uniform_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Mapped Ring Cap Layout"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    })
+}
+
 #[test]
 fn mapped_upload_ring_caps_retained_buffers_after_burst() {
-    let (_lock, device, _queue) = super::upload_test_device();
-    if super::UploadMode::for_device(&device) != super::UploadMode::Mapped {
+    let (_lock, device, queue) = super::upload_test_device();
+    let mode = super::UploadMode::for_device(&device);
+    if mode != super::UploadMode::Mapped {
         return;
     }
-    let baseline = device.get_internal_counters().hal.buffers.read();
-    let mut ring = super::UploadRing::new(
-        wgpu::BufferUsages::COPY_SRC,
-        "Mapped Ring Cap Test",
-        256,
-        super::RingWrites::Staged,
-        super::UploadMode::Mapped,
-    );
+    let layout = dynamic_uniform_layout(&device);
+    let spec = super::UploadAllocatorSpec::uniform("Mapped Ring Uniform", "Mapped Ring BG", 64);
+    let wait_idle = || {
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })
+            .expect("idle device");
+    };
+    let live_buffers = || device.get_internal_counters().hal.buffers.read();
+    let mut allocators = super::FrameUploadAllocators {
+        rings: Some(super::frame_rings(&device, mode)),
+        ..Default::default()
+    };
+    let baseline = live_buffers();
     let payload = [7u8; 64];
-    for _ in 0..(super::MAX_POOLED_GENERATIONS + 5) {
-        let _: (usize, u64) = ring.stage(&device, payload.len() as u64, &payload);
-        ring.finish_frame();
+    let burst = super::MAX_POOLED_GENERATIONS + 5;
+    let run_upload = |allocators: &mut super::FrameUploadAllocators| {
+        let upload = allocators.upload_uniform(
+            super::UploadAllocatorId::Viewport,
+            spec,
+            &device,
+            &layout,
+            &payload,
+        );
+        let _: super::FrameCommandStats = allocators.encode_pending(&queue);
+        allocators.finish_frame();
+        upload.bind_group
+    };
+
+    {
+        let first_burst: Vec<wgpu::BindGroup> =
+            (0..burst).map(|_| run_upload(&mut allocators)).collect();
+        allocators.recall();
+        wait_idle();
+        assert_eq!(
+            live_buffers() - baseline,
+            burst as isize,
+            "pool must retain the active in-flight burst across retirement"
+        );
+        for frame in 0..burst {
+            let reused = run_upload(&mut allocators);
+            assert!(
+                first_burst.iter().any(|existing| existing == &reused),
+                "repeat burst frame {frame} created a new upload buffer or bind group"
+            );
+        }
+        assert_eq!(
+            live_buffers() - baseline,
+            burst as isize,
+            "repeating the retired burst depth must allocate no extra buffers"
+        );
     }
-    ring.recall();
-    device
-        .poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: None,
-        })
-        .expect("idle device");
-    let retained = device.get_internal_counters().hal.buffers.read() - baseline;
-    drop(ring);
+    allocators.recall();
+    wait_idle();
+
+    for step in 0..IDLE_FRAMES {
+        drop(run_upload(&mut allocators));
+        allocators.recall();
+        wait_idle();
+        assert_eq!(
+            live_buffers() - baseline,
+            burst as isize,
+            "low-depth frame {step} trimmed surplus before IDLE_FRAMES elapsed"
+        );
+    }
+    drop(run_upload(&mut allocators));
+    allocators.recall();
+    wait_idle();
+    assert_eq!(
+        live_buffers() - baseline,
+        super::MAX_POOLED_GENERATIONS as isize,
+        "low-depth cadence past IDLE_FRAMES must trim total buffers back to the floor"
+    );
+
+    for _ in 0..burst {
+        drop(run_upload(&mut allocators));
+    }
+    allocators.recall();
+    wait_idle();
+    assert_eq!(live_buffers() - baseline, burst as isize);
+    for _ in 0..=IDLE_FRAMES {
+        allocators.trim_idle();
+    }
+    let retained = live_buffers() - baseline;
+    drop(allocators);
     assert!(
         retained <= super::MAX_POOLED_GENERATIONS as isize,
-        "retained {retained} mapped upload buffers after burst, cap is {}",
+        "retained {retained} mapped upload buffers after idle frames, floor is {}",
         super::MAX_POOLED_GENERATIONS
     );
 }

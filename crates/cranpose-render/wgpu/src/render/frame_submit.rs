@@ -48,6 +48,7 @@ pub(crate) struct FrameSubmit {
     #[cfg(target_arch = "wasm32")]
     async_validation: bool,
     pub(crate) executor: WgpuFrameGraphExecutor,
+    pub(crate) scratch: crate::draw_pass::EncodeScratch,
 }
 
 impl FrameSubmit {
@@ -64,6 +65,7 @@ impl FrameSubmit {
             #[cfg(target_arch = "wasm32")]
             async_validation: browser_webgpu,
             executor,
+            scratch: crate::draw_pass::EncodeScratch::default(),
         }
     }
 
@@ -81,10 +83,16 @@ impl FrameSubmit {
     pub(crate) fn execute_single_recorded_pass(
         &mut self,
         label: Option<&'static str>,
-        encode: impl for<'pass> FnOnce(&mut PassContext<'pass>) -> Result<(), String>,
+        encode: impl for<'pass> FnOnce(
+            &mut PassContext<'pass>,
+            &mut crate::draw_pass::EncodeScratch,
+        ) -> Result<(), String>,
     ) -> Result<FrameGraphExecution, FrameGraphError> {
+        let scratch = &mut self.scratch;
         self.executor
-            .execute_single_recorded_pass(&self.device, &self.queue, label, encode)
+            .execute_single_recorded_pass(&self.device, &self.queue, label, |pass| {
+                encode(pass, scratch)
+            })
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -94,8 +102,14 @@ impl FrameSubmit {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn begin(&mut self, label: Option<&'static str>) -> WgpuFrameEncoder<'_> {
-        self.executor.begin(&self.device, &self.queue, label)
+    pub(crate) fn begin(
+        &mut self,
+        label: Option<&'static str>,
+    ) -> (WgpuFrameEncoder<'_>, &mut crate::draw_pass::EncodeScratch) {
+        (
+            self.executor.begin(&self.device, &self.queue, label),
+            &mut self.scratch,
+        )
     }
 
     pub(crate) fn end_pass_timing_frame(&self) {

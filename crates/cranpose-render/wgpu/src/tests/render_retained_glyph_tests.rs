@@ -697,6 +697,7 @@ fn draw_scenes(renderer: &mut GpuRenderer, scenes: &[SceneView<'_>]) -> (Vec<u8>
         .map(|&scene| [PassSegment::plain(scene, [0.0, 0.0], 1.0)])
         .collect();
     let (device, queue) = (Arc::clone(&renderer.device), Arc::clone(&renderer.queue));
+    let mut pass_scratch = crate::draw_pass::PassScratch::default();
     let mut graph = WgpuFrameGraph::new(None);
     graph.add_fallible_command_pass(None, &[], &[], |recorder| {
         for (index, segments) in passes.iter().enumerate() {
@@ -706,7 +707,7 @@ fn draw_scenes(renderer: &mut GpuRenderer, scenes: &[SceneView<'_>]) -> (Vec<u8>
                 wgpu::LoadOp::Load
             };
             renderer.encode_pass(
-                recorder,
+                (recorder, &mut pass_scratch),
                 PassTarget {
                     view: &view,
                     width: 128,

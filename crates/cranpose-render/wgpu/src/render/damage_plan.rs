@@ -572,7 +572,19 @@ impl GpuRenderer {
     // Whether `packet` draws what the surface shows, so it takes no image and
     // no present; the frame then closes as drawn for the renderer's warm-up.
     // Carries any displaced producer buffer for return to the producer's pool.
-    pub(crate) fn shows(&mut self, packet: &FramePacket, viewport: (u32, u32)) -> ShowsResult {
+    pub(super) fn trim_idle_uploads(&mut self, submit: &mut super::FrameSubmit) {
+        submit.executor.upload_allocators.trim_idle();
+        self.viewport_uniforms.uploads.trim_idle();
+        self.run_store.arena.trim_idle();
+        self.text.glyph_run_arena.trim_idle();
+    }
+
+    pub(crate) fn shows(
+        &mut self,
+        submit: &mut super::FrameSubmit,
+        packet: &FramePacket,
+        viewport: (u32, u32),
+    ) -> ShowsResult {
         let setting = self
             .text
             .frame_setting(packet.clear_color(), packet.debug_toggles);
@@ -582,6 +594,7 @@ impl GpuRenderer {
             self.history.skip_frame();
             // Reclaim completed submissions while the surface stays idle.
             crate::apple_pool::drain_after(|| drop(self.device.poll(wgpu::PollType::Poll)));
+            self.trim_idle_uploads(submit);
             ShowsResult::Shown(displaced)
         } else {
             ShowsResult::Changed(displaced)

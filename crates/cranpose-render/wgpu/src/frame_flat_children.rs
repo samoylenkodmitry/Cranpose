@@ -107,7 +107,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             SourceDecision::Render(None) => return Ok(true),
             SourceDecision::Render(retain) => {
                 let cleared = Beneath::over(wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
-                self.render_planned_surface((layer, child), &plan, retain, &cleared)?
+                self.render_planned_surface(
+                    (layer, child),
+                    &plan,
+                    retain,
+                    &cleared,
+                    pass.blur_batch,
+                )?
             }
         };
         pass.resolve(index, Resolved::Surface(Some(surface)));
@@ -124,6 +130,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         batch: &mut [SurfaceBatchMember],
         member_composites: &[ResolvedComposite],
         surfaces: &mut Vec<(usize, SurfaceRender)>,
+        blur_batch: &mut super::surface_sources::BlurBatchScratch,
     ) -> Result<(), String> {
         let kept = if self.renderer.copy_free == UploadMode::Mapped {
             batch.sort_unstable_by_key(|member| member.retain.is_none());
@@ -141,11 +148,18 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 [member] => {
                     surfaces.push((
                         member.index,
-                        self.render_member_alone(root, member, member_composites)?,
+                        self.render_member_alone(root, member, member_composites, blur_batch)?,
                     ));
                 }
                 group => {
-                    self.render_surface_atlas(root, group, member_composites, retention, surfaces)?;
+                    self.render_surface_atlas(
+                        root,
+                        group,
+                        member_composites,
+                        retention,
+                        surfaces,
+                        blur_batch,
+                    )?;
                 }
             }
         }
@@ -157,6 +171,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         root: SceneView<'_>,
         member: &SurfaceBatchMember,
         member_composites: &[ResolvedComposite],
+        blur_batch: &mut super::surface_sources::BlurBatchScratch,
     ) -> Result<SurfaceRender, String> {
         let (layer, child) = root.child_of(member.layer, member.child_index);
         let composites = &member_composites[member.composites.clone()];
@@ -167,6 +182,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 &member.plan,
                 member.retain,
                 &cleared,
+                blur_batch,
             );
         }
         let plan = &member.plan;
@@ -203,7 +219,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             height: texture.height,
         };
         self.renderer.encode_pass(
-            self.recorder,
+            (self.recorder, &mut self.scratch.pass),
             target,
             (&[segment], SegmentLayout::Stacked),
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -237,10 +253,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         member_composites: &[ResolvedComposite],
         retention: AtlasRetention,
         surfaces: &mut Vec<(usize, SurfaceRender)>,
+        blur_batch: &mut super::surface_sources::BlurBatchScratch,
     ) -> Result<(), String> {
         let limit = self.renderer.surface_atlases.limit();
-        let mut sizes = std::mem::take(&mut self.renderer.pass_scratch.blur_batch.dest_sizes);
-        let mut pack = std::mem::take(&mut self.renderer.pass_scratch.blur_batch.dest_pack);
+        let mut sizes = std::mem::take(&mut blur_batch.dest_sizes);
+        let mut pack = std::mem::take(&mut blur_batch.dest_pack);
         sizes.clear();
         sizes.extend(
             group
@@ -255,7 +272,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         // costs nothing later: the tallest go first, into an atlas near
         // square.
         pack_sizes_into(&sizes, limit, shelf_width, &mut pack);
-        self.renderer.pass_scratch.blur_batch.dest_sizes = sizes;
+        blur_batch.dest_sizes = sizes;
         let storage = match retention {
             AtlasRetention::KeptInPlace => super::effect_batch::EffectAtlasStorage::KeptInPlace,
             AtlasRetention::Transient => super::effect_batch::EffectAtlasStorage::Transient,
@@ -264,9 +281,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         // takes its own size from the retained surfaces' pool, as the kept
         // surfaces did. A pooled size that serves later frames' atlases
         // held a kept one at up to four times the area its members need.
-        let mut atlases = std::mem::take(&mut self.renderer.pass_scratch.blur_batch.dest_atlases);
-        let mut atlas_pixels =
-            std::mem::take(&mut self.renderer.pass_scratch.blur_batch.flat_per_atlas);
+        let mut atlases = std::mem::take(&mut blur_batch.dest_atlases);
+        let mut atlas_pixels = std::mem::take(&mut blur_batch.flat_per_atlas);
         self.acquire_effect_atlases_into(&pack.packer, limit, storage, &mut atlases);
         let result = (|| -> Result<(), String> {
             self.encode_atlases(
@@ -297,7 +313,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                             (placement, retention, pixels),
                         )
                     }
-                    None => self.render_member_alone(root, member, member_composites)?,
+                    None => {
+                        self.render_member_alone(root, member, member_composites, blur_batch)?
+                    }
                 };
                 surfaces.push((member.index, surface));
             }
@@ -305,9 +323,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         })();
         atlas_pixels.clear();
         atlases.clear();
-        self.renderer.pass_scratch.blur_batch.flat_per_atlas = atlas_pixels;
-        self.renderer.pass_scratch.blur_batch.dest_atlases = atlases;
-        self.renderer.pass_scratch.blur_batch.dest_pack = pack;
+        blur_batch.flat_per_atlas = atlas_pixels;
+        blur_batch.dest_atlases = atlases;
+        blur_batch.dest_pack = pack;
         result
     }
 
@@ -372,7 +390,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     .pass_viewport((atlas.width, atlas.height));
                 let layout = SegmentLayout::SideBySide { viewport };
                 self.renderer.encode_pass(
-                    self.recorder,
+                    (self.recorder, &mut self.scratch.pass),
                     target,
                     (segments.view(root, &[], member_composites), layout),
                     wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),

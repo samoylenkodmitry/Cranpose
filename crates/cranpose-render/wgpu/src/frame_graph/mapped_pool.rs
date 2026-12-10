@@ -33,8 +33,10 @@ impl MapRequests {
     }
 }
 
-// Triple-buffered ceiling matching `run_store::MAX_SPARE_VERSIONS` so rapid
-// launch bursts do not leave dozens of mapped GPU upload buffers pooled at rest.
+use crate::idle_pool::IDLE_FRAMES;
+
+// Triple-buffered floor matching `run_store::MAX_SPARE_VERSIONS`; deeper
+// in-flight GPU pipelining stays pooled until `IDLE_FRAMES` keep surplus free.
 pub(crate) const MAX_POOLED_GENERATIONS: usize = 3;
 
 /// Items of mapped buffers out of use: free ones the CPU may write, and
@@ -42,6 +44,8 @@ pub(crate) const MAX_POOLED_GENERATIONS: usize = 3;
 pub(crate) struct MappedPool<T> {
     free: Vec<T>,
     mapping: Vec<(T, Arc<MapProgress>)>,
+    min_free: usize,
+    idle_frames: u64,
 }
 
 impl<T> Default for MappedPool<T> {
@@ -49,18 +53,70 @@ impl<T> Default for MappedPool<T> {
         Self {
             free: Vec::new(),
             mapping: Vec::new(),
+            min_free: usize::MAX,
+            idle_frames: 0,
         }
     }
 }
 
 impl<T: MappedBuffers> MappedPool<T> {
-    // Reconciles completed or failed maps before pooling `item`. Excess burst
-    // buffers drop once their submitted GPU work completes.
-    pub(crate) fn recycle_bounded(&mut self, item: T, limit: usize, requests: &mut MapRequests) {
-        self.collect();
-        if self.len() < limit {
-            self.recycle(item, requests);
+    fn reset_idle_window(&mut self) {
+        self.min_free = usize::MAX;
+        self.idle_frames = 0;
+    }
+
+    fn note_free_after_take(&mut self) {
+        if self.free.is_empty() {
+            self.reset_idle_window();
+        } else {
+            self.min_free = self.min_free.min(self.free.len());
         }
+    }
+
+    fn trim_excess(&mut self, floor: usize) {
+        self.min_free = self.min_free.min(self.free.len());
+        if self.len() <= floor || self.free.is_empty() {
+            self.reset_idle_window();
+        } else if self.idle_frames >= IDLE_FRAMES {
+            let excess = self.len() - floor;
+            let drop_count = self.min_free.min(excess).min(self.free.len());
+            self.free.truncate(self.free.len() - drop_count);
+            self.reset_idle_window();
+        } else {
+            self.idle_frames = self.idle_frames.saturating_add(1);
+        }
+    }
+
+    // Reconciles finished maps, keeps generations cycling while active GPU
+    // batches drain the pool, and drops the sustained free surplus back to
+    // `floor` total entries once `IDLE_FRAMES` consecutive frames keep spare
+    // buffers above `floor`.
+    pub(crate) fn recycle_frame(
+        &mut self,
+        items: impl IntoIterator<Item = T>,
+        mut keep_item: impl FnMut(&T) -> bool,
+        floor: usize,
+        requests: &mut MapRequests,
+    ) {
+        self.collect();
+        for item in items {
+            if keep_item(&item) {
+                self.recycle(item, requests);
+            }
+        }
+        self.trim_excess(floor);
+    }
+
+    pub(crate) fn trim_idle(&mut self, floor: usize) {
+        if self.mapping.is_empty() && self.free.len() <= floor {
+            return;
+        }
+        self.collect();
+        self.trim_excess(floor);
+    }
+
+    pub(crate) fn recycle_bounded(&mut self, item: T, floor: usize, requests: &mut MapRequests) {
+        self.recycle_frame(std::iter::once(item), |_| true, floor, requests);
     }
 
     /// Takes back `item`, unmapped and read by the frame about to be
@@ -87,15 +143,16 @@ impl<T: MappedBuffers> MappedPool<T> {
         mut choose: impl FnMut(&mut Vec<T>) -> Option<T>,
     ) -> Option<T> {
         self.collect();
-        if let Some(item) = choose(&mut self.free) {
-            return Some(item);
-        }
-        if self.mapping.is_empty() {
-            return None;
-        }
-        let _ = device.poll(wgpu::PollType::Poll);
-        self.collect();
-        choose(&mut self.free)
+        let taken = choose(&mut self.free).or_else(|| {
+            if self.mapping.is_empty() {
+                return None;
+            }
+            let _ = device.poll(wgpu::PollType::Poll);
+            self.collect();
+            choose(&mut self.free)
+        });
+        self.note_free_after_take();
+        taken
     }
 
     fn collect(&mut self) {
@@ -126,6 +183,8 @@ impl<T: MappedBuffers> MappedPool<T> {
     pub(crate) fn clear(&mut self) {
         self.free.clear();
         self.mapping.clear();
+        self.min_free = usize::MAX;
+        self.idle_frames = 0;
     }
 
     /// Drops the item waiting longest for its map.
@@ -190,10 +249,20 @@ pub(crate) fn recycle_ring(
     chunks: &mut MappedPool<UploadGeneration>,
     requests: &mut MapRequests,
 ) {
-    for generation in generations.drain(..) {
-        generation.buffer.unmap();
-        if ring_outlives_frame(generation.capacity, keep, super::UploadMode::Mapped) {
-            chunks.recycle_bounded(generation, MAX_POOLED_GENERATIONS, requests);
+    chunks.recycle_frame(
+        generations
+            .drain(..)
+            .inspect(|generation| generation.buffer.unmap()),
+        |generation| ring_outlives_frame(generation.capacity, keep, super::UploadMode::Mapped),
+        MAX_POOLED_GENERATIONS,
+        requests,
+    );
+}
+
+pub(super) fn trim_idle_rings(rings: &mut Option<[super::UploadRing; 3]>) {
+    for ring in rings.iter_mut().flatten() {
+        if let Some(chunks) = &mut ring.chunks {
+            chunks.trim_idle(MAX_POOLED_GENERATIONS);
         }
     }
 }

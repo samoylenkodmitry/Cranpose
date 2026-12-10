@@ -164,9 +164,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         &mut self,
         root: SceneView<'_>,
         work: &mut Vec<EffectWork>,
+        scratch: &mut BlurBatchScratch,
         resolved: &mut Vec<(usize, EffectOutcome)>,
     ) -> Result<(), String> {
-        let mut scratch = std::mem::take(&mut self.renderer.pass_scratch.blur_batch);
         scratch.clear();
         let mut outcomes = std::mem::take(&mut scratch.outcomes);
         outcomes.clear();
@@ -186,9 +186,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
         }
         let result = self
-            .run_foreground_blur_batches((root, work), &mut scratch, &mut outcomes)
+            .run_foreground_blur_batches((root, work), scratch, &mut outcomes)
             .and_then(|()| {
-                self.run_foreground_shader_batches((root, work), &mut scratch, &mut outcomes)
+                self.run_foreground_shader_batches((root, work), scratch, &mut outcomes)
             });
         resolved.clear();
         if result.is_ok() {
@@ -201,7 +201,6 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         outcomes.clear();
         scratch.outcomes = outcomes;
         scratch.clear();
-        self.renderer.pass_scratch.blur_batch = scratch;
         result
     }
 

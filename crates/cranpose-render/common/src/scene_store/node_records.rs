@@ -11,16 +11,28 @@ use cranpose_core::{
 
 use super::RecordKind;
 
+#[derive(Clone, Copy)]
+enum NodeSlot {
+    Live {
+        record: RecordId,
+        queued_release: bool,
+    },
+    Released,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct NodeRecords {
-    records: HashMap<NodeId, RecordId>,
+    records: HashMap<NodeId, NodeSlot>,
     track_released: bool,
     released: Vec<NodeId>,
 }
 
 impl NodeRecords {
     pub(super) fn get(&self, node: NodeId) -> Option<RecordId> {
-        self.records.get(&node).copied()
+        match self.records.get(&node) {
+            Some(NodeSlot::Live { record, .. }) => Some(*record),
+            Some(NodeSlot::Released) | None => None,
+        }
     }
 
     pub(super) fn enable_release_tracking(&mut self) {
@@ -30,33 +42,76 @@ impl NodeRecords {
     // Notes that `record`, of kind `kind`, draws for `node`.
     pub(super) fn claim(&mut self, record: RecordId, kind: RecordKind, node: Option<NodeId>) {
         if let Some(node) = own_node(kind, node) {
-            self.records.insert(node, record);
+            self.records
+                .entry(node)
+                .and_modify(|slot| {
+                    let queued_release = !matches!(
+                        *slot,
+                        NodeSlot::Live {
+                            queued_release: false,
+                            ..
+                        }
+                    );
+                    *slot = NodeSlot::Live {
+                        record,
+                        queued_release,
+                    };
+                })
+                .or_insert(NodeSlot::Live {
+                    record,
+                    queued_release: false,
+                });
         }
     }
 
     // Notes that `record`, of kind `kind`, no longer draws for `node`. A
     // record the node took since stays its record.
     pub(super) fn release(&mut self, record: RecordId, kind: RecordKind, node: Option<NodeId>) {
-        if let Some(node) = own_node(kind, node)
-            && self.records.get(&node) == Some(&record)
-        {
-            self.records.remove(&node);
-            if self.track_released {
+        let Some(node) = own_node(kind, node) else {
+            return;
+        };
+        let Some(slot) = self.records.get_mut(&node) else {
+            return;
+        };
+        let NodeSlot::Live {
+            record: current,
+            queued_release,
+        } = *slot
+        else {
+            return;
+        };
+        if current != record {
+            return;
+        }
+        if self.track_released {
+            *slot = NodeSlot::Released;
+            if !queued_release {
                 self.released.push(node);
             }
+        } else {
+            self.records.remove(&node);
         }
     }
 
     pub(super) fn clear(&mut self) {
-        if self.track_released {
-            self.released.extend(self.records.keys().copied());
+        if !self.track_released {
+            self.records.clear();
+            return;
         }
-        self.records.clear();
+        for (&node, slot) in &mut self.records {
+            if let NodeSlot::Live { queued_release, .. } = *slot {
+                *slot = NodeSlot::Released;
+                if !queued_release {
+                    self.released.push(node);
+                }
+            }
+        }
     }
 
     // Appends sorted, deduplicated layer nodes that left the store and are no
     // longer live according to `is_live`. Still-live detached nodes remain
-    // queued until they either re-enter the store or unmount.
+    // queued once via `NodeSlot` until they either re-enter the store or
+    // unmount, avoiding re-sorting `released` every frame.
     pub(super) fn take_unmounted(
         &mut self,
         mut is_live: impl FnMut(NodeId) -> bool,
@@ -65,21 +120,29 @@ impl NodeRecords {
         if self.released.is_empty() {
             return;
         }
-        if self.released.len() > 1 {
-            self.released.sort_unstable();
-            self.released.dedup();
-        }
-        let records = &self.records;
-        self.released.retain(|&node| {
-            if !is_live(node) {
-                out.push(node);
-                return false;
+        let had_existing = !out.is_empty();
+        let records = &mut self.records;
+        self.released.retain(|&node| match records.get_mut(&node) {
+            Some(NodeSlot::Released) => {
+                if !is_live(node) {
+                    records.remove(&node);
+                    out.push(node);
+                    false
+                } else {
+                    true
+                }
             }
-            !records.contains_key(&node)
+            Some(NodeSlot::Live { queued_release, .. }) => {
+                *queued_release = false;
+                false
+            }
+            None => false,
         });
         if out.len() > 1 {
             out.sort_unstable();
-            out.dedup();
+            if had_existing {
+                out.dedup();
+            }
         }
     }
 
@@ -94,7 +157,7 @@ impl NodeRecords {
 
     pub(super) fn heap_bytes(&self) -> usize {
         // A table keeps one control byte beside each slot.
-        self.records.capacity() * (size_of::<(NodeId, RecordId)>() + 1)
+        self.records.capacity() * (size_of::<(NodeId, NodeSlot)>() + 1)
     }
 }
 

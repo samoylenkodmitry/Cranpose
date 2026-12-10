@@ -805,7 +805,7 @@ pub(crate) struct RunStore {
     layout: wgpu::BindGroupLayout,
     stored: HashMap<DrawCommandId, StoredRun>,
     empty_tables: EmptyRunTables,
-    arena: ArenaTables,
+    pub(crate) arena: ArenaTables,
     staging: ArenaStaging,
     scratch_stops: Vec<GradientStopRecord>,
     strip_indices: [StripIndexBuffer; ARC_BUCKETS],

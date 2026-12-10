@@ -15,7 +15,7 @@ use crate::idle_pool::RecentPeak;
 // each placement into a generation it keeps mapped until the frame is
 // staged; its generations then cycle through a `MappedPool` while the GPU
 // reads them.
-pub(super) struct ArenaTables {
+pub(crate) struct ArenaTables {
     mode: RunBufferMode,
     upload: UploadMode,
     alignment: u64,
@@ -284,10 +284,12 @@ impl ArenaTables {
             }
         }
         if std::mem::take(&mut self.sealed) {
-            for generation in self.generations.drain(..) {
-                self.pool
-                    .recycle_bounded(generation, MAX_POOLED_GENERATIONS, &mut self.requests);
-            }
+            self.pool.recycle_frame(
+                self.generations.drain(..),
+                |_| true,
+                MAX_POOLED_GENERATIONS,
+                &mut self.requests,
+            );
             return;
         }
         let last_oversized = self
@@ -300,6 +302,9 @@ impl ArenaTables {
         for generation in &mut self.generations {
             generation.clear();
         }
+    }
+    pub(crate) fn trim_idle(&mut self) {
+        self.pool.trim_idle(MAX_POOLED_GENERATIONS);
     }
 }
 

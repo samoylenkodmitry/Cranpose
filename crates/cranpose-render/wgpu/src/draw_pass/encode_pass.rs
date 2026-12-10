@@ -82,18 +82,24 @@ impl GpuRenderer {
     /// the target still holds its base.
     pub(crate) fn encode_pass<'s, C: FrameCommandRecorder>(
         &mut self,
-        recorder: &mut C,
+        (recorder, scratch): (&mut C, &mut PassScratch),
         target: PassTarget<'_>,
         (segments, layout): (impl Into<PassSegments<'s>>, SegmentLayout),
         load_op: wgpu::LoadOp<wgpu::Color>,
         label: &'static str,
     ) -> Result<bool, String> {
-        self.encode_pass_segments(recorder, target, (segments.into(), layout), load_op, label)
+        self.encode_pass_segments(
+            (recorder, scratch),
+            target,
+            (segments.into(), layout),
+            load_op,
+            label,
+        )
     }
 
     fn encode_pass_segments<C: FrameCommandRecorder>(
         &mut self,
-        recorder: &mut C,
+        (recorder, scratch): (&mut C, &mut PassScratch),
         target: PassTarget<'_>,
         (segments, layout): (PassSegments<'_>, SegmentLayout),
         load_op: wgpu::LoadOp<wgpu::Color>,
@@ -102,21 +108,21 @@ impl GpuRenderer {
         if self.retained_miss {
             return Ok(false);
         }
-        let mut scratch = self.take_pass_scratch();
+        scratch.clear();
         let (depth, depth_keys) = self.pass_depth(segments);
         let mut prep = PassPrep::new(
             recorder,
             (target, layout, load_op),
             (depth, depth_keys),
             turns_mixed(segments),
-            &mut scratch,
+            scratch,
         );
-        let prepared = prep.segments(self, segments, &mut scratch);
+        let prepared = prep.segments(self, segments, scratch);
         if scratch.retained_miss {
             self.abort_pass_retained_miss(prep, scratch);
             return Ok(false);
         }
-        prep.finish(self, &mut scratch);
+        prep.finish(self, scratch);
         let mut parts = self.draw_parts();
         parts.text.flush_glyph_uploads(&mut parts.upload);
         // Text whose pipeline is not built stands in before the builds this
@@ -129,12 +135,12 @@ impl GpuRenderer {
         );
         self.prefetch_overlay_pipelines(
             &prep.batches,
-            &scratch,
+            scratch,
             (depth, self.pipelines.frame_lane()),
             &mut |_| {},
         );
         if let Some(depth_keys) = prep.depth_keys.take() {
-            self.await_depth_pipelines(&prep.batches, &scratch, &depth_keys);
+            self.await_depth_pipelines(&prep.batches, scratch, &depth_keys);
         }
         self.pipelines.ensure_run_pipelines(&mut prep.pipelines);
         let mut batches = prep.batches;
@@ -143,7 +149,7 @@ impl GpuRenderer {
         scratch.pipelines = prep.pipelines;
         scratch.held = prep.held;
         let buffers = if prepared.is_ok() {
-            self.upload_pass_buffers(recorder, &scratch)
+            self.upload_pass_buffers(recorder, scratch)
         } else {
             PassBuffers::default()
         };
@@ -161,7 +167,7 @@ impl GpuRenderer {
                     self.effect_renderer.record_composite_pass();
                     self.frame_stats.add_draw_calls(composite_draws);
                 }
-                group_glyph_batches(&batches, &mut scratch);
+                group_glyph_batches(&batches, scratch);
                 let draw_result = {
                     let frame = PassFrame {
                         size: (target.width, target.height),
@@ -173,21 +179,20 @@ impl GpuRenderer {
                         &mut TrackedPass::new(&mut pass, frame.size, viewport_bounds),
                         frame,
                         (&batches, segments),
-                        PassCmds::from_scratch(&scratch),
+                        PassCmds::from_scratch(scratch),
                         &buffers,
                         &scratch.pending_retained,
                     )
                 };
                 recorder.record_pass();
                 if !scratch.pending_retained.is_empty() {
-                    self.finish_pending_retained(&mut scratch, draw_result.is_ok());
+                    self.finish_pending_retained(scratch, draw_result.is_ok());
                 }
                 draw_result.map(|()| true)
             }
         };
         batches.clear();
         scratch.batches = batches;
-        self.pass_scratch = scratch;
         result
     }
 
@@ -201,10 +206,6 @@ impl GpuRenderer {
         } else {
             (PassDepth::Off, takes_depth.then(PipelineDemand::default))
         }
-    }
-
-    fn take_pass_scratch(&mut self) -> PassScratch {
-        std::mem::take(&mut self.pass_scratch).cleared()
     }
 
     /// Starts on `lane` the builds of the image, glyph and shadow pipelines a
@@ -298,7 +299,7 @@ impl GpuRenderer {
     fn abort_pass_retained_miss<C: FrameCommandRecorder>(
         &mut self,
         mut prep: PassPrep<'_, '_, C>,
-        mut scratch: PassScratch,
+        scratch: &mut PassScratch,
     ) {
         if let Some(open) = prep.chunk {
             self.run_store.discard_open_arena(open);
@@ -310,7 +311,6 @@ impl GpuRenderer {
         scratch.held = prep.held;
         prep.batches.clear();
         scratch.batches = prep.batches;
-        self.pass_scratch = scratch;
     }
 
     fn retained_draw_stand_ins(&self) -> (u32, u32, u64) {

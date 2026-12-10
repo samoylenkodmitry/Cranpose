@@ -1,4 +1,8 @@
-use std::rc::Rc;
+use std::{
+    fmt,
+    hash::{Hash, Hasher},
+    rc::Rc,
+};
 
 use cranpose_animation::{
     AnimationSpec, AnimationType, Easing, Lerp, animate_float_as_state_with_initial, spring,
@@ -7,10 +11,14 @@ use cranpose_core::{
     MovableContent, MutableState, SideEffect, State, derivedStateOf, mutableStateOf, remember,
     rememberMovableContentOf, rememberMutableStateOf,
 };
+use cranpose_foundation::{
+    DelegatableNode, InvalidationKind, ModifierNode, ModifierNodeContext, ModifierNodeElement,
+    NodeCapabilities, NodeState, PointerInputNode, impl_pointer_input_node,
+};
 use cranpose_macros::composable;
 use cranpose_ui::{
     Key, KeyEvent, KeyEventType, Modifier, PointerButton, PointerButtons, PointerEvent,
-    PointerEventKind, PointerInputScope, Rect, Size,
+    PointerEventKind, Rect, Size,
     widgets::{Box, BoxSpec, Popup},
 };
 use cranpose_ui_graphics::{Brush, Color, Dp, GraphicsLayer, Point, Shadow};
@@ -154,26 +162,89 @@ fn starts_with_secondary_press(event: &PointerEvent) -> bool {
         && event.buttons == PointerButtons::NONE.with(PointerButton::Secondary)
 }
 
+#[derive(Clone, Copy)]
+struct SecondaryPressElement {
+    states: MenuStates,
+}
+
+impl fmt::Debug for SecondaryPressElement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecondaryPressElement")
+    }
+}
+
+impl PartialEq for SecondaryPressElement {
+    fn eq(&self, other: &Self) -> bool {
+        self.states.open == other.states.open && self.states.shown == other.states.shown
+    }
+}
+
+impl Hash for SecondaryPressElement {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        "secondaryPress".hash(state);
+    }
+}
+
+fn secondary_press_dispatch(states: MenuStates) -> Rc<dyn Fn(PointerEvent)> {
+    Rc::new(move |event: PointerEvent| {
+        if starts_with_secondary_press(&event) && !event.is_consumed() {
+            event.consume();
+            states.open(Opened::At(event.global_position));
+        }
+    })
+}
+
+struct SecondaryPressNode {
+    dispatch: Rc<dyn Fn(PointerEvent)>,
+    node_state: NodeState,
+}
+
+impl ModifierNodeElement for SecondaryPressElement {
+    type Node = SecondaryPressNode;
+
+    fn create(&self) -> Self::Node {
+        SecondaryPressNode {
+            dispatch: secondary_press_dispatch(self.states),
+            node_state: NodeState::new(),
+        }
+    }
+
+    fn update(&self, node: &mut Self::Node) {
+        node.dispatch = secondary_press_dispatch(self.states);
+    }
+
+    fn capabilities(&self) -> NodeCapabilities {
+        NodeCapabilities::POINTER_INPUT
+    }
+}
+
+impl ModifierNode for SecondaryPressNode {
+    fn on_attach(&mut self, context: &mut dyn ModifierNodeContext) {
+        context.invalidate(InvalidationKind::PointerInput);
+    }
+
+    impl_pointer_input_node!();
+}
+
+impl DelegatableNode for SecondaryPressNode {
+    fn node_state(&self) -> &NodeState {
+        &self.node_state
+    }
+}
+
+impl PointerInputNode for SecondaryPressNode {
+    fn pointer_input_handler(&self) -> Option<Rc<dyn Fn(PointerEvent)>> {
+        Some(Rc::clone(&self.dispatch))
+    }
+}
+
 // Opens the menu at the pointer on a secondary click, and below the content
 // on the menu key or Shift+F10 while focus is inside it, as desktop systems
 // and browsers do, on every platform with a mouse or a keyboard. An inner
 // region's menu takes the click first.
 fn secondary_click_and_menu_key(states: MenuStates, source: MutableState<Rect>) -> Modifier {
-    Modifier::empty()
-        .pointer_input((), move |scope: PointerInputScope| async move {
-            scope
-                .await_pointer_event_scope(|events| async move {
-                    loop {
-                        let event = events.await_pointer_event().await;
-                        if starts_with_secondary_press(&event) && !event.is_consumed() {
-                            event.consume();
-                            states.open(Opened::At(event.global_position));
-                        }
-                    }
-                })
-                .await;
-        })
-        .on_key_event(move |event: &KeyEvent| {
+    Modifier::with_element(SecondaryPressElement { states }).on_key_event(
+        move |event: &KeyEvent| {
             let menu_key = match event.key() {
                 Key::Menu => true,
                 Key::F10 => event.is_shift_pressed(),
@@ -184,7 +255,8 @@ fn secondary_click_and_menu_key(states: MenuStates, source: MutableState<Rect>) 
             }
             states.open(Opened::Below(source.get_non_reactive()));
             true
-        })
+        },
+    )
 }
 
 #[composable(no_skip)]
@@ -203,13 +275,15 @@ fn ContextMenuBody(
     // Read only when the menu opens, so a scroll does not compose the region.
     let source = rememberMutableStateOf(|| Rect::EMPTY);
     let preview_size = rememberMutableStateOf(|| Size::ZERO);
+    let desktop_triggers =
+        remember(|| secondary_click_and_menu_key(states, source)).with(Clone::clone);
     let shown = states.shown.get();
     let wrapper = modifier
         .report_window_rect_state(source)
         .on_long_press(reader_label, move || {
             states.open(Opened::Lifted(source.get_non_reactive()));
         })
-        .then(secondary_click_and_menu_key(states, source));
+        .then(desktop_triggers);
     // While a lifted menu shows, the place the content leaves keeps its
     // size, and content that a preview stands in for hides.
     let (wrapper, in_place) = match (&lift, shown) {
