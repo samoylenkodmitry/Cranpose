@@ -11,6 +11,7 @@ pub mod pass_aged;
 pub mod perfect_map;
 pub mod rare;
 pub mod recent_hashes;
+pub mod recent_slots;
 
 mod word_hash;
 

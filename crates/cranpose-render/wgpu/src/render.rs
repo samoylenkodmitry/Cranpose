@@ -2134,8 +2134,8 @@ mod shadow_cache;
 pub(crate) use shadow_cache::{ShadowSurfaces, shadow_composite_mask, shadow_draw_bounds};
 mod shape_pipeline;
 use glyph_atlas::{
-    GlyphAtlasEntry, GlyphAtlasSlotKey, GlyphSamplers, RunAtlasEntries, TEXT_GLYPH_ATLAS_MIN_SIZE,
-    TextGlyphAtlas, create_glyph_atlas_pipeline, glyph_atlas_uv_rect,
+    GlyphAtlasEntry, GlyphSamplers, TEXT_GLYPH_ATLAS_MIN_SIZE, TextGlyphAtlas,
+    create_glyph_atlas_pipeline, glyph_atlas_uv_rect,
 };
 use glyph_draws::{
     GLYPH_QUAD_CORNERS, GlyphExtent, TurnedGlyph, for_each_visible_glyph, glyph_cut_edges,

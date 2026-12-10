@@ -144,6 +144,21 @@ fn a_stable_string_rasterizes_once_and_is_served_from_the_glyph_cache_after_that
 }
 
 #[test]
+fn a_glyph_placed_after_a_full_cache_pushed_its_mask_out_finds_its_mask_again() {
+    // Two masks fit: placing "C" pushes the mask of "A" out, and the atlas
+    // uploads the mask of the last "A" from the cache.
+    let style = DrawTextStyle::new(18.0);
+    let (rect, measured) = measured_block((10.0, 10.0), "ABCA", &style);
+    let mut cache = GlyphMaskCache::with_capacity_at_least_one(2);
+    let run = collect(rect, "ABCA", &measured, &style, &mut cache);
+    let last = run.last().expect("the text places glyphs");
+    assert!(
+        cache.cached(&last.key).is_some(),
+        "the cache must hold the mask of the glyph it just placed"
+    );
+}
+
+#[test]
 fn only_the_new_characters_of_a_changing_counter_rasterize() {
     let style = DrawTextStyle::new(18.0);
     let mut cache = GlyphMaskCache::with_capacity_at_least_one(GLYPH_CACHE_CAPACITY);
