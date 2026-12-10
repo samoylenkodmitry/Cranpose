@@ -215,8 +215,10 @@ fn independent_watchers_sharing_path_preserve_each_others_records() {
         }
     }
 
-    let path =
-        std::env::temp_dir().join(format!("cranpose-persist-merge-{}.bin", std::process::id()));
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../target/test-output/pipeline-persist");
+    std::fs::create_dir_all(&dir).expect("create test output dir");
+    let path = dir.join(format!("cranpose-persist-merge-{}.bin", std::process::id()));
     let _cleanup = TempFile(path.clone());
     if path.exists() {
         std::fs::remove_file(&path).expect("clear stale temp cache file");
