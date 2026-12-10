@@ -19,7 +19,10 @@ const MOST_UPLOAD_BUFFERS: u32 = 3 * 8;
 
 // Overlapping full-frame glasses: every one blurs the backdrop of the ones
 // beneath, so the GPU works far longer on a frame than the CPU encodes it.
-fn heavy_page() -> cranpose_render_common::graph::LayerNode {
+// The squares on the glasses move each `frame`, so every frame uploads its
+// draws and blurs the backdrops again.
+fn heavy_page(frame: usize) -> cranpose_render_common::graph::LayerNode {
+    let shift = (frame % 32) as f32;
     let side = SIZE as f32;
     let mut children = support::striped_page(SIZE, SIZE);
     for index in 0..GLASSES {
@@ -39,8 +42,8 @@ fn heavy_page() -> cranpose_render_common::graph::LayerNode {
             },
             vec![support::solid_rect(
                 Rect {
-                    x: 16.0,
-                    y: 16.0,
+                    x: 16.0 + shift,
+                    y: 16.0 + shift,
                     width: 64.0,
                     height: 64.0,
                 },
@@ -60,7 +63,6 @@ fn frames_drawn_faster_than_the_gpu_keep_their_upload_buffers_bounded() {
         eprintln!("skipping (headless WGPU init failed)");
         return;
     };
-    renderer.scene_mut().describe(&heavy_page());
     let device = renderer.try_device().expect("device").clone();
     let (texture, view) = support::render_target(
         &device,
@@ -70,7 +72,8 @@ fn frames_drawn_faster_than_the_gpu_keep_their_upload_buffers_bounded() {
         wgpu::TextureUsages::RENDER_ATTACHMENT,
     );
     let (mut deferred, mut most) = (0, 0);
-    for _ in 0..FRAMES {
+    for frame in 0..FRAMES {
+        renderer.scene_mut().describe(&heavy_page(frame));
         let (outcome, stats) = renderer
             .draw_unpaced(&texture, &view)
             .expect("frame renders or defers");
