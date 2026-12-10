@@ -765,3 +765,114 @@ fn foreground_blur_atlas_overflow_and_shrink_preserve_pixels() {
         1,
     );
 }
+
+fn mixed_blur_and_shader_graph(
+    blur_count: u32,
+    shader_range: std::ops::Range<u32>,
+    strategy: CompositingStrategy,
+) -> LayerNode {
+    let spec = BlurSpec {
+        radius: 4.0,
+        edge: TileMode::Clamp,
+    };
+    let shader_count = shader_range.len();
+    let mut children = Vec::with_capacity(blur_count as usize + shader_count + 1);
+    children.push(support::solid_rect(
+        rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
+        Color(0.05, 0.05, 0.08, 1.0),
+    ));
+    for i in 0..blur_count {
+        children.push(blur_card(i, spec));
+    }
+    for (slot, shader_index) in shader_range.enumerate() {
+        let mut node = shared_test_support::layer_node(
+            rect(0.0, 0.0, 26.0, 28.0),
+            ProjectiveTransform::translation(10.0 + slot as f32 * 32.0, 100.0),
+            GraphicsLayer {
+                render_effect: Some(RenderEffect::runtime_shader(key_shader(shader_index))),
+                compositing_strategy: strategy,
+                ..GraphicsLayer::default()
+            },
+            Vec::new(),
+        );
+        node.isolation.explicit_offscreen = strategy == CompositingStrategy::Offscreen;
+        node.cache_policy = if node.isolation.explicit_offscreen {
+            CachePolicy::Offscreen
+        } else {
+            CachePolicy::Auto
+        };
+        children.push(RenderNode::Layer(Box::new(node)));
+    }
+    support::page_graph(WIDTH, HEIGHT, children)
+}
+
+#[test]
+fn offscreen_shader_layers_share_surface_atlas_pass_with_sibling_surfaces() {
+    const BLURS: u32 = 4;
+    let _lock = support::gpu_test_lock();
+    let warm_blur_card = support::page_graph(
+        WIDTH,
+        HEIGHT,
+        vec![blur_card(
+            99,
+            BlurSpec {
+                radius: 4.0,
+                edge: TileMode::Clamp,
+            },
+        )],
+    );
+    let empty = mixed_blur_and_shader_graph(0, 0..0, CompositingStrategy::Auto);
+    let mut blur_only_renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+    support::capture_graph_settled(&mut blur_only_renderer, &warm_blur_card, WIDTH, HEIGHT);
+    support::capture_graph(&mut blur_only_renderer, &empty, WIDTH, HEIGHT);
+    let blur_only = mixed_blur_and_shader_graph(BLURS, 0..0, CompositingStrategy::Offscreen);
+    support::capture_graph(&mut blur_only_renderer, &blur_only, WIDTH, HEIGHT);
+    let blur_only_passes = blur_only_renderer
+        .last_frame_stats()
+        .expect("blur-only stats")
+        .pass_count;
+    drop(blur_only_renderer);
+
+    // Separate offscreen shaders open the adaptive per-frame pixel budget so
+    // the measured frame admits all `shader_count` target fills at once.
+    let warm_budget = mixed_blur_and_shader_graph(0, 10..18, CompositingStrategy::Offscreen);
+    for shader_count in [1_u32, 4] {
+        let warm_shaders =
+            mixed_blur_and_shader_graph(0, 0..shader_count, CompositingStrategy::Auto);
+        let reference_graph =
+            mixed_blur_and_shader_graph(BLURS, 0..shader_count, CompositingStrategy::Auto);
+        let mut ref_renderer = support::LockedRenderer::beside_locked().expect("reference GPU");
+        let reference =
+            support::capture_graph_settled(&mut ref_renderer, &reference_graph, WIDTH, HEIGHT);
+        drop(ref_renderer);
+
+        let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+        support::capture_graph_settled(&mut renderer, &warm_blur_card, WIDTH, HEIGHT);
+        support::capture_graph_settled(&mut renderer, &warm_budget, WIDTH, HEIGHT);
+        support::capture_graph_settled(&mut renderer, &warm_shaders, WIDTH, HEIGHT);
+
+        let mixed =
+            mixed_blur_and_shader_graph(BLURS, 0..shader_count, CompositingStrategy::Offscreen);
+        let frame = support::capture_graph(&mut renderer, &mixed, WIDTH, HEIGHT);
+        let stats = renderer.last_frame_stats().expect("mixed stats");
+        assert!(
+            stats.pass_count <= blur_only_passes,
+            "shader_count={shader_count} should share the sibling surface atlas pass (got {}, blur_only={blur_only_passes})",
+            stats.pass_count
+        );
+
+        support::capture_graph(&mut renderer, &mixed, WIDTH, HEIGHT);
+        let cached = renderer.last_frame_stats().expect("cached stats");
+        drop(renderer);
+        assert!(
+            cached.layer_cache_hits >= shader_count,
+            "shader_count={shader_count} folded fills should populate the layer cache: {cached:?}"
+        );
+        support::assert_same_bytes(
+            "folded offscreen shader fills match direct render",
+            WIDTH,
+            &frame.pixels,
+            &reference.pixels,
+        );
+    }
+}

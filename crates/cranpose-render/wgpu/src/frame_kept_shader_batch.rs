@@ -5,11 +5,11 @@
 use std::{rc::Rc, sync::Arc};
 
 use cranpose_render_common::{graph::CachePolicy, raster_cache::LayerRasterCacheKey};
-use cranpose_ui_graphics::{RenderEffect, RuntimeShader};
+use cranpose_ui_graphics::{MAX_SUBSTRATES, RenderEffect, RuntimeShader};
 
 use super::{
     AtlasPlacement, CompositeSlot, CompositeSource, DeviceRect, FrameExecutor, Resolved,
-    ResolvedComposite, TRANSPARENT_SOURCE,
+    ResolvedComposite, ResolvedCompositeKind, TRANSPARENT_SOURCE,
     effect_batch::{EffectAtlasStorage, ShaderAtlasSlot, shader_atlas_batch_item},
     foreground_batch::{FgNode, FgNodeKind},
     pack_sizes_into,
@@ -19,6 +19,7 @@ use super::{
 use crate::{
     collect::ChildLayer,
     draw_pass::SourceContent,
+    fill_budget::Deferral,
     frame_graph::{FrameCommandRecorder, TextureRegionCopy, UploadMode, copy_compatible},
     kept_pixels::disk_key,
     layer_cache::Retained,
@@ -26,16 +27,16 @@ use crate::{
     pending_pipelines::RetainedPixels,
 };
 
-struct KeptShaderFill<'a> {
+pub(super) struct KeptShaderFill<'a> {
     key: LayerRasterCacheKey,
-    shader: &'a Arc<RuntimeShader>,
-    size: (u32, u32),
+    pub(super) shader: &'a Arc<RuntimeShader>,
+    pub(super) size: (u32, u32),
     layer_pixel_rect: [f32; 4],
     pixels: u64,
 }
 
 #[derive(Clone)]
-struct FilledShader {
+pub(super) struct FilledShader {
     texture: Rc<OffscreenTarget>,
     region: Option<DeviceRect>,
     pixels: RetainedPixels,
@@ -49,9 +50,10 @@ struct ShaderOnlyCandidate {
 }
 
 #[derive(Default)]
-struct FillPlan<'a> {
-    fills: Vec<KeptShaderFill<'a>>,
+pub(super) struct FillPlan<'a> {
+    pub(super) fills: Vec<KeptShaderFill<'a>>,
     candidates: Vec<ShaderOnlyCandidate>,
+    deferred: Vec<usize>,
     planned_pixels: u64,
 }
 
@@ -60,17 +62,18 @@ struct FillPlan<'a> {
     reason = "kept shader atlas batching in its file"
 )]
 impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
-    // Resolves every shader-only node at one dependency level, batching ready
-    // fresh `Offscreen` fills into shared atlas passes.
-    pub(super) fn resolve_shader_only_level(
+    // Classifies shader-only nodes at one dependency level, recording cached
+    // hits and waiting placeholders immediately while collecting ready fresh
+    // `Offscreen` fills so the level's surface atlas can share its pass with
+    // them when room allows.
+    pub(super) fn plan_shader_only_level<'a>(
         &mut self,
-        (root, nodes): (crate::scenes::SceneView<'_>, &[FgNode]),
+        (root, nodes): (crate::scenes::SceneView<'a>, &[FgNode]),
         level_ids: &[usize],
         resolved: &mut [Option<Resolved>],
         node_composites: &mut [Option<ResolvedComposite>],
         node_pixels: &mut [RetainedPixels],
-        blur_batch: &mut super::surface_sources::BlurBatchScratch,
-    ) -> Result<(), String> {
+    ) -> FillPlan<'a> {
         let mut plan = FillPlan::default();
         for &id in level_ids {
             self.classify_shader_only_node(
@@ -82,14 +85,68 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 &mut plan,
             );
         }
+        plan
+    }
 
-        if plan.fills.len() < 2 {
-            self.finish_unbatched_nested_shaders(root, nodes, &plan.candidates, node_composites);
-            return Ok(());
+    // Completes a planned shader-only level using fills already drawn inside
+    // the level's shared surface atlas when provided, otherwise encoding its
+    // own atlas pass (or single-fill output) before recording deferred nodes.
+    pub(super) fn finish_shader_only_level(
+        &mut self,
+        (root, nodes): (crate::scenes::SceneView<'_>, &[FgNode]),
+        plan: FillPlan<'_>,
+        shared_fills: Option<&[Option<FilledShader>]>,
+        (resolved, node_composites, node_pixels): (
+            &mut [Option<Resolved>],
+            &mut [Option<ResolvedComposite>],
+            &mut [RetainedPixels],
+        ),
+        blur_batch: &mut super::surface_sources::BlurBatchScratch,
+    ) -> Result<(), String> {
+        let encoded;
+        let filled = match shared_fills {
+            Some(filled) => Some(filled),
+            None if plan.fills.len() >= 2 => {
+                encoded = self.encode_kept_shader_atlas(&plan.fills, blur_batch)?;
+                Some(encoded.as_slice())
+            }
+            None => None,
+        };
+        match filled {
+            Some(filled) => {
+                self.record_filled_shaders(
+                    (root, nodes),
+                    &plan.candidates,
+                    filled,
+                    (resolved, node_composites, node_pixels),
+                );
+            }
+            None => {
+                self.finish_unbatched_shaders(
+                    root,
+                    nodes,
+                    &plan.candidates,
+                    resolved,
+                    node_composites,
+                );
+            }
         }
+        self.finish_deferred_shaders(root, nodes, &plan.deferred, resolved, node_composites);
+        Ok(())
+    }
 
-        let filled = self.encode_kept_shader_atlas(&plan.fills, blur_batch)?;
-        for candidate in plan.candidates {
+    fn record_filled_shaders(
+        &mut self,
+        (root, nodes): (crate::scenes::SceneView<'_>, &[FgNode]),
+        candidates: &[ShaderOnlyCandidate],
+        filled: &[Option<FilledShader>],
+        (resolved, node_composites, node_pixels): (
+            &mut [Option<Resolved>],
+            &mut [Option<ResolvedComposite>],
+            &mut [RetainedPixels],
+        ),
+    ) {
+        for candidate in candidates {
             let node = &nodes[candidate.node_id];
             let FgNodeKind::ShaderOnly(place) = &node.kind else {
                 continue;
@@ -120,7 +177,6 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 &mut node_composites[candidate.node_id],
             );
         }
-        Ok(())
     }
 
     fn classify_shader_only_node<'a>(
@@ -180,31 +236,21 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         }
         let pixels = u64::from(width) * u64::from(height);
         if !self.shader_draws_or_paces(effect, shader, place.layer_pixel_rect, place.size, pixels) {
-            if node.parent.is_some() {
-                *nested_slot = self.shader_placeholder(child, shader, place);
-            }
+            // Lock in the waiting placeholder for top-level nodes too so a
+            // pipeline finishing mid-frame waits for the next batched pass.
+            let placeholder = self.shader_placeholder(child, shader, place);
+            record_shader_only_outcome(node, placeholder, resolved, nested_slot);
             return;
         }
-        self.plan_fresh_kept_shader(
-            id,
-            (node, child),
-            (effect, shader, place, key),
-            nested_slot,
-            plan,
-        );
+        self.plan_fresh_kept_shader(id, shader, place, key, plan);
     }
 
     fn plan_fresh_kept_shader<'a>(
         &mut self,
         id: usize,
-        (node, child): (&FgNode, &ChildLayer),
-        (effect, shader, place, key): (
-            &RenderEffect,
-            &'a Arc<RuntimeShader>,
-            &ShaderPlace,
-            LayerRasterCacheKey,
-        ),
-        nested_slot: &mut Option<ResolvedComposite>,
+        shader: &'a Arc<RuntimeShader>,
+        place: &ShaderPlace,
+        key: LayerRasterCacheKey,
         plan: &mut FillPlan<'a>,
     ) {
         if let Some(fill_idx) = plan.fills.iter().position(|fill| fill.key == key) {
@@ -224,11 +270,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .fills
             .can_admit(unique_count, plan.planned_pixels, pixels)
         {
-            if node.parent.is_some()
-                && let Some(composite) = self.kept_shader_output(child, effect, shader, place)
-            {
-                *nested_slot = composite;
-            }
+            plan.deferred.push(id);
             return;
         }
         let fill_idx = plan.fills.len();
@@ -248,24 +290,60 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         });
     }
 
-    fn finish_unbatched_nested_shaders(
+    fn finish_unbatched_shaders(
         &mut self,
         root: crate::scenes::SceneView<'_>,
         nodes: &[FgNode],
         candidates: &[ShaderOnlyCandidate],
+        resolved: &mut [Option<Resolved>],
         node_composites: &mut [Option<ResolvedComposite>],
     ) {
         for candidate in candidates {
             let node = &nodes[candidate.node_id];
             let (_, child) = root.child_of(node.layer, node.child_index);
-            if node.parent.is_some()
-                && let FgNodeKind::ShaderOnly(place) = &node.kind
+            if let FgNodeKind::ShaderOnly(place) = &node.kind
                 && let Some(effect) = child.effect.as_ref()
                 && let RenderEffect::Shader { shader } = effect
                 && let Some(composite) = self.kept_shader_output(child, effect, shader, place)
             {
-                node_composites[candidate.node_id] = composite;
+                record_shader_only_outcome(
+                    node,
+                    composite,
+                    resolved,
+                    &mut node_composites[candidate.node_id],
+                );
             }
+        }
+    }
+
+    fn finish_deferred_shaders(
+        &mut self,
+        root: crate::scenes::SceneView<'_>,
+        nodes: &[FgNode],
+        deferred: &[usize],
+        resolved: &mut [Option<Resolved>],
+        node_composites: &mut [Option<ResolvedComposite>],
+    ) {
+        for &id in deferred {
+            let node = &nodes[id];
+            let FgNodeKind::ShaderOnly(place) = &node.kind else {
+                continue;
+            };
+            let (_, child) = root.child_of(node.layer, node.child_index);
+            let Some(RenderEffect::Shader { shader }) = child.effect.as_ref() else {
+                continue;
+            };
+            let pixels = u64::from(place.size.0) * u64::from(place.size.1);
+            let deferral = self
+                .renderer
+                .layer_cache
+                .fills
+                .deferral(pixels)
+                .unwrap_or(Deferral::NextFrame);
+            let stats = &self.renderer.frame_stats;
+            self.renderer.pipelines.note_deferred_fill(stats, deferral);
+            let placeholder = self.shader_placeholder(child, shader, place);
+            record_shader_only_outcome(node, placeholder, resolved, &mut node_composites[id]);
         }
     }
 
@@ -394,7 +472,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         Ok(results)
     }
 
-    fn retain_kept_shader_slot(
+    pub(super) fn retain_kept_shader_slot(
         &mut self,
         atlas: &Rc<OffscreenTarget>,
         slot: AtlasPlacement,
@@ -457,6 +535,34 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             region: kept_region,
             pixels: held.clone(),
         }
+    }
+}
+
+pub(super) fn kept_shader_composite(
+    source: Rc<OffscreenTarget>,
+    fill: &KeptShaderFill<'_>,
+    slot: AtlasPlacement,
+) -> ResolvedComposite {
+    ResolvedComposite {
+        z_index: 0,
+        source,
+        content: SourceContent::retained(&TRANSPARENT_SOURCE),
+        dest: (
+            slot.x as f32,
+            slot.y as f32,
+            fill.size.0 as f32,
+            fill.size.1 as f32,
+        ),
+        scissor: None,
+        kind: ResolvedCompositeKind::Shader {
+            shader: Arc::clone(fill.shader),
+            layer_pixel_rect: fill.layer_pixel_rect,
+            source_region: None,
+            source_logical_size: None,
+            substrate_regions: [None; MAX_SUBSTRATES],
+            rounded_mask: None,
+            alpha: 1.0,
+        },
     }
 }
 

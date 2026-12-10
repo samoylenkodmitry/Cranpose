@@ -12,6 +12,7 @@ use super::{
     effect_batch::{EffectOutcome, EffectWork},
     ensure_sorted_by_key,
     flat_children::{SurfaceBatchMember, can_read_atlas_surface},
+    kept_shader_batch::{FilledShader, KeptShaderFill},
     shader_layers::{ShaderPlace, shader_only_place},
 };
 use crate::{
@@ -618,21 +619,30 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 if level_ids.is_empty() {
                     continue;
                 }
-                self.resolve_shader_only_level(
+                let shader_plan = self.plan_shader_only_level(
                     (root, nodes),
                     &level_ids,
                     resolved,
                     &mut node_composites,
                     &mut node_pixels,
-                    blur_batch,
-                )?;
+                );
+                let mut filled_shaders = Vec::new();
                 surfaces.clear();
                 self.resolve_surface_level(
                     (root, nodes),
                     &level_ids,
-                    &mut node_composites,
-                    &node_pixels,
+                    (&shader_plan.fills, &mut filled_shaders),
+                    (&mut node_composites, &node_pixels),
                     &mut surfaces,
+                    blur_batch,
+                )?;
+                let shared_fills =
+                    (!filled_shaders.is_empty()).then_some(filled_shaders.as_slice());
+                self.finish_shader_only_level(
+                    (root, nodes),
+                    shader_plan,
+                    shared_fills,
+                    (resolved, &mut node_composites, &mut node_pixels),
                     blur_batch,
                 )?;
                 self.resolve_effect_level(
@@ -661,8 +671,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         &mut self,
         (root, nodes): (SceneView<'_>, &mut [FgNode]),
         level_ids: &[usize],
-        node_composites: &mut [Option<ResolvedComposite>],
-        node_pixels: &[RetainedPixels],
+        shader_fills: (&[KeptShaderFill<'_>], &mut Vec<Option<FilledShader>>),
+        (node_composites, node_pixels): (&mut [Option<ResolvedComposite>], &[RetainedPixels]),
         results: &mut Vec<(usize, SurfaceRender)>,
         blur_batch: &mut super::surface_sources::BlurBatchScratch,
     ) -> Result<(), String> {
@@ -716,7 +726,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let result = if batch.is_empty() {
             Ok(())
         } else {
-            self.render_surface_batch(root, &mut batch, &member_composites, results, blur_batch)
+            self.render_surface_batch(
+                root,
+                (&mut batch, &member_composites),
+                shader_fills,
+                results,
+                blur_batch,
+            )
         };
         batch.clear();
         member_composites.clear();
