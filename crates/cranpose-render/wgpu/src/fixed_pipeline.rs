@@ -101,14 +101,9 @@ impl FixedPipeline {
         self.resource.get().filter(|pipeline| pipeline.is_ready())
     }
 
-    // Returns the ready pipeline, marking an async background build as awaited
-    // so landing fires a redraw while a caller waits on it.
-    pub(crate) fn built_or_await(&self) -> Option<&wgpu::RenderPipeline> {
-        self.resource
-            .get()
-            .filter(|pipeline| pipeline.await_ready())
-    }
-
+    // Starts an async stand-in pipeline without marking it left out: speculative
+    // warm-ups must not schedule a redraw on a complete frame, and a missed draw
+    // already awaits its own target pipeline in that frame's batch.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn queue_or_start_background(
         &self,
@@ -118,7 +113,7 @@ impl FixedPipeline {
     ) {
         if self.resource.get().is_none() {
             if compiler.queue_state(self.queued_epoch.get()) == QueueState::BuildInline {
-                let _: bool = self.resource.get_or_init(backend, create).await_ready();
+                let _ = self.resource.get_or_init(backend, create);
             } else {
                 self.queue(compiler, lane, backend, create);
             }
