@@ -142,6 +142,15 @@ where
         }
     }
 
+    /// Drops recyclable node pools plus retired text caches and scratch room at
+    /// once when a host reports memory pressure.
+    #[cold]
+    #[inline(never)]
+    pub fn trim_for_memory_pressure(&mut self) {
+        self.rest.due_nanos.set(None);
+        self.trim();
+    }
+
     // Out of line: few updates end a rest.
     #[cold]
     #[inline(never)]

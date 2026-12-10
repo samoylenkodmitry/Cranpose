@@ -139,6 +139,7 @@ struct Host<W> {
     view: GuestView,
     touches: TouchRouter<u64>,
     density: f32,
+    memory_pressure: crate::platform_env::PressureSignal,
 }
 
 // The keyboard's part of the main thread's state.
@@ -260,6 +261,7 @@ impl<W: KeyboardWindow> KeyboardState<W> {
                     view,
                     touches: TouchRouter::default(),
                     density,
+                    memory_pressure: crate::platform_env::PressureSignal::new(W::request_frame),
                 });
             }
         }
@@ -279,7 +281,9 @@ impl<W: KeyboardWindow> KeyboardState<W> {
     #[cfg(target_os = "ios")]
     pub(crate) fn did_receive_memory_warning(&self) {
         if let Some(host) = self.host.borrow_mut().as_mut() {
-            host.view.shell().renderer().release_idle_memory(true);
+            host.memory_pressure.clear();
+            crate::platform_env::apply_memory_pressure(host.view.shell());
+            W::request_frame();
         }
     }
 
@@ -324,6 +328,9 @@ impl<W: KeyboardWindow> KeyboardState<W> {
         let Some(host) = slot.as_mut() else {
             return FrameRequest::Idle;
         };
+        if host.memory_pressure.take() {
+            crate::platform_env::apply_memory_pressure(host.view.shell());
+        }
         let outcome = host.target.as_mut().map_or(DrawOutcome::Done, |target| {
             draw(&mut host.view, target, &host.gpu)
         });
@@ -382,6 +389,7 @@ impl<W: KeyboardWindow> KeyboardState<W> {
                     local_haptics().provides(Arc::clone(&haptics)),
                 ],
                 || {
+                    crate::platform_env::HeadroomFromPressure();
                     crate::input_method::provide(
                         InputConnection::new(field.editor, field.session),
                         content,

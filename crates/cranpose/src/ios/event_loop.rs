@@ -76,6 +76,7 @@ struct IosApp<F: FnMut() + 'static> {
     next_off_screen_render: Option<Instant>,
     device_loss: crate::gpu_loss::LossSignal,
     device_loss_drill: crate::gpu_loss::LossDrill,
+    memory_pressure: crate::platform_env::PressureSignal,
 }
 
 const OFF_SCREEN_RENDER_PERIOD: Duration = Duration::from_millis(16);
@@ -146,6 +147,10 @@ impl<F: FnMut() + 'static> IosApp<F> {
             crate::gpu_loss::LossDrill::from_launch_args(&device_loss, move || {
                 drill_proxy.wake_up();
             });
+        let pressure_proxy = event_proxy.clone();
+        let memory_pressure = crate::platform_env::PressureSignal::new(move || {
+            pressure_proxy.wake_up();
+        });
         Self {
             #[cfg(feature = "webview")]
             webviews: Default::default(),
@@ -170,6 +175,15 @@ impl<F: FnMut() + 'static> IosApp<F> {
             next_off_screen_render: None,
             device_loss,
             device_loss_drill,
+            memory_pressure,
+        }
+    }
+
+    fn drain_memory_pressure(&mut self) {
+        if let Some(shell) = self.shell.as_mut()
+            && self.memory_pressure.take()
+        {
+            crate::platform_env::apply_memory_pressure(shell);
         }
     }
 
@@ -585,6 +599,7 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
     }
 
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.drain_memory_pressure();
         if let Some(shell) = self.shell.as_mut() {
             shell.run_pending_tasks();
         }
@@ -595,6 +610,7 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
     }
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.drain_memory_pressure();
         self.recover_lost_device(event_loop);
     }
 

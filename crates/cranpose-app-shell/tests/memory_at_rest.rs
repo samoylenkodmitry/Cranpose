@@ -124,6 +124,41 @@ fn a_wall_shown_and_hidden_keeps_no_removed_node_at_rest() {
     assert_eq!(pooled(&mut shell), 0, "the trim at rest lets them go");
 }
 
+#[cfg(feature = "test-support")]
+#[test]
+fn trim_for_memory_pressure_drops_recycled_nodes_immediately() {
+    let captured: Shown = Rc::new(RefCell::new(None));
+    let (mut shell, _) = checking_shell(false, {
+        let captured = Rc::clone(&captured);
+        move || Wall(Rc::clone(&captured), true)
+    });
+    shell.update();
+    let shown = (*captured.borrow()).expect("the wall is composed");
+    shown.set(false);
+    shell.update();
+    let before = shell
+        .debug_runtime_leak_stats()
+        .applier_stats
+        .recycled_node_count;
+    assert!(
+        before >= ROWS * PER_ROW,
+        "hidden boxes stay pooled before trim: {before}"
+    );
+    shell.trim_for_memory_pressure();
+    assert_eq!(
+        shell
+            .debug_runtime_leak_stats()
+            .applier_stats
+            .recycled_node_count,
+        0,
+        "memory-pressure trim releases pooled nodes at once"
+    );
+    assert!(
+        shell.frame_schedule().is_idle() && !shell.needs_update_without_frame(),
+        "memory-pressure trim clears the pending rest timer"
+    );
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "the test waits out the shell's rest as its platform does"
