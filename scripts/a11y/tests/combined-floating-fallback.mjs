@@ -39,9 +39,9 @@ try {
                 return origPageRaf(cb);
             };
             // Return an adapter for the first probe so the combined bundle enters
-            // wgpu startup and locks the original canvas to a GPU context, then
-            // fail wgpu's open_device adapter request so it swaps the canvas and
-            // falls back to the CPU 2D renderer.
+            // wgpu startup and locks the original canvas to a GPU context, fail
+            // wgpu's open_device adapter request, and hide WebGL so Auto skips the
+            // WebGL2 step and swaps to the CPU 2D renderer.
             Object.defineProperty(navigator, "gpu", {
                 configurable: true,
                 value: {
@@ -55,6 +55,11 @@ try {
                     },
                 },
             });
+            const origGetContext = HTMLCanvasElement.prototype.getContext;
+            HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+                if (type === "webgl2" || type === "webgl") return null;
+                return origGetContext.call(this, type, ...args);
+            };
         `,
     });
 
