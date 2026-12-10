@@ -75,8 +75,8 @@ fn render_guest_shader(gpu: &GpuContext, source: &'static str) {
         texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let _ = guest.update();
-    let _ = guest.draw(&texture, &view);
+    let _: bool = guest.update();
+    guest.draw(&texture, &view).expect("guest view draw");
 }
 
 #[test]

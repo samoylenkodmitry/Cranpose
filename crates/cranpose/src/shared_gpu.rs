@@ -88,6 +88,7 @@ impl<K: Copy + Eq + Send + 'static> ProcessGpuOwner<K> {
                     while !*done {
                         done = cvar.wait(done).unwrap_or_else(PoisonError::into_inner);
                     }
+                    drop(done);
                     continue;
                 }
                 SlotState::Empty | SlotState::Ready(_) => {

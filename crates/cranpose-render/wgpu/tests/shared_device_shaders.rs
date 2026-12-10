@@ -112,6 +112,7 @@ fn two_hosts_sharing_device_compile_each_runtime_shader_module_and_pipeline_once
     let mut host_c = support::LockedRenderer::on_device(&replacement);
     let modules_before_replacement = total_modules();
     let frame_c = support::capture_graph(&mut host_c, &scene_custom, WIDTH, HEIGHT);
+    drop(host_c);
     assert_eq!(frame_c.pixels, frame_a.pixels);
     assert!(
         total_modules() > modules_before_replacement,
