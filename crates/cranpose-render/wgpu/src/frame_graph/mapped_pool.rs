@@ -152,8 +152,7 @@ impl<T: MappedBuffers> MappedPool<T> {
             if self.mapping.is_empty() {
                 return None;
             }
-            let _ = device.poll(wgpu::PollType::Poll);
-            self.collect();
+            self.poll(device);
             choose(&mut self.free)
         });
         self.note_free_after_take();
@@ -168,9 +167,16 @@ impl<T: MappedBuffers> MappedPool<T> {
         if !self.free.is_empty() || self.mapping.len() < limit {
             return false;
         }
-        let _ = device.poll(wgpu::PollType::Poll);
-        self.collect();
+        self.poll(device);
         self.free.is_empty() && self.mapping.len() >= limit
+    }
+
+    // Polls the device once without waiting and collects the maps it ran. A
+    // failed poll leaves the maps pending; the device's error sentry reports
+    // the loss.
+    fn poll(&mut self, device: &wgpu::Device) {
+        drop(device.poll(wgpu::PollType::Poll));
+        self.collect();
     }
 
     fn collect(&mut self) {

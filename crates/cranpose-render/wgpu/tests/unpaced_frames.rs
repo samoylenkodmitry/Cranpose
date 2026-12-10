@@ -27,29 +27,31 @@ fn heavy_page(frame: usize) -> cranpose_render_common::graph::LayerNode {
     let mut children = support::striped_page(SIZE, SIZE);
     for index in 0..GLASSES {
         let inset = index as f32 * 8.0;
-        children.push(RenderNode::Layer(Box::new(shared_test_support::layer_node(
-            Rect {
-                x: 0.0,
-                y: 0.0,
-                width: side - 2.0 * inset,
-                height: side - 2.0 * inset,
-            },
-            ProjectiveTransform::translation(inset, inset),
-            GraphicsLayer {
-                backdrop_effect: Some(RenderEffect::blur(40.0)),
-                clip: true,
-                ..GraphicsLayer::default()
-            },
-            vec![support::solid_rect(
+        children.push(RenderNode::Layer(Box::new(
+            shared_test_support::layer_node(
                 Rect {
-                    x: 16.0 + shift,
-                    y: 16.0 + shift,
-                    width: 64.0,
-                    height: 64.0,
+                    x: 0.0,
+                    y: 0.0,
+                    width: side - 2.0 * inset,
+                    height: side - 2.0 * inset,
                 },
-                Color::from_rgba_u8(255, 255, 255, 40),
-            )],
-        ))));
+                ProjectiveTransform::translation(inset, inset),
+                GraphicsLayer {
+                    backdrop_effect: Some(RenderEffect::blur(40.0)),
+                    clip: true,
+                    ..GraphicsLayer::default()
+                },
+                vec![support::solid_rect(
+                    Rect {
+                        x: 16.0 + shift,
+                        y: 16.0 + shift,
+                        width: 64.0,
+                        height: 64.0,
+                    },
+                    Color::from_rgba_u8(255, 255, 255, 40),
+                )],
+            ),
+        )));
     }
     support::page_graph(SIZE, SIZE, children)
 }

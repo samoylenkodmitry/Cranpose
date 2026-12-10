@@ -10,8 +10,8 @@
 "clippy::fn_params_excessive_bools" = 5
 "clippy::inline_always" = 63
 "clippy::iter_over_hash_type" = 30
-"clippy::let_underscore_must_use" = 247
-"clippy::let_underscore_untyped" = 654
+"clippy::let_underscore_must_use" = 246
+"clippy::let_underscore_untyped" = 653
 "clippy::missing_assert_message" = 179
 "clippy::needless_pass_by_value" = 155
 "clippy::ref_option" = 16
