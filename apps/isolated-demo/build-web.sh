@@ -38,8 +38,9 @@ fi
 
 echo "Building WASM module (optimized for size)..."
 
+WASM_PACK_ARGS=(build --target web --out-dir pkg --features web,renderer-wgpu --no-default-features)
 set +e
-"$WASM_PACK" build --target web --out-dir pkg --features web,renderer-wgpu --no-default-features
+"$WASM_PACK" "${WASM_PACK_ARGS[@]}"
 BUILD_RESULT=$?
 set -e
 
@@ -49,13 +50,9 @@ if [ $BUILD_RESULT -ne 0 ]; then
     echo "This might be due to wasm-opt issues. Retrying without wasm-opt..."
     echo ""
 
+    WASM_PACK_ARGS+=(--no-opt)
     set +e
-    "$WASM_PACK" build \
-        --target web \
-        --out-dir pkg \
-        --features web,renderer-wgpu \
-        --no-default-features \
-        --no-opt
+    "$WASM_PACK" "${WASM_PACK_ARGS[@]}"
     BUILD_RESULT=$?
     set -e
 
@@ -63,6 +60,21 @@ if [ $BUILD_RESULT -ne 0 ]; then
         echo "Build failed even without wasm-opt"
         exit 1
     fi
+fi
+
+# Stale first-screen GLSL does not match a freshly built module.
+rm -f "$SCRIPT_DIR/pkg/first_screen_glsl.txt"
+REPO_ROOT="$SCRIPT_DIR/../.."
+RECORD_HELPER="$REPO_ROOT/scripts/web/record_and_rebuild_first_screen.sh"
+if [ "${CRANPOSE_WEB_RECORD_FIRST_SCREEN:-1}" != "0" ] && [ -x "$RECORD_HELPER" ]; then
+    "$RECORD_HELPER" \
+        "$REPO_ROOT" \
+        "$SCRIPT_DIR" \
+        index.html \
+        "$SCRIPT_DIR/target/first-screen" \
+        "$SCRIPT_DIR/pkg/first_screen_glsl.txt" \
+        -- \
+        "$WASM_PACK" "${WASM_PACK_ARGS[@]}"
 fi
 
 if [ -f "pkg/isolated_demo_bg.wasm" ]; then

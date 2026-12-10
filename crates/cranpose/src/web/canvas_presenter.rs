@@ -148,12 +148,16 @@ impl CanvasPresenter {
                     );
                     let action = surface_render_action(result, wgpu_renderer.try_device(), "web");
                     if action == SurfaceRenderAction::Present {
-                        if self.landing.end_frame(&self.redraw, &self.draw_now) {
+                        let hides = self.landing.end_frame(&self.redraw, &self.draw_now);
+                        if hides {
                             wgpu_renderer.hide_drawn_frame(&surface_view(&output, config.format));
                         }
                         self.landing.persist_caches(wgpu_renderer);
                         self.landing.schedule_quiet_cache_save(&self.app);
                         wgpu_renderer.present(output);
+                        if !hides {
+                            self.landing.warm_visited_after_first_present(wgpu_renderer);
+                        }
                         app_mut.record_presented_frame(started_at, web_time::Instant::now());
                     }
                     (action, deferred)

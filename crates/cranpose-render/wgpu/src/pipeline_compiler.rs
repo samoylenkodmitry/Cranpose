@@ -531,7 +531,9 @@ impl PipelineCompiler {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            if queued_epoch == 1 {
+            if self.builds == WebBuilds::AtFirstUse {
+                QueueState::BuildInline
+            } else if queued_epoch == 1 {
                 QueueState::InFlight
             } else {
                 QueueState::Enqueue

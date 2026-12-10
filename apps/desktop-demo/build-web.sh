@@ -171,19 +171,22 @@ rm -f "$SCRIPT_DIR/pkg/first_screen_glsl.txt"
 # CRANPOSE_WEB_RECORD_FIRST_SCREEN=0 skips it; a recording that fails leaves
 # the first build.
 if [ "${RELEASE_BUILT:-0}" = "1" ] && [ "${CRANPOSE_WEB_RECORD_FIRST_SCREEN:-1}" != "0" ]; then
+    REPO_ROOT="$SCRIPT_DIR/../.."
     RECORDED="$PLATFORM_DIR/target/first-screen"
     # The page starts only from a packaged site, whose asset-manifest.json
     # names the bundle.
     RECORD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/first-screen.XXXXXX")"
     trap 'rm -rf "$RECORD_DIR"' EXIT
-    echo "Recording the first screen's pipelines..."
-    if "$SCRIPT_DIR/package-web.sh" "$RECORD_DIR/site" >/dev/null \
-        && node "$SCRIPT_DIR/../../scripts/web/record_first_screen.mjs" "$RECORD_DIR/site" index.html "$RECORDED"; then
-        echo "Building GPU WASM module with them..."
-        CRANPOSE_FIRST_SCREEN_PIPELINES="$RECORDED/first_screen_pipelines.bin" build_release
-        cargo run -q --manifest-path "$SCRIPT_DIR/../../Cargo.toml" -p cranpose-gl-templates \
-            --bin cranpose-first-screen-glsl -- \
-            "$RECORDED/first_screen_stages.txt" "$SCRIPT_DIR/pkg/first_screen_glsl.txt"
+    if "$SCRIPT_DIR/package-web.sh" "$RECORD_DIR/site" >/dev/null; then
+        "$REPO_ROOT/scripts/web/record_and_rebuild_first_screen.sh" \
+            "$REPO_ROOT" \
+            "$RECORD_DIR/site" \
+            index.html \
+            "$RECORDED" \
+            "$SCRIPT_DIR/pkg/first_screen_glsl.txt" \
+            -- \
+            bash -c 'cd "$1" && shift && exec "$@"' _ "$PLATFORM_DIR" \
+            "$WASM_PACK" --log-level "$WASM_PACK_LOG_LEVEL" build --release --target web --out-dir "$SCRIPT_DIR/pkg" --features web-shell,renderer-wgpu --no-default-features
     else
         echo "Warning: recording the first screen failed; the page builds its pipelines in its first frame"
     fi

@@ -75,6 +75,46 @@ const SECTION: &[u8; 4] = b"RSP5";
 /// first screen's entries.
 const FIRST_SCREEN: &[u8; 4] = b"CPF2";
 
+// Opens pipelines drawn after the first screen on one backend.
+const VISITED: &[u8; 4] = b"CPV1";
+
+// Caps distinct viewport sets kept per browser build in IndexedDB.
+pub(crate) const MAX_FIRST_SCREEN_VIEWPORTS: usize = 4;
+
+// Caps distinct visited-screen pipelines kept per kind in IndexedDB.
+const MAX_VISITED_PER_KIND: usize = 128;
+
+type SectionKey = (u8, (u32, u32));
+
+struct FirstScreenSection<'a> {
+    layout: [u8; 8],
+    backend: u8,
+    viewport: (u32, u32),
+    raw: &'a [u8],
+    records: PipelineRecords,
+}
+
+fn parse_first_screen_section(bytes: &[u8]) -> Option<(FirstScreenSection<'_>, &[u8])> {
+    let (layout, section) = bytes
+        .strip_prefix(FIRST_SCREEN.as_slice())
+        .and_then(<[u8]>::split_first_chunk::<8>)?;
+    let (&backend, section) = section.split_first()?;
+    let (width, section) = section.split_first_chunk::<4>()?;
+    let (height, section) = section.split_first_chunk::<4>()?;
+    let (records, rest) = decode(section)?;
+    let consumed = bytes.len() - rest.len();
+    Some((
+        FirstScreenSection {
+            layout: *layout,
+            backend,
+            viewport: (u32::from_le_bytes(*width), u32::from_le_bytes(*height)),
+            raw: &bytes[..consumed],
+            records,
+        },
+        rest,
+    ))
+}
+
 /// The first screen's entries of `drawn`, drawn on `backend` to a target of
 /// `viewport` pixels, as [`decode_first_screen`] reads them; `None` when one
 /// does not fit the layout.
@@ -121,34 +161,138 @@ pub(crate) fn decode_first_screen(
     viewport: (u32, u32),
 ) -> PipelineRecords {
     let mut nearest: Option<(f64, PipelineRecords)> = None;
-    while let Some((layout, section)) = bytes
-        .strip_prefix(FIRST_SCREEN.as_slice())
-        .and_then(<[u8]>::split_first_chunk::<8>)
-    {
-        let Some((&drawn_on, section)) = section.split_first() else {
-            break;
-        };
-        let Some((width, section)) = section.split_first_chunk::<4>() else {
-            break;
-        };
-        let Some((height, section)) = section.split_first_chunk::<4>() else {
-            break;
-        };
-        let Some((set, rest)) = decode(section) else {
-            break;
-        };
-        if *layout == crate::render::ShapePipelineKey::DISK_LAYOUT && drawn_on == backend as u8 {
-            let distance = size_distance(
-                (u32::from_le_bytes(*width), u32::from_le_bytes(*height)),
-                viewport,
-            );
+    while let Some((section, rest)) = parse_first_screen_section(bytes) {
+        if section.layout == crate::render::ShapePipelineKey::DISK_LAYOUT
+            && section.backend == backend as u8
+        {
+            let distance = size_distance(section.viewport, viewport);
             if nearest.as_ref().is_none_or(|(best, _)| distance < *best) {
-                nearest = Some((distance, set));
+                nearest = Some((distance, section.records));
             }
         }
         bytes = rest;
     }
     nearest.map_or_default(|(_, set)| set)
+}
+
+// Replaces any stored section matching `updated`'s backend and viewport while
+// keeping up to `max_sets` valid sections for the current shape key layout.
+pub(crate) fn upsert_first_screen(existing: &[u8], updated: &[u8], max_sets: usize) -> Vec<u8> {
+    if max_sets == 0 {
+        return Vec::new();
+    }
+    let layout = crate::render::ShapePipelineKey::DISK_LAYOUT;
+    let replacement = parse_first_screen_section(updated)
+        .filter(|(section, rest)| rest.is_empty() && section.layout == layout)
+        .map(|(section, _)| ((section.backend, section.viewport), section.raw));
+    let mut kept: Vec<(SectionKey, &[u8])> = Vec::new();
+    let mut cursor = existing;
+    while let Some((section, rest)) = parse_first_screen_section(cursor) {
+        if section.layout == layout {
+            let key = (section.backend, section.viewport);
+            if replacement.is_none_or(|(target, _)| target != key) {
+                kept.retain(|(seen, _)| *seen != key);
+                kept.push((key, section.raw));
+            }
+        }
+        cursor = rest;
+    }
+    let keep_prior = if replacement.is_some() {
+        max_sets - 1
+    } else {
+        max_sets
+    };
+    if kept.len() > keep_prior {
+        kept.drain(..kept.len() - keep_prior);
+    }
+    let mut merged = Vec::new();
+    for (_, raw) in kept {
+        merged.extend_from_slice(raw);
+    }
+    if let Some((_, raw)) = replacement {
+        merged.extend_from_slice(raw);
+    }
+    merged
+}
+
+// Decodes visited-screen records written by `merge_visited` for `backend`.
+pub(crate) fn decode_visited(bytes: &[u8], backend: wgpu::Backend) -> PipelineRecords {
+    let Some((layout, section)) = bytes
+        .strip_prefix(VISITED.as_slice())
+        .and_then(<[u8]>::split_first_chunk::<8>)
+    else {
+        return PipelineRecords::default();
+    };
+    let Some((&drawn_on, section)) = section.split_first() else {
+        return PipelineRecords::default();
+    };
+    if *layout != crate::render::ShapePipelineKey::DISK_LAYOUT || drawn_on != backend as u8 {
+        return PipelineRecords::default();
+    }
+    decode(section)
+        .filter(|(_, rest)| rest.is_empty())
+        .map_or_default(|(records, _)| records)
+}
+
+// Merges `drawn` pipelines seen after the first screen onto `existing`.
+pub(crate) fn merge_visited(
+    existing: &[u8],
+    drawn: &RecordedPipelines<&'static str>,
+    backend: wgpu::Backend,
+) -> Option<Vec<u8>> {
+    let mut merged = decode_visited(existing, backend);
+    extend_unique(
+        &mut merged.shapes,
+        drawn.shapes.iter().filter(|shape| !shape.first_screen),
+        |entry| *entry,
+    );
+    extend_unique(
+        &mut merged.shaders,
+        drawn.shaders.iter().filter(|shader| !shader.first_screen),
+        Clone::clone,
+    );
+    extend_unique(
+        &mut merged.fixed,
+        drawn.fixed.iter().filter(|fixed| !fixed.first_screen),
+        |label| (*label).to_owned(),
+    );
+    if merged.shapes.is_empty() && merged.shaders.is_empty() && merged.fixed.is_empty() {
+        return None;
+    }
+    let mut bytes = VISITED.to_vec();
+    bytes.extend_from_slice(&crate::render::ShapePipelineKey::DISK_LAYOUT);
+    bytes.push(backend as u8);
+    encode(
+        merged.shapes.iter().copied(),
+        merged.shaders.iter().map(Recorded::as_ref),
+        merged
+            .fixed
+            .iter()
+            .map(|fixed| fixed.as_ref().map(String::as_str)),
+        &mut bytes,
+    )?;
+    Some(bytes)
+}
+
+fn extend_unique<'a, T, U: 'a>(
+    dst: &mut Vec<Recorded<T>>,
+    src: impl Iterator<Item = &'a Recorded<U>>,
+    mut convert: impl FnMut(&U) -> T,
+) where
+    T: PartialEq<U>,
+{
+    for record in src {
+        if !dst.iter().any(|seen| seen.entry == record.entry) {
+            dst.push(Recorded {
+                entry: convert(&record.entry),
+                age: 0,
+                first_screen: false,
+            });
+        }
+    }
+    if dst.len() > MAX_VISITED_PER_KIND {
+        dst.drain(..dst.len() - MAX_VISITED_PER_KIND);
+    }
 }
 
 /// How far apart two target sizes are: by how many times wider and how many

@@ -753,10 +753,11 @@ impl ShaderPipelineCache {
         }
     }
 
-    /// Queues on the warm-up lane every pipeline `records` names whose shader
-    /// source is one of `sources`, built as the draw that recorded it built
-    /// it, so a launch's frames find the last launches' pipelines ready.
-    #[cfg(not(target_arch = "wasm32"))]
+    // Queues on the warm-up lane every recorded framework shader pipeline.
+    pub(crate) fn warm_up_compiler(&self) -> &PipelineCompiler {
+        &self.compiler
+    }
+
     pub(crate) fn warm_recorded<'a>(
         &mut self,
         records: impl IntoIterator<Item = &'a ShaderPipelineRecord>,
@@ -853,13 +854,12 @@ impl ShaderPipelineCache {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn decode_records<'a>(
         &mut self,
         records: impl IntoIterator<Item = &'a ShaderPipelineRecord>,
         sources: impl IntoIterator<Item = &'static str>,
     ) -> Vec<(PipelineKey, Vec<(&'static str, f64)>)> {
-        if !self.compiler.is_active() {
+        if !self.compiler.builds_ahead() {
             return Vec::new();
         }
         self.decode_recorded_sources(records, sources)
@@ -896,17 +896,24 @@ impl ShaderPipelineCache {
         decoded
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn queue_warm_up(&mut self, key: PipelineKey, constants: Vec<(&'static str, f64)>) {
-        self.queue_warm_up_with(key, constants, Some(self.recorder.clone()));
+        #[cfg(not(target_arch = "wasm32"))]
+        let warm_recorder = Some(self.recorder.clone());
+        self.queue_warm_up_with(
+            key,
+            constants,
+            #[cfg(not(target_arch = "wasm32"))]
+            warm_recorder,
+        );
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn queue_warm_up_with(
         &mut self,
         key: PipelineKey,
         constants: Vec<(&'static str, f64)>,
-        warm_recorder: Option<crate::pipeline_recorder::PipelineRecorder>,
+        #[cfg(not(target_arch = "wasm32"))] warm_recorder: Option<
+            crate::pipeline_recorder::PipelineRecorder,
+        >,
     ) {
         if self
             .pipelines
@@ -922,11 +929,19 @@ impl ShaderPipelineCache {
         ) {
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         let Some(warm_claim) = self.slot_mut(key).try_claim_warm() else {
             return;
         };
+        #[cfg_attr(
+            target_arch = "wasm32",
+            expect(unused_mut, reason = "no warm recorder on wasm")
+        )]
         let mut job = self.source_job(key, constants);
-        job.warm_recorder = warm_recorder;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            job.warm_recorder = warm_recorder;
+        }
         let slot = self
             .shared
             .slot_mut(&mut self.pipelines, key, self.factory.format);
@@ -935,6 +950,7 @@ impl ShaderPipelineCache {
             CompileLane::WarmUp,
             self.factory.backend,
             move || {
+                #[cfg(not(target_arch = "wasm32"))]
                 let _warm_claim = warm_claim;
                 job.build()
             },

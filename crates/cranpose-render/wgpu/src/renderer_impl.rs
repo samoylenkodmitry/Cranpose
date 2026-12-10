@@ -173,6 +173,41 @@ impl WgpuRenderer {
         self.backend.wait_for_background_pipelines(timeout)
     }
 
+    /// Merges one encoded first-screen pipeline set into `existing`.
+    ///
+    /// Replaces any prior section with the same backend and viewport size.
+    /// Drops sections written for an older key layout and keeps at most four viewports.
+    pub fn merge_first_screen_pipelines(existing: &[u8], updated: &[u8]) -> Vec<u8> {
+        crate::pipeline_records::upsert_first_screen(
+            existing,
+            updated,
+            crate::pipeline_records::MAX_FIRST_SCREEN_VIEWPORTS,
+        )
+    }
+
+    /// Returns encoded pipelines drawn after the first screen, merged onto `existing`.
+    ///
+    /// Returns `None` before the first screen ends or when no later pipelines exist.
+    pub fn visited_pipelines(&self, existing: &[u8]) -> Option<Vec<u8>> {
+        self.sync_gpu_renderer()
+            .and_then(|renderer| renderer.pipelines.visited_pipelines(existing))
+    }
+
+    /// Returns a counter that advances each time a newly drawn pipeline is recorded.
+    pub fn pipeline_record_revision(&self) -> u64 {
+        self.sync_gpu_renderer()
+            .map_or(0, |renderer| renderer.pipelines.pipeline_record_revision())
+    }
+
+    /// Queues recorded post-first-screen pipelines on the warm-up lane.
+    ///
+    /// Records from a different backend or key layout are ignored.
+    pub fn warm_visited_pipelines(&mut self, records: &[u8]) {
+        if let PresentBackend::Sync(sync) = &mut self.backend {
+            sync.renderer.warm_visited(records);
+        }
+    }
+
     /// Return a producer-built packet without presenting it, exercising the
     /// bounded scene-storage recycler and damage back-off offline.
     #[doc(hidden)]

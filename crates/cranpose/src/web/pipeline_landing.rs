@@ -34,6 +34,7 @@
 // first.
 
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     rc::Rc,
     sync::Arc,
@@ -110,14 +111,26 @@ pub(crate) struct PipelineLanding {
     saved_first_screen: Cell<bool>,
     // Whether the one-shot post-first-screen persistence timer was scheduled.
     save_timer_armed: Cell<bool>,
+    // Cached multi-viewport first-screen bytes last read from or written to IndexedDB.
+    cached_first_screen: RefCell<Vec<u8>>,
+    // Cached post-first-screen pipeline bytes last read from or written to IndexedDB.
+    cached_visited: RefCell<Vec<u8>>,
+    // Whether `cached_visited` was already queued for idle warm-up on this device.
+    visited_warmed: Cell<bool>,
+    // Pipeline recorder revision last checked for visited-screen persistence.
+    saved_revision: Cell<u64>,
     // Whether pipelines left out of a frame landed since the last frame.
     landed: Rc<Cell<bool>>,
 }
 
+pub(super) fn recording_requested() -> bool {
+    js_sys::Reflect::get(&js_sys::global(), &RECORD_REQUEST.into())
+        .is_ok_and(|requested| requested.is_truthy())
+}
+
 impl PipelineLanding {
     pub(crate) fn new(target: GpuTarget) -> Self {
-        let recording = js_sys::Reflect::get(&js_sys::global(), &RECORD_REQUEST.into())
-            .is_ok_and(|requested| requested.is_truthy());
+        let recording = recording_requested();
         // A recording run opens the build without records, so a build with
         // them carries no listing (`first_screen_glsl`).
         #[cfg(not(cranpose_first_screen_glsl))]
@@ -130,14 +143,21 @@ impl PipelineLanding {
             recording: Cell::new(recording),
             saved_first_screen: Cell::new(false),
             save_timer_armed: Cell::new(false),
+            cached_first_screen: RefCell::new(Vec::new()),
+            cached_visited: RefCell::new(Vec::new()),
+            visited_warmed: Cell::new(false),
+            saved_revision: Cell::new(0),
             landed: Rc::default(),
         }
     }
 
-    // Installs the first renderer, restores browser-cached kept pixels and
-    // first-screen records from IndexedDB, and starts compiling the first
-    // screen's pipelines beside the page's start.
-    pub(crate) async fn start(&self, renderer: &mut WgpuRenderer) {
+    // Installs the first renderer, finishes the overlapped IndexedDB cache read,
+    // and starts compiling the first screen's pipelines beside the page's start.
+    pub(super) async fn start(
+        &self,
+        renderer: &mut WgpuRenderer,
+        pending_cache: Option<super::gpu_cache::PendingGpuCache>,
+    ) {
         self.install(renderer);
         let (backend, surface_size) = {
             let target = self.target.borrow();
@@ -146,22 +166,27 @@ impl PipelineLanding {
         let cached = if self.recording.get() {
             None
         } else {
-            Some(super::gpu_cache::load(backend).await)
+            let pending = match pending_cache {
+                Some(pending) if pending.backend() == backend => pending,
+                _ => super::gpu_cache::begin_load(backend),
+            };
+            Some(pending.finish().await)
         };
-        if let Some(bytes) = cached
-            .as_ref()
-            .and_then(|blobs| blobs.kept_pixels.as_deref())
-        {
-            renderer.load_kept_pixels(bytes);
+        if let Some(blobs) = cached {
+            if let Some(bytes) = blobs.kept_pixels.as_deref() {
+                renderer.load_kept_pixels(bytes);
+            }
+            if let Some(bytes) = blobs.first_screen {
+                *self.cached_first_screen.borrow_mut() = bytes;
+            }
+            if let Some(bytes) = blobs.visited {
+                *self.cached_visited.borrow_mut() = bytes;
+            }
         }
-        let records = cached
-            .as_ref()
-            .and_then(|blobs| blobs.first_screen.as_deref())
-            .unwrap_or(FIRST_SCREEN_PIPELINES);
         if backend == wgpu::Backend::Gl {
             #[cfg(cranpose_first_screen_glsl)]
             super::first_screen_glsl::take().await;
-            renderer.build_first_screen_pipelines(records, surface_size);
+            self.build_first_screen(renderer, surface_size);
             return;
         }
         if !self
@@ -174,15 +199,34 @@ impl PipelineLanding {
         }
         *self.stage.borrow_mut() = Stage::Cold;
         renderer.begin_first_frame();
-        if records.is_empty() {
+        if !self.build_first_screen(renderer, surface_size) {
             return;
         }
-        renderer.build_first_screen_pipelines(records, surface_size);
         // Chrome sends WebGPU calls to its GPU process at a microtask
         // checkpoint: yielding once lets it compile them while the page
         // composes its first screen.
         let yielded = js_sys::Promise::resolve(&wasm_bindgen::JsValue::UNDEFINED);
         let _ = wasm_bindgen_futures::JsFuture::from(yielded).await;
+    }
+
+    fn build_first_screen(&self, renderer: &mut WgpuRenderer, surface_size: (u32, u32)) -> bool {
+        let cached_first = self.cached_first_screen.borrow();
+        let records: Cow<'_, [u8]> = if cached_first.is_empty() {
+            Cow::Borrowed(FIRST_SCREEN_PIPELINES)
+        } else if FIRST_SCREEN_PIPELINES.is_empty() {
+            Cow::Borrowed(cached_first.as_slice())
+        } else {
+            let mut combined =
+                Vec::with_capacity(cached_first.len() + FIRST_SCREEN_PIPELINES.len());
+            combined.extend_from_slice(&cached_first);
+            combined.extend_from_slice(FIRST_SCREEN_PIPELINES);
+            Cow::Owned(combined)
+        };
+        if records.is_empty() {
+            return false;
+        }
+        renderer.build_first_screen_pipelines(&records, surface_size);
+        true
     }
 
     // Installs a new GPU renderer on the target.
@@ -203,6 +247,22 @@ impl PipelineLanding {
     pub(crate) fn recovered(&self, target: GpuTarget) {
         *self.target.borrow_mut() = target;
         *self.stage.borrow_mut() = Stage::Shown;
+        self.visited_warmed.set(false);
+    }
+
+    // Queues previously visited screens only after the first visible frame presents.
+    pub(crate) fn warm_visited_after_first_present(&self, renderer: &mut WgpuRenderer) {
+        if self.recording.get() || self.visited_warmed.replace(true) {
+            return;
+        }
+        let visited = self.cached_visited.borrow();
+        if visited.is_empty() {
+            return;
+        }
+        if self.target.borrow().backend == wgpu::Backend::BrowserWebGpu {
+            renderer.compile_pipelines_in_background();
+        }
+        renderer.warm_visited_pipelines(&visited);
     }
 
     // Whether a frame may draw: not while the first frame waits for the
@@ -255,6 +315,7 @@ impl PipelineLanding {
     // during a recording run, or into browser IndexedDB for faster reloads.
     fn leave_recorded(&self, renderer: &WgpuRenderer) {
         if !self.recording.get() && self.saved_first_screen.get() {
+            self.persist_visited(renderer);
             return;
         }
         let Some(records) = renderer.first_screen_pipelines() else {
@@ -263,7 +324,16 @@ impl PipelineLanding {
         if !self.recording.get() {
             self.saved_first_screen.set(true);
             let backend = self.target.borrow().backend;
-            super::gpu_cache::save_first_screen(backend, &records);
+            let merged = WgpuRenderer::merge_first_screen_pipelines(
+                &self.cached_first_screen.borrow(),
+                &records,
+            );
+            let changed = !merged.is_empty() && merged != *self.cached_first_screen.borrow();
+            if changed {
+                super::gpu_cache::save_first_screen(backend, &merged);
+                *self.cached_first_screen.borrow_mut() = merged;
+            }
+            self.persist_visited(renderer);
             return;
         }
         self.recording.set(false);
@@ -280,6 +350,25 @@ impl PipelineLanding {
             log::warn!(
                 "[pipeline-records] the first screen's pipelines could not be left in {RECORDED}"
             );
+        }
+    }
+
+    fn persist_visited(&self, renderer: &WgpuRenderer) {
+        let revision = renderer.pipeline_record_revision();
+        if revision == self.saved_revision.get() {
+            return;
+        }
+        let existing = self.cached_visited.borrow();
+        let merged = renderer.visited_pipelines(&existing);
+        let changed = merged
+            .as_deref()
+            .is_some_and(|bytes| bytes != existing.as_slice());
+        drop(existing);
+        self.saved_revision.set(revision);
+        if changed && let Some(merged) = merged {
+            let backend = self.target.borrow().backend;
+            super::gpu_cache::save_visited(backend, &merged);
+            *self.cached_visited.borrow_mut() = merged;
         }
     }
 

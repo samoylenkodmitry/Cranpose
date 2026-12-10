@@ -184,6 +184,16 @@ impl GpuRenderer {
         );
     }
 
+    // Queues visited-screen records on the warm-up lane for idle compilation.
+    pub(crate) fn warm_visited(&mut self, records: &[u8]) {
+        let records =
+            crate::pipeline_records::decode_visited(records, self.pipelines.adapter_backend);
+        if records.shapes.is_empty() && records.shaders.is_empty() && records.fixed.is_empty() {
+            return;
+        }
+        self.warm_recent(&records);
+    }
+
     // How long until a fill the fresh fill limit held back may be drawn.
     pub(crate) fn warmup_due_in(&self) -> Option<Duration> {
         let due = self.layer_cache.fills.due()?;
