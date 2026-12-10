@@ -295,6 +295,12 @@ pub(crate) struct TransientTexturePool {
     /// so keeping it adds nothing to the peak and spares recreating every
     /// texture each frame once a scene outgrows a fixed budget.
     working_set: RecentPeak,
+    // The sizes the byte budget dropped, and the sizes a frame made again
+    // after such a drop: a scene that cycles through more textures than one
+    // frame uses, such as an atlas whose packing flips between two sizes,
+    // made those again every cycle, so the budget keeps them.
+    dropped: IdlePool<FrameTextureDescriptor>,
+    cycled: IdlePool<FrameTextureDescriptor>,
     pub(crate) max_bytes: Option<u64>,
     acquires: u32,
     news: u32,
@@ -306,6 +312,13 @@ pub(crate) struct PooledTransientTexture {
 }
 
 const MAX_RETAINED_TRANSIENT_TEXTURES: usize = 64;
+
+// Notes `size` once in `sizes` as of this frame, which keeps it for
+// IDLE_FRAMES.
+fn mark_size(sizes: &mut IdlePool<FrameTextureDescriptor>, size: FrameTextureDescriptor) {
+    sizes.take(|noted| size.served_by(*noted));
+    sizes.put(size, MAX_RETAINED_TRANSIENT_TEXTURES, u64::MAX, |_| 0);
+}
 
 impl TransientTexturePool {
     fn acquire(
@@ -319,10 +332,16 @@ impl TransientTexturePool {
             .take(|entry| descriptor.served_by(entry.descriptor))
         {
             self.working_set.add(entry.descriptor.estimated_bytes());
+            if self.cycled.iter().any(|size| descriptor.served_by(*size)) {
+                mark_size(&mut self.cycled, descriptor);
+            }
             return entry.target;
         }
 
         self.news = self.news.saturating_add(1);
+        if let Some(size) = self.dropped.take(|size| descriptor.served_by(*size)) {
+            mark_size(&mut self.cycled, size);
+        }
         self.working_set.add(descriptor.estimated_bytes());
         OffscreenTarget::new_labeled(
             device,
@@ -341,11 +360,13 @@ impl TransientTexturePool {
             .max_bytes
             .unwrap_or(crate::gpu_memory_budget::DEFAULT_BUDGET_BYTES);
         let budget = self.working_set.value().clamp(ceiling / 8, ceiling);
-        self.available.put(
+        let (cycled, dropped) = (&self.cycled, &mut self.dropped);
+        self.available.put_keeping(
             PooledTransientTexture { descriptor, target },
-            MAX_RETAINED_TRANSIENT_TEXTURES,
-            budget,
+            (MAX_RETAINED_TRANSIENT_TEXTURES, budget),
             |entry| entry.descriptor.estimated_bytes(),
+            |entry| cycled.iter().any(|size| entry.descriptor.served_by(*size)),
+            |entry| mark_size(dropped, entry.descriptor),
         );
     }
 
@@ -359,6 +380,8 @@ impl TransientTexturePool {
 
     fn end_frame(&mut self) {
         self.available.end_frame();
+        self.dropped.end_frame();
+        self.cycled.end_frame();
         self.working_set.end_frame();
     }
 
