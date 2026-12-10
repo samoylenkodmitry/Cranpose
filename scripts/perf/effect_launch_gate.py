@@ -35,6 +35,19 @@ from typing import NamedTuple
 import uuid
 from xml.sax.saxutils import escape as xml_escape
 
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import host_disturber
+from host_disturber import DisturbanceConfig
+
+DISTURBED_EXIT_CODE = 3
+_ANDROID_STAT_BEFORE = "__CRANPOSE_PROC_STAT_BEFORE__"
+_ANDROID_STAT_BEFORE_END = "__CRANPOSE_PROC_STAT_BEFORE_END__"
+_ANDROID_STAT_AFTER = "__CRANPOSE_PROC_STAT_AFTER__"
+_ANDROID_TIMES_MARKER = "__CRANPOSE_SHELL_TIMES__"
+_ANDROID_DONE_MARKER = "__CRANPOSE_PROC_STAT_DONE__"
+
 STARTS = ("first", "second")
 METRICS = (
     "frame0_passes",
@@ -378,6 +391,69 @@ def validate_start_entry(platform: str, start: str, entry: object) -> None:
         raise RuntimeError(
             f"{label} gpu_peak_bytes ({gpu_peak}) < gpu_resting_bytes ({gpu_rest})"
         )
+    validate_disturbance_fields(entry, label)
+
+
+def require_non_negative_number(entry: dict, field: str, label: str) -> float:
+    value = entry.get(field)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        raise RuntimeError(f"{label} has invalid {field} {value!r} (expected number >= 0)")
+    return float(value)
+
+
+def validate_disturbance_fields(entry: dict, label: str) -> None:
+    if "disturbed" in entry and not isinstance(entry["disturbed"], bool):
+        raise RuntimeError(f"{label} has invalid disturbed {entry['disturbed']!r} (expected bool)")
+    if "attempts" in entry:
+        require_int(entry, "attempts", label, minimum=1)
+    for field in ("other_cores", "forks_per_sec"):
+        if field in entry:
+            require_non_negative_number(entry, field, label)
+    if "other_forks" in entry:
+        require_int(entry, "other_forks", label, minimum=0)
+    if "disturbance_reasons" in entry:
+        reasons = entry["disturbance_reasons"]
+        if not isinstance(reasons, list) or not all(isinstance(item, str) for item in reasons):
+            raise RuntimeError(f"{label} has invalid disturbance_reasons {reasons!r}")
+    if "disturbers" in entry:
+        disturbers = entry["disturbers"]
+        if not isinstance(disturbers, list):
+            raise RuntimeError(f"{label} has invalid disturbers {disturbers!r}")
+        for row in disturbers:
+            if not isinstance(row, dict) or not isinstance(row.get("command"), str):
+                raise RuntimeError(f"{label} has invalid disturber row {row!r}")
+            require_non_negative_number(row, "cores", f"{label} disturber")
+
+
+def disturbed_starts_from_report(report: dict) -> dict[tuple[str, str], str]:
+    platform = report["platform"]
+    found: dict[tuple[str, str], str] = {}
+    for start in STARTS:
+        entry = report["starts"][start]
+        if entry.get("disturbed") is True:
+            found[(platform, start)] = host_disturber.format_disturbance(entry)
+    return found
+
+
+def comparison_exit_code(ok: bool, lines: list[str]) -> int:
+    if ok:
+        return 0
+    for line in lines:
+        if "  ROSE " in line or line.endswith(" missing from the run") or line.startswith("no budget rows found"):
+            return 1
+    return DISTURBED_EXIT_CODE
+
+
+def disturbance_config_from_args(args: argparse.Namespace) -> DisturbanceConfig:
+    defaults = host_disturber.config_from_env()
+    max_other = getattr(args, "max_other_cores", None)
+    max_forks = getattr(args, "max_forks_per_sec", None)
+    quiet_wait = getattr(args, "quiet_wait_secs", None)
+    return DisturbanceConfig(
+        max_other_cores=defaults.max_other_cores if max_other is None else max_other,
+        max_forks_per_sec=defaults.max_forks_per_sec if max_forks is None else max_forks,
+        quiet_wait_secs=defaults.quiet_wait_secs if quiet_wait is None else quiet_wait,
+    )
 
 
 def validate_report(
@@ -639,6 +715,8 @@ def compare_rows(
     rows: dict[tuple[str, str, str], int],
     budgets: dict[tuple[str, str, str], tuple[int, int]],
     platform_filter: str | None = None,
+    *,
+    disturbed_starts: dict[tuple[str, str], str] | None = None,
 ) -> tuple[bool, list[str]]:
     if platform_filter is not None:
         rows = {k: v for k, v in rows.items() if k[0] == platform_filter}
@@ -667,13 +745,21 @@ def compare_rows(
         limit = budget + margin
         low = budget - margin
         delta = actual - budget
+        is_disturbed = disturbed_starts is not None and (platform, start) in disturbed_starts
         if actual > limit:
-            verdict = f"ROSE {metric}"
+            if is_disturbed:
+                assert disturbed_starts is not None
+                detail = disturbed_starts[(platform, start)]
+                verdict = f"disturbed {metric} ({detail})" if detail else f"disturbed {metric}"
+            else:
+                verdict = f"ROSE {metric}"
             failed = True
         elif actual < low:
             verdict = f"fell {metric}"
+            if is_disturbed:
+                verdict = f"{verdict} (disturbed)"
         else:
-            verdict = "ok"
+            verdict = "ok (disturbed)" if is_disturbed else "ok"
         lines.append(
             f"{prefix} {format_value(metric, actual)}  "
             f"budget {budget:>11d} (+{margin:<9d})  "
@@ -706,6 +792,15 @@ def print_launch_summary(report: dict) -> None:
                 f" procs={entry.get('browser_process_count', 0)}"
                 f" gpu_proc={entry['gpu_process_rss_bytes'] / (1024 * 1024):.2f}MiB"
             )
+        if entry.get("attempts", 1) > 1:
+            extra += f" attempts={entry['attempts']}"
+        if "other_cores" in entry:
+            extra += f" other_cores={entry['other_cores']:.2f}"
+        if "forks_per_sec" in entry:
+            extra += f" forks_per_s={entry['forks_per_sec']:.1f}"
+        if entry.get("disturbed"):
+            detail = host_disturber.format_disturbance(entry)
+            extra += f" disturbed=true({detail})" if detail else " disturbed=true"
         print(
             f"[{platform} {start}] pid={entry['pid']} adapter={entry.get('adapter', '?')} "
             f"backend={entry.get('backend', '?')} source={entry['footprint_source']} "
@@ -727,14 +822,33 @@ def run_held_process(
     *,
     exclude_darwin_driver_gfx: bool = False,
     on_spawn: Callable[[int | None], None] | None = None,
+    disturbance_config: DisturbanceConfig | None = None,
+    profile_markers: tuple[str, ...] = (),
 ) -> dict:
-    proc = subprocess.Popen(
-        cmd,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
+    monitor = (
+        host_disturber.HostDisturberMonitor(
+            disturbance_config,
+            profile_markers=profile_markers,
+            track_self_times=True,
+        ).start()
+        if disturbance_config is not None
+        else None
     )
+    monitor_stopped = False
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except BaseException:
+        if monitor is not None:
+            monitor.stop()
+        raise
+    if monitor is not None:
+        monitor.exclude_pid(proc.pid)
     stderr_text = ""
     stdout_lines: list[str] = []
     entry: dict | None = None
@@ -773,6 +887,8 @@ def run_held_process(
             stripped = line.strip()
             if stripped.startswith("{") and '"effect_layers_launch"' in stripped:
                 entry = json.loads(stripped)
+                if monitor is not None and isinstance(entry.get("pid"), int):
+                    monitor.exclude_pid(entry["pid"])
                 break
         if entry is None:
             proc.wait(timeout=max(1, int(timeout_s)))
@@ -807,6 +923,9 @@ def run_held_process(
         proc.stdin.close()
         proc.wait(timeout=max(1, int(timeout_s)))
         reader.join(timeout=5)
+        if monitor is not None:
+            host_disturber.apply_disturbance(entry, monitor.stop())
+            monitor_stopped = True
         assert proc.stderr is not None
         stderr_text = proc.stderr.read()
         if proc.returncode != 0:
@@ -820,6 +939,8 @@ def run_held_process(
             proc.wait(timeout=10)
         raise
     finally:
+        if monitor is not None and not monitor_stopped:
+            monitor.stop()
         if on_spawn is not None:
             on_spawn(None)
     for line in stderr_text.splitlines():
@@ -828,14 +949,27 @@ def run_held_process(
     return entry
 
 
+def _extract_marked_section(text: str, start_marker: str, end_marker: str) -> str | None:
+    start_idx = text.find(start_marker)
+    if start_idx < 0:
+        return None
+    body_start = start_idx + len(start_marker)
+    end_idx = text.find(end_marker, body_start)
+    if end_idx < 0:
+        return None
+    return text[body_start:end_idx]
+
+
 def run_android_once(
     serial: str,
     platform: str,
     start: str,
     extra_args: list[str],
     timeout_s: int,
+    *,
+    disturbance_config: DisturbanceConfig | None = None,
 ) -> dict:
-    remote_cmd = " ".join(
+    bench_cmd = " ".join(
         [
             ANDROID_REMOTE_BIN,
             f"--platform={platform}",
@@ -845,18 +979,44 @@ def run_android_once(
             *extra_args,
         ]
     )
+    remote_cmd = (
+        f"printf '%s\\n' '{_ANDROID_STAT_BEFORE}'; cat /proc/stat; "
+        f"printf '%s\\n' '{_ANDROID_STAT_BEFORE_END}'; "
+        f"{bench_cmd}; rc=$?; "
+        f"printf '%s\\n' '{_ANDROID_STAT_AFTER}'; cat /proc/stat; "
+        f"printf '%s\\n' '{_ANDROID_TIMES_MARKER}'; times; "
+        f"printf '%s\\n' '{_ANDROID_DONE_MARKER}'; exit $rc"
+        if disturbance_config is not None
+        else bench_cmd
+    )
+    started = time.monotonic()
     done = subprocess.run(
         ["adb", "-s", serial, "shell", remote_cmd],
         text=True,
         capture_output=True,
         timeout=timeout_s,
     )
+    wall_secs = time.monotonic() - started
     if done.returncode != 0:
         raise RuntimeError(
             f"android launch failed ({done.returncode}): {remote_cmd}\n"
             f"stdout:\n{done.stdout}\nstderr:\n{done.stderr}"
         )
     entry = extract_json_line(done.stdout)
+    if disturbance_config is not None:
+        before_stat = _extract_marked_section(done.stdout, _ANDROID_STAT_BEFORE, _ANDROID_STAT_BEFORE_END)
+        after_stat = _extract_marked_section(done.stdout, _ANDROID_STAT_AFTER, _ANDROID_TIMES_MARKER)
+        times_text = _extract_marked_section(done.stdout, _ANDROID_TIMES_MARKER, _ANDROID_DONE_MARKER)
+        if before_stat is not None and after_stat is not None:
+            own_cpu = host_disturber.parse_shell_times_secs(times_text or "")
+            summary = host_disturber.evaluate_proc_stat_pair(
+                before_stat,
+                after_stat,
+                wall_secs=wall_secs,
+                own_cpu_secs=own_cpu,
+                config=disturbance_config,
+            )
+            host_disturber.apply_disturbance(entry, summary)
     for line in (done.stderr + "\n" + done.stdout).splitlines():
         if line.startswith("pixel_verify distinct_sample_colors="):
             entry["distinct_sample_colors"] = int(line.split("=", 1)[1].strip())
@@ -1436,17 +1596,47 @@ def warmup_darwin_metal_cache(
         run_held_process(cmd, args.timeout, needs_external_fp=False, on_spawn=on_spawn)
 
 
+def _rerun_cold_first_if_disturbed(
+    platform: str,
+    fresh_target: str,
+    run_once: Callable[[], dict],
+    disturbance: DisturbanceConfig,
+) -> dict:
+    report = run_once()
+    if not report["starts"]["first"].get("disturbed"):
+        return report
+    detail = host_disturber.format_disturbance(report["starts"]["first"])
+    suffix = f" ({detail})" if detail else ""
+    print(
+        f"[{platform} first] attempt 1 disturbed{suffix}; rerunning once in {fresh_target}",
+        flush=True,
+    )
+    host_disturber.wait_until_quiet(disturbance)
+    retried = run_once()
+    retried["starts"]["first"]["attempts"] = host_disturber.MAX_LEG_ATTEMPTS
+    return retried
+
+
 def run_native_repeats(
     args: argparse.Namespace, count: int, metal_mode: str | None
 ) -> list[dict]:
     binary = Path(args.binary).resolve(strict=True)
+    disturbance = disturbance_config_from_args(args)
     if metal_mode == "cold":
         reports: list[dict] = []
         for _ in range(count):
-            with staged_darwin_bundle(binary, "cold") as (staged_exe, set_child_pid):
-                reports.append(
-                    run_pair_native(args, binary_override=staged_exe, on_spawn=set_child_pid)
-                )
+            def run_cold_pair() -> dict:
+                with staged_darwin_bundle(binary, "cold") as (staged_exe, set_child_pid):
+                    return run_pair_native(
+                        args,
+                        binary_override=staged_exe,
+                        on_spawn=set_child_pid,
+                        retry_first=False,
+                    )
+
+            reports.append(
+                _rerun_cold_first_if_disturbed(args.platform, "a fresh bundle", run_cold_pair, disturbance)
+            )
         return reports
     if metal_mode == "warm":
         with staged_darwin_bundle(binary, "warm") as (staged_exe, set_child_pid):
@@ -1463,8 +1653,10 @@ def run_pair_native(
     *,
     binary_override: Path | None = None,
     on_spawn: Callable[[int | None], None] | None = None,
+    retry_first: bool = True,
 ) -> dict:
     binary = binary_override if binary_override is not None else Path(args.binary).resolve(strict=True)
+    disturbance = disturbance_config_from_args(args)
     extra_args = [
         f"--layers={args.layers}",
         f"--shader-variants={args.shader_variants}",
@@ -1483,14 +1675,30 @@ def run_pair_native(
             check=True,
             timeout=30,
         )
-        subprocess.run(
+        clear_remote_cache = lambda: subprocess.run(
             ["adb", "-s", serial, "shell", "rm", "-f", ANDROID_REMOTE_CACHE],
             check=True,
             timeout=30,
         )
+        clear_remote_cache()
         try:
-            first = run_android_once(serial, args.platform, "first", extra_args, args.timeout)
-            second = run_android_once(serial, args.platform, "second", extra_args, args.timeout)
+            first_runner = lambda _attempt: run_android_once(
+                serial, args.platform, "first", extra_args, args.timeout, disturbance_config=disturbance
+            )
+            first = (
+                host_disturber.run_with_single_retry(
+                    f"{args.platform} first", first_runner, disturbance, prepare_retry=clear_remote_cache
+                )
+                if retry_first
+                else first_runner(1)
+            )
+            second = host_disturber.run_with_single_retry(
+                f"{args.platform} second",
+                lambda _attempt: run_android_once(
+                    serial, args.platform, "second", extra_args, args.timeout, disturbance_config=disturbance
+                ),
+                disturbance,
+            )
         finally:
             subprocess.run(
                 ["adb", "-s", serial, "shell", "rm", "-f", ANDROID_REMOTE_BIN],
@@ -1508,11 +1716,13 @@ def run_pair_native(
     with tempfile.TemporaryDirectory(prefix="cranpose-effect-cache-") as tmp:
         cache_file = Path(tmp) / "pipelines.cache"
         run_binary = binary
+        profile_markers: tuple[str, ...] = ()
         # Simulator dyld_sim can stall opening binaries placed on external macOS volumes.
         if args.sim_device and str(binary).startswith("/Volumes/"):
             staged = Path(tmp) / binary.name
             shutil.copy2(binary, staged)
             run_binary = staged
+            profile_markers = (tmp,)
         starts_out: dict[str, dict] = {}
         for start in STARTS:
             base_cmd: list[str]
@@ -1534,13 +1744,22 @@ def run_pair_native(
             if needs_external:
                 cmd.append("--hold-for-stdin")
             exclude_gfx = sys.platform == "darwin" and not args.sim_device
-            starts_out[start] = run_held_process(
+            run_one = lambda _attempt, cmd=cmd, exclude_gfx=exclude_gfx: run_held_process(
                 cmd,
                 args.timeout,
                 needs_external,
                 exclude_darwin_driver_gfx=exclude_gfx,
                 on_spawn=on_spawn,
+                disturbance_config=disturbance,
+                profile_markers=profile_markers,
             )
+            if start == "first" and not retry_first:
+                starts_out[start] = run_one(1)
+            else:
+                prepare = (lambda: cache_file.unlink(missing_ok=True)) if start == "first" else None
+                starts_out[start] = host_disturber.run_with_single_retry(
+                    f"{args.platform} {start}", run_one, disturbance, prepare_retry=prepare
+                )
         return {"platform": args.platform, "starts": starts_out}
 
 
@@ -1582,9 +1801,15 @@ def select_apple_sim_device_type(runtime: dict, spec: AppleSimSpec) -> str:
 
 
 def run_apple_sim_session(
-    args: argparse.Namespace, count: int, spec: AppleSimSpec
+    args: argparse.Namespace,
+    count: int,
+    spec: AppleSimSpec,
+    *,
+    retry_first_in_place: bool | None = None,
 ) -> list[dict]:
     binary = Path(args.binary).resolve(strict=True)
+    disturbance = disturbance_config_from_args(args)
+    retry_first = (not spec.use_cache_file) if retry_first_in_place is None else retry_first_in_place
     with tempfile.TemporaryDirectory(
         prefix=spec.set_prefix, dir=APPLE_SIM_SCRATCH_ROOT
     ) as scratch:
@@ -1646,7 +1871,20 @@ def run_apple_sim_session(
                         "--verify-pixels",
                         "--hold-for-stdin",
                     ]
-                    starts_out[start] = run_held_process(cmd, args.timeout, True)
+                    run_one = lambda _attempt, cmd=cmd: run_held_process(
+                        cmd,
+                        args.timeout,
+                        True,
+                        disturbance_config=disturbance,
+                        profile_markers=(scratch,),
+                    )
+                    if start == "first" and not retry_first:
+                        starts_out[start] = run_one(1)
+                    else:
+                        prepare = (lambda cf=cache_file: cf.unlink(missing_ok=True)) if start == "first" else None
+                        starts_out[start] = host_disturber.run_with_single_retry(
+                            f"{args.platform} {start}", run_one, disturbance, prepare_retry=prepare
+                        )
                 reports.append({"platform": args.platform, "starts": starts_out})
             return reports
         finally:
@@ -1657,22 +1895,33 @@ def run_apple_sim_repeats(
     args: argparse.Namespace, count: int, spec: AppleSimSpec
 ) -> list[dict]:
     sweep_stale_apple_sim_sets(spec)
+    disturbance = disturbance_config_from_args(args)
     # GPU simulators keep compiled shaders inside the device's OS cache across
     # processes, so each repeat needs a fresh simulator device for a true cold
     # `first` start.
     batch_sizes = [1] * count if spec.use_cache_file else [count]
     reports: list[dict] = []
     for batch in batch_sizes:
-        try:
-            reports.extend(run_apple_sim_session(args, batch, spec))
-        except RuntimeError as error:
-            if not any(token in str(error) for token in CORESIMULATOR_DIED):
-                raise
-            print(
-                f"CoreSimulator died; retrying {spec.label} bench once in a new device set",
-                flush=True,
+        def run_batch(b: int = batch) -> list[dict]:
+            try:
+                return run_apple_sim_session(args, b, spec)
+            except RuntimeError as error:
+                if not any(token in str(error) for token in CORESIMULATOR_DIED):
+                    raise
+                print(
+                    f"CoreSimulator died; retrying {spec.label} bench once in a new device set",
+                    flush=True,
+                )
+                return run_apple_sim_session(args, b, spec)
+
+        if spec.use_cache_file and batch == 1:
+            reports.append(
+                _rerun_cold_first_if_disturbed(
+                    args.platform, "a new device set", lambda: run_batch(1)[0], disturbance
+                )
             )
-            reports.extend(run_apple_sim_session(args, batch, spec))
+        else:
+            reports.extend(run_batch())
     return reports
 
 
@@ -1695,12 +1944,16 @@ def compute_budget_lines(reports: list[dict]) -> list[str]:
             if key not in series:
                 series[key] = []
                 order.append(key)
+            if validated["starts"][key[1]].get("disturbed") is True:
+                continue
             series[key].append(value)
     assert span_secs is not None
     lines = [f"span_secs {span_secs}"]
     for key in order:
         platform, start, metric = key
         nums = series[key]
+        if not nums:
+            raise RuntimeError(f"all budget reports for {platform} {start} were disturbed")
         hi = max(nums)
         spread = hi - min(nums)
         lines.append(f"{platform:<18} {start:<6} {metric:<24} {hi:>11d} {spread:>9d}")
@@ -1752,9 +2005,9 @@ def cmd_run_native(args: argparse.Namespace) -> int:
         return 0
     if budget is None:
         return 0
-    ok, lines = compare_rows(rows, budget.rows, args.platform)
+    ok, lines = compare_rows(rows, budget.rows, args.platform, disturbed_starts=disturbed_starts_from_report(latest))
     print("\n".join(lines))
-    return 0 if ok else 1
+    return comparison_exit_code(ok, lines)
 
 
 def cmd_rows(args: argparse.Namespace) -> int:
@@ -1776,9 +2029,9 @@ def cmd_check_report(args: argparse.Namespace) -> int:
         Path(args.rows_out).write_text(render_rows_text(rows, span_secs), encoding="utf-8")
     if budget is None:
         return 0
-    ok, lines = compare_rows(rows, budget.rows, platform)
+    ok, lines = compare_rows(rows, budget.rows, platform, disturbed_starts=disturbed_starts_from_report(report))
     print("\n".join(lines))
-    return 0 if ok else 1
+    return comparison_exit_code(ok, lines)
 
 
 def cmd_compare(args: argparse.Namespace) -> int:
@@ -1828,6 +2081,9 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--timeout", type=int, default=120)
     run_p.add_argument("--repeats", type=int, default=1)
     run_p.add_argument("--metal-cache", choices=METAL_CACHE_MODES, default="auto")
+    run_p.add_argument("--max-other-cores", type=float, default=None)
+    run_p.add_argument("--max-forks-per-sec", type=float, default=None)
+    run_p.add_argument("--quiet-wait-secs", type=float, default=None)
     run_p.add_argument("--print-budget", action="store_true")
     run_p.add_argument("--no-compare", action="store_true")
 
