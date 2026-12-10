@@ -170,8 +170,6 @@ impl FrameStats {
         );
         self.upload_writes
             .set(self.upload_writes.get().saturating_add(stats.upload_writes));
-        self.upload_buffers
-            .set(self.upload_buffers.get().max(stats.upload_buffers));
         self.offscreen_acquires.set(
             self.offscreen_acquires
                 .get()
@@ -538,7 +536,6 @@ impl FrameStats {
         self.command_transient_texture_bytes.set(0);
         self.command_upload_bytes.set(0);
         self.upload_writes.set(0);
-        self.upload_buffers.set(0);
         self.offscreen_acquires.set(0);
         self.offscreen_news.set(0);
         self.offscreen_total_bytes.set(0);

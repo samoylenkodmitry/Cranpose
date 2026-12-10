@@ -131,9 +131,11 @@ impl GpuRenderer {
             self.frame_txn.note_deferred_for_slot();
             return Err(CancelReason::SubmitQueueFull);
         }
-        if submit.executor.upload_allocators.behind_gpu(&self.device) {
+        let uploads = &mut submit.executor.upload_allocators;
+        if uploads.behind_gpu(&self.device) {
             return Err(CancelReason::UploadsBehind);
         }
+        self.frame_stats.upload_buffers.set(uploads.buffer_count());
         self.device_errors.begin_frame().map_err(|failure| {
             #[cfg(not(target_arch = "wasm32"))]
             let failure = self.resolve_submit_failure(failure);

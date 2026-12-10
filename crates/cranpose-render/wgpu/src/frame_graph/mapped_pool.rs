@@ -277,24 +277,32 @@ pub(crate) fn recycle_ring(
     );
 }
 
-// Whether a mapped ring's buffers all wait for the GPU, as many as
-// `MAX_GENERATIONS_MAPPING`: the frame about to start would make a new one.
-pub(super) fn rings_behind(rings: &mut Option<[super::UploadRing; 3]>, device: &wgpu::Device) -> bool {
-    rings.iter_mut().flatten().any(|ring| {
-        ring.chunks
-            .as_mut()
-            .is_some_and(|chunks| chunks.behind(device, MAX_GENERATIONS_MAPPING))
-    })
-}
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "the rings' map state beside the pool that tracks it"
+)]
+impl super::FrameUploadAllocators {
+    // Whether a mapped ring's buffers all wait for the GPU, as many as
+    // `MAX_GENERATIONS_MAPPING`: the frame about to start would make a new
+    // one.
+    pub(crate) fn behind_gpu(&mut self, device: &wgpu::Device) -> bool {
+        self.rings.iter_mut().flatten().any(|ring| {
+            ring.chunks
+                .as_mut()
+                .is_some_and(|chunks| chunks.behind(device, MAX_GENERATIONS_MAPPING))
+        })
+    }
 
-// The buffers the rings hold: in use, free and waiting for their maps.
-pub(super) fn ring_buffer_count(rings: &Option<[super::UploadRing; 3]>) -> u32 {
-    let count: usize = rings
-        .iter()
-        .flatten()
-        .map(|ring| ring.generations.len() + ring.chunks.as_ref().map_or(0, MappedPool::len))
-        .sum();
-    u32::try_from(count).unwrap_or(u32::MAX)
+    // The buffers the rings hold: in use, free and waiting for their maps.
+    pub(crate) fn buffer_count(&self) -> u32 {
+        let count: usize = self
+            .rings
+            .iter()
+            .flatten()
+            .map(|ring| ring.generations.len() + ring.chunks.as_ref().map_or(0, MappedPool::len))
+            .sum();
+        u32::try_from(count).unwrap_or(u32::MAX)
+    }
 }
 
 pub(super) fn trim_idle_rings(rings: &mut Option<[super::UploadRing; 3]>) {

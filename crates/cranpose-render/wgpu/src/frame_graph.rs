@@ -43,7 +43,6 @@ pub(crate) struct FrameCommandStats {
     pub(crate) copy_pixels: u64,
     pub(crate) transient_acquires: u32,
     pub(crate) transient_news: u32,
-    pub(crate) upload_buffers: u32,
 }
 
 impl std::ops::AddAssign for FrameCommandStats {
@@ -60,7 +59,6 @@ impl std::ops::AddAssign for FrameCommandStats {
         self.copy_pixels += other.copy_pixels;
         self.transient_acquires += other.transient_acquires;
         self.transient_news += other.transient_news;
-        self.upload_buffers = self.upload_buffers.max(other.upload_buffers);
     }
 }
 
@@ -641,7 +639,6 @@ impl WgpuFrameGraphExecutor {
                 upload_writes: upload_writes + uploads.upload_writes,
                 transient_acquires,
                 transient_news,
-                upload_buffers: self.upload_allocators.buffer_count(),
             },
         })
     }
@@ -1144,7 +1141,6 @@ impl WgpuFrameEncoder<'_> {
                 upload_writes: upload_writes + uploads.upload_writes,
                 transient_acquires,
                 transient_news,
-                upload_buffers: self.uploads.buffer_count(),
             },
         }
     }
@@ -2169,16 +2165,6 @@ impl FrameUploadAllocators {
 
     pub(crate) fn trim_idle(&mut self) {
         mapped_pool::trim_idle_rings(&mut self.rings);
-    }
-
-    pub(crate) fn buffer_count(&self) -> u32 {
-        mapped_pool::ring_buffer_count(&self.rings)
-    }
-
-    // Whether the GPU runs so far behind that a frame now would make upload
-    // buffers beyond the pool's bound.
-    pub(crate) fn behind_gpu(&mut self, device: &wgpu::Device) -> bool {
-        mapped_pool::rings_behind(&mut self.rings, device)
     }
 
     pub(crate) fn recall(&mut self) {
