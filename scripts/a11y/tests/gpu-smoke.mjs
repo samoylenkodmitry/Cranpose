@@ -118,6 +118,75 @@ const RECOVERED = "[gpu-device] opened a new device after the last one was lost"
 // The drill loses the device at the first frame two seconds after start.
 const LOSS_WAIT_MS = 20000;
 
+const EXPECTED_PIPELINE_FALLBACK = /WebGPU (render pipeline creation failed|core pipeline failed) \(Shape Pipeline\)/;
+
+async function corePipelineFailureFallsBackToWebGl() {
+    const start = cdp.logs.length;
+    const errors = [];
+    const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+            if (window.name !== "cranpose-pipeline-fallback-test") {
+                window.name = "cranpose-pipeline-fallback-test";
+                try { sessionStorage.removeItem("cranpose_webgpu_pipeline_fallback"); } catch (_) {}
+            }
+            if (typeof GPUDevice !== "undefined" && GPUDevice.prototype.createRenderPipelineAsync) {
+                const origAsync = GPUDevice.prototype.createRenderPipelineAsync;
+                GPUDevice.prototype.createRenderPipelineAsync = function(desc) {
+                    if (desc?.label === "Shape Pipeline") {
+                        return Promise.reject(new Error("injected Shape Pipeline failure"));
+                    }
+                    return origAsync.call(this, desc);
+                };
+            }
+        })()`,
+    });
+    let colors = 0;
+    try {
+        const autoUrl = new URL(url);
+        autoUrl.search = "";
+        await cdp.send("Page.navigate", { url: autoUrl.href });
+        const deadline = Date.now() + LOSS_WAIT_MS;
+        let landed = null;
+        while (Date.now() < deadline) {
+            try {
+                landed = await cdp.evaluate(`({
+                    phase: window.__cranposeAppState?.phase ?? "",
+                    backend: document.getElementById("cranpose-canvas")?.getAttribute("data-cranpose-backend") ?? "",
+                })`);
+                if (landed.phase === "running" && landed.backend === "gl") break;
+            } catch (_) {
+                // Reload replacing the WebGPU document briefly discards the JS context.
+            }
+            await pause(150);
+        }
+        if (!landed || landed.phase !== "running" || landed.backend !== "gl") {
+            errors.push(`expected automatic fallback to WebGL2 after Shape Pipeline failure, got ${JSON.stringify(landed)}`);
+        } else {
+            await pause(SETTLE_MS);
+            colors = await distinctColors("pipeline-fallback.png");
+            if (colors < MIN_COLORS) {
+                errors.push(`after WebGL2 fallback the page drew ${colors} distinct colors`);
+            }
+        }
+    } finally {
+        await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+        try {
+            await cdp.evaluate(`(() => {
+                window.name = "";
+                sessionStorage.removeItem("cranpose_webgpu_pipeline_fallback");
+            })()`);
+        } catch (_) {}
+        await cdp.send("Page.navigate", { url: "about:blank" });
+        await cdp.until("location.href === 'about:blank'");
+        await pause(LEAVE_MS);
+    }
+    const lines = cdp.logs.slice(start);
+    errors.push(...lines.filter(line => FAILURE.test(line) && !EXPECTED_PIPELINE_FALLBACK.test(line)));
+    results.push({ page: "(pipeline failure fallback)", colors, errors, console: lines });
+    console.log(`${errors.length ? "FAIL" : "ok  "} (pipeline failure fallback) colors=${colors}`);
+    for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
+}
+
 async function deviceLoss() {
     const page = new URL(url);
     page.searchParams.set("backend", backend);
@@ -1063,6 +1132,7 @@ try {
     if (backend === "webgpu") {
         await liquidPlaceholdersWhileCompiling();
         await deferredSubmitLifecycle();
+        await corePipelineFailureFallsBackToWebGl();
     }
     if (backend === "gl") {
         await sameAsWebGpu();

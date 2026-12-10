@@ -1226,6 +1226,7 @@ fn future_request_device(
                     queue: queue.clone(),
                     background_pipelines: Rc::default(),
                     background_compiles: Rc::default(),
+                    failed_background_pipelines: Rc::default(),
                     supports_transient_attachment,
                     serializes_background_compiles: is_webkit,
                     #[cfg(feature = "portable-wgsl")]
@@ -1523,6 +1524,9 @@ pub struct WebDevice {
     /// The pipelines compiling in the background that have neither compiled
     /// nor failed yet, taken or not.
     background_compiles: Rc<Cell<u32>>,
+    /// Labels of background render pipelines whose creation promise rejected,
+    /// capped so repeated failures cannot grow without bound.
+    failed_background_pipelines: Rc<RefCell<Vec<String>>>,
     /// Whether `GPUTextureUsage.TRANSIENT_ATTACHMENT` is safe to pass on this
     /// browser.
     supports_transient_attachment: bool,
@@ -2315,6 +2319,11 @@ impl WebDevice {
         })
     }
 
+    /// See `Device::take_failed_background_pipelines`.
+    pub(crate) fn take_failed_background_pipelines(&self) -> Vec<String> {
+        core::mem::take(&mut *self.failed_background_pipelines.borrow_mut())
+    }
+
     /// The future of `Device::deliver_background_pipelines`.
     pub(crate) fn deliver_background_pipelines(
         &self,
@@ -3020,13 +3029,28 @@ impl dispatch::DeviceInterface for WebDevice {
             let compiled = Rc::clone(&render_pipeline);
             let settling = Rc::clone(&settled);
             let compiles = Rc::clone(&self.background_compiles);
+            let failed = Rc::clone(&self.failed_background_pipelines);
+            let label = desc.label.unwrap_or("unnamed").to_string();
             compiles.set(compiles.get() + 1);
             pending.push(BackgroundPipeline {
                 compiling: wasm_bindgen_futures::future_to_promise(async move {
                     let pipeline = wasm_bindgen_futures::JsFuture::from(compiling).await;
                     settling.set(true);
                     compiles.set(compiles.get() - 1);
-                    let _ = compiled.set(pipeline?.unchecked_into());
+                    match pipeline {
+                        Ok(pipeline) => {
+                            let _ = compiled.set(pipeline.unchecked_into());
+                        }
+                        Err(error) => {
+                            log::error!(
+                                "WebGPU render pipeline creation failed ({label}): {error:?}"
+                            );
+                            let mut labels = failed.borrow_mut();
+                            if labels.len() < 16 {
+                                labels.push(label);
+                            }
+                        }
+                    }
                     Ok(JsValue::UNDEFINED)
                 }),
                 settled: Rc::clone(&settled),

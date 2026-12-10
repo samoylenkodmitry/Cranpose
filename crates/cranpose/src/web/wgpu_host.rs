@@ -119,15 +119,14 @@ pub(super) async fn start(
         adapter_info.backend,
     );
     renderer.set_device_lost_handler(device_loss.handler());
-    let landing = Rc::new(PipelineLanding::new(GpuTarget {
-        device: Arc::clone(&device),
-        queue: Arc::clone(&queue),
-        surface_format: crate::surface_format::display_surface_view_format(surface_config.format),
-        backend: adapter_info.backend,
-        downlevel: adapter.get_downlevel_capabilities().flags,
-        surface_size: (buffer_width, buffer_height),
+    let landing = open_pipeline_landing(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        &adapter,
+        &surface_config,
         atlas_viewport_bounds,
-    }));
+        preference,
+    );
     landing.start(&mut renderer, pending_cache).await;
 
     surface.configure(&device, &surface_config);
@@ -153,6 +152,28 @@ pub(super) async fn start(
         device_loss,
         landing,
     })
+}
+
+fn open_pipeline_landing(
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
+    adapter: &wgpu::Adapter,
+    config: &wgpu::SurfaceConfiguration,
+    atlas_viewport_bounds: AtlasViewportBounds,
+    preference: WebBackendPreference,
+) -> Rc<PipelineLanding> {
+    Rc::new(PipelineLanding::new(
+        GpuTarget {
+            device,
+            queue,
+            surface_format: crate::surface_format::display_surface_view_format(config.format),
+            backend: adapter.get_info().backend,
+            downlevel: adapter.get_downlevel_capabilities().flags,
+            surface_size: (config.width, config.height),
+            atlas_viewport_bounds,
+        },
+        preference,
+    ))
 }
 
 fn configure_surface(
