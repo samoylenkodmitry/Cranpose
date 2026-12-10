@@ -386,6 +386,28 @@ impl KeyReader {
 impl ShapePipelineKey {
     pub(crate) const DISK_LAYOUT: [u8; 8] = *b"CPKEY003";
 
+    // The flat solid rect fill of a pass without a depth buffer, which every
+    // screen draws, a launch's first frames included.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) const SOLID_RECT: Self = Self {
+        blend_mode: BlendMode::SrcOver,
+        tier: RunTier::Arena,
+        variant: ShapeVariant {
+            kinds: 1 << FRAGMENT_KIND_FILL,
+            brush: None,
+            solid: true,
+            clip: SegmentClip::Untested,
+            interior: false,
+            dither: false,
+            ablation: ShapeAblation {
+                material: false,
+                fill: false,
+            },
+        },
+        turns: ShapeTurns::None,
+        depth: ShapeDepth::Off,
+    };
+
     pub(crate) fn may_draw_segment(&self, segment: &RecordSegment) -> bool {
         if supported_blend_mode(segment.blend) != self.blend_mode {
             return false;

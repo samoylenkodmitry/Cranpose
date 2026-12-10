@@ -19,8 +19,11 @@ mod support;
 use cranpose_render_wgpu::{pipelines_created, pipelines_created_off_frame};
 use cranpose_ui_graphics::shader_warm_ups_after;
 
-/// A renderer with no recorded first screen builds no pipeline on the creating
-/// thread and queues only the warm-ups explicitly requested so far.
+// A renderer builds no pipeline on the creating thread. With no record its
+// first screen is unknown: its compiler builds the warm-ups requested so far,
+// each once, the stand-ins (shape and instant triangles without depth), the
+// horizontal text on whole pixels and the flat solid rect, which every screen
+// draws. Its first frame queues what else its scene draws with.
 #[test]
 fn a_new_renderer_builds_only_the_requested_warm_ups() {
     let _lock = support::lock_gpu_test();
@@ -40,7 +43,7 @@ fn a_new_renderer_builds_only_the_requested_warm_ups() {
     support::wait_for_background_compiler_idle();
     assert_eq!(
         pipelines_created_off_frame() - created_off_frame,
-        requested as u64,
-        "an empty setup with no recorded first screen must build only requested warm-ups"
+        requested as u64 + 4,
+        "a launch with no record must build the requested warm-ups, the stand-ins, the text and the rect"
     );
 }

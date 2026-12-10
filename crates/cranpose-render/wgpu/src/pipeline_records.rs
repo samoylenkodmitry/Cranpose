@@ -54,6 +54,12 @@ pub(crate) struct RecordedPipelines<F> {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl<F> RecordedPipelines<F> {
+    // Whether no launch recorded anything: the first screen is unknown, which
+    // is not an empty one.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.shapes.is_empty() && self.shaders.is_empty() && self.fixed.is_empty()
+    }
+
     pub(crate) fn has_first_screen(&self) -> bool {
         self.shapes.iter().any(|shape| shape.first_screen)
             || self.shaders.iter().any(|shader| shader.first_screen)

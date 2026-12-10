@@ -803,21 +803,15 @@ impl GpuRenderer {
         renderer
     }
 
-    // Prepares only the pipelines the last launch's recorded first screen drew
-    // with. An empty setup with no record queues zero warm-ups and spawns no
-    // compiler threads.
+    // Prepares the instant tier and the pipelines the last launch's recorded
+    // first screen drew with; with no record, the first scene names them.
     #[cfg(not(target_arch = "wasm32"))]
     fn warm_first_screen(
         &mut self,
         records: &crate::pipeline_records::PipelineRecords,
         first_screen: crate::pipeline_disk_cache::FirstScreenPipelines,
     ) {
-        let has_first_screen = records.has_first_screen();
-        if has_first_screen
-            && first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cold
-        {
-            self.pipelines.warm_instant_tier_for_records(records);
-        }
+        self.pipelines.warm_instant_tier(records, first_screen);
         if !records.fixed.is_empty() {
             self.warm_fixed_pipelines(records, FixedWarmUp::for_first_screen(first_screen));
         }
@@ -829,8 +823,8 @@ impl GpuRenderer {
                 self.effect_renderer.trust_cached_shaders(records);
             }
         }
-        if !has_first_screen {
-            return;
+        if !records.has_first_screen() {
+            return self.warm_unrecorded_first_screen(records);
         }
         self.effect_renderer.warm_first_screen_shaders(
             records
@@ -1133,7 +1127,7 @@ impl GpuRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         let returns = &mut *start_exit.returns;
         #[cfg(not(target_arch = "wasm32"))]
-        let frame_guard = self.pipelines.compiler.enter_frame();
+        let frame_guard = self.enter_frame(&packet);
         let stand_ins_at_start = self.begin_frame_state((width, height), &packet);
 
         let mut frame_root = self.frame_root(output, (width, height), &packet, surface_epoch);
@@ -2077,7 +2071,7 @@ mod pipeline_builds;
 mod stage_telemetry;
 pub(crate) use glyph_draws::{
     GlyphDrawCmd, GlyphDrawStep, GlyphDraws, GlyphInstance, GlyphInstances, GlyphKind, GlyphQuads,
-    RunViewport, SharedGlyphs, defer_retained_glyph_runs, group_glyph_kinds,
+    GlyphQuadsSet, RunViewport, SharedGlyphs, defer_retained_glyph_runs, group_glyph_kinds,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use pipeline_builds::mark_thread_off_frame;
@@ -2090,6 +2084,8 @@ pub(crate) mod frame_txn;
 mod glyph_atlas;
 mod landings;
 mod renderer_pipelines;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod scene_families;
 pub(crate) mod transparent_sources;
 mod warm_up;
 use renderer_pipelines::{

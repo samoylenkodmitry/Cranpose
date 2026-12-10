@@ -224,71 +224,12 @@ fn center_rgba(pixels: &[u8], width: usize, height: usize) -> [u8; 4] {
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
-struct TempCacheToggle {
-    dir: std::path::PathBuf,
-    path: std::path::PathBuf,
-    prev_file: Option<std::ffi::OsString>,
-    prev_enabled: Option<std::ffi::OsString>,
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
-impl TempCacheToggle {
-    fn new(name: &str) -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-
-        use cranpose_core::debug_toggles::{debug_toggle_os, set_debug_toggle_os};
-
-        static SEQ: AtomicU64 = AtomicU64::new(1);
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("system clock")
-            .as_nanos();
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../target/test-output")
-            .join(format!(
-                "cranpose-lifecycle-state-{}-{}-{stamp}",
-                std::process::id(),
-                SEQ.fetch_add(1, Ordering::Relaxed),
-            ));
-        std::fs::create_dir_all(&dir).expect("create temp cache dir");
-        let path = dir.join(name);
-        let prev_file = debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE");
-        let prev_enabled = debug_toggle_os("CRANPOSE_PIPELINE_DISK_CACHE");
-        set_debug_toggle_os(
-            "CRANPOSE_PIPELINE_DISK_CACHE",
-            Some(std::ffi::OsStr::new("1")),
-        );
-        set_debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE", Some(path.as_os_str()));
-        Self {
-            dir,
-            path,
-            prev_file,
-            prev_enabled,
-        }
-    }
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
-impl Drop for TempCacheToggle {
-    fn drop(&mut self) {
-        use cranpose_core::debug_toggles::set_debug_toggle_os;
-
-        set_debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE", self.prev_file.as_deref());
-        set_debug_toggle_os("CRANPOSE_PIPELINE_DISK_CACHE", self.prev_enabled.as_deref());
-        let _: Option<()> = std::fs::remove_dir_all(&self.dir).ok();
-    }
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 #[test]
-fn empty_setup_queues_zero_warm_ups_and_spawns_no_threads() {
-    use cranpose_render_wgpu::{
-        WorkerSpawnFailureGuard, background_compiles_in_flight, pipelines_created,
-        pipelines_created_off_frame,
-    };
+fn a_setup_with_no_record_builds_the_common_pipelines_and_its_first_frame_draws() {
+    use cranpose_render_wgpu::{pipelines_created, pipelines_created_off_frame};
 
     if support::run_without_requested_warm_ups(
-        "empty_launch_resources::empty_setup_queues_zero_warm_ups_and_spawns_no_threads",
+        "empty_launch_resources::a_setup_with_no_record_builds_the_common_pipelines_and_its_first_frame_draws",
     ) {
         return;
     }
@@ -296,29 +237,24 @@ fn empty_setup_queues_zero_warm_ups_and_spawns_no_threads() {
     support::wait_for_background_compiler_idle();
     let inline_before = pipelines_created();
     let off_frame_before = pipelines_created_off_frame();
-    let cache = TempCacheToggle::new("empty-setup.bin");
-    let thread_guard = WorkerSpawnFailureGuard::install_on_current_thread();
+    let _cache = support::TempCacheToggle::new("no-record-setup.bin");
     let mut renderer =
         support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
-    let frame = support::capture_graph(&mut renderer, &empty_page(), WIDTH, HEIGHT);
-    assert_eq!(support::distinct_colors(&frame.pixels), 1);
+    support::wait_for_background_compiler_idle();
     assert_eq!(
-        thread_guard.rejected_spawns(),
-        0,
-        "empty setup and empty render must never spawn a compiler or persistence thread"
+        pipelines_created(),
+        inline_before,
+        "a setup with no record compiles nothing on the caller thread"
     );
-    assert_eq!(
-        background_compiles_in_flight(),
-        0,
-        "empty launch must queue zero compiles"
+    assert!(
+        pipelines_created_off_frame() > off_frame_before,
+        "a setup with no record does not know its first screen and builds the common pipelines off-frame"
     );
-    assert_eq!(pipelines_created(), inline_before);
-    assert_eq!(pipelines_created_off_frame(), off_frame_before);
-    drop(thread_guard);
+    let first = support::capture_graph(&mut renderer, &text_page(), WIDTH, HEIGHT);
     drop(renderer);
     assert!(
-        !cache.path.exists(),
-        "empty launch with zero pipeline builds must not write a cache file"
+        support::distinct_colors(&first.pixels) > 1,
+        "the first frame of a launch with no record draws its content"
     );
 }
 
@@ -328,7 +264,7 @@ fn first_job_queued_starts_first_worker_off_frame_and_builds_recorded_screen() {
     use cranpose_render_wgpu::{pipelines_created, pipelines_created_off_frame};
 
     let _lock = support::gpu_test_lock();
-    let cache = TempCacheToggle::new("first-job-recorded.bin");
+    let cache = support::TempCacheToggle::new("first-job-recorded.bin");
     let page = text_page();
     let mut first =
         support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
@@ -398,6 +334,14 @@ fn start_threaded_offscreen(
         .expect("threaded runtime must accept offscreen attach");
     ack.recv_timeout(std::time::Duration::from_secs(10))
         .expect("offscreen attach must ack");
+    // The present thread queued the startup warm-ups of a launch with no
+    // record; the UI thread starts them, and the test starts once they landed.
+    assert_eq!(
+        renderer.drain_present_returns(),
+        0,
+        "no frame returns before the first one"
+    );
+    support::settle_startup_warm_ups();
     Some((lock, renderer, wake_rx))
 }
 
@@ -466,10 +410,10 @@ fn demand_during_frame_and_spread_demand_never_spawn_on_render_thread() {
     }
 
     let _lock = support::gpu_test_lock();
-    let cache = TempCacheToggle::new("in-frame-spread.bin");
+    let cache = support::TempCacheToggle::new("in-frame-spread.bin");
     let mut renderer =
         support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
-    support::wait_for_background_compiler_idle();
+    support::settle_startup_warm_ups();
 
     let shader_a = unique_solid_shader("in-frame-a", [0.0, 1.0, 0.0]);
     let page_a =
@@ -631,12 +575,31 @@ fn cached_glyph_card_page(node_id: usize, with_text: bool) -> LayerNode {
     )
 }
 
+// Leaves the record of a launch whose first screen drew a card and no text:
+// a later launch builds that screen's pipelines and finds its glyph pipelines
+// cold, where a launch with no record builds them as it starts.
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+fn seed_first_screen_without_text() {
+    let mut seed =
+        support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
+    let card = cached_glyph_card_page(41, false);
+    drop(support::capture_graph_settled(
+        &mut seed, &card, WIDTH, HEIGHT,
+    ));
+    drop(seed);
+    support::wait_for_background_compiler_idle();
+}
+
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 #[test]
 fn cached_glyph_layer_recovers_after_worker_spawn_rollback() {
     use cranpose_render_wgpu::{WorkerSpawnFailureGuard, background_compiles_in_flight};
 
     let _lock = support::gpu_test_lock();
+    // A launch with no record builds the glyph pipelines as it starts: the
+    // last launch recorded a first screen with no text, so they stay cold.
+    let _cache = support::TempCacheToggle::new("cached-glyph-rollback.bin");
+    seed_first_screen_without_text();
     let guard = WorkerSpawnFailureGuard::install();
     let mut renderer =
         support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
@@ -880,7 +843,7 @@ fn persistence_dirty_activates_watcher_off_frame_and_writes_after_quiet() {
     use cranpose_render_wgpu::{PublishOutcome, pipeline_disk_cache::QuietClock};
 
     let clock = QuietClock::install();
-    let cache = TempCacheToggle::new("persist-dirty-bg.bin");
+    let cache = support::TempCacheToggle::new("persist-dirty-bg.bin");
     let Some((_lock, mut renderer, wake_rx)) = start_threaded_offscreen(WIDTH, HEIGHT) else {
         return;
     };
@@ -907,7 +870,7 @@ fn inline_renderer_records_pipelines_without_spawning_persist_thread() {
     use cranpose_render_wgpu::{WorkerSpawnFailureGuard, pipelines_created};
 
     let _lock = support::gpu_test_lock();
-    let cache = TempCacheToggle::new("inline-no-spawn.bin");
+    let cache = support::TempCacheToggle::new("inline-no-spawn.bin");
     let guard = WorkerSpawnFailureGuard::install_on_current_thread();
     let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
     support::capture_graph(&mut renderer, &empty_page(), WIDTH, HEIGHT);
@@ -924,7 +887,8 @@ fn inline_renderer_records_pipelines_without_spawning_persist_thread() {
         1,
         "inline frame defers persistence activation to one post-submit attempt instead of spawning per recorded pipeline"
     );
-    assert!(!cache.path.exists());
+    // The startup warm-ups may have written the cache file already; the drop
+    // writes the first frame's records into it.
     drop(renderer);
     assert_eq!(
         guard.rejected_spawns(),
@@ -944,7 +908,7 @@ fn idle_warm_up_workers_exit_without_blocking_later_demand() {
     use cranpose_ui_graphics::CompositingStrategy;
 
     let _lock = support::gpu_test_lock();
-    let _cache = TempCacheToggle::new("idle-exit-warm.bin");
+    let _cache = support::TempCacheToggle::new("idle-exit-warm.bin");
     let mut seed =
         support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
     support::capture_graph_settled(&mut seed, &text_page(), WIDTH, HEIGHT);
@@ -985,7 +949,7 @@ fn renderer_drop_skips_unstarted_jobs_and_flushes_dirty_dormant_cache() {
     ) {
         return;
     }
-    let cache = TempCacheToggle::new("drop-unstarted.bin");
+    let cache = support::TempCacheToggle::new("drop-unstarted.bin");
     let Some((_lock, mut renderer, wake_rx)) = start_threaded_offscreen(64, 64) else {
         return;
     };
@@ -1013,7 +977,9 @@ fn renderer_drop_skips_unstarted_jobs_and_flushes_dirty_dormant_cache() {
         background_compiles_in_flight() > 0,
         "unstarted queued compile must be tracked before drop"
     );
-    assert!(!cache.path.exists());
+    // The startup warm-ups may have written the cache file already; the drop
+    // writes the first frame's records into it.
+    let written = std::fs::read(&cache.path).ok();
     drop(renderer);
     assert_eq!(
         background_compiles_in_flight(),
@@ -1026,7 +992,8 @@ fn renderer_drop_skips_unstarted_jobs_and_flushes_dirty_dormant_cache() {
         "unstarted queued jobs must not execute on renderer drop"
     );
     assert!(
-        std::fs::read(&cache.path).is_ok_and(|bytes| !bytes.is_empty()),
+        std::fs::read(&cache.path)
+            .is_ok_and(|bytes| !bytes.is_empty() && Some(&bytes) != written.as_ref()),
         "dropping a renderer with a dirty dormant cache watcher must flush it to disk"
     );
 }
@@ -1224,6 +1191,11 @@ fn concurrent_spawn_failure_during_threaded_fixed_pipeline_keeps_live_job_off_re
         "empty_launch_resources::concurrent_spawn_failure_during_threaded_fixed_pipeline_keeps_live_job_off_render_thread",
     ) {
         return;
+    }
+    let _cache = support::TempCacheToggle::new("threaded-fixed-race.bin");
+    {
+        let _lock = support::gpu_test_lock();
+        seed_first_screen_without_text();
     }
     let text_jobs = {
         let Some((_lock, mut probe, probe_wake)) = start_threaded_offscreen(WIDTH, HEIGHT) else {
