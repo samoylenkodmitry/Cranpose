@@ -8,8 +8,9 @@ use web_time::Instant;
 
 use crate::render_state::{current_app_context, require_current_app_context};
 
-#[derive(Default)]
 pub(crate) struct LazyPrefetchState {
+    // The time source the costs below are read from.
+    now: Cell<fn() -> Instant>,
     requests: RefCell<Vec<NodeId>>,
     idle_pass: Cell<bool>,
     item_cost_nanos: Cell<u64>,
@@ -22,8 +23,31 @@ pub(crate) struct LazyPrefetchState {
 
 impl LazyPrefetchState {
     pub(crate) fn new() -> Self {
-        Self::default()
+        Self {
+            now: Cell::new(Instant::now),
+            requests: RefCell::default(),
+            idle_pass: Cell::default(),
+            item_cost_nanos: Cell::default(),
+            pass_cost_nanos: Cell::default(),
+            pass_list_count: Cell::default(),
+            prefetched: RefCell::default(),
+        }
     }
+}
+
+/// Sets the time source the idle prefetch costs are read from on this
+/// thread's app: the cost of composing a lazy list item and of an idle
+/// prefetch pass, which [`lazy_prefetch_pass_cost`] budgets with, and the
+/// instant [`lazy_prefetch_now`] gives. It is the monotonic clock until set.
+pub fn set_lazy_prefetch_clock(now: fn() -> Instant) {
+    with_state(|state| state.now.set(now));
+}
+
+/// The current instant of the time source the idle prefetch costs are read
+/// from ([`set_lazy_prefetch_clock`]): an idle window's deadline is an
+/// instant of it.
+pub fn lazy_prefetch_now() -> Instant {
+    with_state(|state| state.now.get()())
 }
 
 /// Says whether the shell on this thread runs idle prefetch passes between
@@ -57,9 +81,17 @@ pub(crate) fn in_lazy_prefetch_pass() -> bool {
     current_app_context().is_some_and(|context| context.lazy_prefetch().idle_pass.get())
 }
 
-pub(crate) fn record_lazy_item_cost(cost: Duration) {
-    let sample = u64::try_from(cost.as_nanos()).unwrap_or(u64::MAX);
+// The time since `start`, an instant of `lazy_prefetch_now`.
+pub(crate) fn elapsed_since(start: Instant) -> Duration {
+    lazy_prefetch_now().saturating_duration_since(start)
+}
+
+// Records the cost of the item whose composition started at `started`, an
+// instant of `lazy_prefetch_now`.
+pub(crate) fn record_lazy_item_cost(started: Instant) {
     with_state(|state| {
+        let cost = state.now.get()().saturating_duration_since(started);
+        let sample = u64::try_from(cost.as_nanos()).unwrap_or(u64::MAX);
         let previous = state.item_cost_nanos.get();
         let blended = if previous == 0 {
             sample
@@ -164,12 +196,13 @@ pub fn with_lazy_prefetch_pass<R>(pass: impl FnOnce() -> R) -> R {
     }
     with_state(|state| state.idle_pass.set(true));
     let _reset = Reset;
-    let list_count = with_state(|state| state.requests.borrow().len().max(1));
-    let start = Instant::now();
+    let (list_count, start) =
+        with_state(|state| (state.requests.borrow().len().max(1), state.now.get()()));
     let result = pass();
-    let sample = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
     let list_count = u64::try_from(list_count).unwrap_or(u64::MAX).max(1);
     with_state(|state| {
+        let cost = state.now.get()().saturating_duration_since(start);
+        let sample = u64::try_from(cost.as_nanos()).unwrap_or(u64::MAX);
         state.pass_cost_nanos.set(sample);
         state.pass_list_count.set(list_count);
     });

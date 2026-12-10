@@ -1,6 +1,25 @@
 use super::*;
 use crate::render_state::app_context_test_scope;
 
+thread_local! {
+    static FROZEN: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+// A clock that stands still until `record_item_taking` moves it.
+fn frozen_now() -> Instant {
+    FROZEN.with(|frozen| {
+        let now = frozen.get().unwrap_or_else(Instant::now);
+        frozen.set(Some(now));
+        now
+    })
+}
+
+fn record_item_taking(cost: Duration) {
+    let started = lazy_prefetch_now();
+    FROZEN.with(|frozen| frozen.set(Some(started + cost)));
+    record_lazy_item_cost(started);
+}
+
 fn drained_requests() -> Vec<NodeId> {
     let mut drained = Vec::new();
     drain_lazy_prefetch_requests(|node| drained.push(node));
@@ -23,10 +42,11 @@ fn a_request_is_drained_once_and_names_each_list_once() {
 #[test]
 fn the_initial_pass_estimate_uses_the_recent_item_cost() {
     let _scope = app_context_test_scope();
+    set_lazy_prefetch_clock(frozen_now);
     assert_eq!(lazy_prefetch_pass_cost(), Duration::ZERO);
-    record_lazy_item_cost(Duration::from_millis(4));
+    record_item_taking(Duration::from_millis(4));
     assert_eq!(lazy_prefetch_pass_cost(), Duration::from_millis(4));
-    record_lazy_item_cost(Duration::ZERO);
+    record_item_taking(Duration::ZERO);
     assert_eq!(
         lazy_prefetch_pass_cost(),
         Duration::from_millis(3),
