@@ -129,10 +129,20 @@ fn a_dirty_node_that_leaves_with_the_update_of_its_parent_updates_in_place() {
     // slots, which lie before the record of the second holder.
     probe.show_first.get().expect("composed").set(false);
     let first_holder = probe.first_holder.get().expect("the first holder");
-    update(&mut composition, root, &mut scene, &[(first_holder, NodeUpdate::Content)]);
+    update(
+        &mut composition,
+        root,
+        &mut scene,
+        &[(first_holder, NodeUpdate::Content)],
+    );
     probe.show_second.get().expect("composed").set(true);
     let second_holder = probe.second_holder.get().expect("the second holder");
-    update(&mut composition, root, &mut scene, &[(second_holder, NodeUpdate::Content)]);
+    update(
+        &mut composition,
+        root,
+        &mut scene,
+        &[(second_holder, NodeUpdate::Content)],
+    );
     let outer = probe.outer.get().expect("the outer box");
     let inner = probe.inner.get().expect("the inner box");
 
