@@ -31,20 +31,29 @@ struct BreakCount {
 
 impl BreakCount {
     fn draw(&mut self) {
-        let kind = self.kind;
-        let counter = match (self.last_kind, kind) {
-            (None, _) => &mut self.breaks.first,
-            (Some(last), Some(kind)) if last != kind => &mut self.breaks.kind,
-            _ if self.changed & CHANGED_PIPELINE != 0 => &mut self.breaks.pipeline,
-            _ if self.changed & CHANGED_GROUP != 0 => &mut self.breaks.bind_group,
-            _ if self.changed & CHANGED_SCISSOR != 0 => &mut self.breaks.scissor,
-            _ if self.changed & CHANGED_UNIFORM != 0 => &mut self.breaks.uniform,
-            _ if self.changed & CHANGED_BUFFERS != 0 => &mut self.breaks.buffers,
-            _ => &mut self.breaks.unchanged,
+        let breaks = &mut self.breaks;
+        let counter = match (self.last_kind, self.kind) {
+            (None, _) => &mut breaks.first,
+            (Some(last), Some(kind)) if last != kind => &mut breaks.kind,
+            _ if self.changed != 0 => &mut breaks.state,
+            _ => &mut breaks.unchanged,
         };
         *counter = counter.saturating_add(1);
+        if self.last_kind.is_some() {
+            for (state, counter) in [
+                (CHANGED_PIPELINE, &mut breaks.pipeline),
+                (CHANGED_GROUP, &mut breaks.bind_group),
+                (CHANGED_SCISSOR, &mut breaks.scissor),
+                (CHANGED_UNIFORM, &mut breaks.uniform),
+                (CHANGED_BUFFERS, &mut breaks.buffers),
+            ] {
+                if self.changed & state != 0 {
+                    *counter = counter.saturating_add(1);
+                }
+            }
+        }
         self.changed = 0;
-        self.last_kind = kind.or(self.last_kind);
+        self.last_kind = self.kind.or(self.last_kind);
     }
 
     fn untracked_draw(&mut self) {
