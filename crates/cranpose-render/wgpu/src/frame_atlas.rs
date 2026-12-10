@@ -187,10 +187,9 @@ impl SurfaceAtlases {
         self.viewport_bounds
     }
 
-    // The width members of `sizes` pack into: the width earlier frames
-    // packed into, chosen again once a member is wider or the side of the
-    // members' square passes `SHELF_WIDTH_REACH` times it.
-    pub(super) fn shelf_width(&mut self, sizes: &[(u32, u32)], limit: u32) -> u32 {
+    // The width members of `sizes` would pack into without advancing the pool's
+    // sticky width yet.
+    pub(super) fn peek_shelf_width(&self, sizes: &[(u32, u32)], limit: u32) -> u32 {
         let square = square_width(sizes, limit);
         let widest = sizes
             .iter()
@@ -200,8 +199,17 @@ impl SurfaceAtlases {
             .max()
             .unwrap_or(0);
         if self.shelf_width < widest || square > SHELF_WIDTH_REACH * self.shelf_width {
-            self.shelf_width = padded_dimension(square.max(widest), limit);
+            padded_dimension(square.max(widest), limit)
+        } else {
+            self.shelf_width
         }
+    }
+
+    // The width members of `sizes` pack into: the width earlier frames
+    // packed into, chosen again once a member is wider or the side of the
+    // members' square passes `SHELF_WIDTH_REACH` times it.
+    pub(super) fn shelf_width(&mut self, sizes: &[(u32, u32)], limit: u32) -> u32 {
+        self.shelf_width = self.peek_shelf_width(sizes, limit);
         self.shelf_width
     }
 

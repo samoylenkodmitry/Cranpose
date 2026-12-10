@@ -9,14 +9,19 @@ use cranpose_ui_graphics::RenderEffect;
 use super::{
     AtlasPlacement, BatchedEffect, Beneath, ChildFrame, CompositeSource, DeviceRect, FrameExecutor,
     LayerPass, Resolved, SourceDecision, SurfacePlan, SurfaceRender, batched_effect,
-    child_surface_bound, pack_sizes_into, square_width, stage_plan::push_z_ordered_ops,
+    child_surface_bound,
+    effect_batch::EffectAtlasStorage,
+    kept_shader_batch::{FilledShader, KeptShaderFill, kept_shader_composite},
+    pack_sizes_into, square_width,
+    stage_plan::push_z_ordered_ops,
+    surface_atlas::{PackScratch, SurfaceAtlases},
     z_ordered_ops,
 };
 use crate::{
     collect::ChildLayer,
     draw_pass::{
         PassSegment, PassTarget, ResolvedComposite, SegmentLayout, SourceContent,
-        pass_segment::{CompositesSpan, PassSegmentSpec},
+        pass_segment::{CompositesSpan, OpsSpan, PassSegmentScratch, PassSegmentSpec},
     },
     frame_graph::{FrameCommandRecorder, TextureRegionCopy, UploadMode, copy_compatible},
     geometry::SegmentTransform,
@@ -127,8 +132,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     pub(super) fn render_surface_batch(
         &mut self,
         root: SceneView<'_>,
-        batch: &mut [SurfaceBatchMember],
-        member_composites: &[ResolvedComposite],
+        (batch, member_composites): (&mut [SurfaceBatchMember], &[ResolvedComposite]),
+        (shader_fills, filled_shaders): (&[KeptShaderFill<'_>], &mut Vec<Option<FilledShader>>),
         surfaces: &mut Vec<(usize, SurfaceRender)>,
         blur_batch: &mut super::surface_sources::BlurBatchScratch,
     ) -> Result<(), String> {
@@ -143,9 +148,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             (kept, AtlasRetention::KeptInPlace),
             (drawn, AtlasRetention::Transient),
         ] {
+            let pending_fills = if filled_shaders.is_empty() {
+                shader_fills
+            } else {
+                &[]
+            };
             match group {
                 [] => {}
-                [member] => {
+                [member] if pending_fills.is_empty() => {
                     surfaces.push((
                         member.index,
                         self.render_member_alone(root, member, member_composites, blur_batch)?,
@@ -154,9 +164,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 group => {
                     self.render_surface_atlas(
                         root,
-                        group,
-                        member_composites,
-                        retention,
+                        (group, member_composites, retention),
+                        (pending_fills, filled_shaders),
                         surfaces,
                         blur_batch,
                     )?;
@@ -246,36 +255,86 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         ))
     }
 
+    fn pack_surface_atlas(
+        &mut self,
+        sizes: &mut Vec<(u32, u32)>,
+        fills: &[KeptShaderFill<'_>],
+        (retention, limit): (AtlasRetention, u32),
+        (pack, combined): (&mut PackScratch, &mut PackScratch),
+    ) -> bool {
+        let surface_count = sizes.len();
+        let width_for = |pool: &SurfaceAtlases, items: &[(u32, u32)]| match retention {
+            AtlasRetention::KeptInPlace => square_width(items, limit),
+            AtlasRetention::Transient => pool.peek_shelf_width(items, limit),
+        };
+        let base_width = width_for(&self.renderer.surface_atlases, sizes);
+        // A kept surface is read in place or copied out, so where it lands
+        // costs nothing later: the tallest go first, into an atlas near
+        // square.
+        pack_sizes_into(sizes, limit, base_width, pack);
+        let base_atlases = pack.packer.atlases().len();
+        let mut folded = false;
+        if !fills.is_empty() && base_atlases > 0 {
+            sizes.extend(fills.iter().map(|fill| fill.size));
+            let combined_width = width_for(&self.renderer.surface_atlases, sizes);
+            pack_sizes_into(sizes, limit, combined_width, combined);
+            if combined.packer.atlases().len() <= base_atlases
+                && combined.slots[surface_count..].iter().all(Option::is_some)
+            {
+                std::mem::swap(pack, combined);
+                folded = true;
+            } else {
+                sizes.truncate(surface_count);
+            }
+        }
+        if retention == AtlasRetention::Transient && (surface_count > 1 || folded) {
+            self.renderer.surface_atlases.shelf_width(sizes, limit);
+        }
+        folded
+    }
+
     fn render_surface_atlas(
         &mut self,
         root: SceneView<'_>,
-        group: &[SurfaceBatchMember],
-        member_composites: &[ResolvedComposite],
-        retention: AtlasRetention,
+        (group, member_composites, retention): (
+            &[SurfaceBatchMember],
+            &[ResolvedComposite],
+            AtlasRetention,
+        ),
+        (shader_fills, filled_shaders): (&[KeptShaderFill<'_>], &mut Vec<Option<FilledShader>>),
         surfaces: &mut Vec<(usize, SurfaceRender)>,
         blur_batch: &mut super::surface_sources::BlurBatchScratch,
     ) -> Result<(), String> {
         let limit = self.renderer.surface_atlases.limit();
         let mut sizes = std::mem::take(&mut blur_batch.dest_sizes);
         let mut pack = std::mem::take(&mut blur_batch.dest_pack);
+        let mut combined_pack = std::mem::take(&mut blur_batch.scratch_pack);
         sizes.clear();
         sizes.extend(
             group
                 .iter()
                 .map(|member| (member.plan.width, member.plan.height)),
         );
-        let shelf_width = match retention {
-            AtlasRetention::KeptInPlace => square_width(&sizes, limit),
-            AtlasRetention::Transient => self.renderer.surface_atlases.shelf_width(&sizes, limit),
-        };
-        // A kept surface is read in place or copied out, so where it lands
-        // costs nothing later: the tallest go first, into an atlas near
-        // square.
-        pack_sizes_into(&sizes, limit, shelf_width, &mut pack);
+        let folded = self.pack_surface_atlas(
+            &mut sizes,
+            shader_fills,
+            (retention, limit),
+            (&mut pack, &mut combined_pack),
+        );
         blur_batch.dest_sizes = sizes;
+        blur_batch.scratch_pack = combined_pack;
+        if group.len() == 1 && !folded {
+            blur_batch.dest_pack = pack;
+            surfaces.push((
+                group[0].index,
+                self.render_member_alone(root, &group[0], member_composites, blur_batch)?,
+            ));
+            return Ok(());
+        }
+        let used_fills = if folded { shader_fills } else { &[] };
         let storage = match retention {
-            AtlasRetention::KeptInPlace => super::effect_batch::EffectAtlasStorage::KeptInPlace,
-            AtlasRetention::Transient => super::effect_batch::EffectAtlasStorage::Transient,
+            AtlasRetention::KeptInPlace => EffectAtlasStorage::KeptInPlace,
+            AtlasRetention::Transient => EffectAtlasStorage::Transient,
         };
         // A kept atlas stays in the cache for as long as its members do: it
         // takes its own size from the retained surfaces' pool, as the kept
@@ -284,15 +343,16 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let mut atlases = std::mem::take(&mut blur_batch.dest_atlases);
         let mut atlas_pixels = std::mem::take(&mut blur_batch.flat_per_atlas);
         self.acquire_effect_atlases_into(&pack.packer, limit, storage, &mut atlases);
+        let (surface_slots, fill_slots) = pack.slots.split_at(group.len());
         let result = (|| -> Result<(), String> {
             self.encode_atlases(
                 root,
-                (group, member_composites),
-                &pack.slots,
+                (group, member_composites, surface_slots),
+                (used_fills, fill_slots),
                 &atlases,
                 &mut atlas_pixels,
             )?;
-            for (member, placement) in group.iter().zip(pack.slots.iter().copied()) {
+            for (member, placement) in group.iter().zip(surface_slots.iter().copied()) {
                 let (layer, child) = root.child_of(member.layer, member.child_index);
                 let surface = match placement {
                     Some(placement) => {
@@ -319,6 +379,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 };
                 surfaces.push((member.index, surface));
             }
+            if !used_fills.is_empty() {
+                self.retain_folded_shaders(
+                    (used_fills, fill_slots),
+                    (&atlases, &atlas_pixels, retention),
+                    filled_shaders,
+                );
+            }
             Ok(())
         })();
         atlas_pixels.clear();
@@ -329,13 +396,57 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         result
     }
 
-    // Draws `group`'s members into `atlases` where `placements` put them,
-    // returning the pending pipelines recorded for each atlas pass.
+    fn retain_folded_shaders(
+        &mut self,
+        (fills, slots): (&[KeptShaderFill<'_>], &[Option<AtlasPlacement>]),
+        (atlases, atlas_pixels, retention): (
+            &[Rc<OffscreenTarget>],
+            &[RetainedPixels],
+            AtlasRetention,
+        ),
+        filled_shaders: &mut Vec<Option<FilledShader>>,
+    ) {
+        filled_shaders.clear();
+        filled_shaders.extend(
+            fills
+                .iter()
+                .zip(slots.iter().copied())
+                .map(|(fill, placement)| {
+                    let placement = placement?;
+                    // Copy final shader tiles out of transient or interim surface
+                    // atlases so a cached shader never pins a discarded atlas.
+                    let storage = if retention == AtlasRetention::KeptInPlace
+                        && atlas_pixels[placement.atlas].is_final()
+                    {
+                        EffectAtlasStorage::KeptInPlace
+                    } else {
+                        EffectAtlasStorage::Transient
+                    };
+                    // Every folded fill already passed shader readiness over the
+                    // transparent input, so sibling surface stand-ins do not apply.
+                    Some(self.retain_kept_shader_slot(
+                        &atlases[placement.atlas],
+                        placement,
+                        fill,
+                        storage,
+                        &RetainedPixels::Final,
+                    ))
+                }),
+        );
+    }
+
+    // Draws `group`'s members and any folded shader-only fills into `atlases`
+    // where `placements` put them, returning the pending pipelines recorded
+    // for each atlas pass.
     fn encode_atlases(
         &mut self,
         root: SceneView<'_>,
-        (group, member_composites): (&[SurfaceBatchMember], &[ResolvedComposite]),
-        placements: &[Option<AtlasPlacement>],
+        (group, member_composites, placements): (
+            &[SurfaceBatchMember],
+            &[ResolvedComposite],
+            &[Option<AtlasPlacement>],
+        ),
+        (shader_fills, fill_placements): (&[KeptShaderFill<'_>], &[Option<AtlasPlacement>]),
         atlases: &[Rc<OffscreenTarget>],
         per_atlas: &mut Vec<RetainedPixels>,
     ) -> Result<(), String> {
@@ -353,6 +464,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             for (atlas_index, atlas) in atlases.iter().enumerate() {
                 let mark = self.renderer.stand_in_mark();
                 segments.specs.clear();
+                segments.composites.clear();
                 segments
                     .specs
                     .extend(group.iter().zip(placements).zip(&ops).filter_map(
@@ -379,6 +491,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                             })
                         },
                     ));
+                let shader_draws = self.push_folded_shader_segments(
+                    atlas_index,
+                    (shader_fills, fill_placements),
+                    &mut segments,
+                );
                 let target = PassTarget {
                     view: &atlas.view,
                     width: atlas.width,
@@ -396,6 +513,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                     "Layer Surface Atlas Pass",
                 )?;
+                if shader_draws > 0 {
+                    let effects = &self.renderer.effect_renderer.debug_effects;
+                    effects.set(effects.get().saturating_add(shader_draws));
+                }
                 per_atlas.push(self.retained_pixels_since(mark));
             }
             Ok(())
@@ -405,6 +526,41 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         self.renderer.stage_side_scratch.foreground.flat_segments = segments;
         self.renderer.stage_side_scratch.foreground.flat_ops = ops;
         result
+    }
+
+    fn push_folded_shader_segments(
+        &mut self,
+        atlas_index: usize,
+        (shader_fills, fill_placements): (&[KeptShaderFill<'_>], &[Option<AtlasPlacement>]),
+        segments: &mut PassSegmentScratch,
+    ) -> u32 {
+        let mut drawn = 0u32;
+        for (fill, placement) in shader_fills.iter().zip(fill_placements.iter().copied()) {
+            let Some(placement) = placement.filter(|placement| placement.atlas == atlas_index)
+            else {
+                continue;
+            };
+            let input = self.transparent_input(fill.shader);
+            let source = self
+                .renderer
+                .transparent_source(self.recorder, fill.size, input);
+            let comp_index = segments.composites.len();
+            segments
+                .composites
+                .push(kept_shader_composite(source, fill, placement));
+            segments.specs.push(PassSegmentSpec {
+                scene: None,
+                ops: OpsSpan::Empty,
+                composites: CompositesSpan::Scratch(comp_index, comp_index + 1),
+                offset: [0.0, 0.0],
+                scissor: Some((placement.x, placement.y, fill.size.0, fill.size.1)),
+                first_run_window: None,
+                transform: SegmentTransform::IDENTITY,
+                scale: 1.0,
+            });
+            drawn = drawn.saturating_add(1);
+        }
+        drawn
     }
 
     // The member's surface in `atlas`, kept by the cache when it admits it: in
