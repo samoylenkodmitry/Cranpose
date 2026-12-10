@@ -40,6 +40,7 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 import host_disturber
 from host_disturber import DisturbanceConfig
+from resident_sampler import ResidentSampler
 
 DISTURBED_EXIT_CODE = 3
 _ANDROID_STAT_BEFORE = "__CRANPOSE_PROC_STAT_BEFORE__"
@@ -849,6 +850,7 @@ def run_held_process(
         raise
     if monitor is not None:
         monitor.exclude_pid(proc.pid)
+    sampler = ResidentSampler(proc.pid).start() if sys.platform.startswith("linux") else None
     stderr_text = ""
     stdout_lines: list[str] = []
     entry: dict | None = None
@@ -887,6 +889,8 @@ def run_held_process(
             stripped = line.strip()
             if stripped.startswith("{") and '"effect_layers_launch"' in stripped:
                 entry = json.loads(stripped)
+                if sampler is not None and entry.get("pid") in (None, proc.pid):
+                    entry.update(sampler.stop())
                 if monitor is not None and isinstance(entry.get("pid"), int):
                     monitor.exclude_pid(entry["pid"])
                 break
