@@ -412,9 +412,11 @@ impl LayoutMeasurements {
 /// This is useful for consumers that need semantics on demand without forcing
 /// every layout pass to eagerly allocate a full [`SemanticsTree`].
 pub fn build_semantics_tree_from_layout_tree(layout_tree: &LayoutTree) -> SemanticsTree {
+    let mut scratch = None;
     SemanticsTree::new(build_semantics_node_from_layout_box(
         layout_tree.root(),
         Point::default(),
+        &mut scratch,
     ))
 }
 
@@ -1765,66 +1767,6 @@ fn clear_semantics_dirty_flags(
     })
 }
 
-fn semantics_node_from_parts(
-    node_id: NodeId,
-    node_generation: u32,
-    mut role: SemanticsRole,
-    config: Option<SemanticsConfiguration>,
-    children: Vec<SemanticsNode>,
-    held_details: Option<Box<SemanticsDetails>>,
-    bounds: GeometryRect,
-) -> SemanticsNode {
-    let focusable = crate::focus_dispatch::has_focus_target(node_id);
-    let mut node = SemanticsNode {
-        node_id,
-        bounds,
-        node_generation,
-        children,
-        focusable,
-        focused: focusable && crate::focus_dispatch::active_focus_target() == Some(node_id),
-        details: held_details,
-        ..SemanticsNode::default()
-    };
-    let details = match config {
-        Some(mut config) => {
-            if config.role == Some(SemanticsWidgetRole::Button) {
-                role = SemanticsRole::Button;
-            }
-            if config.is_activatable() {
-                node.actions.push(SemanticsAction::Click {
-                    handler: SemanticsCallback::new(node_id),
-                });
-            }
-            let on_click_label = config.on_click_label.take().or_else(|| {
-                config
-                    .on_click
-                    .as_ref()
-                    .and_then(|action| (!action.label.is_empty()).then(|| action.label.clone()))
-            });
-            node.widget_role = config.role;
-            node.description = config.content_description.take();
-            node.on_click = config.on_click.take();
-            node.selected = config.selected;
-            node.toggled = config.toggled;
-            node.enabled = config.enabled;
-            node.hidden = config.hidden;
-            node.merge_descendants = config.merge_descendants;
-            node.traversal_index = config.traversal_index;
-            node.text = config.text.take();
-            let is_modal = config.is_modal
-                && modal_takes_space(Size {
-                    width: bounds.width,
-                    height: bounds.height,
-                });
-            SemanticsDetails::from_configuration(config, on_click_label, is_modal)
-        }
-        None => SemanticsDetails::NONE,
-    };
-    node.set_details(details);
-    node.role = role;
-    node
-}
-
 fn record_semantics_allocation_stats(node: &SemanticsNode, stats: &mut LayoutAllocationDebugStats) {
     stats.semantics_node_count += 1;
     stats.semantics_action_count += node.actions.len();
@@ -1932,37 +1874,47 @@ fn semantics_role_from_layout_box(layout_box: &LayoutBox) -> SemanticsRole {
 }
 
 #[inline(never)]
-fn build_semantics_node_from_layout_box(layout_box: &LayoutBox, origin: Point) -> SemanticsNode {
+fn build_semantics_node_from_layout_box(
+    layout_box: &LayoutBox,
+    origin: Point,
+    scratch: &mut Option<SemanticsConfiguration>,
+) -> SemanticsNode {
     let rect = layout_box.rect;
     let content = Point {
         x: rect.x + layout_box.content_offset.x,
         y: rect.y + layout_box.content_offset.y,
     };
-    let children = layout_box
+    let config = layout_box.node_data.semantics().map(|source| {
+        let slot = scratch.get_or_insert_with(SemanticsConfiguration::default);
+        source.clone_into(slot);
+        slot
+    });
+    let mut node = SemanticsNode::default();
+    semantics_update::write_semantics_node_in_place(
+        &mut node,
+        semantics_update::SemanticsNodeHeader {
+            node_id: layout_box.node_id,
+            generation: layout_box.node_generation,
+            role: semantics_role_from_layout_box(layout_box),
+            keep_children: false,
+            bounds: rect,
+        },
+        config,
+    );
+    node.placement = SemanticsPlacement {
+        position: Point {
+            x: rect.x - origin.x,
+            y: rect.y - origin.y,
+        },
+        content_offset: layout_box.content_offset,
+        subtree_transformed: false,
+    };
+    node.children = layout_box
         .children
         .iter()
-        .map(|child| build_semantics_node_from_layout_box(child, content))
+        .map(|child| build_semantics_node_from_layout_box(child, content, scratch))
         .collect();
-
-    SemanticsNode {
-        placement: SemanticsPlacement {
-            position: Point {
-                x: rect.x - origin.x,
-                y: rect.y - origin.y,
-            },
-            content_offset: layout_box.content_offset,
-            subtree_transformed: false,
-        },
-        ..semantics_node_from_parts(
-            layout_box.node_id,
-            layout_box.node_generation,
-            semantics_role_from_layout_box(layout_box),
-            layout_box.node_data.semantics().cloned(),
-            children,
-            None,
-            rect,
-        )
-    }
+    node
 }
 
 fn normalize_constraints(mut constraints: Constraints) -> Constraints {

@@ -315,22 +315,70 @@ fn merge_semantics_from_node(node: &dyn ModifierNode, config: &mut SemanticsConf
     merged
 }
 
-pub(crate) fn collect_semantics_from_chain(
-    chain: &ModifierNodeChain,
-) -> Option<SemanticsConfiguration> {
-    if !chain.has_capability(NodeCapabilities::SEMANTICS) {
-        return None;
-    }
-
-    let mut config = SemanticsConfiguration::default();
+fn merge_chain_semantics(chain: &ModifierNodeChain, config: &mut SemanticsConfiguration) -> bool {
     let mut merged = false;
     chain.for_each_node_with_capability(NodeCapabilities::SEMANTICS, |_ref, node| {
-        if merge_semantics_from_node(node, &mut config) {
+        if merge_semantics_from_node(node, config) {
             merged = true;
         }
     });
+    merged
+}
 
-    if merged { Some(config) } else { None }
+// Kept out of line so nodes without semantics avoid reserving stack space for `SemanticsConfiguration`.
+#[inline(never)]
+fn collect_semantics_present_into(
+    chain: &ModifierNodeChain,
+    slot: &mut Option<SemanticsConfiguration>,
+) -> bool {
+    let config = slot.get_or_insert_with(SemanticsConfiguration::default);
+    config.reset();
+    merge_chain_semantics(chain, config)
+}
+
+pub(crate) fn collect_semantics_into(
+    chain: &ModifierNodeChain,
+    slot: &mut Option<SemanticsConfiguration>,
+) -> bool {
+    chain.has_capability(NodeCapabilities::SEMANTICS) && collect_semantics_present_into(chain, slot)
+}
+
+#[inline(never)]
+fn collect_shared_semantics_present_into(
+    chain: &ModifierNodeChain,
+    slot: &mut Option<Rc<SemanticsConfiguration>>,
+) {
+    if let Some(existing) = slot.as_mut().and_then(Rc::get_mut) {
+        existing.reset();
+        if !merge_chain_semantics(chain, existing) {
+            *slot = None;
+        }
+        return;
+    }
+    let mut config = SemanticsConfiguration::default();
+    *slot = merge_chain_semantics(chain, &mut config).then(|| Rc::new(config));
+}
+
+pub(crate) fn collect_shared_semantics_into(
+    chain: &ModifierNodeChain,
+    slot: &mut Option<Rc<SemanticsConfiguration>>,
+) {
+    if !chain.has_capability(NodeCapabilities::SEMANTICS) {
+        *slot = None;
+        return;
+    }
+    collect_shared_semantics_present_into(chain, slot);
+}
+
+pub(crate) fn collect_semantics_from_chain(
+    chain: &ModifierNodeChain,
+) -> Option<SemanticsConfiguration> {
+    let mut slot = None;
+    if collect_semantics_into(chain, &mut slot) {
+        slot
+    } else {
+        None
+    }
 }
 
 fn reach_of_node(node: &dyn ModifierNode) -> cranpose_foundation::SemanticsReach {

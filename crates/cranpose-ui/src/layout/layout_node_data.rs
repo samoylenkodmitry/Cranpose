@@ -12,7 +12,7 @@ use super::{SemanticsRole, SemanticsText};
 #[cfg(feature = "inspection")]
 use crate::modifier::Modifier;
 use crate::{
-    modifier::{ModifierNodeSlices, Point, ResolvedModifiers, Size},
+    modifier::{ModifierNodeSlices, Point, ResolvedModifiers, Size, collect_shared_semantics_into},
     subcompose_layout::SubcomposeLayoutNode,
     widgets::nodes::{LayoutNode, LayoutState},
 };
@@ -67,7 +67,7 @@ impl LayoutNodeData {
     /// inspection is built in. Data of a node that is neither a layout node
     /// nor a subcompose node stays as it was.
     pub fn refresh(&mut self, applier: &mut MemoryApplier, node_id: NodeId) {
-        let Some(info) = runtime_metadata_for(applier, node_id) else {
+        let Some(info) = runtime_metadata_for(applier, node_id, &mut self.semantics) else {
             return;
         };
         #[cfg(feature = "inspection")]
@@ -76,7 +76,6 @@ impl LayoutNodeData {
         }
         self.resolved_modifiers = info.resolved_modifiers;
         self.modifier_slices = info.modifier_slices;
-        self.semantics = info.semantics;
     }
 
     /// Semantics the node's live modifier chain reported when the snapshot
@@ -151,14 +150,14 @@ pub(super) fn snapshot_node_data(
     size: Size,
     parent_transform: Option<ProjectiveTransform>,
 ) -> Result<(LayoutNodeData, Option<ProjectiveTransform>), NodeError> {
-    let info = runtime_metadata_for(applier, node_id).unwrap_or_default();
+    let mut semantics = None;
+    let info = runtime_metadata_for(applier, node_id, &mut semantics).unwrap_or_default();
     let kind = layout_kind_from_metadata(node_id, &info);
     let RuntimeNodeMetadata {
         #[cfg(feature = "inspection")]
         modifier,
         resolved_modifiers,
         modifier_slices,
-        semantics,
         z_index,
         ..
     } = info;
@@ -188,7 +187,6 @@ struct RuntimeNodeMetadata {
     modifier: Modifier,
     resolved_modifiers: ResolvedModifiers,
     modifier_slices: Rc<ModifierNodeSlices>,
-    semantics: Option<Rc<SemanticsConfiguration>>,
     role: SemanticsRole,
     // The node's `Modifier::z_index` plus its placement's.
     z_index: f32,
@@ -202,7 +200,6 @@ impl Default for RuntimeNodeMetadata {
             modifier: Modifier::empty(),
             resolved_modifiers: ResolvedModifiers::default(),
             modifier_slices: Rc::default(),
-            semantics: None,
             role: SemanticsRole::Unknown,
             button_handler: None,
             z_index: 0.0,
@@ -223,19 +220,20 @@ pub(super) fn role_from_modifier_slices(modifier_slices: &ModifierNodeSlices) ->
 fn runtime_metadata_for(
     applier: &mut MemoryApplier,
     node_id: NodeId,
+    semantics: &mut Option<Rc<SemanticsConfiguration>>,
 ) -> Option<RuntimeNodeMetadata> {
     if let Ok(meta) = applier.with_node::<LayoutNode, _>(node_id, |layout| {
         let resolved_modifiers = layout.resolved_modifiers();
         let modifier_slices = layout.modifier_slices_snapshot();
         let role = role_from_modifier_slices(&modifier_slices);
         let z_index = modifier_slices.z_index() + layout.with_layout_state(LayoutState::z_index);
+        collect_shared_semantics_into(layout.modifier_chain().chain(), semantics);
 
         RuntimeNodeMetadata {
             #[cfg(feature = "inspection")]
             modifier: layout.modifier(),
             resolved_modifiers,
             modifier_slices,
-            semantics: layout.semantics_configuration().map(Rc::new),
             role,
             button_handler: None,
             z_index,
@@ -247,13 +245,15 @@ fn runtime_metadata_for(
         .with_node::<SubcomposeLayoutNode, _>(node_id, |node| {
             let modifier_slices = node.modifier_slices_snapshot();
             let placed = node.layout_parts().layout_state().z_index();
+            node.with_modifier_chain(|chain| {
+                collect_shared_semantics_into(chain.chain(), semantics);
+            });
             RuntimeNodeMetadata {
                 #[cfg(feature = "inspection")]
                 modifier: node.modifier(),
                 resolved_modifiers: node.resolved_modifiers(),
                 z_index: modifier_slices.z_index() + placed,
                 modifier_slices,
-                semantics: node.semantics_configuration().map(Rc::new),
                 role: SemanticsRole::Subcompose,
                 button_handler: None,
             }

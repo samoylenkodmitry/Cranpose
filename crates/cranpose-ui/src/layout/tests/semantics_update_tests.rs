@@ -921,3 +921,115 @@ fn incremental_update_recomputes_static_rotated_subtree_when_ancestor_scrolls()
     assert_eq!(outline(live_tree.root()), outline(fresh.root()));
     Ok(())
 }
+
+fn apply_phase_semantics(phase: u8, config: &mut SemanticsConfiguration) {
+    match phase {
+        0 => {
+            config.content_description = Some("Save".to_string());
+            config.state_description = Some("Dirty".to_string());
+            config.test_tag = Some("save-btn".to_string());
+            config.on_click_label = Some("Persist".to_string());
+            config.is_clickable = true;
+            config.is_modal = true;
+            config.input_labels.push("Store".to_string());
+        }
+        1 => {
+            config.content_description = Some("Retry".to_string());
+            config.test_tag = Some("retry-btn".to_string());
+        }
+        2 => {
+            config.content_description = Some("Done".to_string());
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn in_place_update_and_refresh_clear_stale_semantics_fields() -> Result<(), NodeError> {
+    let _app_context = crate::render_state::app_context_test_scope();
+    let phase = Rc::new(Cell::new(0_u8));
+    let reader = Rc::clone(&phase);
+    let mut scroller = Scroller::new();
+    let rich = scroller.row_with(
+        Modifier::empty().semantics(move |config| apply_phase_semantics(reader.get(), config)),
+    );
+    let plain = scroller.row_with(Modifier::empty());
+    scroller.set_children(&[rich, plain])?;
+    scroller.relayout()?;
+
+    let mut layout_data =
+        super::build_layout_tree_from_applier(&mut scroller.applier, scroller.root)?
+            .expect("layout tree")
+            .root()
+            .children[0]
+            .node_data
+            .clone();
+
+    for next_phase in [0_u8, 1, 2, 3, 0] {
+        phase.set(next_phase);
+        scroller.with_row(rich, |row| row.mark_needs_semantics());
+        scroller.with_row(plain, |row| row.mark_needs_semantics());
+        scroller.update()?;
+        let updated = scroller.tree.as_ref().expect("updated tree");
+        let fresh = build_semantics_tree_from_applier(&mut scroller.applier, scroller.root)?
+            .expect("fresh tree");
+        let layout_tree =
+            super::build_layout_tree_from_applier(&mut scroller.applier, scroller.root)?
+                .expect("layout tree");
+        let from_layout = super::build_semantics_tree_from_layout_tree(&layout_tree);
+        assert_eq!(updated.root().node_id, fresh.root().node_id);
+        assert_eq!(
+            updated.full.children[0].description,
+            fresh.full.children[0].description
+        );
+        assert_eq!(
+            updated.full.children[0].details(),
+            fresh.full.children[0].details()
+        );
+        assert_eq!(
+            updated.full.children[0].actions.len(),
+            fresh.full.children[0].actions.len()
+        );
+        assert_eq!(
+            updated.full.children[0].description,
+            from_layout.full.children[0].description
+        );
+        assert_eq!(
+            updated.full.children[0].details(),
+            from_layout.full.children[0].details()
+        );
+        assert_eq!(updated.full.children[1].description, None);
+        assert_eq!(
+            updated.full.children[1].details(),
+            &super::SemanticsDetails::NONE
+        );
+
+        layout_data.refresh(&mut scroller.applier, rich);
+        let expected_desc = fresh.full.children[0].description.as_deref();
+        assert_eq!(
+            layout_data
+                .semantics()
+                .and_then(|config| config.content_description.as_deref()),
+            expected_desc
+        );
+        assert_eq!(
+            layout_data
+                .semantics()
+                .and_then(|config| config.test_tag.as_deref()),
+            fresh.full.children[0].details().test_tag.as_deref()
+        );
+    }
+    let before_missing = layout_data
+        .semantics()
+        .and_then(|config| config.content_description.clone());
+    layout_data.refresh(&mut scroller.applier, NodeId(usize::MAX));
+    assert_eq!(
+        layout_data
+            .semantics()
+            .and_then(|config| config.content_description.clone()),
+        before_missing
+    );
+    layout_data.refresh(&mut scroller.applier, plain);
+    assert!(layout_data.semantics().is_none());
+    Ok(())
+}
