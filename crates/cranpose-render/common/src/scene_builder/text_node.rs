@@ -17,7 +17,7 @@ use super::{
 use crate::{
     NodeUpdate,
     graph::TextPrimitiveNode,
-    scene_store::{Item, ItemKind, RecordKind, SceneStore, own_draws_hash},
+    scene_store::{Item, ItemKind, OwnDrawsStamp, RecordKind, SceneStore},
     text_paint::TextPaintCache,
 };
 
@@ -99,7 +99,7 @@ pub(super) fn translate_leaf_text(
     ) else {
         return Some(false);
     };
-    let before_own = own_draws_hash(store.layer(container));
+    let before_own = OwnDrawsStamp::of(store.layer(container));
     let parts = TextNodeParts::of(node_id, slices, layout_state.size());
     if !refresh_text_node(drawn_text(store, container)?, &parts) {
         return None;
