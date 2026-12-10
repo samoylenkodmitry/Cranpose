@@ -95,7 +95,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     pub(super) fn finish_shader_only_level(
         &mut self,
         (root, nodes): (crate::scenes::SceneView<'_>, &[FgNode]),
-        plan: FillPlan<'_>,
+        plan: &FillPlan<'_>,
         shared_fills: &mut Vec<Option<FilledShader>>,
         (resolved, node_composites, node_pixels): (
             &mut [Option<Resolved>],
