@@ -19,14 +19,72 @@ use jni::{
 };
 use ndk::native_window::NativeWindow;
 
-use super::surface::{AndroidSurfaceError, create_android_wgpu_surface};
+use super::{
+    jni::{CachedClass, CachedStaticMethod, map_jni_error},
+    surface::{AndroidSurfaceError, create_android_wgpu_surface},
+};
 use crate::{
     AppSettings, GpuContext,
     input_method::{EditorInfo, KeyModifiers, SpecialKey},
     keyboard_host::{FrameRequest, KeyboardState, KeyboardWindow, TouchPhase},
 };
 
-const SERVICE_CLASS: &str = "dev/cranpose/android/CranposeInputMethodService";
+static SERVICE_CLASS: CachedClass =
+    CachedClass::new("dev/cranpose/android/CranposeInputMethodService");
+
+const fn service_method(
+    name: &'static jni::strings::JNIStr,
+    signature: jni::signature::MethodSignature<'static, 'static>,
+) -> CachedStaticMethod {
+    CachedStaticMethod::new(&SERVICE_CLASS, name, signature)
+}
+
+static REQUEST_FRAME: CachedStaticMethod =
+    service_method(jni_str!("requestFrame"), jni_sig!("()V"));
+static HAPTIC: CachedStaticMethod = service_method(jni_str!("haptic"), jni_sig!("(I)V"));
+static SET_CLIPBOARD_TEXT: CachedStaticMethod = service_method(
+    jni_str!("setClipboardText"),
+    jni_sig!("(Ljava/lang/String;)V"),
+);
+static CLIPBOARD_TEXT: CachedStaticMethod =
+    service_method(jni_str!("clipboardText"), jni_sig!("()Ljava/lang/String;"));
+static COMMIT_TEXT: CachedStaticMethod =
+    service_method(jni_str!("commitText"), jni_sig!("(Ljava/lang/String;)V"));
+static DELETE_BACKWARD: CachedStaticMethod =
+    service_method(jni_str!("deleteBackward"), jni_sig!("()V"));
+static PERFORM_IME_ACTION: CachedStaticMethod =
+    service_method(jni_str!("performImeAction"), jni_sig!("()V"));
+static SWITCH_TO_NEXT_KEYBOARD: CachedStaticMethod =
+    service_method(jni_str!("switchToNextKeyboard"), jni_sig!("()V"));
+static TEXT_BEFORE_CURSOR: CachedStaticMethod = service_method(
+    jni_str!("textBeforeCursor"),
+    jni_sig!("(I)Ljava/lang/String;"),
+);
+static TEXT_AFTER_CURSOR: CachedStaticMethod = service_method(
+    jni_str!("textAfterCursor"),
+    jni_sig!("(I)Ljava/lang/String;"),
+);
+static SELECTED_TEXT: CachedStaticMethod =
+    service_method(jni_str!("selectedText"), jni_sig!("()Ljava/lang/String;"));
+static DELETE_SURROUNDING_TEXT: CachedStaticMethod =
+    service_method(jni_str!("deleteSurroundingText"), jni_sig!("(II)V"));
+static MOVE_CURSOR: CachedStaticMethod = service_method(jni_str!("moveCursor"), jni_sig!("(I)V"));
+static MOVE_CURSOR_LINES: CachedStaticMethod =
+    service_method(jni_str!("moveCursorLines"), jni_sig!("(I)V"));
+static EXTEND_SELECTION: CachedStaticMethod =
+    service_method(jni_str!("extendSelection"), jni_sig!("(I)V"));
+static EXTEND_SELECTION_LINES: CachedStaticMethod =
+    service_method(jni_str!("extendSelectionLines"), jni_sig!("(I)V"));
+static SELECT_ALL: CachedStaticMethod = service_method(jni_str!("selectAll"), jni_sig!("()V"));
+static SEND_SPECIAL_KEY: CachedStaticMethod =
+    service_method(jni_str!("sendSpecialKey"), jni_sig!("(II)V"));
+static SEND_MODIFIED_CHAR: CachedStaticMethod =
+    service_method(jni_str!("sendModifiedChar"), jni_sig!("(II)V"));
+static HIDE: CachedStaticMethod = service_method(jni_str!("hide"), jni_sig!("()V"));
+static REFRESH_HEIGHT: CachedStaticMethod =
+    service_method(jni_str!("refreshHeight"), jni_sig!("()V"));
+static OPEN_URL: CachedStaticMethod =
+    service_method(jni_str!("openUrl"), jni_sig!("(Ljava/lang/String;)Z"));
 
 // The service's input view surface.
 pub(crate) struct AndroidWindow(NativeWindow);
@@ -80,10 +138,7 @@ impl KeyboardWindow for AndroidWindow {
     }
 
     fn request_frame() {
-        call_service(|env, class| {
-            env.call_static_method(class, jni_str!("requestFrame"), jni_sig!("()V"), &[])
-                .map(|_| ())
-        });
+        call_service_void(&REQUEST_FRAME, []);
     }
 
     fn haptics() -> HapticsRef {
@@ -102,15 +157,7 @@ struct InputViewHaptics;
 impl Haptics for InputViewHaptics {
     fn perform(&self, feedback: HapticFeedback) {
         let kind = super::services::haptic_feedback_kind(feedback);
-        call_service(|env, class| {
-            env.call_static_method(
-                class,
-                jni_str!("haptic"),
-                jni_sig!("(I)V"),
-                &[JValue::Int(kind)],
-            )
-            .map(|_| ())
-        });
+        call_service_void(&HAPTIC, [JValue::Int(kind)]);
     }
 }
 
@@ -120,31 +167,11 @@ struct ServiceClipboard;
 
 impl PlatformClipboard for ServiceClipboard {
     fn write_text(&self, text: &str) {
-        call_service(|env, class| {
-            let text = env.new_string(text)?;
-            env.call_static_method(
-                class,
-                jni_str!("setClipboardText"),
-                jni_sig!("(Ljava/lang/String;)V"),
-                &[JValue::Object(text.as_ref())],
-            )
-            .map(|_| ())
-        });
+        call_service_with_string(&SET_CLIPBOARD_TEXT, text);
     }
 
     fn read_text(&self) -> Option<String> {
-        call_service(|env, class| {
-            let value = env
-                .call_static_method(
-                    class,
-                    jni_str!("clipboardText"),
-                    jni_sig!("()Ljava/lang/String;"),
-                    &[],
-                )
-                .and_then(jni::JValueOwned::l)?;
-            nullable_string(env, value)
-        })
-        .flatten()
+        call_service_string(&CLIPBOARD_TEXT, [])
     }
 }
 
@@ -166,82 +193,36 @@ pub(crate) fn serve_platform_haptics(settings: &AppSettings) {
 }
 
 pub(crate) fn commit_text(text: &str) {
-    call_service(|env, class| {
-        let text = env.new_string(text)?;
-        env.call_static_method(
-            class,
-            jni_str!("commitText"),
-            jni_sig!("(Ljava/lang/String;)V"),
-            &[JValue::Object(text.as_ref())],
-        )
-        .map(|_| ())
-    });
+    call_service_with_string(&COMMIT_TEXT, text);
 }
 
 pub(crate) fn delete_backward() {
-    call_service(|env, class| {
-        env.call_static_method(class, jni_str!("deleteBackward"), jni_sig!("()V"), &[])
-            .map(|_| ())
-    });
+    call_service_void(&DELETE_BACKWARD, []);
 }
 
 pub(crate) fn perform_ime_action() {
-    call_service(|env, class| {
-        env.call_static_method(class, jni_str!("performImeAction"), jni_sig!("()V"), &[])
-            .map(|_| ())
-    });
+    call_service_void(&PERFORM_IME_ACTION, []);
 }
 
 pub(crate) fn switch_to_next_keyboard() {
-    call_service(|env, class| {
-        env.call_static_method(
-            class,
-            jni_str!("switchToNextKeyboard"),
-            jni_sig!("()V"),
-            &[],
-        )
-        .map(|_| ())
-    });
+    call_service_void(&SWITCH_TO_NEXT_KEYBOARD, []);
 }
 
-fn text_around_cursor(method: &jni::strings::JNIStr, max: usize) -> Option<String> {
+fn text_around_cursor(method: &'static CachedStaticMethod, max: usize) -> Option<String> {
     let max = jint::try_from(max).unwrap_or(jint::MAX);
-    call_service(|env, class| {
-        let value = env
-            .call_static_method(
-                class,
-                method,
-                jni_sig!("(I)Ljava/lang/String;"),
-                &[JValue::Int(max)],
-            )
-            .and_then(jni::JValueOwned::l)?;
-        nullable_string(env, value)
-    })
-    .flatten()
+    call_service_string(method, [JValue::Int(max)])
 }
 
 pub(crate) fn text_before_cursor(max: usize) -> Option<String> {
-    text_around_cursor(jni_str!("textBeforeCursor"), max)
+    text_around_cursor(&TEXT_BEFORE_CURSOR, max)
 }
 
 pub(crate) fn text_after_cursor(max: usize) -> Option<String> {
-    text_around_cursor(jni_str!("textAfterCursor"), max)
+    text_around_cursor(&TEXT_AFTER_CURSOR, max)
 }
 
 pub(crate) fn selected_text() -> Option<String> {
-    call_service(|env, class| {
-        let value = env
-            .call_static_method(
-                class,
-                jni_str!("selectedText"),
-                jni_sig!("()Ljava/lang/String;"),
-                &[],
-            )
-            .and_then(jni::JValueOwned::l)?;
-        nullable_string(env, value)
-    })
-    .flatten()
-    .filter(|s| !s.is_empty())
+    call_service_string(&SELECTED_TEXT, []).filter(|s| !s.is_empty())
 }
 
 // The text of `value`, a `String` the service returned, or none for null.
@@ -260,103 +241,104 @@ fn nullable_string<'local>(
 pub(crate) fn delete_surrounding_text(before: usize, after: usize) {
     let before = jint::try_from(before).unwrap_or(jint::MAX);
     let after = jint::try_from(after).unwrap_or(jint::MAX);
-    call_service(|env, class| {
-        env.call_static_method(
-            class,
-            jni_str!("deleteSurroundingText"),
-            jni_sig!("(II)V"),
-            &[JValue::Int(before), JValue::Int(after)],
-        )
-        .map(|_| ())
-    });
+    call_service_void(
+        &DELETE_SURROUNDING_TEXT,
+        [JValue::Int(before), JValue::Int(after)],
+    );
 }
 
-fn call_cursor_move(method: &jni::strings::JNIStr, delta: i32) {
-    call_service(|env, class| {
-        env.call_static_method(class, method, jni_sig!("(I)V"), &[JValue::Int(delta)])
-            .map(|_| ())
-    });
+fn call_cursor_move(method: &'static CachedStaticMethod, delta: i32) {
+    call_service_void(method, [JValue::Int(delta)]);
 }
 
 pub(crate) fn move_cursor(offset: i32) {
-    call_cursor_move(jni_str!("moveCursor"), offset);
+    call_cursor_move(&MOVE_CURSOR, offset);
 }
 
 pub(crate) fn move_cursor_lines(lines: i32) {
-    call_cursor_move(jni_str!("moveCursorLines"), lines);
+    call_cursor_move(&MOVE_CURSOR_LINES, lines);
 }
 
 pub(crate) fn extend_selection(offset: i32) {
-    call_cursor_move(jni_str!("extendSelection"), offset);
+    call_cursor_move(&EXTEND_SELECTION, offset);
 }
 
 pub(crate) fn extend_selection_lines(lines: i32) {
-    call_cursor_move(jni_str!("extendSelectionLines"), lines);
+    call_cursor_move(&EXTEND_SELECTION_LINES, lines);
 }
 
 pub(crate) fn select_all() {
-    call_service(|env, class| {
-        env.call_static_method(class, jni_str!("selectAll"), jni_sig!("()V"), &[])
-            .map(|_| ())
-    });
+    call_service_void(&SELECT_ALL, []);
 }
 
-fn call_key_dispatch(method: &jni::strings::JNIStr, code: jint, modifiers: KeyModifiers) {
-    call_service(|env, class| {
-        env.call_static_method(
-            class,
-            method,
-            jni_sig!("(II)V"),
-            &[JValue::Int(code), JValue::Int(modifiers.bits())],
-        )
-        .map(|_| ())
-    });
+fn call_key_dispatch(method: &'static CachedStaticMethod, code: jint, modifiers: KeyModifiers) {
+    call_service_void(method, [JValue::Int(code), JValue::Int(modifiers.bits())]);
 }
 
 pub(crate) fn send_special_key(key: SpecialKey, modifiers: KeyModifiers) {
-    call_key_dispatch(jni_str!("sendSpecialKey"), key as jint, modifiers);
+    call_key_dispatch(&SEND_SPECIAL_KEY, key as jint, modifiers);
 }
 
 pub(crate) fn send_modified_char(ch: char, modifiers: KeyModifiers) {
-    call_key_dispatch(jni_str!("sendModifiedChar"), ch as jint, modifiers);
+    call_key_dispatch(&SEND_MODIFIED_CHAR, ch as jint, modifiers);
 }
 
 pub(crate) fn hide() {
-    call_service(|env, class| {
-        env.call_static_method(class, jni_str!("hide"), jni_sig!("()V"), &[])
-            .map(|_| ())
-    });
+    call_service_void(&HIDE, []);
 }
 
 pub(crate) fn request_height_update() {
-    call_service(|env, class| {
-        env.call_static_method(class, jni_str!("refreshHeight"), jni_sig!("()V"), &[])
-            .map(|_| ())
-    });
+    call_service_void(&REFRESH_HEIGHT, []);
 }
 
 pub(crate) fn open_url(url: &str) -> bool {
-    call_service(|env, class| {
-        let jurl = env.new_string(url)?;
-        env.call_static_method(
-            class,
-            jni_str!("openUrl"),
-            jni_sig!("(Ljava/lang/String;)Z"),
-            &[JValue::Object(jurl.as_ref())],
-        )
-        .and_then(jni::JValueOwned::z)
+    call_service(|env, context| {
+        let jurl = env.new_string(url).map_err(|err| map_jni_error(env, err))?;
+        OPEN_URL
+            .call(env, context, [JValue::Object(jurl.as_ref())])?
+            .z()
+            .map_err(|err| map_jni_error(env, err))
     })
     .unwrap_or(false)
 }
 
+fn call_service_void<const N: usize>(method: &'static CachedStaticMethod, args: [JValue<'_>; N]) {
+    let _ = call_service(|env, context| method.call(env, context, args).map(|_| ()));
+}
+
+fn call_service_with_string(method: &'static CachedStaticMethod, text: &str) {
+    let _ = call_service(|env, context| {
+        let jtext = env
+            .new_string(text)
+            .map_err(|err| map_jni_error(env, err))?;
+        method
+            .call(env, context, [JValue::Object(jtext.as_ref())])
+            .map(|_| ())
+    });
+}
+
+fn call_service_string<const N: usize>(
+    method: &'static CachedStaticMethod,
+    args: [JValue<'_>; N],
+) -> Option<String> {
+    call_service(|env, context| {
+        let value = method
+            .call(env, context, args)?
+            .l()
+            .map_err(|err| map_jni_error(env, err))?;
+        nullable_string(env, value).map_err(|err| map_jni_error(env, err))
+    })
+    .flatten()
+}
+
 fn call_service<T>(
-    run: impl for<'local> FnOnce(&mut jni::Env<'local>, JClass<'local>) -> jni::errors::Result<T>,
+    run: impl for<'local> FnOnce(&mut jni::Env<'local>, &JObject<'local>) -> Result<T, String>,
 ) -> Option<T> {
     let Some(context) = super::process::context() else {
         log::warn!("the keyboard has no application context");
         return None;
     };
-    match context.call_class(SERVICE_CLASS, |env, _context, class| run(env, class)) {
+    match context.with_env(run) {
         Ok(value) => Some(value),
         Err(error) => {
             log::warn!("the keyboard's service did not answer: {error}");

@@ -23,10 +23,19 @@ use jni::{
 
 use super::{
     device_motion_wire::{period_micros, reference_code, reference_of},
-    jni::{call_cranpose_activity_method, call_cranpose_class},
+    jni::{
+        CachedClass, CachedStaticMethod, call_cranpose_activity_method, call_cranpose_class,
+        map_jni_error, with_android_activity_env,
+    },
 };
 
 const DEVICE_MOTION_CLASS: &str = "dev/cranpose/android/CranposeDeviceMotion";
+static DEVICE_MOTION_CACHED_CLASS: CachedClass = CachedClass::new(DEVICE_MOTION_CLASS);
+static DISPLAY_ROTATION: CachedStaticMethod = CachedStaticMethod::new(
+    &DEVICE_MOTION_CACHED_CLASS,
+    jni_str!("cranposeDeviceMotionDisplayRotation"),
+    jni_sig!("(Landroid/app/Activity;)I"),
+);
 
 pub(crate) fn register(app: android_activity::AndroidApp) {
     // Asked once: the answer does not change while the process runs, and the
@@ -117,14 +126,11 @@ impl DeviceMotionSensor for AndroidDeviceMotion {
     }
 
     fn display_rotation(&self) -> DisplayRotation {
-        call_cranpose_class(&self.app, DEVICE_MOTION_CLASS, |env, activity, class| {
-            env.call_static_method(
-                class,
-                jni_str!("cranposeDeviceMotionDisplayRotation"),
-                jni_sig!("(Landroid/app/Activity;)I"),
-                &[JValue::Object(activity)],
-            )
-            .and_then(jni::JValueOwned::i)
+        with_android_activity_env(&self.app, |env, activity| {
+            DISPLAY_ROTATION
+                .call(env, &activity, [JValue::Object(&activity)])?
+                .i()
+                .map_err(|error| map_jni_error(env, error))
         })
         .map_or_default(DisplayRotation::from_quarter_turns)
     }
