@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{fmt::Write as _, time::Duration};
 
 use cranpose_render_common::graph::{LayerNode, ProjectiveTransform, RenderNode};
 use cranpose_render_wgpu::{
@@ -8,8 +8,8 @@ use cranpose_render_wgpu::{
     pipelines_created,
 };
 use cranpose_ui_graphics::{
-    Color, GraphicsLayer, LIQUID_GLASS_WGSL, RUNTIME_SHADER_PRELUDE_WGSL, Rect, RenderEffect,
-    RuntimeShader, request_shader_warm_ups,
+    Color, GraphicsLayer, RUNTIME_SHADER_PRELUDE_WGSL, Rect, RenderEffect, RuntimeShader,
+    request_shader_warm_ups,
 };
 
 use crate::{shared_test_support, support};
@@ -58,9 +58,9 @@ fn two_hosts_sharing_device_compile_each_runtime_shader_module_and_pipeline_once
     assert!(host_a.wait_for_background_pipelines(Duration::from_secs(20)));
 
     let custom = unique_shader("dedupe-two-hosts");
-    let glass = RuntimeShader::new(LIQUID_GLASS_WGSL);
+    let companion = unique_shader("dedupe-two-hosts-warm");
     let modules_before = total_modules();
-    request_shader_warm_ups([custom.clone(), glass]);
+    request_shader_warm_ups([custom.clone(), companion]);
     let mut host_b = support::LockedRenderer::on_device_compiling_in_background(&device);
     support::capture_graph(&mut host_a, &empty, WIDTH, HEIGHT);
     support::capture_graph(&mut host_b, &empty, WIDTH, HEIGHT);
@@ -111,9 +111,23 @@ fn two_hosts_sharing_device_compile_each_runtime_shader_module_and_pipeline_once
     );
 }
 
-fn tagged_glass_shader(tag: &str) -> RuntimeShader {
+fn filler_shader(index: usize) -> RuntimeShader {
+    let mut body = String::new();
+    for step in 0..48 {
+        let k = (index * 48 + step + 1) as f32 * 0.013;
+        let _ = writeln!(
+            body,
+            "    v = mix(v, sin(v * 1.7 + vec3<f32>({k:.4})), 0.35);"
+        );
+    }
     RuntimeShader::new(&format!(
-        "{LIQUID_GLASS_WGSL}\n// shared-device-filler:{tag}"
+        "{RUNTIME_SHADER_PRELUDE_WGSL}
+         // shared-device-filler:{index}
+         @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
+             var v = vec3<f32>(input.uv, 0.25);
+         {body}
+             return vec4<f32>(v, 1.0);
+         }}"
     ))
 }
 
@@ -156,7 +170,7 @@ fn dropping_first_host_before_pipeline_finishes_reuses_compiled_module_and_relea
         .shader_modules
         .read();
 
-    let fillers = shader_grid((0..8).map(|i| tagged_glass_shader(&format!("drop-race-{i}"))));
+    let fillers = shader_grid((0..8).map(filler_shader));
     let target = shader_scene(unique_shader("drop-before-pipeline-build"));
     let total_before = total_modules();
 
