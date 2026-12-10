@@ -509,3 +509,34 @@ fn dst_out_blend_images_and_composites_use_the_instant_pipeline() {
         );
     }
 }
+
+#[test]
+fn browser_background_compile_uses_instant_stand_in_and_matches_reference() {
+    let shadow_prime = page(vec![card(
+        rect(112.0, 8.0, 36.0, 20.0),
+        GraphicsLayer {
+            shadow_elevation: 8.0,
+            ..GraphicsLayer::default()
+        },
+        "Prime",
+    )]);
+    let target = page(vec![images()]);
+    let mut renderer = support::browser_renderer_compiling_in_background().expect("GPU required");
+    support::capture_graph_settled(&mut renderer, &shadow_prime, WIDTH, HEIGHT);
+    renderer.compile_pipelines_in_background();
+    support::wait_for_background_compiler_idle();
+    let first = capture(&mut renderer, &target);
+    let landed = support::capture_graph_settled(&mut renderer, &target, WIDTH, HEIGHT);
+    drop(renderer);
+    assert_stood_in((&first.0, first.1), &landed.pixels, None);
+
+    let mut reference = support::headless_renderer().expect("GPU required");
+    let expected = support::capture_graph_settled(&mut reference, &target, WIDTH, HEIGHT);
+    drop(reference);
+    support::assert_same_bytes(
+        "settled browser image specialization",
+        WIDTH,
+        &landed.pixels,
+        &expected.pixels,
+    );
+}

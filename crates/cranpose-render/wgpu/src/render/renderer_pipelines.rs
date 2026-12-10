@@ -27,7 +27,6 @@ use crate::{
 
 pub(super) const RRECT_SHADOW_PIPELINES: [&str; 2] = ["shadow/rrect", "shadow/rrect/depth"];
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) const MESH_FALLBACK_PIPELINES: [&str; 2] = ["mesh/fallback", "mesh/fallback/depth"];
 
 // The shaders of images, glyphs and round rect shadows, whose pipelines
@@ -104,12 +103,8 @@ pub(crate) struct RendererPipelines {
     /// The pipelines shape draws take while their own compile, without and
     /// with a depth buffer (see [`crate::mesh_fallback`]). The web's frames
     /// build their shape pipelines, or stand one in.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) mesh_pipelines: [FixedPipeline; 2],
-    // What fixed draws take while their own pipelines compile (see
-    // `crate::instant_triangles`); the web builds them where it draws.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) instant: crate::instant_triangles::InstantPipelines,
+    pub(crate) instant: Option<crate::instant_triangles::InstantPipelines>,
     pub(crate) image_shader: SharedShader,
     pub(crate) glyph_atlas_shader: SharedShader,
     pub(crate) rrect_shadow_shader: SharedShader,
@@ -138,7 +133,17 @@ impl RendererPipelines {
     pub(crate) fn compile_pipelines_in_background(&mut self) {
         self.shape_pipelines.build_in_background();
         #[cfg(target_arch = "wasm32")]
-        self.compiler.compile_in_background();
+        {
+            let first = !self.compiler.is_compiling_in_background();
+            self.compiler.compile_in_background();
+            if first
+                && self.adapter_backend == wgpu::Backend::BrowserWebGpu
+                && !self.device.serializes_background_compiles()
+            {
+                self.queue_instant_stand_in(PassDepth::Off, InstantBlend::SrcOver);
+                self.queue_mesh_stand_in(PassDepth::Off);
+            }
+        }
     }
 
     pub(crate) fn end_frame(&mut self, scene_motion: crate::frame_packet::SceneMotion) {
@@ -274,12 +279,9 @@ impl RendererPipelines {
                 queued_any |= self.shape_pipelines.ensure(interior);
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if queued_any {
             self.queue_mesh_stand_in(PassDepth::Off);
         }
-        #[cfg(target_arch = "wasm32")]
-        let _: bool = queued_any;
     }
 
     /// The lane a pass queues its image, glyph, shadow and composite
@@ -354,29 +356,42 @@ impl RendererPipelines {
                     )
                 },
             ));
-            for blend in InstantBlend::ALL {
-                if blend != InstantBlend::SrcOver
-                    && !self
-                        .instant
-                        .pipeline(PassDepth::Off, blend)
-                        .is_queued_or_built()
-                {
-                    continue;
+            if let Some(instant) = &self.instant {
+                for blend in InstantBlend::ALL {
+                    if blend != InstantBlend::SrcOver
+                        && !instant.pipeline(PassDepth::Off, blend).is_queued_or_built()
+                    {
+                        continue;
+                    }
+                    awaited.extend(instant.pipeline(PassDepth::On, blend).prefetch(
+                        CompileLane::Demanded,
+                        &self.compiler,
+                        self.adapter_backend,
+                        || {
+                            let cache = self.pipeline_cache.clone();
+                            instant.job(
+                                &self.device,
+                                cache,
+                                self.composition_format,
+                                (PassDepth::On, blend),
+                            )
+                        },
+                    ));
                 }
-                awaited.extend(self.instant.pipeline(PassDepth::On, blend).prefetch(
-                    CompileLane::Demanded,
-                    &self.compiler,
-                    self.adapter_backend,
-                    || {
-                        let cache = self.pipeline_cache.clone();
-                        self.instant.job(
-                            &self.device,
-                            cache,
-                            self.composition_format,
-                            (PassDepth::On, blend),
-                        )
-                    },
-                ));
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.queue_mesh_stand_in(PassDepth::On);
+            for blend in InstantBlend::ALL {
+                let active = blend == InstantBlend::SrcOver
+                    || self
+                        .instant
+                        .as_ref()
+                        .is_some_and(|i| i.pipeline(PassDepth::Off, blend).is_queued_or_built());
+                if active {
+                    self.queue_instant_stand_in(PassDepth::On, blend);
+                }
             }
         }
     }
@@ -537,7 +552,6 @@ impl RendererPipelines {
                 FixedDraw::Instant(stand_in)
             }
             None => {
-                #[cfg(not(target_arch = "wasm32"))]
                 self.queue_instant_stand_in(variant.depth, blend);
                 self.note_placeholder(stats, PendingPipeline::fixed(own, PendingKind::Image));
                 FixedDraw::LeftOut
@@ -545,30 +559,19 @@ impl RendererPipelines {
         }
     }
 
-    // The instant pipeline for `depth` and `blend` once built; none on the web.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(unused_variables, reason = "no stand-ins")
-    )]
+    // The instant pipeline for `depth` and `blend` once built; none on WebGL2.
     pub(crate) fn instant_stand_in(
         &self,
         depth: PassDepth,
         blend: InstantBlend,
     ) -> Option<InstantStandIn<'_>> {
-        #[cfg(not(target_arch = "wasm32"))]
-        return self.instant.stand_in(depth, blend);
-        #[cfg(target_arch = "wasm32")]
-        None
+        self.instant.as_ref()?.stand_in(depth, blend)
     }
 
     pub(crate) fn has_instant_stand_in(&self, depth: PassDepth, blend: InstantBlend) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        return self.instant.is_ready(depth, blend);
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _: (PassDepth, InstantBlend) = (depth, blend);
-            false
-        }
+        self.instant
+            .as_ref()
+            .is_some_and(|instant| instant.is_ready(depth, blend))
     }
 
     // Returns the pending shadow pipeline when shadows draw through the instant stand-in.
@@ -640,8 +643,7 @@ impl RendererPipelines {
                 .built()
         });
         if ready.is_none() {
-            #[cfg(not(target_arch = "wasm32"))]
-            if quads == GlyphQuads::Turned && depth == PassDepth::Off {
+            if depth == PassDepth::Off {
                 self.queue_instant_stand_in(PassDepth::Off, InstantBlend::SrcOver);
             }
             self.note_placeholder(stats, PendingPipeline::fixed(resource, PendingKind::Glyph));
@@ -671,7 +673,6 @@ impl RendererPipelines {
             PendingKind::RRectShadow,
             || self.rrect_shadow_pipeline_job(depth),
         );
-        #[cfg(not(target_arch = "wasm32"))]
         if ready.is_none() && depth == PassDepth::Off {
             self.queue_instant_stand_in(PassDepth::Off, InstantBlend::SrcOver);
         }
@@ -694,12 +695,8 @@ impl RendererPipelines {
     /// The fallback pipeline for a pass with a depth buffer or not, once it
     /// is built; none on the web, which leaves every fallback out of its
     /// build.
-    #[cfg_attr(target_arch = "wasm32", expect(unused_variables, reason = "no meshes"))]
     pub(super) fn mesh_pipeline(&self, depth: PassDepth) -> Option<&wgpu::RenderPipeline> {
-        #[cfg(not(target_arch = "wasm32"))]
-        return self.mesh_pipelines[depth.index()].built();
-        #[cfg(target_arch = "wasm32")]
-        None
+        self.mesh_pipelines[depth.index()].built_or_await()
     }
 
     /// Lays out as fallback triangles the run draws of `draws` in `range`

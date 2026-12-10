@@ -232,3 +232,23 @@ fn a_browser_builds_the_universal_pipeline_for_a_recorded_first_screen() {
     pipelines.build_ahead(plain);
     assert_eq!(built(&list), vec![plain.universal()]);
 }
+
+#[test]
+fn browser_ensure_reports_waiting_while_universal_pipeline_compiles() {
+    let (mut pipelines, lists) = browser_pipelines();
+    let plain = fill(RunTier::Arena, false);
+    let general = plain.universal();
+    assert!(
+        pipelines.ensure(plain),
+        "pending universal shape pipeline must request the mesh stand-in"
+    );
+    assert!(
+        pipelines.ensure(plain),
+        "repeated preparation stays waiting until the universal pipeline lands"
+    );
+    lists.landed.lock().expect("landed keys").push(general);
+    assert!(
+        !pipelines.ensure(plain),
+        "once the universal pipeline lands, shapes stop waiting on the mesh stand-in"
+    );
+}

@@ -218,11 +218,8 @@ impl<T: ?Sized> CompilerSync for T {}
 /// Why a pipeline is queued, which decides the thread that builds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CompileLane {
-    // A stand-in a first screen draws while its own pipeline compiles:
-    // every thread takes these first, and starts nothing else until all of
-    // them have landed, so the compiles a driver runs side by side do not
-    // hold the first frame.
-    #[cfg(not(target_arch = "wasm32"))]
+    // A stand-in drawn while a draw's own pipeline compiles so frames keep
+    // showing content instead of leaving draws out.
     StandIn,
     /// A frame drew without this pipeline, with a stand-in, a placeholder or
     /// fallback triangles, or left its draw out, until it is ready.
@@ -339,6 +336,8 @@ impl Queues {
         match lane {
             #[cfg(not(target_arch = "wasm32"))]
             CompileLane::StandIn => self.stand_ins.push_back(job),
+            #[cfg(target_arch = "wasm32")]
+            CompileLane::StandIn => self.demanded.push_front(job),
             CompileLane::Demanded => self.demanded.push_back(job),
             CompileLane::WarmUp | CompileLane::Later => self.warm_up.push_back(job),
         }
@@ -676,6 +675,11 @@ impl PipelineCompiler {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn compile_in_background(&self) {
         self.background_warm_ups.compiling_in_background.set(true);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn is_compiling_in_background(&self) -> bool {
+        self.background_warm_ups.compiling_in_background.get()
     }
 
     /// Starts a frame drawn while none has shown whole yet: the jobs queued
