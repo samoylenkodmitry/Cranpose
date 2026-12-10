@@ -55,6 +55,42 @@ impl Atlas {
             padded_dimension(self.height, limit),
         )
     }
+
+    fn place_in(
+        &mut self,
+        atlas_index: usize,
+        (shelf_limit, height_limit): (u32, u32),
+        (width, height): (u32, u32),
+    ) -> Option<AtlasPlacement> {
+        for shelf in &mut self.shelves {
+            if shelf.height >= height && shelf.x + width <= shelf_limit {
+                let placement = AtlasPlacement {
+                    atlas: atlas_index,
+                    x: shelf.x,
+                    y: shelf.y,
+                };
+                shelf.x += width;
+                self.width = self.width.max(shelf.x);
+                return Some(placement);
+            }
+        }
+        if self.height + height <= height_limit {
+            let placement = AtlasPlacement {
+                atlas: atlas_index,
+                x: 0,
+                y: self.height,
+            };
+            self.shelves.push(Shelf {
+                y: self.height,
+                height,
+                x: width,
+            });
+            self.height += height;
+            self.width = self.width.max(width);
+            return Some(placement);
+        }
+        None
+    }
 }
 
 // The side of the members' square, in shelf widths, past which a shelf
@@ -189,7 +225,10 @@ impl SurfaceAtlases {
 
     // The width members of `sizes` would pack into without advancing the pool's
     // sticky width yet.
-    pub(super) fn peek_shelf_width(&self, sizes: &[(u32, u32)], limit: u32) -> u32 {
+    // The width members of `sizes` pack into: the width earlier frames
+    // packed into, chosen again once a member is wider or the side of the
+    // members' square passes `SHELF_WIDTH_REACH` times it.
+    pub(super) fn shelf_width(&mut self, sizes: &[(u32, u32)], limit: u32) -> u32 {
         let square = square_width(sizes, limit);
         let widest = sizes
             .iter()
@@ -199,17 +238,8 @@ impl SurfaceAtlases {
             .max()
             .unwrap_or(0);
         if self.shelf_width < widest || square > SHELF_WIDTH_REACH * self.shelf_width {
-            padded_dimension(square.max(widest), limit)
-        } else {
-            self.shelf_width
+            self.shelf_width = padded_dimension(square.max(widest), limit);
         }
-    }
-
-    // The width members of `sizes` pack into: the width earlier frames
-    // packed into, chosen again once a member is wider or the side of the
-    // members' square passes `SHELF_WIDTH_REACH` times it.
-    pub(super) fn shelf_width(&mut self, sizes: &[(u32, u32)], limit: u32) -> u32 {
-        self.shelf_width = self.peek_shelf_width(sizes, limit);
         self.shelf_width
     }
 
@@ -429,36 +459,31 @@ impl AtlasPacker {
         }
     }
 
+    // Places `(width, height)` into spare space of `atlas_index` without moving
+    // earlier placements or exceeding `bounds`.
+    pub(super) fn place_within(
+        &mut self,
+        atlas_index: usize,
+        bounds: (u32, u32),
+        (width, height): (u32, u32),
+    ) -> Option<AtlasPlacement> {
+        let atlas = self
+            .atlases
+            .get_mut(atlas_index)
+            .filter(|_| atlas_index < self.active_atlases)?;
+        if width > bounds.0 || height > bounds.1 {
+            return None;
+        }
+        atlas.place_in(atlas_index, bounds, (width, height))
+    }
+
     pub(super) fn place(&mut self, width: u32, height: u32) -> Option<AtlasPlacement> {
         if width > self.limit || height > self.limit {
             return None;
         }
+        let bounds = (self.shelf_width.max(width), self.limit);
         for (atlas_index, atlas) in self.atlases[..self.active_atlases].iter_mut().enumerate() {
-            for shelf in &mut atlas.shelves {
-                if shelf.height >= height && shelf.x + width <= self.shelf_width.max(width) {
-                    let placement = AtlasPlacement {
-                        atlas: atlas_index,
-                        x: shelf.x,
-                        y: shelf.y,
-                    };
-                    shelf.x += width;
-                    atlas.width = atlas.width.max(shelf.x);
-                    return Some(placement);
-                }
-            }
-            if atlas.height + height <= self.limit {
-                let placement = AtlasPlacement {
-                    atlas: atlas_index,
-                    x: 0,
-                    y: atlas.height,
-                };
-                atlas.shelves.push(Shelf {
-                    y: atlas.height,
-                    height,
-                    x: width,
-                });
-                atlas.height += height;
-                atlas.width = atlas.width.max(width);
+            if let Some(placement) = atlas.place_in(atlas_index, bounds, (width, height)) {
                 return Some(placement);
             }
         }
