@@ -4,7 +4,7 @@ use cranpose_core::collections::map::{Entry, HashMap};
 use cranpose_render_common::graph::DrawCommandId;
 use cranpose_ui_graphics::{
     ARC_BUCKETS, BrushRecord, FRAGMENT_KIND_ARC, GradientStopRecord, RecordLane, RecordSegment,
-    RecordTables, ShapeRecordBody, ShapeRecordCurve, band_class_segments, strip_index_pattern,
+    RecordTables, ShapeRecordBody, ShapeRecordCurve, band_class_segments,
 };
 
 use crate::{
@@ -12,7 +12,7 @@ use crate::{
     frame_graph::{
         FrameCommandRecorder, FrameCommandStats, MAX_POOLED_GENERATIONS, MapRequests,
         MappedBuffers, MappedPool, TEST_READBACK, UploadMode, UploadPlacement, align_u64_to,
-        create_filled_buffer, place_upload, write_mapped,
+        place_upload, write_mapped,
     },
     geometry::SegmentTransform,
     idle_pool::IDLE_FRAMES,
@@ -44,6 +44,8 @@ mod occlusion_cut;
 mod paint;
 mod placement_data;
 pub(crate) mod retained;
+mod strip_index_buffer;
+mod table_update;
 pub(crate) use empty_tables::EmptyRunTables;
 #[cfg(test)]
 #[path = "../tests/unit/uniform_placement_chunks.rs"]
@@ -51,6 +53,8 @@ mod uniform_placement_chunks;
 use arena_staging::{ArenaStaging, FillTracking};
 use arena_tables::ArenaTables;
 use draw_call::DrawnSegment;
+use strip_index_buffer::StripIndexBuffer;
+use table_update::TableUpdate;
 #[cfg(test)]
 use draw_call::JOINED_PLAIN_RECORDS;
 pub(crate) use draw_call::RunDrawCall;
@@ -299,65 +303,6 @@ impl StoredTables {
             bind_group: &self.bind_group,
             offsets: [self.records[0], self.records[1], 0, 0, 0],
         }
-    }
-}
-
-/// A run's tables as the update writes them: the recorded ones it compares
-/// against `previous`, and the stops painted with the run's paint.
-struct TableUpdate<'a> {
-    previous: &'a RecordTables,
-    tables: &'a RecordTables,
-    painted_stops: &'a [GradientStopRecord],
-    stops_changed: bool,
-}
-
-impl TableUpdate<'_> {
-    fn bytes(&self, table: usize) -> &[u8] {
-        match table {
-            BODY_BUFFER => bytemuck::cast_slice(self.tables.shapes.bodies()),
-            CURVE_BUFFER => bytemuck::cast_slice(self.tables.shapes.curves()),
-            BRUSH_BUFFER => bytemuck::cast_slice(self.tables.brushes()),
-            _ => bytemuck::cast_slice(self.painted_stops),
-        }
-    }
-
-    /// Calls `changed` with each byte range of `table` that differs from
-    /// the previous tables.
-    fn changes(&self, table: usize, changed: impl FnMut(std::ops::Range<usize>)) {
-        let previous: &[u8] = match table {
-            BODY_BUFFER => bytemuck::cast_slice(self.previous.shapes.bodies()),
-            CURVE_BUFFER => bytemuck::cast_slice(self.previous.shapes.curves()),
-            BRUSH_BUFFER => bytemuck::cast_slice(self.previous.brushes()),
-            _ if self.stops_changed => &[],
-            _ => self.bytes(table),
-        };
-        changed_ranges(previous, self.bytes(table), changed);
-    }
-}
-
-/// Calls `changed` with the chunks of [`UPLOAD_CHUNK_BYTES`] of `data` that
-/// differ from `previous`, joined when adjacent, and with everything past
-/// the shorter of the two.
-fn changed_ranges(previous: &[u8], data: &[u8], mut changed: impl FnMut(std::ops::Range<usize>)) {
-    let shared = previous.len().min(data.len());
-    let mut pending = None;
-    let mut offset = 0;
-    while offset < shared {
-        let end = (offset + UPLOAD_CHUNK_BYTES).min(shared);
-        let differs = data[offset..end] != previous[offset..end];
-        match (differs, pending) {
-            (true, None) => pending = Some(offset),
-            (false, Some(from)) => {
-                changed(from..offset);
-                pending = None;
-            }
-            _ => {}
-        }
-        offset = end;
-    }
-    let from = pending.unwrap_or(shared);
-    if from < data.len() {
-        changed(from..data.len());
     }
 }
 
@@ -630,29 +575,6 @@ impl StoredRun {
                 }),
             )
         })
-    }
-}
-
-/// The index buffer every draw at one band class instances over: the
-/// class's strip pattern, once.
-#[derive(Default)]
-struct StripIndexBuffer {
-    buffer: Option<wgpu::Buffer>,
-}
-
-impl StripIndexBuffer {
-    fn ensure(&mut self, device: &wgpu::Device, upload: UploadMode, segments: u32) {
-        if self.buffer.is_some() {
-            return;
-        }
-        let indices: Vec<u32> = strip_index_pattern(segments).collect();
-        self.buffer = Some(create_filled_buffer(
-            device,
-            upload,
-            "Run Strip Indices",
-            wgpu::BufferUsages::INDEX,
-            bytemuck::cast_slice(&indices),
-        ));
     }
 }
 
