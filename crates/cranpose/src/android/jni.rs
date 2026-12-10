@@ -1,10 +1,13 @@
 #![expect(unsafe_code, reason = "JNI and NDK calls into the Android system")]
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use jni::{
-    Env, EnvUnowned, JavaVM, Outcome, jni_sig, jni_str,
-    objects::{Global, JClass, JObject, JString},
+    Env, EnvUnowned, JavaVM, Outcome,
+    ids::{JMethodID, JStaticMethodID},
+    jni_sig, jni_str,
+    objects::{Global, JClass, JObject, JString, JValue},
+    signature::{JavaType, MethodSignature},
     sys::{jfloat, jint, jlong},
 };
 use ndk::native_window::NativeWindow;
@@ -58,10 +61,128 @@ fn run_cranpose_class<'local, T>(
     run: impl FnOnce(&mut Env<'local>, &JObject<'local>, JClass<'local>) -> jni::errors::Result<T>,
 ) -> Result<T, String> {
     let class = load_cranpose_java_class(env, owner, class_name)?;
-    run(env, owner, class).map_err(|error| {
-        clear_pending_android_jni_exception(env);
-        error.to_string()
-    })
+    run(env, owner, class).map_err(|error| map_jni_error(env, error))
+}
+
+struct CachedClassLoader {
+    loader: Global<JObject<'static>>,
+    load_class: JMethodID,
+}
+
+static CLASS_LOADER: OnceLock<CachedClassLoader> = OnceLock::new();
+static CLASS_CACHE: RwLock<Vec<(Box<str>, Global<JClass<'static>>)>> = RwLock::new(Vec::new());
+
+const LOAD_CLASS_SIGNATURE: MethodSignature<'static, 'static> =
+    jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;");
+
+// Process-wide cache for one Cranpose Android helper class loaded through
+// `load_cranpose_java_class`. Pinning the global reference keeps the class
+// loaded so `JStaticMethodID` values tied to it stay valid.
+pub(crate) struct CachedClass {
+    name: &'static str,
+    global: OnceLock<Global<JClass<'static>>>,
+}
+
+impl CachedClass {
+    pub(crate) const fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            global: OnceLock::new(),
+        }
+    }
+
+    fn resolve<'a, 'local>(
+        &'a self,
+        env: &mut Env<'local>,
+        owner: &JObject<'local>,
+    ) -> Result<&'a JClass<'static>, String> {
+        if let Some(class) = self.global.get() {
+            return Ok(class.as_ref());
+        }
+        let local = load_cranpose_java_class(env, owner, self.name)?;
+        let global = env
+            .new_global_ref(local)
+            .map_err(|error| jni_failure(env, "NewGlobalRef", error))?;
+        Ok(self.global.get_or_init(|| global).as_ref())
+    }
+}
+
+// Process-wide cache for one static JNI method bound to a pinned `CachedClass`.
+pub(crate) struct CachedStaticMethod {
+    class: &'static CachedClass,
+    name: &'static jni::strings::JNIStr,
+    signature: MethodSignature<'static, 'static>,
+    id: OnceLock<JStaticMethodID>,
+}
+
+impl CachedStaticMethod {
+    pub(crate) const fn new(
+        class: &'static CachedClass,
+        name: &'static jni::strings::JNIStr,
+        signature: MethodSignature<'static, 'static>,
+    ) -> Self {
+        Self {
+            class,
+            name,
+            signature,
+            id: OnceLock::new(),
+        }
+    }
+
+    fn resolve<'local>(
+        &self,
+        env: &mut Env<'local>,
+        owner: &JObject<'local>,
+    ) -> Result<(&'static JClass<'static>, JStaticMethodID), String> {
+        let class = self.class.resolve(env, owner)?;
+        let id = match self.id.get().copied() {
+            Some(id) => id,
+            None => {
+                let id = env
+                    .get_static_method_id(class, self.name, &self.signature)
+                    .map_err(|error| map_jni_error(env, error))?;
+                *self.id.get_or_init(|| id)
+            }
+        };
+        Ok((class, id))
+    }
+
+    // Invokes the cached static method without repeating class lookup, method
+    // reflection, or heap argument packing. Object arguments must match
+    // `self.signature`.
+    pub(crate) fn call<'local, const N: usize>(
+        &self,
+        env: &mut Env<'local>,
+        owner: &JObject<'local>,
+        args: [JValue<'_>; N],
+    ) -> Result<jni::JValueOwned<'local>, String> {
+        if !args_match_signature(&self.signature, &args) {
+            return Err(jni::errors::Error::InvalidArgList((&self.signature).into()).to_string());
+        }
+        let (class, id) = self.resolve(env, owner)?;
+        let raw_args = args.map(|value| value.as_jni());
+        // SAFETY: `id` was fetched from `class` with `self.signature`,
+        // `class` stays rooted in a static `CachedClass` for the process lifetime,
+        // `args_match_signature` verified arity and primitive-vs-object tags
+        // against `self.signature`, and `args` keeps every object argument live
+        // across the JNI call.
+        unsafe { env.call_static_method_unchecked(class, id, self.signature.ret(), &raw_args) }
+            .map_err(|error| map_jni_error(env, error))
+    }
+}
+
+fn args_match_signature(signature: &MethodSignature<'_, '_>, args: &[JValue<'_>]) -> bool {
+    let expected = signature.args();
+    expected.len() == args.len()
+        && expected.iter().zip(args).all(|(exp, act)| match exp {
+            JavaType::Primitive(primitive) => act.primitive_type() == Some(*primitive),
+            JavaType::Object | JavaType::Array => act.primitive_type().is_none(),
+        })
+}
+
+pub(crate) fn map_jni_error(env: &mut Env<'_>, error: jni::errors::Error) -> String {
+    clear_pending_android_jni_exception(env);
+    error.to_string()
 }
 
 /// The application's `Context`, which outlives every activity and exists
@@ -136,7 +257,7 @@ pub(crate) fn call_cranpose_activity_method(
             class,
             name,
             jni::jni_sig!("(Landroid/app/Activity;)V"),
-            &[jni::objects::JValue::Object(activity)],
+            &[JValue::Object(activity)],
         )
         .map(|_| ())
     })
@@ -195,12 +316,50 @@ pub(crate) fn jni_failure(env: &mut Env<'_>, what: &str, error: jni::errors::Err
     format!("{what} failed: {error}")
 }
 
+fn cached_class_loader(
+    env: &mut Env<'_>,
+    owner: &JObject<'_>,
+) -> jni::errors::Result<&'static CachedClassLoader> {
+    if let Some(cached) = CLASS_LOADER.get() {
+        return Ok(cached);
+    }
+    let loader = env
+        .call_method(
+            owner,
+            jni_str!("getClassLoader"),
+            jni_sig!("()Ljava/lang/ClassLoader;"),
+            &[],
+        )
+        .and_then(jni::JValueOwned::l)?;
+    let loader_class = env.get_object_class(&loader)?;
+    let load_class =
+        env.get_method_id(&loader_class, jni_str!("loadClass"), &LOAD_CLASS_SIGNATURE)?;
+    let loader = env.new_global_ref(loader)?;
+    Ok(CLASS_LOADER.get_or_init(|| CachedClassLoader { loader, load_class }))
+}
+
+fn cached_java_class<'local>(
+    env: &mut Env<'local>,
+    class_name: &str,
+) -> Result<Option<JClass<'local>>, String> {
+    let cache = CLASS_CACHE.read().unwrap_or_else(PoisonError::into_inner);
+    let Some((_, global)) = cache.iter().find(|(name, _)| name.as_ref() == class_name) else {
+        return Ok(None);
+    };
+    let class: &JClass<'static> = global.as_ref();
+    env.new_local_ref(class)
+        .map(Some)
+        .map_err(|error| jni_failure(env, "NewLocalRef", error))
+}
+
 pub(crate) fn load_cranpose_java_class<'local>(
     env: &mut Env<'local>,
     activity: &JObject<'local>,
     class_name: &str,
 ) -> Result<JClass<'local>, String> {
-    use jni::objects::JValue;
+    if let Some(cached) = cached_java_class(env, class_name)? {
+        return Ok(cached);
+    }
 
     let class_name_string = env
         .new_string(class_name.replace('/', "."))
@@ -210,21 +369,21 @@ pub(crate) fn load_cranpose_java_class<'local>(
         })?;
     let class_name_string = JObject::from(class_name_string);
 
-    let class = env
-        .call_method(
-            activity,
-            jni_str!("getClassLoader"),
-            jni_sig!("()Ljava/lang/ClassLoader;"),
-            &[],
-        )
-        .and_then(jni::JValueOwned::l)
-        .and_then(|class_loader| {
-            env.call_method(
-                &class_loader,
-                jni_str!("loadClass"),
-                jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"),
-                &[JValue::Object(&class_name_string)],
-            )
+    let class = cached_class_loader(env, activity)
+        .and_then(|cached| {
+            let arg = JValue::Object(&class_name_string);
+            // SAFETY: `cached.load_class` was resolved on `cached.loader`'s class
+            // with `LOAD_CLASS_SIGNATURE`, `cached.loader` stays rooted in
+            // `CLASS_LOADER` for the process lifetime, and `arg` holds a live
+            // local `java.lang.String` reference across the JNI call.
+            unsafe {
+                env.call_method_unchecked(
+                    cached.loader.as_obj(),
+                    cached.load_class,
+                    LOAD_CLASS_SIGNATURE.ret(),
+                    &[arg.as_jni()],
+                )
+            }
             .and_then(jni::JValueOwned::l)
         })
         .map_err(|error| {
@@ -234,10 +393,24 @@ pub(crate) fn load_cranpose_java_class<'local>(
             )
         })?;
 
-    env.cast_local::<JClass>(class).map_err(|error| {
+    let class = env.cast_local::<JClass>(class).map_err(|error| {
         clear_pending_android_jni_exception(env);
         format!("Android helper {class_name} did not resolve to a Java class: {error}")
-    })
+    })?;
+    let global = env
+        .new_global_ref(&class)
+        .map_err(|error| jni_failure(env, "NewGlobalRef", error))?;
+    let duplicate = {
+        let mut cache = CLASS_CACHE.write().unwrap_or_else(PoisonError::into_inner);
+        if cache.iter().any(|(name, _)| name.as_ref() == class_name) {
+            Some(global)
+        } else {
+            cache.push((Box::from(class_name), global));
+            None
+        }
+    };
+    drop(duplicate);
+    Ok(class)
 }
 
 pub(crate) fn native_window_from_surface(
