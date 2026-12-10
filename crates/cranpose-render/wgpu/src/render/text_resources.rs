@@ -14,11 +14,10 @@ use cranpose_render_common::{
 use cranpose_ui_graphics::{FxHasher, ImageBitmap, ImageSampling, Point, Rect};
 
 use super::{
-    DrawSpace, FrameUploads, GlyphAtlasSlotKey, GlyphDrawCmd, GlyphExtent, GlyphInstances,
-    GlyphQuads, GlyphRunBounds, GlyphRunQuads, GlyphSamplers, ImageBatch, ImageTextures,
-    MAX_TEXT_GLYPH_GPU_RUN_CACHE_ITEMS, MAX_TEXT_GLYPH_MASK_CACHE_ITEMS,
-    MAX_TEXT_IMAGE_CACHE_ITEMS, MIN_TEXT_GLYPH_RUN_CACHE_ITEMS, PassDepth,
-    RETAINED_TEXT_GLYPH_RUN_MIN_QUADS, RunAtlasEntries, TEXT_GLYPH_GPU_RUN_IDLE_FRAMES,
+    DrawSpace, FrameUploads, GlyphDrawCmd, GlyphExtent, GlyphInstances, GlyphQuads, GlyphRunBounds,
+    GlyphRunQuads, GlyphSamplers, ImageBatch, ImageTextures, MAX_TEXT_GLYPH_GPU_RUN_CACHE_ITEMS,
+    MAX_TEXT_GLYPH_MASK_CACHE_ITEMS, MAX_TEXT_IMAGE_CACHE_ITEMS, MIN_TEXT_GLYPH_RUN_CACHE_ITEMS,
+    PassDepth, RETAINED_TEXT_GLYPH_RUN_MIN_QUADS, TEXT_GLYPH_GPU_RUN_IDLE_FRAMES,
     TEXT_GLYPH_RUN_IDLE_FRAMES, TextGlyphRunDraw, TextGlyphRunLookup, TurnedGlyph,
     ViewportUniformParams, draw_rect_is_visible_in_viewport, for_each_visible_glyph,
     glyph_atlas::{GlyphAtlasEntry, TextGlyphAtlas},
@@ -110,6 +109,8 @@ impl TextResources {
     pub(super) fn begin_text_glyph_run_frame(&mut self) {
         self.glyph_run_frame += 1;
         let frame = self.glyph_run_frame;
+        self.glyph_atlas.begin_frame();
+        self.glyph_mask_cache.begin_frame();
         self.item_cache.begin_frame(self.glyph_atlas.generation());
         let demand = std::mem::take(&mut self.glyph_runs_drawn).saturating_mul(2);
         self.glyph_run_cache.set_cap(
@@ -333,9 +334,7 @@ impl TextResources {
         glyph: &AtlasGlyph,
         frame_stats: &FrameStats,
     ) -> Option<GlyphAtlasEntry> {
-        let entry = self
-            .glyph_atlas
-            .entry(&GlyphAtlasSlotKey::new(glyph.key, glyph.color))?;
+        let entry = self.glyph_atlas.entry(glyph)?;
         frame_stats.record_text_glyph_atlas_hits(1);
         Some(entry)
     }
@@ -394,11 +393,8 @@ impl TextResources {
         for attempt in 0..2 {
             let gen_before = self.glyph_atlas.generation();
             entries.clear();
-            let mut seen = RunAtlasEntries::new();
             let mut place = |glyph: &AtlasGlyph| {
-                entries.push(seen.entry((&mut *self, &mut *upload), glyph, |t, u| {
-                    t.glyph_atlas_entry_for(glyph, u)
-                })?);
+                entries.push(self.glyph_atlas_entry_for(glyph, upload)?);
                 Ok(())
             };
             let filled = match cached_glyph_run {
@@ -421,37 +417,24 @@ impl TextResources {
         Ok(entries)
     }
 
+    // `whole_uncut` says every quad shows whole and uncut, on the pixel grid.
     fn append_text_glyph_quad_run(
         source_raster_rect: Rect,
         quads: GlyphRunQuads<'_>,
-        (clip, cut): (Option<Rect>, Option<[f32; 4]>),
+        (clip, cut, whole_uncut): (Option<Rect>, Option<[f32; 4]>, bool),
         space: DrawSpace,
         glyph_instances: &mut GlyphInstances,
         hits: Option<&FrameStats>,
-    ) -> (GlyphQuads, GlyphExtent, bool) {
+    ) -> (GlyphQuads, GlyphExtent) {
         let (viewport, root_scale) = (space.viewport, space.scale);
         let start = glyph_instances.lens();
         let mut extent = GlyphExtent::EMPTY;
         let origin = [source_raster_rect.x, source_raster_rect.y];
-        let bounds = quads.bounds.at(origin);
-        let mut whole_uncut = false;
-        let kind = if viewport.transform.is_identity()
-            && cut.is_none_or(|edges| {
-                bounds[0] >= edges[0]
-                    && bounds[1] >= edges[1]
-                    && bounds[2] <= edges[2]
-                    && bounds[3] <= edges[3]
-            })
-            && quads
-                .bounds
-                .within_viewport(source_raster_rect, clip, viewport, root_scale)
-        {
-            // Every quad shows whole and uncut: they sit at whole pixels from
-            // the run's origin, which then decides their alignment, and
-            // their extent is the run's bounds.
-            whole_uncut = true;
+        let kind = if whole_uncut {
+            // The quads sit at whole pixels from the run's origin, which then
+            // decides their alignment, and their extent is the run's bounds.
             glyph_instances.plain.extend(quads.instances_at(origin));
-            extent.add(bounds);
+            extent.add(quads.bounds.at(origin));
             GlyphQuads::plain_at(
                 [origin[0], origin[1], origin[0], origin[1]],
                 viewport.offset,
@@ -494,7 +477,7 @@ impl TextResources {
         if let Some(stats) = hits {
             stats.record_text_glyph_atlas_hits(u32::try_from(appended).unwrap_or(u32::MAX));
         }
-        (kind, extent, whole_uncut)
+        (kind, extent)
     }
 
     pub(super) fn retained_glyph_viewport(
@@ -830,10 +813,10 @@ impl TextResources {
             return;
         }
         let instance_start = out.instances.len_for(viewport.transform);
-        let (kind, extent, whole_uncut) = Self::append_text_glyph_quad_run(
+        let (kind, extent) = Self::append_text_glyph_quad_run(
             raster_rect,
             quads,
-            (text_draw.clip, cut),
+            (text_draw.clip, cut, whole_uncut),
             DrawSpace {
                 viewport,
                 scale: root_scale,

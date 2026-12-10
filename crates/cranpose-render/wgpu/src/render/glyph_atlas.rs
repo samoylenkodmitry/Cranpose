@@ -1,6 +1,6 @@
 use std::{hash::Hash, rc::Rc};
 
-use cranpose_core::collections::bounded_lru::BoundedLruCache;
+use cranpose_core::collections::{bounded_lru::BoundedLruCache, recent_slots::RecentSlots};
 use cranpose_render_common::{
     glyph_mask::{GlyphMask, GlyphMaskKey},
     scene_store::SceneVersion,
@@ -10,8 +10,8 @@ use cranpose_render_common::{
 use cranpose_ui_graphics::{BlendMode, Color};
 
 use super::{
-    FrameUploads, GlyphInstance, GlyphQuads, ImageUvRect, PassDepth, TextResources, TurnedGlyph,
-    blend_state_for_mode, create_render_pipeline_logged,
+    GlyphInstance, GlyphQuads, ImageUvRect, PassDepth, TurnedGlyph, blend_state_for_mode,
+    create_render_pipeline_logged,
 };
 use crate::{
     geometry::SegmentTransform,
@@ -126,60 +126,17 @@ pub(super) struct GlyphSamplers<'a> {
 /// A glyph's atlas slot: its mask corrected for the luminance class of the
 /// text it is drawn in, so one glyph in light and dark text takes two slots.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct GlyphAtlasSlotKey {
+struct GlyphAtlasSlotKey {
     glyph: GlyphMaskKey,
     luminance: TextLuminance,
 }
 
 impl GlyphAtlasSlotKey {
-    pub(super) fn new(glyph: GlyphMaskKey, color: Color) -> Self {
+    fn new(glyph: GlyphMaskKey, color: Color) -> Self {
         Self {
             glyph,
             luminance: TextLuminance::of_color(color),
         }
-    }
-}
-
-/// Slots of [`RunAtlasEntries`], by glyph id.
-const RUN_ATLAS_ENTRY_SLOTS: usize = 64;
-
-/// The atlas entries a run's preparation has looked up, by glyph id: a run
-/// repeats its letters, and each atlas lookup hashes the slot key and moves
-/// the entry up the atlas's recency order, where the first lookup already
-/// put it for this frame.
-pub(super) struct RunAtlasEntries {
-    slots: [Option<(GlyphAtlasSlotKey, GlyphAtlasEntry)>; RUN_ATLAS_ENTRY_SLOTS],
-}
-
-impl RunAtlasEntries {
-    pub(super) fn new() -> Self {
-        Self {
-            slots: [None; RUN_ATLAS_ENTRY_SLOTS],
-        }
-    }
-
-    /// `glyph`'s entry from an earlier glyph of the run, else from
-    /// `look_up`, remembered for the rest of it.
-    pub(super) fn entry<'u>(
-        &mut self,
-        (text, upload): (&mut TextResources, &mut FrameUploads<'u>),
-        glyph: &AtlasGlyph,
-        look_up: impl FnOnce(
-            &mut TextResources,
-            &mut FrameUploads<'u>,
-        ) -> Result<GlyphAtlasEntry, String>,
-    ) -> Result<GlyphAtlasEntry, String> {
-        let key = GlyphAtlasSlotKey::new(glyph.key, glyph.color);
-        let slot = &mut self.slots[glyph.key.glyph_id as usize % RUN_ATLAS_ENTRY_SLOTS];
-        if let Some((seen, entry)) = *slot
-            && seen == key
-        {
-            upload.stats.record_text_glyph_atlas_hits(1);
-            return Ok(entry);
-        }
-        let entry = look_up(text, upload)?;
-        *slot = Some((key, entry));
-        Ok(entry)
     }
 }
 
@@ -198,6 +155,11 @@ pub(super) struct TextGlyphAtlas {
     gpu: Option<AtlasGpu>,
     empty_text_scene: Option<SceneVersion>,
     entries: BoundedLruCache<GlyphAtlasSlotKey, GlyphAtlasEntry>,
+    // The entries this frame looked up, by glyph id and color: texts repeat
+    // their letters, and a lookup by slot key works the color's luminance
+    // out, hashes the key and moves the entry up the recency order, where
+    // the frame's first lookup already put it.
+    recent: RecentSlots<(GlyphMaskKey, Color), GlyphAtlasEntry>,
     generation: u64,
     size: u32,
     max_size: u32,
@@ -233,6 +195,7 @@ impl TextGlyphAtlas {
             gpu: None,
             empty_text_scene: None,
             entries: BoundedLruCache::with_capacity_at_least_one(MAX_TEXT_GLYPH_ATLAS_ITEMS),
+            recent: RecentSlots::new(),
             generation: 0,
             size,
             max_size,
@@ -380,8 +343,23 @@ impl TextGlyphAtlas {
         (self.size() as f32).recip()
     }
 
-    pub(super) fn entry(&mut self, key: &GlyphAtlasSlotKey) -> Option<GlyphAtlasEntry> {
-        self.entries.get(key).copied()
+    // The entry of `glyph` if the atlas holds it.
+    pub(super) fn entry(&mut self, glyph: &AtlasGlyph) -> Option<GlyphAtlasEntry> {
+        let key = (glyph.key, glyph.color);
+        if let Some(entry) = self.recent.get(glyph.key.glyph_id, &key) {
+            return Some(entry);
+        }
+        let entry = *self
+            .entries
+            .get(&GlyphAtlasSlotKey::new(glyph.key, glyph.color))?;
+        self.recent.put(glyph.key.glyph_id, key, entry);
+        Some(entry)
+    }
+
+    // Starts a frame: its first lookup of each glyph moves the glyph up the
+    // recency order again.
+    pub(super) fn begin_frame(&mut self) {
+        self.recent.clear();
     }
 
     fn allocate(&mut self, width: u32, height: u32) -> Option<GlyphAtlasEntry> {
@@ -424,11 +402,11 @@ impl TextGlyphAtlas {
         (glyph, mask): (&AtlasGlyph, &GlyphMask),
         frame_stats: &mut gpu_stats::FrameStats,
     ) -> Option<GlyphAtlasEntry> {
-        let key = GlyphAtlasSlotKey::new(glyph.key, glyph.color);
-        if let Some(entry) = self.entry(&key) {
+        if let Some(entry) = self.entry(glyph) {
             frame_stats.record_text_glyph_atlas_hits(1);
             return Some(entry);
         }
+        let key = GlyphAtlasSlotKey::new(glyph.key, glyph.color);
 
         let width = u32::try_from(mask.width).ok()?;
         let height = u32::try_from(mask.height).ok()?;
@@ -446,6 +424,8 @@ impl TextGlyphAtlas {
         self.pending.push(entry);
         frame_stats.record_text_glyph_atlas_miss(width, height);
         self.entries.put(key, entry);
+        self.recent
+            .put(glyph.key.glyph_id, (glyph.key, glyph.color), entry);
         Some(entry)
     }
 
