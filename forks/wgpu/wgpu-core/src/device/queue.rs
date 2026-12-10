@@ -154,7 +154,7 @@ impl Queue {
         // This has to be after any clear_texture call because clear_texture modifies the tracker state internally.
         // Computing transitions afterward ensures they reflect the actual current state.
         let needs_transition_barrier =
-            !matches!(device.backend(), wgt::Backend::Metal | wgt::Backend::Noop);
+            Device::backend_needs_transition_barriers(device.backend());
         let pending = {
             let mut trackers = device.trackers.lock();
             let transitions = trackers.textures.set_single(
@@ -458,7 +458,7 @@ impl PendingWrites {
             hoisted_staging_buffers: Vec::new(),
             hoisted_buffer_barriers: Vec::new(),
             written_shader_binding_data: Vec::new(),
-            needs_buffer_barriers: !matches!(backend, wgt::Backend::Metal | wgt::Backend::Noop),
+            needs_buffer_barriers: Device::backend_needs_transition_barriers(backend),
         }
     }
 
@@ -1799,15 +1799,26 @@ impl Queue {
                         break 'error Err(e.into());
                     }
 
-                    // execute resource transitions
-                    if let Err(e) = baked.encoder.open_pass(hal_label(
-                        Some("(wgpu internal) Transit"),
-                        self.device.instance_flags,
-                    )) {
-                        break 'error Err(e.into());
+                    let needs_barriers = self.device.needs_transition_barriers();
+
+                    // execute resource transitions; backends without HAL barriers
+                    // open the transit command buffer lazily only on zero-fill clears
+                    if needs_barriers {
+                        if let Err(e) = baked.encoder.open_pass(hal_label(
+                            Some("(wgpu internal) Transit"),
+                            self.device.instance_flags,
+                        )) {
+                            break 'error Err(e.into());
+                        }
                     }
 
-                    baked.initialize_buffer_memory(&mut trackers, &submission.snatch_guard);
+                    if let Err(e) = baked.initialize_buffer_memory(
+                        &mut trackers,
+                        self.device.instance_flags,
+                        &submission.snatch_guard,
+                    ) {
+                        break 'error Err(e.into());
+                    }
 
                     let depth_slice_discards = match baked.initialize_texture_memory(
                         &mut trackers,
@@ -1824,15 +1835,34 @@ impl Queue {
 
                     //Note: stateless trackers are not merged:
                     // device already knows these resources exist.
-                    CommandEncoder::insert_barriers_from_device_tracker(
-                        baked.encoder.raw.as_mut(),
-                        &mut trackers,
-                        &baked.trackers,
-                        &submission.snatch_guard,
-                    );
+                    if needs_barriers {
+                        CommandEncoder::insert_barriers_from_device_tracker(
+                            baked.encoder.raw.as_mut(),
+                            &mut trackers,
+                            &baked.trackers,
+                            &submission.snatch_guard,
+                        );
+                    } else {
+                        trackers
+                            .buffers
+                            .set_from_tracker_and_drain_transitions(
+                                &baked.trackers.buffers,
+                                &submission.snatch_guard,
+                            )
+                            .for_each(drop);
+                        trackers
+                            .textures
+                            .set_from_tracker_and_drain_transitions(
+                                &baked.trackers.textures,
+                                &submission.snatch_guard,
+                            )
+                            .for_each(drop);
+                    }
 
-                    if let Err(e) = baked.encoder.close_and_push_front() {
-                        break 'error Err(e.into());
+                    if baked.encoder.is_open {
+                        if let Err(e) = baked.encoder.close_and_push_front() {
+                            break 'error Err(e.into());
+                        }
                     }
 
                     if !depth_slice_discards.is_empty() || !used_surface_textures.is_empty() {

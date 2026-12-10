@@ -408,3 +408,114 @@ fn reclaimed_and_forgotten_metal_drawables_repaint_whole_without_black_backgroun
     );
     fixture.renderer.present(frame);
 }
+
+pub(crate) mod command_buffer_counter {
+    use std::sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicPtr, AtomicUsize, Ordering},
+    };
+
+    use objc2::{
+        runtime::{AnyObject, Imp, Method, Sel},
+        sel,
+    };
+
+    type FactoryFn = unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> *mut AnyObject;
+
+    static HOOK_LOCK: Mutex<()> = Mutex::new(());
+    static TARGET_QUEUE: AtomicPtr<AnyObject> = AtomicPtr::new(std::ptr::null_mut());
+    static CREATED: AtomicUsize = AtomicUsize::new(0);
+    static ORIG_UNRET: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
+    static ORIG_RET: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+    // SAFETY: signature matches Objective-C's zero-argument command-buffer factory selectors.
+    unsafe extern "C-unwind" fn count_unret(this: *mut AnyObject, cmd: Sel) -> *mut AnyObject {
+        dispatch(this, cmd, &ORIG_UNRET)
+    }
+
+    // SAFETY: signature matches Objective-C's zero-argument command-buffer factory selectors.
+    unsafe extern "C-unwind" fn count_ret(this: *mut AnyObject, cmd: Sel) -> *mut AnyObject {
+        dispatch(this, cmd, &ORIG_RET)
+    }
+
+    fn dispatch(
+        this: *mut AnyObject,
+        cmd: Sel,
+        slot: &AtomicPtr<std::ffi::c_void>,
+    ) -> *mut AnyObject {
+        if this == TARGET_QUEUE.load(Ordering::Acquire) {
+            CREATED.fetch_add(1, Ordering::Relaxed);
+        }
+        // SAFETY: `attach` stores the live original `Imp` before replacing the method implementation.
+        let orig: FactoryFn = unsafe { std::mem::transmute(slot.load(Ordering::Acquire)) };
+        // SAFETY: forwards the untouched Objective-C receiver and selector to the original `Imp`.
+        unsafe { orig(this, cmd) }
+    }
+
+    pub(crate) struct QueueCounter {
+        _lock: MutexGuard<'static, ()>,
+        unret_method: *const Method,
+        ret_method: *const Method,
+    }
+
+    impl QueueCounter {
+        pub(crate) fn attach(queue: &wgpu::Queue) -> Self {
+            let lock = HOOK_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+            // SAFETY: `queue` is backed by Metal on macOS and the raw pointer is read only under the guard.
+            let queue_ptr = unsafe { queue.as_hal::<wgpu_hal::api::Metal>() }
+                .map(|hal_queue| {
+                    std::ptr::from_ref(hal_queue.as_raw())
+                        .cast::<AnyObject>()
+                        .cast_mut()
+                })
+                .expect("Metal backend queue");
+            // SAFETY: `queue_ptr` refers to the caller's live Objective-C `MTLCommandQueue`.
+            let cls = unsafe { (*queue_ptr).class() };
+            let unret_method = cls
+                .instance_method(sel!(commandBufferWithUnretainedReferences))
+                .expect("commandBufferWithUnretainedReferences method");
+            let ret_method = cls
+                .instance_method(sel!(commandBuffer))
+                .expect("commandBuffer method");
+            // SAFETY: `HOOK_LOCK` serializes installation; original `Imp` values publish before swapping and restore on drop.
+            unsafe {
+                ORIG_UNRET.store(
+                    unret_method.implementation() as *mut std::ffi::c_void,
+                    Ordering::Release,
+                );
+                ORIG_RET.store(
+                    ret_method.implementation() as *mut std::ffi::c_void,
+                    Ordering::Release,
+                );
+                let _: Imp = unret_method
+                    .set_implementation(std::mem::transmute::<FactoryFn, Imp>(count_unret));
+                let _: Imp =
+                    ret_method.set_implementation(std::mem::transmute::<FactoryFn, Imp>(count_ret));
+            }
+            CREATED.store(0, Ordering::Release);
+            TARGET_QUEUE.store(queue_ptr, Ordering::Release);
+            Self {
+                _lock: lock,
+                unret_method,
+                ret_method,
+            }
+        }
+
+        pub(crate) fn count(&self) -> usize {
+            CREATED.load(Ordering::Acquire)
+        }
+    }
+
+    impl Drop for QueueCounter {
+        fn drop(&mut self) {
+            TARGET_QUEUE.store(std::ptr::null_mut(), Ordering::Release);
+            // SAFETY: restores the original `Imp` pointers captured in `attach` under `HOOK_LOCK`.
+            unsafe {
+                let unret: Imp = std::mem::transmute(ORIG_UNRET.load(Ordering::Acquire));
+                let ret: Imp = std::mem::transmute(ORIG_RET.load(Ordering::Acquire));
+                let _: Imp = (*self.unret_method).set_implementation(unret);
+                let _: Imp = (*self.ret_method).set_implementation(ret);
+            }
+        }
+    }
+}

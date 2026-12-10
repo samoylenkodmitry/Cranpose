@@ -630,17 +630,24 @@ pub(super) fn encode_compute_pass(
 
     let device = parent_state.device;
 
-    // We automatically keep extending command buffers over time, and because
-    // we want to insert a command buffer _before_ what we're about to record,
-    // we need to make sure to close the previous one.
-    parent_state
-        .raw_encoder
-        .close_if_open()
-        .map_pass_err(pass_scope)?;
-    let raw_encoder = parent_state
-        .raw_encoder
-        .open_pass(base.label.as_deref())
-        .map_pass_err(pass_scope)?;
+    let share_encoder = !device.needs_transition_barriers()
+        && !parent_state.texture_memory_actions.has_bindable_discards();
+
+    let raw_encoder = if share_encoder {
+        parent_state.raw_encoder.open().map_pass_err(pass_scope)?
+    } else {
+        // We automatically keep extending command buffers over time, and because
+        // we want to insert a command buffer _before_ what we're about to record,
+        // we need to make sure to close the previous one.
+        parent_state
+            .raw_encoder
+            .close_if_open()
+            .map_pass_err(pass_scope)?;
+        parent_state
+            .raw_encoder
+            .open_pass(base.label.as_deref())
+            .map_pass_err(pass_scope)?
+    };
 
     let mut debug_scope_depth = 0;
 
@@ -875,6 +882,16 @@ pub(super) fn encode_compute_pass(
         intermediate_trackers,
         ..
     } = state;
+
+    if share_encoder {
+        debug_assert!(pending_discard_init_fixups.is_empty());
+        CommandEncoder::merge_tracker_without_barriers(
+            parent_state.tracker,
+            &intermediate_trackers,
+            parent_state.snatch_guard,
+        );
+        return Ok(());
+    }
 
     // Stop the current command encoder.
     parent_state.raw_encoder.close().map_pass_err(pass_scope)?;

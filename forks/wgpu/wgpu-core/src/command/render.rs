@@ -2263,6 +2263,60 @@ impl RenderPass {
     }
 }
 
+fn pass_avoids_discard_fixup(
+    discards: &[TextureSurfaceDiscard],
+    color_attachments: &ColorAttachments<Arc<TextureView>>,
+    depth_stencil_attachment: Option<&ResolvedRenderPassDepthStencilAttachment<Arc<TextureView>>>,
+) -> bool {
+    discards.iter().all(|discard| {
+        if discard.texture.desc.dimension == wgt::TextureDimension::D3
+            || discard.texture.desc.usage.intersects(
+                TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
+            )
+        {
+            return false;
+        }
+        let loads_color = color_attachments.iter().flatten().any(|at| {
+            at.view.parent.is_equal(&discard.texture) && at.load_op == LoadOp::Load
+        });
+        let loads_ds = depth_stencil_attachment.is_some_and(|at| {
+            if !at.view.parent.is_equal(&discard.texture) {
+                return false;
+            }
+            let aspects = at.view.desc.aspects();
+            (aspects.contains(hal::FormatAspects::DEPTH) && at.depth.load_op() == LoadOp::Load)
+                || (aspects.contains(hal::FormatAspects::STENCIL)
+                    && at.stencil.load_op() == LoadOp::Load)
+        });
+        !loads_color && !loads_ds
+    })
+}
+
+fn can_share_render_encoder(
+    device: &Device,
+    discards: &[TextureSurfaceDiscard],
+    commands: &[ArcRenderCommand],
+    color_attachments: &ColorAttachments<Arc<TextureView>>,
+    depth_stencil_attachment: Option<&ResolvedRenderPassDepthStencilAttachment<Arc<TextureView>>>,
+    has_queries: bool,
+) -> bool {
+    !device.needs_transition_barriers()
+        && !has_queries
+        && device.indirect_validation.get().is_none()
+        && pass_avoids_discard_fixup(discards, color_attachments, depth_stencil_attachment)
+        && !commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                ArcRenderCommand::DrawIndirect { .. }
+                    | ArcRenderCommand::MultiDrawIndirectCount { .. }
+                    | ArcRenderCommand::WriteTimestamp { .. }
+                    | ArcRenderCommand::BeginOcclusionQuery { .. }
+                    | ArcRenderCommand::BeginPipelineStatisticsQuery { .. }
+                    | ArcRenderCommand::ExecuteBundle(_)
+            )
+        })
+}
+
 pub(super) fn encode_render_pass(
     parent_state: &mut EncodingState<InnerCommandEncoder>,
     mut base: BasePass<ArcRenderCommand, Infallible>,
@@ -2280,17 +2334,30 @@ pub(super) fn encode_render_pass(
 
     let mut indirect_draw_validation_batcher = crate::indirect_validation::DrawBatcher::new();
 
-    // We automatically keep extending command buffers over time, and because
-    // we want to insert a command buffer _before_ what we're about to record,
-    // we need to make sure to close the previous one.
-    parent_state
-        .raw_encoder
-        .close_if_open()
-        .map_pass_err(pass_scope)?;
-    let raw_encoder = parent_state
-        .raw_encoder
-        .open_pass(base.label.as_deref())
-        .map_pass_err(pass_scope)?;
+    let share_encoder = can_share_render_encoder(
+        device,
+        parent_state.texture_memory_actions.discards(),
+        &base.commands,
+        &color_attachments,
+        depth_stencil_attachment.as_ref(),
+        timestamp_writes.is_some() || occlusion_query_set.is_some(),
+    );
+
+    let raw_encoder = if share_encoder {
+        parent_state.raw_encoder.open().map_pass_err(pass_scope)?
+    } else {
+        // We automatically keep extending command buffers over time, and because
+        // we want to insert a command buffer _before_ what we're about to record,
+        // we need to make sure to close the previous one.
+        parent_state
+            .raw_encoder
+            .close_if_open()
+            .map_pass_err(pass_scope)?;
+        parent_state
+            .raw_encoder
+            .open_pass(base.label.as_deref())
+            .map_pass_err(pass_scope)?
+    };
 
     let (scope, pending_discard_init_fixups, mut pending_query_resets) = {
         let mut pending_query_resets = QueryResetMap::new();
@@ -2685,12 +2752,20 @@ pub(super) fn encode_render_pass(
 
         let pending_discard_init_fixups = state.pass.pending_discard_init_fixups;
 
-        parent_state.raw_encoder.close().map_pass_err(pass_scope)?;
+        if !share_encoder {
+            parent_state.raw_encoder.close().map_pass_err(pass_scope)?;
+        }
         (trackers, pending_discard_init_fixups, pending_query_resets)
     };
 
     let encoder = &mut parent_state.raw_encoder;
     let tracker = &mut parent_state.tracker;
+
+    if share_encoder {
+        debug_assert!(pending_discard_init_fixups.is_empty());
+        CommandEncoder::merge_scope_without_barriers(tracker, &scope, parent_state.snatch_guard);
+        return Ok(());
+    }
 
     {
         let transit = encoder

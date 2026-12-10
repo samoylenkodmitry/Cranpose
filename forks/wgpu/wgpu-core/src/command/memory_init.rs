@@ -54,6 +54,18 @@ pub(crate) struct CommandBufferTextureMemoryActions {
 }
 
 impl CommandBufferTextureMemoryActions {
+    pub(crate) fn discards(&self) -> &[TextureSurfaceDiscard] {
+        &self.discards
+    }
+
+    pub(crate) fn has_bindable_discards(&self) -> bool {
+        self.discards.iter().any(|discard| {
+            discard.texture.desc.usage.intersects(
+                wgt::TextureUsages::TEXTURE_BINDING | wgt::TextureUsages::STORAGE_BINDING,
+            )
+        })
+    }
+
     pub(crate) fn drain_init_actions(&mut self) -> Drain<'_, TextureInitTrackerAction> {
         self.init_actions.drain(..)
     }
@@ -240,8 +252,9 @@ impl BakedCommands {
     pub(crate) fn initialize_buffer_memory(
         &mut self,
         device_tracker: &mut DeviceTracker,
+        instance_flags: wgt::InstanceFlags,
         snatch_guard: &SnatchGuard<'_>,
-    ) {
+    ) -> Result<(), DeviceError> {
         profiling::scope!("initialize_buffer_memory");
 
         // Gather init ranges for each buffer so we can collapse them.
@@ -303,8 +316,9 @@ impl BakedCommands {
                 .try_raw(snatch_guard)
                 .expect("attempt to initialize a destroyed buffer");
 
+            let raw_encoder = self.encoder.open_transit(instance_flags)?;
             unsafe {
-                self.encoder.raw.transition_buffers(
+                raw_encoder.transition_buffers(
                     transition
                         .map(|pending| pending.into_hal(&buffer, snatch_guard))
                         .as_slice(),
@@ -328,10 +342,11 @@ impl BakedCommands {
                 );
 
                 unsafe {
-                    self.encoder.raw.clear_buffer(raw_buf, range.clone());
+                    raw_encoder.clear_buffer(raw_buf, range.clone());
                 }
             }
         }
+        Ok(())
     }
 
     /// Initialize textures.
@@ -394,11 +409,15 @@ impl BakedCommands {
 
             // TODO: Could we attempt some range collapsing here?
             for range in ranges.drain(..) {
+                let raw_encoder = self
+                    .encoder
+                    .open_transit(device.instance_flags)
+                    .map_err(ClearError::from)?;
                 let clear_result = clear_texture(
                     &texture_use.texture,
                     range,
                     None,
-                    self.encoder.raw.as_mut(),
+                    raw_encoder,
                     &mut device_tracker.textures,
                     device,
                     ZeroBufferClear::Deferred,

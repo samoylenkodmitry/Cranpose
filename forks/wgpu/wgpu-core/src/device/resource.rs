@@ -887,6 +887,16 @@ impl Device {
         self.adapter.backend()
     }
 
+    // Metal tracks inter-pass hazards inside one command buffer. Noop executes
+    // nothing. Neither emits HAL buffer or texture barriers.
+    pub(crate) fn backend_needs_transition_barriers(backend: wgt::Backend) -> bool {
+        !matches!(backend, wgt::Backend::Metal | wgt::Backend::Noop)
+    }
+
+    pub(crate) fn needs_transition_barriers(&self) -> bool {
+        Self::backend_needs_transition_barriers(self.backend())
+    }
+
     /// Returns a reference to the adapter this device was created from.
     pub fn adapter(&self) -> &Arc<Adapter> {
         &self.adapter

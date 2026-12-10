@@ -794,6 +794,16 @@ impl InnerCommandEncoder {
     /// # Panics
     ///
     /// - If the encoder is already open.
+    pub(crate) fn open_transit(
+        &mut self,
+        instance_flags: wgt::InstanceFlags,
+    ) -> Result<&mut dyn hal::DynCommandEncoder, DeviceError> {
+        if !self.is_open {
+            self.open_pass(hal_label(Some("(wgpu internal) Transit"), instance_flags))?;
+        }
+        Ok(self.raw.as_mut())
+    }
+
     pub(crate) fn open_pass(
         &mut self,
         label: Option<&str>,
@@ -1021,6 +1031,30 @@ impl CommandEncoder {
             beginning_of_pass_write_index,
             end_of_pass_write_index,
         })
+    }
+
+    pub(crate) fn merge_tracker_without_barriers(
+        base: &mut Tracker,
+        head: &Tracker,
+        snatch_guard: &SnatchGuard,
+    ) {
+        base.buffers.set_from_tracker(&head.buffers);
+        base.textures.set_from_tracker(&head.textures);
+        base.buffers.drain_transitions(snatch_guard).for_each(drop);
+        let (transitions, _) = base.textures.drain_transitions(snatch_guard);
+        drop(transitions);
+    }
+
+    pub(crate) fn merge_scope_without_barriers(
+        base: &mut Tracker,
+        head: &UsageScope,
+        snatch_guard: &SnatchGuard,
+    ) {
+        base.buffers.set_from_usage_scope(&head.buffers);
+        base.textures.set_from_usage_scope(&head.textures);
+        base.buffers.drain_transitions(snatch_guard).for_each(drop);
+        let (transitions, _) = base.textures.drain_transitions(snatch_guard);
+        drop(transitions);
     }
 
     pub(crate) fn insert_barriers_from_tracker(
