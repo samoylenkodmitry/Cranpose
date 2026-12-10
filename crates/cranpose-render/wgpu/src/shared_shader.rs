@@ -361,6 +361,8 @@ impl SharedShader {
         #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
         if let Some(built_in) = self.code.built_in
             && self.backend == wgpu::Backend::Gl
+            // Constant-free WebGL shaders keep sharing one template module until measured.
+            && !constants.is_empty()
         {
             if let Some(list) = crate::first_screen_glsl::listing() {
                 list(built_in.name, (vertex, fragment), constants);
@@ -380,10 +382,7 @@ impl SharedShader {
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if !constants.is_empty()
-            // Custom `wgpu` backends match offline-compiled blobs by verbatim WGSL source.
-            && self.backend != wgpu::Backend::Noop
-            && !cranpose_core::DIAGNOSTICS.no_shader_fold.equals("1")
+        if self.should_fold()
             && let Some((vertex, fragment)) = self
                 .folded(naga::ShaderStage::Vertex, vertex, constants)
                 .zip(self.folded(naga::ShaderStage::Fragment, fragment, constants))
@@ -400,6 +399,28 @@ impl SharedShader {
             fragment: module,
             constants,
         }
+    }
+
+    // One compute stage module, folded and flattened on native backends when enabled.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(unused_variables, reason = "the web compiles the shared module")
+    )]
+    pub(crate) fn compute_stage(&self, entry: &str) -> wgpu::ShaderModule {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.should_fold()
+            && let Some(module) = self.folded(naga::ShaderStage::Compute, entry, &[])
+        {
+            return module;
+        }
+        self.module().clone()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn should_fold(&self) -> bool {
+        // Custom `wgpu` backends match offline-compiled blobs by verbatim WGSL source.
+        self.backend != wgpu::Backend::Noop
+            && !cranpose_core::DIAGNOSTICS.no_shader_fold.equals("1")
     }
 
     #[cfg(not(target_arch = "wasm32"))]

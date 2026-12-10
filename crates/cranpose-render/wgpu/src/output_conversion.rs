@@ -51,18 +51,18 @@ impl OutputConverter {
         recorder: &PipelineRecorder,
     ) -> &wgpu::RenderPipeline {
         self.pipeline.for_draw(recorder, backend, || {
-            let module = self.shader.module();
+            let stages = self.shader.stages(("vs_main", "fs_main"), &[]);
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("Output Conversion Pipeline"),
                 layout: Some(self.shader.layout()),
                 vertex: wgpu::VertexState {
-                    module,
+                    module: &stages.vertex,
                     entry_point: Some("vs_main"),
                     buffers: &[],
                     compilation_options: Default::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
-                    module,
+                    module: &stages.fragment,
                     entry_point: Some("fs_main"),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: self.format,

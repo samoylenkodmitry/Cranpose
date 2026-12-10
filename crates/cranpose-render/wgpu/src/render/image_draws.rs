@@ -121,7 +121,6 @@ pub(super) fn create_image_pipeline(
     blend_mode: BlendMode,
     variant: ImageVariant,
 ) -> wgpu::RenderPipeline {
-    let module = shader.module();
     let ImageVariant {
         depth,
         alpha_mask,
@@ -133,6 +132,7 @@ pub(super) fn create_image_pipeline(
         (false, true) => ("image_rounded_vs_main", "image_rounded_fs_main"),
         (true, true) => ("image_rounded_vs_main", "image_mask_rounded_fs_main"),
     };
+    let stages = shader.stages((vertex_entry, fragment_entry), &[]);
     // A rounded image reads its clip from an instance beside its vertices.
     let buffers = [Some(Vertex::desc()), Some(DeviceRoundedClip::desc())];
     create_render_pipeline_logged(
@@ -146,13 +146,13 @@ pub(super) fn create_image_pipeline(
             label: Some("Image Pipeline"),
             layout: Some(shader.layout()),
             vertex: wgpu::VertexState {
-                module,
+                module: &stages.vertex,
                 entry_point: Some(vertex_entry),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: if rounded { &buffers } else { &buffers[..1] },
             },
             fragment: Some(wgpu::FragmentState {
-                module,
+                module: &stages.fragment,
                 entry_point: Some(fragment_entry),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
