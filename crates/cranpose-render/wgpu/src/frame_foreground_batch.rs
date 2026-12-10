@@ -638,7 +638,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 )?;
                 self.finish_shader_only_level(
                     (root, nodes),
-                    shader_plan,
+                    &shader_plan,
                     &mut filled_shaders,
                     (resolved, &mut node_composites, &mut node_pixels),
                     blur_batch,
