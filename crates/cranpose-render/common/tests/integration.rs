@@ -4,6 +4,7 @@ mod annotated_text_baselines;
 mod app_supplied_font_raster;
 mod background_churn;
 mod background_redraws;
+mod dirty_update_order;
 mod draw_scope_text_raster;
 mod draw_with_content_updates;
 mod drawn_nodes;
