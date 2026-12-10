@@ -115,10 +115,11 @@ fn filler_shader(index: usize) -> RuntimeShader {
     let mut body = String::new();
     for step in 0..48 {
         let k = (index * 48 + step + 1) as f32 * 0.013;
-        let _ = writeln!(
+        writeln!(
             body,
             "    v = mix(v, sin(v * 1.7 + vec3<f32>({k:.4})), 0.35);"
-        );
+        )
+        .expect("write filler shader line");
     }
     RuntimeShader::new(&format!(
         "{RUNTIME_SHADER_PRELUDE_WGSL}
