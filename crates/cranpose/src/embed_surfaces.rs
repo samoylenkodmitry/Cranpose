@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use cranpose_app_shell::{RootId, SurfaceMut};
 use cranpose_render_common::Renderer;
-use cranpose_render_wgpu::WgpuRenderer;
+use cranpose_render_wgpu::{PresentOutcome, WgpuRenderer};
 use cranpose_ui::{Point, Size, WindowRootDescriptor};
 
 use crate::{
@@ -237,10 +237,22 @@ impl SurfaceSlot {
             return Ok(None);
         }
         let (width, height) = self.target.size();
-        surface
+        let outcome = surface
             .renderer()
             .render(self.target.texture(), self.target.view(), width, height)
             .map_err(|error| EmbedError::Render(format!("{error:?}")))?;
+        match outcome {
+            PresentOutcome::Presented => {}
+            PresentOutcome::Unchanged => {
+                self.dirty = surface.renderer().awaits_pipelines()
+                    || surface.renderer().needs_frame_warmup();
+                return Ok(None);
+            }
+            PresentOutcome::NotRun | PresentOutcome::Cancelled(_) => {
+                self.dirty = true;
+                return Ok(None);
+            }
+        }
         self.target
             .read_into(device, queue, &mut self.drawn)
             .map_err(|error| EmbedError::Readback(error.to_string()))?;
