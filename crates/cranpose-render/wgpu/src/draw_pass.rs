@@ -599,7 +599,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             .arena(&draw.placement, run.segment.scale, &run.viewport);
         let Some(slot) = run.slot else {
             let holds = |scissor| self.clip_holds_run(draw, run, scissor);
-            return ArenaClip::unslotted(&draw.placement, (clip, holds), run.binding.scissor);
+            return ArenaClip::unslotted_held(&draw.placement, (clip, holds), run.binding.scissor);
         };
         let paint = clip.filter(|_| draw.placement.clip_rounded());
         let reach = reach.get().and_then(|reach| match clip {

@@ -83,7 +83,7 @@ pub(super) fn unclipped_reach(
 // the whole target.
 // Inlined into each of its two callers, which stay out of line: a call
 // between them costs every reach.
-#[inline(always)]
+#[inline]
 fn shape_reach(
     draw: &RunDraw,
     bounds: Rect,
