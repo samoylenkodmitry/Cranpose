@@ -60,7 +60,7 @@ mod linux {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let line = stdout
             .lines()
-            .find_map(|line| line.strip_prefix("REPORT "))
+            .find_map(|line| line.split_once("REPORT ").map(|(_, report)| report))
             .unwrap_or_else(|| panic!("the child reported nothing: {stdout}"));
         let field = |name: &str| {
             line.split(' ')
