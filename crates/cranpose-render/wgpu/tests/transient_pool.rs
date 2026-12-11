@@ -287,6 +287,55 @@ fn glasses_flipping_between_two_packings_under_a_tight_budget_stop_creating_text
     }
 }
 
+// Blurred cards whose radius moves pack their scratch atlas into other
+// sizes as the radius grows and shrinks. Once the radius has swept its range,
+// later sweeps make no texture, even under a budget whose eighth, the pool's
+// floor, holds one frame's textures.
+#[test]
+fn blurs_whose_radius_sweeps_stop_creating_textures() {
+    use crate::foreground_pass_batching::{BlurSpec, HEIGHT, WIDTH, blur_cards_graph};
+
+    const RADII: [f32; 10] = [2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 6.0, 5.0, 4.0, 3.0];
+    let Ok(mut renderer) = support::headless_renderer() else {
+        eprintln!("skipping (headless WGPU init failed)");
+        return;
+    };
+    let background = solid_rect(
+        rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
+        Color(0.04, 0.05, 0.07, 1.0),
+    );
+    let render = |renderer: &mut support::LockedRenderer, radius: f32| {
+        let spec = BlurSpec {
+            radius,
+            edge: Default::default(),
+        };
+        renderer
+            .scene_mut()
+            .describe(&blur_cards_graph(&background, 32, spec));
+        renderer
+            .render_current_scene_to_texture(WIDTH, HEIGHT)
+            .expect("render should succeed")
+    };
+    let frame_bytes = RADII
+        .iter()
+        .map(|radius| render(&mut renderer, *radius).transient_texture_bytes)
+        .max()
+        .unwrap_or_default();
+    renderer.set_memory_budget(GpuMemoryBudget::new(frame_bytes * 8));
+    for sweep in 0..3 {
+        for radius in RADII {
+            let stats = render(&mut renderer, radius);
+            assert!(
+                sweep == 0 || stats.offscreen_news == 0,
+                "sweep {sweep} at radius {radius} created {} textures (acquired {}): the \
+                 scratch atlas changes size with the radius",
+                stats.offscreen_news,
+                stats.offscreen_acquires
+            );
+        }
+    }
+}
+
 #[test]
 fn a_new_scrolled_size_matches_fresh_then_reuses_its_exact_textures() {
     let Ok(mut renderer) = support::headless_renderer() else {
