@@ -1,8 +1,8 @@
 use cranpose_render_common::graph::{LayerNode, ProjectiveTransform, RenderNode};
 use cranpose_ui_graphics::{
-    GradientBlurDirection, GradientBlurLevels, GradientBlurProfile, GraphicsLayer, LayerShape,
-    RUNTIME_SHADER_PRELUDE_WGSL, Rect, RenderEffect, RoundedCornerShape, RuntimeShader,
-    gradient_blur_effect,
+    Brush, Color, DrawPrimitive, GradientBlurDirection, GradientBlurLevels, GradientBlurProfile,
+    GraphicsLayer, LayerShape, RUNTIME_SHADER_PRELUDE_WGSL, Rect, RenderEffect, RoundedCornerShape,
+    RuntimeShader, TileMode, gradient_blur_dim_effect, gradient_blur_effect,
 };
 
 use crate::{shared_test_support, support};
@@ -178,4 +178,113 @@ fn sharp_and_half_levels_keep_fine_detail_below_half_the_radius() {
         kept.0 * 10 > kept.1 * 11,
         "below half the radius the sharp content shows through: {kept:?}"
     );
+}
+
+fn dim_overlay_graph(bounds: Rect, effect: RenderEffect, overlay: Option<Brush>) -> LayerNode {
+    let mut children = support::striped_page(FRAME, FRAME);
+    let layer_children = overlay
+        .map(|brush| {
+            support::draw_node(
+                DrawPrimitive::Rect {
+                    rect: bounds,
+                    brush,
+                    stroke: None,
+                },
+                None,
+            )
+        })
+        .into_iter()
+        .collect();
+    children.push(RenderNode::Layer(Box::new(
+        shared_test_support::layer_node(
+            bounds,
+            ProjectiveTransform::translation(20.0, 28.0),
+            GraphicsLayer {
+                backdrop_effect: Some(effect),
+                clip: true,
+                shape: LayerShape::Rectangle,
+                ..GraphicsLayer::default()
+            },
+            layer_children,
+        ),
+    )));
+    support::page_graph(FRAME, FRAME, children)
+}
+
+#[test]
+fn gradient_blur_dim_matches_separate_black_overlay() {
+    const STOPS: [(f32, f32); 6] = [
+        (0.0, 0.46),
+        (0.29, 0.43),
+        (0.48, 0.35),
+        (0.68, 0.19),
+        (0.87, 0.03),
+        (1.0, 0.0),
+    ];
+    let profile = GradientBlurProfile {
+        ramp_start: 0.25,
+        ramp_end: 1.0,
+        levels: GradientBlurLevels::SharpAndHalf,
+    };
+    let bounds = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 144.0,
+        height: 135.0,
+    };
+    let strip_substrates = |mut effect: RenderEffect, substrates: bool| {
+        if !substrates && let RenderEffect::Shader { shader } = &mut effect {
+            std::sync::Arc::make_mut(shader).set_substrates(&[]);
+        }
+        effect
+    };
+    let mut renderer = support::headless_renderer().expect("gradient dim test needs a GPU");
+    for substrates in [true, false] {
+        for (direction, from, to) in [
+            (GradientBlurDirection::TopToBottom, 0.0, bounds.height),
+            (GradientBlurDirection::BottomToTop, bounds.height, 0.0),
+        ] {
+            let brush = Brush::vertical_gradient_stops(
+                STOPS
+                    .iter()
+                    .map(|&(at, alpha)| (at, Color::BLACK.with_alpha(alpha)))
+                    .collect(),
+                from,
+                to,
+                TileMode::Clamp,
+            );
+            let separate = strip_substrates(
+                gradient_blur_effect(18.0, 0.0, direction, profile),
+                substrates,
+            );
+            let folded = strip_substrates(
+                gradient_blur_dim_effect(18.0, 0.0, direction, profile, STOPS),
+                substrates,
+            );
+            let (expected, actual) = {
+                let expected = support::capture_graph(
+                    &mut renderer,
+                    &dim_overlay_graph(bounds, separate, Some(brush)),
+                    FRAME,
+                    FRAME,
+                );
+                let actual = support::capture_graph(
+                    &mut renderer,
+                    &dim_overlay_graph(bounds, folded, None),
+                    FRAME,
+                    FRAME,
+                );
+                (expected.pixels, actual.pixels)
+            };
+            let tolerance = if cfg!(target_os = "macos") { 1 } else { 2 };
+            support::assert_bytes_within(
+                &format!("dim {direction:?} substrates={substrates}"),
+                FRAME,
+                &expected,
+                &actual,
+                tolerance,
+            );
+        }
+    }
+    drop(renderer);
 }

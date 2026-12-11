@@ -117,6 +117,11 @@ pub(crate) fn add_framework_runtime_shaders(bundle: &mut RuntimeShaderBundle) {
     }
 
     for (name, wgsl, constants) in [
+        (
+            "gradient_blur_dim",
+            GRADIENT_BLUR_WGSL,
+            &[("HAS_DIM", 1.0)][..],
+        ),
         ("liquid_vibrancy_default", LIQUID_VIBRANCY_WGSL, &[][..]),
         (
             "liquid_vibrancy_ink",
