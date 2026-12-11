@@ -3,15 +3,12 @@
 // margin the rounded clip's corner test grows those bounds by.
 
 use cranpose_core::NodeId;
-use cranpose_render_common::graph::{
-    PrimitiveEntry, PrimitiveNode, PrimitivePhase, RenderNode, TextPrimitiveNode,
-};
+use cranpose_render_common::graph::TextPrimitiveNode;
 use cranpose_ui::{
     TextLayoutOptions,
     text::{AnnotatedString, FontStyle, FontWeight, SpanStyle, TextStyle, TextUnit},
 };
 use cranpose_ui_graphics::{Color, Point, Rect};
-use support::{page_graph, solid_rect};
 
 use crate::support;
 
@@ -72,45 +69,25 @@ fn glyphs_cover_no_pixel_farther_than_two_device_pixels_past_their_ink_bounds() 
                 let node = text_at(text, span, origin);
                 let ink = node.ink_bounds().expect("a plain text has ink bounds");
                 for root_scale in [1.0_f32, 1.25, 3.0] {
-                    let (width, height) = (
-                        (WIDTH as f32 * root_scale) as u32,
-                        (HEIGHT as f32 * root_scale) as u32,
+                    let frame = support::capture_text_on_white(
+                        &mut renderer,
+                        &node,
+                        (WIDTH, HEIGHT),
+                        root_scale,
                     );
-                    let page = Rect {
-                        x: 0.0,
-                        y: 0.0,
-                        width: WIDTH as f32,
-                        height: HEIGHT as f32,
-                    };
-                    let graph = page_graph(
-                        WIDTH,
-                        HEIGHT,
-                        vec![
-                            solid_rect(page, Color::WHITE),
-                            RenderNode::Primitive(PrimitiveEntry {
-                                phase: PrimitivePhase::BeforeChildren,
-                                node: PrimitiveNode::Text(Box::new(node.clone())),
-                            }),
-                        ],
-                    );
-                    let frame = support::capture_settled(&mut renderer, |renderer| {
-                        support::capture_graph_with_scale(
-                            renderer, &graph, width, height, root_scale,
-                        )
-                    });
                     let (left, top) = (ink.x * root_scale, ink.y * root_scale);
                     let (right, bottom) = (
                         (ink.x + ink.width) * root_scale,
                         (ink.y + ink.height) * root_scale,
                     );
                     let mut covered = 0;
-                    for (index, pixel) in frame.pixels.chunks_exact(4).enumerate() {
+                    for (index, pixel) in frame.pixels.as_chunks::<4>().0.iter().enumerate() {
                         if pixel[..3] == [255, 255, 255] {
                             continue;
                         }
                         covered += 1;
                         let index = u32::try_from(index).expect("pixel index");
-                        let (x, y) = ((index % width) as f32, (index / width) as f32);
+                        let (x, y) = ((index % frame.width) as f32, (index / frame.width) as f32);
                         let past = (left - x)
                             .max(x + 1.0 - right)
                             .max(top - y)

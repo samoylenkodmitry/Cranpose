@@ -1447,6 +1447,37 @@ pub(crate) fn text_node(node_id: usize, text: &str, rect: Rect, font_size: f32) 
     })
 }
 
+// `text` drawn over a white page `width` by `height` logical pixels,
+// captured at `root_scale` device pixels a logical pixel once it settles.
+pub(crate) fn capture_text_on_white(
+    renderer: &mut LockedRenderer,
+    text: &cranpose_render_common::graph::TextPrimitiveNode,
+    (width, height): (u32, u32),
+    root_scale: f32,
+) -> CapturedFrame {
+    let page = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: width as f32,
+        height: height as f32,
+    };
+    let graph = page_graph(
+        width,
+        height,
+        vec![
+            solid_rect(page, Color::WHITE),
+            RenderNode::Primitive(PrimitiveEntry {
+                phase: PrimitivePhase::BeforeChildren,
+                node: PrimitiveNode::Text(Box::new(text.clone())),
+            }),
+        ],
+    );
+    let device = |logical: u32| (logical as f32 * root_scale) as u32;
+    capture_settled(renderer, |renderer| {
+        capture_graph_with_scale(renderer, &graph, device(width), device(height), root_scale)
+    })
+}
+
 pub(crate) fn solid_rect(rect: Rect, color: Color) -> RenderNode {
     brush_rect(rect, Brush::solid(color))
 }

@@ -292,7 +292,7 @@ impl PastInk {
 // The box around the outline `extents` gives, of `glyph`, at `scale`
 // pixels a design unit; `None` for a glyph without ink.
 fn placed_outline(extents: &GlyphExtents<f32>, glyph: PositionedGlyph, scale: f32) -> Option<Rect> {
-    (extents.width > 0.0 && extents.height > 0.0).then(|| Rect {
+    (extents.width > 0.0 && extents.height > 0.0).then_some(Rect {
         x: glyph.x + extents.x_bearing * scale,
         y: glyph.y - extents.y_bearing * scale,
         width: extents.width * scale,

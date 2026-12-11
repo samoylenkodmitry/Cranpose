@@ -2,15 +2,12 @@
 // style paints nothing but its glyphs.
 
 use cranpose_core::NodeId;
-use cranpose_render_common::graph::{
-    PrimitiveEntry, PrimitiveNode, PrimitivePhase, RenderNode, TextPrimitiveNode,
-};
+use cranpose_render_common::graph::TextPrimitiveNode;
 use cranpose_ui::{
     TextLayoutOptions,
     text::{AnnotatedString, SpanStyle, TextStyle, TextUnit},
 };
 use cranpose_ui_graphics::{Color, Rect};
-use support::{page_graph, solid_rect};
 
 use crate::support;
 
@@ -54,29 +51,12 @@ fn a_spans_background_draws_in_a_text_of_a_plain_style() {
         paint: Default::default(),
         layout: Default::default(),
     });
-    let page = Rect {
-        x: 0.0,
-        y: 0.0,
-        width: WIDTH as f32,
-        height: HEIGHT as f32,
-    };
-    let graph = page_graph(
-        WIDTH,
-        HEIGHT,
-        vec![
-            solid_rect(page, Color::WHITE),
-            RenderNode::Primitive(PrimitiveEntry {
-                phase: PrimitivePhase::BeforeChildren,
-                node: PrimitiveNode::Text(Box::new(node)),
-            }),
-        ],
-    );
-    let frame = support::capture_settled(&mut renderer, |renderer| {
-        support::capture_graph_with_scale(renderer, &graph, WIDTH, HEIGHT, 1.0)
-    });
+    let frame = support::capture_text_on_white(&mut renderer, &node, (WIDTH, HEIGHT), 1.0);
     let marked = frame
         .pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|pixel| pixel[0] > 200 && pixel[1] < 60 && pixel[2] < 60)
         .count();
     assert!(
