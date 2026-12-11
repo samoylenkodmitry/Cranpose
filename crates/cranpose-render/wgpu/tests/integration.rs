@@ -152,6 +152,7 @@ mod text_glyph_run_reuse;
 mod text_item_reuse;
 mod text_layer_color_filter;
 mod text_shadow_cache;
+mod text_span_backgrounds;
 mod transient_pool;
 mod transparent_child;
 mod unpaced_frames;

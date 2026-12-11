@@ -61,16 +61,14 @@ impl TextPaint {
             && !span_paint.background
             && !decorates(span_style.text_decoration)
             && !span_paint.decoration;
-        let plain = span_style.background.is_none()
+        let plain = glyphs_only
             && span_style.shadow.is_none()
             && span_style.brush.is_none()
             && !matches!(
                 span_style.draw_style,
                 Some(TextDrawStyle::Stroke { width }) if width.is_finite() && width > 0.0
             )
-            && !span_paint.foreground
-            && !decorates(span_style.text_decoration)
-            && !span_paint.decoration;
+            && !span_paint.foreground;
         Self {
             plain,
             glyphs_only,
