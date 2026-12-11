@@ -483,13 +483,14 @@ fn opaque_solid_rect(scene: SceneView<'_>, op: &DrawOp, scale: f32) -> Option<Ed
     placed_edges(&candidate, scale).map(|(edges, _)| edges)
 }
 
-// Whole-pixel opaque solid rectangles drawn strictly above `min_z`.
+// Pushes onto `rects` the whole-pixel opaque solid rectangles drawn strictly
+// above `min_z`.
 pub(crate) fn opaque_solid_rects(
     scene: SceneView<'_>,
     min_z: usize,
     scale: f32,
-) -> smallvec::SmallVec<[(usize, DeviceRect); 8]> {
-    let mut rects = smallvec::SmallVec::new();
+    rects: &mut Vec<(usize, DeviceRect)>,
+) {
     for op in scene.draw_ops() {
         if op.z_index > min_z
             && let Some(edges) = opaque_solid_rect(scene, op, scale)
@@ -506,7 +507,6 @@ pub(crate) fn opaque_solid_rects(
             ));
         }
     }
-    rects
 }
 
 // Highest draw op z whose first solid opaque rectangle fills `cover` cleanly.
