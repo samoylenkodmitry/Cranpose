@@ -52,12 +52,14 @@ mod retained;
 mod segment_run;
 mod shape_reach;
 mod target_space;
+mod unpainted;
 mod window_cut;
 pub(crate) use interiors_first::lays_interiors_first;
 pub(crate) use pass_scratch::{EncodeScratch, PassScratch, PassWindowScratch};
 use segment_run::{ArenaClip, SegmentBinding, SegmentRun};
 use shape_reach::RunReach;
 use target_space::{dest_in_target, mask_in_target, translate_inverse};
+use unpainted::Unpainted;
 pub(crate) use window_cut::WindowCut;
 
 /// Turns the segments of one pass into batches, one item run at a time.
@@ -98,6 +100,8 @@ struct PassPrep<'a, 's, C> {
     chunk_clip: Option<TargetRect>,
     chunk_scissor: Option<TargetRect>,
     clip_scissor: crate::render::clip_scissor::Last,
+    // What the open chunk's records since its last cut can colour.
+    unpainted: Unpainted,
 }
 
 impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
@@ -133,6 +137,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             chunk_clip: None,
             chunk_scissor: None,
             clip_scissor: Default::default(),
+            unpainted: std::mem::take(&mut scratch.unpainted),
         }
     }
 
@@ -371,6 +376,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         let Some(open) = self.chunk.take() else {
             return;
         };
+        self.unpainted.clear();
         let records = renderer.open_arena_records();
         let paint_start = self.arena_draws.len();
         renderer.close_arena(open, &mut self.arena_draws);
@@ -421,10 +427,16 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         renderer: &mut GpuRenderer,
         binding: SegmentBinding,
     ) -> Option<u32> {
-        self.chunk.map(|open| {
+        if let Some(open) = self.chunk {
             self.cut_paint(renderer, binding, open);
-            self.depth_seq.saturating_add(renderer.open_arena_records())
-        })
+        }
+        self.open_place(renderer)
+    }
+
+    // The place of the open chunk's next record.
+    fn open_place(&self, renderer: &GpuRenderer) -> Option<u32> {
+        self.chunk
+            .map(|_| self.depth_seq.saturating_add(renderer.open_arena_records()))
     }
 
     // Draws what is held behind the glyphs and images, which are drawn: its
@@ -450,10 +462,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             }
         }
         self.held_runs = runs;
-        let base = self.chunk.map(|open| {
-            self.cut_paint(renderer, binding, open);
-            self.depth_seq.saturating_add(renderer.open_arena_records())
-        });
+        let base = self.cut_open_chunk(renderer, binding);
         if scratch.glyph_instances.holds_behind() {
             let cmds = scratch
                 .glyph_instances
@@ -488,6 +497,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
     /// Paints the open chunk's draws since its last cut, under the clip
     /// their records share, and keeps the chunk open.
     fn cut_paint(&mut self, renderer: &mut GpuRenderer, binding: SegmentBinding, open: usize) {
+        self.unpainted.clear();
         let paint_start = self.arena_draws.len();
         renderer.cut_arena(open, &mut self.arena_draws);
         let end = self.arena_draws.len();
@@ -584,11 +594,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             .clip_scissor
             .arena(&draw.placement, run.segment.scale, &run.viewport);
         let Some(slot) = run.slot else {
-            return ArenaClip {
-                paint: clip,
-                tested: crate::render::SegmentClip::of(&draw.placement, clip.is_some()),
-                chunk: run.binding.scissor,
-            };
+            return ArenaClip::unslotted(&draw.placement, clip, run.binding.scissor);
         };
         let paint = clip.filter(|_| draw.placement.clip_rounded());
         let reach = reach.get().and_then(|reach| match clip {
@@ -700,6 +706,12 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         }
         self.chunk_clip = clip.paint;
         let segment_clip = clip.tested;
+        // Only a shadow asks what the records reach.
+        let reaches = if run.segment.scene.rrect_shadows().is_empty() {
+            None
+        } else {
+            reach.get()
+        };
         let at = ArenaPlacement {
             space: run.space(),
             shift: run.shift,
@@ -731,6 +743,8 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             }
             from += taken;
         }
+        // The open chunk holds the records a close in the loop left.
+        self.unpainted.mark(reaches);
     }
 
     fn composite_item(

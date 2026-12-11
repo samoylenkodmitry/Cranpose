@@ -14,8 +14,8 @@ use span_compiler::{
 };
 
 use super::{
-    Batch, FirstRun, GlyphLane, Item, OpItems, PassPrep, PassScratch, PassSegment, SegmentBinding,
-    SegmentRun, ShapeLane,
+    ArenaClip, Batch, FirstRun, GlyphLane, Item, OpItems, PassPrep, PassScratch, PassSegment,
+    SegmentBinding, SegmentRun, ShapeLane,
     batch::{RetainedGlyphsBatch, RetainedShapesBatch, RetainedSource},
     held_run::HeldRun,
     op_items::{Texts, merge_items},
@@ -23,7 +23,7 @@ use super::{
 };
 use crate::{
     frame_graph::FrameCommandRecorder,
-    render::{GpuRenderer, RunTier, SegmentClip, ShapePipelineKey, ViewportUniformParams},
+    render::{GpuRenderer, RunTier, ShapePipelineKey, ViewportUniformParams},
     retained_pass::{
         RetainedChunk, RetainedChunkKey, RetainedChunkRef, RetainedSpan, RetainedStep,
         upload_retained_glyphs,
@@ -555,10 +555,12 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         debug_assert!(run.slot.is_none(), "retained spans have no atlas slot");
         let total = draw.record_count().min(window.end);
         let mut from = window.start;
-        let paint_clip = self
+        let scissor = self
             .clip_scissor
             .arena(&draw.placement, run.segment.scale, &run.viewport);
-        let segment_clip = SegmentClip::of(&draw.placement, paint_clip.is_some());
+        let clip = ArenaClip::unslotted(&draw.placement, scissor, run.binding.scissor);
+        let (paint_clip, segment_clip) = (clip.paint, clip.tested);
+        self.unpainted.mark(None);
         if self.chunk.is_some() && run.binding.scissor != self.chunk_scissor {
             self.span_close_chunk(renderer, run.binding, compiler, scratch);
             if stop_on_reject && compiler.rejected {

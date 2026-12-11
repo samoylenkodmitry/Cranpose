@@ -148,6 +148,7 @@ impl GpuRenderer {
         scratch.meshes = prep.meshes;
         scratch.pipelines = prep.pipelines;
         scratch.held = prep.held;
+        scratch.unpainted = prep.unpainted;
         let buffers = if prepared.is_ok() {
             self.upload_pass_buffers(recorder, scratch)
         } else {
@@ -313,6 +314,8 @@ impl GpuRenderer {
         scratch.meshes = prep.meshes;
         scratch.pipelines = prep.pipelines;
         scratch.held = prep.held;
+        prep.unpainted.clear();
+        scratch.unpainted = prep.unpainted;
         prep.batches.clear();
         scratch.batches = prep.batches;
     }

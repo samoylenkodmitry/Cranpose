@@ -93,11 +93,13 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         Ok(())
     }
 
-    // Draws a run of round rect shadows as one instanced batch after the
-    // chunk's paint so far. The held draws they overlap draw first; the
-    // others stay held, as they do past shapes they do not overlap, so the
-    // shadow under each card of a list leaves its text and images to join
-    // those of the next cards.
+    // Draws a run of round rect shadows as one instanced batch. The held
+    // draws they overlap draw first; the others stay held, as they do past
+    // shapes they do not overlap, so the shadow under each card of a list
+    // leaves its text and images to join those of the next cards. Shadows
+    // that miss the open chunk's records since its last cut draw ahead of
+    // them, which then paint with the next cards' shapes; else the chunk's
+    // paint so far draws first.
     pub(super) fn shadow_run(
         &mut self,
         renderer: &mut GpuRenderer,
@@ -108,26 +110,28 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let start = scratch.shadow_instances.len();
         let scale = run.segment.scale;
         let mut clear = !self.held.full();
+        let mut ahead = true;
         while let Some(Item::RRectShadow(draw)) =
             items.next_if(|item| matches!(item, Item::RRectShadow(_)))
         {
             append_shadow_instances(draw, scale, &mut scratch.shadow_instances);
-            clear = clear
-                && rrect_shadow_bounds(draw, scale)
-                    .and_then(|bounds| {
-                        scissor_rect_for_rect(expand_rect(bounds, 1.0 / scale), scale, run.viewport)
-                    })
-                    .is_none_or(|reach| !self.held.overlaps(reach));
+            let reach = rrect_shadow_bounds(draw, scale).and_then(|bounds| {
+                scissor_rect_for_rect(expand_rect(bounds, 1.0 / scale), scale, run.viewport)
+            });
+            clear = clear && reach.is_none_or(|reach| !self.held.overlaps(reach));
+            ahead = ahead && reach.is_none_or(|reach| self.unpainted.misses(reach));
         }
         let end = scratch.shadow_instances.len();
         if start == end {
             return;
         }
-        let place = if clear {
+        let place = if !clear {
+            self.draw_held(renderer, run.binding, scratch)
+        } else if ahead {
+            self.open_place(renderer).filter(|_| self.depth.is_on())
+        } else {
             self.cut_open_chunk(renderer, run.binding)
                 .filter(|_| self.depth.is_on())
-        } else {
-            self.draw_held(renderer, run.binding, scratch)
         };
         let uniform_slot = self.placed_slot(renderer, run.binding, run.viewport, place);
         let scissor = run.segment.scissor;
