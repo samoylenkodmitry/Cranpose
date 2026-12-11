@@ -56,6 +56,18 @@ impl Atlas {
         )
     }
 
+    // The texture size the atlas needs: its padded size, and the whole
+    // `shelf_width` once it holds more than one shelf, so a member one pixel
+    // narrower that fits one more into a shelf changes no size.
+    fn need(&self, limit: u32, shelf_width: u32) -> (u32, u32) {
+        let (width, height) = self.padded_size(limit);
+        if self.shelves.len() > 1 {
+            (width.max(shelf_width), height)
+        } else {
+            (width, height)
+        }
+    }
+
     fn place_in(
         &mut self,
         atlas_index: usize,
@@ -120,7 +132,8 @@ pub(crate) struct SurfaceAtlases {
     format: wgpu::TextureFormat,
     limit: u32,
     viewport_bounds: AtlasViewportBounds,
-    shelf_width: u32,
+    shelf: StickyShelf,
+    pub(super) blur_scratch: ScratchPackings,
     slots: SmallVec<[AtlasSlot; 2]>,
     next_slot: usize,
     frame: u64,
@@ -129,21 +142,25 @@ pub(crate) struct SurfaceAtlases {
 #[derive(Default)]
 struct AtlasSlot {
     texture: Option<Rc<OffscreenTarget>>,
-    // The frames in a row whose need fitted one step under the texture, and
-    // the largest of those needs.
-    under: u32,
-    under_need: (u32, u32),
+    size: StickySize,
     last_frame: u64,
 }
 
-impl AtlasSlot {
-    // The size the texture takes for a frame that needs `need`.
-    fn settle(&mut self, need: (u32, u32)) -> (u32, u32) {
-        let Some(kept) = self
-            .texture
-            .as_ref()
-            .map(|texture| (texture.width, texture.height))
-        else {
+// How a texture's size follows the needs of the frames that draw into it: it
+// grows on the side a need passes it, and shrinks to the largest need of
+// `SHRINK_FRAMES` frames in a row that fitted one padding step under it.
+#[derive(Default)]
+struct StickySize {
+    // The frames in a row whose need fitted one step under the size, and the
+    // largest of those needs.
+    under: u32,
+    under_need: (u32, u32),
+}
+
+impl StickySize {
+    // The size for a frame that needs `need`, where `kept` is the size so far.
+    fn settle(&mut self, kept: Option<(u32, u32)>, need: (u32, u32)) -> (u32, u32) {
+        let Some(kept) = kept else {
             self.under = 0;
             return need;
         };
@@ -166,6 +183,76 @@ impl AtlasSlot {
         }
         self.under = 0;
         self.under_need
+    }
+}
+
+// The width members pack into: the width earlier frames packed into, chosen
+// again once a member is wider or the side of the members' square passes
+// `SHELF_WIDTH_REACH` times it.
+#[derive(Default)]
+struct StickyShelf(u32);
+
+impl StickyShelf {
+    fn width(&mut self, sizes: &[(u32, u32)], limit: u32) -> u32 {
+        let square = square_width(sizes, limit);
+        let widest = sizes
+            .iter()
+            .copied()
+            .filter(|&(width, height)| width <= limit && height <= limit)
+            .map(|(width, _)| width)
+            .max()
+            .unwrap_or(0);
+        if self.0 < widest || square > SHELF_WIDTH_REACH * self.0 {
+            self.0 = padded_dimension(square.max(widest), limit);
+        }
+        self.0
+    }
+}
+
+// The packings of the blur scratch atlases, one for each packing a frame
+// makes, in the frame's order. Their shelf widths and atlas sizes stick as
+// the surface atlases' do, so a blur whose radius moves keeps packing into
+// textures of the same sizes, which the transient pool hands back.
+#[derive(Default)]
+pub(super) struct ScratchPackings {
+    packings: Vec<ScratchPacking>,
+    next: usize,
+}
+
+#[derive(Default)]
+pub(super) struct ScratchPacking {
+    shelf: StickyShelf,
+    sizes: Vec<(Option<(u32, u32)>, StickySize)>,
+}
+
+impl ScratchPackings {
+    // The packing of the frame's next scratch packing.
+    pub(super) fn next(&mut self) -> &mut ScratchPacking {
+        if self.packings.len() <= self.next {
+            self.packings.push(ScratchPacking::default());
+        }
+        self.next += 1;
+        &mut self.packings[self.next - 1]
+    }
+}
+
+impl ScratchPacking {
+    pub(super) fn shelf_width(&mut self, sizes: &[(u32, u32)], limit: u32) -> u32 {
+        self.shelf.width(sizes, limit)
+    }
+
+    // The texture sizes of `atlases`, packed into the shelf width this
+    // packing chose, into `out`.
+    pub(super) fn settle(&mut self, atlases: &[Atlas], limit: u32, out: &mut Vec<(u32, u32)>) {
+        if self.sizes.len() < atlases.len() {
+            self.sizes.resize_with(atlases.len(), Default::default);
+        }
+        out.clear();
+        out.extend(atlases.iter().zip(&mut self.sizes).map(|(atlas, (kept, size))| {
+            let settled = size.settle(*kept, atlas.need(limit, self.shelf.0));
+            *kept = Some(settled);
+            settled
+        }));
     }
 }
 
@@ -201,7 +288,8 @@ impl SurfaceAtlases {
             format,
             limit,
             viewport_bounds,
-            shelf_width: 0,
+            shelf: StickyShelf::default(),
+            blur_scratch: ScratchPackings::default(),
             slots: SmallVec::new(),
             next_slot: 0,
             frame: 0,
@@ -223,30 +311,11 @@ impl SurfaceAtlases {
         self.viewport_bounds
     }
 
-    // The width members of `sizes` would pack into without advancing the pool's
-    // sticky width yet.
-    // The width members of `sizes` pack into: the width earlier frames
-    // packed into, chosen again once a member is wider or the side of the
-    // members' square passes `SHELF_WIDTH_REACH` times it.
     pub(super) fn shelf_width(&mut self, sizes: &[(u32, u32)], limit: u32) -> u32 {
-        let square = square_width(sizes, limit);
-        let widest = sizes
-            .iter()
-            .copied()
-            .filter(|&(width, height)| width <= limit && height <= limit)
-            .map(|(width, _)| width)
-            .max()
-            .unwrap_or(0);
-        if self.shelf_width < widest || square > SHELF_WIDTH_REACH * self.shelf_width {
-            self.shelf_width = padded_dimension(square.max(widest), limit);
-        }
-        self.shelf_width
+        self.shelf.width(sizes, limit)
     }
 
-    // The texture `atlas` draws into, no side past `limit`. Its need is its
-    // padded size; an atlas of more than one shelf needs the whole shelf
-    // width, so a member one pixel narrower that fits one more into a shelf
-    // changes no size.
+    // The texture `atlas` draws into, no side past `limit`.
     pub(super) fn acquire(
         &mut self,
         device: &wgpu::Device,
@@ -254,17 +323,18 @@ impl SurfaceAtlases {
         limit: u32,
         stats: &FrameStats,
     ) -> Rc<OffscreenTarget> {
-        let (mut width, height) = atlas.padded_size(limit);
-        if atlas.shelves.len() > 1 {
-            width = width.max(self.shelf_width);
-        }
+        let need = atlas.need(limit, self.shelf.0);
         if self.slots.len() <= self.next_slot {
             self.slots.push(AtlasSlot::default());
         }
         let slot = &mut self.slots[self.next_slot];
         self.next_slot += 1;
         slot.last_frame = self.frame;
-        let (width, height) = slot.settle((width, height));
+        let kept = slot
+            .texture
+            .as_ref()
+            .map(|texture| (texture.width, texture.height));
+        let (width, height) = slot.size.settle(kept, need);
         if let Some(texture) = slot
             .texture
             .as_ref()
@@ -291,6 +361,7 @@ impl SurfaceAtlases {
     pub(crate) fn end_frame(&mut self) {
         self.frame += 1;
         self.next_slot = 0;
+        self.blur_scratch.next = 0;
         let oldest_kept = self.frame.saturating_sub(crate::idle_pool::IDLE_FRAMES);
         for slot in &mut self.slots {
             if slot.last_frame < oldest_kept {
@@ -304,7 +375,8 @@ impl SurfaceAtlases {
     pub(crate) fn clear(&mut self) {
         self.slots.clear();
         self.next_slot = 0;
-        self.shelf_width = 0;
+        self.shelf = StickyShelf::default();
+        self.blur_scratch = ScratchPackings::default();
     }
 
     pub(crate) fn len(&self) -> usize {

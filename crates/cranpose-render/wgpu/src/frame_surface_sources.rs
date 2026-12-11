@@ -15,7 +15,7 @@ use super::{
     flat_children::SurfaceBatchMember,
     foreground_batch::FgNode,
     quad_device_bounds, snap_delta_for_anchor,
-    surface_atlas::{PackScratch, pack_sizes_into},
+    surface_atlas::{PackScratch, ScratchPacking, pack_sizes_into},
 };
 use crate::{
     collect::ChildLayer,
@@ -157,16 +157,13 @@ impl BlurBatchScratch {
         }
     }
 
-    pub(super) fn pack_scratch(&mut self, limit: u32) {
-        let shelf = super::square_width(&self.scratch_sizes, limit);
+    pub(super) fn pack_scratch(&mut self, limit: u32, packing: &mut ScratchPacking) {
+        let shelf = packing.shelf_width(&self.scratch_sizes, limit);
         pack_sizes_into(&self.scratch_sizes, limit, shelf, &mut self.scratch_pack);
-        self.scratch_extents.clear();
-        self.scratch_extents.extend(
-            self.scratch_pack
-                .packer
-                .atlases()
-                .iter()
-                .map(|atlas| atlas.padded_size(limit)),
+        packing.settle(
+            self.scratch_pack.packer.atlases(),
+            limit,
+            &mut self.scratch_extents,
         );
     }
 
