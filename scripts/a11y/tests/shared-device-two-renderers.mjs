@@ -138,8 +138,8 @@ try {
         const pops0 = window.__dual.popScopes;
         window.__dual.holdPops = true;
         window.__dual.offscreenPasses = 0;
-        probe.stage(ProbePeer.A, ProbeCard.First, ProbeTarget.Destroyed);
-        probe.stage(ProbePeer.B, ProbeCard.First, ProbeTarget.Valid);
+        await probe.stage(ProbePeer.A, ProbeCard.First, ProbeTarget.Destroyed);
+        await probe.stage(ProbePeer.B, ProbeCard.First, ProbeTarget.Valid);
         const held1 = window.__dual.heldReleases.length;
         window.__releaseDualPops();
         await waitResolved(pops0 + held1);
@@ -150,14 +150,14 @@ try {
         // B's committed cache must reuse with zero offscreen rebuilds.
         window.__dual.offscreenPasses = 0;
         const popsBeforeReuseB = window.__dual.popScopes;
-        probe.repaint(ProbePeer.B);
+        await probe.repaint(ProbePeer.B);
         const reuseOffscreenB = window.__dual.offscreenPasses;
         const reusePopsB = window.__dual.popScopes - popsBeforeReuseB;
         const pxB1 = await window.__readDualPixel("SharedDeviceProbe Target B", 42, 56);
 
         // A rolled back its failed staged cache and must recover exact card pixels.
         const popsBeforeRecoverA = window.__dual.popScopes;
-        probe.repaint(ProbePeer.A);
+        await probe.repaint(ProbePeer.A);
         await waitResolved(popsBeforeRecoverA + 3);
         const retryAAfter = probe.settle(ProbePeer.A);
         const pxA1 = await window.__readDualPixel("SharedDeviceProbe Target A", 42, 56);
@@ -167,8 +167,8 @@ try {
         const pops2 = window.__dual.popScopes;
         window.__dual.holdPops = true;
         window.__dual.offscreenPasses = 0;
-        probe.stage(ProbePeer.B, ProbeCard.Second, ProbeTarget.Destroyed);
-        probe.stage(ProbePeer.A, ProbeCard.Second, ProbeTarget.Valid);
+        await probe.stage(ProbePeer.B, ProbeCard.Second, ProbeTarget.Destroyed);
+        await probe.stage(ProbePeer.A, ProbeCard.Second, ProbeTarget.Valid);
         const held2 = window.__dual.heldReleases.length;
         window.__releaseDualPops();
         await waitResolved(pops2 + held2);
@@ -179,14 +179,14 @@ try {
         // A's committed card 2 cache must reuse with zero offscreen rebuilds.
         window.__dual.offscreenPasses = 0;
         const popsBeforeReuseA = window.__dual.popScopes;
-        probe.repaint(ProbePeer.A);
+        await probe.repaint(ProbePeer.A);
         const reuseOffscreenA = window.__dual.offscreenPasses;
         const reusePopsA = window.__dual.popScopes - popsBeforeReuseA;
         const pxA2 = await window.__readDualPixel("SharedDeviceProbe Target A", 110, 56);
 
         // B rolled back its failed staged card 2 and must recover exact card pixels.
         const popsBeforeRecoverB = window.__dual.popScopes;
-        probe.repaint(ProbePeer.B);
+        await probe.repaint(ProbePeer.B);
         await waitResolved(popsBeforeRecoverB + 3);
         const retryBAfter = probe.settle(ProbePeer.B);
         const pxB2 = await window.__readDualPixel("SharedDeviceProbe Target B", 110, 56);
