@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use cranpose_ui_graphics::{Brush, Color, DrawPrimitive, Point, ShapeRecorder};
+use cranpose_ui_graphics::{Brush, Color, DrawPrimitive, Point, Rect, ShapeRecorder};
 
 use super::{held_draws::held_cells, op_items::merge_items, *};
 use crate::{

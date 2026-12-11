@@ -1,0 +1,194 @@
+use std::iter::Peekable;
+
+use cranpose_ui_graphics::{BlendMode, Rect};
+
+use super::{Batch, GlyphLane, Item, PassPrep, PassScratch, SegmentRun};
+use crate::{
+    frame_graph::FrameCommandRecorder,
+    instant_triangles::InstantDraw,
+    render::{GlyphDrawCmd, GpuRenderer, supported_blend_mode},
+    rrect_shadow::{ShadowInstance, append_shadow_instances},
+    scene::TextDraw,
+};
+
+// The items drawn beside the arena chunk's shapes: images and texts, held
+// over them, and runs of round rect shadows.
+impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
+    /// Places the images starting a run of items: a src-over image is held
+    /// beside the held glyphs, an image of another blend mode draws what is
+    /// held and starts a batch of the images after it that share its mode.
+    pub(super) fn image_items(
+        &mut self,
+        renderer: &mut GpuRenderer,
+        items: &mut Peekable<impl Iterator<Item = Item<'s>>>,
+        run: &SegmentRun<'s, '_>,
+        scratch: &mut PassScratch,
+    ) -> Result<(), String> {
+        let Some(Item::Image(index)) = items.peek() else {
+            unreachable!("an image run starts at an image");
+        };
+        let image = run.segment.scene.image(*index);
+        if supported_blend_mode(image.blend_mode) != BlendMode::SrcOver {
+            self.flush(renderer, run.binding, scratch);
+            return self.image_run(renderer, items, run, scratch);
+        }
+        items.next();
+        let viewport = run.image_viewport();
+        if self.held.full()
+            || self
+                .held
+                .image_viewport()
+                .is_some_and(|held| held != viewport)
+        {
+            self.draw_held(renderer, run.binding, scratch);
+        }
+        let mark = scratch.image_mark();
+        let mut parts = renderer.draw_parts();
+        let images = (parts.images, &mut parts.upload);
+        scratch.images.push_image_draw(image, run.space(), images)?;
+        scratch.place_images(mark, run);
+        if let Some(bounds) = scratch
+            .images
+            .cmds
+            .get(mark.cmds)
+            .map(crate::render::ImageDrawCmd::bounds)
+        {
+            if self.held.overlaps_behind(bounds) {
+                self.draw_held(renderer, run.binding, scratch);
+            }
+            self.held
+                .hold_image(mark.cmds..scratch.images.cmds.len(), viewport, bounds);
+        }
+        Ok(())
+    }
+
+    fn image_run(
+        &mut self,
+        renderer: &mut GpuRenderer,
+        items: &mut Peekable<impl Iterator<Item = Item<'s>>>,
+        run: &SegmentRun<'s, '_>,
+        scratch: &mut PassScratch,
+    ) -> Result<(), String> {
+        let Some(Item::Image(first)) = items.peek() else {
+            unreachable!("image run starts at an image");
+        };
+        let scene = run.segment.scene;
+        let blend_mode = supported_blend_mode(scene.image(*first).blend_mode);
+        let mark = scratch.image_mark();
+        while let Some(Item::Image(index)) = items.next_if(|item| {
+            matches!(item, Item::Image(index) if supported_blend_mode(scene.image(*index).blend_mode) == blend_mode)
+        }) {
+            let image = scene.image(index);
+            let mut parts = renderer.draw_parts();
+            let images = (parts.images, &mut parts.upload);
+            scratch.images.push_image_draw(image, run.space(), images)?;
+        }
+        scratch.place_images(mark, run);
+        self.push_images(
+            renderer,
+            (run.binding, run.image_viewport()),
+            mark.cmds..scratch.images.cmds.len(),
+            (blend_mode, None),
+        );
+        Ok(())
+    }
+
+    /// Draws a run of round rect shadows as one instanced batch, at `place`
+    /// in the pass's order, or next in it without one.
+    pub(super) fn shadow_run(
+        &mut self,
+        renderer: &mut GpuRenderer,
+        (items, place): (&mut Peekable<impl Iterator<Item = Item<'s>>>, Option<u32>),
+        run: &SegmentRun<'s, '_>,
+        scratch: &mut PassScratch,
+    ) {
+        let start = scratch.shadow_instances.len();
+        while let Some(Item::RRectShadow(draw)) =
+            items.next_if(|item| matches!(item, Item::RRectShadow(_)))
+        {
+            append_shadow_instances(draw, run.segment.scale, &mut scratch.shadow_instances);
+        }
+        let end = scratch.shadow_instances.len();
+        if start == end {
+            return;
+        }
+        let uniform_slot = self.placed_slot(renderer, run.binding, run.viewport, place);
+        let scissor = run.segment.scissor;
+        if let Some(waiting) = renderer.pipelines.shadows_stand_in(self.depth) {
+            let parts = scratch.shadow_instances[start..end].iter();
+            let indices = scratch.instant.lay_shadows(parts.map(ShadowInstance::part));
+            let draw = InstantDraw::shadows(uniform_slot, indices, scissor, waiting);
+            return self.batches.push(Batch::Instant(None, draw));
+        }
+        self.batches.push(Batch::Shadows {
+            instances: start as u32..end as u32,
+            uniform_slot,
+            scissor,
+        });
+    }
+
+    /// Draws one text as glyphs when its glyphs are in the atlas, held to
+    /// join the previous glyph batch, else as image quads joining the
+    /// previous src-over image batch.
+    pub(super) fn text_item(
+        &mut self,
+        renderer: &mut GpuRenderer,
+        (text, geometry): (&'s TextDraw, (Rect, f32)),
+        run: &SegmentRun<'s, '_>,
+        scratch: &mut PassScratch,
+    ) -> Result<(), String> {
+        let glyph_start = scratch.glyph_cmds.len();
+        let instance_start = scratch.glyph_instances.plain.len();
+        let viewport = self.text_viewport(renderer, run);
+        let mut parts = renderer.draw_parts();
+        let drew_glyphs = parts.text.append_text_glyph_draws(
+            (text, geometry),
+            (viewport, self.depth),
+            run.segment.scale,
+            &mut scratch.glyph_instances,
+            &mut scratch.glyph_cmds,
+            &mut parts.upload,
+        );
+        scratch.place_glyphs((instance_start, glyph_start), run);
+        if drew_glyphs {
+            let glyph_end = scratch.glyph_cmds.len();
+            if glyph_start < glyph_end {
+                let at = (instance_start, glyph_start);
+                let mut held = glyph_start..glyph_end;
+                match self.held.place_glyphs(&scratch.glyph_cmds[held.clone()]) {
+                    GlyphLane::Front => {}
+                    GlyphLane::Behind => {
+                        self.held.hold_behind(&scratch.glyph_cmds[held]);
+                        let glyphs = &mut scratch.glyph_instances;
+                        glyphs.hold_behind(&mut scratch.glyph_cmds, at);
+                        return Ok(());
+                    }
+                    GlyphLane::Flush => {
+                        let glyphs = &mut scratch.glyph_instances;
+                        glyphs.park(&mut scratch.glyph_cmds, at);
+                        self.draw_held(renderer, run.binding, scratch);
+                        held = scratch.glyph_instances.unpark(&mut scratch.glyph_cmds);
+                    }
+                }
+                let cmds = &scratch.glyph_cmds[held.clone()];
+                self.held.hold(held, cmds.iter().map(GlyphDrawCmd::bounds));
+            }
+            return Ok(());
+        }
+        self.flush(renderer, run.binding, scratch);
+        let mark = scratch.image_mark();
+        let mut parts = renderer.draw_parts();
+        let images = (&mut scratch.images, parts.images);
+        parts
+            .text
+            .append_text_image_draw_cmds(text, run.space(), images, &mut parts.upload)?;
+        scratch.place_images(mark, run);
+        self.push_images(
+            renderer,
+            (run.binding, run.image_viewport()),
+            mark.cmds..scratch.images.cmds.len(),
+            (BlendMode::SrcOver, None),
+        );
+        Ok(())
+    }
+}
