@@ -63,7 +63,7 @@ impl Default for MetalPipelineDescriptor {
 impl MetalPipelineDescriptor {
     fn append_cache_key(&self, out: &mut String) {
         use std::fmt::Write;
-        let _ = write!(
+        write!(
             out,
             "|{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
             self.pixel_format,
@@ -77,7 +77,8 @@ impl MetalPipelineDescriptor {
             self.destination_alpha_blend_factor,
             self.depth_pixel_format,
             self.stencil_pixel_format,
-        );
+        )
+        .expect("writing to a String does not fail");
     }
 }
 
