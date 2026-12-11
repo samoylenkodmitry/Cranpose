@@ -37,6 +37,8 @@ pub(crate) struct DevOverlay {
     showing_rate: bool,
 }
 
+#[cold]
+#[inline(never)]
 fn overlay_now(app: &ShellApp) -> Instant {
     let frame_clock = app.start_time + Duration::from_nanos(app.last_frame_time_nanos);
     Instant::now().max(frame_clock)
@@ -111,6 +113,8 @@ impl DevOverlay {
             .map(|control| control.mode)
     }
 
+    #[cold]
+    #[inline(never)]
     fn refresh_for_frame_at(&mut self, app: &ShellApp, viewport_size: Size, now: Instant) {
         let stats = app.fps_monitor.overlay_stats(now);
         let has_rate = stats.is_some();

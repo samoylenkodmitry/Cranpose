@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use cranpose_core::{NodeId, collections::map::HashMap};
+use cranpose_core::NodeId;
 use cranpose_ui_graphics::{
     Point, Rect, Size,
     space::{Camera, Mat4, Mesh, Vec3},
@@ -14,6 +14,25 @@ const WINDOW_BOUNDS_STEPS: u16 = 2;
 pub(crate) const WINDOW_BOUNDS_POINTS: usize =
     (WINDOW_BOUNDS_STEPS as usize + 1) * (WINDOW_BOUNDS_STEPS as usize + 1);
 
+// Keep cold 3x3 matrix helpers out of line so `-O2` LTO does not unroll nine
+// homogeneous divides across the 3x3 UV grid or duplicate composition arms.
+#[inline(never)]
+fn map_point(transform: &ProjectiveTransform, point: Point) -> Point {
+    transform.map_point(point)
+}
+
+#[inline(never)]
+fn compose(first: ProjectiveTransform, second: ProjectiveTransform) -> ProjectiveTransform {
+    first.then(second)
+}
+
+#[inline(never)]
+fn bounds_for_rect(transform: &ProjectiveTransform, rect: Rect) -> Rect {
+    transform.bounds_for_rect(rect)
+}
+
+#[cold]
+#[inline(never)]
 pub(crate) fn sample_surface_uvs(
     local: Rect,
     local_to_content: &ProjectiveTransform,
@@ -23,21 +42,24 @@ pub(crate) fn sample_surface_uvs(
     let inv_width = 1.0 / content.width.max(f32::MIN_POSITIVE);
     let inv_height = 1.0 / content.height.max(f32::MIN_POSITIVE);
     let mut uvs = [[0.0; 2]; WINDOW_BOUNDS_POINTS];
-    let stride = WINDOW_BOUNDS_STEPS as usize + 1;
-    for row in 0..=WINDOW_BOUNDS_STEPS {
-        let y = local.y + local.height * f32::from(row) / steps;
-        for column in 0..=WINDOW_BOUNDS_STEPS {
-            let x = local.x + local.width * f32::from(column) / steps;
-            let mapped = local_to_content.map_point(Point::new(x, y));
-            uvs[row as usize * stride + column as usize] = [
-                (mapped.x - content.x) * inv_width,
-                (mapped.y - content.y) * inv_height,
-            ];
-        }
+    let stride = WINDOW_BOUNDS_STEPS + 1;
+    let total = stride * stride;
+    for (index, slot) in (0..total).zip(&mut uvs) {
+        let row = f32::from(index / stride);
+        let column = f32::from(index % stride);
+        let x = local.x + local.width * column / steps;
+        let y = local.y + local.height * row / steps;
+        let mapped = map_point(local_to_content, Point::new(x, y));
+        *slot = [
+            (mapped.x - content.x) * inv_width,
+            (mapped.y - content.y) * inv_height,
+        ];
     }
     uvs
 }
 
+#[cold]
+#[inline(never)]
 pub(crate) fn project_surface_bounds(
     camera: &Camera,
     viewport: Size,
@@ -45,19 +67,28 @@ pub(crate) fn project_surface_bounds(
     transform: &Mat4,
     hits: &[Option<Vec3>],
 ) -> Option<Rect> {
-    hits.iter()
-        .filter_map(|hit| {
-            let world = transform.transform_point((*hit)?);
-            let shown = camera.project(world, viewport)?;
-            let point = scene_to_window.map_point(shown);
-            Some(Rect {
-                x: point.x,
-                y: point.y,
-                width: 0.0,
-                height: 0.0,
-            })
-        })
-        .reduce(|bounds, point| bounds.union(point))
+    let mut bounds: Option<Rect> = None;
+    for hit in hits {
+        let Some(hit) = *hit else {
+            continue;
+        };
+        let world = transform.transform_point(hit);
+        let Some(shown) = camera.project(world, viewport) else {
+            continue;
+        };
+        let point = map_point(&scene_to_window, shown);
+        let rect = Rect {
+            x: point.x,
+            y: point.y,
+            width: 0.0,
+            height: 0.0,
+        };
+        bounds = Some(match bounds {
+            Some(current) => current.union(rect),
+            None => rect,
+        });
+    }
+    bounds
 }
 
 #[derive(Clone, Copy)]
@@ -87,55 +118,37 @@ struct CurvedSurface {
     nodes: Vec<(NodeId, Option<Rect>)>,
 }
 
-// Visits each layout node that `root` draws with its bounds in the window.
-// Flat mesh surfaces use their exact projective transform; curved or warped
-// surfaces batch a 3x3 UV grid per node into one triangle scan per surface
-// instead of extrapolating the mesh's center tangent plane.
-pub(crate) fn visit_scene_node_window_bounds(
-    root: LayerRef<'_>,
-    visit: &mut dyn FnMut(NodeId, Rect),
+// A window carries zero or a handful of 3D mesh surfaces; scanning a flat list
+// in reverse keeps last-entry-wins semantics without instantiating a hash table.
+fn find_surface(surfaces: &[(NodeId, SurfaceMap)], node_id: NodeId) -> Option<SurfaceMap> {
+    surfaces
+        .iter()
+        .rev()
+        .find_map(|&(id, map)| (id == node_id).then_some(map))
+}
+
+#[cold]
+#[inline(never)]
+fn record_curved_node(
+    surface: &mut CurvedSurface,
+    node_id: NodeId,
+    rect: Rect,
+    to_surface: ProjectiveTransform,
 ) {
-    let mut surfaces = HashMap::default();
-    let mut curved = Vec::new();
-    let identity = ProjectiveTransform::identity();
-    crate::space::for_each_window_eye(root, identity, &mut |_, view, scene_to_window| {
-        for seen in view.surfaces.iter().filter(|seen| seen.mesh == 0) {
-            let Some(node_id) = seen.layer.node_id() else {
-                continue;
-            };
-            let fallback = view.content_to_window(seen, scene_to_window);
-            if seen.surface.mesh.has_flat_texture_plane() {
-                if let Some(to_window) = fallback {
-                    surfaces.insert(node_id, SurfaceMap::Flat(to_window));
-                }
-                continue;
-            }
-            let index = curved.len();
-            curved.push(CurvedSurface {
-                mesh: Arc::clone(&seen.surface.mesh),
-                transform: seen.surface.transform,
-                content: seen.content,
-                camera: view.camera,
-                viewport: view.size,
-                scene_to_window,
-                fallback,
-                uvs: Vec::new(),
-                nodes: Vec::new(),
-            });
-            surfaces.insert(node_id, SurfaceMap::Curved(index));
-        }
+    let uvs = sample_surface_uvs(rect, &to_surface, surface.content);
+    surface.uvs.extend_from_slice(&uvs);
+    let fallback = surface.fallback.map(|to_window| {
+        let combined = compose(to_surface, to_window);
+        bounds_for_rect(&combined, rect)
     });
+    surface.nodes.push((node_id, fallback));
+}
 
-    collect_bounds(
-        root,
-        SurfaceFrame::Flat(identity),
-        &surfaces,
-        &mut curved,
-        visit,
-    );
-
+#[cold]
+#[inline(never)]
+fn project_curved_surfaces(curved: &[CurvedSurface], visit: &mut dyn FnMut(NodeId, Rect)) {
     let mut hits = Vec::new();
-    for surface in &curved {
+    for surface in curved {
         if surface.uvs.is_empty() {
             continue;
         }
@@ -161,41 +174,91 @@ pub(crate) fn visit_scene_node_window_bounds(
     }
 }
 
+// Visits each layout node that `root` draws with its bounds in the window.
+// Flat mesh surfaces use their exact projective transform; curved or warped
+// surfaces batch a 3x3 UV grid per node into one triangle scan per surface
+// instead of extrapolating the mesh's center tangent plane.
+#[cold]
+#[inline(never)]
+pub(crate) fn visit_scene_node_window_bounds(
+    root: LayerRef<'_>,
+    visit: &mut dyn FnMut(NodeId, Rect),
+) {
+    let mut surfaces = Vec::new();
+    let mut curved = Vec::new();
+    let identity = ProjectiveTransform::identity();
+    crate::space::for_each_window_eye(root, identity, &mut |_, view, scene_to_window| {
+        for seen in view.surfaces.iter().filter(|seen| seen.mesh == 0) {
+            let Some(node_id) = seen.layer.node_id() else {
+                continue;
+            };
+            let fallback = view.content_to_window(seen, scene_to_window);
+            if seen.surface.mesh.has_flat_texture_plane() {
+                if let Some(to_window) = fallback {
+                    surfaces.push((node_id, SurfaceMap::Flat(to_window)));
+                }
+                continue;
+            }
+            let index = curved.len();
+            curved.push(CurvedSurface {
+                mesh: Arc::clone(&seen.surface.mesh),
+                transform: seen.surface.transform,
+                content: seen.content,
+                camera: view.camera,
+                viewport: view.size,
+                scene_to_window,
+                fallback,
+                uvs: Vec::new(),
+                nodes: Vec::new(),
+            });
+            surfaces.push((node_id, SurfaceMap::Curved(index)));
+        }
+    });
+
+    collect_bounds(
+        root,
+        SurfaceFrame::Flat(identity),
+        &surfaces,
+        &mut curved,
+        visit,
+    );
+    if !curved.is_empty() {
+        project_curved_surfaces(&curved, visit);
+    }
+}
+
+#[inline(never)]
 fn collect_bounds(
     layer: LayerRef<'_>,
     parent: SurfaceFrame,
-    surfaces: &HashMap<NodeId, SurfaceMap>,
+    surfaces: &[(NodeId, SurfaceMap)],
     curved: &mut [CurvedSurface],
     visit: &mut dyn FnMut(NodeId, Rect),
 ) {
-    let frame = match layer.node_id().and_then(|node_id| surfaces.get(&node_id)) {
-        Some(SurfaceMap::Flat(to_window)) => SurfaceFrame::Flat(*to_window),
+    let node_id = layer.node_id();
+    let frame = match node_id.and_then(|id| find_surface(surfaces, id)) {
+        Some(SurfaceMap::Flat(to_window)) => SurfaceFrame::Flat(to_window),
         Some(SurfaceMap::Curved(index)) => SurfaceFrame::Curved {
-            index: *index,
+            index,
             to_surface: ProjectiveTransform::identity(),
         },
-        None => match parent {
-            SurfaceFrame::Flat(to_window) => {
-                SurfaceFrame::Flat(layer.transform_to_parent().then(to_window))
+        None => {
+            let step = layer.transform_to_parent();
+            match parent {
+                SurfaceFrame::Flat(to_window) => SurfaceFrame::Flat(compose(step, to_window)),
+                SurfaceFrame::Curved { index, to_surface } => SurfaceFrame::Curved {
+                    index,
+                    to_surface: compose(step, to_surface),
+                },
             }
-            SurfaceFrame::Curved { index, to_surface } => SurfaceFrame::Curved {
-                index,
-                to_surface: layer.transform_to_parent().then(to_surface),
-            },
-        },
+        }
     };
-    if let Some(node_id) = layer.node_id() {
+    if let Some(node_id) = node_id {
         let rect = layer.node_rect();
         match frame {
-            SurfaceFrame::Flat(to_window) => visit(node_id, to_window.bounds_for_rect(rect)),
+            SurfaceFrame::Flat(to_window) => visit(node_id, bounds_for_rect(&to_window, rect)),
             SurfaceFrame::Curved { index, to_surface } => {
-                let surface = &mut curved[index];
-                let uvs = sample_surface_uvs(rect, &to_surface, surface.content);
-                surface.uvs.extend_from_slice(&uvs);
-                let fallback = surface
-                    .fallback
-                    .map(|to_window| to_surface.then(to_window).bounds_for_rect(rect));
-                surface.nodes.push((node_id, fallback));
+                record_curved_node(&mut curved[index], node_id, rect, to_surface);
             }
         }
     }
