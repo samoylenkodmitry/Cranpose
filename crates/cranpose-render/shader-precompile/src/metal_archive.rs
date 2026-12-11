@@ -14,6 +14,78 @@ use crate::{
     metal::{AppleSdk, MetalLibOutput, format_cmd_failure, xcrun_cmd},
 };
 
+/// Render pipeline attachment and blend state translated offline by `metal-tt`
+/// into an Apple `MTLBinaryArchive`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MetalPipelineDescriptor {
+    /// Metal `MTLPixelFormat` name for color attachment 0 (for example `"BGRA8Unorm"`).
+    pub pixel_format: String,
+    /// Multisample raster sample count (`1` for non-MSAA targets).
+    pub sample_count: u32,
+    /// Enables color attachment 0 blending when `true`.
+    pub blending_enabled: bool,
+    /// Metal RGB blend operation name (for example `"Add"`).
+    pub rgb_blend_operation: String,
+    /// Metal alpha blend operation name (for example `"Add"`).
+    pub alpha_blend_operation: String,
+    /// Metal source RGB blend factor name (for example `"One"`).
+    pub source_rgb_blend_factor: String,
+    /// Metal destination RGB blend factor name (for example `"OneMinusSourceAlpha"`).
+    pub destination_rgb_blend_factor: String,
+    /// Metal source alpha blend factor name (for example `"One"`).
+    pub source_alpha_blend_factor: String,
+    /// Metal destination alpha blend factor name (for example `"OneMinusSourceAlpha"`).
+    pub destination_alpha_blend_factor: String,
+    /// Metal depth attachment pixel format name (`"Invalid"` when unused).
+    pub depth_pixel_format: String,
+    /// Metal stencil attachment pixel format name (`"Invalid"` when unused).
+    pub stencil_pixel_format: String,
+}
+
+impl Default for MetalPipelineDescriptor {
+    fn default() -> Self {
+        Self {
+            pixel_format: "BGRA8Unorm".to_owned(),
+            sample_count: 1,
+            blending_enabled: true,
+            rgb_blend_operation: "Add".to_owned(),
+            alpha_blend_operation: "Add".to_owned(),
+            source_rgb_blend_factor: "One".to_owned(),
+            destination_rgb_blend_factor: "OneMinusSourceAlpha".to_owned(),
+            source_alpha_blend_factor: "One".to_owned(),
+            destination_alpha_blend_factor: "OneMinusSourceAlpha".to_owned(),
+            depth_pixel_format: "Invalid".to_owned(),
+            stencil_pixel_format: "Invalid".to_owned(),
+        }
+    }
+}
+
+impl MetalPipelineDescriptor {
+    fn append_cache_key(&self, out: &mut String) {
+        use std::fmt::Write;
+        let _ = write!(
+            out,
+            "|{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+            self.pixel_format,
+            self.sample_count,
+            u8::from(self.blending_enabled),
+            self.rgb_blend_operation,
+            self.alpha_blend_operation,
+            self.source_rgb_blend_factor,
+            self.destination_rgb_blend_factor,
+            self.source_alpha_blend_factor,
+            self.destination_alpha_blend_factor,
+            self.depth_pixel_format,
+            self.stencil_pixel_format,
+        );
+    }
+}
+
+pub(crate) struct MetalArchiveSpec<'a> {
+    pub(crate) archs: &'a [String],
+    pub(crate) descriptors: &'a [MetalPipelineDescriptor],
+}
+
 pub(crate) struct BinaryArchiveOutput {
     pub(crate) path: PathBuf,
     pub(crate) archs: Vec<String>,
@@ -82,12 +154,32 @@ fn json_escape(value: &str) -> String {
     out
 }
 
-// Emits a `MetalFramework` `.mtlp-json` pipeline script matching Cranpose's
-// fixed `RuntimeShader` fullscreen render pipeline state (`BGRA8Unorm` with
-// premultiplied alpha blending and no vertex descriptor or depth attachment).
-fn build_pipeline_script(lib: &MetalLibOutput) -> String {
+fn resolved_descriptors(
+    requested: &[MetalPipelineDescriptor],
+) -> Result<Vec<MetalPipelineDescriptor>, String> {
+    let source = if requested.is_empty() {
+        std::slice::from_ref(&MetalPipelineDescriptor::default()).to_vec()
+    } else {
+        requested.to_vec()
+    };
+    let mut unique = Vec::with_capacity(source.len());
+    for desc in source {
+        if desc.sample_count == 0 {
+            return Err(format!(
+                "invalid MetalPipelineDescriptor sample_count 0 for pixel format `{}`",
+                desc.pixel_format
+            ));
+        }
+        if !unique.contains(&desc) {
+            unique.push(desc);
+        }
+    }
+    Ok(unique)
+}
+
+fn build_pipeline_script(lib: &MetalLibOutput, descriptors: &[MetalPipelineDescriptor]) -> String {
     let lib_path = json_escape(&lib.path.to_string_lossy());
-    let mut out = String::with_capacity(512 + lib.fragment_entries.len() * 640);
+    let mut out = String::with_capacity(512 + lib.fragment_entries.len() * descriptors.len() * 640);
     out.push_str(&format!(
         "{{\
         \"version\":{{\"major\":0,\"minor\":3,\"sub_minor\":0}},\
@@ -95,49 +187,64 @@ fn build_pipeline_script(lib: &MetalLibOutput) -> String {
         \"libraries\":{{\"paths\":[{{\"label\":\"lib\",\"path\":{lib_path}}}]}},\
         \"pipelines\":{{\"render_pipelines\":["
     ));
-    for (idx, frag) in lib.fragment_entries.iter().enumerate() {
-        if idx > 0 {
-            out.push(',');
-        }
+    let mut emitted = 0usize;
+    for frag in &lib.fragment_entries {
         let vs = json_escape(&format!("alias:lib#{}", lib.vertex_entry));
         let fs = json_escape(&format!("alias:lib#{frag}"));
-        out.push_str(&format!(
-            "{{\
-            \"vertex_function\":{vs},\
-            \"fragment_function\":{fs},\
-            \"max_vertex_call_stack_depth\":1,\
-            \"max_fragment_call_stack_depth\":1,\
-            \"input_primitive_topology\":\"Unspecified\",\
-            \"max_tessellation_factor\":16,\
-            \"tessellation_factor_scale_enabled\":false,\
-            \"tessellation_factor_format\":\"Half\",\
-            \"tessellation_control_point_index_type\":\"None\",\
-            \"tessellation_factor_step_function\":\"Constant\",\
-            \"tessellation_output_winding_order\":\"Clockwise\",\
-            \"tessellation_partition_mode\":\"Pow2\",\
-            \"max_vertex_amplification_count\":1,\
-            \"rasterization_enabled\":true,\
-            \"alpha_to_coverage_enabled\":false,\
-            \"alpha_to_one_enabled\":false,\
-            \"raster_sample_count\":1,\
-            \"color_attachments\":[{{\
-                \"pixel_format\":\"BGRA8Unorm\",\
-                \"write_mask\":\"All\",\
-                \"blending_enabled\":true,\
-                \"alpha_blend_operation\":\"Add\",\
-                \"rgb_blend_operation\":\"Add\",\
-                \"destination_alpha_blend_factor\":\"OneMinusSourceAlpha\",\
-                \"destination_rgb_blend_factor\":\"OneMinusSourceAlpha\",\
-                \"source_alpha_blend_factor\":\"One\",\
-                \"source_rgb_blend_factor\":\"One\"\
-            }}],\
-            \"depth_attachment_pixel_format\":\"Invalid\",\
-            \"stencil_attachment_pixel_format\":\"Invalid\",\
-            \"support_indirect_command_buffers\":false,\
-            \"support_adding_vertex_binary_functions\":false,\
-            \"support_adding_fragment_binary_functions\":false\
-            }}"
-        ));
+        for desc in descriptors {
+            if emitted > 0 {
+                out.push(',');
+            }
+            emitted += 1;
+            let pixel_format = json_escape(&desc.pixel_format);
+            let alpha_op = json_escape(&desc.alpha_blend_operation);
+            let rgb_op = json_escape(&desc.rgb_blend_operation);
+            let dst_alpha = json_escape(&desc.destination_alpha_blend_factor);
+            let dst_rgb = json_escape(&desc.destination_rgb_blend_factor);
+            let src_alpha = json_escape(&desc.source_alpha_blend_factor);
+            let src_rgb = json_escape(&desc.source_rgb_blend_factor);
+            let depth_fmt = json_escape(&desc.depth_pixel_format);
+            let stencil_fmt = json_escape(&desc.stencil_pixel_format);
+            let sample_count = desc.sample_count;
+            let blending_enabled = desc.blending_enabled;
+            out.push_str(&format!(
+                "{{\
+                \"vertex_function\":{vs},\
+                \"fragment_function\":{fs},\
+                \"max_vertex_call_stack_depth\":1,\
+                \"max_fragment_call_stack_depth\":1,\
+                \"input_primitive_topology\":\"Unspecified\",\
+                \"max_tessellation_factor\":16,\
+                \"tessellation_factor_scale_enabled\":false,\
+                \"tessellation_factor_format\":\"Half\",\
+                \"tessellation_control_point_index_type\":\"None\",\
+                \"tessellation_factor_step_function\":\"Constant\",\
+                \"tessellation_output_winding_order\":\"Clockwise\",\
+                \"tessellation_partition_mode\":\"Pow2\",\
+                \"max_vertex_amplification_count\":1,\
+                \"rasterization_enabled\":true,\
+                \"alpha_to_coverage_enabled\":false,\
+                \"alpha_to_one_enabled\":false,\
+                \"raster_sample_count\":{sample_count},\
+                \"color_attachments\":[{{\
+                    \"pixel_format\":{pixel_format},\
+                    \"write_mask\":\"All\",\
+                    \"blending_enabled\":{blending_enabled},\
+                    \"alpha_blend_operation\":{alpha_op},\
+                    \"rgb_blend_operation\":{rgb_op},\
+                    \"destination_alpha_blend_factor\":{dst_alpha},\
+                    \"destination_rgb_blend_factor\":{dst_rgb},\
+                    \"source_alpha_blend_factor\":{src_alpha},\
+                    \"source_rgb_blend_factor\":{src_rgb}\
+                }}],\
+                \"depth_attachment_pixel_format\":{depth_fmt},\
+                \"stencil_attachment_pixel_format\":{stencil_fmt},\
+                \"support_indirect_command_buffers\":false,\
+                \"support_adding_vertex_binary_functions\":false,\
+                \"support_adding_fragment_binary_functions\":false\
+                }}"
+            ));
+        }
     }
     out.push_str("]}}");
     out
@@ -200,13 +307,14 @@ pub(crate) fn compile_binary_archive(
     bundle_name: &str,
     out_dir: &Path,
     lib: &MetalLibOutput,
-    requested_archs: &[String],
+    spec: &MetalArchiveSpec<'_>,
 ) -> Result<Option<BinaryArchiveOutput>, String> {
-    if requested_archs.is_empty() || !translator_available(sdk) {
+    if spec.archs.is_empty() || !translator_available(sdk) {
         return Ok(None);
     }
+    let descriptors = resolved_descriptors(spec.descriptors)?;
     let sdk_ver = sdk_version(sdk)?;
-    let archs = filter_supported_archs(sdk, &sdk_ver, requested_archs);
+    let archs = filter_supported_archs(sdk, &sdk_ver, spec.archs);
     if archs.is_empty() {
         return Ok(None);
     }
@@ -216,6 +324,9 @@ pub(crate) fn compile_binary_archive(
         key_buf.push(':');
         key_buf.push_str(arch);
     }
+    for desc in &descriptors {
+        desc.append_cache_key(&mut key_buf);
+    }
     let archive_hash = fnv1a_bytes(key_buf.as_bytes());
     let archive_path = out_dir.join(format!("{bundle_name}_{archive_hash:016x}.binary.metallib"));
     if !archive_path.exists() {
@@ -223,7 +334,7 @@ pub(crate) fn compile_binary_archive(
         let tmp_archive = out_dir.join(format!(
             "{bundle_name}_{archive_hash:016x}.binary.metallib.tmp"
         ));
-        fs::write(&script_path, build_pipeline_script(lib))
+        fs::write(&script_path, build_pipeline_script(lib, &descriptors))
             .map_err(|err| format!("write `{}` failed: {err}", script_path.display()))?;
         let translated = run_metal_tt(
             sdk,

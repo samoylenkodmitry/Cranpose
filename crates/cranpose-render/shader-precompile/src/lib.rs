@@ -25,7 +25,8 @@ use analyze::analyze_runtime_shader;
 use cranpose_ui_graphics::FxHashSet;
 pub use external::{ExternalShaderInput, ExternalShaderOutput};
 use metal::AppleSdk;
-use metal_archive::BinaryArchiveOutput;
+pub use metal_archive::MetalPipelineDescriptor;
+use metal_archive::{BinaryArchiveOutput, MetalArchiveSpec};
 
 /// Default iOS Apple Silicon GPU architectures for offline `metal-tt` native
 /// binary archive precompilation (iPhone 13 through iPhone 17 generations).
@@ -111,6 +112,7 @@ pub struct RuntimeShaderBundle {
     name: String,
     target: PrecompileTarget,
     apple_gpu_archs: Vec<String>,
+    metal_pipeline_descriptors: Vec<MetalPipelineDescriptor>,
     binary_archive_out_dir: Option<PathBuf>,
     shaders: Vec<ShaderInput>,
 }
@@ -122,6 +124,7 @@ impl RuntimeShaderBundle {
             name: name.into(),
             target: PrecompileTarget::Auto,
             apple_gpu_archs: Vec::new(),
+            metal_pipeline_descriptors: Vec::new(),
             binary_archive_out_dir: None,
             shaders: Vec::new(),
         }
@@ -144,6 +147,30 @@ impl RuntimeShaderBundle {
             .map(ToOwned::to_owned)
             .collect();
         self
+    }
+
+    /// Sets the Metal render pipeline state descriptors emitted into the
+    /// offline `metal-tt` binary archive for each fragment shader entry point.
+    /// When omitted or empty, a single-sample premultiplied `BGRA8Unorm`
+    /// descriptor is emitted.
+    pub fn with_metal_pipeline_descriptors(
+        mut self,
+        descriptors: &[MetalPipelineDescriptor],
+    ) -> Self {
+        self.metal_pipeline_descriptors = descriptors.to_vec();
+        self
+    }
+
+    fn apple_archive_spec(&self, sdk: AppleSdk) -> MetalArchiveSpec<'_> {
+        let archs = if sdk == AppleSdk::IosSimulator {
+            &[][..]
+        } else {
+            &self.apple_gpu_archs
+        };
+        MetalArchiveSpec {
+            archs,
+            descriptors: &self.metal_pipeline_descriptors,
+        }
     }
 
     /// Copies the generated `<name>.binary.metallib` archive into `dir` so
@@ -248,12 +275,8 @@ impl RuntimeShaderBundle {
         let resolved = resolve_target(self.target, &analyzed);
         if let Some(sdk) = apple_sdk_for_target(resolved) {
             ensure_apple_toolchain(sdk, resolved)?;
-            let archs = if sdk == AppleSdk::IosSimulator {
-                &[][..]
-            } else {
-                &self.apple_gpu_archs
-            };
-            return compile_in_memory_apple(sdk, &self.name, cache_dir, &analyzed, archs);
+            let spec = self.apple_archive_spec(sdk);
+            return compile_in_memory_apple(sdk, &self.name, cache_dir, &analyzed, &spec);
         }
         match resolved {
             PrecompileTarget::VulkanSpirV => {
@@ -370,12 +393,8 @@ impl RuntimeShaderBundle {
                     PrecompileTarget::IosSimulatorMetal => AppleSdk::IosSimulator,
                     _ => AppleSdk::MacOs,
                 };
-                let archs = if sdk == AppleSdk::IosSimulator {
-                    &[][..]
-                } else {
-                    &self.apple_gpu_archs
-                };
-                emit_apple(sdk, resolved, &self.name, out_dir, analyzed, archs)
+                let spec = self.apple_archive_spec(sdk);
+                emit_apple(sdk, resolved, &self.name, out_dir, analyzed, &spec)
             }
             PrecompileTarget::VulkanSpirV => {
                 let entries = spirv::compile_spirv_bundle(&self.name, out_dir, analyzed)?;
@@ -457,13 +476,13 @@ fn compile_in_memory_apple(
     bundle_name: &str,
     cache_dir: &Path,
     analyzed: &[analyze::AnalyzedShader],
-    apple_gpu_archs: &[String],
+    archive_spec: &MetalArchiveSpec<'_>,
 ) -> Result<CompiledBundle, String> {
     use std::borrow::Cow;
 
     let lib = metal::compile_metallib(sdk, bundle_name, cache_dir, analyzed)?;
     let archive =
-        metal_archive::compile_binary_archive(sdk, bundle_name, cache_dir, &lib, apple_gpu_archs)?;
+        metal_archive::compile_binary_archive(sdk, bundle_name, cache_dir, &lib, archive_spec)?;
     let has_binary_archive = archive.is_some();
     let bytes = fs::read(&lib.path).map_err(|err| format!("read metallib: {err}"))?;
     let variants = analyzed
@@ -634,7 +653,7 @@ fn resolve_target(
         ("ios", "sim") => PrecompileTarget::IosSimulatorMetal,
         ("ios", _) => PrecompileTarget::IosMetal,
         ("macos", _) => PrecompileTarget::MacOsMetal,
-        ("android" | "linux" | "windows", _) => PrecompileTarget::VulkanSpirV,
+        ("android" | "linux", _) => PrecompileTarget::VulkanSpirV,
         _ => PrecompileTarget::WgslOnly,
     }
 }
@@ -664,12 +683,12 @@ fn emit_apple(
     bundle_name: &str,
     out_dir: &Path,
     analyzed: &[analyze::AnalyzedShader],
-    apple_gpu_archs: &[String],
+    archive_spec: &MetalArchiveSpec<'_>,
 ) -> Result<(PrecompileTarget, String, Option<BinaryArchiveOutput>), String> {
     ensure_apple_toolchain(sdk, target)?;
     let lib = metal::compile_metallib(sdk, bundle_name, out_dir, analyzed)?;
     let archive =
-        metal_archive::compile_binary_archive(sdk, bundle_name, out_dir, &lib, apple_gpu_archs)?;
+        metal_archive::compile_binary_archive(sdk, bundle_name, out_dir, &lib, archive_spec)?;
     let code = emit_metallib_rs(bundle_name, analyzed, &lib, archive.as_ref());
     Ok((target, code, archive))
 }
