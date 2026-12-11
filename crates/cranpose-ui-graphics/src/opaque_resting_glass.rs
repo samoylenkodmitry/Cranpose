@@ -16,7 +16,8 @@ fn uniform(shader: &RuntimeShader, index: usize) -> f32 {
     shader.uniforms().get(index).copied().unwrap_or(0.0)
 }
 
-fn is_liquid_glass_shader(shader: &RuntimeShader) -> bool {
+/// Reports whether `shader` uses the built-in liquid-glass WGSL program.
+pub fn is_liquid_glass_shader(shader: &RuntimeShader) -> bool {
     let source = shader.source();
     if std::ptr::eq(source.as_ptr(), LIQUID_GLASS_WGSL.as_ptr())
         && source.len() == LIQUID_GLASS_WGSL.len()

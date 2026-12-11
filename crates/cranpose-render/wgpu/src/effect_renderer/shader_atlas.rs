@@ -2,17 +2,52 @@
 // together into one shared atlas pass for isolated foreground layers and
 // their cache fills.
 
+use cranpose_ui_graphics::RuntimeShader;
+
 use super::{
-    EffectRenderer, PreparedShaderDraw, RoundedCompositeMask, ShaderCompositeBatchItem,
-    layer_pixels, reserved_uniforms::ReservedShaderUniforms, shaded_pixels,
+    EffectRenderer, QuadPlacement, RoundedCompositeMask, SubstrateRegions,
+    glass_interior::{MIN_INTERIOR_PIXELS, frame_strips_around},
+    layer_pixels,
+    reserved_uniforms::ReservedShaderUniforms,
+    shaded_pixels,
     upload_specs::effect_uniform_spec,
 };
 use crate::{
     draw_pass::TrackedPass,
-    frame_graph::{FrameCommandRecorder, UploadAllocatorId},
+    frame_graph::{FrameCommandRecorder, UniformUpload, UploadAllocatorId},
     gpu_target::AtlasViewportBounds,
     offscreen::OffscreenTarget,
+    render::TargetRect,
+    scissor::intersect_target_rects,
 };
+
+// Runtime shader drawn into a pass over `dest_viewport`, placed in the pass
+// target by `placement`, sampling `source_region` of `source` (standing for
+// `source_logical_size` pixels when downscaled), clipped by `rounded_mask` in
+// region pixels and scaled by `alpha`.
+#[derive(Clone, Copy)]
+pub(crate) struct ShaderCompositeBatchItem<'a> {
+    pub(crate) source: &'a OffscreenTarget,
+    pub(crate) shader: &'a RuntimeShader,
+    pub(crate) layer_pixel_rect: [f32; 4],
+    pub(crate) source_region: Option<(f32, f32, f32, f32)>,
+    pub(crate) source_logical_size: Option<(f32, f32)>,
+    pub(crate) substrate_regions: SubstrateRegions,
+    pub(crate) rounded_mask: Option<RoundedCompositeMask>,
+    pub(crate) alpha: f32,
+    pub(crate) scissor: Option<(u32, u32, u32, u32)>,
+    pub(crate) dest_viewport: (f32, f32, f32, f32),
+    pub(crate) placement: QuadPlacement,
+}
+
+pub(crate) struct PreparedShaderDraw {
+    uniform: UniformUpload,
+    scissor: Option<(u32, u32, u32, u32)>,
+    dest_viewport: (f32, f32, f32, f32),
+    viewport: (f32, f32, f32, f32),
+    pipeline: wgpu::RenderPipeline,
+    interior: Option<(wgpu::RenderPipeline, TargetRect)>,
+}
 
 #[expect(
     clippy::multiple_inherent_impl,
@@ -67,12 +102,20 @@ impl EffectRenderer {
             &self.effect_texture_bind_group_layout,
             &self.effect_linear_sampler,
         );
+        let interior = self.glass_interior.prepare(
+            device,
+            item.shader,
+            &padded,
+            item.dest_viewport,
+            item.scissor,
+        );
         Some(PreparedShaderDraw {
             uniform,
             scissor: item.scissor,
             dest_viewport: item.dest_viewport,
             viewport: item.placement.viewport,
             pipeline,
+            interior,
         })
     }
 
@@ -91,6 +134,25 @@ impl EffectRenderer {
         let scissor = draw.scissor.unwrap_or((0, 0, viewport.0, viewport.1));
         self.debug_shader_pixels
             .set(self.debug_shader_pixels.get() + shaded_pixels((x, y, width, height), scissor));
+        if let Some((ref interior_pipeline, inner_rect)) = draw.interior
+            && let Some(inner) = intersect_target_rects(scissor, inner_rect)
+            && u64::from(inner.2)
+                .checked_mul(u64::from(inner.3))
+                .is_some_and(|area| area >= MIN_INTERIOR_PIXELS)
+        {
+            let mut strips = frame_strips_around(scissor, inner).peekable();
+            if strips.peek().is_some() {
+                pass.set_pipeline(&draw.pipeline);
+                for strip in strips {
+                    pass.set_scissor_rect(strip.0, strip.1, strip.2, strip.3);
+                    pass.draw(0..4, 0..1);
+                }
+            }
+            pass.set_pipeline(interior_pipeline);
+            pass.set_scissor_rect(inner.0, inner.1, inner.2, inner.3);
+            pass.draw(0..4, 0..1);
+            return;
+        }
         pass.set_pipeline(&draw.pipeline);
         pass.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
         pass.draw(0..4, 0..1);
