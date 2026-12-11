@@ -1,60 +1,16 @@
 // Frames drawn into textures, which no swapchain acquire paces, faster than
 // the GPU finishes them.
 
-use cranpose_render_common::{
-    Renderer,
-    graph::{ProjectiveTransform, RenderNode},
-};
+use cranpose_render_common::Renderer;
 use cranpose_render_wgpu::{CancelReason, PresentOutcome};
-use cranpose_ui_graphics::{Color, GraphicsLayer, Rect, RenderEffect};
+use cranpose_ui_graphics::{Color, Rect};
 
-use crate::{shared_test_support, support};
+use crate::support::{self, heavy_page, heavy_page::SIZE};
 
-const SIZE: u32 = 1536;
 const FRAMES: usize = 96;
-const GLASSES: usize = 6;
 // Three upload rings, each with at most a frame's buffers past the bound of
 // buffers that wait for the GPU.
 const MOST_UPLOAD_BUFFERS: u32 = 3 * 8;
-
-// Overlapping full-frame glasses: every one blurs the backdrop of the ones
-// beneath, so the GPU works far longer on a frame than the CPU encodes it.
-// The squares on the glasses move each `frame`, so every frame uploads its
-// draws and blurs the backdrops again.
-fn heavy_page(frame: usize) -> cranpose_render_common::graph::LayerNode {
-    let shift = (frame % 32) as f32;
-    let side = SIZE as f32;
-    let mut children = support::striped_page(SIZE, SIZE);
-    for index in 0..GLASSES {
-        let inset = index as f32 * 8.0;
-        children.push(RenderNode::Layer(Box::new(
-            shared_test_support::layer_node(
-                Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: side - 2.0 * inset,
-                    height: side - 2.0 * inset,
-                },
-                ProjectiveTransform::translation(inset, inset),
-                GraphicsLayer {
-                    backdrop_effect: Some(RenderEffect::blur(40.0)),
-                    clip: true,
-                    ..GraphicsLayer::default()
-                },
-                vec![support::solid_rect(
-                    Rect {
-                        x: 16.0 + shift,
-                        y: 16.0 + shift,
-                        width: 64.0,
-                        height: 64.0,
-                    },
-                    Color::from_rgba_u8(255, 255, 255, 40),
-                )],
-            ),
-        )));
-    }
-    support::page_graph(SIZE, SIZE, children)
-}
 
 // The renderer defers a frame while the GPU still reads the upload buffers
 // of many earlier frames, so their number stays bounded and no frame waits.
@@ -76,7 +32,7 @@ fn frames_drawn_faster_than_the_gpu_keep_their_upload_buffers_bounded() {
     );
     let (mut deferred, mut most) = (0, 0);
     for frame in 0..FRAMES {
-        renderer.scene_mut().describe(&heavy_page(frame));
+        renderer.scene_mut().describe(&heavy_page::page(frame));
         let (outcome, stats) = renderer
             .draw_unpaced(&texture, &view)
             .expect("frame renders or defers");
@@ -95,7 +51,7 @@ fn frames_drawn_faster_than_the_gpu_keep_their_upload_buffers_bounded() {
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("the GPU finishes the frames");
-    renderer.scene_mut().describe(&heavy_page(FRAMES));
+    renderer.scene_mut().describe(&heavy_page::page(FRAMES));
     let (outcome, _) = renderer
         .draw_unpaced(&texture, &view)
         .expect("frame renders");
@@ -119,7 +75,7 @@ fn run_behind(renderer: &mut support::LockedRenderer) -> Option<()> {
     );
     (0..FRAMES)
         .any(|frame| {
-            renderer.scene_mut().describe(&heavy_page(frame));
+            renderer.scene_mut().describe(&heavy_page::page(frame));
             let (outcome, _) = renderer
                 .draw_unpaced(&texture, &view)
                 .expect("frame renders or defers");
@@ -276,7 +232,7 @@ fn a_still_scene_rests_after_the_gpu_ran_behind() {
     let behind = PresentOutcome::Cancelled(CancelReason::UploadsBehind);
     let deferred = (0..FRAMES)
         .filter(|&frame| {
-            renderer.scene_mut().describe(&heavy_page(frame));
+            renderer.scene_mut().describe(&heavy_page::page(frame));
             draw(&mut renderer).0 == behind
         })
         .count();

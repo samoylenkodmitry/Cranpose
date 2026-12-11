@@ -22,6 +22,9 @@ mod shared_test_support;
     reason = "this binary reads a part of the module"
 )]
 mod support;
+#[macro_use]
+#[path = "../../../coroflow/tests/support/main_thread_test.rs"]
+mod main_thread_test;
 
 use std::{alloc::System, cell::RefCell, rc::Rc};
 
@@ -163,7 +166,7 @@ fn counted_allocations(burst: bool) -> Option<usize> {
     Some(region.change().allocations)
 }
 
-fn main() {
+fn a_burst_leaves_the_gradients_their_recorders() {
     let (Some(after_burst), Some(alone)) = (counted_allocations(true), counted_allocations(false))
     else {
         return;
@@ -175,3 +178,5 @@ fn main() {
     );
     eprintln!("recorder allocations: {after_burst} after a burst, {alone} after none");
 }
+
+main_thread_test!(a_burst_leaves_the_gradients_their_recorders);
