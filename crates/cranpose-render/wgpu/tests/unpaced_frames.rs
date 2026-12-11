@@ -226,3 +226,70 @@ fn a_screenshot_while_the_gpu_runs_behind_waits_and_draws() {
         "the screenshot's frame"
     );
 }
+
+// The swapchain images a launch draws round, as the launch bench hands them.
+const IMAGES: usize = 3;
+// Frames of a still scene the test draws after the GPU caught up.
+const STILL_FRAMES: usize = 24;
+
+// A still scene on a device whose GPU ran behind rests once the GPU caught
+// up: each swapchain image draws what it lacks at most once, and every frame
+// after draws nothing.
+#[test]
+fn a_still_scene_rests_after_the_gpu_ran_behind() {
+    let Ok(mut renderer) = support::headless_renderer() else {
+        eprintln!("skipping (headless WGPU init failed)");
+        return;
+    };
+    let device = renderer.try_device().expect("device").clone();
+    let images: Vec<_> = (0..IMAGES)
+        .map(|_| {
+            support::render_target(
+                &device,
+                SIZE,
+                SIZE,
+                wgpu::TextureFormat::Bgra8UnormSrgb,
+                wgpu::TextureUsages::RENDER_ATTACHMENT,
+            )
+        })
+        .collect();
+    let mut held = [false; IMAGES];
+    let mut slot = 0;
+    let mut draw = |renderer: &mut support::LockedRenderer| {
+        let index = slot % IMAGES;
+        slot += 1;
+        let (texture, view) = &images[index];
+        let image = (index as u32, IMAGES as u32, held[index]);
+        let (outcome, stats) = renderer
+            .draw_image(texture, view, image)
+            .expect("frame renders or defers");
+        held[index] |= outcome == PresentOutcome::Presented;
+        (outcome, stats.pass_count)
+    };
+    let behind = PresentOutcome::Cancelled(CancelReason::UploadsBehind);
+    let ran_behind = (0..FRAMES).any(|frame| {
+        renderer.scene_mut().describe(&heavy_page(frame));
+        draw(&mut renderer).0 == behind
+    });
+    if !ran_behind {
+        eprintln!("skipping: the GPU kept up with the unpaced frames");
+        return;
+    }
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("the GPU catches up");
+    let mut passes = Vec::with_capacity(STILL_FRAMES);
+    for _ in 0..STILL_FRAMES {
+        let (outcome, count) = draw(&mut renderer);
+        assert_ne!(outcome, behind, "a still frame after the GPU caught up was deferred");
+        passes.push(count);
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("the GPU finishes the frame");
+    }
+    let drawing = passes.iter().filter(|&&count| count > 0).count();
+    assert!(
+        drawing <= IMAGES && passes[IMAGES..].iter().all(|&count| count == 0),
+        "the still scene drew past each image's catch-up: passes by frame {passes:?}"
+    );
+}
