@@ -53,12 +53,19 @@ pub(crate) fn include_wgsl(input: TokenStream, caller: Option<&Path>) -> syn::Re
                 unsafe(link_section = "__DATA,cranpose_wgsl")
             )]
             #[cfg_attr(target_arch = "wasm32", unsafe(link_section = "cranpose_wgsl"))]
+            // PE/COFF linked executables cap section names at 8 bytes.
+            #[cfg_attr(
+                any(target_os = "windows", target_os = "uefi"),
+                unsafe(link_section = ".cpwgsl")
+            )]
             #[cfg_attr(
                 not(any(
                     target_os = "macos",
                     target_os = "ios",
                     target_os = "watchos",
                     target_os = "tvos",
+                    target_os = "windows",
+                    target_os = "uefi",
                     target_arch = "wasm32"
                 )),
                 unsafe(link_section = ".cranpose_wgsl")
