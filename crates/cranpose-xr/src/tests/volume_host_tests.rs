@@ -284,6 +284,30 @@ fn draw(headset: &mut Headset, pass: &mut VolumePass, view: &RenderViewpoint, ey
     })
 }
 
+// Draws one frame for `camera` into `eye`, waiting for in-flight GPU uploads when the renderer
+// defers a frame while a volume scene exists. Returns whether the pass found a scene.
+fn draw_once_settled(
+    headset: &mut Headset,
+    pass: &mut VolumePass,
+    camera: &EyeCamera,
+    eye: &Eye,
+) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let drew = pass
+            .draw(&mut headset.guest, &headset.space, camera, &eye.image())
+            .expect("a frame");
+        if drew || pass.root().is_none() {
+            return drew;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the GPU never caught up to draw the scene"
+        );
+        drop(headset.gpu.device.poll(wgpu::PollType::wait_indefinitely()));
+    }
+}
+
 // Draws the scene for `view` into `eye` through the camera that `camera` makes of the view, as
 // `draw` does.
 fn draw_through(
@@ -296,9 +320,7 @@ fn draw_through(
     // A frame that leaves its depth in the eye's image draws whole, so each call draws the scene
     let camera = camera(view);
     loop {
-        let drew = pass
-            .draw(&mut headset.guest, &headset.space, &camera, &eye.image())
-            .expect("a frame");
+        let drew = draw_once_settled(headset, pass, &camera, eye);
         if !drew || pipelines_settled(&mut headset.guest, pass) {
             return drew;
         }
@@ -782,8 +804,7 @@ fn draw_once_from(
     image: &Eye,
 ) -> bool {
     let camera = EyeCamera::of(view, (EYE, EYE), FirstRow::Top).expect("a camera");
-    pass.draw(&mut headset.guest, &headset.space, &camera, &image.image())
-        .expect("a frame")
+    draw_once_settled(headset, pass, &camera, image)
 }
 
 #[test]
