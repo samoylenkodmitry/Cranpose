@@ -740,12 +740,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         // The open chunk holds the records a close in the loop left. Only a
         // shadow asks what they reach.
         if from > window.start {
-            let scene = run.segment.scene;
-            self.unpainted.mark(|| {
-                (!scene.rrect_shadows().is_empty())
-                    .then(|| reach.get())
-                    .flatten()
-            });
+            self.unpainted.mark(reach);
         }
     }
 
