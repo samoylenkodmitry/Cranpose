@@ -134,6 +134,8 @@ override GLASS_INTERIOR_GUARD: bool = false;
 override GLASS_OPTICAL_STAGE: i32 = -1;
 override GLASS_REFRACTION_MODE: i32 = -1;
 override GLASS_CONTENT_MASK_MODE: i32 = -1;
+override GLASS_KEY_FILL_MODE: i32 = -1;
+override GLASS_FACE_TONE_MODE: i32 = -1;
 
 fn fixed_or(value: f32, fixed: f32, is_fixed: bool) -> f32 {
     return select(value, fixed, is_fixed);
@@ -572,30 +574,23 @@ fn channel_lens_displacement(
     loupe_magnification: f32,
     fold_displacement: vec2<f32>,
 ) -> vec2<f32> {
-    let interior = clamp(
-        -distance / max(lens_refraction * index_scale, 0.001),
-        0.0,
-        1.0,
-    );
-    let lens_scale = sin(pow(interior, refraction_curve) * 1.57);
-    // The optical axis (zoom_anchor, zero for plain glass) owns the whole
-    // ray: both the projection AND the descending branch pivot on it, so a
-    // leaning silhouette still re-images the RIDDEN content around its own
-    // center — at the boundary limit every rim point compresses to the
-    // anchor, ringing the lens with the content's compressed line
-    // uniformly instead of starving the trailing cap and overshooting the
-    // leading one.
-    //
-    let optical_position = sampling_position - zoom_anchor;
-    var displacement = optical_position * (lens_scale - 1.0)
-        * transmission_refraction;
     let mode = glass_refraction_mode();
+    let optical_position = sampling_position - zoom_anchor;
+    let refraction_span = max(lens_refraction * index_scale, 0.001);
+    let interior = clamp(-distance / refraction_span, 0.0, 1.0);
+    var lens_scale = 0.0;
+    var displacement = vec2<f32>(0.0);
     if mode > 0.5 && mode < 1.5 && loupe_mode <= 0.5 {
-        let normal = sampling_position / max(length(sampling_position), 0.001);
-        let reach = max(get_float(131u), 0.0) * max(get_float(99u), 1.0);
-        displacement = -normal * reach
-            * circular_displacement_profile(-distance, lens_refraction * index_scale)
-            * transmission_refraction;
+        if -distance < refraction_span {
+            let normal = sampling_position / max(length(sampling_position), 0.001);
+            let reach = max(get_float(131u), 0.0) * max(get_float(99u), 1.0);
+            displacement = -normal * reach
+                * circular_displacement_profile(-distance, lens_refraction * index_scale)
+                * transmission_refraction;
+        }
+    } else {
+        lens_scale = sin(pow(interior, refraction_curve) * 1.57);
+        displacement = optical_position * (lens_scale - 1.0) * transmission_refraction;
     }
     if optical_zoom > 1.0 && loupe_mode <= 0.5 {
         // The projection gate follows the 4th power of the interior — the
@@ -702,6 +697,9 @@ fn primary_scene_distance(
     }
 
     let rounded_d = sd_round_rect(strained_p, half_a, r_a);
+    if GLASS_ELLIPSE_BLEND_OFF {
+        return rounded_d * min(strain_along, strain_across);
+    }
     let ellipse_d = sd_ellipse_approx(strained_p, half_a);
     return mix(rounded_d, ellipse_d, clamp(fixed_or(get_float(110u), 0.0, GLASS_ELLIPSE_BLEND_OFF), 0.0, 1.0))
         * min(strain_along, strain_across);
@@ -927,8 +925,13 @@ fn adaptive_backdrop_tone_curve() -> vec4<f32> {
 
 override GLASS_FACE_TONE_OFF: bool = false;
 
+fn has_face_tone() -> bool {
+    return (GLASS_FACE_TONE_MODE == 1)
+        | ((GLASS_FACE_TONE_MODE < 0) & !GLASS_FACE_TONE_OFF & (get_float(180u) > 0.5));
+}
+
 fn transmission_tone(color: vec3<f32>, saturation: f32, contrast: f32, lift: f32, curve: vec4<f32>) -> vec3<f32> {
-    if !GLASS_FACE_TONE_OFF & (get_float(180u) > 0.5) {
+    if has_face_tone() {
         let luma = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
         let tone = get_float(176u) + luma * (get_float(177u) - get_float(176u))
             - luma * luma * (1.0 - get_float(179u));
@@ -1057,7 +1060,8 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
         (tail_axis - tail_across) * 0.70710678, tail_half, tail_radius, get_float(86u) * s);
     let d = scene_sdf(scene, p);
     let key_fill_height = fixed_or(get_float(135u), 0.0, GLASS_KEY_FILL_OFF) * select(max(get_float(99u), 1.0), optical_scale, get_float(141u) > 0.5);
-    let key_fill = !GLASS_KEY_FILL_OFF & (key_fill_height > 0.0);
+    let key_fill = (GLASS_KEY_FILL_MODE == 1)
+        | ((GLASS_KEY_FILL_MODE < 0) & !GLASS_KEY_FILL_OFF & (key_fill_height > 0.0));
     let dome_light = select(1.0, 0.0, key_fill);
 
     // wcKSRD's `smoothstep(0, 1, rb1)` is the material's coverage transition.
@@ -1138,8 +1142,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     // lens. A fragment where all of them vanish -- the face of a fully
     // active glass -- skips the fetch and lands on the same bits.
     let key_fill_lit = key_fill && highlight > 0.0 && -d < key_fill_height;
-    let needs_plain = key_fill_lit || resting_weight > 0.0 || outer_coverage > 0.0
-        || material_activity <= 0.0;
+    let needs_plain = resting_weight > 0.0 || outer_coverage > 0.0 || material_activity <= 0.0;
     var plain_path = vec4<f32>(0.0);
     if needs_plain {
         plain_path = textureSampleLevel(input_texture, input_sampler, map_uv(map, uv), 0.0);
@@ -1187,8 +1190,22 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     let edge_reach = max(get_float(131u), 0.0) * optical_scale;
     let specular_height = fixed_or(get_float(205u), 0.0, GLASS_CONTOUR_HIGHLIGHT_OFF) * optical_scale;
     let in_specular = specular_height > 0.0 && -d < max(specular_height + 0.5, get_float(210u) * optical_scale);
+    let dispersion_strength = clamp(fixed_or(get_float(95u), 0.0, GLASS_DISPERSION_OFF), 0.0, 2.0);
+    let loupe_mode = fixed_or(get_float(80u), 0.0, GLASS_LOUPE_OFF);
+    let index_spread = dispersion_strength * 0.22;
     var outward_normal = vec2<f32>(0.0);
-    if in_rim || in_specular || contour_alpha > 0.0 || (refraction_mode > 0.5 && -d < lens_refraction * 1.44) {
+    let needs_surface_normal = surface_refraction
+        && (loupe_mode > 0.5
+            || !GLASS_INSET_SHADOW_OFF
+            || -d < max(lens_refraction * (1.0 + index_spread), 0.001));
+    if (!key_fill && in_rim)
+        || (!GLASS_FOLD_OFF && in_rim)
+        || key_fill_lit
+        || in_specular
+        || contour_alpha > 0.0
+        || needs_surface_normal
+        || (edge_lens && -d < lens_refraction * 1.44)
+    {
         let eps = 0.5;
         let d_dx = scene_sdf(scene, p + vec2<f32>(eps, 0.0));
         let d_dy = scene_sdf(scene, p + vec2<f32>(0.0, eps));
@@ -1219,10 +1236,6 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     //   descending-branch inversion at the rim and the rim line all come
     //   from the same displacement field, with no band boundaries.
     let rim_style = clamp(fixed_or(get_float(28u), 0.0, GLASS_RIM_STYLE_OFF), 0.0, 1.0);
-    // Materials may push past 1 for stronger chromatic splits (the toggle
-    // hold runs 1.1); the spread factor keeps the split proportional.
-    let dispersion_strength = clamp(fixed_or(get_float(95u), 0.0, GLASS_DISPERSION_OFF), 0.0, 2.0);
-    let loupe_mode = fixed_or(get_float(80u), 0.0, GLASS_LOUPE_OFF);
     var refraction_curve = get_float(94u);
     if refraction_curve <= 0.0 {
         refraction_curve = 0.25;
@@ -1242,17 +1255,20 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     if edge_lens {
         edge_sharpness = 24.0;
     }
-    let optical_sample = wcksrd_optics(
-        p,
-        half_size,
-        d,
-        lens_refraction,
-        gradient_extent,
-        edge_extent,
-        edge_sharpness,
-        rim_style,
-        in_rim,
-    );
+    var optical_sample = OpticalSample(clamp(-d / max(lens_refraction, 0.001), 0.0, 1.0), 0.0, 0.0);
+    if !key_fill {
+        optical_sample = wcksrd_optics(
+            p,
+            half_size,
+            d,
+            lens_refraction,
+            gradient_extent,
+            edge_extent,
+            edge_sharpness,
+            rim_style,
+            in_rim,
+        );
+    }
     let interior = optical_sample.interior;
 
     let transmission_refraction = clamp(get_float(96u), 0.0, 1.0);
@@ -1398,8 +1414,6 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
             }
         }
     }
-    let spectrum = edge_spectrum(lens_refraction, 13.132 * dispersion_strength * optical_scale, optical_scale);
-    let spectral_opacity = spectral_presence(spectrum, d);
     let transmitted_path = sample_wcksrd_path(
         map,
         uv,
@@ -1429,12 +1443,15 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     if ring_alpha > 0.0 {
         rgb = mix(rgb, ring_color.rgb, ring_alpha);
     }
-    if edge_lens && spectrum.step != 0.0 && spectral_opacity > 0.0 {
-        let dispersed = sample_chromatic_edge_lens(map, uv, tex_size, transmission_field,
-            spectrum);
-        rgb = mix(rgb, dispersed, spectral_opacity);
+    if edge_lens {
+        let spectrum = edge_spectrum(lens_refraction, 13.132 * dispersion_strength * optical_scale, optical_scale);
+        let spectral_opacity = spectral_presence(spectrum, d);
+        if spectrum.step != 0.0 && spectral_opacity > 0.0 {
+            let dispersed = sample_chromatic_edge_lens(map, uv, tex_size, transmission_field,
+                spectrum);
+            rgb = mix(rgb, dispersed, spectral_opacity);
+        }
     }
-    let index_spread = dispersion_strength * 0.22;
     let coincident_rays = GLASS_INTERIOR_GUARD
         && -d / max(lens_refraction * (1.0 + index_spread), 0.001) >= 1.0;
     if !edge_lens && dispersion_strength > 0.0 && !coincident_rays {
@@ -1536,7 +1553,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     var long_edge_specular = 0.0;
     var wcksrd_edge_light = 0.0;
     var bevel_light = 0.0;
-    if in_rim {
+    if !key_fill && in_rim {
         var light_return = get_vec2(122u);
         let light_return_len = length(light_return);
         if light_return_len < 0.001 {
@@ -1697,9 +1714,10 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
         lift * smoothstep(0.35, 1.0, interior),
         edge_lens,
     );
-    let uses_face_tone = !GLASS_FACE_TONE_OFF & (get_float(180u) > 0.5);
+    let uses_face_tone = has_face_tone();
+    let needs_face_curve = adaptive_tone() && !separate_content && !uses_face_tone;
     var adaptive_curve = vec4<f32>(1.0, 0.0, 1.0, 0.0);
-    if adaptive_tone() && ((!separate_content && !uses_face_tone) || key_fill_lit) {
+    if needs_face_curve {
         adaptive_curve = adaptive_backdrop_tone_curve();
     }
     if !separate_content {
@@ -1786,12 +1804,20 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
         let height = select(0.0, clamp(1.0 + get_float(136u) * d / key_fill_height, 0.0, 1.0), -d < key_fill_height);
         let light = height * abs(dot(outward_normal, light_direction))
             * clamp(highlight, 0.0, 1.0);
-        let under = mix(plain_path.rgb, rgb, coverage);
+        var key_plain = plain_path.rgb;
+        if !needs_plain {
+            key_plain = textureSampleLevel(input_texture, input_sampler, map_uv(map, uv), 0.0).rgb;
+        }
+        let under = mix(key_plain, rgb, coverage);
         let luma = dot(under, vec3<f32>(0.2126, 0.7152, 0.0722));
         var reflected = clamp((under - vec3<f32>(luma)) * get_float(138u)
             + vec3<f32>(luma * get_float(139u) + get_float(140u)), vec3<f32>(0.0), vec3<f32>(1.0));
         if adaptive_tone() {
-            reflected = adaptive_key_fill_color(under, adaptive_curve);
+            var key_curve = adaptive_curve;
+            if !needs_face_curve {
+                key_curve = adaptive_backdrop_tone_curve();
+            }
+            reflected = adaptive_key_fill_color(under, key_curve);
         }
         let light_alpha = light * coverage;
         key_fill_output = vec4<f32>(rgb, alpha) * coverage * (1.0 - light_alpha)
@@ -1817,7 +1843,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     // light, in the order the face takes them. Its weight is zero across a
     // fully covered face, where the fma would return the face unchanged.
     var glass_output = face_output;
-    if outer_coverage > 0.0 {
+    if !key_fill && outer_coverage > 0.0 {
         var outer_rgb = mix(plain_path.rgb, reflection_rgb, bevel_reflection * rim_reflectivity);
         outer_rgb = outer_rgb + vec3<f32>(long_edge_specular);
         outer_rgb = outer_rgb + vec3<f32>(wcksrd_edge_light);
