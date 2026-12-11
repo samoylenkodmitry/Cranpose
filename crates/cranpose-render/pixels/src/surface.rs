@@ -124,13 +124,6 @@ pub(crate) fn rasterize_surface(
         draw_item(&mut target, items, item, diagnostics, text);
     }
     // Drawn over transparent pixels, the colours came out premultiplied.
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        let alpha = u32::from(pixel[3]);
-        if alpha > 0 && alpha < 255 {
-            for channel in &mut pixel[..3] {
-                *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
-            }
-        }
-    }
+    crate::draw::unpremultiply_rgba(pixels.as_chunks_mut::<4>().0);
     ImageBitmap::from_rgba8(width, height, pixels).ok()
 }

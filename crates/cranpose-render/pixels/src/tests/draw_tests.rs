@@ -80,7 +80,15 @@ fn alpha_masks_render_exactly_as_rgba_images() {
 fn draw_raster_scene_for_test(frame: &mut [u8], width: u32, height: u32, scene: &RasterScene) {
     let diagnostics = RenderDiagnostics::new();
     let text = TextRaster::new(TextFonts::from_fonts_or_default(&[]));
-    draw_raster_scene(frame, width, height, scene, &diagnostics, &text);
+    draw_raster_scene(
+        frame,
+        width,
+        height,
+        scene,
+        &diagnostics,
+        &text,
+        ClearBackground::Default,
+    );
 }
 
 #[test]

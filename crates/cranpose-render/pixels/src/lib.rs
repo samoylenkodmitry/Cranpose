@@ -65,6 +65,7 @@ pub struct Picture {
     width: u32,
     height: u32,
     scale: f32,
+    background: draw::ClearBackground,
     changed: Vec<draw::ClipBounds>,
     // Where each item of `raster` can draw in the frame, in its order: each
     // strip a host draws passes over the items that miss it.
@@ -87,6 +88,7 @@ fn valid_scale(scale: f32) -> f32 {
 pub struct PixelsRenderer {
     scene: Scene,
     text: draw::TextRaster,
+    background: draw::ClearBackground,
     /// The app context this renderer gave its text measurer.
     app_context: Option<std::rc::Weak<cranpose_ui::AppContext>>,
 }
@@ -118,14 +120,38 @@ impl PixelsRenderer {
         Self {
             scene,
             text: draw::TextRaster::new(fonts),
+            background: draw::ClearBackground::Default,
             app_context: None,
         }
+    }
+
+    /// Configures whether uncovered RGBA8 pixels clear to transparent zero
+    /// instead of the default opaque dark backdrop.
+    pub fn set_transparent_background(&mut self, transparent: bool) {
+        self.background = if transparent {
+            draw::ClearBackground::Transparent
+        } else {
+            draw::ClearBackground::Default
+        };
+    }
+
+    /// Returns whether uncovered RGBA8 pixels clear to transparent zero.
+    pub fn transparent_background(&self) -> bool {
+        self.background == draw::ClearBackground::Transparent
     }
 
     /// Draws the scene into `frame`, an RGBA8 buffer of `width` by `height` pixels, at one device
     /// pixel per logical pixel.
     pub fn draw(&self, frame: &mut [u8], width: u32, height: u32) {
-        draw::draw_scene_scaled(frame, width, height, &self.scene, &self.text, 1.0);
+        draw::draw_scene_scaled(
+            frame,
+            width,
+            height,
+            &self.scene,
+            &self.text,
+            1.0,
+            self.background,
+        );
     }
 
     /// Rasterizes logical scene coordinates at `scale` device pixels per point.
@@ -138,6 +164,7 @@ impl PixelsRenderer {
             &self.scene,
             &self.text,
             valid_scale(scale),
+            self.background,
         );
     }
 
@@ -178,7 +205,9 @@ impl PixelsRenderer {
         let scale = valid_scale(scale);
         let store = self.scene.store();
         let now = Some(store.version());
-        if let Some(reach) = self.update_picture_in_place(picture, width, height, scale) {
+        if picture.background == self.background
+            && let Some(reach) = self.update_picture_in_place(picture, width, height, scale)
+        {
             picture.synced = now;
             changed.clear();
             changed.extend(picture.changed.iter().copied().map(pixel_rect));
@@ -224,7 +253,12 @@ impl PixelsRenderer {
         changed.clear();
         match picture.raster.as_ref() {
             Some(old)
-                if (picture.width, picture.height, picture.scale) == (width, height, scale) =>
+                if (
+                    picture.width,
+                    picture.height,
+                    picture.scale,
+                    picture.background,
+                ) == (width, height, scale, self.background) =>
             {
                 damage::changed_areas(
                     old,
@@ -251,6 +285,7 @@ impl PixelsRenderer {
         picture.width = width;
         picture.height = height;
         picture.scale = scale;
+        picture.background = self.background;
         picture.measure_reach();
         if cranpose_ui::current_memory_headroom() == MemoryHeadroom::Tight {
             growth_trim::trim(picture);
@@ -328,7 +363,7 @@ impl PixelsRenderer {
     /// `area.width` pixels, `area.height` of them. Draws nothing before the
     /// first [`Self::update_picture`] or when `pixels` is shorter than the area.
     pub fn draw_picture_area(&self, picture: &Picture, area: PixelRect, pixels: &mut [u8]) {
-        self.draw_picture_area_as(picture, area, pixels.as_chunks_mut::<4>().0, area.width);
+        self.draw_picture_area_rgba(picture, area, pixels.as_chunks_mut::<4>().0, area.width);
     }
 
     /// Draws `area` of `picture` into its place inside `frame`, a straight-alpha
@@ -360,7 +395,21 @@ impl PixelsRenderer {
         let Some(pixels) = frame.as_chunks_mut::<4>().0.get_mut(first_pixel..) else {
             return;
         };
-        self.draw_picture_area_as(picture, area, pixels, stride);
+        self.draw_picture_area_rgba(picture, area, pixels, stride);
+    }
+
+    fn draw_picture_area_rgba(
+        &self,
+        picture: &Picture,
+        area: PixelRect,
+        pixels: &mut [[u8; 4]],
+        stride: u32,
+    ) {
+        let cleared =
+            self.draw_picture_area_as(picture, area, pixels, stride, self.background.rgba());
+        if self.background == draw::ClearBackground::Transparent && cleared {
+            draw::unpremultiply_rgba_rect(pixels, area.width, area.height, stride);
+        }
     }
 
     /// Draws `area` of `picture` into `pixels` as rows of 16-bit pixels, 5
@@ -377,18 +426,24 @@ impl PixelsRenderer {
         order: Rgb565Order,
     ) {
         match order {
-            Rgb565Order::LittleEndian => self.draw_picture_area_as::<Rgb565Le>(
-                picture,
-                area,
-                bytemuck::cast_slice_mut(pixels),
-                area.width,
-            ),
-            Rgb565Order::BigEndian => self.draw_picture_area_as::<Rgb565Be>(
-                picture,
-                area,
-                bytemuck::cast_slice_mut(pixels),
-                area.width,
-            ),
+            Rgb565Order::LittleEndian => {
+                self.draw_picture_area_as::<Rgb565Le>(
+                    picture,
+                    area,
+                    bytemuck::cast_slice_mut(pixels),
+                    area.width,
+                    Rgb565Le::opaque(draw::DEFAULT_CLEAR_RGBA),
+                );
+            }
+            Rgb565Order::BigEndian => {
+                self.draw_picture_area_as::<Rgb565Be>(
+                    picture,
+                    area,
+                    bytemuck::cast_slice_mut(pixels),
+                    area.width,
+                    Rgb565Be::opaque(draw::DEFAULT_CLEAR_RGBA),
+                );
+            }
         }
     }
 
@@ -401,21 +456,22 @@ impl PixelsRenderer {
         area: PixelRect,
         pixels: &mut [P],
         stride: u32,
-    ) {
+        clear: P,
+    ) -> bool {
         let Some(raster) = picture.raster.as_ref() else {
-            return;
+            return false;
         };
         if area.width == 0 || area.height == 0 || stride < area.width {
-            return;
+            return false;
         }
         let Some(len) = (area.height as usize - 1)
             .checked_mul(stride as usize)
             .and_then(|rows| rows.checked_add(area.width as usize))
         else {
-            return;
+            return false;
         };
         let Some(pixels) = pixels.get_mut(..len) else {
-            return;
+            return false;
         };
         let mut target = draw::Target {
             pixels,
@@ -431,7 +487,8 @@ impl PixelsRenderer {
             &picture.reach,
             self.scene.diagnostics(),
             &self.text,
-        );
+            clear,
+        )
     }
 
     /// The scene at `scale` device pixels per point as sprites for a GPU
