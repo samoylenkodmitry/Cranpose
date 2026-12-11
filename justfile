@@ -1661,13 +1661,15 @@ screen-capture-linux:
 vulkan-sync:
     scripts/ci/vulkan_sync.sh
 
-# A custom cursor shown again on X11, where winit frees a cursor's server
-# image when a window drops its copy, against a disposable X server.
-x11-cursor:
+# The X11 cases against a disposable X server: a custom cursor shown again,
+# where winit frees a cursor's server image when a window drops its copy, and
+# an app that draws on a server without DRI3.
+x11:
     xvfb-run -a cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,embedded-default-font --lib x11_tests -- --include-ignored
     xvfb-run -a cargo test --profile ci -p cranpose --no-default-features --features desktop-menus,renderer-wgpu --test x11_cursor -- --include-ignored
     xvfb-run -a cargo test --profile ci -p cranpose --no-default-features --features desktop-shell,renderer-wgpu --test x11_cursor -- --include-ignored
     env -u WAYLAND_DISPLAY xvfb-run -a cargo test --profile ci -p cranpose --no-default-features --features desktop-wayland,renderer-wgpu --test x11_cursor -- --include-ignored
+    xvfb-run -a cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,robot --test x11_software_present -- --include-ignored
 
 # Render the liquid-glass cheatsheet montages.
 cheatsheets:

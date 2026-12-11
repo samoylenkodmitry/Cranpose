@@ -128,9 +128,9 @@ jobs:
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just xr-smoke-gles
 
-      - name: Check X11 custom cursors shown again
+      - name: Check X11 cursors and drawing without DRI3
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just x11-cursor
+        run: just x11
 
       - name: Run the robot suite's measuring half
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}

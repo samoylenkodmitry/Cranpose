@@ -42,6 +42,32 @@ pub(crate) fn create_wgpu_surface_and_adapter(
     window: &std::sync::Arc<dyn winit::window::Window>,
 ) -> Result<(wgpu::Instance, wgpu::Surface<'static>, wgpu::Adapter), crate::app_launcher::LaunchError>
 {
+    let (instance, surface) = new_surface(window)?;
+    let adapter = request_adapter(&instance, Some(&surface));
+    // An X server without DRI3, such as Xvfb, takes frames only from a
+    // software driver, which an instance that loaded the hardware Vulkan
+    // drivers directly left out.
+    #[cfg(target_os = "linux")]
+    if !adapter
+        .as_ref()
+        .is_ok_and(|adapter| adapter.get_info().backend == wgpu::Backend::Vulkan)
+        && wgpu::hal::vulkan::load_drivers_through_loader()
+    {
+        drop((adapter, surface, instance));
+        let (instance, surface) = new_surface(window)?;
+        let adapter = request_adapter(&instance, Some(&surface))
+            .map_err(crate::app_launcher::LaunchError::NoAdapter)?;
+        return Ok((instance, surface, adapter));
+    }
+    let adapter = adapter.map_err(crate::app_launcher::LaunchError::NoAdapter)?;
+    Ok((instance, surface, adapter))
+}
+
+// A new instance and `window`'s surface on it.
+#[cfg(any(feature = "desktop-shell", all(feature = "ios", target_os = "ios")))]
+fn new_surface(
+    window: &std::sync::Arc<dyn winit::window::Window>,
+) -> Result<(wgpu::Instance, wgpu::Surface<'static>), crate::app_launcher::LaunchError> {
     let instance = new_instance();
     let surface = instance
         .create_surface(std::sync::Arc::clone(window))
@@ -49,9 +75,7 @@ pub(crate) fn create_wgpu_surface_and_adapter(
     // Each image comes back with the frame it presented, so a frame draws
     // only what changed since (`render_surface_texture`).
     surface.keep_presented_images(true);
-    let adapter = request_adapter(&instance, Some(&surface))
-        .map_err(crate::app_launcher::LaunchError::NoAdapter)?;
-    Ok((instance, surface, adapter))
+    Ok((instance, surface))
 }
 
 // The configuration of a window's root surface: `format` at `width` by

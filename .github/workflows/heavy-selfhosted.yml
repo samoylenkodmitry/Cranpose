@@ -333,9 +333,9 @@ jobs:
         if: steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
         run: just vulkan-sync
 
-      - name: Check X11 custom cursors shown again
+      - name: Check X11 cursors and drawing without DRI3
         if: steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
-        run: just x11-cursor
+        run: just x11
 
       - name: sccache stats
         if: always() && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'

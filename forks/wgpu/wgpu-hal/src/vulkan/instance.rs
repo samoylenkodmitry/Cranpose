@@ -881,6 +881,7 @@ impl super::Instance {
                 match unsafe { Self::create(desc, entry.clone(), instance_api_version, direct, None) } {
                     Ok(mut instance) if instance.has_devices() => {
                         instance.keep(drivers);
+                        super::direct_drivers::note_loaded_directly();
                         return Ok(instance);
                     }
                     Ok(_) => log::debug!("The directly loaded Vulkan drivers have no device"),

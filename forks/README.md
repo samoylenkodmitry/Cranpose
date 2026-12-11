@@ -714,12 +714,21 @@ hands them to the instance through `VK_LUNARG_direct_driver_loading` in
 exclusive mode, so lavapipe and SwiftShader stay unloaded. A driver selection
 in the environment (`VK_DRIVER_FILES`, `VK_ICD_FILENAMES`,
 `VK_ADD_DRIVER_FILES`, `VK_LOADER_DRIVERS_SELECT`,
-`VK_LOADER_DRIVERS_DISABLE`), a loader older than 1.3.238, a process with
-elevated privileges, a driver with a device that refuses loader interface
-version 7 and a host where no hardware driver finds a device leave the
-drivers to the loader. On an Intel host with lavapipe and NVIDIA's driver
+`VK_LOADER_DRIVERS_DISABLE`), a loader older than 1.3.238, a process that
+gained privileges at its start (a set-user or set-group ID, or file
+capabilities: `AT_SECURE`), a driver manifest in `/usr/local/etc/vulkan/icd.d`
+(the default `SYSCONFDIR` of the loader, which the loaders of distributions
+built with `/etc` do not read), a driver with a device that refuses loader
+interface version 7 and a host where no hardware driver finds a device leave
+the drivers to the loader. On an Intel host with lavapipe and NVIDIA's driver
 installed, the bench app's launch held 20.6 MiB less at rest and 21.3 MiB
 less at its peak.
+
+An X server without DRI3, such as Xvfb, takes frames only from a software
+driver. When no Vulkan adapter of such an instance presents to a window,
+Cranpose calls `vulkan::load_drivers_through_loader`, which makes the
+process's later instances load the installed drivers through the loader, and
+opens the window's surface again on a new instance.
 
 ### Pipeline stages share the shader module's naga IR
 
