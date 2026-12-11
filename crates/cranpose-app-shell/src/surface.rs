@@ -310,16 +310,15 @@ impl<R: Renderer> RootSurface<R> {
             self.wheel_hover
                 .merge_schedule(app.start_time, &mut needs_update, &mut next_deadline);
         }
-        let schedule = FrameSchedule {
+        let mut schedule = FrameSchedule {
             needs_update,
             needs_frame,
             next_deadline,
         };
-        if self.id == RootId::Primary {
-            self.dev_overlay.schedule(app, schedule)
-        } else {
-            schedule
+        if app.dev_options.fps_counter && self.id == RootId::Primary {
+            self.dev_overlay.schedule(app, &mut schedule);
         }
+        schedule
     }
 
     pub(crate) fn layout_tree_in_context(&mut self, app: &mut ShellApp) -> Option<&LayoutTree> {
@@ -968,6 +967,8 @@ where
     }
 
     pub(crate) fn rest_or_overlay_due(&self) -> bool {
-        self.rest.passed(&self.app) || self.surfaces[0].dev_overlay.idle_refresh_due(&self.app)
+        self.rest.passed(&self.app)
+            || (self.app.dev_options.fps_counter
+                && self.surfaces[0].dev_overlay.idle_refresh_due(&self.app))
     }
 }
