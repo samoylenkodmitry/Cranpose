@@ -178,19 +178,6 @@ blur-shader-present live                        -0.02       0.00
 blur-shader-present copied                     449357        233
 blur-shader-present realloc_bytes               42230      35991
 blur-shader-present peak_malloc                303.00       1.00
-||||||| 23860ff7c
-blurs-present    malloc                     151.17       0.00
-blurs-present    realloc                     46.70       0.00
-blurs-present    live                         0.42       0.00
-blurs-present    copied                     319374         73
-blurs-present    realloc_bytes               27542          9
-blurs-present    peak_malloc                198.00       1.00
-blur-shader-present malloc                     281.17       0.00
-blur-shader-present realloc                     56.38       0.00
-blur-shader-present live                         0.42       0.00
-blur-shader-present copied                     442631        233
-blur-shader-present realloc_bytes               41775      35991
-blur-shader-present peak_malloc                350.00       1.00
 backdrop-hit-present malloc                      91.05       0.05
 backdrop-hit-present realloc                     28.13       0.00
 backdrop-hit-present live                        -0.60       0.08
