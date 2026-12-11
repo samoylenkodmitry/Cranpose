@@ -77,6 +77,12 @@ When both `CRANPOSE_EMBED_ADDRESS` and `CRANPOSE_EMBED_TOKEN` are present,
 desktop `AppLauncher::run` and `try_run` use the embedded renderer. Without
 them, the binary opens its normal desktop window.
 
+To run the same hot-reload runner outside IntelliJ IDEA or RustRover (from a
+terminal or another editor), install
+[cranpose-build](https://github.com/samoylenkodmitry/cranpose-build#hot-reload)
+and run `cranpose-build dev`. Pass `--json` to emit the same `cranposeDev` event
+stream the IDE consumes.
+
 In an embedded preview build, `CRANPOSE_PREVIEW` selects an exact descriptor ID
 or an unambiguous function/display name. An absent value renders the normal
 application root. A missing or ambiguous selector is reported as a launch error.

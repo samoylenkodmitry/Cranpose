@@ -167,6 +167,11 @@ covers [ownership](docs/guide.md#ownership), [state](docs/guide.md#state),
    cargo run --release
    ```
 
+For desktop hot reload from any editor or terminal, run `cranpose-build dev`
+(see [cranpose-build](https://github.com/samoylenkodmitry/cranpose-build#hot-reload));
+it uses the same isolated runner as the IntelliJ IDEA / RustRover plugin without
+modifying project files.
+
 
 The template's GitHub workflows build every target below on each pull request,
 on GitHub's Linux, Windows and macOS machines, so a Windows or Linux computer is
