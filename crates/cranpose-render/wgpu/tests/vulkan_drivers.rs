@@ -57,7 +57,7 @@ mod linux {
             .collect();
         libraries.dedup();
         let auxv = fs::read("/proc/self/auxv").expect("the process's auxiliary vector");
-        let secure = auxv.chunks_exact(16).any(|entry| {
+        let secure = auxv.as_chunks::<16>().0.iter().any(|entry| {
             let (key, value) = entry.split_at(8);
             u64::from_ne_bytes(key.try_into().expect("8 bytes")) == AT_SECURE
                 && u64::from_ne_bytes(value.try_into().expect("8 bytes")) != 0
@@ -168,7 +168,9 @@ mod linux {
             eprintln!("skipping: lavapipe is not installed");
             return;
         }
-        if fs::read_dir("/usr/local/etc/vulkan/icd.d").is_ok_and(|mut entries| entries.next().is_some()) {
+        if fs::read_dir("/usr/local/etc/vulkan/icd.d")
+            .is_ok_and(|mut entries| entries.next().is_some())
+        {
             eprintln!("skipping: the manifests in /usr/local/etc leave the drivers to the loader");
             return;
         }
@@ -286,7 +288,8 @@ mod linux {
     #[test]
     fn a_manifest_in_the_default_sysconfdir_leaves_the_drivers_to_the_loader() {
         let sysconfdir = Path::new("/usr/local/etc");
-        let Some(manifest) = lavapipe_manifest().filter(|_| loads_directly() && sysconfdir.is_dir())
+        let Some(manifest) =
+            lavapipe_manifest().filter(|_| loads_directly() && sysconfdir.is_dir())
         else {
             eprintln!("skipping: the instances here leave the drivers to the loader");
             return;
@@ -337,10 +340,15 @@ mod linux {
         if library.is_absolute() {
             return library.to_owned();
         }
-        ["/usr/lib", "/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu"]
-            .iter()
-            .map(|dir| Path::new(dir).join(library))
-            .find(|path| path.exists())
-            .expect("the library the manifest names")
+        [
+            "/usr/lib",
+            "/usr/lib64",
+            "/usr/lib/x86_64-linux-gnu",
+            "/usr/lib/aarch64-linux-gnu",
+        ]
+        .iter()
+        .map(|dir| Path::new(dir).join(library))
+        .find(|path| path.exists())
+        .expect("the library the manifest names")
     }
 }
