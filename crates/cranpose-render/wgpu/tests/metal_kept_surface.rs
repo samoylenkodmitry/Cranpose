@@ -223,9 +223,13 @@ impl MetalSurfaceFixture {
             FORMAT,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         );
-        self.renderer
-            .render(&ref_tex, &ref_view, WIDTH, HEIGHT)
-            .expect("reference frame should render");
+        assert_eq!(
+            self.renderer
+                .render(&ref_tex, &ref_view, WIDTH, HEIGHT)
+                .expect("reference frame should render"),
+            cranpose_render_wgpu::PresentOutcome::Presented,
+            "reference frame should present",
+        );
         support::read_texture(&self.device, &self.queue, &ref_tex)
     }
 }
