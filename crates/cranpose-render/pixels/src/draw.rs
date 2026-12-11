@@ -101,18 +101,18 @@ impl<P> Target<'_, P> {
 }
 
 impl<P: Pixel> Target<'_, P> {
-    fn clear(&mut self) {
+    fn clear(&mut self, value: P) {
         if self.stride == self.width {
             let len = self.width as usize * self.height as usize;
             if let Some(pixels) = self.pixels.get_mut(..len) {
-                clear_frame(pixels);
+                P::fill(pixels, value);
             }
             return;
         }
         let left = self.left;
         let right = self.left + self.width as i32;
         for y in self.top..self.top + self.height as i32 {
-            clear_frame(self.row(y, left, right));
+            P::fill(self.row(y, left, right), value);
         }
     }
 }
@@ -229,39 +229,62 @@ pub(crate) fn clip_rect_to_window(
     })
 }
 
+pub(crate) const DEFAULT_CLEAR_RGBA: [u8; 4] = [18, 18, 24, 255];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ClearBackground {
+    #[default]
+    Default,
+    Transparent,
+}
+
+impl ClearBackground {
+    pub(crate) fn rgba(self) -> [u8; 4] {
+        match self {
+            Self::Default => DEFAULT_CLEAR_RGBA,
+            Self::Transparent => [0, 0, 0, 0],
+        }
+    }
+}
+
+pub(crate) fn unpremultiply_rgba(pixels: &mut [[u8; 4]]) {
+    for pixel in pixels {
+        let alpha = u32::from(pixel[3]);
+        if alpha > 0 && alpha < 255 {
+            for channel in &mut pixel[..3] {
+                *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+            }
+        }
+    }
+}
+
+pub(crate) fn unpremultiply_rgba_rect(
+    pixels: &mut [[u8; 4]],
+    width: u32,
+    height: u32,
+    stride: u32,
+) {
+    let w = width as usize;
+    let s = stride as usize;
+    for row in 0..height as usize {
+        let start = row * s;
+        unpremultiply_rgba(&mut pixels[start..start + w]);
+    }
+}
+
 /// Draws `scene` into `frame`, an RGBA8 buffer of `width` by `height` pixels, at one device pixel
 /// per logical pixel. Its texts draw the glyphs of the typefaces they were laid out in.
 pub fn draw_scene(frame: &mut [u8], width: u32, height: u32, scene: &Scene) {
     let text = TextRaster::new(TextFonts::default());
-    draw_scene_scaled(frame, width, height, scene, &text, 1.0);
-}
-
-pub(crate) fn draw_scene_scaled(
-    frame: &mut [u8],
-    width: u32,
-    height: u32,
-    scene: &Scene,
-    text: &TextRaster,
-    scale: f32,
-) {
-    if scene.root_layer().is_some() {
-        let raster_scene =
-            pipeline::build_raster_scene(scene.store(), scene.diagnostics(), scale, text);
-        draw_raster_scene(
-            frame,
-            width,
-            height,
-            &raster_scene,
-            scene.diagnostics(),
-            text,
-        );
-    } else {
-        clear_frame(frame.as_chunks_mut::<4>().0);
-    }
-}
-
-fn clear_frame<P: Pixel>(frame: &mut [P]) {
-    P::fill(frame, P::opaque([18, 18, 24, 255]));
+    draw_scene_scaled(
+        frame,
+        width,
+        height,
+        scene,
+        &text,
+        1.0,
+        ClearBackground::Default,
+    );
 }
 
 fn draw_raster_scene(
@@ -271,6 +294,7 @@ fn draw_raster_scene(
     scene: &RasterScene,
     diagnostics: &RenderDiagnostics,
     text: &TextRaster,
+    background: ClearBackground,
 ) {
     let mut target = Target {
         pixels: frame.as_chunks_mut::<4>().0,
@@ -282,7 +306,43 @@ fn draw_raster_scene(
     };
     let mut reach = Vec::new();
     scene.reach_into(target.window(), &mut reach);
-    draw_raster_window(&mut target, scene, &reach, diagnostics, text);
+    let cleared = draw_raster_window(
+        &mut target,
+        scene,
+        &reach,
+        diagnostics,
+        text,
+        background.rgba(),
+    );
+    if background == ClearBackground::Transparent && cleared {
+        unpremultiply_rgba(target.pixels);
+    }
+}
+
+pub(crate) fn draw_scene_scaled(
+    frame: &mut [u8],
+    width: u32,
+    height: u32,
+    scene: &Scene,
+    text: &TextRaster,
+    scale: f32,
+    background: ClearBackground,
+) {
+    if scene.root_layer().is_some() {
+        let raster_scene =
+            pipeline::build_raster_scene(scene.store(), scene.diagnostics(), scale, text);
+        draw_raster_scene(
+            frame,
+            width,
+            height,
+            &raster_scene,
+            scene.diagnostics(),
+            text,
+            background,
+        );
+    } else {
+        <[u8; 4]>::fill(frame.as_chunks_mut::<4>().0, background.rgba());
+    }
 }
 
 /// Draws the items of `scene` into `target`'s window. `reach` holds where
@@ -294,15 +354,17 @@ pub(crate) fn draw_raster_window<P: Pixel>(
     reach: &[Option<ClipBounds>],
     diagnostics: &RenderDiagnostics,
     text: &TextRaster,
-) {
+    clear: P,
+) -> bool {
     let window = target.window();
     // The topmost item that paints the whole window opaquely hides what
     // lies under it there: drawing starts with it.
     let first = scene.order.iter().zip(reach).rposition(|(&item, bounds)| {
         bounds.is_some_and(|bounds| bounds.holds(window)) && scene.covers_window(item, window)
     });
-    if first.is_none() {
-        target.clear();
+    let cleared = first.is_none();
+    if cleared {
+        target.clear(clear);
     }
     let first = first.unwrap_or(0);
     for (&item, bounds) in scene.order[first..].iter().zip(&reach[first..]) {
@@ -310,6 +372,7 @@ pub(crate) fn draw_raster_window<P: Pixel>(
             draw_item(target, scene, item, diagnostics, text);
         }
     }
+    cleared
 }
 
 /// Rasterizes into the glyph cache the glyphs of the text of `scene` that
