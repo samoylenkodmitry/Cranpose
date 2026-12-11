@@ -1,13 +1,13 @@
 use std::iter::Peekable;
 
-use cranpose_ui_graphics::{BlendMode, Rect};
+use cranpose_ui_graphics::{BlendMode, Rect, expand_rect};
 
 use super::{Batch, GlyphLane, Item, PassPrep, PassScratch, SegmentRun};
 use crate::{
     frame_graph::FrameCommandRecorder,
     instant_triangles::InstantDraw,
-    render::{GlyphDrawCmd, GpuRenderer, supported_blend_mode},
-    rrect_shadow::{ShadowInstance, append_shadow_instances},
+    render::{GlyphDrawCmd, GpuRenderer, scissor_rect_for_rect, supported_blend_mode},
+    rrect_shadow::{ShadowInstance, append_shadow_instances, rrect_shadow_bounds},
     scene::TextDraw,
 };
 
@@ -93,25 +93,52 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         Ok(())
     }
 
-    /// Draws a run of round rect shadows as one instanced batch, at `place`
-    /// in the pass's order, or next in it without one.
+    // Draws a run of round rect shadows as one instanced batch. The held
+    // draws they overlap draw first; the others stay held, as they do past
+    // shapes they do not overlap, so the shadow under each card of a list
+    // leaves its text and images to join those of the next cards. Shadows
+    // that miss the open chunk's records since its last cut draw ahead of
+    // them, which then paint with the next cards' shapes; else the chunk's
+    // paint so far draws first.
     pub(super) fn shadow_run(
         &mut self,
         renderer: &mut GpuRenderer,
-        (items, place): (&mut Peekable<impl Iterator<Item = Item<'s>>>, Option<u32>),
+        items: &mut Peekable<impl Iterator<Item = Item<'s>>>,
         run: &SegmentRun<'s, '_>,
         scratch: &mut PassScratch,
     ) {
         let start = scratch.shadow_instances.len();
+        let scale = run.segment.scale;
+        let mut clear = !self.held.full();
+        let asks_held = !self.held.is_empty();
+        let known_miss = self.unpainted.known_miss();
+        let mut ahead = known_miss.unwrap_or(true);
         while let Some(Item::RRectShadow(draw)) =
             items.next_if(|item| matches!(item, Item::RRectShadow(_)))
         {
-            append_shadow_instances(draw, run.segment.scale, &mut scratch.shadow_instances);
+            append_shadow_instances(draw, scale, &mut scratch.shadow_instances);
+            if !(clear && (asks_held || ahead && known_miss.is_none())) {
+                continue;
+            }
+            let reach = rrect_shadow_bounds(draw, scale).and_then(|bounds| {
+                scissor_rect_for_rect(expand_rect(bounds, 1.0 / scale), scale, run.viewport)
+            });
+            clear = clear && reach.is_none_or(|reach| !self.held.overlaps(reach));
+            ahead = ahead && reach.is_none_or(|reach| self.unpainted.misses(reach));
         }
         let end = scratch.shadow_instances.len();
         if start == end {
             return;
         }
+        let place = if !clear {
+            self.draw_held(renderer, run.binding, scratch)
+        } else if ahead {
+            self.open_place(renderer).filter(|_| self.depth.is_on())
+        } else {
+            self.cut_open_chunk(renderer, run.binding)
+                .filter(|_| self.depth.is_on())
+        };
+        self.unpainted.follow_shadow();
         let uniform_slot = self.placed_slot(renderer, run.binding, run.viewport, place);
         let scissor = run.segment.scissor;
         if let Some(waiting) = renderer.pipelines.shadows_stand_in(self.depth) {

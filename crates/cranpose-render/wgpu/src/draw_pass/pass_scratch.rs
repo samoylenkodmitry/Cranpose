@@ -1,5 +1,5 @@
 use super::{
-    HeldDraws, SegmentRun,
+    HeldDraws, SegmentRun, Unpainted,
     batch::{Batch, RetainedGlyphsBatch, RetainedShapesBatch},
     retained::{PendingRetained, span_held::SpanHeldDraws},
 };
@@ -36,6 +36,7 @@ pub(crate) struct PassScratch {
     pub(super) batches: Vec<Batch>,
     pub(super) pipelines: PipelineDemand,
     pub(super) held: HeldDraws,
+    pub(super) unpainted: Unpainted,
     pub(crate) meshes: crate::mesh_fallback::PassMeshes,
     pub(super) instant: InstantTriangles,
     pub(super) pending_retained: Vec<PendingRetained>,
