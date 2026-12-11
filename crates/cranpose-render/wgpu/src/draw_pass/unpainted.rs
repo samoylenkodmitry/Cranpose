@@ -84,6 +84,12 @@ impl Unpainted {
         self.after_shadow = true;
     }
 
+    // Whether a shadow drew since the paint: only then may the records
+    // that follow it leave the paint open across the clips of cards.
+    pub(super) fn follows_shadow(&self) -> bool {
+        self.after_shadow
+    }
+
     // The uniform slot of the shadows drawn ahead of the records under
     // `viewport`, if any are.
     pub(super) fn shadow_slot(&self, viewport: ViewportUniformParams) -> Option<usize> {

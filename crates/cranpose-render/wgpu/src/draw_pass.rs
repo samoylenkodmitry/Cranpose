@@ -616,7 +616,8 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
     }
 
     // Whether the rect clip whose scissor is `scissor` keeps every pixel the
-    // records of `draw` can colour. Asked only where the scissor would cut
+    // records of `draw` can colour. Asked only after a shadow drew since the
+    // paint, as under a list of shadowed cards, where the scissor would cut
     // the open chunk, and for a run whose rect stays within its clip but for
     // the snap and a pixel.
     fn clip_holds_run(
@@ -626,7 +627,8 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         scissor: TargetRect,
     ) -> bool {
         let scale = run.segment.scale;
-        self.chunk.is_some()
+        self.unpainted.follows_shadow()
+            && self.chunk.is_some()
             && Some(scissor) != self.chunk_clip
             && draw
                 .placement
