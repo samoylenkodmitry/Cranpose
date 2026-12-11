@@ -42,6 +42,8 @@ impl<'a, 's, 'r> RunReach<'a, 's, 'r> {
         }
     }
 
+    // Out of line: inlined, it grows the large passes that ask it.
+    #[inline(never)]
     pub(super) fn get(&mut self) -> Option<TargetRect> {
         let Self {
             draw,
