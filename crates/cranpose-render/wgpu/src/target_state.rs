@@ -686,9 +686,10 @@ impl TargetState {
         self.stale = true;
         if self.skipped >= RELEASE_SKIPS {
             self.shown = Vec::new();
-            self.changed = Vec::new();
-            self.path = Vec::new();
-            self.captures = Vec::new();
+            // The working lists keep their room for the frame that records again.
+            self.changed.clear();
+            self.path.clear();
+            self.captures.clear();
             self.shown_chunks.clear();
         }
     }
