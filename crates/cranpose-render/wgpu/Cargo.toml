@@ -218,6 +218,12 @@ name = "installed_fonts"
 path = "tests/installed_fonts.rs"
 required-features = ["installed-fonts", "cranpose-app-shell/installed-fonts"]
 
+# Its own process: each case starts a fresh one to see which Vulkan drivers
+# an instance loads.
+[[test]]
+name = "vulkan_drivers"
+path = "tests/vulkan_drivers.rs"
+
 [[test]]
 name = "wgpu_custom_backend"
 path = "tests/wgpu_custom_backend.rs"
