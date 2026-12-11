@@ -248,11 +248,16 @@ impl ScratchPacking {
             self.sizes.resize_with(atlases.len(), Default::default);
         }
         out.clear();
-        out.extend(atlases.iter().zip(&mut self.sizes).map(|(atlas, (kept, size))| {
-            let settled = size.settle(*kept, atlas.need(limit, self.shelf.0));
-            *kept = Some(settled);
-            settled
-        }));
+        out.extend(
+            atlases
+                .iter()
+                .zip(&mut self.sizes)
+                .map(|(atlas, (kept, size))| {
+                    let settled = size.settle(*kept, atlas.need(limit, self.shelf.0));
+                    *kept = Some(settled);
+                    settled
+                }),
+        );
     }
 }
 

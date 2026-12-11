@@ -88,6 +88,9 @@
 # b8020a3c8 with foreground and backdrop batch scratch kept across frames.
 # The backdrop-miss-present copied budget comes from one run of the same build
 # with its spread kept. Their spreads follow earlier frames finishing on the GPU.
+# The blurs-present and blur-shader-present malloc rows come from the A/B of
+# the blur scratch atlases kept at their sizes across frames against main
+# 5b3008bc5 on samarch-1 (spreads 0.00 as before).
 # The present rows and every peak_malloc row come from three runs on
 # samarch-1 at the head of #3038 on main 50383c2b7. steady_frames there waits
 # for an image's last frame before it draws into the image again, as a
@@ -162,13 +165,13 @@ layers           live                         0.00       0.00
 layers           copied                      48765        216
 layers           realloc_bytes                1223          0
 layers           peak_malloc                  2.00       0.00
-blurs-present    malloc                     151.17       0.00
+blurs-present    malloc                     150.77       0.00
 blurs-present    realloc                     46.70       0.00
 blurs-present    live                         0.42       0.00
 blurs-present    copied                     319374         73
 blurs-present    realloc_bytes               27542          9
 blurs-present    peak_malloc                198.00       1.00
-blur-shader-present malloc                     281.17       0.00
+blur-shader-present malloc                     280.77       0.00
 blur-shader-present realloc                     56.38       0.00
 blur-shader-present live                         0.42       0.00
 blur-shader-present copied                     442631        233
