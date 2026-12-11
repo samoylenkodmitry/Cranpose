@@ -382,7 +382,7 @@ impl TargetState {
         let read = self.read.replace(store.version());
         let held = self.setting;
         let still = || held == Some(setting) && !store.changed_since(read);
-        self.recording = self.records_frame(&still);
+        self.recording = self.records_frame(still);
         if !self.recording {
             if let Some(buf) = self.damage.take() {
                 pool.give(buf);
