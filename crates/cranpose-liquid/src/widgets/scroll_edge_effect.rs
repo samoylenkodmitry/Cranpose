@@ -4,7 +4,8 @@ use cranpose_ui::{
     widgets::{Box, BoxSpec},
 };
 use cranpose_ui_graphics::{
-    Brush, Color, GradientBlurDirection, GradientBlurLevels, GradientBlurProfile, Rect, TileMode,
+    Brush, Color, GradientBlurDirection, GradientBlurLevels, GradientBlurProfile, GraphicsLayer,
+    LayerShape, Rect, gradient_blur_dim_effect,
 };
 
 use crate::theme::liquid_colors;
@@ -92,35 +93,31 @@ pub fn LiquidScrollEdgeEffect(
 }
 
 fn soft(modifier: Modifier, edge: LiquidScrollEdge, dark: bool) -> Modifier {
-    let radius = if dark {
-        SOFT_RADIUS_DARK
-    } else {
-        SOFT_RADIUS_LIGHT
-    };
     let direction = match edge {
         LiquidScrollEdge::Top => GradientBlurDirection::TopToBottom,
         LiquidScrollEdge::Bottom => GradientBlurDirection::BottomToTop,
     };
-    let blurred = modifier.backdrop_gradient_blur(Dp(radius), Dp(0.0), direction, SOFT_PROFILE);
     if !dark {
-        return blurred;
+        return modifier.backdrop_gradient_blur(
+            Dp(SOFT_RADIUS_LIGHT),
+            Dp(0.0),
+            direction,
+            SOFT_PROFILE,
+        );
     }
-    // The dim runs from the edge inward; an infinite coordinate names the far
-    // side of the painted area.
-    let (from, to) = match edge {
-        LiquidScrollEdge::Top => (0.0, f32::INFINITY),
-        LiquidScrollEdge::Bottom => (f32::INFINITY, 0.0),
-    };
-    let dim = Brush::vertical_gradient_stops(
-        SOFT_DIM_DARK
-            .iter()
-            .map(|&(at, alpha)| (at, Color::BLACK.with_alpha(alpha)))
-            .collect(),
-        from,
-        to,
-        TileMode::Clamp,
-    );
-    blurred.draw_behind(move |scope| scope.draw_rect(dim.clone()))
+    let radius_px = SOFT_RADIUS_DARK * density().density();
+    modifier.graphics_layer(move || GraphicsLayer {
+        backdrop_effect: Some(gradient_blur_dim_effect(
+            radius_px,
+            0.0,
+            direction,
+            SOFT_PROFILE,
+            SOFT_DIM_DARK,
+        )),
+        shape: LayerShape::Rectangle,
+        clip: true,
+        ..Default::default()
+    })
 }
 
 fn hard(modifier: Modifier, edge: LiquidScrollEdge, dark: bool) -> Modifier {

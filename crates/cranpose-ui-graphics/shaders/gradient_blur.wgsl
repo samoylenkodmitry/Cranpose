@@ -1,3 +1,5 @@
+override HAS_DIM: bool = false;
+
 fn get_float(index: u32) -> f32 {
     return u[index / 4u][index % 4u];
 }
@@ -143,8 +145,25 @@ fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {
     return blur_fs(input) * composite_coverage(input.uv) * get_float(254u);
 }
 
+fn dim_step(axis: f32, p0: f32, a0: f32, p1: f32, a1: f32, cur: f32) -> f32 {
+    let t = clamp((axis - p0) / max(p1 - p0, 0.0001), 0.0, 1.0);
+    return select(cur, mix(a0, a1, t), axis >= p0);
+}
+
+// Uniform slots 8..20 hold six (position, alpha) stops for the black dim ramp.
+fn sample_dim(axis: f32) -> f32 {
+    let s0 = get_vec4(8u);
+    let s1 = get_vec4(12u);
+    let s2 = get_vec4(16u);
+    var d = s0.y;
+    d = dim_step(axis, s0.x, s0.y, s0.z, s0.w, d);
+    d = dim_step(axis, s0.z, s0.w, s1.x, s1.y, d);
+    d = dim_step(axis, s1.x, s1.y, s1.z, s1.w, d);
+    d = dim_step(axis, s1.z, s1.w, s2.x, s2.y, d);
+    return dim_step(axis, s2.x, s2.y, s2.z, s2.w, d);
+}
+
 fn blur_fs(input: VertexOutput) -> vec4<f32> {
-    let map = region_map();
     let texture_size = logical_extent();
     let effect_rect = vec4<f32>(
         get_float(248u), get_float(249u), get_float(250u), get_float(251u)
@@ -163,6 +182,16 @@ fn blur_fs(input: VertexOutput) -> vec4<f32> {
     } else if direction >= 2.5 {
         axis = 1.0 - local.y;
     }
+    var color = sample_blur(input.uv, texture_size, axis);
+    if (HAS_DIM) {
+        let d = sample_dim(axis);
+        color = vec4<f32>(color.rgb * (1.0 - d), color.a + d * (1.0 - color.a));
+    }
+    return color;
+}
+
+fn sample_blur(input_uv: vec2<f32>, texture_size: vec2<f32>, axis: f32) -> vec4<f32> {
+    let map = region_map();
 
     // Smoothstep avoids a derivative discontinuity where the frosted region
     // meets the sharp scene. The radius itself—not output alpha—varies.
@@ -174,7 +203,7 @@ fn blur_fs(input: VertexOutput) -> vec4<f32> {
         if target_blended {
             return vec4<f32>(0.0);
         }
-        return textureSampleLevel(input_texture, input_sampler, map_uv(map, input.uv), 0.0);
+        return textureSampleLevel(input_texture, input_sampler, map_uv(map, input_uv), 0.0);
     }
 
     // With the renderer's substrates the radius at this fragment is
@@ -192,20 +221,20 @@ fn blur_fs(input: VertexOutput) -> vec4<f32> {
         var fraction: f32;
         var low_from_target = false;
         if (quarter & (radius_px <= quarter_radius)) {
-            low_uv = map_uv(map, input.uv);
-            high_uv = substrate_uv(224u, input.uv);
+            low_uv = map_uv(map, input_uv);
+            high_uv = substrate_uv(224u, input_uv);
             fraction = radius_px / max(quarter_radius, 0.001);
             low_from_target = target_blended;
         } else if (radius_px <= half_radius) {
             let span = max(half_radius - quarter_radius, 0.001);
-            low_uv = select(map_uv(map, input.uv), substrate_uv(224u, input.uv), quarter);
-            high_uv = substrate_uv(228u, input.uv);
+            low_uv = select(map_uv(map, input_uv), substrate_uv(224u, input_uv), quarter);
+            high_uv = substrate_uv(228u, input_uv);
             fraction = (radius_px - quarter_radius) / span;
             low_from_target = target_blended & !quarter;
         } else {
             let span = max(wide_radius - half_radius, 0.001);
-            low_uv = substrate_uv(228u, input.uv);
-            high_uv = substrate_uv(232u, input.uv);
+            low_uv = substrate_uv(228u, input_uv);
+            high_uv = substrate_uv(232u, input_uv);
             fraction = clamp((radius_px - half_radius) / span, 0.0, 1.0);
         }
         let high = textureSampleLevel(input_texture, input_sampler, high_uv, 0.0);
@@ -221,14 +250,14 @@ fn blur_fs(input: VertexOutput) -> vec4<f32> {
     // weights approximate a Gaussian while 37 taps keep the full-screen-bar
     // pass mobile-friendly.
     let texel = vec2<f32>(radius_px) / max(texture_size, vec2<f32>(1.0));
-    var color = textureSampleLevel(input_texture, input_sampler, map_uv(map, input.uv), 0.0) * 1.5;
+    var color = textureSampleLevel(input_texture, input_sampler, map_uv(map, input_uv), 0.0) * 1.5;
     var total_weight = 1.5;
     for (var i: u32 = 0u; i < 36u; i = i + 1u) {
         let offset = POISSON_OFFSETS[i];
         let radius_squared = dot(offset, offset);
         let weight = 1.25 - 0.75 * radius_squared;
         let sample_uv = clamp(
-            input.uv + offset * texel,
+            input_uv + offset * texel,
             vec2<f32>(0.0),
             vec2<f32>(1.0)
         );

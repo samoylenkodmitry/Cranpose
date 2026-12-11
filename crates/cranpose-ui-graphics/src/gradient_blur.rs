@@ -95,21 +95,12 @@ pub fn is_gradient_blur_shader(shader: &RuntimeShader) -> bool {
     )
 }
 
-/// Build a spatially varying blur effect.
-///
-/// Radii are physical pixels. The radius interpolates smoothly in
-/// `direction` over the part of the effect bounds `profile` names; callers
-/// normally reach this through `Modifier::backdrop_gradient_blur`, which
-/// converts from dp automatically.
-/// The shader declares a blurred substrate for each of the profile's
-/// levels, the wide radius halved, and realises every radius between as a
-/// blend of the level below and the level above it.
-pub fn gradient_blur_effect(
+fn build_gradient_blur_shader(
     start_radius_px: f32,
     end_radius_px: f32,
     direction: GradientBlurDirection,
     profile: GradientBlurProfile,
-) -> RenderEffect {
+) -> RuntimeShader {
     let start_radius_px = start_radius_px.max(0.0);
     let end_radius_px = end_radius_px.max(0.0);
     let mut shader = RuntimeShader::new(GRADIENT_BLUR_WGSL);
@@ -132,6 +123,49 @@ pub fn gradient_blur_effect(
             shader.set_substrates(&[level(1.0), level(0.5), level(0.25)]);
         }
         GradientBlurLevels::SharpAndHalf => shader.set_substrates(&[level(1.0), level(0.5)]),
+    }
+    shader
+}
+
+/// Build a spatially varying blur effect.
+///
+/// Radii are physical pixels. The radius interpolates smoothly in
+/// `direction` over the part of the effect bounds `profile` names; callers
+/// normally reach this through `Modifier::backdrop_gradient_blur`, which
+/// converts from dp automatically.
+/// The shader declares a blurred substrate for each of the profile's
+/// levels, the wide radius halved, and realises every radius between as a
+/// blend of the level below and the level above it.
+pub fn gradient_blur_effect(
+    start_radius_px: f32,
+    end_radius_px: f32,
+    direction: GradientBlurDirection,
+    profile: GradientBlurProfile,
+) -> RenderEffect {
+    RenderEffect::runtime_shader(build_gradient_blur_shader(
+        start_radius_px,
+        end_radius_px,
+        direction,
+        profile,
+    ))
+}
+
+/// Builds a spatially varying blur with a six-stop black dim ramp overlaid
+/// along the same direction in one pass.
+///
+/// Each entry in `dim_stops` is `(position, alpha)` with positions from `0.0`
+/// at the start edge to `1.0` at the end edge.
+pub fn gradient_blur_dim_effect(
+    start_radius_px: f32,
+    end_radius_px: f32,
+    direction: GradientBlurDirection,
+    profile: GradientBlurProfile,
+    dim_stops: [(f32, f32); 6],
+) -> RenderEffect {
+    let mut shader = build_gradient_blur_shader(start_radius_px, end_radius_px, direction, profile);
+    shader.set_override("HAS_DIM", 1.0);
+    for (index, (position, alpha)) in dim_stops.into_iter().enumerate() {
+        shader.set_float2(8 + index * 2, position, alpha);
     }
     RenderEffect::runtime_shader(shader)
 }
