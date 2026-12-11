@@ -159,23 +159,19 @@ fn overlapping_resting_glass_backdrops_promote_without_cascading_misses() {
         saw_unbaked_hit,
         "overlapping glass should run the backdrop shader before warmup admission completes"
     );
-    // Baking through an 8-bit UNORM atlas adds one quantization step before
-    // SrcOver blending along antialiased rounded corners.
-    support::assert_bytes_within(
+    support::assert_same_bytes(
         "steady baked overlapping glass vs cold",
         WIDTH,
         &steady.pixels,
         &cold.pixels,
-        1,
     );
     let mut fresh = support::LockedRenderer::beside_locked().expect("reference renderer");
     let (reference, _) = draw(&mut fresh, &scene(CachePolicy::None));
-    support::assert_bytes_within(
+    support::assert_same_bytes(
         "steady baked overlapping glass vs uncached",
         WIDTH,
         &steady.pixels,
         &reference.pixels,
-        1,
     );
 }
 

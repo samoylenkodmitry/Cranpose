@@ -53,7 +53,7 @@ fn pipeline(device: &wgpu::Device, source: &str, segments: u32, kind: i32) -> wg
     let source = source
         .lines()
         .map(|line| {
-            if line.trim().starts_with("let segments =") {
+            if line.trim().starts_with("let segments=") {
                 replacements += 1;
                 format!("let segments = {segments}u;\n")
             } else {
@@ -411,7 +411,7 @@ fn arc_band_bounds_preserve_the_original_coverage() {
             if line.starts_with("const BAND_MARGIN:") {
                 replaced += 1;
                 "const BAND_MARGIN: f32 = 2.0;\n".to_owned()
-            } else if line.trim().starts_with("let width = select(half_width,") {
+            } else if line.trim().starts_with("let width=select(half_width,") {
                 replaced += 1;
                 "let width = half_width;\n".to_owned()
             } else {
