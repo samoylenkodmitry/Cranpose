@@ -545,6 +545,11 @@ impl WgpuRenderer {
             renderer: gpu_renderer,
             submit,
         } = self.backend.sync_mut()?;
+        // A frame the GPU's lag defers builds nothing: its retry builds it
+        // once, current.
+        if apple_pool::drain_after(|| gpu_renderer.uploads_behind(submit)) {
+            return Ok(PresentOutcome::Cancelled(CancelReason::UploadsBehind));
+        }
         let epochs = (self.renderer_epoch, self.surface_epoch);
         let output = FrameOutput::display(texture, view, image);
         let draw = |packet, returns: &mut RenderReturns| {

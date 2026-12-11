@@ -110,6 +110,12 @@ pub(crate) struct DrawParts<'a> {
 
 #[expect(clippy::multiple_inherent_impl, reason = "frame uploads in their file")]
 impl GpuRenderer {
+    // Whether the GPU still reads the upload buffers of so many frames that
+    // the next frame is deferred: a caller asks before it builds the frame.
+    pub(crate) fn uploads_behind(&self, submit: &mut FrameSubmit) -> bool {
+        submit.executor.upload_allocators.behind_gpu(&self.device)
+    }
+
     #[inline]
     pub(super) fn preflight(
         &mut self,
@@ -132,8 +138,7 @@ impl GpuRenderer {
             self.frame_txn.note_deferred_for_slot();
             return Err(CancelReason::SubmitQueueFull);
         }
-        let uploads = &mut submit.executor.upload_allocators;
-        if uploads.behind_gpu(&self.device) {
+        if self.uploads_behind(submit) {
             // A screenshot is taken outside the frame loop: it waits for the
             // GPU. Every other frame is deferred, and its caller learns so.
             if !matches!(output.mode, OutputMode::Screenshot) {
@@ -141,6 +146,7 @@ impl GpuRenderer {
             }
             drop(self.device.poll(wgpu::PollType::wait_indefinitely()));
         }
+        let uploads = &submit.executor.upload_allocators;
         self.frame_stats.upload_buffers.set(uploads.buffer_count());
         self.device_errors.begin_frame().map_err(|failure| {
             #[cfg(not(target_arch = "wasm32"))]
