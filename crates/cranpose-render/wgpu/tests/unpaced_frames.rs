@@ -209,7 +209,9 @@ fn a_screenshot_while_the_gpu_runs_behind_waits_and_draws() {
     // A first screenshot builds what screenshots need, so the one taken
     // behind starts at once.
     renderer.scene_mut().describe(&red_page());
-    renderer.capture_frame(SIZE, SIZE).expect("the first screenshot");
+    renderer
+        .capture_frame(SIZE, SIZE)
+        .expect("the first screenshot");
     if run_behind(&mut renderer).is_none() {
         eprintln!("skipping: the GPU kept up with the unpaced frames");
         return;
