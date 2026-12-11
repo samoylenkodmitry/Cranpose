@@ -9,7 +9,7 @@ use super::{
     damage_plan::FrameDamagePlan, should_log_wgpu_render_stage, text_resources::TextResources,
 };
 use crate::{
-    frame::{FrameExecutor, Repaint, StandInMark},
+    frame::{FrameExecutor, ImageContent, Repaint, StandInMark},
     frame_graph::{FrameCommandRecorder, TextureRegionCopy, WgpuFrameGraphExecutor},
     frame_packet::{CancelReason, FramePacket, PresentOutcome, RenderReturns, SceneMotion},
     glyph_run_arena::GlyphRunArena,
@@ -17,7 +17,6 @@ use crate::{
     offscreen::OffscreenTarget,
     retained_pass::FrameScope,
     scenes::SceneView,
-    window_damage::ImageContent,
 };
 
 // What a frame draws into its page: root and overlay scenes, whole or partial.
