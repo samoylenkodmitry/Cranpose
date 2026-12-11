@@ -158,7 +158,7 @@ impl BlurBatchScratch {
     }
 
     pub(super) fn pack_scratch(&mut self, limit: u32, packing: &mut ScratchPacking) {
-        let shelf = packing.shelf_width(&self.scratch_sizes, limit);
+        let shelf = super::square_width(&self.scratch_sizes, limit);
         pack_sizes_into(&self.scratch_sizes, limit, shelf, &mut self.scratch_pack);
         packing.settle(
             self.scratch_pack.packer.atlases(),
