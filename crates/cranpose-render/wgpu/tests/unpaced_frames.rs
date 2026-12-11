@@ -228,7 +228,7 @@ fn a_screenshot_while_the_gpu_runs_behind_waits_and_draws() {
 }
 
 // The swapchain images a launch draws round, as the launch bench hands them.
-const IMAGES: usize = 3;
+const IMAGES: u32 = 3;
 // Frames of a still scene: past the longest run of frames a target skips
 // working out the damage of (256).
 const STILL_FRAMES: usize = 280;
@@ -260,17 +260,17 @@ fn a_still_scene_rests_after_the_gpu_ran_behind() {
             )
         })
         .collect();
-    let mut held = [false; IMAGES];
-    let mut slot = 0;
+    let mut held = [false; IMAGES as usize];
+    let mut slot = 0u32;
     let mut draw = |renderer: &mut support::LockedRenderer| {
         let index = slot % IMAGES;
         slot += 1;
-        let (texture, view) = &images[index];
-        let image = (index as u32, IMAGES as u32, held[index]);
+        let (texture, view) = &images[index as usize];
+        let image = (index, IMAGES, held[index as usize]);
         let (outcome, stats) = renderer
             .draw_image(texture, view, image)
             .expect("frame renders or defers");
-        held[index] |= outcome == PresentOutcome::Presented;
+        held[index as usize] |= outcome == PresentOutcome::Presented;
         (outcome, (stats.pass_count, stats.repainted_pixels))
     };
     let behind = PresentOutcome::Cancelled(CancelReason::UploadsBehind);
@@ -297,7 +297,7 @@ fn a_still_scene_rests_after_the_gpu_ran_behind() {
     let late: Vec<_> = drawn
         .iter()
         .enumerate()
-        .skip(IMAGES)
+        .skip(IMAGES as usize)
         .filter(|(_, drew)| **drew != (0, 0))
         .collect();
     assert!(
