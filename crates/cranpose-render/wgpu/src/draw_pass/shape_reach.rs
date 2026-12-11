@@ -58,6 +58,7 @@ impl<'a, 's, 'r> RunReach<'a, 's, 'r> {
 // The target pixels the records of `draw` can colour before their clip cuts
 // them, drawn as `run` places them; `bounds` is the run's snapped logical
 // rect before its clip.
+#[inline(never)]
 pub(super) fn unclipped_reach(
     draw: &RunDraw,
     bounds: Rect,
@@ -80,6 +81,9 @@ pub(super) fn unclipped_reach(
 // 0.71 pixel), so a run that holds one, like a turned segment's run, takes
 // a pixel more on each side. A run whose edges do not stay finite reaches
 // the whole target.
+// Inlined into each of its two callers, which stay out of line: a call
+// between them costs every reach.
+#[inline(always)]
 fn shape_reach(
     draw: &RunDraw,
     bounds: Rect,
