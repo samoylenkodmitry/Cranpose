@@ -104,6 +104,7 @@ fn a_deferred_frame_allocates_nothing() {
     for index in WARM_UP..WARM_UP + COUNTED {
         draw(&mut renderer, &target, index, &mut counted);
     }
+    drop(renderer);
     eprintln!(
         "{COUNTED} drawn frames: {} allocator calls; {} deferred attempts: {} calls",
         counted.drawn_calls, counted.deferred, counted.deferred_calls
