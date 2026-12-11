@@ -233,12 +233,10 @@ mod host_environment;
 pub mod ios;
 mod native_window;
 mod thread_state;
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
+pub mod window_host;
 mod window_local;
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 mod window_node;
 #[cfg(any(
     all(feature = "desktop-shell", feature = "renderer-wgpu"),

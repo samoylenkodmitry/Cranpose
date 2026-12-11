@@ -1,28 +1,12 @@
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 use std::cell::Cell;
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 use std::hash::Hash;
 use std::{fmt, rc::Rc};
 
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 use cranpose_core::collections::map::HashMap;
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 use cranpose_ui::Size;
 use cranpose_ui::{Modifier, PointerEventKind, PointerInputScope};
 
@@ -32,19 +16,11 @@ mod window_state;
 pub use window_level::WindowLevel;
 pub use window_state::{WindowState, rememberWindowState, rememberWindowStateAt};
 
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct WindowId(cranpose_core::NodeId);
 
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 impl WindowId {
     #[cfg(test)]
     pub(crate) fn from_static(id: &'static str) -> Self {
@@ -63,11 +39,7 @@ impl WindowId {
     }
 }
 
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 pub(crate) type NativeWindowKey = WindowId;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -116,11 +88,7 @@ pub(crate) struct NativeWindowOptions {
     pub focus: WindowFocus,
 }
 
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 #[derive(Clone)]
 pub(crate) struct NativeWindowParts {
     pub(crate) options: NativeWindowOptions,
@@ -444,20 +412,12 @@ impl WindowConfig {
         self.state
     }
 
-    #[cfg(all(
-        feature = "native-windows",
-        feature = "renderer-wgpu",
-        not(target_arch = "wasm32")
-    ))]
+    #[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
     pub(crate) fn title(&self) -> &str {
         &self.options.title
     }
 
-    #[cfg(all(
-        feature = "native-windows",
-        feature = "renderer-wgpu",
-        not(target_arch = "wasm32")
-    ))]
+    #[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
     pub(crate) fn into_parts(self) -> NativeWindowParts {
         NativeWindowParts {
             options: self.options,
@@ -527,20 +487,12 @@ impl WindowModifierExt for Modifier {
     fn window(self, config: WindowConfig) -> Modifier {
         let modifier = crate::window_local::with_window_state_local(self, config.state());
 
-        #[cfg(all(
-            feature = "native-windows",
-            feature = "renderer-wgpu",
-            not(target_arch = "wasm32")
-        ))]
+        #[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
         {
             crate::window_node::window(modifier, config)
         }
 
-        #[cfg(not(all(
-            feature = "native-windows",
-            feature = "renderer-wgpu",
-            not(target_arch = "wasm32")
-        )))]
+        #[cfg(not(all(feature = "native-windows", not(target_arch = "wasm32"))))]
         {
             let _ = config;
             modifier
@@ -605,20 +557,12 @@ impl WindowModifierExt for Modifier {
     }
 }
 
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 pub(crate) struct NativeWindowRoot {
     size: Cell<Size>,
 }
 
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 impl NativeWindowRoot {
     pub(crate) fn new(size: Size) -> Self {
         Self {
@@ -631,11 +575,7 @@ impl NativeWindowRoot {
     }
 }
 
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 impl cranpose_ui::WindowRootDescriptor for NativeWindowRoot {
     fn layout_size(&self) -> Size {
         self.size.get()
@@ -646,18 +586,10 @@ impl cranpose_ui::WindowRootDescriptor for NativeWindowRoot {
     }
 }
 
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 pub(crate) type NativeWindowRootHandle = Rc<NativeWindowRoot>;
 
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 pub(crate) type NativeWindowOwner = Rc<()>;
 
 type NativeWindowDragHandler = Rc<dyn Fn() -> bool>;
@@ -669,11 +601,7 @@ pub(crate) struct NativeWindowDispatchContext {
     resize_handler: Option<NativeWindowResizeHandler>,
 }
 
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 #[derive(Clone)]
 pub(crate) struct NativeWindowRequest {
     pub(crate) key: NativeWindowKey,
@@ -685,11 +613,7 @@ pub(crate) struct NativeWindowRequest {
     owner: NativeWindowOwner,
 }
 
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 struct NativeWindowRegistration {
     key: NativeWindowKey,
     options: NativeWindowOptions,
@@ -699,22 +623,14 @@ struct NativeWindowRegistration {
     owner: NativeWindowOwner,
 }
 
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 #[derive(Default)]
 pub(crate) struct NativeWindowRegistry {
     windows: std::cell::RefCell<HashMap<NativeWindowKey, NativeWindowRequest>>,
     next_revision: Cell<u64>,
 }
 
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 impl NativeWindowRegistry {
     fn requests(&self) -> Vec<NativeWindowRequest> {
         self.windows.borrow().values().cloned().collect()
@@ -782,11 +698,7 @@ fn request_native_window_resize(direction: WindowResizeDirection) -> bool {
         })
 }
 
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 pub(crate) fn with_native_window_registry<R>(
     registry: &Rc<NativeWindowRegistry>,
     f: impl FnOnce() -> R,
@@ -794,39 +706,22 @@ pub(crate) fn with_native_window_registry<R>(
     crate::thread_state::with(|state| state.native_window_registry.with_scope(registry, f))
 }
 
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 fn current_native_window_registry() -> Option<Rc<NativeWindowRegistry>> {
     crate::thread_state::with(|state| state.native_window_registry.current())
 }
 
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 pub(crate) fn native_window_requests(registry: &NativeWindowRegistry) -> Vec<NativeWindowRequest> {
     registry.requests()
 }
 
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 pub(crate) fn has_native_window_requests(registry: &NativeWindowRegistry) -> bool {
     registry.has_requests()
 }
 
-#[cfg(all(
-    test,
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(test, feature = "native-windows", not(target_arch = "wasm32")))]
 pub(crate) fn clear_native_window_requests(registry: &NativeWindowRegistry) {
     registry.clear();
 }
@@ -835,11 +730,7 @@ fn current_native_window_dispatch_context() -> Option<NativeWindowDispatchContex
     crate::thread_state::with(|state| state.native_window_dispatch.borrow().last().cloned())
 }
 
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 fn with_native_window_dispatch_context<R>(
     context: NativeWindowDispatchContext,
     f: impl FnOnce() -> R,
@@ -861,11 +752,7 @@ fn with_native_window_dispatch_context<R>(
     f()
 }
 
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 pub(crate) fn with_native_window_drag_handler<R>(
     handler: NativeWindowDragHandler,
     resize_handler: NativeWindowResizeHandler,
@@ -877,11 +764,7 @@ pub(crate) fn with_native_window_drag_handler<R>(
     with_native_window_dispatch_context(context, f)
 }
 
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 pub(crate) fn register_native_window(
     key: NativeWindowKey,
     options: NativeWindowOptions,
@@ -906,11 +789,7 @@ pub(crate) fn register_native_window(
     });
 }
 
-#[cfg(all(
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 pub(crate) fn unregister_native_window(key: NativeWindowKey, owner: NativeWindowOwner) {
     let Some(registry) = current_native_window_registry() else {
         log::error!(
@@ -925,11 +804,6 @@ pub(crate) fn unregister_native_window(key: NativeWindowKey, owner: NativeWindow
 #[path = "tests/native_window_tests.rs"]
 mod tests;
 
-#[cfg(all(
-    test,
-    feature = "native-windows",
-    feature = "renderer-wgpu",
-    not(target_arch = "wasm32")
-))]
+#[cfg(all(test, feature = "native-windows", not(target_arch = "wasm32")))]
 #[path = "tests/native_window_desktop_tests.rs"]
 mod desktop_tests;
