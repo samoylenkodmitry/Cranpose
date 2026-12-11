@@ -288,7 +288,10 @@ fn a_still_scene_rests_after_the_gpu_ran_behind() {
     let mut drawn = Vec::with_capacity(STILL_FRAMES);
     for _ in 0..STILL_FRAMES {
         let (outcome, drew) = draw(&mut renderer);
-        assert_ne!(outcome, behind, "a still frame after the GPU caught up was deferred");
+        assert_ne!(
+            outcome, behind,
+            "a still frame after the GPU caught up was deferred"
+        );
         drawn.push(drew);
         device
             .poll(wgpu::PollType::wait_indefinitely())
