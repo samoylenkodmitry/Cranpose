@@ -118,6 +118,7 @@ mod retained_full_repaint_isolation;
 mod rotate_scale_pixels;
 mod rotated_grid_relayout;
 mod rotating_record_upload;
+mod rounded_cards_paint_together;
 mod rounded_clip_in_place;
 mod run_store_upload;
 mod runtime_shader_modules;

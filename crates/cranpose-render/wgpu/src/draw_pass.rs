@@ -581,11 +581,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             .clip_scissor
             .arena(&draw.placement, run.segment.scale, &run.viewport);
         let Some(slot) = run.slot else {
-            return ArenaClip {
-                paint: clip,
-                tested: crate::render::SegmentClip::of(&draw.placement, clip.is_some()),
-                chunk: run.binding.scissor,
-            };
+            return ArenaClip::unslotted(&draw.placement, clip, run.binding.scissor);
         };
         let paint = clip.filter(|_| draw.placement.clip_rounded());
         let reach = reach.get().and_then(|reach| match clip {
