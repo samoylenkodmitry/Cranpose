@@ -134,31 +134,24 @@ pub(crate) fn has_parsed_cache() -> bool {
     HAS_PARSED.load(Ordering::Acquire)
 }
 
+// Drops every parsed module, each after its cache's lock and before the
+// next: an idle compiler clears them in the middle of frames, so it
+// allocates nothing. Holding the list's lock across the caches keeps the
+// order of `register_parsed_cache`, which takes no cache's lock.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn clear_parsed_cache() {
     HAS_PARSED.store(false, Ordering::SeqCst);
-    let live: Vec<Arc<ParsedCache>> = {
-        let mut caches = PARSED_CACHES.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut upgraded = Vec::with_capacity(caches.len());
-        caches.retain(|entry| match entry.upgrade() {
-            Some(cache) => {
-                upgraded.push(cache);
-                true
-            }
-            None => false,
-        });
-        upgraded
-    };
-    let mut dropped = Vec::new();
-    for cache in live {
+    let mut caches = PARSED_CACHES.lock().unwrap_or_else(PoisonError::into_inner);
+    caches.retain(|entry| {
+        let Some(cache) = entry.upgrade() else {
+            return false;
+        };
         let mut state = cache.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if matches!(*state, ParsedState::Ready(_))
-            && let ParsedState::Ready(module) = std::mem::replace(&mut *state, ParsedState::Empty)
-        {
-            dropped.push(module);
-        }
-    }
-    drop(dropped);
+        let ready = matches!(*state, ParsedState::Ready(_)).then(|| std::mem::take(&mut *state));
+        drop(state);
+        drop(ready);
+        true
+    });
 }
 
 #[cfg(not(target_arch = "wasm32"))]
