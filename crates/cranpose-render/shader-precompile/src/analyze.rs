@@ -80,8 +80,7 @@ pub(crate) fn analyze_runtime_shader(
     source: &str,
     constants: &[(&str, f64)],
 ) -> Result<AnalyzedShader, String> {
-    let module = naga::front::wgsl::parse_str(source)
-        .map_err(|err| format!("WGSL parse error in `{name}`: {err}"))?;
+    let module = parse_module(name, source)?;
     let entry = |stage: ShaderStage, ep_name: &str| {
         module
             .entry_points
@@ -98,10 +97,43 @@ pub(crate) fn analyze_runtime_shader(
             "`{name}` is missing required fragment entry point `effect_fs`"
         ));
     };
+    finalize_analyzed(name, source, module, Some(fragment_index), constants)
+}
+
+pub(crate) fn analyze_module(
+    name: &str,
+    source: &str,
+    constants: &[(&str, f64)],
+) -> Result<AnalyzedShader, String> {
+    let module = parse_module(name, source)?;
+    if module.entry_points.is_empty() {
+        return Err(format!("`{name}` declares no shader entry points"));
+    }
+    let fragment_index = module
+        .entry_points
+        .iter()
+        .position(|ep| ep.stage == ShaderStage::Fragment && ep.name == "effect_fs");
+    finalize_analyzed(name, source, module, fragment_index, constants)
+}
+
+fn parse_module(name: &str, source: &str) -> Result<naga::Module, String> {
+    naga::front::wgsl::parse_str(source)
+        .map_err(|err| format!("WGSL parse error in `{name}`: {err}"))
+}
+
+fn finalize_analyzed(
+    name: &str,
+    source: &str,
+    module: naga::Module,
+    fragment_index: Option<usize>,
+    constants: &[(&str, f64)],
+) -> Result<AnalyzedShader, String> {
     let info = validate_module(name, &module)?;
-    let position_independent =
-        cranpose_shader_passes::fragment_position_independent(&module, &info, fragment_index);
-    let sizes_input = cranpose_shader_passes::queries_input_size(&module);
+    let position_independent = fragment_index.is_some_and(|index| {
+        cranpose_shader_passes::fragment_position_independent(&module, &info, index)
+    });
+    let sizes_input =
+        fragment_index.is_some() && cranpose_shader_passes::queries_input_size(&module);
     let source_hash = cranpose_ui_graphics::runtime_shader_source_hash(source);
     let (sorted_constants, overrides_hash) = canonicalize_overrides(constants);
     let (module, info) = specialize_and_fold(name, module, info, &sorted_constants)?;

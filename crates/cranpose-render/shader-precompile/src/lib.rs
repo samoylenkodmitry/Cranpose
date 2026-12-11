@@ -14,6 +14,7 @@ mod framework;
 mod inventory;
 mod metal;
 mod metal_archive;
+mod modules;
 mod spirv;
 mod wgsl;
 
@@ -29,6 +30,7 @@ pub use inventory::{InventoryShader, WGSL_INVENTORY_MAGIC, parse_wgsl_inventory}
 use metal::AppleSdk;
 pub use metal_archive::MetalPipelineDescriptor;
 use metal_archive::{BinaryArchiveOutput, MetalArchiveSpec};
+pub use modules::{CompiledEntryPoint, CompiledModule, CompiledStageKind, ShaderModuleBundle};
 
 /// Default iOS Apple Silicon GPU architectures for offline `metal-tt` native
 /// binary archive precompilation (iPhone 13 through iPhone 17 generations).
