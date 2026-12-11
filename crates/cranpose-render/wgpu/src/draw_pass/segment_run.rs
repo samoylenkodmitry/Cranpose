@@ -36,10 +36,23 @@ impl ArenaClip {
         scissor: Option<TargetRect>,
         chunk: Option<TargetRect>,
     ) -> Self {
+        Self::unslotted_held(placement, (scissor, |_| false), chunk)
+    }
+
+    // `unslotted`, but a scissor that `holds` the run's reach, as the clip
+    // of a card holds the card's fill, cuts no pixel and takes none. Only a
+    // scissor that would paint asks it.
+    pub(super) fn unslotted_held(
+        placement: &crate::scene::Placement,
+        (scissor, holds): (Option<TargetRect>, impl FnOnce(TargetRect) -> bool),
+        chunk: Option<TargetRect>,
+    ) -> Self {
         let paint = scissor.filter(|_| !placement.clip_rounded() || placement.rounding_cut());
+        let held = paint.is_some_and(holds);
+        let paint = paint.filter(|_| !held);
         Self {
             paint,
-            tested: crate::render::SegmentClip::of(placement, paint.is_some()),
+            tested: crate::render::SegmentClip::of(placement, paint.is_some() || held),
             chunk,
         }
     }

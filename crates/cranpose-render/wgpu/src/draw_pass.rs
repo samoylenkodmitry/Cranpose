@@ -1,5 +1,7 @@
 use std::iter::Peekable;
 
+use cranpose_ui_graphics::expand_rect;
+
 use crate::{
     effect_renderer::{
         BlitDest, CompositeBatchItem, ProjectiveCompositeItem, QuadPlacement,
@@ -14,7 +16,7 @@ use crate::{
         supported_blend_mode,
     },
     run_store::RunDrawCall,
-    scene::RunDraw,
+    scene::{RunDraw, clip_holds},
     scissor::{intersect_scissors, intersect_target_rects, scissor_in_target, target_rect_within},
     shape_pipelines::PipelineDemand,
 };
@@ -34,6 +36,7 @@ mod op_items;
 pub(crate) use op_items::segment_draws_anything;
 use op_items::{OpItems, Texts, merge_items, segment_viewport_rect};
 mod op_bounds;
+use op_bounds::run_snapped_bounds;
 pub(crate) use op_bounds::{op_draw_bounds, op_is_visible_in_rect};
 mod pass_target;
 pub(crate) use pass_target::PassTarget;
@@ -57,7 +60,7 @@ mod window_cut;
 pub(crate) use interiors_first::lays_interiors_first;
 pub(crate) use pass_scratch::{EncodeScratch, PassScratch, PassWindowScratch};
 use segment_run::{ArenaClip, SegmentBinding, SegmentRun};
-use shape_reach::RunReach;
+use shape_reach::{RunReach, unclipped_reach};
 pub(crate) use target_space::mask_in_target;
 use target_space::{dest_in_target, translate_inverse};
 use unpainted::Unpainted;
@@ -595,7 +598,8 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             .clip_scissor
             .arena(&draw.placement, run.segment.scale, &run.viewport);
         let Some(slot) = run.slot else {
-            return ArenaClip::unslotted(&draw.placement, clip, run.binding.scissor);
+            let holds = |scissor| self.clip_holds_run(draw, run, scissor);
+            return ArenaClip::unslotted_held(&draw.placement, (clip, holds), run.binding.scissor);
         };
         let paint = clip.filter(|_| draw.placement.clip_rounded());
         let reach = reach.get().and_then(|reach| match clip {
@@ -609,6 +613,29 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                 .is_some_and(|reach| !target_rect_within(reach, slot))
                 .then_some(slot),
         }
+    }
+
+    // Whether the rect clip whose scissor is `scissor` keeps every pixel the
+    // records of `draw` can colour. Asked only after a shadow drew since the
+    // paint, as under a list of shadowed cards, for a scissor other than the
+    // chunk's, and for a run whose rect stays within its clip but for the
+    // snap and a pixel. A run that opens a chunk asks too: a scissor it took
+    // would cut that chunk at the next card.
+    fn clip_holds_run(
+        &self,
+        draw: &RunDraw,
+        run: &SegmentRun<'s, '_>,
+        scissor: TargetRect,
+    ) -> bool {
+        let scale = run.segment.scale;
+        self.unpainted.follows_shadow()
+            && Some(scissor) != self.chunk_clip
+            && draw
+                .placement
+                .clip
+                .is_some_and(|clip| clip_holds(expand_rect(clip, 2.0 / scale), draw.bounds))
+            && unclipped_reach(draw, run_snapped_bounds(draw, scale), run)
+                .is_some_and(|reach| target_rect_within(reach, scissor))
     }
 
     fn run_items(
@@ -738,8 +765,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             }
             from += taken;
         }
-        // The open chunk holds the records a close in the loop left. Only a
-        // shadow asks what they reach.
+        // The open chunk holds the records a close in the loop left.
         if from > window.start {
             self.unpainted.mark(reach);
         }

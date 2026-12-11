@@ -1,7 +1,9 @@
-// A list of cards, each with an elevation shadow and a label, draws its
-// labels in one glyph draw: the shadow under each card misses the labels
-// of the cards before it, so they stay held past it. The list draws the
-// pixels of the same shadows laid down first under unshadowed cards.
+// A list of cards, each with an elevation shadow and a label, draws in as
+// many draws as the same shadows laid down first under unshadowed cards:
+// the shadow under each card misses the labels and fills of the cards
+// before it, so the labels stay held past it and it draws ahead of the
+// fills, in one draw with the shadows before it. The list draws the pixels
+// of that reference.
 
 use cranpose_ui::text::{SpanStyle, TextUnit};
 use support::page::*;
@@ -65,16 +67,26 @@ fn ShadowsUnderCards() {
 }
 
 #[test]
-fn labels_of_shadowed_cards_draw_in_one_glyph_draw() {
+fn shadowed_cards_draw_as_their_shadows_laid_first() {
     let Some((list, stats)) = support::warm_app_frame(ShadowedCards, SIZE[0], SIZE[1]) else {
         return;
     };
-    let Some((reference, _)) = support::warm_app_frame(ShadowsUnderCards, SIZE[0], SIZE[1]) else {
+    let Some((reference, reference_stats)) =
+        support::warm_app_frame(ShadowsUnderCards, SIZE[0], SIZE[1])
+    else {
         return;
     };
     assert_eq!(
         stats.text_passes, 1,
         "every card's label joins one glyph draw past the shadows"
+    );
+    assert_eq!(
+        stats.shape_passes, reference_stats.shape_passes,
+        "every card's fill joins the fills of the cards before it past its shadow"
+    );
+    assert_eq!(
+        stats.draw_calls, reference_stats.draw_calls,
+        "every card's shadow joins the shadows of the cards before it"
     );
     let differing = support::differing_pixels(SIZE[0], &list.pixels, &reference.pixels);
     assert!(

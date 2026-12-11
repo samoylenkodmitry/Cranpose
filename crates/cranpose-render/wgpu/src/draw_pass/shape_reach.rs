@@ -42,6 +42,8 @@ impl<'a, 's, 'r> RunReach<'a, 's, 'r> {
         }
     }
 
+    // Out of line: inlined, it grows the large passes that ask it.
+    #[inline(never)]
     pub(super) fn get(&mut self) -> Option<TargetRect> {
         let Self {
             draw,
@@ -49,8 +51,20 @@ impl<'a, 's, 'r> RunReach<'a, 's, 'r> {
             bounds,
             reach,
         } = self;
-        *reach.get_or_insert_with(|| shape_reach(draw, *bounds, run))
+        *reach.get_or_insert_with(|| shape_reach::<true>(draw, *bounds, run))
     }
+}
+
+// The target pixels the records of `draw` can colour before their clip cuts
+// them, drawn as `run` places them; `bounds` is the run's snapped logical
+// rect before its clip.
+#[inline(never)]
+pub(super) fn unclipped_reach(
+    draw: &RunDraw,
+    bounds: Rect,
+    run: &SegmentRun<'_, '_>,
+) -> Option<TargetRect> {
+    shape_reach::<false>(draw, bounds, run)
 }
 
 // The target pixels the records of `draw` can colour, drawn as `run` places
@@ -66,8 +80,14 @@ impl<'a, 's, 'r> RunReach<'a, 's, 'r> {
 // an arc's slanted edges reach further along an axis (a butt end's corner
 // 0.71 pixel), so a run that holds one, like a turned segment's run, takes
 // a pixel more on each side. A run whose edges do not stay finite reaches
-// the whole target.
-fn shape_reach(draw: &RunDraw, bounds: Rect, run: &SegmentRun<'_, '_>) -> Option<TargetRect> {
+// the whole target. `CLIPPED` says whether the run's clip cuts the reach:
+// each of the two copies has one caller, which inlines it.
+#[inline]
+fn shape_reach<const CLIPPED: bool>(
+    draw: &RunDraw,
+    bounds: Rect,
+    run: &SegmentRun<'_, '_>,
+) -> Option<TargetRect> {
     let scale = run.segment.scale;
     let viewport = run.viewport;
     if !viewport.transform.is_identity() || !draw.holds_only_rects() {
@@ -123,7 +143,7 @@ fn shape_reach(draw: &RunDraw, bounds: Rect, run: &SegmentRun<'_, '_>) -> Option
     if !edges.iter().all(|edge| edge.is_finite()) {
         return Some((0, 0, viewport.width, viewport.height));
     }
-    if let Some(clip) = placement.clip {
+    if CLIPPED && let Some(clip) = draw.placement.clip {
         let cut =
             [clip.x, clip.y, clip.x + clip.width, clip.y + clip.height].map(|edge| edge * scale);
         let slack = [0, 1].map(|axis| {
