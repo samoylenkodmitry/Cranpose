@@ -101,9 +101,9 @@ pub(super) struct GlyphRunQuads<'a> {
     pub(super) bounds: GlyphRunBounds,
 }
 
-/// The pixels a run's glyphs cover with coverage, from its raster origin:
-/// the box every consumer of the run's place tests, as the rows and columns
-/// of a glyph's mask that hold none draw nothing.
+// The pixels a run's glyphs cover with coverage, from its raster origin:
+// the box every consumer of the run's place tests, as the rows and columns
+// of a glyph's mask that hold none draw nothing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct GlyphRunBounds {
     pub(super) min: [i32; 2],
