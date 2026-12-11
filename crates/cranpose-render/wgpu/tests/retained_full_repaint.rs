@@ -144,8 +144,6 @@ enum RepaintMode {
 struct Target {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
-    width: u32,
-    height: u32,
 }
 
 impl Target {
@@ -160,12 +158,7 @@ impl Target {
                 | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::TEXTURE_BINDING,
         );
-        Self {
-            texture,
-            view,
-            width,
-            height,
-        }
+        Self { texture, view }
     }
 }
 

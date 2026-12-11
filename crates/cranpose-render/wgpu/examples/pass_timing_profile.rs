@@ -175,9 +175,7 @@ fn main() {
     }))
     .expect("device");
 
-    let mut renderer = cranpose_render_wgpu::WgpuRenderer::new(&[
-        cranpose_render_common::text_fonts::DEFAULT_FONT_BYTES,
-    ]);
+    let mut renderer = WgpuRenderer::new(&[cranpose_render_common::text_fonts::DEFAULT_FONT_BYTES]);
     renderer.init_gpu_compiling_inline_for_tests(cranpose_render_wgpu::GpuTarget::on_adapter(
         &adapter,
         std::sync::Arc::new(device),
@@ -197,7 +195,7 @@ fn main() {
     shell.set_buffer_size(FRAME_WIDTH, FRAME_HEIGHT);
     shell.update();
 
-    let scroll = |shell: &mut AppShell<cranpose_render_wgpu::WgpuRenderer>| {
+    let scroll = |shell: &mut AppShell<WgpuRenderer>| {
         let state = list_state
             .borrow()
             .as_ref()
