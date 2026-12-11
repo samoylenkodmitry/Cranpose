@@ -35,10 +35,62 @@ pub(crate) fn include_wgsl(input: TokenStream, caller: Option<&Path>) -> syn::Re
             .map_err(|message| error(format!("{}: {message}", name.value())))?;
         tracked.push(file.to_string_lossy().into_owned());
     }
+    let record = encode_inventory_record(&text)?;
+    let record_len = record.len();
+    let record_lit = syn::LitByteStr::new(&record, Span::call_site());
     Ok(quote!({
         #(const _: &[u8] = include_bytes!(#tracked);)*
+        #[allow(unexpected_cfgs)]
+        const _: () = {
+            #[cfg(cranpose_shader_inventory)]
+            #[cfg_attr(
+                any(
+                    target_os = "macos",
+                    target_os = "ios",
+                    target_os = "watchos",
+                    target_os = "tvos"
+                ),
+                unsafe(link_section = "__DATA,cranpose_wgsl")
+            )]
+            #[cfg_attr(target_arch = "wasm32", unsafe(link_section = "cranpose_wgsl"))]
+            #[cfg_attr(
+                not(any(
+                    target_os = "macos",
+                    target_os = "ios",
+                    target_os = "watchos",
+                    target_os = "tvos",
+                    target_arch = "wasm32"
+                )),
+                unsafe(link_section = ".cranpose_wgsl")
+            )]
+            #[used]
+            static _CRANPOSE_WGSL_RECORD: [u8; #record_len] = *#record_lit;
+        };
         #text
     }))
+}
+
+fn encode_inventory_record(text: &str) -> syn::Result<Vec<u8>> {
+    const MAGIC: &[u8; 8] = b"CPWGSL01";
+    const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+    let bytes = text.as_bytes();
+    let len = u32::try_from(bytes.len()).map_err(|_| {
+        syn::Error::new(
+            Span::call_site(),
+            "included WGSL exceeds 4 GiB inventory record limit",
+        )
+    })?;
+    let hash = bytes.iter().fold(FNV_OFFSET_BASIS, |acc, &byte| {
+        (acc ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
+    });
+    let mut record = Vec::with_capacity(MAGIC.len() + 8 + 4 + bytes.len());
+    record.extend_from_slice(MAGIC);
+    record.extend_from_slice(&hash.to_le_bytes());
+    record.extend_from_slice(&len.to_le_bytes());
+    record.extend_from_slice(bytes);
+    Ok(record)
 }
 
 // Appends `source` without its comments or the whitespace round each line,
