@@ -44,6 +44,7 @@ impl<I: Iterator> Iterator for ColdItems<I> {
     }
 }
 
+#[expect(clippy::multiple_inherent_impl, reason = "retained replay in its file")]
 impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
     #[inline]
     pub(super) fn can_use_retained_spans(
