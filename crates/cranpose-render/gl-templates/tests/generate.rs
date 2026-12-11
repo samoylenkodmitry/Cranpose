@@ -1,7 +1,12 @@
 //! Templates through the generator's entry point, expanded by the GL
 //! backend for a pipeline's constants.
 
-use cranpose_gl_templates::{MacroKind, Template, module_templates};
+use std::{
+    io::Write,
+    process::{Command, Stdio},
+};
+
+use cranpose_gl_templates::{MacroKind, Template, compact, module_templates};
 use cranpose_ui_graphics::framework_shaders as wgsl;
 
 fn leak(text: String) -> &'static str {
@@ -9,7 +14,7 @@ fn leak(text: String) -> &'static str {
 }
 
 /// `template` as the build script writes it for the GL backend.
-fn hal_template(template: &Template) -> wgpu_hal::GlslTemplate {
+fn hal_template_with_source(template: &Template, source: String) -> wgpu_hal::GlslTemplate {
     let macros: Vec<wgpu_hal::GlslMacro> = template
         .generated
         .macros
@@ -28,7 +33,7 @@ fn hal_template(template: &Template) -> wgpu_hal::GlslTemplate {
     wgpu_hal::GlslTemplate {
         entry_point: leak(template.entry_point.clone()),
         stage: template.stage,
-        glsl: Box::leak(vec![leak(template.generated.glsl.clone())].into_boxed_slice()),
+        glsl: Box::leak(vec![leak(source)].into_boxed_slice()),
         macros: Box::leak(macros.into_boxed_slice()),
         blocks: &[],
         textures: &[],
@@ -38,12 +43,20 @@ fn hal_template(template: &Template) -> wgpu_hal::GlslTemplate {
 }
 
 /// The template's GLSL for a pipeline whose `constants` are given by name.
-fn expand(template: &Template, constants: &[(&str, f64)]) -> Result<String, String> {
+fn expand_source(
+    template: &Template,
+    source: String,
+    constants: &[(&str, f64)],
+) -> Result<String, String> {
     let constants: naga::back::PipelineConstants = constants
         .iter()
         .map(|(name, value)| (name.to_string(), *value))
         .collect();
-    hal_template(template).expand(&constants)
+    hal_template_with_source(template, source).expand(&constants)
+}
+
+fn expand(template: &Template, constants: &[(&str, f64)]) -> Result<String, String> {
+    expand_source(template, template.generated.glsl.clone(), constants)
 }
 
 /// The names of the functions `glsl` defines.
@@ -288,8 +301,80 @@ fn the_written_source_puts_each_template_together_from_its_pieces_without_indent
             .filter(|name| !name.is_empty())
             .map(|name| pieces[name].as_str())
             .collect();
-        let compact = cranpose_gl_templates::compact(&template.generated.glsl);
-        assert_eq!(glsl, compact, "{}", template.entry_point);
+        let compacted = compact(&template.generated.glsl);
+        assert_eq!(glsl, compacted, "{}", template.entry_point);
+    }
+}
+
+fn glslang_stage(stage: naga::ShaderStage) -> &'static str {
+    match stage {
+        naga::ShaderStage::Vertex => "vert",
+        naga::ShaderStage::Fragment => "frag",
+        naga::ShaderStage::Compute => "comp",
+        other => panic!("unsupported WebGL template stage {other:?}"),
+    }
+}
+
+fn compile_with_glslang(name: &str, stage: naga::ShaderStage, glsl: &str) {
+    let mut child = Command::new("glslangValidator")
+        .args(["--stdin", "-S", glslang_stage(stage)])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|error| panic!("failed to run glslangValidator for {name}: {error}"));
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(glsl.as_bytes())
+        .unwrap_or_else(|error| panic!("failed to feed glslangValidator for {name}: {error}"));
+    let output = child
+        .wait_with_output()
+        .unwrap_or_else(|error| panic!("failed to wait for glslangValidator for {name}: {error}"));
+    assert!(
+        output.status.success(),
+        "{name} compacted GLSL failed glslangValidator:\n{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+fn has_glslang() -> bool {
+    Command::new("glslangValidator")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[test]
+fn every_compacted_template_expands_and_compiles_as_gles300() {
+    let validate = if cfg!(target_os = "linux") {
+        assert!(
+            has_glslang(),
+            "glslangValidator must be installed on Linux to validate compacted GLSL"
+        );
+        true
+    } else {
+        has_glslang()
+    };
+    for &(module, source) in wgsl::MODULES.iter().chain(wgsl::RUNTIME_MODULES.iter()) {
+        let templates =
+            module_templates(source).unwrap_or_else(|error| panic!("{module}: {error}"));
+        for template in &templates {
+            let compacted = compact(&template.generated.glsl);
+            let cases = assignments(template);
+            for (case_index, constants) in cases.iter().take(3).enumerate() {
+                let name = format!("{module} {} case={case_index}", template.entry_point);
+                let glsl = expand_source(template, compacted.clone(), constants)
+                    .unwrap_or_else(|error| panic!("{name} failed expand: {error}"));
+                if validate {
+                    compile_with_glslang(&name, template.stage, &glsl);
+                }
+            }
+        }
     }
 }
 
