@@ -598,7 +598,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             .clip_scissor
             .arena(&draw.placement, run.segment.scale, &run.viewport);
         let Some(slot) = run.slot else {
-            let holds = clip.is_some_and(|scissor| self.clip_holds_run(draw, run, scissor));
+            let holds = |scissor| self.clip_holds_run(draw, run, scissor);
             return ArenaClip::unslotted(&draw.placement, (clip, holds), run.binding.scissor);
         };
         let paint = clip.filter(|_| draw.placement.clip_rounded());

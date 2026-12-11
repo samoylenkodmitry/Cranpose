@@ -30,18 +30,20 @@ impl ArenaClip {
     // run in no slot: the scissor paints the run. A rounding that no clip
     // above cuts takes none: the shape stage tests its whole rect, keeping
     // no pixel the scissor would cut, and the runs of many rounded layers
-    // paint together. Nor does a clip that `holds` the run's reach, as the
-    // clip of a card holds the card's fill: it cuts no pixel.
+    // paint together. Nor does a scissor that `holds` the run's reach, as
+    // the clip of a card holds the card's fill: it cuts no pixel. Only a
+    // scissor that would paint asks it.
     pub(super) fn unslotted(
         placement: &crate::scene::Placement,
-        (scissor, holds): (Option<TargetRect>, bool),
+        (scissor, holds): (Option<TargetRect>, impl FnOnce(TargetRect) -> bool),
         chunk: Option<TargetRect>,
     ) -> Self {
-        let paint =
-            scissor.filter(|_| !holds && (!placement.clip_rounded() || placement.rounding_cut()));
+        let paint = scissor.filter(|_| !placement.clip_rounded() || placement.rounding_cut());
+        let held = paint.is_some_and(holds);
+        let paint = paint.filter(|_| !held);
         Self {
             paint,
-            tested: crate::render::SegmentClip::of(placement, paint.is_some() || holds),
+            tested: crate::render::SegmentClip::of(placement, paint.is_some() || held),
             chunk,
         }
     }
