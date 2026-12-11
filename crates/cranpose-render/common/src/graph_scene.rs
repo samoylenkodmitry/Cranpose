@@ -87,8 +87,6 @@ pub struct SurfaceTarget {
     pub outer_clips: Vec<HitClip>,
 }
 
-const WINDOW_BOUNDS_STEPS: u16 = 2;
-
 impl SurfaceTarget {
     /// Where `local`, a rect of a target's own space into which
     /// `content_to_local` maps the surface's content, shows in the window:
@@ -100,24 +98,8 @@ impl SurfaceTarget {
         local: Rect,
     ) -> Option<Rect> {
         let local_to_content = content_to_local.inverse()?;
-        let steps = f32::from(WINDOW_BOUNDS_STEPS);
-        let grid = (0..=WINDOW_BOUNDS_STEPS)
-            .flat_map(|row| (0..=WINDOW_BOUNDS_STEPS).map(move |column| (row, column)));
-        grid.filter_map(|(row, column)| {
-            let point = Point::new(
-                local.x + local.width * f32::from(column) / steps,
-                local.y + local.height * f32::from(row) / steps,
-            );
-            let content = local_to_content.map_point(point);
-            self.pick.window_point(self.index, content)
-        })
-        .map(|point| Rect {
-            x: point.x,
-            y: point.y,
-            width: 0.0,
-            height: 0.0,
-        })
-        .reduce(|bounds, point| bounds.union(point))
+        self.pick
+            .window_bounds(self.index, &local_to_content, local)
     }
 }
 
@@ -944,16 +926,7 @@ impl RenderScene for Scene {
         let Some(root) = self.store.root_layer() else {
             return;
         };
-        let mut surfaces = HashMap::default();
-        self.surface_windows(&mut |node_id, content| {
-            surfaces.insert(node_id, content);
-        });
-        crate::node_window_bounds::for_each_node_window_bounds(
-            root,
-            ProjectiveTransform::identity(),
-            &surfaces,
-            visit,
-        );
+        crate::node_window_bounds::visit_scene_node_window_bounds(root, visit);
     }
 
     fn layer_moves(&self) -> u64 {
