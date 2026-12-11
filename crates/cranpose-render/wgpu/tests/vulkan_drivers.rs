@@ -131,12 +131,16 @@ mod linux {
             .find(|path| path.exists())
     }
 
-    // A directory of the test's own in `parent`, removed with it.
+    // A directory of the test's own in `parent`, removed with it; by
+    // default under the workspace's target/test-output, off tmpfs.
     struct Scratch(PathBuf);
 
     impl Scratch {
         fn new(name: &str) -> Self {
-            Self::in_dir(&std::env::temp_dir(), name)
+            Self::in_dir(
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/test-output"),
+                name,
+            )
         }
 
         fn in_dir(parent: &Path, name: &str) -> Self {
