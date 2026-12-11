@@ -11,6 +11,7 @@
 mod analyze;
 mod external;
 mod framework;
+mod inventory;
 mod metal;
 mod metal_archive;
 mod spirv;
@@ -24,6 +25,7 @@ use std::{
 use analyze::analyze_runtime_shader;
 use cranpose_ui_graphics::FxHashSet;
 pub use external::{ExternalShaderInput, ExternalShaderOutput};
+pub use inventory::{InventoryShader, WGSL_INVENTORY_MAGIC, parse_wgsl_inventory};
 use metal::AppleSdk;
 pub use metal_archive::MetalPipelineDescriptor;
 use metal_archive::{BinaryArchiveOutput, MetalArchiveSpec};
