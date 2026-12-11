@@ -245,23 +245,21 @@ impl TextResources {
             });
         }
         collected_run.clear();
-        if collect_solid_text_atlas_run(
+        let Some(ink) = collect_solid_text_atlas_run(
             text_draw.raster_request(raster_rect, text_scale),
             &mut self.glyph_mask_cache,
             collected_run,
-        )
-        .is_none()
-        {
+        ) else {
             log_text_atlas_fallback(text_draw);
             return None;
-        }
+        };
         let Some(glyphs) =
             RunGlyphs::of(collected_run.iter().copied(), &mut self.run_glyph_scratch)
         else {
             log_text_atlas_fallback(text_draw);
             return None;
         };
-        let bounds = GlyphRunBounds::of(glyphs.iter());
+        let bounds = GlyphRunBounds::from(ink);
         frame_stats.record_text_glyph_run_collected();
         self.glyph_runs_collected += 1;
         // A run this frame drew stays: the cache grows rather than evict it.

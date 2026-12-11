@@ -2,7 +2,7 @@
 
 use ab_glyph_rasterizer::Rasterizer;
 use cranpose_render_common::{
-    glyph_mask::{GlyphMask, GlyphRaster, rasterize_glyph},
+    glyph_mask::{GlyphInk, GlyphMask, GlyphRaster, rasterize_glyph},
     text_fonts::default_typeface,
 };
 
@@ -41,6 +41,7 @@ fn decode_fixture(bytes: &[u8]) -> GlyphMask {
         height,
         left,
         top,
+        ink: GlyphInk::of(alpha, width),
     }
 }
 

@@ -1,8 +1,8 @@
 use bytemuck::Zeroable;
 use cranpose_core::{NodeId, collections::bounded_lru::BoundedLruCache};
 use cranpose_render_common::{
-    glyph_mask::{GlyphMask, GlyphMaskKey, GlyphRaster},
-    text_atlas::AtlasGlyph,
+    glyph_mask::{GlyphInk, GlyphMask, GlyphMaskKey, GlyphRaster},
+    text_atlas::{AtlasGlyph, RunInk},
     text_fonts::{TextFonts, default_typeface},
 };
 use cranpose_ui::text::{TextLayoutOptions, TextStyle};
@@ -22,6 +22,18 @@ use crate::{
     scene::DrawnText,
     scenes::{SceneBank, SceneView, test_layers::WrittenLayer},
 };
+
+// The bounds of a test run: its one glyph's mask holds coverage in every
+// pixel.
+fn run_bounds(run: &TestRun) -> GlyphRunBounds {
+    let [glyph] = run.0;
+    let at =
+        |origin: i32, side: usize| origin + i32::try_from(side).expect("a test glyph is small");
+    GlyphRunBounds {
+        min: [glyph.x, glyph.y],
+        max: [at(glyph.x, glyph.width), at(glyph.y, glyph.height)],
+    }
+}
 
 fn test_renderer() -> (std::sync::MutexGuard<'static, ()>, GpuRenderer) {
     let (lock, device, queue) = crate::frame_graph::upload_test_device();
@@ -114,7 +126,7 @@ fn run_quads<'a>(
         glyphs,
         entries: &run.1,
         texel: renderer.text.glyph_atlas.texel(),
-        bounds: GlyphRunBounds::of(run.0),
+        bounds: run_bounds(run),
     }
 }
 
@@ -211,6 +223,12 @@ fn whiten_atlas(renderer: &mut GpuRenderer) {
         height: 2,
         left: 0,
         top: 0,
+        ink: GlyphInk {
+            left: 0,
+            top: 0,
+            right: 2,
+            bottom: 2,
+        },
     };
     let entry = renderer
         .text
@@ -450,7 +468,7 @@ fn a_glyph_run_no_frame_draws_leaves_the_cpu_cache() {
     let run = |renderer: &GpuRenderer| CachedTextGlyphRun {
         glyphs: RunGlyphs::of(std::iter::empty(), &mut RunGlyphScratch::default())
             .expect("an empty run has a compact form"),
-        bounds: GlyphRunBounds::of(std::iter::empty()),
+        bounds: GlyphRunBounds::from(RunInk::EMPTY),
         atlas_entries: None,
         atlas_generation: 0,
         last_frame: Cell::new(renderer.text.glyph_run_frame),
