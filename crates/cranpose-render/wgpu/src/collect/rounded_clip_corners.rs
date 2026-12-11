@@ -1,7 +1,7 @@
 use cranpose_render_common::{
     graph::DrawRunNode,
     primitive_emit::resolve_clip,
-    scene_store::{ItemRef, LayerRef},
+    scene_store::{ItemRef, LayerRef, Reach},
 };
 use cranpose_ui_graphics::{
     DrawPrimitive, GraphicsLayer, LayerShape, Point, RecordLane, Rect, RenderEffect,
@@ -296,10 +296,11 @@ fn child_takes_corners(child: LayerRef<'_>, offset: Point, corners: &RoundedClip
 }
 
 // Whether everything `inline`, a node drawn in the layer at `offset`, puts
-// down stays clear of the corners: its rect does, and it draws within it.
+// down stays clear of the corners: its rect does and it draws within it, or
+// its reach does.
 fn inline_stays_clear(inline: LayerRef<'_>, offset: Point, corners: &RoundedClipCorners) -> bool {
     let origin = inline.origin();
-    stays_clear(
+    (stays_clear(
         expand_rect(
             inline.node_rect(),
             cranpose_render_common::graph::CONTAINED_DRAW_SLACK,
@@ -307,7 +308,8 @@ fn inline_stays_clear(inline: LayerRef<'_>, offset: Point, corners: &RoundedClip
         .translate(origin.x, origin.y),
         offset,
         corners,
-    ) && inline.draws_within_bounds()
+    ) && inline.draws_within_bounds())
+        || reach_stays_clear(inline, offset, corners)
 }
 
 fn empty_child_support(child: LayerRef<'_>) -> Option<Option<Rect>> {
@@ -327,9 +329,13 @@ fn empty_child_support(child: LayerRef<'_>) -> Option<Option<Rect>> {
 }
 
 fn child_stays_clear(child: LayerRef<'_>, offset: Point, corners: &RoundedClipCorners) -> bool {
-    if child.graphics_layer().shadow_elevation > 0.0 {
-        return false;
-    }
+    child.graphics_layer().shadow_elevation <= 0.0
+        && (bounds_stay_clear(child, offset, corners) || reach_stays_clear(child, offset, corners))
+}
+
+// Whether the bounds of `child`, grown by what it may draw past them, stay
+// clear of the corners.
+fn bounds_stay_clear(child: LayerRef<'_>, offset: Point, corners: &RoundedClipCorners) -> bool {
     let slack = cranpose_render_common::graph::CONTAINED_DRAW_SLACK;
     if let Some(support) = empty_child_support(child) {
         return support.is_none_or(|rect| {
@@ -342,6 +348,9 @@ fn child_stays_clear(child: LayerRef<'_>, offset: Point, corners: &RoundedClipCo
             )
         });
     }
+    // A child cut to its bounds draws nothing past them but its effects.
+    let cut = child.visual_clip_rect().is_some() && child.backdrop().is_none();
+    let slack = if cut { 0.0 } else { slack };
     let padding = slack + child.effect().map_or(0.0, RenderEffect::output_padding);
     stays_clear(
         child
@@ -392,6 +401,12 @@ fn primitive_stays_clear(
     raster_scale: RasterScale,
     clear: impl Fn(Rect) -> bool,
 ) -> bool {
+    reach_clear(primitive_reach(primitive, raster_scale), clear)
+}
+
+// Where `primitive` draws, a blurred shadow grown by its blur's reach at
+// `raster_scale`: bounds that are missing or not finite may be anywhere.
+fn primitive_reach(primitive: &DrawPrimitive, raster_scale: RasterScale) -> Reach {
     let mut primitive = primitive;
     while let DrawPrimitive::Blend {
         primitive: inner, ..
@@ -407,18 +422,47 @@ fn primitive_stays_clear(
             primitive_coverage_rect(shape).map(|rect| expand_rect(rect, reach))
         }
         DrawPrimitive::Shadow(ShadowPrimitive::Inner { clip_rect, .. }) => Some(*clip_rect),
-        DrawPrimitive::Content => return true,
+        DrawPrimitive::Content => return Reach::Empty,
         _ => primitive_coverage_rect(primitive),
     };
-    match bounds {
-        Some(rect) => {
+    bounds
+        .filter(|rect| {
             [rect.x, rect.y, rect.width, rect.height]
                 .into_iter()
                 .all(f32::is_finite)
-                && clear(rect)
-        }
-        None => false,
+        })
+        .map_or(Reach::Unknown, Reach::Finite)
+}
+
+// Whether `reach` stays where `clear` accepts: nothing drawn does, and an
+// unknown reach does not.
+fn reach_clear(reach: Reach, clear: impl Fn(Rect) -> bool) -> bool {
+    match reach {
+        Reach::Empty => true,
+        Reach::Finite(rect) => clear(rect),
+        Reach::Unknown => false,
     }
+}
+
+// Whether what `child`, a record drawn in the layer at `offset`, reached at
+// the last reach refresh stays clear of the corners: an unknown reach or an
+// elevation shadow says nothing.
+// Out of line: most children stay clear by their bounds and never get here.
+#[inline(never)]
+fn reach_stays_clear(child: LayerRef<'_>, offset: Point, corners: &RoundedClipCorners) -> bool {
+    // A change since the last refresh leaves the reach unknown, and the
+    // extent with it.
+    if matches!(child.reach(), Reach::Unknown) {
+        return false;
+    }
+    let extent = child.extent();
+    extent.caster.is_none()
+        && reach_clear(extent.reach, |rect| {
+            corners.admits(expand_rect(
+                rect.translate(offset.x, offset.y),
+                corners.raster_scale.reach_margin(),
+            ))
+        })
 }
 
 fn stays_clear(rect: Rect, offset: Point, corners: &RoundedClipCorners) -> bool {

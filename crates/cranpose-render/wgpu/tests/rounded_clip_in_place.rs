@@ -96,6 +96,35 @@ fn both_graphs_with_scale(
     width: u32,
     height: u32,
 ) -> Option<([Vec<u8>; 2], [u32; 2])> {
+    both_rendered(scene, |renderer, graph| {
+        support::capture_settled(renderer, |renderer| {
+            support::capture_graph_with_scale(renderer, graph, width, height, root_scale)
+        })
+        .pixels
+    })
+}
+
+// Renders like `both_graphs` through the window's frame, which works out
+// where each record reaches before the walk.
+fn both_presented(scene: impl Fn(bool) -> LayerNode) -> Option<([Vec<u8>; 2], [u32; 2])> {
+    both_rendered(scene, |renderer, graph| {
+        support::settle(|| {
+            let pixels = support::present_and_read(renderer, WIDTH, HEIGHT, graph);
+            (
+                renderer.last_frame_stats().expect("frame statistics"),
+                pixels,
+            )
+        })
+    })
+}
+
+// Renders the graph `scene` builds with `render`, drawn in place, then
+// with its rounded layer offscreen, and returns the two frames and their
+// isolated counts.
+fn both_rendered(
+    scene: impl Fn(bool) -> LayerNode,
+    render: impl Fn(&mut support::LockedRenderer, &LayerNode) -> Vec<u8>,
+) -> Option<([Vec<u8>; 2], [u32; 2])> {
     let mut renderer = match support::headless_renderer() {
         Ok(renderer) => renderer,
         Err(err) => {
@@ -106,20 +135,11 @@ fn both_graphs_with_scale(
     let mut frames = [Vec::new(), Vec::new()];
     let mut isolated = [0, 0];
     for (index, offscreen) in [false, true].into_iter().enumerate() {
-        let captured = support::capture_settled(&mut renderer, |renderer| {
-            support::capture_graph_with_scale(
-                renderer,
-                &scene(offscreen),
-                width,
-                height,
-                root_scale,
-            )
-        });
+        frames[index] = render(&mut renderer, &scene(offscreen));
         isolated[index] = renderer
             .last_frame_stats()
             .expect("frame statistics")
             .isolated_layer_renders;
-        frames[index] = captured.pixels;
     }
     Some((frames, isolated))
 }
@@ -233,10 +253,9 @@ fn photo_over(rect: Rect, sampling: ImageSampling) -> RenderNode {
     )
 }
 
-// A card: the rounded clip over a fill that reaches its corners, holding an
-// avatar at `at` under a rounded clip of its own, drawn in place or
-// through a surface when `offscreen`.
-fn card_with_avatar(at: Point, offscreen: bool) -> LayerNode {
+// A card: the graphics layer `card` over a fill that reaches its corners,
+// holding an avatar at `at` under the graphics layer `avatar`.
+fn card_with_avatar(at: Point, card: GraphicsLayer, avatar_layer: GraphicsLayer) -> LayerNode {
     let avatar = Rect {
         x: 0.0,
         y: 0.0,
@@ -246,13 +265,13 @@ fn card_with_avatar(at: Point, offscreen: bool) -> LayerNode {
     on_page(
         CLIP,
         AT,
-        rounded(RADIUS, false),
+        card,
         vec![
             solid_rect(CLIP, Color::WHITE),
             RenderNode::Layer(Box::new(shared_test_support::layer_node(
                 avatar,
                 ProjectiveTransform::translation(at.x, at.y),
-                rounded(12.0, offscreen),
+                avatar_layer,
                 vec![photo_over(avatar, ImageSampling::Linear)],
             ))),
         ],
@@ -261,9 +280,13 @@ fn card_with_avatar(at: Point, offscreen: bool) -> LayerNode {
 
 #[test]
 fn a_rounded_avatar_clear_of_its_cards_corners_draws_in_place_as_its_surface_would() {
-    let Some((frames, isolated)) =
-        both_graphs(|offscreen| card_with_avatar(Point::new(8.0, 8.0), offscreen))
-    else {
+    let Some((frames, isolated)) = both_graphs(|offscreen| {
+        card_with_avatar(
+            Point::new(8.0, 8.0),
+            rounded(RADIUS, false),
+            rounded(12.0, offscreen),
+        )
+    }) else {
         return;
     };
     assert_eq!(
@@ -282,9 +305,13 @@ fn a_rounded_avatar_clear_of_its_cards_corners_draws_in_place_as_its_surface_wou
 
 #[test]
 fn a_rounded_avatar_in_its_cards_corner_keeps_the_card_on_a_surface() {
-    let Some((frames, isolated)) =
-        both_graphs(|offscreen| card_with_avatar(Point::default(), offscreen))
-    else {
+    let Some((frames, isolated)) = both_graphs(|offscreen| {
+        card_with_avatar(
+            Point::default(),
+            rounded(RADIUS, false),
+            rounded(12.0, offscreen),
+        )
+    }) else {
         return;
     };
     assert_eq!(
@@ -297,6 +324,79 @@ fn a_rounded_avatar_in_its_cards_corner_keeps_the_card_on_a_surface() {
     assert!(
         differing.is_empty(),
         "the card's corner cuts the avatar either way: {}",
+        support::describe_differing(&differing)
+    );
+}
+
+#[test]
+fn an_avatar_cut_to_its_bounds_keeps_its_card_in_place_up_to_its_antialiased_edge() {
+    for (root_scale, width, height) in [(1.0, WIDTH, HEIGHT), (1.25, WIDTH * 5 / 4, HEIGHT * 5 / 4)]
+    {
+        // At 5 the avatar's edge, grown by a pixel, stays inside the card's
+        // corner arc; at 4 it crosses it.
+        for (at, isolated_in_place) in [(5.0, 0), (4.0, 1)] {
+            let label = format!("avatar at {at}, root_scale={root_scale}");
+            let Some((frames, isolated)) = both_graphs_with_scale(
+                |offscreen| {
+                    card_with_avatar(
+                        Point::new(at, at),
+                        rounded(RADIUS, offscreen),
+                        rounded(12.0, false),
+                    )
+                },
+                root_scale,
+                width,
+                height,
+            ) else {
+                return;
+            };
+            assert_eq!(
+                isolated,
+                [isolated_in_place, 1],
+                "{label}: the card in place while its avatar clears the arc, then through a surface"
+            );
+            support::assert_bytes_within(&label, width, &frames[0], &frames[1], SURFACE_ROUNDING);
+        }
+    }
+}
+
+// A card whose fill reaches its corners, holding a panel cut to the whole
+// card that draws a bar clear of the corners alone.
+fn card_with_cut_panel(offscreen: bool) -> LayerNode {
+    let bar = Rect {
+        x: 30.0,
+        y: 12.0,
+        width: 60.0,
+        height: 16.0,
+    };
+    clipped(
+        vec![
+            solid_rect(CLIP, Color::WHITE),
+            RenderNode::Layer(Box::new(shared_test_support::layer_node(
+                CLIP,
+                ProjectiveTransform::identity(),
+                GraphicsLayer {
+                    clip: true,
+                    ..GraphicsLayer::default()
+                },
+                vec![solid_rect(bar, Color(0.1, 0.65, 0.3, 1.0))],
+            ))),
+        ],
+        offscreen,
+    )
+}
+
+#[test]
+fn a_panel_cut_to_its_cards_bounds_drawing_clear_of_the_corners_keeps_the_card_in_place() {
+    let Some((frames, isolated)) = both_presented(card_with_cut_panel) else {
+        return;
+    };
+    assert_eq!(isolated, [0, 1], "in place, then through a surface");
+    let differing =
+        support::pixels_differing_beyond(WIDTH, &frames[0], &frames[1], SURFACE_ROUNDING);
+    assert!(
+        differing.is_empty(),
+        "the panel's bar lies away from the arcs: {}",
         support::describe_differing(&differing)
     );
 }
