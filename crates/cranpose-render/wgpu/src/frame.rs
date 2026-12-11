@@ -556,22 +556,6 @@ fn release_op(
     }
 }
 
-fn release_composite(
-    composite: ResolvedComposite,
-    holes: &mut Vec<Blocker>,
-    now: &mut Vec<ResolvedComposite>,
-    pending: &mut Vec<ResolvedComposite>,
-) {
-    let Some(coverage) = composite_coverage(&composite) else {
-        return;
-    };
-    if blocked_coverage(holes, composite.z_index, coverage) {
-        pending.push(composite);
-    } else {
-        now.push(composite);
-    }
-}
-
 fn ensure_sorted_by_key<T, K: Ord>(values: &mut [T], key: impl Fn(&T) -> K) {
     if !values.is_sorted_by_key(&key) {
         values.sort_by_key(key);
@@ -684,7 +668,14 @@ impl<'scene> LayerPass<'scene> {
             };
             if take_composite {
                 if let Some(composite) = composites.next() {
-                    release_composite(composite, &mut self.blockers, &mut now, &mut self.pending);
+                    stage_plan::release_split_composite(
+                        composite,
+                        self.page.offset,
+                        blocker_count,
+                        &mut self.blockers,
+                        &mut now,
+                        &mut self.pending,
+                    );
                 }
             } else if let Some(op) = ops.next() {
                 release_op(
@@ -3018,26 +3009,31 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 if !plan.fill_view_members(atlas_index) {
                     continue;
                 }
+                let mut scratch = std::mem::take(&mut self.renderer.stage_side_scratch);
+                let ab = &self.renderer.ablation;
+                let direct_page = !(ab.blur || ab.glass || ab.substrates)
+                    && plan.try_page_source_members(pass, items, &mut scratch.capture);
+                self.renderer.stage_side_scratch = scratch;
+                let captured;
+                let (texture, members) = if direct_page {
+                    (&pass.page.texture, plan.page_members.as_slice())
+                } else {
+                    let (w, h) = plan.layout.atlas_sizes[atlas_index];
+                    captured = self.acquire_transient("Backdrop Capture Atlas", w, h);
+                    plan.fill_capture_regions(items);
+                    self.capture_regions(
+                        pass,
+                        &plan.capture_regions,
+                        &captured,
+                        "Backdrop Capture Atlas Pass",
+                    )?;
+                    (&captured, plan.view_members.as_slice())
+                };
                 let view = AtlasView {
                     layout: &plan.layout,
                     atlas: atlas_index,
-                    members: &plan.view_members,
+                    members,
                 };
-                let (width, height) = view.size();
-                let texture = &self.acquire_transient("Backdrop Capture Atlas", width, height);
-                plan.capture_regions.clear();
-                plan.capture_regions
-                    .extend(view.members.iter().map(|(index, placement)| CaptureRegion {
-                        z: items[*index].z,
-                        rect: items[*index].capture_rect,
-                        origin: [placement.x as f32, placement.y as f32],
-                    }));
-                self.capture_regions(
-                    pass,
-                    &plan.capture_regions,
-                    texture,
-                    "Backdrop Capture Atlas Pass",
-                )?;
                 let mut scratch = std::mem::take(&mut self.renderer.stage_side_scratch);
                 let side_result =
                     match self.stage_side_regions(&mut scratch, texture, items, &view, scale) {

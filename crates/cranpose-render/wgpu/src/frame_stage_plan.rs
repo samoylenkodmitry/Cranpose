@@ -119,10 +119,6 @@ pub(super) struct AtlasView<'a> {
 }
 
 impl AtlasView<'_> {
-    pub(super) fn size(&self) -> (u32, u32) {
-        self.layout.atlas_sizes[self.atlas]
-    }
-
     pub(super) fn side_size(&self) -> (u32, u32) {
         self.layout.side_sizes[self.atlas]
     }
@@ -309,6 +305,7 @@ pub(super) struct StagePlanScratch {
     pub(super) layout: StageLayout,
     pub(super) blockers: Vec<Blocker>,
     pub(super) view_members: Vec<(usize, AtlasPlacement)>,
+    pub(super) page_members: Vec<(usize, AtlasPlacement)>,
     pub(super) capture_regions: Vec<CaptureRegion>,
     pub(super) singles: Vec<Option<Rc<OffscreenTarget>>>,
     pub(super) outputs: Vec<ResolvedComposite>,
@@ -318,6 +315,7 @@ impl StagePlanScratch {
     pub(super) fn clear_outputs(&mut self) {
         self.blockers.clear();
         self.view_members.clear();
+        self.page_members.clear();
         self.capture_regions.clear();
         self.singles.clear();
         self.outputs.clear();
@@ -456,6 +454,259 @@ impl StagePlanScratch {
             );
         !self.view_members.is_empty()
     }
+
+    pub(super) fn fill_capture_regions(&mut self, items: &[PendingBackdrop<'_>]) {
+        self.capture_regions.clear();
+        self.capture_regions
+            .extend(
+                self.view_members
+                    .iter()
+                    .map(|&(index, placement)| CaptureRegion {
+                        z: items[index].z,
+                        rect: items[index].capture_rect,
+                        origin: [placement.x as f32, placement.y as f32],
+                    }),
+            );
+    }
+
+    // Maps every member of `view_members` to its own texel rect on `pass.page`
+    // when the page already holds the final backdrop pixels (no parent backdrop,
+    // materialized page contents, no unflushed fixups, every rect on whole
+    // in-bounds texels) and every output reads only the side blur atlas so the
+    // page texture is never copied into a transient capture atlas or written to.
+    pub(super) fn try_page_source_members(
+        &mut self,
+        pass: &mut super::LayerPass<'_>,
+        items: &[PendingBackdrop<'_>],
+        capture: &mut CaptureScratch,
+    ) -> bool {
+        let layer_index = pass.layer.layer();
+        if pass.beneath.page.is_some() || !matches!(pass.load_op, None | Some(wgpu::LoadOp::Load)) {
+            return false;
+        }
+        let all_side_only = self.view_members.iter().all(|&(index, _)| {
+            items[index].batched.and_then(BatchedEffect::blur).is_some()
+                && self.layout.side[index].blur.is_some()
+                && self.layout.substrates[index]
+                    .iter()
+                    .all(|substrate| substrate.atlas_slot.is_none())
+        });
+        if !all_side_only {
+            return false;
+        }
+        self.page_members.clear();
+        self.capture_regions.clear();
+        let offset = pass.page.offset;
+        let (page_w, page_h) = (
+            pass.page.texture.width as f32,
+            pass.page.texture.height as f32,
+        );
+        for &(index, placement) in &self.view_members {
+            let rect = items[index].capture_rect;
+            let (dx, dy) = (rect.x - offset[0], rect.y - offset[1]);
+            if dx < 0.0
+                || dy < 0.0
+                || rect.width <= 0.0
+                || rect.height <= 0.0
+                || dx > page_w
+                || dy > page_h
+                || rect.width > page_w
+                || rect.height > page_h
+            {
+                return false;
+            }
+            let Some(copy) = pass.page.copy(rect, &pass.page.texture, [0.0, 0.0]) else {
+                return false;
+            };
+            self.page_members.push((
+                index,
+                AtlasPlacement {
+                    atlas: placement.atlas,
+                    x: copy.source_origin[0],
+                    y: copy.source_origin[1],
+                },
+            ));
+            self.capture_regions.push(CaptureRegion {
+                z: items[index].z,
+                rect,
+                origin: [dx, dy],
+            });
+        }
+        super::ensure_sorted_by_key(&mut pass.pending, super::composite_z);
+        capture.clear();
+        let fixes_up = capture.prepare(
+            pass,
+            &self.capture_regions,
+            pass.page.pass_target(),
+            layer_index,
+        );
+        capture.clear();
+        !fixes_up
+    }
+}
+
+const MAX_COMPOSITE_SPLITS: u8 = 4;
+
+#[derive(Clone, Copy)]
+enum SplitEdge {
+    Bottom(f32),
+    Top(f32),
+    Right(f32),
+    Left(f32),
+}
+
+// Partitions a composite along exact whole-pixel edges of an earlier blocker so
+// any disjoint span that feeds a later backdrop stage flushes onto the page
+// instead of forcing the whole stage into a fix-up capture atlas pass.
+pub(super) fn release_split_composite(
+    composite: ResolvedComposite,
+    page_offset: [f32; 2],
+    stage_blockers: usize,
+    holes: &mut Vec<Blocker>,
+    now: &mut Vec<ResolvedComposite>,
+    pending: &mut Vec<ResolvedComposite>,
+) {
+    let mut stack = SmallVec::<[(ResolvedComposite, u8); 4]>::new();
+    stack.push((composite, MAX_COMPOSITE_SPLITS));
+    while let Some((mut piece, remaining)) = stack.pop() {
+        let Some(coverage) = super::composite_coverage(&piece) else {
+            continue;
+        };
+        let mut partial = None;
+        let mut fully_covered = false;
+        for hole in holes.iter().filter(|hole| hole.z < piece.z_index) {
+            if let Some(overlap) = hole.rect.intersect(coverage) {
+                if overlap == coverage {
+                    fully_covered = true;
+                    break;
+                }
+                partial.get_or_insert(hole.rect);
+            }
+        }
+        if fully_covered {
+            pending.push(piece);
+            continue;
+        }
+        let Some(blocker) = partial else {
+            now.push(piece);
+            continue;
+        };
+        let later = &holes[..stage_blockers];
+        if remaining > 0
+            && let Some((freed_scissor, rest_scissor)) =
+                best_blocker_split(&piece, coverage, blocker, page_offset, later)
+        {
+            let mut freed = piece.clone();
+            freed.scissor = Some(freed_scissor);
+            piece.scissor = Some(rest_scissor);
+            stack.push((piece, remaining - 1));
+            stack.push((freed, remaining - 1));
+            continue;
+        }
+        holes.push(Blocker {
+            z: piece.z_index,
+            rect: coverage,
+        });
+        pending.push(piece);
+    }
+}
+
+type ScissorTuple = (f32, f32, f32, f32);
+
+fn exact_span(start: f32, end: f32) -> Option<f32> {
+    let end = if end == 0.0 { 0.0 } else { end };
+    let span = end - start;
+    (end > start && (start + span).to_bits() == end.to_bits()).then_some(span)
+}
+
+fn split_scissors(edge: SplitEdge, bounds: ScissorTuple) -> Option<(ScissorTuple, ScissorTuple)> {
+    let (left, top, right, bottom) = bounds;
+    let width = exact_span(left, right)?;
+    let height = exact_span(top, bottom)?;
+    match edge {
+        SplitEdge::Bottom(cut) | SplitEdge::Top(cut) => {
+            if cut.fract() != 0.0 {
+                return None;
+            }
+            let upper = (left, top, width, exact_span(top, cut)?);
+            let lower = (left, cut, width, exact_span(cut, bottom)?);
+            Some(match edge {
+                SplitEdge::Top(_) => (upper, lower),
+                _ => (lower, upper),
+            })
+        }
+        SplitEdge::Right(cut) | SplitEdge::Left(cut) => {
+            if cut.fract() != 0.0 {
+                return None;
+            }
+            let west = (left, top, exact_span(left, cut)?, height);
+            let east = (cut, top, exact_span(cut, right)?, height);
+            Some(match edge {
+                SplitEdge::Left(_) => (west, east),
+                _ => (east, west),
+            })
+        }
+    }
+}
+
+fn best_blocker_split(
+    composite: &ResolvedComposite,
+    coverage: super::DeviceRect,
+    blocker: super::DeviceRect,
+    page_offset: [f32; 2],
+    later_blockers: &[Blocker],
+) -> Option<(ScissorTuple, ScissorTuple)> {
+    if page_offset[0].fract() != 0.0 || page_offset[1].fract() != 0.0 {
+        return None;
+    }
+    let base = composite
+        .scissor
+        .map_or(coverage, super::DeviceRect::from_tuple);
+    let bounds = (
+        base.x.floor(),
+        base.y.floor(),
+        (base.x + base.width).ceil(),
+        (base.y + base.height).ceil(),
+    );
+    let edges = [
+        SplitEdge::Bottom(blocker.y + blocker.height),
+        SplitEdge::Top(blocker.y),
+        SplitEdge::Right(blocker.x + blocker.width),
+        SplitEdge::Left(blocker.x),
+    ];
+    let mut best: Option<(f32, ScissorTuple, ScissorTuple)> = None;
+    for edge in edges {
+        let Some((freed_scissor, rest_scissor)) = split_scissors(edge, bounds) else {
+            continue;
+        };
+        let Some(freed_cov) = coverage.intersect(super::DeviceRect::from_tuple(freed_scissor))
+        else {
+            continue;
+        };
+        let rest_cov = coverage.intersect(super::DeviceRect::from_tuple(rest_scissor));
+        let mut feeds_later = false;
+        let mut straddles_later = false;
+        for later in later_blockers
+            .iter()
+            .filter(|later| later.z > composite.z_index)
+        {
+            if later.rect.intersect(freed_cov).is_some() {
+                feeds_later = true;
+                if rest_cov.is_some_and(|rest| later.rect.intersect(rest).is_some()) {
+                    straddles_later = true;
+                    break;
+                }
+            }
+        }
+        if !feeds_later || straddles_later {
+            continue;
+        }
+        let area = freed_cov.width * freed_cov.height;
+        if best.is_none_or(|(best_area, _, _)| area > best_area) {
+            best = Some((area, freed_scissor, rest_scissor));
+        }
+    }
+    best.map(|(_, freed, rest)| (freed, rest))
 }
 
 #[derive(Clone, Copy)]
