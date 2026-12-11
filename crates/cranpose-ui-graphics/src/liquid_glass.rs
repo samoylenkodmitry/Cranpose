@@ -330,6 +330,8 @@ struct GlassSpecializationKey {
     backdrop_radius: Option<u32>,
     refraction_mode: Option<u8>,
     content_mask: Option<bool>,
+    key_fill: Option<bool>,
+    face_tone: Option<bool>,
 }
 
 /// A draw covering this many device pixels, a 1080p frame's worth, folds
@@ -338,6 +340,14 @@ struct GlassSpecializationKey {
 /// compile. Unfolded, the Guide's reader panel held a 6016x3210 Chrome
 /// canvas on an Apple M5 at 33 fps while scrolling, folded at 57.
 const LARGE_GLASS_DRAW_PIXELS: u64 = 1920 * 1080;
+
+fn pinned_key_fill(uniforms: &[f32]) -> Option<bool> {
+    let height = slot(uniforms, GLASS_KEY_FILL_UNIFORM);
+    let scaled = slot(uniforms, GLASS_KEY_FILL_UNIFORM + 6) > 0.5;
+    (height <= 0.0)
+        .then_some(false)
+        .or_else(|| (!scaled || height > 1.0e-6).then_some(true))
+}
 
 /// The refraction mode a specialization fixes, when the uniform names one.
 fn pinned_refraction_mode(uniforms: &[f32]) -> Option<u8> {
@@ -360,6 +370,7 @@ impl GlassSpecializationKey {
     /// inactive features when `folds`.
     fn for_uniforms(uniforms: &[f32], folds: bool) -> Self {
         let flags = specialization_flags(uniforms, folds);
+        let face_tone = slot(uniforms, GLASS_FACE_TONE_UNIFORM + 4) > 0.5;
         let specialize_modes = folds || slot(uniforms, GLASS_REFRACTION_MODE_UNIFORM) > 2.5;
         let content_mask = slot(uniforms, 112) > 0.5;
         let substrate_radius =
@@ -385,6 +396,8 @@ impl GlassSpecializationKey {
             backdrop_radius,
             refraction_mode: pinned_refraction_mode(uniforms).filter(|_| specialize_modes),
             content_mask: specialize_modes.then_some(content_mask),
+            key_fill: pinned_key_fill(uniforms).filter(|_| specialize_modes),
+            face_tone: specialize_modes.then_some(face_tone),
         }
     }
 
@@ -395,6 +408,8 @@ impl GlassSpecializationKey {
             folds: true,
             refraction_mode: pinned_refraction_mode(uniforms),
             content_mask: Some(slot(uniforms, 112) > 0.5),
+            key_fill: pinned_key_fill(uniforms),
+            face_tone: Some(slot(uniforms, GLASS_FACE_TONE_UNIFORM + 4) > 0.5),
             ..self
         }
     }
@@ -411,6 +426,8 @@ impl GlassSpecializationKey {
             backdrop_radius,
             refraction_mode,
             content_mask,
+            key_fill,
+            face_tone,
         } = *self;
         for (index, specialization) in LIQUID_GLASS_SPECIALIZATIONS.iter().enumerate() {
             if flags & (1 << index) != 0 {
@@ -425,12 +442,12 @@ impl GlassSpecializationKey {
         } else {
             shader.clear_override(GLASS_OPTICAL_STAGE_OVERRIDE);
         }
+        let flag = |opt: Option<bool>| opt.map(|v| f64::from(u8::from(v)));
         for (name, value) in [
             ("GLASS_REFRACTION_MODE", refraction_mode.map(f64::from)),
-            (
-                "GLASS_CONTENT_MASK_MODE",
-                content_mask.map(|mask| f64::from(u8::from(mask))),
-            ),
+            ("GLASS_CONTENT_MASK_MODE", flag(content_mask)),
+            ("GLASS_KEY_FILL_MODE", flag(key_fill)),
+            ("GLASS_FACE_TONE_MODE", flag(face_tone)),
         ] {
             if let Some(value) = value {
                 shader.set_override(name, value);

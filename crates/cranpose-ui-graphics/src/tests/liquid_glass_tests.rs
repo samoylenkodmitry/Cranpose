@@ -566,3 +566,53 @@ fn glass_material_folds_default_matches_native_targets() {
         "material folding default should enable native builds",
     );
 }
+
+#[test]
+fn folded_glass_pins_key_fill_and_face_tone_modes() {
+    let override_val = |shader: &RuntimeShader, name: &str| {
+        shader
+            .overrides()
+            .iter()
+            .find_map(|(flag, value)| (*flag == name).then_some(*value))
+    };
+    let mut inactive = RuntimeShader::new(LIQUID_GLASS_WGSL);
+    specialize_liquid_glass_with_folds(&mut inactive, true);
+    assert_eq!(
+        override_val(&inactive, "GLASS_KEY_FILL_MODE"),
+        Some(0.0),
+        "inactive key fill should pin GLASS_KEY_FILL_MODE to 0",
+    );
+    assert_eq!(
+        override_val(&inactive, "GLASS_FACE_TONE_MODE"),
+        Some(0.0),
+        "inactive face tone should pin GLASS_FACE_TONE_MODE to 0",
+    );
+
+    let mut active = RuntimeShader::new(LIQUID_GLASS_WGSL);
+    active.set_float(GLASS_KEY_FILL_UNIFORM, 0.5);
+    active.set_float(GLASS_FACE_TONE_UNIFORM + 4, 1.0);
+    specialize_liquid_glass_with_folds(&mut active, true);
+    assert_eq!(
+        override_val(&active, "GLASS_KEY_FILL_MODE"),
+        Some(1.0),
+        "active key fill should pin GLASS_KEY_FILL_MODE to 1",
+    );
+    assert_eq!(
+        override_val(&active, "GLASS_FACE_TONE_MODE"),
+        Some(1.0),
+        "active face tone should pin GLASS_FACE_TONE_MODE to 1",
+    );
+
+    let mut unfolded = active.clone();
+    specialize_liquid_glass_with_folds(&mut unfolded, false);
+    assert_eq!(
+        override_val(&unfolded, "GLASS_KEY_FILL_MODE"),
+        None,
+        "unfolded glass should leave GLASS_KEY_FILL_MODE unpinned",
+    );
+    assert_eq!(
+        override_val(&unfolded, "GLASS_FACE_TONE_MODE"),
+        None,
+        "unfolded glass should leave GLASS_FACE_TONE_MODE unpinned",
+    );
+}
