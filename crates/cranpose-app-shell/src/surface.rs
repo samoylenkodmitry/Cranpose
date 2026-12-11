@@ -310,10 +310,15 @@ impl<R: Renderer> RootSurface<R> {
             self.wheel_hover
                 .merge_schedule(app.start_time, &mut needs_update, &mut next_deadline);
         }
-        FrameSchedule {
+        let schedule = FrameSchedule {
             needs_update,
             needs_frame,
             next_deadline,
+        };
+        if self.id == RootId::Primary {
+            self.dev_overlay.schedule(app, schedule)
+        } else {
+            schedule
         }
     }
 
@@ -954,6 +959,15 @@ where
         if self.has_armed_wheel_hover() {
             self.finish_wheel_hover_frame(result, frame_time);
         }
-        self.trim_at_rest(result, frame_time);
+        let trim_result = if self.app.fps_monitor.is_next_frame_suppressed() {
+            FrameUpdateResult::default()
+        } else {
+            result
+        };
+        self.trim_at_rest(trim_result, frame_time);
+    }
+
+    pub(crate) fn rest_or_overlay_due(&self) -> bool {
+        self.rest.passed(&self.app) || self.surfaces[0].dev_overlay.idle_refresh_due(&self.app)
     }
 }

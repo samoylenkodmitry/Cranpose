@@ -6365,6 +6365,113 @@ fn dev_overlay_fits_a_phone_width_viewport() {
 }
 
 #[test]
+fn dev_overlay_waits_for_running_intervals_and_ignores_prior_burst() {
+    let _guard = test_guard();
+    let root_key = location_key(file!(), line!(), column!());
+    let overlay_texts = Rc::new(RefCell::new(Vec::new()));
+    let mut shell = AppShell::new(
+        CountingRenderer::with_overlay_texts(Rc::new(Cell::new(0)), Rc::clone(&overlay_texts)),
+        root_key,
+        box_content,
+    );
+    shell.set_dev_options(DevOptions {
+        fps_counter: true,
+        ..Default::default()
+    });
+    let latest = |shell: &mut AppShell<CountingRenderer>, at_ms: u64| {
+        shell.debug_enter_app_context(request_render_invalidation);
+        shell.update_at_frame_time_nanos(at_ms * 1_000_000);
+        overlay_texts
+            .borrow()
+            .last()
+            .expect("overlay drawn")
+            .clone()
+    };
+
+    shell.record_presented_frame_for_test(0, 20_000_000);
+    shell.record_presented_frame_for_test(43_000_000, 63_000_000);
+    assert_eq!(latest(&mut shell, 43), "idle", "single interval stays idle");
+
+    shell.record_presented_frame_for_test(83_000_000, 85_000_000);
+    assert_eq!(latest(&mut shell, 83), "idle", "two intervals stay idle");
+
+    shell.record_presented_frame_for_test(123_000_000, 125_000_000);
+    assert!(
+        latest(&mut shell, 123).starts_with("24 FPS"),
+        "three consecutive intervals should report their running rate"
+    );
+
+    shell.record_presented_frame_for_test(323_000_000, 324_000_000);
+    shell.record_presented_frame_for_test(333_000_000, 334_000_000);
+    assert_eq!(
+        latest(&mut shell, 333),
+        "idle",
+        "single interval after an idle gap stays idle"
+    );
+
+    shell.record_presented_frame_for_test(343_000_000, 344_000_000);
+    shell.record_presented_frame_for_test(353_000_000, 354_000_000);
+    let active = latest(&mut shell, 353);
+    assert!(
+        active.starts_with("100 FPS"),
+        "active burst should exclude the older 24 FPS run: {active}"
+    );
+}
+
+#[test]
+fn dev_overlay_switches_to_idle_after_one_second_without_recording_a_frame() {
+    let _guard = test_guard();
+    let root_key = location_key(file!(), line!(), column!());
+    let overlay_texts = Rc::new(RefCell::new(Vec::new()));
+    let mut shell = AppShell::new(
+        CountingRenderer::with_overlay_texts(Rc::new(Cell::new(0)), Rc::clone(&overlay_texts)),
+        root_key,
+        box_content,
+    );
+    shell.set_dev_options(DevOptions {
+        fps_counter: true,
+        frame_pacing_controls: true,
+        ..Default::default()
+    });
+    for index in 0..4u64 {
+        let started = index * 20_000_000;
+        shell.record_presented_frame_for_test(started, started + 2_000_000);
+    }
+    shell.update_at_frame_time_nanos(60_000_000);
+    let running = overlay_texts.borrow().last().expect("running text").clone();
+    assert!(running.starts_with("50 FPS"), "expected rate: {running}");
+    assert!(
+        shell.frame_schedule().next_deadline.is_some(),
+        "running pill should arm an idle refresh deadline"
+    );
+
+    let idle_result = shell.update_at_frame_time_nanos(1_060_000_000);
+    assert!(
+        idle_result.visual_changed,
+        "passing the 1 s idle threshold must repaint the overlay once"
+    );
+    let idle = overlay_texts.borrow().last().expect("idle text").clone();
+    assert!(
+        idle.starts_with("idle | "),
+        "idle overlay must replace the frozen rate while keeping pacing controls: {idle}"
+    );
+    shell.record_presented_frame_for_test(1_060_000_000, 1_061_000_000);
+    assert_eq!(
+        shell.fps_stats().frame_count,
+        4,
+        "flipping the pill to idle must not count as an app frame"
+    );
+    assert!(
+        !shell.needs_update(),
+        "no follow-up update should stay queued after showing idle"
+    );
+    assert!(
+        shell.frame_schedule().next_deadline.is_none(),
+        "no follow-up deadline should stay armed after showing idle"
+    );
+}
+
+#[test]
 fn dev_overlay_reuses_text_inside_refresh_window_and_updates_after_it() {
     let _guard = test_guard();
     let root_key = location_key(file!(), line!(), column!());
@@ -6386,8 +6493,10 @@ fn dev_overlay_reuses_text_inside_refresh_window_and_updates_after_it() {
     overlay_texts.borrow_mut().clear();
 
     shell.reset_fps_stats();
-    shell.record_presented_frame_for_test(0, 1_000_000);
-    shell.record_presented_frame_for_test(20_000_000, 21_000_000);
+    for index in 0..4u64 {
+        let started = index * 20_000_000;
+        shell.record_presented_frame_for_test(started, started + 1_000_000);
+    }
     shell.debug_enter_app_context(request_render_invalidation);
     shell.update();
     let slow_overlay = overlay_texts
@@ -6402,7 +6511,7 @@ fn dev_overlay_reuses_text_inside_refresh_window_and_updates_after_it() {
 
     overlay_texts.borrow_mut().clear();
     for index in 1..=60u64 {
-        let started = 20_000_000 + index * 4_000_000;
+        let started = 60_000_000 + index * 4_000_000;
         shell.record_presented_frame_for_test(started, started + 1_000_000);
     }
     shell.debug_enter_app_context(request_render_invalidation);

@@ -92,6 +92,12 @@ struct MeshTopology {
     texture_probes: OnceLock<[Option<UvProbeHit>; TEXTURE_PROBES.len()]>,
 }
 
+#[derive(Clone, Copy)]
+struct CachedTexturePlane {
+    plane: TexturePlane,
+    flat: bool,
+}
+
 /// Triangles in 3D that a composable can be drawn on.
 ///
 /// Each vertex has a position, a normal and a texture coordinate. A
@@ -118,7 +124,7 @@ pub struct Mesh {
     normals: Vec<[f32; 3]>,
     topology: Arc<MeshTopology>,
     texture_edges: TextureEdges,
-    texture_plane: OnceLock<Option<TexturePlane>>,
+    texture_plane: OnceLock<Option<CachedTexturePlane>>,
     bounds: OnceLock<(Vec3, Vec3)>,
 }
 
@@ -421,8 +427,28 @@ impl Mesh {
     /// the first triangle that covers it; `None` when none does.
     pub fn point_at(&self, uv: [f32; 2]) -> Option<Vec3> {
         let mut hits = [None];
-        locate_uv_points(&self.topology.uvs, &self.topology.indices, &[uv], &mut hits);
-        hits[0].and_then(|hit| self.eval_uv_probe(hit))
+        self.points_at(&[uv], &mut hits);
+        hits[0]
+    }
+
+    /// Writes the mesh position for each texture coordinate in `uvs` into the
+    /// matching slot of `out` in one pass over the triangles.
+    ///
+    /// Slots whose coordinate no triangle covers are set to `None`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `uvs.len() != out.len()`.
+    pub fn points_at(&self, uvs: &[[f32; 2]], out: &mut [Option<Vec3>]) {
+        assert_eq!(uvs.len(), out.len(), "uv and output lengths must match");
+        out.fill(None);
+        locate_uv_points(
+            &self.topology.uvs,
+            &self.topology.indices,
+            uvs,
+            out,
+            |hit| self.eval_uv_probe(hit),
+        );
     }
 
     /// The point of the mesh, placed by `transform`, nearest `point`, with
@@ -512,6 +538,16 @@ impl Mesh {
     /// at the texture's middle. `None` when the texture's middle does not lie
     /// on the mesh, or the mesh stretches it to a line there.
     pub fn texture_plane(&self) -> Option<TexturePlane> {
+        self.cached_texture_plane().map(|fit| fit.plane)
+    }
+
+    /// Returns whether every vertex maps onto a single flat texture plane
+    /// without warp or curvature.
+    pub fn has_flat_texture_plane(&self) -> bool {
+        self.cached_texture_plane().is_some_and(|fit| fit.flat)
+    }
+
+    fn cached_texture_plane(&self) -> Option<CachedTexturePlane> {
         *self.texture_plane.get_or_init(|| {
             let probes = self.topology.texture_probes.get_or_init(|| {
                 let mut hits = [None; TEXTURE_PROBES.len()];
@@ -520,12 +556,31 @@ impl Mesh {
                     &self.topology.indices,
                     &TEXTURE_PROBES,
                     &mut hits,
+                    Some,
                 );
                 hits
             });
             let hits = probes.map(|probe| probe.and_then(|hit| self.eval_uv_probe(hit)));
-            flat_texture_plane(&hits).or_else(|| tangent_texture_plane(&hits))
+            flat_texture_plane(&hits)
+                .map(|plane| CachedTexturePlane {
+                    plane,
+                    flat: self.all_vertices_on_plane(plane),
+                })
+                .or_else(|| {
+                    tangent_texture_plane(&hits)
+                        .map(|plane| CachedTexturePlane { plane, flat: false })
+                })
         })
+    }
+
+    fn all_vertices_on_plane(&self, plane: TexturePlane) -> bool {
+        let tolerance = flat_plane_tolerance(plane);
+        self.positions.len() == self.topology.uvs.len()
+            && self
+                .positions
+                .iter()
+                .zip(self.topology.uvs.iter())
+                .all(|(&pos, &uv)| (Vec3::from_array(pos) - plane.at(uv)).length() <= tolerance)
     }
 
     fn eval_uv_probe(&self, hit: UvProbeHit) -> Option<Vec3> {
@@ -584,11 +639,12 @@ impl Mesh {
     }
 }
 
-fn locate_uv_points(
+fn locate_uv_points<T>(
     uvs: &[[f32; 2]],
     indices: &[u32],
     queries: &[[f32; 2]],
-    hits: &mut [Option<UvProbeHit>],
+    hits: &mut [Option<T>],
+    mut map: impl FnMut(UvProbeHit) -> Option<T>,
 ) {
     let mut remaining = queries.len().min(hits.len());
     if remaining == 0 {
@@ -621,11 +677,15 @@ fn locate_uv_points(
             let wb = (pu * dv2 - pv * du2) * inv_det;
             let wc = (du1 * pv - dv1 * pu) * inv_det;
             let wa = 1.0 - wb - wc;
-            if wa >= -UV_EDGE && wb >= -UV_EDGE && wc >= -UV_EDGE {
-                *slot = Some(UvProbeHit {
+            if wa >= -UV_EDGE
+                && wb >= -UV_EDGE
+                && wc >= -UV_EDGE
+                && let Some(value) = map(UvProbeHit {
                     corners: [ia, ib, ic],
                     weights: [wa, wb, wc],
-                });
+                })
+            {
+                *slot = Some(value);
                 remaining -= 1;
                 if remaining == 0 {
                     return;
@@ -686,6 +746,10 @@ fn affine_row_range(row: [f32; 4], low: Vec3, high: Vec3) -> (f32, f32) {
     (lo, hi)
 }
 
+fn flat_plane_tolerance(plane: TexturePlane) -> f32 {
+    1.0e-3 * (plane.u_axis.length() + plane.v_axis.length())
+}
+
 fn flat_texture_plane(hits: &[Option<Vec3>; 8]) -> Option<TexturePlane> {
     let origin = hits[0]?;
     let u_axis = hits[1]? - origin;
@@ -695,7 +759,7 @@ fn flat_texture_plane(hits: &[Option<Vec3>; 8]) -> Option<TexturePlane> {
         u_axis,
         v_axis,
     };
-    let tolerance = 1.0e-3 * (u_axis.length() + v_axis.length());
+    let tolerance = flat_plane_tolerance(plane);
     let checks = [
         (hits[3], [1.0, 1.0]),
         (hits[4], [0.5, 0.5]),

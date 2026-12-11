@@ -318,6 +318,26 @@ impl ScenePick {
         Some(self.scene_to_window.map_point(shown))
     }
 
+    pub(crate) fn window_bounds(
+        &self,
+        index: usize,
+        local_to_content: &ProjectiveTransform,
+        local: Rect,
+    ) -> Option<Rect> {
+        let target = self.surfaces.get(index)?;
+        let uvs =
+            crate::node_window_bounds::sample_surface_uvs(local, local_to_content, target.content);
+        let mut hits = [None; crate::node_window_bounds::WINDOW_BOUNDS_POINTS];
+        target.surface.mesh.points_at(&uvs, &mut hits);
+        crate::node_window_bounds::project_surface_bounds(
+            &self.camera,
+            self.size,
+            self.scene_to_window,
+            &target.surface.transform,
+            &hits,
+        )
+    }
+
     /// Where `point`, in the space the window's eye stands in, shows in the
     /// window; `None` behind the eye.
     pub fn window_point_of(&self, point: Vec3) -> Option<Point> {
