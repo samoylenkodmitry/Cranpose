@@ -1111,6 +1111,12 @@ path = "tests/x11_cursor.rs"
 required-features = ["desktop-shell", "renderer-wgpu"]
 harness = false
 
+[[test]]
+name = "x11_software_present"
+path = "tests/x11_software_present.rs"
+required-features = ["desktop-x11", "renderer-wgpu", "robot"]
+harness = false
+
 [[bench]]
 name = "framebuffer_frame"
 harness = false

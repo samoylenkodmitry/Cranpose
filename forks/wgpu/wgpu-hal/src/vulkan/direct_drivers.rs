@@ -7,11 +7,16 @@
 //! itself through `VK_LUNARG_direct_driver_loading` in exclusive mode, so the
 //! software drivers stay unloaded. A driver selection in the environment, a
 //! loader without the extension, a driver with a device that the loader would
-//! not take directly and a host where no hardware driver finds a device leave
-//! the drivers to the loader.
+//! not take directly, a process that runs with privileges its user lacks, a
+//! driver manifest in a directory that only some loaders read and a host where
+//! no hardware driver finds a device leave the drivers to the loader.
 
 use alloc::{borrow::ToOwned as _, vec, vec::Vec};
-use core::{ffi::c_char, mem, ptr};
+use core::{
+    ffi::c_char,
+    mem, ptr,
+    sync::atomic::{AtomicBool, Ordering},
+};
 use std::{
     env,
     ffi::OsString,
@@ -41,6 +46,32 @@ const FIRST_LOADER: u32 = vk::make_api_version(0, 1, 3, 238);
 /// loads directly.
 const INTERFACE_VERSION: u32 = 7;
 
+/// The driver manifests of a loader built with the default `SYSCONFDIR`; the
+/// loaders of distributions, built with `/etc` there, do not read them.
+const DEFAULT_SYSCONFDIR_MANIFESTS: &str = "/usr/local/etc/vulkan/icd.d";
+
+// Whether an instance of this process loaded its drivers directly since the
+// last call of `load_drivers_through_loader`, and whether that call came.
+static LOADED_DIRECTLY: AtomicBool = AtomicBool::new(false);
+static THROUGH_LOADER: AtomicBool = AtomicBool::new(false);
+
+/// Makes the Vulkan instances that this process makes from now on load the
+/// installed drivers through the Vulkan loader.
+///
+/// Returns whether an instance loaded its drivers directly since the last
+/// call: a new instance then also finds the adapters of the drivers left
+/// out, such as a software driver that presents to an X server without DRI3,
+/// where the hardware drivers cannot.
+pub fn load_drivers_through_loader() -> bool {
+    THROUGH_LOADER.store(true, Ordering::Relaxed);
+    LOADED_DIRECTLY.swap(false, Ordering::Relaxed)
+}
+
+/// Notes that an instance of this process loaded its drivers directly.
+pub(super) fn note_loaded_directly() {
+    LOADED_DIRECTLY.store(true, Ordering::Relaxed);
+}
+
 type GetInstanceProcAddr =
     unsafe extern "system" fn(vk::Instance, *const c_char) -> vk::PFN_vkVoidFunction;
 type NegotiateInterfaceVersion = unsafe extern "system" fn(*mut u32) -> vk::Result;
@@ -59,10 +90,12 @@ impl DirectDrivers {
     /// of them directly.
     pub(super) fn find(loader_version: u32) -> Option<Self> {
         if loader_version < FIRST_LOADER
+            || THROUGH_LOADER.load(Ordering::Relaxed)
             || elevated()
             || SELECTION_VARIABLES
                 .iter()
                 .any(|name| env::var_os(name).is_some())
+            || !manifests(Path::new(DEFAULT_SYSCONFDIR_MANIFESTS)).is_empty()
         {
             return None;
         }
@@ -136,10 +169,15 @@ impl DirectDrivers {
     }
 }
 
-/// Whether the process runs with privileges its user lacks: the loader then
-/// ignores the user's directories.
+/// Whether the process runs with privileges its user lacks, from a set-user
+/// or set-group ID or from file capabilities: the loader then ignores the
+/// user's directories.
 fn elevated() -> bool {
-    unsafe { libc::geteuid() != libc::getuid() || libc::getegid() != libc::getgid() }
+    unsafe {
+        libc::getauxval(libc::AT_SECURE) != 0
+            || libc::geteuid() != libc::getuid()
+            || libc::getegid() != libc::getgid()
+    }
 }
 
 fn is_software(library: &Path) -> bool {
@@ -176,15 +214,7 @@ fn manifest_dirs() -> Vec<PathBuf> {
 fn driver_libraries() -> Vec<PathBuf> {
     let mut libraries = Vec::new();
     for dir in manifest_dirs() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut manifests: Vec<PathBuf> = entries
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .filter(|path| path.extension().is_some_and(|extension| extension == "json"))
-            .collect();
-        manifests.sort();
-        for manifest in manifests {
+        for manifest in manifests(&dir) {
             if let Some(library) = library_path(&manifest) {
                 if !libraries.contains(&library) {
                     libraries.push(library);
@@ -193,6 +223,19 @@ fn driver_libraries() -> Vec<PathBuf> {
         }
     }
     libraries
+}
+
+/// The driver manifests in `dir`, sorted.
+fn manifests(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut manifests: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|extension| extension == "json"))
+        .collect();
+    manifests.sort();
+    manifests
 }
 
 /// The library `manifest` names: a path with a directory is relative to the

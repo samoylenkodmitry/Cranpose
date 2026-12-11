@@ -41,6 +41,8 @@ mod semaphore_list;
 mod swapchain;
 
 pub use adapter::PhysicalDeviceFeatures;
+#[cfg(target_os = "linux")]
+pub use direct_drivers::load_drivers_through_loader;
 pub(crate) use pnext_chain::PnextChain;
 
 use alloc::{boxed::Box, ffi::CString, sync::Arc, vec::Vec};

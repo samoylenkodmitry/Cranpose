@@ -2,35 +2,14 @@
 
 const TEST_NAME: &str = "a_custom_cursor_shows_again_through_app_launcher";
 
-#[expect(
-    clippy::print_stdout,
-    reason = "cargo test and nextest read libtest list and result lines"
-)]
+#[path = "support/display_test.rs"]
+mod display_test;
+
 fn main() {
-    let mut list = false;
-    let mut ignored = false;
-    let mut include_ignored = false;
-    for arg in std::env::args().skip(1) {
-        match arg.as_str() {
-            "--bench" => return,
-            "--list" => list = true,
-            "--ignored" => ignored = true,
-            "--include-ignored" => include_ignored = true,
-            _ => {}
-        }
-    }
-    if list {
-        if ignored || include_ignored {
-            println!("{TEST_NAME}: test");
-        }
-        return;
-    }
-    if !ignored && !include_ignored {
-        return;
-    }
-    #[cfg(target_os = "linux")]
-    linux::run();
-    println!("test {TEST_NAME} ... ok");
+    display_test::run(TEST_NAME, || {
+        #[cfg(target_os = "linux")]
+        linux::run();
+    });
 }
 
 #[cfg(target_os = "linux")]
