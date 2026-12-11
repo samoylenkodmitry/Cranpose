@@ -1,4 +1,4 @@
-use cranpose_app_shell::AppShell;
+use cranpose_app_shell::{AppShell, FrameUpdateResult};
 use cranpose_core::location_key;
 use cranpose_render_pixels::{Picture, PixelRect, PixelsRenderer};
 use cranpose_ui::{Box, BoxSpec, Modifier};
@@ -38,7 +38,7 @@ fn transparent_background_clears_uncovered_pixels_to_zero_and_keeps_straight_alp
         (16.0, 16.0),
         1.0,
     );
-    let _ = shell.update_without_frame();
+    let _: FrameUpdateResult = shell.update_without_frame();
 
     let mut picture = Picture::default();
     let mut areas = Vec::new();
