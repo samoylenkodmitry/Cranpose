@@ -557,3 +557,12 @@ fn liquid_glass_effect_multi_handles_empty_and_multiple_rects() {
         Some(RenderEffect::Chain { .. })
     ));
 }
+
+#[test]
+fn glass_material_folds_default_matches_native_targets() {
+    assert_eq!(
+        glass_material_folds_enabled(),
+        cfg!(not(target_arch = "wasm32")),
+        "material folding default should enable native builds",
+    );
+}

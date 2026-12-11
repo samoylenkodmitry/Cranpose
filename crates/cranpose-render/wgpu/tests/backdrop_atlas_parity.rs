@@ -224,7 +224,7 @@ fn active_glass(activity: f32, rim_style: f32, specialized: bool) -> RenderEffec
 ///
 /// Per-material folds give every distinct feature set its own pipeline, and
 /// each is a backend shader compile inside the frame that first draws it.
-/// With folds off -- the shipped default off Android -- six materials with
+/// With folds off -- the desktop web default -- six materials with
 /// six different uniform sets draw from the pipelines the first one built,
 /// like `controls.wgsl` always has. With folds on the same six materials
 /// compile more, which is what the count is watching for.

@@ -1530,204 +1530,155 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     // source its crisp arc. Zero = unset -> the reference default (light
     // overhead, return at the bottom). Device attitude feeds this, rotating
     // every bevel arc in real time.
-    var light_return = get_vec2(122u);
-    let light_return_len = length(light_return);
-    if light_return_len < 0.001 {
-        light_return = vec2<f32>(0.0, 1.0);
-    } else {
-        light_return = light_return / light_return_len;
-    }
-    let lens_light_direction = light_return;
-    let lens_edge_incidence = 0.18
-        + 0.82 * max(dot(outward_normal, lens_light_direction), 0.0);
-    // The meniscus is a separate light path. At grazing incidence the
-    // transmitted ray loses energy before the mirrored and spectral returns
-    // are added; this creates the target's dark upper/left inner caustic and
-    // bright lower return without displacing the face transmission.
-    let meniscus_distance = d;
-    // The meniscus and the exterior bevel are distinct optical paths.  The
-    // face return is concentrated inside the body; carrying the same broad
-    // mask through the exterior bevel turns backdrop detail into a painted
-    // outline instead of the target's thin independent light return.
-    let meniscus_core = pow(
-        clamp(
-            wcksrd_meniscus(meniscus_distance, lens_refraction, gradient_extent),
+    var reflection_rgb = vec3<f32>(0.0);
+    var bevel_reflection = 0.0;
+    var rim_reflectivity = 1.0;
+    var long_edge_specular = 0.0;
+    var wcksrd_edge_light = 0.0;
+    var bevel_light = 0.0;
+    if in_rim {
+        var light_return = get_vec2(122u);
+        let light_return_len = length(light_return);
+        if light_return_len < 0.001 {
+            light_return = vec2<f32>(0.0, 1.0);
+        } else {
+            light_return = light_return / light_return_len;
+        }
+        let lens_light_direction = light_return;
+        let lens_edge_incidence = 0.18
+            + 0.82 * max(dot(outward_normal, lens_light_direction), 0.0);
+        let meniscus_distance = d;
+        let meniscus_core = pow(
+            clamp(
+                wcksrd_meniscus(meniscus_distance, lens_refraction, gradient_extent),
+                0.0,
+                1.0,
+            ),
+            6.0,
+        );
+        let face_meniscus = meniscus_core * coverage;
+        let bevel_meniscus = optical_sample.edge_light;
+        let long_edge_caustic = 0.18 + 0.82 * pow(abs(outward_normal.y), 1.5);
+        let left_cap_absorption = pow(max(-outward_normal.x, 0.0), 2.0);
+        let meniscus_transmission_axis = max(
+            long_edge_caustic,
+            left_cap_absorption,
+        );
+        let meniscus_absorption = clamp(get_float(100u), 0.0, 1.0);
+        let meniscus_transmission_loss = face_meniscus
+            * rim_style
+            * (1.0 - lens_edge_incidence)
+            * meniscus_transmission_axis
+            * meniscus_absorption
+            * 0.72 * dome_light;
+        rgb = rgb * (1.0 - meniscus_transmission_loss);
+
+        if !key_fill {
+            let reflection_displacement = opposite_side_reflection_displacement(
+                p,
+                outward_normal,
+                half_size,
+                corner_radius,
+            );
+            let reflection_tangent = vec2<f32>(-outward_normal.y, outward_normal.x);
+            let reflection_path = sample_tangent_path(
+                map,
+                uv,
+                tex_size,
+                reflection_displacement,
+                reflection_tangent,
+                gradient_extent * 1.5,
+            );
+            let reflection_path_length = length(reflection_displacement);
+            let internal_reflection_extinction =
+                0.097 * pow(1.0 - lens_edge_incidence, 2.0);
+            let internal_reflection_transmittance = exp(
+                -reflection_path_length / max(inradius, 1.0) * internal_reflection_extinction,
+            );
+            reflection_rgb = reflection_path.rgb * internal_reflection_transmittance;
+        }
+        let long_edge_return = 0.40 + 0.60 * pow(abs(outward_normal.y), 1.5);
+        let meniscus_reflection = clamp(
+            face_meniscus
+                * long_edge_return
+                * rim_style
+                * 0.24,
+            0.0,
+            0.24,
+        ) * select(1.0, 0.0, loupe_mode > 0.5) * dome_light;
+        bevel_reflection = clamp(
+            bevel_meniscus
+                * long_edge_return
+                * mix(0.035, 0.065, rim_style),
+            0.0,
+            0.08,
+        ) * select(1.0, 0.0, loupe_mode > 0.5) * dome_light;
+        rim_reflectivity = get_float(121u);
+        if rim_reflectivity <= 0.0 {
+            rim_reflectivity = 1.0;
+        }
+        rgb = mix(rgb, reflection_rgb, meniscus_reflection * rim_reflectivity);
+
+        let inner_meniscus = clamp(
+            wcksrd_meniscus(
+                meniscus_distance + gradient_extent * 0.5,
+                lens_refraction,
+                gradient_extent,
+            ),
             0.0,
             1.0,
-        ),
-        6.0,
-    );
-    let face_meniscus = meniscus_core * coverage;
-    let bevel_meniscus = optical_sample.edge_light;
-    let long_edge_caustic = 0.18 + 0.82 * pow(abs(outward_normal.y), 1.5);
-    let left_cap_absorption = pow(max(-outward_normal.x, 0.0), 2.0);
-    let meniscus_transmission_axis = max(
-        long_edge_caustic,
-        left_cap_absorption,
-    );
-    let meniscus_absorption = clamp(get_float(100u), 0.0, 1.0);
-    let meniscus_transmission_loss = face_meniscus
-        * rim_style
-        * (1.0 - lens_edge_incidence)
-        * meniscus_transmission_axis
-        * meniscus_absorption
-        * 0.72 * dome_light;
-    rgb = rgb * (1.0 - meniscus_transmission_loss);
-
-    // The meniscus returns the ray from the opposite wall of the same glass
-    // body. This is the mirrored image visible along the target's long edges;
-    // its weight is the wcKSRD gradient band, not a painted bevel mask.
-    var reflection_rgb = vec3<f32>(0.0);
-    if in_rim && !key_fill {
-        let reflection_displacement = opposite_side_reflection_displacement(
-            p,
-            outward_normal,
-            half_size,
-            corner_radius,
         );
-        let reflection_tangent = vec2<f32>(-outward_normal.y, outward_normal.x);
-        let reflection_path = sample_tangent_path(
-            map,
-            uv,
-            tex_size,
-            reflection_displacement,
-            reflection_tangent,
-            gradient_extent * 1.5,
-        );
-        let reflection_path_length = length(reflection_displacement);
-        let internal_reflection_extinction =
-            0.097 * pow(1.0 - lens_edge_incidence, 2.0);
-        let internal_reflection_transmittance = exp(
-            -reflection_path_length / max(inradius, 1.0) * internal_reflection_extinction,
-        );
-        reflection_rgb = reflection_path.rgb * internal_reflection_transmittance;
-    }
-    // The opposite-wall return belongs to an interactive lens. Applying it
-    // to a regular surface duplicates the rim as a darker band inside it.
-    let long_edge_return = 0.40 + 0.60 * pow(abs(outward_normal.y), 1.5);
-    let meniscus_reflection = clamp(
-        face_meniscus
-            * long_edge_return
+        long_edge_specular = inner_meniscus
+            * pow(abs(outward_normal.y), 4.0)
+            * lens_edge_incidence
+            * highlight
             * rim_style
-            * 0.24,
-        0.0,
-        0.24,
-    ) * select(1.0, 0.0, loupe_mode > 0.5) * dome_light;
-    let bevel_reflection = clamp(
-        bevel_meniscus
-            * long_edge_return
-            * mix(0.035, 0.065, rim_style),
-        0.0,
-        0.08,
-    ) * select(1.0, 0.0, loupe_mode > 0.5) * dome_light;
-    // Rim reflectivity (uniform 121, 0 = unset -> full): the toggle's
-    // reference rim draws this line, the segmented lens body is invisible.
-    var rim_reflectivity = get_float(121u);
-    if rim_reflectivity <= 0.0 {
-        rim_reflectivity = 1.0;
-    }
-    rgb = mix(rgb, reflection_rgb, meniscus_reflection * rim_reflectivity);
+            * 0.24 * dome_light;
+        rgb = rgb + vec3<f32>(long_edge_specular);
+        alpha = max(alpha, long_edge_specular);
 
+        let etalon_border_gain = rim_style * rim_reflectivity * 0.7;
+        let wcksrd_edge_gain = max(
+            mix(highlight, highlight * lens_edge_incidence, rim_style),
+            etalon_border_gain,
+        );
+        wcksrd_edge_light = clamp(
+            optical_sample.edge_light
+                * wcksrd_edge_gain
+                * mix(1.0, long_edge_caustic, rim_style),
+            0.0,
+            1.0,
+        ) * dome_light;
+        rgb = rgb + vec3<f32>(wcksrd_edge_light);
+        alpha = max(alpha, wcksrd_edge_light);
 
-    let inner_meniscus = clamp(
-        wcksrd_meniscus(
-            meniscus_distance + gradient_extent * 0.5,
+        let bevel_source_axis = pow(max(dot(outward_normal, -light_return), 0.0), 2.5);
+        let bevel_return_axis = pow(max(dot(outward_normal, light_return), 0.0), 1.8);
+        let bevel_gain = max(
+            highlight,
+            0.18 * material_activity * (1.0 - clamp(rim_style, 0.0, 1.0)),
+        );
+        let surface_bevel_band = wcksrd_surface_rim(meniscus_distance, gradient_extent);
+        let optical_bevel_band = wcksrd_meniscus(
+            meniscus_distance,
             lens_refraction,
             gradient_extent,
-        ),
-        0.0,
-        1.0,
-    );
-    let long_edge_specular = inner_meniscus
-        * pow(abs(outward_normal.y), 4.0)
-        * lens_edge_incidence
-        * highlight
-        * rim_style
-        * 0.24 * dome_light;
-    rgb = rgb + vec3<f32>(long_edge_specular);
-    alpha = max(alpha, long_edge_specular);
-
-    // The etalon adds its rb2 border line UNGATED (+1.0*rb2); gating it by
-    // the material highlight erased the reference's crisp bright ring on
-    // low-highlight interactive lenses (the pressed toggle reads a thin
-    // white line the chromatic fringes color). The line rides rim
-    // reflectivity, so the segmented lens keeps its invisible body.
-    let etalon_border_gain = rim_style * rim_reflectivity * 0.7;
-    let wcksrd_edge_gain = max(
-        mix(highlight, highlight * lens_edge_incidence, rim_style),
-        etalon_border_gain,
-    );
-    let wcksrd_edge_light = clamp(
-        optical_sample.edge_light
-            * wcksrd_edge_gain
-            * mix(1.0, long_edge_caustic, rim_style),
-        0.0,
-        1.0,
-    ) * dome_light;
-    rgb = rgb + vec3<f32>(wcksrd_edge_light);
-    alpha = max(alpha, wcksrd_edge_light);
-    // The loupe face is PURE magnification: the reference preserves the
-    // backdrop's luminance (dark editor stays dark under the loupe) — the
-    // additive face light read as a milky film there. Every other lighting
-    // term is already gated off in loupe mode; this one leaked through.
+        );
+        let bevel_band = clamp(
+            mix(surface_bevel_band, optical_bevel_band, rim_style),
+            0.0,
+            1.0,
+        ) * coverage;
+        let bevel_source_arc = bevel_band * bevel_source_axis * bevel_gain * 0.10;
+        let bevel_return_glow = bevel_band * bevel_return_axis * bevel_gain * 0.62;
+        bevel_light = clamp(bevel_source_arc + bevel_return_glow, 0.0, 0.60)
+            * select(1.0, 0.0, loupe_mode > 0.5) * dome_light;
+        alpha = max(alpha, bevel_light);
+    }
     let wcksrd_face_light = clamp(optical_sample.face_light * highlight, 0.0, 0.35)
         * select(1.0, 0.0, loupe_mode > 0.5 || get_float(132u) > 0.5) * dome_light;
     rgb = rgb + vec3<f32>(wcksrd_face_light);
     alpha = max(alpha, wcksrd_face_light);
-    // The BEVEL (measured on the on-white reference discs): a directional
-    // pair riding the existing meniscus bands. The rim facing the light
-    // source draws a crisp arc; the opposite rim a WIDER, stronger return
-    // glow — the dominant edge feature of the reference material. Both
-    // brighten the transmitted color itself (the teal disc's bottom lip
-    // stays saturated teal, never washes to white) with only a whisper of
-    // additive white, and both rotate with the light input.
-    let bevel_source_axis = pow(max(dot(outward_normal, -light_return), 0.0), 2.5);
-    let bevel_return_axis = pow(max(dot(outward_normal, light_return), 0.0), 1.8);
-    // The bevel is STRUCTURAL for fully-active glass: the reference discs
-    // carry it at rest independent of the material's specular highlight
-    // knob — so it takes its own floor and only grows past it when the
-    // material is explicitly more specular. Measured on the on-white teal
-    // disc: the arcs are THIN (the raw ~1.3dp meniscus band, no falloff
-    // sharpening — the pow-6 core crushed them to invisibility) and
-    // STRONG (body 184 -> lip 237 green, ~+50% luminance at highlight
-    // 0.72, hue preserved). A DRAINED lens is not structural: the
-    // reference's resting bar bubble is a soft tint capsule with no rim
-    // pair (bar_over_orange_purple), so the floor scales with the
-    // material's activity and vanishes with it.
-    // Interactive lenses (rim_style -> 1) carry NO structural floor: their
-    // rim is the chromatic dispersion band (toggle-press reference), and
-    // the white bevel lip both buried those fringes and clipped to white
-    // over light wells. Surface glass (discs, pills, toggles' wells) keeps
-    // the structural bevel.
-    let bevel_gain = max(
-        highlight,
-        0.18 * material_activity * (1.0 - clamp(rim_style, 0.0, 1.0)),
-    );
-    let surface_bevel_band = wcksrd_surface_rim(meniscus_distance, gradient_extent);
-    let optical_bevel_band = wcksrd_meniscus(
-        meniscus_distance,
-        lens_refraction,
-        gradient_extent,
-    );
-    let bevel_band = clamp(
-        mix(surface_bevel_band, optical_bevel_band, rim_style),
-        0.0,
-        1.0,
-    ) * coverage;
-    // The lip is a SPECULAR return of the (white) environment light, not a
-    // brightening of the body color: the reference teal disc's lip lifts
-    // its red channel 0 -> 112 — a screen blend toward white at ~0.44 lip
-    // weight (top arc measured ~0.08). Applied AFTER the tint below: the
-    // reflection rides the glass SURFACE, above the tinted body (applying
-    // it first buried it under an 82%-alpha tint).
-    let bevel_source_arc = bevel_band * bevel_source_axis * bevel_gain * 0.10;
-    let bevel_return_glow = bevel_band * bevel_return_axis * bevel_gain * 0.62;
-    // The loupe keeps its own calibrated rim: the white lip lands on its
-    // mirrored-text band and fuses with glyph strokes into white blobs
-    // over dark backdrops (live report).
-    let bevel_light = clamp(bevel_source_arc + bevel_return_glow, 0.0, 0.60)
-        * select(1.0, 0.0, loupe_mode > 0.5) * dome_light;
-    alpha = max(alpha, bevel_light);
     // Tone pipeline: vibrancy first, then a gentle contrast pivot, then the
     // scheme lift. The lift is a SCREEN blend toward white (or a multiply
     // toward black when negative) — unlike an alpha-mix it keeps the ghosts
@@ -1746,8 +1697,9 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
         lift * smoothstep(0.35, 1.0, interior),
         edge_lens,
     );
+    let uses_face_tone = !GLASS_FACE_TONE_OFF & (get_float(180u) > 0.5);
     var adaptive_curve = vec4<f32>(1.0, 0.0, 1.0, 0.0);
-    if adaptive_tone() {
+    if adaptive_tone() && ((!separate_content && !uses_face_tone) || key_fill_lit) {
         adaptive_curve = adaptive_backdrop_tone_curve();
     }
     if !separate_content {
