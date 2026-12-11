@@ -55,6 +55,12 @@ set -euo pipefail
 # first, and the frames counted. framebuffer_frame warms up 60 frames itself.
 readonly WARMUP_FRAMES=60
 readonly COUNTED_FRAMES=60
+# The rows whose cards move their blur radius with sin(2t), a period of pi
+# seconds (189 frames at 60 Hz), warm up through one whole period: the
+# scratch atlases first reach their largest packing inside it, and those
+# textures belong to the launch, not to a steady frame.
+readonly PERIOD_ROWS=" blurs-present blur-shader-present backdrop-miss-present blurs-64-present blur-shader-64-present backdrop-miss-64-present "
+readonly PERIOD_WARMUP_FRAMES=189
 
 # The rows: a name, its bench binary, its window function, then the command
 # line for that layout.
@@ -112,7 +118,7 @@ readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 feed ticker ticke
 # of its own. FORMAT names the rows that this script writes; a new one
 # measures a kept base again.
 readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
-readonly FORMAT=5
+readonly FORMAT=6
 
 self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 
@@ -128,7 +134,9 @@ job() {
     shift 4
     local out="$dir/runs/$run/$row"
     local fb="$dir/bin/$side-framebuffer_frame"
-    local window=(--warmup="$WARMUP_FRAMES" --frames="$COUNTED_FRAMES")
+    local warmup=$WARMUP_FRAMES
+    case $PERIOD_ROWS in *" $row "*) warmup=$PERIOD_WARMUP_FRAMES ;; esac
+    local window=(--warmup="$warmup" --frames="$COUNTED_FRAMES")
     # Whole stacks, which place each copy or block in its phase, with full
     # source paths, which place a block in its group.
     local dhat=(valgrind --tool=dhat --num-callers=500 --read-inline-info=yes --fullpath-after=
@@ -158,7 +166,7 @@ job() {
     copy) "${dhat[@]}" --mode=copy --trace-malloc=yes "$bin" "${window[@]}" "$@" 2>&1 | ledger trace > "$out.$kind" ;;
     # The same run with no counted frames, for the copies whose stack
     # valgrind cut before it reached the counted frames' function.
-    empty) "${dhat[@]}" --mode=copy "$bin" --warmup="$WARMUP_FRAMES" --frames=0 "$@" > "$out.$kind" 2>&1 ;;
+    empty) "${dhat[@]}" --mode=copy "$bin" --warmup="$warmup" --frames=0 "$@" > "$out.$kind" 2>&1 ;;
     heap) "${dhat[@]}" "$bin" "${window[@]}" "$@" > "$out.$kind" 2>&1 ;;
     # Instructions from the window's function on, of which the process's
     # exit after it adds a few.
@@ -347,7 +355,7 @@ ab_tars() {
     build head "$dir/target-app" "$dir/target-ws"
     jobs_of head head instructions | run_jobs
     rows_of head > "$dir/rows-head.txt"
-    echo "steady ledger A/B: a steady frame ($COUNTED_FRAMES after $WARMUP_FRAMES); $START_ROW-start a layout node"
+    echo "steady ledger A/B: a steady frame ($COUNTED_FRAMES after $WARMUP_FRAMES, after $PERIOD_WARMUP_FRAMES on the radius rows); $START_ROW-start a layout node"
     ledger diff "$tools/steady_ledger_budget.txt" "$tools/steady_ledger_groups.txt" \
         "$base/rows.$FORMAT.txt" "$dir/rows-head.txt"
 }
@@ -531,7 +539,7 @@ else
         build main
         jobs_of main.1 main | run_jobs
         rows_of main.1 > "$dir/rows.txt"
-        echo "steady ledger: a steady frame ($COUNTED_FRAMES after $WARMUP_FRAMES); $START_ROW-start a layout node"
+        echo "steady ledger: a steady frame ($COUNTED_FRAMES after $WARMUP_FRAMES, after $PERIOD_WARMUP_FRAMES on the radius rows); $START_ROW-start a layout node"
         ledger compare "$dir/rows.txt" "$tools/steady_ledger_budget.txt" "$tools/steady_ledger_groups.txt" \
             "$PHASED_ROWS"
         ;;
