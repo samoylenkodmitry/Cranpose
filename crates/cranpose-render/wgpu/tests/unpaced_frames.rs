@@ -249,7 +249,10 @@ fn a_still_scene_rests_after_the_gpu_ran_behind() {
                 SIZE,
                 SIZE,
                 wgpu::TextureFormat::Bgra8UnormSrgb,
-                wgpu::TextureUsages::RENDER_ATTACHMENT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
             )
         })
         .collect();
