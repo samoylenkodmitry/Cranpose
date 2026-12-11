@@ -15,9 +15,9 @@ use cranpose_render_common::raster_cache::{LayerRasterCacheKey, RasterScale};
 use cranpose_ui_graphics::{BlendMode, Rect, RuntimeShader};
 
 use super::{
-    BatchedEffect, DeviceRect, FrameExecutor, LayerPass, MAX_ATLAS_DIM, PendingBackdrop,
-    ResolvedComposite, ResolvedCompositeKind, StageLayout, pack_sizes_into, replayed_kind,
-    square_width, surface_atlas::PackScratch,
+    BatchedEffect, CaptureRegion, DeviceRect, FrameExecutor, LayerPass, MAX_ATLAS_DIM,
+    PendingBackdrop, ResolvedComposite, ResolvedCompositeKind, StageLayout, composite_z,
+    ensure_sorted_by_key, pack_sizes_into, replayed_kind, square_width, surface_atlas::PackScratch,
 };
 use crate::{
     capture_hash::capture_hasher,
@@ -42,6 +42,8 @@ const SHADED_BACKDROP_DOMAIN: u64 = 0x5348_4144_4544_4244;
 struct ShadedRect {
     origin: [f32; 2],
     size: (u32, u32),
+    pad: (u32, u32),
+    pack_size: (u32, u32),
     target: DeviceRect,
 }
 
@@ -60,9 +62,15 @@ struct SheetMember {
     slot: (u32, u32),
 }
 
+#[derive(Clone, Copy)]
+struct ShadedKeys {
+    content_hash: u64,
+    cache_key: LayerRasterCacheKey,
+}
+
 struct ShadedCandidate {
     z_index: usize,
-    key: LayerRasterCacheKey,
+    keys: ShadedKeys,
     node_id: NodeId,
     rect: ShadedRect,
     alpha: f32,
@@ -74,6 +82,7 @@ pub(super) struct ShadedBackdropScratch {
     candidates: Vec<ShadedCandidate>,
     sizes: Vec<(u32, u32)>,
     members: Vec<SheetMember>,
+    regions: Vec<CaptureRegion>,
     pack: PackScratch,
 }
 
@@ -81,34 +90,63 @@ impl ShadedBackdropScratch {
     pub(super) fn clear(&mut self) {
         self.candidates.clear();
         self.members.clear();
+        self.regions.clear();
     }
 }
 
 fn shaded_bounds(item: &PendingBackdrop<'_>, limit: u32) -> Option<ShadedRect> {
     let target = item.support.unwrap_or(item.visible);
-    let finite = target.x.is_finite()
-        && target.y.is_finite()
-        && target.width.is_finite()
-        && target.height.is_finite();
-    if !finite || target.width <= 0.0 || target.height <= 0.0 {
+    let capture = item.capture_rect;
+    let finite = [
+        target.x,
+        target.y,
+        target.width,
+        target.height,
+        capture.x,
+        capture.y,
+        capture.width,
+        capture.height,
+    ]
+    .into_iter()
+    .all(f32::is_finite);
+    if !finite || target.width.min(target.height) <= 0.0 {
         return None;
     }
     let origin = [target.x.floor(), target.y.floor()];
-    let span_x = (target.x + target.width).ceil() - origin[0];
-    let span_y = (target.y + target.height).ceil() - origin[1];
-    let limit_f = limit as f32;
-    if span_x <= 0.0 || span_y <= 0.0 || span_x > limit_f || span_y > limit_f {
+    let right = (target.x + target.width).ceil();
+    let bottom = (target.y + target.height).ceil();
+    let span_x = right - origin[0];
+    let span_y = bottom - origin[1];
+    let cap_origin = [capture.x.floor(), capture.y.floor()];
+    let pad_x = origin[0] - cap_origin[0];
+    let pad_y = origin[1] - cap_origin[1];
+    let pack_x = (capture.x + capture.width).ceil() - cap_origin[0];
+    let pack_y = (capture.y + capture.height).ceil() - cap_origin[1];
+    let within_capture = origin[0] >= capture.x.max(0.0)
+        && origin[1] >= capture.y.max(0.0)
+        && right <= capture.x + capture.width
+        && bottom <= capture.y + capture.height;
+    let valid_extent = span_x.min(span_y).min(pack_x).min(pack_y) > 0.0
+        && pad_x.min(pad_y) >= 0.0
+        && pack_x.max(pack_y) <= limit as f32;
+    if !within_capture || !valid_extent {
         return None;
     }
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "span_x and span_y are finite and bounded within (0.0, limit]"
+        reason = "span, pad and pack dimensions are finite and bounded within [0.0, limit]"
     )]
-    let size = (span_x as u32, span_y as u32);
+    let (size, pad, pack_size) = (
+        (span_x as u32, span_y as u32),
+        (pad_x as u32, pad_y as u32),
+        (pack_x as u32, pack_y as u32),
+    );
     Some(ShadedRect {
         origin,
         size,
+        pad,
+        pack_size,
         target,
     })
 }
@@ -121,11 +159,11 @@ fn hash_f32s(hasher: &mut impl Hasher, values: &[f32]) {
 }
 
 #[inline(never)]
-fn shaded_backdrop_key(
+fn shaded_backdrop_keys(
     item: &PendingBackdrop<'_>,
     entry: ShadedEntry<'_>,
     scale: f32,
-) -> LayerRasterCacheKey {
+) -> ShadedKeys {
     let ShadedRect { origin, size, .. } = entry.rect;
     let shader = entry.shader;
     let mut hasher = capture_hasher();
@@ -162,7 +200,12 @@ fn shaded_backdrop_key(
             ],
         );
     }
-    LayerRasterCacheKey::backdrop_effect(
+    let content_hash = hasher.finish();
+    // Mix screen `origin` only into the cache slot key so `SourceContent` stays
+    // translation-invariant for nested scrolling backdrops while pre-blended
+    // `BlendMode::Src` slots are reused only at their seeded screen position.
+    hash_f32s(&mut hasher, &origin);
+    let cache_key = LayerRasterCacheKey::backdrop_effect(
         item.node_id,
         hasher.finish(),
         SHADED_BACKDROP_DOMAIN,
@@ -174,13 +217,20 @@ fn shaded_backdrop_key(
         },
         size,
         RasterScale::from_scale(scale),
-    )
+    );
+    ShadedKeys {
+        content_hash,
+        cache_key,
+    }
 }
 
+// Each slot is seeded with the scene beneath the backdrop before shading in
+// the same composition format and SrcOver blend state, so replacing with
+// `BlendMode::Src` avoids 8-bit double rounding along rounded-corner edges.
 fn shaded_blit_kind(alpha: f32, slot_rect: (f32, f32, f32, f32)) -> ResolvedCompositeKind {
     ResolvedCompositeKind::Blit {
         alpha,
-        blend_mode: BlendMode::SrcOver,
+        blend_mode: BlendMode::Src,
         rounded_mask: None,
         sample_mode: CompositeSampleMode::Nearest,
         source_viewport: Some(slot_rect),
@@ -190,7 +240,7 @@ fn shaded_blit_kind(alpha: f32, slot_rect: (f32, f32, f32, f32)) -> ResolvedComp
 fn shaded_blit_composite(
     z_index: usize,
     texture: Rc<OffscreenTarget>,
-    key: &LayerRasterCacheKey,
+    content_hash: u64,
     rect: ShadedRect,
     alpha: f32,
     slot_rect: (f32, f32, f32, f32),
@@ -198,7 +248,7 @@ fn shaded_blit_composite(
     ResolvedComposite {
         z_index,
         source: texture,
-        content: SourceContent::baked_backdrop(key, rect.origin, alpha),
+        content: SourceContent::baked_backdrop(&content_hash, rect.origin, alpha),
         dest: (
             rect.origin[0],
             rect.origin[1],
@@ -228,9 +278,12 @@ fn batch_item_for<'a>(
     else {
         return None;
     };
+    // Keep each shader's capture viewport unclamped inside its atlas slot so
+    // `QuadPlacement::in_target` matches the page pass UV mapping bit for bit.
+    let vis_slot = (slot.0 + cand.rect.pad.0, slot.1 + cand.rect.pad.1);
     let offset = [
-        cand.rect.origin[0] - slot.0 as f32,
-        cand.rect.origin[1] - slot.1 as f32,
+        cand.rect.origin[0] - vis_slot.0 as f32,
+        cand.rect.origin[1] - vis_slot.1 as f32,
     ];
     let dest_viewport = (
         composite.dest.0 - offset[0],
@@ -248,7 +301,7 @@ fn batch_item_for<'a>(
         substrate_regions: *substrate_regions,
         rounded_mask: mask_in_target(cand.rounded_mask, offset),
         alpha: 1.0,
-        scissor: Some((slot.0, slot.1, cand.rect.size.0, cand.rect.size.1)),
+        scissor: Some((vis_slot.0, vis_slot.1, cand.rect.size.0, cand.rect.size.1)),
         dest_viewport,
         placement,
     })
@@ -261,7 +314,7 @@ fn shaded_entry_with_key<'a>(
     limit: u32,
 ) -> Option<ShadedEntry<'a>> {
     let ab = &renderer.ablation;
-    if ab.glass || ab.blur || ab.substrates {
+    if ab.glass || ab.blur || ab.substrates || (item.alpha - 1.0).abs() > f32::EPSILON {
         return None;
     }
     let shader = item.batched.and_then(BatchedEffect::shader)?;
@@ -283,8 +336,8 @@ fn shaded_content_and_key(
     input_key: LayerRasterCacheKey,
     scale: f32,
     kind: &ResolvedCompositeKind,
-    precomputed_key: Option<LayerRasterCacheKey>,
-) -> (SourceContent, Option<LayerRasterCacheKey>) {
+    precomputed: Option<ShadedKeys>,
+) -> (SourceContent, Option<ShadedKeys>) {
     let can_bake = matches!(
         kind,
         ResolvedCompositeKind::Shader {
@@ -294,10 +347,10 @@ fn shaded_content_and_key(
     );
     let limit = renderer.max_texture_dim().min(MAX_ATLAS_DIM);
     if can_bake && let Some(entry) = shaded_entry_with_key(renderer, item, input_key, limit) {
-        let key = precomputed_key.unwrap_or_else(|| shaded_backdrop_key(item, entry, scale));
+        let keys = precomputed.unwrap_or_else(|| shaded_backdrop_keys(item, entry, scale));
         return (
-            SourceContent::baked_backdrop(&key, entry.rect.origin, item.alpha),
-            Some(key),
+            SourceContent::baked_backdrop(&keys.content_hash, entry.rect.origin, item.alpha),
+            Some(keys),
         );
     }
     (SourceContent::retained(&input_key), None)
@@ -308,8 +361,8 @@ fn cached_backdrop_with_key(
     renderer: &mut GpuRenderer,
     item: &PendingBackdrop<'_>,
     scale: f32,
-    precomputed_key: Option<LayerRasterCacheKey>,
-) -> Option<(ResolvedComposite, Option<LayerRasterCacheKey>)> {
+    precomputed: Option<ShadedKeys>,
+) -> Option<(ResolvedComposite, Option<ShadedKeys>)> {
     let key = item.key?;
     let retained = renderer.cached_layer(&key)?;
     let RetainedContent::Composite(kind) = &retained.content else {
@@ -327,8 +380,8 @@ fn cached_backdrop_with_key(
         .record_layer_cache_hit(&key, width, height);
     let source = Rc::clone(&retained.texture);
     let kind = replayed_kind(kind, item);
-    let (content, shaded_key) =
-        shaded_content_and_key(renderer, item, key, scale, &kind, precomputed_key);
+    let (content, shaded_keys) =
+        shaded_content_and_key(renderer, item, key, scale, &kind, precomputed);
     let composite = ResolvedComposite {
         z_index: item.z,
         source,
@@ -337,7 +390,7 @@ fn cached_backdrop_with_key(
         scissor: Some(item.support.unwrap_or(item.visible).tuple()),
         kind,
     };
-    Some((composite, shaded_key))
+    Some((composite, shaded_keys))
 }
 
 #[inline(never)]
@@ -345,9 +398,9 @@ fn lookup_shaded_backdrop(
     renderer: &mut GpuRenderer,
     item: &PendingBackdrop<'_>,
     entry: ShadedEntry<'_>,
-    key: LayerRasterCacheKey,
+    keys: ShadedKeys,
 ) -> Option<ResolvedComposite> {
-    let retained = renderer.cached_layer(&key)?;
+    let retained = renderer.cached_layer(&keys.cache_key)?;
     let RetainedContent::Composite(ResolvedCompositeKind::Blit {
         source_viewport: Some(slot_rect),
         ..
@@ -357,64 +410,92 @@ fn lookup_shaded_backdrop(
     };
     let texture = Rc::clone(&retained.texture);
     let slot_rect = *slot_rect;
-    if let Some(gate) = renderer.gates.node(entry.node_id, NodeGate::BackdropShader) {
-        gate.hit(key);
+    // Keep the upstream blurred capture and its admission gate live so resuming
+    // scroll or changing shader uniforms falls back to it without re-blurring.
+    drop(renderer.cached_layer(&entry.input_key));
+    if let Some(gate) = renderer.gates.node(entry.node_id, NodeGate::Backdrop) {
+        gate.hit(entry.input_key);
     }
-    renderer
-        .frame_stats
-        .record_layer_cache_hit(&key, entry.rect.size.0, entry.rect.size.1);
+    if let Some(gate) = renderer.gates.node(entry.node_id, NodeGate::BackdropShader) {
+        gate.hit(keys.cache_key);
+    }
+    renderer.frame_stats.record_layer_cache_hit(
+        &keys.cache_key,
+        entry.rect.size.0,
+        entry.rect.size.1,
+    );
     Some(shaded_blit_composite(
-        item.z, texture, &key, entry.rect, item.alpha, slot_rect,
+        item.z,
+        texture,
+        keys.content_hash,
+        entry.rect,
+        item.alpha,
+        slot_rect,
     ))
+}
+
+fn stage_member_disjoint(items: &[PendingBackdrop<'_>], index: usize) -> bool {
+    let Some(item) = items.get(index) else {
+        return false;
+    };
+    let target = item.support.unwrap_or(item.visible);
+    items.iter().enumerate().all(|(other, peer)| {
+        other == index
+            || target
+                .intersect(peer.support.unwrap_or(peer.visible))
+                .is_none()
+    })
 }
 
 #[inline(never)]
 fn take_cached_shader_or_input(
     renderer: &mut GpuRenderer,
     item: &PendingBackdrop<'_>,
+    disjoint: bool,
     scale: f32,
     limit: u32,
     pending: &mut Vec<ResolvedComposite>,
     candidates: &mut Vec<ShadedCandidate>,
 ) -> bool {
-    let entry = item
-        .key
+    let entry = disjoint
+        .then_some(item.key)
+        .flatten()
         .and_then(|input_key| shaded_entry_with_key(renderer, item, input_key, limit));
-    let mut computed_key = None;
+    let mut computed_keys = None;
     if let Some(entry) = entry
         && renderer
             .gates
             .node(entry.node_id, NodeGate::BackdropShader)
             .is_some()
     {
-        let key = shaded_backdrop_key(item, entry, scale);
-        if let Some(composite) = lookup_shaded_backdrop(renderer, item, entry, key) {
+        let keys = shaded_backdrop_keys(item, entry, scale);
+        if let Some(composite) = lookup_shaded_backdrop(renderer, item, entry, keys) {
             pending.push(composite);
             return true;
         }
-        computed_key = Some(key);
+        computed_keys = Some(keys);
     }
-    let Some((composite, shaded_key)) =
-        cached_backdrop_with_key(renderer, item, scale, computed_key)
+    let Some((composite, shaded_keys)) =
+        cached_backdrop_with_key(renderer, item, scale, computed_keys)
     else {
         return false;
     };
     let z_index = composite.z_index;
     pending.push(composite);
-    if let Some((entry, key)) = entry.zip(shaded_key)
+    if let Some((entry, keys)) = entry.zip(shaded_keys)
         && renderer
             .cached_layer(&entry.input_key)
             .is_some_and(|cached| matches!(cached.pixels, RetainedPixels::Final))
         && renderer.gates.observe_node(
             (entry.node_id, NodeGate::BackdropShader),
-            key,
+            keys.cache_key,
             AdmissionGate::copied_out_of_atlas,
             &mut renderer.frame_txn,
         )
     {
         candidates.push(ShadedCandidate {
             z_index,
-            key,
+            keys,
             node_id: entry.node_id,
             rect: entry.rect,
             alpha: item.alpha,
@@ -436,12 +517,14 @@ fn take_cached_members<'a, 'scene>(
     let scale = pass.scale;
     let mut kept = 0;
     for index in 0..items.len() {
+        let disjoint = stage_member_disjoint(items, index);
         let Some(item) = items.get(index) else {
             break;
         };
         if !take_cached_shader_or_input(
             renderer,
             item,
+            disjoint,
             scale,
             limit,
             &mut pass.pending,
@@ -509,8 +592,8 @@ fn commit_shaded_sheet(
             continue;
         };
         let slot_rect = (
-            member.slot.0 as f32,
-            member.slot.1 as f32,
+            (member.slot.0 + cand.rect.pad.0) as f32,
+            (member.slot.1 + cand.rect.pad.1) as f32,
             cand.rect.size.0 as f32,
             cand.rect.size.1 as f32,
         );
@@ -519,14 +602,14 @@ fn commit_shaded_sheet(
             shaded_blit_kind(1.0, slot_rect),
             RetainedPixels::Final,
         );
-        if renderer.stage_layer_insert(cand.key, retained, descriptor) {
+        if renderer.stage_layer_insert(cand.keys.cache_key, retained, descriptor) {
             renderer
                 .frame_txn
                 .stage_node_admission(cand.node_id, NodeGate::BackdropShader);
             *slot_out = shaded_blit_composite(
                 cand.z_index,
                 Rc::clone(atlas),
-                &cand.key,
+                cand.keys.content_hash,
                 cand.rect,
                 cand.alpha,
                 slot_rect,
@@ -552,10 +635,17 @@ fn prepare_shaded_pack(
     shaded.sizes.clear();
     shaded
         .sizes
-        .extend(shaded.candidates.iter().map(|c| c.rect.size));
+        .extend(shaded.candidates.iter().map(|c| c.rect.pack_size));
     let shelf_width = square_width(&shaded.sizes, limit);
     pack_sizes_into(&shaded.sizes, limit, shelf_width, &mut shaded.pack);
     shaded.pack.packer.atlases().len()
+}
+
+pub(super) fn capture_clear_op(pass: &LayerPass<'_>) -> wgpu::LoadOp<wgpu::Color> {
+    match pass.load_op {
+        Some(clear @ wgpu::LoadOp::Clear(_)) => clear,
+        _ => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+    }
 }
 
 #[expect(
@@ -594,11 +684,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     pub(super) fn flush_shaded_backdrops(
         &mut self,
-        pending: &mut [ResolvedComposite],
+        pass: &mut LayerPass<'_>,
         limit: u32,
         shaded: &mut ShadedBackdropScratch,
     ) {
-        let sheet_count = prepare_shaded_pack(pending, limit, shaded);
+        ensure_sorted_by_key(&mut pass.pending, composite_z);
+        let sheet_count = prepare_shaded_pack(&pass.pending, limit, shaded);
         for sheet_index in 0..sheet_count {
             let Some(sheet) = shaded.pack.packer.atlases().get(sheet_index) else {
                 break;
@@ -606,7 +697,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             let atlas_size = sheet.padded_size(limit);
             if !self.renderer.layer_cache.fits(atlas_size.0, atlas_size.1)
                 || !collect_sheet_members(
-                    pending,
+                    &pass.pending,
                     &shaded.candidates,
                     &shaded.pack,
                     sheet_index,
@@ -616,22 +707,48 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             {
                 continue;
             }
+            shaded.regions.clear();
+            shaded.regions.extend(shaded.members.iter().filter_map(|m| {
+                let cand = shaded.candidates.get(m.candidate)?;
+                Some(CaptureRegion {
+                    z: cand.z_index,
+                    rect: DeviceRect {
+                        x: cand.rect.origin[0],
+                        y: cand.rect.origin[1],
+                        width: cand.rect.size.0 as f32,
+                        height: cand.rect.size.1 as f32,
+                    },
+                    origin: [
+                        (m.slot.0 + cand.rect.pad.0) as f32,
+                        (m.slot.1 + cand.rect.pad.1) as f32,
+                    ],
+                })
+            }));
             let atlas = self.acquire_transient("Backdrop Shader Cache", atlas_size.0, atlas_size.1);
             let descriptor = self.transient_descriptor(&atlas);
+            if self
+                .capture_regions(pass, &shaded.regions, &atlas, "Backdrop Shader Seed Pass")
+                .is_err()
+            {
+                continue;
+            }
             let batch = shaded.members.iter().filter_map(|member| {
                 batch_item_for(
-                    pending.get(member.pending)?,
+                    pass.pending.get(member.pending)?,
                     shaded.candidates.get(member.candidate)?,
                     member.slot,
                     atlas_size,
                 )
             });
-            if let Ok(RetainedPixels::Final) =
-                self.encode_shader_atlas(&atlas, "Backdrop Shader Cache Pass", batch)
-            {
+            if let Ok(RetainedPixels::Final) = self.encode_shader_atlas(
+                &atlas,
+                "Backdrop Shader Cache Pass",
+                wgpu::LoadOp::Load,
+                batch,
+            ) {
                 commit_shaded_sheet(
                     self.renderer,
-                    pending,
+                    &mut pass.pending,
                     &shaded.candidates,
                     &shaded.members,
                     &atlas,

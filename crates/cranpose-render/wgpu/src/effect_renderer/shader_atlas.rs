@@ -174,7 +174,7 @@ impl EffectRenderer {
         recorder: &mut C,
         device: &wgpu::Device,
         target: &OffscreenTarget,
-        label: &'static str,
+        (label, load_op): (&'static str, wgpu::LoadOp<wgpu::Color>),
         [prepare_items, draw_items]: [&mut dyn Iterator<Item = ShaderCompositeBatchItem<'_>>; 2],
     ) -> Result<u32, String>
     where
@@ -198,11 +198,7 @@ impl EffectRenderer {
             let count = u32::try_from(prepared.len()).unwrap_or(u32::MAX);
             let viewport = (target.width, target.height);
             {
-                let mut raw_pass = recorder.begin_color_pass(
-                    label,
-                    &target.view,
-                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                );
+                let mut raw_pass = recorder.begin_color_pass(label, &target.view, load_op);
                 let mut pass =
                     TrackedPass::new(&mut raw_pass, viewport, AtlasViewportBounds::WithinTarget);
                 for (draw, item) in prepared.drain(..).zip(draw_items) {

@@ -43,7 +43,10 @@ pub(super) enum StageCompositeMode {
 fn preserves_opaque_alpha(composite: &ResolvedComposite) -> bool {
     match composite.kind {
         ResolvedCompositeKind::Blit { blend_mode, .. }
-        | ResolvedCompositeKind::Projective { blend_mode, .. } => blend_mode == BlendMode::SrcOver,
+        | ResolvedCompositeKind::Projective { blend_mode, .. } => {
+            blend_mode == BlendMode::SrcOver
+                || matches!(composite.content, SourceContent::BakedBackdrop { .. })
+        }
         ResolvedCompositeKind::Shader { .. } => true,
     }
 }

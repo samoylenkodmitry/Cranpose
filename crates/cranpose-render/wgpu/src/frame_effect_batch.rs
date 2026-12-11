@@ -474,6 +474,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         &mut self,
         atlas: &OffscreenTarget,
         label: &'static str,
+        load_op: wgpu::LoadOp<wgpu::Color>,
         items: I,
     ) -> Result<RetainedPixels, String>
     where
@@ -487,7 +488,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             self.recorder,
             &self.renderer.device,
             atlas,
-            label,
+            (label, load_op),
             [&mut prepare_items, &mut draw_items],
         )?;
         self.recorder.record_passes(passes);
@@ -830,8 +831,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     },
                 )
             });
-            let pass_pixels =
-                self.encode_shader_atlas(atlas, "Foreground Shader Atlas Pass", batch_items)?;
+            let pass_pixels = self.encode_shader_atlas(
+                atlas,
+                "Foreground Shader Atlas Pass",
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                batch_items,
+            )?;
             for &(i, admitted, slot) in &scratch.members {
                 let item = &shaders[i];
                 let entry = &work[item.work_index];

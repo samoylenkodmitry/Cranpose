@@ -460,8 +460,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                                 },
                             )
                         });
-                let held =
-                    self.encode_shader_atlas(atlas, "Kept Shader Atlas Pass", batch_items)?;
+                let held = self.encode_shader_atlas(
+                    atlas,
+                    "Kept Shader Atlas Pass",
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    batch_items,
+                )?;
                 for &(i, slot) in &members {
                     let fill = &fills[i];
                     let retained = self.retain_kept_shader_slot(atlas, slot, fill, storage, &held);

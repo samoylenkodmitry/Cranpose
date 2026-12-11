@@ -238,7 +238,7 @@ fn variants_with_dispersion(source: &str, dispersion: f32) -> LayerNode {
 // embedded shader text keeps no indentation.
 fn without_adaptive_block(source: &str) -> String {
     let start = source
-        .find("if adaptive_frost > 0.0 {\n")
+        .find("if adaptive_frost > 0.0{\n")
         .expect("the adaptive frost block");
     let mut depth = 0usize;
     let end = source[start..]
@@ -617,8 +617,8 @@ fn a_resting_frosted_glass_never_runs_its_adaptive_block() {
     let cut = without_adaptive_block(LIQUID_GLASS_WGSL);
     assert!(
         cut.len() < LIQUID_GLASS_WGSL.len()
-            && LIQUID_GLASS_WGSL.contains("let adaptive_sample = sample_adaptive_neighborhood(")
-            && !cut.contains("let adaptive_sample = sample_adaptive_neighborhood("),
+            && LIQUID_GLASS_WGSL.contains("let adaptive_sample=sample_adaptive_neighborhood(")
+            && !cut.contains("let adaptive_sample=sample_adaptive_neighborhood("),
         "the cut source must have lost the adaptive read and nothing else"
     );
     assert_rest_agrees_and_activity_differs(

@@ -619,11 +619,10 @@ impl<'scene> LayerPass<'scene> {
 
     /// The ops between the page's drawn z and `z` outside the excluded
     /// ranges, with the deferred ops below `z`, in z order.
-    /// Whether the page still awaits its transparent clear: nothing has been
-    /// drawn on it, so a blit of it is the identity and it holds nothing to
-    /// copy.
+    /// Whether the page still awaits its clear: nothing has been drawn on it
+    /// in this frame, so blitting or copying it would read stale pixels.
     fn page_untouched(&self) -> bool {
-        is_transparent_clear(self.load_op)
+        matches!(self.load_op, Some(wgpu::LoadOp::Clear(_)))
     }
 
     fn take_ops_below(&mut self, z: usize) -> Cow<'scene, [DrawOp]> {
@@ -2725,7 +2724,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 plan.clear_outputs();
                 start = end;
             }
-            self.flush_shaded_backdrops(&mut pass.pending, limit, &mut shaded);
+            self.flush_shaded_backdrops(pass, limit, &mut shaded);
             Ok(())
         })();
         pass.blockers.clear();
@@ -3298,6 +3297,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let result = (|| -> Result<(), String> {
             let fixes_up = capture.prepare(pass, regions, target, layer_index);
             if let ([region], false) = (regions, fixes_up)
+                && !pass.page_untouched()
                 && self.copy_region(pass, region, texture)
             {
                 return Ok(());
@@ -3313,7 +3313,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 (self.recorder, &mut self.scratch.pass),
                 target,
                 (view, SegmentLayout::Stacked),
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                shaded_backdrop::capture_clear_op(pass),
                 label,
             )?;
             Ok(())
