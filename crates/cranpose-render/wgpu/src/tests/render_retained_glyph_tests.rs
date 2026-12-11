@@ -23,22 +23,16 @@ use crate::{
     scenes::{SceneBank, SceneView, test_layers::WrittenLayer},
 };
 
-// The bounds of `glyphs` whose masks hold coverage in every pixel.
-fn whole_ink(glyphs: impl IntoIterator<Item = AtlasGlyph>) -> GlyphRunBounds {
-    let mut ink = RunInk::EMPTY;
-    for glyph in glyphs {
-        ink.add(
-            glyph.x,
-            glyph.y,
-            GlyphInk {
-                left: 0,
-                top: 0,
-                right: glyph.width,
-                bottom: glyph.height,
-            },
-        );
+// The bounds of a test run: its one glyph's mask holds coverage in every
+// pixel.
+fn run_bounds(run: &TestRun) -> GlyphRunBounds {
+    let [glyph] = run.0;
+    let at =
+        |origin: i32, side: usize| origin + i32::try_from(side).expect("a test glyph is small");
+    GlyphRunBounds {
+        min: [glyph.x, glyph.y],
+        max: [at(glyph.x, glyph.width), at(glyph.y, glyph.height)],
     }
-    GlyphRunBounds::from(ink)
 }
 
 fn test_renderer() -> (std::sync::MutexGuard<'static, ()>, GpuRenderer) {
@@ -132,7 +126,7 @@ fn run_quads<'a>(
         glyphs,
         entries: &run.1,
         texel: renderer.text.glyph_atlas.texel(),
-        bounds: whole_ink(run.0),
+        bounds: run_bounds(run),
     }
 }
 
@@ -474,7 +468,7 @@ fn a_glyph_run_no_frame_draws_leaves_the_cpu_cache() {
     let run = |renderer: &GpuRenderer| CachedTextGlyphRun {
         glyphs: RunGlyphs::of(std::iter::empty(), &mut RunGlyphScratch::default())
             .expect("an empty run has a compact form"),
-        bounds: whole_ink(std::iter::empty()),
+        bounds: GlyphRunBounds::from(RunInk::EMPTY),
         atlas_entries: None,
         atlas_generation: 0,
         last_frame: Cell::new(renderer.text.glyph_run_frame),
