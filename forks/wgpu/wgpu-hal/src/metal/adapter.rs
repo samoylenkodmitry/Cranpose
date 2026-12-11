@@ -609,7 +609,10 @@ impl crate::Adapter for super::Adapter {
             ],
 
             current_extent: Some(surface.dimensions()),
+            // `Surface::configure` clears `framebufferOnly` whenever usage goes
+            // beyond `COLOR_TARGET`, so Metal drawables also support shader reads.
             usage: wgt::TextureUses::COLOR_TARGET
+                | wgt::TextureUses::RESOURCE
                 | wgt::TextureUses::COPY_SRC
                 | wgt::TextureUses::COPY_DST
                 | wgt::TextureUses::STORAGE_READ_ONLY
