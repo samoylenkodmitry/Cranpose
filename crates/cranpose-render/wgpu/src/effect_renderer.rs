@@ -30,6 +30,7 @@ use crate::{
 
 mod blur_draw;
 mod blur_pipelines;
+mod glass_interior;
 mod offscreen_targets;
 mod readiness;
 mod reserved_uniforms;
@@ -41,6 +42,7 @@ use blur_draw::{
     BlurDraw, BlurFilter, BlurSource, BlurSourceSet, BlurUniformSpec, PreparedBlurDraw, blur_block,
 };
 use blur_pipelines::{BlurPipeline, BlurPipelines, blur_family};
+use glass_interior::GlassInteriorPipeline;
 use reserved_uniforms::ReservedShaderUniforms;
 use scratch_targets::acquire_recorded_effect_scratch_textures_into;
 pub(crate) use scratch_targets::{
@@ -145,6 +147,7 @@ pub(crate) struct EffectRenderer {
     pub shader_cache: ShaderPipelineCache,
     pipeline_cache: Option<wgpu::PipelineCache>,
     blurs: BlurPipelines,
+    glass_interior: GlassInteriorPipeline,
     recorder: PipelineRecorder,
     skipped: SkippedDraws,
     compiler: PipelineCompiler,
@@ -327,6 +330,8 @@ impl CompositeVariant {
     }
 }
 
+pub(crate) use shader_atlas::{PreparedShaderDraw, ShaderCompositeBatchItem};
+
 #[derive(Clone, Copy)]
 struct ShaderPassOptions {
     load_op: wgpu::LoadOp<wgpu::Color>,
@@ -336,35 +341,11 @@ struct ShaderPassOptions {
     substrate_regions: SubstrateRegions,
 }
 
-/// A runtime shader drawn into a pass over `dest_viewport`, placed in the
-/// pass's target by `placement`, reading
-/// `source_region` of `source` (the whole texture when `None`), which
-/// stands for `source_logical_size` pixels when it is a downscaled result,
-/// with `layer_pixel_rect` relative to that region, masked by
-/// `rounded_mask` (target pixels) and scaled by `alpha`. Region, logical
-/// size, mask and alpha reach the shader through its reserved uniform slots
-/// and require a shader that declares `batched_source`.
-#[derive(Clone, Copy)]
-pub(crate) struct ShaderCompositeBatchItem<'a> {
-    pub(crate) source: &'a OffscreenTarget,
-    pub(crate) shader: &'a RuntimeShader,
-    pub(crate) layer_pixel_rect: [f32; 4],
-    pub(crate) source_region: Option<(f32, f32, f32, f32)>,
-    pub(crate) source_logical_size: Option<(f32, f32)>,
-    pub(crate) substrate_regions: SubstrateRegions,
-    pub(crate) rounded_mask: Option<RoundedCompositeMask>,
-    pub(crate) alpha: f32,
-    pub(crate) scissor: Option<(u32, u32, u32, u32)>,
-    pub(crate) dest_viewport: (f32, f32, f32, f32),
-    pub(crate) placement: QuadPlacement,
-}
-
-/// Where a runtime shader's effect rect lands in a pass: the viewport, the
-/// rect held to the pass's target, and the placement the prelude's vertex
-/// stage reads to span the whole rect from that viewport. Safari's WebGPU
-/// rejects a viewport that reaches past its attachment and drops the frame's
-/// command buffer with it, so a rect at the target's edge cannot be the
-/// viewport itself.
+// Where a runtime shader effect rect lands in a pass: the viewport, the rect
+// held to the pass target, and the placement the prelude vertex stage reads to
+// span the whole rect from that viewport. Safari WebGPU rejects a viewport that
+// reaches past its attachment and drops the frame command buffer, so a rect at
+// the target edge cannot be the viewport itself.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct QuadPlacement {
     viewport: (f32, f32, f32, f32),
@@ -654,14 +635,6 @@ pub(crate) struct PreparedCompositeDraw {
     variant: CompositeVariant,
 }
 
-pub(crate) struct PreparedShaderDraw {
-    uniform: UniformUpload,
-    scissor: Option<(u32, u32, u32, u32)>,
-    dest_viewport: (f32, f32, f32, f32),
-    viewport: (f32, f32, f32, f32),
-    pipeline: wgpu::RenderPipeline,
-}
-
 pub(crate) struct ProjectiveCompositeItem<'a> {
     pub source: &'a OffscreenTarget,
     pub source_region: Option<(f32, f32, f32, f32)>,
@@ -695,6 +668,17 @@ pub(crate) enum CompositeSampleMode {
     Linear,
     Nearest,
     Texels,
+}
+
+fn linear_clamp_sampler(device: &wgpu::Device) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("Effect Linear Sampler"),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    })
 }
 
 fn dst_out_blend_state() -> wgpu::BlendState {
@@ -939,14 +923,20 @@ impl EffectRenderer {
             FixedPipeline::new("effect/projective-dst-out-texels-depth"),
         ];
 
-        let effect_linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Effect Linear Sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
+        let effect_linear_sampler = linear_clamp_sampler(device);
+        let layouts = [
+            &effect_texture_bind_group_layout,
+            &effect_uniform_bind_group_layout,
+        ];
+        let blurs = BlurPipelines::new(
+            blur_shader,
+            compiler.paced(adapter_backend, device),
+            pipeline_cache.cache.clone(),
+            recorder.clone(),
+            surface_format,
+            adapter_backend,
+        );
+        let glass_interior = GlassInteriorPipeline::new(device, layouts.map(Some), &blurs);
         Self {
             offscreen_pool: OffscreenPool::new(device, surface_format),
             shader_cache: ShaderPipelineCache::new(
@@ -955,20 +945,11 @@ impl EffectRenderer {
                 pipeline_cache.clone(),
                 adapter_backend,
                 surface_format,
-                [
-                    &effect_texture_bind_group_layout,
-                    &effect_uniform_bind_group_layout,
-                ],
+                layouts,
                 recorder.clone(),
             ),
-            blurs: BlurPipelines::new(
-                blur_shader,
-                compiler.paced(adapter_backend, device),
-                pipeline_cache.cache.clone(),
-                recorder.clone(),
-                surface_format,
-                adapter_backend,
-            ),
+            blurs,
+            glass_interior,
             recorder,
             pipeline_cache: pipeline_cache.cache,
             compiler,

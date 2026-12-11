@@ -397,6 +397,15 @@ fn the_card_material_raises_most_specialization_flags() {
     );
 }
 
+fn assert_within_one_lsb(label: &str, width: u32, a: &[u8], b: &[u8]) {
+    support::assert_bytes_within(label, width, a, b, 1);
+    let differing = a.iter().zip(b).filter(|(x, y)| x != y).count();
+    assert!(
+        differing <= 16,
+        "{label}: {differing} bytes differed by 1 LSB (limit 16)"
+    );
+}
+
 // Constant-folded shader overrides can cause Vulkan/NIR compilers (Intel ANV)
 // to contract an FMA differently than uniform loads on a handful of half-step
 // boundary pixels; require exact bytes on Metal and at most 1 LSB on <= 16
@@ -406,12 +415,7 @@ fn assert_specialization_parity(label: &str, width: u32, a: &[u8], b: &[u8]) {
         support::assert_same_bytes(label, width, a, b);
         return;
     }
-    support::assert_bytes_within(label, width, a, b, 1);
-    let differing = a.iter().zip(b).filter(|(x, y)| x != y).count();
-    assert!(
-        differing <= 16,
-        "{label}: {differing} bytes differed by 1 LSB (limit 16)"
-    );
+    assert_within_one_lsb(label, width, a, b);
 }
 
 #[test]
@@ -560,4 +564,95 @@ fn a_glass_larger_than_a_1080p_frame_draws_the_folded_bytes_where_folding_is_off
         &folded.pixels,
         &large.pixels,
     );
+}
+
+#[composable]
+fn LiquidCardSplitScene(scheme: SchemeMode, offset_y: f32, clipped: bool) {
+    LiquidTheme(LiquidThemeSpec::system(scheme), move || {
+        Box(
+            Modifier::empty().fill_max_size().draw_behind(star_field),
+            BoxSpec::default(),
+            move || {
+                let host = if clipped {
+                    Modifier::empty()
+                        .offset(10.0, 10.0)
+                        .width(340.0)
+                        .height(220.0)
+                        .rounded_corners(32.0)
+                        .clip_to_bounds()
+                } else {
+                    Modifier::empty().fill_max_size()
+                };
+                Box(host, BoxSpec::default(), move || {
+                    LiquidCard(
+                        Modifier::empty()
+                            .offset(20.0, offset_y)
+                            .width(320.0)
+                            .height(200.0),
+                        || {},
+                    );
+                });
+            },
+        );
+    });
+}
+
+fn capture_liquid_card_split(
+    scheme: SchemeMode,
+    offset_y: f32,
+    clipped: bool,
+    general: bool,
+) -> Result<CapturedFrame, String> {
+    let (_lock, renderer) = support::headless_renderer_parts()?;
+    if general {
+        cranpose_core::debug_toggles::set_debug_toggle(TOGGLE, Some("1"));
+    }
+    let mut shell = scene_shell(renderer, (VIEW_WIDTH, VIEW_HEIGHT), SCALE, move || {
+        LiquidCardSplitScene(scheme, offset_y, clipped);
+    });
+    let captured = settle(&mut shell, (FRAME_WIDTH, FRAME_HEIGHT));
+    if general {
+        cranpose_core::debug_toggles::set_debug_toggle(TOGGLE, None);
+    }
+    captured.map(|(frame, _)| frame)
+}
+
+#[test]
+fn a_large_liquid_card_interior_split_matches_the_general_pipeline() {
+    let cases = [
+        ("light full card", SchemeMode::Light, 20.0, false, false),
+        (
+            "dark edge-clipped card",
+            SchemeMode::Dark,
+            -50.0,
+            false,
+            true,
+        ),
+        (
+            "light rounded-clip card",
+            SchemeMode::Light,
+            0.0,
+            true,
+            false,
+        ),
+    ];
+    for (label, scheme, offset_y, clipped, exact_on_metal) in cases {
+        let split = match capture_liquid_card_split(scheme, offset_y, clipped, false) {
+            Ok(frame) => frame,
+            Err(err) => {
+                eprintln!("skipping liquid card interior split parity: {err}");
+                return;
+            }
+        };
+        let general = capture_liquid_card_split(scheme, offset_y, clipped, true)
+            .expect("headless WGPU init failed mid-suite");
+        if exact_on_metal {
+            assert_specialization_parity(label, FRAME_WIDTH, &split.pixels, &general.pixels);
+        } else {
+            // The straight-line interior fragment program can reassociate a
+            // non-zero tint blend with the holding-tone scale by 1 ULP under
+            // GPU fast math on a few half-step boundary pixels.
+            assert_within_one_lsb(label, FRAME_WIDTH, &split.pixels, &general.pixels);
+        }
+    }
 }

@@ -28,6 +28,11 @@ pub static BLUR_WGSL: &str = concat!(
     framework_wgsl!("fullscreen_quad_vs.wgsl"),
     framework_wgsl!("blur_fs.wgsl"),
 );
+/// Fast fragment path for the unrefracted flat face inside a liquid-glass rect.
+pub static LIQUID_GLASS_INTERIOR_WGSL: &str = concat!(
+    framework_wgsl!("runtime_shader_prelude.wgsl"),
+    framework_wgsl!("liquid_glass_interior.wgsl"),
+);
 /// Shifts a layer by an offset in physical pixels, leaving the vacated area transparent.
 pub static OFFSET_WGSL: &str = concat!(
     framework_wgsl!("fullscreen_quad_vs.wgsl"),
@@ -67,12 +72,13 @@ pub static MESH_SHADED_PRELUDE_WGSL: &str = concat!(
 
 /// Each module the renderer builds pipelines from, by name: the shaders a
 /// WebGL page gets as GLSL templates written at build time.
-pub const MODULES: [(&str, &str); 10] = [
+pub const MODULES: [(&str, &str); 11] = [
     ("SHAPE", SHAPE_WGSL),
     ("IMAGE", IMAGE_WGSL),
     ("GLYPH_ATLAS", GLYPH_ATLAS_WGSL),
     ("RRECT_SHADOW", RRECT_SHADOW_WGSL),
     ("BLUR", BLUR_WGSL),
+    ("LIQUID_GLASS_INTERIOR", LIQUID_GLASS_INTERIOR_WGSL),
     ("OFFSET", OFFSET_WGSL),
     ("BLIT", BLIT_WGSL),
     ("PROJECTIVE_BLIT", PROJECTIVE_BLIT_WGSL),

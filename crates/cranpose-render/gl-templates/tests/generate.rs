@@ -288,14 +288,7 @@ fn the_written_source_puts_each_template_together_from_its_pieces_without_indent
             .filter(|name| !name.is_empty())
             .map(|name| pieces[name].as_str())
             .collect();
-        let compact: String = template
-            .generated
-            .glsl
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(|line| format!("{line}\n"))
-            .collect();
+        let compact = cranpose_gl_templates::compact(&template.generated.glsl);
         assert_eq!(glsl, compact, "{}", template.entry_point);
     }
 }

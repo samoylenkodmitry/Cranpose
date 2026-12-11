@@ -76,11 +76,11 @@ pub(super) struct BlurPipelines {
     // built inline, the first frames drawing a glass in the demo's Liquid UI
     // tab linked six blur programs in one frame, 16 to 65 ms each in Chrome
     // on a Huawei Mate 20 X.
-    compiler: PipelineCompiler,
-    pipeline_cache: Option<wgpu::PipelineCache>,
-    recorder: PipelineRecorder,
-    surface_format: wgpu::TextureFormat,
-    adapter_backend: wgpu::Backend,
+    pub(super) compiler: PipelineCompiler,
+    pub(super) pipeline_cache: Option<wgpu::PipelineCache>,
+    pub(super) recorder: PipelineRecorder,
+    pub(super) surface_format: wgpu::TextureFormat,
+    pub(super) adapter_backend: wgpu::Backend,
 }
 
 impl BlurPipelines {

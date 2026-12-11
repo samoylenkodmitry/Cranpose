@@ -41,13 +41,49 @@ pub(crate) struct Written {
     pub(crate) clip_distance_count: u32,
 }
 
-// `glsl` without the indentation and the blank lines of its lines, which a
-// GLSL compiler skips: the indentation was a tenth of the bytes of the
-// templates a page embeds.
-pub(crate) fn compact(glsl: &str) -> String {
+fn is_glsl_word(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.')
+}
+
+fn is_glsl_op(ch: char) -> bool {
+    matches!(
+        ch,
+        '+' | '-' | '*' | '/' | '%' | '=' | '!' | '<' | '>' | '&' | '|' | '^'
+    )
+}
+
+fn compact_line(line: &str, out: &mut String) {
+    if line.starts_with('#') {
+        out.push_str(line);
+        return;
+    }
+    let (code, comment) = line.find("//").map_or((line, ""), |at| line.split_at(at));
+    let mut prev: Option<char> = None;
+    let mut pending_space = false;
+    for ch in code.chars() {
+        if matches!(ch, ' ' | '\t') {
+            pending_space = prev.is_some();
+            continue;
+        }
+        if pending_space
+            && let Some(before) = prev
+            && ((is_glsl_word(before) && is_glsl_word(ch))
+                || (is_glsl_op(before) && is_glsl_op(ch)))
+        {
+            out.push(' ');
+        }
+        pending_space = false;
+        out.push(ch);
+        prev = Some(ch);
+    }
+    out.push_str(comment);
+}
+
+/// Removes blank lines, indentation and optional token spaces from GLSL source.
+pub fn compact(glsl: &str) -> String {
     let mut out = String::with_capacity(glsl.len());
     for line in glsl.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        out.push_str(line);
+        compact_line(line, &mut out);
         out.push('\n');
     }
     out
