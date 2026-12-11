@@ -323,7 +323,8 @@ pub(crate) struct TargetState {
     // The frames in a row that changed most of the window.
     full_frames: u32,
     // Whether the areas describe a frame before skipped ones, so the next
-    // frame that records them draws whole.
+    // frame that records them, the next one that changes something, draws
+    // whole.
     stale: bool,
     // Whether the frame in progress records its areas and works out its
     // damage.
@@ -373,14 +374,18 @@ impl TargetState {
     ) {
         self.changed.clear();
         let read = self.read.replace(store.version());
-        self.recording = self.skipped == 0;
+        let held = self.setting;
+        let still = || held == Some(setting) && !store.changed_since(read);
+        // A target whose areas describe a frame before skipped ones records
+        // again only at a frame that changes something: one that holds
+        // still would draw whole for no change.
+        self.recording = self.skipped == 0 && !(self.stale && still());
         if !self.recording {
+            // A frame that changes nothing says so, skipped or not.
+            self.still = still();
             if let Some(buf) = self.damage.take() {
                 pool.give(buf);
             }
-            // A frame that changes nothing says so, skipped or not.
-            let same = self.setting == Some(setting);
-            self.still = same && !store.changed_since(read);
             return;
         }
         let mut buf = self.take_cleared_damage(pool);
