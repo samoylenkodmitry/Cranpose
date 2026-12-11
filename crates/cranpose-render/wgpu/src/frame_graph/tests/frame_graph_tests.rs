@@ -526,6 +526,69 @@ fn dynamic_uniform_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
+// Frames that stage just under the 64 KiB floor need a 128 KiB buffer. Two
+// frames before the GPU is waited for: the second finds the first's buffer
+// still waiting for its map and makes one at that need, which the pool keeps,
+// so the frames after reuse both buffers instead of making one each cycle.
+#[test]
+fn a_mapped_ring_keeps_the_buffer_it_makes_at_its_frame_s_need() {
+    let (_lock, device, queue) = super::upload_test_device();
+    let mode = super::UploadMode::for_device(&device);
+    if mode != super::UploadMode::Mapped {
+        return;
+    }
+    let layout = dynamic_uniform_layout(&device);
+    let spec = super::UploadAllocatorSpec::uniform("Need Ring Uniform", "Need Ring BG", 256);
+    let payload = [7u8; 256];
+    let mut allocators = super::FrameUploadAllocators {
+        rings: Some(super::frame_rings(&device, mode)),
+        ..Default::default()
+    };
+    // 240 uploads of 256 bytes stage 61,440 bytes a frame.
+    let frame = |allocators: &mut super::FrameUploadAllocators| {
+        let bind_groups: Vec<wgpu::BindGroup> = (0..240)
+            .map(|_| {
+                allocators
+                    .upload_uniform(
+                        super::UploadAllocatorId::Viewport,
+                        spec,
+                        &device,
+                        &layout,
+                        &payload,
+                    )
+                    .bind_group
+            })
+            .collect();
+        let _: super::FrameCommandStats = allocators.encode_pending(&queue);
+        allocators.finish_frame();
+        bind_groups
+    };
+    let mut first_cycle: Vec<wgpu::BindGroup> = Vec::new();
+    for cycle in 0..4 {
+        for _ in 0..2 {
+            for bind_group in frame(&mut allocators) {
+                if cycle == 0 {
+                    if !first_cycle.contains(&bind_group) {
+                        first_cycle.push(bind_group);
+                    }
+                } else {
+                    assert!(
+                        first_cycle.contains(&bind_group),
+                        "cycle {cycle} made a new upload buffer"
+                    );
+                }
+            }
+        }
+        allocators.recall();
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })
+            .expect("idle device");
+    }
+}
+
 #[test]
 fn mapped_upload_ring_caps_retained_buffers_after_burst() {
     let (_lock, device, queue) = super::upload_test_device();
