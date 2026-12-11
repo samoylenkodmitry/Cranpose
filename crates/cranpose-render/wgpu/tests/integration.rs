@@ -129,6 +129,7 @@ mod scene_scroll_invariance;
 mod scenes_after_a_large_frame;
 mod scroll_content_growth;
 mod scroll_translate_pixels;
+mod shadowed_card_labels;
 mod shader_warm_ups;
 mod shadow_blur;
 mod shape_ablation;

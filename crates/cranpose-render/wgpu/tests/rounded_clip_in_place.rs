@@ -281,6 +281,27 @@ fn a_rounded_avatar_clear_of_its_cards_corners_draws_in_place_as_its_surface_wou
 }
 
 #[test]
+fn a_round_avatar_inside_its_cards_corner_arc_draws_in_place_as_its_surface_would() {
+    let Some((frames, isolated)) =
+        both_graphs(|offscreen| card_with_avatar(Point::new(3.0, 3.0), offscreen))
+    else {
+        return;
+    };
+    assert_eq!(
+        isolated,
+        [0, 1],
+        "the card, whose arc holds the avatar's circle, in place, then the avatar through a surface"
+    );
+    let differing =
+        support::pixels_differing_beyond(WIDTH, &frames[0], &frames[1], SURFACE_ROUNDING);
+    assert!(
+        differing.is_empty(),
+        "the avatar takes its own clip's coverage as its surface's mask does: {}",
+        support::describe_differing(&differing)
+    );
+}
+
+#[test]
 fn a_rounded_avatar_in_its_cards_corner_keeps_the_card_on_a_surface() {
     let Some((frames, isolated)) =
         both_graphs(|offscreen| card_with_avatar(Point::default(), offscreen))
