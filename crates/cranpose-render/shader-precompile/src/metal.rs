@@ -98,6 +98,114 @@ pub(crate) fn toolchain_available(sdk: AppleSdk) -> bool {
             .is_ok_and(|out| out.status.success())
 }
 
+#[derive(Clone, Copy)]
+enum VertexInputMode {
+    Pulling,
+    StageIn,
+}
+
+enum BindingSlotKind {
+    Buffer,
+    Texture,
+    Sampler,
+}
+
+pub(crate) struct ModuleMetalOutput {
+    pub(crate) path: PathBuf,
+    pub(crate) library_hash: u64,
+    pub(crate) entry_points: Vec<Vec<(ShaderStage, String, String)>>,
+}
+
+fn next_slot(counter: &mut usize, label: &str) -> Result<u8, String> {
+    let slot = u8::try_from(*counter)
+        .map_err(|_| format!("MSL {label} binding index overflow at {}", *counter))?;
+    *counter += 1;
+    Ok(slot)
+}
+
+fn classify_binding(module: &naga::Module, var: &naga::GlobalVariable) -> Option<BindingSlotKind> {
+    match var.space {
+        naga::AddressSpace::Uniform | naga::AddressSpace::Storage { .. } => {
+            Some(BindingSlotKind::Buffer)
+        }
+        naga::AddressSpace::Handle => match module.types[var.ty].inner {
+            naga::TypeInner::Image { .. } => Some(BindingSlotKind::Texture),
+            naga::TypeInner::Sampler { .. } => Some(BindingSlotKind::Sampler),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn build_msl_options_with_map(per_entry_point_map: msl::EntryPointResourceMap) -> msl::Options {
+    msl::Options {
+        lang_version: (2, 4),
+        per_entry_point_map,
+        inline_samplers: Default::default(),
+        spirv_cross_compatibility: false,
+        fake_missing_bindings: false,
+        bounds_check_policies: naga::proc::BoundsCheckPolicies {
+            index: naga::proc::BoundsCheckPolicy::Restrict,
+            buffer: naga::proc::BoundsCheckPolicy::Restrict,
+            image_load: naga::proc::BoundsCheckPolicy::Restrict,
+            binding_array: naga::proc::BoundsCheckPolicy::Unchecked,
+        },
+        zero_initialize_workgroup_memory: true,
+        force_loop_bounding: false,
+        task_dispatch_limits: None,
+        mesh_shader_primitive_indices_clamp: false,
+        emit_int_div_checks: false,
+        ray_query_initialization_tracking: false,
+    }
+}
+
+fn build_module_msl_options(
+    module: &naga::Module,
+    exported_entry: &str,
+) -> Result<msl::Options, String> {
+    let mut bindings: Vec<(ResourceBinding, BindingSlotKind)> = module
+        .global_variables
+        .iter()
+        .filter_map(|(_, var)| Some((var.binding?, classify_binding(module, var)?)))
+        .collect();
+    bindings.sort_by_key(|(binding, _)| (binding.group, binding.binding));
+    let mut buffers = 0usize;
+    let mut textures = 0usize;
+    let mut samplers = 0usize;
+    let mut resources = msl::BindingMap::default();
+    for (binding, kind) in bindings {
+        let target = match kind {
+            BindingSlotKind::Buffer => msl::BindTarget {
+                buffer: Some(next_slot(&mut buffers, "buffer")?),
+                ..Default::default()
+            },
+            BindingSlotKind::Texture => msl::BindTarget {
+                texture: Some(next_slot(&mut textures, "texture")?),
+                ..Default::default()
+            },
+            BindingSlotKind::Sampler => msl::BindTarget {
+                sampler: Some(msl::BindSamplerTarget::Resource(next_slot(
+                    &mut samplers,
+                    "sampler",
+                )?)),
+                ..Default::default()
+            },
+        };
+        resources.insert(binding, target);
+    }
+    let sizes_buffer = Some(next_slot(&mut buffers, "sizes buffer")?);
+    let mut per_entry_point_map = msl::EntryPointResourceMap::default();
+    per_entry_point_map.insert(
+        exported_entry.to_owned(),
+        msl::EntryPointResources {
+            resources,
+            immediates_buffer: None,
+            sizes_buffer,
+        },
+    );
+    Ok(build_msl_options_with_map(per_entry_point_map))
+}
+
 fn build_msl_options(stage: ShaderStage, exported_entry: &str) -> msl::Options {
     let mut resources = msl::BindingMap::default();
     resources.insert(
@@ -146,25 +254,7 @@ fn build_msl_options(stage: ShaderStage, exported_entry: &str) -> msl::Options {
         },
     );
 
-    msl::Options {
-        lang_version: (2, 4),
-        per_entry_point_map,
-        inline_samplers: Default::default(),
-        spirv_cross_compatibility: false,
-        fake_missing_bindings: false,
-        bounds_check_policies: naga::proc::BoundsCheckPolicies {
-            index: naga::proc::BoundsCheckPolicy::Restrict,
-            buffer: naga::proc::BoundsCheckPolicy::Restrict,
-            image_load: naga::proc::BoundsCheckPolicy::Restrict,
-            binding_array: naga::proc::BoundsCheckPolicy::Unchecked,
-        },
-        zero_initialize_workgroup_memory: true,
-        force_loop_bounding: false,
-        task_dispatch_limits: None,
-        mesh_shader_primitive_indices_clamp: false,
-        emit_int_div_checks: false,
-        ray_query_initialization_tracking: false,
-    }
+    build_msl_options_with_map(per_entry_point_map)
 }
 
 // Emits MSL for one stage using Cranpose's fixed RuntimeShader Effect Pipeline
@@ -175,6 +265,27 @@ fn emit_msl_stage(
     original_entry: &str,
     exported_entry: &str,
     namespace_name: &str,
+) -> Result<(String, String), String> {
+    let options = build_msl_options(stage, exported_entry);
+    emit_msl_stage_with_options(
+        shader,
+        stage,
+        original_entry,
+        exported_entry,
+        namespace_name,
+        &options,
+        VertexInputMode::Pulling,
+    )
+}
+
+fn emit_msl_stage_with_options(
+    shader: &AnalyzedShader,
+    stage: ShaderStage,
+    original_entry: &str,
+    exported_entry: &str,
+    namespace_name: &str,
+    options: &msl::Options,
+    vertex_input: VertexInputMode,
 ) -> Result<(String, String), String> {
     let mut module = shader.module.clone();
     let Some(ep) = module
@@ -197,15 +308,14 @@ fn emit_msl_stage(
         .validate(&module)
         .map_err(|err| format!("MSL re-validation failed for `{}`: {err}", shader.name))?;
 
-    let options = build_msl_options(stage, exported_entry);
     let pipeline_options = msl::PipelineOptions {
         entry_point: Some((stage, exported_entry.to_owned())),
         allow_and_force_point_size: false,
-        vertex_pulling_transform: true,
+        vertex_pulling_transform: matches!(vertex_input, VertexInputMode::Pulling),
         vertex_buffer_mappings: Vec::new(),
         binding_array_length_map: Default::default(),
     };
-    let (raw_msl, translation) = msl::write_string(&module, &info, &options, &pipeline_options)
+    let (raw_msl, translation) = msl::write_string(&module, &info, options, &pipeline_options)
         .map_err(|err| format!("MSL codegen failed for `{}`: {err}", shader.name))?;
     let translated_entry = translation
         .entry_point_names
@@ -234,6 +344,7 @@ fn isolate_helpers(msl: &str, stage: ShaderStage, namespace_name: &str) -> Strin
     let stage_marker = match stage {
         ShaderStage::Vertex => "\nvertex ",
         ShaderStage::Fragment => "\nfragment ",
+        ShaderStage::Compute => "\nkernel ",
         _ => return msl.to_owned(),
     };
     let Some((header, rest)) = msl.split_at_checked(header_end) else {
@@ -423,5 +534,45 @@ pub(crate) fn compile_metallib(
         library_hash,
         vertex_entry,
         fragment_entries,
+    })
+}
+
+pub(crate) fn compile_modules_metallib(
+    sdk: AppleSdk,
+    bundle_name: &str,
+    out_dir: &Path,
+    shaders: &[AnalyzedShader],
+) -> Result<ModuleMetalOutput, String> {
+    let cache_dir = out_dir.join(format!("{bundle_name}_module_metal_cache"));
+    fs::create_dir_all(&cache_dir)
+        .map_err(|err| format!("create `{}` failed: {err}", cache_dir.display()))?;
+    let mut entry_points = Vec::with_capacity(shaders.len());
+    let mut jobs = Vec::new();
+    for (mod_idx, shader) in shaders.iter().enumerate() {
+        let mut module_entries = Vec::with_capacity(shader.module.entry_points.len());
+        for (ep_idx, ep) in shader.module.entry_points.iter().enumerate() {
+            let exported = format!("cranpose_m{mod_idx}_e{ep_idx}");
+            let namespace = format!("cp_m{mod_idx}_e{ep_idx}");
+            let options = build_module_msl_options(&shader.module, &exported)?;
+            let (msl, translated) = emit_msl_stage_with_options(
+                shader,
+                ep.stage,
+                &ep.name,
+                &exported,
+                &namespace,
+                &options,
+                VertexInputMode::StageIn,
+            )?;
+            module_entries.push((ep.stage, ep.name.clone(), translated.clone()));
+            jobs.push((jobs.len(), translated, msl));
+        }
+        entry_points.push(module_entries);
+    }
+    let link_inputs = compile_fragments_parallel(sdk, &cache_dir, &jobs)?;
+    let (path, library_hash) = link_metallib(sdk, bundle_name, out_dir, &link_inputs)?;
+    Ok(ModuleMetalOutput {
+        path,
+        library_hash,
+        entry_points,
     })
 }
