@@ -42,6 +42,10 @@ fn overlay_now(app: &ShellApp) -> Instant {
     Instant::now().max(frame_clock)
 }
 
+// Out of line because normal frames leave the dev FPS overlay off.
+// Keeping its clock math and layout refresh in flash saves IRAM.
+#[cold]
+#[inline(never)]
 pub(crate) fn draw_dev_overlay<R: Renderer>(app: &ShellApp, surface: &mut RootSurface<R>) {
     let viewport_size = surface.viewport_size();
     let overlay = &mut surface.dev_overlay;
@@ -60,35 +64,25 @@ impl DevOverlay {
         self.showing_rate = false;
     }
 
-    #[inline]
+    #[cold]
+    #[inline(never)]
     pub(crate) fn idle_refresh_due(&self, app: &ShellApp) -> bool {
-        app.dev_options.fps_counter && self.showing_rate && self.idle_due_passed(app)
+        self.showing_rate
+            && app
+                .fps_monitor
+                .last_frame_at()
+                .is_none_or(|last| overlay_now(app) >= last + fps_monitor::OVERLAY_IDLE_AFTER)
     }
 
-    #[inline]
-    pub(crate) fn schedule(&self, app: &ShellApp, schedule: FrameSchedule) -> FrameSchedule {
-        if !app.dev_options.fps_counter
-            || !self.showing_rate
-            || schedule.needs_frame
-            || schedule.needs_update
-        {
-            return schedule;
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn schedule(&self, app: &ShellApp, schedule: &mut FrameSchedule) {
+        if !self.showing_rate || schedule.needs_frame || schedule.needs_update {
+            return;
         }
-        self.schedule_idle_due(app, schedule)
-    }
-
-    #[inline(never)]
-    fn idle_due_passed(&self, app: &ShellApp) -> bool {
-        app.fps_monitor
-            .last_frame_at()
-            .is_none_or(|last| overlay_now(app) >= last + fps_monitor::OVERLAY_IDLE_AFTER)
-    }
-
-    #[inline(never)]
-    fn schedule_idle_due(&self, app: &ShellApp, mut schedule: FrameSchedule) -> FrameSchedule {
         let Some(last) = app.fps_monitor.last_frame_at() else {
             schedule.needs_update = true;
-            return schedule;
+            return;
         };
         let due = last + fps_monitor::OVERLAY_IDLE_AFTER;
         if overlay_now(app) >= due {
@@ -96,7 +90,6 @@ impl DevOverlay {
         } else {
             schedule.next_deadline = Some(schedule.next_deadline.map_or(due, |cur| cur.min(due)));
         }
-        schedule
     }
 
     pub(crate) fn control_center(&self, mode: FramePacingMode) -> Option<(f32, f32)> {
