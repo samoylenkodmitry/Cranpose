@@ -560,6 +560,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             .arena(&draw.placement, run.segment.scale, &run.viewport);
         let clip = ArenaClip::unslotted(&draw.placement, scissor, run.binding.scissor);
         let (paint_clip, segment_clip) = (clip.paint, clip.tested);
+        self.unpainted.mark_anywhere();
         if self.chunk.is_some() && run.binding.scissor != self.chunk_scissor {
             self.span_close_chunk(renderer, run.binding, compiler, scratch);
             if stop_on_reject && compiler.rejected {

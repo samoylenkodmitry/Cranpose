@@ -133,6 +133,7 @@ mod scroll_content_growth;
 mod scroll_translate_pixels;
 mod shader_warm_ups;
 mod shadow_blur;
+mod shadowed_card_fills;
 mod shadowed_card_labels;
 mod shape_ablation;
 mod shape_mesh_fallback;
