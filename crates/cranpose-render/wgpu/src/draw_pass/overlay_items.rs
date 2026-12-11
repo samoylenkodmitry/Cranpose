@@ -85,9 +85,11 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let scene = run.segment.scene;
         let blend_mode = supported_blend_mode(scene.image(*first).blend_mode);
         let mark = scratch.image_mark();
-        while let Some(Item::Image(index)) = items.next_if(|item| {
-            matches!(item, Item::Image(index) if supported_blend_mode(scene.image(*index).blend_mode) == blend_mode)
-        }) {
+        while let Some(&Item::Image(index)) = items.peek() {
+            if supported_blend_mode(scene.image(index).blend_mode) != blend_mode {
+                break;
+            }
+            items.next();
             let image = scene.image(index);
             let mut parts = renderer.draw_parts();
             let images = (parts.images, &mut parts.upload);
@@ -169,9 +171,8 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let asks_held = !self.held.is_empty();
         let known_miss = self.unpainted.known_miss();
         let mut ahead = known_miss.unwrap_or(true);
-        while let Some(Item::RRectShadow(draw)) =
-            items.next_if(|item| matches!(item, Item::RRectShadow(_)))
-        {
+        while let Some(&Item::RRectShadow(draw)) = items.peek() {
+            items.next();
             append_shadow_instances(draw, scale, instances);
             if !(clear && (asks_held || ahead && known_miss.is_none())) {
                 continue;

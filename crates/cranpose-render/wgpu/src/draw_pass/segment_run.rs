@@ -36,23 +36,27 @@ impl ArenaClip {
         scissor: Option<TargetRect>,
         chunk: Option<TargetRect>,
     ) -> Self {
-        Self::unslotted_held(placement, (scissor, |_| false), chunk)
+        let paint = Self::unslotted_paint(placement, scissor);
+        Self::from_unslotted(placement, paint, ClipHold::Cut, chunk)
     }
 
-    // `unslotted`, but a scissor that `holds` the run's reach, as the clip
-    // of a card holds the card's fill, cuts no pixel and takes none. Only a
-    // scissor that would paint asks it.
-    pub(super) fn unslotted_held(
+    pub(super) fn unslotted_paint(
         placement: &crate::scene::Placement,
-        (scissor, holds): (Option<TargetRect>, impl FnOnce(TargetRect) -> bool),
+        scissor: Option<TargetRect>,
+    ) -> Option<TargetRect> {
+        scissor.filter(|_| !placement.clip_rounded() || placement.rounding_cut())
+    }
+
+    pub(super) fn from_unslotted(
+        placement: &crate::scene::Placement,
+        paint: Option<TargetRect>,
+        hold: ClipHold,
         chunk: Option<TargetRect>,
     ) -> Self {
-        let paint = scissor.filter(|_| !placement.clip_rounded() || placement.rounding_cut());
-        let held = paint.is_some_and(holds);
-        let paint = paint.filter(|_| !held);
+        let active = paint.filter(|_| matches!(hold, ClipHold::Cut));
         Self {
-            paint,
-            tested: crate::render::SegmentClip::of(placement, paint.is_some() || held),
+            paint: active,
+            tested: crate::render::SegmentClip::of(placement, paint.is_some()),
             chunk,
         }
     }
@@ -129,4 +133,10 @@ pub(super) struct SegmentBinding {
     pub(super) uniform_slot: usize,
     pub(super) bound: ViewportUniformParams,
     pub(super) scissor: Option<(u32, u32, u32, u32)>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ClipHold {
+    Cut,
+    Held,
 }
