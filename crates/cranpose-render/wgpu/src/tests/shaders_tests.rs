@@ -48,7 +48,7 @@ fn blur_shader_takes_one_guarded_call_per_kernel_pair() {
     )));
     for pair in 0..cranpose_render_common::geometry::BLUR_TAP_PAIRS {
         let call = format!(
-            "if (pair_count > {pair}) {{ color = color + kernel_pair(frame, axis, blur.pairs[{pair}], {}.0); }}",
+            "if (pair_count > {pair}) {{ color = color+kernel_pair(frame, axis, blur.pairs[{pair}], {}.0); }}",
             2 * pair + 1
         );
         assert_eq!(shader.matches(&call).count(), 1, "pair {pair}");
@@ -361,7 +361,7 @@ fn storage_shaders_index_whole_placements() {
 
 #[test]
 fn shapes_glyphs_and_images_share_one_depth_step() {
-    let step = "const DEPTH_STEP: f32 = 1.0 / 1048576.0;";
+    let step = "const DEPTH_STEP: f32 = 1.0/1048576.0;";
     for (name, source) in [
         ("shape", SHADER),
         ("glyph", wgsl::GLYPH_ATLAS_WGSL),
