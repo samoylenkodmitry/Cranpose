@@ -5,11 +5,12 @@ use web_time::Instant;
 #[cfg(target_arch = "wasm32")]
 use super::frame_submit::SubmitScopeGuard;
 use super::{
-    FrameSubmit, GpuRenderer, ImageTextures, OutputMode, OutputStep, RendererPipelines,
-    damage_plan::FrameDamagePlan, should_log_wgpu_render_stage, text_resources::TextResources,
+    FrameOutput, FrameSubmit, GpuRenderer, ImageTextures, OutputMode, OutputStep,
+    RendererPipelines, damage_plan::FrameDamagePlan, should_log_wgpu_render_stage,
+    text_resources::TextResources,
 };
 use crate::{
-    frame::{FrameExecutor, ImageContent, Repaint, StandInMark},
+    frame::{FrameExecutor, Repaint, StandInMark},
     frame_graph::{FrameCommandRecorder, TextureRegionCopy, WgpuFrameGraphExecutor},
     frame_packet::{CancelReason, FramePacket, PresentOutcome, RenderReturns, SceneMotion},
     glyph_run_arena::GlyphRunArena,
@@ -114,7 +115,7 @@ impl GpuRenderer {
         &mut self,
         submit: &mut FrameSubmit,
         packet: &FramePacket,
-        (viewport, image): ((u32, u32), ImageContent),
+        (viewport, output): ((u32, u32), FrameOutput<'_>),
         surface_epoch: u64,
     ) -> Result<u64, CancelReason> {
         if packet.renderer_epoch != self.renderer_epoch {
@@ -132,8 +133,13 @@ impl GpuRenderer {
             return Err(CancelReason::SubmitQueueFull);
         }
         let uploads = &mut submit.executor.upload_allocators;
-        if image.redrawn_when_deferred() && uploads.behind_gpu(&self.device) {
-            return Err(CancelReason::UploadsBehind);
+        if uploads.behind_gpu(&self.device) {
+            // A screenshot is taken outside the frame loop: it waits for the
+            // GPU. Every other frame is deferred, and its caller learns so.
+            if !matches!(output.mode, OutputMode::Screenshot) {
+                return Err(CancelReason::UploadsBehind);
+            }
+            drop(self.device.poll(wgpu::PollType::wait_indefinitely()));
         }
         self.frame_stats.upload_buffers.set(uploads.buffer_count());
         self.device_errors.begin_frame().map_err(|failure| {

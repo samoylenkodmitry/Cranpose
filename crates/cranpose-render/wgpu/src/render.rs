@@ -1110,7 +1110,7 @@ impl GpuRenderer {
         let (width, height) = viewport;
         let (output_mode, output_view, image) = (output.mode, output.view, output.image);
         self.note_damage(&packet, viewport, returns);
-        let error_state = match self.preflight(submit, &packet, (viewport, image), surface_epoch) {
+        let error_state = match self.preflight(submit, &packet, (viewport, output), surface_epoch) {
             Ok(state) => state,
             Err(reason) => {
                 Self::cancel_packet(packet, reason, returns);

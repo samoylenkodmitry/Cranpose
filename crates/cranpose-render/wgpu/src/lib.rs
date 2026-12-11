@@ -397,24 +397,22 @@ impl WgpuRenderer {
         self.frontend.root_scale
     }
 
-    /// Render the scene to a texture view.
-    ///
-    /// Producer first, present second: the frontend collects the frame into
-    /// a `frame_packet::FramePacket` (root and dev overlay alike), the GPU
-    /// renderer consumes it, and the present stage's returns fold back into
-    /// the frontend afterwards.
+    /// Renders the scene into `texture` through `view`. A frame the renderer
+    /// defers, such as one while the GPU still reads the upload buffers of
+    /// many earlier frames, returns [`PresentOutcome::Cancelled`] and leaves
+    /// `texture` as it was: the caller draws the scene again on a later tick.
     pub fn render(
         &mut self,
         texture: &wgpu::Texture,
         view: &wgpu::TextureView,
         width: u32,
         height: u32,
-    ) -> Result<(), WgpuRendererError> {
+    ) -> Result<PresentOutcome, WgpuRendererError> {
         let result =
             self.render_frame(texture, view, width, height, frame::ImageContent::Untracked);
         #[cfg(not(target_arch = "wasm32"))]
         self.service_pending_background_work();
-        result.map(|_| ())
+        result
     }
 
     /// Renders the frame into a surface's presentable image `frame`, through

@@ -53,6 +53,7 @@ pub enum CancelReason {
 /// What the present stage did with a packet. `NotRun` is the `Default` so a
 /// draw that never happened can never be reported `Presented`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[must_use = "a frame that was not presented left its image as it was"]
 pub enum PresentOutcome {
     /// No packet was consumed (the default of an untouched returns value).
     #[default]

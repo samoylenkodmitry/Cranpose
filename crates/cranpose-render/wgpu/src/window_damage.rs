@@ -226,13 +226,6 @@ pub(crate) enum ImageContent {
 }
 
 impl ImageContent {
-    /// Whether the caller draws a frame again when it is deferred: a
-    /// surface's loop does; a texture the caller hands in must hold the
-    /// frame when the call returns.
-    pub(crate) fn redrawn_when_deferred(self) -> bool {
-        self != Self::Untracked
-    }
-
     /// What `frame` holds: a surface that does not tell its images apart
     /// hands them out cleared.
     pub(crate) fn of(frame: &wgpu::SurfaceTexture) -> Self {

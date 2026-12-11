@@ -1,6 +1,6 @@
 //! A frame drawn against a depth that the host owns.
 
-use crate::{WgpuRenderer, WgpuRendererError};
+use crate::{PresentOutcome, WgpuRenderer, WgpuRendererError};
 
 #[expect(
     clippy::multiple_inherent_impl,
@@ -35,7 +35,7 @@ impl WgpuRenderer {
         view: &wgpu::TextureView,
         depth: &wgpu::TextureView,
         (width, height): (u32, u32),
-    ) -> Result<(), WgpuRendererError> {
+    ) -> Result<PresentOutcome, WgpuRendererError> {
         self.backend
             .sync_mut()?
             .renderer
@@ -44,7 +44,7 @@ impl WgpuRenderer {
         let drawn = self.render(texture, view, width, height);
         if let Ok(sync) = self.backend.sync_mut() {
             let renderer = &mut sync.renderer;
-            if drawn.is_ok() {
+            if matches!(drawn, Ok(PresentOutcome::Presented)) {
                 renderer
                     .depth_targets
                     .clear_unwritten_host(&renderer.device, &renderer.queue);
