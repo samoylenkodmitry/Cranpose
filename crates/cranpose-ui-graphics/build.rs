@@ -25,8 +25,35 @@ fn fold(hash: u64, bytes: &[u8]) -> u64 {
         })
 }
 
-/// `text` without comments or the whitespace around each line. WGSL has no
-/// string literals, so `//` always opens a comment.
+fn is_binary_arith(ch: char) -> bool {
+    matches!(ch, '*' | '/' | '+' | '-')
+}
+
+fn compact_binary_arith(line: &str, out: &mut String) {
+    let chars: Vec<char> = line.chars().collect();
+    let mut prev = None;
+    let mut rest = chars.as_slice();
+    while let Some((&ch, tail)) = rest.split_first() {
+        if prev.is_some_and(|p| !is_binary_arith(p))
+            && ch == ' '
+            && let [op, ' ', next, after @ ..] = tail
+            && is_binary_arith(*op)
+            && !is_binary_arith(*next)
+        {
+            out.push(*op);
+            out.push(*next);
+            prev = Some(*next);
+            rest = after;
+            continue;
+        }
+        out.push(ch);
+        prev = Some(ch);
+        rest = tail;
+    }
+}
+
+/// `text` without comments or spaces around binary arithmetic operators. WGSL
+/// has no string literals, so `//` always opens a comment.
 fn strip(name: &OsStr, text: &str) -> io::Result<String> {
     if text.contains("/*") {
         return Err(io::Error::other(format!(
@@ -37,7 +64,7 @@ fn strip(name: &OsStr, text: &str) -> io::Result<String> {
     let mut stripped = String::with_capacity(text.len());
     for line in text.lines() {
         let code = line.find("//").map_or(line, |at| &line[..at]);
-        stripped.push_str(code.trim());
+        compact_binary_arith(code.trim(), &mut stripped);
         stripped.push('\n');
     }
     Ok(stripped)
