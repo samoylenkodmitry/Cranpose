@@ -105,3 +105,67 @@ fn frames_drawn_faster_than_the_gpu_keep_their_upload_buffers_bounded() {
         "a frame after the GPU caught up was not drawn"
     );
 }
+
+// A texture the caller hands in holds the frame when `render` returns, even
+// while the GPU still reads the upload buffers of many earlier frames: its
+// caller cannot draw a deferred frame again. Before, the frame was deferred
+// and the texture kept what it held.
+#[test]
+fn a_frame_rendered_into_the_callers_texture_draws_while_the_gpu_runs_behind() {
+    let Ok(mut renderer) = support::headless_renderer() else {
+        eprintln!("skipping (headless WGPU init failed)");
+        return;
+    };
+    let device = renderer.try_device().expect("device").clone();
+    let queue = renderer.try_queue_for_tests().expect("queue").clone();
+    let (texture, view) = support::render_target(
+        &device,
+        SIZE,
+        SIZE,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+    );
+    let behind = (0..FRAMES).any(|frame| {
+        renderer.scene_mut().describe(&heavy_page(frame));
+        let (outcome, _) = renderer
+            .draw_unpaced(&texture, &view)
+            .expect("frame renders or defers");
+        outcome == PresentOutcome::Cancelled(CancelReason::UploadsBehind)
+    });
+    if !behind {
+        eprintln!("skipping: the GPU kept up with the unpaced frames");
+        return;
+    }
+    let (target, target_view) = support::render_target(
+        &device,
+        SIZE,
+        SIZE,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    let side = SIZE as f32;
+    let red = Color::from_rgb_u8(255, 0, 0);
+    renderer.scene_mut().describe(&support::page_graph(
+        SIZE,
+        SIZE,
+        vec![support::solid_rect(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: side,
+                height: side,
+            },
+            red,
+        )],
+    ));
+    renderer
+        .render_into(&target, &target_view)
+        .expect("frame renders");
+    let pixels = support::read_texture(&device, &queue, &target);
+    let center = ((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize;
+    assert_eq!(
+        &pixels[center..center + 4],
+        &[0, 0, 255, 255],
+        "the caller's texture must hold the red frame drawn while the GPU ran behind"
+    );
+}

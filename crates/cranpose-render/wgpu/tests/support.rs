@@ -215,6 +215,20 @@ impl LockedRenderer {
         })
     }
 
+    // Draws the scene into `texture`, as a caller that hands in a texture of
+    // its own does, and waits for nothing.
+    pub(crate) fn render_into(
+        &mut self,
+        texture: &wgpu::Texture,
+        view: &wgpu::TextureView,
+    ) -> Result<(), String> {
+        self.app_context.enter(|| {
+            self.renderer
+                .render(texture, view, texture.width(), texture.height())
+                .map_err(|err| format!("{err:?}"))
+        })
+    }
+
     // Draws the scene whole into `texture`, as into a swapchain image handed
     // out cleared, and waits for nothing.
     pub(crate) fn draw_unpaced(

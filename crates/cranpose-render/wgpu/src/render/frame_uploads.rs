@@ -17,6 +17,7 @@ use crate::{
     offscreen::OffscreenTarget,
     retained_pass::FrameScope,
     scenes::SceneView,
+    window_damage::ImageContent,
 };
 
 // What a frame draws into its page: root and overlay scenes, whole or partial.
@@ -110,11 +111,11 @@ pub(crate) struct DrawParts<'a> {
 #[expect(clippy::multiple_inherent_impl, reason = "frame uploads in their file")]
 impl GpuRenderer {
     #[inline]
-    pub(super) fn preflight_frame(
+    pub(super) fn preflight(
         &mut self,
         submit: &mut FrameSubmit,
         packet: &FramePacket,
-        viewport: (u32, u32),
+        (viewport, image): ((u32, u32), ImageContent),
         surface_epoch: u64,
     ) -> Result<u64, CancelReason> {
         if packet.renderer_epoch != self.renderer_epoch {
@@ -132,7 +133,7 @@ impl GpuRenderer {
             return Err(CancelReason::SubmitQueueFull);
         }
         let uploads = &mut submit.executor.upload_allocators;
-        if uploads.behind_gpu(&self.device) {
+        if image.redrawn_when_deferred() && uploads.behind_gpu(&self.device) {
             return Err(CancelReason::UploadsBehind);
         }
         self.frame_stats.upload_buffers.set(uploads.buffer_count());
