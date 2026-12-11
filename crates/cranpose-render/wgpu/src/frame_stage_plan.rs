@@ -27,6 +27,69 @@ use crate::{
     scenes::LayerIndex,
 };
 
+#[derive(Default)]
+pub(super) struct ResolveStages<'a> {
+    pending: Vec<PendingBackdrop<'a>>,
+}
+
+impl<'a> ResolveStages<'a> {
+    pub(super) fn push(&mut self, mut item: PendingBackdrop<'a>) {
+        item.stage = self
+            .pending
+            .iter()
+            .filter(|other| backdrop_precedes(other, &item))
+            .map(|other| other.stage + 1)
+            .max()
+            .unwrap_or(0);
+        self.pending.push(item);
+    }
+
+    // Stops an unblocked backdrop (no overlapping backdrop beneath it) from
+    // defaulting back to stage 0 ahead of an earlier paint-order stage. Keeping
+    // the stage count fixed without reading cache state prevents a late
+    // uncached bar from running a solo blur pass beside earlier cached scroll
+    // cards, leaves backdrops anchored by an overlap directly above their
+    // dependency, avoids pulling earlier still rows into a later overlay's
+    // stage, and keeps cached and uncached atlas layouts identical.
+    pub(super) fn into_sorted(mut self) -> Vec<PendingBackdrop<'a>> {
+        let Some(max_stage) = self.pending.iter().map(|item| item.stage).max() else {
+            return self.pending;
+        };
+        for index in (0..self.pending.len()).rev() {
+            if self.pending[index].stage != 0 {
+                continue;
+            }
+            let latest = self.pending[index + 1..]
+                .iter()
+                .filter(|later| backdrop_precedes(&self.pending[index], later))
+                .map(|later| later.stage - 1)
+                .min()
+                .unwrap_or(max_stage);
+            if latest == 0 {
+                continue;
+            }
+            self.pending[index].stage = self.pending[..index]
+                .iter()
+                .filter(|earlier| earlier.stage <= latest)
+                .map(|earlier| earlier.stage)
+                .max()
+                .unwrap_or(0);
+        }
+        self.pending
+            .sort_unstable_by_key(|item| (item.stage, item.z));
+        self.pending
+    }
+}
+
+fn backdrop_precedes(earlier: &PendingBackdrop<'_>, later: &PendingBackdrop<'_>) -> bool {
+    earlier.z < later.z
+        && earlier
+            .support
+            .unwrap_or(earlier.visible)
+            .intersect(later.capture_rect)
+            .is_some()
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct PlannedSubstrate {
     pub(super) spec: SubstrateSpec,

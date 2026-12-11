@@ -1172,35 +1172,6 @@ fn member_read_texels(
     Some((placement.x + x, placement.y + y, width, height))
 }
 
-/// The backdrop effects of one layer scene grouped into stages: an effect
-/// joins the stage after every queued effect below it whose composite lies
-/// under its capture, so every capture in a stage reads only composites of
-/// earlier stages and the stage's captures share one pass.
-#[derive(Default)]
-struct ResolveStages<'a> {
-    pending: Vec<PendingBackdrop<'a>>,
-}
-
-impl<'a> ResolveStages<'a> {
-    fn push(&mut self, mut item: PendingBackdrop<'a>) {
-        item.stage = self
-            .pending
-            .iter()
-            .filter(|other| {
-                other.z < item.z
-                    && other
-                        .support
-                        .unwrap_or(other.visible)
-                        .intersect(item.capture_rect)
-                        .is_some()
-            })
-            .map(|other| other.stage + 1)
-            .max()
-            .unwrap_or(0);
-        self.pending.push(item);
-    }
-}
-
 /// A child's device bounds in its parent, and the part of them its clip and
 /// the target leave visible.
 fn child_device_placement(
@@ -1802,7 +1773,7 @@ fn substrate_size(spec: SubstrateSpec, (width, height): (u32, u32)) -> (u32, u32
 /// a shader after a blur reads its input in the result texture and finds
 /// the substrate there.
 use stage_plan::{
-    AtlasView, CaptureScratch, StageLayout, StagePlanScratch, atlas_independent,
+    AtlasView, CaptureScratch, ResolveStages, StageLayout, StagePlanScratch, atlas_independent,
     backdrop_cache_keys_use_pending, expanded_backdrop_rect, hash_beneath, item_cache_signature,
     to_rect,
 };
@@ -2812,8 +2783,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
     }
 
     fn run_stages(&mut self, pass: &mut LayerPass<'_>) -> Result<(), String> {
-        let mut pending = std::mem::take(&mut pass.stages.pending);
-        pending.sort_unstable_by_key(|item| (item.stage, item.z));
+        let mut pending = std::mem::take(&mut pass.stages).into_sorted();
         let stage_count = pending.last().map_or(0, |item| item.stage + 1);
         self.renderer.frame_stats.record_stages(stage_count as u32);
         let diagnose = stage_diagnostics_enabled();
