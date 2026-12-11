@@ -232,9 +232,9 @@ const IMAGES: usize = 3;
 // Frames of a still scene the test draws after the GPU caught up.
 const STILL_FRAMES: usize = 24;
 
-// A still scene on a device whose GPU ran behind rests once the GPU caught
-// up: each swapchain image draws what it lacks at most once, and every frame
-// after draws nothing.
+// A scene that stays still after the GPU ran behind rests once the GPU
+// caught up: each swapchain image draws what it lacks at most once, and
+// every frame after draws nothing.
 #[test]
 fn a_still_scene_rests_after_the_gpu_ran_behind() {
     let Ok(mut renderer) = support::headless_renderer() else {
@@ -278,6 +278,7 @@ fn a_still_scene_rests_after_the_gpu_ran_behind() {
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("the GPU catches up");
+    renderer.scene_mut().describe(&red_page());
     let mut passes = Vec::with_capacity(STILL_FRAMES);
     for _ in 0..STILL_FRAMES {
         let (outcome, count) = draw(&mut renderer);
