@@ -16,7 +16,6 @@ use cranpose_ui_graphics::{
     BlendMode, Color, FrontPolygon, MAX_SUBSTRATES, Point, Rect, RenderEffect, RenderHash,
     RuntimeShader, ShaderPlaceholder, SubstrateSpec, TileMode, expand_rect,
 };
-use smallvec::SmallVec;
 
 use crate::{
     ablation::Ablation,
@@ -270,22 +269,22 @@ impl PageBase {
 
 /// Segments drawing `fill` alone, one within each part of the page's
 /// window.
-fn fill_segments<'a>(
+fn fill_template<'a>(
     scene: SceneView<'a>,
     fill: &'a ResolvedComposite,
     page: &'a Page,
     scale: f32,
-) -> impl Iterator<Item = PassSegment<'a>> + 'a {
-    page.window_scissors().map(move |scissor| PassSegment {
+) -> PassSegment<'a> {
+    PassSegment {
         scene,
         ops: &[],
         composites: std::slice::from_ref(fill),
         offset: page.offset,
-        scissor: Some(scissor),
+        scissor: None,
         first_run_window: None,
         transform: SegmentTransform::IDENTITY,
         scale,
-    })
+    }
 }
 
 /// A kept prefix drawn back where the page drew it.
@@ -392,12 +391,10 @@ impl Page {
 
     /// Each part of the window as a scissor in the texture's pixels; none
     /// for the whole page.
-    fn window_scissors(&self) -> impl Iterator<Item = (u32, u32, u32, u32)> + Clone + '_ {
+    fn window_scissors(&self) -> crate::draw_pass::WindowScissors {
         let size = (self.texture.width, self.texture.height);
-        self.window
-            .iter()
-            .flat_map(SharedRects::as_slice)
-            .filter_map(move |part| scissor_in_target(part.tuple(), size, self.offset))
+        let parts = self.window.as_ref().map_or(&[][..], SharedRects::as_slice);
+        crate::draw_pass::WindowScissors::collect(parts, size, self.offset)
     }
 
     fn pass_target(&self) -> PassTarget<'_> {
@@ -2390,8 +2387,8 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         };
         match self.window_base(&pass.page, load_op) {
             (load_op, Some(fill)) => {
-                let segments: SmallVec<[PassSegment<'_>; MAX_DAMAGE_RECTS]> =
-                    fill_segments(pass.layer.empty(), &fill, &pass.page, pass.scale).collect();
+                let base = fill_template(pass.layer.empty(), &fill, &pass.page, pass.scale);
+                let segments = pass.page.window_scissors().fill_stack(&base);
                 self.renderer
                     .encode_pass(
                         (self.recorder, &mut self.scratch.pass),
@@ -2486,15 +2483,14 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let mut segments = flush_segments(pass.layer, &parts, &flush, place.offset, pass.scale);
         let (load_op, fill) = self.window_base(&pass.page, load_op);
         if pass.page.window.is_some() {
+            let scissors = pass.page.window_scissors();
             self.scratch
                 .window_cut
-                .cut(&mut segments, pass.page.window_scissors(), target);
-        }
-        if let Some(fill) = &fill {
-            segments.splice(
-                0..0,
-                fill_segments(pass.layer.empty(), fill, &pass.page, pass.scale),
-            );
+                .cut(&mut segments, scissors.as_slice(), target);
+            if let Some(fill) = &fill {
+                let base = fill_template(pass.layer.empty(), fill, &pass.page, pass.scale);
+                scissors.prepend_fills(&mut segments, &base);
+            }
         }
         let label = LAYER_PASS_LABELS[pass.segments.min(LAYER_PASS_LABELS.len() - 1)];
         pass.segments += 1;

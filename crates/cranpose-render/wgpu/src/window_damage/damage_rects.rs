@@ -91,19 +91,27 @@ impl DamageRects {
         self.as_slice().iter().any(|part| holds(*part, rect))
     }
 
+    // Whether the disjoint rects together cover every pixel of `rect`.
+    pub(crate) fn covers_rect(&self, rect: DeviceRect) -> bool {
+        self.holds(rect) || self.covers_rect_split(rect)
+    }
+
+    #[inline(never)]
+    fn covers_rect_split(&self, rect: DeviceRect) -> bool {
+        let mut covered = 0.0f64;
+        for part in self.as_slice() {
+            if let Some(hit) = part.intersect(rect) {
+                covered += f64::from(hit.width) * f64::from(hit.height);
+            }
+        }
+        covered >= f64::from(rect.width) * f64::from(rect.height)
+    }
+
     // Whether the rects together hold every pixel of `rects`: the rects
     // share no pixel, so their parts of a rect add up to all of it only
     // when they cover it.
     pub(crate) fn covers(&self, rects: &Self) -> bool {
-        rects.as_slice().iter().all(|rect| {
-            let covered: f32 = self
-                .as_slice()
-                .iter()
-                .filter_map(|part| part.intersect(*rect))
-                .map(|part| part.width * part.height)
-                .sum();
-            covered >= rect.width * rect.height
-        })
+        rects.as_slice().iter().all(|rect| self.covers_rect(*rect))
     }
 
     // Adds `rect`, grown out to whole pixels, as `Merge::add` merges it.
@@ -550,69 +558,189 @@ struct Merge<'a> {
     partners: &'a mut Option<Partners>,
 }
 
+// Upper bound on overlap trims during a single `Merge::add` so stepped overlaps
+// fall back to merging without unbounded work.
+const MAX_OVERLAP_SPLITS: u8 = 32;
+
+struct PendingRects {
+    rects: [DeviceRect; MAX_DAMAGE_RECTS],
+    len: usize,
+    splits: u8,
+}
+
+impl PendingRects {
+    fn new() -> Self {
+        Self {
+            rects: DamageRects::EMPTY.rects,
+            len: 0,
+            splits: 0,
+        }
+    }
+
+    fn push(&mut self, rect: DeviceRect) {
+        if let Some(slot) = self.rects.get_mut(self.len) {
+            *slot = rect;
+            self.len += 1;
+        }
+    }
+
+    fn pop(&mut self) -> Option<DeviceRect> {
+        self.len = self.len.checked_sub(1)?;
+        self.rects.get(self.len).copied()
+    }
+}
+
+struct RectPieces {
+    rects: [DeviceRect; 4],
+    len: usize,
+}
+
+impl RectPieces {
+    fn push(&mut self, x0: f32, y0: f32, x1: f32, y1: f32) {
+        if x1 > x0
+            && y1 > y0
+            && let Some(slot) = self.rects.get_mut(self.len)
+        {
+            *slot = DeviceRect {
+                x: x0,
+                y: y0,
+                width: x1 - x0,
+                height: y1 - y0,
+            };
+            self.len += 1;
+        }
+    }
+}
+
+enum OverlapStep {
+    Covered,
+    Continue(DeviceRect),
+}
+
 impl Merge<'_> {
     // Adds `rect`, grown out to whole pixels. A rect that one held rect
-    // holds changes nothing. Else it merges with every rect it shares a
-    // pixel with, and with the rect whose bounds with it add the fewest
-    // pixels while they cost less than one more rect. Past
-    // MAX_DAMAGE_RECTS, the pair that adds the fewest pixels merges: the
-    // new rect and its nearest, or two held rects.
+    // holds changes nothing. Overlapping rects merge when their union adds
+    // fewer than `RECT_COST` untouched pixels; otherwise the overlap is trimmed
+    // into one or two disjoint pieces so grazing margins on neighbouring panes
+    // do not turn an L-shape into its bounding box. Past `MAX_DAMAGE_RECTS`,
+    // the pair that adds the fewest pixels merges: the new rect and its
+    // nearest, or two held rects.
+    #[inline(never)]
     fn add(&mut self, rect: DeviceRect) {
-        let mut rect = rect.snap_out();
-        if self.held.holds(rect) {
-            return;
-        }
+        let mut pending = PendingRects::new();
+        pending.push(rect.snap_out());
         // The pixels `rect` adds to the bounds of each held rect, by index.
         let mut added = [0.0; MAX_DAMAGE_RECTS];
-        loop {
-            let mut nearest: Option<(u8, f32)> = None;
-            let mut close: Option<(u8, f32)> = None;
-            let mut shared = None;
-            for (at, part) in (0u8..).zip(self.held.as_slice()) {
-                if shares_pixels(*part, rect) {
-                    shared = Some(at);
-                    break;
-                }
-                let more = added_pixels(*part, rect);
-                added[usize::from(at)] = more;
-                if nearest.is_none_or(|(_, least)| more < least) {
-                    nearest = Some((at, more));
-                }
-                if more < RECT_COST
-                    && axis_gap(*part, rect) <= MAX_MERGE_GAP
-                    && close.is_none_or(|(_, least)| more < least)
-                {
-                    close = Some((at, more));
-                }
-            }
-            if let Some(at) = shared {
-                rect = rect.union(self.take(at, &mut added));
+        'next: while let Some(mut rect) = pending.pop() {
+            if self.held.holds(rect) {
                 continue;
             }
-            if let Some((near, _)) = close {
-                rect = rect.union(self.take(near, &mut added));
-                continue;
-            }
-            let Some((near, near_added)) = nearest else {
+            loop {
+                let mut nearest: Option<(u8, f32)> = None;
+                let mut close: Option<(u8, f32)> = None;
+                let mut shared = None;
+                for (at, part) in (0u8..).zip(self.held.as_slice()) {
+                    if shares_pixels(*part, rect) {
+                        shared = Some(at);
+                        break;
+                    }
+                    let more = added_pixels(*part, rect);
+                    added[usize::from(at)] = more;
+                    if nearest.is_none_or(|(_, least)| more < least) {
+                        nearest = Some((at, more));
+                    }
+                    if more < RECT_COST
+                        && axis_gap(*part, rect) <= MAX_MERGE_GAP
+                        && close.is_none_or(|(_, least)| more < least)
+                    {
+                        close = Some((at, more));
+                    }
+                }
+                if let Some(at) = shared {
+                    match self.resolve_overlap(at, rect, &mut added, &mut pending) {
+                        OverlapStep::Covered => continue 'next,
+                        OverlapStep::Continue(next) => {
+                            rect = next;
+                            continue;
+                        }
+                    }
+                }
+                if let Some((near, _)) = close {
+                    rect = rect.union(self.take(near, &mut added));
+                    continue;
+                }
+                let Some((near, near_added)) = nearest else {
+                    self.push(rect, &added);
+                    continue 'next;
+                };
+                if usize::from(self.held.len) < MAX_DAMAGE_RECTS {
+                    self.push(rect, &added);
+                    continue 'next;
+                }
+                let (first, second, pair_added) = self.cheapest_pair();
+                if near_added <= pair_added {
+                    rect = rect.union(self.take(near, &mut added));
+                    continue;
+                }
+                let merged =
+                    self.held.rects[usize::from(first)].union(self.held.rects[usize::from(second)]);
+                self.take(first.max(second), &mut added);
+                self.take(first.min(second), &mut added);
                 self.push(rect, &added);
-                return;
-            };
-            if usize::from(self.held.len) < MAX_DAMAGE_RECTS {
-                self.push(rect, &added);
-                return;
+                rect = merged;
             }
-            let (first, second, pair_added) = self.cheapest_pair();
-            if near_added <= pair_added {
-                rect = rect.union(self.take(near, &mut added));
-                continue;
-            }
-            let merged =
-                self.held.rects[usize::from(first)].union(self.held.rects[usize::from(second)]);
-            self.take(first.max(second), &mut added);
-            self.take(first.min(second), &mut added);
-            self.push(rect, &added);
-            rect = merged;
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn resolve_overlap(
+        &mut self,
+        at: u8,
+        rect: DeviceRect,
+        added: &mut [f32; MAX_DAMAGE_RECTS],
+        pending: &mut PendingRects,
+    ) -> OverlapStep {
+        let part = self.held.rects[usize::from(at)];
+        let overlap = overlap_box(part, rect);
+        if added_pixels(part, rect) + (overlap.2 - overlap.0) * (overlap.3 - overlap.1) < RECT_COST
+            || pending.splits >= MAX_OVERLAP_SPLITS
+        {
+            return OverlapStep::Continue(rect.union(self.take(at, added)));
+        }
+        let from_rect = subtract_rect(rect, overlap);
+        if from_rect.len == 0 {
+            return OverlapStep::Covered;
+        }
+        let from_part = subtract_rect(part, overlap);
+        if from_part.len == 0 {
+            self.take(at, added);
+            return OverlapStep::Continue(rect);
+        }
+        let (trim_rect, pieces) = if from_part.len < from_rect.len {
+            (false, from_part)
+        } else {
+            (true, from_rect)
+        };
+        let extra = pieces.len - usize::from(trim_rect);
+        let max_pieces = 1 + usize::from(usize::from(self.held.len) + 1 < MAX_DAMAGE_RECTS);
+        if pieces.len <= max_pieces && pending.len + extra <= MAX_DAMAGE_RECTS {
+            pending.splits += 1;
+            let mut start = if trim_rect {
+                1
+            } else {
+                self.take(at, added);
+                0
+            };
+            while start < pieces.len {
+                if let Some(&piece) = pieces.rects.get(start) {
+                    pending.push(piece);
+                }
+                start += 1;
+            }
+            return OverlapStep::Continue(if trim_rect { pieces.rects[0] } else { rect });
+        }
+        OverlapStep::Continue(rect.union(self.take(at, added)))
     }
 
     // The two held rects whose bounds add the fewest pixels to theirs, and
@@ -684,12 +812,53 @@ impl Merge<'_> {
 // The pixels the bounds of `a` and `b` add to theirs.
 // The edges compare as plain numbers: the rects of a damage are finite,
 // and `f32::min` and `f32::max` cost more for their NaN rule.
+fn lower(p: f32, q: f32) -> f32 {
+    if p < q { p } else { q }
+}
+
+fn higher(p: f32, q: f32) -> f32 {
+    if p > q { p } else { q }
+}
+
 fn added_pixels(a: DeviceRect, b: DeviceRect) -> f32 {
-    let lower = |p: f32, q: f32| if p < q { p } else { q };
-    let higher = |p: f32, q: f32| if p > q { p } else { q };
     let width = higher(a.x + a.width, b.x + b.width) - lower(a.x, b.x);
     let height = higher(a.y + a.height, b.y + b.height) - lower(a.y, b.y);
     width * height - a.width * a.height - b.width * b.height
+}
+
+fn overlap_box(a: DeviceRect, b: DeviceRect) -> (f32, f32, f32, f32) {
+    (
+        higher(a.x, b.x),
+        higher(a.y, b.y),
+        lower(a.x + a.width, b.x + b.width),
+        lower(a.y + a.height, b.y + b.height),
+    )
+}
+
+// Disjoint pieces covering `subject` outside `overlap`, sliced along the
+// longer overlap edge so grazing margins yield one full strip plus a small
+// corner cap.
+#[cold]
+#[inline(never)]
+fn subtract_rect(subject: DeviceRect, (ix0, iy0, ix1, iy1): (f32, f32, f32, f32)) -> RectPieces {
+    let (sx0, sy0) = (subject.x, subject.y);
+    let (sx1, sy1) = (subject.x + subject.width, subject.y + subject.height);
+    let mut out = RectPieces {
+        rects: [DamageRects::EMPTY.rects[0]; 4],
+        len: 0,
+    };
+    if ix1 - ix0 <= iy1 - iy0 {
+        out.push(sx0, sy0, ix0, sy1);
+        out.push(ix1, sy0, sx1, sy1);
+        out.push(ix0, sy0, ix1, iy0);
+        out.push(ix0, iy1, ix1, sy1);
+    } else {
+        out.push(sx0, sy0, sx1, iy0);
+        out.push(sx0, iy1, sx1, sy1);
+        out.push(sx0, iy0, ix0, iy1);
+        out.push(ix1, iy0, sx1, iy1);
+    }
+    out
 }
 
 // The larger of the horizontal and vertical pixel gaps between non-overlapping

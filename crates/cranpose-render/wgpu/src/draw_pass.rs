@@ -64,7 +64,7 @@ use shape_reach::{RunReach, unclipped_reach};
 pub(crate) use target_space::mask_in_target;
 use target_space::{dest_in_target, translate_inverse};
 use unpainted::Unpainted;
-pub(crate) use window_cut::WindowCut;
+pub(crate) use window_cut::{WindowCut, WindowScissors};
 
 /// Turns the segments of one pass into batches, one item run at a time.
 struct PassPrep<'a, 's, C> {
