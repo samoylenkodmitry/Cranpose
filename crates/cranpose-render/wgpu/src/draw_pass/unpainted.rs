@@ -1,3 +1,4 @@
+use super::shape_reach::RunReach;
 use crate::{render::TargetRect, scissor::target_rects_overlap};
 
 // Most reaches kept; past this the records count as reaching anywhere, so a
@@ -21,12 +22,26 @@ impl Unpainted {
     // Adds records that colour pixels of `reach` only, or any pixel without
     // one. Before a shadow drew, and once the records can colour any pixel,
     // they ask no reach.
-    pub(super) fn mark(&mut self, reach: impl FnOnce() -> Option<TargetRect>) {
+    #[inline]
+    pub(super) fn mark(&mut self, reach: &mut RunReach<'_, '_, '_>) {
         if self.anywhere {
             return;
         }
-        let kept = self.after_shadow && self.reaches.len() < MAX_REACHES;
-        match kept.then(reach).flatten() {
+        if self.after_shadow {
+            self.keep(reach);
+        } else {
+            self.anywhere = true;
+        }
+    }
+
+    // Keeps the reach of records that follow a shadow. Only a shadow asks
+    // it, so a scene without one keeps none.
+    #[cold]
+    #[inline(never)]
+    fn keep(&mut self, reach: &mut RunReach<'_, '_, '_>) {
+        let kept =
+            self.reaches.len() < MAX_REACHES && !reach.run.segment.scene.rrect_shadows().is_empty();
+        match kept.then(|| reach.get()).flatten() {
             Some(reach) => self.reaches.push(reach),
             None => self.anywhere = true,
         }
