@@ -196,6 +196,7 @@ impl AdmissionGate {
 #[derive(Clone, Copy)]
 pub(crate) enum NodeGate {
     Backdrop,
+    BackdropShader,
     Effect,
     Source,
 }
@@ -203,6 +204,7 @@ pub(crate) enum NodeGate {
 #[derive(Default)]
 struct NodeGates {
     backdrop: Option<AdmissionGate>,
+    backdrop_shader: Option<AdmissionGate>,
     effect: Option<AdmissionGate>,
     source: Option<AdmissionGate>,
 }
@@ -211,13 +213,19 @@ impl NodeGates {
     fn slot(&mut self, kind: NodeGate) -> &mut Option<AdmissionGate> {
         match kind {
             NodeGate::Backdrop => &mut self.backdrop,
+            NodeGate::BackdropShader => &mut self.backdrop_shader,
             NodeGate::Effect => &mut self.effect,
             NodeGate::Source => &mut self.source,
         }
     }
 
-    fn slots(&mut self) -> [&mut Option<AdmissionGate>; 3] {
-        [&mut self.backdrop, &mut self.effect, &mut self.source]
+    fn slots(&mut self) -> [&mut Option<AdmissionGate>; 4] {
+        [
+            &mut self.backdrop,
+            &mut self.backdrop_shader,
+            &mut self.effect,
+            &mut self.source,
+        ]
     }
 }
 

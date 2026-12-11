@@ -15,7 +15,7 @@ pub(super) fn dest_in_target(
     )
 }
 
-pub(super) fn mask_in_target(
+pub(crate) fn mask_in_target(
     mask: Option<RoundedCompositeMask>,
     segment_offset: [f32; 2],
 ) -> Option<RoundedCompositeMask> {

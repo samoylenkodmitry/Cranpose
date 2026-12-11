@@ -43,20 +43,18 @@ fn validate_glsl_portability_with_constants(
 fn blur_shader_takes_one_guarded_call_per_kernel_pair() {
     let shader = wgsl::BLUR_WGSL;
     assert!(shader.contains(&format!(
-        "pairs: array<vec4<f32>, {}>,",
+        "pairs:array<vec4<f32>,{}>,",
         cranpose_render_common::geometry::BLUR_TAP_PAIRS
     )));
     for pair in 0..cranpose_render_common::geometry::BLUR_TAP_PAIRS {
         let call = format!(
-            "if (pair_count > {pair}) {{ color = color+kernel_pair(frame, axis, blur.pairs[{pair}], {}.0); }}",
+            "if(pair_count > {pair}){{color=color+kernel_pair(frame,axis,blur.pairs[{pair}],{}.0);}}",
             2 * pair + 1
         );
         assert_eq!(shader.matches(&call).count(), 1, "pair {pair}");
     }
     assert_eq!(
-        shader
-            .matches("kernel_pair(frame, axis, blur.pairs[")
-            .count(),
+        shader.matches("kernel_pair(frame,axis,blur.pairs[").count(),
         cranpose_render_common::geometry::BLUR_TAP_PAIRS
     );
 }
@@ -313,10 +311,10 @@ fn shape_fragment_inputs_fit_the_gles_varying_floor() {
 #[test]
 fn shape_shader_declares_the_record_layout_the_recorder_writes() {
     for needle in [
-        "struct ShapeRecord {",
-        "struct BrushRecord {",
-        "struct GradientStop {",
-        "struct Placement {",
+        "struct ShapeRecord{",
+        "struct BrushRecord{",
+        "struct GradientStop{",
+        "struct Placement{",
         "fn sdf_arc_band(",
         "fn sdf_stroked_rounded_rect(",
         "fn vs_record(",
@@ -344,10 +342,10 @@ fn the_uniform_chunk_sizes_in_the_shader_match_the_run_store() {
     let words = |record: usize| record / size_of::<[f32; 4]>();
     let brush_words = BRUSH_CHUNK * words(size_of::<cranpose_ui_graphics::BrushRecord>());
     let stop_words = STOP_CHUNK * words(size_of::<cranpose_ui_graphics::GradientStopRecord>());
-    assert!(SHADER.contains(&format!("array<vec4<u32>, {brush_words}>")));
-    assert!(SHADER.contains(&format!("array<vec4<f32>, {stop_words}>")));
+    assert!(SHADER.contains(&format!("array<vec4<u32>,{brush_words}>")));
+    assert!(SHADER.contains(&format!("array<vec4<f32>,{stop_words}>")));
     let placement_words = PLACEMENT_CHUNK * words(size_of::<crate::run_store::PlacementData>());
-    assert!(SHADER.contains(&format!("array<vec4<f32>, {placement_words}>")));
+    assert!(SHADER.contains(&format!("array<vec4<f32>,{placement_words}>")));
 }
 
 #[test]
@@ -361,7 +359,7 @@ fn storage_shaders_index_whole_placements() {
 
 #[test]
 fn shapes_glyphs_and_images_share_one_depth_step() {
-    let step = "const DEPTH_STEP: f32 = 1.0/1048576.0;";
+    let step = "const DEPTH_STEP:f32=1.0/1048576.0;";
     for (name, source) in [
         ("shape", SHADER),
         ("glyph", wgsl::GLYPH_ATLAS_WGSL),

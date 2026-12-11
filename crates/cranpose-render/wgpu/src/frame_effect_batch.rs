@@ -481,12 +481,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         I::IntoIter: Clone,
     {
         let mark = self.renderer.stand_in_mark();
+        let mut draw_items = items.into_iter();
+        let mut prepare_items = draw_items.clone();
         let passes = self.renderer.effect_renderer.encode_shader_atlas_pass(
             self.recorder,
             &self.renderer.device,
             atlas,
             label,
-            items,
+            [&mut prepare_items, &mut draw_items],
         )?;
         self.recorder.record_passes(passes);
         Ok(self.retained_pixels_since(mark))

@@ -169,24 +169,21 @@ impl EffectRenderer {
         pass.set_viewport(viewport);
     }
 
-    pub(crate) fn encode_shader_atlas_pass<'a, C, I>(
+    pub(crate) fn encode_shader_atlas_pass<C>(
         &mut self,
         recorder: &mut C,
         device: &wgpu::Device,
         target: &OffscreenTarget,
         label: &'static str,
-        items: I,
+        [prepare_items, draw_items]: [&mut dyn Iterator<Item = ShaderCompositeBatchItem<'_>>; 2],
     ) -> Result<u32, String>
     where
         C: FrameCommandRecorder,
-        I: IntoIterator<Item = ShaderCompositeBatchItem<'a>>,
-        I::IntoIter: Clone,
     {
-        let iter = items.into_iter();
         let mut prepared = std::mem::take(&mut self.shader_prepared_draws);
         prepared.clear();
         let result = (|| -> Result<u32, String> {
-            for item in iter.clone() {
+            for item in prepare_items {
                 let draw = self
                     .prepare_shader_draw(recorder, device, &item)
                     .ok_or_else(|| "shader atlas draw failed to compile".to_string())?;
@@ -208,7 +205,7 @@ impl EffectRenderer {
                 );
                 let mut pass =
                     TrackedPass::new(&mut raw_pass, viewport, AtlasViewportBounds::WithinTarget);
-                for (draw, item) in prepared.drain(..).zip(iter) {
+                for (draw, item) in prepared.drain(..).zip(draw_items) {
                     let texture = item
                         .source
                         .cached_bind_group()
