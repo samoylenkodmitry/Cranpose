@@ -311,8 +311,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                     self.text_item(renderer, (text, *geometry), run, scratch)?;
                 }
                 Item::RRectShadow(_) => {
-                    let place = self.draw_held(renderer, run.binding, scratch);
-                    self.shadow_run(renderer, (items, place), run, scratch);
+                    self.shadow_run(renderer, items, run, scratch);
                     continue;
                 }
                 Item::Composite(composite) => {
@@ -404,11 +403,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         binding: SegmentBinding,
         scratch: &mut PassScratch,
     ) -> Option<u32> {
-        let open_base = self.chunk.map(|open| {
-            // The held draws and a following draw take the next record's place.
-            self.cut_paint(renderer, binding, open);
-            self.depth_seq.saturating_add(renderer.open_arena_records())
-        });
+        let open_base = self.cut_open_chunk(renderer, binding);
         let held = self.held.take();
         let behind = held.behind;
         let glyph_cmds = &mut scratch.glyph_cmds;
@@ -417,6 +412,19 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             return self.draw_behind(renderer, binding, scratch);
         }
         open_base.filter(|_| self.depth.is_on())
+    }
+
+    // Draws the open chunk's paint so far and returns the place of the next
+    // record, which the held draws and a following draw take.
+    fn cut_open_chunk(
+        &mut self,
+        renderer: &mut GpuRenderer,
+        binding: SegmentBinding,
+    ) -> Option<u32> {
+        self.chunk.map(|open| {
+            self.cut_paint(renderer, binding, open);
+            self.depth_seq.saturating_add(renderer.open_arena_records())
+        })
     }
 
     // Draws what is held behind the glyphs and images, which are drawn: its
@@ -442,10 +450,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             }
         }
         self.held_runs = runs;
-        let base = self.chunk.map(|open| {
-            self.cut_paint(renderer, binding, open);
-            self.depth_seq.saturating_add(renderer.open_arena_records())
-        });
+        let base = self.cut_open_chunk(renderer, binding);
         if scratch.glyph_instances.holds_behind() {
             let cmds = scratch
                 .glyph_instances
