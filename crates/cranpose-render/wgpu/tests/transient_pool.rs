@@ -155,9 +155,9 @@ fn a_repeated_frame_of_glasses_creates_no_transient_textures() {
         .render_current_scene_to_texture(FRAME_WIDTH, FRAME_HEIGHT)
         .expect("render should succeed");
     assert_eq!(
-        first.offscreen_news, 3,
-        "three blurred glasses of one stage resolve through one atlas, one scratch and one \
-         result on their first frame, yet {} textures were created",
+        first.offscreen_news, 2,
+        "three in-bounds blurred glasses of one stage resolve from the layer page through one \
+         scratch and one result on their first frame: {} textures were created",
         first.offscreen_news
     );
     let second = renderer
