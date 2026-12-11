@@ -68,11 +68,15 @@ fn glyphs_cover_no_pixel_farther_than_two_device_pixels_past_their_ink_bounds() 
             for origin in [Point::new(10.0, 40.0), Point::new(10.3, 40.6)] {
                 let node = text_at(text, span, origin);
                 let ink = node.ink_bounds().expect("a plain text has ink bounds");
-                for root_scale in [1.0_f32, 1.25, 3.0] {
+                for (root_scale, device) in [
+                    (1.0_f32, (WIDTH, HEIGHT)),
+                    (1.25, (WIDTH * 5 / 4, HEIGHT * 5 / 4)),
+                    (3.0, (WIDTH * 3, HEIGHT * 3)),
+                ] {
                     let frame = support::capture_text_on_white(
                         &mut renderer,
                         &node,
-                        (WIDTH, HEIGHT),
+                        ((WIDTH, HEIGHT), device),
                         root_scale,
                     );
                     let (left, top) = (ink.x * root_scale, ink.y * root_scale);

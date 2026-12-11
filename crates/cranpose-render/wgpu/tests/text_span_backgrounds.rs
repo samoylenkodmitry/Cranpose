@@ -51,7 +51,12 @@ fn a_spans_background_draws_in_a_text_of_a_plain_style() {
         paint: Default::default(),
         layout: Default::default(),
     });
-    let frame = support::capture_text_on_white(&mut renderer, &node, (WIDTH, HEIGHT), 1.0);
+    let frame = support::capture_text_on_white(
+        &mut renderer,
+        &node,
+        ((WIDTH, HEIGHT), (WIDTH, HEIGHT)),
+        1.0,
+    );
     let marked = frame
         .pixels
         .as_chunks::<4>()
