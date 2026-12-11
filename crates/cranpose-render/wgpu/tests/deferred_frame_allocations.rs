@@ -4,23 +4,10 @@
 // allocates as many times however often it was deferred. Its own process:
 // it counts every allocation of the process.
 
-#![allow(
-    clippy::print_stderr,
-    reason = "the test support prints what a test measured"
-)]
-
-#[path = "../src/record_columns.rs"]
-#[allow(dead_code, reason = "this binary reads a part of the module")]
-mod record_columns;
-#[path = "../src/test_support.rs"]
-#[allow(dead_code, reason = "this binary reads a part of the module")]
-mod shared_test_support;
-#[allow(
-    dead_code,
-    unused_imports,
-    reason = "this binary reads a part of the module"
-)]
-mod support;
+#[macro_use]
+#[path = "support/own_process.rs"]
+mod own_process;
+own_process_modules!();
 #[macro_use]
 #[path = "../../../coroflow/tests/support/main_thread_test.rs"]
 mod main_thread_test;
@@ -80,6 +67,7 @@ fn draw(
     }
 }
 
+#[expect(clippy::print_stderr, reason = "the test prints what it measured")]
 fn a_deferred_frame_allocates_nothing() {
     let mut renderer = match support::headless_renderer() {
         Ok(renderer) => renderer,
