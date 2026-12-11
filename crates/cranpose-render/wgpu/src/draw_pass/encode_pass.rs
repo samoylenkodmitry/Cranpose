@@ -567,20 +567,20 @@ impl GpuRenderer {
         let target_size = frame.size;
         match batch {
             Batch::Composite(slot, prepared) => self.effect_renderer.draw_prepared_composite(
-                pass.untracked(),
+                pass,
                 (&self.device, target_size),
                 prepared,
                 slot.bind_group(segments)?,
             ),
             Batch::Shader(slot, prepared) => self.effect_renderer.draw_prepared_shader_src_over(
-                pass.untracked(),
+                pass,
                 target_size,
                 prepared,
                 slot.bind_group(segments)?,
             ),
             Batch::Projective(slot, prepared) => {
                 self.effect_renderer.draw_prepared_projective_composite(
-                    pass.untracked(),
+                    pass,
                     (&self.device, target_size),
                     prepared,
                     slot.bind_group(segments)?,

@@ -8,7 +8,9 @@ use super::{
     upload_specs::effect_uniform_spec,
 };
 use crate::{
+    draw_pass::TrackedPass,
     frame_graph::{FrameCommandRecorder, UploadAllocatorId},
+    gpu_target::AtlasViewportBounds,
     offscreen::OffscreenTarget,
 };
 
@@ -74,9 +76,9 @@ impl EffectRenderer {
         })
     }
 
-    pub(crate) fn draw_prepared_shader_src_over(
-        &mut self,
-        pass: &mut wgpu::RenderPass<'_>,
+    fn draw_prepared_shader_rect(
+        &self,
+        pass: &mut TrackedPass<'_, '_>,
         viewport: (u32, u32),
         draw: &PreparedShaderDraw,
         texture: &wgpu::BindGroup,
@@ -85,22 +87,24 @@ impl EffectRenderer {
         pass.set_bind_group(1, &draw.uniform.bind_group, &[draw.uniform.offset]);
         let (x, y, width, height) = draw.dest_viewport;
         let (left, top, view_width, view_height) = draw.viewport;
-        debug_assert!(
-            left >= 0.0
-                && top >= 0.0
-                && left + view_width <= viewport.0 as f32
-                && top + view_height <= viewport.1 as f32,
-            "a viewport must lie inside its target: Safari's WebGPU drops the frame otherwise"
-        );
-        pass.set_viewport(left, top, view_width, view_height, 0.0, 1.0);
+        pass.set_viewport_rect(left, top, view_width, view_height);
         let scissor = draw.scissor.unwrap_or((0, 0, viewport.0, viewport.1));
         self.debug_shader_pixels
             .set(self.debug_shader_pixels.get() + shaded_pixels((x, y, width, height), scissor));
         pass.set_pipeline(&draw.pipeline);
         pass.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
         pass.draw(0..4, 0..1);
-        pass.set_viewport(0.0, 0.0, viewport.0 as f32, viewport.1 as f32, 0.0, 1.0);
-        pass.set_scissor_rect(0, 0, viewport.0, viewport.1);
+    }
+
+    pub(crate) fn draw_prepared_shader_src_over(
+        &mut self,
+        pass: &mut TrackedPass<'_, '_>,
+        viewport: (u32, u32),
+        draw: &PreparedShaderDraw,
+        texture: &wgpu::BindGroup,
+    ) {
+        self.draw_prepared_shader_rect(pass, viewport, draw, texture);
+        pass.set_viewport(viewport);
     }
 
     pub(crate) fn encode_shader_atlas_pass<'a, C, I>(
@@ -135,17 +139,19 @@ impl EffectRenderer {
             let count = u32::try_from(prepared.len()).unwrap_or(u32::MAX);
             let viewport = (target.width, target.height);
             {
-                let mut pass = recorder.begin_color_pass(
+                let mut raw_pass = recorder.begin_color_pass(
                     label,
                     &target.view,
                     wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 );
+                let mut pass =
+                    TrackedPass::new(&mut raw_pass, viewport, AtlasViewportBounds::WithinTarget);
                 for (draw, item) in prepared.drain(..).zip(iter) {
                     let texture = item
                         .source
                         .cached_bind_group()
                         .expect("shader atlas texture bind group prepared above");
-                    self.draw_prepared_shader_src_over(&mut pass, viewport, &draw, texture);
+                    self.draw_prepared_shader_rect(&mut pass, viewport, &draw, texture);
                 }
             }
             self.debug_effects

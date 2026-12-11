@@ -207,7 +207,12 @@ fn record_prepared_blit(
             depth: None,
         },
     );
-    let mut pass = recorder.begin_color_pass("Blit Test", &target.view, options.load_op);
+    let mut raw_pass = recorder.begin_color_pass("Blit Test", &target.view, options.load_op);
+    let mut pass = TrackedPass::new(
+        &mut raw_pass,
+        (64, 32),
+        crate::gpu_target::AtlasViewportBounds::WithinTarget,
+    );
     let texture = source
         .cached_bind_group()
         .expect("prepared composite caches bind group");
