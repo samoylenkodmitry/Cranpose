@@ -12,8 +12,9 @@ use smallvec::SmallVec;
 
 use super::{
     AtlasPacker, AtlasPlacement, BatchedEffect, Blocker, CaptureRegion, MAX_SUBSTRATES,
-    PendingBackdrop, TexelRect, blur_scratch_size, capture_hasher, mean_capture_rect,
-    substrate_size,
+    PendingBackdrop, TexelRect, blur_scratch_size, capture_hasher,
+    direct_page::{self, DirectPageSource},
+    mean_capture_rect, substrate_size,
 };
 use crate::{
     draw_pass::{
@@ -479,20 +480,14 @@ impl StagePlanScratch {
         pass: &mut super::LayerPass<'_>,
         items: &[PendingBackdrop<'_>],
         capture: &mut CaptureScratch,
-    ) -> bool {
+    ) -> DirectPageSource {
         let layer_index = pass.layer.layer();
         if pass.beneath.page.is_some() || !matches!(pass.load_op, None | Some(wgpu::LoadOp::Load)) {
-            return false;
+            return DirectPageSource::None;
         }
-        let all_side_only = self.view_members.iter().all(|&(index, _)| {
-            items[index].batched.and_then(BatchedEffect::blur).is_some()
-                && self.layout.side[index].blur.is_some()
-                && self.layout.substrates[index]
-                    .iter()
-                    .all(|substrate| substrate.atlas_slot.is_none())
-        });
-        if !all_side_only {
-            return false;
+        let mode = direct_page::source_mode(pass, &self.view_members, items, &self.layout);
+        if mode == DirectPageSource::None {
+            return DirectPageSource::None;
         }
         self.page_members.clear();
         self.capture_regions.clear();
@@ -513,10 +508,10 @@ impl StagePlanScratch {
                 || rect.width > page_w
                 || rect.height > page_h
             {
-                return false;
+                return DirectPageSource::None;
             }
             let Some(copy) = pass.page.copy(rect, &pass.page.texture, [0.0, 0.0]) else {
-                return false;
+                return DirectPageSource::None;
             };
             self.page_members.push((
                 index,
@@ -541,7 +536,11 @@ impl StagePlanScratch {
             layer_index,
         );
         capture.clear();
-        !fixes_up
+        if fixes_up {
+            DirectPageSource::None
+        } else {
+            mode
+        }
     }
 }
 

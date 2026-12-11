@@ -168,7 +168,12 @@ fn blur_fs(input: VertexOutput) -> vec4<f32> {
     // meets the sharp scene. The radius itself—not output alpha—varies.
     let progress = smoothstep(get_float(3u), get_float(4u), axis);
     let radius_px = mix(get_float(0u), get_float(1u), progress);
+    let region_raw = get_vec4(236u);
+    let target_blended = region_raw.z <= 0.5 && region_raw.w <= 0.5 && has_substrates();
     if radius_px < 0.25 {
+        if target_blended {
+            return vec4<f32>(0.0);
+        }
         return textureSampleLevel(input_texture, input_sampler, map_uv(map, input.uv), 0.0);
     }
 
@@ -185,23 +190,29 @@ fn blur_fs(input: VertexOutput) -> vec4<f32> {
         var low_uv: vec2<f32>;
         var high_uv: vec2<f32>;
         var fraction: f32;
+        var low_from_target = false;
         if (quarter & (radius_px <= quarter_radius)) {
             low_uv = map_uv(map, input.uv);
             high_uv = substrate_uv(224u, input.uv);
             fraction = radius_px / max(quarter_radius, 0.001);
+            low_from_target = target_blended;
         } else if (radius_px <= half_radius) {
             let span = max(half_radius - quarter_radius, 0.001);
             low_uv = select(map_uv(map, input.uv), substrate_uv(224u, input.uv), quarter);
             high_uv = substrate_uv(228u, input.uv);
             fraction = (radius_px - quarter_radius) / span;
+            low_from_target = target_blended & !quarter;
         } else {
             let span = max(wide_radius - half_radius, 0.001);
             low_uv = substrate_uv(228u, input.uv);
             high_uv = substrate_uv(232u, input.uv);
             fraction = clamp((radius_px - half_radius) / span, 0.0, 1.0);
         }
-        let low = textureSampleLevel(input_texture, input_sampler, low_uv, 0.0);
         let high = textureSampleLevel(input_texture, input_sampler, high_uv, 0.0);
+        if (low_from_target) {
+            return high * fraction;
+        }
+        let low = textureSampleLevel(input_texture, input_sampler, low_uv, 0.0);
         return mix(low, high, fraction);
     }
 

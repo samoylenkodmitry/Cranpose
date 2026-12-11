@@ -1447,90 +1447,18 @@ fn replayed_kind(
     }
 }
 
-/// The composite of every member of one capture atlas: a blur reads its
-/// blurred region, downscaled by the blur and standing for the capture's
-/// pixels, a shader reads its capture region.
-fn stage_composites_into(
-    texture: &Rc<OffscreenTarget>,
-    side: Option<&StageSideRegions<'_>>,
-    items: &[PendingBackdrop<'_>],
-    members: &[(usize, AtlasPlacement)],
-    glass_as_blit: bool,
-    out: &mut Vec<ResolvedComposite>,
-) {
-    out.extend(
-        members
-            .iter()
-            .enumerate()
-            .map(|(member, (index, placement))| {
-                let item = &items[*index];
-                let (capture_width, capture_height) = item.capture_rect.pixel_size();
-                let capture_size = (capture_width as f32, capture_height as f32);
-                let (source, region, logical_size) =
-                    match side.and_then(|side| side.blurred_slot(member)) {
-                        Some((blurred, slot)) => (blurred, region_tuple(slot), Some(capture_size)),
-                        None => (
-                            texture,
-                            (
-                                placement.x as f32,
-                                placement.y as f32,
-                                capture_size.0,
-                                capture_size.1,
-                            ),
-                            None,
-                        ),
-                    };
-                let substrate_regions =
-                    side.map_or([None; MAX_SUBSTRATES], |side| side.substrates[member]);
-                let blit = ResolvedCompositeKind::Blit {
-                    alpha: item.alpha,
-                    blend_mode: BlendMode::SrcOver,
-                    rounded_mask: item.rounded_mask,
-                    sample_mode: CompositeSampleMode::Nearest,
-                    source_viewport: Some(region),
-                };
-                let kind = match item.batched.expect("packed items are batched") {
-                    _ if glass_as_blit => blit,
-                    BatchedEffect::Blur(_) => ResolvedCompositeKind::Blit {
-                        alpha: item.alpha,
-                        blend_mode: BlendMode::SrcOver,
-                        rounded_mask: item.rounded_mask,
-                        sample_mode: CompositeSampleMode::Linear,
-                        source_viewport: Some(region),
-                    },
-                    BatchedEffect::Shader(shader) | BatchedEffect::BlurThenShader(_, shader) => {
-                        ResolvedCompositeKind::Shader {
-                            shader: Arc::clone(shader),
-                            layer_pixel_rect: item.layer_pixel_rect(),
-                            source_region: Some(region),
-                            source_logical_size: logical_size,
-                            substrate_regions,
-                            rounded_mask: item.rounded_mask,
-                            alpha: item.alpha,
-                        }
-                    }
-                };
-                item.slot(CompositeSource {
-                    texture: Rc::clone(source),
-                    content: SourceContent::Transient,
-                })
-                .composite(kind)
-            }),
-    );
-}
-
-/// A rectangle of texels: x, y, width, height.
-type TexelRect = (u32, u32, u32, u32);
-
 /// The three region lists `stage_substrate_regions` appends to while it walks
 /// a stage's members.
 /// Where a stage's side work is collected: its blur regions and averaged
 /// regions, each with the atlas slot its result is wanted in, if any.
+type TexelRect = (u32, u32, u32, u32);
+
 struct SideRegionSinks<'a> {
     regions: &'a mut Vec<BlurRegion>,
     region_slots: &'a mut Vec<Option<[u32; 2]>>,
     averaged: &'a mut Vec<SubstrateRegion>,
     average_slots: &'a mut Vec<Option<[u32; 2]>>,
+    keep_in_result: bool,
 }
 
 fn stage_blur_regions(
@@ -1594,6 +1522,7 @@ fn stage_substrate_regions(
         region_slots,
         averaged,
         average_slots,
+        keep_in_result,
     } = sinks;
     member_regions.resize(members.len(), [None; MAX_SUBSTRATES]);
     for (member, (index, placement)) in members.iter().enumerate() {
@@ -1609,7 +1538,10 @@ fn stage_substrate_regions(
                 return Err("a substrate outgrew the atlas that held it".into());
             };
             let read = member_read_texels(&items[*index], *placement, scale);
-            let slot = planned.atlas_slot.map(|(x, y, _, _)| [x, y]);
+            let slot = (!keep_in_result)
+                .then_some(planned.atlas_slot)
+                .flatten()
+                .map(|(x, y, _, _)| [x, y]);
             match planned.spec {
                 SubstrateSpec::Mean => {
                     averaged.push(SubstrateRegion {
@@ -1735,6 +1667,7 @@ fn substrate_size(spec: SubstrateSpec, (width, height): (u32, u32)) -> (u32, u32
 /// the slot of the atlas that receives it when the shader reads the atlas;
 /// a shader after a blur reads its input in the result texture and finds
 /// the substrate there.
+use direct_page::{DirectPageSource, stage_composites_into};
 use stage_plan::{
     AtlasView, CaptureScratch, ResolveStages, StageLayout, StagePlanScratch, atlas_independent,
     backdrop_cache_keys_use_pending, expanded_backdrop_rect, hash_beneath, item_cache_signature,
@@ -3011,11 +2944,14 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 }
                 let mut scratch = std::mem::take(&mut self.renderer.stage_side_scratch);
                 let ab = &self.renderer.ablation;
-                let direct_page = !(ab.blur || ab.glass || ab.substrates)
-                    && plan.try_page_source_members(pass, items, &mut scratch.capture);
+                let direct_mode = if ab.blur || ab.glass || ab.substrates {
+                    DirectPageSource::None
+                } else {
+                    plan.try_page_source_members(pass, items, &mut scratch.capture)
+                };
                 self.renderer.stage_side_scratch = scratch;
                 let captured;
-                let (texture, members) = if direct_page {
+                let (texture, members) = if direct_mode != DirectPageSource::None {
                     (&pass.page.texture, plan.page_members.as_slice())
                 } else {
                     let (w, h) = plan.layout.atlas_sizes[atlas_index];
@@ -3029,27 +2965,26 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                     )?;
                     (&captured, plan.view_members.as_slice())
                 };
+                let target_blended = direct_mode == DirectPageSource::TargetBlendedSubstrates;
                 let view = AtlasView {
                     layout: &plan.layout,
                     atlas: atlas_index,
                     members,
                 };
+                let composite_mode = direct_mode.composite_mode(self.renderer.ablation.glass);
                 let mut scratch = std::mem::take(&mut self.renderer.stage_side_scratch);
-                let side_result =
-                    match self.stage_side_regions(&mut scratch, texture, items, &view, scale) {
-                        Ok(side) => {
-                            stage_composites_into(
-                                texture,
-                                side.as_ref(),
-                                items,
-                                view.members,
-                                self.renderer.ablation.glass,
-                                &mut plan.outputs,
-                            );
-                            Ok(())
-                        }
-                        Err(error) => Err(error),
-                    };
+                let side_result = self
+                    .stage_side_regions(&mut scratch, texture, items, &view, scale, target_blended)
+                    .map(|side| {
+                        stage_composites_into(
+                            texture,
+                            side.as_ref(),
+                            items,
+                            view.members,
+                            composite_mode,
+                            &mut plan.outputs,
+                        );
+                    });
                 self.renderer.stage_side_scratch = scratch;
                 side_result?;
             }
@@ -3165,6 +3100,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         items: &[PendingBackdrop<'_>],
         view: &AtlasView<'_>,
         scale: f32,
+        keep_in_result: bool,
     ) -> Result<Option<StageSideRegions<'s>>, String> {
         side_scratch.clear();
         let members = &view.members;
@@ -3187,6 +3123,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             region_slots: &mut side_scratch.region_slots,
             averaged: &mut side_scratch.averaged,
             average_slots: &mut side_scratch.average_slots,
+            keep_in_result,
         };
         stage_blur_regions(
             &side_scratch.blurred,
@@ -4117,6 +4054,9 @@ pub(crate) fn scene_bounds(layer: SceneView<'_>, scale: f32) -> Option<Rect> {
     }
     bounds
 }
+
+#[path = "frame_direct_page.rs"]
+mod direct_page;
 
 #[path = "frame_stage_plan.rs"]
 mod stage_plan;
