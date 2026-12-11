@@ -95,7 +95,12 @@ configure_shared_sccache_env() {
     real_home="$(sccache_real_home)"
     case "$(uname -s)" in
         Linux)
-            if [ -d "$real_home/ci-cache/cranpose" ]; then
+            if [ -z "${CRANPOSE_SCCACHE_HOME:-}" ] \
+                && [ -d /media/data/ci-cache/cranpose ] \
+                && [ -w /media/data/ci-cache/cranpose ]
+            then
+                shared_dir="/media/data/ci-cache/cranpose/sccache"
+            elif [ -d "$real_home/ci-cache/cranpose" ]; then
                 shared_dir="$real_home/ci-cache/cranpose/sccache"
             fi
             ;;

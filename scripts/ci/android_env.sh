@@ -10,7 +10,11 @@ set -euo pipefail
 # samarch-1-cranpose-2, ...).
 if [[ "$RUNNER_OS" == "Linux" && "$RUNNER_NAME" == samarch-1-cranpose* ]]; then
     sdk_root="${ANDROID_SDK_ROOT:-/home/s/develop/sdk}"
-    cache_root=/home/s/ci-cache/cranpose
+    if [[ -d /media/data/ci-cache/cranpose ]]; then
+        cache_root=/media/data/ci-cache/cranpose
+    else
+        cache_root=/home/s/ci-cache/cranpose
+    fi
 elif [[ "$RUNNER_OS" == "macOS" && -d /Volumes/files/sdk ]]; then
     sdk_root=/Volumes/files/sdk
     cache_root=/Volumes/files/ci-cache/cranpose

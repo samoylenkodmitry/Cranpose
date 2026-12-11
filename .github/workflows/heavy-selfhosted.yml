@@ -302,7 +302,7 @@ jobs:
             {
               echo "CRANPOSE_HOST_MAX_TEMP_C=97"
               echo "CRANPOSE_HOST_RESUME_TEMP_C=93"
-              echo "SCCACHE_DIR=/home/s/ci-cache/cranpose/sccache"
+              echo "SCCACHE_DIR=/media/data/ci-cache/cranpose/sccache"
             } >> "$GITHUB_ENV"
           fi
           echo "$(eval echo "~$(id -un)")/.cargo/bin" >> "$GITHUB_PATH"
