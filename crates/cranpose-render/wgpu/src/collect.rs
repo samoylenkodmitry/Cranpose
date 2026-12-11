@@ -727,7 +727,8 @@ fn collect_child(
     }
     // A rounded clip draws in place inside another one too: the outer one
     // drew in place only with every rounded layer under it clear of its
-    // corners, where it cuts as its rect does, so the inner radius replaces it.
+    // corners, where it cuts as its rect does, or repeating its clip, so the
+    // inner radius replaces it.
     let (translation, radius) = match child_placement(child, context.settings.raster_scale) {
         Placement::Direct(translation) => (translation, None),
         Placement::DirectRounded(translation, radius) => (translation, Some(radius)),

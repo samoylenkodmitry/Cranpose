@@ -301,6 +301,55 @@ fn a_rounded_avatar_in_its_cards_corner_keeps_the_card_on_a_surface() {
     );
 }
 
+/// A white card clipped to a rounded rect, drawn in place or through a
+/// surface of its own when `offscreen`, holding a layer clipped to the same
+/// rounded rect, as `Modifier::rounded_corners` after `shadow` gives it,
+/// whose full-bleed header reaches the top corners.
+fn card_repeating_its_clip(offscreen: bool) -> LayerNode {
+    let header = Rect {
+        height: 14.0,
+        ..CLIP
+    };
+    on_page(
+        CLIP,
+        AT,
+        rounded(RADIUS, offscreen),
+        vec![
+            solid_rect(CLIP, Color::WHITE),
+            RenderNode::Layer(Box::new(shared_test_support::layer_node(
+                CLIP,
+                ProjectiveTransform::identity(),
+                rounded(RADIUS, false),
+                vec![solid_rect(header, Color(0.1, 0.65, 0.3, 1.0))],
+            ))),
+        ],
+    )
+}
+
+#[test]
+fn a_card_whose_child_repeats_its_rounded_clip_draws_in_place_as_its_surface_would() {
+    let Some((frames, isolated)) = both_graphs(card_repeating_its_clip) else {
+        return;
+    };
+    assert_eq!(
+        isolated,
+        [0, 1],
+        "the card and the layer repeating its clip in place, then the card through a surface"
+    );
+    let differing =
+        support::pixels_differing_beyond(WIDTH, &frames[0], &frames[1], SURFACE_ROUNDING);
+    let outside: Vec<_> = differing
+        .iter()
+        .filter(|(x, y, _, _)| !in_a_corner(*x as u32, *y as u32))
+        .copied()
+        .collect();
+    assert!(
+        outside.is_empty(),
+        "away from the arcs, the card drawn in place matches its surface: {}",
+        support::describe_differing(&outside)
+    );
+}
+
 /// A coverage mask covering the clip whole, its alpha ramping across it: a
 /// filled path the draw scope rasterized.
 fn mask() -> RenderNode {

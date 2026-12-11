@@ -9,7 +9,10 @@ use cranpose_ui_graphics::{
 };
 
 use super::{AFFINE_TOLERANCE, RasterScale, direct_translation};
-use crate::{pipeline::layer_casts_shadow, scene::LayerRoundedClip};
+use crate::{
+    pipeline::layer_casts_shadow,
+    scene::{LayerRoundedClip, clip_holds},
+};
 
 #[inline]
 pub(super) fn rounded_clip_for_layer(layer: LayerRef<'_>) -> Option<LayerRoundedClip> {
@@ -126,6 +129,27 @@ impl RoundedClipCorners {
         }
         true
     }
+
+    /// Whether the rounded clip cuts `child`, a layer at `offset` in the
+    /// clipped layer, alone: the child has no clip, a rect clip that holds
+    /// the rounded one, or the rounded clip itself. Drawn in place, such a
+    /// child keeps the rounded clip's rounding, or its own equal one.
+    fn cut_alone_with(&self, child: LayerRef<'_>, offset: Point) -> bool {
+        let holds_the_rect = child
+            .visual_clip_rect()
+            .is_none_or(|rect| clip_holds(rect.translate(offset.x, offset.y), self.rect));
+        holds_the_rect
+            && rounded_clip_for_layer(child).is_none_or(|clip| {
+                let rect = clip.rect.translate(offset.x, offset.y);
+                clip_holds(rect, self.rect)
+                    && clip_holds(self.rect, rect)
+                    && clip
+                        .radii
+                        .iter()
+                        .zip(self.radii)
+                        .all(|(own, radius)| (own - radius).abs() <= AFFINE_TOLERANCE)
+            })
+    }
 }
 
 pub(super) fn content_admits_rounded_clip(
@@ -227,8 +251,8 @@ fn node_admits_corners(
 /// place with, its records taking the clip's coverage as its surface's
 /// composite would: a uniform one, with nothing in the corners but shapes
 /// and images drawn straight under that clip. Text, shadows, layers that
-/// composite and anything under a clip of its own stay out of the corners,
-/// which the rect clip alone then leaves whole.
+/// composite and anything under a clip of its own that cuts into the rounded
+/// one stay out of the corners, which the rect clip alone then leaves whole.
 pub(super) fn content_takes_rounded_clip(
     layer: LayerRef<'_>,
     clip: LayerRoundedClip,
@@ -281,18 +305,14 @@ fn child_takes_corners(child: LayerRef<'_>, offset: Point, corners: &RoundedClip
     if child_stays_clear(child, offset, corners) {
         return true;
     }
-    let plain = child.visual_clip_rect().is_none()
-        && rounded_clip_for_layer(child).is_none()
+    let Some(translation) = direct_translation(child.transform_to_parent()) else {
+        return false;
+    };
+    let child_offset = Point::new(offset.x + translation.x, offset.y + translation.y);
+    corners.cut_alone_with(child, child_offset)
         && child.graphics_layer().shadow_elevation <= 0.0
-        && !child.needs_surface();
-    match direct_translation(child.transform_to_parent()) {
-        Some(translation) if plain => nodes_take_corners(
-            child,
-            Point::new(offset.x + translation.x, offset.y + translation.y),
-            corners,
-        ),
-        _ => false,
-    }
+        && !child.needs_surface()
+        && nodes_take_corners(child, child_offset, corners)
 }
 
 // Whether everything `inline`, a node drawn in the layer at `offset`, puts
