@@ -6,9 +6,12 @@
 
 use std::{ffi::c_void, sync::Arc};
 
-use cranpose_render_common::{Renderer, graph::LayerNode};
-use cranpose_render_wgpu::{GpuTarget, WgpuRenderer};
-use cranpose_ui_graphics::{Color, Rect};
+use cranpose_render_common::{
+    Renderer,
+    graph::{LayerNode, ProjectiveTransform, RenderNode},
+};
+use cranpose_render_wgpu::{GpuTarget, WgpuRenderer, presentable_root_usages};
+use cranpose_ui_graphics::{Color, GraphicsLayer, Rect, RenderEffect};
 use objc2::{
     encode::{Encode, Encoding, RefEncode},
     msg_send,
@@ -16,7 +19,7 @@ use objc2::{
     runtime::{AnyClass, AnyObject},
 };
 
-use crate::support;
+use crate::{shared_test_support, support};
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 64;
@@ -66,6 +69,14 @@ pub(super) struct MetalSurfaceFixture {
 
 impl MetalSurfaceFixture {
     pub(super) fn new() -> Self {
+        Self::new_with_usage(|_| {
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST
+        })
+    }
+
+    fn new_with_usage(usage_for: impl FnOnce(wgpu::TextureUsages) -> wgpu::TextureUsages) -> Self {
         let layer_cls = AnyClass::get(c"CAMetalLayer").expect("CAMetalLayer class should exist");
         // SAFETY: `CAMetalLayer` responds to `+new` and returns a retained instance.
         let layer: Retained<AnyObject> = unsafe { msg_send![layer_cls, new] };
@@ -95,10 +106,9 @@ impl MetalSurfaceFixture {
         let device = Arc::new(device);
         let queue = Arc::new(queue);
 
+        let caps = surface.get_capabilities(&adapter);
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::COPY_DST,
+            usage: usage_for(caps.usages),
             format: FORMAT,
             width: WIDTH,
             height: HEIGHT,
@@ -411,6 +421,140 @@ fn reclaimed_and_forgotten_metal_drawables_repaint_whole_without_black_backgroun
         "post-forget frame must repaint the full window over a black drawable"
     );
     fixture.renderer.present(frame);
+}
+
+fn backdrop_scene(left_color: Color) -> LayerNode {
+    support::page_graph(
+        WIDTH,
+        HEIGHT,
+        vec![
+            support::solid_rect(
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: WIDTH as f32,
+                    height: HEIGHT as f32,
+                },
+                Color::from_rgb_u8(34, 82, 168),
+            ),
+            support::solid_rect(
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 32.0,
+                    height: HEIGHT as f32,
+                },
+                left_color,
+            ),
+            RenderNode::Layer(Box::new(shared_test_support::layer_node(
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 40.0,
+                    height: 40.0,
+                },
+                ProjectiveTransform::translation(12.0, 12.0),
+                GraphicsLayer {
+                    backdrop_effect: Some(RenderEffect::blur(4.0)),
+                    clip: true,
+                    ..GraphicsLayer::default()
+                },
+                vec![support::solid_rect(
+                    Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 40.0,
+                        height: 40.0,
+                    },
+                    Color::from_rgba_u8(255, 255, 255, 40),
+                )],
+            ))),
+        ],
+    )
+}
+
+fn render_backdrop_drawable(
+    fixture: &mut MetalSurfaceFixture,
+    warm: &LayerNode,
+    target: &LayerNode,
+) -> (Vec<u8>, u32) {
+    // Wait until the shape and blur pipelines finish compiling on a different
+    // backdrop color so the measured drawable frame runs with a cold backdrop read.
+    fixture.renderer.scene_mut().describe(warm);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        fixture
+            .renderer
+            .capture_frame(WIDTH, HEIGHT)
+            .expect("pipeline warm-up capture should succeed");
+        if !fixture.renderer.awaits_pipelines() {
+            drop(fixture.device.poll(wgpu::PollType::wait_indefinitely()));
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Metal backdrop test pipelines never finished compiling"
+        );
+        std::thread::yield_now();
+    }
+    fixture.renderer.scene_mut().describe(target);
+    let frame = acquire_ready(&fixture.surface);
+    let view = frame
+        .texture
+        .create_view(&wgpu::TextureViewDescriptor::default());
+    assert_eq!(
+        fixture
+            .renderer
+            .render_surface_texture(&frame, &view, WIDTH, HEIGHT)
+            .expect("Metal backdrop frame should render"),
+        cranpose_render_wgpu::PresentOutcome::Presented,
+        "Metal backdrop frame should present"
+    );
+    let passes = fixture
+        .renderer
+        .last_frame_stats()
+        .expect("frame stats")
+        .pass_count;
+    let pixels = support::read_texture(&fixture.device, &fixture.queue, &frame.texture);
+    assert_eq!(
+        fixture.renderer.device_error_count_for_tests(),
+        0,
+        "Metal backdrop frame must produce no device errors"
+    );
+    fixture.renderer.present(frame);
+    (pixels, passes)
+}
+
+#[test]
+fn metal_surface_with_backdrop_renders_directly_into_drawable() {
+    let mut direct = MetalSurfaceFixture::new_with_usage(|supported| {
+        assert!(
+            supported.contains(wgpu::TextureUsages::TEXTURE_BINDING),
+            "Metal surfaces clear framebufferOnly for extra usages and must expose TEXTURE_BINDING: {supported:?}"
+        );
+        presentable_root_usages(supported)
+    });
+    let mut reference = MetalSurfaceFixture::new();
+    let warm = backdrop_scene(Color::from_rgb_u8(16, 140, 96));
+    let target = backdrop_scene(Color::from_rgb_u8(212, 92, 54));
+    let (direct_pixels, direct_passes) = render_backdrop_drawable(&mut direct, &warm, &target);
+    let (ref_pixels, ref_passes) = render_backdrop_drawable(&mut reference, &warm, &target);
+    let unique_colors: std::collections::BTreeSet<[u8; 4]> =
+        direct_pixels.as_chunks::<4>().0.iter().copied().collect();
+    assert!(
+        unique_colors.len() > 8,
+        "backdrop blur must sample across the vertical color edge (unique_colors={})",
+        unique_colors.len()
+    );
+    assert_eq!(
+        direct_pixels, ref_pixels,
+        "direct Metal backdrop drawable must match converted offscreen capture byte for byte"
+    );
+    assert_eq!(
+        direct_passes + 1,
+        ref_passes,
+        "direct Metal backdrop root must drop the output conversion pass (direct={direct_passes} ref={ref_passes})"
+    );
 }
 
 pub(crate) mod command_buffer_counter {

@@ -453,8 +453,6 @@ pub fn presentable_root_usages(supported: wgpu::TextureUsages) -> wgpu::TextureU
 /// are the composition format (so the 8-bit output conversion would be an
 /// identity), it is the viewport's size, it can be copied as the page is,
 /// and it can be sampled when the frame `reads_page` through a backdrop.
-/// Metal's images cannot be sampled, so only a frame without backdrops
-/// draws straight into one there.
 fn surface_is_direct_root(
     texture: &wgpu::Texture,
     composition_format: wgpu::TextureFormat,
