@@ -168,7 +168,12 @@ fn a_copied_ring_outlives_the_frames_that_fill_a_quarter_of_it() {
     let copied = super::UploadMode::Copied;
     assert!(ring_outlives_frame(capacity, capacity / 4, copied));
     assert!(ring_outlives_frame(capacity, capacity, copied));
-    assert!(!ring_outlives_frame(capacity, capacity / 4 - 1, copied));
+    assert!(ring_outlives_frame(capacity, capacity / 4 - 1, copied));
+    assert!(!ring_outlives_frame(
+        capacity,
+        (capacity - MIN_UPLOAD_BUFFER_BYTES) / 4,
+        copied
+    ));
     assert!(!ring_outlives_frame(capacity, 1, copied));
 }
 
@@ -177,7 +182,12 @@ fn a_mapped_ring_outlives_the_frames_that_fill_half_of_it() {
     let capacity = 16 * MIN_UPLOAD_BUFFER_BYTES;
     let mapped = super::UploadMode::Mapped;
     assert!(ring_outlives_frame(capacity, capacity / 2, mapped));
-    assert!(!ring_outlives_frame(capacity, capacity / 2 - 1, mapped));
+    assert!(ring_outlives_frame(capacity, capacity / 2 - 1, mapped));
+    assert!(!ring_outlives_frame(
+        capacity,
+        (capacity - MIN_UPLOAD_BUFFER_BYTES) / 2,
+        mapped
+    ));
 }
 
 #[test]
