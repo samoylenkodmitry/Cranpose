@@ -11,7 +11,7 @@
 use std::rc::Rc;
 
 pub use cranpose_app_shell::FrameSchedule;
-use cranpose_app_shell::{AppShell, default_root_key};
+use cranpose_app_shell::{AppShell, WheelScroll, default_root_key};
 pub use cranpose_foundation::PointerButton;
 use cranpose_foundation::PointerSource;
 use cranpose_render_pixels::{Picture, PixelsRenderer};
@@ -81,6 +81,7 @@ pub struct Framebuffer {
     needs_present: bool,
     picture: u64,
     drawn_picture: Option<u64>,
+    started_at: Instant,
     environment: Rc<PlatformEnvironment>,
 }
 
@@ -151,6 +152,7 @@ impl Framebuffer {
             needs_present: true,
             picture: 0,
             drawn_picture: None,
+            started_at: Instant::now(),
             environment,
         })
     }
@@ -380,7 +382,10 @@ impl Framebuffer {
             return false;
         }
         self.shell.set_pointer_source(PointerSource::Mouse);
-        self.shell.pointer_scrolled(delta_x, delta_y)
+        let uptime_millis = self.started_at.elapsed().as_millis() as u64;
+        let wheel = WheelScroll::new(cranpose_ui::Point::new(delta_x, delta_y), uptime_millis)
+            .with_modifiers(self.shell.modifiers().unwrap_or_default());
+        self.shell.wheel_scrolled(wheel)
     }
 
     /// Suspends frame production and cancels held touches when the display

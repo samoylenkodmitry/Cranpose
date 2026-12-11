@@ -15,11 +15,7 @@ pub(crate) struct CranposeThreadState {
     pub(crate) input_connection_local:
         OnceCell<CompositionLocal<Option<crate::input_method::InputConnection>>>,
     pub(crate) native_window_dispatch: RefCell<Vec<NativeWindowDispatchContext>>,
-    #[cfg(all(
-        feature = "native-windows",
-        feature = "renderer-wgpu",
-        not(target_arch = "wasm32")
-    ))]
+    #[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
     pub(crate) native_window_registry: ScopedWeakStack<crate::native_window::NativeWindowRegistry>,
     #[cfg_attr(
         not(any(
@@ -106,11 +102,7 @@ impl CranposeThreadState {
             native_view_host: OnceCell::new(),
             input_connection_local: OnceCell::new(),
             native_window_dispatch: RefCell::new(Vec::new()),
-            #[cfg(all(
-                feature = "native-windows",
-                feature = "renderer-wgpu",
-                not(target_arch = "wasm32")
-            ))]
+            #[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
             native_window_registry: ScopedWeakStack::new(),
             android_host_window_registry: ScopedWeakStack::new(),
             #[cfg(feature = "localization")]

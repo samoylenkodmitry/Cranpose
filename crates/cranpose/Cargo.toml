@@ -123,9 +123,8 @@ embed = [
     # keeps only where inspection is built in.
     "cranpose-ui/inspection",
 ]
-# Internal: the registry behind `Modifier::window`, serviced by the desktop
-# shell (winit windows) and by `embed` (windows the host creates). Use
-# `desktop` or `embed` instead of enabling this directly.
+# Renderer-agnostic registry behind `Modifier::window` (`cranpose::window_host`),
+# serviced by the desktop shell, `embed`, and external OS compositors.
 native-windows = []
 ios = [
     "dep:cranpose-media",
@@ -1088,6 +1087,11 @@ name = "framebuffer_memory"
 path = "tests/framebuffer_memory/main.rs"
 required-features = ["framebuffer"]
 harness = false
+
+[[test]]
+name = "window_host"
+path = "tests/window_host.rs"
+required-features = ["framebuffer", "native-windows"]
 
 [[test]]
 name = "player_memory"
