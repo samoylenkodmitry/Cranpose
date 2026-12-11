@@ -138,7 +138,7 @@ fn capture_graph_settled_with_scale(
 
 /// Whether the pixel at (x, y) lies in one of the clip's corner squares on
 /// the page, where the clip's arcs are.
-fn in_a_corner(x: u32, y: u32) -> bool {
+fn in_a_corner(x: usize, y: usize) -> bool {
     let (x, y) = (x as f32 + 0.5 - AT.x, y as f32 + 0.5 - AT.y);
     let near = |value: f32, extent: f32| value < RADIUS + 1.0 || value > extent - RADIUS - 1.0;
     near(x, CLIP.width) && near(y, CLIP.height) && x > -1.0 && y > -1.0
@@ -188,7 +188,7 @@ fn a_bar_over_a_rounded_track_differs_from_its_surface_only_where_their_edges_me
     let differing = support::differing_pixels(WIDTH, &frames[0], &frames[1]);
     let outside: Vec<_> = differing
         .iter()
-        .filter(|(x, y, _, _)| !in_a_corner(*x as u32, *y as u32))
+        .filter(|(x, y, _, _)| !in_a_corner(*x, *y))
         .copied()
         .collect();
     assert!(
@@ -322,10 +322,10 @@ fn a_rounded_avatar_in_its_cards_corner_keeps_the_card_on_a_surface() {
     );
 }
 
-/// A white card clipped to a rounded rect, drawn in place or through a
-/// surface of its own when `offscreen`, holding a layer clipped to the same
-/// rounded rect, as `Modifier::rounded_corners` after `shadow` gives it,
-/// whose full-bleed header reaches the top corners.
+// A white card clipped to a rounded rect, drawn in place or through a
+// surface of its own when `offscreen`, holding a layer clipped to the same
+// rounded rect, as `Modifier::rounded_corners` after `shadow` gives it,
+// whose full-bleed header reaches the top corners.
 fn card_repeating_its_clip(offscreen: bool) -> LayerNode {
     let header = Rect {
         height: 14.0,
@@ -361,7 +361,7 @@ fn a_card_whose_child_repeats_its_rounded_clip_draws_in_place_as_its_surface_wou
         support::pixels_differing_beyond(WIDTH, &frames[0], &frames[1], SURFACE_ROUNDING);
     let outside: Vec<_> = differing
         .iter()
-        .filter(|(x, y, _, _)| !in_a_corner(*x as u32, *y as u32))
+        .filter(|(x, y, _, _)| !in_a_corner(*x, *y))
         .copied()
         .collect();
     assert!(

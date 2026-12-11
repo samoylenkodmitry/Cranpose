@@ -1,7 +1,7 @@
-//! A list of cards, each with an elevation shadow and a label, draws its
-//! labels in one glyph draw: the shadow under each card misses the labels
-//! of the cards before it, so they stay held past it. The list draws the
-//! pixels of the same shadows laid down first under unshadowed cards.
+// A list of cards, each with an elevation shadow and a label, draws its
+// labels in one glyph draw: the shadow under each card misses the labels
+// of the cards before it, so they stay held past it. The list draws the
+// pixels of the same shadows laid down first under unshadowed cards.
 
 use cranpose_ui::text::{SpanStyle, TextUnit};
 use support::page::*;
