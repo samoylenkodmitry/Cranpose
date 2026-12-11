@@ -16,8 +16,8 @@ use cranpose_ui_graphics::{
 
 use crate::{shared_test_support, support};
 
-const WIDTH: u32 = 288;
-const HEIGHT: u32 = 180;
+pub(crate) const WIDTH: u32 = 288;
+pub(crate) const HEIGHT: u32 = 180;
 
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
     Rect {
@@ -173,12 +173,12 @@ fn foreground_shader_cards_graph(
 }
 
 #[derive(Clone, Copy)]
-struct BlurSpec {
-    radius: f32,
-    edge: TileMode,
+pub(crate) struct BlurSpec {
+    pub(crate) radius: f32,
+    pub(crate) edge: TileMode,
 }
 
-fn blur_card(index: u32, spec: BlurSpec) -> RenderNode {
+pub(crate) fn blur_card(index: u32, spec: BlurSpec) -> RenderNode {
     let cols = 8_u32;
     let x = 10.0 + (index % cols) as f32 * 34.0;
     let y = 10.0 + (index / cols) as f32 * 40.0;
