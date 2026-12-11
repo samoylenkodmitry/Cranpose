@@ -49,8 +49,19 @@ impl<'a, 's, 'r> RunReach<'a, 's, 'r> {
             bounds,
             reach,
         } = self;
-        *reach.get_or_insert_with(|| shape_reach(draw, *bounds, run))
+        *reach.get_or_insert_with(|| shape_reach(draw, *bounds, run, draw.placement.clip))
     }
+}
+
+// The target pixels the records of `draw` can colour before their clip cuts
+// them, drawn as `run` places them; `bounds` is the run's snapped logical
+// rect before its clip.
+pub(super) fn unclipped_reach(
+    draw: &RunDraw,
+    bounds: Rect,
+    run: &SegmentRun<'_, '_>,
+) -> Option<TargetRect> {
+    shape_reach(draw, bounds, run, None)
 }
 
 // The target pixels the records of `draw` can colour, drawn as `run` places
@@ -67,7 +78,12 @@ impl<'a, 's, 'r> RunReach<'a, 's, 'r> {
 // 0.71 pixel), so a run that holds one, like a turned segment's run, takes
 // a pixel more on each side. A run whose edges do not stay finite reaches
 // the whole target.
-fn shape_reach(draw: &RunDraw, bounds: Rect, run: &SegmentRun<'_, '_>) -> Option<TargetRect> {
+fn shape_reach(
+    draw: &RunDraw,
+    bounds: Rect,
+    run: &SegmentRun<'_, '_>,
+    clip: Option<Rect>,
+) -> Option<TargetRect> {
     let scale = run.segment.scale;
     let viewport = run.viewport;
     if !viewport.transform.is_identity() || !draw.holds_only_rects() {
@@ -123,7 +139,7 @@ fn shape_reach(draw: &RunDraw, bounds: Rect, run: &SegmentRun<'_, '_>) -> Option
     if !edges.iter().all(|edge| edge.is_finite()) {
         return Some((0, 0, viewport.width, viewport.height));
     }
-    if let Some(clip) = placement.clip {
+    if let Some(clip) = clip {
         let cut =
             [clip.x, clip.y, clip.x + clip.width, clip.y + clip.height].map(|edge| edge * scale);
         let slack = [0, 1].map(|axis| {

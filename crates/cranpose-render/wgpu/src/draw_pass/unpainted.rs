@@ -1,5 +1,8 @@
 use super::shape_reach::RunReach;
-use crate::{render::TargetRect, scissor::target_rects_overlap};
+use crate::{
+    render::{TargetRect, ViewportUniformParams},
+    scissor::target_rects_overlap,
+};
 
 // Most reaches kept; past this the records count as reaching anywhere, so a
 // draw checks a bounded list.
@@ -16,6 +19,10 @@ pub(super) struct Unpainted {
     reaches: Vec<TargetRect>,
     anywhere: bool,
     after_shadow: bool,
+    // The uniform slot of the shadows drawn ahead of the records, and the
+    // viewport it binds: later shadows drawn ahead of them take the same
+    // place, so they join one draw.
+    shadows: Option<(usize, ViewportUniformParams)>,
 }
 
 impl Unpainted {
@@ -77,10 +84,24 @@ impl Unpainted {
         self.after_shadow = true;
     }
 
+    // The uniform slot of the shadows drawn ahead of the records under
+    // `viewport`, if any are.
+    pub(super) fn shadow_slot(&self, viewport: ViewportUniformParams) -> Option<usize> {
+        self.shadows
+            .filter(|(_, bound)| *bound == viewport)
+            .map(|(slot, _)| slot)
+    }
+
+    // Notes that shadows drawn ahead of the records bind `slot` under `viewport`.
+    pub(super) fn draw_shadows(&mut self, slot: usize, viewport: ViewportUniformParams) {
+        self.shadows = Some((slot, viewport));
+    }
+
     // Forgets the records, whose paint is drawn.
     pub(super) fn clear(&mut self) {
         self.reaches.clear();
         self.anywhere = false;
         self.after_shadow = false;
+        self.shadows = None;
     }
 }

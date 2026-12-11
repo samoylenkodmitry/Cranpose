@@ -40,14 +40,16 @@ pub(crate) fn op_draw_bounds(scene: SceneView<'_>, op: &DrawOp, root_scale: f32)
 }
 
 pub(crate) fn run_draw_bounds(run: &RunDraw, root_scale: f32) -> Option<Rect> {
+    clipped_bounds(run_snapped_bounds(run, root_scale), run.placement.clip)
+}
+
+// The logical rect `run`'s records draw into, snapped, before its clip.
+pub(super) fn run_snapped_bounds(run: &RunDraw, root_scale: f32) -> Rect {
     let snap_delta = run
         .placement
         .snap_anchor
         .map_or_default(|anchor| snap_delta_for_anchor(anchor, root_scale));
-    clipped_bounds(
-        run.bounds.translate(snap_delta.x, snap_delta.y),
-        run.placement.clip,
-    )
+    run.bounds.translate(snap_delta.x, snap_delta.y)
 }
 
 /// The snapped bounds of an unblurred shadow's casters, within the

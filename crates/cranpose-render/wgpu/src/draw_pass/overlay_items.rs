@@ -1,4 +1,4 @@
-use std::iter::Peekable;
+use std::{iter::Peekable, ops::Range};
 
 use cranpose_ui_graphics::{BlendMode, Rect, expand_rect};
 
@@ -13,6 +13,16 @@ use crate::{
 
 // The items drawn beside the arena chunk's shapes: images and texts, held
 // over them, and runs of round rect shadows.
+// Where a run of round rect shadows draws among the pass's draws.
+enum ShadowLane {
+    // After the held draws, which it overlaps.
+    AfterHeld,
+    // Ahead of the open chunk's records since its last cut, which it misses.
+    Ahead,
+    // After the open chunk's paint so far.
+    AfterPaint,
+}
+
 impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
     /// Places the images starting a run of items: a src-over image is held
     /// beside the held glyphs, an image of another blend mode draws what is
@@ -108,35 +118,22 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         scratch: &mut PassScratch,
     ) {
         let start = scratch.shadow_instances.len();
-        let scale = run.segment.scale;
-        let mut clear = !self.held.full();
-        let asks_held = !self.held.is_empty();
-        let known_miss = self.unpainted.known_miss();
-        let mut ahead = known_miss.unwrap_or(true);
-        while let Some(Item::RRectShadow(draw)) =
-            items.next_if(|item| matches!(item, Item::RRectShadow(_)))
-        {
-            append_shadow_instances(draw, scale, &mut scratch.shadow_instances);
-            if !(clear && (asks_held || ahead && known_miss.is_none())) {
-                continue;
-            }
-            let reach = rrect_shadow_bounds(draw, scale).and_then(|bounds| {
-                scissor_rect_for_rect(expand_rect(bounds, 1.0 / scale), scale, run.viewport)
-            });
-            clear = clear && reach.is_none_or(|reach| !self.held.overlaps(reach));
-            ahead = ahead && reach.is_none_or(|reach| self.unpainted.misses(reach));
-        }
+        let lane = self.take_shadows(items, run, &mut scratch.shadow_instances);
         let end = scratch.shadow_instances.len();
         if start == end {
             return;
         }
-        let place = if !clear {
-            self.draw_held(renderer, run.binding, scratch)
-        } else if ahead {
-            self.open_place(renderer).filter(|_| self.depth.is_on())
-        } else {
-            self.cut_open_chunk(renderer, run.binding)
-                .filter(|_| self.depth.is_on())
+        let instances = start as u32..end as u32;
+        let ahead = matches!(lane, ShadowLane::Ahead);
+        if ahead && self.join_shadows_ahead(run, instances.clone()) {
+            return;
+        }
+        let place = match lane {
+            ShadowLane::AfterHeld => self.draw_held(renderer, run.binding, scratch),
+            ShadowLane::Ahead => self.open_place(renderer).filter(|_| self.depth.is_on()),
+            ShadowLane::AfterPaint => self
+                .cut_open_chunk(renderer, run.binding)
+                .filter(|_| self.depth.is_on()),
         };
         self.unpainted.follow_shadow();
         let uniform_slot = self.placed_slot(renderer, run.binding, run.viewport, place);
@@ -147,11 +144,72 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             let draw = InstantDraw::shadows(uniform_slot, indices, scissor, waiting);
             return self.batches.push(Batch::Instant(None, draw));
         }
+        if ahead {
+            self.unpainted.draw_shadows(uniform_slot, run.viewport);
+        }
         self.batches.push(Batch::Shadows {
-            instances: start as u32..end as u32,
+            instances,
             uniform_slot,
             scissor,
         });
+    }
+
+    // Appends the instances of the run of shadows at the head of `items`
+    // and says where they draw: after the held draws they overlap, ahead of
+    // the open chunk's records since its last cut when they miss them, else
+    // after the chunk's paint so far.
+    fn take_shadows(
+        &self,
+        items: &mut Peekable<impl Iterator<Item = Item<'s>>>,
+        run: &SegmentRun<'s, '_>,
+        instances: &mut Vec<ShadowInstance>,
+    ) -> ShadowLane {
+        let scale = run.segment.scale;
+        let mut clear = !self.held.full();
+        let asks_held = !self.held.is_empty();
+        let known_miss = self.unpainted.known_miss();
+        let mut ahead = known_miss.unwrap_or(true);
+        while let Some(Item::RRectShadow(draw)) =
+            items.next_if(|item| matches!(item, Item::RRectShadow(_)))
+        {
+            append_shadow_instances(draw, scale, instances);
+            if !(clear && (asks_held || ahead && known_miss.is_none())) {
+                continue;
+            }
+            let reach = rrect_shadow_bounds(draw, scale).and_then(|bounds| {
+                scissor_rect_for_rect(expand_rect(bounds, 1.0 / scale), scale, run.viewport)
+            });
+            clear = clear && reach.is_none_or(|reach| !self.held.overlaps(reach));
+            ahead = ahead && reach.is_none_or(|reach| self.unpainted.misses(reach));
+        }
+        match (clear, ahead) {
+            (false, _) => ShadowLane::AfterHeld,
+            (true, true) => ShadowLane::Ahead,
+            (true, false) => ShadowLane::AfterPaint,
+        }
+    }
+
+    // Adds the shadow instances `instances`, drawn ahead of the open chunk's
+    // records, to the last batch when it holds the shadows drawn ahead of
+    // them before under the same viewport and scissor. Returns whether it did.
+    fn join_shadows_ahead(&mut self, run: &SegmentRun<'s, '_>, instances: Range<u32>) -> bool {
+        let Some(slot) = self.unpainted.shadow_slot(run.viewport) else {
+            return false;
+        };
+        match self.batches.last_mut() {
+            Some(Batch::Shadows {
+                instances: last,
+                uniform_slot,
+                scissor,
+            }) if *uniform_slot == slot
+                && *scissor == run.segment.scissor
+                && last.end == instances.start =>
+            {
+                last.end = instances.end;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Draws one text as glyphs when its glyphs are in the atlas, held to
