@@ -418,7 +418,11 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
 
     // Draws the open chunk's paint so far and returns the place of the next
     // record, which the held draws and a following draw take.
-    fn cut_open_chunk(&mut self, renderer: &mut GpuRenderer, binding: SegmentBinding) -> Option<u32> {
+    fn cut_open_chunk(
+        &mut self,
+        renderer: &mut GpuRenderer,
+        binding: SegmentBinding,
+    ) -> Option<u32> {
         self.chunk.map(|open| {
             self.cut_paint(renderer, binding, open);
             self.depth_seq.saturating_add(renderer.open_arena_records())
@@ -810,11 +814,11 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         Ok(())
     }
 
-    /// Draws a run of round rect shadows as one instanced batch after the
-    /// chunk's paint so far. The held draws they overlap draw first; the
-    /// others stay held, as they do past shapes they do not overlap, so the
-    /// shadow under each card of a list leaves its text and images to join
-    /// those of the next cards.
+    // Draws a run of round rect shadows as one instanced batch after the
+    // chunk's paint so far. The held draws they overlap draw first; the
+    // others stay held, as they do past shapes they do not overlap, so the
+    // shadow under each card of a list leaves its text and images to join
+    // those of the next cards.
     fn shadow_run(
         &mut self,
         renderer: &mut GpuRenderer,
@@ -831,7 +835,9 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             append_shadow_instances(draw, scale, &mut scratch.shadow_instances);
             clear = clear
                 && rrect_shadow_bounds(draw, scale)
-                    .and_then(|bounds| scissor_rect_for_rect(expand_rect(bounds, 1.0 / scale), scale, run.viewport))
+                    .and_then(|bounds| {
+                        scissor_rect_for_rect(expand_rect(bounds, 1.0 / scale), scale, run.viewport)
+                    })
                     .is_none_or(|reach| !self.held.overlaps(reach));
         }
         let end = scratch.shadow_instances.len();
