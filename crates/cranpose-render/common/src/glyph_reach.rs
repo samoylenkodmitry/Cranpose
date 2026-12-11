@@ -63,6 +63,20 @@ impl InkSpread {
             ..glyphs
         }
     }
+
+    // `outlines`, a box around glyph outlines in units of `rect` at `scale`
+    // a layout pixel, grown by how far the glyphs put ink past them: the
+    // spread on every side, and across, the slant over the box's height.
+    fn grow(self, outlines: Rect, scale: f32) -> Rect {
+        let around = self.around * scale;
+        let across = around + self.skew * outlines.height;
+        Rect {
+            x: outlines.x - across,
+            y: outlines.y - around,
+            width: outlines.width + 2.0 * across,
+            height: outlines.height + 2.0 * around,
+        }
+    }
 }
 
 // How far `shadow` reaches past the ink it copies, on every side: its
@@ -126,16 +140,24 @@ pub(crate) fn glyph_bounds(rect: Rect, layout: &TextLayout, spread: InkSpread) -
 // the glyph's baseline, which lies within that height.
 #[inline]
 fn reach_from_corner((rect, layout, scale): (Rect, &TextLayout, f32), spread: InkSpread) -> Rect {
-    let InkSpread { around, skew } = spread;
     let ink = layout.glyph_reach();
-    let around = around * scale;
     let top = ink.y * scale;
     let bottom = ((ink.y + ink.height) * scale).max(rect.height);
-    let across = around + skew * (bottom - top);
-    Rect {
-        x: ink.x * scale - across,
-        y: top - around,
-        width: ink.width * scale + 2.0 * across,
-        height: bottom - top + 2.0 * around,
-    }
+    spread.grow(
+        Rect {
+            x: ink.x * scale,
+            y: top,
+            width: ink.width * scale,
+            height: bottom - top,
+        },
+        scale,
+    )
+}
+
+// Where the glyphs of `layout`, drawn from the top left corner of `rect`
+// and spread by `spread`, put ink, in layout pixels: the box around their
+// outlines, grown by the spread; `None` when the layout has no such box.
+pub(crate) fn outline_bounds(rect: Rect, layout: &TextLayout, spread: InkSpread) -> Option<Rect> {
+    let outlines = layout.outline_box()?;
+    Some(spread.grow(outlines.translate(rect.x, rect.y), 1.0))
 }
