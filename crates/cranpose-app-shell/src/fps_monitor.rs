@@ -1,10 +1,12 @@
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Duration};
 
 use cranpose_ui_graphics::shared_sort;
 use web_time::Instant;
 
 const FRAME_HISTORY_SIZE: usize = 60;
 const EVENT_DRIVEN_IDLE_GAP_MS: f32 = 50.0;
+const MIN_RUNNING_OVERLAY_INTERVALS: usize = 3;
+pub(crate) const OVERLAY_IDLE_AFTER: Duration = Duration::from_secs(1);
 
 fn recomposition_diag_enabled() -> bool {
     cranpose_core::DIAGNOSTICS.recomp_diag.is_set()
@@ -19,6 +21,7 @@ pub(crate) struct FpsMonitor {
     tracker: FpsTracker,
     recomposition_count: u64,
     recomposition_reset_baseline: u64,
+    suppress_next_frame: bool,
 }
 
 impl FpsMonitor {
@@ -27,7 +30,16 @@ impl FpsMonitor {
             tracker: FpsTracker::new(),
             recomposition_count: 0,
             recomposition_reset_baseline: 0,
+            suppress_next_frame: false,
         }
+    }
+
+    pub(crate) fn set_suppress_next_frame(&mut self, suppress: bool) {
+        self.suppress_next_frame = suppress;
+    }
+
+    pub(crate) fn is_next_frame_suppressed(&self) -> bool {
+        self.suppress_next_frame
     }
 
     #[cfg(test)]
@@ -40,6 +52,9 @@ impl FpsMonitor {
         frame_started_at: Instant,
         frame_finished_at: Instant,
     ) {
+        if std::mem::take(&mut self.suppress_next_frame) {
+            return;
+        }
         self.tracker.record_frame_work(
             frame_started_at,
             frame_finished_at,
@@ -58,6 +73,31 @@ impl FpsMonitor {
 
     pub(crate) fn current_fps(&self) -> f32 {
         self.tracker.fps()
+    }
+
+    pub(crate) fn last_frame_at(&self) -> Option<Instant> {
+        self.tracker.frame_times.back().copied()
+    }
+
+    pub(crate) fn overlay_stats(&self, now: Instant) -> Option<FpsStats> {
+        let last = self.last_frame_at()?;
+        if now.saturating_duration_since(last) >= OVERLAY_IDLE_AFTER
+            || self.tracker.running_intervals < MIN_RUNNING_OVERLAY_INTERVALS
+        {
+            return None;
+        }
+        let recompositions = self
+            .recomposition_count
+            .saturating_sub(self.recomposition_reset_baseline);
+        let intervals = FrameIntervalStats::from_tail(
+            &self.tracker.frame_intervals_ms,
+            self.tracker.running_intervals,
+        );
+        let work = FrameIntervalStats::from_tail(
+            &self.tracker.frame_work_ms,
+            self.tracker.running_intervals + 1,
+        );
+        Some(self.tracker.build_stats(intervals, work, recompositions))
     }
 
     pub(crate) fn stats(&self) -> FpsStats {
@@ -79,6 +119,7 @@ struct FpsTracker {
     frame_times: VecDeque<Instant>,
     frame_intervals_ms: VecDeque<f32>,
     frame_work_ms: VecDeque<f32>,
+    running_intervals: usize,
     frame_count: u64,
     last_recomp_count: u64,
     recomps_per_second: u64,
@@ -91,6 +132,7 @@ impl FpsTracker {
             frame_times: VecDeque::with_capacity(FRAME_HISTORY_SIZE + 1),
             frame_intervals_ms: VecDeque::with_capacity(FRAME_HISTORY_SIZE),
             frame_work_ms: VecDeque::with_capacity(FRAME_HISTORY_SIZE),
+            running_intervals: 0,
             frame_count: 0,
             last_recomp_count: 0,
             recomps_per_second: 0,
@@ -113,6 +155,7 @@ impl FpsTracker {
         self.frame_times.clear();
         self.frame_intervals_ms.clear();
         self.frame_work_ms.clear();
+        self.running_intervals = 0;
         self.frame_count = 0;
         self.last_recomp_count = recomposition_count;
         self.recomps_per_second = 0;
@@ -132,7 +175,13 @@ impl FpsTracker {
                 while self.frame_intervals_ms.len() > FRAME_HISTORY_SIZE {
                     self.frame_intervals_ms.pop_front();
                 }
+                self.running_intervals =
+                    (self.running_intervals + 1).min(self.frame_intervals_ms.len());
+            } else {
+                self.running_intervals = 0;
             }
+        } else {
+            self.running_intervals = 0;
         }
 
         let work_ms = frame_finished_at
@@ -188,8 +237,18 @@ impl FpsTracker {
     // The statistics of the history, worked out when read rather than at
     // each frame.
     fn stats(&self, recomposition_count: u64) -> FpsStats {
-        let intervals = FrameIntervalStats::from_samples(&self.frame_intervals_ms);
-        let work = FrameIntervalStats::from_samples(&self.frame_work_ms);
+        let intervals =
+            FrameIntervalStats::from_tail(&self.frame_intervals_ms, self.frame_intervals_ms.len());
+        let work = FrameIntervalStats::from_tail(&self.frame_work_ms, self.frame_work_ms.len());
+        self.build_stats(intervals, work, recomposition_count)
+    }
+
+    fn build_stats(
+        &self,
+        intervals: FrameIntervalStats,
+        work: FrameIntervalStats,
+        recomposition_count: u64,
+    ) -> FpsStats {
         FpsStats {
             fps: fps_from_avg_ms(intervals.avg_ms),
             avg_ms: intervals.avg_ms,
@@ -235,11 +294,12 @@ impl FrameIntervalStats {
     const FRAME_60HZ_MS: f32 = 1000.0 / 60.0;
     const STALL_MS: f32 = 50.0;
 
-    fn from_samples(samples: &VecDeque<f32>) -> Self {
-        let count = samples.len();
+    fn from_tail(samples: &VecDeque<f32>, max_len: usize) -> Self {
+        let count = samples.len().min(max_len);
         if count == 0 {
             return Self::default();
         }
+        let skip = samples.len() - count;
 
         let mut sorted = [0.0f32; FRAME_HISTORY_SIZE];
         let mut sum = 0.0f32;
@@ -249,7 +309,7 @@ impl FrameIntervalStats {
         let mut missed_60hz_budget = 0u32;
         let mut stalled_50ms_frames = 0u32;
 
-        for (index, interval_ms) in samples.iter().copied().enumerate() {
+        for (index, interval_ms) in samples.iter().skip(skip).copied().enumerate() {
             sorted[index] = interval_ms;
             sum += interval_ms;
             min_ms = min_ms.min(interval_ms);
