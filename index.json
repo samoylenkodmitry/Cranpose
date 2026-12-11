@@ -246316,6 +246316,142 @@
    }
   },
   {
+   "file": "runs/2026-12-11-esp32-c2143d94f-E32R35T.json",
+   "kind": "esp32",
+   "started_at": "2026-12-11T17:14:15+00:00",
+   "device": "E32R35T",
+   "main": "c2143d94f20b1ddd44c67f9cc29b1742de707c2e",
+   "release": null,
+   "subjects": [
+    {
+     "name": "cranpose",
+     "label": "Cranpose c2143d94f",
+     "source": "apps/esp32-demo/src/main.rs"
+    },
+    {
+     "name": "lvgl",
+     "label": "LVGL 9.3.0",
+     "source": "benchmarks/esp32/lvgl-app/main/main.c"
+    },
+    {
+     "name": "slint",
+     "label": "Slint 1.19.1",
+     "source": "benchmarks/esp32/slint-app/ui/dashboard.slint"
+    }
+   ],
+   "duration_s": null,
+   "protocol": {
+    "run_s": 5,
+    "starts": [
+     "first",
+     "second"
+    ],
+    "panel_hz": 60.06
+   },
+   "scenarios": {
+    "demo": {
+     "legs": 4,
+     "app_bytes": {
+      "cranpose": 3223232,
+      "lvgl": 488544
+     },
+     "unimplemented": [],
+     "starts": {
+      "first": {
+       "summary": {
+        "cranpose": {
+         "fps": 56.4,
+         "shown_fps": 56.396,
+         "frame_period_ms": 16.667,
+         "first_frame_s": 0.301
+        },
+        "lvgl": {
+         "fps": 58.6,
+         "shown_fps": 56.348,
+         "frame_period_ms": 16.0,
+         "first_frame_s": 0.309
+        }
+       },
+       "verdicts": {},
+       "failures": {},
+       "disturbed": [],
+       "confirmed": []
+      },
+      "second": {
+       "summary": {
+        "cranpose": {
+         "fps": 56.4,
+         "shown_fps": 56.396,
+         "frame_period_ms": 16.667,
+         "first_frame_s": 0.301
+        },
+        "lvgl": {
+         "fps": 58.6,
+         "shown_fps": 56.348,
+         "frame_period_ms": 16.0,
+         "first_frame_s": 0.309
+        }
+       },
+       "verdicts": {},
+       "failures": {},
+       "disturbed": [],
+       "confirmed": []
+      }
+     }
+    },
+    "dashboard": {
+     "legs": 4,
+     "app_bytes": {
+      "lvgl": 535056,
+      "slint": 1090144
+     },
+     "unimplemented": [],
+     "starts": {
+      "first": {
+       "summary": {
+        "lvgl": {
+         "fps": 7.8,
+         "shown_fps": 7.8,
+         "frame_period_ms": 16.0,
+         "first_frame_s": 0.628
+        },
+        "slint": {
+         "fps": 8.6,
+         "shown_fps": 8.6,
+         "frame_period_ms": 16.667,
+         "first_frame_s": 0.467
+        }
+       },
+       "verdicts": {},
+       "failures": {},
+       "disturbed": [],
+       "confirmed": []
+      },
+      "second": {
+       "summary": {
+        "lvgl": {
+         "fps": 7.8,
+         "shown_fps": 7.8,
+         "frame_period_ms": 16.0,
+         "first_frame_s": 0.628
+        },
+        "slint": {
+         "fps": 8.6,
+         "shown_fps": 8.6,
+         "frame_period_ms": 16.667,
+         "first_frame_s": 0.467
+        }
+       },
+       "verdicts": {},
+       "failures": {},
+       "disturbed": [],
+       "confirmed": []
+      }
+     }
+    }
+   }
+  },
+  {
    "file": "runs/2026-12-11-esp32-c2143d94f-ES3C35P.json",
    "kind": "esp32",
    "started_at": "2026-12-11T17:16:02+00:00",
