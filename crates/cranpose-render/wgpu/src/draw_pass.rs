@@ -59,7 +59,7 @@ mod unpainted;
 mod window_cut;
 pub(crate) use interiors_first::lays_interiors_first;
 pub(crate) use pass_scratch::{EncodeScratch, PassScratch, PassWindowScratch};
-use segment_run::{ArenaClip, SegmentBinding, SegmentRun};
+use segment_run::{ArenaClip, ClipHold, SegmentBinding, SegmentRun};
 use shape_reach::{RunReach, unclipped_reach};
 pub(crate) use target_space::mask_in_target;
 use target_space::{dest_in_target, translate_inverse};
@@ -598,8 +598,13 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             .clip_scissor
             .arena(&draw.placement, run.segment.scale, &run.viewport);
         let Some(slot) = run.slot else {
-            let holds = |scissor| self.clip_holds_run(draw, run, scissor);
-            return ArenaClip::unslotted_held(&draw.placement, (clip, holds), run.binding.scissor);
+            let paint = ArenaClip::unslotted_paint(&draw.placement, clip);
+            let hold = if paint.is_some_and(|scissor| self.clip_holds_run(draw, run, scissor)) {
+                ClipHold::Held
+            } else {
+                ClipHold::Cut
+            };
+            return ArenaClip::from_unslotted(&draw.placement, paint, hold, run.binding.scissor);
         };
         let paint = clip.filter(|_| draw.placement.clip_rounded());
         let reach = reach.get().and_then(|reach| match clip {
@@ -644,9 +649,10 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         items: &mut Peekable<impl Iterator<Item = Item<'s>>>,
         (run, scratch): (&SegmentRun<'s, '_>, &mut PassScratch),
     ) {
-        while let Some(Item::Run(draw, window, bounds)) =
-            items.next_if(|item| matches!(item, Item::Run(..)))
-        {
+        while matches!(items.peek(), Some(Item::Run(..))) {
+            let Some(Item::Run(draw, window, bounds)) = items.next() else {
+                break;
+            };
             let mut reach = RunReach::new(draw, bounds, run);
             let stored = renderer.run_is_stored(draw);
             let lane = if self.held.is_empty() {

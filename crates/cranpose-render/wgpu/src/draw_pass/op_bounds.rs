@@ -39,6 +39,7 @@ pub(crate) fn op_draw_bounds(scene: SceneView<'_>, op: &DrawOp, root_scale: f32)
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(crate) fn run_draw_bounds(run: &RunDraw, root_scale: f32) -> Option<Rect> {
     clipped_bounds(run_snapped_bounds(run, root_scale), run.placement.clip)
 }

@@ -51,7 +51,7 @@ impl<'a, 's, 'r> RunReach<'a, 's, 'r> {
             bounds,
             reach,
         } = self;
-        *reach.get_or_insert_with(|| shape_reach::<true>(draw, *bounds, run))
+        *reach.get_or_insert_with(|| shape_reach(draw, *bounds, run, Clipping::Clipped))
     }
 }
 
@@ -64,7 +64,7 @@ pub(super) fn unclipped_reach(
     bounds: Rect,
     run: &SegmentRun<'_, '_>,
 ) -> Option<TargetRect> {
-    shape_reach::<false>(draw, bounds, run)
+    shape_reach(draw, bounds, run, Clipping::Unclipped)
 }
 
 // The target pixels the records of `draw` can colour, drawn as `run` places
@@ -80,13 +80,22 @@ pub(super) fn unclipped_reach(
 // an arc's slanted edges reach further along an axis (a butt end's corner
 // 0.71 pixel), so a run that holds one, like a turned segment's run, takes
 // a pixel more on each side. A run whose edges do not stay finite reaches
-// the whole target. `CLIPPED` says whether the run's clip cuts the reach:
-// each of the two copies has one caller, which inlines it.
-#[inline]
-fn shape_reach<const CLIPPED: bool>(
+// the whole target. `clipping` says whether the run's clip cuts the reach:
+// native builds inline each call site into its own copy; wasm32 shares one
+// out-of-line body to keep the web module under its size limit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Clipping {
+    Clipped,
+    Unclipped,
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+fn shape_reach(
     draw: &RunDraw,
     bounds: Rect,
     run: &SegmentRun<'_, '_>,
+    clipping: Clipping,
 ) -> Option<TargetRect> {
     let scale = run.segment.scale;
     let viewport = run.viewport;
@@ -119,10 +128,11 @@ fn shape_reach<const CLIPPED: bool>(
         placement.offset.x.abs() + delta.x.abs(),
         placement.offset.y.abs() + delta.y.abs(),
     ];
-    let errors = [0, 1].map(|axis| {
+    let axis_error = |axis: usize| {
         let largest = logical[axis].abs().max(logical[axis + 2].abs()) + moved[axis];
         ROUNDING_ULPS * ulp(largest * scale + 2.0 * offset[axis].abs())
-    });
+    };
+    let errors = [axis_error(0), axis_error(1)];
     let mut edges = [0.0; 4];
     for (side, value) in logical.into_iter().enumerate() {
         let axis = side % 2;
@@ -143,13 +153,20 @@ fn shape_reach<const CLIPPED: bool>(
     if !edges.iter().all(|edge| edge.is_finite()) {
         return Some((0, 0, viewport.width, viewport.height));
     }
-    if CLIPPED && let Some(clip) = draw.placement.clip {
-        let cut =
-            [clip.x, clip.y, clip.x + clip.width, clip.y + clip.height].map(|edge| edge * scale);
-        let slack = [0, 1].map(|axis| {
+    if clipping == Clipping::Clipped
+        && let Some(clip) = draw.placement.clip
+    {
+        let cut = [
+            clip.x * scale,
+            clip.y * scale,
+            (clip.x + clip.width) * scale,
+            (clip.y + clip.height) * scale,
+        ];
+        let axis_slack = |axis: usize| {
             let largest = cut[axis].abs().max(cut[axis + 2].abs()) + offset[axis].abs();
             CLIP_SLACK + ROUNDING_ULPS * ulp(largest)
-        });
+        };
+        let slack = [axis_slack(0), axis_slack(1)];
         // `max` and `min` pass over a NaN, so a clip edge the arithmetic
         // loses cuts nothing.
         let cut = [
