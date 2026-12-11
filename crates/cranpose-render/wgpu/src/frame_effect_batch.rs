@@ -637,7 +637,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     .iter()
                     .map(|&(i, _, _)| scratch.group[i].scratch_size),
             );
-            scratch.pack_scratch(limit);
+            scratch.pack_scratch(limit, self.renderer.surface_atlases.blur_scratch.next());
             let dest_atlas = &scratch.dest_atlases[atlas_idx];
             let mut ctx = PureBlurAtlasCtx {
                 root,
@@ -677,7 +677,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 .iter()
                 .map(|&i| scratch.group[i].scratch_size),
         );
-        scratch.pack_scratch(limit);
+        scratch.pack_scratch(limit, self.renderer.surface_atlases.blur_scratch.next());
         for atlas_idx in 0..scratch.scratch_extents.len() {
             if !scratch.fill_chain_blur_slice(atlas_idx) {
                 continue;

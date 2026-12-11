@@ -287,6 +287,94 @@ fn glasses_flipping_between_two_packings_under_a_tight_budget_stop_creating_text
     }
 }
 
+// 32 blurred cards over a dark background, card `card` blurred by
+// `radius(card)`.
+fn blurred_cards(radius: impl Fn(u32) -> f32) -> LayerNode {
+    use crate::foreground_pass_batching::{BlurSpec, HEIGHT, WIDTH, blur_card};
+
+    let mut nodes = vec![solid_rect(
+        rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
+        Color(0.04, 0.05, 0.07, 1.0),
+    )];
+    nodes.extend((0..32).map(|card| {
+        let spec = BlurSpec {
+            radius: radius(card),
+            edge: Default::default(),
+        };
+        blur_card(card, spec)
+    }));
+    support::page_graph(WIDTH, HEIGHT, nodes)
+}
+
+// Blurred cards whose radii move, each in a phase of its own, pack their
+// scratch atlas into another size nearly every frame. Under a budget whose
+// eighth, the pool's floor, holds one frame's textures, the pool dropped the
+// sizes of the other frames and made them again. After two periods of the
+// radii, a third makes no texture.
+#[test]
+fn blurs_whose_radii_move_stop_creating_textures() {
+    use crate::foreground_pass_batching::{HEIGHT, WIDTH};
+
+    const PERIOD: u32 = 24;
+    let Ok(mut renderer) = support::headless_renderer() else {
+        eprintln!("skipping (headless WGPU init failed)");
+        return;
+    };
+    let render = |renderer: &mut support::LockedRenderer, frame: u32| {
+        let phase = frame as f32 * std::f32::consts::TAU / PERIOD as f32;
+        renderer.scene_mut().describe(&blurred_cards(|card| {
+            6.0 + 2.0 * (phase + card as f32 * 0.7).sin()
+        }));
+        renderer
+            .render_current_scene_to_texture(WIDTH, HEIGHT)
+            .expect("render should succeed")
+    };
+    let frame_bytes = (0..PERIOD)
+        .map(|frame| render(&mut renderer, frame).transient_texture_bytes)
+        .max()
+        .unwrap_or_default();
+    renderer.set_memory_budget(GpuMemoryBudget::new(frame_bytes * 8));
+    for frame in PERIOD..2 * PERIOD {
+        render(&mut renderer, frame);
+    }
+    for frame in 2 * PERIOD..3 * PERIOD {
+        let stats = render(&mut renderer, frame);
+        assert_eq!(
+            stats.offscreen_news, 0,
+            "frame {frame} of the third period created {} textures (acquired {}): the \
+             scratch atlas follows the radii",
+            stats.offscreen_news, stats.offscreen_acquires
+        );
+    }
+}
+
+// A blur drawn after a larger one draws into the larger one's scratch
+// textures, and its picture matches a renderer that never drew the larger
+// one.
+#[test]
+fn a_blur_after_a_larger_one_matches_a_fresh_renderer() {
+    use crate::foreground_pass_batching::{HEIGHT, WIDTH};
+
+    let Ok(mut renderer) = support::headless_renderer() else {
+        eprintln!("skipping (headless WGPU init failed)");
+        return;
+    };
+    let small = blurred_cards(|_| 4.0);
+    support::capture_graph(&mut renderer, &blurred_cards(|_| 9.0), WIDTH, HEIGHT);
+    let after_larger = support::capture_graph(&mut renderer, &small, WIDTH, HEIGHT);
+    let mut fresh = support::headless_renderer_beside_locked().expect("second headless renderer");
+    fresh.scene_mut().describe(&small);
+    let reference = fresh
+        .capture_frame(WIDTH, HEIGHT)
+        .expect("capture should succeed");
+    support::assert_same_bytes(
+        "a blur after a larger one versus a fresh renderer",
+        WIDTH,
+        &after_larger.pixels,
+        &reference.pixels,
+    );
+}
+
 #[test]
 fn a_new_scrolled_size_matches_fresh_then_reuses_its_exact_textures() {
     let Ok(mut renderer) = support::headless_renderer() else {
