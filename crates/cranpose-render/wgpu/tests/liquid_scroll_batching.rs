@@ -8,8 +8,8 @@ use cranpose_ui_graphics::{Brush, GraphicsLayer, Rect, RenderEffect};
 mod liquid_scroll_scene;
 
 use liquid_scroll_scene::{
-    GlassUnderlay, KEYBOARD_BUDGET_BYTES, LiquidBackdrop, ScrollScene, create_rgba_target,
-    run_scroll_scene,
+    GlassUnderlay, KEYBOARD_BUDGET_BYTES, LiquidBackdrop, RowControl, ScrollScene, SnippetsFrame,
+    create_rgba_target, run_scroll_scene,
 };
 
 use crate::support;
@@ -31,20 +31,29 @@ fn expand_inward_to_outward(effect: &RenderEffect) -> RenderEffect {
     }
 }
 
-#[test]
-fn scrolled_liquid_cards_share_one_stage_and_reuse_unclipped_backdrops() {
+fn run_liquid_cards_sample(
+    backdrop: LiquidBackdrop,
+    control: RowControl,
+) -> Option<liquid_scroll_scene::ScrollSample> {
     let Ok((_lock, renderer)) =
         support::headless_renderer_parts_with_display_format(wgpu::TextureFormat::Rgba8Unorm)
     else {
-        return;
+        return None;
     };
-    let sample = run_scroll_scene(
+    Some(run_scroll_scene(
         renderer,
-        ScrollScene::LiquidCards(LiquidBackdrop::Solid),
+        ScrollScene::LiquidCards(backdrop, control),
         6,
         11,
         |_, _, _| {},
-    );
+    ))
+}
+
+#[test]
+fn scrolled_liquid_cards_share_one_stage_and_reuse_unclipped_backdrops() {
+    let Some(sample) = run_liquid_cards_sample(LiquidBackdrop::Solid, RowControl::Plain) else {
+        return;
+    };
     assert!(
         sample.median_ms.is_finite(),
         "scroll benchmark sample must record a finite median frame time"
@@ -70,18 +79,10 @@ fn scrolled_liquid_cards_share_one_stage_and_reuse_unclipped_backdrops() {
 
 #[test]
 fn scrolled_liquid_cards_with_edge_effect_batch_into_two_stages() {
-    let Ok((_lock, renderer)) =
-        support::headless_renderer_parts_with_display_format(wgpu::TextureFormat::Rgba8Unorm)
+    let Some(sample) = run_liquid_cards_sample(LiquidBackdrop::AuroraWithEdge, RowControl::Plain)
     else {
         return;
     };
-    let sample = run_scroll_scene(
-        renderer,
-        ScrollScene::LiquidCards(LiquidBackdrop::AuroraWithEdge),
-        6,
-        11,
-        |_, _, _| {},
-    );
     assert!(
         sample.median_ms.is_finite(),
         "scroll benchmark sample must record a finite median frame time"
@@ -98,6 +99,32 @@ fn scrolled_liquid_cards_with_edge_effect_batch_into_two_stages() {
 }
 
 #[test]
+fn scrolled_liquid_cards_with_resting_toggles_stay_unisolated_and_batched() {
+    let Some(sample) =
+        run_liquid_cards_sample(LiquidBackdrop::AuroraWithEdge, RowControl::WithToggle)
+    else {
+        return;
+    };
+    let stats = &sample.stats;
+    assert_eq!(
+        stats.isolated_layer_renders, 0,
+        "resting LiquidToggle thumbs must not isolate enclosing LiquidCard layers: {stats:?}"
+    );
+    assert_eq!(
+        stats.stages, 2,
+        "cards containing resting LiquidToggle controls must keep two backdrop stages: {stats:?}"
+    );
+    assert_eq!(
+        stats.offscreen_news, 0,
+        "steady scroll with resting LiquidToggle controls must allocate no transient targets: {stats:?}"
+    );
+    assert!(
+        stats.pass_count <= 5,
+        "aurora LiquidCard scroll with resting toggles must stay at or below five passes: {stats:?}"
+    );
+}
+
+#[test]
 fn unanchored_identical_glass_shadows_share_cache_under_tight_budget() {
     let Ok((_lock, renderer)) =
         support::headless_renderer_parts_with_display_format(wgpu::TextureFormat::Rgba8Unorm)
@@ -108,6 +135,7 @@ fn unanchored_identical_glass_shadows_share_cache_under_tight_budget() {
         renderer,
         ScrollScene::Snippets {
             underlay: GlassUnderlay::ThirtyKeys,
+            frame: SnippetsFrame::Full,
             alpha_u8: 250,
             budget_bytes: Some(KEYBOARD_BUDGET_BYTES),
         },
@@ -138,8 +166,7 @@ fn unanchored_identical_glass_shadows_share_cache_under_tight_budget() {
     );
 }
 
-#[test]
-fn opaque_full_cover_skips_occluded_backdrops_and_shadows() {
+fn assert_opaque_cover_skips_glass(frame: SnippetsFrame) {
     let Ok((_lock, covered_renderer)) =
         support::headless_renderer_parts_with_display_format(wgpu::TextureFormat::Rgba8Unorm)
     else {
@@ -150,6 +177,7 @@ fn opaque_full_cover_skips_occluded_backdrops_and_shadows() {
         covered_renderer,
         ScrollScene::Snippets {
             underlay: GlassUnderlay::ThirtyKeys,
+            frame,
             alpha_u8: 255,
             budget_bytes: Some(KEYBOARD_BUDGET_BYTES),
         },
@@ -161,13 +189,13 @@ fn opaque_full_cover_skips_occluded_backdrops_and_shadows() {
     );
     assert_eq!(
         covered.stats.stages, 0,
-        "an opaque full cover must skip occluded backdrop stages: {:?}",
+        "an opaque cover must skip occluded backdrop stages: {:?}",
         covered.stats
     );
     assert_eq!(
         covered.stats.shadow_shape_cache_hits + covered.stats.shadow_shape_cache_misses,
         0,
-        "an opaque full cover must skip occluded shadows: {:?}",
+        "an opaque cover must skip occluded shadows: {:?}",
         covered.stats
     );
     drop(_lock);
@@ -179,6 +207,7 @@ fn opaque_full_cover_skips_occluded_backdrops_and_shadows() {
         bare_renderer,
         ScrollScene::Snippets {
             underlay: GlassUnderlay::None,
+            frame,
             alpha_u8: 255,
             budget_bytes: Some(KEYBOARD_BUDGET_BYTES),
         },
@@ -191,6 +220,231 @@ fn opaque_full_cover_skips_occluded_backdrops_and_shadows() {
     assert_eq!(
         covered_pixels, bare_pixels,
         "skipping occluded content beneath an opaque cover must preserve output bytes"
+    );
+}
+
+#[test]
+fn opaque_full_cover_skips_occluded_backdrops_and_shadows() {
+    assert_opaque_cover_skips_glass(SnippetsFrame::Full);
+}
+
+#[test]
+fn opaque_partial_cover_skips_occluded_backdrops_and_shadows() {
+    assert_opaque_cover_skips_glass(SnippetsFrame::Partial);
+}
+
+fn render_160_scene(label: &str, content: impl Fn() + 'static) -> (Vec<u8>, u32) {
+    let (_lock, renderer) =
+        support::headless_renderer_parts_with_display_format(wgpu::TextureFormat::Rgba8Unorm)
+            .expect("headless renderer");
+    let device = renderer.try_device().expect("renderer device").clone();
+    let queue = renderer
+        .try_queue_for_tests()
+        .expect("renderer queue")
+        .clone();
+    let (width, height) = (160_u32, 160_u32);
+    let (texture, view) = create_rgba_target(&device, label, width, height);
+    let mut shell = AppShell::new_with_size_and_density(
+        renderer,
+        location_key(file!(), line!(), column!()),
+        content,
+        (width, height),
+        (width as f32, height as f32),
+        1.0,
+    );
+    shell.update();
+    let outcome = shell
+        .renderer()
+        .render_swapchain_image_for_tests(&texture, &view, 0, 1, false)
+        .expect("render succeeds");
+    assert_eq!(
+        outcome,
+        cranpose_render_wgpu::PresentOutcome::Presented,
+        "test scene frame must present"
+    );
+    let stages = shell.renderer().last_frame_stats().expect("stats").stages;
+    (support::read_texture(&device, &queue, &texture), stages)
+}
+
+fn tinted_clear_glass(tint: Color) -> RenderEffect {
+    let colors = LiquidColors::light(Color::rgba(0.0, 0.48, 1.0, 1.0));
+    Glass::clear().tint(tint).blur_radius(0.0).backdrop_effect(
+        &colors,
+        1.0,
+        GlassDynamics::default(),
+    )
+}
+
+fn render_partially_occluded_neighbor(lower_tint: Color) -> Vec<u8> {
+    render_160_scene("occluded neighbor target", move || {
+        let lower_effect = tinted_clear_glass(lower_tint);
+        Box(
+            Modifier::empty()
+                .size_points(160.0, 160.0)
+                .background(Color::rgba(0.1, 0.1, 0.1, 1.0)),
+            BoxSpec::default(),
+            move || {
+                let lower_effect = lower_effect.clone();
+                Box(
+                    Modifier::empty()
+                        .offset(20.0, 20.0)
+                        .size_points(40.0, 40.0)
+                        .graphics_layer(move || GraphicsLayer {
+                            backdrop_effect: Some(lower_effect.clone()),
+                            clip: true,
+                            ..Default::default()
+                        }),
+                    BoxSpec::default(),
+                    || {},
+                );
+                Box(
+                    Modifier::empty()
+                        .offset(62.0, 20.0)
+                        .size_points(40.0, 40.0)
+                        .graphics_layer(|| GraphicsLayer {
+                            backdrop_effect: Some(RenderEffect::blur(16.0)),
+                            clip: true,
+                            ..Default::default()
+                        }),
+                    BoxSpec::default(),
+                    || {},
+                );
+                Box(
+                    Modifier::empty()
+                        .offset(20.0, 20.0)
+                        .size_points(40.0, 40.0)
+                        .background(Color::rgba(0.0, 0.0, 0.0, 1.0)),
+                    BoxSpec::default(),
+                    || {},
+                );
+            },
+        );
+    })
+    .0
+}
+
+#[test]
+fn opaque_partial_cover_keeps_backdrop_sampled_by_intermediate_blur() {
+    let Ok((lock, _)) =
+        support::headless_renderer_parts_with_display_format(wgpu::TextureFormat::Rgba8Unorm)
+    else {
+        return;
+    };
+    drop(lock);
+    let red = render_partially_occluded_neighbor(Color::rgba(1.0, 0.0, 0.0, 0.9));
+    let green = render_partially_occluded_neighbor(Color::rgba(0.0, 1.0, 0.0, 0.9));
+    assert_ne!(
+        red, green,
+        "an unoccluded blur below the opaque cover must still observe the covered glass"
+    );
+}
+
+fn render_cover_blend_scene(
+    underlay_tint: Option<Color>,
+    cover_width: f32,
+    translucent_overlay: Option<Color>,
+) -> (Vec<u8>, u32) {
+    render_160_scene("cover blend target", move || {
+        let glass = underlay_tint.map(tinted_clear_glass);
+        Box(
+            Modifier::empty()
+                .size_points(160.0, 160.0)
+                .background(Color::rgba(0.12, 0.16, 0.24, 1.0)),
+            BoxSpec::default(),
+            move || {
+                if let Some(effect) = glass.clone() {
+                    Box(
+                        Modifier::empty()
+                            .offset(20.0, 20.0)
+                            .size_points(60.0, 60.0)
+                            .graphics_layer(move || GraphicsLayer {
+                                backdrop_effect: Some(effect.clone()),
+                                clip: true,
+                                ..Default::default()
+                            }),
+                        BoxSpec::default(),
+                        || {},
+                    );
+                }
+                Box(
+                    Modifier::empty()
+                        .offset(20.0, 20.0)
+                        .size_points(cover_width, 60.0)
+                        .background(Color::rgba(0.10, 0.20, 0.30, 1.0)),
+                    BoxSpec::default(),
+                    || {},
+                );
+                if let Some(overlay) = translucent_overlay {
+                    Box(
+                        Modifier::empty()
+                            .offset(10.0, 10.0)
+                            .size_points(80.0, 80.0)
+                            .background(overlay),
+                        BoxSpec::default(),
+                        || {},
+                    );
+                }
+            },
+        );
+    })
+}
+
+#[test]
+fn opaque_partial_cover_preserves_translucent_overlay_blend_order() {
+    let Ok((lock, _)) =
+        support::headless_renderer_parts_with_display_format(wgpu::TextureFormat::Rgba8Unorm)
+    else {
+        return;
+    };
+    drop(lock);
+    let overlay = Some(Color::rgba(0.90, 0.25, 0.15, 0.45));
+    let (with_glass, stages) =
+        render_cover_blend_scene(Some(Color::rgba(0.10, 0.95, 0.20, 0.90)), 60.0, overlay);
+    let (without_glass, _) = render_cover_blend_scene(None, 60.0, overlay);
+    assert_eq!(
+        stages, 0,
+        "fully covered glass beneath opaque rect must cull"
+    );
+    assert_eq!(
+        with_glass, without_glass,
+        "translucent overlay above an opaque cover must blend identically without covered glass"
+    );
+}
+
+#[test]
+fn opaque_rect_partly_covering_glass_keeps_exposed_region_and_blend_order() {
+    let Ok((lock, _)) =
+        support::headless_renderer_parts_with_display_format(wgpu::TextureFormat::Rgba8Unorm)
+    else {
+        return;
+    };
+    drop(lock);
+    let (red, red_stages) =
+        render_cover_blend_scene(Some(Color::rgba(1.0, 0.0, 0.0, 0.90)), 30.0, None);
+    let (green, green_stages) =
+        render_cover_blend_scene(Some(Color::rgba(0.0, 1.0, 0.0, 0.90)), 30.0, None);
+    assert!(
+        red_stages > 0 && green_stages > 0,
+        "partly covered glass must stay active"
+    );
+    let pixel = |buf: &[u8], x: usize, y: usize| -> [u8; 4] {
+        let offset = (y * 160 + x) * 4;
+        [
+            buf[offset],
+            buf[offset + 1],
+            buf[offset + 2],
+            buf[offset + 3],
+        ]
+    };
+    assert_eq!(
+        pixel(&red, 35, 50),
+        pixel(&green, 35, 50),
+        "opaque rect must still overwrite the covered left half"
+    );
+    assert_ne!(
+        pixel(&red, 65, 50),
+        pixel(&green, 65, 50),
+        "exposed right half of partly covered glass must remain visible"
     );
 }
 

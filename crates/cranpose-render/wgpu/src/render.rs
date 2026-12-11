@@ -2129,7 +2129,7 @@ pub(crate) use frame_submit::FrameSubmit;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use frame_uploads::FrameGraphSubmit;
 pub(crate) use frame_uploads::{DrawParts, FrameUploads};
-mod blurred_shadow;
+pub(crate) mod blurred_shadow;
 mod shadow_cache;
 pub(crate) use shadow_cache::{ShadowSurfaces, shadow_composite_mask, shadow_draw_bounds};
 mod shape_pipeline;

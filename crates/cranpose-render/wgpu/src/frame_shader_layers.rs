@@ -373,13 +373,24 @@ pub(super) fn shader_only_place(
     if u64::from(width) * u64::from(height) > MAX_SURFACE_PIXELS {
         return None;
     }
+    let mut pixel_rect = layer_pixel_rect(child, surface_rect, scale);
     let placement = match frame.translation {
-        Some(translation) => ShaderPlacement::Grid(DeviceRect {
-            x: (surface_rect.x + translation.x * scale).round(),
-            y: (surface_rect.y + translation.y * scale).round(),
-            width: surface_rect.width,
-            height: surface_rect.height,
-        }),
+        Some(translation) => {
+            let exact_x = surface_rect.x + translation.x * scale;
+            let exact_y = surface_rect.y + translation.y * scale;
+            let dest_x = exact_x.round();
+            let dest_y = exact_y.round();
+            if child.cache_policy != CachePolicy::Offscreen {
+                pixel_rect[0] += exact_x - dest_x;
+                pixel_rect[1] += exact_y - dest_y;
+            }
+            ShaderPlacement::Grid(DeviceRect {
+                x: dest_x,
+                y: dest_y,
+                width: surface_rect.width,
+                height: surface_rect.height,
+            })
+        }
         None => ShaderPlacement::Projected { dest: frame.dest },
     };
     Some(ShaderPlace {
@@ -387,7 +398,7 @@ pub(super) fn shader_only_place(
         surface_rect,
         placement,
         visible: support,
-        layer_pixel_rect: layer_pixel_rect(child, surface_rect, scale),
+        layer_pixel_rect: pixel_rect,
         size: (width, height),
         scale,
         snap: frame.snap,

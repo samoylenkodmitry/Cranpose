@@ -27,6 +27,65 @@ use crate::{
     scene::{RunDraw, ShadowDraw, TextDraw},
 };
 
+fn shadow_anchor(shadow: &ShadowDraw) -> Option<crate::scene::SnapAnchor> {
+    shadow
+        .shapes
+        .as_ref()
+        .and_then(|run| run.placement.snap_anchor)
+}
+
+fn shadow_coverage_for_surface(
+    shadow: &ShadowDraw,
+    source_device: DevicePixelBounds,
+    anchor: Option<crate::scene::SnapAnchor>,
+    root_scale: f32,
+    window: &Window,
+) -> Option<(f32, f32, f32, f32)> {
+    let mut coverage = window
+        .cut(DeviceRect {
+            x: source_device.x,
+            y: source_device.y,
+            width: source_device.width as f32,
+            height: source_device.height as f32,
+        })
+        .map(|cut| (cut.x, cut.y, cut.width, cut.height));
+    if let Some(clip) = shadow.clip {
+        coverage = coverage.and_then(|coverage| {
+            intersect_device_rects(coverage, anchored_rect_to_device(clip, anchor, root_scale))
+        });
+    }
+    coverage
+}
+
+pub(crate) fn shadow_coverage(
+    shadow: &ShadowDraw,
+    root_scale: f32,
+    window: &Window,
+    max_texture_dim: u32,
+) -> Option<DeviceRect> {
+    if !shadow.requires_surface()
+        || skip_shadow_draws()
+        || !root_scale.is_finite()
+        || root_scale <= 0.0
+    {
+        return None;
+    }
+    let surface = shadow_surface_bounds(shadow, root_scale, window, max_texture_dim)?;
+    let (x, y, width, height) = shadow_coverage_for_surface(
+        shadow,
+        surface.bounds(),
+        shadow_anchor(shadow),
+        root_scale,
+        window,
+    )?;
+    Some(DeviceRect {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "blurred shadows in their file"
@@ -133,10 +192,7 @@ impl GpuRenderer {
             return;
         };
         let source_device = surface.bounds();
-        let anchor = shadow
-            .shapes
-            .as_ref()
-            .and_then(|run| run.placement.snap_anchor);
+        let anchor = shadow_anchor(shadow);
         let pixel_radius = shadow.blur_radius * root_scale;
         let Some((source, hit, content)) =
             self.blurred_shadow_source(frame, shadow, surface, pixel_radius, root_scale)
@@ -149,20 +205,9 @@ impl GpuRenderer {
             source_device.width as f32,
             source_device.height as f32,
         );
-        let mut coverage = window
-            .cut(DeviceRect {
-                x: dest.0,
-                y: dest.1,
-                width: dest.2,
-                height: dest.3,
-            })
-            .map(|cut| (cut.x, cut.y, cut.width, cut.height));
-        if let Some(clip) = shadow.clip {
-            coverage = coverage.and_then(|coverage| {
-                intersect_device_rects(coverage, anchored_rect_to_device(clip, anchor, root_scale))
-            });
-        }
-        let Some(coverage) = coverage else {
+        let Some(coverage) =
+            shadow_coverage_for_surface(shadow, source_device, anchor, root_scale, window)
+        else {
             return;
         };
         if hit && shadow.texts.is_empty() {
@@ -444,10 +489,7 @@ fn shadow_surface_bounds(
         margin * root_scale,
     )?;
     let whole = if shadow.texts.is_empty() {
-        let anchor = shadow
-            .shapes
-            .as_ref()
-            .and_then(|run| run.placement.snap_anchor);
+        let anchor = shadow_anchor(shadow);
         translation_stable_anchored_device_pixel_bounds(
             footprint,
             anchor,
