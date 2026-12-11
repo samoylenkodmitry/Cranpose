@@ -3,7 +3,7 @@ use std::sync::Arc;
 use cranpose_app_shell::AppShell;
 use cranpose_core::{location_key, remember};
 use cranpose_macros::composable;
-use cranpose_render_wgpu::{GpuTarget, SCENE_DEPTH_FORMAT, WgpuRenderer};
+use cranpose_render_wgpu::{GpuTarget, PresentOutcome, SCENE_DEPTH_FORMAT, WgpuRenderer};
 use cranpose_ui::{
     Color, Modifier, Size,
     space::{Camera, Glass, Mat4, Material, Mesh, MeshSurface, Multisample, Scene3d, Vec3},
@@ -240,10 +240,11 @@ fn render_host_depth(
     depth: &wgpu::TextureView,
 ) {
     shell.update();
-    shell
+    let outcome = shell
         .renderer()
         .render_with_scene_depth(&color.0, &color.1, depth, (WIDTH, HEIGHT))
         .expect("render_with_scene_depth");
+    assert_eq!(outcome, PresentOutcome::Presented, "the host's frame draws");
 }
 
 #[test]

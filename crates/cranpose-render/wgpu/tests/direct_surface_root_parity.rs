@@ -104,9 +104,7 @@ fn render_frames(page: fn(), usage: wgpu::TextureUsages) -> Option<Frames> {
     // and a frame composed in the renderer's own target then draws nothing
     // again but its conversion into the image.
     let passes = [0; 2].map(|_| {
-        shell
-            .renderer()
-            .render(&texture, &view, FRAME_WIDTH, FRAME_HEIGHT)
+        support::render_drawn(shell.renderer(), &texture, &view)
             .expect("presentable render should succeed");
         shell
             .renderer()

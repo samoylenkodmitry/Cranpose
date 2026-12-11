@@ -5,8 +5,9 @@ use web_time::Instant;
 #[cfg(target_arch = "wasm32")]
 use super::frame_submit::SubmitScopeGuard;
 use super::{
-    FrameSubmit, GpuRenderer, ImageTextures, OutputMode, OutputStep, RendererPipelines,
-    damage_plan::FrameDamagePlan, should_log_wgpu_render_stage, text_resources::TextResources,
+    FrameOutput, FrameSubmit, GpuRenderer, ImageTextures, OutputMode, OutputStep,
+    RendererPipelines, damage_plan::FrameDamagePlan, should_log_wgpu_render_stage,
+    text_resources::TextResources,
 };
 use crate::{
     frame::{FrameExecutor, Repaint, StandInMark},
@@ -110,11 +111,11 @@ pub(crate) struct DrawParts<'a> {
 #[expect(clippy::multiple_inherent_impl, reason = "frame uploads in their file")]
 impl GpuRenderer {
     #[inline]
-    pub(super) fn preflight_frame(
+    pub(super) fn preflight(
         &mut self,
         submit: &mut FrameSubmit,
         packet: &FramePacket,
-        viewport: (u32, u32),
+        (viewport, output): ((u32, u32), FrameOutput<'_>),
         surface_epoch: u64,
     ) -> Result<u64, CancelReason> {
         if packet.renderer_epoch != self.renderer_epoch {
@@ -133,7 +134,12 @@ impl GpuRenderer {
         }
         let uploads = &mut submit.executor.upload_allocators;
         if uploads.behind_gpu(&self.device) {
-            return Err(CancelReason::UploadsBehind);
+            // A screenshot is taken outside the frame loop: it waits for the
+            // GPU. Every other frame is deferred, and its caller learns so.
+            if !matches!(output.mode, OutputMode::Screenshot) {
+                return Err(CancelReason::UploadsBehind);
+            }
+            drop(self.device.poll(wgpu::PollType::wait_indefinitely()));
         }
         self.frame_stats.upload_buffers.set(uploads.buffer_count());
         self.device_errors.begin_frame().map_err(|failure| {

@@ -9,6 +9,7 @@ use std::{alloc::System, cell::RefCell, rc::Rc};
 use cranpose_app_shell::AppShell;
 use cranpose_core::location_key;
 use cranpose_foundation::lazy::{LazyItems, LazyListScope, LazyListState, rememberLazyListState};
+use cranpose_render_wgpu::{CancelReason, PresentOutcome, WgpuRenderer};
 use cranpose_ui::{
     Color, LinearArrangement, Modifier, RenderEffect, TextStyle, composable,
     widgets::{Box, BoxSpec, LazyColumn, LazyColumnSpec, Text},
@@ -174,9 +175,7 @@ fn main() {
     }))
     .expect("device");
 
-    let mut renderer = cranpose_render_wgpu::WgpuRenderer::new(&[
-        cranpose_render_common::text_fonts::DEFAULT_FONT_BYTES,
-    ]);
+    let mut renderer = WgpuRenderer::new(&[cranpose_render_common::text_fonts::DEFAULT_FONT_BYTES]);
     renderer.init_gpu_compiling_inline_for_tests(cranpose_render_wgpu::GpuTarget::on_adapter(
         &adapter,
         std::sync::Arc::new(device),
@@ -196,7 +195,7 @@ fn main() {
     shell.set_buffer_size(FRAME_WIDTH, FRAME_HEIGHT);
     shell.update();
 
-    let scroll = |shell: &mut AppShell<cranpose_render_wgpu::WgpuRenderer>| {
+    let scroll = |shell: &mut AppShell<WgpuRenderer>| {
         let state = list_state
             .borrow()
             .as_ref()
@@ -219,10 +218,7 @@ fn main() {
     for _ in 0..WARMUP_FRAMES {
         scroll(&mut shell);
         shell.update();
-        shell
-            .renderer()
-            .render(&target, &view, FRAME_WIDTH, FRAME_HEIGHT)
-            .expect("frame render");
+        render_drawn(&mut shell, &target, &view);
     }
     let measured_frames = measured_frames();
     let region = Region::new(GLOBAL);
@@ -232,10 +228,7 @@ fn main() {
         scroll(&mut shell);
         shell.update();
         let render_region = Region::new(GLOBAL);
-        shell
-            .renderer()
-            .render(&target, &view, FRAME_WIDTH, FRAME_HEIGHT)
-            .expect("frame render");
+        render_drawn(&mut shell, &target, &view);
         add_stats(&mut renderer_allocations, render_region.change());
     }
     let elapsed = start.elapsed().as_secs_f64();
@@ -295,5 +288,24 @@ fn main() {
             entry.total_ms / frames,
             entry.passes as f64 / frames,
         );
+    }
+}
+
+// Draws the frame, drawing it again once the GPU has caught up when the
+// renderer deferred it while the GPU ran behind.
+fn render_drawn(
+    shell: &mut AppShell<WgpuRenderer>,
+    target: &wgpu::Texture,
+    view: &wgpu::TextureView,
+) {
+    let behind = PresentOutcome::Cancelled(CancelReason::UploadsBehind);
+    while shell
+        .renderer()
+        .render(target, view, FRAME_WIDTH, FRAME_HEIGHT)
+        .expect("frame render")
+        == behind
+    {
+        let device = shell.renderer().try_device().expect("device");
+        drop(device.poll(wgpu::PollType::wait_indefinitely()));
     }
 }

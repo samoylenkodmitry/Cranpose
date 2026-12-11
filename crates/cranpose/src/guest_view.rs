@@ -180,7 +180,8 @@ impl GuestView {
     /// Advances the composition and, when it looks different, draws it into
     /// `texture` through `view`. The texture must have
     /// [`pixel_size`](Self::pixel_size) and the format the view was created
-    /// with. Returns whether it drew.
+    /// with. Returns whether it drew. A frame the renderer deferred leaves
+    /// `texture` as it was and stays owed, so the next frame draws it.
     pub fn draw(
         &mut self,
         texture: &wgpu::Texture,
@@ -190,12 +191,14 @@ impl GuestView {
             return Ok(false);
         }
         let (width, height) = self.size;
-        self.shell
+        let outcome = self
+            .shell
             .renderer()
             .render(texture, view, width, height)
             .map_err(|error| GuestViewError::Render(format!("{error:?}")))?;
-        self.dirty = false;
-        Ok(true)
+        let drew = outcome == cranpose_render_wgpu::PresentOutcome::Presented;
+        self.dirty = !drew;
+        Ok(drew)
     }
 
     /// Draws the composition, as the last [`update`](Self::update) left it,
@@ -321,24 +324,30 @@ impl GuestView {
     /// size, with the render attachment usage. A scene's camera and the states its graphics
     /// layers read apply to the next draw, so one composition drawn twice with a state set
     /// between the draws shows two views of the same content, such as the two eyes of a headset.
+    ///
+    /// Returns whether it drew. A frame the renderer deferred leaves `texture` as it was and
+    /// asks the host for the next frame.
     pub fn draw_window(
         &mut self,
         root: NodeId,
         texture: &wgpu::Texture,
         view: &wgpu::TextureView,
         depth: Option<&wgpu::TextureView>,
-    ) -> Result<(), GuestViewError> {
+    ) -> Result<bool, GuestViewError> {
         self.shell.update_without_frame();
         let mut surface = self.shell.surface(RootId::Window(root)).ok_or_else(|| {
             GuestViewError::Render(format!("no view for the window root {root:?}"))
         })?;
         let size = (texture.width(), texture.height());
         let renderer = surface.renderer();
-        match depth {
+        let outcome = match depth {
             Some(depth) => renderer.render_with_scene_depth(texture, view, depth, size),
             None => renderer.render(texture, view, size.0, size.1),
         }
-        .map_err(|error| GuestViewError::Render(format!("{error:?}")))
+        .map_err(|error| GuestViewError::Render(format!("{error:?}")))?;
+        let drew = outcome == cranpose_render_wgpu::PresentOutcome::Presented;
+        self.dirty |= !drew;
+        Ok(drew)
     }
 }
 

@@ -183,10 +183,10 @@ fn a_clear_only_direct_surface_frame_is_counted_without_timed_passes() {
     const CLEAR_FRAMES: u32 = 8;
     for _ in 0..CLEAR_FRAMES {
         shell.update();
-        shell
-            .renderer()
-            .render_cleared_image_for_tests(&surface_tex, &surface_view)
-            .expect("clear-only direct-surface render should succeed");
+        support::draw_settled(shell.renderer(), |renderer| {
+            renderer.render_cleared_image_for_tests(&surface_tex, &surface_view)
+        })
+        .expect("clear-only direct-surface render should succeed");
     }
 
     let report = shell.renderer().gpu_pass_timings();

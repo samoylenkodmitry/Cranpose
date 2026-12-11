@@ -6,7 +6,7 @@
 use std::{borrow::Cow, sync::Arc};
 
 use cranpose_app_shell::{AppShell, default_root_key};
-use cranpose_render_wgpu::{GpuTarget, WgpuRenderer, WorkerSpawnFailureGuard};
+use cranpose_render_wgpu::{GpuTarget, PresentOutcome, WgpuRenderer, WorkerSpawnFailureGuard};
 use cranpose_ui::{Box as CranposeBox, BoxSpec, Color, GraphicsLayer, Modifier};
 use cranpose_ui_graphics::{PrecompiledShader, RenderEffect, RuntimeShader};
 
@@ -115,10 +115,10 @@ fn render_box_with_shader(
     shell.update();
 
     let (target, view) = create_render_target(&device);
-    let result = shell
-        .renderer()
-        .render(&target, &view, 64, 64)
-        .map_err(|err| format!("{err:?}"));
+    let result = match shell.renderer().render(&target, &view, 64, 64) {
+        Ok(PresentOutcome::Presented) => Ok(()),
+        other => Err(format!("the frame ended {other:?}")),
+    };
 
     assert_eq!(
         spawn_guard.rejected_spawns(),

@@ -90,22 +90,18 @@ impl<S: Copy + 'static> CaseHarness<S> {
         self.shell.update_after_exact_interval(FRAME);
         match mode {
             Mode::Full => {
-                self.shell
-                    .renderer()
-                    .render(&self.texture, &self.view, self.width, self.height)
-                    .map_err(|error| format!("{error:?}"))?;
+                support::render_drawn(self.shell.renderer(), &self.texture, &self.view)?;
             }
             Mode::SwapchainSeed | Mode::SwapchainKept => {
-                self.shell
-                    .renderer()
-                    .render_swapchain_image_for_tests(
+                support::draw_settled(self.shell.renderer(), |renderer| {
+                    renderer.render_swapchain_image_for_tests(
                         &self.texture,
                         &self.view,
                         0,
                         1,
                         mode == Mode::SwapchainKept,
                     )
-                    .map_err(|error| format!("{error:?}"))?;
+                })?;
             }
         }
         let stats = self
@@ -131,10 +127,14 @@ impl<S: Copy + 'static> CaseHarness<S> {
         view: &wgpu::TextureView,
     ) -> Result<(), String> {
         self.shell.update_after_exact_interval(FRAME);
-        self.shell
+        match self
+            .shell
             .renderer()
             .render(texture, view, self.width, self.height)
-            .map_err(|error| format!("{error:?}"))
+        {
+            Ok(cranpose_render_wgpu::PresentOutcome::Presented) => Ok(()),
+            other => Err(format!("the frame ended {other:?}")),
+        }
     }
 }
 

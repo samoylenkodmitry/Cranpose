@@ -52,9 +52,7 @@ fn a_replaced_scene_draws_itself_and_not_the_frame_kept_for_the_one_before() {
             | wgpu::TextureUsages::TEXTURE_BINDING,
     );
     let drawn = |renderer: &mut cranpose_render_wgpu::WgpuRenderer| {
-        renderer
-            .render(&texture, &view, WIDTH, HEIGHT)
-            .expect("the frame renders");
+        support::render_drawn(renderer, &texture, &view).expect("the frame renders");
         support::read_texture(&device, &queue, &texture)
     };
 

@@ -105,3 +105,124 @@ fn frames_drawn_faster_than_the_gpu_keep_their_upload_buffers_bounded() {
         "a frame after the GPU caught up was not drawn"
     );
 }
+
+// Unpaced frames of the heavy page until one is deferred: the GPU then runs
+// behind. `None` when the GPU kept up, as on a device whose rings copy.
+fn run_behind(renderer: &mut support::LockedRenderer) -> Option<()> {
+    let device = renderer.try_device().expect("device").clone();
+    let (texture, view) = support::render_target(
+        &device,
+        SIZE,
+        SIZE,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+    );
+    (0..FRAMES)
+        .any(|frame| {
+            renderer.scene_mut().describe(&heavy_page(frame));
+            let (outcome, _) = renderer
+                .draw_unpaced(&texture, &view)
+                .expect("frame renders or defers");
+            outcome == PresentOutcome::Cancelled(CancelReason::UploadsBehind)
+        })
+        .then_some(())
+}
+
+fn red_page() -> cranpose_render_common::graph::LayerNode {
+    let side = SIZE as f32;
+    let full = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: side,
+        height: side,
+    };
+    support::page_graph(
+        SIZE,
+        SIZE,
+        vec![support::solid_rect(full, Color::from_rgb_u8(255, 0, 0))],
+    )
+}
+
+fn center(pixels: &[u8]) -> &[u8] {
+    let at = ((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize;
+    &pixels[at..at + 4]
+}
+
+// A frame rendered into a texture the caller hands in, while the GPU still
+// reads the upload buffers of many earlier frames, either draws or reports
+// its deferral and leaves the texture as it was; drawn again once the GPU
+// caught up, it draws. No caller reads a skipped frame as drawn: before, the
+// call said it drew and the texture kept what it held.
+#[test]
+fn a_frame_rendered_into_the_callers_texture_draws_or_reports_its_deferral() {
+    let Ok(mut renderer) = support::headless_renderer() else {
+        eprintln!("skipping (headless WGPU init failed)");
+        return;
+    };
+    if run_behind(&mut renderer).is_none() {
+        eprintln!("skipping: the GPU kept up with the unpaced frames");
+        return;
+    }
+    let device = renderer.try_device().expect("device").clone();
+    let queue = renderer.try_queue_for_tests().expect("queue").clone();
+    let (target, target_view) = support::render_target(
+        &device,
+        SIZE,
+        SIZE,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    renderer.scene_mut().describe(&red_page());
+    let outcome = renderer
+        .render_into(&target, &target_view)
+        .expect("frame renders or defers");
+    let red = [0, 0, 255, 255];
+    let drawn = center(&support::read_texture(&device, &queue, &target)) == red;
+    assert!(
+        matches!(
+            (outcome, drawn),
+            (PresentOutcome::Presented, true)
+                | (
+                    PresentOutcome::Cancelled(CancelReason::UploadsBehind),
+                    false
+                )
+        ),
+        "the call said {outcome:?} while the texture {} the frame",
+        if drawn { "held" } else { "lacked" }
+    );
+    support::render_drawn(&mut renderer, &target, &target_view).expect("frame drawn again");
+    assert_eq!(
+        center(&support::read_texture(&device, &queue, &target)),
+        red,
+        "the frame drawn again after the GPU caught up"
+    );
+}
+
+// A screenshot is taken outside the frame loop: while the GPU runs behind, it
+// waits for the GPU and draws. Before, it failed as not completed.
+#[test]
+fn a_screenshot_while_the_gpu_runs_behind_waits_and_draws() {
+    let Ok(mut renderer) = support::headless_renderer() else {
+        eprintln!("skipping (headless WGPU init failed)");
+        return;
+    };
+    // A first screenshot builds what screenshots need, so the one taken
+    // behind starts at once.
+    renderer.scene_mut().describe(&red_page());
+    renderer
+        .capture_frame(SIZE, SIZE)
+        .expect("the first screenshot");
+    if run_behind(&mut renderer).is_none() {
+        eprintln!("skipping: the GPU kept up with the unpaced frames");
+        return;
+    }
+    renderer.scene_mut().describe(&red_page());
+    let frame = renderer
+        .capture_frame(SIZE, SIZE)
+        .expect("the screenshot draws");
+    assert_eq!(
+        center(&frame.pixels),
+        [255, 0, 0, 255],
+        "the screenshot's frame"
+    );
+}

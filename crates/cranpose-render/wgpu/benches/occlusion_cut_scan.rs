@@ -14,7 +14,7 @@ use cranpose_render_common::{
     Renderer,
     graph::{DrawRunNode, LayerNode, PrimitivePhase, RenderNode},
 };
-use cranpose_render_wgpu::{GpuTarget, WgpuRenderer};
+use cranpose_render_wgpu::{CancelReason, GpuTarget, PresentOutcome, WgpuRenderer};
 
 #[path = "support/headless.rs"]
 mod headless;
@@ -178,9 +178,16 @@ impl HeadlessSurface {
         let (texture, view) = &self.images[index];
         let image = u32::try_from(index).expect("swapchain image index fits in u32");
         let total = u32::try_from(count).expect("swapchain image count fits in u32");
-        self.renderer
+        let behind = PresentOutcome::Cancelled(CancelReason::UploadsBehind);
+        while self
+            .renderer
             .render_swapchain_image_for_tests(texture, view, image, total, kept)
-            .expect("swapchain frame renders");
+            .expect("swapchain frame renders")
+            == behind
+        {
+            let device = self.renderer.try_device().expect("device");
+            drop(device.poll(wgpu::PollType::wait_indefinitely()));
+        }
     }
 }
 

@@ -10,7 +10,9 @@ use cranpose_liquid::{
     LiquidCard, LiquidListRow, LiquidListRowSpec, LiquidListSection, LiquidScrollEdge,
     LiquidScrollEdgeEffect, LiquidScrollEdgeEffectStyle, LiquidTheme, LiquidThemeSpec, SchemeMode,
 };
-use cranpose_render_wgpu::{GpuMemoryBudget, RenderStatsSnapshot, WgpuRenderer};
+use cranpose_render_wgpu::{
+    CancelReason, GpuMemoryBudget, PresentOutcome, RenderStatsSnapshot, WgpuRenderer,
+};
 use cranpose_ui::{
     Box, BoxSpec, Color, Column, ColumnSpec, LinearArrangement, Modifier, RoundedCornerShape, Row,
     RowSpec, ScrollState, Text, TextStyle, composable,
@@ -327,7 +329,8 @@ pub(super) fn run_scroll_scene(
         frame_index.set(index + 1);
         shell.update();
         let slot = usize::try_from(index % 3).expect("slot fits usize");
-        shell
+        let behind = PresentOutcome::Cancelled(CancelReason::UploadsBehind);
+        while shell
             .renderer()
             .render_swapchain_image_for_tests(
                 &swap[slot].0,
@@ -336,7 +339,11 @@ pub(super) fn run_scroll_scene(
                 3,
                 index >= 3,
             )
-            .expect("frame render succeeds");
+            .expect("frame render succeeds")
+            == behind
+        {
+            drop(device.poll(wgpu::PollType::wait_indefinitely()));
+        }
         let _poll = device.poll(wgpu::PollType::wait_indefinitely());
         slot
     };

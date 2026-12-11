@@ -1308,26 +1308,27 @@ fn draw(
     let queue = renderer.try_queue_for_tests().expect("queue").clone();
     match how {
         Draw::Untracked => {
-            renderer
-                .render(&image.texture, &image.view, WIDTH, HEIGHT)
+            support::render_drawn(renderer, &image.texture, &image.view)
                 .expect("the frame renders");
         }
         Draw::Swapchain(index, kept) => {
-            let _: cranpose_render_wgpu::PresentOutcome = renderer
-                .render_swapchain_image_for_tests(
+            support::draw_settled(renderer, |renderer| {
+                renderer.render_swapchain_image_for_tests(
                     &image.texture,
                     &image.view,
                     index,
                     u32::try_from(SWAPCHAIN_IMAGES).expect("a swapchain holds few images"),
                     kept,
                 )
-                .expect("the frame renders");
+            })
+            .expect("the frame renders");
         }
         Draw::Cleared => {
             clear(&device, &queue, image);
-            let _: cranpose_render_wgpu::PresentOutcome = renderer
-                .render_cleared_image_for_tests(&image.texture, &image.view)
-                .expect("the frame renders");
+            support::draw_settled(renderer, |renderer| {
+                renderer.render_cleared_image_for_tests(&image.texture, &image.view)
+            })
+            .expect("the frame renders");
         }
     }
     assert_eq!(renderer.device_error_count_for_tests(), 0);
@@ -3173,8 +3174,8 @@ fn an_unchanged_threaded_frame_recycles_producer_damage_and_cull_buffers() {
     };
 
     for step in 0..16 {
-        let _: PresentOutcome = run_frame(&mut shell, &mut runtime, step);
-        let _: PresentOutcome = run_frame(&mut shell, &mut runtime, step);
+        let _warmed = run_frame(&mut shell, &mut runtime, step);
+        let _warmed_again = run_frame(&mut shell, &mut runtime, step);
     }
     let before = shell.renderer().debug_cpu_allocation_stats();
     let mut unchanged = 0usize;
@@ -3257,17 +3258,16 @@ fn draw_swapchain_step(harness: &mut Harness, step: u32) -> RenderStatsSnapshot 
     let image = &harness.swapchain[index];
     let image_index = u32::try_from(index).expect("swapchain index fits u32");
     let image_count = u32::try_from(SWAPCHAIN_IMAGES).expect("swapchain count fits u32");
-    harness
-        .shell
-        .renderer()
-        .render_swapchain_image_for_tests(
+    support::draw_settled(harness.shell.renderer(), |renderer| {
+        renderer.render_swapchain_image_for_tests(
             &image.texture,
             &image.view,
             image_index,
             image_count,
             kept,
         )
-        .expect("swapchain frame renders");
+    })
+    .expect("swapchain frame renders");
     harness
         .shell
         .renderer()

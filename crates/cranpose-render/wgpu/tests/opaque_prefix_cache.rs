@@ -549,9 +549,10 @@ fn a_point_three_page_fill_matches_between_full_and_partial_frames() {
     renderer
         .scene_mut()
         .describe(&point_three_page_with_spot(60.0));
-    renderer
-        .render_swapchain_image_for_tests(&swapchain_tex, &swapchain_view, 0, 2, false)
-        .expect("frame 0 renders");
+    support::draw_settled(&mut renderer, |renderer| {
+        renderer.render_swapchain_image_for_tests(&swapchain_tex, &swapchain_view, 0, 2, false)
+    })
+    .expect("frame 0 renders");
     let frame0_stats = renderer.last_frame_stats().expect("frame 0 stats");
     assert_eq!(frame0_stats.repainted_pixels, page);
     assert!(
@@ -564,9 +565,10 @@ fn a_point_three_page_fill_matches_between_full_and_partial_frames() {
     // Frame 1 moves the spot so partial damage must repaint the vacated 0.3 background.
     let frame1 = point_three_page_with_spot(120.0);
     renderer.scene_mut().describe(&frame1);
-    renderer
-        .render_swapchain_image_for_tests(&swapchain_tex, &swapchain_view, 0, 2, true)
-        .expect("partial frame 1 renders");
+    support::draw_settled(&mut renderer, |renderer| {
+        renderer.render_swapchain_image_for_tests(&swapchain_tex, &swapchain_view, 0, 2, true)
+    })
+    .expect("partial frame 1 renders");
     let partial_stats = renderer.last_frame_stats().expect("partial frame 1 stats");
     drop(renderer);
     assert!(

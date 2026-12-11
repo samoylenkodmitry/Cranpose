@@ -23,7 +23,10 @@ use cranpose_render_common::{
     },
     text_fonts::DEFAULT_FONT_BYTES,
 };
-use cranpose_render_wgpu::{CapturedFrame, PresentOutcome, RenderStatsSnapshot, WgpuRenderer};
+use cranpose_render_wgpu::{
+    CancelReason, CapturedFrame, PresentOutcome, RenderStatsSnapshot, WgpuRenderer,
+    WgpuRendererError,
+};
 use cranpose_ui::{
     AppContext, Color, Modifier, Size, composable,
     widgets::{Box, BoxSpec},
@@ -206,12 +209,24 @@ impl LockedRenderer {
                 wgpu::TextureFormat::Bgra8UnormSrgb,
                 wgpu::TextureUsages::RENDER_ATTACHMENT,
             );
-            self.renderer
-                .render(&texture, &view, width, height)
-                .map_err(|err| format!("{err:?}"))?;
+            render_drawn(&mut self.renderer, &texture, &view)?;
             self.renderer
                 .last_frame_stats()
                 .ok_or_else(|| "renderer did not publish frame stats".to_string())
+        })
+    }
+
+    // Draws the scene into `texture`, as a caller that hands in a texture of
+    // its own does, and waits for nothing.
+    pub(crate) fn render_into(
+        &mut self,
+        texture: &wgpu::Texture,
+        view: &wgpu::TextureView,
+    ) -> Result<PresentOutcome, String> {
+        self.app_context.enter(|| {
+            self.renderer
+                .render(texture, view, texture.width(), texture.height())
+                .map_err(|err| format!("{err:?}"))
         })
     }
 
@@ -241,9 +256,7 @@ impl LockedRenderer {
         view: &wgpu::TextureView,
     ) -> Result<(RenderStatsSnapshot, Vec<u8>), String> {
         self.app_context.enter(|| {
-            self.renderer
-                .render(texture, view, texture.width(), texture.height())
-                .map_err(|err| format!("{err:?}"))?;
+            render_drawn(&mut self.renderer, texture, view)?;
             let stats = self
                 .renderer
                 .last_frame_stats()
@@ -611,6 +624,36 @@ pub(crate) fn draw_run_graph(size: u32, scope: DrawScopeDefault<'_>) -> LayerNod
             scope.into_primitives(),
         ))],
     )
+}
+
+// Draws a frame with `draw` as a surface's loop does: while the renderer
+// defers it for the GPU running behind, waits for the GPU and draws it again.
+// A frame that ends neither presented nor unchanged is an error.
+pub(crate) fn draw_settled(
+    renderer: &mut WgpuRenderer,
+    mut draw: impl FnMut(&mut WgpuRenderer) -> Result<PresentOutcome, WgpuRendererError>,
+) -> Result<(), String> {
+    loop {
+        match draw(renderer).map_err(|err| format!("{err:?}"))? {
+            PresentOutcome::Presented | PresentOutcome::Unchanged => return Ok(()),
+            PresentOutcome::Cancelled(CancelReason::UploadsBehind) => {
+                let device = renderer.try_device().ok_or("no device")?;
+                drop(device.poll(wgpu::PollType::wait_indefinitely()));
+            }
+            other => return Err(format!("the frame ended {other:?}")),
+        }
+    }
+}
+
+// Draws the scene into `texture` as a caller of `WgpuRenderer::render` does.
+pub(crate) fn render_drawn(
+    renderer: &mut WgpuRenderer,
+    texture: &wgpu::Texture,
+    view: &wgpu::TextureView,
+) -> Result<(), String> {
+    draw_settled(renderer, |renderer| {
+        renderer.render(texture, view, texture.width(), texture.height())
+    })
 }
 
 pub(crate) fn read_texture(

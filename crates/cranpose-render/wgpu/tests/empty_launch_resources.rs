@@ -719,9 +719,10 @@ fn warm_up_queued_on_needs_whole_rejected_frame_starts_and_lands() {
         } else {
             (&tex1, &view1, 1)
         };
-        renderer
-            .render_swapchain_image_for_tests(tex, view, index, 2, step >= 2)
-            .expect("priming swapchain frame renders");
+        support::draw_settled(&mut renderer, |renderer| {
+            renderer.render_swapchain_image_for_tests(tex, view, index, 2, step >= 2)
+        })
+        .expect("priming swapchain frame renders");
         let still = renderer
             .last_frame_stats()
             .is_some_and(|stats| stats.pipelines_settled() && stats.repainted_pixels == 0);
