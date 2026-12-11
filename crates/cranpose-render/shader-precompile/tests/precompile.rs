@@ -122,3 +122,85 @@ fn missing_apple_toolchain_subprocess() {
 
     drop(std::fs::remove_dir_all(&out));
 }
+
+#[test]
+fn windows_auto_target_skips_unused_vulkan_spirv() {
+    let exe = std::env::current_exe().expect("current test executable");
+    let status = std::process::Command::new(exe)
+        .args(["--exact", "windows_auto_target_subprocess", "--ignored"])
+        .env("CARGO_CFG_TARGET_OS", "windows")
+        .env("CARGO_CFG_TARGET_ENV", "msvc")
+        .env("CARGO_CFG_TARGET_ARCH", "x86_64")
+        .status()
+        .expect("spawn windows-target subprocess");
+    assert!(status.success(), "windows-target subprocess failed");
+}
+
+#[test]
+#[ignore = "invoked with CARGO_CFG_TARGET_OS=windows by windows_auto_target_skips_unused_vulkan_spirv"]
+fn windows_auto_target_subprocess() {
+    let out = temp_out_dir("windows_auto");
+    let (a, _) = sample_shaders();
+    let mut bundle = RuntimeShaderBundle::new("win_auto");
+    bundle.add("first", a);
+    let report = bundle.build_into(&out).expect("windows auto build");
+    assert_eq!(report.target, PrecompileTarget::WgslOnly);
+    drop(std::fs::remove_dir_all(&out));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn metal_binary_archive_accepts_custom_pipeline_descriptors() {
+    let has_metal_tt = std::process::Command::new("xcrun")
+        .args(["-sdk", "macosx", "--find", "metal-tt"])
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if !has_metal_tt {
+        return;
+    }
+    let out = temp_out_dir("mtl_descriptors");
+    let (a, _) = sample_shaders();
+    let mut default_bundle = RuntimeShaderBundle::new("desc_test")
+        .with_target(PrecompileTarget::MacOsMetal)
+        .with_apple_gpu_archs(&["applegpu_g15g"]);
+    default_bundle.add("first", a.clone());
+    let default_report = default_bundle
+        .build_into(&out)
+        .expect("default archive build");
+
+    let custom = [
+        cranpose_shader_precompile::MetalPipelineDescriptor::default(),
+        cranpose_shader_precompile::MetalPipelineDescriptor {
+            pixel_format: "RGBA16Float".to_owned(),
+            blending_enabled: false,
+            ..Default::default()
+        },
+    ];
+    let mut custom_bundle = RuntimeShaderBundle::new("desc_test")
+        .with_target(PrecompileTarget::MacOsMetal)
+        .with_apple_gpu_archs(&["applegpu_g15g"])
+        .with_metal_pipeline_descriptors(&custom);
+    custom_bundle.add("first", a.clone());
+    let custom_report = custom_bundle
+        .build_into(&out)
+        .expect("custom archive build");
+    assert!(default_report.binary_archive.is_some());
+    assert!(custom_report.binary_archive.is_some());
+    assert_ne!(default_report.binary_archive, custom_report.binary_archive);
+
+    let invalid = [cranpose_shader_precompile::MetalPipelineDescriptor {
+        sample_count: 0,
+        ..Default::default()
+    }];
+    let mut bad_bundle = RuntimeShaderBundle::new("desc_bad")
+        .with_target(PrecompileTarget::MacOsMetal)
+        .with_apple_gpu_archs(&["applegpu_g15g"])
+        .with_metal_pipeline_descriptors(&invalid);
+    bad_bundle.add("first", a);
+    let err = bad_bundle
+        .build_into(&out)
+        .expect_err("sample_count 0 must be rejected");
+    assert!(err.contains("sample_count 0"), "{err}");
+
+    drop(std::fs::remove_dir_all(&out));
+}
