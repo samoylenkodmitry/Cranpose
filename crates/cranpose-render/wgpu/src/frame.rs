@@ -1004,34 +1004,6 @@ fn log_stage(stage: usize, items: &[PendingBackdrop<'_>]) {
 /// Everything a layer scene resolves before its final pass, in the order
 /// it resolves: by z, and at one z a backdrop before the shadow before the
 /// effect range before the child.
-fn layer_events(layer: SceneView<'_>) -> Vec<(usize, Event)> {
-    let mut events: Vec<(usize, Event)> = Vec::new();
-    for (index, child) in layer.children().iter().enumerate() {
-        events.push((child.z_index, Event::Child(index)));
-    }
-    for (index, backdrop) in layer.backdrop_layers().iter().enumerate() {
-        events.push((backdrop.z_index, Event::Backdrop(index)));
-    }
-    for (index, effect) in layer.effect_layers().iter().enumerate() {
-        events.push((effect.z_start, Event::Effect(index)));
-    }
-    for (index, shadow) in layer.shadow_draws().iter().enumerate() {
-        if shadow.requires_surface() {
-            events.push((shadow.z_index, Event::Shadow(index)));
-        }
-    }
-    events.sort_by_key(|(z, event)| {
-        let order = match event {
-            Event::Backdrop(_) => 0,
-            Event::Shadow(_) => 1,
-            Event::Effect(_) => 2,
-            Event::Child(_) => 3,
-        };
-        (*z, order)
-    });
-    events
-}
-
 fn plan_backdrop<'a>(
     backdrop: &'a BackdropLayer,
     z: usize,
@@ -1808,6 +1780,7 @@ pub(crate) struct StageSideScratch {
     transients: Vec<(FrameTextureDescriptor, Rc<OffscreenTarget>)>,
     layer_composites: Vec<(Vec<ResolvedComposite>, Vec<ResolvedComposite>)>,
     layer_resolved: Vec<Vec<Option<Resolved>>>,
+    occlusion: occlusion::OcclusionScratch,
 }
 
 impl StageSideScratch {

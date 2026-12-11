@@ -3,49 +3,72 @@
 
 use cranpose_render_common::graph::ProjectiveTransform;
 use cranpose_ui_graphics::{
-    BlendMode, RenderEffect, is_liquid_glass_content_mask, opaque_resting_liquid_glass,
+    BlendMode, GraphicsLayer, RenderEffect, is_liquid_glass_content_mask,
+    opaque_resting_liquid_glass,
 };
 
 use super::{ChildLayer, direct_translation, uniform_scale_translation};
 use crate::{
-    frame::draws_nothing,
     scene::{BackdropLayer, LayerRoundedClip},
     scenes::SceneWriter,
 };
 
-// Drops a content mask on an empty layer and promotes an inactive liquid-glass
-// backdrop whose resting tint is fully opaque into a foreground shader effect
-// so it skips backdrop capture and does not mark enclosing layers as backdrop
-// containers.
-pub(super) fn demote_opaque_resting_glass(child: &mut ChildLayer, scene: &SceneWriter<'_>) {
-    if !draws_nothing(scene.view(child.content)) {
-        return;
-    }
-    if matches!(
-        child.effect.as_ref(),
-        Some(RenderEffect::Shader { shader }) if is_liquid_glass_content_mask(shader)
-    ) {
-        child.effect = None;
-    }
-    if child.effect.is_some()
-        || child.alpha.to_bits() != 1.0_f32.to_bits()
-        || child.blend_mode != BlendMode::SrcOver
-    {
-        return;
-    }
-    let Some(backdrop) = child.backdrop.as_ref() else {
-        return;
+// The effect, backdrop and alpha a child composites with.
+pub(super) struct ChildEffects {
+    pub(super) effect: Option<RenderEffect>,
+    pub(super) backdrop: Option<RenderEffect>,
+    pub(super) alpha: f32,
+}
+
+// The effects of a child that composites `graphics`'s layer at `alpha`. A
+// layer that draws nothing drops a content mask, and its inactive
+// liquid-glass backdrop whose resting tint is fully opaque becomes a
+// foreground shader effect: it skips backdrop capture and does not mark
+// enclosing layers as backdrop containers.
+pub(super) fn resting_glass_effects(
+    graphics: &GraphicsLayer,
+    alpha: f32,
+    backdrop_alpha: f32,
+    draws_nothing: impl FnOnce() -> bool,
+) -> ChildEffects {
+    let effect = graphics.render_effect.as_ref();
+    let backdrop = graphics.backdrop_effect.as_ref();
+    let plain = || ChildEffects {
+        effect: effect.cloned(),
+        backdrop: backdrop.cloned(),
+        alpha,
     };
-    if child.backdrop_alpha == 0.0 {
-        child.backdrop = None;
-        return;
+    if !(effect.is_some_and(is_content_mask) || backdrop.is_some()) || !draws_nothing() {
+        return plain();
     }
-    if let Some(terminal) = opaque_resting_liquid_glass(backdrop) {
-        let promoted = terminal.clone();
-        child.backdrop = None;
-        child.effect = Some(promoted);
-        child.alpha = child.backdrop_alpha;
+    let effect = effect.filter(|effect| !is_content_mask(effect));
+    if effect.is_some()
+        || alpha.to_bits() != 1.0_f32.to_bits()
+        || graphics.blend_mode != BlendMode::SrcOver
+    {
+        return ChildEffects {
+            effect: effect.cloned(),
+            backdrop: backdrop.cloned(),
+            alpha,
+        };
     }
+    let backdrop = backdrop.filter(|_| backdrop_alpha != 0.0);
+    match backdrop.and_then(opaque_resting_liquid_glass) {
+        Some(terminal) => ChildEffects {
+            effect: Some(terminal.clone()),
+            backdrop: None,
+            alpha: backdrop_alpha,
+        },
+        None => ChildEffects {
+            effect: None,
+            backdrop: backdrop.cloned(),
+            alpha,
+        },
+    }
+}
+
+fn is_content_mask(effect: &RenderEffect) -> bool {
+    matches!(effect, RenderEffect::Shader { shader } if is_liquid_glass_content_mask(shader))
 }
 
 // Wraps `child` in place in a layer of its own space, a layer beneath

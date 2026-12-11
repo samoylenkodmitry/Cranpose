@@ -1,13 +1,41 @@
 // Reverse-z occlusion filtering for backdrops and blurred shadows covered by a
 // later whole-pixel opaque solid rectangle in the same layer.
 
-use smallvec::{SmallVec, smallvec};
-
-use super::{DeviceRect, Event, FrameExecutor, LayerPass, layer_events, plan_backdrop};
+use super::{DeviceRect, Event, FrameExecutor, LayerPass, plan_backdrop};
 use crate::{
     frame_graph::FrameCommandRecorder, opaque_prefix::opaque_solid_rects,
-    render::blurred_shadow::shadow_coverage, scene::EffectLayer,
+    render::blurred_shadow::shadow_coverage, scene::EffectLayer, scenes::SceneView,
 };
+
+// The layer's children, backdrops, effects and surface shadows by z, a
+// backdrop first, then a shadow, an effect and a child at one z.
+fn layer_events(layer: SceneView<'_>) -> Vec<(usize, Event)> {
+    let mut events: Vec<(usize, Event)> = Vec::new();
+    for (index, child) in layer.children().iter().enumerate() {
+        events.push((child.z_index, Event::Child(index)));
+    }
+    for (index, backdrop) in layer.backdrop_layers().iter().enumerate() {
+        events.push((backdrop.z_index, Event::Backdrop(index)));
+    }
+    for (index, effect) in layer.effect_layers().iter().enumerate() {
+        events.push((effect.z_start, Event::Effect(index)));
+    }
+    for (index, shadow) in layer.shadow_draws().iter().enumerate() {
+        if shadow.requires_surface() {
+            events.push((shadow.z_index, Event::Shadow(index)));
+        }
+    }
+    events.sort_by_key(|(z, event)| {
+        let order = match event {
+            Event::Backdrop(_) => 0,
+            Event::Shadow(_) => 1,
+            Event::Effect(_) => 2,
+            Event::Child(_) => 3,
+        };
+        (*z, order)
+    });
+    events
+}
 
 fn contains_rect(outer: DeviceRect, inner: DeviceRect) -> bool {
     outer.x <= inner.x
@@ -38,10 +66,19 @@ fn is_occluded(
     })
 }
 
+// The lists `visible_events` fills and clears again, kept across frames.
+#[derive(Default)]
+pub(super) struct OcclusionScratch {
+    occluders: Vec<(usize, DeviceRect)>,
+    live_readers: Vec<(usize, DeviceRect)>,
+    // The indexes of the hidden events, the highest first.
+    hidden: Vec<usize>,
+}
+
 #[expect(clippy::multiple_inherent_impl, reason = "occlusion pass in its file")]
 impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     pub(super) fn visible_events(
-        &self,
+        &mut self,
         pass: &LayerPass<'_>,
         cover_z: usize,
         capture_bounds: Option<DeviceRect>,
@@ -52,15 +89,40 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if events.is_empty() || layer.children().iter().any(|child| !child.mesh.is_empty()) {
             return events;
         }
-        let occluders = opaque_solid_rects(layer, cover_z, pass.scale);
-        if occluders.is_empty() {
-            return events;
+        let mut scratch = std::mem::take(&mut self.renderer.stage_side_scratch.occlusion);
+        opaque_solid_rects(layer, cover_z, pass.scale, &mut scratch.occluders);
+        if !scratch.occluders.is_empty() {
+            self.hide_occluded(pass, capture_bounds, &events, &mut scratch);
+            let mut index = 0;
+            events.retain(|_| {
+                let hidden = scratch.hidden.last() == Some(&index);
+                if hidden {
+                    scratch.hidden.pop();
+                }
+                index += 1;
+                !hidden
+            });
         }
+        scratch.occluders.clear();
+        scratch.live_readers.clear();
+        scratch.hidden.clear();
+        self.renderer.stage_side_scratch.occlusion = scratch;
+        events
+    }
+
+    // Pushes onto `scratch.hidden` the events that draw nothing or that a
+    // later opaque rectangle of `scratch.occluders` covers.
+    fn hide_occluded(
+        &self,
+        pass: &LayerPass<'_>,
+        capture_bounds: Option<DeviceRect>,
+        events: &[(usize, Event)],
+        scratch: &mut OcclusionScratch,
+    ) {
+        let layer = pass.layer;
         let window = pass.window();
         let effects = layer.effect_layers();
         let max_texture_dim = self.renderer.max_texture_dim();
-        let mut keep: SmallVec<[bool; 64]> = smallvec![true; events.len()];
-        let mut live_readers: SmallVec<[(usize, DeviceRect); 8]> = SmallVec::new();
         let mut reader_barrier_z: Option<usize> = None;
 
         for (index, &(z, ref event)) in events.iter().enumerate().rev() {
@@ -73,21 +135,23 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     let Some(item) =
                         plan_backdrop(backdrop, z, pass.scale, &window, capture_bounds)
                     else {
-                        keep[index] = false;
+                        scratch.hidden.push(index);
                         continue;
                     };
                     let painted = item.support.unwrap_or(item.visible);
                     if is_occluded(
                         z,
                         painted,
-                        &occluders,
+                        &scratch.occluders,
                         effects,
                         reader_barrier_z,
-                        &live_readers,
+                        &scratch.live_readers,
                     ) {
-                        keep[index] = false;
+                        scratch.hidden.push(index);
                     } else {
-                        live_readers.push((z, item.capture_rect.snap_out()));
+                        scratch
+                            .live_readers
+                            .push((z, item.capture_rect.snap_out()));
                     }
                 }
                 Event::Shadow(shadow_index) => {
@@ -95,18 +159,18 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     let Some(coverage) =
                         shadow_coverage(shadow, pass.scale, &window, max_texture_dim)
                     else {
-                        keep[index] = false;
+                        scratch.hidden.push(index);
                         continue;
                     };
                     if is_occluded(
                         z,
                         coverage,
-                        &occluders,
+                        &scratch.occluders,
                         effects,
                         reader_barrier_z,
-                        &live_readers,
+                        &scratch.live_readers,
                     ) {
-                        keep[index] = false;
+                        scratch.hidden.push(index);
                     }
                 }
                 Event::Effect(_) => {}
@@ -118,13 +182,5 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 }
             }
         }
-
-        let mut cursor = 0;
-        events.retain(|_| {
-            let visible = keep[cursor];
-            cursor += 1;
-            visible
-        });
-        events
     }
 }

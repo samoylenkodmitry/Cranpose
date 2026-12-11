@@ -18,6 +18,7 @@ use cranpose_ui_graphics::{
 use smallvec::SmallVec;
 
 use crate::{
+    frame::draws_nothing,
     pipeline::{layer_casts_shadow, push_layer_shadow},
     scene::{
         BackdropLayer, ClipRounding, ContentContext, LayerRoundedClip, RunDraw, SnapAnchor,
@@ -36,9 +37,7 @@ mod rigid_snap;
 mod rounded_clip_corners;
 mod shown;
 mod space_children;
-use backdrop_space::{
-    demote_opaque_resting_glass, detach_flat_backdrop, wrap_backdrop_in_own_space,
-};
+use backdrop_space::{detach_flat_backdrop, resting_glass_effects, wrap_backdrop_in_own_space};
 pub(crate) use layer_motion::LayerMotion;
 use push_content::{assign_shadow_anchor, push_content};
 pub(crate) use push_content::{assign_snap_anchor_since, snap_mark};
@@ -595,6 +594,9 @@ fn isolated_child(
     motion.record_scale(layer, surface_scale, content_hash);
     let in_place = mesh.is_empty()
         && can_draw_in_place(layer, transform, surface_scale, || parent.view(content));
+    let effects = resting_glass_effects(graphics, alpha, local_layer.alpha, || {
+        draws_nothing(parent.view(content))
+    });
     let child = ChildLayer {
         z_index: parent.bank().next_z(),
         node_id: layer.node_id(),
@@ -602,10 +604,10 @@ fn isolated_child(
         transform,
         clip: context.visual_clip,
         rounded_clip: rounded_clip_for_layer(layer),
-        alpha,
+        alpha: effects.alpha,
         blend_mode: graphics.blend_mode,
-        effect: graphics.render_effect.clone(),
-        backdrop: graphics.backdrop_effect.clone(),
+        effect: effects.effect,
+        backdrop: effects.backdrop,
         backdrop_alpha: local_layer.alpha,
         snap_anchor,
         surface_scale,
@@ -913,7 +915,6 @@ fn collect_isolated_child(
     let shown = surface_space(child, transform, context);
     let (mut isolated, has_pixel_sensitive_subtree) =
         isolated_child(child, motion, context, (mesh, shown), out);
-    demote_opaque_resting_glass(&mut isolated, out);
     wrap_backdrop_in_own_space(&mut isolated, out);
     assign_shadow_anchor(out.bank(), shadows_before, isolated.snap_anchor);
     detach_flat_backdrop(&mut isolated, out);
