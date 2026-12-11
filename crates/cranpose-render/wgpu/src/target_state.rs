@@ -16,7 +16,7 @@ use cranpose_render_common::{
     space::scene_of,
 };
 use cranpose_ui_graphics::{Point, Rect};
-use pixel_box::{PixelBox, PixelGrid};
+use pixel_box::{PixelBox, PixelGrid, PixelRegion};
 
 use crate::{
     collect::{ShownArea, ShownRecord},
@@ -185,7 +185,7 @@ pub(crate) enum Visit {
 // What a window's walk leaves out: the records that did not change and lie
 // outside a region, as the target last drew them.
 pub(crate) struct Cull<'a> {
-    region: &'a DamageRects,
+    region: PixelRegion,
     shown: &'a [Shown],
     marks: &'a [(u32, Visit)],
     stamp: u32,
@@ -208,7 +208,7 @@ impl Cull<'_> {
             return Visit::Walk;
         };
         match shown.area {
-            Area::Drawn(pixels) | Area::Composite(pixels) if !self.region.meets(pixels.rect()) => {
+            Area::Drawn(pixels) | Area::Composite(pixels) if !self.region.meets(pixels) => {
                 Visit::Skip
             }
             Area::Hidden => Visit::Skip,
@@ -537,7 +537,7 @@ impl TargetState {
             }
         }
         Cull {
-            region,
+            region: PixelRegion::from_damage(region),
             shown: &self.shown,
             marks: &self.marks,
             stamp: self.stamp,

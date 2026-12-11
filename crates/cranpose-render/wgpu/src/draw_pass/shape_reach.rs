@@ -1,4 +1,4 @@
-use cranpose_ui_graphics::Rect;
+use cranpose_ui_graphics::{Rect, whole};
 
 use super::SegmentRun;
 use crate::{
@@ -146,8 +146,8 @@ fn shape_reach(
         };
         let target = device - offset[axis];
         edges[side] = match edge {
-            Edge::Low => (target - 1.0 + LEAST_COVERAGE - error).ceil(),
-            Edge::High => (target + error - LEAST_COVERAGE).floor() + 1.0,
+            Edge::Low => whole::ceil(target - 1.0 + LEAST_COVERAGE - error),
+            Edge::High => whole::floor(target + error - LEAST_COVERAGE) + 1.0,
         };
     }
     if !edges.iter().all(|edge| edge.is_finite()) {
@@ -170,10 +170,10 @@ fn shape_reach(
         // `max` and `min` pass over a NaN, so a clip edge the arithmetic
         // loses cuts nothing.
         let cut = [
-            (cut[0] - offset[0] - slack[0]).floor(),
-            (cut[1] - offset[1] - slack[1]).floor(),
-            (cut[2] - offset[0] + slack[0]).ceil(),
-            (cut[3] - offset[1] + slack[1]).ceil(),
+            whole::floor(cut[0] - offset[0] - slack[0]),
+            whole::floor(cut[1] - offset[1] - slack[1]),
+            whole::ceil(cut[2] - offset[0] + slack[0]),
+            whole::ceil(cut[3] - offset[1] + slack[1]),
         ];
         edges = [
             edges[0].max(cut[0]),
@@ -198,12 +198,13 @@ enum Edge {
 fn on_grid(value: f32, error: f32, edge: Edge) -> f32 {
     let steps = DEVICE_SNAP_SUBPIXEL_STEPS;
     let scaled = value * steps;
-    if (scaled - scaled.floor() - 0.5).abs() > error * steps {
+    let floor = whole::floor(scaled);
+    if (scaled - floor - 0.5).abs() > error * steps {
         return canonicalize_device_coordinate(value);
     }
     match edge {
-        Edge::Low => scaled.floor() / steps,
-        Edge::High => scaled.ceil() / steps,
+        Edge::Low => floor / steps,
+        Edge::High => whole::ceil(scaled) / steps,
     }
 }
 

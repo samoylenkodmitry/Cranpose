@@ -1,8 +1,8 @@
-use cranpose_ui_graphics::Rect;
+use cranpose_ui_graphics::{Rect, whole};
 
 use super::{
     SegmentTransform, axis_aligned_quad_rect, canonicalize_device_coordinate,
-    canonicalized_scaled_quad, canonicalized_scaled_rect,
+    canonicalized_scaled_quad, canonicalized_scaled_rect, int_split_round, snap_delta_for_anchor,
     translation_stable_anchored_device_pixel_bounds, truncated_round,
 };
 use crate::rect_to_quad;
@@ -91,7 +91,7 @@ fn rigid_snap_keeps_half_pixel_phase_across_one_device_pixel_steps() {
 
     for step in 0..10 {
         let anchor = crate::scene::SnapAnchor::rigid(cranpose_ui_graphics::Point::new(0.0, origin));
-        let delta = super::snap_delta_for_anchor(anchor, scale);
+        let delta = snap_delta_for_anchor(anchor, scale);
         let snapped_device_origin = (origin + delta.y) * scale;
         assert_eq!(
             snapped_device_origin.fract(),
@@ -124,16 +124,37 @@ fn device_coordinate_canonicalization_matches_the_f64_snap_everywhere() {
     let mut values = vec![
         0.0,
         -0.0,
+        0.5,
+        -0.5,
+        1.5,
+        -1.5,
+        2.5,
+        -2.5,
+        0.499_999_97,
+        -0.499_999_97,
         0.031_25,
         -0.031_25,
         0.093_75,
+        -0.093_75,
         f32::MIN_POSITIVE,
+        -f32::MIN_POSITIVE,
         f32::MAX,
+        f32::MIN,
         f32::MAX / 16.0,
         -f32::MAX / 15.0,
         (1u32 << 19) as f32 + 0.031_25,
         (1u32 << 20) as f32 + 0.5,
+        8_388_607.5,
+        -8_388_607.5,
+        8_388_608.0,
+        -8_388_608.0,
         (1u32 << 24) as f32 + 2.0,
+        2_147_483_520.0,
+        2_147_483_648.0,
+        -2_147_483_648.0,
+        -2_147_483_904.0,
+        3.0e9,
+        -3.0e9,
     ];
     let mut bits = 0x3f80_0000_u32;
     for _ in 0..200_000 {
@@ -150,6 +171,15 @@ fn device_coordinate_canonicalization_matches_the_f64_snap_everywhere() {
             "{value:e}"
         );
     }
+    assert_eq!(
+        canonicalize_device_coordinate(f32::INFINITY).to_bits(),
+        f32::INFINITY.to_bits()
+    );
+    assert_eq!(
+        canonicalize_device_coordinate(f32::NEG_INFINITY).to_bits(),
+        f32::NEG_INFINITY.to_bits()
+    );
+    assert!(canonicalize_device_coordinate(f32::NAN).is_nan());
 }
 
 #[test]
@@ -276,8 +306,14 @@ fn truncated_round_matches_round_on_ties_signs_and_extremes() {
         -0.3,
         0.7,
         -0.7,
+        2_147_483_647.5,
+        -2_147_483_648.5,
+        3.0e9 + 0.5,
+        -3.0e9 - 0.5,
         4503599627370495.5,
         -4503599627370495.5,
+        4503599627370496.0,
+        -4503599627370496.0,
         4503599627370497.0,
         9007199254740993.0,
         f64::MAX,
@@ -291,20 +327,182 @@ fn truncated_round_matches_round_on_ties_signs_and_extremes() {
     ];
     for value in values {
         let expected = value.round();
-        let actual = truncated_round(value);
-        assert_eq!(
-            actual.to_bits(),
-            expected.to_bits(),
-            "{value:e}: {actual:e} against {expected:e}"
-        );
+        for (name, actual) in [
+            ("truncated_round", truncated_round(value)),
+            ("int_split_round", int_split_round(value)),
+        ] {
+            assert_eq!(
+                actual.to_bits(),
+                expected.to_bits(),
+                "{name}({value:e}): {actual:e} against {expected:e}"
+            );
+        }
     }
     assert!(truncated_round(f64::NAN).is_nan());
+    assert!(int_split_round(f64::NAN).is_nan());
     for step in -4000..4000 {
         let value = f64::from(step) / 16.0 + f64::from(step) * 1e-9;
+        let expected = value.round().to_bits();
+        assert_eq!(truncated_round(value).to_bits(), expected, "{value:e}");
+        assert_eq!(int_split_round(value).to_bits(), expected, "{value:e}");
+    }
+}
+
+#[test]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "test verifies f64 rounding parity narrowed back to f32"
+)]
+fn whole_rounding_matches_f32_and_wasm_truncated_round_on_edge_inputs() {
+    let values = [
+        0.0_f32,
+        -0.0,
+        0.5,
+        -0.5,
+        1.5,
+        -1.5,
+        2.5,
+        -2.5,
+        0.499_999_97,
+        -0.499_999_97,
+        0.500_000_06,
+        -0.500_000_06,
+        -0.25,
+        0.25,
+        -1.25,
+        1.75,
+        f32::from_bits(1),
+        -f32::from_bits(1),
+        f32::MIN_POSITIVE,
+        -f32::MIN_POSITIVE,
+        8_388_607.5,
+        -8_388_607.5,
+        8_388_608.0,
+        -8_388_608.0,
+        8_388_609.0,
+        -8_388_609.0,
+        2_147_483_520.0,
+        -2_147_483_520.0,
+        2_147_483_648.0,
+        -2_147_483_648.0,
+        -2_147_483_904.0,
+        3.0e9,
+        -3.0e9,
+        f32::MAX,
+        f32::MIN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ];
+    for value in values {
         assert_eq!(
-            truncated_round(value).to_bits(),
-            value.round().to_bits(),
-            "{value:e}"
+            whole::floor(value).to_bits(),
+            value.floor().to_bits(),
+            "floor({value:e})"
         );
+        assert_eq!(
+            whole::ceil(value).to_bits(),
+            value.ceil().to_bits(),
+            "ceil({value:e})"
+        );
+        let wasm_round = (truncated_round(f64::from(value)) as f32).to_bits();
+        let x86_round = (int_split_round(f64::from(value)) as f32).to_bits();
+        let expected = value.round().to_bits();
+        assert_eq!(whole::round(value).to_bits(), expected, "round({value:e})");
+        assert_eq!(whole::round(value).to_bits(), wasm_round, "wasm({value:e})");
+        assert_eq!(whole::round(value).to_bits(), x86_round, "x86({value:e})");
+    }
+    assert!(whole::floor(f32::NAN).is_nan() && f32::NAN.floor().is_nan());
+    assert!(whole::ceil(f32::NAN).is_nan() && f32::NAN.ceil().is_nan());
+    assert!(
+        whole::round(f32::NAN).is_nan()
+            && (truncated_round(f64::from(f32::NAN)) as f32).is_nan()
+            && (int_split_round(f64::from(f32::NAN)) as f32).is_nan()
+    );
+}
+
+#[test]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "test compares f64 reference delta narrowed to f32"
+)]
+fn snap_delta_for_anchor_matches_f64_reference_everywhere() {
+    let reference = |origin: f32, root_scale: f32, device_pixel_step: f32| {
+        let root_scale = f64::from(root_scale);
+        let step = f64::from(device_pixel_step);
+        let snap_units = f64::from(origin) * root_scale / step;
+        let canonical = (snap_units * 16.0).round() / 16.0;
+        let snapped_logical = canonical.round() * step / root_scale;
+        (snapped_logical - f64::from(origin)) as f32
+    };
+    let mut values = vec![
+        0.0,
+        -0.0,
+        0.5,
+        -0.5,
+        1.5,
+        -1.5,
+        2.5,
+        -2.5,
+        0.25,
+        -0.25,
+        0.015_625,
+        -0.015_625,
+        0.031_25,
+        -0.031_25,
+        0.234_375,
+        -0.234_375,
+        0.468_75,
+        -0.468_75,
+        0.499_999_97,
+        -0.499_999_97,
+        f32::from_bits(1),
+        -f32::from_bits(1),
+        f32::MIN_POSITIVE,
+        -f32::MIN_POSITIVE,
+        262_144.0_f32.next_down(),
+        -262_144.0_f32.next_down(),
+        262_144.0,
+        -262_144.0,
+        8_388_607.5,
+        -8_388_607.5,
+        8_388_608.0,
+        -8_388_608.0,
+        2_147_483_520.0,
+        2_147_483_648.0,
+        -2_147_483_648.0,
+        3.0e9,
+        -3.0e9,
+        f32::MAX,
+        f32::MIN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+    ];
+    let mut bits = 0x3f80_0000_u32;
+    for _ in 0..50_000 {
+        bits = bits.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        values.push(f32::from_bits(bits));
+    }
+    for root_scale in [1.0, 2.0, 1.25, 1.5, 3.0] {
+        for &value in &values {
+            let anchor =
+                crate::scene::SnapAnchor::rigid(cranpose_ui_graphics::Point::new(value, -value));
+            let actual = snap_delta_for_anchor(anchor, root_scale);
+            let exp_x = reference(value, root_scale, 1.0);
+            let exp_y = reference(-value, root_scale, 1.0);
+            assert!(
+                actual.x.to_bits() == exp_x.to_bits() || (actual.x.is_nan() && exp_x.is_nan()),
+                "x mismatch at origin={value:e} scale={root_scale}: actual={:?} expected={:?}",
+                actual.x,
+                exp_x
+            );
+            assert!(
+                actual.y.to_bits() == exp_y.to_bits() || (actual.y.is_nan() && exp_y.is_nan()),
+                "y mismatch at origin={:e} scale={root_scale}: actual={:?} expected={:?}",
+                -value,
+                actual.y,
+                exp_y
+            );
+        }
     }
 }

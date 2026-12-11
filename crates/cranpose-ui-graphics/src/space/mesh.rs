@@ -598,12 +598,20 @@ impl Mesh {
 
     fn triangle_indices(&self, triangle: u32) -> [usize; 3] {
         let first = triangle as usize * 3;
-        [0, 1, 2].map(|corner| self.topology.indices[first + corner] as usize)
+        [
+            self.topology.indices[first] as usize,
+            self.topology.indices[first + 1] as usize,
+            self.topology.indices[first + 2] as usize,
+        ]
     }
 
     fn corners(&self, triangle: u32) -> [Vec3; 3] {
-        self.triangle_indices(triangle)
-            .map(|index| Vec3::from_array(self.positions[index]))
+        let [a, b, c] = self.triangle_indices(triangle);
+        [
+            Vec3::from_array(self.positions[a]),
+            Vec3::from_array(self.positions[b]),
+            Vec3::from_array(self.positions[c]),
+        ]
     }
 
     fn uv_at(&self, triangle: u32, [wa, wb, wc]: [f32; 3]) -> [f32; 2] {

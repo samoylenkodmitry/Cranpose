@@ -592,16 +592,21 @@ pub fn liquid_glass_placeholder(tint: Color, shape: Option<PlaceholderShape>) ->
 /// layer: its area's size, its centre, its size and its corner radius,
 /// negative for a capsule.
 fn glass_placeholder(uniforms: &[f32]) -> ShaderPlaceholder {
-    let [r, g, b, a] = [14, 15, 16, 17].map(|index| slot(uniforms, index));
-    let [
-        area_width,
-        area_height,
-        center_x,
-        center_y,
-        width,
-        height,
-        radius,
-    ] = [0, 1, 2, 3, 4, 5, 6].map(|index| slot(uniforms, index));
+    let (r, g, b, a) = (
+        slot(uniforms, 14),
+        slot(uniforms, 15),
+        slot(uniforms, 16),
+        slot(uniforms, 17),
+    );
+    let (area_width, area_height, center_x, center_y, width, height, radius) = (
+        slot(uniforms, 0),
+        slot(uniforms, 1),
+        slot(uniforms, 2),
+        slot(uniforms, 3),
+        slot(uniforms, 4),
+        slot(uniforms, 5),
+        slot(uniforms, 6),
+    );
     let shape = (area_width > 0.0 && area_height > 0.0).then(|| PlaceholderShape {
         bounds: Rect {
             x: (center_x - width * 0.5) / area_width,

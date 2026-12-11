@@ -90,7 +90,14 @@ impl Brush {
     /// list, shared, when `paint` leaves every colour's bits as they are.
     pub fn map_colors(self, paint: impl Fn(Color) -> Color) -> Self {
         let map = |colors: Arc<[Color]>| {
-            let bits = |color: Color| [color.0, color.1, color.2, color.3].map(f32::to_bits);
+            let bits = |color: Color| {
+                [
+                    color.0.to_bits(),
+                    color.1.to_bits(),
+                    color.2.to_bits(),
+                    color.3.to_bits(),
+                ]
+            };
             if colors
                 .iter()
                 .all(|&color| bits(paint(color)) == bits(color))

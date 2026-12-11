@@ -529,9 +529,14 @@ fn items_draw_within(layer: LayerRef<'_>, bounds: Rect) -> bool {
 pub(super) fn props_inputs(props: &LayerProps) -> (bool, Option<[u32; 4]>) {
     (
         props.isolation.group_opacity || props.isolation.explicit_offscreen,
-        props
-            .layer_bounds
-            .map(|bounds| [bounds.x, bounds.y, bounds.width, bounds.height].map(f32::to_bits)),
+        props.layer_bounds.map(|b| {
+            [
+                b.x.to_bits(),
+                b.y.to_bits(),
+                b.width.to_bits(),
+                b.height.to_bits(),
+            ]
+        }),
     )
 }
 

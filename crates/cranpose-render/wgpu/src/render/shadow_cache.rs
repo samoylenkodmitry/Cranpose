@@ -449,7 +449,12 @@ pub(crate) fn shadow_composite_mask(
     inner_shadow_composite_mask(shadow, root_scale).or_else(|| {
         shadow.rounded_clip.map(|clip| RoundedCompositeMask {
             rect: mask_rect(anchored_device_rect(clip.rect, snap_anchor, root_scale)),
-            radii: clip.radii.map(|radius| radius * root_scale),
+            radii: [
+                clip.radii[0] * root_scale,
+                clip.radii[1] * root_scale,
+                clip.radii[2] * root_scale,
+                clip.radii[3] * root_scale,
+            ],
         })
     })
 }

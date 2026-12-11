@@ -153,7 +153,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 fn reaches_near(uniforms: &SceneSurfaceUniforms) -> bool {
     let [across, down, _, origin] = uniforms.clip_from_model;
     let near = origin[3] - origin[2];
-    let corners = [0.0, across[3], across[3] + down[3], down[3]].map(|depth| origin[3] + depth);
+    let corners = [
+        origin[3],
+        origin[3] + across[3],
+        origin[3] + across[3] + down[3],
+        origin[3] + down[3],
+    ];
     let low = corners.iter().copied().fold(f32::INFINITY, f32::min);
     let high = corners.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     low < near * (1.0 + NEAR_OVERLAP) && high > near * DOORWAY_NEAR

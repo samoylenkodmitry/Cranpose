@@ -101,9 +101,14 @@ impl Key {
         }
         let clip = placement.clip?;
         Some(Self {
-            clip: [clip.x, clip.y, clip.width, clip.height].map(f32::to_bits),
+            clip: [
+                clip.x.to_bits(),
+                clip.y.to_bits(),
+                clip.width.to_bits(),
+                clip.height.to_bits(),
+            ],
             root_scale: root_scale.to_bits(),
-            offset: viewport.offset.map(f32::to_bits),
+            offset: [viewport.offset[0].to_bits(), viewport.offset[1].to_bits()],
             extent: (viewport.width, viewport.height),
             snapped: placement.snap_anchor.is_some(),
         })

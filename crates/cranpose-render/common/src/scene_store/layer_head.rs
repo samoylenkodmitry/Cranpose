@@ -138,7 +138,14 @@ fn props_stay(
     (isolation, cache_policy): (IsolationReasons, CachePolicy),
 ) -> bool {
     let bits = |rect: Option<Rect>| {
-        rect.map(|rect| [rect.x, rect.y, rect.width, rect.height].map(f32::to_bits))
+        rect.map(|r| {
+            [
+                r.x.to_bits(),
+                r.y.to_bits(),
+                r.width.to_bits(),
+                r.height.to_bits(),
+            ]
+        })
     };
     let Some(props) = props else {
         return layer_bounds.is_none()

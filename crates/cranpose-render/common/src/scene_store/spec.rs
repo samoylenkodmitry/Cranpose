@@ -113,7 +113,7 @@ fn resized_or_flagged(
     flags: RecordFlags,
 ) -> bool {
     let rect = store.node_rect(record);
-    [rect.width, rect.height].map(f32::to_bits) != [size.width, size.height].map(f32::to_bits)
+    [rect.width.to_bits(), rect.height.to_bits()] != [size.width.to_bits(), size.height.to_bits()]
         || store.flags(record).without(RecordFlags::STORE_KEPT) != flags
 }
 

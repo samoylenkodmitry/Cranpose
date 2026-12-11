@@ -345,6 +345,7 @@ impl TextResources {
 
     // The atlas entry of `glyph`, its mask uploaded from the mask cache when
     // the atlas lacks it. An atlas that fills is reset and the run fails.
+    #[cfg_attr(not(target_arch = "wasm32"), cold, inline(never))]
     pub(super) fn glyph_atlas_entry_for(
         &mut self,
         glyph: &AtlasGlyph,
@@ -388,17 +389,37 @@ impl TextResources {
         entries: &mut Vec<GlyphAtlasEntry>,
         upload: &mut FrameUploads<'_>,
     ) -> Result<Rc<[GlyphAtlasEntry]>, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let needed = cached_glyph_run.map_or(collected_run.len(), |run| run.iter().len());
+        #[cfg(not(target_arch = "wasm32"))]
+        entries.reserve(needed.saturating_sub(entries.len()));
         for attempt in 0..2 {
             let gen_before = self.glyph_atlas.generation();
             entries.clear();
+            #[cfg(not(target_arch = "wasm32"))]
+            let mut hits = 0u32;
             let mut place = |glyph: &AtlasGlyph| {
-                entries.push(self.glyph_atlas_entry_for(glyph, upload)?);
+                #[cfg(not(target_arch = "wasm32"))]
+                let entry = match self.glyph_atlas.entry(glyph) {
+                    Some(entry) => {
+                        hits = hits.saturating_add(1);
+                        entry
+                    }
+                    None => self.glyph_atlas_entry_for(glyph, upload)?,
+                };
+                #[cfg(target_arch = "wasm32")]
+                let entry = self.glyph_atlas_entry_for(glyph, upload)?;
+                entries.push(entry);
                 Ok(())
             };
             let filled = match cached_glyph_run {
                 Some(run) => run.iter().try_for_each(|glyph| place(&glyph)),
                 None => collected_run.iter().try_for_each(place),
             };
+            #[cfg(not(target_arch = "wasm32"))]
+            if hits > 0 {
+                upload.stats.record_text_glyph_atlas_hits(hits);
+            }
             match filled {
                 Ok(()) => break,
                 Err(_) if attempt == 0 && self.glyph_atlas.generation() != gen_before => {
