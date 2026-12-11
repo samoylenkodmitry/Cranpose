@@ -24,6 +24,7 @@ pub(crate) struct OpaquePrefix {
     pub(crate) command: DrawCommandId,
     pub(crate) z_index: usize,
     pub(crate) device_rect: (f32, f32, f32, f32),
+    pub(crate) records: u32,
 }
 
 pub(crate) struct PrefixContext<'a> {
@@ -42,6 +43,7 @@ struct Candidate<'a> {
     explicit: &'a [f32],
 }
 
+#[derive(Clone, Copy)]
 struct Edges {
     left: f32,
     top: f32,
@@ -108,6 +110,21 @@ fn brush_stops<'a>(
     Some((stops, explicit))
 }
 
+fn shape_brush<'a>(
+    tables: &'a RecordTables,
+    record: &ShapeRecord,
+) -> Option<(Option<&'a BrushRecord>, &'a [GradientStopRecord], &'a [f32])> {
+    let brush = match record.brush {
+        0 => None,
+        index => Some(tables.brushes().get(index as usize - 1)?),
+    };
+    let (stops, explicit) = match brush {
+        Some(brush) => brush_stops(tables, brush)?,
+        None => (&[][..], &[][..]),
+    };
+    Some((brush, stops, explicit))
+}
+
 fn candidate<'a>(scene: SceneView<'a>, op: &DrawOp) -> Option<Candidate<'a>> {
     let DrawOpKind::Run(index) = op.kind else {
         return None;
@@ -125,14 +142,7 @@ fn candidate<'a>(scene: SceneView<'a>, op: &DrawOp) -> Option<Candidate<'a>> {
     {
         return None;
     }
-    let brush = match record.brush {
-        0 => None,
-        index => Some(tables.brushes().get(index as usize - 1)?),
-    };
-    let (stops, explicit) = match brush {
-        Some(brush) => brush_stops(tables, brush)?,
-        None => (&[][..], &[][..]),
-    };
+    let (brush, stops, explicit) = shape_brush(tables, &record)?;
     Some(Candidate {
         run,
         record,
@@ -188,21 +198,93 @@ fn clamp_to_page(edges: Edges, context: &PrefixContext<'_>) -> Option<Edges> {
     clamped.is_area().then_some(clamped)
 }
 
+fn hash_shape_record<H: Hasher>(
+    record: &ShapeRecord,
+    brush: Option<&BrushRecord>,
+    stops: &[GradientStopRecord],
+    explicit: &[f32],
+    hasher: &mut H,
+) {
+    bytemuck::bytes_of(record).hash(hasher);
+    if let Some(brush) = brush {
+        bytemuck::bytes_of(brush).hash(hasher);
+        bytemuck::cast_slice::<_, u8>(stops).hash(hasher);
+        for position in explicit {
+            hash_f32_for_cache(*position, hasher);
+        }
+    }
+}
+
+fn same_edges(a: &Edges, b: &Edges) -> bool {
+    a.left.to_bits() == b.left.to_bits()
+        && a.top.to_bits() == b.top.to_bits()
+        && a.right.to_bits() == b.right.to_bits()
+        && a.bottom.to_bits() == b.bottom.to_bits()
+}
+
+fn absorb_prefix_layers<H: Hasher>(
+    run: &RunDraw,
+    snap: Point,
+    scale: f32,
+    raw_edges: &Edges,
+    hasher: &mut H,
+) -> (u32, bool) {
+    let tables = run.tables();
+    let canonicalize = run.placement.snap_anchor.is_some();
+    let offset = Point {
+        x: run.placement.offset.x + snap.x,
+        y: run.placement.offset.y + snap.y,
+    };
+    let mut records = 1u32;
+    let mut any_gradient = false;
+    let segments = &tables.segments[run.segments.start as usize..run.segments.end as usize];
+    for (seg_idx, segment) in segments.iter().enumerate() {
+        if segment.lane != RecordLane::Shapes || segment.blend != BlendMode::SrcOver {
+            break;
+        }
+        let skip = usize::from(seg_idx == 0);
+        let start = segment.start as usize + skip;
+        let end = segment.start as usize + segment.count as usize;
+        for index in start..end {
+            let Some(record) = tables.shapes.get(index) else {
+                return (records, any_gradient);
+            };
+            if !plain_rect(&record) || record.brush == 0 {
+                return (records, any_gradient);
+            }
+            let rec_edges = device_edges(record.rect, offset, scale, canonicalize);
+            let Some((brush, stops, explicit)) = same_edges(&rec_edges, raw_edges)
+                .then(|| shape_brush(tables, &record))
+                .flatten()
+            else {
+                return (records, any_gradient);
+            };
+            any_gradient |= brush.is_some();
+            hash_shape_record(&record, brush, stops, explicit, hasher);
+            records += 1;
+        }
+    }
+    (records, any_gradient)
+}
+
 fn prefix_hash(
     candidate: &Candidate<'_>,
     snap: Point,
     context: &PrefixContext<'_>,
+    raw_edges: &Edges,
     edges: &Edges,
-) -> u64 {
+) -> (u64, u32, bool) {
     let mut hasher = capture_hasher();
-    bytemuck::bytes_of(&candidate.record).hash(&mut hasher);
-    if let Some(brush) = candidate.brush {
-        bytemuck::bytes_of(brush).hash(&mut hasher);
-        bytemuck::cast_slice::<_, u8>(candidate.stops).hash(&mut hasher);
-        for position in candidate.explicit {
-            hash_f32_for_cache(*position, &mut hasher);
-        }
-    }
+    hash_shape_record(
+        &candidate.record,
+        candidate.brush,
+        candidate.stops,
+        candidate.explicit,
+        &mut hasher,
+    );
+    let (records, extra_gradient) =
+        absorb_prefix_layers(candidate.run, snap, context.scale, raw_edges, &mut hasher);
+    records.hash(&mut hasher);
     let placement = &candidate.run.placement;
     for value in [
         placement.offset.x,
@@ -240,7 +322,11 @@ fn prefix_hash(
     ] {
         hash_f32_for_cache(value, &mut hasher);
     }
-    hasher.finish()
+    (
+        hasher.finish(),
+        records,
+        candidate.brush.is_some() || extra_gradient,
+    )
 }
 
 /// The candidate's device edges and snap, when its placement puts it on
@@ -281,7 +367,19 @@ pub(crate) fn page_fill_color(context: &PrefixContext<'_>, ops: &[DrawOp]) -> Op
     if candidate.brush.is_some() || !is_opaque(&candidate) {
         return None;
     }
-    let (edges, _) = placed_edges(&candidate, context.scale)?;
+    let (edges, snap) = placed_edges(&candidate, context.scale)?;
+    if candidate.run.record_count() > 1
+        && absorb_prefix_layers(
+            candidate.run,
+            snap,
+            context.scale,
+            &edges,
+            &mut capture_hasher(),
+        )
+        .1
+    {
+        return None;
+    }
     let [page_x, page_y] = context.page_offset;
     let covers = edges.left <= page_x
         && edges.top <= page_y
@@ -446,16 +544,19 @@ pub(crate) fn opaque_prefix(context: &PrefixContext<'_>, ops: &[DrawOp]) -> Opti
     // Pixel 9 Pro caching the benchmarks' solid backgrounds cost 13 to 27 MB
     // of PSS and saved no GPU clock. Only gradients, whose per-pixel stop
     // lookups the copy saves, are cached.
-    if candidate.brush.is_none() || !is_opaque(&candidate) {
+    if !is_opaque(&candidate) {
         return None;
     }
     // The prefix's admission gate follows its draw command from frame to
     // frame.
     let command = candidate.run.command?;
     let scale = context.scale;
-    let (edges, snap) = placed_edges(&candidate, scale)?;
-    let edges = clamp_to_page(edges, context)?;
-    let hash = prefix_hash(&candidate, snap, context, &edges);
+    let (raw_edges, snap) = placed_edges(&candidate, scale)?;
+    let edges = clamp_to_page(raw_edges, context)?;
+    let (hash, records, any_gradient) = prefix_hash(&candidate, snap, context, &raw_edges, &edges);
+    if !any_gradient {
+        return None;
+    }
     let width = edges.right - edges.left;
     let height = edges.bottom - edges.top;
     Some(OpaquePrefix {
@@ -474,5 +575,6 @@ pub(crate) fn opaque_prefix(context: &PrefixContext<'_>, ops: &[DrawOp]) -> Opti
         command,
         z_index: op.z_index,
         device_rect: (edges.left, edges.top, width, height),
+        records,
     })
 }

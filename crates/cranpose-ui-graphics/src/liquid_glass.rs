@@ -247,21 +247,17 @@ const GLASS_INNER_SHADOW_PRESENCE_UNIFORM: usize = GLASS_INNER_SHADOW_UNIFORM + 
 
 /// Whether liquid glass compiles a pipeline per material.
 ///
-/// [`specialize_liquid_glass`] can fold the features a material's uniforms
-/// leave inactive into `override` constants. Every distinct fold set is its
-/// own pipeline, and a pipeline is the backend's shader compiler run inside
-/// the frame that first draws it: around a hundred milliseconds cold on
-/// Metal, which keeps no compiled pipeline across launches. A page of thirty materials was sixty
-/// compiles and seven seconds of stalls, one at every touch.
+/// [`specialize_liquid_glass`] can fold inactive material features into
+/// `override` constants. Native builds run Naga folding before driver
+/// compilation with a shared device pipeline cache. That cuts steady-state
+/// GPU time on Apple Metal and Vulkan (integrated or discrete GPUs). It also
+/// cuts cold uncached Vulkan compile time.
 ///
-/// The folds save tile-based mobile GPUs dead ALU, which is where they were
-/// measured to earn that. Everywhere else one pipeline per blend mode draws
-/// the same picture -- every glass parity suite holds the folded and the
-/// plain shader byte-identical -- so folding is on for Android and off for
-/// the rest, except that the web platform turns it on in mobile browsers.
-/// Where it is off, a draw covering at least a 1080p frame's pixels still
-/// takes the folded pipeline: over that much glass the general one's dead
-/// ALU costs more than one compile. [`set_glass_material_folds`] moves it.
+/// WebAssembly targets send the raw module without a shared pipeline cache.
+/// Folding defaults off there to avoid compile stalls on multi-material pages.
+/// Mobile web startup enables it through [`set_glass_material_folds`]. Where
+/// folding stays off, draws covering at least a 1080p frame still use the
+/// folded pipeline.
 pub fn glass_material_folds_enabled() -> bool {
     GLASS_MATERIAL_FOLDS.load(Ordering::Relaxed)
 }
@@ -271,7 +267,7 @@ pub fn set_glass_material_folds(enabled: bool) {
     GLASS_MATERIAL_FOLDS.store(enabled, Ordering::Relaxed);
 }
 
-static GLASS_MATERIAL_FOLDS: AtomicBool = AtomicBool::new(cfg!(target_os = "android"));
+static GLASS_MATERIAL_FOLDS: AtomicBool = AtomicBool::new(cfg!(not(target_arch = "wasm32")));
 
 /// Specializes a `liquid_glass.wgsl` shader to its uniforms, folding where
 /// [`glass_material_folds_enabled`] says to.

@@ -2688,7 +2688,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         &mut self,
         pass: &LayerPass<'_>,
         ops: &[DrawOp],
-        base: wgpu::LoadOp<wgpu::Color>,
+        (base, records): (wgpu::LoadOp<wgpu::Color>, u32),
     ) -> Result<RetainedPixels, String> {
         let segment = PassSegment {
             scene: pass.layer,
@@ -2696,7 +2696,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             composites: &[],
             offset: pass.page.offset,
             scissor: None,
-            first_run_window: Some(FirstRun::Window(0..1)),
+            first_run_window: Some(FirstRun::Window(0..records)),
             transform: SegmentTransform::IDENTITY,
             scale: pass.scale,
         };
@@ -2758,7 +2758,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 gate.hit(prefix.key);
             }
             composites.insert(0, prefix_blit(&prefix, retained.texture));
-            return Ok(Some(FirstRun::Window(1..u32::MAX)));
+            return Ok(Some(FirstRun::Window(prefix.records..u32::MAX)));
         }
         // A frame that draws a window of the page draws only that part of
         // the prefix, which leaves nothing whole to keep.
@@ -2785,7 +2785,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         {
             return Ok(None);
         }
-        let held = self.encode_prefix(pass, &ops[..1], base)?;
+        let held = self.encode_prefix(pass, &ops[..1], (base, prefix.records))?;
         let texture = Rc::new(
             self.renderer
                 .acquire_retained_surface(pixel_width, pixel_height),
@@ -2808,7 +2808,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             self.renderer.frame_txn.stage_fill_admission(prefix.command);
         }
         *load_op = Some(wgpu::LoadOp::Load);
-        Ok(Some(FirstRun::Window(1..u32::MAX)))
+        Ok(Some(FirstRun::Window(prefix.records..u32::MAX)))
     }
 
     fn run_stages(&mut self, pass: &mut LayerPass<'_>) -> Result<(), String> {

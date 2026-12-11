@@ -382,13 +382,9 @@ fn the_card_material_raises_most_specialization_flags() {
     ) else {
         panic!("liquid glass must be one runtime shader");
     };
-    // Ask for folds rather than inherit them. `liquid_glass_effect` specializes
-    // with the process-wide `GLASS_MATERIAL_FOLDS`, which is false off Android
-    // until something calls `set_glass_material_folds(true)` -- which
-    // `tests/support.rs` does when a sibling here builds a renderer. This test
-    // passed only because it ran after one of them in the same process: alone
-    // it raised 0 of 20 flags. Every test of the folds inside
-    // cranpose-ui-graphics already asks the same way.
+    // Ask for folds rather than inherit the process-wide `GLASS_MATERIAL_FOLDS`
+    // state, which sibling tests or desktop web may flip to false. Every test
+    // of the folds inside cranpose-ui-graphics asks the same way.
     let mut shader = (*shader).clone();
     cranpose_ui_graphics::specialize_liquid_glass_with_folds(&mut shader, true);
     let raised = shader.overrides().len();

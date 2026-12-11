@@ -37,6 +37,10 @@ enum First {
     Rounded,
     FractionalEdge,
     Circle,
+    StackedGradients { overlay_blue: u8 },
+    SolidWithGradientOverlay,
+    GradientWithPartialOverlay,
+    GradientWithSolidOverlay,
 }
 
 #[derive(Clone, Copy)]
@@ -158,6 +162,12 @@ fn primitives(spec: Spec, phase: u32) -> Vec<cranpose_ui_graphics::DrawPrimitive
                 9.0,
             );
             scope.draw_rect(radial(stops(dark), TileMode::Clamp));
+        }
+        First::StackedGradients { .. }
+        | First::SolidWithGradientOverlay
+        | First::GradientWithPartialOverlay
+        | First::GradientWithSolidOverlay => {
+            draw_stacked_prefix(&mut scope, layer, spec.first, phase);
         }
     }
     for star in 0..spec.stars {
@@ -689,4 +699,129 @@ fn fills_that_are_not_provably_opaque_plain_rects_on_whole_pixels_are_never_cach
         },
         1.0,
     );
+}
+
+fn overlay_radial(blue: u8, alpha: u8) -> Brush {
+    radial(
+        vec![
+            (0.0, Color::from_rgba_u8(40, 120, blue, alpha)),
+            (1.0, Color::from_rgba_u8(40, 120, blue, 0)),
+        ],
+        TileMode::Clamp,
+    )
+}
+
+fn draw_stacked_prefix(scope: &mut DrawScopeDefault<'_>, layer: Rect, first: First, phase: u32) {
+    let dark = Color::from_rgb_u8(4, 4, 10);
+    match first {
+        First::StackedGradients { overlay_blue } => {
+            scope.draw_rect(Brush::vertical_gradient(
+                vec![
+                    Color::from_rgb_u8(24, 28, 48),
+                    Color::from_rgb_u8(14, 18, 36),
+                ],
+                0.0,
+                layer.height,
+            ));
+            scope.draw_rect(overlay_radial(overlay_blue, 70));
+        }
+        First::SolidWithGradientOverlay => {
+            scope.draw_rect(Brush::solid(Color::from_rgb_u8(16, 18, 28)));
+            scope.draw_rect(overlay_radial(255, 80));
+        }
+        First::GradientWithPartialOverlay => {
+            scope.draw_rect(radial(stops(dark), TileMode::Clamp));
+            let half = Rect {
+                x: 10.0,
+                y: 10.0,
+                width: layer.width * 0.5,
+                height: layer.height * 0.5,
+            };
+            scope.draw_rect_at(half, overlay_radial(255, 90));
+        }
+        First::GradientWithSolidOverlay => {
+            scope.draw_rect(radial(stops(dark), TileMode::Clamp));
+            let alpha = 20 + (phase % 5) as u8 * 10;
+            scope.draw_rect(Brush::solid(Color::from_rgba_u8(255, 255, 255, alpha)));
+        }
+        _ => {}
+    }
+}
+
+fn warm_stacked(pair: &mut Pair, label: &str, first: First) -> RenderStatsSnapshot {
+    let spec = Spec {
+        stars: 0,
+        ..Spec::of(first).covering_page()
+    };
+    let (first_stats, _) = pair.frame(label, spec, 0, 1.0);
+    assert_eq!(
+        first_stats.prefix_admissions, 0,
+        "{label}: frame 0 observes"
+    );
+    let (second_stats, _) = pair.frame(label, spec, 1, 1.0);
+    assert_eq!(second_stats.prefix_admissions, 1, "{label}: frame 1 admits");
+    pair.frame(label, spec, 2, 1.0).0
+}
+
+#[test]
+fn stacked_full_extent_gradients_are_cached_together_byte_for_byte() {
+    let Some(mut pair) = Pair::new() else {
+        return;
+    };
+    let warm = warm_stacked(
+        &mut pair,
+        "stacked gradients",
+        First::StackedGradients { overlay_blue: 255 },
+    );
+    assert_eq!(
+        prefix_hits(&warm),
+        1,
+        "stacked full-extent gradients should reuse one cached prefix",
+    );
+    assert_eq!(
+        warm.shape_passes, 0,
+        "overlay radial gradient should be folded into the cached prefix",
+    );
+    let changed_spec = Spec {
+        stars: 0,
+        ..Spec::of(First::StackedGradients { overlay_blue: 120 }).covering_page()
+    };
+    let (changed, _) = pair.frame("stacked gradients changed", changed_spec, 3, 1.0);
+    assert_eq!(
+        prefix_hits(&changed),
+        0,
+        "changing an overlay stop color must miss the cached prefix",
+    );
+}
+
+#[test]
+fn stacked_prefix_caches_solid_base_with_gradient_and_leaves_partial_or_solid_overlays_out() {
+    let cases = [
+        ("solid plus gradient", First::SolidWithGradientOverlay, 0),
+        (
+            "gradient plus partial overlay",
+            First::GradientWithPartialOverlay,
+            1,
+        ),
+        (
+            "gradient plus animated solid overlay",
+            First::GradientWithSolidOverlay,
+            1,
+        ),
+    ];
+    for (label, first, expected_shapes) in cases {
+        let Some(mut pair) = Pair::new() else {
+            return;
+        };
+        let warm = warm_stacked(&mut pair, label, first);
+        assert_eq!(
+            prefix_hits(&warm),
+            1,
+            "{label}: should reuse the cached prefix on the third frame",
+        );
+        assert_eq!(
+            warm.shape_passes, expected_shapes,
+            "{label}: unexpected remaining shape passes",
+        );
+    }
 }
