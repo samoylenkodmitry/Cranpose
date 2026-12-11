@@ -54,7 +54,6 @@ limit = 1000
 "crates/cranpose-macros/src/branch_groups.rs" = 1193
 "crates/cranpose-render/gl-templates/src/generate.rs" = 1323
 "crates/cranpose-render/shader-passes/src/flatten.rs" = 1580
-"crates/cranpose-render/wgpu/src/draw_pass.rs" = 1052
 "crates/cranpose-render/wgpu/src/effect_renderer.rs" = 2671
 "crates/cranpose-render/wgpu/src/frame.rs" = 4180
 "crates/cranpose-render/wgpu/src/frame_graph.rs" = 2172
