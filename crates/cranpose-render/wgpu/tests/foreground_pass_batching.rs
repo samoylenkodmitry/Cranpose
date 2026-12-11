@@ -178,7 +178,7 @@ pub(crate) struct BlurSpec {
     pub(crate) edge: TileMode,
 }
 
-fn blur_card(index: u32, spec: BlurSpec) -> RenderNode {
+pub(crate) fn blur_card(index: u32, spec: BlurSpec) -> RenderNode {
     let cols = 8_u32;
     let x = 10.0 + (index % cols) as f32 * 34.0;
     let y = 10.0 + (index / cols) as f32 * 40.0;
@@ -395,7 +395,7 @@ fn many_foreground_shader_effect_layers_batch_content_and_effect_passes() {
     }
 }
 
-pub(crate) fn blur_cards_graph(bg: &RenderNode, count: u32, spec: BlurSpec) -> LayerNode {
+fn blur_cards_graph(bg: &RenderNode, count: u32, spec: BlurSpec) -> LayerNode {
     let mut nodes = Vec::with_capacity(count as usize + 1);
     nodes.push(bg.clone());
     for i in 0..count {
