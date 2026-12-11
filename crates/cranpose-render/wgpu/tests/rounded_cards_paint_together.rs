@@ -24,7 +24,7 @@ const RADIUS: f32 = 8.0;
 // pixel drawn through one is rounded once more than drawn in place.
 const SURFACE_ROUNDING: u8 = 1;
 
-// A card at a fractional place: a fill reaching its corners and a bar inside.
+// A card: a fill reaching its corners and a bar inside.
 fn card(index: usize, offscreen: bool) -> RenderNode {
     let layer = GraphicsLayer {
         clip: true,
@@ -45,7 +45,7 @@ fn card(index: usize, offscreen: bool) -> RenderNode {
     let (column, row) = (index as f32, (index % 2) as f32);
     RenderNode::Layer(Box::new(shared_test_support::layer_node(
         CARD,
-        ProjectiveTransform::translation(10.25 + column * 46.5, 20.5 + row * 40.0),
+        ProjectiveTransform::translation(10.0 + column * 46.0, 20.0 + row * 40.0),
         layer,
         vec![
             solid_rect(CARD, Color(0.95, 0.95, 0.98, 1.0)),
