@@ -26,7 +26,9 @@ use std::{alloc::System, hint::black_box, sync::Arc};
 
 use cranpose::{launch_args_from_command_line, set_platform_launch_args};
 use cranpose_app_shell::AppShell;
-use cranpose_render_wgpu::{GpuTarget, WgpuRenderer, optional_device_features};
+use cranpose_render_wgpu::{
+    CancelReason, GpuTarget, PresentOutcome, WgpuRenderer, optional_device_features,
+};
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 
 #[path = "../benches/support/desktop_window.rs"]
@@ -140,10 +142,20 @@ impl PresentSurface {
         }
         let (texture, view) = &self.images[index];
         let t1 = std::time::Instant::now();
-        shell
-            .renderer()
-            .render_swapchain_image_for_tests(texture, view, index as u32, count as u32, kept)
-            .expect("swapchain frame renders");
+        // A frame deferred while the GPU ran behind is drawn again once it
+        // caught up: every counted frame is drawn.
+        let behind = PresentOutcome::Cancelled(CancelReason::UploadsBehind);
+        loop {
+            let outcome = shell
+                .renderer()
+                .render_swapchain_image_for_tests(texture, view, index as u32, count as u32, kept)
+                .expect("swapchain frame renders");
+            if outcome != behind {
+                assert_eq!(outcome, PresentOutcome::Presented, "the frame is drawn");
+                break;
+            }
+            drop(self.device.poll(wgpu::PollType::wait_indefinitely()));
+        }
         self.drawn[index] = self.queue.submit(std::iter::empty());
         let render_ms = t1.elapsed().as_secs_f64() * 1000.0;
         if self.print_stats

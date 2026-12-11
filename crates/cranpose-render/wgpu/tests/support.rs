@@ -237,10 +237,22 @@ impl LockedRenderer {
         texture: &wgpu::Texture,
         view: &wgpu::TextureView,
     ) -> Result<(PresentOutcome, RenderStatsSnapshot), String> {
+        self.draw_image(texture, view, (0, 1, false))
+    }
+
+    // Draws the scene into `texture`, the swapchain image `index` of
+    // `images`, which holds the frame drawn into it last when `kept`, and
+    // waits for nothing.
+    pub(crate) fn draw_image(
+        &mut self,
+        texture: &wgpu::Texture,
+        view: &wgpu::TextureView,
+        (index, images, kept): (u32, u32, bool),
+    ) -> Result<(PresentOutcome, RenderStatsSnapshot), String> {
         self.app_context.enter(|| {
             let outcome = self
                 .renderer
-                .render_swapchain_image_for_tests(texture, view, 0, 1, false)
+                .render_swapchain_image_for_tests(texture, view, index, images, kept)
                 .map_err(|err| format!("{err:?}"))?;
             let stats = self
                 .renderer

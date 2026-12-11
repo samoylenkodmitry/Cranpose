@@ -362,6 +362,13 @@ impl TargetState {
         pool.take()
     }
 
+    // Whether the frame records its areas: none while frames skip, and a
+    // stale target's only once one changes something, as a frame that holds
+    // `still` would draw whole for no change.
+    fn records_frame(&self, still: impl Fn() -> bool) -> bool {
+        self.skipped == 0 && !(self.stale && still())
+    }
+
     /// Starts a frame of `setting` of the records of `source`: reads their
     /// changes since the frame before, and puts the areas the frame before
     /// drew the changed records in into the frame's damage.
@@ -373,14 +380,15 @@ impl TargetState {
     ) {
         self.changed.clear();
         let read = self.read.replace(store.version());
-        self.recording = self.skipped == 0;
+        let held = self.setting;
+        let still = || held == Some(setting) && !store.changed_since(read);
+        self.recording = self.records_frame(still);
         if !self.recording {
             if let Some(buf) = self.damage.take() {
                 pool.give(buf);
             }
             // A frame that changes nothing says so, skipped or not.
-            let same = self.setting == Some(setting);
-            self.still = same && !store.changed_since(read);
+            self.still = still();
             return;
         }
         let mut buf = self.take_cleared_damage(pool);
