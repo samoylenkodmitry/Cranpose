@@ -94,7 +94,9 @@ fn a_runs_ink_is_the_box_of_the_pixels_its_masks_cover() {
         let (glyphs, ink, mut cache) = collect("C0.L18.0 Ogy", size);
         let mut covered = RunInk::EMPTY;
         for glyph in &glyphs {
-            let mask = cache.cached(&glyph.key).expect("the run's masks stay cached");
+            let mask = cache
+                .cached(&glyph.key)
+                .expect("the run's masks stay cached");
             let mut rows = vec![false; mask.height];
             let mut columns = vec![false; mask.width];
             for (index, &coverage) in mask.alpha.iter().enumerate() {
