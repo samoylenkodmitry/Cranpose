@@ -237,7 +237,8 @@ const STILL_FRAMES: usize = 24;
 // every frame after draws nothing.
 #[test]
 fn a_still_scene_rests_after_the_gpu_ran_behind() {
-    let Ok(mut renderer) = support::headless_renderer() else {
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let Ok(mut renderer) = support::headless_renderer_with_display_format(format) else {
         eprintln!("skipping (headless WGPU init failed)");
         return;
     };
@@ -248,7 +249,7 @@ fn a_still_scene_rests_after_the_gpu_ran_behind() {
                 &device,
                 SIZE,
                 SIZE,
-                wgpu::TextureFormat::Bgra8UnormSrgb,
+                format,
                 wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::COPY_SRC
                     | wgpu::TextureUsages::COPY_DST
@@ -267,7 +268,7 @@ fn a_still_scene_rests_after_the_gpu_ran_behind() {
             .draw_image(texture, view, image)
             .expect("frame renders or defers");
         held[index] |= outcome == PresentOutcome::Presented;
-        (outcome, stats.pass_count)
+        (outcome, (stats.pass_count, stats.repainted_pixels))
     };
     let behind = PresentOutcome::Cancelled(CancelReason::UploadsBehind);
     let ran_behind = (0..FRAMES).any(|frame| {
@@ -291,9 +292,9 @@ fn a_still_scene_rests_after_the_gpu_ran_behind() {
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("the GPU finishes the frame");
     }
-    let drawing = passes.iter().filter(|&&count| count > 0).count();
+    let drawing = passes.iter().filter(|&&count| count != (0, 0)).count();
     assert!(
-        drawing <= IMAGES && passes[IMAGES..].iter().all(|&count| count == 0),
-        "the still scene drew past each image's catch-up: passes by frame {passes:?}"
+        drawing <= IMAGES && passes[IMAGES..].iter().all(|&count| count == (0, 0)),
+        "the still scene drew past each image's catch-up: passes and repainted pixels by frame {passes:?}"
     );
 }
