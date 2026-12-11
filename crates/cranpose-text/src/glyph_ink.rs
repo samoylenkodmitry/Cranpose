@@ -1,4 +1,7 @@
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicU8, Ordering},
+};
 
 use cranpose_ui_graphics::Rect;
 use read_fonts::model::metrics::GlyphExtents;
@@ -10,7 +13,7 @@ use crate::{
     layout_body::LayoutBody,
     line_box::FontExtent,
     shaped_item::Piece,
-    text_layout::{GlyphRun, LayoutLine, LineRun},
+    text_layout::{GlyphRun, LayoutLine, LineRun, PositionedGlyph},
     typeface::Typeface,
 };
 
@@ -276,20 +279,72 @@ impl PastInk {
             if !traced(inks.state(face, glyph.id)) {
                 continue;
             }
-            let Some(extents) = face.glyph_extents(glyph.id) else {
-                continue;
-            };
-            if extents.width <= 0.0 || extents.height <= 0.0 {
-                continue;
+            if let Some(outline) = face
+                .glyph_extents(glyph.id)
+                .and_then(|extents| placed_outline(&extents, glyph, scale))
+            {
+                self.add(outline);
             }
-            self.add(Rect {
-                x: glyph.x + extents.x_bearing * scale,
-                y: glyph.y - extents.y_bearing * scale,
-                width: extents.width * scale,
-                height: extents.height * scale,
-            });
         }
     }
+}
+
+// The box around the outline `extents` gives, of `glyph`, at `scale`
+// pixels a design unit; `None` for a glyph without ink.
+fn placed_outline(extents: &GlyphExtents<f32>, glyph: PositionedGlyph, scale: f32) -> Option<Rect> {
+    (extents.width > 0.0 && extents.height > 0.0).then(|| Rect {
+        x: glyph.x + extents.x_bearing * scale,
+        y: glyph.y - extents.y_bearing * scale,
+        width: extents.width * scale,
+        height: extents.height * scale,
+    })
+}
+
+// The box around the outlines of a layout's glyphs, found the first time
+// a renderer asks for it and kept with the lines that place them. Derived
+// from them, so two compare equal.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OutlineBox(OnceLock<Option<Rect>>);
+
+impl PartialEq for OutlineBox {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl OutlineBox {
+    // The box around the outlines of the glyphs of `body`, the body this
+    // box sits in, as `outlines_of` finds it.
+    pub(crate) fn of(&self, body: &LayoutBody) -> Option<Rect> {
+        *self.0.get_or_init(|| outlines_of(body))
+    }
+
+    // Forgets the box, for lines placed anew.
+    pub(crate) fn forget(&mut self) {
+        self.0.take();
+    }
+}
+
+// The box around the outlines of the glyphs of `body`, in the places its
+// lines give them; `None` when no glyph inks or the font of one gives no
+// box for it. Out of line: only a renderer whose cheaper bounds reach a
+// rounded corner asks.
+#[inline(never)]
+fn outlines_of(body: &LayoutBody) -> Option<Rect> {
+    let mut ink: Option<Rect> = None;
+    for line in 0..body.lines.len() {
+        for glyph_run in body.glyph_runs(line) {
+            let face = glyph_run.typeface;
+            let scale = glyph_run.size / f32::from(face.units_per_em());
+            for glyph in glyph_run.positions() {
+                if let Some(outline) = placed_outline(&face.glyph_extents(glyph.id)?, glyph, scale)
+                {
+                    ink = Some(ink.map_or(outline, |ink| ink.union(outline)));
+                }
+            }
+        }
+    }
+    ink
 }
 
 // Whether `run` spaces its glyphs closer than their advances or moves them

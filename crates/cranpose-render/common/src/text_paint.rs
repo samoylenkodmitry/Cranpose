@@ -20,6 +20,9 @@ pub struct TextPaint {
     /// shadow, brush, stroke or decoration, and no span that paints its own
     /// range.
     pub plain: bool,
+    /// Whether the glyphs are all the text draws: no background, the
+    /// style's or a span's, and no decoration.
+    pub glyphs_only: bool,
     /// The style's colour, or its solid brush, times its alpha; white when
     /// it names neither.
     pub color: Color,
@@ -54,6 +57,10 @@ impl TextPaint {
     ) -> Self {
         let span_style = &style.span_style;
         let span_paint = SpanPaint::of(spans);
+        let glyphs_only = span_style.background.is_none()
+            && !span_paint.background
+            && !decorates(span_style.text_decoration)
+            && !span_paint.decoration;
         let plain = span_style.background.is_none()
             && span_style.shadow.is_none()
             && span_style.brush.is_none()
@@ -66,6 +73,7 @@ impl TextPaint {
             && !span_paint.decoration;
         Self {
             plain,
+            glyphs_only,
             color: resolve_text_color_without_gradient_fallback(style, Color::WHITE),
             baseline_shift: span_style
                 .baseline_shift
@@ -130,6 +138,8 @@ struct SpanPaint {
     foreground: bool,
     // A span draws a visible decoration.
     decoration: bool,
+    // A span fills a background behind its glyphs.
+    background: bool,
     // A span casts a shadow.
     shadow: bool,
 }
@@ -140,11 +150,13 @@ impl SpanPaint {
         let none = Self {
             foreground: false,
             decoration: false,
+            background: false,
             shadow: false,
         };
         spans.iter().fold(none, |paint, span| Self {
             foreground: paint.foreground | span_has_foreground_override(&span.item),
             decoration: paint.decoration | decorates(span.item.text_decoration),
+            background: paint.background | span.item.background.is_some(),
             shadow: paint.shadow | span.item.shadow.is_some(),
         })
     }

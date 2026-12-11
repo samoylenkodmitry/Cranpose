@@ -354,6 +354,7 @@ impl TextLayout {
         self.width = body.width_between(widths.0, widths.1);
         self.did_overflow_width = body.widest > self.width || self.width > widths.1;
         self.glyph_reach = glyph_reach(body, body.ink_reach);
+        body.outline_box.forget();
         self.id = next_id();
     }
 
@@ -476,6 +477,7 @@ impl TextLayout {
         if body.align_lines(self.width, align) {
             // Moved across, the glyphs and the lines' heights stay.
             self.glyph_reach = glyph_reach(body, body.ink_reach);
+            body.outline_box.forget();
             self.id = next_id();
         }
     }
@@ -532,6 +534,16 @@ impl TextLayout {
     /// draws the text in.
     pub fn glyph_reach(&self) -> Rect {
         self.glyph_reach
+    }
+
+    /// The box around the outlines of the glyphs, in pixels from the
+    /// layout's top left corner, in the places the lines give them: where
+    /// filled glyphs put ink, a stacked mark's above the ascent and an
+    /// overhang's past the advances included. `None` when no glyph inks or
+    /// the font of one gives no box for it. Found at the first call and
+    /// kept with the lines, which copies of the layout share.
+    pub fn outline_box(&self) -> Option<Rect> {
+        self.body.outline_box.of(&self.body)
     }
 
     /// Whether the text had more lines than the line limit: Compose's

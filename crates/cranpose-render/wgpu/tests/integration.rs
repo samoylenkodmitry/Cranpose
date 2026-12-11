@@ -60,6 +60,7 @@ mod glass_tail;
 mod glass_underlay_scroll;
 mod glass_vibrancy;
 mod glyph_ink;
+mod glyph_outline_bounds;
 mod gpu_fence_uploads;
 mod gpu_memory_budget;
 mod gradient_blur_reference;

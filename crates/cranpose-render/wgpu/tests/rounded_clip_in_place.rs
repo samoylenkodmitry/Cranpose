@@ -401,6 +401,129 @@ fn a_panel_cut_to_its_cards_bounds_drawing_clear_of_the_corners_keeps_the_card_i
     );
 }
 
+// `text` drawn black at `size` pixels from the top left corner of `rect`,
+// laid out as wide as it, and cut by `clip`.
+fn label_in(text: &str, size: f32, rect: Rect, clip: Option<Rect>) -> RenderNode {
+    let style = SpanStyle {
+        color: Some(Color::BLACK),
+        font_size: TextUnit::Sp(size),
+        ..SpanStyle::default()
+    };
+    RenderNode::Primitive(PrimitiveEntry {
+        phase: PrimitivePhase::BeforeChildren,
+        node: PrimitiveNode::Text(Box::new(support::with_layout(TextPrimitiveNode {
+            node_id: NodeId(89_101),
+            rect,
+            render_text: std::sync::Arc::clone(AnnotatedString::from(text).render_string()),
+            text_style: std::sync::Arc::new(TextStyle::from_span_style(style)),
+            font_size: size,
+            overflow: TextLayoutOptions::default().overflow,
+            clip,
+            paint: Default::default(),
+            layout: Default::default(),
+        }))),
+    })
+}
+
+// A card whose fill reaches its corners, holding a title that overflows its
+// box: cut a pixel past the box, as the scene cuts such a text, its cut
+// reaches the top right corner's arc, while its glyphs stay inside it.
+fn card_with_cut_title(offscreen: bool) -> LayerNode {
+    let title = Rect {
+        x: 30.0,
+        y: 2.0,
+        width: 80.0,
+        height: 14.0,
+    };
+    let cut = Rect {
+        x: title.x - 1.0,
+        y: title.y - 1.0,
+        width: title.width + 2.0,
+        height: title.height + 2.0,
+    };
+    clipped(
+        vec![
+            solid_rect(CLIP, Color::WHITE),
+            label_in(
+                "MMMMMMMMMMMM",
+                16.0,
+                Rect {
+                    height: 40.0,
+                    ..title
+                },
+                Some(cut),
+            ),
+        ],
+        offscreen,
+    )
+}
+
+#[test]
+fn a_cut_title_whose_glyphs_clear_the_corner_keeps_its_card_in_place() {
+    for (root_scale, width, height) in [(1.0, WIDTH, HEIGHT), (3.0, WIDTH * 3, HEIGHT * 3)] {
+        let label = format!("root_scale={root_scale}");
+        let Some((frames, isolated)) =
+            both_graphs_with_scale(card_with_cut_title, root_scale, width, height)
+        else {
+            return;
+        };
+        assert_eq!(
+            isolated,
+            [0, 1],
+            "{label}: the card in place while the title's glyphs clear the arc, then through a surface"
+        );
+        support::assert_bytes_within(&label, width, &frames[0], &frames[1], SURFACE_ROUNDING);
+    }
+}
+
+// A card taller than the clip's, holding a capital under three stacked
+// marks: its box stays clear of every corner, while the marks rise past
+// the font's ascent into the top right corner's arc.
+fn card_with_marked_capital(offscreen: bool) -> LayerNode {
+    let card = Rect {
+        height: 56.0,
+        ..CLIP
+    };
+    on_page(
+        card,
+        AT,
+        rounded(RADIUS, offscreen),
+        vec![
+            solid_rect(card, Color::WHITE),
+            label_in(
+                "A\u{302}\u{302}\u{302}",
+                20.0,
+                Rect {
+                    x: 105.0,
+                    y: 14.0,
+                    width: 14.0,
+                    height: 24.0,
+                },
+                None,
+            ),
+        ],
+    )
+}
+
+#[test]
+fn stacked_marks_rising_into_a_corner_keep_their_card_on_a_surface() {
+    let Some((frames, isolated)) = both_graphs(card_with_marked_capital) else {
+        return;
+    };
+    assert_eq!(
+        isolated,
+        [1, 1],
+        "the marks reach the arc, so the card takes a surface either way"
+    );
+    let differing =
+        support::pixels_differing_beyond(WIDTH, &frames[0], &frames[1], SURFACE_ROUNDING);
+    assert!(
+        differing.is_empty(),
+        "the card's corner cuts the marks either way: {}",
+        support::describe_differing(&differing)
+    );
+}
+
 /// A coverage mask covering the clip whole, its alpha ramping across it: a
 /// filled path the draw scope rasterized.
 fn mask() -> RenderNode {

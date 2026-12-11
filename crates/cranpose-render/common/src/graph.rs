@@ -8,7 +8,7 @@ pub use cranpose_ui_graphics::transform::{FrontPolygon, ProjectiveTransform, qua
 use cranpose_ui_graphics::{CommandRecording, DrawPlacement, DrawPrimitive, RecordingSummary};
 
 use crate::{
-    glyph_reach::glyph_bounds,
+    glyph_reach::{glyph_bounds, outline_bounds},
     text_paint::{TextPaint, TextPaintCache},
 };
 
@@ -165,6 +165,25 @@ impl TextPrimitiveNode {
         let paint = self.paint();
         (!paint.casts_shadow && paint.baseline_shift == 0.0)
             .then(|| glyph_bounds(self.rect, &self.layout, paint.spread))
+    }
+
+    /// Bounds for the glyphs of a text that draws nothing else, within
+    /// [`Self::draw_bounds`]: the box around their outlines, spread by
+    /// their paint, as the layout finds it at the first call
+    /// ([`cranpose_text::TextLayout::outline_box`]). A glyph rounds its
+    /// origin to a whole device pixel and covers the pixels its outline's
+    /// edge crosses, so a renderer that tests pixels against these bounds
+    /// grows them by two device pixels. Returns `None` where
+    /// [`Self::draw_bounds`] does, for a text that draws a background or a
+    /// decoration, for a layout without an outline box, and for glyphs the
+    /// clip cuts whole.
+    pub fn ink_bounds(&self) -> Option<Rect> {
+        let bounds = self.draw_bounds()?;
+        let paint = self.paint();
+        if !paint.glyphs_only {
+            return None;
+        }
+        outline_bounds(self.rect, &self.layout, paint.spread)?.intersect(bounds)
     }
 
     #[cfg(feature = "window-damage")]

@@ -1,5 +1,5 @@
 use cranpose_render_common::{
-    graph::DrawRunNode,
+    graph::{DrawRunNode, TextPrimitiveNode},
     primitive_emit::resolve_clip,
     scene_store::{ItemRef, LayerRef, Reach},
 };
@@ -188,7 +188,7 @@ fn node_admits_corners(
                 check(rect, draw.clip)
             })
         }
-        ItemRef::Text(text) => text.draw_bounds().is_some_and(|rect| check(rect, None)),
+        ItemRef::Text(text) => text_stays_clear(text, corners, |rect| check(rect, None)),
         ItemRef::Run(run) => {
             run.coverage_rects().all(|rect| check(rect, None))
                 && (!run.summary.has_shadow
@@ -257,9 +257,9 @@ fn nodes_take_corners(layer: LayerRef<'_>, offset: Point, corners: &RoundedClipC
                 stays_clear(rect, offset, corners)
             })
         }
-        ItemRef::Text(text) => text
-            .draw_bounds()
-            .is_some_and(|rect| stays_clear(rect, offset, corners)),
+        ItemRef::Text(text) => {
+            text_stays_clear(text, corners, |rect| stays_clear(rect, offset, corners))
+        }
         ItemRef::Run(run) => run_takes_corners(run, offset, corners),
         // Shapes take the rounded clip on the GPU.
         ItemRef::Shape(_) => true,
@@ -463,6 +463,20 @@ fn reach_stays_clear(child: LayerRef<'_>, offset: Point, corners: &RoundedClipCo
                 corners.raster_scale.reach_margin(),
             ))
         })
+}
+
+// Whether `clear` takes what `text` draws: its draw bounds, or where they
+// reach a corner, the box around its glyphs' outlines, grown by the pixels
+// a glyph covers past it, which the layout finds only then.
+fn text_stays_clear(
+    text: &TextPrimitiveNode,
+    corners: &RoundedClipCorners,
+    clear: impl Fn(Rect) -> bool,
+) -> bool {
+    text.draw_bounds().is_some_and(&clear)
+        || text
+            .ink_bounds()
+            .is_some_and(|ink| clear(expand_rect(ink, corners.raster_scale.glyph_pad())))
 }
 
 fn stays_clear(rect: Rect, offset: Point, corners: &RoundedClipCorners) -> bool {

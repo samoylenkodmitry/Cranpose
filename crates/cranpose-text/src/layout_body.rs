@@ -2,7 +2,7 @@ use smallvec::SmallVec;
 
 use crate::{
     bidi_level::BidiLevel,
-    glyph_ink::InkReach,
+    glyph_ink::{InkReach, OutlineBox},
     index_range::widen,
     laid_glyphs::{LaidGlyphs, RunGlyphs},
     paragraph::TextAlign,
@@ -53,6 +53,8 @@ pub(crate) struct LayoutBody {
     pub(crate) ink_reach: InkReach,
     // The bold and the italic the glyphs ask of faces that lack them.
     pub(crate) synthesized: SynthesizedStyle,
+    // The box around the glyphs' outlines in the lines' places.
+    pub(crate) outline_box: OutlineBox,
 }
 
 impl LayoutBody {
