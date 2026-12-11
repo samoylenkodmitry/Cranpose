@@ -149,9 +149,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     ) {
                         scratch.hidden.push(index);
                     } else {
-                        scratch
-                            .live_readers
-                            .push((z, item.capture_rect.snap_out()));
+                        scratch.live_readers.push((z, item.capture_rect.snap_out()));
                     }
                 }
                 Event::Shadow(shadow_index) => {
