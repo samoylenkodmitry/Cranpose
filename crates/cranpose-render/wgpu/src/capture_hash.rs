@@ -46,6 +46,22 @@ impl CaptureWindow {
         })
     }
 
+    fn clipped_device(self, clip: Option<DeviceTuple>) -> Option<DeviceTuple> {
+        let (x, y, width, height) = clip?;
+        let win_left = self.x.floor();
+        let win_top = self.y.floor();
+        let win_right = (self.x + self.width).ceil();
+        let win_bottom = (self.y + self.height).ceil();
+        if x <= win_left && y <= win_top && x + width >= win_right && y + height >= win_bottom {
+            return None;
+        }
+        let left = x.max(self.x);
+        let top = y.max(self.y);
+        let right = (x + width).min(self.x + self.width);
+        let bottom = (y + height).min(self.y + self.height);
+        Some((left, top, (right - left).max(0.0), (bottom - top).max(0.0)))
+    }
+
     fn origin(self, scale: f32) -> Point {
         Point::new(self.x / scale, self.y / scale)
     }
@@ -539,7 +555,7 @@ pub(crate) fn hash_capture_composites<'a, H: Hasher>(
         };
         content.hash(state);
         hash_device_tuple(composite.dest, window, state);
-        hash_optional_tuple(composite.scissor, window, state);
+        hash_optional_tuple(window.clipped_device(composite.scissor), window, state);
         hash_composite_kind(&composite.kind, window, state);
     }
     true

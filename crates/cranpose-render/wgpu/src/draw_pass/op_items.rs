@@ -10,7 +10,7 @@ use crate::{
     run_store::run_has_shapes,
     scene::{DrawOp, DrawOpKind, RunDraw, TextDraw},
     scenes::SceneView,
-    scissor::scissor_in_target,
+    scissor::{intersect_scissors, scissor_in_target},
 };
 
 // Whether a segment's texts draw, or the text ablation leaves them out.
@@ -189,9 +189,10 @@ fn composite_visible(
     if x >= right || y >= bottom || x + width <= left || y + height <= top {
         return false;
     }
-    composite
-        .scissor
-        .is_none_or(|scissor| scissor_in_target(scissor, target_size, segment_offset).is_some())
+    composite.scissor.is_none_or(|scissor| {
+        let own = scissor_in_target(scissor, target_size, segment_offset);
+        own.is_some() && intersect_scissors(own, segment_scissor).is_some()
+    })
 }
 
 /// The logical rect a segment's draws are judged against: its scissor

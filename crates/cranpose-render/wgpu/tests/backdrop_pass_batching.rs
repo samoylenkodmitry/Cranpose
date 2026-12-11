@@ -234,8 +234,9 @@ fn scrolled_pass_counts_with_rows(glass_count: usize, shadowed_rows: bool) -> Ve
 /// The frame's page drawn in two strata: up to the stage's lowest glass, and
 /// the rest after the stage resolved.
 const FRAME_PASSES: u32 = 2;
-/// One resolve stage: the blur pass pair shared by every blurred glass in
-/// the stage. A lone glass copies the page; several read it in one pass.
+// One resolve stage: the blur pass pair shared by every blurred glass in the
+// stage. In-bounds blurred stages sample the page directly without copying
+// into a capture atlas.
 const STAGE_PASSES: u32 = 2;
 
 #[test]
@@ -254,16 +255,15 @@ fn every_fixed_glass_shares_one_capture_atlas_and_one_blur_pair() {
     );
     assert_eq!(
         single_steady,
-        (FRAME_PASSES + STAGE_PASSES, 1),
-        "one fixed glass costs the final pass, one copy of the page and one blur pair: \
-         single={single:?}"
+        (FRAME_PASSES + STAGE_PASSES, 0),
+        "one in-bounds blurred fixed glass reads the page straight into the blur pair with no \
+         copy: single={single:?}"
     );
     assert_eq!(
-        triple_steady,
-        (single_steady.0 + 1, 0),
-        "extra fixed glasses that read the same content join the same stage, whose captures \
-         share one pass instead of a copy each; their shader tails draw in the frame's final \
-         pass: single={single:?} triple={triple:?}"
+        triple_steady, single_steady,
+        "extra in-bounds blurred fixed glasses join the same stage and read the page straight \
+         into the shared blur pair with no capture atlas pass; their shader tails draw in the \
+         frame's final pass: single={single:?} triple={triple:?}"
     );
 }
 
@@ -589,12 +589,27 @@ const SHADOWED_CARD_PITCH: f32 = 160.0;
 const SHADOWED_CARD_TOP: f32 = 40.0;
 const SHADOWED_CARD_HEIGHT: f32 = 100.0;
 
+#[derive(Clone, Copy, PartialEq)]
+enum ColumnShadow {
+    None {
+        bg: Color,
+    },
+    Clear {
+        radius: f32,
+        offset_y: f32,
+        bg: Color,
+    },
+}
+
 #[composable]
-fn ShadowedGlassColumn(shadowed: bool, scroll: f32) {
+fn ShadowedGlassColumn(shadow: ColumnShadow, scroll: f32) {
+    let background = match shadow {
+        ColumnShadow::None { bg } | ColumnShadow::Clear { bg, .. } => bg,
+    };
     Box(
         Modifier::empty()
             .size_points(FRAME_WIDTH as f32, FRAME_HEIGHT as f32)
-            .background(Color(0.92, 0.92, 0.94, 1.0)),
+            .background(background),
         BoxSpec::new(),
         move || {
             for index in 0..SHADOWED_CARD_COUNT {
@@ -604,19 +619,20 @@ fn ShadowedGlassColumn(shadowed: bool, scroll: f32) {
                     .width(220.0)
                     .height(SHADOWED_CARD_HEIGHT)
                     .rounded_corners(16.0);
-                let modifier = if shadowed {
-                    modifier.drop_shadow(
+                let modifier = match shadow {
+                    ColumnShadow::Clear {
+                        radius, offset_y, ..
+                    } => modifier.drop_shadow(
                         cranpose_ui::LayerShape::Rounded(cranpose_ui::RoundedCornerShape::uniform(
                             16.0,
                         )),
-                        |scope| {
-                            scope.radius = 24.0;
-                            scope.offset.y = 12.0;
+                        move |scope| {
+                            scope.radius = radius;
+                            scope.offset.y = offset_y;
                             scope.color = Color(0.0, 0.0, 0.0, 0.9);
                         },
-                    )
-                } else {
-                    modifier
+                    ),
+                    ColumnShadow::None { .. } => modifier,
                 };
                 Box(
                     modifier.backdrop_effect(chain_glass_effect(
@@ -632,20 +648,45 @@ fn ShadowedGlassColumn(shadowed: bool, scroll: f32) {
     );
 }
 
-fn scrolled_column_frame(shadowed: bool) -> (cranpose_render_wgpu::CapturedFrame, u32) {
+fn scrolled_column_frame(
+    shadow_for_step: impl Fn(f32) -> ColumnShadow + 'static,
+    drive_state: ColumnDrive,
+) -> (
+    cranpose_render_wgpu::CapturedFrame,
+    cranpose_render_wgpu::RenderStatsSnapshot,
+) {
     let (_lock, renderer) = support::headless_renderer_parts().expect("headless renderer");
     let root_key = location_key(file!(), line!(), column!());
-    let scroll = Rc::new(std::cell::Cell::new(0.0f32));
-    let scroll_for_app = Rc::clone(&scroll);
+    let cell = Rc::new(std::cell::Cell::new(0.0f32));
+    let cell_for_app = Rc::clone(&cell);
+    let reactive = Rc::new(RefCell::new(None));
+    let reactive_for_app = Rc::clone(&reactive);
     let mut shell = AppShell::new(renderer, root_key, move || {
-        ShadowedGlassColumn(shadowed, scroll_for_app.get());
+        let offset = match drive_state {
+            ColumnDrive::Cell => cell_for_app.get(),
+            ColumnDrive::Reactive => {
+                let state =
+                    cranpose_core::remember(|| cranpose_core::mutableStateOf(0.0f32)).with(|s| *s);
+                *reactive_for_app.borrow_mut() = Some(state);
+                state.get()
+            }
+        };
+        ShadowedGlassColumn(shadow_for_step(offset), offset);
     });
     shell.set_viewport(FRAME_WIDTH as f32, FRAME_HEIGHT as f32);
     shell.set_buffer_size(FRAME_WIDTH, FRAME_HEIGHT);
-    let mut passes = 0;
+    let mut stats = None;
     let mut frame = None;
     for step in 0..WARMUP_FRAMES + 1 {
-        scroll.set(step as f32 * 2.0);
+        let offset = step as f32 * 2.0;
+        match drive_state {
+            ColumnDrive::Cell => cell.set(offset),
+            ColumnDrive::Reactive => {
+                if let Some(state) = *reactive.borrow() {
+                    shell.debug_enter_app_context(|| state.set(offset));
+                }
+            }
+        }
         shell.update();
         frame = Some(
             shell
@@ -653,19 +694,34 @@ fn scrolled_column_frame(shadowed: bool) -> (cranpose_render_wgpu::CapturedFrame
                 .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
                 .expect("frame capture should succeed"),
         );
-        passes = shell
-            .renderer()
-            .last_frame_stats()
-            .expect("frame stats")
-            .pass_count;
+        stats = shell.renderer().last_frame_stats();
     }
-    (frame.expect("a frame was captured"), passes)
+    (
+        frame.expect("a frame was captured"),
+        stats.expect("frame stats"),
+    )
+}
+
+#[derive(Clone, Copy)]
+enum ColumnDrive {
+    Cell,
+    Reactive,
 }
 
 #[test]
 fn drop_shadows_under_a_column_of_glass_cards_ride_the_frames_final_pass() {
-    let (plain, plain_passes) = scrolled_column_frame(false);
-    let (shadowed, shadowed_passes) = scrolled_column_frame(true);
+    let bg = Color(0.92, 0.92, 0.94, 1.0);
+    let (plain, plain_stats) =
+        scrolled_column_frame(move |_| ColumnShadow::None { bg }, ColumnDrive::Cell);
+    let (shadowed, shadowed_stats) = scrolled_column_frame(
+        move |_| ColumnShadow::Clear {
+            radius: 24.0,
+            offset_y: 12.0,
+            bg,
+        },
+        ColumnDrive::Cell,
+    );
+    let (plain_passes, shadowed_passes) = (plain_stats.pass_count, shadowed_stats.pass_count);
     let luma = |frame: &cranpose_render_wgpu::CapturedFrame, x: usize, y: usize| {
         let index = (y * FRAME_WIDTH as usize + x) * 4;
         (u32::from(frame.pixels[index])
@@ -690,6 +746,52 @@ fn drop_shadows_under_a_column_of_glass_cards_ride_the_frames_final_pass() {
         shadowed_passes, plain_passes,
         "a cached drop shadow is a composite drawn inside the frame's final pass, not a draw \
          that splits the pass before every card"
+    );
+}
+
+#[test]
+fn overlapping_shadow_tail_splits_and_skips_capture_atlas() {
+    let bg_at = |scroll: f32| Color(0.84 + scroll * 0.005, 0.88, 0.94, 1.0);
+    let (plain, _) = scrolled_column_frame(
+        move |scroll| ColumnShadow::None { bg: bg_at(scroll) },
+        ColumnDrive::Reactive,
+    );
+    let (shadowed, stats) = scrolled_column_frame(
+        move |scroll| ColumnShadow::Clear {
+            radius: 36.0,
+            offset_y: 8.0,
+            bg: bg_at(scroll),
+        },
+        ColumnDrive::Reactive,
+    );
+    assert!(
+        stats.blur_passes >= 1,
+        "overlapping shadow test must execute the backdrop blur stage: {stats:?}"
+    );
+    assert_eq!(
+        (
+            stats.pass_count,
+            stats.copy_count,
+            stats.capture_fixup_passes
+        ),
+        (FRAME_PASSES + STAGE_PASSES, 0, 0),
+        "splitting a drop shadow along the earlier glass card's capture edge must keep the stage \
+         reading directly from the page without a capture atlas pass or fix-up: {stats:?}"
+    );
+    let lip_y = 40 + 160 - WARMUP_FRAMES * 2 - 14;
+    let index = (lip_y * FRAME_WIDTH as usize + 170) * 4;
+    let plain_luma = (u32::from(plain.pixels[index])
+        + u32::from(plain.pixels[index + 1])
+        + u32::from(plain.pixels[index + 2]))
+        / 3;
+    let shadowed_luma = (u32::from(shadowed.pixels[index])
+        + u32::from(shadowed.pixels[index + 1])
+        + u32::from(shadowed.pixels[index + 2]))
+        / 3;
+    assert!(
+        shadowed_luma + 10 < plain_luma,
+        "the deferred shadow lip above the split line must still darken the final frame: \
+         shadowed {shadowed_luma} vs plain {plain_luma}"
     );
 }
 
