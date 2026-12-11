@@ -1,6 +1,6 @@
 use std::{cell::Cell, hash::Hash, rc::Rc};
 
-use cranpose_render_common::text_atlas::AtlasGlyph;
+use cranpose_render_common::text_atlas::RunInk;
 use cranpose_ui_graphics::{ImageBitmap, Rect};
 
 use super::{
@@ -101,31 +101,25 @@ pub(super) struct GlyphRunQuads<'a> {
     pub(super) bounds: GlyphRunBounds,
 }
 
-/// The pixel box a run's drawing glyphs cover, from its raster origin.
+/// The pixels a run's glyphs cover with coverage, from its raster origin:
+/// the box every consumer of the run's place tests, as the rows and columns
+/// of a glyph's mask that hold none draw nothing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct GlyphRunBounds {
     pub(super) min: [i32; 2],
     pub(super) max: [i32; 2],
 }
 
-impl GlyphRunBounds {
-    pub(crate) fn of(glyphs: impl IntoIterator<Item = AtlasGlyph>) -> Self {
-        let mut bounds = Self {
-            min: [i32::MAX; 2],
-            max: [i32::MIN; 2],
-        };
-        for glyph in glyphs {
-            let width = i32::try_from(glyph.width).unwrap_or(i32::MAX);
-            let height = i32::try_from(glyph.height).unwrap_or(i32::MAX);
-            bounds.min = [bounds.min[0].min(glyph.x), bounds.min[1].min(glyph.y)];
-            bounds.max = [
-                bounds.max[0].max(glyph.x.saturating_add(width)),
-                bounds.max[1].max(glyph.y.saturating_add(height)),
-            ];
+impl From<RunInk> for GlyphRunBounds {
+    fn from(ink: RunInk) -> Self {
+        Self {
+            min: ink.min,
+            max: ink.max,
         }
-        bounds
     }
+}
 
+impl GlyphRunBounds {
     /// The box the glyphs cover from `origin`, as left, top, right, bottom.
     pub(super) fn at(self, origin: [f32; 2]) -> [f32; 4] {
         [

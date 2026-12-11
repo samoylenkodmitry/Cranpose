@@ -81,6 +81,56 @@ pub struct GlyphMask {
     pub left: i32,
     /// How far below the baseline the box starts; negative above it.
     pub top: i32,
+    /// The part of the box whose pixels hold coverage.
+    pub ink: GlyphInk,
+}
+
+/// The rows and columns of a glyph mask whose pixels hold coverage, counted
+/// from the box's top left corner, `right` and `bottom` excluded. A mask
+/// box holds the outline's bounds rounded out to whole pixels, so a row or
+/// a column at its edge can hold no coverage at all. A mask that covers no
+/// pixel has an empty ink box at its corner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GlyphInk {
+    /// The first column that holds coverage.
+    pub left: usize,
+    /// The first row that holds coverage.
+    pub top: usize,
+    /// The column after the last that holds coverage.
+    pub right: usize,
+    /// The row after the last that holds coverage.
+    pub bottom: usize,
+}
+
+impl GlyphInk {
+    /// The ink of `alpha`, a mask's coverage bytes `width` a row.
+    pub fn of(alpha: &[u8], width: usize) -> Self {
+        let mut ink: Option<Self> = None;
+        for (y, row) in alpha.chunks_exact(width.max(1)).enumerate() {
+            let Some(first) = row.iter().position(|&coverage| coverage != 0) else {
+                continue;
+            };
+            let last = row
+                .iter()
+                .rposition(|&coverage| coverage != 0)
+                .unwrap_or(first);
+            ink = Some(match ink {
+                None => Self {
+                    left: first,
+                    top: y,
+                    right: last + 1,
+                    bottom: y + 1,
+                },
+                Some(ink) => Self {
+                    left: ink.left.min(first),
+                    top: ink.top,
+                    right: ink.right.max(last + 1),
+                    bottom: y + 1,
+                },
+            });
+        }
+        ink.unwrap_or_default()
+    }
 }
 
 /// The mask of `glyph` of `typeface` at `size` device pixels per em drawn as
@@ -121,12 +171,14 @@ fn filled_mask(outline: &GlyphOutline, rasterizer: &mut Rasterizer) -> Option<Gl
             *pixel = unit_to_u8(coverage);
         }
     });
+    let ink = GlyphInk::of(&alpha, width);
     Some(GlyphMask {
         alpha: alpha.into(),
         width,
         height,
         left: outline.left(),
         top: outline.top(),
+        ink,
     })
 }
 
@@ -157,12 +209,16 @@ fn stroked_mask(outline: &GlyphOutline, width: f32, kind: StrokeKind) -> Option<
         ..Stroke::default()
     };
     mask.stroke_path(&path, &stroke, true, Transform::identity());
+    let alpha = mask.take();
+    let width = usize_of(raster_width);
+    let ink = GlyphInk::of(&alpha, width);
     Some(GlyphMask {
-        alpha: mask.take().into(),
-        width: usize_of(raster_width),
+        alpha: alpha.into(),
+        width,
         height: usize_of(raster_height),
         left: outline.left() - pad,
         top: outline.top() - pad,
+        ink,
     })
 }
 
@@ -215,13 +271,15 @@ pub struct GlyphMaskCacheStats {
     pub misses: u64,
 }
 
-// Where a glyph's mask box sits from the glyph's origin, and its size.
+// Where a glyph's mask box sits from the glyph's origin, its size and the
+// part of it that holds coverage.
 #[derive(Clone, Copy)]
 pub(crate) struct MaskPlacement {
     pub(crate) left: i32,
     pub(crate) top: i32,
     pub(crate) width: usize,
     pub(crate) height: usize,
+    pub(crate) ink: GlyphInk,
 }
 
 // The placements a frame looked up, every key one `masks` holds, and the
@@ -357,6 +415,7 @@ impl GlyphMaskCache {
                 top: mask.top,
                 width: mask.width,
                 height: mask.height,
+                ink: mask.ink,
             });
         recent.forget_pushed_out(*misses, masks);
         recent.slots.put(key.glyph_id, key, placement);

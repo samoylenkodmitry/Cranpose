@@ -4,7 +4,7 @@
 use cranpose_ui::{Color, text::TextMotion};
 
 use crate::{
-    glyph_mask::{GlyphMaskCache, GlyphMaskKey},
+    glyph_mask::{GlyphInk, GlyphMaskCache, GlyphMaskKey},
     text_glyphs::{SpanPaints, visit_placed_glyphs},
     text_raster::TextRasterRequest,
 };
@@ -27,17 +27,56 @@ pub struct AtlasGlyph {
     pub color: Color,
 }
 
+/// The box of the pixels a run's glyphs cover with coverage, in device
+/// pixels from the text's top left corner: `min` included, `max` excluded,
+/// `min` past `max` for a run that covers no pixel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunInk {
+    /// The left and top edges.
+    pub min: [i32; 2],
+    /// The right and bottom edges.
+    pub max: [i32; 2],
+}
+
+impl RunInk {
+    /// The ink of a run that covers no pixel.
+    pub const EMPTY: Self = Self {
+        min: [i32::MAX; 2],
+        max: [i32::MIN; 2],
+    };
+
+    /// Grows the box by `ink` of a mask whose box starts at `x`, `y`.
+    pub fn add(&mut self, x: i32, y: i32, ink: GlyphInk) {
+        if ink.left >= ink.right || ink.top >= ink.bottom {
+            return;
+        }
+        let at = |origin: i32, offset: usize| {
+            origin.saturating_add(i32::try_from(offset).unwrap_or(i32::MAX))
+        };
+        self.min = [
+            self.min[0].min(at(x, ink.left)),
+            self.min[1].min(at(y, ink.top)),
+        ];
+        self.max = [
+            self.max[0].max(at(x, ink.right)),
+            self.max[1].max(at(y, ink.bottom)),
+        ];
+    }
+}
+
 /// Appends to `out` each glyph of `request` that puts pixels down, its mask
-/// in `glyph_cache`, placed from the text's top left corner. Returns `None`,
-/// appending nothing, for a text that cannot draw from an atlas: one in
-/// motion, or with a gradient, a shadow or a stroke.
+/// in `glyph_cache`, placed from the text's top left corner, and returns the
+/// ink of those glyphs. Returns `None`, appending nothing, for a text that
+/// cannot draw from an atlas: one in motion, or with a gradient, a shadow or
+/// a stroke.
 pub fn collect_solid_text_atlas_run(
     request: TextRasterRequest<'_>,
     glyph_cache: &mut GlyphMaskCache,
     out: &mut Vec<AtlasGlyph>,
-) -> Option<()> {
+) -> Option<RunInk> {
+    let mut ink = RunInk::EMPTY;
     if request.is_degenerate() {
-        return Some(());
+        return Some(ink);
     }
     let mut paints = SpanPaints::default();
     paints.fill(request);
@@ -57,14 +96,16 @@ pub fn collect_solid_text_atlas_run(
         else {
             return;
         };
+        let (x, y) = (glyph.x + mask.left, glyph.y + mask.top);
+        ink.add(x, y, mask.ink);
         out.push(AtlasGlyph {
             key,
-            x: glyph.x + mask.left,
-            y: glyph.y + mask.top,
+            x,
+            y,
             width: mask.width,
             height: mask.height,
             color,
         });
     });
-    Some(())
+    Some(ink)
 }

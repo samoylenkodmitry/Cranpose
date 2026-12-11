@@ -1,4 +1,7 @@
-use cranpose_render_common::{glyph_mask::GlyphMaskKey, text_atlas::AtlasGlyph};
+use cranpose_render_common::{
+    glyph_mask::{GlyphInk, GlyphMaskKey},
+    text_atlas::{AtlasGlyph, RunInk},
+};
 use cranpose_ui_graphics::Color;
 
 use super::*;
@@ -6,6 +9,24 @@ use crate::{
     geometry::SegmentTransform, glyph_run::RunGlyphScratch,
     render::glyph_draws::for_each_visible_glyph,
 };
+
+// The bounds of `glyphs` whose masks hold coverage in every pixel.
+fn whole_ink(glyphs: impl IntoIterator<Item = AtlasGlyph>) -> GlyphRunBounds {
+    let mut ink = RunInk::EMPTY;
+    for glyph in glyphs {
+        ink.add(
+            glyph.x,
+            glyph.y,
+            GlyphInk {
+                left: 0,
+                top: 0,
+                right: glyph.width,
+                bottom: glyph.height,
+            },
+        );
+    }
+    GlyphRunBounds::from(ink)
+}
 
 fn placement(x: i32, y: i32, width: usize, height: usize) -> AtlasGlyph {
     AtlasGlyph {
@@ -59,7 +80,7 @@ fn line() -> Vec<AtlasGlyph> {
 #[test]
 fn a_runs_bounds_are_the_box_its_glyphs_cover() {
     assert_eq!(
-        GlyphRunBounds::of(line()),
+        whole_ink(line()),
         GlyphRunBounds {
             min: [0, -2],
             max: [20, 12],
@@ -69,7 +90,7 @@ fn a_runs_bounds_are_the_box_its_glyphs_cover() {
 
 #[test]
 fn a_run_lies_within_a_viewport_only_while_every_glyph_does() {
-    let bounds = GlyphRunBounds::of(line());
+    let bounds = whole_ink(line());
     let view = viewport(100, 50, SegmentTransform::IDENTITY);
     assert!(bounds.within_viewport(at(10.0, 10.0), None, view, 1.0));
     // The tall glyph reaches above the viewport's top.
@@ -94,12 +115,7 @@ fn a_run_lies_within_a_viewport_only_while_every_glyph_does() {
 #[test]
 fn an_empty_run_never_skips_the_per_glyph_test() {
     let view = viewport(100, 50, SegmentTransform::IDENTITY);
-    assert!(!GlyphRunBounds::of(std::iter::empty()).within_viewport(
-        at(10.0, 10.0),
-        None,
-        view,
-        1.0
-    ));
+    assert!(!whole_ink(std::iter::empty()).within_viewport(at(10.0, 10.0), None, view, 1.0));
 }
 
 #[test]
@@ -122,7 +138,7 @@ fn a_run_draws_the_same_glyphs_whether_or_not_its_bounds_answer_for_them() {
         texel: 1.0 / 64.0,
         bounds,
     };
-    let unknown = GlyphRunBounds::of(std::iter::empty());
+    let unknown = whole_ink(std::iter::empty());
     let clips = [
         None,
         Some(Rect {
@@ -154,7 +170,7 @@ fn a_run_draws_the_same_glyphs_whether_or_not_its_bounds_answer_for_them() {
                     drawn
                 };
                 assert_eq!(
-                    sink(GlyphRunBounds::of(glyphs.iter().copied())),
+                    sink(whole_ink(glyphs.iter().copied())),
                     sink(unknown),
                     "raster {raster:?}, clip {clip:?}"
                 );
