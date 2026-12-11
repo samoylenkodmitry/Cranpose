@@ -60,9 +60,7 @@ fn queued_surface_images_keep_their_own_complete_frame_after_image_reuse() {
     for index in 0..9 {
         renderer.scene_mut().describe(&frame_graph(index));
         let (texture, view) = &images[index % images.len()];
-        renderer
-            .render(texture, view, WIDTH, HEIGHT)
-            .expect("queued surface render");
+        support::render_drawn(&mut renderer, texture, view).expect("queued surface render");
         let (snapshot, _) = target();
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_texture(

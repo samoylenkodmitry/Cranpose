@@ -34,7 +34,8 @@ impl VolumePass {
     }
 
     // Draws the scene as `eye` sees it into `image`. Returns whether the scene drew: it has no
-    // window root while the app has no volume, and a pass that finds none draws nothing.
+    // window root while the app has no volume, a pass that finds none draws nothing, and a frame
+    // the renderer deferred leaves `image` as it was.
     pub(crate) fn draw(
         &mut self,
         guest: &mut GuestView,
@@ -57,8 +58,7 @@ impl VolumePass {
         space.volumes().camera().set(eye.camera);
         guest
             .draw_window(root, image.color, image.color_view, image.depth)
-            .map_err(|error| error.to_string())?;
-        Ok(true)
+            .map_err(|error| error.to_string())
     }
 
     // Closes the view of the scene's window root: its renderer, which holds the scene's pipelines

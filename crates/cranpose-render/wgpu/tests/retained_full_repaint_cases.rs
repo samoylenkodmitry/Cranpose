@@ -90,10 +90,7 @@ impl<S: Copy + 'static> CaseHarness<S> {
         self.shell.update_after_exact_interval(FRAME);
         match mode {
             Mode::Full => {
-                self.shell
-                    .renderer()
-                    .render(&self.texture, &self.view, self.width, self.height)
-                    .map_err(|error| format!("{error:?}"))?;
+                support::render_drawn(self.shell.renderer(), &self.texture, &self.view)?;
             }
             Mode::SwapchainSeed | Mode::SwapchainKept => {
                 self.shell

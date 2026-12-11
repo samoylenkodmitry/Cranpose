@@ -19,7 +19,8 @@ use cranpose::prelude::*;
 use cranpose_app_shell::AppShell;
 use cranpose_core::location_key;
 use cranpose_render_wgpu::{
-    optional_device_features, FrameDamage, GpuTarget, RenderStatsSnapshot, WgpuRenderer,
+    optional_device_features, CancelReason, FrameDamage, GpuTarget, PresentOutcome,
+    RenderStatsSnapshot, WgpuRenderer,
 };
 use cranpose_ui::text::{SpanStyle, TextUnit};
 use cranpose_ui_graphics::{Brush, Color, CornerRadii, GraphicsLayer, Rect, Stroke};
@@ -198,10 +199,16 @@ fn create_headless_device() -> Option<(wgpu::Adapter, Arc<wgpu::Device>, Arc<wgp
 fn render_full(shell: &mut AppShell<WgpuRenderer>, target: &Target) -> (f64, RenderStatsSnapshot) {
     shell.update_after_exact_interval(FRAME_STEP);
     let start = Instant::now();
-    shell
+    let behind = PresentOutcome::Cancelled(CancelReason::UploadsBehind);
+    while shell
         .renderer()
         .render(&target.texture, &target.view, target.size.0, target.size.1)
-        .expect("full repaint frame renders");
+        .expect("full repaint frame renders")
+        == behind
+    {
+        let device = shell.renderer().try_device().expect("device");
+        drop(device.poll(wgpu::PollType::wait_indefinitely()));
+    }
     let render_ms = start.elapsed().as_secs_f64() * 1000.0;
     let stats = shell
         .renderer()

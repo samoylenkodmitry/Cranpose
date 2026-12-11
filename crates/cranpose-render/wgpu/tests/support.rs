@@ -23,7 +23,9 @@ use cranpose_render_common::{
     },
     text_fonts::DEFAULT_FONT_BYTES,
 };
-use cranpose_render_wgpu::{CapturedFrame, PresentOutcome, RenderStatsSnapshot, WgpuRenderer};
+use cranpose_render_wgpu::{
+    CancelReason, CapturedFrame, PresentOutcome, RenderStatsSnapshot, WgpuRenderer,
+};
 use cranpose_ui::{
     AppContext, Color, Modifier, Size, composable,
     widgets::{Box, BoxSpec},
@@ -206,9 +208,7 @@ impl LockedRenderer {
                 wgpu::TextureFormat::Bgra8UnormSrgb,
                 wgpu::TextureUsages::RENDER_ATTACHMENT,
             );
-            self.renderer
-                .render(&texture, &view, width, height)
-                .map_err(|err| format!("{err:?}"))?;
+            render_drawn(&mut self.renderer, &texture, &view)?;
             self.renderer
                 .last_frame_stats()
                 .ok_or_else(|| "renderer did not publish frame stats".to_string())
@@ -221,7 +221,7 @@ impl LockedRenderer {
         &mut self,
         texture: &wgpu::Texture,
         view: &wgpu::TextureView,
-    ) -> Result<(), String> {
+    ) -> Result<PresentOutcome, String> {
         self.app_context.enter(|| {
             self.renderer
                 .render(texture, view, texture.width(), texture.height())
@@ -255,9 +255,7 @@ impl LockedRenderer {
         view: &wgpu::TextureView,
     ) -> Result<(RenderStatsSnapshot, Vec<u8>), String> {
         self.app_context.enter(|| {
-            self.renderer
-                .render(texture, view, texture.width(), texture.height())
-                .map_err(|err| format!("{err:?}"))?;
+            render_drawn(&mut self.renderer, texture, view)?;
             let stats = self
                 .renderer
                 .last_frame_stats()
@@ -625,6 +623,29 @@ pub(crate) fn draw_run_graph(size: u32, scope: DrawScopeDefault<'_>) -> LayerNod
             scope.into_primitives(),
         ))],
     )
+}
+
+// Draws the scene into `texture` as a caller of `WgpuRenderer::render` does:
+// a frame deferred while the GPU ran behind is drawn again once the GPU has
+// caught up, and any other frame that did not draw is an error.
+pub(crate) fn render_drawn(
+    renderer: &mut WgpuRenderer,
+    texture: &wgpu::Texture,
+    view: &wgpu::TextureView,
+) -> Result<(), String> {
+    loop {
+        match renderer
+            .render(texture, view, texture.width(), texture.height())
+            .map_err(|err| format!("{err:?}"))?
+        {
+            PresentOutcome::Presented => return Ok(()),
+            PresentOutcome::Cancelled(CancelReason::UploadsBehind) => {
+                let device = renderer.try_device().ok_or("no device")?;
+                drop(device.poll(wgpu::PollType::wait_indefinitely()));
+            }
+            other => return Err(format!("the frame ended {other:?}")),
+        }
+    }
 }
 
 pub(crate) fn read_texture(
