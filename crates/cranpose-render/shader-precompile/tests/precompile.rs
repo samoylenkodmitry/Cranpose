@@ -65,3 +65,60 @@ fn precompiles_shared_metallib_with_duplicate_helper_names() {
     assert!(generated.contains("cranpose_fs1"));
     drop(std::fs::remove_dir_all(&out));
 }
+
+#[test]
+fn missing_apple_toolchain_returns_error() {
+    let empty_path = temp_out_dir("empty_path");
+    let exe = std::env::current_exe().expect("current test executable");
+    let status = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "missing_apple_toolchain_subprocess",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("PATH", &empty_path)
+        .env("CARGO_CFG_TARGET_OS", "ios")
+        .env("CARGO_CFG_TARGET_ENV", "")
+        .env("CARGO_CFG_TARGET_ARCH", "aarch64")
+        .status()
+        .expect("spawn missing-toolchain subprocess");
+    drop(std::fs::remove_dir_all(&empty_path));
+    assert!(status.success(), "missing-toolchain subprocess failed");
+}
+
+#[test]
+#[ignore = "invoked with an empty PATH by missing_apple_toolchain_returns_error"]
+fn missing_apple_toolchain_subprocess() {
+    let out = temp_out_dir("missing_apple");
+    let (a, _) = sample_shaders();
+
+    let mut explicit =
+        RuntimeShaderBundle::new("explicit_mtl").with_target(PrecompileTarget::MacOsMetal);
+    explicit.add("first", a.clone());
+    let build_err = explicit
+        .build_into(&out.join("explicit_build"))
+        .expect_err("explicit Apple target must fail without Metal toolchain");
+    assert!(build_err.contains("Apple Metal toolchain"), "{build_err}");
+    let mem_err = explicit
+        .compile_in_memory_bundle(&out.join("explicit_mem"))
+        .expect_err("explicit in-memory Apple target must fail without Metal toolchain");
+    assert!(mem_err.contains("Apple Metal toolchain"), "{mem_err}");
+
+    let mut auto_ios = RuntimeShaderBundle::new("auto_ios");
+    auto_ios.add("first", a.clone());
+    let auto_err = auto_ios
+        .build_into(&out.join("auto_ios"))
+        .expect_err("auto iOS target must fail without Metal toolchain");
+    assert!(auto_err.contains("Apple Metal toolchain"), "{auto_err}");
+
+    let mut wgsl_only =
+        RuntimeShaderBundle::new("wgsl_only").with_target(PrecompileTarget::WgslOnly);
+    wgsl_only.add("first", a);
+    let report = wgsl_only
+        .build_into(&out.join("wgsl_only"))
+        .expect("explicit WgslOnly target succeeds without Metal toolchain");
+    assert_eq!(report.target, PrecompileTarget::WgslOnly);
+
+    drop(std::fs::remove_dir_all(&out));
+}

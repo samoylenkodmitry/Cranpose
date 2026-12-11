@@ -275,6 +275,7 @@ impl ShaderCode {
     }
 
     fn wgsl_module(&self, device: &wgpu::Device, label: &str) -> wgpu::ShaderModule {
+        crate::render::pipeline_builds::record_fixed_wgsl_module();
         device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(label),
             source: wgpu::ShaderSource::Wgsl((self.wgsl)()),

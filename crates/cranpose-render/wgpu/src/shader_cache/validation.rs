@@ -112,6 +112,7 @@ pub(super) fn create_runtime_shader_module(
     }
     #[cfg(target_arch = "wasm32")]
     if crate::effect_renderer::framework_shader_sources().any(|wgsl| wgsl == source) {
+        crate::render::pipeline_builds::record_runtime_module_fallback();
         return Some(RuntimeShaderModule {
             module: device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("RuntimeShader Effect"),
@@ -136,6 +137,7 @@ pub(super) fn create_runtime_shader_module(
         .then(|| (parsed.clone(), info));
     #[cfg(target_arch = "wasm32")]
     let _ = info;
+    crate::render::pipeline_builds::record_runtime_module_fallback();
     Some(RuntimeShaderModule {
         module: device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("RuntimeShader Effect"),

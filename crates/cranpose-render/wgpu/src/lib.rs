@@ -129,8 +129,9 @@ use present_handle::PresentHandle;
 use present_runtime::PresentRuntimeInit;
 use render::{FrameOutput, FrameSubmit, GpuRenderer};
 pub use render::{
-    after_first_present, frame_clear_color, frames_presented, pipelines_created,
-    pipelines_created_off_frame,
+    after_first_present, frame_clear_color, frames_presented,
+    pipeline_builds::{ShaderCoverageStats, shader_coverage_stats},
+    pipelines_created, pipelines_created_off_frame,
 };
 pub use scene::{HitRegion, Scene};
 pub use scene_pass::SCENE_DEPTH_FORMAT;

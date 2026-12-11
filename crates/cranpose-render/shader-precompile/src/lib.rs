@@ -245,36 +245,17 @@ impl RuntimeShaderBundle {
                 binary_archive_archs: Vec::new(),
             });
         }
-        match resolve_target(self.target, &analyzed) {
-            PrecompileTarget::IosMetal if metal::toolchain_available(AppleSdk::Ios) => {
-                compile_in_memory_apple(
-                    AppleSdk::Ios,
-                    &self.name,
-                    cache_dir,
-                    &analyzed,
-                    &self.apple_gpu_archs,
-                )
-            }
-            PrecompileTarget::IosSimulatorMetal
-                if metal::toolchain_available(AppleSdk::IosSimulator) =>
-            {
-                compile_in_memory_apple(
-                    AppleSdk::IosSimulator,
-                    &self.name,
-                    cache_dir,
-                    &analyzed,
-                    &[],
-                )
-            }
-            PrecompileTarget::MacOsMetal if metal::toolchain_available(AppleSdk::MacOs) => {
-                compile_in_memory_apple(
-                    AppleSdk::MacOs,
-                    &self.name,
-                    cache_dir,
-                    &analyzed,
-                    &self.apple_gpu_archs,
-                )
-            }
+        let resolved = resolve_target(self.target, &analyzed);
+        if let Some(sdk) = apple_sdk_for_target(resolved) {
+            ensure_apple_toolchain(sdk, resolved)?;
+            let archs = if sdk == AppleSdk::IosSimulator {
+                &[][..]
+            } else {
+                &self.apple_gpu_archs
+            };
+            return compile_in_memory_apple(sdk, &self.name, cache_dir, &analyzed, archs);
+        }
+        match resolved {
             PrecompileTarget::VulkanSpirV => {
                 let variants = compile_in_memory_spirv(&self.name, cache_dir, &analyzed)?;
                 Ok(compiled_bundle_from_variants(variants, None, Vec::new()))
@@ -381,30 +362,21 @@ impl RuntimeShaderBundle {
         analyzed: &[analyze::AnalyzedShader],
     ) -> Result<(PrecompileTarget, String, Option<BinaryArchiveOutput>), String> {
         match resolved {
-            PrecompileTarget::IosMetal => emit_apple(
-                AppleSdk::Ios,
-                PrecompileTarget::IosMetal,
-                &self.name,
-                out_dir,
-                analyzed,
-                &self.apple_gpu_archs,
-            ),
-            PrecompileTarget::IosSimulatorMetal => emit_apple(
-                AppleSdk::IosSimulator,
-                PrecompileTarget::IosSimulatorMetal,
-                &self.name,
-                out_dir,
-                analyzed,
-                &[],
-            ),
-            PrecompileTarget::MacOsMetal => emit_apple(
-                AppleSdk::MacOs,
-                PrecompileTarget::MacOsMetal,
-                &self.name,
-                out_dir,
-                analyzed,
-                &self.apple_gpu_archs,
-            ),
+            PrecompileTarget::IosMetal
+            | PrecompileTarget::IosSimulatorMetal
+            | PrecompileTarget::MacOsMetal => {
+                let sdk = match resolved {
+                    PrecompileTarget::IosMetal => AppleSdk::Ios,
+                    PrecompileTarget::IosSimulatorMetal => AppleSdk::IosSimulator,
+                    _ => AppleSdk::MacOs,
+                };
+                let archs = if sdk == AppleSdk::IosSimulator {
+                    &[][..]
+                } else {
+                    &self.apple_gpu_archs
+                };
+                emit_apple(sdk, resolved, &self.name, out_dir, analyzed, archs)
+            }
             PrecompileTarget::VulkanSpirV => {
                 let entries = spirv::compile_spirv_bundle(&self.name, out_dir, analyzed)?;
                 Ok((
@@ -667,6 +639,25 @@ fn resolve_target(
     }
 }
 
+fn apple_sdk_for_target(target: PrecompileTarget) -> Option<AppleSdk> {
+    match target {
+        PrecompileTarget::IosMetal => Some(AppleSdk::Ios),
+        PrecompileTarget::IosSimulatorMetal => Some(AppleSdk::IosSimulator),
+        PrecompileTarget::MacOsMetal => Some(AppleSdk::MacOs),
+        _ => None,
+    }
+}
+
+fn ensure_apple_toolchain(sdk: AppleSdk, target: PrecompileTarget) -> Result<(), String> {
+    if metal::toolchain_available(sdk) {
+        return Ok(());
+    }
+    Err(format!(
+        "Apple Metal toolchain (`xcrun -sdk {} --find metal` / `metallib`) is unavailable for `{target:?}`; build on macOS with Xcode or select `PrecompileTarget::WgslOnly`",
+        sdk.sdk_name()
+    ))
+}
+
 fn emit_apple(
     sdk: AppleSdk,
     target: PrecompileTarget,
@@ -675,13 +666,7 @@ fn emit_apple(
     analyzed: &[analyze::AnalyzedShader],
     apple_gpu_archs: &[String],
 ) -> Result<(PrecompileTarget, String, Option<BinaryArchiveOutput>), String> {
-    if !metal::toolchain_available(sdk) {
-        return Ok((
-            PrecompileTarget::WgslOnly,
-            emit_wgsl_only_rs(analyzed),
-            None,
-        ));
-    }
+    ensure_apple_toolchain(sdk, target)?;
     let lib = metal::compile_metallib(sdk, bundle_name, out_dir, analyzed)?;
     let archive =
         metal_archive::compile_binary_archive(sdk, bundle_name, out_dir, &lib, apple_gpu_archs)?;
