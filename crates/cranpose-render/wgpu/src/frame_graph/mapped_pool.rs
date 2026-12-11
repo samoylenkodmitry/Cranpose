@@ -236,10 +236,17 @@ pub(crate) fn take_largest_fitting<T>(
     Some(free.swap_remove(largest))
 }
 
+// Whether a buffer of `capacity` serves frames that stage `staged` bytes:
+// it holds at most the shrink factor times them, counted in the steps of
+// `MIN_UPLOAD_BUFFER_BYTES` a ring makes its buffers in, so a ring keeps the
+// buffer it makes for such a frame's need.
 pub(crate) fn ring_outlives_frame(capacity: u64, staged: u64, mode: super::UploadMode) -> bool {
     staged == 0
-        || capacity <= super::MIN_UPLOAD_BUFFER_BYTES
-        || staged.saturating_mul(mode.shrink_factor()) >= capacity
+        || capacity
+            <= super::align_u64_to(
+                staged.saturating_mul(mode.shrink_factor()),
+                super::MIN_UPLOAD_BUFFER_BYTES,
+            )
 }
 
 pub(crate) fn mapped_open_capacity(
