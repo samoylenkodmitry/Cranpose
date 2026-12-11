@@ -209,7 +209,11 @@ impl Net {
     /// A triangle; one that crosses the texture's seam takes the copies of
     /// its corners on the far side of the seam.
     fn triangle(&mut self, corners: [u32; 3]) {
-        let us = corners.map(|corner| self.uvs[corner as usize][0]);
+        let us = [
+            self.uvs[corners[0] as usize][0],
+            self.uvs[corners[1] as usize][0],
+            self.uvs[corners[2] as usize][0],
+        ];
         let crosses = us.iter().copied().fold(f32::NEG_INFINITY, f32::max)
             - us.iter().copied().fold(f32::INFINITY, f32::min)
             > 0.5;

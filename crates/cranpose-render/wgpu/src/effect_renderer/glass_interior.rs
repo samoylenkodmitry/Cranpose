@@ -53,6 +53,47 @@ const REQUIRED_INACTIVE_FLAGS: &[&str] = &[
     "GLASS_TINT_TRANSMISSION_OFF",
 ];
 
+const fn flag_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const REQUIRED_INACTIVE_MASK: u64 = {
+    assert!(
+        LIQUID_GLASS_SPECIALIZATIONS.len() <= 64,
+        "liquid glass specializations fit in a u64 bitmask"
+    );
+    let mut mask = 0u64;
+    let mut i = 0;
+    while i < LIQUID_GLASS_SPECIALIZATIONS.len() {
+        let flag = LIQUID_GLASS_SPECIALIZATIONS[i].flag;
+        let mut j = 0;
+        while j < REQUIRED_INACTIVE_FLAGS.len() {
+            if flag_eq(flag, REQUIRED_INACTIVE_FLAGS[j]) {
+                mask |= 1u64 << i;
+                break;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    assert!(
+        mask.count_ones() as usize == REQUIRED_INACTIVE_FLAGS.len(),
+        "every required flat-interior flag matches a specialization"
+    );
+    mask
+};
+
 pub(super) struct GlassInteriorPipeline {
     shader: SharedShader,
     pipeline: FixedPipeline,
@@ -238,8 +279,8 @@ fn supports_flat_interior(shader: &RuntimeShader, u: &[f32; RuntimeShader::MAX_U
         && (mode > 0.5 || u[96] <= 0.0)
         && LIQUID_GLASS_SPECIALIZATIONS
             .iter()
-            .filter(|spec| REQUIRED_INACTIVE_FLAGS.contains(&spec.flag))
-            .all(|spec| (spec.inactive)(u))
+            .enumerate()
+            .all(|(i, spec)| REQUIRED_INACTIVE_MASK & (1u64 << i) == 0 || (spec.inactive)(u))
 }
 
 fn apply_rounded_mask(

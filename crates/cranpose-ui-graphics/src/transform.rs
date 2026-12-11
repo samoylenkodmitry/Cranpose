@@ -183,9 +183,13 @@ impl ProjectiveTransform {
         if solved.w_at(rect.x + rect.width * 0.5, rect.y + rect.height * 0.5) >= 0.0 {
             return solved;
         }
-        Self {
-            matrix: solved.matrix.map(|row| row.map(|value| -value)),
+        let mut matrix = solved.matrix;
+        for row in &mut matrix {
+            for value in row {
+                *value = -*value;
+            }
         }
+        Self { matrix }
     }
 
     /// The transform of a row-major homogeneous matrix, kept as it is: its
@@ -204,9 +208,13 @@ impl ProjectiveTransform {
         if w == 1.0 || w <= f32::EPSILON {
             return Self { matrix };
         }
-        Self {
-            matrix: matrix.map(|row| row.map(|value| value / w)),
+        let mut matrix = matrix;
+        for row in &mut matrix {
+            for value in row {
+                *value /= w;
+            }
         }
+        Self { matrix }
     }
 
     /// Returns the composed transform that applies `self` first and `next` second.

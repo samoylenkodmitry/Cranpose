@@ -220,10 +220,9 @@ impl<'a> TextCanvas<'a> {
             CanvasPixels::Window(_) => return None,
             CanvasPixels::Blended(canvas) => {
                 let mut pixels = Vec::with_capacity(canvas.len() * 4);
-                for pixel in canvas {
-                    pixels.extend(
-                        pixel.map(|channel| whole::round(channel.clamp(0.0, 1.0) * 255.0) as u8),
-                    );
+                let byte = |channel: f32| whole::round(channel.clamp(0.0, 1.0) * 255.0) as u8;
+                for [r, g, b, a] in canvas {
+                    pixels.extend([byte(r), byte(g), byte(b), byte(a)]);
                 }
                 pixels
             }

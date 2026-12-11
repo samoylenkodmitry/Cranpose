@@ -1997,10 +1997,10 @@ pub(crate) fn scissor_rect_for_rect(
     }
     target_rect_between(
         [
-            (left - viewport.offset[0]).floor(),
-            (top - viewport.offset[1]).floor(),
-            (right - viewport.offset[0]).ceil(),
-            (bottom - viewport.offset[1]).ceil(),
+            cranpose_ui_graphics::whole::floor(left - viewport.offset[0]),
+            cranpose_ui_graphics::whole::floor(top - viewport.offset[1]),
+            cranpose_ui_graphics::whole::ceil(right - viewport.offset[0]),
+            cranpose_ui_graphics::whole::ceil(bottom - viewport.offset[1]),
         ],
         (viewport.width, viewport.height),
     )

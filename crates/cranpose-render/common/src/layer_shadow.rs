@@ -155,7 +155,12 @@ impl ShadowRRect {
                 width: self.bounds.width * scale,
                 height: self.bounds.height * scale,
             },
-            radii: self.radii.map(|radius| radius * scale),
+            radii: [
+                self.radii[0] * scale,
+                self.radii[1] * scale,
+                self.radii[2] * scale,
+                self.radii[3] * scale,
+            ],
             umbra_inset: self.umbra_inset * scale,
             distance_correction: self.distance_correction,
             hole: self.hole.map(|hole| ShadowHole {
@@ -489,8 +494,18 @@ pub fn layer_shadow_geometry(
     .and_then(|color| {
         let blur = reach * (1.0 + height * pixels_per_unit / 128.0);
         let inset = if occludes { reach } else { ambient_outer.width };
-        ShadowRRect::new(ambient_outer, radii.map(|r| r + reach), blur, inset)
-            .map(|shadow| (shadow, color))
+        ShadowRRect::new(
+            ambient_outer,
+            [
+                radii[0] + reach,
+                radii[1] + reach,
+                radii[2] + reach,
+                radii[3] + reach,
+            ],
+            blur,
+            inset,
+        )
+        .map(|shadow| (shadow, color))
     });
 
     // The spot shadow is the caster projected from the light onto the
@@ -526,7 +541,12 @@ pub fn layer_shadow_geometry(
                 };
             ShadowRRect::new(
                 outset(projected, spot_blur),
-                radii.map(|r| r * spot_scale + spot_blur),
+                [
+                    radii[0] * spot_scale + spot_blur,
+                    radii[1] * spot_scale + spot_blur,
+                    radii[2] * spot_scale + spot_blur,
+                    radii[3] * spot_scale + spot_blur,
+                ],
                 2.0 * spot_blur,
                 inset,
             )

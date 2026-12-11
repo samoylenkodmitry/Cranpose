@@ -61,6 +61,16 @@ impl PackedGlyph {
         GlyphId(u32::from(self.id))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn advance_units(self) -> i32 {
+        i32::from(self.advance >> 1)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn cluster(self) -> u32 {
+        self.cluster
+    }
+
     fn text_offset(self) -> usize {
         usize::try_from(self.cluster).unwrap_or(usize::MAX)
     }

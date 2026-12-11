@@ -214,7 +214,9 @@ fn apply_rotation_and_perspective(
     }
     let (x, y) = (point[0] - pivot.0, point[1] - pivot.1);
     let [x_axis, y_axis] = rotation_axes(layer);
-    let [turned_x, turned_y, turned_z] = [0, 1, 2].map(|axis| x * x_axis[axis] + y * y_axis[axis]);
+    let turned_x = x * x_axis[0] + y * y_axis[0];
+    let turned_y = x * x_axis[1] + y * y_axis[1];
+    let turned_z = x * x_axis[2] + y * y_axis[2];
     let camera_distance = camera_distance(layer);
     let perspective = camera_distance / (camera_distance - turned_z).max(1.0);
     [

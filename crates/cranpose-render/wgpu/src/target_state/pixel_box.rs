@@ -2,10 +2,10 @@
 // record areas to whole target pixels.
 
 use cranpose_render_common::scene_store::BLUR_PIXEL_SLACK;
-use cranpose_ui_graphics::Rect;
+use cranpose_ui_graphics::{Rect, whole};
 
 use super::TargetSetting;
-use crate::frame::DeviceRect;
+use crate::frame::{DamageRects, DeviceRect, MAX_DAMAGE_RECTS};
 
 // The pixels a record's area takes in a target, whole pixels from the
 // first to past the last.
@@ -45,6 +45,13 @@ impl PixelGrid {
 }
 
 impl PixelBox {
+    pub(super) const EMPTY: Self = Self {
+        x0: u16::MAX,
+        y0: u16::MAX,
+        x1: 0,
+        y1: 0,
+    };
+
     // The pixels of `grid` that `rect`, in logical units, may touch; `None`
     // when it touches none.
     pub(super) fn of(rect: Rect, grid: PixelGrid) -> Option<Self> {
@@ -54,11 +61,48 @@ impl PixelBox {
             width,
             height,
         } = grid;
-        let x0 = pixel((rect.x * scale - margin).floor(), width);
-        let y0 = pixel((rect.y * scale - margin).floor(), height);
-        let x1 = pixel(((rect.x + rect.width) * scale + margin).ceil(), width);
-        let y1 = pixel(((rect.y + rect.height) * scale + margin).ceil(), height);
+        let x0 = pixel(whole::floor(rect.x * scale - margin), width);
+        let y0 = pixel(whole::floor(rect.y * scale - margin), height);
+        let x1 = pixel(whole::ceil((rect.x + rect.width) * scale + margin), width);
+        let y1 = pixel(whole::ceil((rect.y + rect.height) * scale + margin), height);
         (x0 < x1 && y0 < y1).then_some(Self { x0, y0, x1, y1 })
+    }
+
+    // Whole pixel range covering `rect` so integer overlap matches
+    // `rect.intersect(box.rect()).is_some()` for every valid `PixelBox`.
+    pub(super) fn covering_device(rect: DeviceRect) -> Option<Self> {
+        if !(rect.width > 0.0 && rect.height > 0.0) {
+            return None;
+        }
+        Self::of(
+            Rect {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+            },
+            PixelGrid {
+                scale: 1.0,
+                margin: 0.0,
+                width: f32::from(u16::MAX),
+                height: f32::from(u16::MAX),
+            },
+        )
+    }
+
+    #[inline]
+    pub(super) fn overlaps(self, other: Self) -> bool {
+        self.x0 < other.x1 && self.x1 > other.x0 && self.y0 < other.y1 && self.y1 > other.y0
+    }
+
+    #[inline]
+    pub(super) fn union(self, other: Self) -> Self {
+        Self {
+            x0: self.x0.min(other.x0),
+            y0: self.y0.min(other.y0),
+            x1: self.x1.max(other.x1),
+            y1: self.y1.max(other.y1),
+        }
     }
 
     pub(super) fn intersect(self, other: Self) -> Option<Self> {
@@ -76,6 +120,41 @@ impl PixelBox {
             width: f32::from(self.x1 - self.x0),
             height: f32::from(self.y1 - self.y0),
         }
+    }
+}
+
+// A damage region snapped to whole pixels for `Cull::visit`.
+pub(super) struct PixelRegion {
+    boxes: [PixelBox; MAX_DAMAGE_RECTS],
+    len: usize,
+    union: PixelBox,
+}
+
+impl PixelRegion {
+    pub(super) fn from_damage(region: &DamageRects) -> Self {
+        let mut boxes = [PixelBox::EMPTY; MAX_DAMAGE_RECTS];
+        let mut len = 0;
+        let mut union = PixelBox::EMPTY;
+        for &part in region.as_slice() {
+            if let Some(area) = PixelBox::covering_device(part)
+                && let Some(slot) = boxes.get_mut(len)
+            {
+                *slot = area;
+                len += 1;
+                union = union.union(area);
+            }
+        }
+        Self { boxes, len, union }
+    }
+
+    #[inline]
+    pub(super) fn meets(&self, pixels: PixelBox) -> bool {
+        self.union.overlaps(pixels)
+            && self
+                .boxes
+                .iter()
+                .take(self.len)
+                .any(|part| part.overlaps(pixels))
     }
 }
 

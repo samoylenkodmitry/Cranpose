@@ -5,13 +5,46 @@ use cranpose_ui_graphics::Rect;
 use super::{PassSegment, PassTarget, op_draw_bounds, segment_viewport_rect};
 use crate::{scene::DrawOp, scissor::intersect_scissors};
 
+#[cfg(not(target_arch = "wasm32"))]
+const CHUNK_OPS: usize = 32;
+#[cfg(not(target_arch = "wasm32"))]
+const EMPTY_BOX: [f32; 4] = [
+    f32::INFINITY,
+    f32::INFINITY,
+    f32::NEG_INFINITY,
+    f32::NEG_INFINITY,
+];
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+fn rect_box(rect: Rect) -> [f32; 4] {
+    let x1 = rect.x + rect.width;
+    let y1 = rect.y + rect.height;
+    if x1 > rect.x && y1 > rect.y {
+        [rect.x, rect.y, x1, y1]
+    } else {
+        EMPTY_BOX
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+fn boxes_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]
+}
+
 // The segments of a pass into a page drawn in several parts: each segment
 // cut to each part, with the ops that reach into that part. A pass works
-// out each op's bounds once and tests them against each part, so a part
-// walks only its own ops. The lists live across frames.
+// out each op's bounds once and groups them into chunk bounds so a part
+// skips untouched spans. The lists live across frames.
 #[derive(Default)]
 pub(crate) struct WindowCut {
     ops: Vec<DrawOp>,
+    #[cfg(not(target_arch = "wasm32"))]
+    bounds: Vec<[f32; 4]>,
+    #[cfg(not(target_arch = "wasm32"))]
+    chunks: Vec<[f32; 4]>,
+    #[cfg(target_arch = "wasm32")]
     bounds: Vec<Option<Rect>>,
     cuts: Vec<Cut>,
 }
@@ -27,6 +60,77 @@ struct Cut {
 }
 
 impl WindowCut {
+    #[cfg_attr(target_arch = "wasm32", inline(always))]
+    fn fill_segment_bounds(&mut self, segment: &PassSegment<'_>) {
+        self.bounds.clear();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.chunks.clear();
+            self.bounds.reserve(segment.ops.len());
+            self.chunks.reserve(segment.ops.len().div_ceil(CHUNK_OPS));
+            for chunk in segment.ops.chunks(CHUNK_OPS) {
+                let mut union = EMPTY_BOX;
+                for op in chunk {
+                    let item = op_draw_bounds(segment.scene, op, segment.scale)
+                        .map_or(EMPTY_BOX, rect_box);
+                    union = [
+                        union[0].min(item[0]),
+                        union[1].min(item[1]),
+                        union[2].max(item[2]),
+                        union[3].max(item[3]),
+                    ];
+                    self.bounds.push(item);
+                }
+                self.chunks.push(union);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.bounds.extend(
+            segment
+                .ops
+                .iter()
+                .map(|op| op_draw_bounds(segment.scene, op, segment.scale)),
+        );
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(always))]
+    fn append_part_ops(&mut self, segment: &PassSegment<'_>, rect: Rect) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rect = rect_box(rect);
+            for ((&union, ops_chunk), bounds_chunk) in self
+                .chunks
+                .iter()
+                .zip(segment.ops.chunks(CHUNK_OPS))
+                .zip(self.bounds.chunks(CHUNK_OPS))
+            {
+                if !boxes_overlap(union, rect) {
+                    continue;
+                }
+                for (&op, &item) in ops_chunk.iter().zip(bounds_chunk) {
+                    if boxes_overlap(item, rect) {
+                        self.ops.push(op);
+                    }
+                }
+            }
+            self.bounds
+                .first()
+                .is_some_and(|&item| boxes_overlap(item, rect))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let meets = |bounds: &Option<Rect>| {
+                bounds.is_some_and(|bounds| bounds.intersect(rect).is_some())
+            };
+            for (op, bounds) in segment.ops.iter().zip(&self.bounds) {
+                if meets(bounds) {
+                    self.ops.push(*op);
+                }
+            }
+            self.bounds.first().is_some_and(meets)
+        }
+    }
+
     // Cuts `segments` to each of `parts` in turn, in their order: each
     // segment's part in the first, then in the next. The parts share no
     // pixel, so no pixel draws twice. A single part only narrows each
@@ -52,13 +156,7 @@ impl WindowCut {
         self.ops.clear();
         self.cuts.clear();
         for (source, segment) in segments.iter().enumerate() {
-            self.bounds.clear();
-            self.bounds.extend(
-                segment
-                    .ops
-                    .iter()
-                    .map(|op| op_draw_bounds(segment.scene, op, segment.scale)),
-            );
+            self.fill_segment_bounds(segment);
             for &part in parts {
                 let Some(Some(scissor)) = intersect_scissors(segment.scissor, Some(part)) else {
                     continue;
@@ -67,21 +165,13 @@ impl WindowCut {
                     scissor: Some(scissor),
                     ..segment.clone()
                 };
-                let rect = segment_viewport_rect(target, &cut);
-                let meets = |bounds: &Option<Rect>| {
-                    bounds.is_some_and(|bounds| bounds.intersect(rect).is_some())
-                };
                 let start = self.ops.len();
-                for (op, bounds) in segment.ops.iter().zip(&self.bounds) {
-                    if meets(bounds) {
-                        self.ops.push(*op);
-                    }
-                }
+                let first = self.append_part_ops(segment, segment_viewport_rect(target, &cut));
                 self.cuts.push(Cut {
                     source,
                     scissor,
                     ops: start..self.ops.len(),
-                    first: self.bounds.first().is_some_and(meets),
+                    first,
                 });
             }
         }

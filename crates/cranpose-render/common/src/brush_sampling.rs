@@ -140,7 +140,12 @@ impl DitheredLine {
             return Self { by_cell: [rgba; 4] };
         }
         Self {
-            by_cell: [0, 1, 2, 3].map(|cell| dither_by(rgba, offset(cell))),
+            by_cell: [
+                dither_by(rgba, offset(0)),
+                dither_by(rgba, offset(1)),
+                dither_by(rgba, offset(2)),
+                dither_by(rgba, offset(3)),
+            ],
         }
     }
 

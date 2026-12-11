@@ -261,7 +261,17 @@ pub(super) fn same_pair(a: [f32; 2], b: [f32; 2]) -> bool {
 pub(super) fn same_bits(a: ProjectiveTransform, b: ProjectiveTransform) -> bool {
     let bits = |transform: ProjectiveTransform| {
         let [[a, b, c], [d, e, f], [g, h, i]] = transform.matrix();
-        [a, b, c, d, e, f, g, h, i].map(f32::to_bits)
+        [
+            a.to_bits(),
+            b.to_bits(),
+            c.to_bits(),
+            d.to_bits(),
+            e.to_bits(),
+            f.to_bits(),
+            g.to_bits(),
+            h.to_bits(),
+            i.to_bits(),
+        ]
     };
     bits(a) == bits(b)
 }

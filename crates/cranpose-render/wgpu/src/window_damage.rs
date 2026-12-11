@@ -160,9 +160,9 @@ impl Damage {
             Self::Full => FrameDamage::Full,
             Self::Part(rects) => {
                 let mut window = WindowRects::default();
+                let px = |value: f32| value as u32;
                 for rect in rects.as_slice() {
-                    window
-                        .push([rect.x, rect.y, rect.width, rect.height].map(|value| value as u32));
+                    window.push([px(rect.x), px(rect.y), px(rect.width), px(rect.height)]);
                 }
                 FrameDamage::Part(window)
             }

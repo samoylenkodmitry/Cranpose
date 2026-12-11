@@ -576,7 +576,7 @@ impl InstantTriangles {
     fn quad(&mut self, corners: [Vertex; 4]) {
         let first = index(self.vertices.len());
         self.indices
-            .extend([0, 1, 2, 2, 1, 3].map(|corner| first + corner));
+            .extend([first, first + 1, first + 2, first + 2, first + 1, first + 3]);
         self.vertices.extend(corners);
     }
 

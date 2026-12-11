@@ -805,7 +805,8 @@ pub(crate) fn create_shape_pipeline(
         constants,
     } = key.program(mode);
     let blend = (depth != ShapeDepth::Interior).then(|| blend_state_for_mode(blend_mode));
-    let instance_layout = record_vertex_layouts().map(Some);
+    let [body_layout, curve_layout] = record_vertex_layouts();
+    let instance_layout = [Some(body_layout), Some(curve_layout)];
     let stages = shader.stages((vertex_entry, fragment_entry), &constants);
     let vertex_constants = stage_constants(vertex_entry, stages.constants);
     let fragment_constants = stage_constants(fragment_entry, stages.constants);

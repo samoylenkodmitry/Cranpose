@@ -227,6 +227,15 @@ impl SpanPaints {
         (range, paint)
     }
 
+    // The sole span's paint when the whole text shares one style.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn single(&self) -> Option<&SpanPaint> {
+        match self.paints.as_slice() {
+            [(_, paint)] => Some(paint),
+            _ => None,
+        }
+    }
+
     // Whether every span paints with `test` true.
     pub(crate) fn all(&self, test: impl Fn(&SpanPaint) -> bool) -> bool {
         self.paints.iter().all(|(_, paint)| test(paint))
@@ -248,6 +257,25 @@ pub(crate) struct PlacedGlyph<'a> {
     pub(crate) paint: &'a SpanPaint,
 }
 
+#[inline]
+fn resolve_span<'a>(
+    paints: &'a SpanPaints,
+    span: &mut Option<(&'a Range<usize>, &'a SpanPaint, GlyphRaster)>,
+    typeface: &Typeface,
+    (size, scale): (f32, f32),
+    offset: usize,
+) -> (&'a SpanPaint, GlyphRaster) {
+    match *span {
+        Some((range, paint, raster)) if range.contains(&offset) => (paint, raster),
+        _ => {
+            let (range, paint) = paints.span_at(offset);
+            let raster = paint.raster(typeface, size, scale);
+            *span = Some((range, paint, raster));
+            (paint, raster)
+        }
+    }
+}
+
 // Calls `visit` with each glyph `layout` draws, placed in whole device pixels
 // from the text's top left corner at `scale` device pixels a layout pixel, in
 // the paint `paints` give it.
@@ -257,29 +285,56 @@ pub(crate) fn visit_placed_glyphs<'a>(
     scale: f32,
     mut visit: impl FnMut(PlacedGlyph<'a>),
 ) {
+    #[cfg(not(target_arch = "wasm32"))]
+    let single_paint = paints.single();
     for line in 0..layout.line_count() {
         for run in layout.glyph_runs(line) {
             let size = run.size * scale;
-            // The span of the glyph before, its paint and its raster: a run's
-            // glyphs mostly share them.
-            let mut span: Option<(&Range<usize>, &SpanPaint, GlyphRaster)> = None;
-            for glyph in run.positions() {
-                let (_, paint, raster) = match span {
-                    Some(found) if found.0.contains(&glyph.offset) => found,
-                    _ => {
-                        let (range, paint) = paints.span_at(glyph.offset);
-                        *span.insert((range, paint, paint.raster(run.typeface, size, scale)))
-                    }
-                };
-                visit(PlacedGlyph {
-                    typeface: run.typeface,
-                    glyph: glyph.id,
-                    size,
-                    raster,
-                    x: whole::to_i32(whole::round(glyph.x * scale)),
-                    y: whole::to_i32(whole::round(glyph.y * scale)),
-                    paint,
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let fixed_y = (!run.has_offsets())
+                    .then(|| whole::to_i32(whole::round(run.baseline() * scale)));
+                let fixed_raster =
+                    single_paint.map(|paint| paint.raster(run.typeface, size, scale));
+                let mut span: Option<(&Range<usize>, &SpanPaint, GlyphRaster)> = None;
+                run.for_each_position(|glyph| {
+                    let (paint, raster) = match (single_paint, fixed_raster) {
+                        (Some(paint), Some(raster)) => (paint, raster),
+                        _ => resolve_span(
+                            paints,
+                            &mut span,
+                            run.typeface,
+                            (size, scale),
+                            glyph.offset,
+                        ),
+                    };
+                    visit(PlacedGlyph {
+                        typeface: run.typeface,
+                        glyph: glyph.id,
+                        size,
+                        raster,
+                        x: whole::to_i32(whole::round(glyph.x * scale)),
+                        y: fixed_y.unwrap_or_else(|| whole::to_i32(whole::round(glyph.y * scale))),
+                        paint,
+                    });
                 });
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let mut span: Option<(&Range<usize>, &SpanPaint, GlyphRaster)> = None;
+                for glyph in run.positions() {
+                    let (paint, raster) =
+                        resolve_span(paints, &mut span, run.typeface, (size, scale), glyph.offset);
+                    visit(PlacedGlyph {
+                        typeface: run.typeface,
+                        glyph: glyph.id,
+                        size,
+                        raster,
+                        x: whole::to_i32(whole::round(glyph.x * scale)),
+                        y: whole::to_i32(whole::round(glyph.y * scale)),
+                        paint,
+                    });
+                }
             }
         }
     }
