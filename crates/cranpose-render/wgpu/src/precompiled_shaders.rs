@@ -234,12 +234,16 @@ pub fn clear_prebuilt_metal_archives() {
     wgpu::hal::metal::clear_prebuilt_binary_archives();
 }
 
-/// Returns `(hits, misses)` for passthrough pipelines against prebuilt Metal
-/// binary archives.
-#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
-pub fn prebuilt_metal_archive_stats() -> (u64, u64) {
+pub(crate) fn metal_archive_stats() -> (u64, u64) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     return wgpu::hal::metal::prebuilt_binary_archive_stats();
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     (0, 0)
+}
+
+/// Returns `(hits, misses)` for passthrough pipelines against prebuilt Metal
+/// binary archives.
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+pub fn prebuilt_metal_archive_stats() -> (u64, u64) {
+    metal_archive_stats()
 }

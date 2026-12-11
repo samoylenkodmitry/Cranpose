@@ -2065,7 +2065,7 @@ fn window_draws(draws: &mut Vec<RunDrawCall>, start: usize, window: &std::ops::R
 
 pub(crate) mod clip_scissor;
 mod glyph_draws;
-mod pipeline_builds;
+pub(crate) mod pipeline_builds;
 mod stage_telemetry;
 pub(crate) use glyph_draws::{
     GlyphDrawCmd, GlyphDrawStep, GlyphDraws, GlyphInstance, GlyphInstances, GlyphKind, GlyphQuads,

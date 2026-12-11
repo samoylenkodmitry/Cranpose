@@ -44,6 +44,49 @@ pub(crate) fn build_pipeline_logged<T>(tag: &str, build: impl FnOnce() -> T) -> 
 static PIPELINES_CREATED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static PIPELINES_CREATED_OFF_FRAME: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
+static RUNTIME_MODULE_FALLBACKS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static FIXED_WGSL_MODULES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Separate process-wide shader precompilation coverage counters.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ShaderCoverageStats {
+    /// `RuntimeShader` modules compiled from WGSL source instead of a precompiled bundle or WebGL template.
+    pub runtime_module_fallbacks: u64,
+    /// Built-in fixed shader modules built from raw WGSL source instead of precompiled output.
+    pub fixed_wgsl_modules: u64,
+    /// Passthrough pipelines matched in a prebuilt Metal binary archive.
+    pub binary_archive_hits: u64,
+    /// Passthrough pipelines that missed registered prebuilt Metal binary archives.
+    pub binary_archive_misses: u64,
+    /// Driver pipelines built synchronously on a frame thread.
+    pub driver_pipelines_on_frame: u64,
+    /// Driver pipelines built asynchronously off the frame thread.
+    pub driver_pipelines_off_frame: u64,
+}
+
+pub(crate) fn record_runtime_module_fallback() {
+    RUNTIME_MODULE_FALLBACKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn record_fixed_wgsl_module() {
+    FIXED_WGSL_MODULES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Returns split runtime shader-fallback, prebuilt-archive, and driver pipeline creation counts.
+pub fn shader_coverage_stats() -> ShaderCoverageStats {
+    let (binary_archive_hits, binary_archive_misses) =
+        crate::precompiled_shaders::metal_archive_stats();
+    ShaderCoverageStats {
+        runtime_module_fallbacks: RUNTIME_MODULE_FALLBACKS
+            .load(std::sync::atomic::Ordering::Relaxed),
+        fixed_wgsl_modules: FIXED_WGSL_MODULES.load(std::sync::atomic::Ordering::Relaxed),
+        binary_archive_hits,
+        binary_archive_misses,
+        driver_pipelines_on_frame: pipelines_created(),
+        driver_pipelines_off_frame: pipelines_created_off_frame(),
+    }
+}
 
 /// Declares that pipelines built on this thread are built away from any
 /// frame. The compiler thread says so once, when it starts.
