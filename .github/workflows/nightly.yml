@@ -97,7 +97,7 @@ jobs:
             {
               echo "CRANPOSE_HOST_MAX_TEMP_C=97"
               echo "CRANPOSE_HOST_RESUME_TEMP_C=93"
-              echo "SCCACHE_DIR=/home/s/ci-cache/cranpose/sccache"
+              echo "SCCACHE_DIR=/media/data/ci-cache/cranpose/sccache"
               # Monado for the XR launch checks, as scripts/dev/build_monado.sh installs it.
               echo "XR_MONADO_PREFIX=/home/s/opt/monado-nocv"
             } >> "$GITHUB_ENV"

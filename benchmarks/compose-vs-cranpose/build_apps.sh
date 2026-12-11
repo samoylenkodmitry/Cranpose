@@ -31,7 +31,11 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-cache=${PERF_BUILD_CACHE:-$HOME/ci-cache/gauntlet}
+default_cache=$HOME/ci-cache/gauntlet
+if [ -d /media/data/ci-cache/gauntlet ]; then
+    default_cache=/media/data/ci-cache/gauntlet
+fi
+cache=${PERF_BUILD_CACHE:-$default_cache}
 mode=${1:?usage: build_apps.sh desktop | android DIR | release TAG | browser DIR | linux}
 mkdir -p "$cache"
 
