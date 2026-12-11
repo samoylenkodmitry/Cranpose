@@ -550,13 +550,28 @@ pub(crate) fn hash_capture_composites<'a, H: Hasher>(
         {
             continue;
         }
-        let SourceContent::Retained(content) = composite.content else {
-            return false;
-        };
-        content.hash(state);
-        hash_device_tuple(composite.dest, window, state);
-        hash_optional_tuple(window.clipped_device(composite.scissor), window, state);
-        hash_composite_kind(&composite.kind, window, state);
+        match composite.content {
+            SourceContent::Transient => return false,
+            SourceContent::Retained(content) => {
+                1u8.hash(state);
+                content.hash(state);
+                hash_device_tuple(composite.dest, window, state);
+                hash_optional_tuple(window.clipped_device(composite.scissor), window, state);
+                hash_composite_kind(&composite.kind, window, state);
+            }
+            SourceContent::BakedBackdrop {
+                hash,
+                origin,
+                alpha,
+            } => {
+                2u8.hash(state);
+                hash.hash(state);
+                hash_f32_for_cache(f32::from_bits(origin[0]) - window.x, state);
+                hash_f32_for_cache(f32::from_bits(origin[1]) - window.y, state);
+                hash_optional_tuple(window.clipped_device(composite.scissor), window, state);
+                alpha.hash(state);
+            }
+        }
     }
     true
 }

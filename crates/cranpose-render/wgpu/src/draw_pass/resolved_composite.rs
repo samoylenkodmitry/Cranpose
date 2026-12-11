@@ -7,6 +7,10 @@ use crate::{
     offscreen::OffscreenTarget,
 };
 
+fn canonical_f32_bits(value: f32) -> u32 {
+    if value == 0.0 { 0 } else { value.to_bits() }
+}
+
 /// What a composite's texture holds beyond this frame: a retained texture
 /// keeps the pixels its cache key names for as long as it lives, so the key's
 /// hash identifies them; a transient one is drawn anew every frame and
@@ -14,20 +18,40 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SourceContent {
     Retained(u64),
+    // Output identity of a cached position-independent backdrop shader, shared
+    // between its raw blurred shader replay and its baked blit atlas slot so
+    // baking does not invalidate overlapping downstream backdrop cache keys.
+    BakedBackdrop {
+        hash: u64,
+        origin: [u32; 2],
+        alpha: u32,
+    },
     Transient,
+}
+
+fn hash_key(key: &impl std::hash::Hash) -> u64 {
+    let mut hasher = cranpose_ui_graphics::FxHasher::default();
+    key.hash(&mut hasher);
+    std::hash::Hasher::finish(&hasher)
 }
 
 impl SourceContent {
     pub(crate) fn retained(key: &impl std::hash::Hash) -> Self {
-        let mut hasher = cranpose_ui_graphics::FxHasher::default();
-        key.hash(&mut hasher);
-        Self::Retained(std::hash::Hasher::finish(&hasher))
+        Self::Retained(hash_key(key))
+    }
+
+    pub(crate) fn baked_backdrop(key: &impl std::hash::Hash, origin: [f32; 2], alpha: f32) -> Self {
+        Self::BakedBackdrop {
+            hash: hash_key(key),
+            origin: [canonical_f32_bits(origin[0]), canonical_f32_bits(origin[1])],
+            alpha: canonical_f32_bits(alpha),
+        }
     }
 
     /// The hash naming a retained texture's pixels; none for a transient.
     pub(crate) fn retained_hash(self) -> Option<u64> {
         match self {
-            Self::Retained(hash) => Some(hash),
+            Self::Retained(hash) | Self::BakedBackdrop { hash, .. } => Some(hash),
             Self::Transient => None,
         }
     }
@@ -37,6 +61,11 @@ impl SourceContent {
     pub(crate) fn derived(self, step: &impl std::hash::Hash) -> Self {
         match self {
             Self::Retained(hash) => Self::retained(&(hash, step)),
+            Self::BakedBackdrop {
+                hash,
+                origin,
+                alpha,
+            } => Self::retained(&(hash, origin, alpha, step)),
             Self::Transient => Self::Transient,
         }
     }

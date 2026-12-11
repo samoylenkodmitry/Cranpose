@@ -29,7 +29,22 @@ fn is_binary_arith(ch: char) -> bool {
     matches!(ch, '*' | '/' | '+' | '-')
 }
 
-fn compact_binary_arith(line: &str, out: &mut String) {
+fn is_wgsl_punct(ch: char) -> bool {
+    matches!(
+        ch,
+        ',' | ';' | ':' | '{' | '}' | '(' | ')' | '=' | '&' | '|' | '!'
+    )
+}
+
+fn is_wgsl_op(ch: char) -> bool {
+    matches!(
+        ch,
+        '+' | '-' | '*' | '/' | '=' | '<' | '>' | '!' | '&' | '|'
+    )
+}
+
+fn compact_line(line: &str, out: &mut String) {
+    let skip_punct = line.starts_with("override ");
     let chars: Vec<char> = line.chars().collect();
     let mut prev = None;
     let mut rest = chars.as_slice();
@@ -46,14 +61,23 @@ fn compact_binary_arith(line: &str, out: &mut String) {
             rest = after;
             continue;
         }
+        if !skip_punct
+            && ch == ' '
+            && let (Some(p), Some(&next)) = (prev, tail.first())
+            && (is_wgsl_punct(p) || is_wgsl_punct(next))
+            && !(is_wgsl_op(p) && is_wgsl_op(next))
+        {
+            rest = tail;
+            continue;
+        }
         out.push(ch);
         prev = Some(ch);
         rest = tail;
     }
 }
 
-/// `text` without comments or spaces around binary arithmetic operators. WGSL
-/// has no string literals, so `//` always opens a comment.
+/// `text` without comments or removable spaces around operators and
+/// delimiters. Override lines keep their spacing intact.
 fn strip(name: &OsStr, text: &str) -> io::Result<String> {
     if text.contains("/*") {
         return Err(io::Error::other(format!(
@@ -64,7 +88,7 @@ fn strip(name: &OsStr, text: &str) -> io::Result<String> {
     let mut stripped = String::with_capacity(text.len());
     for line in text.lines() {
         let code = line.find("//").map_or(line, |at| &line[..at]);
-        compact_binary_arith(code.trim(), &mut stripped);
+        compact_line(code.trim(), &mut stripped);
         stripped.push('\n');
     }
     Ok(stripped)

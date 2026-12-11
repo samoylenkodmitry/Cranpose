@@ -58,7 +58,8 @@ pub(crate) use interiors_first::lays_interiors_first;
 pub(crate) use pass_scratch::{EncodeScratch, PassScratch, PassWindowScratch};
 use segment_run::{ArenaClip, SegmentBinding, SegmentRun};
 use shape_reach::RunReach;
-use target_space::{dest_in_target, mask_in_target, translate_inverse};
+pub(crate) use target_space::mask_in_target;
+use target_space::{dest_in_target, translate_inverse};
 use unpainted::Unpainted;
 pub(crate) use window_cut::WindowCut;
 

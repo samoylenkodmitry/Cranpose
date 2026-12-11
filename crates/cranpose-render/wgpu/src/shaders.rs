@@ -39,15 +39,15 @@ built_in! {
 
 pub(crate) const RUN_TABLE_DECLARATIONS: [(&str, &str); 4] = [
     (
-        "var<uniform> brush_words: array<vec4<u32>, 768>;",
+        "var<uniform> brush_words:array<vec4<u32>,768>;",
         "var<storage, read> brush_words: array<vec4<u32>>;",
     ),
     (
-        "var<uniform> gradient_stop_words: array<vec4<f32>, 512>;",
+        "var<uniform> gradient_stop_words:array<vec4<f32>,512>;",
         "var<storage, read> gradient_stop_words: array<vec4<f32>>;",
     ),
     (
-        "var<uniform> placement_words: array<vec4<f32>, 640>;",
+        "var<uniform> placement_words:array<vec4<f32>,640>;",
         "var<storage, read> placements: array<Placement>;",
     ),
     (
@@ -59,7 +59,7 @@ pub(crate) const RUN_TABLE_DECLARATIONS: [(&str, &str); 4] = [
 // The function that reads a placement from the uniform table's words. A
 // storage table holds whole placements, which its records index as they did
 // before the uniform table went to words, so native shaders keep their code.
-const UNIFORM_PLACEMENT_READER: &str = "fn placement_at(index: u32) -> Placement {";
+const UNIFORM_PLACEMENT_READER: &str = "fn placement_at(index:u32)-> Placement{";
 
 pub(crate) fn storage_shape_shader() -> String {
     let mut source = without_function(SHADER, UNIFORM_PLACEMENT_READER);

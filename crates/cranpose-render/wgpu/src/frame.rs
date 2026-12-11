@@ -35,7 +35,7 @@ use crate::{
         FrameCommandRecorder, FrameTextureDescriptor, TextureRegionCopy, copy_compatible,
     },
     geometry::{SegmentTransform, snap_delta_for_anchor},
-    layer_cache::{Retained, RetainedContent},
+    layer_cache::Retained,
     offscreen::OffscreenTarget,
     opaque_prefix::{
         OpaquePrefix, PageFill, PrefixContext, opaque_cover_z, opaque_prefix, page_fill_color,
@@ -1700,6 +1700,7 @@ pub(crate) struct StageSideScratch {
     member_regions: Vec<SubstrateRegions>,
     plan: StagePlanScratch,
     capture: CaptureScratch,
+    shaded: shaded_backdrop::ShadedBackdropScratch,
     pub(super) foreground: surface_sources::ForegroundBatchScratch,
     transients: Vec<(FrameTextureDescriptor, Rc<OffscreenTarget>)>,
     layer_composites: Vec<(Vec<ResolvedComposite>, Vec<ResolvedComposite>)>,
@@ -2685,6 +2686,8 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         self.renderer.frame_stats.record_stages(stage_count as u32);
         let diagnose = stage_diagnostics_enabled();
         let mut plan = std::mem::take(&mut self.renderer.stage_side_scratch.plan);
+        let mut shaded = std::mem::take(&mut self.renderer.stage_side_scratch.shaded);
+        shaded.clear();
         std::mem::swap(&mut pass.blockers, &mut plan.blockers);
         let limit = self.renderer.max_texture_dim().min(MAX_ATLAS_DIM);
         let shelf_width = pass.shelf_width();
@@ -2707,7 +2710,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                     plan.plan(slice, limit, shelf_width);
                     Some(&mut plan.layout)
                 };
-                let items = self.take_uncached(pass, slice, layout, limit);
+                let items = self.take_uncached(pass, slice, layout, limit, &mut shaded);
                 if !items.is_empty() {
                     if independent {
                         plan.plan(items, limit, shelf_width);
@@ -2716,18 +2719,21 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                         log_stage(stage, items);
                     }
                     self.run_stage_into(pass, items, &mut plan)?;
-                    self.admit_backdrops(items, &mut plan.outputs);
+                    self.admit_backdrops(items, pass.scale, &mut plan.outputs);
                     pass.pending.append(&mut plan.outputs);
                 }
                 plan.clear_outputs();
                 start = end;
             }
+            self.flush_shaded_backdrops(&mut pass.pending, limit, &mut shaded);
             Ok(())
         })();
         pass.blockers.clear();
         std::mem::swap(&mut pass.blockers, &mut plan.blockers);
         plan.clear_outputs();
+        shaded.clear();
         self.renderer.stage_side_scratch.plan = plan;
+        self.renderer.stage_side_scratch.shaded = shaded;
         result
     }
 
@@ -2735,8 +2741,9 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         &mut self,
         pass: &mut LayerPass<'_>,
         items: &'a mut [PendingBackdrop<'scene>],
-        mut layout: Option<&mut StageLayout>,
+        layout: Option<&mut StageLayout>,
         limit: u32,
+        shaded: &mut shaded_backdrop::ShadedBackdropScratch,
     ) -> &'a [PendingBackdrop<'scene>] {
         let cache_keys_use_pending = backdrop_cache_keys_use_pending(pass);
         if cache_keys_use_pending
@@ -2750,23 +2757,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             let signature = item_cache_signature(item, layout.as_deref(), index, limit);
             item.key = self.backdrop_cache_key(pass, item, signature, cache_keys_use_pending);
         }
-        let mut kept = 0;
-        for index in 0..items.len() {
-            match self.cached_backdrop(&items[index]) {
-                Some(composite) => pass.pending.push(composite),
-                None => {
-                    items.swap(kept, index);
-                    if let Some(layout) = layout.as_deref_mut() {
-                        layout.swap_slots(kept, index);
-                    }
-                    kept += 1;
-                }
-            }
-        }
-        if let Some(layout) = layout {
-            layout.truncate_slots(kept);
-        }
-        &items[..kept]
+        self.take_cached_stage_members(pass, items, layout, limit, shaded)
     }
 
     fn backdrop_cache_key(
@@ -2824,35 +2815,10 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         ))
     }
 
-    fn cached_backdrop(&mut self, item: &PendingBackdrop<'_>) -> Option<ResolvedComposite> {
-        let key = item.key?;
-        let retained = self.renderer.cached_layer(&key)?;
-        let RetainedContent::Composite(kind) = &retained.content else {
-            return None;
-        };
-        if let Some(gate) = item
-            .node_id
-            .and_then(|node_id| self.renderer.gates.node(node_id, NodeGate::Backdrop))
-        {
-            gate.hit(key);
-        }
-        let (width, height) = item.capture_rect.pixel_size();
-        self.renderer
-            .frame_stats
-            .record_layer_cache_hit(&key, width, height);
-        Some(ResolvedComposite {
-            z_index: item.z,
-            source: Rc::clone(&retained.texture),
-            content: SourceContent::retained(&key),
-            dest: item.capture_rect.tuple(),
-            scissor: Some(item.support.unwrap_or(item.visible).tuple()),
-            kind: replayed_kind(kind, item),
-        })
-    }
-
     fn admit_backdrops(
         &mut self,
         items: &[PendingBackdrop<'_>],
+        scale: f32,
         outputs: &mut [ResolvedComposite],
     ) {
         for item in items {
@@ -2869,7 +2835,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 AdmissionGate::pinned,
                 &mut self.renderer.frame_txn,
             ) {
-                self.admit_backdrop(item, key, node_id, outputs);
+                self.admit_backdrop(item, key, node_id, scale, outputs);
             }
         }
     }
@@ -2879,6 +2845,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         item: &PendingBackdrop<'_>,
         key: LayerRasterCacheKey,
         node_id: NodeId,
+        scale: f32,
         outputs: &mut [ResolvedComposite],
     ) {
         let Some(output) = outputs
@@ -2905,7 +2872,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         self.renderer
             .frame_txn
             .stage_node_admission(node_id, NodeGate::Backdrop);
-        output.content = SourceContent::retained(&key);
+        output.content = self.backdrop_source_content(item, key, scale, &output.kind);
     }
 
     fn transient_descriptor(
@@ -3060,12 +3027,12 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             let signature = plan.layout.signature(0);
             let staged = if placed {
                 item.key = self.backdrop_cache_key(pass, &item, signature, cache_keys_use_pending);
-                if let Some(cached) = self.cached_backdrop(&item) {
+                if let Some(cached) = self.cached_backdrop(&item, scale) {
                     Some(Ok(Some(cached)))
                 } else {
                     let items = std::slice::from_ref(&item);
                     Some(self.run_stage_into(pass, items, &mut plan).and_then(|()| {
-                        self.admit_backdrops(items, &mut plan.outputs);
+                        self.admit_backdrops(items, scale, &mut plan.outputs);
                         plan.outputs.pop().map(Some).ok_or_else(|| {
                             "a child backdrop substrate produced no composite".into()
                         })
@@ -3081,13 +3048,14 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             }
         }
         item.key = self.backdrop_cache_key(pass, &item, 0, cache_keys_use_pending);
-        if let Some(cached) = self.cached_backdrop(&item) {
+        if let Some(cached) = self.cached_backdrop(&item, scale) {
             return Ok(Some(cached));
         }
         let capture = self.capture(pass, z, capture_rect, "Child Backdrop Capture")?;
         let mut output = self.resolve_captured_backdrop(&item, capture, scale)?;
         self.admit_backdrops(
             std::slice::from_ref(&item),
+            scale,
             std::slice::from_mut(&mut output),
         );
         Ok(Some(output))
@@ -4057,6 +4025,9 @@ pub(crate) fn scene_bounds(layer: SceneView<'_>, scale: f32) -> Option<Rect> {
 
 #[path = "frame_direct_page.rs"]
 mod direct_page;
+
+#[path = "frame_shaded_backdrop.rs"]
+mod shaded_backdrop;
 
 #[path = "frame_stage_plan.rs"]
 mod stage_plan;
