@@ -87,22 +87,27 @@ impl DirectDrivers {
     }
 
     /// Adds the driver in `library` when it finds a device, or says `None`
-    /// when the loader would not take it directly.
+    /// when it finds one but the loader would not take it directly.
     fn add(&mut self, library: libloading::Library) -> Option<()> {
         let gipa = *unsafe { library.get::<GetInstanceProcAddr>(b"vk_icdGetInstanceProcAddr\0") }
             .ok()?;
-        let negotiate: NegotiateInterfaceVersion =
-            unsafe { mem::transmute(global(gipa, c"vk_icdNegotiateLoaderICDInterfaceVersion")?) };
+        // The loader takes a direct driver's negotiation from `gipa` alone;
+        // a driver may export it only.
+        let queried = unsafe { global(gipa, c"vk_icdNegotiateLoaderICDInterfaceVersion") };
+        let negotiate: NegotiateInterfaceVersion = match queried {
+            Some(negotiate) => unsafe { mem::transmute(negotiate) },
+            None => *unsafe {
+                library.get::<NegotiateInterfaceVersion>(b"vk_icdNegotiateLoaderICDInterfaceVersion\0")
+            }
+            .ok()?,
+        };
         let mut version = INTERFACE_VERSION;
-        if unsafe { negotiate(&mut version) } != vk::Result::SUCCESS {
-            return None;
-        }
-        // A driver without a device here, such as NVIDIA's on an Intel host,
-        // is unloaded as the loader unloads it.
-        if !unsafe { finds_device(gipa) }? {
+        // A driver that refuses every version, or finds no device here, such
+        // as NVIDIA's on an Intel host, adds nothing, as with the loader.
+        if unsafe { negotiate(&mut version) } != vk::Result::SUCCESS || !unsafe { finds_device(gipa) }? {
             return Some(());
         }
-        if version < INTERFACE_VERSION {
+        if queried.is_none() || version < INTERFACE_VERSION {
             return None;
         }
         let enumerate: vk::PFN_vkEnumerateInstanceExtensionProperties =
