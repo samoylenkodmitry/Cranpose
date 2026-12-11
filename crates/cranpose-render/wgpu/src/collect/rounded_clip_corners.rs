@@ -130,6 +130,69 @@ impl RoundedClipCorners {
         true
     }
 
+    /// Whether `child`, a layer at `offset` in the clipped layer, clips what
+    /// it draws to a rect or a rounded rect that lies, with the pixels its
+    /// edge covers, inside the rounded rect, which then cuts none of it: an
+    /// avatar clipped to a circle near a small card's corner.
+    fn holds_clip_of(&self, child: LayerRef<'_>, offset: Point) -> bool {
+        let graphics = child.graphics_layer();
+        if graphics.render_effect.is_some() || graphics.backdrop_effect.is_some() {
+            return false;
+        }
+        let Some(translation) = direct_translation(child.transform_to_parent()) else {
+            return false;
+        };
+        let (rect, radius) = match rounded_clip_for_layer(child) {
+            Some(clip) => (clip.rect, clip.radii.into_iter().fold(f32::INFINITY, f32::min)),
+            None => match child.visual_clip_rect() {
+                Some(rect) => (rect, 0.0),
+                None => return false,
+            },
+        };
+        self.holds_rounded(
+            rect.translate(offset.x + translation.x, offset.y + translation.y),
+            radius,
+        )
+    }
+
+    // Whether the rounded rect of `rect` and the uniform `radius`, grown by
+    // the antialiasing margin, lies inside this one. A rounded rect is its
+    // core rect grown by its radius, so it lies inside when its core's
+    // corners lie inside this one shrunk by its radius plus the margin: a
+    // core grown by what radius is left, or a rect inset by the larger one.
+    fn holds_rounded(&self, rect: Rect, radius: f32) -> bool {
+        let half = |rect: Rect| rect.width.min(rect.height) / 2.0;
+        let radius = radius.clamp(0.0, half(rect).max(0.0));
+        let own = self.radii.into_iter().fold(0.0, f32::max).min(half(self.rect));
+        let reach = radius + self.aa_margin;
+        let inset = own.max(reach);
+        let room = (own - reach).max(0.0);
+        let (left, top) = (self.rect.x + inset, self.rect.y + inset);
+        let (right, bottom) = (
+            self.rect.x + self.rect.width - inset,
+            self.rect.y + self.rect.height - inset,
+        );
+        let core = [
+            rect.x + radius,
+            rect.y + radius,
+            rect.x + rect.width - radius,
+            rect.y + rect.height - radius,
+        ];
+        let inside = |x: f32, y: f32| {
+            let dx = (left - x).max(x - right).max(0.0);
+            let dy = (top - y).max(y - bottom).max(0.0);
+            dx * dx + dy * dy <= room * room
+        };
+        core.into_iter().chain([left, top, right, bottom]).all(f32::is_finite)
+            && left <= right
+            && top <= bottom
+            && core[0] <= core[2]
+            && core[1] <= core[3]
+            && [(core[0], core[1]), (core[2], core[1]), (core[0], core[3]), (core[2], core[3])]
+                .into_iter()
+                .all(|(x, y)| inside(x, y))
+    }
+
     /// Whether the rounded clip cuts `child`, a layer at `offset` in the
     /// clipped layer, alone: the child has no clip, a rect clip that holds
     /// the rounded one, or the rounded clip itself. Drawn in place, such a
@@ -349,6 +412,9 @@ fn empty_child_support(child: LayerRef<'_>) -> Option<Option<Rect>> {
 fn child_stays_clear(child: LayerRef<'_>, offset: Point, corners: &RoundedClipCorners) -> bool {
     if child.graphics_layer().shadow_elevation > 0.0 {
         return false;
+    }
+    if corners.holds_clip_of(child, offset) {
+        return true;
     }
     let slack = cranpose_render_common::graph::CONTAINED_DRAW_SLACK;
     if let Some(support) = empty_child_support(child) {
