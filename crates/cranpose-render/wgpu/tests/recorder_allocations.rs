@@ -5,23 +5,15 @@
 // than one frame that grows the gradients' recorders again would, one time
 // for each. Its own process: it counts every allocation of the process.
 
-#![allow(
-    clippy::print_stderr,
-    reason = "the test support prints what a test measured"
-)]
+#![allow(clippy::print_stderr, reason = "the test prints what it measured")]
 
-#[path = "../src/record_columns.rs"]
-#[allow(dead_code, reason = "this binary reads a part of the module")]
-mod record_columns;
-#[path = "../src/test_support.rs"]
-#[allow(dead_code, reason = "this binary reads a part of the module")]
-mod shared_test_support;
-#[allow(
-    dead_code,
-    unused_imports,
-    reason = "this binary reads a part of the module"
-)]
-mod support;
+#[macro_use]
+#[path = "support/own_process.rs"]
+mod own_process;
+own_process_modules!();
+#[macro_use]
+#[path = "../../../coroflow/tests/support/main_thread_test.rs"]
+mod main_thread_test;
 
 use std::{alloc::System, cell::RefCell, rc::Rc};
 
@@ -163,7 +155,7 @@ fn counted_allocations(burst: bool) -> Option<usize> {
     Some(region.change().allocations)
 }
 
-fn main() {
+fn a_burst_leaves_the_gradients_their_recorders() {
     let (Some(after_burst), Some(alone)) = (counted_allocations(true), counted_allocations(false))
     else {
         return;
@@ -175,3 +167,5 @@ fn main() {
     );
     eprintln!("recorder allocations: {after_burst} after a burst, {alone} after none");
 }
+
+main_thread_test!(a_burst_leaves_the_gradients_their_recorders);

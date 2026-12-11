@@ -212,6 +212,12 @@ name = "recorder_allocations"
 path = "tests/recorder_allocations.rs"
 harness = false
 
+# Its own process: it counts every allocation of the process.
+[[test]]
+name = "deferred_frame_allocations"
+path = "tests/deferred_frame_allocations.rs"
+harness = false
+
 # Its own process: an installed font joins every renderer in the process.
 [[test]]
 name = "installed_fonts"

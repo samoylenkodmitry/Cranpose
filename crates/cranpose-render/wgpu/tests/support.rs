@@ -5,6 +5,8 @@ use std::sync::PoisonError;
 use cranpose_ui_graphics::DrawPlacement;
 #[path = "support/device.rs"]
 pub(crate) mod device;
+#[path = "support/heavy_page.rs"]
+pub(crate) mod heavy_page;
 
 use std::{
     ops::{Deref, DerefMut},

@@ -1,20 +1,7 @@
-#![allow(
-    clippy::print_stderr,
-    reason = "the test support prints what a test measured"
-)]
-
-#[path = "../src/record_columns.rs"]
-#[allow(dead_code, reason = "this binary reads a part of the module")]
-mod record_columns;
-#[path = "../src/test_support.rs"]
-#[allow(dead_code, reason = "this binary reads a part of the module")]
-mod shared_test_support;
-#[allow(
-    dead_code,
-    unused_imports,
-    reason = "this binary reads a part of the module"
-)]
-mod support;
+#[macro_use]
+#[path = "support/own_process.rs"]
+mod own_process;
+own_process_modules!();
 
 use cranpose_render_wgpu::{pipelines_created, pipelines_created_off_frame};
 use cranpose_ui_graphics::shader_warm_ups_after;
