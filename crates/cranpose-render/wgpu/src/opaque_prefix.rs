@@ -377,6 +377,40 @@ pub(crate) fn solid_surface_fill(
     covers.then(|| candidate.record.color.map(unorm8_byte))
 }
 
+fn opaque_solid_rect(scene: SceneView<'_>, op: &DrawOp, scale: f32) -> Option<Edges> {
+    let candidate = candidate(scene, op)?;
+    if candidate.brush.is_some() || !is_opaque(&candidate) {
+        return None;
+    }
+    placed_edges(&candidate, scale).map(|(edges, _)| edges)
+}
+
+// Whole-pixel opaque solid rectangles drawn strictly above `min_z`.
+pub(crate) fn opaque_solid_rects(
+    scene: SceneView<'_>,
+    min_z: usize,
+    scale: f32,
+) -> smallvec::SmallVec<[(usize, DeviceRect); 8]> {
+    let mut rects = smallvec::SmallVec::new();
+    for op in scene.draw_ops() {
+        if op.z_index > min_z
+            && let Some(edges) = opaque_solid_rect(scene, op, scale)
+        {
+            let rect = edges.rect();
+            rects.push((
+                op.z_index,
+                DeviceRect {
+                    x: rect.x,
+                    y: rect.y,
+                    width: rect.width,
+                    height: rect.height,
+                },
+            ));
+        }
+    }
+    rects
+}
+
 // Highest draw op z whose first solid opaque rectangle fills `cover` cleanly.
 pub(crate) fn opaque_cover_z(scene: SceneView<'_>, cover: Rect, scale: f32) -> usize {
     if scene.children().iter().any(|child| !child.mesh.is_empty()) {
@@ -388,11 +422,7 @@ pub(crate) fn opaque_cover_z(scene: SceneView<'_>, cover: Rect, scale: f32) -> u
         .iter()
         .rev()
         .find_map(|op| {
-            let candidate = candidate(scene, op)?;
-            if candidate.brush.is_some() || !is_opaque(&candidate) {
-                return None;
-            }
-            let (edges, _) = placed_edges(&candidate, scale)?;
+            let edges = opaque_solid_rect(scene, op, scale)?;
             let covers = edges.left <= cover.x
                 && edges.top <= cover.y
                 && edges.right >= cover.x + cover.width

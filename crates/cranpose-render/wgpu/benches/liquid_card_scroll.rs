@@ -16,7 +16,8 @@ mod headless;
 mod liquid_scroll_scene;
 
 use liquid_scroll_scene::{
-    GlassUnderlay, KEYBOARD_BUDGET_BYTES, LiquidBackdrop, ScrollScene, run_scroll_scene,
+    GlassUnderlay, KEYBOARD_BUDGET_BYTES, LiquidBackdrop, RowControl, ScrollScene, SnippetsFrame,
+    run_scroll_scene,
 };
 
 const DEFAULT_WARMUP: u32 = 6;
@@ -54,16 +55,21 @@ fn main() {
     let cases = [
         (
             "liquid_16_solid_light",
-            ScrollScene::LiquidCards(LiquidBackdrop::Solid),
+            ScrollScene::LiquidCards(LiquidBackdrop::Solid, RowControl::Plain),
         ),
         (
             "liquid_16_aurora_edge",
-            ScrollScene::LiquidCards(LiquidBackdrop::AuroraWithEdge),
+            ScrollScene::LiquidCards(LiquidBackdrop::AuroraWithEdge, RowControl::Plain),
+        ),
+        (
+            "liquid_16_aurora_edge_toggles",
+            ScrollScene::LiquidCards(LiquidBackdrop::AuroraWithEdge, RowControl::WithToggle),
         ),
         (
             "snippets_bare_14mb",
             ScrollScene::Snippets {
                 underlay: GlassUnderlay::None,
+                frame: SnippetsFrame::Full,
                 alpha_u8: 250,
                 budget_bytes: Some(KEYBOARD_BUDGET_BYTES),
             },
@@ -72,6 +78,7 @@ fn main() {
             "snippets_over_30_glass_14mb",
             ScrollScene::Snippets {
                 underlay: GlassUnderlay::ThirtyKeys,
+                frame: SnippetsFrame::Full,
                 alpha_u8: 250,
                 budget_bytes: Some(KEYBOARD_BUDGET_BYTES),
             },
@@ -80,6 +87,16 @@ fn main() {
             "snippets_opaque_over_30_glass_14mb",
             ScrollScene::Snippets {
                 underlay: GlassUnderlay::ThirtyKeys,
+                frame: SnippetsFrame::Full,
+                alpha_u8: 255,
+                budget_bytes: Some(KEYBOARD_BUDGET_BYTES),
+            },
+        ),
+        (
+            "snippets_partial_opaque_over_30_glass_14mb",
+            ScrollScene::Snippets {
+                underlay: GlassUnderlay::ThirtyKeys,
+                frame: SnippetsFrame::Partial,
                 alpha_u8: 255,
                 budget_bytes: Some(KEYBOARD_BUDGET_BYTES),
             },
@@ -93,12 +110,13 @@ fn main() {
         let sample = run_scroll_scene(renderer, scene, warmup, frames, |_, _, _| {});
         let stats = &sample.stats;
         println!(
-            "case={name} med_ms={:.2} passes={} pass_mp={:.2} copy={} stages={} blur_passes={} blur_mp={:.2} backdrop_hits={} backdrop_misses={} shadow_hits={} shadow_misses={} shadow_mb={:.1} offscreen_news={} draw_calls={}",
+            "case={name} med_ms={:.2} passes={} pass_mp={:.2} copy={} stages={} iso={} blur_passes={} blur_mp={:.2} backdrop_hits={} backdrop_misses={} shadow_hits={} shadow_misses={} shadow_mb={:.1} offscreen_news={} draw_calls={}",
             sample.median_ms,
             stats.pass_count,
             stats.pass_pixels as f64 / 1e6,
             stats.copy_count,
             stats.stages,
+            stats.isolated_layer_renders,
             stats.blur_passes,
             stats.blur_pixels as f64 / 1e6,
             stats.layer_cache_hits_by_kind[1],

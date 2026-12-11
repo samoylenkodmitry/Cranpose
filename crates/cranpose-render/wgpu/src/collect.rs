@@ -12,6 +12,7 @@ use cranpose_render_common::{
 };
 use cranpose_ui_graphics::{
     BlendMode, CompositingStrategy, GraphicsLayer, Point, Rect, RenderEffect,
+    opaque_resting_liquid_glass,
     space::{Camera, Light, MeshSurface, Multisample},
 };
 use smallvec::SmallVec;
@@ -35,7 +36,9 @@ mod rigid_snap;
 mod rounded_clip_corners;
 mod shown;
 mod space_children;
-use backdrop_space::{detach_flat_backdrop, wrap_backdrop_in_own_space};
+use backdrop_space::{
+    demote_opaque_resting_glass, detach_flat_backdrop, wrap_backdrop_in_own_space,
+};
 pub(crate) use layer_motion::LayerMotion;
 use push_content::{assign_shadow_anchor, push_content};
 pub(crate) use push_content::{assign_snap_anchor_since, snap_mark};
@@ -699,6 +702,14 @@ fn collect_into(
     has_pixel_sensitive_subtree
 }
 
+fn is_empty_opaque_resting_glass(child: LayerRef<'_>, graphics: &GraphicsLayer) -> bool {
+    child.items().next().is_none()
+        && graphics
+            .backdrop_effect
+            .as_ref()
+            .is_some_and(|effect| opaque_resting_liquid_glass(effect).is_some())
+}
+
 fn collect_child(
     child: LayerRef<'_>,
     motion: &mut LayerMotion,
@@ -724,6 +735,9 @@ fn collect_child(
             return collect_isolated_child(child, motion, context, MeshChildren::new(), out);
         }
     };
+    if is_empty_opaque_resting_glass(child, visit.graphics) {
+        return collect_isolated_child(child, motion, context, MeshChildren::new(), out);
+    }
     let child_offset = Point::new(
         context.offset.x + translation.x,
         context.offset.y + translation.y,
@@ -899,6 +913,7 @@ fn collect_isolated_child(
     let shown = surface_space(child, transform, context);
     let (mut isolated, has_pixel_sensitive_subtree) =
         isolated_child(child, motion, context, (mesh, shown), out);
+    demote_opaque_resting_glass(&mut isolated, out);
     wrap_backdrop_in_own_space(&mut isolated, out);
     assign_shadow_anchor(out.bank(), shadows_before, isolated.snap_anchor);
     detach_flat_backdrop(&mut isolated, out);

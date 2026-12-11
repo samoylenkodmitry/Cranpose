@@ -2151,7 +2151,7 @@ fn z_ordered_ops(ops: &[DrawOp]) -> Cow<'_, [DrawOp]> {
     Cow::Owned(ops)
 }
 
-enum Event {
+pub(super) enum Event {
     Child(usize),
     Backdrop(usize),
     Effect(usize),
@@ -2436,10 +2436,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         (pass.start_z, pass.drawn_z) = (cover_z, cover_z);
         self.resolve_foreground_batches(pass)?;
 
-        for (z, event) in layer_events(layer)
-            .into_iter()
-            .filter(|(z, _)| *z >= cover_z)
-        {
+        for (z, event) in self.visible_events(pass, cover_z, capture_bounds) {
             self.end_scene_before(pass, &event)?;
             match event {
                 Event::Backdrop(index) => {
@@ -4199,10 +4196,13 @@ use surface_atlas::{AtlasPacker, AtlasPlacement, pack_sizes_into, square_width};
 
 #[path = "frame_composites.rs"]
 mod composites;
-use composites::{composites_nothing, draws_nothing};
+pub(crate) use composites::{composites_nothing, draws_nothing};
 
 #[path = "frame_scene.rs"]
 mod scene_surfaces;
+
+#[path = "frame_occlusion.rs"]
+mod occlusion;
 
 #[path = "frame_flat_children.rs"]
 mod flat_children;

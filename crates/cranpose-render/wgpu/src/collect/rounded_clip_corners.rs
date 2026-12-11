@@ -5,11 +5,11 @@ use cranpose_render_common::{
 };
 use cranpose_ui_graphics::{
     DrawPrimitive, GraphicsLayer, LayerShape, Point, RecordLane, Rect, RenderEffect,
-    ShadowPrimitive, expand_rect, primitive_coverage_rect,
+    ShadowPrimitive, expand_rect, is_liquid_glass_content_mask, primitive_coverage_rect,
 };
 
 use super::{AFFINE_TOLERANCE, RasterScale, direct_translation};
-use crate::scene::LayerRoundedClip;
+use crate::{pipeline::layer_casts_shadow, scene::LayerRoundedClip};
 
 #[inline]
 pub(super) fn rounded_clip_for_layer(layer: LayerRef<'_>) -> Option<LayerRoundedClip> {
@@ -310,12 +310,39 @@ fn inline_stays_clear(inline: LayerRef<'_>, offset: Point, corners: &RoundedClip
     ) && inline.draws_within_bounds()
 }
 
+fn empty_child_support(child: LayerRef<'_>) -> Option<Option<Rect>> {
+    if child.items().next().is_some() || layer_casts_shadow(child.graphics_layer()) {
+        return None;
+    }
+    let graphics = child.graphics_layer();
+    let effect = graphics.render_effect.as_ref().filter(|effect| {
+        !matches!(effect, RenderEffect::Shader { shader } if is_liquid_glass_content_mask(shader))
+    });
+    let backdrop = graphics.backdrop_effect.as_ref();
+    match (effect, backdrop) {
+        (None, None) => Some(None),
+        (None, Some(effect)) | (Some(effect), None) => effect.output_support().map(Some),
+        (Some(_), Some(_)) => None,
+    }
+}
+
 fn child_stays_clear(child: LayerRef<'_>, offset: Point, corners: &RoundedClipCorners) -> bool {
     if child.graphics_layer().shadow_elevation > 0.0 {
         return false;
     }
-    let padding = cranpose_render_common::graph::CONTAINED_DRAW_SLACK
-        + child.effect().map_or(0.0, RenderEffect::output_padding);
+    let slack = cranpose_render_common::graph::CONTAINED_DRAW_SLACK;
+    if let Some(support) = empty_child_support(child) {
+        return support.is_none_or(|rect| {
+            stays_clear(
+                child
+                    .transform_to_parent()
+                    .bounds_for_rect(expand_rect(rect, slack)),
+                offset,
+                corners,
+            )
+        });
+    }
+    let padding = slack + child.effect().map_or(0.0, RenderEffect::output_padding);
     stays_clear(
         child
             .transform_to_parent()

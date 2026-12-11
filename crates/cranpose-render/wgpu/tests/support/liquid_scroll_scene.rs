@@ -8,14 +8,15 @@ use cranpose_app_shell::AppShell;
 use cranpose_core::{location_key, remember};
 use cranpose_liquid::{
     LiquidCard, LiquidListRow, LiquidListRowSpec, LiquidListSection, LiquidScrollEdge,
-    LiquidScrollEdgeEffect, LiquidScrollEdgeEffectStyle, LiquidTheme, LiquidThemeSpec, SchemeMode,
+    LiquidScrollEdgeEffect, LiquidScrollEdgeEffectStyle, LiquidTheme, LiquidThemeSpec,
+    LiquidToggle, SchemeMode,
 };
 use cranpose_render_wgpu::{
     CancelReason, GpuMemoryBudget, PresentOutcome, RenderStatsSnapshot, WgpuRenderer,
 };
 use cranpose_ui::{
     Box, BoxSpec, Color, Column, ColumnSpec, LinearArrangement, Modifier, RoundedCornerShape, Row,
-    RowSpec, ScrollState, Text, TextStyle, composable,
+    RowSpec, ScrollState, Text, TextStyle, VerticalAlignment, composable,
 };
 use cranpose_ui_graphics::{Brush, Point};
 
@@ -24,6 +25,7 @@ const CARD_VIEWPORT_W: u32 = 440;
 const CARD_VIEWPORT_H: u32 = 956;
 const SNIPPETS_VIEWPORT_W: u32 = 440;
 const SNIPPETS_VIEWPORT_H: u32 = 280;
+const SNIPPETS_PARTIAL_OFFSET_Y: f32 = 120.0;
 pub(super) const KEYBOARD_BUDGET_BYTES: u64 = 14 * 1024 * 1024;
 const SECTION_COUNT: usize = 16;
 const ROWS_PER_SECTION: usize = 4;
@@ -42,11 +44,24 @@ pub(super) enum GlassUnderlay {
     ThirtyKeys,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RowControl {
+    Plain,
+    WithToggle,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SnippetsFrame {
+    Full,
+    Partial,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum ScrollScene {
-    LiquidCards(LiquidBackdrop),
+    LiquidCards(LiquidBackdrop, RowControl),
     Snippets {
         underlay: GlassUnderlay,
+        frame: SnippetsFrame,
         alpha_u8: u8,
         budget_bytes: Option<u64>,
     },
@@ -58,7 +73,33 @@ pub(super) struct ScrollSample {
 }
 
 #[composable]
-fn liquid_cards_content(backdrop: LiquidBackdrop, scroll: ScrollState) {
+fn liquid_list_row_body(section: usize, row: usize, control: RowControl) {
+    if matches!(control, RowControl::WithToggle) && row.is_multiple_of(2) {
+        Row(
+            Modifier::empty().fill_max_width(),
+            RowSpec::default()
+                .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                .vertical_alignment(VerticalAlignment::CenterVertically),
+            move || {
+                Text(
+                    format!("Setting item {section}.{row}"),
+                    Modifier::empty(),
+                    TextStyle::default(),
+                );
+                LiquidToggle(Modifier::empty(), (section + row).is_multiple_of(2), |_| {});
+            },
+        );
+    } else {
+        Text(
+            format!("Setting item {section}.{row}"),
+            Modifier::empty(),
+            TextStyle::default(),
+        );
+    }
+}
+
+#[composable]
+fn liquid_cards_content(backdrop: LiquidBackdrop, control: RowControl, scroll: ScrollState) {
     let width = CARD_VIEWPORT_W as f32;
     let height = CARD_VIEWPORT_H as f32;
     let background =
@@ -104,19 +145,12 @@ fn liquid_cards_content(backdrop: LiquidBackdrop, scroll: ScrollState) {
                             format!("Section {section}"),
                             move || {
                                 for row in 0..ROWS_PER_SECTION {
-                                    let label = format!("Setting item {section}.{row}");
                                     LiquidListRow(
                                         Modifier::empty(),
                                         LiquidListRowSpec::default()
                                             .with_separator(row + 1 < ROWS_PER_SECTION),
                                         || {},
-                                        move || {
-                                            Text(
-                                                label.clone(),
-                                                Modifier::empty(),
-                                                TextStyle::default(),
-                                            );
-                                        },
+                                        move || liquid_list_row_body(section, row, control),
                                     );
                                 }
                             },
@@ -172,73 +206,98 @@ fn glass_key_grid() {
 }
 
 #[composable]
-fn snippets_content(underlay: GlassUnderlay, alpha_u8: u8, scroll: ScrollState) {
+fn snippets_content(
+    underlay: GlassUnderlay,
+    frame: SnippetsFrame,
+    alpha_u8: u8,
+    scroll: ScrollState,
+) {
     let width = SNIPPETS_VIEWPORT_W as f32;
-    let height = SNIPPETS_VIEWPORT_H as f32;
+    let panel_height = SNIPPETS_VIEWPORT_H as f32;
+    let viewport_height = match frame {
+        SnippetsFrame::Full => panel_height,
+        SnippetsFrame::Partial => CARD_VIEWPORT_H as f32,
+    };
+    let panel_offset_y = match frame {
+        SnippetsFrame::Full => 0.0,
+        SnippetsFrame::Partial => SNIPPETS_PARTIAL_OFFSET_Y,
+    };
     LiquidTheme(LiquidThemeSpec::system(SchemeMode::Dark), move || {
         Box(
             Modifier::empty()
-                .size_points(width, height)
-                .draw_behind(|scope| {
-                    let size = scope.size();
-                    scope.draw_rect(Brush::vertical_gradient(
-                        vec![
-                            Color::rgba(0.08, 0.10, 0.18, 1.0),
-                            Color::rgba(0.14, 0.10, 0.22, 1.0),
-                        ],
-                        0.0,
-                        size.height,
-                    ));
-                }),
+                .size_points(width, viewport_height)
+                .background(Color::rgba(0.05, 0.06, 0.10, 1.0)),
             BoxSpec::default(),
             move || {
-                if matches!(underlay, GlassUnderlay::ThirtyKeys) {
-                    glass_key_grid();
-                }
-                let panel_bg = Color::rgba(
-                    11.0 / 255.0,
-                    14.0 / 255.0,
-                    21.0 / 255.0,
-                    f32::from(alpha_u8) / 255.0,
-                );
-                let row_bg = Color::rgba(36.0 / 255.0, 46.0 / 255.0, 62.0 / 255.0, 242.0 / 255.0);
-                let border =
-                    Color::rgba(138.0 / 255.0, 178.0 / 255.0, 228.0 / 255.0, 210.0 / 255.0);
                 Box(
                     Modifier::empty()
-                        .size_points(width, height)
-                        .background(panel_bg)
-                        .border(1.25, border, RoundedCornerShape::uniform(6.0)),
+                        .offset(0.0, panel_offset_y)
+                        .size_points(width, panel_height)
+                        .clip_to_bounds()
+                        .draw_behind(|scope| {
+                            let size = scope.size();
+                            scope.draw_rect(Brush::vertical_gradient(
+                                vec![
+                                    Color::rgba(0.08, 0.10, 0.18, 1.0),
+                                    Color::rgba(0.14, 0.10, 0.22, 1.0),
+                                ],
+                                0.0,
+                                size.height,
+                            ));
+                        }),
                     BoxSpec::default(),
                     move || {
-                        Column(
+                        if matches!(underlay, GlassUnderlay::ThirtyKeys) {
+                            glass_key_grid();
+                        }
+                        let panel_bg = Color::rgba(
+                            11.0 / 255.0,
+                            14.0 / 255.0,
+                            21.0 / 255.0,
+                            f32::from(alpha_u8) / 255.0,
+                        );
+                        let row_bg =
+                            Color::rgba(36.0 / 255.0, 46.0 / 255.0, 62.0 / 255.0, 242.0 / 255.0);
+                        let border =
+                            Color::rgba(138.0 / 255.0, 178.0 / 255.0, 228.0 / 255.0, 210.0 / 255.0);
+                        Box(
                             Modifier::empty()
-                                .fill_max_size()
-                                .padding_each(8.0, 38.0, 8.0, 8.0)
-                                .clip_to_bounds()
-                                .vertical_scroll(scroll, false),
-                            ColumnSpec::default()
-                                .vertical_arrangement(LinearArrangement::spaced_by(6.0)),
+                                .size_points(width, panel_height)
+                                .background(panel_bg)
+                                .border(1.25, border, RoundedCornerShape::uniform(6.0)),
+                            BoxSpec::default(),
                             move || {
-                                for index in 0..SNIPPET_COUNT {
-                                    let text = format!("Saved snippet #{index}: quick reply");
-                                    Row(
-                                        Modifier::empty()
-                                            .fill_max_width()
-                                            .height(34.0)
-                                            .rounded_corners(8.0)
-                                            .background(row_bg)
-                                            .padding_horizontal(10.0),
-                                        RowSpec::default(),
-                                        move || {
-                                            Text(
-                                                text.clone(),
-                                                Modifier::empty(),
-                                                TextStyle::default(),
+                                Column(
+                                    Modifier::empty()
+                                        .fill_max_size()
+                                        .padding_each(8.0, 38.0, 8.0, 8.0)
+                                        .clip_to_bounds()
+                                        .vertical_scroll(scroll, false),
+                                    ColumnSpec::default()
+                                        .vertical_arrangement(LinearArrangement::spaced_by(6.0)),
+                                    move || {
+                                        for index in 0..SNIPPET_COUNT {
+                                            let text =
+                                                format!("Saved snippet #{index}: quick reply");
+                                            Row(
+                                                Modifier::empty()
+                                                    .fill_max_width()
+                                                    .height(34.0)
+                                                    .rounded_corners(8.0)
+                                                    .background(row_bg)
+                                                    .padding_horizontal(10.0),
+                                                RowSpec::default(),
+                                                move || {
+                                                    Text(
+                                                        text.clone(),
+                                                        Modifier::empty(),
+                                                        TextStyle::default(),
+                                                    );
+                                                },
                                             );
-                                        },
-                                    );
-                                }
+                                        }
+                                    },
+                                );
                             },
                         );
                     },
@@ -277,6 +336,20 @@ fn make_swapchain(
         .collect()
 }
 
+fn scene_viewport(scene: ScrollScene) -> (u32, u32) {
+    match scene {
+        ScrollScene::LiquidCards(_, _)
+        | ScrollScene::Snippets {
+            frame: SnippetsFrame::Partial,
+            ..
+        } => (CARD_VIEWPORT_W, CARD_VIEWPORT_H),
+        ScrollScene::Snippets {
+            frame: SnippetsFrame::Full,
+            ..
+        } => (SNIPPETS_VIEWPORT_W, SNIPPETS_VIEWPORT_H),
+    }
+}
+
 pub(super) fn run_scroll_scene(
     mut renderer: WgpuRenderer,
     scene: ScrollScene,
@@ -296,10 +369,7 @@ pub(super) fn run_scroll_scene(
         .try_queue_for_tests()
         .expect("renderer queue")
         .clone();
-    let (logical_w, logical_h) = match scene {
-        ScrollScene::LiquidCards(_) => (CARD_VIEWPORT_W, CARD_VIEWPORT_H),
-        ScrollScene::Snippets { .. } => (SNIPPETS_VIEWPORT_W, SNIPPETS_VIEWPORT_H),
-    };
+    let (logical_w, logical_h) = scene_viewport(scene);
     let (pixel_w, pixel_h) = (logical_w * PHONE_SCALE, logical_h * PHONE_SCALE);
     let swap = make_swapchain(&device, pixel_w, pixel_h);
     let scroll_slot: Rc<RefCell<Option<ScrollState>>> = Rc::new(RefCell::new(None));
@@ -311,10 +381,15 @@ pub(super) fn run_scroll_scene(
             let scroll = remember(|| ScrollState::new(0.0)).with(|state| *state);
             *scroll_writer.borrow_mut() = Some(scroll);
             match scene {
-                ScrollScene::LiquidCards(backdrop) => liquid_cards_content(backdrop, scroll),
+                ScrollScene::LiquidCards(backdrop, control) => {
+                    liquid_cards_content(backdrop, control, scroll);
+                }
                 ScrollScene::Snippets {
-                    underlay, alpha_u8, ..
-                } => snippets_content(underlay, alpha_u8, scroll),
+                    underlay,
+                    frame,
+                    alpha_u8,
+                    ..
+                } => snippets_content(underlay, frame, alpha_u8, scroll),
             }
         },
         (pixel_w, pixel_h),
