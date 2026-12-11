@@ -46,6 +46,9 @@ const MIN_COLORS = 8;
 // for its pipelines, and on a loaded runner a cold glass compile can outlast
 // the settle (the guide page on an Intel gen-12lp runner).
 const FIRST_DRAW_WAIT_MS = 8000;
+// Cold first-frame ANGLE/Vulkan shader compile and readback can exceed the
+// 15 s default CDP command limit when another GPU job shares the runner.
+const SCREENSHOT_TIMEOUT_MS = 45000;
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const { cdp, close } = await launchChrome([`--window-size=${WIDTH},${HEIGHT}`, ...GPU_FLAGS], output);
@@ -55,7 +58,7 @@ async function distinctColors(file) {
     const { data } = await cdp.send("Page.captureScreenshot", {
         format: "png",
         clip: { x: 0, y: 0, width: WIDTH, height: HEIGHT, scale: 0.25 },
-    });
+    }, SCREENSHOT_TIMEOUT_MS);
     writeFileSync(join(output, file), Buffer.from(data, "base64"));
     return cdp.evaluate(`(async () => {
         const image = new Image();
@@ -74,38 +77,47 @@ async function visit(query, index, whileOpen = async () => undefined) {
     page.search = query;
     page.searchParams.set("backend", backend);
     const start = cdp.logs.length;
-    await cdp.send("Page.navigate", { url: page.href });
-    await cdp.until(`location.href === ${JSON.stringify(page.href)}
-        && ['running', 'error'].includes(window.__cranposeAppState?.phase)`);
-    await pause(SETTLE_MS);
-    const phase = await cdp.evaluate("window.__cranposeAppState.phase");
-    const shot = `page-${String(index).padStart(2, "0")}.png`;
-    let colors = await distinctColors(shot);
-    const drawDeadline = Date.now() + FIRST_DRAW_WAIT_MS;
-    while (phase === "running" && colors < MIN_COLORS && Date.now() < drawDeadline) {
-        await pause(250);
-        colors = await distinctColors(shot);
-    }
-    const found = phase === "running" ? await whileOpen() : undefined;
-    await cdp.send("Page.navigate", { url: "about:blank" });
-    await cdp.until("location.href === 'about:blank'");
-    await pause(LEAVE_MS);
-    const lines = cdp.logs.slice(start);
-    const errors = lines.filter(line => FAILURE.test(line));
-    if (phase !== "running") errors.push(`the page stopped in phase ${phase}`);
-    if (!lines.some(line => line.includes(`selected backend=${BACKEND.selected},`))) {
-        errors.push(`the page did not select ${BACKEND.name}: ` + (lines.find(line => line.includes("selected backend=")) ?? "no backend line"));
-    }
-    for (const [param, override] of [["tab", "tab"], ["shader_section", "shader section"]]) {
-        if (page.searchParams.has(param) && !lines.some(line => line.includes(`Applying startup ${override} override`))) {
-            errors.push(`the page did not open its ${override}`);
+    try {
+        await cdp.send("Page.navigate", { url: page.href });
+        await cdp.until(`location.href === ${JSON.stringify(page.href)}
+            && ['running', 'error'].includes(window.__cranposeAppState?.phase)`);
+        await pause(SETTLE_MS);
+        const phase = await cdp.evaluate("window.__cranposeAppState.phase");
+        const shot = `page-${String(index).padStart(2, "0")}.png`;
+        let colors = await distinctColors(shot);
+        const drawDeadline = Date.now() + FIRST_DRAW_WAIT_MS;
+        while (phase === "running" && colors < MIN_COLORS && Date.now() < drawDeadline) {
+            await pause(250);
+            colors = await distinctColors(shot);
         }
+        const found = phase === "running" ? await whileOpen() : undefined;
+        await cdp.send("Page.navigate", { url: "about:blank" });
+        await cdp.until("location.href === 'about:blank'");
+        await pause(LEAVE_MS);
+        const lines = cdp.logs.slice(start);
+        const errors = lines.filter(line => FAILURE.test(line));
+        if (phase !== "running") errors.push(`the page stopped in phase ${phase}`);
+        if (!lines.some(line => line.includes(`selected backend=${BACKEND.selected},`))) {
+            errors.push(`the page did not select ${BACKEND.name}: ` + (lines.find(line => line.includes("selected backend=")) ?? "no backend line"));
+        }
+        for (const [param, override] of [["tab", "tab"], ["shader_section", "shader section"]]) {
+            if (page.searchParams.has(param) && !lines.some(line => line.includes(`Applying startup ${override} override`))) {
+                errors.push(`the page did not open its ${override}`);
+            }
+        }
+        if (colors < MIN_COLORS) errors.push(`the page drew ${colors} distinct colors`);
+        results.push({ page: query || "(default)", colors, errors, console: lines });
+        console.log(`${errors.length ? "FAIL" : "ok  "} ${query || "(default)"} colors=${colors}`);
+        for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
+        return found;
+    } catch (error) {
+        const lines = cdp.logs.slice(start);
+        const message = error instanceof Error ? error.message : String(error);
+        results.push({ page: query || "(default)", colors: 0, errors: [message], console: lines });
+        console.log(`FAIL ${query || "(default)"} ${message}`);
+        for (const line of lines.slice(-20)) console.log("     " + line);
+        throw error;
     }
-    if (colors < MIN_COLORS) errors.push(`the page drew ${colors} distinct colors`);
-    results.push({ page: query || "(default)", colors, errors, console: lines });
-    console.log(`${errors.length ? "FAIL" : "ok  "} ${query || "(default)"} colors=${colors}`);
-    for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
-    return found;
 }
 
 // The page's device lost on purpose (`cranpose_lose_gpu_device`): the page

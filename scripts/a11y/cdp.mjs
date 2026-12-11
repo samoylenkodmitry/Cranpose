@@ -49,13 +49,13 @@ export class Cdp {
         };
     }
 
-    send(method, params = {}) {
+    send(method, params = {}, timeoutMs = 15000) {
         const id = ++this.nextId;
         return new Promise((resolve, reject) => {
             const timer = setTimeout(() => {
                 this.pending.delete(id);
                 reject(new Error(method + " timed out"));
-            }, 15000);
+            }, timeoutMs);
             this.pending.set(id, {resolve, reject, timer});
             this.ws.send(JSON.stringify({id, method, params}));
         });
