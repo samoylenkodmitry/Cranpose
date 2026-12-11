@@ -249,7 +249,9 @@ fn text_at_integer_origin_draws_same_bytes_after_cache_eviction() {
     let (before_eviction, collected) = draw(&at_offset_graph);
     assert_eq!(collected, 0, "moved text reuses cached glyph run");
 
-    for _ in 0..35 {
+    // Past the text item entries' 90 idle frames, which outlive the glyph
+    // runs' 30, so the returning text prepares its run anew.
+    for _ in 0..95 {
         let _: (Vec<u8>, u32) = draw(&blank);
     }
 
