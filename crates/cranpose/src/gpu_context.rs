@@ -21,6 +21,16 @@ pub struct GpuContext {
     pub queue: Arc<wgpu::Queue>,
 }
 
+impl GpuContext {
+    /// Wraps `content` so [`gpu_context`] returns this context on every composition.
+    ///
+    /// External GPU hosts that construct `AppShell` directly with `WgpuRenderer`
+    /// use this helper to share the device with composables.
+    pub fn provide(self, content: impl FnMut() + 'static) -> impl FnMut() + 'static {
+        provide_gpu_context(self, content)
+    }
+}
+
 impl PartialEq for GpuContext {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.device, &other.device) && Arc::ptr_eq(&self.queue, &other.queue)
