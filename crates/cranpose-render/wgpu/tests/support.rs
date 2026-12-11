@@ -25,6 +25,7 @@ use cranpose_render_common::{
 };
 use cranpose_render_wgpu::{
     CancelReason, CapturedFrame, PresentOutcome, RenderStatsSnapshot, WgpuRenderer,
+    WgpuRendererError,
 };
 use cranpose_ui::{
     AppContext, Color, Modifier, Size, composable,
@@ -625,20 +626,16 @@ pub(crate) fn draw_run_graph(size: u32, scope: DrawScopeDefault<'_>) -> LayerNod
     )
 }
 
-// Draws the scene into `texture` as a caller of `WgpuRenderer::render` does:
-// a frame deferred while the GPU ran behind is drawn again once the GPU has
-// caught up, and any other frame that did not draw is an error.
-pub(crate) fn render_drawn(
+// Draws a frame with `draw` as a surface's loop does: while the renderer
+// defers it for the GPU running behind, waits for the GPU and draws it again.
+// A frame that ends neither presented nor unchanged is an error.
+pub(crate) fn draw_settled(
     renderer: &mut WgpuRenderer,
-    texture: &wgpu::Texture,
-    view: &wgpu::TextureView,
+    mut draw: impl FnMut(&mut WgpuRenderer) -> Result<PresentOutcome, WgpuRendererError>,
 ) -> Result<(), String> {
     loop {
-        match renderer
-            .render(texture, view, texture.width(), texture.height())
-            .map_err(|err| format!("{err:?}"))?
-        {
-            PresentOutcome::Presented => return Ok(()),
+        match draw(renderer).map_err(|err| format!("{err:?}"))? {
+            PresentOutcome::Presented | PresentOutcome::Unchanged => return Ok(()),
             PresentOutcome::Cancelled(CancelReason::UploadsBehind) => {
                 let device = renderer.try_device().ok_or("no device")?;
                 drop(device.poll(wgpu::PollType::wait_indefinitely()));
@@ -646,6 +643,17 @@ pub(crate) fn render_drawn(
             other => return Err(format!("the frame ended {other:?}")),
         }
     }
+}
+
+// Draws the scene into `texture` as a caller of `WgpuRenderer::render` does.
+pub(crate) fn render_drawn(
+    renderer: &mut WgpuRenderer,
+    texture: &wgpu::Texture,
+    view: &wgpu::TextureView,
+) -> Result<(), String> {
+    draw_settled(renderer, |renderer| {
+        renderer.render(texture, view, texture.width(), texture.height())
+    })
 }
 
 pub(crate) fn read_texture(

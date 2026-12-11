@@ -1308,8 +1308,7 @@ fn draw(
     let queue = renderer.try_queue_for_tests().expect("queue").clone();
     match how {
         Draw::Untracked => {
-            renderer
-                .render(&image.texture, &image.view, WIDTH, HEIGHT)
+            support::render_drawn(renderer, &image.texture, &image.view)
                 .expect("the frame renders");
         }
         Draw::Swapchain(index, kept) => {
@@ -3257,17 +3256,16 @@ fn draw_swapchain_step(harness: &mut Harness, step: u32) -> RenderStatsSnapshot 
     let image = &harness.swapchain[index];
     let image_index = u32::try_from(index).expect("swapchain index fits u32");
     let image_count = u32::try_from(SWAPCHAIN_IMAGES).expect("swapchain count fits u32");
-    harness
-        .shell
-        .renderer()
-        .render_swapchain_image_for_tests(
+    support::draw_settled(harness.shell.renderer(), |renderer| {
+        renderer.render_swapchain_image_for_tests(
             &image.texture,
             &image.view,
             image_index,
             image_count,
             kept,
         )
-        .expect("swapchain frame renders");
+    })
+    .expect("swapchain frame renders");
     harness
         .shell
         .renderer()

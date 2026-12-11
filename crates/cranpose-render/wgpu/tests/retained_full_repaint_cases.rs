@@ -93,16 +93,15 @@ impl<S: Copy + 'static> CaseHarness<S> {
                 support::render_drawn(self.shell.renderer(), &self.texture, &self.view)?;
             }
             Mode::SwapchainSeed | Mode::SwapchainKept => {
-                self.shell
-                    .renderer()
-                    .render_swapchain_image_for_tests(
+                support::draw_settled(self.shell.renderer(), |renderer| {
+                    renderer.render_swapchain_image_for_tests(
                         &self.texture,
                         &self.view,
                         0,
                         1,
                         mode == Mode::SwapchainKept,
                     )
-                    .map_err(|error| format!("{error:?}"))?;
+                })?;
             }
         }
         let stats = self

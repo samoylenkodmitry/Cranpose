@@ -223,28 +223,25 @@ impl Harness {
         self.shell.update_after_exact_interval(FRAME);
         match mode {
             RepaintMode::Full => {
-                self.shell
-                    .renderer()
-                    .render(
-                        &self.target.texture,
-                        &self.target.view,
-                        self.target.width,
-                        self.target.height,
-                    )
-                    .expect("full frame renders");
+                support::render_drawn(
+                    self.shell.renderer(),
+                    &self.target.texture,
+                    &self.target.view,
+                )
+                .expect("full frame renders");
             }
             RepaintMode::SwapchainSeed | RepaintMode::SwapchainKept => {
                 let kept = mode == RepaintMode::SwapchainKept;
-                self.shell
-                    .renderer()
-                    .render_swapchain_image_for_tests(
+                support::draw_settled(self.shell.renderer(), |renderer| {
+                    renderer.render_swapchain_image_for_tests(
                         &self.target.texture,
                         &self.target.view,
                         0,
                         1,
                         kept,
                     )
-                    .expect("swapchain frame renders");
+                })
+                .expect("swapchain frame renders");
             }
         }
         let stats = self
@@ -612,16 +609,12 @@ fn resize_after_elapsed_rest_keeps_valid_chunks() {
     let (grow_w, grow_h) = (BASE_WIDTH + 20, BASE_HEIGHT + 20);
     harness.resize(grow_w, grow_h);
     harness.shell.update();
-    harness
-        .shell
-        .renderer()
-        .render(
-            &harness.target.texture,
-            &harness.target.view,
-            grow_w,
-            grow_h,
-        )
-        .expect("grow frame renders");
+    support::render_drawn(
+        harness.shell.renderer(),
+        &harness.target.texture,
+        &harness.target.view,
+    )
+    .expect("grow frame renders");
     let grow_stats = harness
         .shell
         .renderer()

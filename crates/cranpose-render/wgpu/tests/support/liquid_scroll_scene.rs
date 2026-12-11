@@ -327,16 +327,16 @@ pub(super) fn run_scroll_scene(
         frame_index.set(index + 1);
         shell.update();
         let slot = usize::try_from(index % 3).expect("slot fits usize");
-        shell
-            .renderer()
-            .render_swapchain_image_for_tests(
+        crate::support::draw_settled(shell.renderer(), |renderer| {
+            renderer.render_swapchain_image_for_tests(
                 &swap[slot].0,
                 &swap[slot].1,
                 index % 3,
                 3,
                 index >= 3,
             )
-            .expect("frame render succeeds");
+        })
+        .expect("frame render succeeds");
         let _poll = device.poll(wgpu::PollType::wait_indefinitely());
         slot
     };
