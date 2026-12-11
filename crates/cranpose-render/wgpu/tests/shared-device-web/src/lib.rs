@@ -3,7 +3,14 @@
 // independent per-renderer error recovery.
 #![cfg(target_arch = "wasm32")]
 
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{
+    cell::Cell,
+    future::Future,
+    pin::Pin,
+    rc::Rc,
+    sync::{Arc, Mutex, PoisonError},
+    task::{Context, Poll, Waker},
+};
 
 use cranpose_core::NodeId;
 use cranpose_render_common::{
@@ -13,7 +20,9 @@ use cranpose_render_common::{
         PrimitivePhase, ProjectiveTransform, RenderNode,
     },
 };
-use cranpose_render_wgpu::{GpuTarget, WgpuRenderer};
+use cranpose_render_wgpu::{
+    CancelReason, GpuTarget, PresentOutcome, WgpuRenderer, WgpuRendererError,
+};
 use cranpose_ui_graphics::{
     Brush, Color, CompositingStrategy, DrawPrimitive, GraphicsLayer, Point, Rect, Size,
 };
@@ -156,8 +165,69 @@ fn peer_graph(active: Option<ProbeCard>, tick: u8, colors: PeerColors) -> LayerN
     }
 }
 
+const MAX_UPLOAD_RETRIES: usize = 64;
+
+struct QueueDone {
+    state: Arc<Mutex<(bool, Option<Waker>)>>,
+}
+
+impl Future for QueueDone {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.0 {
+            Poll::Ready(())
+        } else {
+            guard.1 = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
+fn wait_for_queue(queue: &wgpu::Queue) -> QueueDone {
+    let state = Arc::new(Mutex::new((false, None::<Waker>)));
+    let signal = Arc::clone(&state);
+    queue.on_submitted_work_done(move || {
+        let waker = {
+            let mut guard = signal.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.0 = true;
+            guard.1.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    });
+    QueueDone { state }
+}
+
+async fn draw_settled(
+    renderer: &mut WgpuRenderer,
+    queue: &wgpu::Queue,
+    label: &str,
+    mut draw: impl FnMut(&mut WgpuRenderer) -> Result<PresentOutcome, WgpuRendererError>,
+) -> Result<(), JsValue> {
+    for _ in 0..MAX_UPLOAD_RETRIES {
+        match draw(renderer) {
+            Ok(PresentOutcome::Presented | PresentOutcome::Unchanged) => return Ok(()),
+            Ok(PresentOutcome::Cancelled(CancelReason::UploadsBehind)) => {
+                wait_for_queue(queue).await;
+            }
+            Ok(other) => {
+                return Err(JsValue::from_str(&format!(
+                    "{label}: frame ended {other:?}"
+                )));
+            }
+            Err(_) => return Err(JsValue::from_str(&format!("{label} failed"))),
+        }
+    }
+    Err(JsValue::from_str(&format!(
+        "{label}: uploads stayed behind GPU after {MAX_UPLOAD_RETRIES} retries"
+    )))
+}
+
 impl Peer {
-    fn new(
+    async fn new(
         adapter: &wgpu::Adapter,
         device: &Arc<wgpu::Device>,
         queue: &Arc<wgpu::Queue>,
@@ -186,7 +256,7 @@ impl Peer {
             target,
             target_view,
         };
-        peer.draw_into_valid()?;
+        peer.draw_into_valid(queue).await?;
         Ok(peer)
     }
 
@@ -195,37 +265,40 @@ impl Peer {
         self.renderer.scene_mut().describe(&graph);
     }
 
-    fn draw_into_valid(&mut self) -> Result<(), JsValue> {
+    async fn draw_into_valid(&mut self, queue: &wgpu::Queue) -> Result<(), JsValue> {
         self.describe_current();
-        self.renderer
-            .render(&self.target, &self.target_view, WIDTH, HEIGHT)
-            .map_err(|_| JsValue::from_str("valid render failed"))
+        draw_settled(&mut self.renderer, queue, "valid render", |renderer| {
+            renderer.render(&self.target, &self.target_view, WIDTH, HEIGHT)
+        })
+        .await
     }
 
-    fn stage(
+    async fn stage(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         card: ProbeCard,
         target: ProbeTarget,
     ) -> Result<(), JsValue> {
         self.active = Some(card);
         match target {
-            ProbeTarget::Valid => self.draw_into_valid(),
+            ProbeTarget::Valid => self.draw_into_valid(queue).await,
             ProbeTarget::Destroyed => {
                 self.describe_current();
                 let (destroyed, destroyed_view) =
                     create_target(device, "SharedDeviceProbe Destroyed Target");
                 destroyed.destroy();
-                self.renderer
-                    .render(&destroyed, &destroyed_view, WIDTH, HEIGHT)
-                    .map_err(|_| JsValue::from_str("destroyed render failed"))
+                draw_settled(&mut self.renderer, queue, "destroyed render", |renderer| {
+                    renderer.render(&destroyed, &destroyed_view, WIDTH, HEIGHT)
+                })
+                .await
             }
         }
     }
 
-    fn repaint(&mut self) -> Result<(), JsValue> {
+    async fn repaint(&mut self, queue: &wgpu::Queue) -> Result<(), JsValue> {
         self.tick = self.tick.wrapping_add(1);
-        self.draw_into_valid()
+        self.draw_into_valid(queue).await
     }
 }
 
@@ -256,6 +329,7 @@ fn create_target(device: &wgpu::Device, label: &'static str) -> (wgpu::Texture, 
 #[wasm_bindgen]
 pub struct SharedDeviceProbe {
     device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
     peer_a: Peer,
     peer_b: Peer,
 }
@@ -296,7 +370,8 @@ impl SharedDeviceProbe {
                 second_inner: Color(0.92, 0.15, 0.85, 1.0),
             },
             "SharedDeviceProbe Target A",
-        )?;
+        )
+        .await?;
         let peer_b = Peer::new(
             &adapter,
             &device,
@@ -306,32 +381,42 @@ impl SharedDeviceProbe {
                 second_inner: Color(0.95, 0.65, 0.10, 1.0),
             },
             "SharedDeviceProbe Target B",
-        )?;
+        )
+        .await?;
         Ok(Self {
             device,
+            queue,
             peer_a,
             peer_b,
         })
     }
 
     // Stages `card` on `peer` against a valid or destroyed output texture.
-    pub fn stage(
+    pub async fn stage(
         &mut self,
         peer: ProbePeer,
         card: ProbeCard,
         target: ProbeTarget,
     ) -> Result<(), JsValue> {
         match peer {
-            ProbePeer::A => self.peer_a.stage(&self.device, card, target),
-            ProbePeer::B => self.peer_b.stage(&self.device, card, target),
+            ProbePeer::A => {
+                self.peer_a
+                    .stage(&self.device, &self.queue, card, target)
+                    .await
+            }
+            ProbePeer::B => {
+                self.peer_b
+                    .stage(&self.device, &self.queue, card, target)
+                    .await
+            }
         }
     }
 
     // Repaints `peer` on its valid output texture without changing cards.
-    pub fn repaint(&mut self, peer: ProbePeer) -> Result<(), JsValue> {
+    pub async fn repaint(&mut self, peer: ProbePeer) -> Result<(), JsValue> {
         match peer {
-            ProbePeer::A => self.peer_a.repaint(),
-            ProbePeer::B => self.peer_b.repaint(),
+            ProbePeer::A => self.peer_a.repaint(&self.queue).await,
+            ProbePeer::B => self.peer_b.repaint(&self.queue).await,
         }
     }
 
