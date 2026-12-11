@@ -74,11 +74,15 @@ fn compare_ladder(substrates: bool) {
                 .last_frame_stats()
                 .expect("gradient frame statistics");
             assert_eq!(stats.substrates > 0, substrates);
-            support::assert_same_bytes(
+            // Hardware premultiplied alpha blending matches shader `mix()` bit for bit on Metal
+            // float tile blends; fixed-function 8-bit UNORM blend units can round by 1 LSB.
+            let tolerance = u8::from(substrates && !cfg!(target_os = "macos"));
+            support::assert_bytes_within(
                 &format!("{direction:?} radii={start}..{end} substrates={substrates}"),
                 FRAME,
                 &expected.pixels,
                 &actual.pixels,
+                tolerance,
             );
         }
     }

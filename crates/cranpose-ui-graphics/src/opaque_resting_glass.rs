@@ -16,17 +16,24 @@ fn uniform(shader: &RuntimeShader, index: usize) -> f32 {
     shader.uniforms().get(index).copied().unwrap_or(0.0)
 }
 
-/// Reports whether `shader` uses the built-in liquid-glass WGSL program.
-pub fn is_liquid_glass_shader(shader: &RuntimeShader) -> bool {
+pub(crate) fn matches_shader_source(
+    shader: &RuntimeShader,
+    expected_source: &str,
+    cached_hash: &OnceLock<u64>,
+) -> bool {
     let source = shader.source();
-    if std::ptr::eq(source.as_ptr(), LIQUID_GLASS_WGSL.as_ptr())
-        && source.len() == LIQUID_GLASS_WGSL.len()
+    if std::ptr::eq(source.as_ptr(), expected_source.as_ptr())
+        && source.len() == expected_source.len()
     {
         return true;
     }
-    let expected = *LIQUID_GLASS_SOURCE_HASH
-        .get_or_init(|| RuntimeShader::new(LIQUID_GLASS_WGSL).source_hash());
-    shader.source_hash() == expected && source == LIQUID_GLASS_WGSL
+    let expected = *cached_hash.get_or_init(|| RuntimeShader::new(expected_source).source_hash());
+    shader.source_hash() == expected && source == expected_source
+}
+
+/// Reports whether `shader` uses the built-in liquid-glass WGSL program.
+pub fn is_liquid_glass_shader(shader: &RuntimeShader) -> bool {
+    matches_shader_source(shader, LIQUID_GLASS_WGSL, &LIQUID_GLASS_SOURCE_HASH)
 }
 
 /// Reports whether `shader` is the built-in liquid-glass content mask. It scales
