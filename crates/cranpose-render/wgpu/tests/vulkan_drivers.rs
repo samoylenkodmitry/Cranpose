@@ -10,7 +10,6 @@ mod linux {
         process::Command,
     };
 
-    const CHILD: &str = "CRANPOSE_VULKAN_DRIVERS_CHILD";
     const LAVAPIPE_LIBRARY: &str = "libvulkan_lvp";
 
     // What a child's instance found: its adapters' types and whether
@@ -21,12 +20,9 @@ mod linux {
     }
 
     // Opens a Vulkan instance, lists its adapters and prints what it found.
-    // Runs only in a child process started by the cases below.
     #[test]
+    #[ignore = "runs in a child process of each case below"]
     fn report_drivers() {
-        if std::env::var_os(CHILD).is_none() {
-            return;
-        }
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::VULKAN;
         let instance = wgpu::Instance::new(descriptor);
@@ -45,14 +41,13 @@ mod linux {
 
     fn child(env: &[(&str, &Path)]) -> Report {
         let mut command = Command::new(std::env::current_exe().expect("the test binary"));
-        command
-            .args([
-                "--exact",
-                "linux::report_drivers",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env(CHILD, "1");
+        command.args([
+            "--ignored",
+            "--exact",
+            "linux::report_drivers",
+            "--nocapture",
+            "--test-threads=1",
+        ]);
         for (name, value) in env {
             command.env(name, value);
         }
@@ -98,9 +93,8 @@ mod linux {
 
     impl Drop for Scratch {
         fn drop(&mut self) {
-            if let Err(error) = fs::remove_dir_all(&self.0) {
-                eprintln!("left {}: {error}", self.0.display());
-            }
+            // A directory left behind takes only a little disk space.
+            drop(fs::remove_dir_all(&self.0));
         }
     }
 
