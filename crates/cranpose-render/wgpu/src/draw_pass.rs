@@ -1,6 +1,6 @@
 use std::iter::Peekable;
 
-use cranpose_ui_graphics::{BlendMode, Rect};
+use cranpose_ui_graphics::{BlendMode, Rect, expand_rect};
 
 use crate::{
     effect_renderer::{
@@ -13,9 +13,9 @@ use crate::{
     pending_pipelines::PendingPipeline,
     render::{
         ArenaPlacement, GlyphDrawCmd, GpuRenderer, PassDepth, TargetRect, ViewportUniformParams,
-        supported_blend_mode,
+        scissor_rect_for_rect, supported_blend_mode,
     },
-    rrect_shadow::{ShadowInstance, append_shadow_instances},
+    rrect_shadow::{ShadowInstance, append_shadow_instances, rrect_shadow_bounds},
     run_store::RunDrawCall,
     scene::{RunDraw, TextDraw},
     scissor::{intersect_scissors, intersect_target_rects, scissor_in_target, target_rect_within},
@@ -313,8 +313,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                     self.text_item(renderer, (text, *geometry), run, scratch)?;
                 }
                 Item::RRectShadow(_) => {
-                    let place = self.draw_held(renderer, run.binding, scratch);
-                    self.shadow_run(renderer, (items, place), run, scratch);
+                    self.shadow_run(renderer, items, run, scratch);
                     continue;
                 }
                 Item::Composite(composite) => {
@@ -406,11 +405,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         binding: SegmentBinding,
         scratch: &mut PassScratch,
     ) -> Option<u32> {
-        let open_base = self.chunk.map(|open| {
-            // The held draws and a following draw take the next record's place.
-            self.cut_paint(renderer, binding, open);
-            self.depth_seq.saturating_add(renderer.open_arena_records())
-        });
+        let open_base = self.cut_open_chunk(renderer, binding);
         let held = self.held.take();
         let behind = held.behind;
         let glyph_cmds = &mut scratch.glyph_cmds;
@@ -419,6 +414,15 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             return self.draw_behind(renderer, binding, scratch);
         }
         open_base.filter(|_| self.depth.is_on())
+    }
+
+    // Draws the open chunk's paint so far and returns the place of the next
+    // record, which the held draws and a following draw take.
+    fn cut_open_chunk(&mut self, renderer: &mut GpuRenderer, binding: SegmentBinding) -> Option<u32> {
+        self.chunk.map(|open| {
+            self.cut_paint(renderer, binding, open);
+            self.depth_seq.saturating_add(renderer.open_arena_records())
+        })
     }
 
     // Draws what is held behind the glyphs and images, which are drawn: its
@@ -806,25 +810,40 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         Ok(())
     }
 
-    /// Draws a run of round rect shadows as one instanced batch, at `place`
-    /// in the pass's order, or next in it without one.
+    /// Draws a run of round rect shadows as one instanced batch after the
+    /// chunk's paint so far. The held draws they overlap draw first; the
+    /// others stay held, as they do past shapes they do not overlap, so the
+    /// shadow under each card of a list leaves its text and images to join
+    /// those of the next cards.
     fn shadow_run(
         &mut self,
         renderer: &mut GpuRenderer,
-        (items, place): (&mut Peekable<impl Iterator<Item = Item<'s>>>, Option<u32>),
+        items: &mut Peekable<impl Iterator<Item = Item<'s>>>,
         run: &SegmentRun<'s, '_>,
         scratch: &mut PassScratch,
     ) {
         let start = scratch.shadow_instances.len();
+        let scale = run.segment.scale;
+        let mut clear = !self.held.full();
         while let Some(Item::RRectShadow(draw)) =
             items.next_if(|item| matches!(item, Item::RRectShadow(_)))
         {
-            append_shadow_instances(draw, run.segment.scale, &mut scratch.shadow_instances);
+            append_shadow_instances(draw, scale, &mut scratch.shadow_instances);
+            clear = clear
+                && rrect_shadow_bounds(draw, scale)
+                    .and_then(|bounds| scissor_rect_for_rect(expand_rect(bounds, 1.0 / scale), scale, run.viewport))
+                    .is_none_or(|reach| !self.held.overlaps(reach));
         }
         let end = scratch.shadow_instances.len();
         if start == end {
             return;
         }
+        let place = if clear {
+            self.cut_open_chunk(renderer, run.binding)
+                .filter(|_| self.depth.is_on())
+        } else {
+            self.draw_held(renderer, run.binding, scratch)
+        };
         let uniform_slot = self.placed_slot(renderer, run.binding, run.viewport, place);
         let scissor = run.segment.scissor;
         if let Some(waiting) = renderer.pipelines.shadows_stand_in(self.depth) {
