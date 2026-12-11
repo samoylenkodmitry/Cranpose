@@ -8,6 +8,7 @@ use cranpose_ui_graphics::{
 };
 
 use crate::{
+    draw_pass::TrackedPass,
     fixed_pipeline::{FixedPipeline, FixedPipelineJob},
     frame_graph::{
         BufferUpload, FrameCommandRecorder, FrameCommandStats, FrameTextureDescriptor,
@@ -2515,7 +2516,7 @@ impl EffectRenderer {
 
     pub(crate) fn draw_prepared_composite(
         &self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut TrackedPass<'_, '_>,
         (device, viewport): (&wgpu::Device, (u32, u32)),
         draw: &PreparedCompositeDraw,
         texture: &wgpu::BindGroup,
@@ -2523,14 +2524,12 @@ impl EffectRenderer {
         let Some(pipeline) = self.blit_pipeline(device, draw.blend_mode, draw.variant) else {
             return;
         };
+        pass.set_viewport(viewport);
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, texture, &[]);
         pass.set_bind_group(1, &draw.uniform.bind_group, &[draw.uniform.offset]);
-        if let Some((x, y, w, h)) = draw.scissor {
-            pass.set_scissor_rect(x, y, w, h);
-        } else {
-            pass.set_scissor_rect(0, 0, viewport.0, viewport.1);
-        }
+        let (x, y, w, h) = draw.scissor.unwrap_or((0, 0, viewport.0, viewport.1));
+        pass.set_scissor_rect(x, y, w, h);
         pass.draw(0..4, 0..1);
     }
 
@@ -2643,7 +2642,7 @@ impl EffectRenderer {
 
     pub(crate) fn draw_prepared_projective_composite(
         &self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut TrackedPass<'_, '_>,
         (device, viewport): (&wgpu::Device, (u32, u32)),
         draw: &PreparedProjectiveComposite,
         texture: &wgpu::BindGroup,
@@ -2652,15 +2651,13 @@ impl EffectRenderer {
         else {
             return;
         };
+        pass.set_viewport(viewport);
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, texture, &[]);
         pass.set_bind_group(1, &draw.uniform.bind_group, &[draw.uniform.offset]);
         pass.set_vertex_buffer(0, draw.vertices.slice());
-        if let Some((x, y, w, h)) = draw.scissor {
-            pass.set_scissor_rect(x, y, w, h);
-        } else {
-            pass.set_scissor_rect(0, 0, viewport.0, viewport.1);
-        }
+        let (x, y, w, h) = draw.scissor.unwrap_or((0, 0, viewport.0, viewport.1));
+        pass.set_scissor_rect(x, y, w, h);
         pass.draw(0..draw.vertex_count, 0..1);
     }
 }

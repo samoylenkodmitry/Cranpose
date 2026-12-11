@@ -55,17 +55,6 @@ impl BreakCount {
         self.changed = 0;
         self.last_kind = self.kind.or(self.last_kind);
     }
-
-    fn untracked_draw(&mut self) {
-        let counter = match (self.last_kind, self.kind) {
-            (None, _) => &mut self.breaks.first,
-            (Some(last), Some(kind)) if last != kind => &mut self.breaks.kind,
-            _ => &mut self.breaks.untracked,
-        };
-        *counter = counter.saturating_add(1);
-        self.changed = 0;
-        self.last_kind = self.kind.or(self.last_kind);
-    }
 }
 
 /// A render pass that leaves out the set calls that change nothing: wgpu
@@ -76,7 +65,7 @@ impl BreakCount {
 pub(crate) struct TrackedPass<'a, 'p> {
     pass: &'a mut wgpu::RenderPass<'p>,
     target_size: (u32, u32),
-    viewport: (u32, u32),
+    viewport: [f32; 4],
     viewport_bounds: AtlasViewportBounds,
     scissor: Option<TargetRect>,
     /// The bound index buffer's address, offset, size and index format.
@@ -131,7 +120,7 @@ impl<'a, 'p> TrackedPass<'a, 'p> {
         Self {
             pass,
             target_size,
-            viewport: target_size,
+            viewport: [0.0, 0.0, target_size.0 as f32, target_size.1 as f32],
             viewport_bounds,
             scissor: None,
             index: None,
@@ -143,15 +132,22 @@ impl<'a, 'p> TrackedPass<'a, 'p> {
     }
 
     pub(crate) fn set_viewport(&mut self, viewport: (u32, u32)) {
+        self.set_viewport_rect(0.0, 0.0, viewport.0 as f32, viewport.1 as f32);
+    }
+
+    pub(crate) fn set_viewport_rect(&mut self, left: f32, top: f32, width: f32, height: f32) {
         debug_assert!(
             self.viewport_bounds != AtlasViewportBounds::WithinTarget
-                || (viewport.0 <= self.target_size.0 && viewport.1 <= self.target_size.1),
+                || (left >= 0.0
+                    && top >= 0.0
+                    && left + width <= self.target_size.0 as f32
+                    && top + height <= self.target_size.1 as f32),
             "a viewport must lie inside its target: Safari's WebGPU drops the frame otherwise"
         );
-        if self.viewport != viewport {
-            self.pass
-                .set_viewport(0.0, 0.0, viewport.0 as f32, viewport.1 as f32, 0.0, 1.0);
-            self.viewport = viewport;
+        let next = [left, top, width, height];
+        if self.viewport.map(f32::to_bits) != next.map(f32::to_bits) {
+            self.pass.set_viewport(left, top, width, height, 0.0, 1.0);
+            self.viewport = next;
         }
     }
 
@@ -284,21 +280,5 @@ impl<'a, 'p> TrackedPass<'a, 'p> {
         if let Some(breaks) = &mut self.breaks {
             breaks.draw();
         }
-    }
-
-    // The pass, for a draw that sets what it needs itself: what it binds is
-    // then no longer known, while its viewport stays at `target_size` (every
-    // caller leaves the viewport at `target_size` when it returns).
-    pub(crate) fn untracked(&mut self) -> &mut wgpu::RenderPass<'p> {
-        if let Some(breaks) = &mut self.breaks {
-            breaks.untracked_draw();
-        }
-        self.set_viewport(self.target_size);
-        self.scissor = None;
-        self.index = None;
-        self.pipeline = None;
-        self.groups = [const { None }; TRACKED_GROUPS];
-        self.vertices = [const { None }; TRACKED_SLOTS];
-        self.pass
     }
 }
