@@ -222,8 +222,8 @@ pub(crate) fn widen(captures: &[Capture], damage: &mut DamageRects) {
         let mut grew = false;
         for capture in captures {
             let touched = damage.meets(capture.reads) || damage.meets(capture.writes);
-            let both = capture.reads.union(capture.writes);
-            if touched && !damage.holds(both) {
+            let both = capture.reads.union(capture.writes).snap_out();
+            if touched && !damage.covers_rect(both) {
                 damage.add(both);
                 grew = true;
             }

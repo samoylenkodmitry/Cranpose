@@ -34,11 +34,10 @@ impl WindowCut {
     pub(crate) fn cut<'a>(
         &'a mut self,
         segments: &mut Vec<PassSegment<'a>>,
-        parts: impl Iterator<Item = (u32, u32, u32, u32)> + Clone,
+        parts: &[(u32, u32, u32, u32)],
         target: PassTarget<'_>,
     ) {
-        let mut first_two = parts.clone();
-        if let (Some(only), None) = (first_two.next(), first_two.next()) {
+        if let &[only] = parts {
             segments.retain_mut(
                 |segment| match intersect_scissors(segment.scissor, Some(only)) {
                     Some(scissor) => {
@@ -60,7 +59,7 @@ impl WindowCut {
                     .iter()
                     .map(|op| op_draw_bounds(segment.scene, op, segment.scale)),
             );
-            for part in parts.clone() {
+            for &part in parts {
                 let Some(Some(scissor)) = intersect_scissors(segment.scissor, Some(part)) else {
                     continue;
                 };
@@ -73,14 +72,11 @@ impl WindowCut {
                     bounds.is_some_and(|bounds| bounds.intersect(rect).is_some())
                 };
                 let start = self.ops.len();
-                self.ops.extend(
-                    segment
-                        .ops
-                        .iter()
-                        .zip(&self.bounds)
-                        .filter(|(_, bounds)| meets(bounds))
-                        .map(|(op, _)| *op),
-                );
+                for (op, bounds) in segment.ops.iter().zip(&self.bounds) {
+                    if meets(bounds) {
+                        self.ops.push(*op);
+                    }
+                }
                 self.cuts.push(Cut {
                     source,
                     scissor,
@@ -101,5 +97,69 @@ impl WindowCut {
             });
         }
         segments.drain(..sources);
+    }
+}
+
+pub(crate) struct WindowScissors {
+    rects: [(u32, u32, u32, u32); crate::frame::MAX_DAMAGE_RECTS],
+    len: usize,
+}
+
+impl WindowScissors {
+    pub(crate) fn collect(
+        parts: &[crate::frame::DeviceRect],
+        size: (u32, u32),
+        offset: [f32; 2],
+    ) -> Self {
+        let mut out = Self {
+            rects: [(0, 0, 0, 0); crate::frame::MAX_DAMAGE_RECTS],
+            len: 0,
+        };
+        for part in parts {
+            if let Some(scissor) = crate::scissor::scissor_in_target(
+                (part.x, part.y, part.width, part.height),
+                size,
+                offset,
+            ) && let Some(slot) = out.rects.get_mut(out.len)
+            {
+                *slot = scissor;
+                out.len += 1;
+            }
+        }
+        out
+    }
+
+    pub(crate) fn as_slice(&self) -> &[(u32, u32, u32, u32)] {
+        &self.rects[..self.len]
+    }
+
+    pub(crate) fn fill_stack<'a>(
+        &self,
+        base: &PassSegment<'a>,
+    ) -> smallvec::SmallVec<[PassSegment<'a>; crate::frame::MAX_DAMAGE_RECTS]> {
+        let mut out = smallvec::SmallVec::new();
+        for &scissor in self.as_slice() {
+            out.push(PassSegment {
+                scissor: Some(scissor),
+                ..base.clone()
+            });
+        }
+        out
+    }
+
+    pub(crate) fn prepend_fills<'a>(
+        &self,
+        segments: &mut Vec<PassSegment<'a>>,
+        base: &PassSegment<'a>,
+    ) {
+        let slice = self.as_slice();
+        segments.reserve(slice.len());
+        for &scissor in slice {
+            segments.push(PassSegment {
+                scissor: Some(scissor),
+                ..base.clone()
+            });
+        }
+        segments.rotate_right(slice.len());
     }
 }

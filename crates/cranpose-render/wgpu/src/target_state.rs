@@ -485,7 +485,7 @@ impl TargetState {
             match self.own_area(store, change, Moment::Predicted, setting) {
                 Area::Drawn(pixels) | Area::Composite(pixels) => {
                     let rect = pixels.rect().snap_out();
-                    if !self.damage_rects().holds(rect) {
+                    if !self.damage_rects().covers_rect(rect) {
                         first_escaped = Some(rect);
                         break;
                     }

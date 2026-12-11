@@ -677,7 +677,7 @@ impl SceneStore {
         let noted = self.journal.follows(RecordEvent::Changed);
         if noted {
             let record = self.record_ref(id);
-            self.order.note(record, old);
+            self.order.note(record, old, &self.generations);
         }
         self.tree[index].items = self.items.write(self.tree[index].items, items);
         self.touch(index);

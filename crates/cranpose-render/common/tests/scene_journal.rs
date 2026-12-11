@@ -295,7 +295,7 @@ fn keyed_squares(swapped: Rc<RefCell<Option<MutableState<bool>>>>) -> cranpose_u
 }
 
 #[test]
-fn a_box_whose_children_swap_places_reports_its_subtree_changed() {
+fn a_box_whose_children_swap_places_reports_only_the_displaced_child_changed() {
     let swapped = Rc::default();
     let mut composition = keyed_squares(Rc::clone(&swapped));
     let root = composition.root().expect("a root");
@@ -306,13 +306,96 @@ fn a_box_whose_children_swap_places_reports_its_subtree_changed() {
 
     swapped.borrow().expect("the order").set(true);
     update_scene(&mut composition, root, viewport, &mut scene);
+    let changed: Vec<_> = match scene.store().changes_since(read) {
+        JournalRead::Changes(entries) => entries
+            .iter()
+            .filter(|entry| entry.event == RecordEvent::Changed)
+            .filter_map(|entry| entry.node)
+            .collect(),
+        JournalRead::Lost => Vec::new(),
+    };
+    assert_eq!(changed.len(), 1, "one swapped child covers the overlap");
+    assert_ne!(
+        changed[0], root,
+        "reordering sibling children does not invalidate the whole parent"
+    );
+}
+
+// A box of four keyed children whose paint order comes from `order`.
+fn keyed_row_order(
+    order: Rc<RefCell<Option<MutableState<[usize; 4]>>>>,
+    ids: Rc<RefCell<[Option<NodeId>; 4]>>,
+) -> cranpose_ui::TestComposition {
+    cranpose_ui::run_test_composition(move || {
+        let state = cranpose_core::rememberMutableStateOf(|| [0, 1, 2, 3]);
+        *order.borrow_mut() = Some(state);
+        let ids = Rc::clone(&ids);
+        cranpose_ui::Box(
+            Modifier::empty().size(Size::new(100.0, 100.0)),
+            BoxSpec::default(),
+            move || {
+                for slot in state.get() {
+                    let ids = Rc::clone(&ids);
+                    cranpose_core::key(slot, move || {
+                        let node = cranpose_ui::Box(
+                            Modifier::empty()
+                                .size(Size::new(20.0, 20.0))
+                                .background(Color::RED),
+                            BoxSpec::default(),
+                            || {},
+                        );
+                        ids.borrow_mut()[slot] = Some(node);
+                    });
+                }
+            },
+        );
+    })
+}
+
+fn changed_after_reorder(next_order: [usize; 4]) -> (Vec<NodeId>, [NodeId; 4]) {
+    let order = Rc::default();
+    let ids = Rc::new(RefCell::new([None; 4]));
+    let mut composition = keyed_row_order(Rc::clone(&order), Rc::clone(&ids));
+    let root = composition.root().expect("a root");
+    let viewport = Size::new(120.0, 120.0);
+    let mut scene = initial_graph(&mut composition, root, viewport);
+    scene.follow(RecordEvents::ALL);
+    let read = Some(scene.store().version());
+
+    order.borrow().expect("the order").set(next_order);
+    update_scene(&mut composition, root, viewport, &mut scene);
     let changed = match scene.store().changes_since(read) {
         JournalRead::Changes(entries) => entries
             .iter()
-            .any(|entry| entry.event == RecordEvent::Changed && entry.node == Some(root)),
-        JournalRead::Lost => false,
+            .filter(|entry| entry.event == RecordEvent::Changed)
+            .filter_map(|entry| entry.node)
+            .collect(),
+        JournalRead::Lost => Vec::new(),
     };
-    assert!(changed, "the box draws its children in another order");
+    let resolved = ids.borrow().map(|id| id.expect("child node id"));
+    (changed, resolved)
+}
+
+#[test]
+fn rotating_the_first_child_to_the_end_reports_only_that_child() {
+    let (changed, ids) = changed_after_reorder([1, 2, 3, 0]);
+    assert_eq!(
+        changed,
+        vec![ids[0]],
+        "moving the first child to the end should report only that child"
+    );
+}
+
+#[test]
+fn swapping_two_middle_children_leaves_parent_and_outer_children_unchanged() {
+    let (changed, ids) = changed_after_reorder([0, 2, 1, 3]);
+    assert_eq!(changed.len(), 1, "one swapped child covers the swap");
+    assert!(
+        changed[0] == ids[1] || changed[0] == ids[2],
+        "expected one of the two swapped siblings ({:?} or {:?}), got {changed:?}",
+        ids[1],
+        ids[2]
+    );
 }
 
 // A box that clips a child wider than it, with a width `width` gives.

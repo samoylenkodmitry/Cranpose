@@ -100,6 +100,13 @@ enum Scene {
     // Two 3x3 boxes 148 points apart on one row: their union adds 987 pixels
     // (< RECT_COST 1024), yet their 141 px gap must keep them separate.
     ThinRowPair,
+    // Adjacent tall and short boxes whose 2 px damage margins overlap in an L
+    // shape in both addition orders with a 1 px overhang on the short side.
+    GrazingL,
+    GrazingCornerL,
+    // Two overlapping keyed squares swapping order inside a box that also holds
+    // a distant untouched square.
+    SwappedSiblings,
     // The page moving for `MOVES` steps, then a shape changing colour over
     // the page held still.
     MovedThenStill,
@@ -506,6 +513,9 @@ fn changing_box(scene: Scene, step: MutableState<u32>) -> Option<Modifier> {
         | Scene::LazyLabel
         | Scene::WallCursor
         | Scene::ThinRowPair
+        | Scene::GrazingL
+        | Scene::GrazingCornerL
+        | Scene::SwappedSiblings
         | Scene::SlowShaderAndSpot
         | Scene::NestedSiblings
         | Scene::FlatSiblings
@@ -604,7 +614,12 @@ fn Changing(scene: Scene, step: MutableState<u32>) {
                 || {},
             );
         }
-        Scene::TenSpots | Scene::ManySpots | Scene::ThinRowPair => Spots(scene, step),
+        Scene::TenSpots
+        | Scene::ManySpots
+        | Scene::ThinRowPair
+        | Scene::GrazingL
+        | Scene::GrazingCornerL
+        | Scene::SwappedSiblings => Spots(scene, step),
         Scene::WallCursor => WallCursor(step),
         Scene::SlowShaderAndSpot => SlowShaderAndSpot(step),
         Scene::MovedCaster => {
@@ -819,9 +834,15 @@ fn WallCursor(step: MutableState<u32>) {
 // changing colour a step.
 #[composable]
 fn Spots(scene: Scene, step: MutableState<u32>) {
+    if scene == Scene::SwappedSiblings {
+        SwappedSiblings(step);
+        return;
+    }
     let spots: Vec<[f32; 4]> = match scene {
         Scene::ManySpots => many_spots().collect(),
         Scene::ThinRowPair => vec![[20.0, 120.0, 3.0, 3.0], [168.0, 120.0, 3.0, 3.0]],
+        Scene::GrazingL => vec![[20.0, 40.0, 80.0, 200.0], [100.0, 160.0, 80.0, 80.0]],
+        Scene::GrazingCornerL => vec![[20.0, 160.0, 80.0, 80.0], [100.0, 40.0, 80.0, 199.0]],
         _ => SPOTS.to_vec(),
     };
     for spot in spots {
@@ -2333,6 +2354,110 @@ fn two_thin_changes_far_apart_on_one_row_stay_separate() {
                 stats.repainted_pixels,
                 2 * BOX_PIXELS,
                 "{label}: only the two 7x7 areas should repaint"
+            );
+        }
+    }
+}
+
+#[composable]
+fn SwappedSiblings(step: MutableState<u32>) {
+    let order = if step.get().is_multiple_of(2) {
+        [(1u64, Color::RED), (2u64, Color::BLUE)]
+    } else {
+        [(2u64, Color::BLUE), (1u64, Color::RED)]
+    };
+    Box(
+        rect_modifier([0.0, 0.0, WIDTH as f32, HEIGHT as f32]),
+        BoxSpec::default(),
+        move || {
+            cranpose_core::key(0u64, || {
+                Box(
+                    rect_modifier([220.0, 280.0, 60.0, 60.0]).background(Color::GREEN),
+                    BoxSpec::default(),
+                    || {},
+                );
+            });
+            for (id, color) in order {
+                cranpose_core::key(id, || {
+                    Box(
+                        rect_modifier([20.0, 40.0, 40.0, 40.0]).background(color),
+                        BoxSpec::default(),
+                        || {},
+                    );
+                });
+            }
+        },
+    );
+}
+
+#[test]
+fn grazing_l_shaped_changes_trim_overlap_without_covering_empty_corner() {
+    const PARTIAL_FRAMES: u32 = 4;
+    const EXACT_UNION_PIXELS: u64 = 84 * 204 + 80 * 84;
+    for scene in [Scene::GrazingL, Scene::GrazingCornerL] {
+        for keeper in KEEPERS {
+            let Some((_lock, renderer)) = renderer() else {
+                return;
+            };
+            let mut harness = Harness::new(renderer, scene, 1.0, keeper);
+            let start = keeper.start_frames();
+            for step in 0..start + PARTIAL_FRAMES {
+                let frame = harness.frame(step);
+                let stats = frame.stats;
+                let label = format!("{scene:?} {keeper:?} frame {step}: {stats:?}");
+                support::assert_same_bytes(&label, WIDTH, &frame.kept, &frame.direct);
+                if step < start {
+                    continue;
+                }
+                let FrameDamage::Part(rects) = stats.damage else {
+                    panic!("{label}: grazing L-shaped changes must stay partial");
+                };
+                let slice = rects.rects();
+                for (at, a) in slice.iter().enumerate() {
+                    for b in &slice[at + 1..] {
+                        assert!(
+                            a[0] + a[2] <= b[0]
+                                || b[0] + b[2] <= a[0]
+                                || a[1] + a[3] <= b[1]
+                                || b[1] + b[3] <= a[1],
+                            "{label}: damage rects overlap: {a:?} vs {b:?}"
+                        );
+                    }
+                }
+                assert!(
+                    stats.repainted_pixels <= EXACT_UNION_PIXELS + 512,
+                    "{label}: expected trimmed L damage near {EXACT_UNION_PIXELS} px, got {}",
+                    stats.repainted_pixels
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn swapping_two_overlapping_siblings_skips_distant_sibling() {
+    const PARTIAL_FRAMES: u32 = 4;
+    const SWAP_AREA_PIXELS: u64 = 44 * 44;
+    for keeper in KEEPERS {
+        let Some((_lock, renderer)) = renderer() else {
+            return;
+        };
+        let mut harness = Harness::new(renderer, Scene::SwappedSiblings, 1.0, keeper);
+        let start = keeper.start_frames();
+        for step in 0..start + PARTIAL_FRAMES {
+            let frame = harness.frame(step);
+            let stats = frame.stats;
+            let label = format!("{keeper:?} frame {step}: {stats:?}");
+            support::assert_same_bytes(&label, WIDTH, &frame.kept, &frame.direct);
+            if step < start {
+                continue;
+            }
+            let FrameDamage::Part(_) = stats.damage else {
+                panic!("{label}: sibling swap must stay partial");
+            };
+            assert_eq!(
+                stats.repainted_pixels, SWAP_AREA_PIXELS,
+                "{label}: only the swapped overlapping square should repaint"
             );
         }
     }
