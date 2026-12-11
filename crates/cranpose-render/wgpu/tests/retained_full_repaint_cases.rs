@@ -128,10 +128,14 @@ impl<S: Copy + 'static> CaseHarness<S> {
         view: &wgpu::TextureView,
     ) -> Result<(), String> {
         self.shell.update_after_exact_interval(FRAME);
-        self.shell
+        match self
+            .shell
             .renderer()
             .render(texture, view, self.width, self.height)
-            .map_err(|error| format!("{error:?}"))
+        {
+            Ok(cranpose_render_wgpu::PresentOutcome::Presented) => Ok(()),
+            other => Err(format!("the frame ended {other:?}")),
+        }
     }
 }
 
