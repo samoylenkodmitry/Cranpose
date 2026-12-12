@@ -21,17 +21,16 @@ pub struct PresentThread<'a> {
     pub(crate) surface_epoch: &'a mut u64,
 }
 
-/// How the present thread answered a control the caller waits for.
+/// Where [`PresentThread::hold_next_frame_for_tests`] holds the thread.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[must_use]
-pub enum ThreadAnswer {
-    /// The thread did what the control asked.
-    Done,
-    /// The thread did not answer within the wait. It does what the control
-    /// asked once the frame it is busy with is over.
-    Late,
-    /// The thread is gone, and the surface it held went with it.
-    Gone,
+pub enum HoldPoint {
+    /// Right after the frame took its image, as a frame the GPU or the
+    /// platform keeps for long.
+    AfterAcquire,
+    /// Inside the present of the frame's image.
+    InPresent,
 }
 
 /// Holds the present thread inside a frame, from
@@ -90,19 +89,23 @@ impl PresentThread<'_> {
         })
     }
 
-    /// Drops the thread's surface, as when the window that showed it is
-    /// gone, and waits a bounded time until the thread has done it. From
-    /// this call on the thread presents nothing more into the surface, not
-    /// even a frame it is drawing or one published before; a late thread
-    /// lets the surface go once that frame is over. The renderer stays for
-    /// the next surface.
-    pub fn drop_surface(mut self) -> ThreadAnswer {
+    /// Takes the thread's surface back, as when the window that showed it
+    /// is gone. From this call on the thread uses the window for nothing,
+    /// not even for a frame it draws or one published before. The call
+    /// waits only for a present or configuration of the window already in
+    /// flight, one call at most, never for a frame; the thread lets the
+    /// surface go on its own time. The renderer stays for the next surface.
+    /// False when the thread is gone.
+    pub fn drop_surface(mut self) -> bool {
         let surface_epoch = self.next_surface_epoch();
         self.handle
             .status()
             .terminate_surfaces_before(surface_epoch);
-        self.handle
-            .send_control_and_wait(|ack| PresentControl::DropSurface { ack }, "drop surface")
+        let sent = self.handle.send_control(PresentControl::DropSurface);
+        if !sent {
+            log::error!("[present-runtime] drop surface: runtime is gone");
+        }
+        sent
     }
 
     /// Takes back the thread's surface, configured as it is, and waits until
@@ -143,20 +146,19 @@ impl PresentThread<'_> {
                 ack,
             },
             "attach offscreen target",
-        ) == ThreadAnswer::Done
+        )
     }
 
-    /// Holds the thread in the next frame it draws into an image, right
-    /// after it takes the image, as a frame the GPU or the platform keeps
-    /// for long: until the returned hold is dropped or
-    /// [`drop_surface`](Self::drop_surface) takes the surface back.
+    /// Holds the thread at `point` of the next frame it draws into an
+    /// image, until the returned hold is dropped.
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
-    pub fn hold_next_frame_for_tests(self) -> Option<FrameHold> {
+    pub fn hold_next_frame_for_tests(self, point: HoldPoint) -> Option<FrameHold> {
         let (held_tx, held) = std::sync::mpsc::sync_channel(1);
         let (release, release_rx) = std::sync::mpsc::sync_channel(1);
         self.handle
             .send_control(PresentControl::HoldNextFrameForTests {
+                point,
                 held: held_tx,
                 release: release_rx,
             })

@@ -56,9 +56,7 @@ pub(crate) enum PresentControl {
         surface_epoch: u64,
         ack: Option<SyncSender<()>>,
     },
-    DropSurface {
-        ack: SyncSender<()>,
-    },
+    DropSurface,
     // Takes a surface another renderer presented to, configured as `config`
     // already: it keeps showing that renderer's last frame until this
     // thread presents the next one.
@@ -81,10 +79,11 @@ pub(crate) enum PresentControl {
         surface_epoch: u64,
         ack: SyncSender<()>,
     },
-    // Holds the thread in the next frame right after it takes the image,
-    // answering `held`, until `release` hangs up.
+    // Holds the thread at `point` of the next frame, answering `held`,
+    // until `release` hangs up.
     #[cfg(feature = "test-support")]
     HoldNextFrameForTests {
+        point: crate::present_thread::HoldPoint,
         held: SyncSender<()>,
         release: Receiver<()>,
     },
@@ -132,6 +131,9 @@ pub(crate) struct PresentStatus {
     // Surfaces of an epoch below this one belong to windows the platform
     // took back: the thread draws and presents nothing more into them.
     first_live_surface_epoch: AtomicU64,
+    // Whether the thread presents into its surface's window or configures
+    // it right now.
+    window_in_use: AtomicBool,
 }
 
 impl PresentStatus {
@@ -158,15 +160,37 @@ impl PresentStatus {
     }
 
     // Takes back from the thread every surface of an epoch before
-    // `surface_epoch`, at once, ahead of the controls and frames it has yet
-    // to read.
+    // `surface_epoch`, ahead of the controls and frames it has yet to read,
+    // and returns once the thread uses none of their windows: it waits out
+    // at most the one present or configuration in flight. The mark and
+    // `window_in_use` are sequentially consistent on both sides, so either
+    // this side sees the window in use or the thread sees the mark.
     pub(crate) fn terminate_surfaces_before(&self, surface_epoch: u64) {
         self.first_live_surface_epoch
-            .fetch_max(surface_epoch, Ordering::Release);
+            .fetch_max(surface_epoch, Ordering::SeqCst);
+        while self.window_in_use.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
     }
 
     fn is_terminated(&self, surface_epoch: u64) -> bool {
         surface_epoch < self.first_live_surface_epoch.load(Ordering::Acquire)
+    }
+
+    // Marks the window of the surface of `surface_epoch` in use for one
+    // present or configuration, unless the platform took it back: false
+    // then, and the window is not to be used.
+    fn enter_window(&self, surface_epoch: u64) -> bool {
+        self.window_in_use.store(true, Ordering::SeqCst);
+        let live = surface_epoch >= self.first_live_surface_epoch.load(Ordering::SeqCst);
+        if !live {
+            self.window_in_use.store(false, Ordering::SeqCst);
+        }
+        live
+    }
+
+    fn leave_window(&self) {
+        self.window_in_use.store(false, Ordering::Release);
     }
 
     pub(crate) fn has_pending_background_work(&self) -> bool {
@@ -228,7 +252,11 @@ pub(crate) struct PresentState {
     #[cfg(feature = "test-support")]
     test_target: Option<TestTarget>,
     #[cfg(feature = "test-support")]
-    frame_hold: Option<(SyncSender<()>, Receiver<()>)>,
+    frame_hold: Option<(
+        crate::present_thread::HoldPoint,
+        SyncSender<()>,
+        Receiver<()>,
+    )>,
     renderer_epoch: u64,
     surface_epoch: u64,
     waiting_packet: Option<FramePacket>,
@@ -368,8 +396,12 @@ impl PresentState {
                 true
             }
             #[cfg(feature = "test-support")]
-            PresentControl::HoldNextFrameForTests { held, release } => {
-                self.frame_hold = Some((held, release));
+            PresentControl::HoldNextFrameForTests {
+                point,
+                held,
+                release,
+            } => {
+                self.frame_hold = Some((point, held, release));
                 true
             }
             other => self.handle_surface_control(other),
@@ -395,16 +427,17 @@ impl PresentState {
                 {
                     self.test_target = None;
                 }
-                if self.surface_terminated() {
+                if self.status.enter_window(self.surface_epoch) {
+                    surface.configure(&self.device, &config);
+                    self.status.leave_window();
+                    self.surface = Some(surface);
+                    self.config = Some(config);
+                    self.present_placeholder_frame();
+                } else {
                     // The window went before the thread took its surface:
                     // the surface goes unconfigured.
                     self.surface = None;
                     self.config = None;
-                } else {
-                    surface.configure(&self.device, &config);
-                    self.surface = Some(surface);
-                    self.config = Some(config);
-                    self.present_placeholder_frame();
                 }
             }
             PresentControl::Reconfigure {
@@ -424,7 +457,7 @@ impl PresentState {
                     answer(ack, ());
                 }
             }
-            PresentControl::DropSurface { ack } => {
+            PresentControl::DropSurface => {
                 self.cancel_waiting(CancelReason::SurfaceUnavailable);
                 self.surface = None;
                 self.config = None;
@@ -432,7 +465,6 @@ impl PresentState {
                 {
                     self.test_target = None;
                 }
-                answer(&ack, ());
             }
             PresentControl::AdoptSurface {
                 surface,
@@ -580,14 +612,7 @@ impl PresentState {
             std::thread::sleep(Duration::from_millis(delay));
         }
         #[cfg(feature = "test-support")]
-        if let Some((held, release)) = self.frame_hold.take() {
-            answer(&held, ());
-            // Until the test lets go or the platform takes the window back.
-            let pending = Err(std::sync::mpsc::RecvTimeoutError::Timeout);
-            while release.recv_timeout(Duration::from_millis(1)) == pending
-                && !self.surface_terminated()
-            {}
-        }
+        self.hold_at(crate::present_thread::HoldPoint::AfterAcquire);
         let (texture, content) = match &image {
             PresentImage::Surface(frame) => (&frame.texture, crate::frame::ImageContent::of(frame)),
             #[cfg(feature = "test-support")]
@@ -616,12 +641,15 @@ impl PresentState {
         let after_render_ns = self.now();
         if matches!(returns.outcome, PresentOutcome::Cancelled(_)) {
             self.undrawn = Some(image);
-        } else if self.surface_terminated() {
+        } else if self.status.enter_window(self.surface_epoch) {
+            #[cfg(feature = "test-support")]
+            self.hold_at(crate::present_thread::HoldPoint::InPresent);
+            self.present_image(image);
+            self.status.leave_window();
+        } else {
             // The window went while the frame drew: a present now would
             // reach a window the platform took back.
             returns.outcome = PresentOutcome::Cancelled(CancelReason::SurfaceUnavailable);
-        } else {
-            self.present_image(image);
         }
         returns.timings = PresentTimings {
             after_acquire_ns,
@@ -664,10 +692,13 @@ impl PresentState {
                 &self.gpu_renderer.queue,
                 &view,
             );
-            self.gpu_renderer.queue.present(frame);
-            self.status
-                .placeholder_frames
-                .fetch_add(1, Ordering::Relaxed);
+            if self.status.enter_window(self.surface_epoch) {
+                self.gpu_renderer.queue.present(frame);
+                self.status.leave_window();
+                self.status
+                    .placeholder_frames
+                    .fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 
@@ -837,16 +868,27 @@ impl PresentState {
     /// Gives the current surface a new configuration, letting the platform's
     /// observer act on the swapchain it replaces first.
     fn reconfigure(&mut self, config: &wgpu::SurfaceConfiguration) {
-        if self.surface_terminated() {
-            return;
-        }
         let Some(surface) = self.surface.as_ref() else {
             return;
         };
+        if !self.status.enter_window(self.surface_epoch) {
+            return;
+        }
         if let Some(observer) = self.observer.as_mut() {
             observer.before_reconfigure(surface);
         }
         surface.configure(&self.device, config);
+        self.status.leave_window();
+    }
+
+    // Holds the thread at `point` when a test asked for it there.
+    #[cfg(feature = "test-support")]
+    fn hold_at(&mut self, point: crate::present_thread::HoldPoint) {
+        if let Some((_, held, release)) = self.frame_hold.take_if(|(at, ..)| *at == point) {
+            answer(&held, ());
+            // The test sends nothing: this waits until it drops its end.
+            while release.recv().is_ok() {}
+        }
     }
 
     /// Presents `frame` on the current surface, with the platform's

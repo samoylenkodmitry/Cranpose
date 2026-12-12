@@ -10,8 +10,8 @@ use std::{
 
 use cranpose_render_common::Renderer;
 use cranpose_render_wgpu::{
-    CancelReason, FrameHold, PresentOutcome, PresentThread, PublishOutcome, TestImages,
-    ThreadAnswer, WgpuRenderer,
+    CancelReason, FrameHold, HoldPoint, PresentOutcome, PresentThread, PublishOutcome, TestImages,
+    WgpuRenderer,
 };
 
 use crate::present_runtime_contract::{
@@ -59,21 +59,18 @@ fn outcomes(renderer: &mut WgpuRenderer, count: usize) -> Vec<(u64, PresentOutco
     outcomes
 }
 
-// Publishes a frame the thread holds right after it takes the frame's image.
-fn publish_held_frame(renderer: &mut WgpuRenderer) -> FrameHold {
+// Publishes a frame the thread holds at `point`.
+fn publish_held_frame(renderer: &mut WgpuRenderer, point: HoldPoint) -> FrameHold {
     let hold = renderer
         .present_thread()
-        .and_then(PresentThread::hold_next_frame_for_tests)
+        .and_then(|thread| thread.hold_next_frame_for_tests(point))
         .expect("the thread takes the hold");
     assert_eq!(
         renderer.publish_frame(WIDTH, HEIGHT),
         PublishOutcome::Published,
         "the thread takes the frame"
     );
-    assert!(
-        hold.wait_until_held(HELD),
-        "the thread takes the frame's image"
-    );
+    assert!(hold.wait_until_held(HELD), "the thread holds the frame");
     hold
 }
 
@@ -89,23 +86,20 @@ fn frames_drawing_when_the_window_goes_are_not_presented() {
     let Some((_lock, mut renderer)) = threaded_renderer() else {
         return;
     };
-    let hold = publish_held_frame(&mut renderer);
+    let hold = publish_held_frame(&mut renderer, HoldPoint::AfterAcquire);
     assert_eq!(
         renderer.publish_frame(WIDTH, HEIGHT),
         PublishOutcome::Published,
         "the thread takes the frame"
     );
-
-    let answer = renderer
-        .present_thread()
-        .map(PresentThread::drop_surface)
-        .expect("a threaded renderer has a present thread");
-    assert_eq!(
-        answer,
-        ThreadAnswer::Done,
-        "the thread lets the surface go as the window goes"
-    );
-    drop(hold);
+    assert_waits_for_no_frame(&mut renderer, hold, "the drop", |renderer| {
+        assert!(
+            renderer
+                .present_thread()
+                .is_some_and(PresentThread::drop_surface),
+            "the thread takes the drop"
+        );
+    });
 
     assert_eq!(
         outcomes(&mut renderer, 2),
@@ -161,15 +155,47 @@ fn frames_drawing_when_the_window_goes_are_not_presented() {
     renderer.shutdown_present_runtime();
 }
 
+#[test]
+fn a_present_in_flight_holds_the_window_until_it_ends() {
+    let Some((_lock, mut renderer)) = threaded_renderer() else {
+        return;
+    };
+    let hold = publish_held_frame(&mut renderer, HoldPoint::InPresent);
+    let in_flight = Duration::from_millis(300);
+    let started = Instant::now();
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(in_flight);
+        drop(hold);
+    });
+    assert!(
+        renderer
+            .present_thread()
+            .is_some_and(PresentThread::drop_surface),
+        "the thread takes the drop"
+    );
+    let took = started.elapsed();
+    releaser.join().expect("the releaser ends");
+    assert!(
+        took >= in_flight,
+        "the drop returned after {took:?}, while the present of {in_flight:?} was in flight"
+    );
+    assert_eq!(
+        outcomes(&mut renderer, 1),
+        vec![(1, PresentOutcome::Presented)],
+        "the present that began before the window went ends"
+    );
+    renderer.shutdown_present_runtime();
+}
+
 // Runs `step`, which `what` names, while the thread holds a frame, and
 // fails unless `step` returns before the frame is let go: a helper lets it
 // go once `step` returned, or after `HELD` for a step that waits for it.
 fn assert_waits_for_no_frame(
     renderer: &mut WgpuRenderer,
+    hold: FrameHold,
     what: &str,
     step: impl FnOnce(&mut WgpuRenderer),
 ) {
-    let hold = publish_held_frame(renderer);
     let (done, wait) = std::sync::mpsc::channel::<()>();
     let releaser = std::thread::spawn(move || {
         let heard = wait.recv_timeout(HELD).is_ok();
@@ -192,7 +218,8 @@ fn a_configuration_waits_for_no_frame() {
     let Some((_lock, mut renderer)) = threaded_renderer() else {
         return;
     };
-    assert_waits_for_no_frame(&mut renderer, "configure", |renderer| {
+    let hold = publish_held_frame(&mut renderer, HoldPoint::AfterAcquire);
+    assert_waits_for_no_frame(&mut renderer, hold, "configure", |renderer| {
         assert!(
             renderer
                 .present_thread()
@@ -213,8 +240,10 @@ fn stopping_the_thread_waits_for_no_frame() {
     let Some((_lock, mut renderer)) = threaded_renderer() else {
         return;
     };
+    let hold = publish_held_frame(&mut renderer, HoldPoint::AfterAcquire);
     assert_waits_for_no_frame(
         &mut renderer,
+        hold,
         "the stop",
         WgpuRenderer::shutdown_present_runtime,
     );
@@ -226,7 +255,8 @@ fn a_new_device_waits_for_no_frame() {
         return;
     };
     let target = gpu_target(wgpu::TextureFormat::Bgra8UnormSrgb).expect("a second device");
-    assert_waits_for_no_frame(&mut renderer, "the new device", |renderer| {
+    let hold = publish_held_frame(&mut renderer, HoldPoint::AfterAcquire);
+    assert_waits_for_no_frame(&mut renderer, hold, "the new device", |renderer| {
         renderer
             .init_gpu_threaded(target, Arc::new(|| {}), None, None)
             .expect("the new present thread spawns");
