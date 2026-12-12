@@ -66,7 +66,8 @@ fn publish_held_frame(renderer: &mut WgpuRenderer) -> FrameHold {
         .expect("the thread takes the hold");
     assert_eq!(
         renderer.publish_frame(WIDTH, HEIGHT),
-        PublishOutcome::Published
+        PublishOutcome::Published,
+        "the thread takes the frame"
     );
     assert!(
         hold.wait_until_held(HELD),
@@ -90,14 +91,19 @@ fn frames_drawing_when_the_window_goes_are_not_presented() {
     let hold = publish_held_frame(&mut renderer);
     assert_eq!(
         renderer.publish_frame(WIDTH, HEIGHT),
-        PublishOutcome::Published
+        PublishOutcome::Published,
+        "the thread takes the frame"
     );
 
     let answer = renderer
         .present_thread()
         .map(PresentThread::drop_surface)
         .expect("a threaded renderer has a present thread");
-    assert_eq!(answer, ThreadAnswer::Done);
+    assert_eq!(
+        answer,
+        ThreadAnswer::Done,
+        "the thread lets the surface go as the window goes"
+    );
     drop(hold);
 
     assert_eq!(
@@ -114,11 +120,16 @@ fn frames_drawing_when_the_window_goes_are_not_presented() {
         ],
         "neither the frame being drawn nor the one queued behind it reaches the window"
     );
-    assert_eq!(presented_frames(&mut renderer), 0);
+    assert_eq!(
+        presented_frames(&mut renderer),
+        0,
+        "nothing reached the window"
+    );
 
     assert_eq!(
         renderer.publish_frame(WIDTH, HEIGHT),
-        PublishOutcome::Published
+        PublishOutcome::Published,
+        "the thread takes the frame"
     );
     assert_eq!(
         outcomes(&mut renderer, 1),
@@ -138,7 +149,8 @@ fn frames_drawing_when_the_window_goes_are_not_presented() {
     );
     assert_eq!(
         renderer.publish_frame(WIDTH, HEIGHT),
-        PublishOutcome::Published
+        PublishOutcome::Published,
+        "the thread takes the frame"
     );
     assert_eq!(
         outcomes(&mut renderer, 1),

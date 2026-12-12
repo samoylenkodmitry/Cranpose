@@ -391,14 +391,21 @@ impl PresentState {
             } => {
                 self.surface_epoch = surface_epoch;
                 self.cancel_waiting(CancelReason::SurfaceEpoch);
-                surface.configure(&self.device, &config);
-                self.surface = Some(surface);
-                self.config = Some(config);
                 #[cfg(feature = "test-support")]
                 {
                     self.test_target = None;
                 }
-                self.present_placeholder_frame();
+                if self.surface_terminated() {
+                    // The window went before the thread took its surface:
+                    // the surface goes unconfigured.
+                    self.surface = None;
+                    self.config = None;
+                } else {
+                    surface.configure(&self.device, &config);
+                    self.surface = Some(surface);
+                    self.config = Some(config);
+                    self.present_placeholder_frame();
+                }
             }
             PresentControl::Reconfigure {
                 config,
