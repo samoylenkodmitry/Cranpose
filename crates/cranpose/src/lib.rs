@@ -118,6 +118,12 @@ pub use shared_gpu::ProcessGpuOwner;
 mod gpu_loss;
 #[cfg(feature = "renderer-wgpu")]
 mod guest_view;
+#[cfg(any(
+    test,
+    all(feature = "desktop-shell", feature = "renderer-wgpu"),
+    all(feature = "android", feature = "renderer-wgpu", target_os = "android")
+))]
+mod present_thread_setting;
 pub use cranpose_render_common::RendererCapabilities;
 #[cfg(feature = "renderer-wgpu")]
 pub use cranpose_render_common::space::MeshVisit;

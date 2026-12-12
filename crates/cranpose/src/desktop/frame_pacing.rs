@@ -16,24 +16,37 @@ pub(super) fn apply_frame_pacing_mode(
     mode: FramePacingMode,
     vsync_interval: Duration,
 ) {
+    if pace_surface_config(surface_config, surface_caps, mode, vsync_interval) {
+        surface.configure(device, surface_config);
+    }
+}
+
+// Gives `surface_config` the present mode and frame latency of `mode`;
+// true when they changed, so the surface takes the new configuration.
+pub(super) fn pace_surface_config(
+    surface_config: &mut wgpu::SurfaceConfiguration,
+    surface_caps: Option<&wgpu::SurfaceCapabilities>,
+    mode: FramePacingMode,
+    vsync_interval: Duration,
+) -> bool {
     let Some(caps) = surface_caps else {
         log::error!(
             "desktop surface pacing not applied for {}: surface capabilities are unknown",
             mode.label()
         );
-        return;
+        return false;
     };
     let present_mode = desktop_present_mode(caps, mode);
     let frame_latency = desired_frame_latency(mode, vsync_interval);
     if surface_config.present_mode == present_mode
         && surface_config.desired_maximum_frame_latency == frame_latency
     {
-        return;
+        return false;
     }
     surface_config.present_mode = present_mode;
     surface_config.desired_maximum_frame_latency = frame_latency;
-    surface.configure(device, surface_config);
     crate::present_mode::log_desktop_present_mode(mode, present_mode, caps);
+    true
 }
 
 pub(super) fn desired_frame_latency(mode: FramePacingMode, vsync_interval: Duration) -> u32 {

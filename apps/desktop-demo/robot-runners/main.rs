@@ -198,6 +198,7 @@ runners! {
     robot_presented_window_geometry,
     robot_presented_window_hidpi_geometry,
     robot_presented_window_redraw,
+    robot_present_thread_moves,
     robot_pressed_state,
     robot_process_start,
     robot_progress_bar,

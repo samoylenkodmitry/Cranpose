@@ -85,14 +85,12 @@ fn update_app_with_native_window_registry(
     native_window::with_native_window_registry(registry, || app.update())
 }
 
-fn defer_window_redraw(
-    event_loop: &dyn ActiveEventLoop,
-    frames_enabled: bool,
-    frame_cap_deadline: Option<Instant>,
-) -> bool {
-    if !frames_enabled {
+// Whether a redraw of a window waits: `None` while the window's frames are
+// off, else until the frame cap's deadline.
+fn defer_window_redraw(event_loop: &dyn ActiveEventLoop, gate: Option<Option<Instant>>) -> bool {
+    let Some(frame_cap_deadline) = gate else {
         return true;
-    }
+    };
     if let Some(deadline) = frame_cap_deadline
         && deadline > Instant::now()
     {
@@ -155,8 +153,12 @@ mod held_press;
 mod native_frame;
 #[path = "native_window_wakes.rs"]
 mod native_window_wakes;
+#[path = "present_choice.rs"]
+mod present_choice;
 #[path = "primary_frame.rs"]
 mod primary_frame;
+#[path = "primary_present.rs"]
+mod primary_present;
 #[path = "primary_surface.rs"]
 mod primary_surface;
 #[cfg(feature = "robot")]
@@ -425,7 +427,8 @@ struct App {
     platform_env: Rc<crate::platform_env::PlatformEnvironment>,
     content: Option<Box<dyn FnMut()>>,
     window: Option<Arc<dyn Window>>,
-    surface: Option<wgpu::Surface<'static>>,
+    surface: Option<primary_present::PrimaryPresent>,
+    frame_inputs: frame_telemetry::FrameInputs,
     surface_config: Option<wgpu::SurfaceConfiguration>,
     surface_caps: Option<wgpu::SurfaceCapabilities>,
     app: Option<AppShell<WgpuRenderer>>,
@@ -522,6 +525,7 @@ impl App {
             content: Some(Box::new(content)),
             window: None,
             surface: None,
+            frame_inputs: frame_telemetry::FrameInputs::default(),
             surface_config: None,
             surface_caps: None,
             app: None,
@@ -639,16 +643,7 @@ impl App {
         else {
             return;
         };
-        if let (Some(surface), Some(surface_config)) = (&self.surface, &mut self.surface_config) {
-            apply_frame_pacing_mode(
-                &device,
-                surface,
-                surface_config,
-                self.surface_caps.as_ref(),
-                mode,
-                self.vsync_interval,
-            );
-        }
+        self.pace_primary_surface(mode);
         self.last_frame_start_time = None;
         if let Some(window) = self.window.clone() {
             request_redraw_once(&window, &mut self.primary_redraw_pending);
@@ -1785,7 +1780,10 @@ impl App {
             return;
         }
         let viewport = surface_logical_viewport_size(width, height, native.window.scale_factor());
-        let Some(device) = app.renderer().try_device() else {
+        let Some(mut surface) = native_surface(app, native) else {
+            return;
+        };
+        let Some(device) = surface.renderer().try_device() else {
             log::error!("native surface resize skipped: GPU renderer is not initialized");
             return;
         };
@@ -1795,10 +1793,8 @@ impl App {
         native
             .root
             .set_size(cranpose_ui::Size::new(viewport.0, viewport.1));
-        if let Some(mut surface) = native_surface(app, native) {
-            surface.set_buffer_size(width, height);
-            surface.set_viewport(viewport.0, viewport.1);
-        }
+        surface.set_buffer_size(width, height);
+        surface.set_viewport(viewport.0, viewport.1);
         native.surface_dirty = surface_reconfigure_requires_redraw(width, height);
     }
 
@@ -2899,7 +2895,7 @@ impl App {
                 let start = native.last_frame_start_time;
                 let dt = native.frame_interval(app.frame_pacing_mode());
                 let deadline = start.zip(dt).map(|(s, i)| s + i);
-                if defer_window_redraw(event_loop, native.presentable(), deadline) {
+                if defer_window_redraw(event_loop, native.presentable().then_some(deadline)) {
                     return (true, NativeWindowEventSettlement::default());
                 }
                 let mut target = self.device_loss.native_target(&self.native_window_registry);
@@ -4542,7 +4538,7 @@ impl ApplicationHandler for App {
             primary_launch_requires_initial_redraw(self.primary_visible(), self.settings.headless);
 
         self.window = Some(window);
-        self.surface = Some(surface);
+        self.surface = Some(self.primary_present(app.renderer(), &gpu, surface, &surface_config));
         self.surface_config = Some(surface_config);
         self.surface_caps = Some(surface_caps);
         self.app = Some(app);
@@ -4592,7 +4588,7 @@ impl ApplicationHandler for App {
             return;
         }
         self.relay_primary_held_press(event_loop, &event);
-        let primary_frames_enabled = self.primary_frames_enabled();
+        let redraw_gate = self.primary_redraw_gate();
         let Some(window) = &self.window else {
             return;
         };
@@ -4601,9 +4597,6 @@ impl ApplicationHandler for App {
         }
 
         let frame_interval = self.frame_interval();
-        let last_frame_start_time = self.last_frame_start_time;
-        let frame_cap_deadline = last_frame_start_time
-            .and_then(|started_at| frame_interval.map(|interval| started_at + interval));
 
         let primary_viewport_override = headless_requested_viewport(&self.settings);
 
@@ -4621,8 +4614,8 @@ impl ApplicationHandler for App {
         let Some(platform) = &mut self.platform else {
             return;
         };
-        let Some(surface) = &self.surface else { return };
-        let Some(surface_config) = &mut self.surface_config else {
+        let (Some(surface), Some(surface_config)) = (&mut self.surface, &mut self.surface_config)
+        else {
             return;
         };
         let mut primary = PrimarySurface {
@@ -4633,6 +4626,7 @@ impl ApplicationHandler for App {
         };
 
         let mut sync_native_windows_after_event = false;
+        self.frame_inputs.note(&event);
         match event {
             WindowEvent::CloseRequested => self.begin_exit(event_loop),
             ref drag @ (WindowEvent::DragEntered { .. }
@@ -4848,11 +4842,11 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => {
                 record_pacing_event(|diag| &mut diag.redraw_events);
                 self.wakes.redraw_taken(&mut self.primary_redraw_pending);
-                if defer_window_redraw(event_loop, primary_frames_enabled, frame_cap_deadline) {
+                if primary.defers_redraw(app, event_loop, redraw_gate) {
                     return;
                 }
                 log::trace!(target: "cranpose::input", "desktop redraw requested");
-                let frame_started_at = Instant::now();
+                let frame_started_at = self.frame_inputs.begin_frame();
                 let robot_surface_dirty_before_update = self.robot.visible_surface_dirty();
                 let primary_surface_dirty_before_update = self.primary_surface_dirty;
                 app.set_density(window.scale_factor() as f32);

@@ -223,7 +223,7 @@ impl App {
         native.surface_dirty = false;
         app.record_presented_frame(frame_started_at, after_render);
         log_desktop_frame_telemetry(
-            frame_started_at,
+            (frame_started_at, None),
             after_update,
             after_acquire,
             after_render,

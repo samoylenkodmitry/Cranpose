@@ -1,17 +1,20 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use cranpose_app_shell::AppShell;
 use cranpose_render_wgpu::WgpuRenderer;
-use winit::{event::WindowEvent, window::Window};
+use winit::{event::WindowEvent, event_loop::ActiveEventLoop, window::Window};
 
-use super::{occlusion_leaves_a_frame_owed, request_redraw_once};
+use super::{
+    defer_window_redraw, occlusion_leaves_a_frame_owed, primary_present::PrimaryPresent,
+    request_redraw_once,
+};
 use crate::app_launcher::AppSettings;
 
 // The primary window's surface, its configuration and the viewport a
 // headless run asks for in place of the window's.
 pub(super) struct PrimarySurface<'a> {
     pub(super) window: &'a Arc<dyn Window>,
-    pub(super) surface: &'a wgpu::Surface<'static>,
+    pub(super) surface: &'a mut PrimaryPresent,
     pub(super) config: &'a mut wgpu::SurfaceConfiguration,
     pub(super) viewport_override: Option<(f32, f32)>,
 }
@@ -28,11 +31,24 @@ impl PrimarySurface<'_> {
         );
         configure_app_surface_size(app, self.surface, self.config, width, height, viewport);
     }
+
+    // Whether the window draws no frame on this redraw: `gate` holds it
+    // back, or the window presents on the present thread and the thread
+    // takes no frame now; the loop composes the next frame once the thread
+    // returns one.
+    pub(super) fn defers_redraw(
+        &mut self,
+        app: &mut AppShell<WgpuRenderer>,
+        event_loop: &dyn ActiveEventLoop,
+        gate: Option<Option<Instant>>,
+    ) -> bool {
+        defer_window_redraw(event_loop, gate) || !self.surface.has_credit(app.renderer())
+    }
 }
 
 fn configure_app_surface_size(
     app: &mut AppShell<WgpuRenderer>,
-    surface: &wgpu::Surface<'static>,
+    surface: &mut PrimaryPresent,
     surface_config: &mut wgpu::SurfaceConfiguration,
     width: u32,
     height: u32,
@@ -42,13 +58,12 @@ fn configure_app_surface_size(
         return;
     }
 
-    let Some(device) = app.renderer().try_device() else {
-        log::error!("desktop surface resize skipped: GPU renderer is not initialized");
-        return;
-    };
     surface_config.width = width;
     surface_config.height = height;
-    surface.configure(device, surface_config);
+    if !surface.configure(app.renderer(), surface_config) {
+        log::error!("desktop surface resize skipped: GPU renderer is not initialized");
+        return;
+    }
     update_app_viewport(app, width, height, viewport);
 }
 
@@ -127,7 +142,9 @@ pub(super) fn present_primary_frame_owed_while_hidden(
     if let WindowEvent::Occluded(occluded) = event
         && occlusion_leaves_a_frame_owed(*occluded)
     {
-        primary.surface.forget_presented_images();
+        if let Some(surface) = primary.surface.inline() {
+            surface.forget_presented_images();
+        }
         *surface_dirty = true;
         *redraw_pending = false;
         request_redraw_once(primary.window, redraw_pending);
