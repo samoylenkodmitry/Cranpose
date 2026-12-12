@@ -807,7 +807,7 @@ impl RobotTurn<'_> {
             needs_update,
             transient_frame_callbacks: has_transient_frame_callbacks,
             waiting_for_present,
-            awaits_pipelines: self.app.renderer().awaits_pipelines(),
+            awaits_pipelines: self.app.awaits_pipelines(),
         };
         let animation_loop_only = robot_wait_for_idle_animation_loop_only(
             has_active_animations,

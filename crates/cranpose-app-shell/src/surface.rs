@@ -929,6 +929,15 @@ where
     R: Renderer,
     R::Error: Debug,
 {
+    /// Returns whether the last frame of any surface, the primary or a
+    /// native window, drew a placeholder for pipelines that are still
+    /// compiling: that surface draws again once they land.
+    pub fn awaits_pipelines(&self) -> bool {
+        self.surfaces
+            .iter()
+            .any(|surface| surface.renderer.awaits_pipelines())
+    }
+
     /// Says whether a D-pad drives the primary window, as a TV's remote does.
     /// A remote acts only through focus, so while `dpad` is set a layout that
     /// leaves nothing focused gives focus to a target: the one that took the
