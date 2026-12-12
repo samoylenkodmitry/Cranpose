@@ -524,6 +524,56 @@ fn stacked_marks_rising_into_a_corner_keep_their_card_on_a_surface() {
     );
 }
 
+// The card of `card_with_marked_capital`, its capital in a layer of its own
+// over the capital's box: the window's frame works out where the layer
+// reaches before the walk, and the marks rise out of the layer's box into
+// the arc.
+fn card_with_marked_capital_layer(offscreen: bool) -> LayerNode {
+    let card = Rect {
+        height: 56.0,
+        ..CLIP
+    };
+    let capital = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 14.0,
+        height: 24.0,
+    };
+    on_page(
+        card,
+        AT,
+        rounded(RADIUS, offscreen),
+        vec![
+            solid_rect(card, Color::WHITE),
+            RenderNode::Layer(Box::new(shared_test_support::layer_node(
+                capital,
+                ProjectiveTransform::translation(105.0, 14.0),
+                GraphicsLayer::default(),
+                vec![label_in("A\u{302}\u{302}\u{302}", 20.0, capital, None)],
+            ))),
+        ],
+    )
+}
+
+#[test]
+fn stacked_marks_rising_out_of_their_layer_into_a_corner_keep_their_card_on_a_surface() {
+    let Some((frames, isolated)) = both_presented(card_with_marked_capital_layer) else {
+        return;
+    };
+    assert_eq!(
+        isolated,
+        [1, 1],
+        "the layer's reach holds the marks, which reach the arc: the card takes a surface either way"
+    );
+    let differing =
+        support::pixels_differing_beyond(WIDTH, &frames[0], &frames[1], SURFACE_ROUNDING);
+    assert!(
+        differing.is_empty(),
+        "the card's corner cuts the marks either way: {}",
+        support::describe_differing(&differing)
+    );
+}
+
 /// A coverage mask covering the clip whole, its alpha ramping across it: a
 /// filled path the draw scope rasterized.
 fn mask() -> RenderNode {
