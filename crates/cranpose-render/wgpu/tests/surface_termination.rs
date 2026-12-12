@@ -164,6 +164,10 @@ fn a_present_in_flight_holds_the_window_until_it_ends() {
     let in_flight = Duration::from_millis(300);
     let started = Instant::now();
     let releaser = std::thread::spawn(move || {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the present stays in flight for a known span"
+        )]
         std::thread::sleep(in_flight);
         drop(hold);
     });
