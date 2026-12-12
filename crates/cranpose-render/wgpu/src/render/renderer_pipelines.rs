@@ -712,6 +712,8 @@ impl RendererPipelines {
     /// Lays out as fallback triangles the run draws of `draws` in `range`
     /// whose shape pipelines still compile, each record of `tables` placed
     /// by `placement`.
+    // Out of line: only frames whose shape pipelines still compile run it.
+    #[inline(never)]
     pub(super) fn mesh_unready(
         &self,
         draws: &[RunDrawCall],

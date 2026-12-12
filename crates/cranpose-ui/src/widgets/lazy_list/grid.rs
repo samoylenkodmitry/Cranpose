@@ -777,6 +777,8 @@ impl LazyItemSource for LazyGridLines<'_, '_, '_> {
 
 /// Measures the lines of a grid's viewport and holds its sticky header, and
 /// returns them with the number of lines.
+// Out of line: a list without a grid never runs it, so the web never compiles it.
+#[inline(never)]
 pub(super) fn measure_grid_viewport(
     scope: &mut SubcomposeMeasureScopeImpl<'_>,
     content: &Rc<LazyListIntervalContent>,

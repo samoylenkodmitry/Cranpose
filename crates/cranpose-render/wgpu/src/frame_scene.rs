@@ -177,6 +177,8 @@ pub(super) struct PendingMesh {
 impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     // Renders the content of a mesh surface, whole, once, and holds it
     // for its scene's pass on each of its meshes.
+    // Out of line: only a scene with a mesh surface runs it.
+    #[inline(never)]
     pub(super) fn resolve_mesh_child(
         &mut self,
         pass: &mut LayerPass<'_>,

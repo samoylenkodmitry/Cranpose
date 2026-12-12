@@ -69,6 +69,8 @@ impl TransparentSources {
         self.solid_texels.push((key, texel));
     }
 
+    // Out of line: only a frame that stages a transparent source runs it.
+    #[inline(never)]
     pub(super) fn commit_transparent_source(
         &mut self,
         key: (u32, u32, TransparentInput),

@@ -557,6 +557,8 @@ enum SplitEdge {
 // Partitions a composite along exact whole-pixel edges of an earlier blocker so
 // any disjoint span that feeds a later backdrop stage flushes onto the page
 // instead of forcing the whole stage into a fix-up capture atlas pass.
+// Out of line: only a composite split along an earlier blocker runs it.
+#[inline(never)]
 pub(super) fn release_split_composite(
     composite: ResolvedComposite,
     page_offset: [f32; 2],

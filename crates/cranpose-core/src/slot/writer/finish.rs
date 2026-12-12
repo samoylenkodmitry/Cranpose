@@ -176,6 +176,8 @@ impl SlotTable {
 
     // Removes the payloads the body left past its cursor and queues their
     // drops.
+    // Out of line: only a body that left payloads past its cursor runs it.
+    #[inline(never)]
     fn drop_payload_tail(
         &mut self,
         lifecycle: &mut SlotLifecycleCoordinator,

@@ -131,6 +131,8 @@ fn build_group_key(
     key_builder.finish()
 }
 
+// Out of line: only a run of retained members runs it.
+#[inline(never)]
 fn scan_retained_group(
     layer: LayerRef<'_>,
     index: usize,

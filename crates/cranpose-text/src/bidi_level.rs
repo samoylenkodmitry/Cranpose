@@ -1,4 +1,4 @@
-use icu_properties::{CodePointMapData, props::BidiClass};
+use icu_properties::{CodePointMapData, CodePointMapDataBorrowed, props::BidiClass};
 use unicode_bidi::{Level, ParagraphBidiInfo};
 
 /// The embedding level the Unicode bidirectional algorithm gives text: even
@@ -40,6 +40,19 @@ pub(crate) fn level_runs(
         runs.push((offset + paragraph.len(), base));
         return;
     }
+    bidi_level_runs(classes, paragraph, base, offset, runs);
+}
+
+// The level runs the full algorithm finds. Out of line: left-to-right text
+// returns before it, so the web never compiles it for such text.
+#[inline(never)]
+fn bidi_level_runs(
+    classes: CodePointMapDataBorrowed<'static, BidiClass>,
+    paragraph: &str,
+    base: BidiLevel,
+    offset: usize,
+    runs: &mut Vec<(usize, BidiLevel)>,
+) {
     let base = if base.is_rtl() {
         Level::rtl()
     } else {

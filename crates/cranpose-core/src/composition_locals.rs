@@ -127,6 +127,8 @@ pub(crate) struct ComputedLocalEntry<T: 'static> {
 }
 
 impl<T: 'static> ComputedLocalEntry<T> {
+    // Out of line: only a computed local's read runs it.
+    #[inline(never)]
     pub(crate) fn value(&self) -> T {
         let compute = self.compute.value();
         compute(&CompositionLocalAccessorScope { _private: () })

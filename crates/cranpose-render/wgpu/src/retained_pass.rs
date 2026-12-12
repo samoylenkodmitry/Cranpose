@@ -258,6 +258,8 @@ impl RetainedPassCache {
     }
 
     // Commits a frame-staged retained chunk after GPU submission.
+    // Out of line: only a frame that stages a retained chunk runs it.
+    #[inline(never)]
     pub(crate) fn commit_insert(&mut self, key: RetainedChunkKey, mut chunk: RetainedChunk) {
         if chunk.bytes > MAX_RETAINED_BYTES {
             return;

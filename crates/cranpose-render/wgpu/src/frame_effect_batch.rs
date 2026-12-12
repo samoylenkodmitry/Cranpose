@@ -160,6 +160,8 @@ fn effect_cache_key(
 impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     // Resolves batched foreground effects for `work` in shared blur and shader
     // atlas passes, leaving unbatched or compiling entries as fallbacks.
+    // Out of line: only a level with batched effects runs it.
+    #[inline(never)]
     pub(super) fn resolve_effect_batch(
         &mut self,
         root: SceneView<'_>,

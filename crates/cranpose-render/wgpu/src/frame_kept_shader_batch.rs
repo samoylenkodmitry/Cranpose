@@ -249,6 +249,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         self.plan_fresh_kept_shader(id, shader, place, key, plan);
     }
 
+    // Out of line: a shader whose kept output can serve skips it.
+    #[inline(never)]
     fn plan_fresh_kept_shader<'a>(
         &mut self,
         id: usize,

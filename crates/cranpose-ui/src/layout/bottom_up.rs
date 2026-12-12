@@ -260,6 +260,8 @@ impl LayoutBuilderState {
 
     // [`Self::measure_from_dirty_nodes`] with `cleared` to keep the marks
     // it clears in.
+    // Out of line: only a frame that measures from dirty nodes runs it.
+    #[inline(never)]
     fn measure_from_dirty_nodes_clearing(
         self: &Rc<Self>,
         root: NodeId,

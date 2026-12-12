@@ -72,6 +72,8 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         Ok(())
     }
 
+    // Out of line: only a segment that draws images runs it.
+    #[inline(never)]
     fn image_run(
         &mut self,
         renderer: &mut GpuRenderer,

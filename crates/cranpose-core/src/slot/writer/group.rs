@@ -101,7 +101,8 @@ impl SlotWriteSession<'_> {
         }
     }
 
-    #[inline(always)]
+    // Out of line: only a group restored from a detached subtree runs it.
+    #[inline(never)]
     fn restore_started_group(
         &mut self,
         key: GroupKey,
@@ -143,6 +144,7 @@ impl SlotWriteSession<'_> {
         self.state.reserve_group_key(seed)
     }
 
+    #[cold]
     fn recover_malformed_group_start(
         &mut self,
         key: GroupKey,
