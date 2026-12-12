@@ -170,3 +170,36 @@ impl RobotSeat {
         control_flow
     }
 }
+
+// What a robot keeps of a native window's frames: how many it presented and
+// the count an idle wait waits for. A build without the robot feature keeps
+// none of it.
+#[derive(Default)]
+pub(super) struct RobotWindowPresents {
+    #[cfg(feature = "robot")]
+    pub(super) generation: u64,
+    #[cfg(feature = "robot")]
+    pub(super) target: Option<u64>,
+}
+
+impl RobotWindowPresents {
+    pub(super) fn note_presented(&mut self) {
+        #[cfg(feature = "robot")]
+        {
+            self.generation = self.generation.saturating_add(1);
+        }
+    }
+
+    // Notes a redraw that took no image. One the surface already showed holds
+    // what a present would have drawn, so it counts as one.
+    #[cfg_attr(
+        not(feature = "robot"),
+        expect(unused_variables, reason = "only a robot counts the window's frames")
+    )]
+    pub(super) fn note_skipped_present(&mut self, step: PresentStep) {
+        #[cfg(feature = "robot")]
+        if step == PresentStep::Shown {
+            self.note_presented();
+        }
+    }
+}

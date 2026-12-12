@@ -177,7 +177,7 @@ use primary_surface::{
 };
 #[cfg(feature = "robot")]
 use robot_driver::RobotTurn;
-use robot_seat::RobotSeat;
+use robot_seat::{RobotSeat, RobotWindowPresents};
 
 struct DesktopGpuContext {
     gpu: crate::GpuContext,
@@ -208,6 +208,7 @@ struct NativeWindowSurface {
     pending_outer_positions: PendingNativeWindowPositions,
     active_drag: Option<NativeWindowPollingDragSession>,
     held_press: Option<PhysicalPosition<f64>>,
+    robot: RobotWindowPresents,
 }
 
 struct NativeWindowShell {
@@ -1663,6 +1664,7 @@ impl App {
             pending_outer_positions: PendingNativeWindowPositions::default(),
             active_drag: None,
             held_press: None,
+            robot: RobotWindowPresents::default(),
         };
         self.present_first_native_frame(app, &mut native);
         Ok(native)
@@ -4036,10 +4038,6 @@ fn native_window_lifecycle_event(event: &WindowEvent) -> Option<&'static str> {
         WindowEvent::CloseRequested => "close-requested",
         _ => return None,
     })
-}
-
-fn native_window_redraw_held_while_hidden(visible: bool) -> bool {
-    !visible
 }
 
 fn pointer_icon_is_owed_again(event: &WindowEvent) -> bool {

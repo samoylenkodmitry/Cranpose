@@ -322,7 +322,7 @@ use super::{
     frame_cap_interval, frame_interval_for_mode, free_running_frame, held_press_after_step,
     held_press_step, held_press_to_hand_over, initial_present_redraw_needed, input_frame_request,
     native_window_drag_poll_deadline, native_window_options_change_is_position_only,
-    native_window_position_poll_needed, native_window_redraw_held_while_hidden,
+    native_window_position_poll_needed,
     nearest_monitor_to_rect, next_frame_anchor, occlusion_leaves_a_frame_owed,
     pace_after_empty_redraw, physical_outer_origin_from_surface, physical_surface_local_pointer,
     physical_surface_origin_from_outer, physical_surface_rect_contains_pointer, press_belongs_here,
@@ -631,12 +631,6 @@ fn surface_reconfigure_requests_replacement_frame_for_visible_surface() {
 fn a_window_back_on_screen_is_owed_the_frame_it_could_not_present() {
     assert!(occlusion_leaves_a_frame_owed(false));
     assert!(!occlusion_leaves_a_frame_owed(true));
-}
-
-#[test]
-fn a_hidden_native_window_holds_its_redraw_until_it_shows() {
-    assert!(native_window_redraw_held_while_hidden(false));
-    assert!(!native_window_redraw_held_while_hidden(true));
 }
 
 #[test]

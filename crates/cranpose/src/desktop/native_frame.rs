@@ -5,7 +5,7 @@ use cranpose_render_wgpu::WgpuRenderer;
 
 use super::{
     App, DesktopGpuContext, NativeWindowSurface, log_desktop_frame_telemetry, native_surface,
-    native_window_redraw_held_while_hidden, native_window_timing_enabled,
+    native_window_timing_enabled,
     native_window_trace_enabled, note_native_window_presented, occlusion_leaves_a_frame_owed,
     pace_after_empty_redraw, presented_frame_anchor, print_native_window_timing,
     print_native_window_trace, should_chain_no_vsync_redraw, surface_reconfigure_requires_redraw,
@@ -168,7 +168,7 @@ impl App {
         native: &mut NativeWindowSurface,
         registry: &Rc<native_window::NativeWindowRegistry>,
     ) -> NativeRedraw {
-        if native_window_redraw_held_while_hidden(native.presentable()) {
+        if !native.presentable() {
             return NativeRedraw::Settled;
         }
         let frame_started_at = Instant::now();
@@ -189,6 +189,7 @@ impl App {
             present == PresentStep::Present,
         );
         if present != PresentStep::Present {
+            native.robot.note_skipped_present(present);
             return NativeRedraw::Settled;
         }
         native.surface_dirty = true;
@@ -212,6 +213,7 @@ impl App {
         native.window.pre_present_notify();
         surface.renderer().present(output);
         note_native_window_presented(native.state, true);
+        native.robot.note_presented();
         let after_present = Instant::now();
         trace_native_window_timing!(
             "{} presented {}x{} key={:?}",
