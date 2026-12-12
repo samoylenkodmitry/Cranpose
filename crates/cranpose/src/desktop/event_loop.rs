@@ -1564,17 +1564,20 @@ impl App {
         };
 
         let options = &request.options;
+        let trace_step = |step: &str| {
+            trace_native_window_timing!(
+                "{} {step} {}ms",
+                options.title,
+                create_started.elapsed().as_millis()
+            );
+        };
         let surface = context
             .gpu
             .instance
             .create_surface(Arc::clone(&window))
             .map_err(LaunchError::SurfaceCreate)?;
         surface.keep_presented_images(true);
-        trace_native_window_timing!(
-            "{} create_surface {}ms",
-            options.title,
-            create_started.elapsed().as_millis()
-        );
+        trace_step("create_surface");
         let (surface_caps, surface_config) = window_surface_config(
             &surface,
             &context.gpu.adapter,
@@ -1604,11 +1607,7 @@ impl App {
             ),
         );
         renderer.set_transparent_background(options.transparent);
-        trace_native_window_timing!(
-            "{} renderer {}ms",
-            options.title,
-            create_started.elapsed().as_millis()
-        );
+        trace_step("renderer");
         let viewport = (
             surface_config.width as f32 / scale_factor as f32,
             surface_config.height as f32 / scale_factor as f32,
@@ -1626,20 +1625,12 @@ impl App {
         if let Some(mut surface) = app.surface(RootId::Window(root_id)) {
             DesktopTextInput::install(&mut surface, &window);
         }
-        trace_native_window_timing!(
-            "{} surface {}ms",
-            options.title,
-            create_started.elapsed().as_millis()
-        );
+        trace_step("surface");
 
         let mut platform = DesktopWinitPlatform::default();
         platform.set_scale_factor(scale_factor);
         window.request_redraw();
-        trace_native_window_timing!(
-            "{} create done {}ms",
-            options.title,
-            create_started.elapsed().as_millis()
-        );
+        trace_step("create done");
 
         let mut native = NativeWindowSurface {
             key: request.key,
