@@ -138,12 +138,15 @@ impl WgpuRenderer {
         })
     }
 
-    /// Threaded mode: drain outstanding returns, stop the present thread
-    /// and join it. The renderer returns to the uninitialized state.
+    /// Threaded mode: drain outstanding returns and stop the present thread
+    /// without waiting for the frame it draws, as a window that is gone
+    /// needs. A thread of its own waits for the present thread and the ones
+    /// retired before it. The renderer returns to the uninitialized state.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn shutdown_present_runtime(&mut self) {
         if matches!(self.backend, PresentBackend::Threaded(_)) {
             self.retire_live_backend();
+            self.wait_for_retired_elsewhere();
         }
     }
 

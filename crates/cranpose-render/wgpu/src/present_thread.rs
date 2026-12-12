@@ -78,20 +78,6 @@ impl PresentThread<'_> {
         sent
     }
 
-    /// Configures the thread's surface as `config` and waits until the
-    /// thread has done it, as a surface the platform hands over anew needs.
-    pub fn reconfigure(mut self, config: wgpu::SurfaceConfiguration) -> bool {
-        let surface_epoch = self.next_surface_epoch();
-        self.handle.send_control_and_wait(
-            move |ack| PresentControl::Reconfigure {
-                config,
-                surface_epoch,
-                ack: Some(ack),
-            },
-            "reconfigure surface",
-        ) == ThreadAnswer::Done
-    }
-
     /// Configures the thread's surface as `config` behind the frames
     /// published so far, waiting for nothing: frames published afterwards
     /// draw into the surface so configured. False when the thread is gone.

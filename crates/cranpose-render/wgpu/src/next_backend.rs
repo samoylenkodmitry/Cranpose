@@ -385,6 +385,32 @@ impl WgpuRenderer {
         };
         self.retired.extend(thread);
     }
+
+    // Hands the retired threads to a thread of their own that waits for
+    // them, so the caller waits for no frame they draw.
+    pub(crate) fn wait_for_retired_elsewhere(&mut self) {
+        let retired = std::mem::take(&mut self.retired);
+        if retired.is_empty() {
+            return;
+        }
+        let waiter = crate::pipeline_compiler::spawn_named_thread_with_stack(
+            "cranpose-present-retire",
+            None,
+            move || join_retired(retired),
+        );
+        if let Err(error) = waiter {
+            log::warn!("[next-backend] retired thread waiter: {error}");
+        }
+    }
+}
+
+// Waits for each retired thread to end.
+pub(crate) fn join_retired(retired: impl IntoIterator<Item = std::thread::JoinHandle<()>>) {
+    for thread in retired {
+        if thread.join().is_err() {
+            log::error!("[present-runtime] a retired present thread panicked");
+        }
+    }
 }
 
 // Drops `presenter` and hands the last share of its compiler's workers to a

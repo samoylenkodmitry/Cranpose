@@ -371,8 +371,8 @@ fn real_thread_runtime_smoke() {
     assert!(
         renderer
             .present_thread()
-            .is_some_and(|thread| thread.reconfigure(surface_config(WIDTH, HEIGHT))),
-        "reconfigure must be acknowledged"
+            .is_some_and(|thread| thread.configure(surface_config(WIDTH, HEIGHT))),
+        "the thread takes the configuration"
     );
     assert!(
         renderer

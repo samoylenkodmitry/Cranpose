@@ -671,7 +671,7 @@ fn resize_android_surface(
     resources.config.height = height;
     if present_thread {
         if let Some(thread) = shell.renderer().present_thread() {
-            thread.reconfigure(resources.config.clone());
+            thread.configure(resources.config.clone());
         }
         resources.surface_dirty = true;
     } else if let Some(surface) = resources.surface.as_ref() {
@@ -971,7 +971,7 @@ fn hand_surface_to_present_thread(renderer: &mut WgpuRenderer, setup: &mut Andro
         let config = setup.resources.config.clone();
         match setup.surface.take() {
             Some(surface) => thread.replace_surface(surface, config),
-            None => thread.reconfigure(config),
+            None => thread.configure(config),
         };
     }
     setup.resources.surface_dirty = true;
