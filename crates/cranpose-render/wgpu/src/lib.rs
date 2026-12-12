@@ -254,20 +254,19 @@ impl WgpuRenderer {
         }
     }
 
+    // Lets the live backend go without waiting for a frame its thread draws.
     fn retire_live_backend(&mut self) {
         let backend = std::mem::replace(&mut self.backend, PresentBackend::None);
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.cancel_next_backend();
-            match backend {
-                PresentBackend::Threaded(mut handle) => {
-                    while let Some(returns) = handle.try_drain() {
-                        self.frontend.apply_returns(returns);
-                    }
-                    handle.shutdown();
+            let mut backend = backend;
+            if let PresentBackend::Threaded(handle) = &mut backend {
+                while let Some(returns) = handle.try_drain() {
+                    self.frontend.apply_returns(returns);
                 }
-                backend => self.retire(backend),
             }
+            self.retire(backend);
         }
         #[cfg(target_arch = "wasm32")]
         drop(backend);
@@ -904,11 +903,7 @@ impl Drop for WgpuRenderer {
     // A present thread that drew the frames before writes what its renderer
     // compiled as it stops: the renderer waits for it.
     fn drop(&mut self) {
-        for thread in self.retired.drain(..) {
-            if thread.join().is_err() {
-                log::error!("[present-runtime] a retired present thread panicked");
-            }
-        }
+        next_backend::join_retired(self.retired.drain(..));
     }
 }
 
