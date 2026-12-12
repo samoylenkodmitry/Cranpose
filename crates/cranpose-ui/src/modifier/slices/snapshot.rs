@@ -14,7 +14,7 @@ use smallvec::SmallVec;
 
 use super::{
     super::{ModifierChainHandle, coordinator_rect::CoordinatorRect},
-    FieldText, FieldTextSlice, ModifierNodeSlices, TextSlice,
+    FieldText, ModifierNodeSlices, TextSlice,
 };
 use crate::{
     draw::DrawCommand,
@@ -322,17 +322,13 @@ fn collect_layout_node(
     if let Some(text_field_node) = any.downcast_ref::<TextFieldModifierNode>() {
         let coordinator = CoordinatorRect::new(parts, layout_ordinal, padding);
         text_field_node.set_content_origin(coordinator.clone());
-        slices
-            .primary
-            .set_text(TextSlice::Field(Box::new(FieldTextSlice {
-                field: Rc::new(FieldText {
-                    content: text_field_node.shown_text(),
-                    style: text_field_node.style().clone(),
-                    layout: text_field_node.layout_handle(),
-                    pan: text_field_node.text_pan_resolver(),
-                }),
-                coordinator,
-            })));
+        slices.primary.set_text(TextSlice::Field(Rc::new(FieldText {
+            content: text_field_node.shown_text(),
+            style: text_field_node.style().clone(),
+            layout: text_field_node.layout_handle(),
+            pan: text_field_node.text_pan_resolver(),
+            coordinator,
+        })));
         slices.rare_mut().text_window = Some(text_field_node.window_sink());
     }
 }

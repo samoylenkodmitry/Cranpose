@@ -84,6 +84,14 @@ pub(super) struct NodeRecords {
 }
 
 impl NodeRecords {
+    #[cold]
+    #[inline(never)]
+    fn overflow_slot(&self, node: NodeId) -> Option<NodeSlot> {
+        self.overflow
+            .as_deref()
+            .and_then(|map| map.get(&node).copied())
+    }
+
     pub(super) fn get(&self, node: NodeId) -> Option<RecordId> {
         let slot = if node.0 < DENSE_NODE_LIMIT {
             self.dense
@@ -91,9 +99,7 @@ impl NodeRecords {
                 .copied()
                 .and_then(CompactSlot::decode)
         } else {
-            self.overflow
-                .as_deref()
-                .and_then(|map| map.get(&node).copied())
+            self.overflow_slot(node)
         };
         match slot {
             Some(NodeSlot::Live { record, .. }) => Some(record),
@@ -103,6 +109,31 @@ impl NodeRecords {
 
     pub(super) fn enable_release_tracking(&mut self) {
         self.track_released = true;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn claim_overflow(&mut self, record: RecordId, node: NodeId) {
+        self.overflow
+            .get_or_insert_default()
+            .entry(node)
+            .and_modify(|slot| {
+                let queued_release = !matches!(
+                    *slot,
+                    NodeSlot::Live {
+                        queued_release: false,
+                        ..
+                    }
+                );
+                *slot = NodeSlot::Live {
+                    record,
+                    queued_release,
+                };
+            })
+            .or_insert(NodeSlot::Live {
+                record,
+                queued_release: false,
+            });
     }
 
     // Notes that `record`, of kind `kind`, draws for `node`.
@@ -127,26 +158,36 @@ impl NodeRecords {
             self.dense[node.0] = CompactSlot::live(record, queued_release);
             return;
         }
-        self.overflow
-            .get_or_insert_default()
-            .entry(node)
-            .and_modify(|slot| {
-                let queued_release = !matches!(
-                    *slot,
-                    NodeSlot::Live {
-                        queued_release: false,
-                        ..
-                    }
-                );
-                *slot = NodeSlot::Live {
-                    record,
-                    queued_release,
-                };
-            })
-            .or_insert(NodeSlot::Live {
-                record,
-                queued_release: false,
-            });
+        self.claim_overflow(record, node);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn release_overflow(&mut self, record: RecordId, node: NodeId) {
+        let Some(overflow) = self.overflow.as_deref_mut() else {
+            return;
+        };
+        let Some(slot) = overflow.get_mut(&node) else {
+            return;
+        };
+        let NodeSlot::Live {
+            record: current,
+            queued_release,
+        } = *slot
+        else {
+            return;
+        };
+        if current != record {
+            return;
+        }
+        if self.track_released {
+            *slot = NodeSlot::Released;
+            if !queued_release {
+                self.released.push(node);
+            }
+        } else {
+            overflow.remove(&node);
+        }
     }
 
     // Notes that `record`, of kind `kind`, no longer draws for `node`. A
@@ -179,29 +220,26 @@ impl NodeRecords {
             }
             return;
         }
+        self.release_overflow(record, node);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn clear_overflow(&mut self) {
         let Some(overflow) = self.overflow.as_deref_mut() else {
             return;
         };
-        let Some(slot) = overflow.get_mut(&node) else {
-            return;
-        };
-        let NodeSlot::Live {
-            record: current,
-            queued_release,
-        } = *slot
-        else {
-            return;
-        };
-        if current != record {
-            return;
-        }
-        if self.track_released {
-            *slot = NodeSlot::Released;
-            if !queued_release {
-                self.released.push(node);
+        #[expect(
+            clippy::iter_over_hash_type,
+            reason = "take_unmounted sorts the nodes it hands out"
+        )]
+        for (&node, slot) in overflow {
+            if let NodeSlot::Live { queued_release, .. } = *slot {
+                *slot = NodeSlot::Released;
+                if !queued_release {
+                    self.released.push(node);
+                }
             }
-        } else {
-            overflow.remove(&node);
         }
     }
 
@@ -221,19 +259,37 @@ impl NodeRecords {
                 }
             }
         }
-        if let Some(overflow) = self.overflow.as_deref_mut() {
-            #[expect(
-                clippy::iter_over_hash_type,
-                reason = "take_unmounted sorts the nodes it hands out"
-            )]
-            for (&node, slot) in overflow {
-                if let NodeSlot::Live { queued_release, .. } = *slot {
-                    *slot = NodeSlot::Released;
-                    if !queued_release {
-                        self.released.push(node);
-                    }
+        if self.overflow.is_some() {
+            self.clear_overflow();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn retain_overflow(
+        overflow: &mut Option<Box<HashMap<NodeId, NodeSlot>>>,
+        node: NodeId,
+        is_live: &mut dyn FnMut(NodeId) -> bool,
+        out: &mut Vec<NodeId>,
+    ) -> bool {
+        let Some(records) = overflow.as_deref_mut() else {
+            return false;
+        };
+        match records.get_mut(&node) {
+            Some(NodeSlot::Released) => {
+                if !is_live(node) {
+                    records.remove(&node);
+                    out.push(node);
+                    false
+                } else {
+                    true
                 }
             }
+            Some(NodeSlot::Live { queued_release, .. }) => {
+                *queued_release = false;
+                false
+            }
+            None => false,
         }
     }
 
@@ -277,25 +333,7 @@ impl NodeRecords {
                     None => false,
                 }
             } else {
-                let Some(records) = overflow.as_deref_mut() else {
-                    return false;
-                };
-                match records.get_mut(&node) {
-                    Some(NodeSlot::Released) => {
-                        if !is_live(node) {
-                            records.remove(&node);
-                            out.push(node);
-                            false
-                        } else {
-                            true
-                        }
-                    }
-                    Some(NodeSlot::Live { queued_release, .. }) => {
-                        *queued_release = false;
-                        false
-                    }
-                    None => false,
-                }
+                Self::retain_overflow(overflow, node, &mut is_live, out)
             }
         });
         if out.len() > 1 {

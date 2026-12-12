@@ -132,15 +132,9 @@ struct ChainGuard {
     _handle: ModifierChainHandle,
 }
 
-#[derive(Clone)]
-struct FieldTextSlice {
-    field: Rc<FieldText>,
-    coordinator: CoordinatorRect,
-}
-
 // The text a node shows and the coordinator rect it draws in. A `Text`'s
 // string, style and options live in its prepared layout, read in place on
-// every slice rebuild; a text field's live in a boxed `FieldTextSlice` so
+// every slice rebuild; a text field's live behind `Rc<FieldText>` so
 // `TextSlice` stays 32 B.
 #[derive(Clone)]
 enum TextSlice {
@@ -148,7 +142,7 @@ enum TextSlice {
         layout: TextPreparedLayoutHandle,
         coordinator: CoordinatorRect,
     },
-    Field(Box<FieldTextSlice>),
+    Field(Rc<FieldText>),
 }
 
 const _: () = assert!(size_of::<TextSlice>() <= 32, "TextSlice stays at most 32 B");
@@ -221,6 +215,7 @@ struct FieldText {
     style: TextStyle,
     layout: TextFieldLayoutHandle,
     pan: Option<TextPanResolver>,
+    coordinator: CoordinatorRect,
 }
 
 /// Counts and capacities of the data that modifier node slices hold, for memory diagnostics.
@@ -664,7 +659,7 @@ impl ModifierNodeSlices {
     pub fn annotated_text(&self) -> Option<SliceTextRef<'_, crate::text::AnnotatedString>> {
         Some(SliceTextRef(match self.primary.text()? {
             TextSlice::Text { layout, .. } => TextBorrow::Layout(layout.annotated_text()),
-            TextSlice::Field(slice) => TextBorrow::Field(&slice.field.content),
+            TextSlice::Field(field) => TextBorrow::Field(&field.content),
         }))
     }
 
@@ -687,7 +682,7 @@ impl ModifierNodeSlices {
     pub fn text_style(&self) -> Option<SliceTextRef<'_, TextStyle>> {
         Some(SliceTextRef(match self.primary.text()? {
             TextSlice::Text { layout, .. } => TextBorrow::Layout(layout.style()),
-            TextSlice::Field(slice) => TextBorrow::Field(&slice.field.style),
+            TextSlice::Field(field) => TextBorrow::Field(&field.style),
         }))
     }
 
@@ -710,7 +705,7 @@ impl ModifierNodeSlices {
     #[inline]
     pub fn text_pan_resolver(&self) -> Option<TextPanResolver> {
         match self.primary.text()? {
-            TextSlice::Field(slice) => slice.field.pan.clone(),
+            TextSlice::Field(field) => field.pan.clone(),
             TextSlice::Text { .. } => None,
         }
     }
@@ -749,7 +744,7 @@ impl ModifierNodeSlices {
     pub fn measured_text_layout(&self) -> Option<Rc<crate::text::PreparedTextLayout>> {
         match self.primary.text()? {
             TextSlice::Text { layout, .. } => layout.measured_layout(),
-            TextSlice::Field(slice) => Some(slice.field.layout.measured_layout(&slice.field.style)),
+            TextSlice::Field(field) => Some(field.layout.measured_layout(&field.style)),
         }
     }
 

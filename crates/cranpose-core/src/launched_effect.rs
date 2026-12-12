@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::{
     future::Future,
+    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -19,12 +20,6 @@ use crate::{
 struct LaunchedEffectState {
     key: Option<EffectKey>,
     scope: Option<LaunchedEffectScope>,
-}
-
-impl LaunchedEffectState {
-    fn should_run<K: PartialEq + 'static>(&self, keys: &K) -> bool {
-        self.key.as_ref().is_none_or(|current| !current.holds(keys))
-    }
 }
 
 impl Drop for LaunchedEffectState {
@@ -227,6 +222,43 @@ fn restart(state: Owned<LaunchedEffectState>, runtime: RuntimeHandle) -> Launche
     scope
 }
 
+type EffectFuture = Pin<Box<dyn Future<Output = ()>>>;
+type StartEffect = Box<dyn FnOnce(LaunchedEffectScope) -> EffectFuture>;
+
+#[inline(never)]
+fn remember_launched_effect(group_key: Key) -> Owned<LaunchedEffectState> {
+    with_current_composer(|composer| composer.remember_effect::<LaunchedEffectState>(group_key))
+}
+
+#[inline(never)]
+fn effect_key_matches(
+    state: &Owned<LaunchedEffectState>,
+    matches: &dyn Fn(&EffectKey) -> bool,
+) -> bool {
+    state.with(|state| state.key.as_ref().is_some_and(matches))
+}
+
+#[cold]
+#[inline(never)]
+fn start_launched_effect(
+    state: Owned<LaunchedEffectState>,
+    key: EffectKey,
+    site: TaskSite,
+    start: StartEffect,
+) {
+    state.update(|state| state.key = Some(key));
+    with_current_composer(|composer| {
+        let runtime = composer.runtime_handle();
+        composer.register_side_effect(move || {
+            let scope = restart(state, runtime);
+            let future = start(scope.clone());
+            scope
+                .coroutines
+                .launch_labelled(future, TaskLabel::Site(site));
+        });
+    });
+}
+
 /// Implements [`LaunchedEffect`] for a call site that has already computed its group key. Call
 /// `LaunchedEffect` instead.
 ///
@@ -240,21 +272,16 @@ where
     F: FnOnce(LaunchedEffectScope) -> Fut + 'static,
     Fut: Future<Output = ()> + 'static,
 {
-    with_current_composer(|composer| {
-        let state = composer.remember_effect::<LaunchedEffectState>(group_key);
-        if state.with(|state| state.should_run(&keys)) {
-            let key = EffectKey::new(keys);
-            state.update(|state| state.key = Some(key));
-            let runtime = composer.runtime_handle();
-            composer.register_side_effect(move || {
-                let scope = restart(state, runtime);
-                let future = Box::pin(block(scope.clone()));
-                scope
-                    .coroutines
-                    .launch_labelled(future, TaskLabel::Site(site));
-            });
-        }
-    });
+    let state = remember_launched_effect(group_key);
+    if !effect_key_matches(&state, &|current| current.holds(&keys)) {
+        let key = EffectKey::new(keys);
+        start_launched_effect(
+            state,
+            key,
+            site,
+            Box::new(move |scope| Box::pin(block(scope))),
+        );
+    }
 }
 
 /// Runs `block` as a coroutine when this call site first enters composition,

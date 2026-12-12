@@ -3,8 +3,8 @@
 use cranpose_core::NodeId;
 use cranpose_ui_layout::Alignment;
 
-use super::layout::{LayoutEnvironment, compose_layout};
-use crate::{composable, layout::policies::BoxMeasurePolicy, modifier::Modifier};
+use super::layout::{LayoutEnvironment, compose_layout_dyn};
+use crate::{layout::policies::BoxMeasurePolicy, modifier::Modifier};
 
 /// Specification for Box layout behavior.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,13 +66,22 @@ impl Default for BoxSpec {
 ///     );
 /// }
 /// ```
-#[composable(no_skip)]
-pub fn Box<F>(modifier: Modifier, spec: BoxSpec, content: F) -> NodeId
+#[expect(non_snake_case, reason = "names follow Compose's casing")]
+#[track_caller]
+#[inline]
+pub fn Box<F>(modifier: Modifier, spec: BoxSpec, mut content: F) -> NodeId
 where
     F: FnMut() + 'static,
 {
+    compose_box(modifier, spec, &mut content)
+}
+
+#[inline(never)]
+fn compose_box(modifier: Modifier, spec: BoxSpec, content: &mut dyn FnMut()) -> NodeId {
+    let _source_scope =
+        cranpose_core::__inline_source_scope("Box", file!(), line!(), env!("CARGO_MANIFEST_DIR"));
     let environment = LayoutEnvironment::current();
     let mut policy = BoxMeasurePolicy::new(spec.content_alignment, spec.propagate_min_constraints);
     policy.layout_direction = environment.direction;
-    compose_layout(modifier, &policy, environment, content)
+    compose_layout_dyn(modifier, &policy, environment, content)
 }
