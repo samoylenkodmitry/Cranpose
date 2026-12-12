@@ -953,8 +953,6 @@ fn HackerNewsHeader<F1, F2, F3>(
             let on_refresh_handle = Rc::clone(&on_refresh);
             let on_toggle_theme_handle = Rc::clone(&on_toggle_theme);
 
-            // The buttons keep their width on a phone; the title wraps in
-            // what they leave.
             Column(
                 Modifier::empty().weight(1.0),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
