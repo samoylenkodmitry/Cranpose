@@ -143,12 +143,14 @@ pub use texture_2d::texture_2d_descriptor;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub use {
     inline_present_runtime::InlinePresentRuntime,
-    pipeline_compiler::{WorkerSpawnFailureGuard, background_compiles_in_flight},
+    pipeline_compiler::{CompileHoldGuard, WorkerSpawnFailureGuard, background_compiles_in_flight},
     test_target::TestImages,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use {
-    next_backend::NextBackend, present_observer::PresentObserver, present_thread::PresentThread,
+    next_backend::{InlineAdoption, NextBackend},
+    present_observer::PresentObserver,
+    present_thread::PresentThread,
 };
 
 /// Why a [`WgpuRenderer`] call failed.
@@ -252,19 +254,21 @@ impl WgpuRenderer {
     }
 
     fn retire_live_backend(&mut self) {
-        #[allow(unused_mut, reason = "only native targets change the backend")]
-        let mut backend = std::mem::replace(&mut self.backend, PresentBackend::None);
+        let backend = std::mem::replace(&mut self.backend, PresentBackend::None);
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.next = next_backend::Next::None;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let PresentBackend::Threaded(handle) = &mut backend {
-            while let Some(returns) = handle.try_drain() {
-                self.frontend.apply_returns(returns);
+            self.cancel_next_backend();
+            match backend {
+                PresentBackend::Threaded(mut handle) => {
+                    while let Some(returns) = handle.try_drain() {
+                        self.frontend.apply_returns(returns);
+                    }
+                    handle.shutdown();
+                }
+                backend => self.retire(backend),
             }
-            handle.shutdown();
         }
+        #[cfg(target_arch = "wasm32")]
         drop(backend);
     }
 

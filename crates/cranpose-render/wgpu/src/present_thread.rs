@@ -50,10 +50,22 @@ impl PresentThread<'_> {
             move |ack| PresentControl::Reconfigure {
                 config,
                 surface_epoch,
-                ack,
+                ack: Some(ack),
             },
             "reconfigure surface",
         )
+    }
+
+    /// Configures the thread's surface as `config` behind the frames
+    /// published so far, waiting for nothing: frames published afterwards
+    /// draw into the surface so configured. False when the thread is gone.
+    pub fn configure(mut self, config: wgpu::SurfaceConfiguration) -> bool {
+        let surface_epoch = self.next_surface_epoch();
+        self.handle.send_control(PresentControl::Reconfigure {
+            config,
+            surface_epoch,
+            ack: None,
+        })
     }
 
     /// Drops the thread's surface and waits until the thread has done it,
@@ -136,7 +148,7 @@ impl PresentThread<'_> {
             .send_control_unacked(move |ack| PresentControl::Reconfigure {
                 config,
                 surface_epoch,
-                ack,
+                ack: Some(ack),
             })
     }
 

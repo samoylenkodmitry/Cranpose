@@ -4363,6 +4363,7 @@ impl ApplicationHandler for App {
             return;
         }
         if self.robot.stage_pending_command() {
+            self.settle_primary_frames();
             self.about_to_wait(event_loop);
             return;
         }
@@ -5142,8 +5143,7 @@ pub fn try_run(
     let event_loop = super::event_loop_builder::build_event_loop(settings.presence)
         .map_err(LaunchError::EventLoopCreate)?;
     let event_proxy = event_loop.create_proxy();
-    // Held while the event loop runs: the application keeps its delegate
-    // weakly.
+    // Held while the event loop runs: the application keeps its delegate weakly.
     #[cfg(target_os = "macos")]
     let _delegate = super::macos_open::install(event_proxy.clone());
     let launch_error = Rc::new(RefCell::new(None));

@@ -1,11 +1,15 @@
 use std::{
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use cranpose_render_common::{Renderer, graph::LayerNode};
 use cranpose_render_wgpu::{
-    GpuTarget, NextBackend, PresentOutcome, PublishOutcome, TestImages, WgpuRenderer,
+    CompileHoldGuard, GpuTarget, NextBackend, PresentOutcome, PublishOutcome, TestImages,
+    WgpuRenderer,
 };
 
 use crate::{
@@ -138,5 +142,104 @@ fn a_present_thread_keeps_presenting_while_an_inline_renderer_warms_beside_it() 
             .iter()
             .all(|outcome| *outcome == PresentOutcome::Presented),
         "every frame published while the inline renderer warmed presented: {outcomes:?}"
+    );
+}
+
+// How long a held build stays held unless the test lets it go first: a call
+// that waits for the build returns only after that.
+const HOLD: Duration = Duration::from_secs(1);
+
+// Holds every background build, has `start` begin one in `renderer`, then
+// runs `retire`, which lets go of the renderer that builds: it must return
+// while the build is still held.
+fn retires_without_waiting_for_builds(
+    renderer: &mut WgpuRenderer,
+    start: impl FnOnce(&mut WgpuRenderer),
+    retire: impl FnOnce(&mut WgpuRenderer),
+    what: &str,
+) {
+    let hold = CompileHoldGuard::install();
+    let held_before = hold.held_builds();
+    start(renderer);
+    let deadline = Instant::now() + WARM_DEADLINE;
+    while hold.held_builds() == held_before {
+        assert!(Instant::now() < deadline, "{what}: no build started");
+        std::thread::yield_now();
+    }
+    let released = Arc::new(AtomicBool::new(false));
+    let (done, finished) = std::sync::mpsc::channel::<()>();
+    let release = {
+        let released = Arc::clone(&released);
+        std::thread::spawn(move || {
+            if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = finished.recv_timeout(HOLD) {
+                released.store(true, Ordering::Release);
+            }
+            drop(hold);
+        })
+    };
+    retire(renderer);
+    let waited = released.load(Ordering::Acquire);
+    drop(done);
+    release.join().expect("the hold is let go");
+    assert!(
+        !waited,
+        "{what} waited for a build of the renderer it let go"
+    );
+}
+
+#[test]
+fn a_cancelled_inline_renderer_goes_without_waiting_for_its_builds() {
+    let _lock = support::gpu_test_lock();
+    let Some(target) = target_or_skip("cancel inline renderer") else {
+        return;
+    };
+    let mut renderer = WgpuRenderer::new(&[support::TEST_FONT]);
+    renderer
+        .init_gpu_threaded(target.clone(), Arc::new(|| {}), None, None)
+        .expect("the present thread starts");
+    assert!(
+        renderer
+            .present_thread()
+            .is_some_and(|thread| thread.attach_offscreen_for_tests(
+                WIDTH,
+                HEIGHT,
+                TestImages::Fresh
+            )),
+        "the present thread takes its test images"
+    );
+    renderer.scene_mut().describe(&shadowed_child_graph());
+    retires_without_waiting_for_builds(
+        &mut renderer,
+        |renderer| {
+            renderer.prepare_inline(target);
+            renderer.warm_next_backend(&image_config());
+        },
+        WgpuRenderer::cancel_next_backend,
+        "cancelling the prepared inline renderer",
+    );
+}
+
+#[test]
+fn a_renderer_given_a_new_device_drops_its_inline_one_without_waiting_for_its_builds() {
+    let _lock = support::gpu_test_lock();
+    let Some(target) = target_or_skip("replace inline renderer") else {
+        return;
+    };
+    let mut renderer = WgpuRenderer::new(&[support::TEST_FONT]);
+    renderer.init_gpu(target.clone());
+    let config = image_config();
+    let (texture, view) =
+        support::render_target(&target.device, WIDTH, HEIGHT, FORMAT, config.usage);
+    retires_without_waiting_for_builds(
+        &mut renderer,
+        |renderer| {
+            renderer.scene_mut().describe(&shadowed_child_graph());
+            let outcome = renderer
+                .render(&texture, &view, WIDTH, HEIGHT)
+                .expect("the frame draws");
+            assert_eq!(outcome, PresentOutcome::Presented);
+        },
+        |renderer| renderer.init_gpu(target.clone()),
+        "replacing the inline renderer",
     );
 }

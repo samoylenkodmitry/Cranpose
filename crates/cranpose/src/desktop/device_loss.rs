@@ -153,9 +153,6 @@ impl App {
         let (Some(context), Some(app)) = (self.gpu_context.as_mut(), self.app.as_mut()) else {
             return Ok(());
         };
-        if let (Some(present), Some(window)) = (self.surface.as_mut(), self.window.as_ref()) {
-            present.recall_surface(app.renderer(), &context.gpu.instance, window);
-        }
         let requirements = self.settings.gpu_requirements;
         let (adapter, (device, queue)) =
             match request_primary_device(&context.gpu.adapter, requirements) {
@@ -180,20 +177,29 @@ impl App {
         context.adapter_backend = backend;
         let handler = self.device_loss.handler(&self.event_proxy);
         let gpu = &context.gpu;
+        let target = |format| cranpose_render_wgpu::GpuTarget {
+            device: Arc::clone(&gpu.device),
+            queue: Arc::clone(&gpu.queue),
+            surface_format: crate::surface_format::display_surface_view_format(format),
+            adapter_backend: backend,
+            adapter_downlevel: downlevel,
+        };
         let hand_over = |renderer: &mut cranpose_render_wgpu::WgpuRenderer, format| {
             renderer.set_device_lost_handler(Arc::clone(&handler));
-            renderer.init_gpu(cranpose_render_wgpu::GpuTarget {
-                device: Arc::clone(&gpu.device),
-                queue: Arc::clone(&gpu.queue),
-                surface_format: crate::surface_format::display_surface_view_format(format),
-                adapter_backend: backend,
-                adapter_downlevel: downlevel,
-            });
+            renderer.init_gpu(target(format));
         };
-        let surface = self.surface.as_ref().and_then(PrimaryPresent::inline);
-        if let (Some(surface), Some(config)) = (surface, &self.surface_config) {
-            surface.configure(&gpu.device, config);
-            hand_over(app.renderer(), config.format);
+        if let (Some(present), Some(config)) = (self.surface.as_mut(), &self.surface_config) {
+            let renderer = app.renderer();
+            renderer.set_device_lost_handler(Arc::clone(&handler));
+            match present.recover(renderer, target(config.format)) {
+                Some(surface) => {
+                    surface.configure(&gpu.device, config);
+                    hand_over(renderer, config.format);
+                }
+                // The next steps of the window's frames take the surface
+                // back from the present thread.
+                None => self.event_proxy.wake_up(),
+            }
         }
         for native in self.native_windows.values_mut() {
             native

@@ -6,7 +6,7 @@ use std::{
 };
 
 use cranpose_app_shell::{AppShell, FramePacingMode};
-use cranpose_render_wgpu::{PublishOutcome, WgpuRenderer};
+use cranpose_render_wgpu::{PresentOutcome, PublishOutcome, WgpuRenderer};
 use winit::{event_loop::ActiveEventLoop, window::Window};
 
 use super::{
@@ -124,7 +124,7 @@ impl App {
             config,
             proxy: &self.event_proxy,
         };
-        PrimaryPresent::new(renderer, surface, (choice, self.vsync_interval), &host)
+        PrimaryPresent::new(renderer, surface, choice, &host)
     }
 
     // What holds a redraw of the primary window back: `None` while its
@@ -172,7 +172,7 @@ impl App {
         if self
             .surface
             .as_mut()
-            .is_some_and(|present| present.step(app.renderer(), &host))
+            .is_some_and(|present| present.step(app.renderer(), &host, window))
         {
             self.primary_surface_dirty = true;
             request_redraw_once(window, &mut self.primary_redraw_pending);
@@ -199,6 +199,7 @@ impl App {
         (frame_started_at, after_update): (Instant, Instant),
         frame_interval: Option<Duration>,
     ) -> ControlFlow<()> {
+        self.settle_primary_frames();
         let viewport_override = headless_requested_viewport(&self.settings);
         let (Some(app), Some(window), Some(surface), Some(config)) = (
             self.app.as_mut(),
@@ -298,13 +299,17 @@ impl App {
         (after_render, after_present): (Instant, Instant),
         frame_interval: Option<Duration>,
     ) {
+        self.primary_surface_dirty = false;
+        self.primary_initial_present_pending = false;
+        self.primary_frame_shown(
+            frame_started_at,
+            after_render,
+            after_update.duration_since(frame_started_at)
+                + after_render.duration_since(after_acquire),
+        );
         let (Some(app), Some(window)) = (self.app.as_mut(), self.window.as_ref()) else {
             return;
         };
-        record_pacing_event(|diag| &mut diag.presents);
-        self.primary_surface_dirty = false;
-        self.primary_initial_present_pending = false;
-        app.record_presented_frame(frame_started_at, after_render);
         log_desktop_frame_telemetry(
             (frame_started_at, self.frame_inputs.take()),
             after_update,
@@ -318,23 +323,6 @@ impl App {
             frame_interval,
             after_acquire.duration_since(acquire_started_at),
         ));
-        #[cfg(target_os = "macos")]
-        self.application_menu.frame_presented();
-        #[cfg(target_os = "macos")]
-        super::reveal_staged_primary(
-            &mut self.primary_staged,
-            self.primary_shown
-                .load(std::sync::atomic::Ordering::Relaxed),
-            window.as_ref(),
-        );
-        self.device_loss.presented();
-        self.robot.note_presented();
-        if let Some(present) = self.surface.as_mut() {
-            present.note_inline_frame(
-                after_update.duration_since(frame_started_at)
-                    + after_render.duration_since(after_acquire),
-            );
-        }
         if !self.robot.drives()
             && should_chain_no_vsync_redraw(frame_interval, app.frame_schedule().needs_frame)
         {
@@ -344,35 +332,90 @@ impl App {
     }
 
     // What follows a frame the present thread took: the frame's start
-    // anchors the next one, as a presented frame's does.
+    // anchors the next one, as a presented frame's does. The surface owes no
+    // frame while this one is on its way; what follows its presentation
+    // waits for the thread to return it.
     fn finish_primary_publish(
         &mut self,
         frame_started_at: Instant,
         frame_interval: Option<Duration>,
     ) {
-        let Some(app) = self.app.as_mut() else {
-            return;
-        };
-        record_pacing_event(|diag| &mut diag.presents);
         self.primary_surface_dirty = false;
         self.primary_initial_present_pending = false;
-        app.record_presented_frame(frame_started_at, Instant::now());
         self.last_frame_start_time = Some(next_frame_anchor(
             self.last_frame_start_time,
             frame_started_at,
             frame_interval,
         ));
-        #[cfg(target_os = "macos")]
-        self.application_menu.frame_presented();
-        self.device_loss.presented();
-        self.robot.note_presented();
         self.step_primary_present();
     }
 
-    pub(super) fn handle_primary_frame_requested(&mut self, event_loop: &dyn ActiveEventLoop) {
+    // What follows a frame that reached the window, drawn on the loop or on
+    // the present thread: the frame started at `frame_started_at`, its draw
+    // ended at `after_render`, and its update and draw took `work`.
+    fn primary_frame_shown(
+        &mut self,
+        frame_started_at: Instant,
+        after_render: Instant,
+        work: Duration,
+    ) {
+        record_pacing_event(|diag| &mut diag.presents);
+        if let Some(app) = self.app.as_mut() {
+            app.record_presented_frame(frame_started_at, after_render);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.application_menu.frame_presented();
+            if let Some(window) = self.window.as_ref() {
+                super::reveal_staged_primary(
+                    &mut self.primary_staged,
+                    self.primary_shown
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                    window.as_ref(),
+                );
+            }
+        }
+        self.device_loss.presented();
+        self.robot.note_presented();
+        let interval = self.vsync_interval;
+        if let Some(present) = self.surface.as_mut() {
+            present.note_frame(work, interval);
+        }
+    }
+
+    // Takes what the present thread made of the frames it returned: a
+    // presented frame reached the window, and a refused one leaves the
+    // surface owing a frame, drawn again from the scene the renderer keeps.
+    pub(super) fn settle_primary_frames(&mut self) {
         if let (Some(app), Some(present)) = (&mut self.app, &mut self.surface) {
             present.drain(app.renderer());
         }
+        while let Some(frame) = self
+            .surface
+            .as_mut()
+            .and_then(PrimaryPresent::take_returned)
+        {
+            match frame.outcome() {
+                Some(PresentOutcome::Presented) => {
+                    if let Some((after_render, work)) = frame.report_presented() {
+                        self.primary_frame_shown(frame.started_at, after_render, work);
+                    }
+                }
+                Some(PresentOutcome::Unchanged) | None => {}
+                Some(PresentOutcome::Cancelled(_) | PresentOutcome::NotRun) => {
+                    self.primary_surface_dirty = true;
+                    let device = self.gpu_context.as_ref().map(|c| c.gpu.device.as_ref());
+                    self.device_loss.note_if_device_invalid(device);
+                    if let Some(window) = self.window.as_ref() {
+                        request_redraw_once(window, &mut self.primary_redraw_pending);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn handle_primary_frame_requested(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.settle_primary_frames();
         self.step_primary_present();
         if !self.primary_frames_enabled() {
             return;

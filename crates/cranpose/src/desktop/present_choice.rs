@@ -45,7 +45,6 @@ const WORK_WEIGHT: f64 = 1.0 / 16.0;
 
 pub(super) struct PresentChoice {
     policy: Policy,
-    mode: PresentMode,
     work_ms: f64,
     frames: u32,
     since: Instant,
@@ -63,17 +62,17 @@ impl PresentChoice {
             (_, Some(PresentThreadSetting::Thread)) => Policy::Fixed(PresentMode::Thread),
             (_, Some(PresentThreadSetting::Auto)) | (FrameDriver::User, None) => Policy::Measured,
         };
-        let mode = match policy {
-            Policy::Fixed(mode) => mode,
-            Policy::Measured => PresentMode::Inline,
-        };
         Self {
             policy,
-            mode,
             work_ms: 0.0,
             frames: 0,
             since: Instant::now(),
         }
+    }
+
+    // The mode a window starts in.
+    pub(super) fn start(&self) -> PresentMode {
+        self.pinned().unwrap_or(PresentMode::Inline)
     }
 
     // The mode the setting pins, if it pins one.
@@ -84,13 +83,16 @@ impl PresentChoice {
         }
     }
 
-    pub(super) fn mode(&self) -> PresentMode {
-        self.mode
-    }
-
-    // Notes a presented frame's work as the loop would do it inline, the
-    // display showing a frame each `interval`. Returns the mode to switch to.
-    pub(super) fn note(&mut self, work: Duration, interval: Duration) -> Option<PresentMode> {
+    // Notes the work of a frame presented by `now`, as the loop would do it
+    // inline, the display showing a frame each `interval`, while the frames
+    // go to `heading`. Returns the mode the work asks for when it is not
+    // that one.
+    pub(super) fn note(
+        &mut self,
+        (work, now): (Duration, Instant),
+        interval: Duration,
+        heading: PresentMode,
+    ) -> Option<PresentMode> {
         let work_ms = work.as_secs_f64() * 1000.0;
         self.work_ms = if self.frames == 0 {
             work_ms
@@ -98,11 +100,13 @@ impl PresentChoice {
             self.work_ms + (work_ms - self.work_ms) * WORK_WEIGHT
         };
         self.frames = self.frames.saturating_add(1);
-        if matches!(self.policy, Policy::Fixed(_)) || self.since.elapsed() < MIN_DWELL {
+        if matches!(self.policy, Policy::Fixed(_))
+            || now.saturating_duration_since(self.since) < MIN_DWELL
+        {
             return None;
         }
         let interval_ms = interval.as_secs_f64() * 1000.0;
-        let next = match self.mode {
+        let next = match heading {
             PresentMode::Inline if self.work_ms > interval_ms * TAKE_THREAD_AT => {
                 PresentMode::Thread
             }
@@ -118,9 +122,14 @@ impl PresentChoice {
         Some(next)
     }
 
-    pub(super) fn switched(&mut self, mode: PresentMode) {
-        self.mode = mode;
+    // Starts the wait before the next change anew, as the frames moved or
+    // a move was dropped.
+    pub(super) fn restart(&mut self, now: Instant) {
         self.frames = 0;
-        self.since = Instant::now();
+        self.since = now;
     }
 }
+
+#[cfg(test)]
+#[path = "tests/present_choice_tests.rs"]
+mod tests;

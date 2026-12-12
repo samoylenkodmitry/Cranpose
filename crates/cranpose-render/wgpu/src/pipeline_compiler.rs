@@ -5,9 +5,13 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+mod compile_hold;
 #[cfg(not(target_arch = "wasm32"))]
 mod worker_pool;
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+pub use compile_hold::CompileHoldGuard;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub use worker_pool::WorkerSpawnFailureGuard;
 #[cfg(not(target_arch = "wasm32"))]
@@ -449,6 +453,13 @@ impl PipelineCompiler {
         {
             Self::inactive()
         }
+    }
+
+    // A share of the compiler's workers that can go to another thread: the
+    // last share to drop waits there for the builds in flight.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn workers(&self) -> Option<impl Send + 'static> {
+        self.workers.clone()
     }
 
     /// How many threads take warm-ups.
