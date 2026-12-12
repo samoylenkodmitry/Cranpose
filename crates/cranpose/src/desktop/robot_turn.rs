@@ -840,6 +840,10 @@ impl RobotTurn<'_> {
     // window's next present, and again while the window owes one more; an
     // animation loop gets one present, as the primary window does. Headless
     // windows present nothing a robot waits for.
+    #[expect(
+        clippy::iter_over_hash_type,
+        reason = "each window arms its own wait, and any one pending holds the idle wait"
+    )]
     fn native_present_pending(&mut self, has_active_animations: bool) -> bool {
         let mut pending = false;
         for native in self.native_windows.values_mut() {
@@ -870,6 +874,10 @@ impl RobotTurn<'_> {
         pending
     }
 
+    #[expect(
+        clippy::iter_over_hash_type,
+        reason = "each window drops its own wait, so the order of the windows does not matter"
+    )]
     fn finish_idle_wait(&mut self) {
         self.controller.finish_idle_wait();
         for native in self.native_windows.values_mut() {
