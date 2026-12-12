@@ -216,13 +216,6 @@ impl PresentThread<'_> {
 
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
-    pub fn send_drop_surface_unacked_for_tests(self) -> Option<Receiver<()>> {
-        self.handle
-            .send_control_unacked(|ack| PresentControl::DropSurface { ack })
-    }
-
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
     pub fn status_snapshot_for_tests(&self) -> (bool, u64, u64) {
         let status = self.handle.status();
         (

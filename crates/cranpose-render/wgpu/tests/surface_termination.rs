@@ -110,6 +110,16 @@ fn frames_drawing_when_the_window_goes_are_not_presented() {
     );
     assert_eq!(presented_frames(&mut renderer), 0);
 
+    assert_eq!(
+        renderer.publish_frame(WIDTH, HEIGHT),
+        PublishOutcome::Published
+    );
+    assert_eq!(
+        outcomes(&mut renderer, 1),
+        vec![(3, PresentOutcome::Cancelled(CancelReason::SurfaceEpoch))],
+        "a frame published before the next window comes has no surface to show on"
+    );
+
     assert!(
         renderer
             .present_thread()
@@ -126,7 +136,7 @@ fn frames_drawing_when_the_window_goes_are_not_presented() {
     );
     assert_eq!(
         outcomes(&mut renderer, 1),
-        vec![(3, PresentOutcome::Presented)],
+        vec![(4, PresentOutcome::Presented)],
         "the next window shows its first frame"
     );
     renderer.shutdown_present_runtime();
