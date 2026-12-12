@@ -8,7 +8,7 @@ use cranpose_render_common::{
     graph::{DrawRunNode, LayerNode, PrimitivePhase, ProjectiveTransform, RenderNode},
     layer_transform::layer_transform_to_parent,
 };
-use cranpose_render_wgpu::RenderStatsSnapshot;
+use cranpose_render_wgpu::{CompileHoldGuard, RenderStatsSnapshot};
 use cranpose_ui_graphics::{
     BlendMode, Color, DrawPrimitive, GraphicsLayer, ImageBitmap, ImageSampling, Point, Rect, Size,
 };
@@ -189,6 +189,17 @@ fn capture(
     (frame.pixels, stats)
 }
 
+// The first frame of `graph`, with no background build landing while it
+// draws: a build its prefetch queued may land before the draw that waits for
+// it, which then draws with its own pipeline instead of the instant one.
+fn capture_before_landings(
+    renderer: &mut support::LockedRenderer,
+    graph: &LayerNode,
+) -> (Vec<u8>, RenderStatsSnapshot) {
+    let _hold = CompileHoldGuard::install();
+    capture(renderer, graph)
+}
+
 // Asserts `first` drew every draw, some through the instant pipelines, and
 // shows within ROUNDING of `landed`, the frame once their own landed, and
 // within FALLOFF where `shadows` reach.
@@ -227,7 +238,7 @@ fn first_and_landed(
     let mut renderer = support::headless_renderer_compiling_in_background().expect("GPU required");
     before(&mut renderer);
     support::wait_for_background_compiler_idle();
-    let first = capture(&mut renderer, graph);
+    let first = capture_before_landings(&mut renderer, graph);
     let landed = support::capture_graph_settled(&mut renderer, graph, WIDTH, HEIGHT);
     drop(renderer);
     (first, landed.pixels)
@@ -397,10 +408,13 @@ fn assert_blend_stand_in(blend_mode: BlendMode, mode: PassMode) -> Vec<u8> {
     let subject = wrap(blended_nodes(blend_mode));
     let ((first, stats), landed) = first_and_landed(
         |renderer| {
+            // A prime frame that finds its own pipelines built queues no
+            // instant stand-in for the subject to draw with.
+            capture_before_landings(renderer, &prime);
             support::capture_graph_settled(renderer, &prime, WIDTH, HEIGHT);
             if mode == PassMode::Depth {
                 support::wait_for_background_compiler_idle();
-                capture(renderer, &prime);
+                capture_before_landings(renderer, &prime);
             }
         },
         &subject,
