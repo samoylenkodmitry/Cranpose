@@ -76,6 +76,12 @@ done
 # which is the shape a shared helper makes easy to write by accident.
 fixture="$(mktemp -d)"
 trap 'rm -f "$classes_file"; rm -r -- "$fixture"' EXIT
+# The runner takes the host-capacity lock before it builds. This test builds
+# against a stub cargo, so it holds a lock of its own: on the real one it
+# would wait out every exclusive measurement on the host inside a CI step
+# whose work budget counts that wait.
+export CRANPOSE_HOST_LOCK_FILE="$fixture/host-capacity.lock"
+export CRANPOSE_HOST_LOCK_TURNSTILE_FILE="$fixture/host-capacity.turnstile.lock"
 mkdir -p "$fixture/apps/desktop-demo/robot-runners"
 cat > "$fixture/apps/desktop-demo/robot-runners/frame_stats.rs" <<'RS'
 pub(crate) fn sample() -> f32 {
