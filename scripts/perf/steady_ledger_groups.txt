@@ -26,6 +26,7 @@ modifiers 2.0 OneOrMany<[^>]*DrawCommand.* @ crates/cranpose-core/src/collection
 modifiers 2.0 @ crates/cranpose-ui/src/modifier/
 modifiers 2.0 @ crates/cranpose-ui/src/modifier_nodes/
 modifiers 2.0 @ crates/cranpose-ui/src/layout/coordinator_chain\.rs:
+modifiers 2.0 @ crates/cranpose-ui/src/layout/coordinator_node\.rs:
 modifiers 2.0 @ crates/cranpose-ui/src/text_modifier_node\.rs:
 
 text 1.0 @ crates/cranpose-text/

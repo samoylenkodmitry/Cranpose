@@ -14,7 +14,7 @@ use smallvec::SmallVec;
 
 use super::{
     LayoutNodeContext, ModifierChainInputs,
-    coordinator_node::{CoordinatorNode, DirectLayoutKind, Found, Source},
+    coordinator_node::{CoordinatorNodes, DirectLayoutKind, Found, Source},
     core::{Measurable, Placeable},
     inherited_alignment_lines,
     layout_child_measurable::LayoutChildMeasurable,
@@ -246,9 +246,16 @@ const CHAIN_ALL_DIRECT_BIT: u8 = 1 << 0;
 const CHAIN_PLACED_BIT: u8 = 1 << 1;
 const CHAIN_MOVED_BIT: u8 = 1 << 2;
 
+// A node's coordinators, beside what the chain's last sync and measure
+// left.
 #[derive(Default)]
 pub(super) struct CoordinatorChain {
-    nodes: Vec<CoordinatorNode>,
+    state: ChainState,
+    nodes: CoordinatorNodes,
+}
+
+#[derive(Default)]
+struct ChainState {
     // The chain revision the nodes were last synced at and what the walk
     // gave: a node whose modifiers did not change since measures again
     // without walking its chain.
@@ -262,11 +269,11 @@ pub(super) struct CoordinatorChain {
 }
 
 const _: () = assert!(
-    size_of::<CoordinatorChain>() <= 64,
-    "CoordinatorChain stays at most 64 B"
+    size_of::<ChainState>() <= 40,
+    "ChainState stays at most 40 B"
 );
 
-impl CoordinatorChain {
+impl ChainState {
     fn set_flag(&self, bit: u8, value: bool) {
         let current = self.flags.get();
         self.flags
@@ -276,6 +283,9 @@ impl CoordinatorChain {
     fn flag(&self, bit: u8) -> bool {
         (self.flags.get() & bit) != 0
     }
+}
+
+impl CoordinatorChain {
     pub(super) fn sync(&mut self, node: &LayoutNode) -> ModifierChainInputs {
         let density = node.density();
         let chain = node.modifier_chain();
@@ -321,7 +331,7 @@ impl CoordinatorChain {
     ) -> Option<ModifierChainInputs> {
         // A walk reads every entry, so it takes the changes too.
         let changed = chain.take_changed_in_place();
-        let synced = self.synced?;
+        let synced = self.state.synced?;
         if synced.revision.get() != revision || synced.scale.to_bits() != at.density.to_bits() {
             return None;
         }
@@ -344,9 +354,9 @@ impl CoordinatorChain {
         revision: u64,
     ) -> ModifierChainInputs {
         let inputs = self.walk(chain, root, density, at);
-        self.synced = Some(SyncedInputs::of(revision, inputs));
+        self.state.synced = Some(SyncedInputs::of(revision, inputs));
         // Other modifiers may place other coordinators.
-        self.set_flag(CHAIN_MOVED_BIT, true);
+        self.state.set_flag(CHAIN_MOVED_BIT, true);
         inputs
     }
 
@@ -358,7 +368,7 @@ impl CoordinatorChain {
         changed: u64,
         at: PrepareAt,
     ) {
-        for coordinator in &mut self.nodes {
+        for coordinator in self.nodes.iter_mut() {
             let index = u32::try_from(coordinator.modifier_index()).unwrap_or(u32::MAX);
             if changed.checked_shr(index).is_some_and(|rest| rest & 1 == 1) {
                 coordinator.read_plain(chain, at);
@@ -383,8 +393,8 @@ impl CoordinatorChain {
         };
         if !chain_handle.has_layout_nodes() {
             self.nodes.clear();
-            self.trailing_pass_through = 0;
-            self.set_flag(CHAIN_ALL_DIRECT_BIT, false);
+            self.state.trailing_pass_through = 0;
+            self.state.set_flag(CHAIN_ALL_DIRECT_BIT, false);
             return inputs;
         }
 
@@ -411,11 +421,11 @@ impl CoordinatorChain {
             layouts.pop();
             trailing = trailing.saturating_add(1);
         }
-        self.trailing_pass_through = trailing;
+        self.state.trailing_pass_through = trailing;
         inputs.uses_chain = !layouts.is_empty();
         if !inputs.uses_chain {
             self.nodes.clear();
-            self.set_flag(CHAIN_ALL_DIRECT_BIT, false);
+            self.state.set_flag(CHAIN_ALL_DIRECT_BIT, false);
             return inputs;
         }
         let matches = layouts.len() == self.nodes.len()
@@ -425,36 +435,15 @@ impl CoordinatorChain {
                 .zip(&layouts)
                 .all(|(candidate, (index, found))| candidate.takes(*index, found, at));
         if !matches {
-            self.rebuild(&layouts, at);
+            self.nodes.rebuild(&layouts, at);
         }
-        self.set_flag(
+        self.state.set_flag(
             CHAIN_ALL_DIRECT_BIT,
             self.nodes
                 .iter()
                 .all(|node| node.direct_kind() != DirectLayoutKind::Unsupported),
         );
         inputs
-    }
-
-    fn rebuild(&mut self, layouts: &[(usize, Found<'_>)], at: PrepareAt) {
-        let mut previous_nodes: SmallVec<[CoordinatorNode; 8]> = SmallVec::new();
-        while let Some(node) = self.nodes.pop() {
-            previous_nodes.push(node);
-        }
-        if self.nodes.capacity() < layouts.len() {
-            self.nodes.reserve_exact(layouts.len());
-        }
-        for (index, found) in layouts {
-            match previous_nodes
-                .iter_mut()
-                .position(|candidate| candidate.takes(*index, found, at))
-            {
-                Some(position) => self.nodes.push(previous_nodes.swap_remove(position)),
-                None => self
-                    .nodes
-                    .push(CoordinatorNode::new(found.source(*index, at))),
-            }
-        }
     }
 
     // What the last measure through this chain holds for: the policy's own
@@ -468,7 +457,7 @@ impl CoordinatorChain {
         measurables: Measurables<'_>,
         trace: &ChainMeasureTrace,
     ) -> Option<cranpose_ui_layout::ConstraintsHold> {
-        let inner_size = self.inner_size.get();
+        let inner_size = self.state.inner_size.get();
         let mut wrapped = cranpose_ui_layout::WrappedHold {
             size: inner_size,
             hold: trace
@@ -509,7 +498,7 @@ impl CoordinatorChain {
 
     #[inline]
     pub(super) fn is_direct(&self) -> bool {
-        self.flag(CHAIN_ALL_DIRECT_BIT)
+        self.state.flag(CHAIN_ALL_DIRECT_BIT)
     }
 
     pub(super) fn enter_direct(
@@ -535,7 +524,7 @@ impl CoordinatorChain {
         mut alignment_lines: AlignmentLines,
         trace: &mut ChainMeasureTrace,
     ) -> (Size, Point, AlignmentLines) {
-        let mut moved = self.inner_size.replace(size) != size;
+        let mut moved = self.state.inner_size.replace(size) != size;
         trace.inner_constraints = Some(inner_constraints);
         let mut accumulated = Point::default();
         for (index, node) in self.nodes.iter().enumerate().rev() {
@@ -590,13 +579,13 @@ impl CoordinatorChain {
             inner_constraints = outer_constraints;
         }
         if moved {
-            self.set_flag(CHAIN_MOVED_BIT, true);
+            self.state.set_flag(CHAIN_MOVED_BIT, true);
         }
         (size, accumulated, alignment_lines)
     }
 
     pub(super) fn record_leaf(&self, size: Size) {
-        self.place(&self.inner_size, size);
+        self.place(&self.state.inner_size, size);
     }
 
     #[inline]
@@ -742,16 +731,17 @@ impl CoordinatorChain {
     // changes when that coordinator does, though the node's size may not.
     fn place<T: Copy + PartialEq>(&self, cell: &Cell<T>, value: T) {
         if cell.replace(value) != value {
-            self.set_flag(CHAIN_MOVED_BIT, true);
+            self.state.set_flag(CHAIN_MOVED_BIT, true);
         }
     }
 
     // Notes that a measure placed the coordinators, and says whether one of
     // them moved since the last note.
     pub(super) fn take_moved(&self) -> bool {
-        let moved = self.flag(CHAIN_MOVED_BIT);
-        self.flags
-            .set((self.flags.get() | CHAIN_PLACED_BIT) & !CHAIN_MOVED_BIT);
+        let moved = self.state.flag(CHAIN_MOVED_BIT);
+        self.state
+            .flags
+            .set((self.state.flags.get() | CHAIN_PLACED_BIT) & !CHAIN_MOVED_BIT);
         moved
     }
 
@@ -761,8 +751,11 @@ impl CoordinatorChain {
     // of `node_size` without layout modifiers has its content alone, which
     // fills it. `None` before a measure placed them.
     pub(super) fn placed_rect(&self, ordinal: usize, node_size: Size) -> Option<GeometryRect> {
-        let inputs = self.synced.filter(|_| self.flag(CHAIN_PLACED_BIT))?;
-        let trailing = usize::from(self.trailing_pass_through);
+        let inputs = self
+            .state
+            .synced
+            .filter(|_| self.state.flag(CHAIN_PLACED_BIT))?;
+        let trailing = usize::from(self.state.trailing_pass_through);
         if !inputs.uses_chain {
             return (ordinal <= trailing).then(|| GeometryRect::from_size(node_size));
         }
@@ -779,7 +772,7 @@ impl CoordinatorChain {
                 node.measured_size.get(),
             )),
             None => (ordinal <= self.nodes.len() + trailing)
-                .then(|| placed(Point::default(), self.inner_size.get())),
+                .then(|| placed(Point::default(), self.state.inner_size.get())),
         }
     }
 

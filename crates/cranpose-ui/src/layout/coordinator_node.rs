@@ -3,11 +3,14 @@
 
 use std::{
     cell::{Cell, RefCell},
+    ops::{Deref, DerefMut},
     rc::Rc,
+    slice,
 };
 
 use cranpose_foundation::{PLAIN_WORDS_MAX, PlainElement, PlainLayoutFns, PrepareAt};
 use cranpose_ui_layout::Constraints;
+use smallvec::SmallVec;
 
 use crate::{
     modifier::{Point, Size},
@@ -157,7 +160,11 @@ impl CoordinatorNode {
     }
 
     #[inline]
-    pub(super) fn direct_inner_constraints(&self, constraints: Constraints, density: f32) -> Constraints {
+    pub(super) fn direct_inner_constraints(
+        &self,
+        constraints: Constraints,
+        density: f32,
+    ) -> Constraints {
         let Source::Plain { kind, words, .. } = &self.source else {
             return constraints;
         };
@@ -180,7 +187,11 @@ impl CoordinatorNode {
 
     // Takes the words of the coordinator's plain element again from `chain`,
     // whose entries stand where the last walk found them.
-    pub(super) fn read_plain(&mut self, chain: &cranpose_foundation::ModifierNodeChain, at: PrepareAt) {
+    pub(super) fn read_plain(
+        &mut self,
+        chain: &cranpose_foundation::ModifierNodeChain,
+        at: PrepareAt,
+    ) {
         if let Source::Plain {
             index,
             layout,
@@ -196,7 +207,12 @@ impl CoordinatorNode {
     // Whether the coordinator stands for `found` at `modifier_index`: the
     // same node, or a plain element of the same measure, whose words it
     // then takes.
-    pub(super) fn takes(&mut self, modifier_index: usize, found: &Found<'_>, at: PrepareAt) -> bool {
+    pub(super) fn takes(
+        &mut self,
+        modifier_index: usize,
+        found: &Found<'_>,
+        at: PrepareAt,
+    ) -> bool {
         if self.modifier_index() != modifier_index {
             return false;
         }
@@ -220,5 +236,89 @@ impl CoordinatorNode {
             (Source::PassThrough(_), Found::PassThrough) => true,
             _ => false,
         }
+    }
+}
+
+// The coordinators of a chain, in its order. Most chains hold one, which
+// sits inline and takes no block of its own.
+pub(super) enum CoordinatorNodes {
+    One(CoordinatorNode),
+    Many(Vec<CoordinatorNode>),
+}
+
+const _: () = assert!(
+    size_of::<CoordinatorNodes>() <= 48,
+    "CoordinatorNodes stays at most 48 B"
+);
+
+impl Default for CoordinatorNodes {
+    fn default() -> Self {
+        Self::Many(Vec::new())
+    }
+}
+
+impl Deref for CoordinatorNodes {
+    type Target = [CoordinatorNode];
+
+    #[inline]
+    fn deref(&self) -> &[CoordinatorNode] {
+        match self {
+            Self::One(node) => slice::from_ref(node),
+            Self::Many(nodes) => nodes,
+        }
+    }
+}
+
+impl DerefMut for CoordinatorNodes {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [CoordinatorNode] {
+        match self {
+            Self::One(node) => slice::from_mut(node),
+            Self::Many(nodes) => nodes,
+        }
+    }
+}
+
+impl CoordinatorNodes {
+    pub(super) fn clear(&mut self) {
+        match self {
+            Self::One(_) => *self = Self::default(),
+            Self::Many(nodes) => nodes.clear(),
+        }
+    }
+
+    // Makes the coordinators of `layouts`, in their order: each takes the
+    // old coordinator that stands for it, or a new one.
+    pub(super) fn rebuild(&mut self, layouts: &[(usize, Found<'_>)], at: PrepareAt) {
+        let mut previous_nodes: SmallVec<[CoordinatorNode; 8]> = SmallVec::new();
+        let mut list = match std::mem::take(self) {
+            Self::One(node) => {
+                previous_nodes.push(node);
+                Vec::new()
+            }
+            Self::Many(mut nodes) => {
+                while let Some(node) = nodes.pop() {
+                    previous_nodes.push(node);
+                }
+                nodes
+            }
+        };
+        let mut next = |(index, found): &(usize, Found<'_>)| match previous_nodes
+            .iter_mut()
+            .position(|candidate| candidate.takes(*index, found, at))
+        {
+            Some(position) => previous_nodes.swap_remove(position),
+            None => CoordinatorNode::new(found.source(*index, at)),
+        };
+        *self = match layouts {
+            [only] => Self::One(next(only)),
+            _ => {
+                if list.capacity() < layouts.len() {
+                    list.reserve_exact(layouts.len());
+                }
+                list.extend(layouts.iter().map(next));
+                Self::Many(list)
+            }
+        };
     }
 }
