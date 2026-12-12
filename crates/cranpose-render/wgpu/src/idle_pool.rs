@@ -146,6 +146,15 @@ impl RecentPeak {
         }
         self.frame = 0;
     }
+
+    #[inline(never)]
+    fn shrink_target(&mut self, len: usize, cap: usize, elem_size: usize) -> Option<usize> {
+        self.reach(len as u64);
+        self.end_frame();
+        let target = usize::try_from(self.value()).unwrap_or(usize::MAX);
+        (cap.saturating_mul(elem_size) > MIN_SHRINK_BYTES && cap > target.saturating_mul(2))
+            .then_some(target)
+    }
 }
 
 /// A vector a renderer fills again every frame, keeping its capacity between
@@ -181,20 +190,24 @@ impl<T> FrameScratch<T> {
     }
 
     /// Ends a frame, emptying the vector after its last use.
+    #[inline(never)]
     pub(crate) fn end_frame(&mut self) {
-        self.clear();
-        shrink_vec_to_peak(&mut self.items, &mut self.peak);
+        let len = self.items.len();
+        self.items.clear();
+        if let Some(target) = self
+            .peak
+            .shrink_target(len, self.items.capacity(), size_of::<T>())
+        {
+            self.items.shrink_to(target);
+        }
     }
 }
 
 const MIN_SHRINK_BYTES: usize = 4096;
 
+#[inline(never)]
 pub(crate) fn shrink_vec_to_peak<T>(items: &mut Vec<T>, peak: &mut RecentPeak) {
-    peak.end_frame();
-    let target = usize::try_from(peak.value()).unwrap_or(usize::MAX);
-    if items.capacity().saturating_mul(size_of::<T>()) > MIN_SHRINK_BYTES
-        && items.capacity() > target.saturating_mul(2)
-    {
+    if let Some(target) = peak.shrink_target(0, items.capacity(), size_of::<T>()) {
         items.shrink_to(target);
     }
 }

@@ -3,8 +3,8 @@
 use cranpose_core::NodeId;
 use cranpose_ui_layout::{LinearArrangement, VerticalAlignment};
 
-use super::layout::{LayoutEnvironment, compose_layout};
-use crate::{composable, layout::policies::FlexMeasurePolicy, modifier::Modifier};
+use super::layout::{LayoutEnvironment, compose_layout_dyn};
+use crate::{layout::policies::FlexMeasurePolicy, modifier::Modifier};
 
 /// Specification for Row layout behavior.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,11 +65,20 @@ impl Default for RowSpec {
 ///     );
 /// }
 /// ```
-#[composable(no_skip)]
-pub fn Row<F>(modifier: Modifier, spec: RowSpec, content: F) -> NodeId
+#[expect(non_snake_case, reason = "names follow Compose's casing")]
+#[track_caller]
+#[inline]
+pub fn Row<F>(modifier: Modifier, spec: RowSpec, mut content: F) -> NodeId
 where
     F: FnMut() + 'static,
 {
+    compose_row(modifier, spec, &mut content)
+}
+
+#[inline(never)]
+fn compose_row(modifier: Modifier, spec: RowSpec, content: &mut dyn FnMut()) -> NodeId {
+    let _source_scope =
+        cranpose_core::__inline_source_scope("Row", file!(), line!(), env!("CARGO_MANIFEST_DIR"));
     let environment = LayoutEnvironment::current();
     let mut policy = FlexMeasurePolicy::row(
         spec.horizontal_arrangement,
@@ -77,5 +86,5 @@ where
         environment.density.density(),
     );
     policy.layout_direction = environment.direction;
-    compose_layout(modifier, &policy, environment, content)
+    compose_layout_dyn(modifier, &policy, environment, content)
 }

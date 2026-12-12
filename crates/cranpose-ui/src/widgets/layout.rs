@@ -82,6 +82,18 @@ where
     compose_layout_node(modifier, measure_policy, environment, &mut content)
 }
 
+pub(crate) fn compose_layout_dyn<P>(
+    modifier: Modifier,
+    measure_policy: &P,
+    environment: LayoutEnvironment,
+    content: &mut dyn FnMut(),
+) -> NodeId
+where
+    P: MeasurePolicy + Clone + PartialEq,
+{
+    compose_layout_node(modifier, measure_policy, environment, content)
+}
+
 // The layout node of `compose_layout` and its children's bracket, compiled
 // once: inlined, it puts the modifier's drop and the bracket into the body of
 // every widget call, about 200 bytes of wasm a call.
@@ -301,7 +313,9 @@ fn compose_under_locals(provided: Vec<cranpose_core::ProvidedValue>, content: &m
 
 /// Emits a layout node whose `measure_policy` composes its children during measurement, so the
 /// children can depend on the incoming constraints. Compose's `SubcomposeLayout`.
-#[composable]
+#[expect(non_snake_case, reason = "names follow Compose's casing")]
+#[track_caller]
+#[inline]
 pub fn SubcomposeLayout(
     modifier: Modifier,
     measure_policy: impl for<'scope> Fn(
@@ -310,11 +324,24 @@ pub fn SubcomposeLayout(
     ) -> MeasureResult
     + 'static,
 ) -> NodeId {
+    compose_subcompose_layout(modifier, Rc::new(measure_policy))
+}
+
+#[inline(never)]
+fn compose_subcompose_layout(
+    modifier: Modifier,
+    current_policy: Rc<SubcomposeMeasurePolicy>,
+) -> NodeId {
+    let _source_scope = cranpose_core::__inline_source_scope(
+        "SubcomposeLayout",
+        file!(),
+        line!(),
+        env!("CARGO_MANIFEST_DIR"),
+    );
     cranpose_core::debug_label_current_scope("SubcomposeLayout");
     let policy_cell =
         cranpose_core::remember(|| Rc::new(RefCell::new(None::<Rc<SubcomposeMeasurePolicy>>)))
             .with(|cell| Rc::clone(cell));
-    let current_policy: Rc<SubcomposeMeasurePolicy> = Rc::new(measure_policy);
     let policy_captures_changed = {
         let mut policy_cell_ref = policy_cell.borrow_mut();
         let changed = policy_cell_ref
@@ -339,7 +366,7 @@ pub fn SubcomposeLayout(
         composer.emit_node(|| SubcomposeLayoutNode::new(modifier.clone(), Rc::clone(&policy)))
     });
     let captured_context =
-        cranpose_core::with_current_composer(|composer| composer.capture_composition_context());
+        cranpose_core::with_current_composer(cranpose_core::Composer::capture_composition_context);
     let composed_density = crate::density::density();
     let direction = crate::layout_direction();
     if let Err(err) = cranpose_core::with_node_mut(id, |node: &mut SubcomposeLayoutNode| {
@@ -364,12 +391,29 @@ fn empty_subcompose_measure_result(constraints: Constraints) -> MeasureResult {
 
 /// Composes `content` with a scope that exposes the incoming constraints. All children are placed
 /// at the top start corner. Compose's `BoxWithConstraints`.
-#[composable(no_skip)]
+#[expect(non_snake_case, reason = "names follow Compose's casing")]
+#[track_caller]
+#[inline]
 pub fn BoxWithConstraints<F>(modifier: Modifier, content: F) -> NodeId
 where
     F: FnMut(BoxWithConstraintsScopeImpl) + 'static,
 {
-    let content_ref: Rc<RefCell<F>> = Rc::new(RefCell::new(content));
+    let content_ref: Rc<RefCell<dyn FnMut(BoxWithConstraintsScopeImpl)>> =
+        Rc::new(RefCell::new(content));
+    compose_box_with_constraints(modifier, content_ref)
+}
+
+#[inline(never)]
+fn compose_box_with_constraints(
+    modifier: Modifier,
+    content_ref: Rc<RefCell<dyn FnMut(BoxWithConstraintsScopeImpl)>>,
+) -> NodeId {
+    let _source_scope = cranpose_core::__inline_source_scope(
+        "BoxWithConstraints",
+        file!(),
+        line!(),
+        env!("CARGO_MANIFEST_DIR"),
+    );
     SubcomposeLayout(modifier, move |scope, constraints| {
         let scope_impl = BoxWithConstraintsScopeImpl::new(constraints);
         let scope_for_content = scope_impl;

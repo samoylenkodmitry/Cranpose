@@ -89,9 +89,8 @@ pub(crate) struct ChainMeasureTrace {
 
 impl ChainMeasureTrace {
     fn set_node(&mut self, index: usize, constraints: Constraints) {
-        if index >= self.node_constraints.len() {
-            self.node_constraints
-                .resize(index + 1, Constraints::tight(0.0, 0.0));
+        while self.node_constraints.len() <= index {
+            self.node_constraints.push(Constraints::tight(0.0, 0.0));
         }
         self.node_constraints[index] = constraints;
     }
@@ -647,7 +646,9 @@ impl CoordinatorChain {
 
     fn rebuild(&mut self, layouts: &[(usize, Found<'_>)], at: PrepareAt) {
         let mut previous_nodes: SmallVec<[CoordinatorNode; 8]> = SmallVec::new();
-        previous_nodes.extend(self.nodes.drain(..));
+        while let Some(node) = self.nodes.pop() {
+            previous_nodes.push(node);
+        }
         if self.nodes.capacity() < layouts.len() {
             self.nodes.reserve_exact(layouts.len());
         }
