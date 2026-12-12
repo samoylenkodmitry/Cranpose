@@ -212,7 +212,7 @@ fn update_dirty_layer(
     let hit_graph_dirty = rebuild_tracking_hits(store, layer, |store, layer| {
         release_for_rebuild(store, layer);
         read_placed_node_data(applier, node_id, Level::Child, |data| {
-            write_node_layer(applier, store, node_id, data, context, layer);
+            write_node_layer(applier, store, node_id, &data, context, layer);
         })
         .is_some()
     })?;

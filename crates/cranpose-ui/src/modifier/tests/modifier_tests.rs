@@ -2148,3 +2148,56 @@ fn plain_elements_compare_as_compose_data_classes() {
     assert!(padding(1.0).equals_element(&*padding(1.0)));
     assert!(!padding(1.0).equals_element(&*padding(2.0)));
 }
+
+#[test]
+fn background_modifiers_preserve_exact_srgb8_and_arbitrary_f32_channels() {
+    let _app_context = crate::render_state::app_context_test_scope();
+    let mid_lerp = Color::rgba(
+        (10.0 + 0.55 * (33.0 - 10.0)) / 255.0,
+        22.5 / 255.0,
+        (200.0 + 0.37 * (40.0 - 200.0)) / 255.0,
+        0.55,
+    );
+    let cases = [
+        Color::TRANSPARENT,
+        Color::BLACK,
+        Color::WHITE,
+        Color::from_rgb_u8(0x0F, 0x12, 0x20),
+        Color::from_rgba_u8(1, 127, 254, 128),
+        Color::rgba(0.2, 0.4, 0.8, 0.37),
+        mid_lerp,
+        Color::rgba(0.5, 0.25, 0.75, 0.9),
+        Color::rgba(-0.0, 0.0, 1.5, -0.5),
+        Color::rgba(f32::NAN, 0.5, f32::INFINITY, 1.0),
+    ];
+    for color in cases {
+        let modifier = Modifier::empty()
+            .size_points(12.0, 8.0)
+            .background(color)
+            .rounded_corners(2.0)
+            .padding(1.0);
+        let slices = collect_slices_from_modifier(&modifier);
+        let [DrawCommand::Background(bg)] = slices.draw_commands() else {
+            panic!("expected single background command for {color:?}");
+        };
+        let actual = bg.color();
+        assert_eq!(
+            (
+                actual.r().to_bits(),
+                actual.g().to_bits(),
+                actual.b().to_bits(),
+                actual.a().to_bits(),
+            ),
+            (
+                color.r().to_bits(),
+                color.g().to_bits(),
+                color.b().to_bits(),
+                color.a().to_bits(),
+            ),
+            "background color bits must roundtrip identically for {color:?}"
+        );
+    }
+    let pos_zero = Modifier::empty().background(Color::rgba(0.0, 0.0, 0.0, 0.0));
+    let neg_zero = Modifier::empty().background(Color::rgba(-0.0, 0.0, 0.0, 0.0));
+    assert_ne!(pos_zero, neg_zero, "-0.0 and +0.0 must stay distinct");
+}

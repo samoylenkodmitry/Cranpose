@@ -97,6 +97,7 @@ pub(super) enum GroupPaint<'a> {
 // hold it, and a new item otherwise. The old items no draw took go when the
 // write ends.
 pub(super) struct OwnDraws<'a> {
+    record: Option<RecordId>,
     old: [&'a [Item]; 2],
     next: usize,
 }
@@ -104,11 +105,16 @@ pub(super) struct OwnDraws<'a> {
 impl<'a> OwnDraws<'a> {
     // No old items: every draw takes a new item.
     pub(super) const fn none() -> Self {
-        Self::of(&[], &[])
+        Self {
+            record: None,
+            old: [&[], &[]],
+            next: 0,
+        }
     }
 
-    pub(super) const fn of(before: &'a [Item], after: &'a [Item]) -> Self {
+    pub(super) const fn of(record: RecordId, before: &'a [Item], after: &'a [Item]) -> Self {
         Self {
+            record: Some(record),
             old: [before, after],
             next: 0,
         }
@@ -122,19 +128,20 @@ impl<'a> OwnDraws<'a> {
         }
     }
 
-    // The old item in the next draw's place, when it `fits` the draw.
+    // Returns the old item in the next draw's place when it `fits` the draw,
+    // paired with the record that owns it.
     #[inline]
     fn take(
         &mut self,
         store: &SceneStore,
         fits: impl FnOnce(&SceneStore, Item) -> bool,
-    ) -> Option<Item> {
+    ) -> Option<(RecordId, Item)> {
         let item = self.at(self.next)?;
         if !fits(store, item) {
             return None;
         }
         self.next += 1;
-        Some(item)
+        Some((self.record?, item))
     }
 
     // Removes the old items no draw took, once the record holds its new
@@ -257,9 +264,9 @@ impl<'a> GroupedDraws<'a> {
                 self.redraw_in_place(store, child, groups);
                 self.assign_head(store, child, &group);
             } else {
-                store.swap_run_recording(item, Rc::clone(self.recording));
+                store.swap_run_recording(record, item, Rc::clone(self.recording));
                 let segments = store.run(item).segments.clone();
-                draw_segments(store, item, segments);
+                draw_segments(store, record, item, segments);
             }
         }
         store.note_content_change(record);
@@ -286,7 +293,7 @@ impl<'a> GroupedDraws<'a> {
         let mut old = store.lists.take();
         old.extend_from_slice(store.items(record));
         let mut list = store.lists.take();
-        let mut own = OwnDraws::of(&old, &[]);
+        let mut own = OwnDraws::of(record, &old, &[]);
         let position = write(self, store, &mut list, &mut own);
         store.write_items(record, &list);
         own.finish(store);
@@ -314,7 +321,7 @@ impl<'a> GroupedDraws<'a> {
                     self.push_run(store, (list, own), run_start..position);
                     let record = own
                         .take(store, is_draw_group)
-                        .and_then(Item::as_child)
+                        .and_then(|(_, item)| item.as_child())
                         .unwrap_or_else(|| self.group_record(store, parent));
                     position = self.write_record(store, record, |draws, store, nested, inner| {
                         draws.write(store, record, (nested, inner), position + 1, end)
@@ -352,11 +359,12 @@ impl<'a> GroupedDraws<'a> {
         own: &mut OwnDraws<'_>,
         segments: Range<u32>,
     ) -> Item {
-        let Some(run) = own.take(store, |store, item| is_run_of(store, item, self.id)) else {
+        let Some((record, run)) = own.take(store, |store, item| is_run_of(store, item, self.id))
+        else {
             return store.add_run(self.run(segments));
         };
-        store.swap_run_recording(run, Rc::clone(self.recording));
-        draw_segments(store, run, segments);
+        store.swap_run_recording(record, run, Rc::clone(self.recording));
+        draw_segments(store, record, run, segments);
         run
     }
 
@@ -581,7 +589,7 @@ fn shared_item(
     if opens_group(&shared, &segments) {
         return grouped_item(store, node, own, (id, phase), &shared, segments);
     }
-    let Some(run) = own.take(store, |store, item| is_run_of(store, item, id)) else {
+    let Some((record, run)) = own.take(store, |store, item| is_run_of(store, item, id)) else {
         return store.add_run(DrawRunNode::for_command_shared(
             phase,
             Some(id),
@@ -589,14 +597,15 @@ fn shared_item(
             segments,
         ));
     };
-    store.swap_run_recording(run, shared);
-    draw_segments(store, run, segments);
+    store.swap_run_recording(record, run, shared);
+    draw_segments(store, record, run, segments);
     run
 }
 
 // Makes the run `item` draw `segments` of the recording it holds.
-fn draw_segments(store: &mut SceneStore, item: Item, segments: Range<u32>) {
-    let run = store.run_mut(item);
+#[inline]
+fn draw_segments(store: &mut SceneStore, record: RecordId, item: Item, segments: Range<u32>) {
+    let run = store.run_mut(record, item);
     run.summary = run.recording.summary_in(&segments);
     run.segments = segments;
 }
@@ -609,13 +618,15 @@ fn background_item(
     background: &BackgroundDraw,
     size: Size,
 ) -> Item {
-    let Some(item) = own.take(store, |_, item| item.kind() == ItemKind::Shape) else {
+    let Some((record, item)) = own.take(store, |_, item| item.kind() == ItemKind::Shape) else {
         return add_background(store, background, size);
     };
     let shape = background.shape_in(size);
     let print = background_print(shape, background.color());
     if store.shapes_print(item) != print {
-        store.redraw_shapes(item, print, |recorder| background.record(shape, recorder));
+        store.redraw_shapes(record, item, print, |recorder| {
+            background.record(shape, recorder);
+        });
     }
     item
 }
@@ -634,7 +645,7 @@ fn command_item(
     (command, (id, phase)): (&DrawCommand, (DrawCommandId, PrimitivePhase)),
 ) -> Option<Item> {
     let size = node.target.size;
-    let Some(run) = own.take(store, |store, item| is_run_of(store, item, id)) else {
+    let Some((record, run)) = own.take(store, |store, item| is_run_of(store, item, id)) else {
         let (recording, segments) = record_command(store, command, id, size)?;
         return Some(if opens_group(&recording, &segments) {
             grouped_item(store, node, own, (id, phase), &recording, segments)
@@ -647,12 +658,12 @@ fn command_item(
             ))
         });
     };
-    let in_place = Rc::get_mut(&mut store.run_mut(run).recording)
+    let in_place = Rc::get_mut(&mut store.run_mut(record, run).recording)
         .map(|recording| record_in_place(command, id.placement, size, recording));
     let segments = match in_place {
         Some(segments) => segments,
         None => record_command(store, command, id, size).map(|(recording, segments)| {
-            store.swap_run_recording(run, recording);
+            store.swap_run_recording(record, run, recording);
             segments
         }),
     };
@@ -673,7 +684,7 @@ fn command_item(
             segments,
         ));
     }
-    draw_segments(store, run, segments);
+    draw_segments(store, record, run, segments);
     Some(run)
 }
 
@@ -689,10 +700,10 @@ pub(super) fn text_item(
     size: Size,
 ) -> Option<Item> {
     let parts = TextNodeParts::of(node_id, slices, size);
-    let Some(item) = own.take(store, |_, item| item.kind() == ItemKind::Text) else {
+    let Some((record, item)) = own.take(store, |_, item| item.kind() == ItemKind::Text) else {
         return text_node_from_parts(&parts).map(|text| store.add_text(text));
     };
-    if refresh_text_node(store.text_mut(item), &parts) {
+    if refresh_text_node(store.text_mut(record, item), &parts) {
         return Some(item);
     }
     store.remove_item(item);
@@ -772,7 +783,7 @@ fn grouped_item(
     let draws = node.target;
     let kept = own
         .take(store, |store, item| is_wrapper_of(store, item, id))
-        .and_then(Item::as_child);
+        .and_then(|(_, item)| item.as_child());
     GroupedDraws::new(store, id, phase, recording, draws).wrapper(
         store,
         node.parent,

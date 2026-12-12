@@ -116,7 +116,7 @@ pub fn warm_prefetched_slices(applier: &mut cranpose_core::MemoryApplier) {
     let mut stack = with_state(|state| std::mem::take(&mut *state.prefetched.borrow_mut()));
     while let Some(id) = stack.pop() {
         let layout = applier.with_node::<crate::widgets::nodes::LayoutNode, _>(id, |node| {
-            let _ = node.modifier_slices_snapshot();
+            let _ = node.modifier_slices();
             stack.extend_from_slice(&node.children);
         });
         if layout.is_err() {

@@ -31,6 +31,7 @@ impl WgpuRenderer {
         self.frontend.memory_budget = budget;
         match &mut self.backend {
             PresentBackend::Sync(sync) => {
+                let sync = &mut **sync;
                 sync.renderer
                     .set_memory_budget(budget, &mut sync.submit.executor);
             }
@@ -55,6 +56,7 @@ impl WgpuRenderer {
         }
         match &mut self.backend {
             PresentBackend::Sync(sync) => {
+                let sync = &mut **sync;
                 sync.renderer
                     .remove_nodes(&self.frontend.unmounted_nodes, &mut sync.submit.executor);
                 self.frontend.unmounted_nodes.clear();
@@ -119,6 +121,7 @@ impl WgpuRenderer {
         let PresentBackend::Sync(sync) = &mut self.backend else {
             return;
         };
+        let sync = &mut **sync;
         if sync.renderer.frame_txn.has_settled_pending()
             && sync.renderer.settle_pending_txns(&mut sync.submit.executor)
                 == crate::render::frame_txn::SettleOutcome::Failed
@@ -136,6 +139,7 @@ impl WgpuRenderer {
         let PresentBackend::Sync(sync) = &mut self.backend else {
             return false;
         };
+        let sync = &mut **sync;
         match sync.renderer.settle_pending_txns(&mut sync.submit.executor) {
             crate::render::frame_txn::SettleOutcome::Idle => false,
             crate::render::frame_txn::SettleOutcome::NeedsRedraw => true,

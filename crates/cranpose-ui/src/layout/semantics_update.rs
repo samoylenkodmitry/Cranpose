@@ -191,7 +191,7 @@ fn build_semantics_node_from_live_nodes(
 ) -> Result<SemanticsNode, NodeError> {
     let (role, has_config, bounds, child_frame, mut placement) = match applier
         .with_node::<LayoutNode, _>(node_id, |layout| {
-            let slices = layout.modifier_slices_snapshot();
+            let slices = layout.modifier_slices();
             let role = role_from_modifier_slices(&slices);
             let has_config = collect_semantics_into(layout.modifier_chain().chain(), scratch);
             layout.clear_needs_semantics();
@@ -613,7 +613,7 @@ impl<'a> SemanticsUpdate<'a> {
                 } else {
                     layout.semantics_reach()
                 };
-                let slices = layout.modifier_slices_snapshot();
+                let slices = layout.modifier_slices();
                 let (bounds, child_frame) =
                     transformed_semantics_frame(&state, ctx.origin, ctx.parent_transform, &slices);
                 let keep =

@@ -133,7 +133,7 @@ fn a_run_draws_the_same_glyphs_whether_or_not_its_bounds_answer_for_them() {
     let run = RunGlyphs::of(glyphs.iter().copied(), &mut RunGlyphScratch::default())
         .expect("the line has a compact form");
     let quads = |bounds| GlyphRunQuads {
-        glyphs: &run,
+        glyphs: RunGlyphSource::Cached(&run),
         entries: &entries,
         texel: 1.0 / 64.0,
         bounds,

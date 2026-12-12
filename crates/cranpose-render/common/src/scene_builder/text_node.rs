@@ -2,8 +2,7 @@ use std::{rc::Rc, sync::Arc};
 
 use cranpose_core::{MemoryApplier, NodeId, RecordId, collections::map::HashMap};
 use cranpose_ui::{
-    ModifierNodeSlices, PreparedTextLayout, Rect, Size, TextLayoutOptions, TextOverflow,
-    TextPanResolver,
+    ModifierNodeSlices, PreparedTextLayout, Rect, Size, TextOverflow, TextPanResolver,
 };
 
 use super::{
@@ -27,18 +26,17 @@ pub(super) struct TextNodeParts {
     node_id: NodeId,
     // Where the text node was placed in its layout node.
     text_rect: Rect,
-    text_layout_options: Option<TextLayoutOptions>,
     text_pan: Option<TextPanResolver>,
     measured_layout: Option<Rc<PreparedTextLayout>>,
 }
 
 impl TextNodeParts {
     // The text `slices` of node `node_id` draw at `size`.
+    #[inline]
     pub(super) fn of(node_id: NodeId, slices: &ModifierNodeSlices, size: Size) -> Self {
         Self {
             node_id,
             text_rect: slices.text_content_rect(size),
-            text_layout_options: slices.text_layout_options(),
             text_pan: slices.text_pan_resolver(),
             measured_layout: slices.measured_text_layout(),
         }
@@ -54,10 +52,10 @@ pub(super) fn translate_unwrapped(
     container: RecordId,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
     ancestors: TranslateAncestorContext<'_>,
-    data: SnapshotNodeData<'_>,
+    data: &SnapshotNodeData<'_>,
 ) -> bool {
     if draws_text_alone(store, container)
-        && let Some(done) = translate_leaf_text(store, container, &data, ancestors)
+        && let Some(done) = translate_leaf_text(store, container, data, ancestors)
     {
         return done;
     }
@@ -85,7 +83,7 @@ pub(super) fn translate_leaf_text(
 ) -> Option<bool> {
     let slices = &data.modifier_slices;
     let leaf = data.children.is_empty() && !data.window_root && slices.draw_commands().is_empty();
-    if !leaf || !slices.has_text() || drawn_text(store, container).is_none() {
+    if !leaf || !slices.has_text() || !text_alone(store.items(container)) {
         return None;
     }
     let layout_state = &data.layout_state;
@@ -161,7 +159,7 @@ pub(super) fn drawn_text(
     let [item] = *store.items(record) else {
         return None;
     };
-    (item.kind() == ItemKind::Text).then(|| store.text_mut(item))
+    (item.kind() == ItemKind::Text).then(|| store.text_mut(record, item))
 }
 
 pub(super) fn text_node_from_parts(parts: &TextNodeParts) -> Option<TextPrimitiveNode> {
@@ -228,7 +226,7 @@ impl TextPlacement {
     #[inline]
     fn of(parts: &TextNodeParts, prepared: &PreparedTextLayout) -> Option<Self> {
         let text_rect = parts.text_rect;
-        let options = parts.text_layout_options.unwrap_or_default().normalized();
+        let overflow = prepared.overflow();
         let content_width = text_rect.width.max(0.0);
         if content_width <= 0.0 {
             return None;
@@ -256,13 +254,12 @@ impl TextPlacement {
                 || prepared.layout.did_overflow_width()
                 || prepared.layout.did_overflow_height()
         };
-        let clip = (text_pan.is_some()
-            || (options.overflow != TextOverflow::Visible && overflows()))
-        .then(|| pad_clip_rect(text_bounds));
+        let clip = (text_pan.is_some() || (overflow != TextOverflow::Visible && overflows()))
+            .then(|| pad_clip_rect(text_bounds));
         Some(Self {
             rect,
             clip,
-            overflow: options.overflow,
+            overflow,
         })
     }
 }

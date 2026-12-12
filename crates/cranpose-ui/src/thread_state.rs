@@ -89,9 +89,6 @@ pub(crate) struct UiThreadState {
     pub(crate) pending_announcements: RefCell<Vec<Announcement>>,
     pub(crate) unhandled_key_handlers: RefCell<Vec<(u64, KeyHandler)>>,
     pub(crate) empty_slices: OnceCell<Rc<ModifierNodeSlices>>,
-    // Where a node with no slices of its own collects its chain, to learn
-    // whether the chain gives any.
-    pub(crate) spare_slices: Cell<Option<ModifierNodeSlices>>,
     pub(crate) empty_measure_policy: OnceCell<Rc<dyn MeasurePolicy>>,
     pub(crate) recent_policies: RecentPolicies,
     // The parts every layout node shell of the thread shares.
@@ -119,7 +116,6 @@ impl UiThreadState {
             pending_announcements: RefCell::new(Vec::new()),
             unhandled_key_handlers: RefCell::new(Vec::new()),
             empty_slices: OnceCell::new(),
-            spare_slices: Cell::new(None),
             empty_measure_policy: OnceCell::new(),
             recent_policies: RecentPolicies::new(),
             shell_parts: OnceCell::new(),

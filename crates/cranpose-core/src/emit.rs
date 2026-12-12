@@ -281,7 +281,6 @@ impl Composer {
             // The box comes first, so `init` can make the node in it.
             let mut node = Box::write(Box::new_uninit(), init());
             applier.record_fresh_recyclable_creation(key);
-            applier.seed_recycled_node_shell(key, &*node);
             reset(&mut node, RecyclableShell::Fresh);
             EmittedNode::Fresh(node)
         })

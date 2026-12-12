@@ -21,20 +21,31 @@ impl PartialEq for LaidGlyphs {
     }
 }
 
+// Inline capacity for short runs (short labels or numbers) so they stay
+// inside `Arc<LayoutBody>` with no second `Arc<[PackedGlyph]>` allocation.
+const INLINE_GLYPHS: usize = 6;
+
 // A layout's glyphs: in eight bytes each when every one fits them, as the
 // glyphs of all but the widest fonts do.
 #[derive(Clone, Debug)]
 enum Glyphs {
+    Inline {
+        glyphs: [PackedGlyph; INLINE_GLYPHS],
+        len: u8,
+    },
     // The first `len` glyphs of `room`, which holds more when the layout
     // took the room of more glyphs, as a counter's number one digit shorter.
-    Packed { room: Arc<[PackedGlyph]>, len: u32 },
+    Packed {
+        room: Arc<[PackedGlyph]>,
+        len: u32,
+    },
     Full(Arc<[ShapedGlyph]>),
 }
 
 impl Default for Glyphs {
     fn default() -> Self {
-        Self::Packed {
-            room: Arc::default(),
+        Self::Inline {
+            glyphs: [PackedGlyph::ZERO; INLINE_GLYPHS],
             len: 0,
         }
     }
@@ -57,6 +68,12 @@ pub(crate) struct PackedGlyph {
 }
 
 impl PackedGlyph {
+    const ZERO: Self = Self {
+        id: 0,
+        advance: 0,
+        cluster: 0,
+    };
+
     pub(crate) fn id(self) -> GlyphId {
         GlyphId(u32::from(self.id))
     }
@@ -143,12 +160,33 @@ impl<'a> RunGlyphs<'a> {
 }
 
 impl LaidGlyphs {
+    fn try_inline(shaped: &ShapedGlyphs) -> Option<Glyphs> {
+        let len = u8::try_from(shaped.len()).ok()?;
+        if shaped.len() > INLINE_GLYPHS {
+            return None;
+        }
+        let mut glyphs = [PackedGlyph::ZERO; INLINE_GLYPHS];
+        let mut fits = true;
+        for (slot, glyph) in glyphs.iter_mut().zip(shaped.iter()) {
+            fits &= PackedGlyph::fits(glyph);
+            *slot = PackedGlyph::pack(glyph);
+        }
+        fits.then_some(Glyphs::Inline { glyphs, len })
+    }
+
     // Keeps `shaped`, in eight bytes a glyph when every one fits them.
     // One pass packs the glyphs and checks them: glyphs too wide for eight
     // bytes, which few fonts have, leave the packed room for storage of
     // their own.
     pub(crate) fn new(shaped: &ShapedGlyphs) -> Self {
         let offsets = shaped.offsets();
+        let offsets = offsets
+            .iter()
+            .any(|offset| *offset != GlyphOffset::default())
+            .then(|| Arc::from(offsets));
+        if let Some(glyphs) = Self::try_inline(shaped) {
+            return Self { glyphs, offsets };
+        }
         let mut fits = true;
         // Collected from an iterator of known length, in one allocation.
         let room: Arc<[PackedGlyph]> = shaped
@@ -162,26 +200,27 @@ impl LaidGlyphs {
             Ok(len) if fits => Glyphs::Packed { room, len },
             _ => Glyphs::Full(Arc::from(&shaped[..])),
         };
-        Self {
-            glyphs,
-            offsets: offsets
-                .iter()
-                .any(|offset| *offset != GlyphOffset::default())
-                .then(|| Arc::from(offsets)),
-        }
+        Self { glyphs, offsets }
     }
 
     // Keeps `shaped` in the room of `spare` when nothing else holds that,
     // the room takes the glyphs and every glyph packs and draws at its pen,
     // as a counter's text keeps its room from one number to the next.
     pub(crate) fn new_in(shaped: &ShapedGlyphs, spare: Self) -> Self {
+        let zero_offsets = shaped
+            .offsets()
+            .iter()
+            .all(|offset| *offset == GlyphOffset::default());
+        if zero_offsets && let Some(glyphs) = Self::try_inline(shaped) {
+            return Self {
+                glyphs,
+                offsets: None,
+            };
+        }
         if let Glyphs::Packed { mut room, .. } = spare.glyphs
             && takes_room(room.len(), shaped.len())
             && let Ok(len) = u32::try_from(shaped.len())
-            && shaped
-                .offsets()
-                .iter()
-                .all(|offset| *offset == GlyphOffset::default())
+            && zero_offsets
             && let Some(slots) = Arc::get_mut(&mut room)
         {
             // One pass packs the glyphs and checks them: glyphs that do not
@@ -213,6 +252,7 @@ impl LaidGlyphs {
 
     fn all(&self) -> RunGlyphs<'_> {
         match &self.glyphs {
+            Glyphs::Inline { glyphs, len } => RunGlyphs::Packed(&glyphs[..usize::from(*len)]),
             Glyphs::Packed { room, len } => RunGlyphs::Packed(&room[..widen(*len)]),
             Glyphs::Full(glyphs) => RunGlyphs::Full(glyphs),
         }

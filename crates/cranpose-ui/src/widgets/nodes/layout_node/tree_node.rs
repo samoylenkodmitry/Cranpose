@@ -1,6 +1,7 @@
 use std::any::TypeId;
 
 use cranpose_core::{Node, NodeId};
+use smallvec::SmallVec;
 
 use super::{LayoutEnvironment, LayoutNode, ModifierChainHandle, unregister_layout_node};
 use crate::widgets::nodes::node_pool_limit::{KEPT_CHILD_ROOM, node_pool_limit};
@@ -68,7 +69,7 @@ impl Node for LayoutNode {
         self.note_semantics_layout_change();
     }
 
-    fn collect_children_into(&self, out: &mut smallvec::SmallVec<[NodeId; 8]>) {
+    fn collect_children_into(&self, out: &mut SmallVec<[NodeId; 8]>) {
         out.clear();
         out.extend_from_slice(&self.children);
     }
@@ -185,7 +186,7 @@ impl Node for LayoutNode {
         }
         parts.release_for_recycle();
         if children.capacity() > KEPT_CHILD_ROOM {
-            *children = Vec::new();
+            *children = SmallVec::new();
         } else {
             children.clear();
         }

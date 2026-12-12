@@ -1,5 +1,6 @@
 use std::{borrow::Cow, cell::Ref, fmt, mem::size_of, ops::Deref, rc::Rc};
 
+use cranpose_core::collections::one_or_many::OneOrMany;
 use cranpose_foundation::{PointerEvent, PointerEventKind};
 use cranpose_ui_graphics::{
     ColorFilter, GraphicsLayer, LayerShape, PointerIcon, Rect, RenderEffect, RoundedCornerShape,
@@ -12,7 +13,7 @@ mod snapshot;
 use outer_layer::OuterLayer;
 pub use outer_layer::OuterLayerSlice;
 pub(crate) use snapshot::SlicesSnapshot;
-pub use snapshot::{collect_modifier_slices, collect_slices_from_modifier};
+pub use snapshot::{ModifierSlicesRef, collect_modifier_slices, collect_slices_from_modifier};
 
 use super::{ModifierChainHandle, Point, coordinator_rect::CoordinatorRect};
 use crate::{
@@ -25,12 +26,11 @@ use crate::{
 /// Snapshot of modifier node slices that impact draw and pointer subsystems.
 #[derive(Clone, Default)]
 pub struct ModifierNodeSlices {
-    draw_commands: Vec<DrawCommand>,
+    draw_commands: OneOrMany<DrawCommand>,
     // What the chain's clips and graphics layers give, boxed: few nodes
     // carry either.
     layer: Option<Box<LayerSlices>>,
-    text: Option<SliceText>,
-    text_coordinator: Option<CoordinatorRect>,
+    text: Option<TextSlice>,
     /// Boxed for the same reason: inline they took 150 bytes of every
     /// node's slices, and on the gauntlet's 5,600 nodes none sets them but the
     /// 44 animated layers' resolvers.
@@ -135,9 +135,15 @@ struct DrawSite {
     modifier_index: usize,
 }
 
-/// The text a node shows. A `Text`'s string, style and options are its
-/// prepared layout's, read from there rather than copied into every
-/// rebuild of the slices; a text field's are held here.
+#[derive(Clone)]
+struct TextSlice {
+    kind: SliceText,
+    coordinator: CoordinatorRect,
+}
+
+// The text a node shows. A `Text`'s string, style and options are its
+// prepared layout's; read in place on every
+// rebuild of the slices; a text field's are held here.
 #[derive(Clone)]
 enum SliceText {
     Text(TextPreparedLayoutHandle),
@@ -318,8 +324,9 @@ fn compose_color_filters(
 
 impl ModifierNodeSlices {
     /// Returns the node's draw commands in the order they draw.
+    #[inline]
     pub fn draw_commands(&self) -> &[DrawCommand] {
-        &self.draw_commands
+        self.draw_commands.as_slice()
     }
 
     /// How many leading [`draw_commands`](Self::draw_commands) come from
@@ -472,6 +479,7 @@ impl ModifierNodeSlices {
     }
 
     /// The boxed fields when the chain set any; see [`RareSlices`].
+    #[inline]
     fn rare(&self) -> Option<&RareSlices> {
         self.rare.as_deref()
     }
@@ -481,6 +489,7 @@ impl ModifierNodeSlices {
     }
 
     /// Returns the node's pointer input handlers in chain order.
+    #[inline]
     pub fn pointer_inputs(&self) -> &[Rc<dyn Fn(PointerEvent)>] {
         self.rare().map_or(&[], |rare| &rare.pointer_inputs)
     }
@@ -527,12 +536,14 @@ impl ModifierNodeSlices {
 
     /// Where the node draws among its siblings: the sum of its `z_index`
     /// modifiers.
+    #[inline]
     pub fn z_index(&self) -> f32 {
         self.rare().map_or(0.0, |rare| rare.z_index)
     }
 
     /// The pointer's appearance over this node, when a `pointer_icon`
     /// modifier names one. The innermost declaration in the chain wins.
+    #[inline]
     pub fn pointer_icon(&self) -> Option<&PointerIcon> {
         self.rare()?.pointer_icon.as_ref()
     }
@@ -627,6 +638,7 @@ impl ModifierNodeSlices {
     }
 
     /// Whether the node shows a `Text`'s or a text field's text.
+    #[inline]
     pub fn has_text(&self) -> bool {
         self.text.is_some()
     }
@@ -639,7 +651,7 @@ impl ModifierNodeSlices {
 
     /// Returns the text the node shows with its span styles, or `None` when the node shows no text.
     pub fn annotated_text(&self) -> Option<SliceTextRef<'_, crate::text::AnnotatedString>> {
-        Some(SliceTextRef(match self.text.as_ref()? {
+        Some(SliceTextRef(match &self.text.as_ref()?.kind {
             SliceText::Text(layout) => TextBorrow::Layout(layout.annotated_text()),
             SliceText::Field(field) => TextBorrow::Field(&field.content),
         }))
@@ -647,21 +659,22 @@ impl ModifierNodeSlices {
 
     /// Where the text draws in a node of `node_size`: the rect its layout put
     /// the text in, after every layout modifier before it.
+    #[inline]
     pub fn text_content_rect(&self, node_size: Size) -> Rect {
-        self.text_coordinator.as_ref().map_or(
+        self.text.as_ref().map_or(
             Rect {
                 x: 0.0,
                 y: 0.0,
                 width: node_size.width,
                 height: node_size.height,
             },
-            |coordinator| coordinator.rect(node_size),
+            |text| text.coordinator.rect(node_size),
         )
     }
 
     /// Returns the style of the text the node shows, or `None` when the node shows no text.
     pub fn text_style(&self) -> Option<SliceTextRef<'_, TextStyle>> {
-        Some(SliceTextRef(match self.text.as_ref()? {
+        Some(SliceTextRef(match &self.text.as_ref()?.kind {
             SliceText::Text(layout) => TextBorrow::Layout(layout.style()),
             SliceText::Field(field) => TextBorrow::Field(&field.style),
         }))
@@ -669,8 +682,9 @@ impl ModifierNodeSlices {
 
     /// Returns the layout options of the text the node shows, or `None` when the node shows no
     /// text. A text field reports the default options.
+    #[inline]
     pub fn text_layout_options(&self) -> Option<TextLayoutOptions> {
-        match self.text.as_ref()? {
+        match &self.text.as_ref()?.kind {
             SliceText::Text(layout) => Some(layout.options()),
             SliceText::Field(_) => Some(TextLayoutOptions::default()),
         }
@@ -682,8 +696,9 @@ impl ModifierNodeSlices {
     /// horizontal scroll offset that keeps the cursor visible. Renderers
     /// subtract this offset from the text origin so the glyphs pan together
     /// with the cursor and selection.
+    #[inline]
     pub fn text_pan_resolver(&self) -> Option<TextPanResolver> {
-        match self.text.as_ref()? {
+        match &self.text.as_ref()?.kind {
             SliceText::Field(field) => field.pan.clone(),
             SliceText::Text(_) => None,
         }
@@ -719,8 +734,9 @@ impl ModifierNodeSlices {
     /// A text field's layout is its current text wrapped at the width its
     /// caret and selection are placed on. `None` when the node carries no text,
     /// or carries a `Text` that has not been measured yet.
+    #[inline]
     pub fn measured_text_layout(&self) -> Option<Rc<crate::text::PreparedTextLayout>> {
-        match self.text.as_ref()? {
+        match &self.text.as_ref()?.kind {
             SliceText::Text(layout) => layout.measured_layout(),
             SliceText::Field(field) => Some(field.layout.measured_layout(&field.style)),
         }
@@ -878,18 +894,19 @@ impl ModifierNodeSlices {
 
     /// Returns counts and capacities of the slices' data, for memory diagnostics.
     pub fn debug_stats(&self) -> ModifierNodeSlicesDebugStats {
-        let draw_command_bytes = self.draw_commands.capacity() * size_of::<DrawCommand>();
+        let draw_command_bytes = self.draw_commands.heap_capacity() * size_of::<DrawCommand>();
         let pointer_input_capacity = self.rare().map_or(0, |rare| rare.pointer_inputs.capacity());
         let pointer_input_bytes = pointer_input_capacity * size_of::<Rc<dyn Fn(PointerEvent)>>();
+        let has_text = self.text.is_some();
         ModifierNodeSlicesDebugStats {
             draw_command_count: self.draw_commands.len(),
             draw_command_capacity: self.draw_commands.capacity(),
             pointer_input_count: self.pointer_inputs().len(),
             pointer_input_capacity,
-            has_text_content: self.text.is_some(),
-            has_text_style: self.text.is_some(),
-            has_text_layout_options: self.text.is_some(),
-            has_prepared_text_layout: self.text.is_some(),
+            has_text_content: has_text,
+            has_text_style: has_text,
+            has_text_layout_options: has_text,
+            has_prepared_text_layout: has_text,
             has_graphics_layer: self.held_graphics_layer(),
             has_graphics_layer_resolver: self
                 .rare()
@@ -904,7 +921,6 @@ impl ModifierNodeSlices {
         self.draw_commands.is_empty()
             && self.layer.is_none()
             && self.text.is_none()
-            && self.text_coordinator.is_none()
             && self.rare.as_deref().is_none_or(RareSlices::is_empty)
     }
 
@@ -913,7 +929,6 @@ impl ModifierNodeSlices {
         self.draw_commands.clear();
         self.layer = None;
         self.text = None;
-        self.text_coordinator = None;
         if let Some(rare) = self.rare.as_deref_mut() {
             rare.clear();
         }

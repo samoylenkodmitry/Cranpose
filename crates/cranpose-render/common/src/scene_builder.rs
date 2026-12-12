@@ -57,9 +57,47 @@ use translate_layer::{
     write_own_content_around_children,
 };
 
+#[derive(Clone, Copy)]
+struct SlicesView<'a> {
+    slices: &'a ModifierNodeSlices,
+    shared: Option<&'a Rc<ModifierNodeSlices>>,
+}
+
+impl<'a> SlicesView<'a> {
+    #[inline]
+    fn borrowed(slices: &'a ModifierNodeSlices) -> Self {
+        Self {
+            slices,
+            shared: None,
+        }
+    }
+
+    #[inline]
+    fn shared_ref(slices: &'a Rc<ModifierNodeSlices>) -> Self {
+        Self {
+            slices,
+            shared: Some(slices),
+        }
+    }
+
+    #[inline]
+    fn shared(&self) -> Option<&'a Rc<ModifierNodeSlices>> {
+        self.shared
+    }
+}
+
+impl std::ops::Deref for SlicesView<'_> {
+    type Target = ModifierNodeSlices;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.slices
+    }
+}
+
 struct SnapshotNodeData<'a> {
     layout_state: cranpose_ui::widgets::LayoutState,
-    modifier_slices: Rc<ModifierNodeSlices>,
+    modifier_slices: SlicesView<'a>,
     children: &'a [NodeId],
     window_root: bool,
 }

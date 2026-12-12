@@ -142,9 +142,21 @@ impl RunGlyphs {
         scratch.spare_glyphs.give(self.glyphs);
     }
 
-    /// Each glyph's box and color.
+    #[cfg(test)]
     pub(crate) fn boxes(&self) -> impl ExactSizeIterator<Item = RunGlyphBox> + '_ {
         self.glyphs.iter().map(|glyph| RunGlyphBox {
+            x: glyph.x,
+            y: glyph.y,
+            width: glyph.width,
+            height: glyph.height,
+            color: self.faces[usize::from(glyph.face)].color,
+        })
+    }
+
+    #[inline]
+    pub(crate) fn box_at(&self, index: usize) -> Option<RunGlyphBox> {
+        let glyph = self.glyphs.get(index)?;
+        Some(RunGlyphBox {
             x: glyph.x,
             y: glyph.y,
             width: glyph.width,

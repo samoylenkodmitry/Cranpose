@@ -672,10 +672,12 @@ impl SceneStore {
     // go at once.
     pub(crate) fn redraw_shapes(
         &mut self,
+        record_id: cranpose_core::RecordId,
         item: Item,
         print: u64,
         mut record: impl FnMut(&mut ShapeRecorder),
     ) {
+        self.prepare_own_redraw(record_id);
         let index = item.index();
         let Some(old) = self.shape_runs.lend(index) else {
             return;

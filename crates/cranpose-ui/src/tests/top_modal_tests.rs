@@ -162,18 +162,24 @@ fn a_modal_modifier_a_recomposition_adds_or_drops_reaches_the_walk() {
 
 #[test]
 fn without_a_modal_the_walk_finds_nothing() {
-    let (walked, tree_root, _) = walk_and_tree(|| {
-        Column(Modifier::empty(), ColumnSpec::default(), || {
-            Text("Plain", Modifier::empty(), TextStyle::default());
-            Box(
-                Modifier::empty().size_points(10.0, 10.0),
-                BoxSpec::default(),
-                || {},
-            );
-        });
+    let root = Rc::new(Cell::new(None));
+    let root_id = Rc::clone(&root);
+    let (walked, tree_root, _) = walk_and_tree(move || {
+        root_id.set(Some(Column(
+            Modifier::empty(),
+            ColumnSpec::default(),
+            || {
+                Text("Plain", Modifier::empty(), TextStyle::default());
+                Box(
+                    Modifier::empty().size_points(10.0, 10.0),
+                    BoxSpec::default(),
+                    || {},
+                );
+            },
+        )));
     });
     assert_eq!(walked, None);
-    assert_ne!(tree_root, NodeId(0));
+    assert_eq!(Some(tree_root), root.get());
 }
 
 fn chain_reach(modifier: &Modifier) -> cranpose_foundation::SemanticsReach {

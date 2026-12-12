@@ -10,7 +10,7 @@ use cranpose_ui_graphics::{
 };
 
 #[cfg(feature = "window-damage")]
-use super::{ItemRef, LayerRef, RecordFlags, SceneStore, own_marks};
+use super::{ItemRef, LayerRef, OwnReachState, RecordFlags, SceneStore, own_marks};
 #[cfg(feature = "window-damage")]
 use crate::graph::{DrawPrimitiveNode, DrawRunNode};
 
@@ -112,15 +112,97 @@ pub(super) fn refresh(store: &mut SceneStore, id: RecordId) {
         return;
     }
     let span = store.tree[index].items;
+    let own_valid = store.tree[index].reach_state.own_valid();
+    let has_marks = store.tree[index]
+        .flags
+        .contains(RecordFlags::OWN_MARKS_HELD);
+    let mut own = if own_valid {
+        stored_own_reach(store, id)
+    } else {
+        Reach::Empty
+    };
+    let scan_own_items = !own_valid && !has_marks;
     let mut children = Reach::Empty;
     for position in 0..span.len() {
-        if let Some(child) = store.items.span(span)[position].as_child() {
+        let item = store.items.span(span)[position];
+        if let Some(child) = item.as_child() {
             refresh(store, child);
             children = children.union(child_reach(LayerRef::new(store, child)));
+        } else if scan_own_items && let Some(reach) = own_draw_reach(ItemRef::of(store, item)) {
+            own = own.union(reach);
         }
     }
-    let own = own_marks::reach(store.marks.pool.span(store.warm[index].own_marks));
-    settle(store, id, own.union(children));
+    if !own_valid && has_marks {
+        own = own_marks::reach(store.marks.pool.span(store.warm[index].own_marks));
+    }
+    settle(store, id, own, children);
+}
+
+#[cfg(feature = "window-damage")]
+#[inline]
+pub(super) fn stored_own_reach(store: &SceneStore, id: RecordId) -> Reach {
+    let index = id.index();
+    match store.tree[index].reach_state.own_reach() {
+        OwnReachState::Empty => Reach::Empty,
+        OwnReachState::SameAsReach => Reach::Finite(store.geo[index].reach),
+        OwnReachState::SideRect => store
+            .marks
+            .own_reach_rects
+            .get(&id)
+            .copied()
+            .map_or(Reach::Unknown, Reach::Finite),
+        OwnReachState::Unknown => Reach::Unknown,
+    }
+}
+
+// Where the own draws of `layer` reach, read straight from its items when its
+// cached own reach is not current.
+#[cfg(feature = "window-damage")]
+#[cold]
+#[inline(never)]
+pub(super) fn own_items_reach(layer: LayerRef<'_>) -> Reach {
+    let mut own = Reach::Empty;
+    for item in layer.items() {
+        if let Some(reach) = own_draw_reach(item) {
+            own = own.union(reach);
+        }
+    }
+    own
+}
+
+#[cfg(feature = "window-damage")]
+#[inline]
+fn same_rect_bits(a: Rect, b: Rect) -> bool {
+    a.x.to_bits() == b.x.to_bits()
+        && a.y.to_bits() == b.y.to_bits()
+        && a.width.to_bits() == b.width.to_bits()
+        && a.height.to_bits() == b.height.to_bits()
+}
+
+#[cfg(feature = "window-damage")]
+#[inline]
+fn store_own_reach(store: &mut SceneStore, id: RecordId, own: Reach, clipped_reach: Reach) {
+    let index = id.index();
+    let had_side = store.tree[index].reach_state.own_reach() == OwnReachState::SideRect;
+    let state = match own {
+        Reach::Empty => OwnReachState::Empty,
+        Reach::Unknown => OwnReachState::Unknown,
+        Reach::Finite(rect) => {
+            if matches!(clipped_reach, Reach::Finite(r) if same_rect_bits(r, rect)) {
+                OwnReachState::SameAsReach
+            } else {
+                store.marks.own_reach_rects.insert(id, rect);
+                store.tree[index]
+                    .reach_state
+                    .set_own_reach(OwnReachState::SideRect);
+                return;
+            }
+        }
+    };
+    if had_side {
+        store.marks.own_reach_rects.remove(&id);
+    }
+    store.tree[index].reach_state.set_own_reach(state);
 }
 
 // Where `child`, whose reach is worked out, draws in its parent's space; an
@@ -134,13 +216,15 @@ pub(super) fn child_reach(child: LayerRef<'_>) -> Reach {
     }
 }
 
-// Keeps `drawn`, where the own draws and the children of `id` reach, within
-// its clip as its reach.
+// Sets `id`'s clipped reach from `own` and `children`. Caches `own` for later
+// `own_reach` reads and child-only refreshes.
 #[cfg(feature = "window-damage")]
-pub(super) fn settle(store: &mut SceneStore, id: RecordId, drawn: Reach) {
+pub(super) fn settle(store: &mut SceneStore, id: RecordId, own: Reach, children: Reach) {
     let index = id.index();
     let clip = LayerRef::new(store, id).visual_clip_rect();
-    store.set_reach(index, drawn.within(clip));
+    let clipped = own.union(children).within(clip);
+    store.set_reach(index, clipped);
+    store_own_reach(store, id, own, clipped);
     let flags = &mut store.tree[index].flags;
     *flags = flags.without(RecordFlags::REACH_STALE);
 }

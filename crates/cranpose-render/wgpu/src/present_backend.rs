@@ -15,9 +15,49 @@ pub(crate) struct SyncPresenter {
     pub(crate) submit: FrameSubmit,
 }
 
+trait ErasedSyncPresenter {
+    fn as_sync(&self) -> &SyncPresenter;
+    fn as_sync_mut(&mut self) -> &mut SyncPresenter;
+}
+
+impl ErasedSyncPresenter for SyncPresenter {
+    fn as_sync(&self) -> &SyncPresenter {
+        self
+    }
+
+    fn as_sync_mut(&mut self) -> &mut SyncPresenter {
+        self
+    }
+}
+
+// Holds `SyncPresenter` behind a crate-local trait object so downstream crates
+// owning `WgpuRenderer` share one drop implementation for `GpuRenderer`.
+pub(crate) struct SyncPresenterBox(Box<dyn ErasedSyncPresenter>);
+
+impl SyncPresenterBox {
+    pub(crate) fn new(sync: SyncPresenter) -> Self {
+        Self(Box::new(sync))
+    }
+}
+
+impl std::ops::Deref for SyncPresenterBox {
+    type Target = SyncPresenter;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.0.as_sync()
+    }
+}
+
+impl std::ops::DerefMut for SyncPresenterBox {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0.as_sync_mut()
+    }
+}
+
 pub(crate) enum PresentBackend {
     None,
-    Sync(Box<SyncPresenter>),
+    Sync(SyncPresenterBox),
     #[cfg(not(target_arch = "wasm32"))]
     Threaded(PresentHandle),
 }
