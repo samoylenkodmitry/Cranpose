@@ -1,6 +1,10 @@
 #![expect(unsafe_code, reason = "JNI and NDK calls into the Android system")]
 
-use std::{ffi::c_void, ptr::NonNull};
+use ndk::native_window::NativeWindow;
+use raw_window_handle::{
+    AndroidNdkWindowHandle, DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle,
+    RawWindowHandle, WindowHandle,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AndroidSurfaceError {
@@ -18,31 +22,34 @@ pub(crate) enum AndroidSurfaceError {
     PresentRuntime(String),
 }
 
+// The window a surface draws into, kept by the surface itself: wgpu drops
+// the swapchain before the handle source, so the window outlives its
+// swapchain on whichever thread lets the surface go.
+struct SurfaceWindow(NativeWindow);
+
+impl HasWindowHandle for SurfaceWindow {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        let raw = RawWindowHandle::AndroidNdk(AndroidNdkWindowHandle::new(self.0.ptr().cast()));
+        // SAFETY: the handle borrows `self`, which holds an acquired
+        // reference to the ANativeWindow for as long as the borrow lasts.
+        Ok(unsafe { WindowHandle::borrow_raw(raw) })
+    }
+}
+
+impl HasDisplayHandle for SurfaceWindow {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        Ok(DisplayHandle::android())
+    }
+}
+
 pub(crate) fn create_android_wgpu_surface(
     instance: &wgpu::Instance,
-    native_window_ptr: NonNull<c_void>,
+    window: NativeWindow,
 ) -> Result<wgpu::Surface<'static>, AndroidSurfaceError> {
-    use raw_window_handle::{
-        AndroidDisplayHandle, AndroidNdkWindowHandle, RawDisplayHandle, RawWindowHandle,
-    };
-
-    let window_handle = AndroidNdkWindowHandle::new(native_window_ptr);
-    let raw_window_handle = RawWindowHandle::AndroidNdk(window_handle);
-    let display_handle = AndroidDisplayHandle::new();
-    let raw_display_handle = RawDisplayHandle::Android(display_handle);
-
-    let target = wgpu::SurfaceTargetUnsafe::RawHandle {
-        raw_display_handle: Some(raw_display_handle),
-        raw_window_handle,
-    };
-
-    let surface = {
-        // SAFETY: `native_window_ptr` comes from `ndk::NativeWindow::ptr()` for the
-        // currently live Android surface, and the owning `NativeWindow` is retained
-        // in `GpuResources` for at least as long as the returned `wgpu::Surface`.
-        unsafe { instance.create_surface_unsafe(target) }
-    }
-    .map_err(AndroidSurfaceError::from)?;
+    let surface =
+        instance.create_surface(wgpu::SurfaceTarget::DisplayAndWindow(Box::new(SurfaceWindow(
+            window,
+        ))))?;
     // Each buffer comes back with the frame it presented, so a frame draws
     // only what changed since (`render_surface_texture`).
     surface.keep_presented_images(true);

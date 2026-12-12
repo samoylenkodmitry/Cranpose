@@ -1,4 +1,6 @@
-use std::{ffi::c_void, ptr::NonNull, sync::Arc};
+use std::sync::Arc;
+
+use ndk::native_window::NativeWindow;
 
 use super::surface::{AndroidSurfaceError, create_android_wgpu_surface};
 use crate::{GpuContext, app_launcher::AndroidGpuBackend, shared_gpu::ProcessGpuOwner};
@@ -41,7 +43,7 @@ pub(crate) fn request_device(
 // caller does not attach a second swapchain to the same `ANativeWindow`.
 pub(crate) fn acquire_shared_gpu(
     backend: AndroidGpuBackend,
-    compatible_window: Option<NonNull<c_void>>,
+    compatible_window: Option<&NativeWindow>,
 ) -> Result<(GpuContext, Option<wgpu::Surface<'static>>), AndroidSurfaceError> {
     let (gpu, created_surface) =
         SHARED_GPU.acquire(backend, || -> Result<_, AndroidSurfaceError> {
@@ -50,7 +52,7 @@ pub(crate) fn acquire_shared_gpu(
             descriptor.flags = wgpu::InstanceFlags::empty();
             let instance = wgpu::Instance::new(descriptor);
             let surface = match compatible_window {
-                Some(ptr) => Some(create_android_wgpu_surface(&instance, ptr)?),
+                Some(window) => Some(create_android_wgpu_surface(&instance, window.clone())?),
                 None => None,
             };
             let adapter =
