@@ -873,7 +873,7 @@ fn main() {
         location_key(file!(), line!(), column!()),
         move || match screen {
             Screen::Wall => WallScreen(WallLoad { tier, freeze: 0 }),
-            Screen::Gauntlet => GauntletScreen(GauntletLoad { tier, freeze: 0 }),
+            Screen::Gauntlet => GauntletScreen(GauntletLoad::new(tier)),
             Screen::Patchwork => PatchworkScreen(PatchworkLoad { tier, freeze: 0 }),
             Screen::NonPlain => NonPlainScreen(tier),
             Screen::LongText => LongTextScreen(tier, Rc::clone(&long_text_capture)),

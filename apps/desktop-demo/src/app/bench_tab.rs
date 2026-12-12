@@ -70,10 +70,7 @@ pub(super) fn BenchTab(screen: BenchScreen) {
             let chosen = tier.get();
             // A new tier starts the screen over, as a launch at that tier does.
             key(chosen, move || match screen {
-                BenchScreen::Gauntlet => GauntletScreen(GauntletLoad {
-                    tier: chosen,
-                    freeze: 0,
-                }),
+                BenchScreen::Gauntlet => GauntletScreen(GauntletLoad::new(chosen)),
                 BenchScreen::StillWall => WallScreen(WallLoad {
                     tier: chosen,
                     freeze: 0,
