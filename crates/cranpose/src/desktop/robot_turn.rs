@@ -835,23 +835,24 @@ impl RobotTurn<'_> {
         }
     }
 
-    // Whether a shown native window owes a frame the idle wait waits for. It
-    // waits for the window's next present, and again while the window owes
-    // one more; an animation loop gets one present, as the primary window
-    // does. Headless windows present nothing a robot waits for.
+    // Whether a shown native window owes a frame the idle wait waits for, or
+    // drew placeholders whose pipelines still compile. It waits for the
+    // window's next present, and again while the window owes one more; an
+    // animation loop gets one present, as the primary window does. Headless
+    // windows present nothing a robot waits for.
     fn native_present_pending(&mut self, has_active_animations: bool) -> bool {
         let mut pending = false;
         for native in self.native_windows.values_mut() {
             let owes_frame = !self.headless
                 && native.presentable()
                 && self.registry.declares(native.key)
-                && native_surface(self.app, native).is_some_and(|surface| {
+                && native_surface(self.app, native).is_some_and(|mut surface| {
                     native_surface_needs_frame(
                         surface.frame_schedule().needs_frame,
                         surface.frame_owed(),
                         surface.needs_redraw(),
                         native.surface_dirty,
-                    )
+                    ) || surface.renderer().awaits_pipelines()
                 });
             if !owes_frame {
                 continue;
