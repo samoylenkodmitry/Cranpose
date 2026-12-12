@@ -139,8 +139,14 @@ if [ "$GFX" = 1 ]; then dumpsys gfxinfo $PKG reset > /dev/null; fi
 thermal
 i=0
 read_node() { cat "$1" 2>/dev/null || echo -; }
+# The last read lands on the run's end, however long a read takes: every
+# leg spans RUN_S seconds from its start command.
+until_end() {
+  awk -v now="$(cut -d' ' -f1 /proc/uptime)" -v end="$END" -v step="$INTERVAL" \
+    'BEGIN { left = end - now; if (left > step) left = step; if (left < 0) left = 0; printf "%.2f", left }'
+}
 while before "$END"; do
-  sleep $INTERVAL
+  sleep "$(until_end)"
   read -r up idle < /proc/uptime
   echo "PU $up"
   for pid in $PIDS; do
