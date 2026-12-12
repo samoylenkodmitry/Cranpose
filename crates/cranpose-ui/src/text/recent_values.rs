@@ -20,6 +20,11 @@ impl<T, const N: usize> RecentValues<T, N> {
         }
     }
 
+    // The kept value `matches` accepts, left where it is.
+    pub(crate) fn peek(&self, matches: impl Fn(&T) -> bool) -> Option<&T> {
+        self.0.iter().find(|value| matches(value))
+    }
+
     // Keeps `value` first, in place of the last kept one when the list is
     // full.
     pub(crate) fn keep(&mut self, value: T) -> &T {
