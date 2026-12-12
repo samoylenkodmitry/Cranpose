@@ -3,10 +3,12 @@
 // runner starts itself once a setting: pinned to the thread, pinned to the
 // loop, and measured. A load that spins in composition for longer than the
 // display's interval, then stops, then spins again, moves the measured
-// window to the thread, back to the loop and to the thread again. Each
-// hand-over may take no longer than the frames of the mode it leaves. The
-// window pinned to the thread keeps presenting through a resize, a pacing
-// change and a lost device.
+// window to the thread, back to the loop and to the thread again, each move
+// no sooner than two seconds after the one before. Each hand-over may take
+// no longer than the frames of the mode it leaves. The window pinned to the
+// thread keeps presenting through a resize, a pacing change and a lost
+// device. On macOS the window server shows the window opaque once frames
+// reach it, in every setting.
 
 use std::{
     sync::{
@@ -41,6 +43,12 @@ const HEAVY_SHARE: f64 = 1.5;
 const HAND_OVER_SLACK: f64 = 0.75;
 // The frames before a move whose median interval is the left mode's.
 const STEADY_FRAMES: usize = 8;
+// How long the window keeps a mode before it weighs a change.
+const MIN_DWELL: Duration = Duration::from_secs(2);
+// How long a move may take to come once the work asks for it.
+const MOVE_DEADLINE: Duration = Duration::from_secs(6);
+// The frames a hand-over check reads after the last move.
+const AFTER_MOVE: Duration = Duration::from_millis(300);
 
 static SPIN_MICROS: AtomicU64 = AtomicU64::new(0);
 static EVENTS: Mutex<Vec<Event>> = Mutex::new(Vec::new());
@@ -254,16 +262,54 @@ fn spin_heavy(interval: Duration) {
     );
 }
 
+// When the window's frames moved to the thread, or to the loop, after
+// `since`.
+fn wait_for_move(since: Instant, thread: bool) -> Instant {
+    let deadline = Instant::now() + MOVE_DEADLINE;
+    loop {
+        let moved = events_since(since).iter().find_map(|event| match event {
+            Event::Moved { at, thread: to } if *to == thread => Some(*at),
+            _ => None,
+        });
+        if let Some(at) = moved {
+            return at;
+        }
+        if Instant::now() > deadline {
+            fail(format!(
+                "no move to thread={thread} within {MOVE_DEADLINE:?} of {since:?}"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+// Fails unless the move at `to` came the dwell or later after the one at
+// `from`.
+fn check_dwell(from: Instant, to: Instant, what: &str) {
+    if to < from + MIN_DWELL {
+        fail(format!(
+            "{what} came {:?} after the move before it, sooner than the {MIN_DWELL:?} dwell",
+            to - from
+        ));
+    }
+}
+
 fn measured(robot: &Robot) {
     let _ = robot;
     let interval = display_interval();
+    check_window_shown("the launch");
     let start = Instant::now();
     spin_heavy(interval);
-    std::thread::sleep(PHASE);
+    let to_thread = wait_for_move(start, true);
+    // The load stops right after the move: the window keeps the thread for
+    // the dwell all the same.
     SPIN_MICROS.store(0, Ordering::Relaxed);
-    std::thread::sleep(PHASE);
+    let to_inline = wait_for_move(to_thread, false);
+    check_dwell(to_thread, to_inline, "the move back to the loop");
     spin_heavy(interval);
-    std::thread::sleep(PHASE);
+    let again = wait_for_move(to_inline, true);
+    check_dwell(to_inline, again, "the second move to the thread");
+    std::thread::sleep(AFTER_MOVE);
     let events = events_since(start);
     let presents = presents(&events);
     let moves: Vec<(Instant, bool)> = events
@@ -316,8 +362,39 @@ fn keeps_presenting(what: &str, window: Duration, thread: bool) {
     }
 }
 
+// Fails on macOS unless the window server shows the runner's window opaque:
+// a window stays transparent until a frame reaches it.
+#[cfg(target_os = "macos")]
+fn check_window_shown(what: &str) {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/dev/drag_window.sh");
+    let exe = std::env::current_exe().expect("the runner's own path");
+    let name = exe
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let output = std::process::Command::new("bash")
+        .args([script, "screenwindows", &name])
+        .output()
+        .unwrap_or_else(|error| fail(format!("list the window server's windows: {error}")));
+    let listing = String::from_utf8_lossy(&output.stdout);
+    if !listing
+        .lines()
+        .any(|line| line.contains("alpha=1.0") && line.contains("onscreen=true"))
+    {
+        fail(format!(
+            "after {what} the window server shows no opaque window of {name} ({}):\n{listing}{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn check_window_shown(_what: &str) {}
+
 fn pinned_thread(robot: &Robot) {
     let interval = display_interval();
+    check_window_shown("the launch");
     spin_heavy(interval);
     keeps_presenting("the launch", Duration::from_secs(1), true);
     robot
@@ -337,6 +414,7 @@ fn pinned_thread(robot: &Robot) {
 fn pinned_inline(robot: &Robot) {
     let _ = robot;
     let interval = display_interval();
+    check_window_shown("the launch");
     spin_heavy(interval);
     keeps_presenting("heavy frames", PHASE, false);
 }
