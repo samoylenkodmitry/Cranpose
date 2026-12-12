@@ -111,10 +111,10 @@ mod window;
 use indicator::IndicatorState;
 use input::wear_scaling_list_input;
 use item_heights::ItemHeights;
-use window::{WindowedRow, compose_and_measure_item};
 pub use state::{WearScalingListState, WearScalingListSummary, rememberWearScalingListState};
 #[cfg(test)]
 use state::{re_anchor, signed_span};
+use window::{ItemMeasure, Window, WindowedRow};
 
 use crate::{
     composable,
@@ -636,6 +636,7 @@ pub fn WearScalingLazyColumnNode(
             heights,
             indicator,
             summary: inner.summary,
+            window: Cell::default(),
         };
         move || {
             let policy: Rc<SubcomposeMeasurePolicy> = Rc::new(
@@ -687,6 +688,8 @@ struct WearScalingMeasureOutputs {
     heights: Rc<RefCell<ItemHeights>>,
     indicator: Rc<RefCell<IndicatorState>>,
     summary: MutableState<WearScalingListSummary>,
+    // The rows of the last measure, kept for the next one.
+    window: Cell<Window>,
 }
 
 impl WearScalingMeasureOutputs {
@@ -775,16 +778,16 @@ fn measure_wear_scaling_list(
         anchor.index.min(count - 1)
     };
 
-    let mut window: Vec<WindowedRow> = Vec::new();
-    let anchored = compose_and_measure_item(
-        scope,
-        start,
+    let mut window = outputs.window.take();
+    window.clear();
+    let item_measure = ItemMeasure {
         inputs,
         transforms,
         heights,
-        &density,
+        density,
         child_constraints,
-    );
+    };
+    let anchored = window.measure_item(scope, &item_measure, start);
 
     let anchored_top = if top_aligned {
         density.dp(spec.content_padding.top)
@@ -805,7 +808,7 @@ fn measure_wear_scaling_list(
         })
     };
     let anchored_placed = place(anchored_top, anchored_height);
-    window.push(WindowedRow {
+    window.rows.push(WindowedRow {
         index: start,
         roots: anchored.roots,
         top: anchored_top,
@@ -825,19 +828,11 @@ fn measure_wear_scaling_list(
             }
             budget -= 1;
         }
-        let item = compose_and_measure_item(
-            scope,
-            index,
-            inputs,
-            transforms,
-            heights,
-            &density,
-            child_constraints,
-        );
+        let item = window.measure_item(scope, &item_measure, index);
         let top = bottom - item.height;
         let placed = place(top, item.height);
         edge = bottom - item.height;
-        window.push(WindowedRow {
+        window.rows.push(WindowedRow {
             index,
             roots: item.roots,
             top,
@@ -856,18 +851,10 @@ fn measure_wear_scaling_list(
             }
             budget -= 1;
         }
-        let item = compose_and_measure_item(
-            scope,
-            index,
-            inputs,
-            transforms,
-            heights,
-            &density,
-            child_constraints,
-        );
+        let item = window.measure_item(scope, &item_measure, index);
         let placed = place(top, item.height);
         edge = top + item.height;
-        window.push(WindowedRow {
+        window.rows.push(WindowedRow {
             index,
             roots: item.roots,
             top,
@@ -876,9 +863,9 @@ fn measure_wear_scaling_list(
         });
     }
 
-    window.sort_unstable_by_key(|row| row.index);
+    window.rows.sort_unstable_by_key(|row| row.index);
 
-    let composed = window.len();
+    let composed = window.rows.len();
     let left = density.dp(spec.content_padding.physical(inputs.direction).left);
     let mut visible = 0usize;
     let result = {
@@ -887,7 +874,7 @@ fn measure_wear_scaling_list(
         placed_items.clear();
         scope.layout_with_placement_builder(width, viewport, |placements| {
             placements.clear();
-            for item in &window {
+            for item in &window.rows {
                 let row = item.placed;
                 if let Some(transform) = handles.get(item.index) {
                     transform.set(ScaleAlpha {
@@ -912,7 +899,7 @@ fn measure_wear_scaling_list(
                     scale: row.scale,
                     alpha: row.alpha,
                 });
-                for &(node_id, offset, root_width) in &item.roots {
+                for &(node_id, offset, root_width) in &window.roots[item.roots.clone()] {
                     let x = left + density.centre(item_width, root_width);
                     placements.push(Placement::new(node_id, x, row.top + offset, 0.0));
                 }
@@ -923,7 +910,7 @@ fn measure_wear_scaling_list(
     let known = heights.borrow();
     indicator
         .borrow_mut()
-        .record(&window, &spec, &known, viewport, density);
+        .record(&window.rows, &spec, &known, viewport, density);
 
     let before: f32 = (0..start).map(|i| known.height_of(i) + spacing).sum();
     let after: f32 = ((start + 1)..count)
@@ -940,6 +927,7 @@ fn measure_wear_scaling_list(
         visible,
         composed,
     });
+    outputs.window.set(window);
 
     result
 }
