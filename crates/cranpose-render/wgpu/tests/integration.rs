@@ -147,6 +147,7 @@ mod shared_device_shaders;
 mod substrate_reference;
 mod surface_atlas;
 mod surface_packet;
+mod surface_termination;
 mod swipe_to_dismiss_lazy;
 mod tab_lighting_rest_identity;
 mod text_field_live_edit;

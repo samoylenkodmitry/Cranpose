@@ -81,6 +81,13 @@ pub(crate) enum PresentControl {
         surface_epoch: u64,
         ack: SyncSender<()>,
     },
+    // Holds the thread in the next frame right after it takes the image,
+    // answering `held`, until `release` hangs up.
+    #[cfg(feature = "test-support")]
+    HoldNextFrameForTests {
+        held: SyncSender<()>,
+        release: Receiver<()>,
+    },
     Shutdown,
 }
 
@@ -122,6 +129,9 @@ pub(crate) struct PresentStatus {
     pub(crate) render_damage_allocations: AtomicU64,
     /// The present thread's OS id once it has started, `0` before.
     pub(crate) thread_id: AtomicI32,
+    // Surfaces of an epoch below this one belong to windows the platform
+    // took back: the thread draws and presents nothing more into them.
+    first_live_surface_epoch: AtomicU64,
 }
 
 impl PresentStatus {
@@ -145,6 +155,18 @@ impl PresentStatus {
     // Whether the renderer's compiler account says `ask`.
     pub(crate) fn landing_is(&self, ask: fn(&crate::pipeline_compiler::Landing) -> bool) -> bool {
         self.landing.get().is_some_and(|landing| ask(landing))
+    }
+
+    // Takes back from the thread every surface of an epoch before
+    // `surface_epoch`, at once, ahead of the controls and frames it has yet
+    // to read.
+    pub(crate) fn terminate_surfaces_before(&self, surface_epoch: u64) {
+        self.first_live_surface_epoch
+            .fetch_max(surface_epoch, Ordering::Release);
+    }
+
+    fn is_terminated(&self, surface_epoch: u64) -> bool {
+        surface_epoch < self.first_live_surface_epoch.load(Ordering::Acquire)
     }
 
     pub(crate) fn has_pending_background_work(&self) -> bool {
@@ -205,6 +227,8 @@ pub(crate) struct PresentState {
     warm_image: Option<wgpu::Texture>,
     #[cfg(feature = "test-support")]
     test_target: Option<TestTarget>,
+    #[cfg(feature = "test-support")]
+    frame_hold: Option<(SyncSender<()>, Receiver<()>)>,
     renderer_epoch: u64,
     surface_epoch: u64,
     waiting_packet: Option<FramePacket>,
@@ -265,6 +289,8 @@ impl PresentState {
             warm_image: None,
             #[cfg(feature = "test-support")]
             test_target: None,
+            #[cfg(feature = "test-support")]
+            frame_hold: None,
             renderer_epoch,
             surface_epoch: 0,
             waiting_packet: None,
@@ -341,6 +367,11 @@ impl PresentState {
                     .remove_nodes(&nodes, &mut self.submit.executor);
                 true
             }
+            #[cfg(feature = "test-support")]
+            PresentControl::HoldNextFrameForTests { held, release } => {
+                self.frame_hold = Some((held, release));
+                true
+            }
             other => self.handle_surface_control(other),
         }
     }
@@ -351,6 +382,8 @@ impl PresentState {
         self.undrawn = None;
         match control {
             PresentControl::SetMemoryBudget(_) | PresentControl::RemoveNodes(_) => return true,
+            #[cfg(feature = "test-support")]
+            PresentControl::HoldNextFrameForTests { .. } => return true,
             PresentControl::ReplaceSurface {
                 surface,
                 config,
@@ -448,6 +481,8 @@ impl PresentState {
             Some(CancelReason::RendererEpoch)
         } else if packet.surface_epoch != self.surface_epoch {
             Some(CancelReason::SurfaceEpoch)
+        } else if self.surface_terminated() {
+            Some(CancelReason::SurfaceUnavailable)
         } else if let Some((width, height)) = self.target_size() {
             (packet.viewport != (width, height)).then_some(CancelReason::Viewport)
         } else {
@@ -537,6 +572,15 @@ impl PresentState {
         if let Some(delay) = cranpose_core::DIAGNOSTICS.encode_delay_ms.parse::<u64>() {
             std::thread::sleep(Duration::from_millis(delay));
         }
+        #[cfg(feature = "test-support")]
+        if let Some((held, release)) = self.frame_hold.take() {
+            answer(&held, ());
+            // Until the test lets go or the platform takes the window back.
+            let pending = Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+            while release.recv_timeout(Duration::from_millis(1)) == pending
+                && !self.surface_terminated()
+            {}
+        }
         let (texture, content) = match &image {
             PresentImage::Surface(frame) => (&frame.texture, crate::frame::ImageContent::of(frame)),
             #[cfg(feature = "test-support")]
@@ -565,6 +609,10 @@ impl PresentState {
         let after_render_ns = self.now();
         if matches!(returns.outcome, PresentOutcome::Cancelled(_)) {
             self.undrawn = Some(image);
+        } else if self.surface_terminated() {
+            // The window went while the frame drew: a present now would
+            // reach a window the platform took back.
+            returns.outcome = PresentOutcome::Cancelled(CancelReason::SurfaceUnavailable);
         } else {
             self.present_image(image);
         }
@@ -639,6 +687,9 @@ impl PresentState {
     }
 
     fn acquire_with_one_retry(&mut self) -> Option<wgpu::SurfaceTexture> {
+        if self.surface_terminated() {
+            return None;
+        }
         let surface = self.surface.as_ref()?;
         match Self::acquire(surface) {
             AcquireOutcome::Ready(frame) => Some(frame),
@@ -779,6 +830,9 @@ impl PresentState {
     /// Gives the current surface a new configuration, letting the platform's
     /// observer act on the swapchain it replaces first.
     fn reconfigure(&mut self, config: &wgpu::SurfaceConfiguration) {
+        if self.surface_terminated() {
+            return;
+        }
         let Some(surface) = self.surface.as_ref() else {
             return;
         };
@@ -799,6 +853,11 @@ impl PresentState {
         } else {
             frame_history::present(&self.gpu_renderer.queue, frame);
         }
+    }
+
+    // Whether the platform took back the window of the thread's surface.
+    fn surface_terminated(&self) -> bool {
+        self.status.is_terminated(self.surface_epoch)
     }
 
     fn now(&self) -> i64 {
