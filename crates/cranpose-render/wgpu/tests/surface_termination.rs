@@ -9,8 +9,8 @@ use std::{
 
 use cranpose_render_common::Renderer;
 use cranpose_render_wgpu::{
-    CancelReason, PresentOutcome, PresentThread, PublishOutcome, TestImages, ThreadAnswer,
-    WgpuRenderer,
+    CancelReason, FrameHold, PresentOutcome, PresentThread, PublishOutcome, TestImages,
+    ThreadAnswer, WgpuRenderer,
 };
 
 use crate::present_runtime_contract::{
@@ -58,6 +58,23 @@ fn outcomes(renderer: &mut WgpuRenderer, count: usize) -> Vec<(u64, PresentOutco
     outcomes
 }
 
+// Publishes a frame the thread holds right after it takes the frame's image.
+fn publish_held_frame(renderer: &mut WgpuRenderer) -> FrameHold {
+    let hold = renderer
+        .present_thread()
+        .and_then(PresentThread::hold_next_frame_for_tests)
+        .expect("the thread takes the hold");
+    assert_eq!(
+        renderer.publish_frame(WIDTH, HEIGHT),
+        PublishOutcome::Published
+    );
+    assert!(
+        hold.wait_until_held(HELD),
+        "the thread takes the frame's image"
+    );
+    hold
+}
+
 fn presented_frames(renderer: &mut WgpuRenderer) -> u64 {
     renderer
         .present_thread()
@@ -70,18 +87,7 @@ fn frames_drawing_when_the_window_goes_are_not_presented() {
     let Some((_lock, mut renderer)) = threaded_renderer() else {
         return;
     };
-    let hold = renderer
-        .present_thread()
-        .and_then(PresentThread::hold_next_frame_for_tests)
-        .expect("the thread takes the hold");
-    assert_eq!(
-        renderer.publish_frame(WIDTH, HEIGHT),
-        PublishOutcome::Published
-    );
-    assert!(
-        hold.wait_until_held(HELD),
-        "the thread takes the first frame's image"
-    );
+    let hold = publish_held_frame(&mut renderer);
     assert_eq!(
         renderer.publish_frame(WIDTH, HEIGHT),
         PublishOutcome::Published
@@ -147,18 +153,7 @@ fn a_configuration_waits_for_no_frame() {
     let Some((_lock, mut renderer)) = threaded_renderer() else {
         return;
     };
-    let hold = renderer
-        .present_thread()
-        .and_then(PresentThread::hold_next_frame_for_tests)
-        .expect("the thread takes the hold");
-    assert_eq!(
-        renderer.publish_frame(WIDTH, HEIGHT),
-        PublishOutcome::Published
-    );
-    assert!(
-        hold.wait_until_held(HELD),
-        "the thread takes the frame's image"
-    );
+    let hold = publish_held_frame(&mut renderer);
 
     let started = Instant::now();
     assert!(
