@@ -38,6 +38,16 @@ pub(crate) enum ValueSlotError {
     },
 }
 
+impl ValueSlotError {
+    // One panic site for every value type's read: inlined at each read, the
+    // message's formatting repeats in each of their copies.
+    #[cold]
+    #[inline(never)]
+    fn fail(&self) -> ! {
+        panic!("{self}")
+    }
+}
+
 impl fmt::Display for ValueSlotError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -228,7 +238,7 @@ impl SlotTable {
     /// sits there.
     pub(crate) fn value_at<T: 'static>(&self, slot: ValueSlotId, record: Option<usize>) -> &T {
         self.try_value_at(slot, record)
-            .unwrap_or_else(|error| panic!("{error}"))
+            .unwrap_or_else(|error| error.fail())
     }
 
     pub(crate) fn value_at_mut<T: 'static>(
@@ -237,7 +247,7 @@ impl SlotTable {
         record: Option<usize>,
     ) -> &mut T {
         self.try_value_at_mut(slot, record)
-            .unwrap_or_else(|error| panic!("{error}"))
+            .unwrap_or_else(|error| error.fail())
     }
 
     #[cfg(test)]
@@ -255,6 +265,6 @@ impl SlotTable {
     #[cfg(test)]
     pub(crate) fn write_value<T: 'static>(&mut self, slot: ValueSlotId, value: T) {
         self.try_write_value(slot, value)
-            .unwrap_or_else(|error| panic!("{error}"));
+            .unwrap_or_else(|error| error.fail());
     }
 }
