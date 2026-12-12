@@ -981,11 +981,25 @@ fn a_modifier_chain_of_plain_elements_allocates_one_shared_box() {
         });
     let change = region.change();
     drop(modifier);
+    assert_eq!(change.allocations, 0, "{change:?}");
+
+    let region = Region::new(GLOBAL);
+    let modifier = Modifier::empty()
+        .padding(1.0)
+        .background(Color::rgba(0.2, 0.4, 0.8, 0.37))
+        .rounded_corners(3.0)
+        .size(Size {
+            width: 10.0,
+            height: 20.0,
+        });
+    let change = region.change();
+    drop(modifier);
     assert_eq!(change.allocations, 1, "{change:?}");
 }
 
-// A node whose chain draws one background collects its slices into their
-// block and a list of exactly that draw, with no growth.
+// A node whose chain draws one background collects its slices inline without
+// heap-allocating a draw list; requesting a shared `Rc` allocates only the
+// single `Rc` wrapper.
 fn slices_of_one_background_allocate_their_block_and_one_list() {
     let context = cranpose_ui::AppContext::new();
     let _scope = context.enter_scope();
@@ -998,15 +1012,21 @@ fn slices_of_one_background_allocate_their_block_and_one_list() {
     drop(node().modifier_slices_snapshot());
     let fresh = node();
     let region = Region::new(GLOBAL);
+    let draw_len = fresh.modifier_slices().draw_commands().len();
+    let inline_change = region.change();
+    assert_eq!(draw_len, 1, "the chain draws one background");
+    assert_eq!(inline_change.allocations, 0, "{inline_change:?}");
+    assert_eq!(inline_change.reallocations, 0, "{inline_change:?}");
+    let region = Region::new(GLOBAL);
     let slices = fresh.modifier_slices_snapshot();
-    let change = region.change();
+    let shared_change = region.change();
     assert_eq!(
         slices.draw_commands().len(),
         1,
-        "the chain draws one background"
+        "the shared snapshot draws one background"
     );
-    assert_eq!(change.allocations, 2, "{change:?}");
-    assert_eq!(change.reallocations, 0, "{change:?}");
+    assert_eq!(shared_change.allocations, 1, "{shared_change:?}");
+    assert_eq!(shared_change.reallocations, 0, "{shared_change:?}");
 }
 
 // A text that draws one background keeps that draw in a list of one, made

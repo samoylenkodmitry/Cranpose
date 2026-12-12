@@ -3,16 +3,18 @@
 
 use std::{
     any::{Any, TypeId},
+    cell::{Ref, RefCell},
+    ops::Deref,
     rc::Rc,
 };
 
-use cranpose_foundation::{ModifierNodeChain, NodeCapabilities};
+use cranpose_foundation::{ModifierNode, ModifierNodeChain, NodeCapabilities};
 use cranpose_ui_graphics::{EdgeInsets, RoundedCornerShape};
 use smallvec::SmallVec;
 
 use super::{
     super::{ModifierChainHandle, coordinator_rect::CoordinatorRect},
-    DrawSite, FieldText, ModifierNodeSlices, SliceText,
+    DrawSite, FieldText, ModifierNodeSlices, SliceText, TextSlice,
 };
 use crate::{
     draw::DrawCommand,
@@ -50,63 +52,143 @@ pub fn collect_modifier_slices(chain: &ModifierNodeChain) -> ModifierNodeSlices 
     slices
 }
 
-/// A node's modifier slices, shared with the render graph. A node whose
-/// chain gives no slices, as one that only pads and sizes, holds none: it
-/// reads the one empty snapshot such nodes share.
+enum SlicesStorage {
+    Inline(ModifierNodeSlices),
+    Shared(Rc<ModifierNodeSlices>),
+}
+
+impl Default for SlicesStorage {
+    fn default() -> Self {
+        Self::Inline(ModifierNodeSlices::default())
+    }
+}
+
+impl SlicesStorage {
+    #[inline]
+    fn as_slices(&self) -> &ModifierNodeSlices {
+        match self {
+            Self::Inline(slices) => slices,
+            Self::Shared(slices) => slices,
+        }
+    }
+}
+
+fn slices_need_shared_rc(slices: &ModifierNodeSlices) -> bool {
+    !slices.pointer_inputs().is_empty() || slices.pointer_icon().is_some()
+}
+
+/// A borrowed reference to a layout node's collected [`ModifierNodeSlices`].
+pub struct ModifierSlicesRef<'a>(Ref<'a, SlicesStorage>);
+
+impl Deref for ModifierSlicesRef<'_> {
+    type Target = ModifierNodeSlices;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.0.as_slices()
+    }
+}
+
+// A node's modifier slices. Most nodes have no pointer handlers and keep their
+// slices inline without an `Rc` allocation; nodes that hit-test or whose caller
+// requests an owned snapshot promote to a shared `Rc`.
 #[derive(Default)]
-pub(crate) struct SlicesSnapshot(std::cell::Cell<Option<Rc<ModifierNodeSlices>>>);
+pub(crate) struct SlicesSnapshot(RefCell<SlicesStorage>);
 
 impl SlicesSnapshot {
-    pub(crate) fn get(&self) -> Rc<ModifierNodeSlices> {
-        let snapshot = self.0.take();
-        let shared = snapshot.clone();
-        self.0.set(snapshot);
-        shared.unwrap_or_else(|| {
-            crate::thread_state::with(|state| {
-                Rc::clone(state.empty_slices.get_or_init(Rc::default))
-            })
-        })
+    #[inline]
+    pub(crate) fn borrow(&self) -> ModifierSlicesRef<'_> {
+        ModifierSlicesRef(self.0.borrow())
     }
 
-    /// Collects `chain`'s slices into the snapshot. Its storage is reused
-    /// when nothing else holds it; one the render graph still shares is left
-    /// to the graph and replaced, not cloned only to be cleared. The draws
-    /// and text read their place from the coordinator rects of `parts`,
-    /// which the node's layout writes, and until then, or without `parts`,
-    /// sit inside the padding before them on the device pixel grid of
-    /// `density`.
+    #[inline]
+    pub(crate) fn get(&self) -> Rc<ModifierNodeSlices> {
+        if let SlicesStorage::Shared(shared) = &*self.0.borrow() {
+            return Rc::clone(shared);
+        }
+        self.promote_shared()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn promote_shared(&self) -> Rc<ModifierNodeSlices> {
+        let mut storage = self.0.borrow_mut();
+        match &mut *storage {
+            SlicesStorage::Shared(shared) => Rc::clone(shared),
+            SlicesStorage::Inline(slices) => {
+                if slices.is_empty() {
+                    return crate::thread_state::with(|state| {
+                        Rc::clone(state.empty_slices.get_or_init(Rc::default))
+                    });
+                }
+                let shared = Rc::new(std::mem::take(slices));
+                let out = Rc::clone(&shared);
+                *storage = SlicesStorage::Shared(shared);
+                out
+            }
+        }
+    }
+
     pub(crate) fn collect(
         &self,
         chain: &ModifierNodeChain,
         parts: Option<&Rc<LayoutParts>>,
         density: f32,
     ) {
+        let mut storage = self.0.borrow_mut();
         if !chain.capabilities().intersects(
             NodeCapabilities::POINTER_INPUT | NodeCapabilities::DRAW | NodeCapabilities::LAYOUT,
         ) {
-            self.0.set(None);
+            match &mut *storage {
+                SlicesStorage::Inline(slices) => slices.clear(),
+                SlicesStorage::Shared(shared) => {
+                    if let Some(slices) = Rc::get_mut(shared) {
+                        slices.clear();
+                    } else {
+                        *storage = SlicesStorage::default();
+                    }
+                }
+            }
             return;
         }
-        let mut snapshot = self.0.take();
-        if let Some(slices) = snapshot.as_mut().and_then(Rc::get_mut) {
-            collect_modifier_slices_into(chain, slices, parts, density);
-            if slices.is_empty() {
-                snapshot = None;
+        match &mut *storage {
+            SlicesStorage::Inline(slices) => {
+                if chain
+                    .capabilities()
+                    .intersects(NodeCapabilities::POINTER_INPUT)
+                    && slices.is_empty()
+                {
+                    let mut shared = Rc::new(ModifierNodeSlices::default());
+                    if let Some(target) = Rc::get_mut(&mut shared) {
+                        collect_modifier_slices_into(chain, target, parts, density);
+                    }
+                    if slices_need_shared_rc(&shared) {
+                        *storage = SlicesStorage::Shared(shared);
+                    } else if let Ok(inline) = Rc::try_unwrap(shared) {
+                        *slices = inline;
+                    }
+                } else {
+                    collect_modifier_slices_into(chain, slices, parts, density);
+                    if slices_need_shared_rc(slices) {
+                        let owned = std::mem::take(slices);
+                        *storage = SlicesStorage::Shared(Rc::new(owned));
+                    }
+                }
             }
-        } else {
-            // A chain that gives no slices allocates none: it collects into
-            // the thread's spare, which a chain that gives some takes.
-            let spare = crate::thread_state::with(|state| state.spare_slices.take());
-            let mut slices = spare.unwrap_or_default();
-            collect_modifier_slices_into(chain, &mut slices, parts, density);
-            snapshot = if slices.is_empty() {
-                crate::thread_state::with(|state| state.spare_slices.set(Some(slices)));
-                None
-            } else {
-                Some(Rc::new(slices))
-            };
+            SlicesStorage::Shared(shared) => {
+                if let Some(slices) = Rc::get_mut(shared) {
+                    collect_modifier_slices_into(chain, slices, parts, density);
+                } else {
+                    let mut fresh = ModifierNodeSlices::default();
+                    collect_modifier_slices_into(chain, &mut fresh, parts, density);
+                    *storage = if slices_need_shared_rc(&fresh) {
+                        SlicesStorage::Shared(Rc::new(fresh))
+                    } else {
+                        SlicesStorage::Inline(fresh)
+                    };
+                }
+            }
         }
-        self.0.set(snapshot);
     }
 }
 
@@ -188,12 +270,22 @@ fn collect_modifier_slices_into(
         });
     }
 
+    // Room for the indication and backgrounds at once so pushing the
+    // indication does not spill to capacity 2 right before backgrounds grow it.
+    slices
+        .draw_commands
+        .reserve_exact(usize::from(indication.is_some()) + backgrounds.slots.len());
     IndicationSite::place(indication, &backgrounds, slices);
     backgrounds.insert_into(slices);
     // The slices stay for as long as the chain does, and so would the room
     // growth left past the commands. A collect into these again pushes as
-    // many commands, mostly, which then fit without growing.
-    slices.draw_commands.shrink_to_fit();
+    // many commands on rebuild so they fit without growing. Skip a 4 -> 3
+    // shrink on spilled vectors so 3-draw nodes do not realloc on every build.
+    if slices.draw_commands.len() <= 1
+        || slices.draw_commands.heap_capacity() > slices.draw_commands.len() + 1
+    {
+        slices.draw_commands.shrink_to_fit();
+    }
 }
 
 fn collect_layout_node(
@@ -223,22 +315,25 @@ fn collect_layout_node(
     }
 
     if let Some(text_node) = any.downcast_ref::<TextModifierNode>() {
-        slices.text_coordinator = Some(CoordinatorRect::new(parts, layout_ordinal, padding));
-        slices.text = Some(SliceText::Text(text_node.prepared_layout_handle()));
+        slices.text = Some(TextSlice {
+            kind: SliceText::Text(text_node.prepared_layout_handle()),
+            coordinator: CoordinatorRect::new(parts, layout_ordinal, padding),
+        });
     }
 
     if let Some(text_field_node) = any.downcast_ref::<TextFieldModifierNode>() {
-        slices.text = Some(SliceText::Field(Rc::new(FieldText {
-            content: text_field_node.shown_text(),
-            style: text_field_node.style().clone(),
-            layout: text_field_node.layout_handle(),
-            pan: text_field_node.text_pan_resolver(),
-        })));
-        slices.rare_mut().text_window = Some(text_field_node.window_sink());
-
         let coordinator = CoordinatorRect::new(parts, layout_ordinal, padding);
         text_field_node.set_content_origin(coordinator.clone());
-        slices.text_coordinator = Some(coordinator);
+        slices.text = Some(TextSlice {
+            kind: SliceText::Field(Rc::new(FieldText {
+                content: text_field_node.shown_text(),
+                style: text_field_node.style().clone(),
+                layout: text_field_node.layout_handle(),
+                pan: text_field_node.text_pan_resolver(),
+            })),
+            coordinator,
+        });
+        slices.rare_mut().text_window = Some(text_field_node.window_sink());
     }
 }
 
@@ -408,9 +503,6 @@ impl Backgrounds {
     // Inserts every background at its place, the last first so the places
     // of those before it still hold.
     fn insert_into(&mut self, slices: &mut ModifierNodeSlices) {
-        // Room for them all at once: an insert into a full list makes room
-        // for four, which the shrink after the walk gives back.
-        slices.draw_commands.reserve_exact(self.slots.len());
         // Popped in place: an iterator that owns the slots would take a copy
         // of the whole inline list.
         while let Some(slot) = self.slots.pop() {
@@ -479,7 +571,7 @@ impl IndicationSite {
 // A clickable leaves its indication in `indication`, which the walk places
 // once it knows the chain's backgrounds.
 fn collect_draw_node(
-    node: &dyn cranpose_foundation::ModifierNode,
+    node: &dyn ModifierNode,
     site: &DrawSite,
     slices: &mut ModifierNodeSlices,
     indication: &mut Option<IndicationSite>,

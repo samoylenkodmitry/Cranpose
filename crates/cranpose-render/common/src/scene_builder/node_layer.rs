@@ -11,9 +11,9 @@ use smallvec::SmallVec;
 
 use super::{
     DrawPass, DrawTarget, GroupPaint, Inherited, Level, NodeCommands, NodeDraws, OwnDraws,
-    SnapshotNodeData, TranslateAncestorContext, TranslateGeometry, append_draw_nodes, draw_nodes,
-    inline_leaf::lower_child, layer_node_capacity, note_space_change, read_placed_node_data,
-    shaped_graphics_layer, shaped_outer_graphics_layer, text_item,
+    SlicesView, SnapshotNodeData, TranslateAncestorContext, TranslateGeometry, append_draw_nodes,
+    draw_nodes, inline_leaf::lower_child, layer_node_capacity, note_space_change,
+    read_placed_node_data, shaped_graphics_layer, shaped_outer_graphics_layer, text_item,
 };
 use crate::{
     graph::{CachePolicy, HitTestNode, IsolationReasons, PrimitivePhase, ProjectiveTransform},
@@ -60,7 +60,7 @@ struct NodeFrame {
 
 fn node_layer_head<'a>(
     node_id: NodeId,
-    slices: &'a Rc<ModifierNodeSlices>,
+    slices: &'a SlicesView<'_>,
     frame: NodeFrame,
     graphics_layer: Option<&'a GraphicsLayer>,
     context: LowerContext,
@@ -95,7 +95,9 @@ fn node_layer_head<'a>(
         isolation,
         graphics_layer,
         clip_to_bounds,
-        hit_test: slices_hit_something(slices).then_some(slices),
+        hit_test: slices
+            .shared()
+            .filter(|slices| slices_hit_something(slices)),
         has_origin_sinks: modifier_slices_have_origin_sinks(slices),
     }
 }
@@ -394,7 +396,7 @@ pub(super) fn lower_root_into(
             store.reserve_records(applier.len());
         }
         let root = root_record(store, node_id);
-        write_node_layer(applier, store, node_id, data, LowerContext::ROOT, root);
+        write_node_layer(applier, store, node_id, &data, LowerContext::ROOT, root);
     })
     .is_some()
 }
@@ -410,10 +412,13 @@ pub(super) fn root_record(store: &mut SceneStore, node_id: NodeId) -> RecordId {
     }
 }
 
-pub(super) fn hit_test_from_slices(slices: &Rc<ModifierNodeSlices>) -> Option<HitTestNode> {
-    slices_hit_something(slices).then(|| HitTestNode {
-        handlers: Rc::clone(slices),
-    })
+pub(super) fn hit_test_from_slices(slices: &SlicesView<'_>) -> Option<HitTestNode> {
+    slices
+        .shared()
+        .filter(|slices| slices_hit_something(slices))
+        .map(|handlers| HitTestNode {
+            handlers: Rc::clone(handlers),
+        })
 }
 
 pub(super) fn layer_and_node_bounds(
@@ -439,7 +444,7 @@ pub(super) fn slices_hit_something(slices: &ModifierNodeSlices) -> bool {
 // lends: a head returned by value would move the layer with it.
 pub(super) fn with_node_layer<R>(
     node_id: NodeId,
-    slices: &Rc<ModifierNodeSlices>,
+    slices: &SlicesView<'_>,
     layout_state: &LayoutState,
     context: LowerContext,
     write: impl FnOnce(&LayerHead<'_>, LowerContext) -> R,
@@ -487,7 +492,7 @@ pub(super) fn write_node_layer(
     applier: &MemoryApplier,
     store: &mut SceneStore,
     node_id: NodeId,
-    data: SnapshotNodeData<'_>,
+    data: &SnapshotNodeData<'_>,
     context: LowerContext,
     target: RecordId,
 ) {
@@ -496,7 +501,7 @@ pub(super) fn write_node_layer(
         modifier_slices: slices,
         children,
         window_root: _,
-    } = data;
+    } = *data;
     let size = layout_state.size();
     if slices.follows_window() {
         store.window_followers.note(node_id);

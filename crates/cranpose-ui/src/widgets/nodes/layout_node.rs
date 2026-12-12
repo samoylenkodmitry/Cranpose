@@ -9,6 +9,7 @@ use cranpose_foundation::{
     SemanticsConfiguration,
 };
 use cranpose_ui_layout::MeasurePolicy;
+use smallvec::SmallVec;
 
 use super::layout_invalidation_diag::log_layout_invalidation_dispatch;
 
@@ -43,7 +44,7 @@ use crate::{
 pub struct LayoutNode {
     parts: Rc<LayoutParts>,
     // The actual children of this node (folded view - includes virtual nodes as-is)
-    pub(crate) children: Vec<NodeId>,
+    pub(crate) children: SmallVec<[NodeId; 2]>,
 
     /// Where the chain's layout modifiers put their content, written by
     /// layout and read by the draws and text the slices collect.
@@ -224,7 +225,7 @@ impl LayoutNode {
             source_trace: cranpose_core::source_trace::current_source_trace(),
             modifier_chain: ModifierChainHandle::detached(environment.direction),
             density: crate::density::shared_density(environment.density),
-            children: Vec::new(),
+            children: SmallVec::new(),
             needs_semantics: Cell::new(true),
             descendant_needs_semantics: Cell::new(false),
             semantics_reach: Cell::new(None),
@@ -715,6 +716,14 @@ impl LayoutNode {
                 },
             );
         }
+    }
+
+    /// Borrows the node's current modifier slices without allocating a shared `Rc`.
+    pub fn modifier_slices(&self) -> crate::modifier::ModifierSlicesRef<'_> {
+        if self.modifier_slices_dirty.get() {
+            self.update_modifier_slices_cache();
+        }
+        self.modifier_slices_snapshot.borrow()
     }
 
     /// Returns the draw commands, pointer input handlers, text and graphics layer data collected

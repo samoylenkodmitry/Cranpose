@@ -162,7 +162,7 @@ pub enum WgpuRendererError {
 }
 
 mod present_backend;
-use present_backend::{PresentBackend, SyncPresenter};
+use present_backend::{PresentBackend, SyncPresenter, SyncPresenterBox};
 mod frame_publish;
 pub use frame_publish::PublishOutcome;
 
@@ -303,7 +303,7 @@ impl WgpuRenderer {
     }
 
     // A renderer that draws on the calling thread, built from `init`.
-    fn sync_presenter(&self, init: gpu_target::GpuRendererInit) -> Box<SyncPresenter> {
+    fn sync_presenter(&self, init: gpu_target::GpuRendererInit) -> SyncPresenterBox {
         let mut submit = FrameSubmit::new(&init);
         let mut renderer = GpuRenderer::new(init);
         renderer.set_memory_budget(self.frontend.memory_budget, &mut submit.executor);
@@ -313,7 +313,7 @@ impl WgpuRenderer {
                 .frame_txn
                 .set_waker(Some(std::rc::Rc::clone(waker)));
         }
-        Box::new(SyncPresenter { renderer, submit })
+        SyncPresenterBox::new(SyncPresenter { renderer, submit })
     }
 
     // Retires the live backend, bumps the epoch, and prepares `target`'s init.
@@ -643,6 +643,7 @@ impl WgpuRenderer {
         else {
             return false;
         };
+        let sync = &mut **sync;
         let outcome = sync
             .renderer
             .shows(&mut sync.submit, &packet, (width, height));

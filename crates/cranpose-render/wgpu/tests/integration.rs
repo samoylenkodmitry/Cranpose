@@ -97,6 +97,7 @@ mod offscreen_shader_layers;
 mod offset_modifier_order;
 mod opaque_interiors;
 mod opaque_prefix_cache;
+mod packed_background_color_parity;
 mod page_background;
 mod pass_timing_report;
 mod path_fill;

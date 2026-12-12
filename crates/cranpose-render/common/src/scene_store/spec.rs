@@ -131,19 +131,20 @@ fn write_items(store: &mut SceneStore, record: RecordId, children: &[RenderNode]
                 let old = next_item(store, record, &mut old_child, Lane::Children);
                 let old = old.and_then(Item::as_child);
                 let new = write_layer(store, Some(record), old, layer);
-                replace(store, old, new)
+                replace(store, record, old, new)
             }
             RenderNode::Inline(inline) => {
                 let old = next_item(store, record, &mut old_child, Lane::Children);
                 let old = old.and_then(Item::as_child);
                 let new = write_leaf(store, record, old, inline);
-                replace(store, old, new)
+                replace(store, record, old, new)
             }
             RenderNode::Primitive(_) | RenderNode::DrawRun(_) => {
                 match next_item(store, record, &mut old_draw, Lane::Draws) {
                     Some(old) if same_draw(store, old, child) => old,
                     old => {
                         if let Some(old) = old {
+                            store.prepare_own_redraw(record);
                             store.remove_item(old);
                         }
                         redrawn = true;
@@ -155,9 +156,11 @@ fn write_items(store: &mut SceneStore, record: RecordId, children: &[RenderNode]
         items.push(item);
     });
     while let Some(old) = next_item(store, record, &mut old_child, Lane::Children) {
+        store.prepare_own_redraw(record);
         store.remove_item(old);
     }
     while let Some(old) = next_item(store, record, &mut old_draw, Lane::Draws) {
+        store.prepare_own_redraw(record);
         store.remove_item(old);
         redrawn = true;
     }
@@ -186,8 +189,9 @@ fn next_item(store: &SceneStore, record: RecordId, cursor: &mut usize, lane: Lan
 }
 
 // Removes `old` when a new record took its place.
-fn replace(store: &mut SceneStore, old: Option<RecordId>, new: RecordId) -> Item {
+fn replace(store: &mut SceneStore, parent: RecordId, old: Option<RecordId>, new: RecordId) -> Item {
     if let Some(old) = old.filter(|&old| old != new) {
+        store.prepare_own_redraw(parent);
         store.remove_subtree(old);
     }
     Item::child(new)

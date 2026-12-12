@@ -15,7 +15,8 @@ use crate::{
     glyph_run::{RunGlyphScratch, RunGlyphs},
     render::{
         text_glyph_cache::{
-            CachedTextGlyphQuad, CachedTextGlyphRun, TextGlyphRunCacheKey, cached_text_glyph_quad,
+            CachedTextGlyphQuad, CachedTextGlyphRun, RunGlyphSource, TextGlyphRunCacheKey,
+            cached_text_glyph_quad,
         },
         text_resources::TextResources,
     },
@@ -123,7 +124,7 @@ fn run_quads<'a>(
     run: &'a TestRun,
 ) -> GlyphRunQuads<'a> {
     GlyphRunQuads {
-        glyphs,
+        glyphs: RunGlyphSource::Cached(glyphs),
         entries: &run.1,
         texel: renderer.text.glyph_atlas.texel(),
         bounds: run_bounds(run),

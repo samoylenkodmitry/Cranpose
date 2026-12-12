@@ -79,7 +79,7 @@ fn write_placed_child(
     context: LowerContext,
 ) {
     if kind != RecordKind::Leaf {
-        write_node_layer(applier, store, node_id, data, context, record);
+        write_node_layer(applier, store, node_id, &data, context, record);
         return;
     }
     write_inline(store, record, node_id, &data, context);
@@ -150,7 +150,7 @@ fn rewrite_inline(
     let flags = leaf_flags(data, context);
     let mut old = store.lists.take();
     old.extend_from_slice(store.items(record));
-    let mut own = OwnDraws::of(&old, &[]);
+    let mut own = OwnDraws::of(record, &old, &[]);
     let mut list = store.lists.take();
     write_inline_content(store, (record, node_id), (&mut list, &mut own), data, flags);
     // A change of draws alone that kept every item leaves the node's

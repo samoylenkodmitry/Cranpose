@@ -31,9 +31,75 @@ pub enum RecordKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum ReachState {
-    Empty,
-    Finite,
-    Unknown,
+    Empty = 0,
+    Finite = 1,
+    Unknown = 2,
+}
+
+// Where a record's unclipped own draws reach, packed alongside `ReachState`.
+#[cfg(feature = "window-damage")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum OwnReachState {
+    Empty = 0,
+    SameAsReach = 1,
+    SideRect = 2,
+    Unknown = 3,
+}
+
+// Packed reach flags in one byte: bits 0..2 hold subtree reach. Bits 2..4 hold
+// own-draw reach. Bit 4 marks whether the cached own-draw reach is current.
+#[cfg(feature = "window-damage")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub(crate) struct ReachStates(u8);
+
+#[cfg(feature = "window-damage")]
+impl ReachStates {
+    pub(crate) const EMPTY: Self = Self(0);
+    const REACH_MASK: u8 = 0b11;
+    const OWN_SHIFT: u8 = 2;
+    const OWN_MASK: u8 = 0b11 << Self::OWN_SHIFT;
+    const OWN_VALID: u8 = 1 << 4;
+
+    #[inline]
+    pub(crate) fn reach(self) -> ReachState {
+        match self.0 & Self::REACH_MASK {
+            0 => ReachState::Empty,
+            1 => ReachState::Finite,
+            _ => ReachState::Unknown,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_reach(&mut self, state: ReachState) {
+        self.0 = (self.0 & !Self::REACH_MASK) | (state as u8);
+    }
+
+    #[inline]
+    pub(crate) fn own_reach(self) -> OwnReachState {
+        match (self.0 & Self::OWN_MASK) >> Self::OWN_SHIFT {
+            0 => OwnReachState::Empty,
+            1 => OwnReachState::SameAsReach,
+            2 => OwnReachState::SideRect,
+            _ => OwnReachState::Unknown,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_own_reach(&mut self, state: OwnReachState) {
+        self.0 = (self.0 & !Self::OWN_MASK) | ((state as u8) << Self::OWN_SHIFT) | Self::OWN_VALID;
+    }
+
+    #[inline]
+    pub(crate) fn own_valid(self) -> bool {
+        (self.0 & Self::OWN_VALID) != 0
+    }
+
+    #[inline]
+    pub(crate) fn invalidate_own(&mut self) {
+        self.0 &= !Self::OWN_VALID;
+    }
 }
 
 /// Facts about a record that its walks branch on.
@@ -86,6 +152,11 @@ impl RecordFlags {
     // after the one that created it.
     #[cfg(feature = "window-damage")]
     pub(crate) const MUTATED: Self = Self(1 << 14);
+    // `warm[index].own_marks` holds the marks of this record's own draws as of
+    // the last completed update (or the baseline snapshotted before the
+    // current update's first mutation).
+    #[cfg(feature = "window-damage")]
+    pub(crate) const OWN_MARKS_HELD: Self = Self(1 << 15);
     // The flags that follow a redraw through its update, which the update's
     // end clears.
     #[cfg(feature = "window-damage")]
@@ -101,7 +172,7 @@ impl RecordFlags {
             | Self::INSERTED.0
             | Self::REDRAW_PENDING.0
             | if cfg!(feature = "window-damage") {
-                1 << 14
+                (1 << 14) | (1 << 15)
             } else {
                 0
             },
@@ -137,7 +208,7 @@ pub(crate) struct TreeRecord {
     pub(crate) items: Span,
     pub(crate) kind: RecordKind,
     #[cfg(feature = "window-damage")]
-    pub(crate) reach_state: ReachState,
+    pub(crate) reach_state: ReachStates,
     pub(crate) flags: RecordFlags,
     pub(crate) content_rev: SceneUpdate,
     pub(crate) place_rev: SceneUpdate,

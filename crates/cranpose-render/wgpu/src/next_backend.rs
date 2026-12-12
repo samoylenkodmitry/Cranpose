@@ -17,7 +17,7 @@ use crate::{
     frame_packet::{FramePacket, PresentOutcome, RenderReturns},
     frontend::PacketFor,
     pipeline_compiler::PipelineCompilation,
-    present_backend::{PresentBackend, SyncPresenter},
+    present_backend::{PresentBackend, SyncPresenter, SyncPresenterBox},
     present_handle::PresentHandle,
     present_runtime::{PresentControl, WarmFrame},
     render::{FrameOutput, FrameSubmit, GpuRenderer},
@@ -58,7 +58,7 @@ pub(crate) enum Next {
         warmth: Warmth,
     },
     Inline {
-        presenter: Box<SyncPresenter>,
+        presenter: SyncPresenterBox,
         epoch: u64,
         warmth: Warmth,
         image: Option<wgpu::Texture>,
@@ -380,7 +380,7 @@ impl WgpuRenderer {
         self.retired.retain(|thread| !thread.is_finished());
         let thread = match backend {
             PresentBackend::None => None,
-            PresentBackend::Sync(presenter) => retire_inline(*presenter),
+            PresentBackend::Sync(presenter) => retire_inline(presenter),
             PresentBackend::Threaded(handle) => handle.retire(),
         };
         self.retired.extend(thread);
@@ -389,7 +389,7 @@ impl WgpuRenderer {
 
 // Drops `presenter` and hands the last share of its compiler's workers to a
 // thread, where the drop waits for the builds in flight.
-fn retire_inline(presenter: SyncPresenter) -> Option<std::thread::JoinHandle<()>> {
+fn retire_inline(presenter: SyncPresenterBox) -> Option<std::thread::JoinHandle<()>> {
     let workers = presenter.renderer.effect_renderer.compiler().workers();
     drop(presenter);
     let workers = workers?;

@@ -18,7 +18,7 @@ use super::{
     recordings::Recordings,
 };
 #[cfg(feature = "window-damage")]
-use super::{ReachState, own_marks};
+use super::{ReachState, ReachStates, own_marks};
 #[cfg(feature = "layer-tree")]
 use crate::graph::LayerNode;
 use crate::graph::{
@@ -166,6 +166,10 @@ impl SceneStore {
         self.update = self.update.next();
         self.begin_shapes_update(self.update);
         self.journal.begin(self.update, self.tree.len());
+        #[cfg(feature = "window-damage")]
+        {
+            self.marks.tracks_redrawn_reach = self.journal.wants_redrawn_reach(self.update);
+        }
         self.update
     }
 
@@ -197,29 +201,19 @@ impl SceneStore {
     pub fn follow(&mut self, events: RecordEvents) {
         if self.journal.followed() != events {
             self.journal.follow(events);
-            self.mark_for_redraws();
+            #[cfg(feature = "window-damage")]
+            {
+                self.marks.tracks_redrawn_reach = self.journal.wants_redrawn_reach(self.update);
+            }
         }
     }
 
-    // Whether a reader follows where the update in progress redraws.
-    #[cfg(feature = "window-damage")]
+    // Snapshots `id`'s pre-mutation own-draw marks before its first mutation.
     #[inline]
-    pub(super) fn follows_redrawn_reach(&self) -> bool {
-        self.journal.wants_redrawn_reach(self.update)
+    pub(super) fn prepare_own_redraw(&mut self, _id: RecordId) {
+        #[cfg(feature = "window-damage")]
+        own_marks::ensure_baseline(self, _id);
     }
-
-    // Works out the marks that wait once a reader follows where records
-    // redraw, so it compares the next redraws with the store as it is now.
-    #[cfg(feature = "window-damage")]
-    fn mark_for_redraws(&mut self) {
-        if self.follows_redrawn_reach() {
-            own_marks::refresh_lost(self);
-        }
-    }
-
-    #[cfg(not(feature = "window-damage"))]
-    #[inline]
-    fn mark_for_redraws(&mut self) {}
 
     /// The changes of the store's records in the updates after `read`, the
     /// version of the store a reader read last. Lost for no version, a
@@ -307,7 +301,7 @@ impl SceneStore {
     #[inline(always)]
     #[cfg(feature = "window-damage")]
     pub(super) fn redraw_pending(&mut self, index: usize) {
-        if !self.follows_redrawn_reach() {
+        if !self.marks.tracks_redrawn_reach {
             own_marks::lose(self, index);
             return;
         }
@@ -334,7 +328,7 @@ impl SceneStore {
 
     #[cfg(feature = "window-damage")]
     pub(super) fn reach(&self, index: usize) -> Reach {
-        match self.tree[index].reach_state {
+        match self.tree[index].reach_state.reach() {
             ReachState::Empty => Reach::Empty,
             ReachState::Finite => Reach::Finite(self.geo[index].reach),
             ReachState::Unknown => Reach::Unknown,
@@ -348,7 +342,7 @@ impl SceneStore {
             Reach::Finite(rect) => (ReachState::Finite, rect),
             Reach::Unknown => (ReachState::Unknown, Rect::default()),
         };
-        self.tree[index].reach_state = state;
+        self.tree[index].reach_state.set_reach(state);
         self.geo[index].reach = rect;
     }
 
@@ -396,7 +390,6 @@ impl SceneStore {
     /// left to be worked out again, as [`LayerRef::reach`] reads it.
     #[cfg(feature = "window-damage")]
     pub fn refresh_reach(&mut self) {
-        own_marks::refresh_lost(self);
         if let Some(root) = self.root {
             super::reach::refresh(self, root);
         }
@@ -519,7 +512,7 @@ impl SceneStore {
             items: Span::default(),
             kind: seed.kind,
             #[cfg(feature = "window-damage")]
-            reach_state: ReachState::Empty,
+            reach_state: ReachStates::EMPTY,
             flags: RecordFlags::default(),
             content_rev: update,
             place_rev: update,
@@ -587,9 +580,7 @@ impl SceneStore {
         self.items.free_span(span);
         self.tree[index].items = Span::default();
         #[cfg(feature = "window-damage")]
-        self.marks
-            .pool
-            .free_span(std::mem::take(&mut self.warm[index].own_marks));
+        own_marks::release_record(self, id);
         self.hashes.remove(index);
         self.drop_props(index);
         if let Some(transform) = self.tree[index].transform.take() {
@@ -666,6 +657,8 @@ impl SceneStore {
         if old == items {
             return false;
         }
+        self.prepare_own_redraw(id);
+        let old = self.items.span(self.tree[index].items);
         #[cfg(feature = "window-damage")]
         let forget_children = old.len() != items.len() || !super::facts::same_children(old, items);
         #[cfg(not(feature = "window-damage"))]
@@ -717,9 +710,9 @@ impl SceneStore {
         &self.texts[item.index()]
     }
 
-    // The text of a text item, to change in place by the scene builder,
-    // which notes the change of the record that holds it.
-    pub(crate) fn text_mut(&mut self, item: Item) -> &mut TextPrimitiveNode {
+    #[inline]
+    pub(crate) fn text_mut(&mut self, record: RecordId, item: Item) -> &mut TextPrimitiveNode {
+        self.prepare_own_redraw(record);
         &mut self.texts[item.index()]
     }
 
@@ -729,19 +722,24 @@ impl SceneStore {
         &self.runs[item.index()]
     }
 
-    // The draw run of a run item, to draw again in place.
     #[inline]
-    pub(crate) fn run_mut(&mut self, item: Item) -> &mut DrawRunNode {
+    pub(crate) fn run_mut(&mut self, record: RecordId, item: Item) -> &mut DrawRunNode {
+        self.prepare_own_redraw(record);
         &mut self.runs[item.index()]
     }
 
-    // Puts `recording` in place of the recording of the run `item`.
-    pub(crate) fn swap_run_recording(&mut self, item: Item, recording: Rc<CommandRecording>) {
-        let run = &mut self.runs[item.index()];
+    pub(crate) fn swap_run_recording(
+        &mut self,
+        record: RecordId,
+        item: Item,
+        recording: Rc<CommandRecording>,
+    ) {
         // A run handed the recording it draws lets go of nothing.
-        if Rc::ptr_eq(&run.recording, &recording) {
+        if Rc::ptr_eq(&self.runs[item.index()].recording, &recording) {
             return;
         }
+        self.prepare_own_redraw(record);
+        let run = &mut self.runs[item.index()];
         let command = run.command;
         let old = std::mem::replace(&mut run.recording, recording);
         self.keep_released(command, &old);
@@ -862,6 +860,9 @@ impl SceneStore {
     pub(crate) fn drop_items(&mut self, id: RecordId) {
         let index = id.index();
         let span = self.tree[index].items;
+        if span.len() != 0 {
+            self.prepare_own_redraw(id);
+        }
         #[cfg(feature = "window-damage")]
         let had_children = span.len() != 0;
         #[cfg(not(feature = "window-damage"))]

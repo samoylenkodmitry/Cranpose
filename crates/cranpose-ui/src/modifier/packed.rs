@@ -67,6 +67,49 @@ const TAG_TABLE: [Option<Tag>; 16] = [
     None,
 ];
 
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum BackgroundEncoding {
+    Srgb8 = 0,
+    Full = 1,
+}
+
+impl BackgroundEncoding {
+    const fn from_sub(sub: u8) -> Self {
+        match sub {
+            0 => Self::Srgb8,
+            _ => Self::Full,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PackedColor {
+    Srgb8([u8; 4]),
+    Full(Color),
+}
+
+impl PackedColor {
+    const fn from_color(color: Color) -> Self {
+        let Color(r, g, b, a) = color;
+        let (Some(rb), Some(gb), Some(bb), Some(ab)) =
+            (u8_channel(r), u8_channel(g), u8_channel(b), u8_channel(a))
+        else {
+            return Self::Full(color);
+        };
+        let round_trip = Color::from_rgba_u8(rb, gb, bb, ab);
+        if round_trip.0.to_bits() == r.to_bits()
+            && round_trip.1.to_bits() == g.to_bits()
+            && round_trip.2.to_bits() == b.to_bits()
+            && round_trip.3.to_bits() == a.to_bits()
+        {
+            Self::Srgb8([rb, gb, bb, ab])
+        } else {
+            Self::Full(color)
+        }
+    }
+}
+
 impl Tag {
     const fn code(self, sub: u8) -> u32 {
         ((self as u32) << SUB_BITS) | ((sub & SUB_MASK) as u32)
@@ -74,7 +117,10 @@ impl Tag {
 
     const fn words(self, sub: u8) -> u8 {
         match self {
-            Self::Background => 4,
+            Self::Background => match BackgroundEncoding::from_sub(sub) {
+                BackgroundEncoding::Srgb8 => 1,
+                BackgroundEncoding::Full => 4,
+            },
             Self::Corner => {
                 if sub == 0 {
                     1
@@ -178,13 +224,7 @@ impl Plain {
     #[inline]
     pub(super) const fn encode(&self, out: &mut [u32; 5]) -> (u32, usize) {
         match self {
-            Self::Background(Color(r, g, b, a)) => {
-                out[0] = r.to_bits();
-                out[1] = g.to_bits();
-                out[2] = b.to_bits();
-                out[3] = a.to_bits();
-                (Tag::Background.code(0), 4)
-            }
+            Self::Background(color) => encode_background(*color, out),
             Self::Corner(spec) => encode_corner(*spec, out),
             Self::Size(spec) => encode_size(spec, out),
             Self::Weight { weight, fill } => {
@@ -215,12 +255,7 @@ impl Plain {
 
 fn decode_element(tag: Tag, sub: u8, words: &[u32; 5]) -> DynModifierElement {
     match tag {
-        Tag::Background => plain_element(&BackgroundElement::new(Color(
-            f32::from_bits(words[0]),
-            f32::from_bits(words[1]),
-            f32::from_bits(words[2]),
-            f32::from_bits(words[3]),
-        ))),
+        Tag::Background => plain_element(&decode_background_element(sub, words)),
         Tag::Corner => plain_element(&decode_corner_element(sub, words)),
         Tag::Size => plain_element(&decode_size_element(sub, words)),
         Tag::Weight => plain_element(&WeightElement::new(f32::from_bits(words[0]), sub != 0)),
@@ -246,6 +281,22 @@ fn decode_element(tag: Tag, sub: u8, words: &[u32; 5]) -> DynModifierElement {
         Tag::Padding => plain_element(&decode_padding_element(sub, words)),
         Tag::ClipToBounds => plain_element(&ClipToBoundsElement),
     }
+}
+
+fn decode_background_element(sub: u8, words: &[u32; 5]) -> BackgroundElement {
+    let color = match BackgroundEncoding::from_sub(sub) {
+        BackgroundEncoding::Srgb8 => {
+            let [r, g, b, a] = words[0].to_le_bytes();
+            Color::from_rgba_u8(r, g, b, a)
+        }
+        BackgroundEncoding::Full => Color(
+            f32::from_bits(words[0]),
+            f32::from_bits(words[1]),
+            f32::from_bits(words[2]),
+            f32::from_bits(words[3]),
+        ),
+    };
+    BackgroundElement::new(color)
 }
 
 fn decode_corner_element(sub: u8, words: &[u32; 5]) -> CornerShapeElement {
@@ -309,6 +360,34 @@ fn decode_padding_element(sub: u8, words: &[u32; 5]) -> PaddingElement {
         ),
     };
     PaddingElement::new(EdgeInsets::from_components(left, top, right, bottom))
+}
+
+const fn u8_channel(channel: f32) -> Option<u8> {
+    if !(channel >= 0.0 && channel <= 1.0) {
+        return None;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "channel is finite and in 0.0..=1.0, so channel * 255.0 + 0.5 lies in 0.5..=255.5"
+    )]
+    Some((channel * 255.0 + 0.5) as u8)
+}
+
+const fn encode_background(color: Color, out: &mut [u32; 5]) -> (u32, usize) {
+    match PackedColor::from_color(color) {
+        PackedColor::Srgb8(bytes) => {
+            out[0] = u32::from_le_bytes(bytes);
+            (Tag::Background.code(BackgroundEncoding::Srgb8 as u8), 1)
+        }
+        PackedColor::Full(Color(r, g, b, a)) => {
+            out[0] = r.to_bits();
+            out[1] = g.to_bits();
+            out[2] = b.to_bits();
+            out[3] = a.to_bits();
+            (Tag::Background.code(BackgroundEncoding::Full as u8), 4)
+        }
+    }
 }
 
 const fn encode_corner(spec: CornerSpec, out: &mut [u32; 5]) -> (u32, usize) {

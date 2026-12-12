@@ -21,6 +21,8 @@ parent-lists 0.4 update_children.* @ crates/cranpose-ui/src/widgets/nodes/layout
 policies 0 held_policy.* @ crates/cranpose-ui/src/widgets/layout\.rs:
 
 modifiers 2.0 @ crates/cranpose-foundation/src/modifier/
+modifiers 2.0 OneOrMany<[^>]*ModifierNodeEntry.* @ crates/cranpose-core/src/collections/one_or_many\.rs:
+modifiers 2.0 OneOrMany<[^>]*DrawCommand.* @ crates/cranpose-core/src/collections/one_or_many\.rs:
 modifiers 2.0 @ crates/cranpose-ui/src/modifier/
 modifiers 2.0 @ crates/cranpose-ui/src/modifier_nodes/
 modifiers 2.0 @ crates/cranpose-ui/src/layout/coordinator_chain\.rs:

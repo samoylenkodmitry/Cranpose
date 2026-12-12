@@ -52,11 +52,11 @@ use node_records::NodeRecords;
 pub use overlay_layer::OverlayLayer;
 pub use placement::Placement;
 pub use reach::{BLUR_PIXEL_SLACK, Extent, Reach, ShadowCaster};
-#[cfg(feature = "window-damage")]
-pub(crate) use records::ReachState;
 pub(crate) use records::{
     GeoRecord, GraphicsLayerId, PropsId, RecordNode, TransformId, TreeRecord, WarmRecord,
 };
+#[cfg(feature = "window-damage")]
+pub(crate) use records::{OwnReachState, ReachState, ReachStates};
 pub use records::{RecordFlags, RecordKind};
 use shape_chunks::ShapeChunks;
 pub use shape_chunks::{ShapeRef, ShapeRun};

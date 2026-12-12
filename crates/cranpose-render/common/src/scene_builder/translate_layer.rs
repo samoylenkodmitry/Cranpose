@@ -2,10 +2,7 @@
 // place: the layer keeps the child records that stay, moves them, and
 // builds only the children that enter.
 
-use std::{
-    ops::{Range, RangeInclusive},
-    rc::Rc,
-};
+use std::ops::{Range, RangeInclusive};
 
 use cranpose_core::{MemoryApplier, NodeId, RecordId, collections::map::HashMap};
 use cranpose_ui::{ModifierNodeSlices, Point, Rect, Size, widgets::LayoutState};
@@ -58,10 +55,10 @@ fn try_translate_scrolled_layer(
     };
     read_node_data(applier, node_id, |data| {
         if store.layer(container).kind() != RecordKind::Wrapper {
-            return translate_unwrapped(applier, store, container, dirty_nodes, ancestors, data);
+            return translate_unwrapped(applier, store, container, dirty_nodes, ancestors, &data);
         }
-        let slices = Rc::clone(&data.modifier_slices);
-        let levels = wrapper_levels(node_id, &slices);
+        let slices = &data.modifier_slices;
+        let levels = wrapper_levels(node_id, slices);
         if levels.is_empty() {
             return false;
         }
@@ -91,7 +88,7 @@ fn try_translate_scrolled_layer(
             inner,
             dirty_nodes,
             ancestors,
-            data,
+            &data,
             Wrapping::Wrapped,
         ) {
             return false;
@@ -378,6 +375,7 @@ fn check_retained_children(
 // draws surround, those own draws, and the children that leave. The
 // container holds them all until the step writes its new items.
 pub(super) struct ItemParts {
+    container: RecordId,
     // The container's items before the step, then the children that leave.
     items: Vec<Item>,
     // Where the children lie among the items before the step.
@@ -401,6 +399,7 @@ impl ItemParts {
             .rposition(is_child)
             .map_or(first, |last| last + 1);
         Self {
+            container,
             held: items.len(),
             items,
             children: first..end,
@@ -415,6 +414,7 @@ impl ItemParts {
     // node's draws: those before its children, then those after them.
     pub(super) fn own_draws(&self) -> OwnDraws<'_> {
         OwnDraws::of(
+            self.container,
             &self.items[..self.children.start],
             &self.items[self.children.end..self.held],
         )
@@ -683,7 +683,7 @@ pub(super) fn translate_layer_from_data(
     container: RecordId,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
     ancestors: TranslateAncestorContext<'_>,
-    data: SnapshotNodeData<'_>,
+    data: &SnapshotNodeData<'_>,
     wrapping: Wrapping,
 ) -> bool {
     let inherited = ancestors.inherited;
@@ -693,16 +693,16 @@ pub(super) fn translate_layer_from_data(
         children: fresh_children,
         window_root,
     } = data;
-    let layout_state = if window_root {
+    let layout_state = if *window_root {
         layout_state.at_origin()
     } else {
-        layout_state
+        *layout_state
     };
     if translated_container(
         store,
         container,
         &layout_state,
-        &modifier_slices,
+        modifier_slices,
         inherited,
         wrapping,
     )
@@ -730,7 +730,7 @@ pub(super) fn translate_layer_from_data(
             container,
             scratch,
             &layout_state,
-            &modifier_slices,
+            modifier_slices,
             ancestors.parent_abs,
         );
         let children = geometry.children_context(store.layer(container), ancestors);
@@ -746,7 +746,7 @@ pub(super) fn translate_layer_from_data(
         apply_translated_container_state(
             store,
             container,
-            &modifier_slices,
+            modifier_slices,
             &layout_state,
             inherited.parent_content_offset,
             &geometry,
@@ -772,7 +772,7 @@ pub(super) fn translate_layer_from_data(
         store,
         container,
         (list, &mut own),
-        &modifier_slices,
+        modifier_slices,
         layout_state.size(),
         before_own,
     );
@@ -788,7 +788,7 @@ fn finish_translated_container(
     store: &mut SceneStore,
     container: RecordId,
     (mut list, own): (Vec<Item>, &mut OwnDraws<'_>),
-    modifier_slices: &Rc<ModifierNodeSlices>,
+    modifier_slices: &super::SlicesView<'_>,
     size: Size,
     before_own: OwnDrawsStamp,
 ) {
@@ -804,7 +804,7 @@ fn finish_translated_container(
 pub(super) fn translated_write<'a>(
     store: &SceneStore,
     container: RecordId,
-    slices: &Rc<ModifierNodeSlices>,
+    slices: &super::SlicesView<'_>,
     items: Option<&'a [Item]>,
     before_own_draws: OwnDrawsStamp,
 ) -> TranslatedWrite<'a> {

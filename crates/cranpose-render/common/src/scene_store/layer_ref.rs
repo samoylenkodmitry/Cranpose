@@ -389,8 +389,19 @@ impl<'a> LayerRef<'a> {
         if self.flags().contains(RecordFlags::REACH_STALE) {
             return Reach::Unknown;
         }
-        let marks = self.store.warm[self.id.index()].own_marks;
-        super::own_marks::reach(self.store.marks.pool.span(marks)).within(self.visual_clip_rect())
+        let index = self.id.index();
+        let states = self.store.tree[index].reach_state;
+        if !states.own_valid() {
+            return super::reach::own_items_reach(self).within(self.visual_clip_rect());
+        }
+        match states.own_reach() {
+            super::OwnReachState::Empty => Reach::Empty,
+            super::OwnReachState::SameAsReach => Reach::Finite(self.store.geo[index].reach),
+            super::OwnReachState::Unknown => Reach::Unknown.within(self.visual_clip_rect()),
+            super::OwnReachState::SideRect => {
+                super::reach::stored_own_reach(self.store, self.id).within(self.visual_clip_rect())
+            }
+        }
     }
 
     /// What the record draws in its parent's space.

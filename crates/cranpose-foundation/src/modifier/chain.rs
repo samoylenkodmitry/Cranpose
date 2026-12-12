@@ -3,6 +3,8 @@
 
 use std::{any::TypeId, cell::RefCell, rc::Rc};
 
+use cranpose_core::collections::one_or_many::OneOrMany;
+
 use super::{
     AnyModifierElement, DynModifierElement, ElementMaker, InvalidationKind, MAX_DELEGATE_DEPTH,
     ModifierChainIter, ModifierChainNodeRef, ModifierNode, ModifierNodeContext,
@@ -142,7 +144,7 @@ fn detach_node_tree(node: &mut dyn ModifierNode) {
 /// same type. Removed nodes detach automatically so callers do not need
 /// to manually manage their lifetimes.
 pub struct ModifierNodeChain {
-    entries: Vec<ModifierNodeEntry>,
+    entries: OneOrMany<ModifierNodeEntry>,
     pub(super) aggregated_capabilities: NodeCapabilities,
     // While a node of the chain delegates: the chain's nodes in order,
     // delegates after the node that delegates to them, each with its
@@ -355,7 +357,7 @@ impl ModifierNodeChain {
     /// layout node's do once the node has its id.
     pub fn detached() -> Self {
         Self {
-            entries: Vec::new(),
+            entries: OneOrMany::new(),
             aggregated_capabilities: NodeCapabilities::empty(),
             delegated_order: None,
             attached: false,
@@ -528,10 +530,10 @@ impl ModifierNodeChain {
 
         if fast_path_failed_at.is_none() && scratch.elements.is_empty() && !tail_needs_rebuild {
             if elements_count < self.entries.len() {
-                for entry in self.entries.drain(elements_count..) {
+                self.entries.truncate_with(elements_count, |entry| {
                     request_auto_invalidations(context, entry.capabilities());
                     entry.detach();
-                }
+                });
                 relink = true;
             }
             if relink {
@@ -564,7 +566,7 @@ impl ModifierNodeChain {
             self.sync_chain_links();
             return;
         }
-        let mut old_entries: Vec<ModifierNodeEntry> = self.entries.drain(fail_idx..).collect();
+        let mut old_entries = self.entries.split_off_vec(fail_idx);
         let processed_entries_len = self.entries.len();
         let old_len = old_entries.len();
 

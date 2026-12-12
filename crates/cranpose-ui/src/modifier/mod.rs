@@ -100,8 +100,8 @@ pub(crate) use semantics::{
 };
 pub(crate) use slices::SlicesSnapshot;
 pub use slices::{
-    ModifierNodeSlices, ModifierNodeSlicesDebugStats, OuterLayerSlice, SliceTextRef,
-    collect_modifier_slices, collect_slices_from_modifier,
+    ModifierNodeSlices, ModifierNodeSlicesDebugStats, ModifierSlicesRef, OuterLayerSlice,
+    SliceTextRef, collect_modifier_slices, collect_slices_from_modifier,
 };
 pub(crate) use window_root::WindowPopupLayer;
 pub use window_root::{

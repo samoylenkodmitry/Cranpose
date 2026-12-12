@@ -102,6 +102,7 @@ fn write_layers<'a>(
             .and_then(Item::as_child);
         let record = write_layer(store, Some(root), old, (layer.size, layer.origin));
         if let Some(old) = old.filter(|&old| old != record) {
+            store.prepare_own_redraw(root);
             store.remove_subtree(old);
         }
         write_draws(store, record, &layer.primitives);
@@ -121,6 +122,7 @@ fn write_draws(store: &mut SceneStore, record: RecordId, primitives: &[Primitive
             Some(old) if store.holds(old, primitive) => old,
             old => {
                 if let Some(old) = old {
+                    store.prepare_own_redraw(record);
                     store.remove_item(old);
                 }
                 redrawn = true;
@@ -138,6 +140,7 @@ fn write_draws(store: &mut SceneStore, record: RecordId, primitives: &[Primitive
 fn remove_past(store: &mut SceneStore, record: RecordId, kept: usize) -> bool {
     let mut index = kept;
     while let Some(old) = store.items(record).get(index).copied() {
+        store.prepare_own_redraw(record);
         store.remove_item(old);
         index += 1;
     }

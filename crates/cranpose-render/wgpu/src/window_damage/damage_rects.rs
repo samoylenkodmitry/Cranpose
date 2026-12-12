@@ -610,6 +610,12 @@ impl RectPieces {
             self.len += 1;
         }
     }
+    fn tail_area(&self) -> f32 {
+        self.rects[1..self.len]
+            .iter()
+            .map(|r| r.width * r.height)
+            .sum()
+    }
 }
 
 enum OverlapStep {
@@ -652,6 +658,7 @@ impl Merge<'_> {
                     if more < RECT_COST
                         && axis_gap(*part, rect) <= MAX_MERGE_GAP
                         && close.is_none_or(|(_, least)| more < least)
+                        && !self.union_overlaps_other(at, part.union(rect))
                     {
                         close = Some((at, more));
                     }
@@ -692,6 +699,14 @@ impl Merge<'_> {
         }
     }
 
+    fn union_overlaps_other(&self, skip: u8, union: DeviceRect) -> bool {
+        self.held
+            .as_slice()
+            .iter()
+            .enumerate()
+            .any(|(index, other)| index != usize::from(skip) && shares_pixels(*other, union))
+    }
+
     #[cold]
     #[inline(never)]
     fn resolve_overlap(
@@ -717,7 +732,9 @@ impl Merge<'_> {
             self.take(at, added);
             return OverlapStep::Continue(rect);
         }
-        let (trim_rect, pieces) = if from_part.len < from_rect.len {
+        let (trim_rect, pieces) = if from_part.len < from_rect.len
+            || (from_part.len == from_rect.len && from_part.tail_area() < from_rect.tail_area())
+        {
             (false, from_part)
         } else {
             (true, from_rect)

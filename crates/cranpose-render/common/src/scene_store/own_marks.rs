@@ -1,12 +1,13 @@
 // What each own draw of a record draws and where, as an update last left
 // them: the next update that redraws the record finds which of them changed.
-// While no reader follows where records redraw, an update that redraws a
-// record loses the marks; a reader that follows that again, or asks for
-// reach, finds them worked out anew for every record.
+// Marks populate lazily right before an existing record changes its own draws
+// under a redrawn-reach reader. Records that never redraw pay no hashing or
+// mark storage on startup.
 
-use std::mem::size_of_val;
+use std::mem::{size_of, size_of_val};
 
-use cranpose_core::{RecordId, RecordRef};
+use cranpose_core::{RecordId, RecordRef, collections::map::HashMap};
+use cranpose_ui::Rect;
 
 use super::{
     LayerRef, Reach, RecordEvent, RecordFlags, RecordKind, SceneStore, SpanPool, content_hash,
@@ -29,35 +30,92 @@ pub(crate) struct Marks {
     // The records whose own draws the update in progress may have changed,
     // which its end compares with what they drew before.
     pub(super) redrawn: Vec<RecordRef>,
-    // Whether an update redrew records while no reader followed where they
-    // redraw, so no record's marks hold.
-    lost: bool,
     // The marks of the own draws of the record whose end of update is
     // being worked out.
     scratch: Vec<OwnMark>,
+    // Unclipped finite own-draw rects for records whose own draws differ from
+    // their settled subtree reach.
+    pub(super) own_reach_rects: HashMap<RecordId, Rect>,
+    // Cached `journal.wants_redrawn_reach(update)` for the hot baseline check.
+    pub(super) tracks_redrawn_reach: bool,
 }
 
 impl Marks {
     pub(super) fn clear(&mut self) {
         self.pool.clear();
         self.redrawn.clear();
-        self.lost = false;
+        self.own_reach_rects.clear();
+        self.tracks_redrawn_reach = false;
     }
 
     pub(super) fn heap_bytes(&self) -> usize {
-        self.pool.heap_bytes() + size_of_val(self.scratch.as_slice())
+        self.pool.heap_bytes()
+            + size_of_val(self.scratch.as_slice())
+            + self.own_reach_rects.capacity() * size_of::<(RecordId, Rect)>()
     }
+}
+
+// Snapshots `id`'s current own draws before the first edit in an update when a
+// reader follows redrawn reach. Drops stale marks when no reader follows it.
+#[inline]
+pub(super) fn ensure_baseline(store: &mut SceneStore, id: RecordId) {
+    let index = id.index();
+    let tree = &mut store.tree[index];
+    tree.reach_state.invalidate_own();
+    if tree.flags.contains(RecordFlags::OWN_MARKS_HELD) != store.marks.tracks_redrawn_reach {
+        sync_baseline(store, id);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn sync_baseline(store: &mut SceneStore, id: RecordId) {
+    let index = id.index();
+    let flags = store.tree[index].flags;
+    if store.marks.tracks_redrawn_reach {
+        if !flags.contains(RecordFlags::INSERTED) {
+            record_baseline(store, id);
+        }
+    } else if flags.contains(RecordFlags::OWN_MARKS_HELD) {
+        drop_marks(store, index);
+    }
+}
+
+pub(super) fn release_record(store: &mut SceneStore, id: RecordId) {
+    let index = id.index();
+    store
+        .marks
+        .pool
+        .free_span(std::mem::take(&mut store.warm[index].own_marks));
+    if store.tree[index].reach_state.own_reach() == super::OwnReachState::SideRect {
+        store.marks.own_reach_rects.remove(&id);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn record_baseline(store: &mut SceneStore, id: RecordId) {
+    remark(store, id, |_, _| ());
+    let flags = &mut store.tree[id.index()].flags;
+    *flags = flags.with(RecordFlags::OWN_MARKS_HELD);
+}
+
+#[cold]
+#[inline(never)]
+fn drop_marks(store: &mut SceneStore, index: usize) {
+    let flags = &mut store.tree[index].flags;
+    *flags = flags.without(RecordFlags::OWN_MARKS_HELD);
+    store
+        .marks
+        .pool
+        .free_span(std::mem::take(&mut store.warm[index].own_marks));
 }
 
 // Logs where the own draws of each record the update may have redrawn
 // changed, and keeps their marks for the next update.
 pub(super) fn settle(store: &mut SceneStore) {
-    let follow = store.follows_redrawn_reach();
     if !store.marks.redrawn.is_empty() {
-        settle_redrawn(store, follow);
-    }
-    if follow {
-        refresh_lost(store);
+        settle_redrawn(store, store.marks.tracks_redrawn_reach);
     }
 }
 
@@ -82,19 +140,17 @@ fn settle_redrawn(store: &mut SceneStore, follow: bool) {
             continue;
         }
         store.tree[index].flags = flags.without(RecordFlags::REDRAW_STATE);
-        // With the marks lost, a record does not know what it drew before,
-        // and the refresh that ends the settle marks it. A record made in the
-        // update is new as a whole.
-        let changed = if store.marks.lost {
-            Reach::Unknown
-        } else {
-            remark(store, id, changed)
-        };
-        let changed = if flags.contains(RecordFlags::INSERTED) {
-            Reach::Empty
-        } else {
-            changed
-        };
+        // A record made in this update is new as a whole; its baseline marks
+        // stay unmaterialized until a later update mutates it.
+        if flags.contains(RecordFlags::INSERTED) {
+            continue;
+        }
+        // Without a captured baseline, no own item of this record was mutated
+        // in the update.
+        if !flags.contains(RecordFlags::OWN_MARKS_HELD) {
+            continue;
+        }
+        let changed = remark(store, id, changed);
         if changed != Reach::Empty {
             let clip = LayerRef::new(store, id).visual_clip_rect();
             let changed = changed.within(clip);
@@ -112,10 +168,13 @@ fn settle_redrawn(store: &mut SceneStore, follow: bool) {
     store.marks.redrawn = redrawn;
 }
 
-// Leaves the record at `index`, which the update made, to be marked at the
-// update's end as new as a whole.
+// Marks the newly inserted record at `index` so mutations within the same
+// update do not snapshot a baseline or log a redraw alongside `Inserted`.
 #[inline]
 pub(super) fn pend_inserted(store: &mut SceneStore, index: usize) {
+    if !store.marks.tracks_redrawn_reach {
+        return;
+    }
     let flags = &mut store.tree[index].flags;
     *flags = flags.with(RecordFlags::INSERTED);
     store.redraw_pending(index);
@@ -128,45 +187,14 @@ pub(super) fn pend_inserted(store: &mut SceneStore, index: usize) {
 pub(super) fn lose(store: &mut SceneStore, index: usize) {
     let flags = store.tree[index].flags;
     store.tree[index].flags = flags.without(RecordFlags::REDRAW_STATE);
-    store.marks.lost = true;
+    if flags.contains(RecordFlags::OWN_MARKS_HELD) {
+        drop_marks(store, index);
+    }
     if !flags.contains(RecordFlags::INSERTED) {
         store.log(
             RecordEvent::Redrawn(Reach::Unknown),
             RecordId::from_index(index).expect("a row is a record"),
         );
-    }
-}
-
-// Works out the marks of every record anew once they were lost.
-pub(super) fn refresh_lost(store: &mut SceneStore) {
-    if !std::mem::take(&mut store.marks.lost) {
-        return;
-    }
-    if let Some(root) = store.root() {
-        remark_subtree(store, root);
-    }
-}
-
-// Works out anew the marks of `id` and of every record beneath it, and the
-// reach of each that a change left stale: one walk of the records where a
-// refresh of their marks and one of their reach would take two.
-fn remark_subtree(store: &mut SceneStore, id: RecordId) {
-    let stale = store.tree[id.index()]
-        .flags
-        .contains(RecordFlags::REACH_STALE);
-    let span = store.tree[id.index()].items;
-    let mut children = Reach::Empty;
-    for position in 0..span.len() {
-        if let Some(child) = store.items.span(span)[position].as_child() {
-            remark_subtree(store, child);
-            if stale {
-                children = children.union(reach::child_reach(LayerRef::new(store, child)));
-            }
-        }
-    }
-    let own = remark(store, id, |_, marks| reach(marks));
-    if stale {
-        reach::settle(store, id, own.union(children));
     }
 }
 

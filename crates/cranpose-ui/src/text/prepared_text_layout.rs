@@ -5,7 +5,7 @@ use cranpose_text::TextLayout;
 use cranpose_ui_graphics::{Size, TextLayoutHandle};
 
 use super::{
-    AnnotatedString, RenderString, TextAlign,
+    AnnotatedString, RenderString, TextAlign, TextOverflow,
     measure::{TextFrame, TextMetrics},
     style::TextStyle,
 };
@@ -30,6 +30,7 @@ pub struct PreparedTextLayout {
     // The height a text that scales down was fitted in; no limit for any
     // other.
     max_height: f32,
+    overflow: TextOverflow,
     pub(crate) visual_style_hash: OnceCell<PackedU64>,
     // The layout as a draw scope carries it, made on first use.
     layout_handle: OnceCell<TextLayoutHandle>,
@@ -44,11 +45,12 @@ impl PreparedTextLayout {
         layout: TextLayout,
         frame: TextFrame,
     ) -> Self {
-        let min_lines = frame.options.normalized().min_lines;
+        let options = frame.options.normalized();
         Self {
             max_width: frame.max_width,
-            min_lines: u32::try_from(min_lines).unwrap_or(u32::MAX),
+            min_lines: u32::try_from(options.min_lines).unwrap_or(u32::MAX),
             max_height: frame.max_height,
+            overflow: options.overflow,
             text: Arc::clone(text.render_string()),
             visual_style: style,
             layout,
@@ -65,10 +67,11 @@ impl PreparedTextLayout {
         style: Arc<TextStyle>,
         frame: TextFrame,
     ) {
-        let min_lines = frame.options.normalized().min_lines;
+        let options = frame.options.normalized();
         self.max_width = frame.max_width;
         self.max_height = frame.max_height;
-        self.min_lines = u32::try_from(min_lines).unwrap_or(u32::MAX);
+        self.min_lines = u32::try_from(options.min_lines).unwrap_or(u32::MAX);
+        self.overflow = options.overflow;
         self.text = Arc::clone(text.render_string());
         self.visual_style = style;
         self.visual_style_hash = OnceCell::new();
@@ -84,6 +87,12 @@ impl PreparedTextLayout {
             &mut self.text,
             Arc::clone(AnnotatedString::default().render_string()),
         )
+    }
+
+    /// The overflow handling this layout was prepared with.
+    #[inline]
+    pub fn overflow(&self) -> TextOverflow {
+        self.overflow
     }
 
     /// The paragraph's width, within the widths it was laid out between, and
@@ -193,6 +202,7 @@ impl PreparedTextLayout {
             max_width: self.max_width,
             min_lines: self.min_lines,
             max_height: self.max_height,
+            overflow: self.overflow,
             visual_style_hash: self.visual_style_hash.clone(),
             layout_handle: OnceCell::new(),
         };
