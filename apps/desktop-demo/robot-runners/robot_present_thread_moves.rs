@@ -370,8 +370,7 @@ fn check_window_shown(what: &str) {
     let exe = std::env::current_exe().expect("the runner's own path");
     let name = exe
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     let output = std::process::Command::new("bash")
         .args([script, "screenwindows", &name])
         .output()
