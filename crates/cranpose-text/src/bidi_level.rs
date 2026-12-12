@@ -40,14 +40,14 @@ pub(crate) fn level_runs(
         runs.push((offset + paragraph.len(), base));
         return;
     }
-    bidi_level_runs(&classes, paragraph, base, offset, runs);
+    bidi_level_runs(classes, paragraph, base, offset, runs);
 }
 
 // The level runs the full algorithm finds. Out of line: left-to-right text
 // returns before it, so the web never compiles it for such text.
 #[inline(never)]
 fn bidi_level_runs(
-    classes: &CodePointMapDataBorrowed<'static, BidiClass>,
+    classes: CodePointMapDataBorrowed<'static, BidiClass>,
     paragraph: &str,
     base: BidiLevel,
     offset: usize,
@@ -58,7 +58,7 @@ fn bidi_level_runs(
     } else {
         Level::ltr()
     };
-    let info = ParagraphBidiInfo::new_with_data_source(classes, paragraph, Some(base));
+    let info = ParagraphBidiInfo::new_with_data_source(&classes, paragraph, Some(base));
     let mut current: Option<Level> = None;
     for (at, &level) in info.levels.iter().enumerate() {
         if let Some(previous) = current
