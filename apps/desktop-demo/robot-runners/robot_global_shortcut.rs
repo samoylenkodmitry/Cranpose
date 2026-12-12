@@ -74,50 +74,56 @@ fn hook_step(name: &str) -> RobotTimelineStep {
     }
 }
 
+// The shortcut's state, which the drop hook turns off.
+type Held = Rc<Cell<Option<MutableState<bool>>>>;
+
+fn app_hook(held: &Held, name: &str) -> Result<Option<String>, String> {
+    match name {
+        PRESS => cranpose::robot_press_global_shortcut(shortcut()).map(|()| None),
+        DROP => {
+            let held = held.get().ok_or("the shortcut was never composed")?;
+            held.set(false);
+            Ok(None)
+        }
+        _ => Err(format!("no app hook {name:?}")),
+    }
+}
+
+fn drive(robot: cranpose::Robot) {
+    robot_exit::arm_timeout(60);
+    wait_for_text(&robot, "pressed 0 times");
+    for expected in ["pressed 1 times", "pressed 2 times"] {
+        if !press_until(&robot, true) {
+            robot_exit::fail(&robot, "the system never held the shortcut for the app");
+        }
+        wait_for_text(&robot, expected);
+    }
+    println!("PASS: the global shortcut runs its callback");
+    // Each step updates the composition after its hook, and the loop runs no
+    // turn of its own between the two steps: the press can still reach the
+    // system, and it must not reach the dropped callback.
+    match robot.capture_interaction_keyframes(1.0, &[hook_step(DROP), hook_step(PRESS)]) {
+        Err(error) if !error.contains(NOT_HELD) => {
+            robot_exit::fail(&robot, &format!("the drop and press failed: {error}"))
+        }
+        _ => {}
+    }
+    if !press_until(&robot, false) {
+        robot_exit::fail(&robot, "the system still held the dropped shortcut");
+    }
+    wait_for_text(&robot, "dropped after 2 times");
+    println!("PASS: a dropped global shortcut is given back to the system");
+    let _ = robot.exit();
+}
+
 pub(crate) fn main() {
     env_logger::init();
-    let held: Rc<Cell<Option<MutableState<bool>>>> = Rc::new(Cell::new(None));
+    let held: Held = Rc::new(Cell::new(None));
     let held_for_hook = Rc::clone(&held);
     robot_launch::launch("Global Shortcut", 400, 200)
         .with_headless(false)
-        .with_robot_app_hook(move |name, _| match name.as_str() {
-            PRESS => cranpose::robot_press_global_shortcut(shortcut()).map(|()| None),
-            DROP => match held_for_hook.get() {
-                Some(held) => {
-                    held.set(false);
-                    Ok(None)
-                }
-                None => Err("the shortcut was never composed".to_string()),
-            },
-            _ => Err(format!("no app hook {name:?}")),
-        })
-        .with_test_driver(|robot| {
-            robot_exit::arm_timeout(60);
-            wait_for_text(&robot, "pressed 0 times");
-            for expected in ["pressed 1 times", "pressed 2 times"] {
-                if !press_until(&robot, true) {
-                    robot_exit::fail(&robot, "the system never held the shortcut for the app");
-                }
-                wait_for_text(&robot, expected);
-            }
-            println!("PASS: the global shortcut runs its callback");
-            // Each step updates the composition after its hook, and the loop
-            // runs no turn of its own between the two steps: the press can
-            // still reach the system, and it must not reach the dropped
-            // callback.
-            match robot.capture_interaction_keyframes(1.0, &[hook_step(DROP), hook_step(PRESS)]) {
-                Err(error) if !error.contains(NOT_HELD) => {
-                    robot_exit::fail(&robot, &format!("the drop and press failed: {error}"))
-                }
-                _ => {}
-            }
-            if !press_until(&robot, false) {
-                robot_exit::fail(&robot, "the system still held the dropped shortcut");
-            }
-            wait_for_text(&robot, "dropped after 2 times");
-            println!("PASS: a dropped global shortcut is given back to the system");
-            let _ = robot.exit();
-        })
+        .with_robot_app_hook(move |name, _| app_hook(&held_for_hook, &name))
+        .with_test_driver(drive)
         .run(move || {
             let pressed = remember(|| mutableStateOf(0u32)).with(|state| *state);
             let shortcut_held = remember(|| mutableStateOf(true)).with(|state| *state);
