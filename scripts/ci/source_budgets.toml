@@ -71,7 +71,6 @@ limit = 1000
 "crates/cranpose-ui/src/text_field_modifier_node.rs" = 1502
 "crates/cranpose-ui/src/widgets/image.rs" = 1042
 "crates/cranpose-ui/src/widgets/lazy_list.rs" = 1451
-"crates/cranpose-ui/src/widgets/wear/scaling_list.rs" = 1011
 "crates/cranpose/src/accessibility.rs" = 2067
 "crates/cranpose/src/android/event_loop.rs" = 2114
 "crates/cranpose/src/app_launcher.rs" = 1361

@@ -96,8 +96,8 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_core::{MutableState, NodeId, SlotId, remember};
-use cranpose_foundation::lazy::{LazyItems, LazyLayoutKey};
+use cranpose_core::{MutableState, NodeId, remember};
+use cranpose_foundation::lazy::LazyItems;
 use cranpose_ui_graphics::{CompositingStrategy, Point, Rect, Size};
 use cranpose_ui_layout::{
     Constraints, Measurables, MeasurePolicy, MeasureResult, MeasureScope, Placement, round_to_px,
@@ -107,9 +107,11 @@ mod indicator;
 mod input;
 mod item_heights;
 mod state;
+mod window;
 use indicator::IndicatorState;
 use input::wear_scaling_list_input;
 use item_heights::ItemHeights;
+use window::{WindowedRow, compose_and_measure_item};
 pub use state::{WearScalingListState, WearScalingListSummary, rememberWearScalingListState};
 #[cfg(test)]
 use state::{re_anchor, signed_span};
@@ -122,8 +124,7 @@ use crate::{
     modifier::{GraphicsLayer, Modifier, TransformOrigin},
     round_scaling_list::{CentreAnchor, PlacedRow, ScaleAlpha, ScalingParams, place_row_with},
     subcompose_layout::{
-        MeasurePolicy as SubcomposeMeasurePolicy, SubcomposeChild, SubcomposeLayoutNode,
-        SubcomposeMeasureScope, SubcomposeMeasureScopeImpl,
+        MeasurePolicy as SubcomposeMeasurePolicy, SubcomposeLayoutNode, SubcomposeMeasureScopeImpl,
     },
     widgets::{Layout, PaddingValues},
 };
@@ -679,15 +680,6 @@ pub fn WearScalingLazyColumnNode(
     node_id
 }
 
-/// One item's place in the column, once it has been composed and measured.
-pub(super) struct WindowedRow {
-    pub(super) index: usize,
-    roots: Vec<(NodeId, f32, f32)>,
-    pub(super) top: f32,
-    pub(super) height: f32,
-    placed: PlacedRow,
-}
-
 struct WearScalingMeasureOutputs {
     transforms: Rc<RefCell<Vec<WearItemTransform>>>,
     layout: Rc<RefCell<WearScalingLayoutInfo>>,
@@ -954,57 +946,6 @@ fn measure_wear_scaling_list(
 
 /// How many recycled row slots the list keeps warm.
 const REUSABLE_SLOTS: usize = 32;
-
-/// One item, composed into its slot and measured.
-struct MeasuredItem {
-    roots: Vec<(NodeId, f32, f32)>,
-    height: f32,
-}
-
-fn compose_and_measure_item(
-    scope: &mut SubcomposeMeasureScopeImpl<'_>,
-    index: usize,
-    inputs: &WearScalingListInputs,
-    transforms: &Rc<RefCell<Vec<WearItemTransform>>>,
-    heights: &Rc<RefCell<ItemHeights>>,
-    density: &Density,
-    child_constraints: Constraints,
-) -> MeasuredItem {
-    let transform = transforms
-        .borrow()
-        .get(index)
-        .cloned()
-        .unwrap_or_else(WearItemTransform::new);
-    let strategy = inputs.spec.compositing_strategy;
-    let item = inputs.content.items[index].clone();
-    let key = match item.key {
-        Some(key) => LazyLayoutKey::User(key),
-        None => LazyLayoutKey::Index(index),
-    };
-    let slot_id = SlotId(key.to_slot_id());
-    let identity = item.key.map(|_| key.to_slot_id());
-    scope.update_content_type(slot_id, item.content_type);
-    let content = Rc::clone(&item.content);
-    let children = scope.subcompose_roots(slot_id, (), move || {
-        let content = Rc::clone(&content);
-        crate::lazy_item::ProvideLazyItemKey(identity, || {
-            WearScalingItem(Modifier::empty(), transform.clone(), strategy, move || {
-                content();
-            });
-        });
-    });
-
-    let mut roots = Vec::with_capacity(children.len());
-    let mut stacked = 0.0f32;
-    for child in children {
-        let placeable = scope.measure(SubcomposeChild::new(child), child_constraints);
-        roots.push((placeable.node_id(), stacked, placeable.width()));
-        stacked += placeable.height();
-    }
-    let height = density.ceil(stacked);
-    heights.borrow_mut().record(index, height);
-    MeasuredItem { roots, height }
-}
 
 #[cfg(test)]
 #[path = "tests/scaling_list_tests.rs"]
