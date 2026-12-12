@@ -84,13 +84,13 @@ impl BackgroundEncoding {
 }
 
 #[derive(Clone, Copy)]
-enum PackedColor {
+pub(crate) enum PackedColor {
     Srgb8([u8; 4]),
     Full(Color),
 }
 
 impl PackedColor {
-    const fn from_color(color: Color) -> Self {
+    pub(crate) const fn from_color(color: Color) -> Self {
         let Color(r, g, b, a) = color;
         let (Some(rb), Some(gb), Some(bb), Some(ab)) =
             (u8_channel(r), u8_channel(g), u8_channel(b), u8_channel(a))

@@ -74,17 +74,15 @@ impl EmbeddedView {
                 ..Default::default()
             },
         ))?;
-        let descriptor = wgpu::DeviceDescriptor {
-            label: Some("Cranpose embedded view"),
-            required_features: cranpose_render_wgpu::optional_device_features(&adapter)
+        let descriptor = crate::gpu_limits::device_descriptor(
+            "Cranpose embedded view",
+            cranpose_render_wgpu::optional_device_features(&adapter)
                 | settings.gpu_requirements.features_on(&adapter),
-            required_limits: settings.gpu_requirements.limits_on(
+            settings.gpu_requirements.limits_on(
                 &adapter,
                 crate::gpu_limits::mobile_device_limits(adapter.limits()),
             ),
-            memory_hints: crate::gpu_limits::mobile_memory_hints(),
-            ..Default::default()
-        };
+        );
         #[cfg(all(feature = "android", feature = "video", target_os = "android"))]
         let (device, queue) = if let Some(pair) =
             crate::android::hardware_buffer_device::request_device(&adapter, &descriptor)

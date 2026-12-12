@@ -1697,7 +1697,7 @@ pub(crate) struct StageSideScratch {
     plan: StagePlanScratch,
     capture: CaptureScratch,
     shaded: shaded_backdrop::ShadedBackdropScratch,
-    pub(super) foreground: surface_sources::ForegroundBatchScratch,
+    pub(crate) foreground: surface_sources::ForegroundBatchScratch,
     transients: Vec<(FrameTextureDescriptor, Rc<OffscreenTarget>)>,
     layer_composites: Vec<(Vec<ResolvedComposite>, Vec<ResolvedComposite>)>,
     layer_resolved: Vec<Vec<Option<Resolved>>>,

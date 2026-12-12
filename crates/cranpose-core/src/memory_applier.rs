@@ -307,6 +307,11 @@ impl MemoryApplier {
     /// ```
     pub fn take_structural_change_parents_into(&mut self, output: &mut Vec<NodeId>) {
         output.clear();
+        if output.capacity() > 4096
+            && self.state.structural_change_parents.len().saturating_mul(8) < output.capacity()
+        {
+            output.shrink_to(self.state.structural_change_parents.len().max(64));
+        }
         std::mem::swap(&mut self.state.structural_change_parents, output);
     }
 

@@ -94,27 +94,42 @@ impl TextPreparedLayoutCacheEntry {
     }
 }
 
-/// A text node's text and its prepared layouts. The node and the slices
-/// built from it share one owner for the node's life: an update changes its
-/// source in place, so the slices read the new text without being rebuilt.
+// A text node's text and its prepared layouts. The node and the slices
+// built from it share one owner for the node's life: an update changes its
+// source in place, so the slices read the new text without being rebuilt.
 #[derive(Debug)]
 struct TextPreparedLayoutOwner {
-    source: RefCell<TextLayoutSource>,
-    measured_bounds: Cell<Option<TextBounds>>,
-    cache: RefCell<SmallVec<[TextPreparedLayoutCacheEntry; 1]>>,
+    state: RefCell<TextLayoutOwnerState>,
+    measured_bounds: Cell<TextBounds>,
+    has_measured_bounds: Cell<bool>,
     // Whether the text changed in place since a hold was last asked of it:
     // a text that changes as a ticker's does measures again each frame,
     // which no hold spares, so it gives none.
     changed: Cell<bool>,
 }
 
-/// What a text is laid out from.
+const _: () = assert!(
+    size_of::<TextPreparedLayoutOwner>() <= 112,
+    "TextPreparedLayoutOwner stays at most 112 B"
+);
+
+#[derive(Debug)]
+struct TextLayoutOwnerState {
+    source: TextLayoutSource,
+    cache: SmallVec<[TextPreparedLayoutCacheEntry; 1]>,
+}
+
+// What a text is laid out from. Inlining the layout options puts `min_lines`,
+// `soft_wrap` and `admission` in one 4-byte slot with no padding.
 #[derive(Debug)]
 struct TextLayoutSource {
     text: AnnotatedString,
     style: Arc<TextStyle>,
     style_hash: PackedU64,
-    options: TextLayoutOptions,
+    overflow: crate::text::TextOverflow,
+    max_lines: u32,
+    min_lines: u16,
+    soft_wrap: bool,
     // How the text service's shared cache keeps the layouts: those of a
     // text changed in place, as a ticker's is every frame, once it comes
     // back.
@@ -122,6 +137,36 @@ struct TextLayoutSource {
 }
 
 impl TextLayoutSource {
+    fn pack_options(options: TextLayoutOptions) -> (crate::text::TextOverflow, u32, u16, bool) {
+        (
+            options.overflow,
+            u32::try_from(options.max_lines).unwrap_or(u32::MAX),
+            u16::try_from(options.min_lines).unwrap_or(u16::MAX),
+            options.soft_wrap,
+        )
+    }
+
+    fn same_options(&self, options: TextLayoutOptions) -> bool {
+        let (overflow, max_lines, min_lines, soft_wrap) = Self::pack_options(options);
+        self.overflow == overflow
+            && self.max_lines == max_lines
+            && self.min_lines == min_lines
+            && self.soft_wrap == soft_wrap
+    }
+
+    fn options(&self) -> TextLayoutOptions {
+        TextLayoutOptions {
+            overflow: self.overflow,
+            soft_wrap: self.soft_wrap,
+            max_lines: if self.max_lines == u32::MAX {
+                usize::MAX
+            } else {
+                self.max_lines as usize
+            },
+            min_lines: usize::from(self.min_lines),
+        }
+    }
+
     // The frame the text is laid out in within `bounds`.
     fn frame(&self, bounds: TextBounds) -> crate::text::measure::TextFrame {
         let (min_width, max_width) = bounds.widths;
@@ -129,7 +174,7 @@ impl TextLayoutSource {
             min_width,
             max_width,
             max_height: bounds.max_height,
-            options: self.options,
+            options: self.options(),
         }
     }
 }
@@ -142,30 +187,46 @@ pub(crate) struct TextPreparedLayoutHandle {
 impl TextPreparedLayoutOwner {
     fn new(text: AnnotatedString, style: Arc<TextStyle>, options: TextLayoutOptions) -> Self {
         let style_hash = PackedU64::new(style.render_hash());
+        let (overflow, max_lines, min_lines, soft_wrap) =
+            TextLayoutSource::pack_options(options.normalized());
         Self {
-            source: RefCell::new(TextLayoutSource {
-                text,
-                style,
-                style_hash,
-                options: options.normalized(),
-                admission: CacheAdmission::First,
+            state: RefCell::new(TextLayoutOwnerState {
+                source: TextLayoutSource {
+                    text,
+                    style,
+                    style_hash,
+                    overflow,
+                    max_lines,
+                    min_lines,
+                    soft_wrap,
+                    admission: CacheAdmission::First,
+                },
+                cache: SmallVec::new(),
             }),
-            measured_bounds: Cell::new(None),
+            measured_bounds: Cell::new(TextBounds::between((0.0, 0.0))),
+            has_measured_bounds: Cell::new(false),
             changed: Cell::new(false),
-            cache: RefCell::new(SmallVec::new()),
         }
     }
 
-    /// Lays the text out from `text`, `style` and normalized `options` from
-    /// now on, dropping the layouts prepared from the old ones. The source
-    /// takes the element's style even when it equals the current one, so
-    /// the element, the source and the layouts prepared next share one
-    /// copy; the old one leaves with the layouts that hold it.
+    // Lays the text out from `text`, `style` and normalized `options` from
+    // now on, dropping the layouts prepared from the old ones. The source
+    // takes the element's style even when it equals the current one, so
+    // the element, the source and the layouts prepared next share one
+    // copy; the old one leaves with the layouts that hold it.
     fn update(&self, text: AnnotatedString, style: &Arc<TextStyle>, options: TextLayoutOptions) {
-        let mut source = self.source.borrow_mut();
+        let (overflow, max_lines, min_lines, soft_wrap) = TextLayoutSource::pack_options(options);
+        let mut state = self.state.borrow_mut();
+        let source = &mut state.source;
         let shared_style = Arc::ptr_eq(&source.style, style);
         let same_style = shared_style || *source.style == **style;
-        if source.text == text && same_style && source.options == options {
+        if source.text == text
+            && same_style
+            && source.overflow == overflow
+            && source.max_lines == max_lines
+            && source.min_lines == min_lines
+            && source.soft_wrap == soft_wrap
+        {
             return;
         }
         if !same_style {
@@ -175,10 +236,12 @@ impl TextPreparedLayoutOwner {
             source.style = Arc::clone(style);
         }
         let replaced = std::mem::replace(&mut source.text, text);
-        source.options = options;
+        source.overflow = overflow;
+        source.max_lines = max_lines;
+        source.min_lines = min_lines;
+        source.soft_wrap = soft_wrap;
         source.admission = CacheAdmission::Changed;
-        drop(source);
-        let mut cache = self.cache.borrow_mut();
+        let cache = &mut state.cache;
         let retired = crate::render_state::current_app_context().map(|context| {
             let layouts = cache.drain(..).map(|entry| entry.layout);
             context.text.retire(replaced, layouts);
@@ -186,20 +249,20 @@ impl TextPreparedLayoutOwner {
         if retired.is_none() {
             cache.clear();
         }
-        drop(cache);
+        drop(state);
         self.changed.set(true);
     }
 
     fn annotated_text(&self) -> Ref<'_, AnnotatedString> {
-        Ref::map(self.source.borrow(), |source| &source.text)
+        Ref::map(self.state.borrow(), |state| &state.source.text)
     }
 
     fn style(&self) -> Ref<'_, TextStyle> {
-        Ref::map(self.source.borrow(), |source| &*source.style)
+        Ref::map(self.state.borrow(), |state| &*state.source.style)
     }
 
     fn options(&self) -> TextLayoutOptions {
-        self.source.borrow().options
+        self.state.borrow().source.options()
     }
 
     // The layout in `bounds`, which the cache holds first: the latest one
@@ -209,18 +272,19 @@ impl TextPreparedLayoutOwner {
     fn prepared(&self, bounds: TextBounds) -> Ref<'_, Rc<crate::text::PreparedTextLayout>> {
         let stamp = crate::render_state::text_layout_stamp();
         {
-            let cache = self.cache.borrow();
-            if cache
+            let state = self.state.borrow();
+            if state
+                .cache
                 .first()
                 .is_some_and(|latest| latest.keeps(bounds, stamp))
             {
-                return Ref::map(cache, |cache| &cache[0].layout);
+                return Ref::map(state, |state| &state.cache[0].layout);
             }
         }
         if !self.bring_kept(bounds, stamp) {
             self.prepare(bounds, stamp);
         }
-        Ref::map(self.cache.borrow(), |cache| &cache[0].layout)
+        Ref::map(self.state.borrow(), |state| &state.cache[0].layout)
     }
 
     // Puts first a cached layout that takes `bounds`: the latest one, which
@@ -229,7 +293,8 @@ impl TextPreparedLayoutOwner {
     // cache keeps. False when none does.
     fn bring_kept(&self, bounds: TextBounds, stamp: (u64, u32)) -> bool {
         let widths = bounds.widths;
-        let mut cache = self.cache.borrow_mut();
+        let mut state = self.state.borrow_mut();
+        let cache = &mut state.cache;
         let Some(latest) = cache.first_mut() else {
             return false;
         };
@@ -254,70 +319,64 @@ impl TextPreparedLayoutOwner {
     // cache then holds first. Out of line: most reads take a cached layout.
     #[inline(never)]
     fn prepare(&self, bounds: TextBounds, stamp: (u64, u32)) {
-        let source = self.source.borrow();
-        let frame = source.frame(bounds);
+        let mut state = self.state.borrow_mut();
+        let frame = state.source.frame(bounds);
         let widths = bounds.widths;
-        let align = source.style.paragraph_style.text_align;
+        let align = state.source.style.paragraph_style.text_align;
         // A layout at new widths takes the allocation of the one the full
         // cache lets go, as a width that animates asks for one every frame.
-        let spare = {
-            let mut cache = self.cache.borrow_mut();
-            (cache.len() >= PREPARED_LAYOUT_CACHE_CAPACITY)
-                .then(|| cache.pop())
-                .flatten()
-                .map(|entry| entry.layout)
-        };
-        let prepared = {
-            // The cache holds layouts of this source only: the latest one, on
-            // the fonts of now, takes the widths when it breaks into the same
-            // lines there, as a width animates, or gives its glyphs to the new
-            // one.
-            let cache = self.cache.borrow();
-            let latest = cache
-                .first()
-                .filter(|entry| {
-                    (entry.text_generation.get(), entry.font_scale_fingerprint) == stamp
-                })
-                .map(|entry| &entry.layout);
-            match latest.filter(|latest| latest.holds(frame)) {
-                Some(latest) => latest.at_widths(widths, align, spare),
-                None => {
-                    let text = crate::text::measure::SharedText {
-                        text: &source.text,
-                        style: &source.style,
-                        style_hash: source.style_hash.get(),
-                    };
-                    let shaped = latest.map(|latest| &latest.layout);
-                    crate::text::measure::prepare_shared(&text, frame, source.admission, shaped)
-                }
+        let spare = (state.cache.len() >= PREPARED_LAYOUT_CACHE_CAPACITY)
+            .then(|| state.cache.pop())
+            .flatten()
+            .map(|entry| entry.layout);
+        // The cache holds layouts of this source only: the latest one, on
+        // the fonts of now, takes the widths when it breaks into the same
+        // lines there, as a width animates, or gives its glyphs to the new
+        // one.
+        let latest = state
+            .cache
+            .first()
+            .filter(|entry| (entry.text_generation.get(), entry.font_scale_fingerprint) == stamp)
+            .map(|entry| &entry.layout);
+        let prepared = match latest.filter(|latest| latest.holds(frame)) {
+            Some(latest) => latest.at_widths(widths, align, spare),
+            None => {
+                let text = crate::text::measure::SharedText {
+                    text: &state.source.text,
+                    style: &state.source.style,
+                    style_hash: state.source.style_hash.get(),
+                };
+                let shaped = latest.map(|latest| &latest.layout);
+                crate::text::measure::prepare_shared(&text, frame, state.source.admission, shaped)
             }
         };
-        if Arc::ptr_eq(&prepared.visual_style, &source.style) {
-            let _ = prepared.visual_style_hash.set(source.style_hash);
+        if Arc::ptr_eq(&prepared.visual_style, &state.source.style) {
+            prepared.set_visual_style_hash(state.source.style_hash);
         }
-        drop(source);
 
-        let mut cache = self.cache.borrow_mut();
-        cache.insert(
+        state.cache.insert(
             0,
             TextPreparedLayoutCacheEntry::new(widths.0, stamp, prepared),
         );
-        cache.truncate(PREPARED_LAYOUT_CACHE_CAPACITY);
+        state.cache.truncate(PREPARED_LAYOUT_CACHE_CAPACITY);
     }
 
     // The size of the layout the cache holds for `bounds` and the max widths
     // that keep it; `None` when the cache holds none.
     fn cached_widths(&self, bounds: TextBounds) -> Option<(Size, cranpose_ui_layout::BoundRange)> {
         let stamp = crate::render_state::text_layout_stamp();
-        let cache = self.cache.borrow();
-        let entry = cache.iter().find(|entry| entry.keeps(bounds, stamp))?;
+        let state = self.state.borrow();
+        let entry = state
+            .cache
+            .iter()
+            .find(|entry| entry.keeps(bounds, stamp))?;
         Some((entry.layout.size(), entry.max_widths))
     }
 
-    /// The widest word of the text: see [`crate::text::measure::min_intrinsic_text_width`].
+    // The widest word of the text: see `crate::text::measure::min_intrinsic_text_width`.
     fn min_intrinsic_width(&self) -> f32 {
-        let source = self.source.borrow();
-        crate::text::measure::min_intrinsic_text_width(&source.text, &source.style)
+        let state = self.state.borrow();
+        crate::text::measure::min_intrinsic_text_width(&state.source.text, &state.source.style)
     }
 
     fn measure_text_content(&self, widths: (f32, f32)) -> Size {
@@ -325,15 +384,16 @@ impl TextPreparedLayoutOwner {
     }
 
     fn measure_layout(&self, bounds: TextBounds) -> (Size, cranpose_ui_layout::AlignmentLines) {
-        self.measured_bounds.set(Some(bounds));
+        self.measured_bounds.set(bounds);
+        self.has_measured_bounds.set(true);
         let prepared = self.prepared(bounds);
         (prepared.size(), prepared.alignment_lines())
     }
 
     fn measured_layout(&self) -> Option<Rc<crate::text::PreparedTextLayout>> {
-        self.measured_bounds
+        self.has_measured_bounds
             .get()
-            .map(|bounds| Rc::clone(&self.prepared(bounds)))
+            .then(|| Rc::clone(&self.prepared(self.measured_bounds.get())))
     }
 }
 
@@ -369,10 +429,11 @@ impl TextModifierNode {
         options: TextLayoutOptions,
         density: Density,
     ) -> bool {
-        let source = self.layout.source.borrow();
+        let state = self.layout.state.borrow();
+        let source = &state.source;
         text.is(&source.text)
             && (Arc::ptr_eq(&source.style, style) || *source.style == **style)
-            && source.options == options
+            && source.same_options(options)
             && self.density == density
     }
 
@@ -707,11 +768,12 @@ impl Hash for TextModifierElement {
 impl ModifierNodeElement for TextModifierElement {
     type Node = TextModifierNode;
     const FROM_NODE: Option<fn(&TextModifierNode) -> Self> = Some(|node| {
-        let source = node.layout.source.borrow();
+        let state = node.layout.state.borrow();
+        let source = &state.source;
         Self {
             text: source.text.clone(),
             style: Arc::clone(&source.style),
-            options: source.options,
+            options: source.options(),
             density: node.density,
         }
     });
@@ -730,8 +792,9 @@ impl ModifierNodeElement for TextModifierElement {
     }
 
     fn equals_node(&self, node: &TextModifierNode) -> bool {
-        let source = node.layout.source.borrow();
-        self.shows(&source.text, &source.style, source.options, node.density)
+        let state = node.layout.state.borrow();
+        let source = &state.source;
+        self.shows(&source.text, &source.style, source.options(), node.density)
     }
 
     fn capabilities(&self) -> NodeCapabilities {

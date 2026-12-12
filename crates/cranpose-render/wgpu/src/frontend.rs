@@ -2,7 +2,6 @@
 use std::cell::Cell;
 use std::{rc::Weak, sync::Arc};
 
-use cranpose_core::collections::growth_slack::GrowthSlack;
 #[cfg(feature = "layer-tree")]
 use cranpose_render_common::graph::{LayerNode, RenderNode};
 use cranpose_render_common::{
@@ -23,6 +22,7 @@ use crate::{
     frame_packet::{
         CancelReason, FramePacket, MAX_FRAMES_IN_FLIGHT, PresentOutcome, RenderReturns,
     },
+    idle_pool::FrameScratch,
     render::{frame_clear_color, instant_ms, should_log_wgpu_render_stage},
     retained_pass::RetainedCatalog,
     scene::Scene,
@@ -59,7 +59,7 @@ pub(crate) struct RendererFrontend {
     // How a window walk of the root and one of the overlays drew each
     // record, which their targets read as the walk ends: the lists stay
     // here, as no packet in flight needs them.
-    root_shown: Vec<ShownRecord>,
+    root_shown: FrameScratch<ShownRecord>,
     overlay_shown: Vec<ShownRecord>,
     pub(crate) layer_motion: LayerMotion,
     pub(crate) frame_sequence: u64,
@@ -173,7 +173,7 @@ impl RendererFrontend {
             fps_overlay: None,
             inspector_overlay: None,
             spare_scenes: Vec::with_capacity(MAX_FRAMES_IN_FLIGHT),
-            root_shown: Vec::new(),
+            root_shown: FrameScratch::default(),
             overlay_shown: Vec::new(),
             layer_motion: LayerMotion::default(),
             frame_sequence: 0,
@@ -453,6 +453,7 @@ impl RendererFrontend {
                     &mut damage.damage,
                     &mut self.damage_pool,
                 );
+                self.trim_root_shown();
                 damage
                     .damage
                     .add(overlay_damage, viewport, &mut self.damage_pool);
@@ -493,6 +494,10 @@ impl RendererFrontend {
         root
     }
 
+    fn trim_root_shown(&mut self) {
+        self.root_shown.end_frame();
+    }
+
     fn walk_root_layer(
         &mut self,
         (viewport, root_scale): ((u32, u32), f32),
@@ -502,7 +507,7 @@ impl RendererFrontend {
     ) -> LayerIndex {
         let store = self.scene.store();
         let root_layer = store.root_layer().expect("the scene has a root");
-        let shown = records.then_some(&mut self.root_shown);
+        let shown = records.then_some(&mut *self.root_shown);
         match cull {
             Some(region) => {
                 let culled = self.target.cull(store, region);
@@ -633,7 +638,6 @@ impl RendererFrontend {
             scenes.trim();
         }
         self.root_shown.clear();
-        self.root_shown.trim_growth_slack();
         self.dev_overlay.trim();
     }
 

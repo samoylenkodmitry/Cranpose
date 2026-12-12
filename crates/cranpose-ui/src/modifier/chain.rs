@@ -45,26 +45,27 @@ pub struct ModifierChainInspectorNode {
 
 pub(crate) type ModifierLocalsHandle = Rc<RefCell<ModifierLocalManager>>;
 
+#[derive(Default)]
+struct RareChainState {
+    pending_invalidations: ModifierInvalidations,
+    modifier_locals: Option<ModifierLocalsHandle>,
+    debug_logging: bool,
+}
+
 pub struct ModifierChainHandle {
     chain: ModifierNodeChain,
     layout_direction: crate::LayoutDirection,
-    /// What the chain's nodes asked for while they attached on a remount, or
-    /// on a new id whose caller reports it later: the node's next chain
-    /// operation reports it. A context lives for one operation only; a kept
-    /// one took a hundred bytes of every node.
-    pending_invalidations: Option<Box<ModifierInvalidations>>,
-    /// What the chain tells the parent's measure policy, which reads it on
-    /// every pass. The resolved modifiers, which only a subcompose node's
-    /// measure and on-request readers take, are worked out when read.
+    // Pending invalidations, modifier locals and per-handle debug logging:
+    // boxed together because almost all chains use none of them.
+    rare: Option<Box<RareChainState>>,
+    // What the chain tells the parent's measure policy, which reads it on
+    // every pass. The resolved modifiers, which only a subcompose node's
+    // measure and on-request readers take, are worked out when read.
     parent_data: SharedParentData,
-    /// `None` until the chain first provides or reads a modifier local, as
-    /// most chains never do.
-    modifier_locals: Option<ModifierLocalsHandle>,
-    debug_logging: bool,
-    /// A number no other chain on this thread had, taken again on each
-    /// change to the chain's nodes, their layout direction or their
-    /// attachment: a reader that keeps what it derived from a chain knows
-    /// when to derive it again, also after its node takes a new chain.
+    // A number no other chain on this thread had, taken again on each
+    // change to the chain's nodes, their layout direction or their
+    // attachment: a reader that keeps what it derived from a chain knows
+    // when to derive it again, also after its node takes a new chain.
     revision: PackedU64,
     // The entries whose values layout reads and an update in place changed
     // since the node's coordinators last took them, one bit an entry: such
@@ -147,10 +148,8 @@ impl ModifierChainHandle {
         Self {
             chain,
             layout_direction,
-            pending_invalidations: None,
+            rare: None,
             parent_data: SharedParentData::default(),
-            modifier_locals: None,
-            debug_logging: false,
             revision: PackedU64::new(next_revision()),
             changed_in_place: Cell::new(0),
             #[cfg(feature = "inspection")]
@@ -233,17 +232,17 @@ impl ModifierChainHandle {
     /// what the chain's nodes asked for since the last one.
     pub(crate) fn context(&mut self, node_id: Option<NodeId>) -> BasicModifierNodeContext {
         let pending = self
-            .pending_invalidations
-            .take()
-            .map_or_else(ModifierInvalidations::new, |pending| *pending);
+            .rare
+            .as_deref_mut()
+            .map_or_default(|rare| std::mem::take(&mut rare.pending_invalidations));
         BasicModifierNodeContext::for_node(node_id, pending)
     }
 
-    /// Keeps what `context` holds for the chain's next operation.
+    // Keeps what `context` holds for the chain's next operation.
     fn keep_for_next(&mut self, mut context: BasicModifierNodeContext) {
         let invalidations = context.take_invalidations();
         if !invalidations.is_empty() {
-            self.pending_invalidations = Some(Box::new(invalidations));
+            self.rare.get_or_insert_default().pending_invalidations = invalidations;
         }
     }
 
@@ -325,7 +324,8 @@ impl ModifierChainHandle {
             self.resolve();
         }
 
-        let should_log = self.debug_logging || modifier_debug_enabled();
+        let should_log =
+            self.rare.as_deref().is_some_and(|rare| rare.debug_logging) || modifier_debug_enabled();
         if should_log {
             let snapshot = self.inspector_snapshot(modifier);
             crate::debug::log_modifier_chain(self.chain(), &snapshot);
@@ -349,7 +349,11 @@ impl ModifierChainHandle {
 
     /// Enables or disables per-handle modifier debug logging.
     pub fn set_debug_logging(&mut self, enabled: bool) {
-        self.debug_logging = enabled;
+        if enabled {
+            self.rare.get_or_insert_default().debug_logging = true;
+        } else if let Some(rare) = self.rare.as_deref_mut() {
+            rare.debug_logging = false;
+        }
     }
 
     /// Moves the chain from node `previous` to the node `context` is for,
@@ -491,21 +495,27 @@ impl ModifierChainHandle {
     /// The chain's modifier locals, or `None` while it has never provided or
     /// read one.
     pub fn modifier_locals_handle(&self) -> Option<ModifierLocalsHandle> {
-        self.modifier_locals.clone()
+        self.rare
+            .as_deref()
+            .and_then(|rare| rare.modifier_locals.clone())
     }
 
-    /// Brings the chain's modifier locals up to date, making their manager
-    /// the first time the chain provides or reads one.
+    // Brings the chain's modifier locals up to date, making their manager
+    // the first time the chain provides or reads one.
     fn sync_modifier_locals(
         &mut self,
         resolver: &mut ModifierLocalAncestorResolver<'_>,
     ) -> ModifierInvalidations {
-        if self.modifier_locals.is_none()
-            && !self.chain.has_capability(NodeCapabilities::MODIFIER_LOCALS)
-        {
+        let has_locals = self
+            .rare
+            .as_deref()
+            .is_some_and(|rare| rare.modifier_locals.is_some());
+        if !has_locals && !self.chain.has_capability(NodeCapabilities::MODIFIER_LOCALS) {
             return ModifierInvalidations::new();
         }
-        self.modifier_locals
+        self.rare
+            .get_or_insert_default()
+            .modifier_locals
             .get_or_insert_with(ModifierLocalsHandle::default)
             .borrow_mut()
             .sync(&self.chain, resolver)

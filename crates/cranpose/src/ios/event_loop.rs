@@ -879,15 +879,13 @@ fn safe_area_insets(window: &Arc<dyn Window>) -> EdgeInsets {
     )
 }
 
-/// The device the iOS app opens on `adapter`, at launch and after a loss.
+// The device the iOS app opens on `adapter`, at launch and after a loss.
 pub(crate) fn ios_device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
-    wgpu::DeviceDescriptor {
-        label: Some("Cranpose iOS Device"),
-        required_features: cranpose_render_wgpu::optional_device_features(adapter),
-        required_limits: crate::gpu_limits::mobile_device_limits(adapter.limits()),
-        memory_hints: crate::gpu_limits::mobile_memory_hints(),
-        ..Default::default()
-    }
+    crate::gpu_limits::device_descriptor(
+        "Cranpose iOS Device",
+        cranpose_render_wgpu::optional_device_features(adapter),
+        crate::gpu_limits::mobile_device_limits(adapter.limits()),
+    )
 }
 
 pub(crate) fn ios_surface_config(

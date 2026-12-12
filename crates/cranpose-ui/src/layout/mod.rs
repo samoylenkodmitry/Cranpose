@@ -1085,7 +1085,7 @@ impl LayoutBuilderState {
                         {
                             Visit::Keep(cached, subcompose_measure::KeptUnplaced::of(subcompose))
                         } else {
-                            Visit::Measure(subcompose.begin_measure(constraints))
+                            Visit::Measure(subcompose.begin_measure())
                         }
                     }
                     None => return Ok(("fallback", MeasuredNode::default())),
@@ -1325,7 +1325,7 @@ impl LayoutBuilderState {
 
         if let Some(err) = runtime_state.take_child_error() {
             for child in runtime_state.child_states() {
-                child.record().measured.take();
+                child.record().set_measured_this_pass(false);
             }
             if runtime_state.take_moved_coordinators() {
                 let layout_state = parts.layout_state();
@@ -1503,24 +1503,27 @@ impl LayoutBuilderState {
     ) -> Result<Option<KeptChildren>, NodeError> {
         let mut resized = false;
         let mut index = 0;
-        while let Some((child_id, previous)) = match placed.listed_child(index) {
+        while let Some((child_id, placed_offset)) = match placed.listed_child(index) {
             Some(listed) => listed,
             None => self.with_applier_result(|applier| placed.get(applier, index))?,
         } {
             index += 1;
-            let Some(previous) = previous else {
+            if placed_offset.is_none() {
                 continue;
-            };
+            }
             let child = match change(child_id)? {
                 ChildChange::Unchanged => continue,
                 ChildChange::Refuse => return Ok(None),
                 ChildChange::Changed(child) => child,
             };
+            let Some(previous) = self.previous_for_parent(child_id)? else {
+                return Ok(None);
+            };
             let measured = self.measure_node(child_id, child.constraints)?;
             remeasured(child_id);
             let now = ForParent::of(&measured);
-            if !previous.for_parent.same_as(&now) {
-                if !(ignores_child_sizes && previous.for_parent.same_but_size(&now)) {
+            if !previous.same_as(&now) {
+                if !(ignores_child_sizes && previous.same_but_size(&now)) {
                     return Ok(None);
                 }
                 resized = true;
@@ -1533,6 +1536,19 @@ impl LayoutBuilderState {
             measured: *cached,
             resized,
         }))
+    }
+
+    fn previous_for_parent(&self, child_id: NodeId) -> Result<Option<ForParent>, NodeError> {
+        self.with_applier_result(|applier| {
+            Ok(
+                match read_live_layout_node(applier, child_id, |node| {
+                    node.cache().held_measurement().map(|m| ForParent::of(&m))
+                })? {
+                    Some(held) => held,
+                    None => Some(ForParent::default()),
+                },
+            )
+        })
     }
 
     /// What the walk over a kept layout node finds of a child, from the
@@ -1567,7 +1583,7 @@ impl LayoutBuilderState {
                 state.reads_parent_data_change(&*runtime_state.measure_policy, data)
             });
             match state.measured_constraints.get() {
-                Some(constraints) if !state.read_intrinsics.get() && !parent_data_changed => {
+                Some(constraints) if !state.read_intrinsics() && !parent_data_changed => {
                     ChildChange::Changed(ChangedChild {
                         constraints,
                         placed: view.placed,
@@ -1677,27 +1693,8 @@ impl MeasuredNode {
     }
 }
 
-/// What a parent's last measure kept of a child: where the policy placed
-/// it, and what of the child's measurement the policy read. It sits in the
-/// child's record, as a node has one parent; the measurement itself stays
-/// with the child's cache, so the child's next measure can fill it in place.
-#[derive(Debug, Clone, Copy, Default)]
-struct MeasuredChild {
-    offset: Point,
-    for_parent: ForParent,
-}
-
-impl MeasuredChild {
-    fn new(measured: &MeasuredNode, offset: Point) -> Self {
-        Self {
-            offset,
-            for_parent: ForParent::of(measured),
-        }
-    }
-}
-
-/// What a parent's policy reads of a child's measurement: the size and the
-/// baselines, and the offset it places the child by.
+// What a parent's policy reads of a child's measurement: the size and the
+// baselines, and the offset it places the child by.
 #[derive(Debug, Clone, Copy, Default)]
 struct ForParent {
     size: Size,

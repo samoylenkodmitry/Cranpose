@@ -167,3 +167,20 @@ impl PixelRegion {
 fn pixel(value: f32, most: f32) -> u16 {
     value.clamp(0.0, most) as u16
 }
+
+pub(super) const MARK_STAMP_MASK: u32 = (1 << 30) - 1;
+
+#[inline]
+pub(super) fn pack_mark(stamp: u32, visit: super::Visit) -> u32 {
+    (stamp << 2) | (visit as u32)
+}
+
+#[inline]
+pub(super) fn unpack_mark(packed: u32) -> (u32, super::Visit) {
+    let visit = match packed & 3 {
+        1 => super::Visit::Walk,
+        2 => super::Visit::WalkAll,
+        _ => super::Visit::Skip,
+    };
+    (packed >> 2, visit)
+}

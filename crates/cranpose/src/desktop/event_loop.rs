@@ -5107,18 +5107,16 @@ impl GpuStart {
     }
 }
 
-/// The device the primary window draws with, on `adapter`.
+// The device the primary window draws with, on `adapter`.
 fn request_primary_device(
     adapter: &wgpu::Adapter,
     requirements: crate::gpu_context::GpuRequirements,
 ) -> Result<(wgpu::Device, wgpu::Queue), wgpu::RequestDeviceError> {
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("Main Device"),
-        required_features: cranpose_render_wgpu::optional_device_features(adapter)
-            | requirements.features_on(adapter),
-        required_limits: requirements.limits_on(adapter, wgpu::Limits::default()),
-        ..Default::default()
-    }))
+    let features =
+        cranpose_render_wgpu::optional_device_features(adapter) | requirements.features_on(adapter);
+    let limits = requirements.limits_on(adapter, wgpu::Limits::default());
+    let desc = crate::gpu_limits::device_descriptor("Main Device", features, limits);
+    pollster::block_on(adapter.request_device(&desc))
 }
 
 /// Runs a desktop Compose application with wgpu rendering.

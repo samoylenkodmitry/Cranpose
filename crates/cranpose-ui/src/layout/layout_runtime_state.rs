@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use cranpose_ui_layout::{Constraints, MeasurePolicy};
+use cranpose_ui_layout::MeasurePolicy;
 
 use super::{
     ModifierChainInputs, SubcomposeChainPlan, coordinator_chain::CoordinatorChain,
@@ -67,7 +67,6 @@ impl LayoutRuntimeState {
         &mut self,
         density: crate::density::Density,
         chain: &crate::modifier::ModifierChainHandle,
-        constraints: Constraints,
     ) -> SubcomposeChainPlan {
         let inputs = self.coordinator_chain.sync_subcompose(density, chain);
         if !inputs.uses_chain {
@@ -76,12 +75,9 @@ impl LayoutRuntimeState {
                 moved_coordinators: self.coordinator_chain.take_moved(),
             }
         } else if self.coordinator_chain.is_direct() {
-            let inner_constraints = self
-                .coordinator_chain
-                .enter_direct(constraints, density.density());
             SubcomposeChainPlan::Direct {
+                density: density.density(),
                 offset: inputs.offset,
-                inner_constraints,
             }
         } else {
             SubcomposeChainPlan::General {

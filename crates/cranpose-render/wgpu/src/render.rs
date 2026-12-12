@@ -1167,7 +1167,7 @@ impl GpuRenderer {
         if self.effect_renderer.take_skipped_draw() {
             self.pipelines.note_skipped_composite(&self.frame_stats);
         }
-        submit.scratch.pass.pass.glyph_instances.end_frame();
+        submit.scratch.end_frame();
         let result =
             self.finish_render_outcome(outcome, plan, scope, stand_ins_at_start, submit, returns);
         submit.executor.reset_upload_allocators();

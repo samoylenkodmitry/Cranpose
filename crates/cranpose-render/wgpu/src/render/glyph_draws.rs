@@ -316,7 +316,7 @@ pub(crate) struct GlyphInstances {
 // what is held.
 #[derive(Default)]
 struct HeldGlyphs {
-    cmds: Vec<GlyphDrawCmd>,
+    cmds: FrameScratch<GlyphDrawCmd>,
     quads: FrameScratch<GlyphInstance>,
 }
 
@@ -347,6 +347,8 @@ impl HeldGlyphs {
     ) -> std::ops::Range<usize> {
         let first = cmds.len();
         let at = plain.len();
+        self.quads.note_len(self.quads.len());
+        self.cmds.note_len(self.cmds.len());
         plain.extend(self.quads.drain(..));
         for mut cmd in self.cmds.drain(..) {
             cmd.move_quads(0, at);
@@ -383,9 +385,9 @@ impl GlyphInstances {
     pub(crate) fn end_frame(&mut self) {
         self.plain.end_frame();
         self.turned.end_frame();
-        self.behind.cmds.clear();
+        self.behind.cmds.end_frame();
         self.behind.quads.end_frame();
-        self.parked.cmds.clear();
+        self.parked.cmds.end_frame();
         self.parked.quads.end_frame();
     }
 

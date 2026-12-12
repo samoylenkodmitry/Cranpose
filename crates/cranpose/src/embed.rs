@@ -167,13 +167,13 @@ impl HeadlessGpu {
             ..wgpu::RequestAdapterOptions::default()
         }))
         .map_err(EmbedError::NoAdapter)?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("Embed Device"),
-            required_features: cranpose_render_wgpu::optional_device_features(&adapter),
-            required_limits: crate::gpu_limits::mobile_device_limits(adapter.limits()),
-            ..Default::default()
-        }))
-        .map_err(EmbedError::DeviceCreate)?;
+        let desc = crate::gpu_limits::device_descriptor(
+            "Embed Device",
+            cranpose_render_wgpu::optional_device_features(&adapter),
+            crate::gpu_limits::mobile_device_limits(adapter.limits()),
+        );
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&desc)).map_err(EmbedError::DeviceCreate)?;
         log::info!("embed: drawing on {:?}", adapter.get_info());
         Ok(Self {
             device: Arc::new(device),

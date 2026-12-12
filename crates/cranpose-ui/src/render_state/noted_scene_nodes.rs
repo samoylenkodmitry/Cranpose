@@ -40,6 +40,9 @@ impl<T> NotedSceneNodes<T> {
             self.take = next_moved_scene_node_take();
         }
         output.clear();
+        if output.capacity() > 4096 && self.nodes.len().saturating_mul(8) < output.capacity() {
+            output.shrink_to(self.nodes.len().max(64));
+        }
         std::mem::swap(&mut self.nodes, output);
     }
 }

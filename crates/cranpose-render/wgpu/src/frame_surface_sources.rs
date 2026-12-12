@@ -117,7 +117,7 @@ pub(crate) struct ForegroundBatchScratch {
     pub(super) fg_member_composites: Vec<ResolvedComposite>,
     pub(super) fg_effect_work: Vec<EffectWork>,
     pub(super) flat_ops: Vec<OpsSpan>,
-    pub(super) flat_segments: PassSegmentScratch,
+    pub(crate) flat_segments: PassSegmentScratch,
 }
 
 impl BlurBatchScratch {

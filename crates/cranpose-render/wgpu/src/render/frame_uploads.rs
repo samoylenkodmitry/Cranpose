@@ -576,6 +576,7 @@ impl GpuRenderer {
         self.pipelines.end_frame(scene_motion);
         self.viewport_uniforms.uploads.finish_frame();
         self.run_store.finish_frame();
+        self.stage_side_scratch.foreground.flat_segments.end_frame();
         Ok(())
     }
 

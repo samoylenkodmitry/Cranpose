@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{
     effect_renderer::{PreparedCompositeDraw, PreparedProjectiveComposite, PreparedShaderDraw},
+    idle_pool::FrameScratch,
     instant_triangles::InstantDraw,
     render::{PassDepth, RunStage, StoreRunBatch, TargetRect},
     retained_pass::RetainedChunkKey,
@@ -258,20 +259,25 @@ pub(super) fn side_by_side_groups(
 }
 
 #[inline]
-pub(super) fn reserve_single_batch(batches: &mut Vec<Batch>, segment: &PassSegment<'_>) {
+pub(super) fn reserve_single_batch(batches: &mut FrameScratch<Batch>, segment: &PassSegment<'_>) {
     let planned = 1 + segment.composites.len();
+    batches.note_len(planned);
     if planned > batches.capacity() {
         batches.reserve(planned);
     }
 }
 
 #[inline]
-pub(super) fn reserve_planned_batches(batches: &mut Vec<Batch>, segments: PassSegments<'_>) {
+pub(super) fn reserve_planned_batches(
+    batches: &mut FrameScratch<Batch>,
+    segments: PassSegments<'_>,
+) {
     let planned = segments.len()
         + segments
             .iter()
             .map(|segment| segment.composites.len())
             .sum::<usize>();
+    batches.note_len(planned);
     if planned > batches.capacity() {
         batches.reserve(planned);
     }

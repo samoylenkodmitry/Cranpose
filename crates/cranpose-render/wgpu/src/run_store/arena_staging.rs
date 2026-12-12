@@ -9,12 +9,28 @@ use super::{
     occlusion_cut::{OcclusionCut, joined_vertices},
     painted_stops,
 };
-use crate::{run_geometry::ShapeFill, scene::Placement};
+use crate::{
+    idle_pool::{RecentPeak, shrink_vec_to_peak},
+    run_geometry::ShapeFill,
+    scene::Placement,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FillTracking {
     Off,
     On,
+}
+
+#[derive(Default)]
+struct StagingPeaks {
+    bodies: RecentPeak,
+    curves: RecentPeak,
+    brushes: RecentPeak,
+    stops: RecentPeak,
+    placements: RecentPeak,
+    brush_map: RecentPeak,
+    painted: RecentPeak,
+    draws: RecentPeak,
 }
 
 /// The CPU side of one arena chunk while a pass fills it.
@@ -32,10 +48,23 @@ pub(crate) struct ArenaStaging {
     pub(crate) fill: ShapeFill,
     pub(super) arcs: bool,
     cut: OcclusionCut,
+    peaks: StagingPeaks,
 }
 
 impl ArenaStaging {
+    pub(super) fn note_lens(&mut self) {
+        self.peaks.bodies.reach(self.bodies.len() as u64);
+        self.peaks.curves.reach(self.curves.len() as u64);
+        self.peaks.brushes.reach(self.brushes.len() as u64);
+        self.peaks.stops.reach(self.stops.len() as u64);
+        self.peaks.placements.reach(self.placements.len() as u64);
+        self.peaks.brush_map.reach(self.brush_map.len() as u64);
+        self.peaks.painted.reach(self.painted.len() as u64);
+        self.peaks.draws.reach(self.draws.len() as u64);
+    }
+
     pub(super) fn clear(&mut self) {
+        self.note_lens();
         self.arcs = false;
         self.bodies.clear();
         self.curves.clear();
@@ -48,6 +77,26 @@ impl ArenaStaging {
         self.cut.open();
     }
 
+    pub(super) fn end_frame(&mut self) {
+        self.note_lens();
+        self.bodies.clear();
+        self.curves.clear();
+        self.brushes.clear();
+        self.stops.clear();
+        self.placements.clear();
+        self.brush_map.clear();
+        self.painted.clear();
+        self.draws.clear();
+        shrink_vec_to_peak(&mut self.bodies, &mut self.peaks.bodies);
+        shrink_vec_to_peak(&mut self.curves, &mut self.peaks.curves);
+        shrink_vec_to_peak(&mut self.brushes, &mut self.peaks.brushes);
+        shrink_vec_to_peak(&mut self.stops, &mut self.peaks.stops);
+        shrink_vec_to_peak(&mut self.placements, &mut self.peaks.placements);
+        shrink_vec_to_peak(&mut self.brush_map, &mut self.peaks.brush_map);
+        shrink_vec_to_peak(&mut self.painted, &mut self.peaks.painted);
+        shrink_vec_to_peak(&mut self.draws, &mut self.peaks.draws);
+    }
+
     pub(super) fn reserve_additional_placements(&mut self, mode: RunBufferMode, additional: usize) {
         self.reserve_placements(mode, self.placements.len().saturating_add(additional));
     }
@@ -58,6 +107,7 @@ impl ArenaStaging {
         } else {
             runs.min(PLACEMENT_CHUNK)
         };
+        self.peaks.placements.reach(needed as u64);
         if needed > self.placements.capacity() {
             self.placements.reserve(needed - self.placements.len());
         }
@@ -216,6 +266,7 @@ impl ArenaStaging {
     // Moves the chunk's draws since its last cut to `out`: the draws after
     // them hide nothing of theirs.
     pub(super) fn take_draws(&mut self, out: &mut Vec<RunDrawCall>) {
+        self.peaks.draws.reach(self.draws.len() as u64);
         out.append(&mut self.draws);
         self.cut.clear();
     }

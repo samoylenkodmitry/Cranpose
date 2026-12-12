@@ -59,11 +59,11 @@ impl LayoutChildMeasurable {
         let parts = &self.parts;
         let record = parts.record();
         if record.measures() {
-            record.read_intrinsics.set(true);
+            record.set_read_intrinsics(true);
         }
         let cache = parts.cache();
         cache.activate(record.cache_epoch.get().get());
-        if !record.force_remeasure.get()
+        if !record.force_remeasure()
             && let Some(value) = cache.get_intrinsic(&kind)
         {
             return value;
@@ -87,9 +87,11 @@ impl LayoutChildMeasurable {
 
 impl Measurable for LayoutChildMeasurable {
     fn measured_hold(&self) -> Option<(Size, cranpose_ui_layout::ConstraintsHold)> {
-        let measured = self.parts.record().measured.get()?;
+        if !self.parts.record().measured_this_pass() {
+            return None;
+        }
         let (held, hold) = self.parts.cache().held_with_hold()?;
-        (held == measured).then(|| (measured.size_for_parent(), hold))
+        Some((held.size_for_parent(), hold))
     }
 
     fn measure(&self, constraints: Constraints) -> Placeable {
@@ -117,7 +119,7 @@ impl Measurable for LayoutChildMeasurable {
             .map_or_else(AlignmentLines::default, |node| {
                 node.alignment_lines_for_parent()
             });
-        parts.record().measured.set(measured);
+        parts.record().set_measured_this_pass(measured.is_some());
 
         Placeable::value(size_for_parent.width, size_for_parent.height, child_id)
             .with_alignment_lines(alignment_lines)

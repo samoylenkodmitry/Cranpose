@@ -12,6 +12,7 @@ use crate::{
         SegmentTransform, axis_aligned_quad_rect, canonicalized_scaled_quad, scaled_quad,
         snap_delta_for_anchor, translate_quad,
     },
+    idle_pool::FrameScratch,
     instant_triangles::{InstantBlend, InstantTexels},
     rect_to_quad,
     scene::ImageDraw,
@@ -182,13 +183,26 @@ pub(super) fn create_image_pipeline(
 // their rounded clips and their commands.
 #[derive(Default)]
 pub(crate) struct ImageBatch {
-    pub(crate) vertices: Vec<Vertex>,
-    pub(crate) indices: Vec<u32>,
-    pub(crate) clips: Vec<DeviceRoundedClip>,
-    pub(crate) cmds: Vec<ImageDrawCmd>,
+    pub(crate) vertices: FrameScratch<Vertex>,
+    pub(crate) indices: FrameScratch<u32>,
+    pub(crate) clips: FrameScratch<DeviceRoundedClip>,
+    pub(crate) cmds: FrameScratch<ImageDrawCmd>,
 }
 
 impl ImageBatch {
+    pub(crate) fn clear(&mut self) {
+        self.vertices.clear();
+        self.indices.clear();
+        self.clips.clear();
+        self.cmds.clear();
+    }
+
+    pub(crate) fn end_frame(&mut self) {
+        self.vertices.end_frame();
+        self.indices.end_frame();
+        self.clips.end_frame();
+        self.cmds.end_frame();
+    }
     pub(crate) fn push_image_draw(
         &mut self,
         image_draw: &ImageDraw,

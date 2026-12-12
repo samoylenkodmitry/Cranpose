@@ -3,7 +3,7 @@ use std::ops::Range;
 use cranpose_ui_graphics::Rect;
 
 use super::{PassSegment, PassTarget, op_draw_bounds, segment_viewport_rect};
-use crate::{scene::DrawOp, scissor::intersect_scissors};
+use crate::{idle_pool::FrameScratch, scene::DrawOp, scissor::intersect_scissors};
 
 #[cfg(not(target_arch = "wasm32"))]
 const CHUNK_OPS: usize = 32;
@@ -39,14 +39,14 @@ fn boxes_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
 // skips untouched spans. The lists live across frames.
 #[derive(Default)]
 pub(crate) struct WindowCut {
-    ops: Vec<DrawOp>,
+    ops: FrameScratch<DrawOp>,
     #[cfg(not(target_arch = "wasm32"))]
-    bounds: Vec<[f32; 4]>,
+    bounds: FrameScratch<[f32; 4]>,
     #[cfg(not(target_arch = "wasm32"))]
-    chunks: Vec<[f32; 4]>,
+    chunks: FrameScratch<[f32; 4]>,
     #[cfg(target_arch = "wasm32")]
-    bounds: Vec<Option<Rect>>,
-    cuts: Vec<Cut>,
+    bounds: FrameScratch<Option<Rect>>,
+    cuts: FrameScratch<Cut>,
 }
 
 // A segment cut to one part: the segment it came from, the scissor of the
@@ -60,6 +60,14 @@ struct Cut {
 }
 
 impl WindowCut {
+    pub(crate) fn end_frame(&mut self) {
+        self.ops.end_frame();
+        self.bounds.end_frame();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.chunks.end_frame();
+        self.cuts.end_frame();
+    }
+
     #[cfg_attr(target_arch = "wasm32", inline(always))]
     fn fill_segment_bounds(&mut self, segment: &PassSegment<'_>) {
         self.bounds.clear();
@@ -122,7 +130,7 @@ impl WindowCut {
             let meets = |bounds: &Option<Rect>| {
                 bounds.is_some_and(|bounds| bounds.intersect(rect).is_some())
             };
-            for (op, bounds) in segment.ops.iter().zip(&self.bounds) {
+            for (op, bounds) in segment.ops.iter().zip(self.bounds.iter()) {
                 if meets(bounds) {
                     self.ops.push(*op);
                 }
@@ -177,7 +185,7 @@ impl WindowCut {
         }
         let this: &'a Self = self;
         let sources = segments.len();
-        for cut in &this.cuts {
+        for cut in this.cuts.iter() {
             let segment = segments[cut.source].clone();
             segments.push(PassSegment {
                 ops: &this.ops[cut.ops.clone()],

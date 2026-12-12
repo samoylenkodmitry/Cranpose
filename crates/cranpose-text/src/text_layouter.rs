@@ -162,7 +162,7 @@ impl TextLayouter {
         layout: &mut LayoutBody,
     ) -> f32 {
         let options = input.options.normalized();
-        layout.shaped = self.glyphs.len();
+        layout.shaped = u32::try_from(self.glyphs.len()).unwrap_or(u32::MAX);
         layout.glyphs = shaped
             .and_then(|shaped| shaped.body().shaped_glyphs())
             .cloned()
@@ -562,7 +562,7 @@ impl TextLayouter {
                 let start = glyphs.len();
                 match &mut taken {
                     Some((body, from)) => {
-                        *from = body.glyphs.take(*from..body.shaped, &item.range, glyphs);
+                        *from = body.take_shaped_glyphs(*from, &item.range, glyphs);
                         shaper.note_ink_reach(body.ink_reach);
                         shaper.note_synthesis(&item, &input.spans[item.span]);
                     }

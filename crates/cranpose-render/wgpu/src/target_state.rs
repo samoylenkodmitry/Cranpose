@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 mod pixel_box;
+mod shown;
 
 use cranpose_core::{RecordId, RecordRef, collections::growth_slack::GrowthSlack};
 use cranpose_render_common::{
@@ -15,11 +16,12 @@ use cranpose_render_common::{
     },
     space::scene_of,
 };
-use cranpose_ui_graphics::{Point, Rect};
-use pixel_box::{PixelBox, PixelGrid, PixelRegion};
+use cranpose_ui_graphics::Rect;
+use pixel_box::{MARK_STAMP_MASK, PixelGrid, PixelRegion, pack_mark, unpack_mark};
+use shown::{Area, Shown, area_at, record_shown};
 
 use crate::{
-    collect::{ShownArea, ShownRecord},
+    collect::ShownRecord,
     frame::{
         Capture, Damage, DamageRects, DamageRectsPool, DamageRun, DeviceRect, OwnSake, OwnedRects,
         SharedRects, collect_captures, widen,
@@ -27,120 +29,6 @@ use crate::{
     retained_pass::{RetainedChunkKey, ShownChunks, ShownRecorded, ShownReset},
     scenes::SceneView,
 };
-
-// The area `rect` takes in the pixels of `grid`, placed at `origin`.
-fn area_at(rect: Rect, origin: Point, grid: PixelGrid) -> Area {
-    PixelBox::of(rect.translate(origin.x, origin.y), grid).map_or(Area::Hidden, Area::Drawn)
-}
-
-// How the target drew a record's subtree.
-#[derive(Clone, Copy, Debug, Default)]
-enum Area {
-    // In place, within bounds the walk did not know.
-    #[default]
-    Unknown,
-    Hidden,
-    Drawn(PixelBox),
-    // Through the record's own surface, with no areas of what lies beneath
-    // it: a change there changes all of it.
-    Composite(PixelBox),
-}
-
-impl Area {
-    fn of(shown: ShownArea, grid: PixelGrid) -> Self {
-        let pixels = |rect| PixelBox::of(rect, grid);
-        match shown {
-            ShownArea::Drawn(rect) => pixels(rect).map_or(Self::Hidden, Self::Drawn),
-            ShownArea::Composite(rect) => pixels(rect).map_or(Self::Hidden, Self::Composite),
-            ShownArea::Hidden => Self::Hidden,
-            ShownArea::Unknown => Self::Unknown,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct Shown {
-    generation: u32,
-    area: Area,
-    // Where the record drew its own draws, beside its children.
-    own: Area,
-    // Where the origin of the record's space lay, when the target drew the
-    // record in place and only moved its space there.
-    origin: Option<Point>,
-}
-
-// Writes into `rows`, at each record's row, the areas that `shown` took on
-// `grid`; the rows grow to take a record. The loop is a function of its own
-// so that its registers do not depend on its caller's.
-#[inline(never)]
-fn record_shown(rows: &mut Vec<Shown>, shown: &[ShownRecord], grid: PixelGrid) {
-    for shown in shown {
-        let row = shown.record.id.index();
-        if row >= rows.len() {
-            rows.resize(row + 1, Shown::default());
-        }
-        let area = Area::of(shown.area, grid);
-        // Most records draw all they draw themselves: a leaf, and a
-        // record drawn through its own surface.
-        let own = if shown.own == shown.area {
-            area
-        } else {
-            Area::of(shown.own, grid)
-        };
-        rows[row] = Shown {
-            generation: shown.record.generation,
-            area,
-            own,
-            origin: shown.origin,
-        };
-    }
-}
-
-impl Shown {
-    // Where `within`, in the record's space, lies in the target at the
-    // record's origin: drawn or hidden; `None` when the reach is not known
-    // or the target did not draw the record in place.
-    fn landing(self, within: Reach, grid: PixelGrid) -> Option<Area> {
-        match (within, self.origin) {
-            (Reach::Empty, _) => Some(Area::Hidden),
-            (Reach::Finite(rect), Some(origin)) => Some(area_at(rect, origin, grid)),
-            _ => None,
-        }
-    }
-
-    // The part of the record's own area that `within`, in the record's
-    // space, covers, and where `within` lands when it reaches past the own
-    // area, as a record whose own draws grow does.
-    fn own_part(self, within: Reach, grid: PixelGrid) -> OwnPart {
-        let held = |area| OwnPart { area, past: None };
-        match (self.landing(within, grid), self.own) {
-            (None, own) => held(own),
-            (Some(Area::Drawn(part)), Area::Hidden) => OwnPart {
-                area: Area::Hidden,
-                past: Some(part),
-            },
-            (Some(Area::Drawn(part)), Area::Drawn(own)) => {
-                let kept = part.intersect(own);
-                OwnPart {
-                    area: kept.map_or(Area::Hidden, Area::Drawn),
-                    past: (kept != Some(part)).then_some(part),
-                }
-            }
-            (Some(Area::Drawn(part)), Area::Unknown) => held(Area::Drawn(part)),
-            (Some(Area::Drawn(_)), own @ Area::Composite(_)) => held(own),
-            (Some(_), _) => held(Area::Hidden),
-        }
-    }
-}
-
-// What a record's own change takes of the target's areas: the part of the
-// record's own area it covers, and where it lands when it reaches past
-// that area, which the prediction of the frame's damage places anew.
-#[derive(Clone, Copy)]
-struct OwnPart {
-    area: Area,
-    past: Option<PixelBox>,
-}
 
 // Which areas `TargetState::own_area` reads for a changed record.
 #[derive(Clone, Copy)]
@@ -187,7 +75,7 @@ pub(crate) enum Visit {
 pub(crate) struct Cull<'a> {
     region: PixelRegion,
     shown: &'a [Shown],
-    marks: &'a [(u32, Visit)],
+    marks: &'a [u32],
     stamp: u32,
 }
 
@@ -195,10 +83,11 @@ impl Cull<'_> {
     // How the walk takes `record`.
     pub(crate) fn visit(&self, record: RecordRef) -> Visit {
         let row = record.id.index();
-        if let Some(&(stamp, visit)) = self.marks.get(row)
-            && stamp == self.stamp
-        {
-            return visit;
+        if let Some(&packed) = self.marks.get(row) {
+            let (stamp, visit) = unpack_mark(packed);
+            if stamp == self.stamp {
+                return visit;
+            }
         }
         let Some(shown) = self
             .shown
@@ -207,7 +96,7 @@ impl Cull<'_> {
         else {
             return Visit::Walk;
         };
-        match shown.area {
+        match shown.area() {
             Area::Drawn(pixels) | Area::Composite(pixels) if !self.region.meets(pixels) => {
                 Visit::Skip
             }
@@ -313,7 +202,7 @@ pub(crate) struct TargetState {
     last_took_area: bool,
     // By row, the frame that marked the record and how a culled walk of
     // that frame takes it.
-    marks: Vec<(u32, Visit)>,
+    marks: Vec<u32>,
     stamp: u32,
     path: Vec<RecordId>,
     captures: Vec<Capture>,
@@ -412,7 +301,7 @@ impl TargetState {
                 self.lost_root = Some(
                     self.last_root
                         .and_then(|root| self.shown(root))
-                        .map_or(Area::Hidden, |shown| shown.area),
+                        .map_or(Area::Hidden, Shown::area),
                 );
             }
             JournalRead::Changes(entries) => {
@@ -521,7 +410,11 @@ impl TargetState {
     // `store`: it walks every changed record and its ancestors, and all of
     // a moved or new record's subtree.
     pub(crate) fn cull<'a>(&'a mut self, store: &SceneStore, region: &'a DamageRects) -> Cull<'a> {
-        self.stamp = self.stamp.wrapping_add(1).max(1);
+        self.stamp = (self.stamp + 1) & MARK_STAMP_MASK;
+        if self.stamp == 0 {
+            self.marks.clear();
+            self.stamp = 1;
+        }
         for at in 0..self.changed.len() {
             let (record, scope) = self.changed[at];
             let Some(id) = store.resolve(record) else {
@@ -548,11 +441,14 @@ impl TargetState {
     // least; returns whether the frame marked it first now.
     fn mark(&mut self, row: usize, visit: Visit) -> bool {
         if row >= self.marks.len() {
-            self.marks.resize(row + 1, (0, Visit::Skip));
+            self.marks.resize(row + 1, 0);
         }
-        let mark = &mut self.marks[row];
-        let first = mark.0 != self.stamp;
-        *mark = (self.stamp, if first { visit } else { mark.1.max(visit) });
+        let (prev_stamp, prev_visit) = unpack_mark(self.marks[row]);
+        let first = prev_stamp != self.stamp;
+        self.marks[row] = pack_mark(
+            self.stamp,
+            if first { visit } else { prev_visit.max(visit) },
+        );
         first
     }
 
@@ -733,7 +629,7 @@ impl TargetState {
                 let now = store
                     .root()
                     .and_then(|root| self.shown(store.record_ref(root)))
-                    .map_or(Area::Hidden, |shown| shown.area);
+                    .map_or(Area::Hidden, Shown::area);
                 Self::add_area(&mut self.whole, &mut run, before);
                 Self::add_area(&mut self.whole, &mut run, now);
             }
@@ -898,7 +794,7 @@ impl TargetState {
                 }
             }),
             (Moment::Kept, Scope::Subtree | Scope::Placed) => {
-                kept.map_or(Area::Hidden, |shown| shown.area)
+                kept.map_or(Area::Hidden, Shown::area)
             }
             // A moved, new or changed record may land anywhere; one whose
             // reach is not known lies in the area of an ancestor that holds
@@ -942,9 +838,7 @@ impl TargetState {
             current = store.parent(id);
         }
         for &ancestor in self.path.iter().rev() {
-            let area = self
-                .shown(store.record_ref(ancestor))
-                .map(|shown| shown.area);
+            let area = self.shown(store.record_ref(ancestor)).map(Shown::area);
             if scene_of(store.layer(ancestor)).is_some() {
                 return Some(match area {
                     Some(Area::Drawn(pixels)) => Area::Composite(pixels),
@@ -979,7 +873,7 @@ impl TargetState {
         let origin = store
             .parent(id)
             .and_then(|parent| self.shown(store.record_ref(parent)))
-            .and_then(|shown| shown.origin)?;
+            .and_then(Shown::origin)?;
         Some(area_at(rect, origin, grid))
     }
 

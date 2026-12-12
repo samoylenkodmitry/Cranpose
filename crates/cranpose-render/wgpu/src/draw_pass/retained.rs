@@ -9,8 +9,8 @@ use cranpose_ui_graphics::{FRAGMENT_KIND_ARC, RecordLane, Rect};
 use smallvec::SmallVec;
 pub(super) use span_compiler::PendingRetained;
 use span_compiler::{
-    SpanCompiler, SpanGlyphs, SpanMark, StagedSubchunk, collect_span_glyphs, demote_span_batches,
-    first_op_ready, locate_span_in_segment,
+    FirstOpReadiness, SpanCompiler, SpanGlyphs, SpanMark, StagedSubchunk, collect_span_glyphs,
+    demote_span_batches, first_op_ready, locate_span_in_segment,
 };
 
 use super::{
@@ -304,6 +304,29 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         }
     }
 
+    fn prepare_unready_span(
+        &mut self,
+        renderer: &mut GpuRenderer,
+        readiness: FirstOpReadiness,
+        op_range: Range<usize>,
+        run: &SegmentRun<'s, '_>,
+        viewport_rect: Rect,
+        scratch: &mut PassScratch,
+    ) -> Result<(), String> {
+        let prev = renderer.text.in_retained_span;
+        renderer.text.in_retained_span = prev || readiness == FirstOpReadiness::WaitingPipelines;
+        let result = self.prepare_plain_slice(
+            renderer,
+            run.segment,
+            (op_range, 0..0),
+            run,
+            viewport_rect,
+            scratch,
+        );
+        renderer.text.in_retained_span = prev;
+        result
+    }
+
     #[inline(never)]
     fn compile_retained_span(
         &mut self,
@@ -318,13 +341,16 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let Some(first) = span_ops.first() else {
             return Ok(());
         };
-        if renderer.depth_gate.stayed_closed()
-            || !first_op_ready(renderer, first, run, self.depth, &mut self.clip_scissor)
-        {
-            return self.prepare_plain_slice(
+        let readiness = if renderer.depth_gate.stayed_closed() {
+            FirstOpReadiness::WaitingPipelines
+        } else {
+            first_op_ready(renderer, first, run, self.depth, &mut self.clip_scissor)
+        };
+        if readiness != FirstOpReadiness::Ready {
+            return self.prepare_unready_span(
                 renderer,
-                run.segment,
-                (op_range, 0..0),
+                readiness,
+                op_range,
                 run,
                 viewport_rect,
                 scratch,
@@ -591,7 +617,10 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             }
             let open = match self.chunk {
                 Some(open) => open,
-                None => self.open_chunk(renderer, run.segment.scene.runs().len()),
+                // Plain tile fills fold into one placement during span
+                // compilation; avoid pre-reserving `runs.len()` placements
+                // up front.
+                None => self.open_chunk(renderer, 0),
             };
             let depth_skip = self.depth_seq - self.chunk_base;
             let taken = crate::run_store::retained::append_retained_arena(
