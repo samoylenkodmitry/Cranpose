@@ -5,14 +5,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cranpose_app_shell::AppShell;
-use cranpose_render_wgpu::WgpuRenderer;
+use cranpose_app_shell::{AppShell, FramePacingMode};
+use cranpose_render_wgpu::{PublishOutcome, WgpuRenderer};
 use winit::{event_loop::ActiveEventLoop, window::Window};
 
 use super::{
-    App, PrimarySurface, SurfaceFrame, current_surface_texture, headless_requested_viewport,
-    log_desktop_frame_telemetry, native_window_trace_enabled, next_frame_anchor,
-    pace_after_empty_redraw, presented_frame_anchor, primary_declaration_host_needs_direct_update,
+    App, PrimarySurface, SurfaceFrame,
+    frame_pacing::pace_surface_config,
+    headless_requested_viewport, log_desktop_frame_telemetry, native_window_trace_enabled,
+    next_frame_anchor, pace_after_empty_redraw,
+    present_choice::{FrameDriver, PresentChoice},
+    presented_frame_anchor, primary_declaration_host_needs_direct_update,
+    primary_present::{PresentHost, PrimaryPresent},
     print_native_window_trace, record_pacing_event, request_redraw_once,
     should_chain_no_vsync_redraw, surface_reconfigure_requires_redraw,
     update_declaration_host_frame, window_frame_waker,
@@ -101,6 +105,80 @@ impl App {
         ));
     }
 
+    // Who presents the primary window's frames, given its renderer, its GPU
+    // and its surface configured as `config`.
+    pub(super) fn primary_present(
+        &self,
+        renderer: &mut WgpuRenderer,
+        gpu: &crate::GpuContext,
+        surface: wgpu::Surface<'static>,
+        config: &wgpu::SurfaceConfiguration,
+    ) -> PrimaryPresent {
+        let choice = PresentChoice::new(match (self.settings.headless, self.robot.drives()) {
+            (true, _) => FrameDriver::Headless,
+            (false, true) => FrameDriver::Robot,
+            (false, false) => FrameDriver::User,
+        });
+        let host = PresentHost {
+            gpu,
+            config,
+            proxy: &self.event_proxy,
+        };
+        PrimaryPresent::new(renderer, surface, (choice, self.vsync_interval), &host)
+    }
+
+    // What holds a redraw of the primary window back: `None` while its
+    // frames are off, else the frame cap's deadline, if any.
+    pub(super) fn primary_redraw_gate(&self) -> Option<Option<Instant>> {
+        let interval = self.frame_interval();
+        self.primary_frames_enabled().then(|| {
+            self.last_frame_start_time
+                .and_then(|started_at| interval.map(|interval| started_at + interval))
+        })
+    }
+
+    // Gives the primary window's surface the present mode and frame latency
+    // of `mode`.
+    pub(super) fn pace_primary_surface(&mut self, mode: FramePacingMode) {
+        if let (Some(app), Some(present), Some(config)) =
+            (&mut self.app, &mut self.surface, &mut self.surface_config)
+            && pace_surface_config(
+                config,
+                self.surface_caps.as_ref(),
+                mode,
+                self.vsync_interval,
+            )
+        {
+            present.configure(app.renderer(), config);
+        }
+    }
+
+    // Takes the next step of a move of the primary window's frames, and asks
+    // for a frame once they moved.
+    fn step_primary_present(&mut self) {
+        let (Some(app), Some(window), Some(config), Some(context)) = (
+            self.app.as_mut(),
+            self.window.as_ref(),
+            self.surface_config.as_ref(),
+            self.gpu_context.as_ref(),
+        ) else {
+            return;
+        };
+        let host = PresentHost {
+            gpu: &context.gpu,
+            config,
+            proxy: &self.event_proxy,
+        };
+        if self
+            .surface
+            .as_mut()
+            .is_some_and(|present| present.step(app.renderer(), &host))
+        {
+            self.primary_surface_dirty = true;
+            request_redraw_once(window, &mut self.primary_redraw_pending);
+        }
+    }
+
     // Takes the primary window's next image, draws the frame into it and
     // presents it. The frame started at `frame_started_at` and its update
     // ended at `after_update`. `Break` when the redraw ends without the
@@ -125,11 +203,23 @@ impl App {
         let (Some(app), Some(window), Some(surface), Some(config)) = (
             self.app.as_mut(),
             self.window.as_ref(),
-            self.surface.as_ref(),
+            self.surface.as_mut(),
             self.surface_config.as_mut(),
         ) else {
             return ControlFlow::Break(());
         };
+        if let Some(frames) = surface.frames() {
+            let size = (config.width, config.height);
+            window.pre_present_notify();
+            let times = (frame_started_at, after_update, self.frame_inputs.take());
+            return match frames.publish(app.renderer(), times, size) {
+                PublishOutcome::Published => {
+                    self.finish_primary_publish(frame_started_at, frame_interval);
+                    ControlFlow::Continue(())
+                }
+                PublishOutcome::NoGraph | PublishOutcome::NoCredit => ControlFlow::Break(()),
+            };
+        }
         let mut primary = PrimarySurface {
             window,
             surface,
@@ -139,7 +229,7 @@ impl App {
         self.primary_surface_dirty = true;
         let device = self.gpu_context.as_ref().map(|c| c.gpu.device.as_ref());
         let acquire_started_at = Instant::now();
-        let output = match current_surface_texture(primary.surface, "primary window") {
+        let output = match primary.surface.current_texture() {
             SurfaceFrame::Ready(output) => output,
             SurfaceFrame::Reconfigure => {
                 if self.device_loss.note_if_device_invalid(device) {
@@ -216,7 +306,7 @@ impl App {
         self.primary_initial_present_pending = false;
         app.record_presented_frame(frame_started_at, after_render);
         log_desktop_frame_telemetry(
-            frame_started_at,
+            (frame_started_at, self.frame_inputs.take()),
             after_update,
             after_acquire,
             after_render,
@@ -239,14 +329,51 @@ impl App {
         );
         self.device_loss.presented();
         self.robot.note_presented();
+        if let Some(present) = self.surface.as_mut() {
+            present.note_inline_frame(
+                after_update.duration_since(frame_started_at)
+                    + after_render.duration_since(after_acquire),
+            );
+        }
         if !self.robot.drives()
             && should_chain_no_vsync_redraw(frame_interval, app.frame_schedule().needs_frame)
         {
             request_redraw_once(window, &mut self.primary_redraw_pending);
         }
+        self.step_primary_present();
+    }
+
+    // What follows a frame the present thread took: the frame's start
+    // anchors the next one, as a presented frame's does.
+    fn finish_primary_publish(
+        &mut self,
+        frame_started_at: Instant,
+        frame_interval: Option<Duration>,
+    ) {
+        let Some(app) = self.app.as_mut() else {
+            return;
+        };
+        record_pacing_event(|diag| &mut diag.presents);
+        self.primary_surface_dirty = false;
+        self.primary_initial_present_pending = false;
+        app.record_presented_frame(frame_started_at, Instant::now());
+        self.last_frame_start_time = Some(next_frame_anchor(
+            self.last_frame_start_time,
+            frame_started_at,
+            frame_interval,
+        ));
+        #[cfg(target_os = "macos")]
+        self.application_menu.frame_presented();
+        self.device_loss.presented();
+        self.robot.note_presented();
+        self.step_primary_present();
     }
 
     pub(super) fn handle_primary_frame_requested(&mut self, event_loop: &dyn ActiveEventLoop) {
+        if let (Some(app), Some(present)) = (&mut self.app, &mut self.surface) {
+            present.drain(app.renderer());
+        }
+        self.step_primary_present();
         if !self.primary_frames_enabled() {
             return;
         }

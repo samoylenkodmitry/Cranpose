@@ -10,7 +10,7 @@ use std::sync::Arc;
 use cranpose_render_wgpu::DeviceLostHandler;
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 
-use super::{App, request_primary_device};
+use super::{App, primary_present::PrimaryPresent, request_primary_device};
 use crate::{
     app_launcher::LaunchError,
     gpu_loss::{DrainedPresent, LossSignal, RecoveryStep},
@@ -153,6 +153,9 @@ impl App {
         let (Some(context), Some(app)) = (self.gpu_context.as_mut(), self.app.as_mut()) else {
             return Ok(());
         };
+        if let (Some(present), Some(window)) = (self.surface.as_mut(), self.window.as_ref()) {
+            present.recall_surface(app.renderer(), &context.gpu.instance, window);
+        }
         let requirements = self.settings.gpu_requirements;
         let (adapter, (device, queue)) =
             match request_primary_device(&context.gpu.adapter, requirements) {
@@ -160,7 +163,7 @@ impl App {
                 Err(_) => {
                     let adapter = crate::wgpu_surface::request_adapter(
                         &context.gpu.instance,
-                        self.surface.as_ref(),
+                        self.surface.as_ref().and_then(PrimaryPresent::inline),
                     )
                     .map_err(LaunchError::NoAdapter)?;
                     let opened = request_primary_device(&adapter, requirements)
@@ -187,7 +190,8 @@ impl App {
                 adapter_downlevel: downlevel,
             });
         };
-        if let (Some(surface), Some(config)) = (&self.surface, &self.surface_config) {
+        let surface = self.surface.as_ref().and_then(PrimaryPresent::inline);
+        if let (Some(surface), Some(config)) = (surface, &self.surface_config) {
             surface.configure(&gpu.device, config);
             hand_over(app.renderer(), config.format);
         }

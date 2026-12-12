@@ -11,7 +11,7 @@ use crate::{
     frame_packet::{FramePacket, MAX_FRAMES_IN_FLIGHT, RenderReturns},
     present_runtime::{
         CONTROL_ACK_TIMEOUT, PresentControl, PresentMsg, PresentRuntimeInit, PresentState,
-        PresentStatus, PresentWaker,
+        PresentStatus, PresentWaker, WarmFrame,
     },
 };
 
@@ -112,6 +112,28 @@ impl PresentHandle {
         }
     }
 
+    // Whether every frame sent to the thread came back.
+    pub(crate) fn is_idle(&self) -> bool {
+        self.outstanding == 0
+    }
+
+    // Sends a warm frame, which takes a credit as a published one does.
+    pub(crate) fn warm(&mut self, frame: WarmFrame) -> Result<(), Box<WarmFrame>> {
+        debug_assert!(self.has_credit(), "warm frame without credit");
+        match self.msg_tx.send(PresentMsg::Warm(frame)) {
+            Ok(()) => {
+                self.outstanding += 1;
+                Ok(())
+            }
+            Err(error) => {
+                let PresentMsg::Warm(frame) = error.0 else {
+                    unreachable!("warm only sends warm frames");
+                };
+                Err(Box::new(frame))
+            }
+        }
+    }
+
     pub(crate) fn try_drain(&mut self) -> Option<RenderReturns> {
         match self.returns_rx.try_recv() {
             Ok(returns) => {
@@ -165,6 +187,19 @@ impl PresentHandle {
             .send(PresentMsg::Control(build(ack_tx)))
             .ok()
             .map(|()| ack_rx)
+    }
+
+    // Asks the thread to stop and hands back its handle without waiting
+    // for it: the thread drops its renderer on its own time.
+    pub(crate) fn retire(mut self) -> Option<std::thread::JoinHandle<()>> {
+        if self
+            .msg_tx
+            .send(PresentMsg::Control(PresentControl::Shutdown))
+            .is_err()
+        {
+            log::debug!("[present-runtime] retire: the thread is gone");
+        }
+        self.thread.take()
     }
 
     pub(crate) fn shutdown(&mut self) {

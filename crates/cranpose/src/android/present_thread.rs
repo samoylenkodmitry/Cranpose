@@ -1,12 +1,17 @@
 // Whether a device's frames present on a thread of their own: four cores or
 // more leave a core for the present thread while the UI prepares the next
-// frame. The CRANPOSE_PRESENT_THREAD diagnostic decides when set.
+// frame. The CRANPOSE_PRESENT_THREAD diagnostic decides when it pins a mode.
 
-pub(crate) fn uses_present_thread(requested: Option<&str>, available_cores: usize) -> bool {
-    match requested.map(str::trim) {
-        Some("1" | "true" | "on") => true,
-        Some("0" | "false" | "off") => false,
-        _ => available_cores >= 4,
+use crate::present_thread_setting::PresentThreadSetting;
+
+pub(crate) fn uses_present_thread(
+    setting: Option<PresentThreadSetting>,
+    available_cores: usize,
+) -> bool {
+    match setting {
+        Some(PresentThreadSetting::Thread) => true,
+        Some(PresentThreadSetting::Inline) => false,
+        Some(PresentThreadSetting::Auto) | None => available_cores >= 4,
     }
 }
 
@@ -14,9 +19,7 @@ pub(crate) fn uses_present_thread(requested: Option<&str>, available_cores: usiz
 #[cfg(target_os = "android")]
 pub(crate) fn presents_on_thread() -> bool {
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-    cranpose_core::DIAGNOSTICS
-        .present_thread
-        .with(|requested| uses_present_thread(requested, cores))
+    uses_present_thread(PresentThreadSetting::read(), cores)
 }
 
 #[cfg(test)]

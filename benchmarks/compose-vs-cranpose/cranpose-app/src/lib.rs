@@ -237,6 +237,7 @@ impl Launch {
             gauntlet: screens::gauntlet::GauntletLoad {
                 tier: count("tier", 5),
                 freeze: u32::try_from(count("freeze", 0)).unwrap_or(u32::MAX),
+                cycle: u32::try_from(count("cycle", 0)).unwrap_or(u32::MAX),
             },
             wall: screens::wall::WallLoad {
                 tier: count("tier", 5),
