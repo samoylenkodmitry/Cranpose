@@ -5,11 +5,12 @@ use std::{
 };
 
 use cranpose_app_shell::{AppShell, FrameUpdateResult, PointerSource};
+use cranpose_core::collections::map::HashMap;
 use cranpose_render_common::Renderer;
 use cranpose_render_wgpu::WgpuRenderer;
 use winit::{
     event_loop::{ActiveEventLoop, EventLoopProxy},
-    window::Window,
+    window::{Window, WindowId as WinitWindowId},
 };
 
 use super::{
@@ -23,7 +24,10 @@ use super::{
 };
 use crate::{
     app_launcher::LaunchError,
-    desktop::event_loop::{App, device_loss, request_redraw_once},
+    desktop::event_loop::{
+        App, NativeWindowSurface, device_loss, native_surface, native_surface_needs_frame,
+        request_redraw_once,
+    },
     native_window,
     robot::{
         RobotCommand, RobotIdlePending, RobotResponse, RobotScreenshot, RobotTimelineAction,
@@ -43,6 +47,7 @@ pub(in crate::desktop::event_loop) struct RobotTurn<'a> {
     app: &'a mut AppShell<WgpuRenderer>,
     window: &'a Arc<dyn Window>,
     registry: &'a Rc<native_window::NativeWindowRegistry>,
+    native_windows: &'a mut HashMap<WinitWindowId, NativeWindowSurface>,
     controller: &'a mut RobotController,
     recorder: &'a mut Option<crate::recorder::InputRecorder>,
     app_hook: &'a mut Option<Box<crate::RobotAppHook>>,
@@ -80,6 +85,7 @@ impl RobotTurn<'_> {
             app: shell,
             window: &window,
             registry: &registry,
+            native_windows: &mut app.native_windows,
             controller,
             recorder: &mut app.recorder,
             app_hook: &mut app.robot.app_hook,
@@ -797,11 +803,13 @@ impl RobotTurn<'_> {
             );
         }
         let present_still_required = visible_redraw_pending;
-        let waiting_for_present = present_still_required
-            && self
-                .controller
-                .waiting_for_present_generation
-                .is_some_and(|target| self.presented_frame_generation < target);
+        let native_present_pending = self.native_present_pending(has_active_animations);
+        let waiting_for_present = native_present_pending
+            || (present_still_required
+                && self
+                    .controller
+                    .waiting_for_present_generation
+                    .is_some_and(|target| self.presented_frame_generation < target));
         let pending = RobotIdlePending {
             needs_frame,
             needs_update,
@@ -817,13 +825,63 @@ impl RobotTurn<'_> {
             self.controller.idle_structure_clean_frames,
         );
         if pending.frame_only() || animation_loop_only {
-            self.controller.finish_idle_wait();
+            self.finish_idle_wait();
             *self.visible_surface_dirty = false;
             let _ = self.controller.tx.send(RobotResponse::Ok);
         } else if pending.quiet() {
             self.idle_wait_quiet(needs_update);
         } else {
             self.idle_wait_busy(pending, has_active_animations);
+        }
+    }
+
+    // Whether a shown native window owes a frame the idle wait waits for, or
+    // drew placeholders whose pipelines still compile. It waits for the
+    // window's next present, and again while the window owes one more; an
+    // animation loop gets one present, as the primary window does. Headless
+    // windows present nothing a robot waits for.
+    #[expect(
+        clippy::iter_over_hash_type,
+        reason = "each window arms its own wait, and any one pending holds the idle wait"
+    )]
+    fn native_present_pending(&mut self, has_active_animations: bool) -> bool {
+        let mut pending = false;
+        for native in self.native_windows.values_mut() {
+            let owes_frame = !self.headless
+                && native.presentable()
+                && self.registry.declares(native.key)
+                && native_surface(self.app, native).is_some_and(|mut surface| {
+                    native_surface_needs_frame(
+                        surface.frame_schedule().needs_frame,
+                        surface.frame_owed(),
+                        surface.needs_redraw(),
+                        native.surface_dirty,
+                    ) || surface.renderer().awaits_pipelines()
+                });
+            if !owes_frame {
+                continue;
+            }
+            let presents = &mut native.robot;
+            match presents.target {
+                Some(target) if presents.generation < target => pending = true,
+                Some(_) if has_active_animations => {}
+                _ => {
+                    presents.target = Some(presents.generation.saturating_add(1));
+                    pending = true;
+                }
+            }
+        }
+        pending
+    }
+
+    #[expect(
+        clippy::iter_over_hash_type,
+        reason = "each window drops its own wait, so the order of the windows does not matter"
+    )]
+    fn finish_idle_wait(&mut self) {
+        self.controller.finish_idle_wait();
+        for native in self.native_windows.values_mut() {
+            native.robot.target = None;
         }
     }
 
@@ -843,7 +901,7 @@ impl RobotTurn<'_> {
             }
         }
         if finish_idle {
-            self.controller.finish_idle_wait();
+            self.finish_idle_wait();
             *self.visible_surface_dirty = false;
             let _ = self.controller.tx.send(RobotResponse::Ok);
         }
@@ -886,7 +944,7 @@ impl RobotTurn<'_> {
         if let Some(timeout) = self.controller.idle_wait_timeout(timeout_check_at) {
             let iterations = self.controller.idle_iterations;
             let target_generation = self.controller.waiting_for_present_generation;
-            self.controller.finish_idle_wait();
+            self.finish_idle_wait();
             let message = self.idle_timeout_message(
                 timeout,
                 iterations,
