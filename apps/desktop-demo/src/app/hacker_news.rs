@@ -947,14 +947,16 @@ fn HackerNewsHeader<F1, F2, F3>(
         rounded_surface(Modifier::empty().fill_max_width(), palette.header, 16.0).padding(14.0),
         RowSpec::new()
             .vertical_alignment(VerticalAlignment::CenterVertically)
-            .horizontal_arrangement(LinearArrangement::SpaceBetween),
+            .horizontal_arrangement(LinearArrangement::SpacedBy(12.0)),
         move || {
             let on_back_handle = Rc::clone(&on_back);
             let on_refresh_handle = Rc::clone(&on_refresh);
             let on_toggle_theme_handle = Rc::clone(&on_toggle_theme);
 
+            // The buttons keep their width on a phone; the title wraps in
+            // what they leave.
             Column(
-                Modifier::empty(),
+                Modifier::empty().weight(1.0),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
                 move || {
                     Text(
