@@ -243,9 +243,7 @@ fn measure_through_general_chain(
         placement_indices,
     )
     .with_trace(trace);
-    let placeable = runtime_state
-        .coordinator_chain
-        .measure_from(0, &frame, constraints);
+    let placeable = runtime_state.coordinator_chain.measure(&frame, constraints);
     let (content_x, content_y) = placeable.content_offset();
     let invalidations = frame.take_invalidations();
 

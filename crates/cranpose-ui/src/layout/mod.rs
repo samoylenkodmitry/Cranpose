@@ -628,9 +628,10 @@ pub fn top_modal_from_applier(
     applier: &mut MemoryApplier,
     root: NodeId,
 ) -> Result<Option<NodeId>, NodeError> {
-    // One depth-first walk on a shared stack, last child first, with a modal's own step below its
-    // children's: the first modal step popped is the modal drawn on top. It runs every frame, so
-    // no node's children are copied and each node is looked up once.
+    // One depth-first walk on a shared stack, last child first, with a
+    // modal's own step below its children's: the first modal step popped is
+    // the modal drawn on top. It runs every frame, so no node's children are
+    // copied and each node is looked up once.
     enum Step {
         Enter { node: NodeId, child: bool },
         Modal(NodeId),
@@ -1413,9 +1414,7 @@ impl LayoutBuilderState {
                 &mut pools.placements,
                 &mut pools.placement_indices,
             );
-            runtime_state
-                .coordinator_chain
-                .intrinsic_from(0, &frame, kind)
+            runtime_state.coordinator_chain.intrinsic(&frame, kind)
         } else {
             policy_intrinsic(
                 runtime_state.measure_policy.as_ref(),
