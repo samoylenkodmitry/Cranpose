@@ -114,6 +114,8 @@ where
     // Runs one frame outside `update` (viewport resize) and restarts the rest
     // window when it changed what the shell shows, so the following update
     // cannot trim unread scene journal entries before render.
+    // Out of line: only a resize runs it, and the web compiles the frame loop without it.
+    #[inline(never)]
     pub(crate) fn process_frame_restarting_rest(&mut self) {
         let result = self.process_frame();
         if result.visual_changed || result.structure_changed {

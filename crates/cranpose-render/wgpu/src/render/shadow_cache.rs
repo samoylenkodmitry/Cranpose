@@ -229,6 +229,8 @@ impl ShadowSurfaces {
     // Commits a frame-staged blurred shadow surface after GPU submission.
     // The surface `owner` drew before becomes a spare unless this frame drew
     // it: a label of the same text elsewhere shares it.
+    // Out of line: only a frame that stages a shadow surface runs it.
+    #[inline(never)]
     pub(super) fn commit_insert(
         &mut self,
         key: ShadowSurfaceCacheKey,

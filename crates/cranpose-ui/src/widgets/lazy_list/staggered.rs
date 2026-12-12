@@ -277,6 +277,8 @@ impl LazyStaggeredItemSource for StaggeredItems<'_, '_, '_> {
 
 /// Measures the items of a staggered grid's viewport, and returns them with
 /// the number of items.
+// Out of line: a list without a staggered grid never runs it, so the web never compiles it.
+#[inline(never)]
 pub(super) fn measure_staggered_viewport(
     scope: &mut SubcomposeMeasureScopeImpl<'_>,
     content: &LazyListIntervalContent,

@@ -565,6 +565,8 @@ fn push_span_gpu_text_material_draws<S: TextStyleDrawSink>(
     true
 }
 
+// Out of line: plain text returns before it.
+#[inline(never)]
 fn emit_text_style_draws<S: TextStyleDrawSink>(
     sink: &mut S,
     node: &TextPrimitiveNode,

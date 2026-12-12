@@ -143,6 +143,8 @@ impl WindowCut {
     // segment's part in the first, then in the next. The parts share no
     // pixel, so no pixel draws twice. A single part only narrows each
     // segment's scissor: the pass tests each op against it once anyway.
+    // Out of line: only a page drawn through a damage window runs it.
+    #[inline(never)]
     pub(crate) fn cut<'a>(
         &'a mut self,
         segments: &mut Vec<PassSegment<'a>>,

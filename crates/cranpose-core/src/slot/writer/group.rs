@@ -143,6 +143,7 @@ impl SlotWriteSession<'_> {
         self.state.reserve_group_key(seed)
     }
 
+    #[cold]
     fn recover_malformed_group_start(
         &mut self,
         key: GroupKey,
