@@ -4,15 +4,14 @@
 use std::sync::{
     Arc,
     atomic::Ordering,
-    mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel},
+    mpsc::{Receiver, Sender, channel, sync_channel},
 };
 
 use crate::{
-    ThreadAnswer,
     frame_packet::{FramePacket, MAX_FRAMES_IN_FLIGHT, RenderReturns},
     present_runtime::{
-        CONTROL_ACK_TIMEOUT, PresentControl, PresentMsg, PresentRuntimeInit, PresentState,
-        PresentStatus, PresentWaker, WarmFrame,
+        PresentControl, PresentMsg, PresentRuntimeInit, PresentState, PresentStatus, PresentWaker,
+        WarmFrame,
     },
 };
 
@@ -147,28 +146,33 @@ impl PresentHandle {
     }
 
     // Sends the control `build` makes and waits for the thread's ack of
-    // it.
+    // it; false when no ack came.
+    #[cfg(feature = "test-support")]
     pub(crate) fn send_control_and_wait(
         &self,
-        build: impl FnOnce(SyncSender<()>) -> PresentControl,
+        build: impl FnOnce(std::sync::mpsc::SyncSender<()>) -> PresentControl,
         what: &str,
-    ) -> ThreadAnswer {
+    ) -> bool {
+        use std::sync::mpsc::RecvTimeoutError;
+
+        use crate::present_runtime::CONTROL_ACK_TIMEOUT;
+
         let Some(ack_rx) = self.send_control_unacked(build) else {
             log::error!("[present-runtime] {what}: runtime is gone");
-            return ThreadAnswer::Gone;
+            return false;
         };
         match ack_rx.recv_timeout(CONTROL_ACK_TIMEOUT) {
-            Ok(()) => ThreadAnswer::Done,
+            Ok(()) => true,
             Err(RecvTimeoutError::Timeout) => {
                 log::error!(
                     "[present-runtime] {what}: no ack within {CONTROL_ACK_TIMEOUT:?}; \
                      present thread wedged?"
                 );
-                ThreadAnswer::Late
+                false
             }
             Err(RecvTimeoutError::Disconnected) => {
                 log::error!("[present-runtime] {what}: runtime exited before ack");
-                ThreadAnswer::Gone
+                false
             }
         }
     }
@@ -179,9 +183,10 @@ impl PresentHandle {
         self.msg_tx.send(PresentMsg::Control(control)).is_ok()
     }
 
+    #[cfg(feature = "test-support")]
     pub(crate) fn send_control_unacked(
         &self,
-        build: impl FnOnce(SyncSender<()>) -> PresentControl,
+        build: impl FnOnce(std::sync::mpsc::SyncSender<()>) -> PresentControl,
     ) -> Option<Receiver<()>> {
         let (ack_tx, ack_rx) = sync_channel::<()>(1);
         self.msg_tx

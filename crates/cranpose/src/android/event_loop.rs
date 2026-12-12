@@ -10,9 +10,7 @@ use std::{
 
 use cranpose_app_shell::{AppShell, PlatformFrameDriver, PointerSource};
 use cranpose_platform_android::AndroidPlatform;
-use cranpose_render_wgpu::{
-    DeviceLostHandler, PresentOutcome, PublishOutcome, ThreadAnswer, WgpuRenderer,
-};
+use cranpose_render_wgpu::{DeviceLostHandler, PresentOutcome, PublishOutcome, WgpuRenderer};
 use cranpose_ui::{Point, Size};
 use ndk::native_window::NativeWindow;
 
@@ -946,13 +944,11 @@ fn drop_android_surface(
 ) {
     match (gpu_resources.as_mut(), app_shell.as_mut()) {
         (Some(resources), Some(shell)) => {
-            if present_thread
-                && let Some(thread) = shell.renderer().present_thread()
-                && thread.drop_surface() == ThreadAnswer::Late
-            {
-                // The thread presents nothing more into the window: the
-                // surface it still holds keeps the window until it is free.
-                log::warn!("[android] the present thread lets the old surface go after its frame");
+            // The thread uses the window for nothing once this returns: the
+            // surface it may still hold keeps the window until it lets the
+            // surface go.
+            if present_thread && let Some(thread) = shell.renderer().present_thread() {
+                thread.drop_surface();
             }
             resources.surface = None;
             resources.native_window = None;

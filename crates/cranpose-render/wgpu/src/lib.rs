@@ -144,14 +144,14 @@ pub use texture_2d::texture_2d_descriptor;
 pub use {
     inline_present_runtime::InlinePresentRuntime,
     pipeline_compiler::{CompileHoldGuard, WorkerSpawnFailureGuard, background_compiles_in_flight},
-    present_thread::FrameHold,
+    present_thread::{FrameHold, HoldPoint},
     test_target::TestImages,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use {
     next_backend::{InlineAdoption, NextBackend},
     present_observer::PresentObserver,
-    present_thread::{PresentThread, ThreadAnswer},
+    present_thread::PresentThread,
 };
 
 /// Why a [`WgpuRenderer`] call failed.
