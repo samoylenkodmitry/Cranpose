@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use cranpose_core::{MemoryApplier, NodeId, PackedU64, RuntimeHandle, SnapshotStateObserver};
+use cranpose_core::{MemoryApplier, NodeId, RuntimeHandle, SnapshotStateObserver};
 
 pub(crate) type ModifierChainTraceCallback =
     dyn Fn(&[crate::modifier::ModifierChainInspectorNode]) + Send + Sync + 'static;
@@ -444,37 +444,28 @@ impl AppContext {
         self.placement_pass().take_unplaced(&mut output.unplaced);
     }
 
-    // Notes that the layout pass changed `node_id`'s geometry; a node whose
-    // layout state is at hand uses `note_geometry_scene_node`, once a take.
+    // Notes that the layout pass changed `node_id`'s geometry, apart from the
+    // ids of the take, which `note_geometry_scene_node` notes once a take.
     pub(crate) fn record_geometry_scene_node(&self, node_id: NodeId) {
         self.state.geometry_scene_nodes.borrow_mut().push(node_id);
     }
 
-    // Notes a geometry change of `node_id`, last noted in the take `noted_in`.
-    pub(crate) fn note_geometry_scene_node(&self, node_id: NodeId, noted_in: &mut PackedU64) {
-        self.state
-            .geometry_scene_nodes
-            .borrow_mut()
-            .note(node_id, noted_in);
+    // Notes a geometry change of `node_id`, once a take.
+    pub(crate) fn note_geometry_scene_node(&self, node_id: NodeId) {
+        self.state.geometry_scene_nodes.borrow_mut().note(node_id);
     }
 
     /// Notes that the layout pass moved `node_id`, which `placer` placed, and
     /// changed nothing else of it, so the scene can keep what it drew for the
-    /// node. `noted_in` is the node's own record of the take it was last
-    /// noted in.
-    pub(crate) fn record_moved_scene_node(
-        &self,
-        node_id: NodeId,
-        placer: Option<NodeId>,
-        noted_in: &mut PackedU64,
-    ) {
-        self.state.moved_scene_nodes.borrow_mut().note(
-            MovedSceneNode {
+    /// node. A take notes a node once.
+    pub(crate) fn record_moved_scene_node(&self, node_id: NodeId, placer: Option<NodeId>) {
+        self.state
+            .moved_scene_nodes
+            .borrow_mut()
+            .note(MovedSceneNode {
                 node: node_id,
                 placer,
-            },
-            noted_in,
-        );
+            });
     }
 
     /// The placement bookkeeping of this context's running layout pass.

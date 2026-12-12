@@ -39,6 +39,7 @@ mod parent_data_order;
 mod recycled_nodes;
 mod round_scaling_list_integration;
 mod round_scroll_indicator_integration;
+mod scene_node_notes;
 mod semantics_hint;
 mod shadow_api_integration;
 mod static_density_integration;
