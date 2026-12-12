@@ -65,6 +65,26 @@ impl PresentThread<'_> {
             .send_control_and_wait(|ack| PresentControl::DropSurface { ack }, "drop surface")
     }
 
+    /// Takes back the thread's surface, configured as it is, and waits until
+    /// the thread hands it over: the thread draws nothing more into it, and
+    /// the renderer stays for the next surface. `None` when the thread holds
+    /// no surface or does not answer.
+    pub fn return_surface(mut self) -> Option<wgpu::Surface<'static>> {
+        self.next_surface_epoch();
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        if !self
+            .handle
+            .send_control(PresentControl::ReturnSurface { reply })
+        {
+            log::error!("[present-runtime] return surface: runtime is gone");
+            return None;
+        }
+        answer
+            .recv_timeout(crate::present_runtime::CONTROL_ACK_TIMEOUT)
+            .ok()
+            .flatten()
+    }
+
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn attach_offscreen_for_tests(

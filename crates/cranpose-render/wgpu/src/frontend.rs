@@ -808,6 +808,20 @@ impl RendererFrontend {
             + self.retained_catalog.heap_bytes();
     }
 
+    // Takes back the buffers and the scenes of a warm frame, drawn by a
+    // renderer that takes the window next: what that renderer holds and
+    // compiled tells nothing of the renderer that draws the window now.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn apply_warm_returns(&mut self, returns: RenderReturns) {
+        self.apply_returns(RenderReturns {
+            held: returns.held,
+            recycled_damage: returns.recycled_damage,
+            recycled_culled: returns.recycled_culled,
+            scene: returns.scene,
+            ..RenderReturns::default()
+        });
+    }
+
     pub(crate) fn apply_returns(&mut self, returns: RenderReturns) {
         if let Some(drawn) = returns.target {
             self.target.drawn(drawn);

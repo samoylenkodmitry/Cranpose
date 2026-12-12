@@ -56,6 +56,8 @@ mod inline_present_runtime;
 mod instant_triangles;
 mod lazy_resource;
 mod mesh_fallback;
+#[cfg(not(target_arch = "wasm32"))]
+mod next_backend;
 mod offscreen;
 mod opaque_prefix;
 mod output_conversion;
@@ -145,7 +147,9 @@ pub use {
     test_target::TestImages,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use {present_observer::PresentObserver, present_thread::PresentThread};
+pub use {
+    next_backend::NextBackend, present_observer::PresentObserver, present_thread::PresentThread,
+};
 
 /// Why a [`WgpuRenderer`] call failed.
 #[derive(Debug)]
@@ -176,6 +180,12 @@ pub struct WgpuRenderer {
     #[cfg(target_arch = "wasm32")]
     on_submit_settled: Option<std::rc::Rc<dyn Fn()>>,
     atlas_viewport: gpu_target::AtlasViewportConfig,
+    // The backend made ready to take the frames over, and the present
+    // threads that stop on their own time after they drew the frames.
+    #[cfg(not(target_arch = "wasm32"))]
+    next: next_backend::Next,
+    #[cfg(not(target_arch = "wasm32"))]
+    retired: Vec<std::thread::JoinHandle<()>>,
 }
 
 /// What a host runs when the device it handed a [`WgpuRenderer`] is lost,
@@ -209,6 +219,10 @@ impl WgpuRenderer {
             #[cfg(target_arch = "wasm32")]
             on_submit_settled: None,
             atlas_viewport: gpu_target::AtlasViewportConfig::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            next: next_backend::Next::None,
+            #[cfg(not(target_arch = "wasm32"))]
+            retired: Vec::new(),
         }
     }
 
@@ -240,6 +254,10 @@ impl WgpuRenderer {
     fn retire_live_backend(&mut self) {
         #[allow(unused_mut, reason = "only native targets change the backend")]
         let mut backend = std::mem::replace(&mut self.backend, PresentBackend::None);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.next = next_backend::Next::None;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let PresentBackend::Threaded(handle) = &mut backend {
             while let Some(returns) = handle.try_drain() {
@@ -277,6 +295,11 @@ impl WgpuRenderer {
 
     fn install_gpu(&mut self, target: GpuTarget, pipeline_compilation: PipelineCompilation) {
         let init = self.next_gpu_init(target, pipeline_compilation);
+        self.backend = PresentBackend::Sync(self.sync_presenter(init));
+    }
+
+    // A renderer that draws on the calling thread, built from `init`.
+    fn sync_presenter(&self, init: gpu_target::GpuRendererInit) -> Box<SyncPresenter> {
         let mut submit = FrameSubmit::new(&init);
         let mut renderer = GpuRenderer::new(init);
         renderer.set_memory_budget(self.frontend.memory_budget, &mut submit.executor);
@@ -286,7 +309,7 @@ impl WgpuRenderer {
                 .frame_txn
                 .set_waker(Some(std::rc::Rc::clone(waker)));
         }
-        self.backend = PresentBackend::Sync(Box::new(SyncPresenter { renderer, submit }));
+        Box::new(SyncPresenter { renderer, submit })
     }
 
     // Retires the live backend, bumps the epoch, and prepares `target`'s init.
@@ -298,8 +321,17 @@ impl WgpuRenderer {
         self.retire_live_backend();
         self.renderer_epoch = self.renderer_epoch.wrapping_add(1);
         self.frontend.reset_retained(pipeline_compilation);
+        self.gpu_init(target, self.renderer_epoch, pipeline_compilation)
+    }
+
+    fn gpu_init(
+        &self,
+        target: GpuTarget,
+        renderer_epoch: u64,
+        pipeline_compilation: PipelineCompilation,
+    ) -> gpu_target::GpuRendererInit {
         target.renderer_init(
-            self.renderer_epoch,
+            renderer_epoch,
             pipeline_compilation,
             self.on_device_lost.clone(),
             self.atlas_viewport,
@@ -330,7 +362,29 @@ impl WgpuRenderer {
         clock: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
         observer: Option<Box<dyn PresentObserver>>,
     ) -> Result<(), WgpuRendererError> {
-        let mut gpu = self.next_gpu_init(target, PipelineCompilation::Background);
+        self.retire_live_backend();
+        self.renderer_epoch = self.renderer_epoch.wrapping_add(1);
+        self.frontend
+            .reset_retained(PipelineCompilation::Background);
+        let handle =
+            self.spawn_present_thread(target, self.renderer_epoch, waker, (clock, observer))?;
+        self.backend = PresentBackend::Threaded(handle);
+        Ok(())
+    }
+
+    // A present thread with a renderer of `renderer_epoch` on `target`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn spawn_present_thread(
+        &self,
+        target: GpuTarget,
+        renderer_epoch: u64,
+        waker: Arc<dyn Fn() + Send + Sync>,
+        (clock, observer): (
+            Option<present_runtime::PresentClock>,
+            Option<present_runtime::BoxedPresentObserver>,
+        ),
+    ) -> Result<PresentHandle, WgpuRendererError> {
+        let mut gpu = self.gpu_init(target, renderer_epoch, PipelineCompilation::Background);
         gpu.startup_workers = gpu_target::StartupWorkers::Defer;
         let init = PresentRuntimeInit {
             gpu,
@@ -338,9 +392,7 @@ impl WgpuRenderer {
             clock,
             observer,
         };
-        let handle = PresentHandle::spawn(init, waker).map_err(WgpuRendererError::Wgpu)?;
-        self.backend = PresentBackend::Threaded(handle);
-        Ok(())
+        PresentHandle::spawn(init, waker).map_err(WgpuRendererError::Wgpu)
     }
 
     #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
@@ -838,6 +890,19 @@ pub struct HeldFramePacket(frame_packet::FramePacket);
 impl Default for WgpuRenderer {
     fn default() -> Self {
         Self::new(&[])
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for WgpuRenderer {
+    // A present thread that drew the frames before writes what its renderer
+    // compiled as it stops: the renderer waits for it.
+    fn drop(&mut self) {
+        for thread in self.retired.drain(..) {
+            if thread.join().is_err() {
+                log::error!("[present-runtime] a retired present thread panicked");
+            }
+        }
     }
 }
 

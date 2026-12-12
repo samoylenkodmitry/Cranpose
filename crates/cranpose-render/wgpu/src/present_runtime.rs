@@ -58,6 +58,19 @@ pub(crate) enum PresentControl {
     DropSurface {
         ack: SyncSender<()>,
     },
+    // Takes a surface another renderer presented to, configured as `config`
+    // already: it keeps showing that renderer's last frame until this
+    // thread presents the next one.
+    AdoptSurface {
+        surface: wgpu::Surface<'static>,
+        config: wgpu::SurfaceConfiguration,
+        surface_epoch: u64,
+    },
+    // Hands the surface back, configured as it is, for another renderer to
+    // present to; none when the thread has none.
+    ReturnSurface {
+        reply: SyncSender<Option<wgpu::Surface<'static>>>,
+    },
     // Draws the frames into a test target, a new surface of `surface_epoch`.
     #[cfg(feature = "test-support")]
     AttachOffscreenTargetForTests {
@@ -73,6 +86,15 @@ pub(crate) enum PresentControl {
 pub(crate) enum PresentMsg {
     Control(PresentControl),
     Packet(FramePacket),
+    Warm(WarmFrame),
+}
+
+// A frame of the scene a thread that takes a window next draws into an
+// image of its own, configured as the window's surface is: its renderer
+// builds what the window's frames draw with before the window is its.
+pub(crate) struct WarmFrame {
+    pub(crate) packet: FramePacket,
+    pub(crate) config: wgpu::SurfaceConfiguration,
 }
 
 #[derive(Default)]
@@ -178,6 +200,8 @@ pub(crate) struct PresentState {
     undrawn: Option<PresentImage>,
     surface: Option<wgpu::Surface<'static>>,
     config: Option<wgpu::SurfaceConfiguration>,
+    // The image warm frames draw into, until the thread takes a surface.
+    warm_image: Option<wgpu::Texture>,
     #[cfg(feature = "test-support")]
     test_target: Option<TestTarget>,
     renderer_epoch: u64,
@@ -237,6 +261,7 @@ impl PresentState {
             undrawn: None,
             surface: None,
             config: None,
+            warm_image: None,
             #[cfg(feature = "test-support")]
             test_target: None,
             renderer_epoch,
@@ -283,6 +308,10 @@ impl PresentState {
                     self.consume_waiting();
                 }
                 self.waiting_packet = Some(packet);
+                true
+            }
+            PresentMsg::Warm(warm) => {
+                self.draw_warm_frame(warm);
                 true
             }
         })
@@ -361,6 +390,23 @@ impl PresentState {
                     self.test_target = None;
                 }
                 answer(&ack, ());
+            }
+            PresentControl::AdoptSurface {
+                surface,
+                config,
+                surface_epoch,
+            } => {
+                self.surface_epoch = surface_epoch;
+                self.cancel_waiting(CancelReason::SurfaceEpoch);
+                self.surface = Some(surface);
+                self.config = Some(config);
+                self.warm_image = None;
+            }
+            PresentControl::ReturnSurface { reply } => {
+                self.cancel_waiting(CancelReason::SurfaceUnavailable);
+                self.config = None;
+                answer(&reply, self.surface.take());
+                (self.waker)();
             }
             #[cfg(feature = "test-support")]
             PresentControl::AttachOffscreenTargetForTests {
@@ -660,6 +706,28 @@ impl PresentState {
             self.status
                 .last_error_frame
                 .store(returns.frame_id.max(1), Ordering::Relaxed);
+        }
+        self.finish_returns(returns);
+    }
+
+    // Draws a warm frame and hands it back as any other.
+    fn draw_warm_frame(&mut self, warm: WarmFrame) {
+        let after_acquire_ns = self.now();
+        let mut returns = RenderReturns::default();
+        let result = crate::next_backend::draw_warm_frame(
+            (&mut self.gpu_renderer, &mut self.submit),
+            &mut self.warm_image,
+            warm,
+            &mut returns,
+        );
+        let after_render_ns = self.now();
+        returns.timings = PresentTimings {
+            after_acquire_ns,
+            after_render_ns,
+            after_present_ns: after_render_ns,
+        };
+        if let Err(error) = result {
+            log::error!("[present-runtime] warm frame: {error}");
         }
         self.finish_returns(returns);
     }
