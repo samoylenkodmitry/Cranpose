@@ -16,6 +16,8 @@ the rest of the run does, and the frames of every second are kept.
 """
 
 import argparse
+import bisect
+import hashlib
 import json
 import os
 import re
@@ -123,6 +125,10 @@ APPS = {
 SCENARIOS = ['feed', 'ticker', 'particles', 'layers', 'grid', 'grid_layer', 'deep', 'deep_layer',
              'workspace', 'gauntlet']
 REMOTE_WINDOW = '/data/local/tmp/perf_window.sh'
+# The reader of the Mali GPU's active cycles that `perf_window.sh` runs
+# beside every leg (`mali_cycles/`), and the folder its build is kept in.
+REMOTE_MALI_CYCLES = '/data/local/tmp/mali_cycles'
+MALI_CYCLES_BUILD = Path(os.environ.get('PERF_MALI_CYCLES') or Path.home() / '.cache/cranpose/mali_cycles')
 # Loads that keep Jetpack Compose itself below 60 fps on the Huawei Mate 20 X:
 # a test both frameworks pass at 60 fps cannot tell them apart.
 HEAVY = {
@@ -636,14 +642,65 @@ PAGE_BYTES = 4096
 MB = 1024 * 1024
 
 
+def current_mali_cycles():
+    """The Mali cycle reader, built again when its source changed since the
+    kept build; None, with the reason printed, where it does not build."""
+    source = HERE / 'mali_cycles'
+    digest = hashlib.sha256((source / 'mali_cycles.cpp').read_bytes()
+                            + (source / 'CMakeLists.txt').read_bytes()).hexdigest()
+    built = MALI_CYCLES_BUILD / 'source-sha256'
+    if not built.exists() or built.read_text().strip() != digest:
+        result = subprocess.run(['sh', str(source / 'build.sh'), str(MALI_CYCLES_BUILD)],
+                                capture_output=True, text=True)
+        if result.returncode:
+            print(f'mali_cycles did not build, so the legs read no GPU cycles: {result.stderr.strip()[-300:]}',
+                  flush=True)
+            return None
+    return MALI_CYCLES_BUILD / 'mali_cycles'
+
+
+def stage_sampler(device):
+    """Puts `perf_window.sh` on the phone, with the Mali cycle reader beside
+    it where the reader builds; otherwise no older reader stays."""
+    device.adb('push', str(HERE / 'perf_window.sh'), REMOTE_WINDOW)
+    reader = current_mali_cycles()
+    if reader:
+        device.adb('push', str(reader), REMOTE_MALI_CYCLES)
+    else:
+        device.shell('rm', '-f', REMOTE_MALI_CYCLES)
+
+
+def mali_cycle_counts(lines):
+    """The reader's M lines: their times on the uptime clock, and the cycles
+    the GPU was active up to each, from the reader's start. Both are empty
+    where the phone has no reader or the reader could not read the GPU."""
+    times, totals = [], [0]
+    for fields in (line.split() for line in lines if line.startswith('M ')):
+        if len(fields) == 3 and fields[2].isdigit():
+            times.append(float(fields[1]))
+            totals.append(totals[-1] + int(fields[2]))
+    return times, totals
+
+
+def cycles_between(counts, start, end):
+    """The cycles the GPU was active in (`start`, `end`] on the uptime clock,
+    by the reader's lines in that span; None without them."""
+    times, totals = counts
+    if not times:
+        return None
+    return totals[bisect.bisect_right(times, end)] - totals[bisect.bisect_right(times, start)]
+
+
 def run_samples(lines, launched, ticks_per_s, frame_times):
     """The run at each of the sampler's intervals, from the launch: the cores
     the app's processes kept busy, the CPU they spent per frame presented in
     the interval, the memory they kept resident (RSS: the PSS that `meminfo`
-    reads at the end costs the app a garbage collection), and the big cores'
-    and the GPU's clocks. Each interval runs from the previous sample; the
-    first from the launch, when every process of the app started anew.
+    reads at the end costs the app a garbage collection), the big cores'
+    and the GPU's clocks, and the GPU's active cycles a second where the
+    phone has the Mali reader. Each interval runs from the previous sample;
+    the first from the launch, when every process of the app started anew.
     `frame_times` are the frames' presentation times on the uptime clock."""
+    cycles = mali_cycle_counts(lines)
     taken = [{'t': launched, 'ticks': 0, 'pages': None, 'clocks': None, 'mali': None}]
     for line in lines:
         if line.startswith('PU '):
@@ -660,7 +717,8 @@ def run_samples(lines, launched, ticks_per_s, frame_times):
             taken[-1]['clocks'] = next(iter(clock_samples([line])), None)
         elif line.startswith('G ') and line.split()[-1].isdigit():
             taken[-1]['mali'] = int(line.split()[-1])
-    samples = {'t_ms': [], 'cores': [], 'cpu_ms_per_frame': [], 'ram_mb': [], 'cpu_mhz': [], 'gpu_mhz': []}
+    samples = {'t_ms': [], 'cores': [], 'cpu_ms_per_frame': [], 'ram_mb': [], 'cpu_mhz': [], 'gpu_mhz': [],
+               'gpu_mcycles_s': []}
     for earlier, later in zip(taken, taken[1:]):
         span = later['t'] - earlier['t']
         if span <= 0:
@@ -678,6 +736,8 @@ def run_samples(lines, launched, ticks_per_s, frame_times):
         samples['cpu_mhz'].append(round(big / 1e3) if big is not None else None)
         samples['gpu_mhz'].append(round(gpu / 1e6) if gpu is not None
                                   else round(later['mali'] / 1e3) if later['mali'] is not None else None)
+        active = cycles_between(cycles, earlier['t'], later['t'])
+        samples['gpu_mcycles_s'].append(round(active / 1e6 / span, 1) if active is not None else None)
     return samples
 
 
@@ -954,6 +1014,7 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
     stats = frame_stats(frames, launched - offset, launched + run_s - offset, vsync_ms)
     frame_times = [actual / 1e9 + offset for actual in frames]
     freqs = clock_samples(lines)
+    active = cycles_between(mali_cycle_counts(lines), launched, launched + run_s)
     mali_khz = [int(fields[1]) for fields in (line.split() for line in lines if line.startswith('G '))
                 if len(fields) == 2 and fields[1].isdigit()]
     ticks_per_s = args.clock_ticks
@@ -976,6 +1037,9 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
         cpu_pct=100.0 * cpu_s / elapsed,
         cpu_cores=cpu_s / elapsed,
         cpu_ms_per_frame=1000.0 * cpu_s / stats['frames'] if stats['frames'] else None,
+        # The GPU's active cycles per frame presented, where the phone has the
+        # Mali reader: work a frame that no clock changes.
+        gpu_mcycles_per_frame=active / 1e6 / stats['frames'] if active is not None and stats['frames'] else None,
         samples=run_samples(lines, launched, ticks_per_s, frame_times),
         top_threads=threads[:6],
         **clock_summary(freqs),
@@ -1055,7 +1119,7 @@ def compare(args):
         raise RuntimeError('the Compose APK is debuggable; measure a release build')
     report['compose_dexopt'] = device.shell(
         'cmd', 'package', 'compile', '-m', 'speed', '-f', APPS['compose']['package']).strip()
-    device.adb('push', str(HERE / 'perf_window.sh'), REMOTE_WINDOW)
+    stage_sampler(device)
     scenarios = args.scenarios.split(',')
     apps = args.apps.split(',')
     for block in range(args.reps):

@@ -712,6 +712,16 @@ the launch command. The report reads:
   Runs never wait for the phone to cool.
 - **Throttling:** the GPU and CPU-cluster clock caps every 0.5 s. A cap below
   the hardware maximum, or a nonzero cooling level, marks the run throttled.
+- **GPU cycles:** on a Mali GPU, `mali_cycles/` reads the GPU-wide active
+  cycles every 100 ms from a process of its own, through Arm's HWCPipe, from
+  before the launch to the run's end. Each sample keeps the active cycles a
+  second (`gpu_mcycles_s`, in millions) beside the clocks, and the run keeps
+  its cycles per frame presented (`gpu_mcycles_per_frame`). Cycles a frame do
+  not change with the GPU clock, so they tell more GPU work from a lower
+  clock. The harness builds the reader with the NDK when its source changes
+  and pushes it with `perf_window.sh`; a phone it cannot read reports no
+  cycles. On the Mate 20 X a pair of tier 10 browser legs ran 44.0 and 49.7
+  fps with it, 44.2 and 45.7 without.
 - **CPU:** process and per-thread `utime + stime` from `/proc`.
 - **Clocks:** the GPU, DDR and three CPU-cluster clocks every 0.5 s. Mali-G76
   has no GPU timestamp queries, so the GPU clock that DVFS chooses is the proxy
