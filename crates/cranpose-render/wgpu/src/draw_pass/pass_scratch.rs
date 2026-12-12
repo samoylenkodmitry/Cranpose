@@ -4,7 +4,10 @@ use super::{
     retained::{PendingRetained, span_held::SpanHeldDraws},
 };
 use crate::{
-    instant_triangles::InstantTriangles, rrect_shadow::ShadowInstance, run_store::RunDrawCall,
+    idle_pool::{FrameScratch, IDLE_FRAMES},
+    instant_triangles::InstantTriangles,
+    rrect_shadow::ShadowInstance,
+    run_store::RunDrawCall,
     shape_pipelines::PipelineDemand,
 };
 
@@ -17,6 +20,12 @@ pub(crate) struct EncodeScratch {
     pub(crate) blur_batch: crate::frame::surface_sources::BlurBatchScratch,
 }
 
+impl EncodeScratch {
+    pub(crate) fn end_frame(&mut self) {
+        self.pass.end_frame();
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PassWindowScratch {
     pub(crate) pass: PassScratch,
@@ -24,25 +33,34 @@ pub(crate) struct PassWindowScratch {
     pub(crate) window_cut: super::WindowCut,
 }
 
+impl PassWindowScratch {
+    pub(crate) fn end_frame(&mut self) {
+        self.pass.end_frame();
+        self.window_cut.end_frame();
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PassScratch {
     pub(crate) images: crate::render::ImageBatch,
     pub(crate) glyph_instances: crate::render::GlyphInstances,
-    pub(super) glyph_cmds: Vec<crate::render::GlyphDrawCmd>,
+    pub(super) glyph_cmds: FrameScratch<crate::render::GlyphDrawCmd>,
     /// Where a glyph batch's draws of one kind wait while it groups them.
     pub(super) glyph_moved: Vec<crate::render::GlyphDrawCmd>,
-    pub(super) shadow_instances: Vec<ShadowInstance>,
-    pub(super) arena_draws: Vec<RunDrawCall>,
-    pub(super) batches: Vec<Batch>,
+    pub(super) shadow_instances: FrameScratch<ShadowInstance>,
+    pub(super) arena_draws: FrameScratch<RunDrawCall>,
+    pub(super) batches: FrameScratch<Batch>,
     pub(super) pipelines: PipelineDemand,
     pub(super) held: HeldDraws,
     pub(super) unpainted: Unpainted,
     pub(crate) meshes: crate::mesh_fallback::PassMeshes,
     pub(super) instant: InstantTriangles,
-    pub(super) pending_retained: Vec<PendingRetained>,
-    pub(super) retained_shapes: Vec<RetainedShapesBatch>,
-    pub(super) retained_glyphs: Vec<RetainedGlyphsBatch>,
+    pub(super) pending_retained: FrameScratch<PendingRetained>,
+    pub(super) retained_shapes: FrameScratch<RetainedShapesBatch>,
+    pub(super) retained_glyphs: FrameScratch<RetainedGlyphsBatch>,
     pub(super) span_held: Option<Box<SpanHeldDraws>>,
+    pub(super) span_held_used: bool,
+    span_held_idle: u64,
     pub(super) retained_miss: bool,
     pub(super) current_segment: u32,
     pub(super) next_composite: u32,
@@ -63,10 +81,7 @@ impl PassScratch {
         self.meshes.clear();
         self.arena_draws.clear();
         self.batches.clear();
-        self.images.vertices.clear();
-        self.images.indices.clear();
-        self.images.cmds.clear();
-        self.images.clips.clear();
+        self.images.clear();
         self.glyph_instances.clear();
         self.glyph_cmds.clear();
         self.shadow_instances.clear();
@@ -85,6 +100,28 @@ impl PassScratch {
     pub(crate) fn begin_frame(&mut self) {
         self.meshes.begin_frame();
         self.instant.begin_frame();
+    }
+
+    pub(crate) fn end_frame(&mut self) {
+        self.images.end_frame();
+        self.glyph_instances.end_frame();
+        self.glyph_cmds.end_frame();
+        self.shadow_instances.end_frame();
+        self.arena_draws.end_frame();
+        self.batches.end_frame();
+        self.pending_retained.end_frame();
+        self.retained_shapes.end_frame();
+        self.retained_glyphs.end_frame();
+        self.held.end_frame();
+        if std::mem::take(&mut self.span_held_used) {
+            self.span_held_idle = 0;
+        } else if self.span_held.is_some() {
+            self.span_held_idle = self.span_held_idle.saturating_add(1);
+            if self.span_held_idle > IDLE_FRAMES {
+                self.span_held = None;
+                self.span_held_idle = 0;
+            }
+        }
     }
 
     pub(super) fn image_mark(&self) -> ImageMark {

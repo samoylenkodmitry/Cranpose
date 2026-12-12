@@ -52,20 +52,27 @@ pub(super) fn locate_span_in_segment(
     Some((start, end, comp_before))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FirstOpReadiness {
+    Ready,
+    WaitingPipelines,
+    Ineligible,
+}
+
 fn first_run_ready(
     renderer: &GpuRenderer,
     draw: &RunDraw,
     run: &SegmentRun<'_, '_>,
     depth: PassDepth,
     clip_scissor: &mut clip_scissor::Last,
-) -> bool {
+) -> FirstOpReadiness {
     let trig_fill = renderer.run_store.mode().trig_fill;
     let check_pipelines = renderer.retained_defers_pipelines();
     if renderer.run_is_stored(draw) {
-        return false;
+        return FirstOpReadiness::Ineligible;
     }
     if !check_pipelines && !trig_fill {
-        return true;
+        return FirstOpReadiness::Ready;
     }
     let placement = &draw.placement;
     let paint_clip = clip_scissor.arena(placement, run.segment.scale, &run.viewport);
@@ -77,7 +84,7 @@ fn first_run_ready(
             continue;
         }
         if trig_fill && segment.kinds & (1 << FRAGMENT_KIND_ARC) != 0 {
-            return false;
+            return FirstOpReadiness::Ineligible;
         }
         if !check_pipelines {
             continue;
@@ -92,7 +99,7 @@ fn first_run_ready(
             run.snap,
         );
         if !shapes.is_exact_ready(key) {
-            return false;
+            return FirstOpReadiness::WaitingPipelines;
         }
         if depth.is_on()
             && segment.occluders
@@ -100,10 +107,10 @@ fn first_run_ready(
                 .interior()
                 .is_some_and(|interior| !shapes.is_exact_ready(interior))
         {
-            return false;
+            return FirstOpReadiness::WaitingPipelines;
         }
     }
-    true
+    FirstOpReadiness::Ready
 }
 
 // Cheap O(1) check on a span's first op before flushing the open frame arena,
@@ -114,7 +121,7 @@ pub(super) fn first_op_ready(
     run: &SegmentRun<'_, '_>,
     depth: PassDepth,
     clip_scissor: &mut clip_scissor::Last,
-) -> bool {
+) -> FirstOpReadiness {
     match first.kind {
         DrawOpKind::Run(index) => first_run_ready(
             renderer,
@@ -126,13 +133,18 @@ pub(super) fn first_op_ready(
         DrawOpKind::Text(index) => {
             let text = &run.segment.scene.text(index).text;
             if !text.static_motion() || text.gradient() {
-                return false;
+                return FirstOpReadiness::Ineligible;
             }
-            !renderer.retained_defers_pipelines()
+            if !renderer.retained_defers_pipelines()
                 || renderer.retained_glyph_quads_ready(depth, GlyphQuads::Plain)
                 || renderer.retained_glyph_quads_ready(depth, GlyphQuads::Aligned)
+            {
+                FirstOpReadiness::Ready
+            } else {
+                FirstOpReadiness::WaitingPipelines
+            }
         }
-        _ => false,
+        _ => FirstOpReadiness::Ineligible,
     }
 }
 
@@ -196,6 +208,7 @@ impl SpanCompiler {
         mark: SpanMark,
         scratch: &mut PassScratch,
     ) -> Self {
+        scratch.span_held_used = true;
         let mut held = scratch.span_held.take().unwrap_or_default();
         held.clear();
         let check_pipelines = renderer.retained_defers_pipelines();

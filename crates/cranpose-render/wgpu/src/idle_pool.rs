@@ -169,6 +169,10 @@ impl<T> Default for FrameScratch<T> {
 }
 
 impl<T> FrameScratch<T> {
+    pub(crate) fn note_len(&mut self, len: usize) {
+        self.peak.reach(len as u64);
+    }
+
     /// Empties the vector for its next use, noting the length the last use
     /// reached.
     pub(crate) fn clear(&mut self) {
@@ -179,11 +183,19 @@ impl<T> FrameScratch<T> {
     /// Ends a frame, emptying the vector after its last use.
     pub(crate) fn end_frame(&mut self) {
         self.clear();
-        self.peak.end_frame();
-        let peak = usize::try_from(self.peak.value()).unwrap_or(usize::MAX);
-        if self.items.capacity() > peak.saturating_mul(2) {
-            self.items.shrink_to(peak);
-        }
+        shrink_vec_to_peak(&mut self.items, &mut self.peak);
+    }
+}
+
+const MIN_SHRINK_BYTES: usize = 4096;
+
+pub(crate) fn shrink_vec_to_peak<T>(items: &mut Vec<T>, peak: &mut RecentPeak) {
+    peak.end_frame();
+    let target = usize::try_from(peak.value()).unwrap_or(usize::MAX);
+    if items.capacity().saturating_mul(size_of::<T>()) > MIN_SHRINK_BYTES
+        && items.capacity() > target.saturating_mul(2)
+    {
+        items.shrink_to(target);
     }
 }
 

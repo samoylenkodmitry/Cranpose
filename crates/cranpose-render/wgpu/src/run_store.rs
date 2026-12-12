@@ -737,8 +737,7 @@ pub(crate) struct RunStore {
     frame: u64,
     fill_stats: bool,
     trig_fill: Option<ArcTrigFill>,
-    /// The stored runs' replaced versions, mapped again once the frame
-    /// that replaced them is submitted.
+    // Replaced stored-run tables, mapped again once the frame submits.
     requests: MapRequests,
 }
 
@@ -885,6 +884,7 @@ impl RunStore {
 
     pub(crate) fn finish_frame(&mut self) {
         self.arena.reset();
+        self.staging.end_frame();
     }
 
     // Asks the frame's replaced tables back once the frame is submitted.

@@ -36,7 +36,7 @@ use cranpose_ui_layout::Constraints;
 use smallvec::SmallVec;
 
 use super::{
-    ForParent, LayoutBuilderState, MeasuredChild, MeasuredNode,
+    ForParent, LayoutBuilderState, MeasuredNode,
     live_layout_node::{LiveLayoutNode, read_live_layout_node},
 };
 use crate::widgets::nodes::{LayoutDirt, LayoutNode, NodeCache};
@@ -436,11 +436,12 @@ impl LayoutBuilderState {
         }
         let mut child = start.node;
         let mut parent = start.parent;
+        let mut previous = self.read_for_parent(child);
         let mut measured = self.measure_node(child, start.constraints)?;
         let mut changed_itself = start.changed_itself;
         loop {
             let (unaffected, grandparent) =
-                self.parent_take(child, parent, &measured, changed_itself)?;
+                self.parent_take(child, parent, previous, &measured, changed_itself)?;
             if unaffected {
                 return Ok(Climb::Stopped {
                     measured_ancestor: child != start.dirty,
@@ -454,11 +455,19 @@ impl LayoutBuilderState {
             else {
                 return Ok(Climb::WalkDown);
             };
+            previous = self.read_for_parent(parent);
             measured = self.measure_node(parent, constraints)?;
             child = parent;
             parent = grandparent;
             changed_itself = false;
         }
+    }
+
+    fn read_for_parent(&self, node: NodeId) -> Option<ForParent> {
+        self.read_node(node, |node| {
+            node.cache().held_measurement().map(|m| ForParent::of(&m))
+        })
+        .flatten()
     }
 
     fn read_node<R>(&self, node: NodeId, read: impl FnOnce(LiveLayoutNode<'_>) -> R) -> Option<R> {
@@ -509,6 +518,7 @@ impl LayoutBuilderState {
         &self,
         child: NodeId,
         parent: NodeId,
+        previous: Option<ForParent>,
         measured: &MeasuredNode,
         changed_itself: bool,
     ) -> Result<(bool, Option<NodeId>), NodeError> {
@@ -523,20 +533,21 @@ impl LayoutBuilderState {
             child.stay_placed(parent, &self.context);
             (
                 changed_itself.then(|| child.parent_data()),
-                child.in_parent(),
+                child.in_parent().is_some(),
             )
         })?
         .unwrap_or_default();
         let taken = read_live_layout_node(&mut applier, parent, |node| {
             let unaffected = match &node {
                 LiveLayoutNode::Layout(node) => {
-                    Self::lays_out_as_before(node, child, measured, parent_data.as_ref())
+                    Self::lays_out_as_before(node, child, previous, measured, parent_data.as_ref())
                 }
                 LiveLayoutNode::Subcompose(node) => {
                     // The record of a child the last measure did not place
                     // is from an earlier measure.
-                    let placed = node.with_active_children(|children| children.contains(&child));
-                    keeps_measurement(node.cache(), in_parent.filter(|_| placed), measured)
+                    let placed = in_parent
+                        && node.with_active_children(|children| children.contains(&child));
+                    keeps_measurement(node.cache(), previous.filter(|_| placed), measured)
                 }
             };
             if !unaffected {
@@ -562,10 +573,11 @@ impl LayoutBuilderState {
     fn lays_out_as_before(
         parent: &LayoutNode,
         child: NodeId,
+        previous: Option<ForParent>,
         measured: &MeasuredNode,
         parent_data: Option<&crate::modifier::SharedParentData>,
     ) -> bool {
-        let in_parent = {
+        let placed = {
             let runtime_state = parent.layout_runtime_state().borrow();
             let Some(record) = runtime_state
                 .child_states()
@@ -575,7 +587,7 @@ impl LayoutBuilderState {
             else {
                 return false;
             };
-            if record.read_intrinsics.get() {
+            if record.read_intrinsics() {
                 return false;
             }
             if let Some(data) = parent_data
@@ -583,9 +595,9 @@ impl LayoutBuilderState {
             {
                 return false;
             }
-            record.in_parent.get()
+            record.in_parent_offset().is_some()
         };
-        keeps_measurement(parent.cache(), in_parent, measured)
+        keeps_measurement(parent.cache(), previous.filter(|_| placed), measured)
     }
 }
 
@@ -640,16 +652,16 @@ fn own_constraints(cache: &NodeCache) -> Option<Constraints> {
 // take the new size.
 fn keeps_measurement(
     cache: &NodeCache,
-    in_parent: Option<MeasuredChild>,
+    previous: Option<ForParent>,
     measured: &MeasuredNode,
 ) -> bool {
     let now = ForParent::of(measured);
     let resized = cache.read_measurement(|_, ignores_child_sizes| {
-        let previous = in_parent?;
-        if previous.for_parent.same_as(&now) {
+        let previous = previous?;
+        if previous.same_as(&now) {
             return Some(false);
         }
-        (ignores_child_sizes && previous.for_parent.same_but_size(&now)).then_some(true)
+        (ignores_child_sizes && previous.same_but_size(&now)).then_some(true)
     });
     match resized.flatten() {
         Some(false) => true,

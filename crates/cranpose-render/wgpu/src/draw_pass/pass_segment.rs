@@ -3,6 +3,7 @@ use std::ops::Range;
 use super::ResolvedComposite;
 use crate::{
     geometry::SegmentTransform,
+    idle_pool::FrameScratch,
     scene::DrawOp,
     scenes::{LayerIndex, SceneView},
 };
@@ -186,9 +187,9 @@ impl PassSegmentSpec {
 
 #[derive(Default)]
 pub(crate) struct PassSegmentScratch {
-    pub(crate) ops: Vec<DrawOp>,
-    pub(crate) composites: Vec<ResolvedComposite>,
-    pub(crate) specs: Vec<PassSegmentSpec>,
+    pub(crate) ops: FrameScratch<DrawOp>,
+    pub(crate) composites: FrameScratch<ResolvedComposite>,
+    pub(crate) specs: FrameScratch<PassSegmentSpec>,
 }
 
 impl PassSegmentScratch {
@@ -196,6 +197,12 @@ impl PassSegmentScratch {
         self.ops.clear();
         self.composites.clear();
         self.specs.clear();
+    }
+
+    pub(crate) fn end_frame(&mut self) {
+        self.ops.end_frame();
+        self.composites.end_frame();
+        self.specs.end_frame();
     }
 
     pub(crate) fn view<'s>(

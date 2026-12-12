@@ -16,13 +16,11 @@ pub(crate) fn resolve_backend(configured: AndroidGpuBackend) -> AndroidGpuBacken
 
 // The device Cranpose asks an Android adapter for.
 pub(crate) fn android_device(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
-    wgpu::DeviceDescriptor {
-        label: Some("Android Device"),
-        required_features: cranpose_render_wgpu::optional_device_features(adapter),
-        required_limits: crate::gpu_limits::mobile_device_limits(adapter.limits()),
-        memory_hints: crate::gpu_limits::mobile_memory_hints(),
-        ..Default::default()
-    }
+    crate::gpu_limits::device_descriptor(
+        "Android Device",
+        cranpose_render_wgpu::optional_device_features(adapter),
+        crate::gpu_limits::mobile_device_limits(adapter.limits()),
+    )
 }
 
 // Opens the device that Cranpose asks `adapter` for. An app built with the `video` feature opens

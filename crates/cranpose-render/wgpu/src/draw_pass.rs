@@ -9,6 +9,7 @@ use crate::{
     },
     frame_graph::FrameCommandRecorder,
     geometry::SegmentTransform,
+    idle_pool::FrameScratch,
     instant_triangles::{InstantBlend, InstantDraw, LayerTexels},
     pending_pipelines::PendingPipeline,
     render::{
@@ -72,7 +73,7 @@ struct PassPrep<'a, 's, C> {
     target: PassTarget<'a>,
     layout: SegmentLayout,
     load_op: wgpu::LoadOp<wgpu::Color>,
-    batches: Vec<Batch>,
+    batches: FrameScratch<Batch>,
     /// The arena chunk shapes are being appended to, kept open across held
     /// draws.
     chunk: Option<usize>,
@@ -94,7 +95,7 @@ struct PassPrep<'a, 's, C> {
     depth_seq: u32,
     // What the open chunk and held glyphs draw with.
     open: Option<SegmentBinding>,
-    arena_draws: Vec<RunDrawCall>,
+    arena_draws: FrameScratch<RunDrawCall>,
     meshes: crate::mesh_fallback::PassMeshes,
     pipelines: PipelineDemand,
     depth_keys: Option<PipelineDemand>,

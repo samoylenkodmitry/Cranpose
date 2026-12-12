@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use cranpose_core::{Applier, MemoryApplier, NodeError, NodeId};
 
-use super::{MeasuredChild, MeasuredNode, live_layout_node::read_live_layout_node};
+use super::{MeasuredNode, live_layout_node::read_live_layout_node};
 use crate::{
     modifier::Point,
     subcompose_layout::SubcomposeLayoutNode,
@@ -48,7 +48,7 @@ impl PlacedChildren {
         }
     }
 
-    // The child at `index`, with what the last measure kept of it: `None`
+    // The child at `index`, with where the last measure placed it: `None`
     // there for a child the measure did not place. A subcompose node placed
     // each of its children; one of another kind, which keeps no record,
     // reads as placed at the origin. `None` past the last child.
@@ -56,7 +56,7 @@ impl PlacedChildren {
         &self,
         applier: &mut MemoryApplier,
         index: usize,
-    ) -> Result<Option<(NodeId, Option<MeasuredChild>)>, NodeError> {
+    ) -> Result<Option<(NodeId, Option<Point>)>, NodeError> {
         match self {
             Self::Layout(parts) => Ok(Self::listed(parts, index)),
             Self::Subcompose(node_id) => {
@@ -80,17 +80,14 @@ impl PlacedChildren {
     // lists its children itself, so a walk takes and flushes no applier
     // borrow for each child; `None` for a node of another kind, which `get`
     // reads through the applier.
-    pub(super) fn listed_child(
-        &self,
-        index: usize,
-    ) -> Option<Option<(NodeId, Option<MeasuredChild>)>> {
+    pub(super) fn listed_child(&self, index: usize) -> Option<Option<(NodeId, Option<Point>)>> {
         match self {
             Self::Layout(parts) => Some(Self::listed(parts, index)),
             Self::Subcompose(_) | Self::Leaf => None,
         }
     }
 
-    fn listed(parts: &LayoutParts, index: usize) -> Option<(NodeId, Option<MeasuredChild>)> {
+    fn listed(parts: &LayoutParts, index: usize) -> Option<(NodeId, Option<Point>)> {
         parts
             .runtime_state()
             .borrow()
@@ -98,7 +95,7 @@ impl PlacedChildren {
             .get(index)
             .map(|child| {
                 let record = child.record();
-                (record.child_id(), record.in_parent.get())
+                (record.child_id(), record.in_parent_offset())
             })
     }
 
@@ -111,9 +108,9 @@ impl PlacedChildren {
         mut visit: impl FnMut(&mut MemoryApplier, NodeId, Point, &MeasuredNode) -> Result<(), NodeError>,
     ) -> Result<(), NodeError> {
         let mut index = 0;
-        while let Some((child, kept)) = self.get(applier, index)? {
+        while let Some((child, offset)) = self.get(applier, index)? {
             index += 1;
-            let Some(kept) = kept else {
+            let Some(offset) = offset else {
                 continue;
             };
             let held =
@@ -122,8 +119,8 @@ impl PlacedChildren {
                     .flatten()
                     .flatten();
             match held {
-                Some(held) => visit(applier, child, kept.offset, &held)?,
-                None => visit(applier, child, kept.offset, &MeasuredNode::default())?,
+                Some(held) => visit(applier, child, offset, &held)?,
+                None => visit(applier, child, offset, &MeasuredNode::default())?,
             }
         }
         Ok(())

@@ -4,8 +4,8 @@
 use cranpose_core::{Applier, MemoryApplier, Node, NodeError, NodeId};
 use cranpose_foundation::SemanticsConfiguration;
 
-use super::MeasuredChild;
 use crate::{
+    modifier::Point,
     render_state::AppContext,
     subcompose_layout::{SubcomposeLayoutNode, SubcomposeSlot},
     widgets::nodes::{ChildPlacement, LayoutNode, LayoutParts, LayoutState, NodeCache},
@@ -78,14 +78,14 @@ impl LiveLayoutNode<'_> {
         self.parts().layout_state().is_placed()
     }
 
-    // What the parent's last measure kept of the node.
-    pub(super) fn in_parent(&self) -> Option<MeasuredChild> {
-        self.parts().record().in_parent.get()
+    // Where the parent's last measure placed the node.
+    pub(super) fn in_parent(&self) -> Option<Point> {
+        self.parts().record().in_parent_offset()
     }
 
-    // Notes what the parent's measure keeps of the node.
-    pub(super) fn keep_in_parent(&self, kept: MeasuredChild) {
-        self.parts().record().in_parent.set(Some(kept));
+    // Notes where the parent's measure placed the node.
+    pub(super) fn keep_in_parent(&self, offset: Point) {
+        self.parts().record().set_in_parent_offset(Some(offset));
     }
 
     pub(super) fn subcompose_slot(&self) -> Option<SubcomposeSlot> {

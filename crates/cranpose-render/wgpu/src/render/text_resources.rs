@@ -809,7 +809,12 @@ impl TextResources {
             && quads
                 .bounds
                 .within_viewport(raster_rect, text_draw.clip, viewport, root_scale);
-        let cacheable = quads.len() < RETAINED_TEXT_GLYPH_RUN_MIN_QUADS
+        // Retained spans compile their glyphs directly into an immutable GPU
+        // buffer and never look up `item_cache` on replay; skip populating it
+        // during compilation so large static walls do not duplicate every
+        // text's quads on the CPU heap.
+        let cacheable = !self.in_retained_span
+            && quads.len() < RETAINED_TEXT_GLYPH_RUN_MIN_QUADS
             && origin[0].abs() < MAX_EXACT_ORIGIN
             && origin[1].abs() < MAX_EXACT_ORIGIN
             && text_draw.node_id.0 < MAX_INDEXED_NODE_ID;

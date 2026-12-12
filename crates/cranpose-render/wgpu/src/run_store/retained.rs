@@ -93,6 +93,7 @@ pub(crate) fn take_staged_arena(store: &mut RunStore, chunk: usize) -> Option<St
         store.staging.clear();
         return None;
     }
+    store.staging.note_lens();
     let staged = StagedArenaSubchunk {
         bodies: std::mem::take(&mut store.staging.bodies),
         curves: std::mem::take(&mut store.staging.curves),

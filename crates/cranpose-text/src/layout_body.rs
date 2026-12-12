@@ -47,7 +47,7 @@ pub(crate) struct LayoutBody {
     pub(crate) line_width: f32,
     // How many glyphs, from the first, shaping placed: an ellipsis's and a
     // hyphen's follow them.
-    pub(crate) shaped: usize,
+    pub(crate) shaped: u32,
     // Whether a glyph may put ink past its advance or its typeface's lines,
     // as the layouter found it.
     pub(crate) ink_reach: InkReach,
@@ -110,7 +110,17 @@ impl LayoutBody {
     // The glyphs when shaping placed them all, which a relayout that adds
     // none keeps.
     pub(crate) fn shaped_glyphs(&self) -> Option<&LaidGlyphs> {
-        (self.glyphs.len() == self.shaped).then_some(&self.glyphs)
+        (self.glyphs.len() == self.shaped as usize).then_some(&self.glyphs)
+    }
+
+    #[inline]
+    pub(crate) fn take_shaped_glyphs(
+        &self,
+        from: usize,
+        range: &std::ops::Range<usize>,
+        out: &mut crate::ShapedGlyphs,
+    ) -> usize {
+        self.glyphs.take(from..self.shaped as usize, range, out)
     }
 
     // The glyphs of `run` and their typeface.

@@ -8,7 +8,7 @@ use cranpose_foundation::lazy::LazyItemRoots;
 use cranpose_ui_layout::{AlignmentLines, Constraints, Placement};
 
 use super::{
-    KeptChildren, LayoutBuilderState, MeasuredChild, MeasuredNode,
+    KeptChildren, LayoutBuilderState, MeasuredNode,
     coordinator_chain::{CoordinatorChain, CoordinatorFrame, SubcomposeCoordinatorLeaf},
     core::Placeable,
     live_layout_node::{LiveLayoutNode, read_live_layout_node},
@@ -32,8 +32,8 @@ pub(crate) enum SubcomposeChainPlan {
         moved_coordinators: bool,
     },
     Direct {
+        density: f32,
         offset: Point,
-        inner_constraints: Constraints,
     },
     General {
         density: f32,
@@ -102,7 +102,7 @@ impl SubcomposeCoordinatorLeaf for SubcomposeLeaf<'_> {
                 }
                 let size = result.size;
                 let lines = result.alignment_lines;
-                chain.record_leaf(size, constraints);
+                chain.record_leaf(size);
                 *self.measured_policy.borrow_mut() = Some((constraints, result));
                 Placeable::value(size.width, size.height, NodeId::default())
                     .with_alignment_lines(lines)
@@ -177,10 +177,13 @@ impl LayoutBuilderState {
                     composed,
                 })
             }
-            SubcomposeChainPlan::Direct {
-                offset,
-                inner_constraints,
-            } => {
+            SubcomposeChainPlan::Direct { density, offset } => {
+                let mut trace = super::coordinator_chain::ChainMeasureTrace::default();
+                let inner_constraints = parts
+                    .runtime_state()
+                    .borrow()
+                    .coordinator_chain
+                    .enter_direct(constraints, density, &mut trace);
                 let (result, composed) = self.subcompose_policy_result(
                     node_handle,
                     node_id,
@@ -193,9 +196,13 @@ impl LayoutBuilderState {
                 }
                 let (size, accumulated, explicit_lines, moved_coordinators) = {
                     let runtime_state = parts.runtime_state().borrow();
-                    let (size, accumulated, explicit_lines) = runtime_state
-                        .coordinator_chain
-                        .exit_direct(inner_constraints, result.size, result.alignment_lines);
+                    let (size, accumulated, explicit_lines) =
+                        runtime_state.coordinator_chain.exit_direct(
+                            inner_constraints,
+                            result.size,
+                            result.alignment_lines,
+                            &mut trace,
+                        );
                     (
                         size,
                         accumulated,
@@ -471,7 +478,7 @@ impl LayoutBuilderState {
                 subcompose_placement(content_offset, placement, child);
             let _placed = read_live_layout_node(&mut applier, placement.node_id, |node| {
                 node.place(retained, node_id, &self.context);
-                node.keep_in_parent(MeasuredChild::new(child, policy_position));
+                node.keep_in_parent(policy_position);
             });
             merge_alignment_lines(&mut alignment_lines, child, policy_position);
         }
@@ -494,7 +501,7 @@ impl LayoutBuilderState {
                 if let Some(applier) = applier.as_mut() {
                     let _placed = read_live_layout_node(applier, placement.node_id, |node| {
                         node.place(retained, target.0, &self.context);
-                        node.keep_in_parent(MeasuredChild::new(child, policy_position));
+                        node.keep_in_parent(policy_position);
                     });
                 }
                 merge_alignment_lines(alignment_lines, child, policy_position);
@@ -526,7 +533,7 @@ impl LayoutBuilderState {
                 if let Some(applier) = applier.as_mut() {
                     let _placed = read_live_layout_node(applier, placement.node_id, |node| {
                         node.place(retained, node_id, &self.context);
-                        node.keep_in_parent(MeasuredChild::new(child, policy_position));
+                        node.keep_in_parent(policy_position);
                         if let Some(slots) = measured.as_deref_mut()
                             && slots.has_unplaced()
                             && let Some(slot) = node.subcompose_slot()
@@ -652,7 +659,7 @@ impl LayoutBuilderState {
                 if let Some(applier) = applier.as_deref_mut() {
                     let _placed = read_live_layout_node(applier, placement.node_id, |node| {
                         node.place(retained, target.0, &self.context);
-                        node.keep_in_parent(MeasuredChild::new(child, policy_position));
+                        node.keep_in_parent(policy_position);
                     });
                 }
                 merge_alignment_lines(alignment_lines, child, policy_position);
@@ -680,7 +687,7 @@ impl LayoutBuilderState {
         if let Ok(mut applier) = self.applier.try_borrow_typed() {
             let _placed = read_live_layout_node(&mut applier, placement.node_id, |node| {
                 node.place(retained, node_id, &self.context);
-                node.keep_in_parent(MeasuredChild::new(&recorded, policy_position));
+                node.keep_in_parent(policy_position);
             });
         }
         merge_alignment_lines(alignment_lines, &recorded, policy_position);
@@ -725,7 +732,7 @@ fn apply_live_placement(
 ) {
     let (policy_position, retained) = subcompose_placement(content_offset, placement, child);
     node.place(retained, node_id, context);
-    node.keep_in_parent(MeasuredChild::new(child, policy_position));
+    node.keep_in_parent(policy_position);
     merge_alignment_lines(alignment_lines, child, policy_position);
 }
 

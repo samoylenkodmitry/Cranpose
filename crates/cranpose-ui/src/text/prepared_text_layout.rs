@@ -1,4 +1,8 @@
-use std::{cell::OnceCell, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, OnceCell},
+    rc::Rc,
+    sync::Arc,
+};
 
 use cranpose_core::PackedU64;
 use cranpose_text::TextLayout;
@@ -31,10 +35,16 @@ pub struct PreparedTextLayout {
     // other.
     max_height: f32,
     overflow: TextOverflow,
-    pub(crate) visual_style_hash: OnceCell<PackedU64>,
-    // The layout as a draw scope carries it, made on first use.
-    layout_handle: OnceCell<TextLayoutHandle>,
+    visual_style_hash: Cell<PackedU64>,
+    has_visual_style_hash: Cell<bool>,
+    // Made on first draw-scope read. Boxed so an absent handle fits in one word.
+    layout_handle: OnceCell<Box<TextLayoutHandle>>,
 }
+
+const _: () = assert!(
+    size_of::<PreparedTextLayout>() <= 96,
+    "PreparedTextLayout stays at most 96 B"
+);
 
 impl PreparedTextLayout {
     // The prepared layout of `text` in `style` laid out as `layout` in
@@ -54,7 +64,8 @@ impl PreparedTextLayout {
             text: Arc::clone(text.render_string()),
             visual_style: style,
             layout,
-            visual_style_hash: OnceCell::new(),
+            visual_style_hash: Cell::default(),
+            has_visual_style_hash: Cell::new(false),
             layout_handle: OnceCell::new(),
         }
     }
@@ -74,7 +85,7 @@ impl PreparedTextLayout {
         self.overflow = options.overflow;
         self.text = Arc::clone(text.render_string());
         self.visual_style = style;
-        self.visual_style_hash = OnceCell::new();
+        self.has_visual_style_hash.set(false);
         self.layout_handle = OnceCell::new();
     }
 
@@ -165,7 +176,8 @@ impl PreparedTextLayout {
     // every frame that draws the same text.
     pub(crate) fn layout_handle(&self) -> TextLayoutHandle {
         self.layout_handle
-            .get_or_init(|| TextLayoutHandle::from(Arc::new(self.layout.clone())))
+            .get_or_init(|| Box::new(TextLayoutHandle::from(Arc::new(self.layout.clone()))))
+            .as_ref()
             .clone()
     }
 
@@ -203,7 +215,8 @@ impl PreparedTextLayout {
             min_lines: self.min_lines,
             max_height: self.max_height,
             overflow: self.overflow,
-            visual_style_hash: self.visual_style_hash.clone(),
+            visual_style_hash: Cell::new(self.visual_style_hash.get()),
+            has_visual_style_hash: Cell::new(self.has_visual_style_hash.get()),
             layout_handle: OnceCell::new(),
         };
         aligned.realign(widths, align);
@@ -246,14 +259,22 @@ impl PreparedTextLayout {
         Arc::clone(&self.text)
     }
 
+    pub(crate) fn set_visual_style_hash(&self, hash: PackedU64) {
+        if !self.has_visual_style_hash.get() {
+            self.visual_style_hash.set(hash);
+            self.has_visual_style_hash.set(true);
+        }
+    }
+
     /// [`TextStyle::render_hash`] of `visual_style`, hashed once for the
     /// layout, or handed over by the node that knows its style's hash.
     pub fn visual_style_hash(&self) -> u64 {
-        if let Some(hash) = self.visual_style_hash.get() {
-            return hash.get();
+        if self.has_visual_style_hash.get() {
+            return self.visual_style_hash.get().get();
         }
         let hash = self.visual_style.render_hash();
-        let _ = self.visual_style_hash.set(PackedU64::new(hash));
+        self.visual_style_hash.set(PackedU64::new(hash));
+        self.has_visual_style_hash.set(true);
         hash
     }
 

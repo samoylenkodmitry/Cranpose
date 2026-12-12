@@ -732,19 +732,16 @@ impl SubcomposeLayoutNode {
         self.modifier_slices_dirty.set(false);
     }
 
-    pub(crate) fn begin_measure(
-        &self,
-        constraints: Constraints,
-    ) -> crate::layout::SubcomposeMeasureStart {
+    pub(crate) fn begin_measure(&self) -> crate::layout::SubcomposeMeasureStart {
         let (density, measured_children) = {
             let inner = self.inner.borrow();
             (inner.density, Rc::clone(&inner.measured_children_scratch))
         };
-        let plan = self.parts.runtime_state().borrow_mut().bind_subcompose(
-            density,
-            &self.modifier_chain,
-            constraints,
-        );
+        let plan = self
+            .parts
+            .runtime_state()
+            .borrow_mut()
+            .bind_subcompose(density, &self.modifier_chain);
         measured_children.borrow_mut().clear();
         self.cache().clear_measurement();
         crate::layout::SubcomposeMeasureStart::new(

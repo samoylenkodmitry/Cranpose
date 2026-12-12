@@ -104,14 +104,20 @@ pub enum LinkKey {
 #[derive(Debug, Clone)]
 pub struct RenderString {
     text: String,
-    span_styles: Box<[RangeStyle<SpanStyle>]>,
-    // Paragraph styles, string annotations and links, which most text lacks.
+    // Span styles, paragraph styles, string annotations and links, which
+    // plain text lacks.
     extras: Option<Box<RenderExtras>>,
     hash: u64,
 }
 
+const _: () = assert!(
+    size_of::<RenderString>() <= 40,
+    "RenderString stays at most 40 B"
+);
+
 #[derive(Debug, Clone, Default, PartialEq)]
 struct RenderExtras {
+    span_styles: Box<[RangeStyle<SpanStyle>]>,
     paragraph_styles: Box<[RangeStyle<ParagraphStyle>]>,
     string_annotations: Box<[RangeStyle<StringAnnotation>]>,
     links: Box<[RangeStyle<LinkKey>]>,
@@ -125,10 +131,7 @@ impl Default for RenderString {
 
 impl PartialEq for RenderString {
     fn eq(&self, other: &Self) -> bool {
-        self.hash == other.hash
-            && self.text == other.text
-            && self.span_styles == other.span_styles
-            && self.extras == other.extras
+        self.hash == other.hash && self.text == other.text && self.extras == other.extras
     }
 }
 
@@ -149,21 +152,19 @@ impl RenderString {
         links: Vec<RangeStyle<LinkKey>>,
     ) -> Self {
         let hash = render_hash_impl(&text, &span_styles, &paragraph_styles);
-        let extras =
-            (!paragraph_styles.is_empty() || !string_annotations.is_empty() || !links.is_empty())
-                .then(|| {
-                    Box::new(RenderExtras {
-                        paragraph_styles: paragraph_styles.into_boxed_slice(),
-                        string_annotations: string_annotations.into_boxed_slice(),
-                        links: links.into_boxed_slice(),
-                    })
-                });
-        Self {
-            text,
-            span_styles: span_styles.into_boxed_slice(),
-            extras,
-            hash,
-        }
+        let extras = (!span_styles.is_empty()
+            || !paragraph_styles.is_empty()
+            || !string_annotations.is_empty()
+            || !links.is_empty())
+        .then(|| {
+            Box::new(RenderExtras {
+                span_styles: span_styles.into_boxed_slice(),
+                paragraph_styles: paragraph_styles.into_boxed_slice(),
+                string_annotations: string_annotations.into_boxed_slice(),
+                links: links.into_boxed_slice(),
+            })
+        });
+        Self { text, extras, hash }
     }
 
     // `text` with no styles, annotations or links.
@@ -171,7 +172,6 @@ impl RenderString {
         let hash = render_hash_impl(&text, &[], &[]);
         Self {
             text,
-            span_styles: Box::default(),
             extras: None,
             hash,
         }
@@ -180,7 +180,7 @@ impl RenderString {
     // The bytes the string's text has room for, when it has no styles or
     // annotations; `None` otherwise.
     pub(crate) fn plain_capacity(&self) -> Option<usize> {
-        (self.span_styles.is_empty() && self.extras.is_none()).then_some(self.text.capacity())
+        self.extras.is_none().then_some(self.text.capacity())
     }
 
     // Makes a plain string hold `text`, in the room its text has.
@@ -203,7 +203,9 @@ impl RenderString {
 
     /// Character styles with the byte ranges they cover.
     pub fn span_styles(&self) -> &[RangeStyle<SpanStyle>] {
-        &self.span_styles
+        self.extras
+            .as_deref()
+            .map_or(&[], |extras| &extras.span_styles)
     }
 
     /// Paragraph styles with the byte ranges they cover.
@@ -238,7 +240,7 @@ impl RenderString {
 
     /// Returns a sorted list of unique byte indices where styles change.
     pub fn span_boundaries(&self) -> SpanBoundaries {
-        span_boundaries_impl(&self.text, &self.span_styles)
+        span_boundaries_impl(&self.text, self.span_styles())
     }
 
     /// Hash of the text and of the span and paragraph styles, as renderers
@@ -259,7 +261,7 @@ impl RenderString {
 
         Self::from_parts(
             self.text[start..end].to_string(),
-            clip_range_styles(&self.span_styles, start, end),
+            clip_range_styles(self.span_styles(), start, end),
             clip_range_styles(self.paragraph_styles(), start, end),
             clip_range_styles(self.string_annotations(), start, end),
             clip_range_styles(self.links(), start, end),
@@ -367,9 +369,14 @@ static EMPTY: std::sync::LazyLock<Arc<RenderString>> =
 pub struct AnnotatedString {
     content: Arc<RenderString>,
     // The handler of each clickable link of `content`, in the links' order;
-    // `None` when it has none.
-    handlers: Option<Rc<[LinkHandler]>>,
+    // `None` when it has none. Thin pointer keeps `AnnotatedString` at 16 B.
+    handlers: Option<Rc<Vec<LinkHandler>>>,
 }
+
+const _: () = assert!(
+    size_of::<AnnotatedString>() <= 16,
+    "AnnotatedString stays at most 16 B"
+);
 
 impl Default for AnnotatedString {
     fn default() -> Self {
@@ -437,7 +444,7 @@ impl AnnotatedString {
     fn of_parts(content: RenderString, handlers: Vec<LinkHandler>) -> Self {
         Self {
             content: Arc::new(content),
-            handlers: (!handlers.is_empty()).then(|| Rc::from(handlers)),
+            handlers: (!handlers.is_empty()).then(|| Rc::new(handlers)),
         }
     }
 
@@ -454,15 +461,12 @@ impl AnnotatedString {
     /// Whether this is `text` with no styles, annotations or links: the
     /// string [`AnnotatedString::new`] makes of `text`.
     pub fn is_plain(&self, text: &str) -> bool {
-        self.handlers.is_none()
-            && self.content.span_styles.is_empty()
-            && self.content.extras.is_none()
-            && self.content.text == text
+        self.handlers.is_none() && self.content.extras.is_none() && self.content.text == text
     }
 
     /// Character styles with the byte ranges they cover.
     pub fn span_styles(&self) -> &[RangeStyle<SpanStyle>] {
-        &self.content.span_styles
+        self.content.span_styles()
     }
 
     /// Paragraph styles with the byte ranges they cover.
@@ -531,12 +535,14 @@ impl AnnotatedString {
     /// text, ranges, annotations and links.
     pub fn map_span_styles(&self, mut map: impl FnMut(&mut SpanStyle)) -> Self {
         let mut content = RenderString::clone(&self.content);
-        for span in &mut content.span_styles {
-            map(&mut span.item);
+        if let Some(extras) = content.extras.as_deref_mut() {
+            for span in &mut extras.span_styles {
+                map(&mut span.item);
+            }
         }
         content.hash = render_hash_impl(
             &content.text,
-            &content.span_styles,
+            content.span_styles(),
             content.paragraph_styles(),
         );
         Self {

@@ -6,7 +6,8 @@ use cranpose_ui_layout::{Constraints, Measurable, Measurables, Placement};
 
 use super::{
     LayoutBuilderState, LayoutNodeContext, LayoutRuntimeState, ModifierChainInputs,
-    coordinator_chain::CoordinatorFrame, inherited_alignment_lines,
+    coordinator_chain::{ChainMeasureTrace, CoordinatorFrame},
+    inherited_alignment_lines,
     layout_child_measure_state::index_placements,
 };
 use crate::{
@@ -79,28 +80,27 @@ impl LayoutBuilderState {
         }
 
         let density = cranpose_ui_layout::MeasureScope::density(&scope);
+        let mut trace = std::cell::RefCell::new(ChainMeasureTrace::default());
         let (size, accumulated, alignment_lines, invalidations) =
             if runtime_state.coordinator_chain.is_direct() {
-                let (size, accumulated, alignment_lines) = measure_through_direct_chain(
+                measure_through_direct_chain(
                     runtime_state,
                     children,
-                    &scope,
-                    density,
-                    constraints,
-                    placements,
-                    placement_indices,
-                );
-                (size, accumulated, alignment_lines, 0)
+                    (&scope, density, constraints),
+                    (placements, placement_indices),
+                    trace.get_mut(),
+                )
             } else {
                 measure_through_general_chain(
                     runtime_state,
                     children,
                     &scope,
                     constraints,
-                    placements,
-                    placement_indices,
+                    (placements, placement_indices),
+                    &trace,
                 )
             };
+        let trace = trace.get_mut();
 
         let measurement = ModifierChainMeasurement {
             alignment_lines,
@@ -118,12 +118,15 @@ impl LayoutBuilderState {
                     density,
                     runtime_state.measure_policy.as_ref(),
                     children,
+                    trace,
                 )
             },
             ignores_child_sizes: !chain.window_root
-                && runtime_state
-                    .coordinator_chain
-                    .ignores_child_sizes(runtime_state.measure_policy.as_ref(), children),
+                && runtime_state.coordinator_chain.ignores_child_sizes(
+                    runtime_state.measure_policy.as_ref(),
+                    children,
+                    trace,
+                ),
             invalidations,
         };
         // A window root measures through its chain: the window root node is
@@ -228,8 +231,8 @@ fn measure_through_general_chain(
     children: Measurables<'_>,
     scope: &crate::density::DensityMeasureScope,
     constraints: Constraints,
-    placements: &mut Vec<Placement>,
-    placement_indices: &mut Vec<usize>,
+    (placements, placement_indices): (&mut Vec<Placement>, &mut Vec<usize>),
+    trace: &std::cell::RefCell<ChainMeasureTrace>,
 ) -> (Size, Point, cranpose_ui_layout::AlignmentLines, u8) {
     let frame = CoordinatorFrame::new(
         &runtime_state.measure_policy,
@@ -238,7 +241,8 @@ fn measure_through_general_chain(
         runtime_state.child_states(),
         placements,
         placement_indices,
-    );
+    )
+    .with_trace(trace);
     let placeable = runtime_state
         .coordinator_chain
         .measure_from(0, &frame, constraints);
@@ -262,15 +266,14 @@ fn measure_through_general_chain(
 fn measure_through_direct_chain(
     runtime_state: &LayoutRuntimeState,
     children: Measurables<'_>,
-    scope: &crate::density::DensityMeasureScope,
-    density: f32,
-    constraints: Constraints,
-    placements: &mut Vec<Placement>,
-    placement_indices: &mut Vec<usize>,
-) -> (Size, Point, cranpose_ui_layout::AlignmentLines) {
-    let inner_constraints = runtime_state
-        .coordinator_chain
-        .enter_direct(constraints, density);
+    (scope, density, constraints): (&crate::density::DensityMeasureScope, f32, Constraints),
+    (placements, placement_indices): (&mut Vec<Placement>, &mut Vec<usize>),
+    trace: &mut ChainMeasureTrace,
+) -> (Size, Point, cranpose_ui_layout::AlignmentLines, u8) {
+    let inner_constraints =
+        runtime_state
+            .coordinator_chain
+            .enter_direct(constraints, density, trace);
     let measurement =
         runtime_state
             .measure_policy
@@ -278,7 +281,11 @@ fn measure_through_direct_chain(
     let inner_lines =
         inherited_alignment_lines(runtime_state.child_states(), placements, placement_indices)
             .with_overrides(measurement.alignment_lines);
-    runtime_state
-        .coordinator_chain
-        .exit_direct(inner_constraints, measurement.size, inner_lines)
+    let (size, accumulated, alignment_lines) = runtime_state.coordinator_chain.exit_direct(
+        inner_constraints,
+        measurement.size,
+        inner_lines,
+        trace,
+    );
+    (size, accumulated, alignment_lines, 0)
 }

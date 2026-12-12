@@ -1,4 +1,5 @@
 use crate::{
+    idle_pool::IDLE_FRAMES,
     render::{GlyphDrawCmd, TargetRect, ViewportUniformParams},
     scissor::target_rects_overlap,
 };
@@ -170,6 +171,15 @@ impl LaneCells {
         self.entries.clear();
         self.union = None;
     }
+
+    fn release_storage(&mut self) {
+        self.bands.clear();
+        self.bands.shrink_to_fit();
+        self.used = 0;
+        self.entries.clear();
+        self.entries.shrink_to_fit();
+        self.union = None;
+    }
 }
 
 // Where a shape goes among the held draws.
@@ -212,6 +222,8 @@ pub(crate) struct HeldDraws {
     front: LaneCells,
     shapes: LaneCells,
     glyphs: LaneCells,
+    used_this_frame: bool,
+    idle_frames: u64,
 }
 
 impl HeldDraws {
@@ -221,6 +233,7 @@ impl HeldDraws {
         cmds: std::ops::Range<usize>,
         bounds: impl IntoIterator<Item = TargetRect>,
     ) {
+        self.used_this_frame = true;
         self.cmds = Some(match self.cmds.take() {
             Some(held) => held.start..cmds.end,
             None => cmds,
@@ -239,6 +252,7 @@ impl HeldDraws {
         viewport: ViewportUniformParams,
         bounds: TargetRect,
     ) {
+        self.used_this_frame = true;
         let cmds = match self.images.take() {
             Some((held, _)) => held.start..cmds.end,
             None => cmds,
@@ -342,6 +356,22 @@ impl HeldDraws {
             glyphs: self.cmds.take(),
             images: self.images.take(),
             behind,
+        }
+    }
+
+    pub(crate) fn end_frame(&mut self) {
+        if std::mem::take(&mut self.used_this_frame) {
+            self.idle_frames = 0;
+            return;
+        }
+        self.idle_frames = self.idle_frames.saturating_add(1);
+        if self.idle_frames > IDLE_FRAMES {
+            self.image_bounds.clear();
+            self.image_bounds.shrink_to_fit();
+            self.front.release_storage();
+            self.shapes.release_storage();
+            self.glyphs.release_storage();
+            self.idle_frames = 0;
         }
     }
 }

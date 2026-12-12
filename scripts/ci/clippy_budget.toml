@@ -10,8 +10,8 @@
 "clippy::fn_params_excessive_bools" = 5
 "clippy::inline_always" = 63
 "clippy::iter_over_hash_type" = 30
-"clippy::let_underscore_must_use" = 246
-"clippy::let_underscore_untyped" = 653
+"clippy::let_underscore_must_use" = 244
+"clippy::let_underscore_untyped" = 651
 "clippy::missing_assert_message" = 179
 "clippy::needless_pass_by_value" = 153
 "clippy::ref_option" = 16
@@ -22,7 +22,6 @@
 "clippy::unused_result_ok" = 31
 "clippy::wildcard_imports" = 33
 
-# Signed per-lint delta added to `[lints]` when checking on Linux.
 [linux_offset]
 "clippy::cast_possible_truncation" = 17
 "clippy::cast_sign_loss" = 9

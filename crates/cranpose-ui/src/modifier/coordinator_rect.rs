@@ -7,55 +7,270 @@ use cranpose_ui_graphics::{EdgeInsets, Point, Rect, Size};
 
 use crate::widgets::nodes::LayoutParts;
 
-/// Where one draw modifier or text of a chain draws: in the rect of its
-/// coordinator, the first layout modifier after it (its own when it lays out
-/// too, as text does), or the node's content when none follows. Coordinators
-/// are as Compose has them: for the k-th layout modifier of the chain, the
-/// rect relative to the node that modifier was placed at and sized to, and
-/// after the last one the rect of the node's own content. Until layout has
-/// placed that coordinator it draws inside the padding declared before it,
-/// which is also all a node laid out without coordinators knows.
-#[derive(Clone, Default)]
-pub(crate) struct CoordinatorRect {
-    // The parts of the node whose layout places the coordinators, held weak:
-    // slices a renderer or a dispatcher keeps after the node left must not
-    // keep its layout alive. Empty for a chain no layout places.
+#[derive(Clone)]
+pub(crate) struct InsetCoordinatorRect {
     parts: Weak<LayoutParts>,
-    ordinal: usize,
+    ordinal: u32,
     padding: EdgeInsets,
 }
 
+// Where one draw modifier or text of a chain draws: in the rect of its
+// coordinator, the first layout modifier after it (its own when it lays out
+// too, as text does), or the node's content when none follows. Coordinators
+// are as Compose has them: for the k-th layout modifier of the chain, the
+// rect relative to the node that modifier was placed at and sized to, and
+// after the last one the rect of the node's own content. Until layout has
+// placed that coordinator it draws inside the padding declared before it,
+// which is also all a node laid out without coordinators knows.
+#[derive(Clone, Default)]
+pub(crate) enum CoordinatorRect {
+    #[default]
+    Node,
+    Placed {
+        // The parts of the node whose layout places the coordinators, held weak:
+        // slices a renderer or a dispatcher keeps after the node left must not
+        // keep its layout alive.
+        parts: Weak<LayoutParts>,
+        ordinal: u32,
+    },
+    // Top and bottom share one inset. Covers uniform and horizontal-asymmetric
+    // padding inline with exact `f32` values.
+    PlacedHorizontal {
+        parts: Weak<LayoutParts>,
+        ordinal: u16,
+        left: f32,
+        right: f32,
+        vertical: f32,
+    },
+    // Left and right share one inset. Covers vertical-asymmetric padding
+    // inline with exact `f32` values.
+    PlacedVertical {
+        parts: Weak<LayoutParts>,
+        ordinal: u16,
+        horizontal: f32,
+        top: f32,
+        bottom: f32,
+    },
+    Inset(Box<InsetCoordinatorRect>),
+}
+
+const _: () = assert!(
+    size_of::<CoordinatorRect>() <= 24,
+    "CoordinatorRect stays at most 24 B"
+);
+
+// Compact 16-byte form of `CoordinatorRect` for zero or uniform fallback
+// padding, allowing `BackgroundDraw` to fit uniform rounded rects in 32 B.
+#[derive(Clone)]
+pub(crate) enum CompactCoordinatorRect {
+    Node,
+    Placed {
+        parts: Weak<LayoutParts>,
+        ordinal: u32,
+    },
+    PlacedUniform {
+        parts: Weak<LayoutParts>,
+        ordinal: u16,
+        inset: f32,
+    },
+}
+
+const _: () = assert!(
+    size_of::<CompactCoordinatorRect>() <= 16,
+    "CompactCoordinatorRect stays at most 16 B"
+);
+
+impl CompactCoordinatorRect {
+    fn target(&self) -> Option<(&Weak<LayoutParts>, u32)> {
+        match self {
+            Self::Node => None,
+            Self::Placed { parts, ordinal } => Some((parts, *ordinal)),
+            Self::PlacedUniform { parts, ordinal, .. } => Some((parts, u32::from(*ordinal))),
+        }
+    }
+
+    fn fallback_padding(&self) -> EdgeInsets {
+        match self {
+            Self::Node | Self::Placed { .. } => EdgeInsets::default(),
+            Self::PlacedUniform { inset, .. } => EdgeInsets::uniform(*inset),
+        }
+    }
+
+    pub(crate) fn rect(&self, node_size: Size) -> Rect {
+        self.target()
+            .and_then(|(parts, ordinal)| {
+                parts
+                    .upgrade()?
+                    .placed_coordinator_rect(ordinal as usize, node_size)
+            })
+            .unwrap_or_else(|| self.fallback_padding().inset_rect(node_size))
+    }
+
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        same_target(
+            self.target(),
+            self.fallback_padding(),
+            other.target(),
+            other.fallback_padding(),
+        )
+    }
+
+    pub(crate) fn same_as_full(&self, other: &CoordinatorRect) -> bool {
+        same_target(
+            self.target(),
+            self.fallback_padding(),
+            other.target(),
+            other.fallback_padding(),
+        )
+    }
+}
+
+fn same_target(
+    a_target: Option<(&Weak<LayoutParts>, u32)>,
+    a_padding: EdgeInsets,
+    b_target: Option<(&Weak<LayoutParts>, u32)>,
+    b_padding: EdgeInsets,
+) -> bool {
+    match (a_target, b_target) {
+        (None, None) => true,
+        (Some((a_parts, a_ordinal)), Some((b_parts, b_ordinal))) => {
+            Weak::ptr_eq(a_parts, b_parts) && a_ordinal == b_ordinal && a_padding == b_padding
+        }
+        _ => false,
+    }
+}
+
 impl CoordinatorRect {
+    pub(crate) fn try_into_compact(self) -> Result<CompactCoordinatorRect, Self> {
+        match self {
+            Self::Node => Ok(CompactCoordinatorRect::Node),
+            Self::Placed { parts, ordinal } => {
+                Ok(CompactCoordinatorRect::Placed { parts, ordinal })
+            }
+            Self::PlacedHorizontal {
+                parts,
+                ordinal,
+                left,
+                right,
+                vertical,
+            } if left.to_bits() == right.to_bits() && left.to_bits() == vertical.to_bits() => {
+                Ok(CompactCoordinatorRect::PlacedUniform {
+                    parts,
+                    ordinal,
+                    inset: left,
+                })
+            }
+            other => Err(other),
+        }
+    }
+
     pub(crate) fn new(
         parts: Option<&Rc<LayoutParts>>,
         ordinal: usize,
         padding: EdgeInsets,
     ) -> Self {
-        Self {
-            parts: parts.map_or_else(Weak::new, Rc::downgrade),
-            ordinal,
-            padding,
+        let ordinal = u32::try_from(ordinal).expect("coordinator ordinal overflow");
+        if padding != EdgeInsets::default() {
+            let parts = parts.map_or_else(Weak::new, Rc::downgrade);
+            if let Ok(short_ordinal) = u16::try_from(ordinal) {
+                if padding.top.to_bits() == padding.bottom.to_bits() {
+                    return Self::PlacedHorizontal {
+                        parts,
+                        ordinal: short_ordinal,
+                        left: padding.left,
+                        right: padding.right,
+                        vertical: padding.top,
+                    };
+                }
+                if padding.left.to_bits() == padding.right.to_bits() {
+                    return Self::PlacedVertical {
+                        parts,
+                        ordinal: short_ordinal,
+                        horizontal: padding.left,
+                        top: padding.top,
+                        bottom: padding.bottom,
+                    };
+                }
+            }
+            return Self::Inset(Box::new(InsetCoordinatorRect {
+                parts,
+                ordinal,
+                padding,
+            }));
+        }
+        match parts {
+            Some(parts) => Self::Placed {
+                parts: Rc::downgrade(parts),
+                ordinal,
+            },
+            None => Self::Node,
+        }
+    }
+
+    fn target(&self) -> Option<(&Weak<LayoutParts>, u32)> {
+        match self {
+            Self::Node => None,
+            Self::Placed { parts, ordinal } => Some((parts, *ordinal)),
+            Self::PlacedHorizontal { parts, ordinal, .. }
+            | Self::PlacedVertical { parts, ordinal, .. } => Some((parts, u32::from(*ordinal))),
+            Self::Inset(inset) => Some((&inset.parts, inset.ordinal)),
         }
     }
 
     // Whether `other` names the same coordinator of the same node, with the
     // same padding before it.
     pub(crate) fn same_as(&self, other: &Self) -> bool {
-        Weak::ptr_eq(&self.parts, &other.parts)
-            && self.ordinal == other.ordinal
-            && self.padding == other.padding
+        match (self.target(), other.target()) {
+            (None, None) => true,
+            (Some((a_parts, a_ordinal)), Some((b_parts, b_ordinal))) => {
+                Weak::ptr_eq(a_parts, b_parts)
+                    && a_ordinal == b_ordinal
+                    && self.fallback_padding() == other.fallback_padding()
+            }
+            _ => false,
+        }
     }
 
     fn placed_rect(&self, node_size: Size) -> Option<Rect> {
-        self.parts
+        let (parts, ordinal) = self.target()?;
+        parts
             .upgrade()?
-            .placed_coordinator_rect(self.ordinal, node_size)
+            .placed_coordinator_rect(ordinal as usize, node_size)
+    }
+
+    fn fallback_padding(&self) -> EdgeInsets {
+        match self {
+            Self::Node | Self::Placed { .. } => EdgeInsets::default(),
+            Self::PlacedHorizontal {
+                left,
+                right,
+                vertical,
+                ..
+            } => EdgeInsets {
+                left: *left,
+                top: *vertical,
+                right: *right,
+                bottom: *vertical,
+            },
+            Self::PlacedVertical {
+                horizontal,
+                top,
+                bottom,
+                ..
+            } => EdgeInsets {
+                left: *horizontal,
+                top: *top,
+                right: *horizontal,
+                bottom: *bottom,
+            },
+            Self::Inset(inset) => inset.padding,
+        }
     }
 
     /// The rect in a node of `node_size`.
     pub(crate) fn rect(&self, node_size: Size) -> Rect {
         self.placed_rect(node_size)
-            .unwrap_or_else(|| self.padding.inset_rect(node_size))
+            .unwrap_or_else(|| self.fallback_padding().inset_rect(node_size))
     }
 
     /// The insets from the edges of a node of `node_size` to [`Self::rect`].
@@ -71,10 +286,13 @@ impl CoordinatorRect {
 
     /// The rect's top-left corner in its node.
     pub(crate) fn origin(&self) -> Point {
-        self.placed_rect(Size::default()).map_or(
-            Point {
-                x: self.padding.left,
-                y: self.padding.top,
+        self.placed_rect(Size::default()).map_or_else(
+            || {
+                let padding = self.fallback_padding();
+                Point {
+                    x: padding.left,
+                    y: padding.top,
+                }
             },
             |rect| Point {
                 x: rect.x,
