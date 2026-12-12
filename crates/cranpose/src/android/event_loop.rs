@@ -1,7 +1,5 @@
 use std::{
     cell::{Cell, RefCell},
-    ffi::c_void,
-    ptr::NonNull,
     rc::Rc,
     sync::{
         Arc,
@@ -12,7 +10,9 @@ use std::{
 
 use cranpose_app_shell::{AppShell, PlatformFrameDriver, PointerSource};
 use cranpose_platform_android::AndroidPlatform;
-use cranpose_render_wgpu::{DeviceLostHandler, PresentOutcome, PublishOutcome, WgpuRenderer};
+use cranpose_render_wgpu::{
+    DeviceLostHandler, PresentOutcome, PublishOutcome, ThreadAnswer, WgpuRenderer,
+};
 use cranpose_ui::{Point, Size};
 use ndk::native_window::NativeWindow;
 
@@ -45,20 +45,25 @@ use crate::{
 
 pub(super) struct GpuResources {
     surface: Option<wgpu::Surface<'static>>,
-    native_window_ptr: Option<NonNull<c_void>>,
+    native_window: Option<NativeWindow>,
     pub(super) adapter: Arc<wgpu::Adapter>,
     pub(super) device: Arc<wgpu::Device>,
     pub(super) queue: Arc<wgpu::Queue>,
     surface_format: wgpu::TextureFormat,
     backend: wgpu::Backend,
     config: wgpu::SurfaceConfiguration,
-    _native_window: Option<NativeWindow>,
     surface_dirty: bool,
 }
 
 impl GpuResources {
     fn has_surface(&self) -> bool {
-        self.native_window_ptr.is_some()
+        self.native_window.is_some()
+    }
+
+    fn draws_into(&self, window: &NativeWindow) -> bool {
+        self.native_window
+            .as_ref()
+            .is_some_and(|own| own.ptr() == window.ptr())
     }
 
     fn gpu_target(&self) -> cranpose_render_wgpu::GpuTarget {
@@ -858,12 +863,11 @@ pub(super) struct ShellInputs<'a, F> {
     present_thread: bool,
 }
 
-// The window rendering starts on: its handle, the owner keeping it alive,
-// its size in pixels and the display's density.
+// The window rendering starts on, its size in pixels and the display's
+// density.
 #[derive(Clone)]
 struct WindowTarget {
-    ptr: NonNull<c_void>,
-    owner: Option<NativeWindow>,
+    window: NativeWindow,
     width: u32,
     height: u32,
     density: f32,
@@ -901,7 +905,7 @@ fn recover_lost_device<F>(
         return;
     };
     let lost_device = Arc::clone(&lost.device);
-    let (window, owner) = (lost.native_window_ptr, lost._native_window.take());
+    let window = lost.native_window.clone();
     let (width, height) = (lost.config.width, lost.config.height);
     drop_android_surface(gpu_resources, app_shell, inputs.present_thread);
     if let Some(shell) = app_shell.as_mut() {
@@ -914,8 +918,7 @@ fn recover_lost_device<F>(
     };
     let density = get_display_density(app);
     let window = WindowTarget {
-        ptr: window,
-        owner,
+        window,
         width,
         height,
         density,
@@ -943,12 +946,16 @@ fn drop_android_surface(
 ) {
     match (gpu_resources.as_mut(), app_shell.as_mut()) {
         (Some(resources), Some(shell)) => {
-            if present_thread && let Some(thread) = shell.renderer().present_thread() {
-                thread.drop_surface();
+            if present_thread
+                && let Some(thread) = shell.renderer().present_thread()
+                && thread.drop_surface() == ThreadAnswer::Late
+            {
+                // The thread presents nothing more into the window: the
+                // surface it still holds keeps the window until it is free.
+                log::warn!("[android] the present thread lets the old surface go after its frame");
             }
             resources.surface = None;
-            resources.native_window_ptr = None;
-            resources._native_window = None;
+            resources.native_window = None;
             resources.surface_dirty = true;
         }
         _ => {
@@ -983,14 +990,8 @@ where
 {
     let (frame_driver, present_thread) = (inputs.frame_driver, inputs.present_thread);
     let (width, height, density) = (window.width, window.height, window.density);
-    let mut setup = create_android_gpu_resources(
-        ctx,
-        existing_resources,
-        window.ptr,
-        window.owner,
-        width,
-        height,
-    )?;
+    let mut setup =
+        create_android_gpu_resources(ctx, existing_resources, window.window, width, height)?;
     let instance = &ctx.instance;
     share_gpu_context(inputs.gpu, instance, &setup.resources, app_shell.as_mut());
 
@@ -1122,8 +1123,7 @@ where
 fn create_android_gpu_resources(
     wgpu_context: &mut AndroidWgpuContext,
     existing_resources: Option<GpuResources>,
-    native_window_ptr: NonNull<c_void>,
-    native_window_owner: Option<NativeWindow>,
+    native_window: NativeWindow,
     width: u32,
     height: u32,
 ) -> Result<AndroidGpuSetup, AndroidSurfaceError> {
@@ -1131,12 +1131,9 @@ fn create_android_gpu_resources(
         if !resources.device.is_valid() {
             super::device::invalidate_shared_gpu(&resources.device);
         } else {
-            if resources.native_window_ptr == Some(native_window_ptr) {
+            if resources.draws_into(&native_window) {
                 resources.config.width = width;
                 resources.config.height = height;
-                if let Some(native_window_owner) = native_window_owner {
-                    resources._native_window = Some(native_window_owner);
-                }
                 return Ok(AndroidGpuSetup {
                     resources,
                     surface: None,
@@ -1146,8 +1143,7 @@ fn create_android_gpu_resources(
             return create_android_gpu_resources_for_existing_device(
                 &wgpu_context.instance,
                 &resources,
-                native_window_ptr,
-                native_window_owner,
+                native_window,
                 width,
                 height,
             );
@@ -1155,11 +1151,11 @@ fn create_android_gpu_resources(
     }
 
     let (gpu, surface) =
-        super::device::acquire_shared_gpu(wgpu_context.backend, Some(native_window_ptr))?;
+        super::device::acquire_shared_gpu(wgpu_context.backend, Some(&native_window))?;
     wgpu_context.instance = gpu.instance;
     let surface = match surface {
         Some(surface) => surface,
-        None => create_android_wgpu_surface(&wgpu_context.instance, native_window_ptr)?,
+        None => create_android_wgpu_surface(&wgpu_context.instance, native_window.clone())?,
     };
     let backend = gpu.adapter.get_info().backend;
     let config = create_android_surface_config(&surface, &gpu.adapter, width, height)?;
@@ -1167,14 +1163,13 @@ fn create_android_gpu_resources(
     Ok(AndroidGpuSetup {
         resources: GpuResources {
             surface: None,
-            native_window_ptr: Some(native_window_ptr),
+            native_window: Some(native_window),
             adapter: Arc::new(gpu.adapter),
             device: gpu.device,
             queue: gpu.queue,
             surface_format: crate::surface_format::display_surface_view_format(config.format),
             backend,
             config,
-            _native_window: native_window_owner,
             surface_dirty: true,
         },
         surface: Some(surface),
@@ -1185,12 +1180,11 @@ fn create_android_gpu_resources(
 fn create_android_gpu_resources_for_existing_device(
     instance: &wgpu::Instance,
     existing: &GpuResources,
-    native_window_ptr: NonNull<c_void>,
-    native_window_owner: Option<NativeWindow>,
+    native_window: NativeWindow,
     width: u32,
     height: u32,
 ) -> Result<AndroidGpuSetup, AndroidSurfaceError> {
-    let surface = create_android_wgpu_surface(instance, native_window_ptr)?;
+    let surface = create_android_wgpu_surface(instance, native_window.clone())?;
     let config = create_android_surface_config(&surface, &existing.adapter, width, height)?;
     let renderer_needs_init = crate::surface_format::display_surface_view_format(config.format)
         != existing.surface_format;
@@ -1198,14 +1192,13 @@ fn create_android_gpu_resources_for_existing_device(
     Ok(AndroidGpuSetup {
         resources: GpuResources {
             surface: None,
-            native_window_ptr: Some(native_window_ptr),
+            native_window: Some(native_window),
             adapter: Arc::clone(&existing.adapter),
             device: Arc::clone(&existing.device),
             queue: Arc::clone(&existing.queue),
             surface_format: crate::surface_format::display_surface_view_format(config.format),
             backend: existing.backend,
             config,
-            _native_window: native_window_owner,
             surface_dirty: true,
         },
         surface: Some(surface),
@@ -1594,8 +1587,7 @@ pub fn run(
                                     &mut app_shell,
                                     &shell_inputs,
                                     WindowTarget {
-                                        ptr: native_window.ptr().cast(),
-                                        owner: None,
+                                        window: native_window,
                                         width,
                                         height,
                                         density,
@@ -1810,8 +1802,7 @@ pub fn run(
                                 &mut app_shell,
                                 &shell_inputs,
                                 WindowTarget {
-                                    ptr: native_window.ptr().cast(),
-                                    owner: None,
+                                    window: native_window,
                                     width,
                                     height,
                                     density,
@@ -1848,15 +1839,13 @@ pub fn run(
                             shell.set_density(density);
                         }
 
-                        let native_window_ptr = native_window.ptr().cast();
                         match initialize_android_rendering_with_backend_fallback(
                             &mut wgpu_context,
                             gpu_resources.take(),
                             &mut app_shell,
                             &shell_inputs,
                             WindowTarget {
-                                ptr: native_window_ptr,
-                                owner: Some(native_window),
+                                window: native_window,
                                 width,
                                 height,
                                 density,

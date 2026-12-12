@@ -15,8 +15,8 @@ use cranpose_render_common::{
     graph::{CachePolicy, LayerNode, ProjectiveTransform, RenderNode},
 };
 use cranpose_render_wgpu::{
-    CancelReason, GpuTarget, PresentOutcome, PresentThread, PublishOutcome, TestImages,
-    WgpuRenderer, after_first_present, frames_presented,
+    CancelReason, GpuTarget, PresentOutcome, PublishOutcome, TestImages, WgpuRenderer,
+    after_first_present, frames_presented,
 };
 use cranpose_ui::{Box, BoxSpec, Modifier, composable};
 use cranpose_ui_graphics::{Color, Rect};
@@ -249,54 +249,6 @@ fn reconfigure_cancels_waiting_packet_before_ack() {
         drain_outcomes(&mut renderer),
         vec![(2, PresentOutcome::Presented)],
         "a packet published under the new epoch must render"
-    );
-}
-
-#[test]
-fn drop_surface_cancels_waiting_packet_with_buffers_returned() {
-    let (_lock, mut renderer, target) = inline_runtime_or_skip!("drop-surface cancel");
-    let mut runtime = renderer.init_gpu_inline_for_tests(target);
-    let ack = renderer
-        .present_thread()
-        .and_then(|thread| {
-            thread.send_attach_offscreen_unacked_for_tests(WIDTH, HEIGHT, TestImages::Fresh)
-        })
-        .expect("inline runtime must accept controls");
-    runtime.pump();
-    ack.try_recv().expect("attach must ack after the pump");
-    renderer.scene_mut().describe(&direct_graph());
-
-    assert_eq!(
-        renderer.publish_frame(WIDTH, HEIGHT),
-        PublishOutcome::Published
-    );
-
-    renderer.note_surface_reconfigured();
-    let ack = renderer
-        .present_thread()
-        .and_then(PresentThread::send_drop_surface_unacked_for_tests)
-        .expect("inline runtime must accept controls");
-    runtime.pump();
-    assert_eq!(
-        drain_outcomes(&mut renderer),
-        vec![(
-            1,
-            PresentOutcome::Cancelled(CancelReason::SurfaceUnavailable)
-        )],
-        "a packet waiting when the surface died cancels as SurfaceUnavailable"
-    );
-    ack.try_recv().expect("drop must ack after the cancel");
-
-    assert_eq!(
-        renderer.publish_frame(WIDTH, HEIGHT),
-        PublishOutcome::Published
-    );
-    runtime.pump();
-    assert_eq!(
-        drain_outcomes(&mut renderer),
-        vec![(2, PresentOutcome::Cancelled(CancelReason::SurfaceEpoch))],
-        "after the drop the producer's epoch is ahead of the runtime's \
-         (DropSurface carries none), so the next packet cancels for it"
     );
 }
 

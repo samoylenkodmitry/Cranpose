@@ -1,5 +1,11 @@
 #[cfg(feature = "test-support")]
-use std::sync::{atomic::Ordering, mpsc::Receiver};
+use std::{
+    sync::{
+        atomic::Ordering,
+        mpsc::{Receiver, SyncSender},
+    },
+    time::Duration,
+};
 
 #[cfg(feature = "test-support")]
 use crate::TestImages;
@@ -13,6 +19,36 @@ use crate::{present_handle::PresentHandle, present_runtime::PresentControl};
 pub struct PresentThread<'a> {
     pub(crate) handle: &'a mut PresentHandle,
     pub(crate) surface_epoch: &'a mut u64,
+}
+
+/// How the present thread answered a control the caller waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum ThreadAnswer {
+    /// The thread did what the control asked.
+    Done,
+    /// The thread did not answer within the wait. It does what the control
+    /// asked once the frame it is busy with is over.
+    Late,
+    /// The thread is gone, and the surface it held went with it.
+    Gone,
+}
+
+/// Holds the present thread inside a frame, from
+/// [`PresentThread::hold_next_frame_for_tests`], until it is dropped.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub struct FrameHold {
+    held: Receiver<()>,
+    _release: SyncSender<()>,
+}
+
+#[cfg(feature = "test-support")]
+impl FrameHold {
+    /// Whether the thread reached the held frame within `timeout`.
+    pub fn wait_until_held(&self, timeout: Duration) -> bool {
+        self.held.recv_timeout(timeout).is_ok()
+    }
 }
 
 impl PresentThread<'_> {
@@ -53,7 +89,7 @@ impl PresentThread<'_> {
                 ack: Some(ack),
             },
             "reconfigure surface",
-        )
+        ) == ThreadAnswer::Done
     }
 
     /// Configures the thread's surface as `config` behind the frames
@@ -68,11 +104,17 @@ impl PresentThread<'_> {
         })
     }
 
-    /// Drops the thread's surface and waits until the thread has done it,
-    /// as when the window that showed it is gone: the thread draws nothing
-    /// more into it. The renderer stays for the next surface.
-    pub fn drop_surface(mut self) -> bool {
-        self.next_surface_epoch();
+    /// Drops the thread's surface, as when the window that showed it is
+    /// gone, and waits a bounded time until the thread has done it. From
+    /// this call on the thread presents nothing more into the surface, not
+    /// even a frame it is drawing or one published before; a late thread
+    /// lets the surface go once that frame is over. The renderer stays for
+    /// the next surface.
+    pub fn drop_surface(mut self) -> ThreadAnswer {
+        let surface_epoch = self.next_surface_epoch();
+        self.handle
+            .status()
+            .terminate_surfaces_before(surface_epoch);
         self.handle
             .send_control_and_wait(|ack| PresentControl::DropSurface { ack }, "drop surface")
     }
@@ -115,7 +157,27 @@ impl PresentThread<'_> {
                 ack,
             },
             "attach offscreen target",
-        )
+        ) == ThreadAnswer::Done
+    }
+
+    /// Holds the thread in the next frame it draws into an image, right
+    /// after it takes the image, as a frame the GPU or the platform keeps
+    /// for long: until the returned hold is dropped or
+    /// [`drop_surface`](Self::drop_surface) takes the surface back.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn hold_next_frame_for_tests(self) -> Option<FrameHold> {
+        let (held_tx, held) = std::sync::mpsc::sync_channel(1);
+        let (release, release_rx) = std::sync::mpsc::sync_channel(1);
+        self.handle
+            .send_control(PresentControl::HoldNextFrameForTests {
+                held: held_tx,
+                release: release_rx,
+            })
+            .then_some(FrameHold {
+                held,
+                _release: release,
+            })
     }
 
     #[cfg(feature = "test-support")]
@@ -150,13 +212,6 @@ impl PresentThread<'_> {
                 surface_epoch,
                 ack: Some(ack),
             })
-    }
-
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub fn send_drop_surface_unacked_for_tests(self) -> Option<Receiver<()>> {
-        self.handle
-            .send_control_unacked(|ack| PresentControl::DropSurface { ack })
     }
 
     #[cfg(feature = "test-support")]

@@ -8,6 +8,7 @@ use std::sync::{
 };
 
 use crate::{
+    ThreadAnswer,
     frame_packet::{FramePacket, MAX_FRAMES_IN_FLIGHT, RenderReturns},
     present_runtime::{
         CONTROL_ACK_TIMEOUT, PresentControl, PresentMsg, PresentRuntimeInit, PresentState,
@@ -146,28 +147,28 @@ impl PresentHandle {
     }
 
     // Sends the control `build` makes and waits for the thread's ack of
-    // it; false when no ack came.
+    // it.
     pub(crate) fn send_control_and_wait(
         &self,
         build: impl FnOnce(SyncSender<()>) -> PresentControl,
         what: &str,
-    ) -> bool {
+    ) -> ThreadAnswer {
         let Some(ack_rx) = self.send_control_unacked(build) else {
             log::error!("[present-runtime] {what}: runtime is gone");
-            return false;
+            return ThreadAnswer::Gone;
         };
         match ack_rx.recv_timeout(CONTROL_ACK_TIMEOUT) {
-            Ok(()) => true,
+            Ok(()) => ThreadAnswer::Done,
             Err(RecvTimeoutError::Timeout) => {
                 log::error!(
                     "[present-runtime] {what}: no ack within {CONTROL_ACK_TIMEOUT:?}; \
                      present thread wedged?"
                 );
-                false
+                ThreadAnswer::Late
             }
             Err(RecvTimeoutError::Disconnected) => {
                 log::error!("[present-runtime] {what}: runtime exited before ack");
-                false
+                ThreadAnswer::Gone
             }
         }
     }

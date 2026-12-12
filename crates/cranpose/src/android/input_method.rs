@@ -126,7 +126,7 @@ impl KeyboardWindow for AndroidWindow {
         gpu: &GpuContext,
         (width, height): (u32, u32),
     ) -> Result<(wgpu::Surface<'static>, wgpu::SurfaceConfiguration), AndroidSurfaceError> {
-        let surface = create_android_wgpu_surface(&gpu.instance, self.0.ptr().cast())?;
+        let surface = create_android_wgpu_surface(&gpu.instance, self.0.clone())?;
         let config = super::event_loop::create_android_surface_config(
             &surface,
             &gpu.adapter,
