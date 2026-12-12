@@ -408,10 +408,13 @@ fn assert_blend_stand_in(blend_mode: BlendMode, mode: PassMode) -> Vec<u8> {
     let subject = wrap(blended_nodes(blend_mode));
     let ((first, stats), landed) = first_and_landed(
         |renderer| {
+            // A prime frame that finds its own pipelines built queues no
+            // instant stand-in for the subject to draw with.
+            capture_before_landings(renderer, &prime);
             support::capture_graph_settled(renderer, &prime, WIDTH, HEIGHT);
             if mode == PassMode::Depth {
                 support::wait_for_background_compiler_idle();
-                capture(renderer, &prime);
+                capture_before_landings(renderer, &prime);
             }
         },
         &subject,
