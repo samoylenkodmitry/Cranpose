@@ -60,6 +60,12 @@ impl GpuResources {
         self.native_window.is_some()
     }
 
+    fn draws_into(&self, window: &NativeWindow) -> bool {
+        self.native_window
+            .as_ref()
+            .is_some_and(|own| own.ptr() == window.ptr())
+    }
+
     fn gpu_target(&self) -> cranpose_render_wgpu::GpuTarget {
         cranpose_render_wgpu::GpuTarget {
             device: Arc::clone(&self.device),
@@ -1125,7 +1131,7 @@ fn create_android_gpu_resources(
         if !resources.device.is_valid() {
             super::device::invalidate_shared_gpu(&resources.device);
         } else {
-            if resources.native_window.as_ref().map(NativeWindow::ptr) == Some(native_window.ptr()) {
+            if resources.draws_into(&native_window) {
                 resources.config.width = width;
                 resources.config.height = height;
                 return Ok(AndroidGpuSetup {

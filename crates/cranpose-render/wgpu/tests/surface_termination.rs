@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cranpose_render_common::Renderer;
 use cranpose_render_wgpu::{
     CancelReason, PresentOutcome, PresentThread, PublishOutcome, TestImages, ThreadAnswer,
     WgpuRenderer,
@@ -73,12 +74,18 @@ fn frames_drawing_when_the_window_goes_are_not_presented() {
         .present_thread()
         .and_then(PresentThread::hold_next_frame_for_tests)
         .expect("the thread takes the hold");
-    assert_eq!(renderer.publish_frame(WIDTH, HEIGHT), PublishOutcome::Published);
+    assert_eq!(
+        renderer.publish_frame(WIDTH, HEIGHT),
+        PublishOutcome::Published
+    );
     assert!(
         hold.wait_until_held(HELD),
         "the thread takes the first frame's image"
     );
-    assert_eq!(renderer.publish_frame(WIDTH, HEIGHT), PublishOutcome::Published);
+    assert_eq!(
+        renderer.publish_frame(WIDTH, HEIGHT),
+        PublishOutcome::Published
+    );
 
     let answer = renderer
         .present_thread()
@@ -90,8 +97,14 @@ fn frames_drawing_when_the_window_goes_are_not_presented() {
     assert_eq!(
         outcomes(&mut renderer, 2),
         vec![
-            (1, PresentOutcome::Cancelled(CancelReason::SurfaceUnavailable)),
-            (2, PresentOutcome::Cancelled(CancelReason::SurfaceUnavailable)),
+            (
+                1,
+                PresentOutcome::Cancelled(CancelReason::SurfaceUnavailable)
+            ),
+            (
+                2,
+                PresentOutcome::Cancelled(CancelReason::SurfaceUnavailable)
+            ),
         ],
         "neither the frame being drawn nor the one queued behind it reaches the window"
     );
@@ -107,7 +120,10 @@ fn frames_drawing_when_the_window_goes_are_not_presented() {
             )),
         "the thread takes the next window's target"
     );
-    assert_eq!(renderer.publish_frame(WIDTH, HEIGHT), PublishOutcome::Published);
+    assert_eq!(
+        renderer.publish_frame(WIDTH, HEIGHT),
+        PublishOutcome::Published
+    );
     assert_eq!(
         outcomes(&mut renderer, 1),
         vec![(3, PresentOutcome::Presented)],
@@ -125,8 +141,14 @@ fn a_configuration_waits_for_no_frame() {
         .present_thread()
         .and_then(PresentThread::hold_next_frame_for_tests)
         .expect("the thread takes the hold");
-    assert_eq!(renderer.publish_frame(WIDTH, HEIGHT), PublishOutcome::Published);
-    assert!(hold.wait_until_held(HELD), "the thread takes the frame's image");
+    assert_eq!(
+        renderer.publish_frame(WIDTH, HEIGHT),
+        PublishOutcome::Published
+    );
+    assert!(
+        hold.wait_until_held(HELD),
+        "the thread takes the frame's image"
+    );
 
     let started = Instant::now();
     assert!(

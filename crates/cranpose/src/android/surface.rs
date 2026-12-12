@@ -46,10 +46,9 @@ pub(crate) fn create_android_wgpu_surface(
     instance: &wgpu::Instance,
     window: NativeWindow,
 ) -> Result<wgpu::Surface<'static>, AndroidSurfaceError> {
-    let surface =
-        instance.create_surface(wgpu::SurfaceTarget::DisplayAndWindow(Box::new(SurfaceWindow(
-            window,
-        ))))?;
+    let surface = instance.create_surface(wgpu::SurfaceTarget::DisplayAndWindow(Box::new(
+        SurfaceWindow(window),
+    )))?;
     // Each buffer comes back with the frame it presented, so a frame draws
     // only what changed since (`render_surface_texture`).
     surface.keep_presented_images(true);

@@ -112,7 +112,9 @@ impl PresentThread<'_> {
     /// the next surface.
     pub fn drop_surface(mut self) -> ThreadAnswer {
         let surface_epoch = self.next_surface_epoch();
-        self.handle.status().terminate_surfaces_before(surface_epoch);
+        self.handle
+            .status()
+            .terminate_surfaces_before(surface_epoch);
         self.handle
             .send_control_and_wait(|ack| PresentControl::DropSurface { ack }, "drop surface")
     }
