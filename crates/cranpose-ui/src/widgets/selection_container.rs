@@ -25,8 +25,12 @@ use crate::{
 pub fn local_selection_registrar() -> CompositionLocal<Option<SelectionRegistrar>> {
     crate::environment_locals::cached_local(
         |locals| &locals.selection_registrar,
-        || cranpose_core::compositionLocalOf(|| None),
+        new_selection_registrar_local,
     )
+}
+
+fn new_selection_registrar_local() -> CompositionLocal<Option<SelectionRegistrar>> {
+    cranpose_core::compositionLocalOf(|| None)
 }
 
 // The container a text composed here selects in. Out of line: the read of a
@@ -34,7 +38,10 @@ pub fn local_selection_registrar() -> CompositionLocal<Option<SelectionRegistrar
 // copy of it.
 #[inline(never)]
 pub(crate) fn current_selection_registrar() -> Option<SelectionRegistrar> {
-    local_selection_registrar().current()
+    crate::environment_locals::current_local(
+        |locals| &locals.selection_registrar,
+        new_selection_registrar_local,
+    )
 }
 
 /// Lets users select and copy text across the content. A mouse drag selects a
