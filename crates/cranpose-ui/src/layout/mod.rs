@@ -1,5 +1,6 @@
 mod bottom_up;
 mod coordinator_chain;
+mod coordinator_node;
 /// Re-exports of the alignment, arrangement and measurable types that layout policies use.
 pub mod core;
 pub(crate) mod flex_box;
@@ -627,10 +628,9 @@ pub fn top_modal_from_applier(
     applier: &mut MemoryApplier,
     root: NodeId,
 ) -> Result<Option<NodeId>, NodeError> {
-    // One depth-first walk on a shared stack, last child first, with a
-    // modal's own step below its children's: the first modal step popped is
-    // the modal drawn on top. It runs every frame, so no node's children are
-    // copied and each node is looked up once.
+    // One depth-first walk on a shared stack, last child first, with a modal's own step below its
+    // children's: the first modal step popped is the modal drawn on top. It runs every frame, so
+    // no node's children are copied and each node is looked up once.
     enum Step {
         Enter { node: NodeId, child: bool },
         Modal(NodeId),
