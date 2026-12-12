@@ -942,13 +942,16 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
     t1 = float(next(line for line in lines if line.startswith('T1 ')).split()[1])
     whole_index = next(i for i, line in enumerate(lines) if line == 'WHOLE')
     whole_cpu, whole_threads = parse_snap(lines[whole_index + 1:])
+    # The counters were read at `t1`, as close past the run's end as the
+    # script reads them; the frames count up to the end itself, so every leg
+    # spans `run_s` seconds from its start command.
     elapsed = t1 - launched
     frames, calibration, vsync_ms, poll_gaps = presents(output)
     # /proc/uptime counts suspended time and SurfaceFlinger's monotonic clock
     # does not. A poll's newest present can only precede the poll, so the
     # smallest gap is the clock offset to within about one frame.
     offset = min(calibration, default=0.0)
-    stats = frame_stats(frames, launched - offset, t1 - offset, vsync_ms)
+    stats = frame_stats(frames, launched - offset, launched + run_s - offset, vsync_ms)
     frame_times = [actual / 1e9 + offset for actual in frames]
     freqs = clock_samples(lines)
     mali_khz = [int(fields[1]) for fields in (line.split() for line in lines if line.startswith('G '))
@@ -961,7 +964,7 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
     threads.sort(key=lambda thread: -thread['cpu_s'])
     run.update(
         pid=pids[0],
-        run_s=elapsed,
+        run_s=run_s,
         layer=layer,
         clock_offset_s=offset if calibration else None,
         clock_offset_spread_s=max(calibration) - offset if calibration else None,

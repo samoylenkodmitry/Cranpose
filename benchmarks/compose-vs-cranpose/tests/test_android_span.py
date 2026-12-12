@@ -92,29 +92,49 @@ class Phone(measure.Device):
         return ''
 
 
+def measured(run_s, interval):
+    """One leg of `run_s` seconds on the stand-in phone, which reads its
+    counters each `interval` seconds; the run and the script's output."""
+    with tempfile.TemporaryDirectory() as folder:
+        scratch = Path(folder)
+        tools = scratch / 'tools'
+        tools.mkdir()
+        for name, text in (('am', AM), ('dumpsys', DUMPSYS), ('pidof', PIDOF), ('ps', PS)):
+            (tools / name).write_text(text.replace('PYTHON', sys.executable))
+            (tools / name).chmod(0o755)
+        app = subprocess.Popen(['sleep', '60'])
+        try:
+            args = SimpleNamespace(run=run_s, interval=interval, load='default', extra='', started=time.monotonic(),
+                                   clock_ticks=100, screenshots=False)
+            with patch.object(measure.time, 'sleep'):
+                run = measure.measure_run(Phone(scratch, tools, app.pid), APP, 'gauntlet', args, scratch)
+        finally:
+            app.kill()
+            app.wait()
+        output = next(scratch.glob(f'{APP}-gauntlet-*.txt')).read_text()
+    return run, output
+
+
 @unittest.skipUnless(Path('/proc/uptime').exists(), 'perf_window.sh reads /proc')
 class WholeSpanTest(unittest.TestCase):
     def test_an_app_that_presents_4_frames_a_second_is_measured_for_its_whole_span(self):
-        with tempfile.TemporaryDirectory() as folder:
-            scratch = Path(folder)
-            tools = scratch / 'tools'
-            tools.mkdir()
-            for name, text in (('am', AM), ('dumpsys', DUMPSYS), ('pidof', PIDOF), ('ps', PS)):
-                (tools / name).write_text(text.replace('PYTHON', sys.executable))
-                (tools / name).chmod(0o755)
-            app = subprocess.Popen(['sleep', '60'])
-            try:
-                args = SimpleNamespace(run=RUN_S, interval=0.25, load='default', extra='', started=time.monotonic(),
-                                       clock_ticks=100, screenshots=False)
-                with patch.object(measure.time, 'sleep'):
-                    run = measure.measure_run(Phone(scratch, tools, app.pid), APP, 'gauntlet', args, scratch)
-            finally:
-                app.kill()
-                app.wait()
-        self.assertGreaterEqual(run['run_s'], RUN_S)
+        run, _ = measured(RUN_S, 0.25)
+        self.assertEqual(run['run_s'], RUN_S)
         # Every present of the span counts: the first 0.3 s after the start,
         # then one each 1/4 s up to its end.
         self.assertGreaterEqual(run['frames'], int((RUN_S - 0.3) * FPS))
+
+    def test_a_leg_whose_counters_are_read_seldom_ends_at_its_span(self):
+        # Reads 2 s apart would carry the script past a 3 s run's end; the
+        # last read lands on the end instead, and the leg counts the frames
+        # of its 3 s alone, as every other leg of the run does.
+        run_s = 3.0
+        run, output = measured(run_s, 2.0)
+        marks = dict(line.split()[:2] for line in output.splitlines() if line.split()[:1] in (['LAUNCH'], ['T1']))
+        self.assertLess(float(marks['T1']) - float(marks['LAUNCH']), run_s + 0.5)
+        self.assertEqual(len(run['fps_by_second']), int(run_s))
+        self.assertLess(max(run['frame_ms']), run_s * 1000)
+        self.assertEqual(run['frames'], int((run_s - 0.3) * FPS) + 1)
 
 
 if __name__ == '__main__':
