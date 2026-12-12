@@ -16,6 +16,10 @@ use crate::{
 // What layout reaches of a node without the applier, and what its parent's
 // record of it, its kept measurement and its draws' coordinator rects share:
 // one allocation, so the measure path that reads them fetches them together.
+// The fields keep their order: the runtime state, built from the node's
+// policy, goes into the block whole, and a first field of more than 128 B
+// that is built off the block goes in by a memcpy call.
+#[repr(C)]
 pub(crate) struct LayoutParts {
     cache: NodeCache,
     layout_state: LayoutCells,
