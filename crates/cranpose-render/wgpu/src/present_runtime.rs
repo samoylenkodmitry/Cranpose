@@ -50,10 +50,11 @@ pub(crate) enum PresentControl {
         config: wgpu::SurfaceConfiguration,
         surface_epoch: u64,
     },
+    // Answers `ack`, when there is one, once the surface took `config`.
     Reconfigure {
         config: wgpu::SurfaceConfiguration,
         surface_epoch: u64,
-        ack: SyncSender<()>,
+        ack: Option<SyncSender<()>>,
     },
     DropSurface {
         ack: SyncSender<()>,
@@ -379,7 +380,9 @@ impl PresentState {
                     test.size = (config.width, config.height);
                 }
                 self.config = Some(config);
-                answer(&ack, ());
+                if let Some(ack) = &ack {
+                    answer(ack, ());
+                }
             }
             PresentControl::DropSurface { ack } => {
                 self.cancel_waiting(CancelReason::SurfaceUnavailable);

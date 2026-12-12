@@ -36,6 +36,20 @@ pub enum NextBackend {
     Ready,
 }
 
+/// What [`WgpuRenderer::adopt_inline`] did.
+pub enum InlineAdoption {
+    /// Nothing yet: frames are still on the present thread, or it has not
+    /// handed the surface back. The caller asks again as the thread wakes
+    /// it.
+    Waiting,
+    /// The inline renderer draws the frames, into the surface the thread
+    /// handed back, configured as it was.
+    Adopted(wgpu::Surface<'static>),
+    /// The inline renderer draws the frames; the thread held no surface, so
+    /// the caller makes one.
+    Surfaceless,
+}
+
 pub(crate) enum Next {
     None,
     Thread {
@@ -301,16 +315,16 @@ impl WgpuRenderer {
     }
 
     /// Moves the frames to the prepared inline renderer once the present
-    /// thread hands back the window's surface, configured as it was, and
-    /// returns that surface. The thread is asked for it once every frame
-    /// published to it came back. `None` until then: the caller publishes
-    /// no frame meanwhile and asks again as the thread wakes it.
-    pub fn adopt_inline(&mut self) -> Option<wgpu::Surface<'static>> {
+    /// thread hands back the window's surface, configured as it was. The
+    /// thread is asked for it once every frame published to it came back;
+    /// until it answers, the caller publishes no frame and asks again as the
+    /// thread wakes it. The present thread goes without a wait.
+    pub fn adopt_inline(&mut self) -> InlineAdoption {
         let Next::Inline { handed_back, .. } = &mut self.next else {
-            return None;
+            return InlineAdoption::Waiting;
         };
         let PresentBackend::Threaded(handle) = &self.backend else {
-            return None;
+            return InlineAdoption::Waiting;
         };
         let Some(answer) = handed_back else {
             if handle.is_idle() {
@@ -318,33 +332,30 @@ impl WgpuRenderer {
                 handle.send_control(PresentControl::ReturnSurface { reply });
                 *handed_back = Some(answer);
             }
-            return None;
+            return InlineAdoption::Waiting;
         };
         let returned = match answer.try_recv() {
             Ok(returned) => returned,
-            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Empty) => return InlineAdoption::Waiting,
             Err(TryRecvError::Disconnected) => None,
-        };
-        let Some(returned) = returned else {
-            log::error!("[next-backend] the present thread holds no surface to hand back");
-            self.next = Next::None;
-            return None;
         };
         let Next::Inline {
             presenter, epoch, ..
         } = std::mem::replace(&mut self.next, Next::None)
         else {
-            return None;
+            return InlineAdoption::Waiting;
         };
         self.take_over(PresentBackend::Sync(presenter), epoch);
-        Some(returned)
+        returned.map_or(InlineAdoption::Surfaceless, InlineAdoption::Adopted)
     }
 
-    /// Drops the backend prepared to take the frames over.
+    /// Drops the backend prepared to take the frames over, without waiting
+    /// for the pipelines it builds.
     pub fn cancel_next_backend(&mut self) {
-        let next = std::mem::replace(&mut self.next, Next::None);
-        if let Next::Thread { handle, .. } = next {
-            self.retire(PresentBackend::Threaded(handle));
+        match std::mem::replace(&mut self.next, Next::None) {
+            Next::None => {}
+            Next::Thread { handle, .. } => self.retire(PresentBackend::Threaded(handle)),
+            Next::Inline { presenter, .. } => self.retire(PresentBackend::Sync(presenter)),
         }
     }
 
@@ -362,15 +373,33 @@ impl WgpuRenderer {
     }
 
     // Lets `backend` go without waiting for it: a present thread stops on
-    // its own time and is joined when it ended or the renderer goes.
-    fn retire(&mut self, backend: PresentBackend) {
+    // its own time, and the builds in flight of an inline renderer's
+    // compiler end on a thread of their own. Each thread is joined when it
+    // ended or the renderer goes.
+    pub(crate) fn retire(&mut self, backend: PresentBackend) {
         self.retired.retain(|thread| !thread.is_finished());
-        if let PresentBackend::Threaded(handle) = backend
-            && let Some(thread) = handle.retire()
-        {
-            self.retired.push(thread);
-        }
+        let thread = match backend {
+            PresentBackend::None => None,
+            PresentBackend::Sync(presenter) => retire_inline(*presenter),
+            PresentBackend::Threaded(handle) => handle.retire(),
+        };
+        self.retired.extend(thread);
     }
+}
+
+// Drops `presenter` and hands the last share of its compiler's workers to a
+// thread, where the drop waits for the builds in flight.
+fn retire_inline(presenter: SyncPresenter) -> Option<std::thread::JoinHandle<()>> {
+    let workers = presenter.renderer.effect_renderer.compiler().workers();
+    drop(presenter);
+    let workers = workers?;
+    crate::pipeline_compiler::spawn_named_thread_with_stack(
+        "cranpose-compiler-retire",
+        None,
+        move || drop(workers),
+    )
+    .map_err(|error| log::warn!("[next-backend] compiler retire thread: {error}"))
+    .ok()
 }
 
 // A packet of the current scene for a warm frame of the backend built for

@@ -13,7 +13,8 @@ use std::{
 };
 
 use cranpose_render_wgpu::{
-    GpuTarget, NextBackend, PresentOutcome, PresentThread, PublishOutcome, WgpuRenderer,
+    GpuTarget, InlineAdoption, NextBackend, PresentOutcome, PresentTimings, PublishOutcome,
+    WgpuRenderer,
 };
 
 use super::{
@@ -25,8 +26,6 @@ use super::{
 pub(super) struct PrimaryPresent {
     target: Target,
     choice: PresentChoice,
-    // The display's interval.
-    interval: Duration,
     // The mode the frames asked for since the window last looked.
     wanted: Option<PresentMode>,
     // The mode a backend is prepared for, and how far it has come.
@@ -34,6 +33,9 @@ pub(super) struct PrimaryPresent {
     // Whether the window's surface took a configuration the present thread
     // may have missed as it handed the surface back.
     reconfigure_on_return: bool,
+    // Whether the frames leave a present thread on a lost device for an
+    // inline renderer on its successor, which takes the surface unwarmed.
+    recovering: bool,
 }
 
 enum Target {
@@ -42,15 +44,17 @@ enum Target {
 }
 
 // The frames on the present thread, oldest first: when each started and
-// when its update ended and its packet left the loop.
+// when its update ended and its packet left the loop, and what the thread
+// made of it once it came back.
 pub(super) struct PublishedFrames(VecDeque<PublishedFrame>);
 
-struct PublishedFrame {
+pub(super) struct PublishedFrame {
     id: u64,
-    started_at: Instant,
+    pub(super) started_at: Instant,
     input_at: Option<Instant>,
     after_update: Instant,
     published_at: Instant,
+    returned: Option<(PresentOutcome, PresentTimings)>,
 }
 
 // What a move of the window's frames needs: the window's GPU, its
@@ -78,25 +82,24 @@ impl PresentHost<'_> {
 }
 
 impl PrimaryPresent {
-    // Presents `surface`, configured as `host.config`, where `choice` starts,
-    // on a display that shows a frame each `interval`.
+    // Presents `surface`, configured as `host.config`, where `choice` starts.
     pub(super) fn new(
         renderer: &mut WgpuRenderer,
         surface: wgpu::Surface<'static>,
-        (choice, interval): (PresentChoice, Duration),
+        choice: PresentChoice,
         host: &PresentHost<'_>,
     ) -> Self {
-        let target = match choice.mode() {
+        let target = match choice.start() {
             PresentMode::Inline => Target::Inline(surface),
             PresentMode::Thread => on_thread(renderer, surface, host),
         };
         Self {
             target,
             choice,
-            interval,
             wanted: None,
             moving: None,
             reconfigure_on_return: false,
+            recovering: false,
         }
     }
 
@@ -107,30 +110,48 @@ impl PrimaryPresent {
         }
     }
 
+    // The mode the frames go to: the one a backend is prepared for, else
+    // the one they are in.
+    fn heading(&self) -> PresentMode {
+        self.moving.map_or_else(|| self.mode(), |(next, _)| next)
+    }
+
     // Takes the next step of a move the frames asked for: prepares the
-    // other backend, has it draw a warm frame, or hands it the surface once
-    // it is warm. True when the window's frames moved.
-    pub(super) fn step(&mut self, renderer: &mut WgpuRenderer, host: &PresentHost<'_>) -> bool {
-        let mode = self.mode();
+    // other backend, drops it when the work no longer asks for it, has it
+    // draw a warm frame, or hands it the surface once it is warm. True when
+    // the window's frames moved. A surface made anew is made for `window`.
+    pub(super) fn step(
+        &mut self,
+        renderer: &mut WgpuRenderer,
+        host: &PresentHost<'_>,
+        window: &Arc<dyn winit::window::Window>,
+    ) -> bool {
         match (self.wanted.take(), self.moving) {
-            (Some(wanted), None) if wanted != mode => self.prepare(wanted, renderer, host),
-            (Some(wanted), Some(_)) if wanted == mode => {
+            (Some(wanted), None) if wanted != self.mode() => self.prepare(wanted, renderer, host),
+            (Some(wanted), Some((next, _))) if wanted != next && !self.recovering => {
+                log::info!("[present-thread] the work no longer asks for {next:?}");
                 renderer.cancel_next_backend();
                 self.moving = None;
+                self.choice.restart(Instant::now());
             }
             _ => {}
         }
         let Some((next, _)) = self.moving else {
             return false;
         };
-        let started_at = Instant::now();
-        let state = renderer.warm_next_backend(host.config);
-        if state != NextBackend::Ready || self.moving != Some((next, NextBackend::Ready)) {
-            log::info!(
-                "[present-thread] {next:?} {state:?} ({:.2} ms on the loop)",
-                started_at.elapsed().as_secs_f64() * 1000.0
-            );
-        }
+        let state = if self.recovering {
+            NextBackend::Ready
+        } else {
+            let started_at = Instant::now();
+            let state = renderer.warm_next_backend(host.config);
+            if state != NextBackend::Ready || self.moving != Some((next, NextBackend::Ready)) {
+                log::info!(
+                    "[present-thread] {next:?} {state:?} ({:.2} ms on the loop)",
+                    started_at.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+            state
+        };
         self.moving = (state != NextBackend::None).then_some((next, state));
         if state != NextBackend::Ready {
             return false;
@@ -138,11 +159,13 @@ impl PrimaryPresent {
         let started_at = Instant::now();
         let moved = match next {
             PresentMode::Thread => self.adopt_thread(renderer, host.config),
-            PresentMode::Inline => self.adopt_inline(renderer, host),
+            PresentMode::Inline => self.adopt_inline(renderer, host, window),
         };
         if moved {
-            self.choice.switched(next);
+            self.choice.restart(Instant::now());
             self.moving = None;
+            self.recovering = false;
+            self.wanted = self.choice.pinned().filter(|pinned| *pinned != next);
             log::info!(
                 "[present-thread] primary window presents {next:?} (hand-over {:.2} ms)",
                 started_at.elapsed().as_secs_f64() * 1000.0
@@ -190,9 +213,28 @@ impl PrimaryPresent {
         }
     }
 
-    fn adopt_inline(&mut self, renderer: &mut WgpuRenderer, host: &PresentHost<'_>) -> bool {
-        let Some(surface) = renderer.adopt_inline() else {
-            return false;
+    fn adopt_inline(
+        &mut self,
+        renderer: &mut WgpuRenderer,
+        host: &PresentHost<'_>,
+        window: &Arc<dyn winit::window::Window>,
+    ) -> bool {
+        let surface = match renderer.adopt_inline() {
+            InlineAdoption::Waiting => return false,
+            InlineAdoption::Adopted(surface) => surface,
+            InlineAdoption::Surfaceless => {
+                log::warn!("[present-thread] the present thread held no surface: made anew");
+                match host.gpu.instance.create_surface(Arc::clone(window)) {
+                    Ok(surface) => {
+                        self.reconfigure_on_return = true;
+                        surface
+                    }
+                    Err(error) => {
+                        log::error!("primary window: no surface: {error}");
+                        return false;
+                    }
+                }
+            }
         };
         if std::mem::take(&mut self.reconfigure_on_return) {
             surface.configure(&host.gpu.device, host.config);
@@ -201,47 +243,41 @@ impl PrimaryPresent {
         true
     }
 
-    // Takes the surface back from the present thread, and drops a backend
-    // prepared to take the frames, for a device that replaces a lost one:
-    // the window presents inline on it, and moves to a thread the setting
-    // pins once a thread is warm on it. A surface the thread does not hand
-    // back is made anew on `instance`.
-    pub(super) fn recall_surface(
+    // Moves the frames to `target`, a device that replaces a lost one, and
+    // drops a backend prepared to take them. A window presenting inline
+    // gets its surface back at once: the caller configures it and gives the
+    // renderer the device. The present thread keeps the surface until it
+    // hands it to an inline renderer prepared on the device, at a later
+    // step; nothing waits for it. The frames then move to a thread the
+    // setting pins once a thread is warm there.
+    pub(super) fn recover(
         &mut self,
         renderer: &mut WgpuRenderer,
-        instance: &wgpu::Instance,
-        window: &Arc<dyn winit::window::Window>,
-    ) {
+        target: GpuTarget,
+    ) -> Option<&wgpu::Surface<'static>> {
         renderer.cancel_next_backend();
         self.moving = None;
         self.wanted = None;
-        if let Target::Inline(_) = self.target {
-            return;
+        match &self.target {
+            Target::Inline(surface) => Some(surface),
+            Target::Thread(_) => {
+                renderer.prepare_inline(target);
+                self.moving = Some((PresentMode::Inline, NextBackend::Ready));
+                self.recovering = true;
+                self.reconfigure_on_return = true;
+                None
+            }
         }
-        let surface = renderer
-            .present_thread()
-            .and_then(PresentThread::return_surface);
-        let surface = match surface {
-            Some(surface) => surface,
-            None => match instance.create_surface(Arc::clone(window)) {
-                Ok(surface) => surface,
-                Err(error) => {
-                    log::error!("primary window: no surface after a device loss: {error}");
-                    return;
-                }
-            },
-        };
-        self.target = Target::Inline(surface);
-        self.choice.switched(PresentMode::Inline);
-        self.wanted = self
-            .choice
-            .pinned()
-            .filter(|mode| *mode == PresentMode::Thread);
     }
 
-    // Notes the work of a frame the loop presented: its update and draw.
-    pub(super) fn note_inline_frame(&mut self, work: Duration) {
-        self.wanted = self.choice.note(work, self.interval).or(self.wanted);
+    // Notes the work of a frame that reached the window, as the loop would
+    // do it inline, on a display that shows a frame each `interval`.
+    pub(super) fn note_frame(&mut self, work: Duration, interval: Duration) {
+        let heading = self.heading();
+        self.wanted = self
+            .choice
+            .note((work, Instant::now()), interval, heading)
+            .or(self.wanted);
     }
 
     pub(super) fn frames(&mut self) -> Option<&mut PublishedFrames> {
@@ -251,16 +287,19 @@ impl PrimaryPresent {
         }
     }
 
-    // Folds back the frames the thread returned and notes their work as
-    // the loop would do it inline.
+    // Folds back the frames the thread returned.
     pub(super) fn drain(&mut self, renderer: &mut WgpuRenderer) {
-        let Target::Thread(frames) = &mut self.target else {
-            return;
-        };
-        let (choice, interval, wanted) = (&mut self.choice, self.interval, &mut self.wanted);
-        frames.drain(renderer, &mut |work| {
-            *wanted = choice.note(work, interval).or(*wanted);
-        });
+        if let Target::Thread(frames) = &mut self.target {
+            frames.drain(renderer);
+        }
+    }
+
+    // The oldest frame the thread returned, which the loop has not taken.
+    pub(super) fn take_returned(&mut self) -> Option<PublishedFrame> {
+        match &mut self.target {
+            Target::Inline(_) => None,
+            Target::Thread(frames) => frames.take_returned(),
+        }
     }
 
     // Whether the window takes a frame now: inline always, on the thread
@@ -308,7 +347,7 @@ impl PrimaryPresent {
                     .is_some_and(|(mode, _)| mode == PresentMode::Inline);
                 renderer
                     .present_thread()
-                    .is_some_and(|thread| thread.reconfigure(config.clone()))
+                    .is_some_and(|thread| thread.configure(config.clone()))
             }
         }
     }
@@ -355,42 +394,65 @@ impl PublishedFrames {
                 input_at,
                 after_update,
                 published_at: Instant::now(),
+                returned: None,
             });
         }
         outcome
     }
 
-    // Folds back what the thread returned, hands `on_work` each presented
-    // frame's work on both threads and logs the frame in the desktop frame
-    // telemetry.
-    pub(super) fn drain(&mut self, renderer: &mut WgpuRenderer, on_work: &mut dyn FnMut(Duration)) {
+    // Notes what the thread made of each frame it returned. A frame older
+    // than one it returned, and not returned itself, never ran.
+    fn drain(&mut self, renderer: &mut WgpuRenderer) {
         let frames = &mut self.0;
         renderer.drain_present_returns_with(&mut |id, outcome, timings| {
-            while frames.front().is_some_and(|frame| frame.id < id) {
-                frames.pop_front();
-            }
-            let Some(frame) = frames.pop_front().filter(|frame| frame.id == id) else {
-                return;
-            };
-            if outcome == PresentOutcome::Presented {
-                let after_acquire = instant_at(timings.after_acquire_ns);
-                let after_render = instant_at(timings.after_render_ns);
-                on_work(
-                    frame.published_at.duration_since(frame.started_at)
-                        + after_render.saturating_duration_since(after_acquire),
-                );
-                log_thread_frame_telemetry(
-                    (frame.started_at, frame.input_at),
-                    [
-                        frame.after_update,
-                        frame.published_at,
-                        after_acquire,
-                        after_render,
-                        instant_at(timings.after_present_ns),
-                    ],
-                );
+            for frame in frames.iter_mut().take_while(|frame| frame.id <= id) {
+                if frame.id == id {
+                    frame.returned = Some((outcome, timings));
+                } else if frame.returned.is_none() {
+                    frame.returned = Some((PresentOutcome::NotRun, timings));
+                }
             }
         });
+    }
+
+    // The oldest frame, once the thread returned it.
+    fn take_returned(&mut self) -> Option<PublishedFrame> {
+        self.0
+            .front()
+            .is_some_and(|frame| frame.returned.is_some())
+            .then(|| self.0.pop_front())
+            .flatten()
+    }
+}
+
+impl PublishedFrame {
+    // What the thread made of the frame.
+    pub(super) fn outcome(&self) -> Option<PresentOutcome> {
+        self.returned.map(|(outcome, _)| outcome)
+    }
+
+    // Logs the frame in the desktop frame telemetry once it presented, and
+    // returns when its draw ended on the thread and its work on both
+    // threads, as the loop would do it inline.
+    pub(super) fn report_presented(&self) -> Option<(Instant, Duration)> {
+        let (PresentOutcome::Presented, timings) = self.returned? else {
+            return None;
+        };
+        let after_acquire = instant_at(timings.after_acquire_ns);
+        let after_render = instant_at(timings.after_render_ns);
+        log_thread_frame_telemetry(
+            (self.started_at, self.input_at),
+            [
+                self.after_update,
+                self.published_at,
+                after_acquire,
+                after_render,
+                instant_at(timings.after_present_ns),
+            ],
+        );
+        let work = self.published_at.duration_since(self.started_at)
+            + after_render.saturating_duration_since(after_acquire);
+        Some((after_render, work))
     }
 }
 
