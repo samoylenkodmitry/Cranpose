@@ -882,8 +882,6 @@ impl TextResources {
     }
 
     /// Appends `text_draw` as a rasterized image if `viewport` shows it.
-    // Out of line: only text drawn as an image runs it.
-    #[inline(never)]
     pub(crate) fn append_text_image_draw_cmds(
         &mut self,
         text_draw: &TextDraw,

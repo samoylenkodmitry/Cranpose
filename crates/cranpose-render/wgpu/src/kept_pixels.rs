@@ -169,8 +169,6 @@ fn collect_shown_requests(
     }
 }
 
-// Out of line: only a frame that reads kept pixels back runs it.
-#[inline(never)]
 fn submit_read_backs(
     device: &wgpu::Device,
     queue: &wgpu::Queue,

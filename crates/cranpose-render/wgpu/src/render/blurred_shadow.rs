@@ -170,8 +170,6 @@ impl GpuRenderer {
         Some((source, false, content))
     }
 
-    // Out of line: only a blurred shadow runs it.
-    #[inline(never)]
     pub(crate) fn resolve_blurred_shadow<C: FrameCommandRecorder>(
         &mut self,
         frame: &mut FrameRecording<'_, C>,

@@ -136,8 +136,6 @@ impl ImageTextures {
         Ok(binding)
     }
 
-    // Out of line: only an external image runs it.
-    #[inline(never)]
     fn external_binding(
         &mut self,
         image: &ImageBitmap,
