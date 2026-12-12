@@ -37,8 +37,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from measure import (APPS, load_extras, REMOTE_WINDOW, HERE, STARTS, AppTarget, Device, device_lock, figure,
-                     measure_run, memory_mb)
+from measure import (APPS, load_extras, REMOTE_MALI_CYCLES, REMOTE_WINDOW, STARTS, AppTarget, Device, device_lock,
+                     figure, measure_run, memory_mb, stage_sampler)
 
 # Metric: (threshold, whether the threshold is relative, whether more is better).
 DECIDING = {
@@ -97,6 +97,7 @@ def leg_record(run, subject, order, start):
         'cpu_ms_per_frame': run['cpu_ms_per_frame'],
         # The cores the app's processes kept busy, on average over the run.
         'cpu_cores': run['cpu_cores'],
+        'gpu_mcycles_per_frame': run.get('gpu_mcycles_per_frame'),
         'cpu_mhz': run.get('cpu_big_mhz'),
         'gpu_mhz': run.get('gpu_mhz'),
         'desired_to_present_p50_ms': run.get('desired_to_present_p50_ms'),
@@ -194,7 +195,7 @@ def compare_builds(args):
     args.output.mkdir(parents=True, exist_ok=True)
     device = Device(args.serial)
     subjects = [args.a, args.b]
-    device.adb('push', str(HERE / 'perf_window.sh'), REMOTE_WINDOW)
+    stage_sampler(device)
     scenarios = args.scenarios.split(',')
     run = {
         'kind': 'ab',
@@ -219,7 +220,7 @@ def compare_builds(args):
             print('VERDICT', scenario['scenario'], start, len(scenario['legs']), 'legs',
                   json.dumps(judged['verdicts']))
     print('DURATION', run['duration_s'], 's')
-    subprocess.run(['adb', '-s', args.serial, 'shell', 'rm', '-f', REMOTE_WINDOW], check=False)
+    subprocess.run(['adb', '-s', args.serial, 'shell', 'rm', '-f', REMOTE_WINDOW, REMOTE_MALI_CYCLES], check=False)
 
 
 if __name__ == '__main__':

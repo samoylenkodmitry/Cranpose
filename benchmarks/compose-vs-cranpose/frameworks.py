@@ -34,8 +34,8 @@ from ab import DECIDING, REPORTED, leg_record, summarize
 from android_benchmark_support import digest
 from app_size import artifact_bytes
 from browser import BrowserServer
-from measure import (APPS, CHROME, load_extras, HERE, REMOTE_WINDOW, STARTS, AppTarget, Device, PageTarget,
-                     RunFailure, device_lock, figure, measure_run)
+from measure import (APPS, CHROME, load_extras, STARTS, AppTarget, Device, PageTarget, RunFailure, device_lock,
+                     figure, measure_run, stage_sampler)
 import versions
 
 DEFAULT_APPS = 'compose,cranpose,views,flutter,rn,nativescript,lynx,maui,avalonia,egui,slint,web'
@@ -114,7 +114,7 @@ def measure_frameworks(args):
             except RuntimeError as error:
                 install_errors[app] = str(error)[:300]
                 print(f'{app}: {error}', flush=True)
-    device.adb('push', str(HERE / 'perf_window.sh'), REMOTE_WINDOW)
+    stage_sampler(device)
     # The versions macm3 built with, and the browser or WebView the web page
     # runs in.
     folder = args.browser or args.install

@@ -40,13 +40,37 @@ GFX=$6
 shift 6
 FIND_S=10
 
+# The Mali GPU's active cycles every 100 ms, read by a process of its own
+# from before the launch to the run's end where the phone has the reader
+# (`mali_cycles/`): its M lines come at the end of the output.
+MALI_READER=/data/local/tmp/mali_cycles
+MALI_LOG=/data/local/tmp/perf_window_mali.$$
+MALI=
+if [ -x "$MALI_READER" ]; then
+  "$MALI_READER" 100 > "$MALI_LOG" 2>&1 &
+  MALI=$!
+fi
+stop_mali() {
+  if [ -n "$MALI" ]; then
+    kill "$MALI" 2>/dev/null
+    wait "$MALI" 2>/dev/null
+    MALI=
+  fi
+}
+end_early() {
+  echo "$1"
+  stop_mali
+  rm -f "$MALI_LOG"
+  exit 0
+}
+
 read -r LAUNCHED idle < /proc/uptime
 echo "LAUNCH $LAUNCHED"
 started=$(am start -W "$@" 2>&1)
 echo "$started"
 case "$started" in
   *"Status: ok"* | *"Status: timeout"*) ;;
-  *) echo LAUNCH_FAILED; exit 0 ;;
+  *) end_early LAUNCH_FAILED ;;
 esac
 END=$(awk -v launched="$LAUNCHED" -v run="$RUN_S" 'BEGIN { printf "%.2f", launched + run }')
 
@@ -88,8 +112,7 @@ while :; do
     esac
   fi
   if ! before "$found_by"; then
-    if [ -z "$PIDS" ]; then echo NO_PROCESS; else echo NO_LAYER; fi
-    exit 0
+    if [ -z "$PIDS" ]; then end_early NO_PROCESS; else end_early NO_LAYER; fi
   fi
   sleep 0.1
 done
@@ -165,6 +188,7 @@ while before "$END"; do
   if [ $((i % 4)) = 0 ]; then thermal; fi
 done
 echo "T1 $(cat /proc/uptime)"
+stop_mali
 snap
 echo WHOLE
 for pid in $(ps -A -o PID,NAME | awk -v package="$PKG" '$2 == package || index($2, package ":") == 1 { print $1 }'); do
@@ -178,7 +202,8 @@ touch "$STOP"
 wait "$POLLER"
 latency >> "$LATENCY_LOG"
 cat "$LATENCY_LOG"
-rm -f "$LATENCY_LOG" "$STOP" "$POLL"
+cat "$MALI_LOG" 2>/dev/null
+rm -f "$LATENCY_LOG" "$STOP" "$POLL" "$MALI_LOG"
 thermal
 if [ "$GFX" = 1 ]; then
   echo GFX_BEGIN

@@ -53,6 +53,20 @@ class RunSamplesTest(unittest.TestCase):
         self.assertEqual(samples['gpu_mhz'], [848])
         self.assertEqual(samples['cpu_mhz'], [None])
 
+    def test_the_mali_readers_cycles_fall_into_the_interval_they_were_read_in(self):
+        lines = ['PU 100.5', stat(10, 10), 'PM 10 1 10 1', KIRIN,
+                 'PU 101.0', stat(10, 20), 'PM 10 1 10 1', KIRIN,
+                 # The reader's lines come after the run's, one each 100 ms.
+                 'M 100.1 1000000', 'M 100.5 2000000', 'M 100.6 3000000', 'M 101.0 4000000', 'M 101.1 9000000']
+        samples = measure.run_samples(lines, 100.0, 100, [])
+        # 3 M cycles in the first half second, 7 M in the second.
+        self.assertEqual(samples['gpu_mcycles_s'], [6.0, 14.0])
+
+    def test_a_phone_without_the_mali_reader_has_no_gpu_cycles(self):
+        lines = ['PU 100.5', stat(10, 10), 'PM 10 1 10 1', KIRIN, 'M_FAILED gpu: no Mali GPU']
+        samples = measure.run_samples(lines, 100.0, 100, [])
+        self.assertEqual(samples['gpu_mcycles_s'], [None])
+
 
 if __name__ == '__main__':
     unittest.main()
