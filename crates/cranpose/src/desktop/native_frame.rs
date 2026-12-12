@@ -5,11 +5,10 @@ use cranpose_render_wgpu::WgpuRenderer;
 
 use super::{
     App, DesktopGpuContext, NativeWindowSurface, log_desktop_frame_telemetry, native_surface,
-    native_window_timing_enabled,
-    native_window_trace_enabled, note_native_window_presented, occlusion_leaves_a_frame_owed,
-    pace_after_empty_redraw, presented_frame_anchor, print_native_window_timing,
-    print_native_window_trace, should_chain_no_vsync_redraw, surface_reconfigure_requires_redraw,
-    update_app_with_native_window_registry,
+    native_window_timing_enabled, native_window_trace_enabled, note_native_window_presented,
+    occlusion_leaves_a_frame_owed, pace_after_empty_redraw, presented_frame_anchor,
+    print_native_window_timing, print_native_window_trace, should_chain_no_vsync_redraw,
+    surface_reconfigure_requires_redraw, update_app_with_native_window_registry,
 };
 use crate::{
     desktop::apple_pool,
