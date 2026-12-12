@@ -214,7 +214,7 @@ impl Walk {
 
     // The same in a window `window` pixels tall.
     pub(crate) fn in_window(robot: &Robot, tag: &'static str, pages: f32, window: f32) -> Self {
-        let (y, height) = section_bounds(robot, tag);
+        let (y, height) = tag_bounds(robot, tag);
         let page = height / pages;
         Self {
             tag,
@@ -226,7 +226,7 @@ impl Walk {
     }
 
     fn scrolled(&self, robot: &Robot) -> f32 {
-        let (y, _) = section_bounds(robot, self.tag);
+        let (y, _) = tag_bounds(robot, self.tag);
         self.top - (y - (self.window - self.page))
     }
 
@@ -252,22 +252,41 @@ impl Walk {
     }
 }
 
-// The top and the height of the section tagged `tag`.
-fn section_bounds(robot: &Robot, tag: &str) -> (f32, f32) {
+// The top and the height of the node tagged `tag`.
+fn tag_bounds(robot: &Robot, tag: &str) -> (f32, f32) {
     let semantics = match robot.get_semantics() {
         Ok(semantics) => semantics,
         Err(err) => robot_exit::fail(robot, &format!("semantics: {err}")),
     };
     match Robot::find_by_tag(&semantics, tag) {
         Some(section) => (section.bounds.y, section.bounds.height),
-        None => robot_exit::fail(robot, &format!("no section tagged {tag:?}")),
+        None => robot_exit::fail(robot, &format!("no node tagged {tag:?}")),
+    }
+}
+
+// What a runner watches to see a stage hold still while the scroll walks
+// its section: words, or the node a test tag marks where the words
+// themselves move on the stage.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Landmark<'a> {
+    Text(&'a str),
+    Tag(&'a str),
+}
+
+impl Landmark<'_> {
+    // The top of the landmark in the window.
+    pub(crate) fn top(self, robot: &Robot) -> f32 {
+        match self {
+            Landmark::Text(prefix) => text_bounds(robot, prefix).1,
+            Landmark::Tag(tag) => tag_bounds(robot, tag).0,
+        }
     }
 }
 
 // Fails unless `landmark` shows where it showed at `at`: the stage holds it
 // in view while the scroll walks its section.
-pub(crate) fn check_held(robot: &Robot, landmark: &str, at: f32) {
-    let now = text_bounds(robot, landmark).1;
+pub(crate) fn check_held(robot: &Robot, landmark: Landmark<'_>, at: f32) {
+    let now = landmark.top(robot);
     if (now - at).abs() > 2.0 {
         robot_exit::fail(
             robot,

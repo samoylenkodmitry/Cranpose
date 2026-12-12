@@ -2,7 +2,7 @@ use std::{path::Path, time::Duration};
 
 use crate::{
     explainer_robot::{
-        app_hook, brightness, check_held, copy_selection, drag, move_to, pixels, save,
+        app_hook, brightness, check_held, copy_selection, drag, move_to, pixels, save, Landmark,
         text_bounds, wait, Area, Walk, HEIGHT, WIDTH,
     },
     output_paths, robot_exit, robot_launch,
@@ -49,7 +49,7 @@ pub(crate) fn main() {
                 walk.walk_to(&robot, step as f32 / STEPS as f32);
                 save(&robot, &shots, &format!("lamp_{step:02}.png"));
             }
-            check_held(&robot, HEADLINE, held);
+            check_held(&robot, Landmark::Text(HEADLINE), held);
             let lit_floor = pixels(&robot, WIDTH, floor, is_lit);
             let lit_holes = pixels(&robot, WIDTH, text_bounds(&robot, HEADLINE), is_lit);
             println!("  lit pixels: {lit_floor} on the floor, {lit_holes} in the headline");

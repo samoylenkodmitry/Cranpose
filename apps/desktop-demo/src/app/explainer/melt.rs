@@ -56,7 +56,8 @@ pub(super) fn MeltSection(size: Size, scroll: ScrollState, top: f32, moving: boo
             Box(
                 Modifier::empty()
                     .required_size(size)
-                    .graphics_layer_block(move |layer| layer.translation_y = walk.hold()),
+                    .graphics_layer_block(move |layer| layer.translation_y = walk.hold())
+                    .test_tag("melt-stage"),
                 BoxSpec::default(),
                 move || MeltStage(size, walk, moving),
             );

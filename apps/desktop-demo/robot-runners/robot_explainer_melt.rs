@@ -2,7 +2,7 @@ use std::{path::Path, time::Duration};
 
 use crate::{
     explainer_robot::{
-        app_hook, check_held, copy_selection, drag, move_to, pixels, save, shot, text_bounds,
+        app_hook, check_held, copy_selection, drag, move_to, pixels, save, shot, text_bounds, Landmark,
         wait, Area, Walk, HEIGHT, WIDTH,
     },
     output_paths, robot_exit, robot_launch,
@@ -10,7 +10,8 @@ use crate::{
 
 use cranpose::Robot;
 
-const HEADLINE: &str = "So words";
+// The stage the scroll pins: the words on it sag as they melt.
+const STAGE: Landmark = Landmark::Tag("melt-stage");
 const PARAGRAPH: &str = "As you scroll, this paragraph heats up. It softens, sags and runs. \
                          Cranpose still lays out every letter, so you can select the drips. \
                          Copy them and they paste straight.";
@@ -39,14 +40,14 @@ pub(crate) fn main() {
             walk.walk_to(&robot, 0.0);
             save(&robot, &shots, "melt_00.png");
             let set = dark_pixels(&robot);
-            let held = text_bounds(&robot, HEADLINE).1;
+            let held = STAGE.top(&robot);
             let paragraph = text_bounds(&robot, "As you scroll");
             let set_bands = bands(&robot, paragraph);
             for step in 1..=STEPS {
                 walk.walk_to(&robot, step as f32 / STEPS as f32);
                 save(&robot, &shots, &format!("melt_{step:02}.png"));
             }
-            check_held(&robot, HEADLINE, held);
+            check_held(&robot, STAGE, held);
             let melted = dark_pixels(&robot);
             println!("  dark pixels: {set} set, {melted} melted");
             if melted < set + DRIPPED_PIXELS {
