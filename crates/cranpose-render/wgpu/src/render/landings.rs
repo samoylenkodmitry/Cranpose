@@ -112,6 +112,8 @@ impl GpuRenderer {
 
     // Drops only the kept layers and blurred shadows whose awaited pipelines
     // have landed or were cancelled by a worker-spawn rollback.
+    // Out of line: only a frame whose awaited pipelines landed runs it.
+    #[inline(never)]
     fn drop_kept_drawing(&mut self, deferred: DeferredFills, live_epoch: u64) {
         self.layer_cache.drop_landed(deferred, live_epoch);
         self.shadow_surfaces.drop_landed(deferred, live_epoch);
