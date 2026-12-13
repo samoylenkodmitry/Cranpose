@@ -132,6 +132,7 @@ impl PresentDamage {
                 // may follow takes the frame whole.
                 let lighter = whole_when_lighter(damage.clone(), frame, &mut self.pool);
                 let keeping = keeps_copy(&lighter, frame);
+                self.cleared.catch_up_from = keeping.then_some(frame.packet.frame_id);
                 self.pool.give_damage(lighter.damage);
                 self.pool.give_damage(lighter.stand_ins);
                 (damage, keeping, Some(image))
