@@ -10,6 +10,9 @@ use cranpose_ui_layout::{Measurables, MeasurePolicy, MeasureScope, Placement};
 
 use crate::scene_probe::{initial_graph, solid_rect_colors, update_scene};
 
+// The side of each square.
+const SQUARE: f32 = 20.0;
+
 const VIEWPORT: Size = Size {
     width: 100.0,
     height: 100.0,
@@ -43,7 +46,7 @@ impl MeasurePolicy for FirstOnes {
                 let placeable = child.measure(constraints);
                 placements.push(Placement::new(
                     placeable.node_id(),
-                    index as f32 * 20.0,
+                    index as f32 * SQUARE,
                     0.0,
                     0.0,
                 ));
@@ -51,23 +54,30 @@ impl MeasurePolicy for FirstOnes {
                 let _measured = child.measure(constraints);
             }
         }
-        MeasureResult::new(Size::new(60.0, 20.0), placements)
+        MeasureResult::new(Size::new(self.width(), SQUARE), placements)
     }
 
     fn min_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
-        0.0
+        self.width()
     }
 
     fn max_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
-        0.0
+        self.width()
     }
 
     fn min_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
-        0.0
+        SQUARE
     }
 
     fn max_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
-        0.0
+        SQUARE
+    }
+}
+
+impl FirstOnes {
+    // The width of the squares it places side by side.
+    fn width(&self) -> f32 {
+        self.placed as f32 * SQUARE
     }
 }
 
@@ -83,7 +93,7 @@ fn squares(policy: Rc<RefCell<Option<MutableState<FirstOnes>>>>) -> TestComposit
             for color in [Color::RED, Color::GREEN, Color::BLUE] {
                 cranpose_ui::Box(
                     Modifier::empty()
-                        .size(Size::new(20.0, 20.0))
+                        .size(Size::new(SQUARE, SQUARE))
                         .background(color),
                     BoxSpec::default(),
                     || {},
@@ -162,7 +172,7 @@ fn subcomposed_squares(placed: Rc<RefCell<Option<MutableState<usize>>>>) -> Test
                 let children = scope.subcompose(SlotId::new(index as u64), (), move || {
                     cranpose_ui::Box(
                         Modifier::empty()
-                            .size(Size::new(20.0, 20.0))
+                            .size(Size::new(SQUARE, SQUARE))
                             .background(color),
                         BoxSpec::default(),
                         || {},
@@ -172,13 +182,13 @@ fn subcomposed_squares(placed: Rc<RefCell<Option<MutableState<usize>>>>) -> Test
                     let child = scope.measure(children[0], constraints);
                     placements.push(Placement::new(
                         child.node_id(),
-                        index as f32 * 20.0,
+                        index as f32 * SQUARE,
                         0.0,
                         0.0,
                     ));
                 }
             }
-            scope.layout(60.0, 20.0, placements)
+            scope.layout(3.0 * SQUARE, SQUARE, placements)
         });
     })
 }
