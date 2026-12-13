@@ -825,11 +825,19 @@ fn update_layer_properties(
         Some((changes, publish))
     })??;
     if let Some((target, child_abs)) = publish {
-        for child in store.layer(target).children() {
-            publish_retained_window_geometry(applier, child, &child_abs);
-        }
+        publish_children_window_geometry(applier, store.layer(target), &child_abs);
     }
     Some(changes)
+}
+
+fn publish_children_window_geometry(
+    applier: &mut MemoryApplier,
+    layer: LayerRef<'_>,
+    child_abs: &AbsOrigin,
+) {
+    for child in layer.children() {
+        publish_retained_window_geometry(applier, child, child_abs);
+    }
 }
 
 pub(crate) fn publish_space(applier: &mut MemoryApplier, store: &SceneStore) {
