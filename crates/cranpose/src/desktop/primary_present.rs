@@ -6,7 +6,6 @@
 //! current scene while the frames stay where they are, then hands the
 //! surface over between two frames.
 
-use super::window_surface::create_window_surface;
 use std::{
     collections::VecDeque,
     sync::{Arc, OnceLock},
@@ -18,6 +17,7 @@ use cranpose_render_wgpu::{
     WgpuRenderer,
 };
 
+use crate::desktop::window_surface::create_window_surface;
 use super::{
     SurfaceFrame, current_surface_texture,
     frame_telemetry::log_thread_frame_telemetry,
