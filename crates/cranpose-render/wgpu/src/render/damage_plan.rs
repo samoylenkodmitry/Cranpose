@@ -526,7 +526,7 @@ impl GpuRenderer {
                 // The frame changes most of the window, or costs less drawn
                 // whole than copied: it draws straight into the image, and
                 // the composition target lets the frame go.
-                self.damage.cleared.copied = false;
+                self.damage.cleared.let_go();
                 *frame_root = FrameRoot::Surface {
                     image: Rc::clone(cleared),
                     keep: None,
@@ -701,7 +701,7 @@ impl GpuRenderer {
                 .damage
                 .cleared
                 .take_back(&mut composition.kept, &mut self.damage.pool),
-            None => self.damage.cleared.copied = false,
+            None => self.damage.cleared.let_go(),
         }
     }
 
