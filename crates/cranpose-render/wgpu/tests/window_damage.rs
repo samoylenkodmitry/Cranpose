@@ -521,6 +521,7 @@ fn changing_box(scene: Scene, step: MutableState<u32>) -> Option<Modifier> {
         | Scene::GrazingCornerL
         | Scene::SwappedSiblings
         | Scene::SlowShaderAndSpot
+        | Scene::LayeredEarlyShader
         | Scene::NestedSiblings
         | Scene::FlatSiblings
         | Scene::StatusOverParagraph => return None,
