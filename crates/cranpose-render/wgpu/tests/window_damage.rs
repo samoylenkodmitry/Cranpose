@@ -626,24 +626,7 @@ fn Changing(scene: Scene, step: MutableState<u32>) {
         | Scene::GrazingCornerL
         | Scene::SwappedSiblings => Spots(scene, step),
         Scene::WallCursor => WallCursor(step),
-        Scene::SlowShaderAndSpot => SlowShaderAndSpot(step),
-        Scene::LayeredEarlyShader => {
-            for layer in 0..3 {
-                Box(
-                    rect_modifier([0.0, 0.0, WIDTH as f32, HEIGHT as f32]).background(shade(layer)),
-                    BoxSpec::default(),
-                    || {},
-                );
-            }
-            Box(
-                spot().graphics_layer(|| GraphicsLayer {
-                    render_effect: Some(unseen_shader("layered early")),
-                    ..Default::default()
-                }),
-                BoxSpec::default(),
-                || {},
-            );
-        }
+        Scene::SlowShaderAndSpot | Scene::LayeredEarlyShader => ShaderScene(scene, step),
         Scene::MovedCaster => {
             let [x, y, width, height] = SPOT;
             Box(
@@ -784,6 +767,30 @@ fn Siblings(nested: bool, step: MutableState<u32>) {
 // Step stride used by `SlowShaderAndSpot` to encode a shader batch index in the
 // upper part of `step` and the frame counter in the lower part.
 const SLOW_SHADER_BATCH_STRIDE: u32 = 1000;
+
+// The scenes with a layer painted by a shader no other test draws.
+#[composable]
+fn ShaderScene(scene: Scene, step: MutableState<u32>) {
+    if matches!(scene, Scene::SlowShaderAndSpot) {
+        SlowShaderAndSpot(step);
+        return;
+    }
+    for layer in 0..3 {
+        Box(
+            rect_modifier([0.0, 0.0, WIDTH as f32, HEIGHT as f32]).background(shade(layer)),
+            BoxSpec::default(),
+            || {},
+        );
+    }
+    Box(
+        spot().graphics_layer(|| GraphicsLayer {
+            render_effect: Some(unseen_shader("layered early")),
+            ..Default::default()
+        }),
+        BoxSpec::default(),
+        || {},
+    );
+}
 
 // Keep both boxes in the tree from step 0 and attach the slow shaders once
 // the 3-image swapchain is in partial-repaint mode so every image holds
