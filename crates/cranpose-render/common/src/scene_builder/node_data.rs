@@ -49,14 +49,11 @@ pub(super) fn placed_child_geometry(
     applier: &MemoryApplier,
     node_id: NodeId,
 ) -> Option<PlacedGeometry> {
-    let node: &dyn Any = applier.get_ref(node_id).ok()?;
-    if let Some(node) = node.downcast_ref::<LayoutNode>() {
-        if node.is_window_root() {
-            return None;
-        }
-        return node.with_layout_state(PlacedGeometry::of_placed);
+    match ReadNode::of(applier.get_ref(node_id).ok()?)? {
+        ReadNode::Layout(node) if node.is_window_root() => None,
+        ReadNode::Layout(node) => node.with_layout_state(PlacedGeometry::of_placed),
+        ReadNode::Subcompose(node) => PlacedGeometry::of_placed(&node.layout_state()),
     }
-    PlacedGeometry::of_placed(&node.downcast_ref::<SubcomposeLayoutNode>()?.layout_state())
 }
 
 pub(super) fn read_node_data<R>(
@@ -218,7 +215,7 @@ fn node_data<A: Borrow<MemoryApplier>, R>(
     applier: A,
     read: impl FnOnce(SnapshotNodeData<'_>, A) -> R,
 ) -> Option<R> {
-    let node = match node {
+    match node {
         ReadNode::Layout(node) => {
             let places_by_z = || node.with_layout_state(LayoutState::places_children_with_z_index);
             let z_order = z_ordered_children(applier.borrow(), places_by_z, node.children());
@@ -229,23 +226,24 @@ fn node_data<A: Borrow<MemoryApplier>, R>(
                 children: z_order.as_deref().unwrap_or_else(|| node.children()),
                 window_root: node.is_window_root(),
             };
-            return Some(read(data, applier));
+            Some(read(data, applier))
         }
-        ReadNode::Subcompose(node) => node,
-    };
-    let layout_state = node.layout_state();
-    let slices = node.modifier_slices();
-    node.with_active_children(|children| {
-        let places_by_z = || layout_state.places_children_with_z_index();
-        let z_order = z_ordered_children(applier.borrow(), places_by_z, children);
-        let data = SnapshotNodeData {
-            layout_state,
-            modifier_slices: SlicesView::of(&slices),
-            children: z_order.as_deref().unwrap_or(children),
-            window_root: false,
-        };
-        Some(read(data, applier))
-    })
+        ReadNode::Subcompose(node) => {
+            let layout_state = node.layout_state();
+            let slices = node.modifier_slices();
+            node.with_active_children(|children| {
+                let places_by_z = || layout_state.places_children_with_z_index();
+                let z_order = z_ordered_children(applier.borrow(), places_by_z, children);
+                let data = SnapshotNodeData {
+                    layout_state,
+                    modifier_slices: SlicesView::of(&slices),
+                    children: z_order.as_deref().unwrap_or(children),
+                    window_root: false,
+                };
+                Some(read(data, applier))
+            })
+        }
+    }
 }
 
 #[inline]
@@ -291,12 +289,13 @@ fn node_z_index(applier: &MemoryApplier, node_id: NodeId) -> f32 {
     let Ok(node) = applier.get_ref(node_id) else {
         return 0.0;
     };
-    let node: &dyn Any = node;
-    if let Some(node) = node.downcast_ref::<LayoutNode>() {
-        return node.modifier_slices().z_index() + node.with_layout_state(LayoutState::z_index);
-    }
-    node.downcast_ref::<SubcomposeLayoutNode>()
-        .map_or(0.0, |node| {
+    match ReadNode::of(node) {
+        Some(ReadNode::Layout(node)) => {
+            node.modifier_slices().z_index() + node.with_layout_state(LayoutState::z_index)
+        }
+        Some(ReadNode::Subcompose(node)) => {
             node.modifier_slices().z_index() + node.layout_state().z_index()
-        })
+        }
+        None => 0.0,
+    }
 }

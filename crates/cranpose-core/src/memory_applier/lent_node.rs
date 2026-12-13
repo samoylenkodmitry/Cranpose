@@ -60,19 +60,17 @@ impl Drop for LentNode<'_> {
             *held = Some(node);
             return;
         }
-        put_back_elsewhere(self.applier, self.place, node);
+        put_back_high(self.applier, self.place, node);
     }
 }
 
-// Puts `node` back into a high id's slot; a slot that the reader filled
-// meanwhile keeps what it holds, and `node` drops.
+// Puts `node` back into the slot of its high id. A slot that the reader
+// filled meanwhile, dense or high, keeps what it holds, and `node` drops.
 #[cold]
 #[inline(never)]
-fn put_back_elsewhere(applier: &mut MemoryApplier, place: Place, node: Box<dyn Node>) {
-    let Place::High(id) = place else {
-        return;
-    };
-    if let Some(slot) = applier.state.high_ids.get_mut(&id)
+fn put_back_high(applier: &mut MemoryApplier, place: Place, node: Box<dyn Node>) {
+    if let Place::High(id) = place
+        && let Some(slot) = applier.state.high_ids.get_mut(&id)
         && slot.node.is_none()
     {
         slot.node = Some(node);
