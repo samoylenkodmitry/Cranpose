@@ -84,6 +84,8 @@ mod present_thread;
 mod rc_slice_pool;
 mod record_columns;
 mod render;
+#[doc(hidden)]
+pub use render::frame_history::{diag_on, diag_write};
 mod retained_pass;
 mod rrect_shadow;
 mod run_geometry;

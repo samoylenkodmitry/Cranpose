@@ -307,9 +307,13 @@ fn run_launch_span(
             settle.phase,
             elapsed_ms,
         );
+        let diag_before = (settle.phase, settle.streak);
         let _: bool = settle
             .advance(&mut tracker, outcome, stats.as_ref(), elapsed_ms)
             .unwrap_or_else(|msg| panic!("{msg}: {stats:?}"));
+        if cranpose_render_wgpu::diag_on() && (outcome != StepOutcome::IdlePoll || diag_before != (settle.phase, settle.streak)) {
+            cranpose_render_wgpu::diag_write(&format!("DIAG step {elapsed_ms}ms slot={index} kept={kept} {outcome:?} {:?} streak={} present={present:?} passes={:?}", settle.phase, settle.streak, stats.as_ref().map(|s| s.pass_count)));
+        }
         if outcome != StepOutcome::Presented {
             // Yield during idle or cancelled polls so background compilers and the OS make progress.
             std::thread::yield_now();
@@ -359,6 +363,7 @@ fn verify_rendered_pixels(
 
 fn main() {
     let process_start = Instant::now();
+    cranpose_render_wgpu::diag_write(&format!("DIAG launch {:?}", std::env::args().collect::<Vec<_>>()));
     let args = CliArgs::parse();
     assert!(args.span_secs >= 1, "span-secs must be at least 1");
     if let Some(cache_file) = &args.cache_file {

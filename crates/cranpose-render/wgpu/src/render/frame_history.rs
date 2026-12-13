@@ -10,6 +10,35 @@ use crate::{
 
 const CACHE_MISS_WARMUP_FRAMES: u8 = 1;
 
+#[doc(hidden)]
+pub static DIAG_UPLOADS: AtomicU64 = AtomicU64::new(0);
+#[doc(hidden)]
+pub static DIAG_FILLS: AtomicU64 = AtomicU64::new(0);
+#[doc(hidden)]
+pub static DIAG_DEFERRALS: AtomicU64 = AtomicU64::new(0);
+#[doc(hidden)]
+pub static DIAG_PLACEHOLDERS: AtomicU64 = AtomicU64::new(0);
+
+#[doc(hidden)]
+pub fn diag_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DIAG_EFF_FILE").is_some())
+}
+
+#[doc(hidden)]
+pub fn diag_write(line: &str) {
+    use std::io::Write;
+    static FILE: std::sync::OnceLock<Option<Mutex<std::fs::File>>> = std::sync::OnceLock::new();
+    let file = FILE.get_or_init(|| {
+        let path = std::env::var_os("DIAG_EFF_FILE")?;
+        std::fs::OpenOptions::new().create(true).append(true).open(path).ok().map(Mutex::new)
+    });
+    if let Some(file) = file {
+        let mut file = file.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = writeln!(file, "{line}");
+    }
+}
+
 static PRESENTED_FRAMES: AtomicU64 = AtomicU64::new(0);
 
 // What waits for the process's first present; emptied by it.
@@ -89,6 +118,9 @@ impl FrameHistory {
             );
         }
         self.last = Some(snapshot);
+        if diag_on() && (snapshot.pass_count > 0 || snapshot.layer_cache_misses > 0 || snapshot.layer_cache_hits > 0) {
+            diag_write(&format!("DIAG close miss={} hit={} by_kind={:?} uploads={} fills={} deferrals={} placeholders={} shadowmiss={} textmiss={} glyphmiss={} passes={} copies={} warm={} settled={}", snapshot.layer_cache_misses, snapshot.layer_cache_hits, snapshot.layer_cache_misses_by_kind, DIAG_UPLOADS.swap(0, Ordering::Relaxed), DIAG_FILLS.swap(0, Ordering::Relaxed), DIAG_DEFERRALS.swap(0, Ordering::Relaxed), DIAG_PLACEHOLDERS.swap(0, Ordering::Relaxed), snapshot.shadow_shape_cache_misses, snapshot.text_image_cache_misses, snapshot.text_glyph_atlas_misses, snapshot.pass_count, snapshot.copy_count, self.warmup_frames, snapshot.pipelines_settled()));
+        }
         if self.warmup_frames > 0 {
             self.warmup_frames -= 1;
         } else if needs_warmup_frame(&snapshot) {

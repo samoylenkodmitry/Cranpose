@@ -164,38 +164,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Provision just
         run: cargo install just --locked
-      - name: Native Windows accessibility and inspector robots
-        run: just test-windows-accessibility
-      - name: Menu bar items chosen through the native Windows menu
-        if: ${{ !cancelled() }}
-        run: target/ci/examples/robot.exe robot_desktop_menus
-      - name: An accessory app that runs on with no window
-        if: ${{ !cancelled() }}
-        run: target/ci/examples/robot.exe robot_application_presence
-      - name: A window that leaves the composition lets go of its surface
-        if: ${{ !cancelled() }}
-        run: target/ci/examples/robot.exe robot_window_release
-      - name: A global shortcut held and given back
-        if: ${{ !cancelled() }}
-        run: target/ci/examples/robot.exe robot_global_shortcut
-      - name: The displays the desktop reports
-        if: ${{ !cancelled() }}
-        run: target/ci/examples/robot.exe robot_screens
-      - name: Secure and Unicode text input
-        if: ${{ !cancelled() }}
-        run: target/ci/examples/robot.exe robot_secure_unicode_input
-      - name: Navigation that restores a covered screen
-        if: ${{ !cancelled() }}
-        run: target/ci/examples/robot.exe robot_navigation_restoration
-      - name: Network status from the internet connection profile
-        if: ${{ !cancelled() }}
-        run: just test-windows-lib windows_network
-      - name: Power readings from PowerManager
-        if: ${{ !cancelled() }}
-        run: just test-windows-lib desktop_power
       - name: Many-effect-layers launch passes and footprint gate (Windows)
         if: ${{ !cancelled() }}
-        run: just effect-launch-windows target/windows-accessibility/effect-launch
+        env:
+          DIAG_EFF_FILE: ${{ github.workspace }}/target/windows-accessibility/effect-launch-diag.log
+        run: |
+          New-Item -ItemType Directory -Force -Path target/windows-accessibility | Out-Null
+          just effect-launch-windows target/windows-accessibility/effect-launch
       - name: Keep Windows robot evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

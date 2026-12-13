@@ -1233,6 +1233,9 @@ impl GpuRenderer {
     // Takes the frame's stats, logs and prints them as asked, and resets
     // them for the next frame.
     fn close_frame_stats(&mut self, submit: &FrameSubmit) {
+        if frame_history::diag_on() && self.frame_stats.command_pass_count.get() > 0 {
+            frame_history::diag_write(&format!("DIAG frame landings={} compiling={} interim={} cache_len={} disk_awaits={} warmup_due={:?}", self.pipelines.landings(), self.pipelines.compiling(), self.layer_cache.has_interim(), self.layer_cache.len(), self.layer_cache.disk.awaits_frame(), self.warmup_due_in()));
+        }
         self.history.close(&self.frame_stats, &self.device);
         submit.end_pass_timing_frame();
         self.frame_stats.reset();

@@ -282,6 +282,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     .disk
                     .upload(&self.renderer.queue, stored_key, &kept);
             if let Some(stats) = uploaded {
+                crate::render::frame_history::DIAG_UPLOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 self.renderer.layer_cache.fills.note_disk_upload();
                 self.renderer
                     .frame_stats
@@ -293,13 +294,16 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
         }
         if let Some(deferral) = self.renderer.layer_cache.fills.deferral(pixels) {
+            crate::render::frame_history::DIAG_DEFERRALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let stats = &self.renderer.frame_stats;
             self.renderer.pipelines.note_deferred_fill(stats, deferral);
             return Some(self.shader_placeholder(child, shader, place));
         }
         if !self.shader_draws_or_paces(effect, shader, place.layer_pixel_rect, place.size, pixels) {
+            crate::render::frame_history::DIAG_PLACEHOLDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return Some(self.shader_placeholder(child, shader, place));
         }
+        crate::render::frame_history::DIAG_FILLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.renderer
             .frame_stats
             .record_layer_cache_miss(&key, width, height);

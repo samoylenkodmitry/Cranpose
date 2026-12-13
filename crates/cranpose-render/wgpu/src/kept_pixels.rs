@@ -494,6 +494,9 @@ impl KeptPixels {
             return;
         };
         file.sync_published();
+        if crate::render::frame_history::diag_on() && (!file.drawn.outputs.is_empty() || !file.last_drawn.outputs.is_empty() || !file.requested.is_empty() || !file.reading.is_empty()) {
+            crate::render::frame_history::diag_write(&format!("DIAG kept end drawn={} last_drawn={} requested={} reading={} index={} used={}", file.drawn.outputs.len(), file.last_drawn.outputs.len(), file.requested.len(), file.reading.len(), file.index.len(), file.used.len()));
+        }
         std::mem::swap(&mut file.last_drawn, &mut file.drawn);
         file.drawn.clear();
         file.upload = Vec::new();
