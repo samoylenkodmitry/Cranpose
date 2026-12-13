@@ -219,7 +219,7 @@ impl SlotTable {
     }
 
     #[inline(never)]
-    fn value_record_mut(
+    pub(in crate::slot) fn value_record_mut(
         &mut self,
         slot: ValueSlotId,
         record: Option<usize>,
@@ -242,16 +242,13 @@ impl SlotTable {
         record: Option<usize>,
     ) -> Result<&T, ValueSlotError> {
         let payload = self.try_value_record(slot, record)?;
-        payload
-            .value
-            .downcast_ref()
-            .ok_or_else(|| {
-                ValueSlotError::type_mismatch(
-                    payload.anchor,
-                    payload.payload_type,
-                    std::any::type_name::<T>(),
-                )
-            })
+        payload.value.downcast_ref().ok_or_else(|| {
+            ValueSlotError::type_mismatch(
+                payload.anchor,
+                payload.payload_type,
+                std::any::type_name::<T>(),
+            )
+        })
     }
 
     #[cfg(test)]

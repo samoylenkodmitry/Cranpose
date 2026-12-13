@@ -1,5 +1,6 @@
 use super::super::{
-    GroupKeySeed, PayloadAnchor, PayloadInit, PayloadKind, SlotWriteSession, ValueSlotId,
+    GroupKeySeed, PayloadAnchor, PayloadInit, PayloadKind, PayloadRecord, SlotWriteSession,
+    ValueSlotId,
 };
 use crate::{Key, Owned};
 
@@ -36,12 +37,10 @@ impl SlotWriteSession<'_> {
         source: Key,
         init: impl FnOnce() -> T,
     ) -> (ValueSlotId, Option<usize>, &mut T) {
-        let (slot, record_index) = self.located_value_slot(kind, source, init);
-        (
-            slot,
-            record_index,
-            self.table.value_at_mut(slot, record_index),
-        )
+        PayloadInit::with(source, init, |init| {
+            let (slot, record_index, payload) = self.value_record_with_kind_dyn(kind, init);
+            (slot, record_index, payload.value_mut())
+        })
     }
 
     /// The value slot at the cursor and the index of its payload record when
@@ -56,6 +55,29 @@ impl SlotWriteSession<'_> {
         PayloadInit::with(source, init, |init| {
             self.value_slot_with_kind_dyn(kind, init)
         })
+    }
+
+    // The lookup of every remember and value read: a copy for each value type
+    // holds only the downcast.
+    #[inline(never)]
+    fn value_record_with_kind_dyn(
+        &mut self,
+        kind: PayloadKind,
+        init: &mut PayloadInit<'_>,
+    ) -> (ValueSlotId, Option<usize>, &mut PayloadRecord) {
+        let (slot, record_index) = self.value_slot_with_kind_dyn(kind, init);
+        #[cfg(any(test, debug_assertions))]
+        debug_assert!(
+            self.table
+                .payload_anchor_active_location(slot.anchor())
+                .is_some(),
+            "a value slot read must name an active payload anchor"
+        );
+        (
+            slot,
+            record_index,
+            self.table.value_record_mut(slot, record_index),
+        )
     }
 
     /// The value slot at the cursor, and the index of its payload record
@@ -210,10 +232,8 @@ impl SlotWriteSession<'_> {
             Box::new(Owned::new(T::default()))
         };
         let mut init = PayloadInit::new_effect::<T>(source, &mut make);
-        let (slot, record_index) = self.value_slot_with_kind_dyn(PayloadKind::Effect, &mut init);
-        self.table
-            .value_at_mut::<Owned<T>>(slot, record_index)
-            .clone()
+        let (_, _, payload) = self.value_record_with_kind_dyn(PayloadKind::Effect, &mut init);
+        payload.value_mut::<Owned<T>>().clone()
     }
 
     #[inline(always)]
@@ -223,19 +243,13 @@ impl SlotWriteSession<'_> {
         source: Key,
         init: impl FnOnce() -> T,
     ) -> Owned<T> {
-        let (slot, record_index) = self.located_value_slot(kind, source, || {
+        let init = || {
             let (value, states) = crate::runtime::collecting_states(init);
             Owned::with_states(value, states)
-        });
-        #[cfg(any(test, debug_assertions))]
-        debug_assert!(
-            self.table
-                .payload_anchor_active_location(slot.anchor())
-                .is_some(),
-            "remember must only read a value slot with an active payload anchor"
-        );
-        self.table
-            .value_at_mut::<Owned<T>>(slot, record_index)
-            .clone()
+        };
+        PayloadInit::with(source, init, |init| {
+            let (_, _, payload) = self.value_record_with_kind_dyn(kind, init);
+            payload.value_mut::<Owned<T>>().clone()
+        })
     }
 }
