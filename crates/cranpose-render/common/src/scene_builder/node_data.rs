@@ -98,21 +98,8 @@ fn read_node_data_inner<F: FnMut(SnapshotNodeData<'_>) + ?Sized>(
         let children = z_order.as_deref().unwrap_or_else(|| node.children());
         let layout_state = node.layout_state();
         let window_root = node.is_window_root();
-        let mut borrowed = Some(node.modifier_slices());
-        let shared = if borrowed
-            .as_deref()
-            .is_some_and(super::node_layer::slices_hit_something)
-        {
-            borrowed = None;
-            Some(node.modifier_slices_snapshot())
-        } else {
-            None
-        };
-        let modifier_slices = match (&shared, &borrowed) {
-            (Some(shared), _) => SlicesView::shared_ref(shared),
-            (None, Some(borrowed)) => SlicesView::borrowed(borrowed),
-            (None, None) => unreachable!("either shared or borrowed holds slices"),
-        };
+        let slices = node.modifier_slices();
+        let modifier_slices = SlicesView::of(&slices);
         read(SnapshotNodeData {
             layout_state,
             modifier_slices,
@@ -125,8 +112,8 @@ fn read_node_data_inner<F: FnMut(SnapshotNodeData<'_>) + ?Sized>(
         return;
     };
     let layout_state = node.layout_state();
-    let shared = node.modifier_slices_snapshot();
-    let modifier_slices = SlicesView::shared_ref(&shared);
+    let slices = node.modifier_slices();
+    let modifier_slices = SlicesView::of(&slices);
     node.with_active_children(|children| {
         let z_order = z_ordered_children(applier, node_id, children);
         read(SnapshotNodeData {
@@ -199,6 +186,6 @@ fn node_z_index(applier: &MemoryApplier, node_id: NodeId) -> f32 {
     }
     node.downcast_ref::<SubcomposeLayoutNode>()
         .map_or(0.0, |node| {
-            node.modifier_slices_snapshot().z_index() + node.layout_state().z_index()
+            node.modifier_slices().z_index() + node.layout_state().z_index()
         })
 }

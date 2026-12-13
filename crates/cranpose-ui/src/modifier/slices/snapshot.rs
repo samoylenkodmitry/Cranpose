@@ -3,7 +3,7 @@
 
 use std::{
     any::{Any, TypeId},
-    cell::{Cell, Ref, RefCell},
+    cell::Cell,
     ops::Deref,
     rc::Rc,
 };
@@ -84,7 +84,7 @@ fn slices_need_shared_rc(slices: &ModifierNodeSlices) -> bool {
 pub struct ModifierSlicesRef<'a>(SlicesRead<'a>);
 
 enum SlicesRead<'a> {
-    Held(Ref<'a, SlicesStorage>),
+    Held(&'a SlicesStorage),
     Aside(Rc<ModifierNodeSlices>),
 }
 
@@ -110,6 +110,18 @@ pub(crate) struct SlicesSource<'a> {
 impl ModifierSlicesRef<'_> {
     pub(crate) fn aside(source: &SlicesSource<'_>) -> Self {
         Self(SlicesRead::Aside(collect_slices_aside(source)))
+    }
+
+    /// The shared `Rc` that holds the slices, when they live in one: a node
+    /// whose slices hit-test keeps them shared.
+    #[inline]
+    pub fn shared(&self) -> Option<&Rc<ModifierNodeSlices>> {
+        match &self.0 {
+            SlicesRead::Held(SlicesStorage::Shared(shared)) | SlicesRead::Aside(shared) => {
+                Some(shared)
+            }
+            SlicesRead::Held(SlicesStorage::Inline(_)) => None,
+        }
     }
 }
 
@@ -142,14 +154,14 @@ fn note_stale(node: Option<NodeId>) {
 // without an `Rc` allocation; nodes that hit-test or whose caller requests an
 // owned snapshot promote to a shared `Rc`.
 pub(crate) struct SlicesSnapshot {
-    storage: RefCell<SlicesStorage>,
+    storage: SlicesStorage,
     stale: Cell<bool>,
 }
 
 impl Default for SlicesSnapshot {
     fn default() -> Self {
         Self {
-            storage: RefCell::default(),
+            storage: SlicesStorage::default(),
             stale: Cell::new(true),
         }
     }
@@ -189,12 +201,12 @@ impl SlicesSnapshot {
     // The slices as last collected.
     #[inline]
     pub(crate) fn borrow(&self) -> ModifierSlicesRef<'_> {
-        ModifierSlicesRef(SlicesRead::Held(self.storage.borrow()))
+        ModifierSlicesRef(SlicesRead::Held(&self.storage))
     }
 
     #[inline]
-    pub(crate) fn get(&self) -> Rc<ModifierNodeSlices> {
-        if let SlicesStorage::Shared(shared) = &*self.storage.borrow() {
+    pub(crate) fn get(&mut self) -> Rc<ModifierNodeSlices> {
+        if let SlicesStorage::Shared(shared) = &self.storage {
             return Rc::clone(shared);
         }
         self.promote_shared()
@@ -202,9 +214,9 @@ impl SlicesSnapshot {
 
     #[cold]
     #[inline(never)]
-    fn promote_shared(&self) -> Rc<ModifierNodeSlices> {
-        let mut storage = self.storage.borrow_mut();
-        match &mut *storage {
+    fn promote_shared(&mut self) -> Rc<ModifierNodeSlices> {
+        let storage = &mut self.storage;
+        match storage {
             SlicesStorage::Shared(shared) => Rc::clone(shared),
             SlicesStorage::Inline(slices) => {
                 if slices.is_empty() {
@@ -227,7 +239,7 @@ impl SlicesSnapshot {
             density,
         } = *source;
         let parts = Some(parts);
-        let storage = self.storage.get_mut();
+        let storage = &mut self.storage;
         if !chain.capabilities().intersects(
             NodeCapabilities::POINTER_INPUT | NodeCapabilities::DRAW | NodeCapabilities::LAYOUT,
         ) {

@@ -740,7 +740,7 @@ impl LayoutNode {
     /// Returns the draw commands, pointer input handlers, text and graphics layer data collected
     /// from the modifier nodes. After its chain changed and before the next scene
     /// collects them, it collects them for this read alone.
-    pub fn modifier_slices_snapshot(&self) -> Rc<ModifierNodeSlices> {
+    pub fn modifier_slices_snapshot(&mut self) -> Rc<ModifierNodeSlices> {
         if self.modifier_slices_snapshot.is_stale() {
             return crate::modifier::collect_slices_aside(&self.slices_source());
         }
