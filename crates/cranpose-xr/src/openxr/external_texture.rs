@@ -119,7 +119,7 @@ void main() {
 // Shared single-pass 5-tap contrast-adaptive sharpening over `sample_rgb`.
 // Clamps every tap inside `clamp_bounds` so side-by-side stereo eyes never bleed across their
 // boundary, and clamps output to the local min/max to prevent ringing or halos.
-pub(super) const FRAGMENT_SGSR_COMMON: &str = r"
+const FRAGMENT_SGSR_COMMON: &str = r"
 uniform vec4 clamp_bounds;
 uniform vec2 inv_tex_size;
 uniform float sharpness;

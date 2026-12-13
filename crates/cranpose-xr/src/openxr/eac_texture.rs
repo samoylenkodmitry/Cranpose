@@ -17,8 +17,8 @@ use glow::HasContext;
 
 use super::external_texture::{
     ExternalTexture, FRAGMENT_FOVEATED, FRAGMENT_FOVEATED_FN, FRAGMENT_FOVEATED_SGSR,
-    FRAGMENT_LINEAR_FN, FRAGMENT_PLAIN, FRAGMENT_SGSR, FRAGMENT_SGSR_COMMON, Pass, Shader,
-    begin_fullscreen_state, bind_pass_uniforms, create_linear_texture, needed_variants,
+    FRAGMENT_LINEAR_FN, FRAGMENT_PLAIN, FRAGMENT_SGSR, Pass, Shader, begin_fullscreen_state,
+    bind_pass_uniforms, create_linear_texture, needed_variants,
 };
 use crate::CompressedFrame;
 
@@ -39,10 +39,7 @@ uniform vec2 uv_scale;
 uniform vec4 eye_clamp;
 in vec2 uv;
 out vec4 color;
-vec3 sample_rgb(vec2 pos) {
-    vec2 p = clamp(pos, eye_clamp.xy, eye_clamp.zw);
-    float y = texture(y_plane, p * y_scale).r;
-    vec2 cbcr = texture(uv_plane, p * uv_scale).rg - vec2(1024.0 / 2047.0);
+vec3 ycbcr_to_rgb(float y, vec2 cbcr) {
     if (full_range < 0.5) {
         y = (y - (16.0 / 255.0)) * (255.0 / 219.0);
         cbcr *= (255.0 / 224.0);
@@ -51,6 +48,47 @@ vec3 sample_rgb(vec2 pos) {
     float b = y + 1.8556 * cbcr.x;
     float g = y - 0.187324 * cbcr.x - 0.468124 * cbcr.y;
     return clamp(vec3(r, g, b), 0.0, 1.0);
+}
+vec3 sample_rgb(vec2 pos) {
+    vec2 p = clamp(pos, eye_clamp.xy, eye_clamp.zw);
+    float y = texture(y_plane, p * y_scale).r;
+    vec2 cbcr = texture(uv_plane, p * uv_scale).rg - vec2(1024.0 / 2047.0);
+    return ycbcr_to_rgb(y, cbcr);
+}
+";
+
+// Luma-only 5-tap contrast-adaptive sharpening for 4:2:0 EAC-NV12: samples `y_plane` at five
+// clamped taps, samples `uv_plane` once at the center, and converts YCbCr to RGB once.
+const FRAGMENT_EAC_SGSR_COMMON: &str = r"
+uniform vec4 clamp_bounds;
+uniform vec2 inv_tex_size;
+uniform float sharpness;
+vec3 sgsr_sample(vec2 pos) {
+    vec2 lo = clamp_bounds.xy * y_scale;
+    vec2 hi = clamp_bounds.zw * y_scale;
+    vec2 p = pos * y_scale;
+    vec2 dx = vec2(inv_tex_size.x * y_scale.x, 0.0);
+    vec2 dy = vec2(0.0, inv_tex_size.y * y_scale.y);
+    float e = texture(y_plane, clamp(p, lo, hi)).r;
+    float b = texture(y_plane, clamp(p - dy, lo, hi)).r;
+    float d = texture(y_plane, clamp(p - dx, lo, hi)).r;
+    float f = texture(y_plane, clamp(p + dx, lo, hi)).r;
+    float h = texture(y_plane, clamp(p + dy, lo, hi)).r;
+    float mn = min(e, min(min(b, d), min(f, h)));
+    float mx = max(e, max(max(b, d), max(f, h)));
+    float contrast = mx - mn;
+    if (full_range < 0.5) {
+        contrast *= 255.0 / 219.0;
+    }
+    const float NOISE_FLOOR = 4.0 / 255.0;
+    float gate = smoothstep(NOISE_FLOOR, NOISE_FLOOR * 3.0, contrast);
+    float adapt = 1.0 - 0.35 * contrast;
+    float avg = 0.25 * (b + d + f + h);
+    float gain = 0.65 * clamp(sharpness, 0.0, 2.0) * gate * adapt;
+    float y = clamp(e + (e - avg) * gain, mn, mx);
+    vec2 uv_p = clamp(pos, eye_clamp.xy, eye_clamp.zw) * uv_scale;
+    vec2 cbcr = texture(uv_plane, uv_p).rg - vec2(1024.0 / 2047.0);
+    return ycbcr_to_rgb(y, cbcr);
 }
 ";
 
@@ -444,14 +482,17 @@ impl EacTexture {
                 )?);
             }
             if need_sgsr && self.sgsr.is_none() {
-                self.sgsr = Some(EacShader::new(gl, &[FRAGMENT_SGSR_COMMON, FRAGMENT_SGSR])?);
+                self.sgsr = Some(EacShader::new(
+                    gl,
+                    &[FRAGMENT_EAC_SGSR_COMMON, FRAGMENT_SGSR],
+                )?);
             }
             if need_foveated_sgsr && self.foveated_sgsr.is_none() {
                 self.foveated_sgsr = Some(EacShader::new(
                     gl,
                     &[
                         FRAGMENT_FOVEATED_FN,
-                        FRAGMENT_SGSR_COMMON,
+                        FRAGMENT_EAC_SGSR_COMMON,
                         FRAGMENT_FOVEATED_SGSR,
                     ],
                 )?);
