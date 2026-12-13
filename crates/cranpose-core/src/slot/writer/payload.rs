@@ -1,6 +1,6 @@
 use super::super::{
     GroupKeySeed, PayloadAnchor, PayloadInit, PayloadKind, PayloadRecord, SlotWriteSession,
-    ValueSlotId,
+    ValueSlotId, payload_make,
 };
 use crate::{Key, Owned};
 
@@ -21,29 +21,30 @@ impl SlotWriteSession<'_> {
         source: Key,
         init: impl FnOnce() -> T,
     ) -> ValueSlotId {
-        PayloadInit::with(source, init, |init| {
-            self.value_slot_with_kind_dyn(kind, init)
-        })
-        .0
+        let mut make = payload_make(init);
+        self.value_slot_with_kind_dyn(kind, &mut PayloadInit::new::<T>(source, &mut make))
+            .0
     }
-
-    // The generic reads below are inlined into the composer's accessor at
-    // each call site: a copy of their own per call site only passes the
-    // arguments on to the non-generic lookups.
 
     /// The value slot at the cursor, its payload record's index and its
     /// value, found by one lookup.
-    #[inline(always)]
     pub(crate) fn value_slot_and_value<T: 'static>(
         &mut self,
         kind: PayloadKind,
-        source: Key,
-        init: impl FnOnce() -> T,
+        init: &mut PayloadInit<'_>,
     ) -> (ValueSlotId, Option<usize>, &mut T) {
-        PayloadInit::with(source, init, |init| {
-            let (slot, record_index, payload) = self.value_record_with_kind_dyn(kind, init);
-            (slot, record_index, payload.value_mut())
-        })
+        let (slot, record_index, payload) = self.value_record_with_kind_dyn(kind, init);
+        (slot, record_index, payload.value_mut())
+    }
+
+    // The remembered value that `init` names.
+    pub(crate) fn remember_value<T: 'static>(
+        &mut self,
+        kind: PayloadKind,
+        init: &mut PayloadInit<'_>,
+    ) -> Owned<T> {
+        let (_, _, payload) = self.value_record_with_kind_dyn(kind, init);
+        payload.value_mut::<Owned<T>>().clone()
     }
 
     // The lookup of every remember and value read: a copy for each value type
@@ -92,7 +93,6 @@ impl SlotWriteSession<'_> {
     /// the cursor lies within its payloads. This is what the general path
     /// does in that case, reading each record once. `None` leaves the
     /// general path to handle the rest.
-    #[inline(always)]
     fn reuse_value_slot_at_cursor(
         &mut self,
         kind: PayloadKind,
@@ -220,24 +220,16 @@ impl SlotWriteSession<'_> {
             Box::new(Owned::new(T::default()))
         };
         let mut init = PayloadInit::new_effect::<T>(source, &mut make);
-        let (_, _, payload) = self.value_record_with_kind_dyn(PayloadKind::Effect, &mut init);
-        payload.value_mut::<Owned<T>>().clone()
+        self.remember_value(PayloadKind::Effect, &mut init)
     }
 
-    #[inline(always)]
     pub(crate) fn remember_with_kind<T: 'static>(
         &mut self,
         kind: PayloadKind,
         source: Key,
         init: impl FnOnce() -> T,
     ) -> Owned<T> {
-        let init = || {
-            let (value, states) = crate::runtime::collecting_states(init);
-            Owned::with_states(value, states)
-        };
-        PayloadInit::with(source, init, |init| {
-            let (_, _, payload) = self.value_record_with_kind_dyn(kind, init);
-            payload.value_mut::<Owned<T>>().clone()
-        })
+        let mut make = payload_make(|| Owned::collecting(init));
+        self.remember_value(kind, &mut PayloadInit::new::<Owned<T>>(source, &mut make))
     }
 }

@@ -32,6 +32,12 @@ impl<T> Owned<T> {
         Self::with_states(value, Vec::new())
     }
 
+    // The value that `init` makes, holding the states that it read.
+    pub(crate) fn collecting(init: impl FnOnce() -> T) -> Self {
+        let (value, states) = crate::runtime::collecting_states(init);
+        Self::with_states(value, states)
+    }
+
     pub(crate) fn with_states(value: T, states: Vec<Rc<StateHandleLease>>) -> Self {
         Self {
             inner: Rc::new(OwnedInner {

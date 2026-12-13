@@ -44,7 +44,7 @@ pub(crate) struct SlotsHostInner {
 }
 
 impl SlotsHostInner {
-    fn write_session(&mut self) -> slot::SlotWriteSession<'_> {
+    pub(crate) fn write_session(&mut self) -> slot::SlotWriteSession<'_> {
         let Self {
             table,
             lifecycle,
@@ -418,9 +418,10 @@ impl SlotsHost {
         inner.table.settle_insert_run();
     }
 
-    // Inlined into each caller: a copy of its own per closure would repeat
-    // the borrow around the closure's body.
-    #[inline(always)]
+    pub(crate) fn borrow_inner_mut(&self) -> RefMut<'_, SlotsHostInner> {
+        self.inner.borrow_mut()
+    }
+
     pub(crate) fn with_write_session<R>(
         &self,
         f: impl FnOnce(&mut slot::SlotWriteSession<'_>) -> R,

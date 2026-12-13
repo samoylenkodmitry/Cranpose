@@ -2,8 +2,8 @@ use std::marker::PhantomData;
 
 use super::Composer;
 use crate::{
-    Key, Owned, SlotsHost,
-    slot::{PayloadInit, PayloadKind, ValueSlotId},
+    Key, Owned,
+    slot::{PayloadInit, PayloadKind, ValueSlotId, payload_make},
 };
 
 /// A typed reference to a value stored in a slot, made by `Composer::use_value_slot`. It is valid
@@ -36,20 +36,17 @@ impl<T: 'static> ValueSlotHandle<'_, T> {
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl Composer {
-    // The slot accessors below are inlined into each caller: a copy of their
-    // own per closure would repeat the borrows around the closure's body.
-    #[inline(always)]
-    fn with_active_slots_host<R>(&self, f: impl FnOnce(&SlotsHost) -> R) -> R {
-        let hosts = self.core.slot_hosts.borrow();
-        f(hosts.last().unwrap_or(&self.core.slots))
-    }
-
+    // Inlined into each caller: a copy of its own per closure would repeat
+    // the borrows around the closure's body.
     #[inline(always)]
     pub(crate) fn with_slot_session_mut<R>(
         &self,
         f: impl FnOnce(&mut crate::slot::SlotWriteSession<'_>) -> R,
     ) -> R {
-        self.with_active_slots_host(|host| host.with_write_session(f))
+        let hosts = self.core.slot_hosts.borrow();
+        let mut inner = hosts.last().unwrap_or(&self.core.slots).borrow_inner_mut();
+        let mut session = inner.write_session();
+        f(&mut session)
     }
 
     // The value slot that `init` names, found under one borrow for every
@@ -71,9 +68,9 @@ impl Composer {
 
     #[doc(hidden)]
     pub fn remember_at<T: 'static>(&self, source: Key, init: impl FnOnce() -> T) -> Owned<T> {
-        self.with_slot_session_mut(|slots| {
-            slots.remember_with_kind(PayloadKind::Remember, source, init)
-        })
+        let mut make = payload_make(|| Owned::collecting(init));
+        let mut init = PayloadInit::new::<Owned<T>>(source, &mut make);
+        self.with_slot_session_mut(|slots| slots.remember_value(PayloadKind::Remember, &mut init))
     }
 
     #[track_caller]
@@ -83,9 +80,9 @@ impl Composer {
         init: impl FnOnce() -> T,
     ) -> Owned<T> {
         let source = crate::caller_location_key().scoped(source_salt);
-        self.with_slot_session_mut(|slots| {
-            slots.remember_with_kind(PayloadKind::Internal, source, init)
-        })
+        let mut make = payload_make(|| Owned::collecting(init));
+        let mut init = PayloadInit::new::<Owned<T>>(source, &mut make);
+        self.with_slot_session_mut(|slots| slots.remember_value(PayloadKind::Internal, &mut init))
     }
 
     #[track_caller]
@@ -99,10 +96,9 @@ impl Composer {
     /// composition. Returns a handle for reading the value through `with_slot_value`.
     #[track_caller]
     pub fn use_value_slot<T: 'static>(&self, init: impl FnOnce() -> T) -> ValueSlotHandle<'_, T> {
-        let source = crate::caller_location_key();
-        let (slot, record) = PayloadInit::with(source, init, |init| {
-            self.locate_value_slot(PayloadKind::Internal, init)
-        });
+        let mut make = payload_make(init);
+        let mut init = PayloadInit::new::<T>(crate::caller_location_key(), &mut make);
+        let (slot, record) = self.locate_value_slot(PayloadKind::Internal, &mut init);
         ValueSlotHandle::new(slot, record)
     }
 
@@ -112,9 +108,9 @@ impl Composer {
         source: Key,
         init: impl FnOnce() -> T,
     ) -> ValueSlotHandle<'_, T> {
-        let (slot, record) = PayloadInit::with(source, init, |init| {
-            self.locate_value_slot(PayloadKind::Param, init)
-        });
+        let mut make = payload_make(init);
+        let mut init = PayloadInit::new::<T>(source, &mut make);
+        let (slot, record) = self.locate_value_slot(PayloadKind::Param, &mut init);
         ValueSlotHandle::new(slot, record)
     }
 
@@ -149,8 +145,10 @@ impl Composer {
         init: impl FnOnce() -> T,
         update: impl FnOnce(&mut T) -> R,
     ) -> (ValueSlotHandle<'_, T>, R) {
+        let mut make = payload_make(init);
+        let mut init = PayloadInit::new::<T>(source, &mut make);
         self.with_slot_session_mut(|slots| {
-            let (slot, record, value) = slots.value_slot_and_value(kind, source, init);
+            let (slot, record, value) = slots.value_slot_and_value(kind, &mut init);
             (ValueSlotHandle::new(slot, record), update(value))
         })
     }
@@ -161,10 +159,9 @@ impl Composer {
         &self,
         init: impl FnOnce() -> T,
     ) -> ValueSlotHandle<'_, T> {
-        let source = crate::caller_location_key();
-        let (slot, record) = PayloadInit::with(source, init, |init| {
-            self.locate_value_slot(PayloadKind::Return, init)
-        });
+        let mut make = payload_make(init);
+        let mut init = PayloadInit::new::<T>(crate::caller_location_key(), &mut make);
+        let (slot, record) = self.locate_value_slot(PayloadKind::Return, &mut init);
         ValueSlotHandle::new(slot, record)
     }
 
@@ -174,7 +171,10 @@ impl Composer {
         handle: ValueSlotHandle<'pass, T>,
         f: impl FnOnce(&T) -> R,
     ) -> R {
-        self.with_active_slots_host(|host| f(host.borrow().value_at(handle.slot, handle.record)))
+        let hosts = self.core.slot_hosts.borrow();
+        let table = hosts.last().unwrap_or(&self.core.slots).borrow();
+        let value = table.value_at(handle.slot, handle.record);
+        f(value)
     }
 
     /// Runs `f` with a mutable reference to the value in the slot that `handle` names.
@@ -183,8 +183,9 @@ impl Composer {
         handle: ValueSlotHandle<'pass, T>,
         f: impl FnOnce(&mut T) -> R,
     ) -> R {
-        self.with_active_slots_host(|host| {
-            f(host.borrow_mut().value_at_mut(handle.slot, handle.record))
-        })
+        let hosts = self.core.slot_hosts.borrow();
+        let mut table = hosts.last().unwrap_or(&self.core.slots).borrow_mut();
+        let value = table.value_at_mut(handle.slot, handle.record);
+        f(value)
     }
 }

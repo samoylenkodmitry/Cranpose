@@ -23,7 +23,7 @@ pub(crate) struct PayloadInit<'a> {
 }
 
 impl<'a> PayloadInit<'a> {
-    pub(in crate::slot) fn new<T: 'static>(
+    pub(crate) fn new<T: 'static>(
         source: crate::Key,
         make: &'a mut dyn FnMut() -> Box<dyn std::any::Any>,
     ) -> Self {
@@ -45,20 +45,6 @@ impl<'a> PayloadInit<'a> {
         }
     }
 
-    // Inlined into each caller, which has a copy of its own per `init`.
-    #[inline(always)]
-    pub(crate) fn with<T: 'static, R>(
-        source: crate::Key,
-        init: impl FnOnce() -> T,
-        f: impl FnOnce(&mut PayloadInit<'_>) -> R,
-    ) -> R {
-        let mut init = Some(init);
-        let mut make = move || -> Box<dyn std::any::Any> {
-            Box::new(init.take().expect("payload init must run at most once")())
-        };
-        f(&mut PayloadInit::new::<T>(source, &mut make))
-    }
-
     pub(in crate::slot) fn matches(&self, payload: &PayloadRecord) -> bool {
         payload.payload_type.type_id == self.payload_type.type_id && payload.source == self.source
     }
@@ -72,6 +58,14 @@ impl<'a> PayloadInit<'a> {
     fn make_value(&mut self) -> Box<dyn std::any::Any> {
         (self.make)()
     }
+}
+
+// The boxed value of a payload, made once from `init`.
+pub(crate) fn payload_make<T: 'static>(
+    init: impl FnOnce() -> T,
+) -> impl FnMut() -> Box<dyn std::any::Any> {
+    let mut init = Some(init);
+    move || Box::new(init.take().expect("payload init must run at most once")())
 }
 
 #[cfg(test)]
