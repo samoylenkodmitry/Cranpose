@@ -55,6 +55,8 @@ pub fn collect_modifier_slices(chain: &ModifierNodeChain) -> ModifierNodeSlices 
 enum SlicesStorage {
     Inline(ModifierNodeSlices),
     Shared(Rc<ModifierNodeSlices>),
+    // The slices are out of the cell while the chain's nodes give them.
+    Collecting,
 }
 
 impl Default for SlicesStorage {
@@ -69,6 +71,7 @@ impl SlicesStorage {
         match self {
             Self::Inline(slices) => slices,
             Self::Shared(slices) => slices,
+            Self::Collecting => collecting_read(),
         }
     }
 
@@ -90,6 +93,7 @@ impl SlicesStorage {
                         *self = Self::default();
                     }
                 }
+                Self::Collecting => collecting_read(),
             }
             return;
         }
@@ -130,8 +134,15 @@ impl SlicesStorage {
                     };
                 }
             }
+            Self::Collecting => collecting_read(),
         }
     }
+}
+
+#[cold]
+#[inline(never)]
+fn collecting_read() -> ! {
+    panic!("a node's modifier slices were used while its chain gave them")
 }
 
 fn slices_need_shared_rc(slices: &ModifierNodeSlices) -> bool {
@@ -176,6 +187,7 @@ impl SlicesSnapshot {
         let mut storage = self.0.borrow_mut();
         match &mut *storage {
             SlicesStorage::Shared(shared) => Rc::clone(shared),
+            SlicesStorage::Collecting => collecting_read(),
             SlicesStorage::Inline(slices) => {
                 if slices.is_empty() {
                     return crate::thread_state::with(|state| {
@@ -197,7 +209,7 @@ impl SlicesSnapshot {
         density: f32,
     ) {
         // Collected out of the cell: the chain's nodes run while it collects.
-        let mut storage = self.0.take();
+        let mut storage = self.0.replace(SlicesStorage::Collecting);
         storage.collect(chain, parts, density);
         self.0.replace(storage);
     }
