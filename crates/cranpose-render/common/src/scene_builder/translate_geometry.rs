@@ -152,7 +152,7 @@ pub(super) fn move_kept_child(
     store: &mut SceneStore,
     record: RecordId,
     placed: &PlacedChild,
-    children: TranslateAncestorContext<'_>,
+    children: &TranslateAncestorContext<'_>,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
 ) {
     let position = placed.geometry.position;
@@ -176,7 +176,7 @@ fn move_kept_layer(
     store: &mut SceneStore,
     record: RecordId,
     position: Point,
-    children: TranslateAncestorContext<'_>,
+    children: &TranslateAncestorContext<'_>,
 ) {
     translate_retained_child(
         store,
@@ -199,16 +199,16 @@ fn write_kept_label(
     store: &mut SceneStore,
     record: RecordId,
     placed: &PlacedChild,
-    children: TranslateAncestorContext<'_>,
+    children: &TranslateAncestorContext<'_>,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
 ) {
     let written = match store.layer(record).kind() {
         RecordKind::Leaf => {
-            let context = LowerContext::beneath(children, store);
+            let context = LowerContext::beneath(*children, store);
             retext_kept_inline(applier, store, record, context)
         }
         RecordKind::Layer | RecordKind::Wrapper | RecordKind::DrawGroup => {
-            text_node::retext_kept_leaf(applier, store, record, children) == Some(true)
+            text_node::retext_kept_leaf(applier, store, record, *children) == Some(true)
         }
     };
     if written {
