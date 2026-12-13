@@ -96,28 +96,45 @@ fn PlainCardPage() {
     PopoverPage(false);
 }
 
-fn capture(
+type FrameSample = (CapturedFrame, RenderStatsSnapshot);
+
+struct TailCapture {
     page: fn(),
     toggle: Option<&'static str>,
-) -> Option<(CapturedFrame, RenderStatsSnapshot)> {
-    let (_lock, mut shell) = support::app_shell_for(
-        page,
-        FRAME_WIDTH,
-        FRAME_HEIGHT,
-        wgpu::TextureFormat::Rgba8UnormSrgb,
-        |_| {},
-    )?;
-    if let Some(toggle) = toggle {
-        cranpose_core::debug_toggles::set_debug_toggle(toggle, Some("1"));
-    }
-    let frame = support::settle(|| {
-        let (frame, stats) = support::warm_shell_frame(&mut shell, FRAME_WIDTH, FRAME_HEIGHT);
-        (stats, (frame, stats))
-    });
-    if let Some(toggle) = toggle {
-        cranpose_core::debug_toggles::set_debug_toggle(toggle, None);
-    }
-    Some(frame)
+    folds: Option<bool>,
+}
+
+fn capture_pair(first: TailCapture, second: TailCapture) -> Option<(FrameSample, FrameSample)> {
+    let (_lock, first_renderer, second_renderer) =
+        match support::headless_renderer_pair_on_shared_device(wgpu::TextureFormat::Rgba8UnormSrgb)
+        {
+            Ok(parts) => parts,
+            Err(err) => {
+                eprintln!("skipping (headless WGPU init failed): {err}");
+                return None;
+            }
+        };
+    let run = |renderer, spec: TailCapture| {
+        let _folds = spec.folds.map(support::glass_page::GlassFolds::set);
+        if let Some(toggle) = spec.toggle {
+            cranpose_core::debug_toggles::set_debug_toggle(toggle, Some("1"));
+        }
+        let root_key = cranpose_core::location_key(file!(), line!(), column!());
+        let mut shell = cranpose_app_shell::AppShell::new(renderer, root_key, spec.page);
+        shell.set_viewport(FRAME_WIDTH as f32, FRAME_HEIGHT as f32);
+        shell.set_buffer_size(FRAME_WIDTH, FRAME_HEIGHT);
+        shell.update();
+        shell.update();
+        let frame = support::settle(|| {
+            let (frame, stats) = support::warm_shell_frame(&mut shell, FRAME_WIDTH, FRAME_HEIGHT);
+            (stats, (frame, stats))
+        });
+        if let Some(toggle) = spec.toggle {
+            cranpose_core::debug_toggles::set_debug_toggle(toggle, None);
+        }
+        frame
+    };
+    Some((run(first_renderer, first), run(second_renderer, second)))
 }
 
 // The tail's centre line and the card's bottom edge in whole pixels of the
@@ -134,10 +151,20 @@ fn pixel(frame: &CapturedFrame, x: usize, y: usize) -> [u8; 4] {
 
 #[test]
 fn a_glass_tail_covers_its_point_and_leaves_the_backdrop_beside_and_past_it() {
-    let Some((tailed, _)) = capture(TailedPage, None) else {
+    let Some(((tailed, _), (plain, _))) = capture_pair(
+        TailCapture {
+            page: TailedPage,
+            toggle: None,
+            folds: None,
+        },
+        TailCapture {
+            page: PlainCardPage,
+            toggle: None,
+            folds: None,
+        },
+    ) else {
         return;
     };
-    let (plain, _) = capture(PlainCardPage, None).expect("headless WGPU init failed mid-suite");
     for depth in [3, 6, 9] {
         let y = EDGE_Y + depth;
         assert_ne!(
@@ -167,11 +194,20 @@ fn a_glass_tail_covers_its_point_and_leaves_the_backdrop_beside_and_past_it() {
 
 #[test]
 fn a_tailed_glass_draws_the_same_with_its_own_pipeline_and_the_general_one() {
-    let Some((own, own_stats)) = capture(TailedPage, None) else {
+    let Some(((own, own_stats), (general, _))) = capture_pair(
+        TailCapture {
+            page: TailedPage,
+            toggle: None,
+            folds: None,
+        },
+        TailCapture {
+            page: TailedPage,
+            toggle: Some(GENERAL),
+            folds: None,
+        },
+    ) else {
         return;
     };
-    let (general, _) =
-        capture(TailedPage, Some(GENERAL)).expect("headless WGPU init failed mid-suite");
     assert!(own_stats.shader_specialized_draws > 0);
     support::assert_same_bytes(
         "a tailed glass with its own pipeline and with the general one",
@@ -183,17 +219,24 @@ fn a_tailed_glass_draws_the_same_with_its_own_pipeline_and_the_general_one() {
 
 #[test]
 fn a_tailed_glass_draws_its_tail_where_materials_do_not_fold() {
-    let Some((folded, _)) = capture(TailedPage, None) else {
+    let Some(((folded, _), (unfolded, _))) = capture_pair(
+        TailCapture {
+            page: TailedPage,
+            toggle: None,
+            folds: None,
+        },
+        TailCapture {
+            page: TailedPage,
+            toggle: None,
+            folds: Some(false),
+        },
+    ) else {
         return;
-    };
-    let unfolded = {
-        let _folds = support::glass_page::GlassFolds::set(false);
-        capture(TailedPage, None).expect("headless WGPU init failed mid-suite")
     };
     support::assert_same_bytes(
         "a tailed glass with folding off and on",
         FRAME_WIDTH,
         &folded.pixels,
-        &unfolded.0.pixels,
+        &unfolded.pixels,
     );
 }

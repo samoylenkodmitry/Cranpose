@@ -45,6 +45,7 @@ fn regular_capsule_glass_scene() -> LayerNode {
     tail.set_float(100, 1.0);
     tail.set_float(111, 1.0);
     tail.set_float(121, 1.0);
+    cranpose_ui_graphics::specialize_liquid_glass(&mut tail);
     let glass = shared_test_support::layer_node(
         PANE,
         ProjectiveTransform::identity(),

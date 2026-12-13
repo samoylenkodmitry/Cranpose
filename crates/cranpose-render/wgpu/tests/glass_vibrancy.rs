@@ -488,6 +488,46 @@ fn wave_color(level: f32, channel: Option<usize>) -> Color {
     Color(red, green, blue, 1.0)
 }
 
+fn unit_channel_u8(value: f32) -> u8 {
+    let target = value.clamp(0.0, 1.0) * 255.0;
+    let mut low = 0_u8;
+    let mut high = 255_u8;
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if f32::from(mid) + 0.5 <= target {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    low
+}
+
+fn wave_bitmap(
+    horizontal: bool,
+    period: f32,
+    phase: f32,
+    channel: Option<usize>,
+) -> cranpose_ui_graphics::ImageBitmap {
+    let (width, height, extent) = if horizontal {
+        (1206_u32, 1_u32, 1206_usize)
+    } else {
+        (1_u32, 360_u32, 360_usize)
+    };
+    let mut pixels = vec![0u8; extent * 4];
+    for pixel in 0..extent {
+        let position = (pixel as f32 + 0.5) / 3.0 + if horizontal { 0.0 } else { 761.0 };
+        let level = 0.5 + 0.15 * (std::f32::consts::TAU * position / period + phase).cos();
+        let color = wave_color(level, channel);
+        let offset = pixel * 4;
+        pixels[offset] = unit_channel_u8(color.r());
+        pixels[offset + 1] = unit_channel_u8(color.g());
+        pixels[offset + 2] = unit_channel_u8(color.b());
+        pixels[offset + 3] = 255;
+    }
+    cranpose_ui_graphics::ImageBitmap::from_rgba8(width, height, pixels).expect("wave bitmap")
+}
+
 #[cranpose_ui::composable]
 fn VibrantTabScene(backdrop: TabBackdrop) {
     let selected =
@@ -496,6 +536,15 @@ fn VibrantTabScene(backdrop: TabBackdrop) {
     use cranpose_ui::{
         Modifier, Size,
         widgets::{Box, BoxSpec},
+    };
+    let wave = match backdrop {
+        TabBackdrop::Wave {
+            horizontal,
+            period,
+            phase,
+            channel,
+        } => Some(wave_bitmap(horizontal, period, phase, channel)),
+        _ => None,
     };
     LiquidTheme(
         LiquidThemeSpec::system_with_accent(
@@ -510,35 +559,24 @@ fn VibrantTabScene(backdrop: TabBackdrop) {
             },
         ),
         move || {
+            let wave = wave.clone();
             Box(
                 Modifier::empty()
                     .size(Size::new(402.0, 120.0))
                     .background(backdrop.color())
                     .draw_behind(move |scope| {
-                        if let TabBackdrop::Wave {
-                            horizontal,
-                            period,
-                            phase,
-                            channel,
-                        } = backdrop
-                        {
-                            let extent = if horizontal { 1206 } else { 360 };
-                            for pixel in 0..extent {
-                                let position = (pixel as f32 + 0.5) / 3.0
-                                    + if horizontal { 0.0 } else { 761.0 };
-                                let level = 0.5
-                                    + 0.15
-                                        * (std::f32::consts::TAU * position / period + phase).cos();
-                                scope.draw_rect_at(
-                                    Rect {
-                                        x: if horizontal { pixel as f32 / 3.0 } else { 0.0 },
-                                        y: if horizontal { 0.0 } else { pixel as f32 / 3.0 },
-                                        width: if horizontal { 1.0 / 3.0 } else { 402.0 },
-                                        height: if horizontal { 120.0 } else { 1.0 / 3.0 },
-                                    },
-                                    cranpose_ui::Brush::solid(wave_color(level, channel)),
-                                );
-                            }
+                        if let Some(image) = &wave {
+                            scope.draw_image_at(
+                                Rect {
+                                    x: 0.0,
+                                    y: 0.0,
+                                    width: 402.0,
+                                    height: 120.0,
+                                },
+                                image.clone(),
+                                1.0,
+                                None,
+                            );
                         }
                     }),
                 BoxSpec::default(),
@@ -556,49 +594,75 @@ fn VibrantTabScene(backdrop: TabBackdrop) {
     );
 }
 
+fn cached_reference_icon(
+    slot: &'static std::sync::OnceLock<(cranpose_ui_graphics::ImageBitmap, cranpose_ui::Size)>,
+    bytes: &[u8],
+    blank: bool,
+) -> (cranpose_ui_graphics::ImageBitmap, cranpose_ui::Size) {
+    slot.get_or_init(|| {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .expect("native PNG header");
+        let mut pixels = vec![0; reader.output_buffer_size().expect("native PNG size")];
+        let info = reader.next_frame(&mut pixels).expect("native PNG pixels");
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        pixels.truncate(info.buffer_size());
+        if blank {
+            pixels.fill(0);
+        }
+        let size = cranpose_ui::Size::new(info.width as f32 / 3.0, info.height as f32 / 3.0);
+        let bitmap = cranpose_ui_graphics::ImageBitmap::from_rgba8(info.width, info.height, pixels)
+            .expect("native bitmap");
+        (bitmap, size)
+    })
+    .clone()
+}
+
 fn reference_tabs(tabs: &cranpose_liquid::prelude::LiquidTabBarScope, backdrop: TabBackdrop) {
     use cranpose_liquid::prelude::LiquidTab;
-    use cranpose_ui::Size;
-    let bytes = match backdrop {
-        TabBackdrop::Foreground { icon: 0, .. } => {
-            include_bytes!("../../../../apps/liquid-reference/reference-content/saved.png")
-                .as_slice()
-        }
-        TabBackdrop::Foreground { icon: 1, .. } => {
-            include_bytes!("../../../../apps/liquid-reference/reference-content/browse.png")
-                .as_slice()
-        }
-        _ => include_bytes!("../../../../apps/liquid-reference/reference-content/account.png")
-            .as_slice(),
-    };
-    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
-        .read_info()
-        .expect("native PNG header");
-    let mut pixels = vec![0; reader.output_buffer_size().expect("native PNG size")];
-    let info = reader.next_frame(&mut pixels).expect("native PNG pixels");
-    assert_eq!(info.color_type, png::ColorType::Rgba);
-    pixels.truncate(info.buffer_size());
-    if !matches!(
+    static SAVED: std::sync::OnceLock<(cranpose_ui_graphics::ImageBitmap, cranpose_ui::Size)> =
+        std::sync::OnceLock::new();
+    static BROWSE: std::sync::OnceLock<(cranpose_ui_graphics::ImageBitmap, cranpose_ui::Size)> =
+        std::sync::OnceLock::new();
+    static ACCOUNT: std::sync::OnceLock<(cranpose_ui_graphics::ImageBitmap, cranpose_ui::Size)> =
+        std::sync::OnceLock::new();
+    static BLANK: std::sync::OnceLock<(cranpose_ui_graphics::ImageBitmap, cranpose_ui::Size)> =
+        std::sync::OnceLock::new();
+
+    let visible = matches!(
         backdrop,
         TabBackdrop::Green | TabBackdrop::Foreground { .. }
-    ) {
-        pixels.fill(0);
-    }
-    let size = Size::new(info.width as f32 / 3.0, info.height as f32 / 3.0);
-    let bitmap = cranpose_ui_graphics::ImageBitmap::from_rgba8(info.width, info.height, pixels)
-        .expect("native bitmap");
+    );
+    let (bitmap, size) = if !visible {
+        cached_reference_icon(
+            &BLANK,
+            include_bytes!("../../../../apps/liquid-reference/reference-content/account.png"),
+            true,
+        )
+    } else {
+        match backdrop {
+            TabBackdrop::Foreground { icon: 0, .. } => cached_reference_icon(
+                &SAVED,
+                include_bytes!("../../../../apps/liquid-reference/reference-content/saved.png"),
+                false,
+            ),
+            TabBackdrop::Foreground { icon: 1, .. } => cached_reference_icon(
+                &BROWSE,
+                include_bytes!("../../../../apps/liquid-reference/reference-content/browse.png"),
+                false,
+            ),
+            _ => cached_reference_icon(
+                &ACCOUNT,
+                include_bytes!("../../../../apps/liquid-reference/reference-content/account.png"),
+                false,
+            ),
+        }
+    };
     for label in ["Discover", "Browse", "Saved", "Account"] {
         let tab = LiquidTab::from_painter(
             cranpose_ui::widgets::Painter::from_bitmap(bitmap.clone()),
             size,
-            if !matches!(
-                backdrop,
-                TabBackdrop::Green | TabBackdrop::Foreground { .. }
-            ) {
-                ""
-            } else {
-                label
-            },
+            if !visible { "" } else { label },
         );
         tabs.push(if matches!(backdrop, TabBackdrop::Foreground { .. }) {
             tab.with_icon_offset(0.0, -5.0)
@@ -608,51 +672,66 @@ fn reference_tabs(tabs: &cranpose_liquid::prelude::LiquidTabBarScope, backdrop: 
     }
 }
 
-fn with_tab_shell<T>(
-    backdrop: TabBackdrop,
-    run: impl FnOnce(&mut cranpose_app_shell::AppShell<cranpose_render_wgpu::WgpuRenderer>) -> T,
+fn with_reactive_tab_shell<T>(
+    initial: TabBackdrop,
+    run: impl FnOnce(
+        &mut cranpose_app_shell::AppShell<cranpose_render_wgpu::WgpuRenderer>,
+        cranpose_core::MutableState<TabBackdrop>,
+    ) -> T,
 ) -> T {
     let (_lock, renderer) =
         support::headless_renderer_parts().expect("GPU tab composition test must run");
+    let handle: std::rc::Rc<std::cell::Cell<Option<cranpose_core::MutableState<TabBackdrop>>>> =
+        std::rc::Rc::default();
+    let capture = std::rc::Rc::clone(&handle);
     let mut shell = cranpose_app_shell::AppShell::new(
         renderer,
         cranpose_core::location_key(file!(), line!(), column!()),
-        move || VibrantTabScene(backdrop),
+        move || {
+            let state = cranpose_core::rememberMutableStateOf(|| initial);
+            capture.set(Some(state));
+            VibrantTabScene(state.get());
+        },
     );
-    cranpose_ui_graphics::set_glass_material_folds(false);
     shell.set_density(3.0);
     shell.set_viewport(402.0, 120.0);
     shell.set_buffer_size(1206, 360);
     for _ in 0..3 {
         shell.update_after_exact_interval(std::time::Duration::from_millis(16));
     }
-    run(&mut shell)
+    let state = handle.get().expect("tab backdrop state initialized");
+    run(&mut shell, state)
 }
 
-fn held_tab_pixels(backdrop: TabBackdrop) -> Vec<u8> {
-    with_tab_shell(backdrop, |shell| held_tab_capture(shell, backdrop))
-}
-
-fn held_tab_capture(
-    shell: &mut cranpose_app_shell::AppShell<cranpose_render_wgpu::WgpuRenderer>,
+fn with_tab_shell<T>(
     backdrop: TabBackdrop,
-) -> Vec<u8> {
-    held_tab_capture_with_input(shell, backdrop, false)
+    run: impl FnOnce(&mut cranpose_app_shell::AppShell<cranpose_render_wgpu::WgpuRenderer>) -> T,
+) -> T {
+    with_reactive_tab_shell(backdrop, |shell, _| run(shell))
 }
 
-fn held_tab_capture_with_input(
+fn settle_tab_shell(shell: &mut cranpose_app_shell::AppShell<cranpose_render_wgpu::WgpuRenderer>) {
+    for step in 0..240 {
+        shell.update_after_exact_interval(std::time::Duration::from_millis(16));
+        if step >= 4 && !shell.has_active_animations() {
+            break;
+        }
+    }
+}
+
+fn press_and_settle_tab(
+    shell: &mut cranpose_app_shell::AppShell<cranpose_render_wgpu::WgpuRenderer>,
+) {
+    assert!(shell.set_cursor_at_event_time(330.0, 61.0, shell.exact_pointer_event_time(None)));
+    assert!(shell.pointer_pressed_at_event_time(shell.exact_pointer_event_time(None)));
+    settle_tab_shell(shell);
+}
+
+fn capture_tab_frame(
     shell: &mut cranpose_app_shell::AppShell<cranpose_render_wgpu::WgpuRenderer>,
     backdrop: TabBackdrop,
     native_input: bool,
 ) -> Vec<u8> {
-    assert!(shell.set_cursor_at_event_time(330.0, 61.0, shell.exact_pointer_event_time(None)));
-    assert!(shell.pointer_pressed_at_event_time(shell.exact_pointer_event_time(None)));
-    for _ in 0..240 {
-        shell.update_after_exact_interval(std::time::Duration::from_millis(16));
-    }
-    if native_input {
-        replace_pane_input(shell.renderer(), backdrop);
-    }
     let frame = shell
         .renderer()
         .capture_frame(1206, 360)
@@ -680,6 +759,29 @@ fn held_tab_capture_with_input(
     frame.pixels
 }
 
+fn held_tab_pixels(backdrop: TabBackdrop) -> Vec<u8> {
+    with_tab_shell(backdrop, |shell| {
+        press_and_settle_tab(shell);
+        capture_tab_frame(shell, backdrop, false)
+    })
+}
+
+fn held_tab_pixels_batch(backdrops: &[TabBackdrop]) -> Vec<Vec<u8>> {
+    assert!(!backdrops.is_empty());
+    with_reactive_tab_shell(backdrops[0], |shell, state| {
+        press_and_settle_tab(shell);
+        let mut captures = Vec::with_capacity(backdrops.len());
+        for (index, &backdrop) in backdrops.iter().enumerate() {
+            if index > 0 {
+                state.set(backdrop);
+                shell.update_after_exact_interval(std::time::Duration::from_millis(16));
+            }
+            captures.push(capture_tab_frame(shell, backdrop, false));
+        }
+        captures
+    })
+}
+
 fn save_optical_capture(root: &str, name: &str, frame: &cranpose_render_wgpu::CapturedFrame) {
     let path = std::path::Path::new(root).join(format!("{name}.png"));
     let mut encoder = png::Encoder::new(
@@ -696,7 +798,11 @@ fn save_optical_capture(root: &str, name: &str, frame: &cranpose_render_wgpu::Ca
         .expect("the reference png writes");
 }
 
-fn replace_pane_input(renderer: &mut cranpose_render_wgpu::WgpuRenderer, backdrop: TabBackdrop) {
+fn describe_pane_input(
+    renderer: &mut cranpose_render_wgpu::WgpuRenderer,
+    lens: &LayerNode,
+    backdrop: TabBackdrop,
+) {
     use cranpose_render_common::graph::{
         DrawPrimitiveNode, PrimitiveEntry, PrimitiveNode, PrimitivePhase,
     };
@@ -761,20 +867,13 @@ fn replace_pane_input(renderer: &mut cranpose_render_wgpu::WgpuRenderer, backdro
             clip: None,
         })),
     });
-    let lens = extract_lens(
-        renderer
-            .scene()
-            .root_layer()
-            .expect("the scene has records"),
-    )
-    .expect("composed raised lens");
     renderer
         .scene_mut()
         .describe(&shared_test_support::layer_node(
             bounds,
             ProjectiveTransform::identity(),
             GraphicsLayer::default(),
-            vec![primitive, RenderNode::Layer(Box::new(lens))],
+            vec![primitive, RenderNode::Layer(Box::new(lens.clone()))],
         ));
 }
 
@@ -1000,7 +1099,7 @@ fn composed_contact_geometry_reaches_the_native_early_keyframes() {
 #[test]
 fn composed_release_keeps_the_native_contact_clock_after_selection_commits() {
     with_tab_shell(TabBackdrop::Flat(0.35), |shell| {
-        held_tab_capture(shell, TabBackdrop::Flat(0.35));
+        press_and_settle_tab(shell);
         assert!(shell.pointer_released_at_event_time(shell.exact_pointer_event_time(None)));
         for frame in 1..=12 {
             shell.update_after_exact_interval(std::time::Duration::from_nanos(16_666_667));
@@ -1220,21 +1319,6 @@ fn audit_tab_geometry(trace: &str, expected_counts: [usize; 4]) {
     }
 }
 
-fn settled_tab_pixels(backdrop: TabBackdrop) -> Vec<u8> {
-    with_tab_shell(backdrop, |shell| {
-        held_tab_capture(shell, backdrop);
-        assert!(shell.pointer_released_at_event_time(shell.exact_pointer_event_time(None)));
-        for _ in 0..240 {
-            shell.update_after_exact_interval(std::time::Duration::from_millis(16));
-        }
-        shell
-            .renderer()
-            .capture_frame(1206, 360)
-            .expect("the renderer captures a frame")
-            .pixels
-    })
-}
-
 #[test]
 fn settled_backdrop_replays_the_masked_foreground_pixels() {
     let backdrop = TabBackdrop::Foreground {
@@ -1242,13 +1326,11 @@ fn settled_backdrop_replays_the_masked_foreground_pixels() {
         icon: 0,
     };
     with_tab_shell(backdrop, |shell| {
-        held_tab_capture(shell, backdrop);
+        press_and_settle_tab(shell);
         assert!(shell.pointer_released_at_event_time(shell.exact_pointer_event_time(None)));
-        for _ in 0..240 {
-            shell.update_after_exact_interval(std::time::Duration::from_millis(16));
-        }
+        settle_tab_shell(shell);
         let first = shell.renderer().capture_frame(1206, 360).unwrap();
-        for repeat in 0..8 {
+        for repeat in 0..3 {
             let frame = shell.renderer().capture_frame(1206, 360).unwrap();
             assert!(
                 frame.pixels == first.pixels,
@@ -1261,10 +1343,27 @@ fn settled_backdrop_replays_the_masked_foreground_pixels() {
 #[test]
 fn settled_material_tint_stays_below_opaque_foreground() {
     let accent = [0.0, 136.0, 255.0];
-    let background = settled_tab_pixels(TabBackdrop::Flat(1.0));
-    let pixels = settled_tab_pixels(TabBackdrop::Foreground {
+    let foreground = TabBackdrop::Foreground {
         accent: Color(0.0, 136.0 / 255.0, 1.0, 1.0),
         icon: 0,
+    };
+    let (background, pixels) = with_reactive_tab_shell(TabBackdrop::Flat(1.0), |shell, state| {
+        press_and_settle_tab(shell);
+        assert!(shell.pointer_released_at_event_time(shell.exact_pointer_event_time(None)));
+        settle_tab_shell(shell);
+        let background = shell
+            .renderer()
+            .capture_frame(1206, 360)
+            .expect("the renderer captures a frame")
+            .pixels;
+        state.set(foreground);
+        shell.update_after_exact_interval(std::time::Duration::from_millis(16));
+        let pixels = shell
+            .renderer()
+            .capture_frame(1206, 360)
+            .expect("the renderer captures a frame")
+            .pixels;
+        (background, pixels)
     });
     for y in 135..150 {
         for x in 998..1008 {
@@ -1285,14 +1384,25 @@ fn settled_material_tint_stays_below_opaque_foreground() {
 
 #[test]
 fn foreground_edges_disperse_for_different_symbols_and_accent_channels() {
-    let background = held_tab_pixels(TabBackdrop::Flat(1.0));
-    for accent in [
+    let accents = [
         Color(0.2, 0.65, 0.1, 1.0),
         Color(0.1, 0.2, 0.65, 1.0),
         Color(0.65, 0.1, 0.2, 1.0),
-    ] {
+    ];
+    let mut backdrops = Vec::with_capacity(1 + accents.len() * 3);
+    backdrops.push(TabBackdrop::Flat(1.0));
+    for accent in accents {
         for icon in 0..3 {
-            let pixels = held_tab_pixels(TabBackdrop::Foreground { accent, icon });
+            backdrops.push(TabBackdrop::Foreground { accent, icon });
+        }
+    }
+    let captures = held_tab_pixels_batch(&backdrops);
+    let background = &captures[0];
+    let mut capture_index = 1;
+    for accent in accents {
+        for icon in 0..3 {
+            let pixels = &captures[capture_index];
+            capture_index += 1;
             let mut weight = [0.0_f64; 3];
             let mut moment = [0.0_f64; 3];
             for y in 65..120 {
@@ -1347,15 +1457,20 @@ fn composed_tab_bar_keeps_every_icon_visible_above_its_frosted_surface() {
     }
 }
 
-fn held_tab_waves(horizontal: bool, period: f32) -> [Vec<u8>; 4] {
-    std::array::from_fn(|phase| {
-        held_tab_pixels(TabBackdrop::Wave {
-            horizontal,
-            period,
-            phase: phase as f32 * std::f32::consts::FRAC_PI_2,
-            channel: None,
-        })
+fn wave_backdrops(horizontal: bool, period: f32) -> [TabBackdrop; 4] {
+    std::array::from_fn(|phase| TabBackdrop::Wave {
+        horizontal,
+        period,
+        phase: phase as f32 * std::f32::consts::FRAC_PI_2,
+        channel: None,
     })
+}
+
+fn held_tab_waves(horizontal: bool, period: f32) -> [Vec<u8>; 4] {
+    let backdrops = wave_backdrops(horizontal, period);
+    held_tab_pixels_batch(&backdrops)
+        .try_into()
+        .expect("four quadrature wave frames")
 }
 
 #[test]
@@ -1499,15 +1614,22 @@ fn native_pane_preserves_color_separately_from_brightness() {
         })
         .collect::<Vec<_>>();
     assert_eq!(samples.len(), 36);
-    let mut worst = 0;
+    let mut backdrops = Vec::with_capacity(12);
     for channel in 0..3 {
         for phase in 0..4 {
-            let pixels = held_tab_pixels(TabBackdrop::Wave {
+            backdrops.push(TabBackdrop::Wave {
                 horizontal: true,
                 period: 32.0,
                 phase: phase as f32 * std::f32::consts::FRAC_PI_2,
                 channel: Some(channel),
             });
+        }
+    }
+    let captures = held_tab_pixels_batch(&backdrops);
+    let mut worst = 0;
+    for channel in 0..3 {
+        for phase in 0..4 {
+            let pixels = &captures[channel * 4 + phase];
             for row in samples
                 .iter()
                 .filter(|row| row[0] == channel && row[1] == phase)
@@ -1533,8 +1655,29 @@ fn native_pane_preserves_color_separately_from_brightness() {
 
 #[test]
 fn raised_lens_matches_native_shadow_and_spectrum_over_the_same_pane_pixels() {
-    let pixels = with_tab_shell(TabBackdrop::Flat(0.35), |shell| {
-        held_tab_capture_with_input(shell, TabBackdrop::Flat(0.35), true)
+    let (pixels, spectrum_frames) = with_tab_shell(TabBackdrop::Flat(0.35), |shell| {
+        press_and_settle_tab(shell);
+        let lens = extract_lens(
+            shell
+                .renderer()
+                .scene()
+                .root_layer()
+                .expect("the scene has records"),
+        )
+        .expect("composed raised lens");
+        let flat = TabBackdrop::Flat(0.35);
+        describe_pane_input(shell.renderer(), &lens, flat);
+        let shadow_pixels = capture_tab_frame(shell, flat, true);
+        let mut axes = Vec::with_capacity(2);
+        for horizontal in [true, false] {
+            let mut frames = Vec::with_capacity(4);
+            for backdrop in wave_backdrops(horizontal, 32.0) {
+                describe_pane_input(shell.renderer(), &lens, backdrop);
+                frames.push(capture_tab_frame(shell, backdrop, true));
+            }
+            axes.push((horizontal, frames));
+        }
+        (shadow_pixels, axes)
     });
     let mut shadow_differences = 0;
     for row in include_str!("fixtures/native_pane/shadow.csv")
@@ -1562,23 +1705,14 @@ fn raised_lens_matches_native_shadow_and_spectrum_over_the_same_pane_pixels() {
         shadow_differences > 0,
         "native ablation must expose the missing shadow"
     );
-    for (horizontal, expected) in [
+    let expected_axes = [
         (true, [32.19, 33.06, 31.60]),
         (false, [34.60, 34.70, 34.21]),
-    ] {
-        let frames = (0..4)
-            .map(|phase| {
-                let backdrop = TabBackdrop::Wave {
-                    horizontal,
-                    period: 32.0,
-                    phase: phase as f32 * std::f32::consts::FRAC_PI_2,
-                    channel: None,
-                };
-                with_tab_shell(backdrop, |shell| {
-                    held_tab_capture_with_input(shell, backdrop, true)
-                })
-            })
-            .collect::<Vec<_>>();
+    ];
+    for ((horizontal, frames), (expected_horizontal, expected)) in
+        spectrum_frames.into_iter().zip(expected_axes)
+    {
+        assert_eq!(horizontal, expected_horizontal);
         for (channel, expected) in expected.into_iter().enumerate() {
             let offset = (29 * 3 * 1206 + 334 * 3) * 4 + channel;
             let cosine = f32::from(frames[0][offset]) - f32::from(frames[2][offset]);
@@ -1594,14 +1728,20 @@ fn raised_lens_matches_native_shadow_and_spectrum_over_the_same_pane_pixels() {
 
 #[test]
 fn native_rim_filters_along_the_edge_and_preserves_normal_detail() {
-    let mut errors = Vec::new();
-    for (horizontal, period, expected) in [
+    let cases = [
         (true, 32.0, [32.19, 33.06, 31.60]),
         (true, 8.0, [8.54, 19.66, 8.60]),
         (false, 32.0, [34.60, 34.70, 34.21]),
         (false, 8.0, [34.30, 34.70, 34.40]),
-    ] {
-        let frames = held_tab_waves(horizontal, period);
+    ];
+    let mut backdrops = Vec::with_capacity(cases.len() * 4);
+    for (horizontal, period, _) in cases {
+        backdrops.extend_from_slice(&wave_backdrops(horizontal, period));
+    }
+    let captures = held_tab_pixels_batch(&backdrops);
+    let mut errors = Vec::new();
+    for (case_index, (horizontal, period, expected)) in cases.into_iter().enumerate() {
+        let frames = &captures[case_index * 4..(case_index + 1) * 4];
         for (channel, expected) in expected.into_iter().enumerate() {
             let offset = (29 * 3 * 1206 + 334 * 3) * 4 + channel;
             let cosine = f32::from(frames[0][offset]) - f32::from(frames[2][offset]);

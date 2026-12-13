@@ -2316,6 +2316,7 @@ fn a_resting_glass_pane_washes_its_backdrop_with_the_resting_tint() {
     tail.set_float(6, 10.0);
     tail.set_float(111, 0.0);
     tail.set_float4(113, 0.5, 0.5, 0.6, 0.5);
+    cranpose_ui_graphics::specialize_liquid_glass(&mut tail);
     let glass = layer(
         Rect {
             x: 16.0,
@@ -2403,6 +2404,7 @@ fn a_resting_glass_pane_transmits_the_blurred_backdrop() {
     tail.set_float(6, 10.0);
     tail.set_float(111, 0.0);
     tail.set_float4(113, 0.05, 0.05, 0.08, 0.35);
+    cranpose_ui_graphics::specialize_liquid_glass(&mut tail);
     let glass = layer(
         Rect {
             x: 16.0,

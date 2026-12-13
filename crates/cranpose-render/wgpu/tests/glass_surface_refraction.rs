@@ -221,17 +221,22 @@ fn assert_native_pane_transmission(samples: &[[f32; 4]], reach: f32, tolerance: 
     }
 }
 
-fn assert_native_spectral_step(horizontal: bool, phase: u8, samples: &[NativeSpectralSample]) {
-    assert_native_spectral_profile(horizontal, phase, samples, None);
+fn assert_native_spectral_step(
+    renderer: &mut support::LockedRenderer,
+    horizontal: bool,
+    phase: u8,
+    samples: &[NativeSpectralSample],
+) {
+    assert_native_spectral_profile(renderer, horizontal, phase, samples, None);
 }
 
 fn assert_native_spectral_profile(
+    renderer: &mut support::LockedRenderer,
     horizontal: bool,
     phase: u8,
     samples: &[NativeSpectralSample],
     activity: Option<f32>,
 ) {
-    let mut renderer = support::headless_renderer().expect("spectral kernel test requires GPU");
     let source =
         cranpose_ui_graphics::LIQUID_GLASS_WGSL.replace("fn effect_fs(", "fn material_fs(");
     let fields = samples
@@ -329,7 +334,7 @@ fn assert_native_spectral_profile(
             RenderNode::Layer(Box::new(filter)),
         ],
     );
-    let frame = support::capture_graph_with_scale(&mut renderer, &page, width, height, 1.0);
+    let frame = support::capture_graph_with_scale(renderer, &page, width, height, 1.0);
     assert_eq!(samples.len(), 42);
     for sample in samples {
         let index = if horizontal {
@@ -360,6 +365,7 @@ fn native_contact_spectrum_reverses_direction_and_changes_depth_opacity() {
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
+    let mut renderer = support::headless_renderer().expect("spectral kernel test requires GPU");
     for phase in 0..5 {
         for horizontal in [true, false] {
             let samples = rows
@@ -372,13 +378,20 @@ fn native_contact_spectrum_reverses_direction_and_changes_depth_opacity() {
                     rgb: [row[6] as u8, row[7] as u8, row[8] as u8],
                 })
                 .collect::<Vec<_>>();
-            assert_native_spectral_profile(horizontal, 0, &samples, Some(phase as f32 * 0.25));
+            assert_native_spectral_profile(
+                &mut renderer,
+                horizontal,
+                0,
+                &samples,
+                Some(phase as f32 * 0.25),
+            );
         }
     }
 }
 
 #[test]
 fn native_spectral_step_preserves_seven_tap_weights_and_depth_opacity() {
+    let mut renderer = support::headless_renderer().expect("spectral kernel test requires GPU");
     let samples = include_str!("fixtures/native_spectral_step.csv")
         .lines()
         .skip(1)
@@ -395,11 +408,12 @@ fn native_spectral_step_preserves_seven_tap_weights_and_depth_opacity() {
             }
         })
         .collect::<Vec<_>>();
-    assert_native_spectral_step(true, 0, &samples);
+    assert_native_spectral_step(&mut renderer, true, 0, &samples);
 }
 
 #[test]
 fn native_vertical_spectral_step_preserves_directional_sample_spacing() {
+    let mut renderer = support::headless_renderer().expect("spectral kernel test requires GPU");
     for phase in 0..4 {
         let samples = include_str!("fixtures/native_spectral_vertical_step.csv")
             .lines()
@@ -417,7 +431,7 @@ fn native_vertical_spectral_step_preserves_directional_sample_spacing() {
                 rgb: [values[5] as u8, values[6] as u8, values[7] as u8],
             })
             .collect::<Vec<_>>();
-        assert_native_spectral_step(false, phase, &samples);
+        assert_native_spectral_step(&mut renderer, false, phase, &samples);
     }
 }
 

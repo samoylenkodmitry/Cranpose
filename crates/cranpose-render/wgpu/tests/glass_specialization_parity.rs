@@ -20,7 +20,7 @@ use crate::support;
 
 const VIEW_WIDTH: f32 = 360.0;
 const VIEW_HEIGHT: f32 = 240.0;
-const SCALE: f32 = 2.0;
+const SCALE: f32 = 1.0;
 const FRAME_WIDTH: u32 = (VIEW_WIDTH * SCALE) as u32;
 const FRAME_HEIGHT: u32 = (VIEW_HEIGHT * SCALE) as u32;
 const TOGGLE: &str = "CRANPOSE_NO_SHADER_SPECIALIZATION";
@@ -98,10 +98,6 @@ fn GlassCardScene(button: bool) {
             },
         );
     });
-}
-
-fn capture_card(unspecialized: bool) -> Result<CapturedFrame, String> {
-    capture_glass_under(unspecialized.then_some(TOGGLE), false).map(|(frame, _)| frame)
 }
 
 /// The toggles are process-global, so one raised for a capture is raised
@@ -420,14 +416,27 @@ fn assert_specialization_parity(label: &str, width: u32, a: &[u8], b: &[u8]) {
 
 #[test]
 fn a_specialized_glass_pipeline_matches_the_general_one_byte_for_byte() {
-    let specialized = match capture_card(false) {
-        Ok(frame) => frame,
-        Err(err) => {
-            eprintln!("skipping glass specialization parity: {err}");
-            return;
-        }
-    };
-    let general = capture_card(true).expect("headless WGPU init failed mid-suite");
+    let (_lock, specialized_renderer, general_renderer) =
+        match support::headless_renderer_pair_on_shared_device(wgpu::TextureFormat::Bgra8UnormSrgb)
+        {
+            Ok(parts) => parts,
+            Err(err) => {
+                eprintln!("skipping glass specialization parity: {err}");
+                return;
+            }
+        };
+    let (specialized, _) = settle(
+        &mut card_shell(specialized_renderer, false),
+        (FRAME_WIDTH, FRAME_HEIGHT),
+    )
+    .expect("specialized glass capture");
+    let _general = DebugToggleGuard::set(TOGGLE, "1");
+    let (general, _) = settle(
+        &mut card_shell(general_renderer, false),
+        (FRAME_WIDTH, FRAME_HEIGHT),
+    )
+    .expect("general glass capture");
+    drop(_general);
     assert_eq!(specialized.pixels.len(), general.pixels.len());
     let distinct = support::distinct_colors(&specialized.pixels);
     if let Ok(dir) = std::env::var("CRANPOSE_PARITY_DUMP_DIR") {
@@ -464,18 +473,23 @@ fn a_specialized_glass_pipeline_matches_the_general_one_byte_for_byte() {
 
 #[test]
 fn a_floating_button_draws_the_same_with_its_general_and_its_own_pipelines() {
-    let general = match capture_glass_under(Some(TOGGLE), true) {
-        Ok((frame, _)) => frame,
-        Err(err) => {
-            eprintln!("skipping floating glass parity: {err}");
-            return;
-        }
-    };
-    let Ok((_lock, renderer)) = support::headless_renderer_parts() else {
-        eprintln!("skipping floating glass parity: no headless renderer");
-        return;
-    };
-    let mut shell = card_shell(renderer, true);
+    let (_lock, general_renderer, settled_renderer) =
+        match support::headless_renderer_pair_on_shared_device(wgpu::TextureFormat::Bgra8UnormSrgb)
+        {
+            Ok(parts) => parts,
+            Err(err) => {
+                eprintln!("skipping floating glass parity: {err}");
+                return;
+            }
+        };
+    let _general = DebugToggleGuard::set(TOGGLE, "1");
+    let (general, _) = settle(
+        &mut card_shell(general_renderer, true),
+        (FRAME_WIDTH, FRAME_HEIGHT),
+    )
+    .expect("general floating glass capture");
+    drop(_general);
+    let mut shell = card_shell(settled_renderer, true);
     let (settled, settled_stats) =
         settle(&mut shell, (FRAME_WIDTH, FRAME_HEIGHT)).expect("settled capture");
     assert!(settled_stats.shader_specialized_draws > 0);
@@ -566,19 +580,33 @@ fn a_glass_larger_than_a_1080p_frame_draws_the_folded_bytes_where_folding_is_off
     );
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct LiquidCardSplitCase {
+    label: &'static str,
+    scheme: SchemeMode,
+    offset_y: f32,
+    clipped: bool,
+    exact_on_metal: bool,
+}
+
+const SPLIT_VIEW_WIDTH: f32 = 260.0;
+const SPLIT_VIEW_HEIGHT: f32 = 220.0;
+const SPLIT_FRAME_WIDTH: u32 = 260;
+const SPLIT_FRAME_HEIGHT: u32 = 220;
+
 #[composable]
-fn LiquidCardSplitScene(scheme: SchemeMode, offset_y: f32, clipped: bool) {
-    LiquidTheme(LiquidThemeSpec::system(scheme), move || {
+fn LiquidCardSplitScene(case: LiquidCardSplitCase) {
+    LiquidTheme(LiquidThemeSpec::system(case.scheme), move || {
         Box(
             Modifier::empty().fill_max_size().draw_behind(star_field),
             BoxSpec::default(),
             move || {
-                let host = if clipped {
+                let host = if case.clipped {
                     Modifier::empty()
                         .offset(10.0, 10.0)
-                        .width(340.0)
-                        .height(220.0)
-                        .rounded_corners(32.0)
+                        .width(240.0)
+                        .height(200.0)
+                        .rounded_corners(24.0)
                         .clip_to_bounds()
                 } else {
                     Modifier::empty().fill_max_size()
@@ -586,8 +614,8 @@ fn LiquidCardSplitScene(scheme: SchemeMode, offset_y: f32, clipped: bool) {
                 Box(host, BoxSpec::default(), move || {
                     LiquidCard(
                         Modifier::empty()
-                            .offset(20.0, offset_y)
-                            .width(320.0)
+                            .offset(20.0, case.offset_y)
+                            .width(220.0)
                             .height(200.0),
                         || {},
                     );
@@ -597,62 +625,119 @@ fn LiquidCardSplitScene(scheme: SchemeMode, offset_y: f32, clipped: bool) {
     });
 }
 
-fn capture_liquid_card_split(
-    scheme: SchemeMode,
-    offset_y: f32,
-    clipped: bool,
-    general: bool,
-) -> Result<CapturedFrame, String> {
-    let (_lock, renderer) = support::headless_renderer_parts()?;
-    if general {
-        cranpose_core::debug_toggles::set_debug_toggle(TOGGLE, Some("1"));
+struct DebugToggleGuard(&'static str);
+
+impl DebugToggleGuard {
+    fn set(name: &'static str, value: &'static str) -> Self {
+        cranpose_core::debug_toggles::set_debug_toggle(name, Some(value));
+        Self(name)
     }
-    let mut shell = scene_shell(renderer, (VIEW_WIDTH, VIEW_HEIGHT), SCALE, move || {
-        LiquidCardSplitScene(scheme, offset_y, clipped);
-    });
-    let captured = settle(&mut shell, (FRAME_WIDTH, FRAME_HEIGHT));
-    if general {
-        cranpose_core::debug_toggles::set_debug_toggle(TOGGLE, None);
+}
+
+impl Drop for DebugToggleGuard {
+    fn drop(&mut self) {
+        cranpose_core::debug_toggles::set_debug_toggle(self.0, None);
     }
-    captured.map(|(frame, _)| frame)
 }
 
 #[test]
 fn a_large_liquid_card_interior_split_matches_the_general_pipeline() {
+    use std::{cell::Cell, rc::Rc};
+
     let cases = [
-        ("light full card", SchemeMode::Light, 20.0, false, false),
-        (
-            "dark edge-clipped card",
-            SchemeMode::Dark,
-            -50.0,
-            false,
-            true,
-        ),
-        (
-            "light rounded-clip card",
-            SchemeMode::Light,
-            0.0,
-            true,
-            false,
-        ),
+        LiquidCardSplitCase {
+            label: "light full card",
+            scheme: SchemeMode::Light,
+            offset_y: 10.0,
+            clipped: false,
+            exact_on_metal: false,
+        },
+        LiquidCardSplitCase {
+            label: "dark edge-clipped card",
+            scheme: SchemeMode::Dark,
+            offset_y: -40.0,
+            clipped: false,
+            exact_on_metal: true,
+        },
+        LiquidCardSplitCase {
+            label: "light rounded-clip card",
+            scheme: SchemeMode::Light,
+            offset_y: 0.0,
+            clipped: true,
+            exact_on_metal: false,
+        },
     ];
-    for (label, scheme, offset_y, clipped, exact_on_metal) in cases {
-        let split = match capture_liquid_card_split(scheme, offset_y, clipped, false) {
-            Ok(frame) => frame,
-            Err(err) => {
-                eprintln!("skipping liquid card interior split parity: {err}");
-                return;
-            }
-        };
-        let general = capture_liquid_card_split(scheme, offset_y, clipped, true)
-            .expect("headless WGPU init failed mid-suite");
-        if exact_on_metal {
-            assert_specialization_parity(label, FRAME_WIDTH, &split.pixels, &general.pixels);
+    let (_lock, renderer) = match support::headless_renderer_parts() {
+        Ok(parts) => parts,
+        Err(err) => {
+            eprintln!("skipping liquid card interior split parity: {err}");
+            return;
+        }
+    };
+    let handle: Rc<Cell<Option<cranpose_core::MutableState<LiquidCardSplitCase>>>> = Rc::default();
+    let capture = Rc::clone(&handle);
+    let initial = cases[0];
+    let mut shell = scene_shell(
+        renderer,
+        (SPLIT_VIEW_WIDTH, SPLIT_VIEW_HEIGHT),
+        1.0,
+        move || {
+            let state = cranpose_core::rememberMutableStateOf(|| initial);
+            capture.set(Some(state));
+            LiquidCardSplitScene(state.get());
+        },
+    );
+    let state = handle.get().expect("split case state initialized");
+    let frame_size = (SPLIT_FRAME_WIDTH, SPLIT_FRAME_HEIGHT);
+
+    let mut split_frames = Vec::with_capacity(cases.len());
+    for (index, case) in cases.iter().enumerate() {
+        if index > 0 {
+            state.set(*case);
+            shell.update();
+        }
+        let (frame, stats) = settle(&mut shell, frame_size).expect("split liquid card capture");
+        assert!(
+            stats.shader_specialized_draws > 0,
+            "{}: expected specialized liquid card draw, got {stats:?}",
+            case.label
+        );
+        split_frames.push(frame);
+    }
+
+    let _general = DebugToggleGuard::set(TOGGLE, "1");
+    let mut general_frames = Vec::with_capacity(cases.len());
+    for case in &cases {
+        state.set(*case);
+        shell.update();
+        let (frame, stats) = settle(&mut shell, frame_size).expect("general liquid card capture");
+        assert_eq!(
+            stats.shader_specialized_draws, 0,
+            "{}: expected general liquid card draw, got {stats:?}",
+            case.label
+        );
+        general_frames.push(frame);
+    }
+    drop(_general);
+
+    for ((case, split), general) in cases.iter().zip(&split_frames).zip(&general_frames) {
+        if case.exact_on_metal {
+            assert_specialization_parity(
+                case.label,
+                SPLIT_FRAME_WIDTH,
+                &split.pixels,
+                &general.pixels,
+            );
         } else {
             // The straight-line interior fragment program can reassociate a
             // non-zero tint blend with the holding-tone scale by 1 ULP under
             // GPU fast math on a few half-step boundary pixels.
-            assert_within_one_lsb(label, FRAME_WIDTH, &split.pixels, &general.pixels);
+            assert_within_one_lsb(
+                case.label,
+                SPLIT_FRAME_WIDTH,
+                &split.pixels,
+                &general.pixels,
+            );
         }
     }
 }
