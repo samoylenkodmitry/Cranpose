@@ -3,7 +3,7 @@
 
 use std::{any::Any, borrow::Borrow};
 
-use cranpose_core::{Applier, MemoryApplier, Node, NodeId};
+use cranpose_core::{MemoryApplier, NodeId};
 use cranpose_ui::{LayoutNode, Point, Size, SubcomposeLayoutNode, widgets::LayoutState};
 use cranpose_ui_graphics::shared_sort;
 
@@ -86,32 +86,31 @@ fn read_node_data_erased(
     let _: Option<()> = read_fresh_node_data(applier, node_id, read);
 }
 
-// `read_node_data` with the slices of the node collected first when they
-// went stale.
+// `read_node_data` of the node, read through a lend when its slices went
+// stale.
 #[inline]
 fn read_fresh_node_data<R>(
     applier: &mut MemoryApplier,
     node_id: NodeId,
     read: impl FnOnce(SnapshotNodeData<'_>) -> R,
 ) -> Option<R> {
-    let (node, applier) = match ReadNode::of(applier.get_ref(node_id).ok()?)? {
-        fresh if !fresh.slices_stale() => (fresh, &*applier),
-        _ => collect_in_place(applier, node_id)?,
-    };
-    erased_node_data(node, applier, |data, _| read(data))
+    let node = ReadNode::of(applier.get_ref(node_id).ok()?)?;
+    if node.slices_stale() {
+        return read_collected(applier, node_id, read);
+    }
+    erased_node_data(node, &*applier, |data, _| read(data))
 }
 
-// The node `node_id`, whose slices went stale since they were collected,
-// with its slices collected in the applier, and the applier.
+// `read_node_data` of a node whose slices went stale since they were
+// collected: the lend collects them in the node it takes.
 #[cold]
 #[inline(never)]
-fn collect_in_place(
+fn read_collected<R>(
     applier: &mut MemoryApplier,
     node_id: NodeId,
-) -> Option<(ReadNode<'_>, &MemoryApplier)> {
-    collect_slices(applier.get_mut(node_id).ok()?);
-    let applier: &MemoryApplier = applier;
-    Some((ReadNode::of(applier.get_ref(node_id).ok()?)?, applier))
+    read: impl FnOnce(SnapshotNodeData<'_>) -> R,
+) -> Option<R> {
+    lend_node_data(applier, node_id, |data, _| read(data))
 }
 
 // A node the scene builder reads, by its kind.
@@ -141,17 +140,6 @@ impl<'a> ReadNode<'a> {
     }
 }
 
-// Collects the slices of `node` when they went stale.
-#[inline]
-fn collect_slices(node: &mut dyn Node) {
-    let node = node.as_any_mut();
-    if let Some(node) = node.downcast_mut::<LayoutNode>() {
-        node.update_modifier_slices();
-    } else if let Some(node) = node.downcast_mut::<SubcomposeLayoutNode>() {
-        node.update_modifier_slices();
-    }
-}
-
 // Reads the node `node_id` lent out of `applier`, so that `read` reaches the
 // other nodes through the applier, as a parent that lowers its children does.
 pub(super) fn lend_node_data<R>(
@@ -161,9 +149,19 @@ pub(super) fn lend_node_data<R>(
 ) -> Option<R> {
     let mut lent = applier.lend(node_id)?;
     let (node, applier) = lent.parts();
-    collect_slices(node);
-    let node: &dyn Any = node;
-    erased_node_data(ReadNode::of(node)?, applier, read)
+    let node = node.as_any_mut();
+    let node = match node.downcast_mut::<LayoutNode>() {
+        Some(node) => {
+            node.update_modifier_slices();
+            ReadNode::Layout(node)
+        }
+        None => {
+            let node = node.downcast_mut::<SubcomposeLayoutNode>()?;
+            node.update_modifier_slices();
+            ReadNode::Subcompose(node)
+        }
+    };
+    erased_node_data(node, applier, read)
 }
 
 pub(super) fn lend_placed_node_data<R>(
