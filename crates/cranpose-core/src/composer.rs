@@ -11,11 +11,11 @@ use smallvec::SmallVec;
 use crate::{
     Applier, ApplierGuard, ApplierHost, COMMAND_FLUSH_THRESHOLD, Command, CommandQueue,
     CompositionLocal, ComputedLocalEntry, DirtyBubble, Key, LocalKey, LocalStackSnapshot,
-    LocalStateEntry, MutableState, Node, NodeError, NodeId, Owned, ProvidedValue, RecomposeOptions,
+    LocalStateEntry, MutableState, Node, NodeError, NodeId, ProvidedValue, RecomposeOptions,
     RecomposeScope, RecomposeScopeInner, RecycledNode, RuntimeHandle, ScopeId, SlotId,
     SlotPassOutcome, SlotTable, SlotsHost, SnapshotStateList, SnapshotStateMap,
     StaticCompositionLocal, SubcomposeState, composer_context, runtime,
-    slot::{FinishGroupResult, GroupStartKind, PayloadKind, RootNodeIds, ValueSlotId},
+    slot::{FinishGroupResult, GroupStartKind, RootNodeIds},
 };
 
 mod composable_group;
@@ -27,6 +27,7 @@ mod runtime_state;
 mod scope_frame;
 mod subcompose_slot;
 mod subcompose_stack;
+mod value_slots;
 pub use composable_group::{ComposableGroup, ParameterChange};
 use movable::{GroupEntry, movable_retain_key};
 pub(crate) use movable::{MovableLookup, PendingMovable, enable_movable_hooks};
@@ -37,34 +38,7 @@ pub(crate) use runtime_state::{ComposerRuntimeState, HostTableDisposal};
 pub(crate) use scope_frame::ScopeFrame;
 use subcompose_slot::{measure_slot_state, subcompose_slot_at};
 use subcompose_stack::{SubcomposeFrame, SubcomposeStack};
-
-/// A typed reference to a value stored in a slot, made by `Composer::use_value_slot`. It is valid
-/// for the composition pass that made it, and `Composer::with_slot_value` reads through it.
-pub struct ValueSlotHandle<'pass, T: 'static> {
-    slot: ValueSlotId,
-    record: Option<usize>,
-    _pass: PhantomData<&'pass Composer>,
-    _value: PhantomData<fn() -> T>,
-}
-
-impl<T: 'static> Copy for ValueSlotHandle<'_, T> {}
-
-impl<T: 'static> Clone for ValueSlotHandle<'_, T> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<T: 'static> ValueSlotHandle<'_, T> {
-    pub(crate) fn new(slot: ValueSlotId, record: Option<usize>) -> Self {
-        Self {
-            slot,
-            record,
-            _pass: PhantomData,
-            _value: PhantomData,
-        }
-    }
-}
+pub use value_slots::ValueSlotHandle;
 
 fn slots_storage_key(host: &SlotsHost) -> usize {
     host.storage_key()
@@ -781,26 +755,6 @@ impl Composer {
             .unwrap_or_else(|| Rc::clone(&self.core.slots))
     }
 
-    fn with_active_slots_host<R>(&self, f: impl FnOnce(&SlotsHost) -> R) -> R {
-        let hosts = self.core.slot_hosts.borrow();
-        f(hosts.last().unwrap_or(&self.core.slots))
-    }
-
-    pub(crate) fn with_slots<R>(&self, f: impl FnOnce(&SlotTable) -> R) -> R {
-        self.with_active_slots_host(|host| f(&host.borrow()))
-    }
-
-    pub(crate) fn with_slots_mut<R>(&self, f: impl FnOnce(&mut SlotTable) -> R) -> R {
-        self.with_active_slots_host(|host| f(&mut host.borrow_mut()))
-    }
-
-    pub(crate) fn with_slot_session_mut<R>(
-        &self,
-        f: impl FnOnce(&mut crate::slot::SlotWriteSession<'_>) -> R,
-    ) -> R {
-        self.with_active_slots_host(|host| host.with_write_session(f))
-    }
-
     pub(crate) fn try_with_slot_host_pass<R>(
         &self,
         slots: &Rc<SlotsHost>,
@@ -1162,112 +1116,6 @@ impl Composer {
         self.pop_closed_scope();
     }
 
-    /// Returns the value `init` made on the first composition at this call site. Later compositions
-    /// return the same value until the call site leaves the composition.
-    #[track_caller]
-    pub fn remember<T: 'static>(&self, init: impl FnOnce() -> T) -> Owned<T> {
-        self.remember_at(crate::caller_location_key(), init)
-    }
-
-    #[doc(hidden)]
-    pub fn remember_at<T: 'static>(&self, source: Key, init: impl FnOnce() -> T) -> Owned<T> {
-        self.with_slot_session_mut(|slots| {
-            slots.remember_with_kind(PayloadKind::Remember, source, init)
-        })
-    }
-
-    #[track_caller]
-    pub(crate) fn remember_internal<T: 'static>(
-        &self,
-        source_salt: Key,
-        init: impl FnOnce() -> T,
-    ) -> Owned<T> {
-        let source = crate::caller_location_key().scoped(source_salt);
-        self.with_slot_session_mut(|slots| {
-            slots.remember_with_kind(PayloadKind::Internal, source, init)
-        })
-    }
-
-    #[track_caller]
-    /// The state of the effect written at `site`, in a slot of the current
-    /// group: it leaves with the slot, and its drop ends the effect.
-    pub(crate) fn remember_effect<T: Default + 'static>(&self, site: Key) -> Owned<T> {
-        self.with_slot_session_mut(|slots| slots.remember_effect::<T>(site))
-    }
-
-    /// Reserves the next slot at the call site for a `T` that `init` makes on the first
-    /// composition. Returns a handle for reading the value through `with_slot_value`.
-    #[track_caller]
-    pub fn use_value_slot<T: 'static>(&self, init: impl FnOnce() -> T) -> ValueSlotHandle<'_, T> {
-        let source = crate::caller_location_key();
-        let (slot, record) = self.with_slot_session_mut(|slots| {
-            slots.located_value_slot(PayloadKind::Internal, source, init)
-        });
-        ValueSlotHandle::new(slot, record)
-    }
-
-    #[doc(hidden)]
-    pub fn __use_param_slot<T: 'static>(
-        &self,
-        source: Key,
-        init: impl FnOnce() -> T,
-    ) -> ValueSlotHandle<'_, T> {
-        let (slot, record) = self.with_slot_session_mut(|slots| {
-            slots.located_value_slot(PayloadKind::Param, source, init)
-        });
-        ValueSlotHandle::new(slot, record)
-    }
-
-    /// Finds the call's next parameter slot and runs `update` on its value,
-    /// with one slot lookup for both.
-    #[doc(hidden)]
-    pub fn __update_param_slot<T: 'static, R>(
-        &self,
-        source: Key,
-        init: impl FnOnce() -> T,
-        update: impl FnOnce(&mut T) -> R,
-    ) -> (ValueSlotHandle<'_, T>, R) {
-        self.update_value_slot(PayloadKind::Param, source, init, update)
-    }
-
-    /// Finds the call's return slot and runs `read` on its value, with one
-    /// slot lookup for both.
-    #[doc(hidden)]
-    pub fn __update_return_slot<T: 'static, R>(
-        &self,
-        source: Key,
-        init: impl FnOnce() -> T,
-        read: impl FnOnce(&mut T) -> R,
-    ) -> (ValueSlotHandle<'_, T>, R) {
-        self.update_value_slot(PayloadKind::Return, source, init, read)
-    }
-
-    fn update_value_slot<T: 'static, R>(
-        &self,
-        kind: PayloadKind,
-        source: Key,
-        init: impl FnOnce() -> T,
-        update: impl FnOnce(&mut T) -> R,
-    ) -> (ValueSlotHandle<'_, T>, R) {
-        self.with_slot_session_mut(|slots| {
-            let (slot, record, value) = slots.value_slot_and_value(kind, source, init);
-            (ValueSlotHandle::new(slot, record), update(value))
-        })
-    }
-
-    #[doc(hidden)]
-    #[track_caller]
-    pub fn __use_return_slot<T: 'static>(
-        &self,
-        init: impl FnOnce() -> T,
-    ) -> ValueSlotHandle<'_, T> {
-        let source = crate::caller_location_key();
-        let (slot, record) = self.with_slot_session_mut(|slots| {
-            slots.located_value_slot(PayloadKind::Return, source, init)
-        });
-        ValueSlotHandle::new(slot, record)
-    }
-
     #[doc(hidden)]
     pub fn __invalidate_return_consumer_scope(&self) {
         let Some(scope) = self.current_recompose_scope() else {
@@ -1280,24 +1128,6 @@ impl Composer {
         } else {
             self.request_root_render();
         }
-    }
-
-    /// Runs `f` with a shared reference to the value in the slot that `handle` names.
-    pub fn with_slot_value<'pass, T: 'static, R>(
-        &'pass self,
-        handle: ValueSlotHandle<'pass, T>,
-        f: impl FnOnce(&T) -> R,
-    ) -> R {
-        self.with_slots(|slots| f(slots.value_at(handle.slot, handle.record)))
-    }
-
-    /// Runs `f` with a mutable reference to the value in the slot that `handle` names.
-    pub fn with_slot_value_mut<'pass, T: 'static, R>(
-        &'pass self,
-        handle: ValueSlotHandle<'pass, T>,
-        f: impl FnOnce(&mut T) -> R,
-    ) -> R {
-        self.with_slots_mut(|slots| f(slots.value_at_mut(handle.slot, handle.record)))
     }
 
     /// Creates a [`MutableState`] holding `initial`, tied to this composer's runtime. It is not

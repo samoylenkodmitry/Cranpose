@@ -1,5 +1,6 @@
 use super::super::{
-    GroupKeySeed, PayloadAnchor, PayloadInit, PayloadKind, SlotWriteSession, ValueSlotId,
+    GroupKeySeed, PayloadAnchor, PayloadInit, PayloadKind, PayloadRecord, SlotWriteSession,
+    ValueSlotId, payload_make,
 };
 use crate::{Key, Owned};
 
@@ -20,7 +21,9 @@ impl SlotWriteSession<'_> {
         source: Key,
         init: impl FnOnce() -> T,
     ) -> ValueSlotId {
-        self.located_value_slot(kind, source, init).0
+        let mut make = payload_make(init);
+        self.value_slot_with_kind_dyn(kind, &mut PayloadInit::new::<T>(source, &mut make))
+            .0
     }
 
     /// The value slot at the cursor, its payload record's index and its
@@ -28,82 +31,82 @@ impl SlotWriteSession<'_> {
     pub(crate) fn value_slot_and_value<T: 'static>(
         &mut self,
         kind: PayloadKind,
-        source: Key,
-        init: impl FnOnce() -> T,
+        init: &mut PayloadInit<'_>,
     ) -> (ValueSlotId, Option<usize>, &mut T) {
-        let (slot, record_index) = self.located_value_slot(kind, source, init);
+        let (slot, record_index, payload) = self.value_record_with_kind_dyn(kind, init);
+        (slot, record_index, payload.value_mut())
+    }
+
+    // The remembered value that `init` names.
+    pub(crate) fn remember_value<T: 'static>(
+        &mut self,
+        kind: PayloadKind,
+        init: &mut PayloadInit<'_>,
+    ) -> Owned<T> {
+        let (_, _, payload) = self.value_record_with_kind_dyn(kind, init);
+        payload.value_mut::<Owned<T>>().clone()
+    }
+
+    // The lookup of every remember and value read: a copy for each value type
+    // holds only the downcast.
+    #[inline]
+    fn value_record_with_kind_dyn(
+        &mut self,
+        kind: PayloadKind,
+        init: &mut PayloadInit<'_>,
+    ) -> (ValueSlotId, Option<usize>, &mut PayloadRecord) {
+        let (slot, record_index) = self.value_slot_with_kind_dyn(kind, init);
+        #[cfg(any(test, debug_assertions))]
+        debug_assert!(
+            self.table
+                .payload_anchor_active_location(slot.anchor())
+                .is_some(),
+            "a value slot read must name an active payload anchor"
+        );
         (
             slot,
             record_index,
-            self.table.value_at_mut(slot, record_index),
+            self.table.value_record_mut(slot, record_index),
         )
-    }
-
-    /// The value slot at the cursor and the index of its payload record when
-    /// it has one.
-    pub(crate) fn located_value_slot<T: 'static>(
-        &mut self,
-        kind: PayloadKind,
-        source: Key,
-        init: impl FnOnce() -> T,
-    ) -> (ValueSlotId, Option<usize>) {
-        let mut init = Some(init);
-        let mut make = move || -> Box<dyn std::any::Any> {
-            Box::new(init.take().expect("payload init must run at most once")())
-        };
-        let mut init = PayloadInit::new::<T>(source, &mut make);
-        self.value_slot_with_kind_dyn(kind, &mut init)
     }
 
     /// The value slot at the cursor, and the index of its payload record
     /// when it has one.
     #[inline(never)]
-    fn value_slot_with_kind_dyn(
+    pub(crate) fn value_slot_with_kind_dyn(
         &mut self,
         kind: PayloadKind,
         init: &mut PayloadInit<'_>,
     ) -> (ValueSlotId, Option<usize>) {
         init.mix_source(self.state.branch_fold());
-        if let Some(reused) = self.reuse_value_slot_at_cursor(kind, init) {
-            return reused;
+        // The payload at the open group's cursor when it is the one `init`
+        // names, as a pass that composes the same content again finds it:
+        // the open group is where its frame says, and the cursor lies within
+        // its payloads. This is what the general path below does in that
+        // case, reading each record once.
+        if let Some(frame) = self.state.group_stack.last_mut()
+            && let Some(group) = self.table.groups.get(frame.group_index)
+            && group.anchor == frame.group_anchor
+            && frame.payload_cursor < group.payload_len as usize
+        {
+            let record_index = group.payload_start as usize + frame.payload_cursor;
+            let storage_id = self.table.storage_id();
+            if let Some(payload) = self.table.payloads.get_mut(record_index)
+                && init.matches(payload)
+            {
+                payload.kind = kind;
+                let anchor = payload.anchor;
+                frame.advance_payload_cursor();
+                return (
+                    ValueSlotId::new_for_table(anchor, storage_id),
+                    Some(record_index),
+                );
+            }
         }
         let Some((group_anchor, group_index, payload_cursor)) = self.live_value_slot_frame() else {
             return (self.recover_value_slot_with_kind(kind, init), None);
         };
         self.value_slot_in_group(group_anchor, group_index, payload_cursor, kind, init)
-    }
-
-    /// The value slot at the open group's payload cursor when the payload
-    /// there is the one `init` names, as a pass that composes the same
-    /// content again finds it: the open group is where its frame says, and
-    /// the cursor lies within its payloads. This is what the general path
-    /// does in that case, reading each record once. `None` leaves the
-    /// general path to handle the rest.
-    #[inline(always)]
-    fn reuse_value_slot_at_cursor(
-        &mut self,
-        kind: PayloadKind,
-        init: &PayloadInit<'_>,
-    ) -> Option<(ValueSlotId, Option<usize>)> {
-        let frame = self.state.group_stack.last_mut()?;
-        let group = self.table.groups.get(frame.group_index)?;
-        if group.anchor != frame.group_anchor || frame.payload_cursor >= group.payload_len as usize
-        {
-            return None;
-        }
-        let record_index = group.payload_start as usize + frame.payload_cursor;
-        let storage_id = self.table.storage_id();
-        let payload = self.table.payloads.get_mut(record_index)?;
-        if !init.matches(payload) {
-            return None;
-        }
-        payload.kind = kind;
-        let anchor = payload.anchor;
-        frame.advance_payload_cursor();
-        Some((
-            ValueSlotId::new_for_table(anchor, storage_id),
-            Some(record_index),
-        ))
     }
 
     /// The top frame's group, its index and payload cursor, after dropping
@@ -207,10 +210,7 @@ impl SlotWriteSession<'_> {
             Box::new(Owned::new(T::default()))
         };
         let mut init = PayloadInit::new_effect::<T>(source, &mut make);
-        let (slot, record_index) = self.value_slot_with_kind_dyn(PayloadKind::Effect, &mut init);
-        self.table
-            .value_at_mut::<Owned<T>>(slot, record_index)
-            .clone()
+        self.remember_value(PayloadKind::Effect, &mut init)
     }
 
     pub(crate) fn remember_with_kind<T: 'static>(
@@ -219,19 +219,7 @@ impl SlotWriteSession<'_> {
         source: Key,
         init: impl FnOnce() -> T,
     ) -> Owned<T> {
-        let (slot, record_index) = self.located_value_slot(kind, source, || {
-            let (value, states) = crate::runtime::collecting_states(init);
-            Owned::with_states(value, states)
-        });
-        #[cfg(any(test, debug_assertions))]
-        debug_assert!(
-            self.table
-                .payload_anchor_active_location(slot.anchor())
-                .is_some(),
-            "remember must only read a value slot with an active payload anchor"
-        );
-        self.table
-            .value_at_mut::<Owned<T>>(slot, record_index)
-            .clone()
+        let mut make = payload_make(|| Owned::collecting(init));
+        self.remember_value(kind, &mut PayloadInit::new::<Owned<T>>(source, &mut make))
     }
 }

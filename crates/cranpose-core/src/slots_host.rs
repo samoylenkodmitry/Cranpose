@@ -43,6 +43,24 @@ pub(crate) struct SlotsHostInner {
     pub(crate) pass_state: Option<Box<slot::SlotWriteSessionState>>,
 }
 
+impl SlotsHostInner {
+    #[inline]
+    pub(crate) fn write_session(&mut self) -> slot::SlotWriteSession<'_> {
+        let Self {
+            table,
+            lifecycle,
+            active_pass,
+            pass_state,
+            ..
+        } = self;
+        let state = pass_state
+            .as_mut()
+            .filter(|_| active_pass.is_some())
+            .expect("slot write session requires an active pass");
+        table.write_session(lifecycle, state)
+    }
+}
+
 // A writer state for a pass under `folds`: one of the thread's spare states
 // when it has one. Up to two spare states chain through `next_spare`.
 fn spare_write_state(folds: &Rc<slot::BranchFolds>) -> Box<slot::SlotWriteSessionState> {
@@ -401,23 +419,16 @@ impl SlotsHost {
         inner.table.settle_insert_run();
     }
 
+    pub(crate) fn borrow_inner_mut(&self) -> RefMut<'_, SlotsHostInner> {
+        self.inner.borrow_mut()
+    }
+
     pub(crate) fn with_write_session<R>(
         &self,
         f: impl FnOnce(&mut slot::SlotWriteSession<'_>) -> R,
     ) -> R {
         let mut inner = self.inner.borrow_mut();
-        let SlotsHostInner {
-            table,
-            lifecycle,
-            active_pass,
-            pass_state,
-            ..
-        } = &mut *inner;
-        let state = pass_state
-            .as_mut()
-            .filter(|_| active_pass.is_some())
-            .expect("slot write session requires an active pass");
-        let mut session = table.write_session(lifecycle, state);
+        let mut session = inner.write_session();
         f(&mut session)
     }
 

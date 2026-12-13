@@ -209,7 +209,7 @@ pub(super) struct PayloadRecord {
     pub(super) value: Box<dyn Any>,
 }
 
-pub(super) struct PayloadType {
+pub(crate) struct PayloadType {
     pub(super) type_id: TypeId,
     pub(super) type_name: fn() -> &'static str,
     pub(super) fresh: Option<fn() -> Box<dyn Any>>,
@@ -237,6 +237,22 @@ impl<T: Default + 'static> EffectPayloadType<T> {
 
 fn fresh_effect_value<T: Default + 'static>() -> Box<dyn Any> {
     Box::new(crate::Owned::new(T::default()))
+}
+
+// Types compare by their id and show their name: the name is read only
+// when a mismatch is shown.
+impl PartialEq for PayloadType {
+    fn eq(&self, other: &Self) -> bool {
+        self.type_id == other.type_id
+    }
+}
+
+impl Eq for PayloadType {}
+
+impl std::fmt::Debug for PayloadType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str((self.type_name)())
+    }
 }
 
 impl PayloadType {
