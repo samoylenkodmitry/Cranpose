@@ -42,7 +42,7 @@ use crate::{
     glyph_run::{RunGlyphScratch, RunGlyphs},
     glyph_run_arena::GlyphRunArena,
     gpu_stats::FrameStats,
-    rc_slice_pool::RcSlicePool,
+    rc_slice_pool::{RcSlicePool, SliceSink},
     scene::TextDraw,
 };
 
@@ -386,13 +386,13 @@ impl TextResources {
         &mut self,
         cached_glyph_run: Option<&RunGlyphs>,
         collected_run: &[AtlasGlyph],
-        entries: &mut Vec<GlyphAtlasEntry>,
+        mut entries: SliceSink<'_, GlyphAtlasEntry>,
         upload: &mut FrameUploads<'_>,
     ) -> Result<(), String> {
         #[cfg(not(target_arch = "wasm32"))]
         let needed = cached_glyph_run.map_or(collected_run.len(), |run| run.iter().len());
         #[cfg(not(target_arch = "wasm32"))]
-        entries.reserve(needed.saturating_sub(entries.len()));
+        entries.reserve(needed);
         for attempt in 0..2 {
             let gen_before = self.glyph_atlas.generation();
             entries.clear();
@@ -744,35 +744,25 @@ impl TextResources {
             TextGlyphRunLookup::Collected { admitted, bounds } => (None, None, admitted, bounds),
         };
         let entries_cached = cached_entries.is_some();
-        if !entries_cached {
-            if self
-                .fill_text_glyph_entries(
-                    cached_glyphs.as_ref(),
-                    collected_run,
-                    generated_entries,
-                    upload,
-                )
-                .is_err()
-            {
-                return false;
-            }
-            if store_entries && let Some(cached) = self.glyph_run_cache.get_mut(&draw.run_key) {
-                cached.atlas_entries = Some(self.spare_entries.filled(generated_entries));
-                cached.atlas_generation = self.glyph_atlas.generation();
-            }
-        }
-        let (glyphs, entries) = (
-            cached_glyphs.as_ref().map_or(
-                RunGlyphSource::Collected(collected_run),
-                RunGlyphSource::Cached,
-            ),
-            cached_entries
-                .as_deref()
-                .unwrap_or(generated_entries.as_slice()),
+        let filled = match cached_entries {
+            Some(entries) => Some(entries),
+            None => match self.resolve_uncached_glyph_entries(
+                (draw.run_key, store_entries),
+                (cached_glyphs.as_ref(), collected_run),
+                generated_entries,
+                upload,
+            ) {
+                Ok(entries) => entries,
+                Err(()) => return false,
+            },
+        };
+        let glyphs = cached_glyphs.as_ref().map_or(
+            RunGlyphSource::Collected(collected_run),
+            RunGlyphSource::Cached,
         );
         let quads = GlyphRunQuads {
             glyphs,
-            entries,
+            entries: filled.as_deref().unwrap_or(generated_entries.as_slice()),
             texel: self.glyph_atlas.texel(),
             bounds,
         };
@@ -787,6 +777,33 @@ impl TextResources {
             },
         );
         true
+    }
+
+    fn resolve_uncached_glyph_entries(
+        &mut self,
+        (run_key, store): (TextGlyphRunCacheKey, bool),
+        (cached, collected): (Option<&RunGlyphs>, &[AtlasGlyph]),
+        generated: &mut Vec<GlyphAtlasEntry>,
+        upload: &mut FrameUploads<'_>,
+    ) -> Result<Option<Rc<[GlyphAtlasEntry]>>, ()> {
+        let len = cached.map_or(collected.len(), |run| run.iter().len());
+        let mut pooled = store.then(|| self.spare_entries.take(len)).flatten();
+        let sink = SliceSink::from_pooled(&mut pooled, generated);
+        if self
+            .fill_text_glyph_entries(cached, collected, sink, upload)
+            .is_err()
+        {
+            self.spare_entries.give_opt(pooled);
+            return Err(());
+        }
+        if store && let Some(entry) = self.glyph_run_cache.get_mut(&run_key) {
+            let saved = pooled
+                .as_ref()
+                .map_or_else(|| self.spare_entries.filled(generated), Rc::clone);
+            entry.atlas_entries = Some(saved);
+            entry.atlas_generation = self.glyph_atlas.generation();
+        }
+        Ok(pooled)
     }
 
     fn emit_and_cache_shared_run(

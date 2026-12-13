@@ -2,11 +2,11 @@
 // into, in generations a copied arena keeps and a mapped arena cycles.
 
 use super::{
-    ArcTrigFill, ArenaChunk, ArenaGeneration, BODY_BUFFER, BRUSH_CHUNK, BUFFER_COUNT, CURVE_BUFFER,
-    ELEMENT_SIZES, FrameCommandRecorder, FrameCommandStats, INITIAL_ARENA_RECORDS, INITIAL_BRUSHES,
-    INITIAL_PLACEMENTS, INITIAL_STOPS, MAX_POOLED_GENERATIONS, MapRequests, MappedPool,
-    PLACEMENT_CHUNK, RECORD_CHUNK, RunBufferMode, STOP_CHUNK, UploadMode, UploadPlacement,
-    align_u64_to, place_upload,
+    ArcTrigFill, ArenaChunk, ArenaGeneration, BODY_BUFFER, BRUSH_BUFFER, BRUSH_CHUNK, BUFFER_COUNT,
+    CURVE_BUFFER, ELEMENT_SIZES, FrameCommandRecorder, FrameCommandStats, INITIAL_ARENA_RECORDS,
+    INITIAL_BRUSHES, INITIAL_PLACEMENTS, INITIAL_STOPS, MAX_POOLED_GENERATIONS, MapRequests,
+    MappedPool, PLACEMENT_CHUNK, RECORD_CHUNK, RunBufferMode, STOP_CHUNK, UploadMode,
+    UploadPlacement, align_u64_to, place_upload,
 };
 use crate::idle_pool::RecentPeak;
 
@@ -93,14 +93,19 @@ impl ArenaTables {
         tables: [&[u8]; BUFFER_COUNT],
     ) -> ArenaChunk {
         if self.mode.storage {
-            for (binding, table) in self.bindings.iter_mut().zip(tables) {
-                *binding = (*binding).max(table.len() as u64);
+            for index in BRUSH_BUFFER..BUFFER_COUNT {
+                self.bindings[index] = self.bindings[index].max(tables[index].len() as u64);
             }
         }
         let current = self.generations.last();
         let placements: [UploadPlacement; BUFFER_COUNT] = std::array::from_fn(|index| {
+            let cursor = if tables[index].is_empty() {
+                0
+            } else {
+                current.map_or(0, |generation| generation.cursors[index])
+            };
             place_upload(
-                current.map_or(0, |generation| generation.cursors[index]),
+                cursor,
                 tables[index].len() as u64,
                 self.bindings[index],
                 self.table_alignment(index),
@@ -126,6 +131,9 @@ impl ArenaTables {
         let upload = self.upload;
         let mut written = FrameCommandStats::default();
         let offsets = std::array::from_fn(|table| {
+            if tables[table].is_empty() {
+                return 0;
+            }
             let offset = match placements[table] {
                 UploadPlacement::At(offset) if !grows => offset,
                 _ => 0,
@@ -158,7 +166,7 @@ impl ArenaTables {
         let wanted = if self.generations.is_empty() {
             std::array::from_fn(|index| {
                 let last = self.last_totals[index];
-                capacities[index].max(align_u64_to(last + last / 4, self.alignment))
+                capacities[index].max(align_u64_to(last + last / 4, self.table_alignment(index)))
             })
         } else {
             capacities
@@ -180,9 +188,13 @@ impl ArenaTables {
         }
     }
 
+    // Record bodies and curves bind as vertex buffers (`set_vertex_buffer`),
+    // never with dynamic bind-group offsets, and `fill_trig` binds both from
+    // offset 0; packing each at its element size keeps `body_offset / 64 ==
+    // curve_offset / 32` without 256/512 B zero padding between chunks.
     fn table_alignment(&self, table: usize) -> u64 {
-        if self.mode.trig_fill && table == BODY_BUFFER {
-            self.alignment * (ELEMENT_SIZES[BODY_BUFFER] / ELEMENT_SIZES[CURVE_BUFFER]) as u64
+        if table == BODY_BUFFER || table == CURVE_BUFFER {
+            ELEMENT_SIZES[table] as u64
         } else {
             self.alignment
         }
@@ -308,11 +320,15 @@ impl ArenaTables {
     }
 }
 
-// The binding sizes an arena starts with: one element a table for storage
-// bindings, which grow with the tables, and the fixed windows of uniform
-// ones.
+// The binding sizes an arena starts with: zero for record vertex buffers
+// (bound with `set_vertex_buffer`, not in the bind group), one element a
+// table for storage bindings, which grow with the tables, and the fixed
+// windows of uniform ones.
 fn first_bindings(mode: RunBufferMode) -> [u64; BUFFER_COUNT] {
     std::array::from_fn(|index| {
+        if index == BODY_BUFFER || index == CURVE_BUFFER {
+            return 0;
+        }
         let elements = if mode.storage {
             1
         } else {

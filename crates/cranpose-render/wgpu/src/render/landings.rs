@@ -95,7 +95,7 @@ impl GpuRenderer {
 
     // Reads a cached layer (including entries staged by the current frame) and
     // propagates any pending pipelines its interim pixels still wait on.
-    pub(crate) fn cached_layer(&mut self, key: &LayerRasterCacheKey) -> Option<Retained> {
+    pub(crate) fn cached_layer(&mut self, key: &LayerRasterCacheKey) -> Option<&Retained> {
         let retained = match self.frame_txn.staged_layer(key) {
             Some(staged) => staged?,
             None => self.layer_cache.get(key)?,

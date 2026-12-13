@@ -1428,16 +1428,8 @@ impl EffectRenderer {
             Axis::Vertical => ([0.0, 1.0], radius.1),
         };
         let key = kernel_radius.to_bits();
-        let kernel = {
-            let mut kernels = self.blur_kernels.borrow_mut();
-            if let Some(kernel) = kernels.get(&key) {
-                *kernel
-            } else {
-                let kernel = BlurKernel::of_radius(kernel_radius);
-                kernels.put(key, kernel);
-                kernel
-            }
-        };
+        let mut kernels = self.blur_kernels.borrow_mut();
+        let kernel = kernels.find_or_insert_with(key, || BlurKernel::of_radius(kernel_radius));
         BlurUniforms {
             direction_and_radius: [direction[0], direction[1], radius.0, radius.1],
             texture_size_and_tile_mode: [
@@ -2005,7 +1997,8 @@ impl EffectRenderer {
         shader: &RuntimeShader,
         options: ShaderPassOptions,
     ) -> bool {
-        let padded = ReservedShaderUniforms {
+        let mut padded = [0.0f32; RuntimeShader::MAX_UNIFORMS];
+        ReservedShaderUniforms {
             placement: [0.0; 4],
             layer_pixel_rect: target.layer_pixel_rect,
             substrate_regions: options.substrate_regions,
@@ -2015,7 +2008,7 @@ impl EffectRenderer {
             alpha: 1.0,
             input_size: target.source.input_size(),
         }
-        .padded(shader);
+        .write_padded(shader, &mut padded);
         let uniform = recorder.upload_uniform(
             UploadAllocatorId::EffectUniform,
             effect_uniform_spec(),

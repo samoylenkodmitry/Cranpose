@@ -199,12 +199,16 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
     ) -> SegmentBinding {
         match self.open {
             Some(open) if open.bound == bound && open.scissor == scissor => open,
-            _ => {
+            existing => {
                 self.finish(renderer, scratch);
-                let open = SegmentBinding {
-                    uniform_slot: renderer
+                let uniform_slot = match existing {
+                    Some(open) if open.bound == bound => open.uniform_slot,
+                    _ => renderer
                         .viewport_uniforms
                         .claim_viewport(&renderer.pipelines, bound),
+                };
+                let open = SegmentBinding {
+                    uniform_slot,
                     bound,
                     scissor,
                 };
@@ -361,7 +365,9 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         if let Some(slot) = self.chunk_slot {
             return slot;
         }
-        let slot = if self.depth.is_on() {
+        let slot = if self.depth.is_on()
+            && (self.chunk_base as f32).to_bits() != binding.bound.depth_base.to_bits()
+        {
             renderer.viewport_uniforms.claim_viewport(
                 &renderer.pipelines,
                 ViewportUniformParams {

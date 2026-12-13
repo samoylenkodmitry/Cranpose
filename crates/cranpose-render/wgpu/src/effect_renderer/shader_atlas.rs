@@ -78,7 +78,8 @@ impl EffectRenderer {
             ],
             radii: mask.radii,
         });
-        let padded = ReservedShaderUniforms {
+        let mut padded = [0.0f32; RuntimeShader::MAX_UNIFORMS];
+        ReservedShaderUniforms {
             placement: item.placement.uniform,
             layer_pixel_rect: item.layer_pixel_rect,
             source_region: item.source_region,
@@ -88,7 +89,7 @@ impl EffectRenderer {
             alpha: item.alpha,
             input_size: item.source.input_size(),
         }
-        .padded(item.shader);
+        .write_padded(item.shader, &mut padded);
         let uniform = recorder.upload_uniform(
             UploadAllocatorId::EffectUniform,
             effect_uniform_spec(),

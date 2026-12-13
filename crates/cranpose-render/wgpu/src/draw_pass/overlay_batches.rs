@@ -37,6 +37,12 @@ fn slot_at(
     place: Option<u32>,
 ) -> usize {
     match place {
+        Some(place)
+            if viewport == binding.bound
+                && (place as f32).to_bits() == binding.bound.depth_base.to_bits() =>
+        {
+            binding.uniform_slot
+        }
         Some(place) => renderer.viewport_uniforms.claim_viewport(
             &renderer.pipelines,
             ViewportUniformParams {

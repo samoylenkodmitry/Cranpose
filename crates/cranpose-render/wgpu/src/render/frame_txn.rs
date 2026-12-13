@@ -454,7 +454,7 @@ impl FrameCacheTxn {
     // when this frame has not written `key`, `Some(Some(retained))` for a
     // staged insert, and `Some(None)` for a staged removal.
     #[inline]
-    pub(super) fn staged_layer(&mut self, key: &LayerRasterCacheKey) -> Option<Option<Retained>> {
+    pub(super) fn staged_layer(&mut self, key: &LayerRasterCacheKey) -> Option<Option<&Retained>> {
         if self.staged.layer_index.is_empty() {
             return None;
         }
@@ -464,7 +464,7 @@ impl FrameCacheTxn {
                 if insert.retained.pixels.is_interim() {
                     self.staged.interim_reads += 1;
                 }
-                Some(Some(insert.retained.clone()))
+                Some(Some(&insert.retained))
             }
             LayerOp::Remove => Some(None),
         }

@@ -1637,23 +1637,19 @@ impl GpuRenderer {
                     draws.iter().map(PlannedRunDraw::paint),
                     meshes,
                 )
+                .map(|_| ())
             }
             RunStage::Interiors => {
-                let planned = interior_run_draws(draws);
-                if planned.is_empty() {
+                let mut planned = iter_interior_run_draws(draws).peekable();
+                if planned.peek().is_none() {
                     return Ok(());
                 }
+                let drawn =
+                    self.record_run_draws(pass, tables, uniform_slot, scissor, planned, None)?;
                 self.frame_stats
                     .shape_interior_draws
-                    .set(self.frame_stats.shape_interior_draws.get() + planned.len() as u32);
-                self.record_run_draws(
-                    pass,
-                    tables,
-                    uniform_slot,
-                    scissor,
-                    planned.into_iter(),
-                    None,
-                )
+                    .set(self.frame_stats.shape_interior_draws.get() + drawn);
+                Ok(())
             }
         }
     }
@@ -1667,10 +1663,9 @@ impl GpuRenderer {
         tables: &ArenaBinding<'_>,
         uniform_slot: usize,
         scissor: (u32, u32, u32, u32),
-        planned: impl ExactSizeIterator<Item = PlannedRunDraw>,
+        planned: impl Iterator<Item = PlannedRunDraw>,
         meshes: Option<(crate::mesh_fallback::RunMeshes<'_>, PassDepth)>,
-    ) -> Result<(), String> {
-        self.frame_stats.add_draw_calls(planned.len() as u32);
+    ) -> Result<u32, String> {
         let (x, y, width, height) = scissor;
         pass.set_scissor_rect(x, y, width, height);
         self.viewport_uniforms.bind(pass, uniform_slot)?;
@@ -1686,7 +1681,9 @@ impl GpuRenderer {
         bind_records(pass);
         let mut bound_class = None;
         let mut records_bound = true;
+        let mut draw_count = 0u32;
         for (position, draw) in planned.enumerate() {
+            draw_count += 1;
             let key = draw.key;
             let Some((pipeline, fallback)) = self.pipelines.shape_pipelines.get(key) else {
                 let mesh = meshes.and_then(|(meshes, depth)| {
@@ -1728,7 +1725,8 @@ impl GpuRenderer {
             pass.set_pipeline(pipeline);
             pass.draw_indexed(draw.indices, 0, draw.records);
         }
-        Ok(())
+        self.frame_stats.add_draw_calls(draw_count);
+        Ok(draw_count)
     }
 
     /// Draws a stored-run batch, whose draws are its range of `draws`.
@@ -2094,7 +2092,9 @@ use renderer_pipelines::{
 use crate::instant_triangles::InstantBlend;
 mod draw_space;
 mod interior_run_draws;
+#[cfg(test)]
 pub(crate) use interior_run_draws::interior_run_draws;
+use interior_run_draws::iter_interior_run_draws;
 mod image_draws;
 pub(crate) use draw_space::{ArenaPlacement, DrawSpace, clipped_bounds};
 use draw_space::{draw_rect_is_visible_in_viewport, expand_rect, snapped_quad_bounds};
