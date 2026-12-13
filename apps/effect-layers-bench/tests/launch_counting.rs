@@ -65,7 +65,7 @@ fn step_and_advance(
 ) -> (StepOutcome, bool) {
     let outcome = record_wgpu_step(tracker, present, stats, mem, settle.phase, elapsed_ms);
     let settled = settle
-        .advance(tracker, outcome, stats, elapsed_ms)
+        .advance(tracker, outcome, None, stats, elapsed_ms)
         .expect("advance succeeds");
     (outcome, settled)
 }
@@ -135,7 +135,7 @@ fn drive_settling_with_cancellations(
         ),
         (StepOutcome::Presented, true)
     );
-    assert_eq!(settle.streak, 1);
+    assert_eq!(settle.current_images(), 1);
     assert_eq!(
         step_and_advance(
             tracker,
@@ -148,7 +148,7 @@ fn drive_settling_with_cancellations(
         (StepOutcome::Cancelled, false)
     );
     assert_eq!(settle.phase, FramePhase::Settling);
-    assert_eq!(settle.streak, 1);
+    assert_eq!(settle.current_images(), 1);
 
     // Unchanged idle turn completes the settle streak without presenting.
     assert_eq!(
@@ -318,7 +318,7 @@ fn resting_pipeline_regression_errors_only_on_non_cancelled_steps() {
         10,
     );
     assert_eq!(
-        settle.advance(&mut tracker, out, Some(&settled), 10),
+        settle.advance(&mut tracker, out, None, Some(&settled), 10),
         Ok(true)
     );
     assert_eq!(settle.phase, FramePhase::Resting);
@@ -326,14 +326,58 @@ fn resting_pipeline_regression_errors_only_on_non_cancelled_steps() {
     let mut unsettled = stale_drawn_stats(4, 1, 0, 2);
     unsettled.placeholder_draws = 1;
     assert_eq!(
-        settle.advance(&mut tracker, StepOutcome::Cancelled, Some(&unsettled), 20),
+        settle.advance(
+            &mut tracker,
+            StepOutcome::Cancelled,
+            None,
+            Some(&unsettled),
+            20
+        ),
         Ok(false)
     );
     assert!(
         settle
-            .advance(&mut tracker, StepOutcome::Presented, Some(&unsettled), 30)
+            .advance(
+                &mut tracker,
+                StepOutcome::Presented,
+                None,
+                Some(&unsettled),
+                30
+            )
             .is_err()
     );
+}
+
+// The traced Windows second start: the settled frame lands in image 1, an
+// idle poll finds image 1 current, and the frames after it catch images 2
+// and 0 up. The launch rests only once image 0 was drawn too, so the
+// catch-ups count as settling.
+#[test]
+fn a_launch_rests_once_each_swapchain_image_caught_up() {
+    let mut tracker = LaunchTracker::new(2, 2);
+    let mut settle = SettleState::new(3);
+    let drawn = stale_drawn_stats(7, 4, 16, 29);
+    let steps = [
+        (1, PresentOutcome::Presented, FramePhase::Settling),
+        (1, PresentOutcome::Unchanged, FramePhase::Settling),
+        (2, PresentOutcome::Presented, FramePhase::Settling),
+        (0, PresentOutcome::Presented, FramePhase::Resting),
+    ];
+    for (time, (image, present, phase)) in (10..).step_by(10).zip(steps) {
+        let outcome = record_wgpu_step(
+            &mut tracker,
+            present,
+            Some(&drawn),
+            StepMemory::default(),
+            settle.phase,
+            time,
+        );
+        assert_eq!(
+            settle.advance(&mut tracker, outcome, Some(image), Some(&drawn), time),
+            Ok(true)
+        );
+        assert_eq!(settle.phase, phase, "after the step on image {image}");
+    }
 }
 
 struct LiveTestHarness {

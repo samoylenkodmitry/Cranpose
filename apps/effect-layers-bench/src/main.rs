@@ -308,7 +308,13 @@ fn run_launch_span(
             elapsed_ms,
         );
         let _: bool = settle
-            .advance(&mut tracker, outcome, stats.as_ref(), elapsed_ms)
+            .advance(
+                &mut tracker,
+                outcome,
+                Some(index),
+                stats.as_ref(),
+                elapsed_ms,
+            )
             .unwrap_or_else(|msg| panic!("{msg}: {stats:?}"));
         if outcome != StepOutcome::Presented {
             // Yield during idle or cancelled polls so background compilers and the OS make progress.
@@ -320,10 +326,10 @@ fn run_launch_span(
     assert_eq!(
         settle.phase,
         FramePhase::Resting,
-        "effect-layers-launch did not settle within {span_secs}s (presented={}, idle_polls={}, settled_streak={}): {:?}",
+        "effect-layers-launch did not settle within {span_secs}s (presented={}, idle_polls={}, current_images={}): {:?}",
         tracker.total_frames,
         tracker.idle_polls,
-        settle.streak,
+        settle.current_images(),
         shell.renderer().last_frame_stats()
     );
     assert!(

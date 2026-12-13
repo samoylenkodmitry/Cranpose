@@ -19,23 +19,36 @@ pub struct StepMemory {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SettleState {
     pub phase: FramePhase,
-    pub streak: usize,
-    target: usize,
+    // The images drawn or found current on settled steps since the last step
+    // that was not settled, a bit for each.
+    current: u64,
+    images: usize,
 }
 
 impl SettleState {
-    pub fn new(target: usize) -> Self {
+    // A launch over `images` images rests once each of them was drawn or
+    // found current on a settled step since the last step that was not.
+    pub fn new(images: usize) -> Self {
         Self {
             phase: FramePhase::Settling,
-            streak: 0,
-            target: target.max(1),
+            current: 0,
+            images: images.clamp(1, u64::BITS as usize),
         }
     }
 
+    // The images drawn or found current since the last step that was not
+    // settled.
+    pub fn current_images(&self) -> u32 {
+        self.current.count_ones()
+    }
+
+    // Advances over a step on `image`; a step on an image the surface does
+    // not tell apart, `None`, counts as one more image.
     pub fn advance(
         &mut self,
         tracker: &mut LaunchTracker,
         outcome: StepOutcome,
+        image: Option<usize>,
         stats: Option<&RenderStatsSnapshot>,
         elapsed_ms: u64,
     ) -> Result<bool, &'static str> {
@@ -49,13 +62,14 @@ impl SettleState {
                     let frame_idx = usize::try_from(tracker.total_frames - 1)
                         .expect("presented frame count fits in usize");
                     tracker.mark_settled_candidate(frame_idx, elapsed_ms);
-                    self.streak += 1;
-                    if self.streak >= self.target {
+                    let image = image.unwrap_or(self.current.count_ones() as usize);
+                    self.current |= 1 << (image % self.images);
+                    if self.current.count_ones() as usize >= self.images {
                         self.phase = FramePhase::Resting;
                     }
                     Ok(true)
                 } else {
-                    self.streak = 0;
+                    self.current = 0;
                     tracker.clear_settled_candidate();
                     Ok(false)
                 }
