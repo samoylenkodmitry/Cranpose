@@ -160,7 +160,7 @@ pub(super) fn request_webgpu_pipeline_fallback(
     true
 }
 
-#[cfg(not(all(feature = "renderer-wgpu", cranpose_first_screen_glsl)))]
+#[cfg(not(feature = "renderer-wgpu"))]
 #[wasm_bindgen(inline_js = r#"
 export function probeWebGpuAdapter() {
     const pre = globalThis.__cranposeGpuProbe;
@@ -210,9 +210,9 @@ pub(super) async fn resolve_web_backend(
     let webgpu = if preference == WebBackendPreference::Auto && webgpu_pipeline_fallback_active() {
         JsValue::from_str("pipeline-failed")
     } else {
-        #[cfg(all(feature = "renderer-wgpu", cranpose_first_screen_glsl))]
+        #[cfg(feature = "renderer-wgpu")]
         let promise = super::first_screen_glsl::webgpu_adapter_promise();
-        #[cfg(not(all(feature = "renderer-wgpu", cranpose_first_screen_glsl)))]
+        #[cfg(not(feature = "renderer-wgpu"))]
         let promise = raw_probe_webgpu_adapter();
         wasm_bindgen_futures::JsFuture::from(promise)
             .await

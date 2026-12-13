@@ -1,28 +1,35 @@
-//! The exact GLSL of the WebGL stages the page's first screen compiles,
-//! which a build with first-screen records fetches from beside its wasm
-//! (`first_screen_glsl.txt`, see `cranpose_render_wgpu::use_first_screen_glsl`).
-//!
-//! Only a page that will draw on WebGL fetches the file: on Chrome on an M3
-//! Pro a WebGPU page that fetched it drew its first frame 24 ms later on a
-//! second start (median of 8). A page asked for WebGL in its query, or one
-//! whose browser has no `navigator.gpu`, starts the fetch as the browser
-//! loads the wasm-bindgen glue, which imports this snippet before it
-//! fetches the wasm. Where the browser has `navigator.gpu` only an adapter
-//! request tells, and one made as the glue loaded put Chrome's first frame
-//! on a Mate 20 X (Android 10, `navigator.gpu` but no adapter) 29 ms later
-//! (median of 8 starts). The snippet asks once the page's first frame is
-//! out, two animation frames in, and fetches the file where no adapter
-//! came. The page's own detection takes that answer, or asks then where no
-//! frame came yet, so a page asks for one adapter as before
-//! ([`auto_instance`]). The renderer waits for a fetch the page started
-//! ([`take`]). The snippet sits in `snippets/<crate>/`, two folders below
-//! the wasm's.
+// First-screen pipeline records and exact WebGL GLSL for a recorded release
+// build (`first_screen_glsl.txt`, see `cranpose_render_wgpu::use_first_screen_glsl`).
+//
+// A release build embeds its recorded pipelines and enables the early GLSL
+// fetch in the generated JS snippet (`scripts/web/embed_first_screen.mjs`)
+// without recompiling the Rust module a second time. Compile-time
+// `CRANPOSE_FIRST_SCREEN_PIPELINES` continues to work alongside it.
+//
+// Only a page that will draw on WebGL fetches `first_screen_glsl.txt`: on
+// Chrome on an M3 Pro a WebGPU page that fetched it drew its first frame
+// 24 ms later on a second start (median of 8). A page asked for WebGL in its
+// query, or one whose browser has no `navigator.gpu`, starts the fetch as the
+// browser loads the wasm-bindgen glue, which imports this snippet before it
+// fetches the wasm. Where the browser has `navigator.gpu` only an adapter
+// request tells, and one made as the glue loaded put Chrome's first frame
+// on a Mate 20 X (Android 10, `navigator.gpu` but no adapter) 29 ms later
+// (median of 8 starts). The snippet asks once the page's first frame is
+// out, two animation frames in, and fetches the file where no adapter
+// came. The page's own detection takes that answer, or asks then where no
+// frame came yet, so a page asks for one adapter as before
+// (`auto_instance`). The renderer waits for a fetch the page started
+// (`take`). The snippet sits in `snippets/<crate>/`, two folders below
+// the wasm's.
 
 use wasm_bindgen::prelude::wasm_bindgen;
 
 #[wasm_bindgen(inline_js = r#"
+let __cranposeFirstScreenGlsl = false;
+let __cranposeFirstScreenPipelinesB64 = "";
 let file;
-function fetchFile() {
+function fetchFile(force = false) {
+    if (!force && (!__cranposeFirstScreenGlsl || globalThis.__cranposeRecordFirstScreen)) return;
     file ??= fetch(new URL("../../first_screen_glsl.txt", import.meta.url))
         .then((response) => (response.ok ? response.arrayBuffer() : null))
         .catch(() => null);
@@ -37,34 +44,54 @@ function preloadedWebGpu() {
     return null;
 }
 let probe;
+let probed = false;
+function startProbe() {
+    const current = preloadedWebGpu() ?? Promise.resolve()
+        .then(() => navigator.gpu
+            ? Promise.resolve(navigator.gpu.requestAdapter()).then((a) => (a ? "ok" : "null"))
+            : "no-api")
+        .catch((e) => "error:" + (e?.name && e?.message ? `${e.name}: ${e.message}` : e?.message || String(e)));
+    current.then((status) => { if (status !== "ok") fetchFile(); });
+    return current;
+}
 export function firstScreenWebGpu() {
-    if (!probe) {
-        probe = preloadedWebGpu() ?? Promise.resolve()
-            .then(() => navigator.gpu
-                ? Promise.resolve(navigator.gpu.requestAdapter()).then((a) => (a ? "ok" : "null"))
-                : "no-api")
-            .catch((e) => "error:" + (e?.name && e?.message ? `${e.name}: ${e.message}` : e?.message || String(e)));
-        probe.then((status) => { if (status !== "ok") fetchFile(); });
+    probed = true;
+    if (probe) {
+        const current = probe;
+        probe = undefined;
+        return current;
     }
-    return probe;
+    return startProbe();
 }
 const backend = new URLSearchParams(location.search).get("backend");
-const preloaded = preloadedWebGpu();
-let hasGpuApi = false;
-try { hasGpuApi = !!navigator.gpu; } catch (_) {}
-if (preloaded) {
-    probe = preloaded;
-    if (backend === "gl") fetchFile();
-    else if (backend !== "webgpu" && backend !== "cpu") {
-        probe.then((status) => { if (status !== "ok") fetchFile(); });
+if (__cranposeFirstScreenGlsl && !globalThis.__cranposeRecordFirstScreen) {
+    const preloaded = preloadedWebGpu();
+    let hasGpuApi = false;
+    try { hasGpuApi = !!navigator.gpu; } catch (_) {}
+    if (preloaded) {
+        probe = preloaded;
+        if (backend === "gl") fetchFile();
+        else if (backend !== "webgpu" && backend !== "cpu") {
+            probe.then((status) => { if (status !== "ok") fetchFile(); });
+        }
+    } else if (backend === "gl" || (backend !== "webgpu" && backend !== "cpu" && !hasGpuApi)) {
+        fetchFile();
+    } else if (backend !== "webgpu" && backend !== "cpu") {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (!probed) probe ??= startProbe();
+        }));
     }
-} else if (backend === "gl" || (backend !== "webgpu" && backend !== "cpu" && !hasGpuApi)) {
-    fetchFile();
-} else if (backend !== "webgpu" && backend !== "cpu") {
-    requestAnimationFrame(() => requestAnimationFrame(firstScreenWebGpu));
 }
-export function firstScreenGlsl() {
+export function firstScreenGlsl(force) {
+    if (force && !globalThis.__cranposeRecordFirstScreen) fetchFile(true);
     return file;
+}
+export function firstScreenPipelines() {
+    if (!__cranposeFirstScreenPipelinesB64) return new Uint8Array(0);
+    const raw = atob(__cranposeFirstScreenPipelinesB64);
+    const out = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
 }
 "#)]
 extern "C" {
@@ -76,7 +103,11 @@ extern "C" {
     // The fetch of the file, which ends in `null` where it did not load, or
     // `undefined` where the page started none.
     #[wasm_bindgen(js_name = firstScreenGlsl)]
-    fn fetched() -> wasm_bindgen::JsValue;
+    fn fetched(force: bool) -> wasm_bindgen::JsValue;
+
+    // Recorded first-screen pipeline bytes embedded into the snippet after build.
+    #[wasm_bindgen(js_name = firstScreenPipelines)]
+    fn embedded_pipelines() -> js_sys::Uint8Array;
 }
 
 // Hands the renderer the page's first-screen GLSL where the page fetches
@@ -87,7 +118,7 @@ extern "C" {
 // templates its first start had not: its first content came 450 ms later
 // in 3 of 6 pairs.
 pub(super) async fn take() {
-    let fetch = fetched();
+    let fetch = fetched(cfg!(cranpose_first_screen_glsl));
     if fetch.is_undefined() {
         return;
     }
@@ -107,4 +138,13 @@ pub(super) async fn take() {
 // The snippet's single WebGPU adapter request promise.
 pub(super) fn webgpu_adapter_promise() -> js_sys::Promise {
     webgpu_adapter()
+}
+
+// Recorded first-screen pipeline bytes embedded in the JS snippet, or empty.
+pub(super) fn recorded_pipelines() -> Vec<u8> {
+    let bytes = embedded_pipelines();
+    if bytes.length() == 0 {
+        return Vec::new();
+    }
+    bytes.to_vec()
 }

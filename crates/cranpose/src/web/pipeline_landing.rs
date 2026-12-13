@@ -57,7 +57,6 @@ const FIRST_SCREEN_PIPELINES: &[u8] =
 // the page then leaves its first screen's pipelines and WebGL stages in.
 const RECORD_REQUEST: &str = "__cranposeRecordFirstScreen";
 const RECORDED: &str = "__cranposeFirstScreenPipelines";
-#[cfg(not(cranpose_first_screen_glsl))]
 const RECORDED_STAGES: &str = "__cranposeFirstScreenStages";
 
 // What the renderer draws with.
@@ -138,9 +137,6 @@ pub(super) fn recording_requested() -> bool {
 impl PipelineLanding {
     pub(super) fn new(target: GpuTarget, preference: WebBackendPreference) -> Self {
         let recording = recording_requested();
-        // A recording run opens the build without records, so a build with
-        // them carries no listing (`first_screen_glsl`).
-        #[cfg(not(cranpose_first_screen_glsl))]
         if recording {
             cranpose_render_wgpu::list_first_screen_stages();
         }
@@ -201,7 +197,6 @@ impl PipelineLanding {
             }
         }
         if backend == wgpu::Backend::Gl {
-            #[cfg(cranpose_first_screen_glsl)]
             super::first_screen_glsl::take().await;
             self.build_first_screen(renderer, surface_size);
             return;
@@ -228,15 +223,19 @@ impl PipelineLanding {
 
     fn build_first_screen(&self, renderer: &mut WgpuRenderer, surface_size: (u32, u32)) -> bool {
         let cached_first = self.cached_first_screen.borrow();
-        let records: Cow<'_, [u8]> = if cached_first.is_empty() {
+        let embedded: Cow<'_, [u8]> = if FIRST_SCREEN_PIPELINES.is_empty() {
+            Cow::Owned(super::first_screen_glsl::recorded_pipelines())
+        } else {
             Cow::Borrowed(FIRST_SCREEN_PIPELINES)
-        } else if FIRST_SCREEN_PIPELINES.is_empty() {
+        };
+        let records: Cow<'_, [u8]> = if cached_first.is_empty() {
+            embedded
+        } else if embedded.is_empty() {
             Cow::Borrowed(cached_first.as_slice())
         } else {
-            let mut combined =
-                Vec::with_capacity(cached_first.len() + FIRST_SCREEN_PIPELINES.len());
+            let mut combined = Vec::with_capacity(cached_first.len() + embedded.len());
             combined.extend_from_slice(&cached_first);
-            combined.extend_from_slice(FIRST_SCREEN_PIPELINES);
+            combined.extend_from_slice(&embedded);
             Cow::Owned(combined)
         };
         if records.is_empty() {
@@ -369,7 +368,6 @@ impl PipelineLanding {
         self.recording.set(false);
         let global = js_sys::global();
         // Left before the pipelines, which the recording run waits for.
-        #[cfg(not(cranpose_first_screen_glsl))]
         let _ = js_sys::Reflect::set(
             &global,
             &RECORDED_STAGES.into(),

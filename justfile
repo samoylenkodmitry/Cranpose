@@ -140,8 +140,7 @@ _dylint-tools:
 # synchronisation the single-threaded wasm target cannot use; only clippy does.
 
 # Wasm clippy and the Emscripten checks build into a target of their own, so
-# the `wasm build` job runs them beside `web`, which builds into the
-# workspace's.
+# they do not share a cargo lock with `web`, which builds into the workspace's.
 wasm_checks_target := env("CARGO_TARGET_DIR", "target") / "wasm-checks"
 
 # Lint the exact package and feature sets the web demo ships, plus the
@@ -561,7 +560,25 @@ _size-ceiling path max what:
 # templates for all 10 built-in runtime shaders (+132 KB), and browser
 # IndexedDB persistence for first-screen pipelines and kept pixels (+46 KB),
 # bringing CI to 18,087,987 bytes (+356,468 bytes).
-web-size-budget: (_size-ceiling "apps/desktop-demo/pkg/desktop_app_bg.wasm" "18200000" "web demo GPU wasm") (_size-ceiling "apps/desktop-demo/pkg/cpu/desktop_app_bg.wasm" "14500000" "web demo CPU wasm")
+web-size-budget variant="all":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case {{quote(variant)}} in
+        all)
+            just _size-ceiling "apps/desktop-demo/pkg/desktop_app_bg.wasm" "18200000" "web demo GPU wasm"
+            just _size-ceiling "apps/desktop-demo/pkg/cpu/desktop_app_bg.wasm" "14500000" "web demo CPU wasm"
+            ;;
+        gpu)
+            just _size-ceiling "apps/desktop-demo/pkg/desktop_app_bg.wasm" "18200000" "web demo GPU wasm"
+            ;;
+        cpu)
+            just _size-ceiling "apps/desktop-demo/pkg/cpu/desktop_app_bg.wasm" "14500000" "web demo CPU wasm"
+            ;;
+        *)
+            echo "unknown web-size-budget variant: {{variant}} (expected all, gpu, or cpu)" >&2
+            exit 2
+            ;;
+    esac
 
 # Fail when a built wasm module needs a WebAssembly feature past Safari 15.
 # WebKit rejects such a module whole, in Safari and in every other iOS browser.
@@ -1002,6 +1019,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     scripts/dev/disk_guard_test.sh
     scripts/ci/trim_ci_target_test.sh
     scripts/dev/worktree_done_test.sh
+    node scripts/web/embed_first_screen_test.mjs
     scripts/dev/stale_worktrees_test.sh
     python3 scripts/dev/move_inline_tests_test.py
     scripts/ci/commit_msg_hook_test.sh
@@ -1190,9 +1208,17 @@ run-isolated:
 # Always `--release`: the unoptimised path skips the wasm size budget entirely,
 # so a "passing" fast build proves nothing that CI actually checks.
 
-# Build the web demo.
-web: _disk-guard
-    scripts/ci/with_host_lock.sh --shared apps/desktop-demo/build-web.sh --release
+# Build the web demo (`all`, `gpu`, or `cpu`).
+web variant="all": _disk-guard
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case {{quote(variant)}} in
+        all) args=(--release) ;;
+        gpu) args=(--release --gpu-only) ;;
+        cpu) args=(--release --cpu-only) ;;
+        *) echo "unknown web variant: {{variant}} (expected all, gpu, or cpu)" >&2; exit 2 ;;
+    esac
+    scripts/ci/with_host_lock.sh --shared apps/desktop-demo/build-web.sh "${args[@]}"
 
 # Build the starter template for web, the way the publish canary does.
 web-isolated:

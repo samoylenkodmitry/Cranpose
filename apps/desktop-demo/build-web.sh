@@ -21,6 +21,7 @@ is_truthy_env() {
 }
 
 BUILD_MODE=""
+BUILD_VARIANT="all"
 
 if is_truthy_env "${CI:-}" || is_truthy_env "${GITHUB_ACTIONS:-}"; then
     BUILD_MODE="release"
@@ -36,9 +37,15 @@ for arg in "$@"; do
         --release|--optimized)
             BUILD_MODE="release"
             ;;
+        --gpu-only)
+            BUILD_VARIANT="gpu"
+            ;;
+        --cpu-only)
+            BUILD_VARIANT="cpu"
+            ;;
         *)
             echo "Unknown argument: $arg"
-            echo "Usage: $0 [--fast|--release]"
+            echo "Usage: $0 [--fast|--release] [--gpu-only|--cpu-only]"
             exit 1
             ;;
     esac
@@ -77,16 +84,20 @@ if [ "$BUILD_MODE" = "fast" ]; then
     if [ -n "${CARGO_BUILD_JOBS:-}" ]; then
         echo "Using local cargo build jobs: $CARGO_BUILD_JOBS"
     fi
-    echo "Building GPU WASM module (fast dev build, no wasm-opt)..."
-    (
-        cd "$PLATFORM_DIR"
-        "$WASM_PACK" --log-level "$WASM_PACK_LOG_LEVEL" build --dev --target web --out-dir "$SCRIPT_DIR/pkg" --features web-shell,renderer-wgpu --no-default-features
-    )
-    echo "Building CPU fallback WASM module (fast dev build, no wasm-opt)..."
-    (
-        cd "$PLATFORM_DIR"
-        "$WASM_PACK" --log-level "$WASM_PACK_LOG_LEVEL" build --dev --target web --out-dir "$SCRIPT_DIR/pkg/cpu" --features web-shell,renderer-pixels --no-default-features
-    )
+    if [ "$BUILD_VARIANT" != "cpu" ]; then
+        echo "Building GPU WASM module (fast dev build, no wasm-opt)..."
+        (
+            cd "$PLATFORM_DIR"
+            "$WASM_PACK" --log-level "$WASM_PACK_LOG_LEVEL" build --dev --target web --out-dir "$SCRIPT_DIR/pkg" --features web-shell,renderer-wgpu --no-default-features
+        )
+    fi
+    if [ "$BUILD_VARIANT" != "gpu" ]; then
+        echo "Building CPU fallback WASM module (fast dev build, no wasm-opt)..."
+        (
+            cd "$PLATFORM_DIR"
+            "$WASM_PACK" --log-level "$WASM_PACK_LOG_LEVEL" build --dev --target web --out-dir "$SCRIPT_DIR/pkg/cpu" --features web-shell,renderer-pixels --no-default-features
+        )
+    fi
 else
     # Check if wasm-opt is available (from binaryen) for size optimization
     if command -v wasm-opt &> /dev/null; then
@@ -111,7 +122,6 @@ else
     if [ -n "${CARGO_BUILD_JOBS:-}" ]; then
         echo "Using local cargo build jobs: $CARGO_BUILD_JOBS"
     fi
-    echo "Building GPU WASM module (optimized for size)..."
     build_release() {
         (
             cd "$PLATFORM_DIR"
@@ -125,31 +135,79 @@ else
         )
     }
 
-    # Run wasm-pack build, don't exit on error so we can handle it
-    set +e
-    build_release
-    BUILD_RESULT=$?
-    RELEASE_BUILT=$((BUILD_RESULT == 0))
-    set -e
+    RELEASE_GPU_BUILT=0
+    if [ "$BUILD_VARIANT" != "cpu" ]; then
+        echo "Building GPU WASM module (optimized for size)..."
+        set +e
+        build_release
+        BUILD_RESULT=$?
+        set -e
 
-    if [ $BUILD_RESULT -ne 0 ]; then
-        echo ""
-        echo "wasm-pack build failed with exit code $BUILD_RESULT"
-        echo "WASM size optimization is required for web builds."
-        echo "Install binaryen (wasm-opt) and rerun this script."
-        echo ""
+        if [ $BUILD_RESULT -eq 0 ]; then
+            RELEASE_GPU_BUILT=1
+        else
+            echo ""
+            echo "wasm-pack build failed with exit code $BUILD_RESULT"
+            echo "WASM size optimization is required for web builds."
+            echo "Install binaryen (wasm-opt) and rerun this script."
+            echo ""
 
-        if [ "${ALLOW_UNOPTIMIZED_WASM:-0}" = "1" ]; then
-            echo "ALLOW_UNOPTIMIZED_WASM=1 set - retrying with --dev (unoptimized)."
-            (
-                cd "$PLATFORM_DIR"
-                "$WASM_PACK" --log-level "$WASM_PACK_LOG_LEVEL" build --dev --target web --out-dir "$SCRIPT_DIR/pkg" --features web-shell,renderer-wgpu --no-default-features
-            )
-            BUILD_RESULT=$?
-            if [ $BUILD_RESULT -ne 0 ]; then
-                echo "Build failed even with --dev"
+            if [ "${ALLOW_UNOPTIMIZED_WASM:-0}" = "1" ]; then
+                echo "ALLOW_UNOPTIMIZED_WASM=1 set - retrying with --dev (unoptimized)."
+                (
+                    cd "$PLATFORM_DIR"
+                    "$WASM_PACK" --log-level "$WASM_PACK_LOG_LEVEL" build --dev --target web --out-dir "$SCRIPT_DIR/pkg" --features web-shell,renderer-wgpu --no-default-features
+                )
+            else
                 exit 1
             fi
+        fi
+    fi
+fi
+
+if [ "$BUILD_VARIANT" != "cpu" ]; then
+    # The first-screen GLSL of an earlier build does not belong to this one.
+    rm -f "$SCRIPT_DIR/pkg/first_screen_glsl.txt"
+
+    # A release records the pipelines its first screen draws with in headless
+    # Chrome and embeds them into the generated JS snippet, so the page builds
+    # them as it starts without recompiling the wasm module
+    # (scripts/web/record_first_screen.mjs, scripts/web/embed_first_screen.mjs).
+    # Beside its wasm it puts the exact GLSL of the WebGL stages they were built
+    # with, which a page on WebGL fetches as it loads (cranpose-first-screen-glsl).
+    # CRANPOSE_WEB_RECORD_FIRST_SCREEN=0 skips it; a recording that fails leaves
+    # the first build.
+    if [ "${RELEASE_GPU_BUILT:-0}" = "1" ] && [ "${CRANPOSE_WEB_RECORD_FIRST_SCREEN:-1}" != "0" ]; then
+        REPO_ROOT="$SCRIPT_DIR/../.."
+        RECORDED="$PLATFORM_DIR/target/first-screen"
+        # The page starts only from a packaged site, whose asset-manifest.json
+        # names the bundle.
+        RECORD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/first-screen.XXXXXX")"
+        trap 'rm -rf "$RECORD_DIR"' EXIT
+        if "$SCRIPT_DIR/package-web.sh" "$RECORD_DIR/site" >/dev/null; then
+            "$REPO_ROOT/scripts/web/record_and_rebuild_first_screen.sh" \
+                "$REPO_ROOT" \
+                "$RECORD_DIR/site" \
+                index.html \
+                "$RECORDED" \
+                "$SCRIPT_DIR/pkg"
+        else
+            echo "Warning: recording the first screen failed; the page builds its pipelines in its first frame"
+        fi
+    fi
+fi
+
+# Build the lazy-loaded CPU fallback module after any GPU build so wasm-pack
+# does not clean pkg/cpu when rewriting pkg/.
+if [ "$BUILD_MODE" = "release" ] && [ "$BUILD_VARIANT" != "gpu" ]; then
+    echo "Building CPU fallback WASM module (optimized for size)..."
+    set +e
+    build_release_cpu
+    CPU_BUILD_RESULT=$?
+    set -e
+    if [ $CPU_BUILD_RESULT -ne 0 ]; then
+        if [ "${ALLOW_UNOPTIMIZED_WASM:-0}" = "1" ]; then
+            echo "ALLOW_UNOPTIMIZED_WASM=1 set - retrying CPU fallback with --dev (unoptimized)."
             (
                 cd "$PLATFORM_DIR"
                 "$WASM_PACK" --log-level "$WASM_PACK_LOG_LEVEL" build --dev --target web --out-dir "$SCRIPT_DIR/pkg/cpu" --features web-shell,renderer-pixels --no-default-features
@@ -160,52 +218,13 @@ else
     fi
 fi
 
-# The first-screen GLSL of an earlier build does not belong to this one.
-rm -f "$SCRIPT_DIR/pkg/first_screen_glsl.txt"
-
-# A release records the pipelines its first screen draws with in headless
-# Chrome and builds again embedding them, so the page builds them as it
-# starts (scripts/web/record_first_screen.mjs). Beside its wasm it puts the
-# exact GLSL of the WebGL stages they were built with, which a page on WebGL
-# fetches as it loads (cranpose-first-screen-glsl).
-# CRANPOSE_WEB_RECORD_FIRST_SCREEN=0 skips it; a recording that fails leaves
-# the first build.
-if [ "${RELEASE_BUILT:-0}" = "1" ] && [ "${CRANPOSE_WEB_RECORD_FIRST_SCREEN:-1}" != "0" ]; then
-    REPO_ROOT="$SCRIPT_DIR/../.."
-    RECORDED="$PLATFORM_DIR/target/first-screen"
-    # The page starts only from a packaged site, whose asset-manifest.json
-    # names the bundle.
-    RECORD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/first-screen.XXXXXX")"
-    trap 'rm -rf "$RECORD_DIR"' EXIT
-    if "$SCRIPT_DIR/package-web.sh" "$RECORD_DIR/site" >/dev/null; then
-        "$REPO_ROOT/scripts/web/record_and_rebuild_first_screen.sh" \
-            "$REPO_ROOT" \
-            "$RECORD_DIR/site" \
-            index.html \
-            "$RECORDED" \
-            "$SCRIPT_DIR/pkg/first_screen_glsl.txt" \
-            -- \
-            bash -c 'cd "$1" && shift && exec "$@"' _ "$PLATFORM_DIR" \
-            "$WASM_PACK" --log-level "$WASM_PACK_LOG_LEVEL" build --release --target web --out-dir "$SCRIPT_DIR/pkg" --features web-shell,renderer-wgpu --no-default-features
-    else
-        echo "Warning: recording the first screen failed; the page builds its pipelines in its first frame"
-    fi
-fi
-
-# Build the lazy-loaded CPU fallback module after any GPU rebuild so wasm-pack
-# does not clean pkg/cpu when rewriting pkg/.
-if [ "${RELEASE_BUILT:-0}" = "1" ]; then
-    echo "Building CPU fallback WASM module (optimized for size)..."
-    build_release_cpu
-fi
-
 # Show resulting binary sizes
-if [ -f "pkg/desktop_app_bg.wasm" ]; then
+if [ "$BUILD_VARIANT" != "cpu" ] && [ -f "pkg/desktop_app_bg.wasm" ]; then
     SIZE=$(du -h pkg/desktop_app_bg.wasm | cut -f1)
     echo ""
     echo "GPU WASM binary size: $SIZE"
 fi
-if [ -f "pkg/cpu/desktop_app_bg.wasm" ]; then
+if [ "$BUILD_VARIANT" != "gpu" ] && [ -f "pkg/cpu/desktop_app_bg.wasm" ]; then
     CPU_SIZE=$(du -h pkg/cpu/desktop_app_bg.wasm | cut -f1)
     echo "CPU WASM binary size: $CPU_SIZE"
 fi
