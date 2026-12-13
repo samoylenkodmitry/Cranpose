@@ -164,21 +164,9 @@ pub(super) fn lend_node_data<R>(
 ) -> Option<R> {
     let mut lent = applier.lend(node_id)?;
     let (node, applier) = lent.parts();
-    let node = match ReadNode::of(&*node)? {
-        fresh if !fresh.slices_stale() => fresh,
-        _ => collect_in_hand(node)?,
-    };
-    erased_node_data(node, applier, read)
-}
-
-// `node`, whose slices went stale since they were collected, with its
-// slices collected.
-#[cold]
-#[inline(never)]
-fn collect_in_hand(node: &mut dyn Node) -> Option<ReadNode<'_>> {
     collect_slices(node);
     let node: &dyn Any = node;
-    ReadNode::of(node)
+    erased_node_data(ReadNode::of(node)?, applier, read)
 }
 
 pub(super) fn lend_placed_node_data<R>(
