@@ -73,7 +73,7 @@ pub(crate) enum Visit {
 // What a window's walk leaves out: the records that did not change and lie
 // outside a region, as the target last drew them.
 pub(crate) struct Cull<'a> {
-    region: PixelRegion,
+    region: &'a PixelRegion,
     shown: &'a [Shown],
     marks: &'a [u32],
     stamp: u32,
@@ -204,6 +204,7 @@ pub(crate) struct TargetState {
     // that frame takes it.
     marks: Vec<u32>,
     stamp: u32,
+    cull_region: PixelRegion,
     path: Vec<RecordId>,
     captures: Vec<Capture>,
     // While frames keep changing most of the window, the frames left to
@@ -429,8 +430,9 @@ impl TargetState {
                 next = self.mark(parent.index(), Visit::Walk).then_some(parent);
             }
         }
+        self.cull_region.fill_from_damage(region);
         Cull {
-            region: PixelRegion::from_damage(region),
+            region: &self.cull_region,
             shown: &self.shown,
             marks: &self.marks,
             stamp: self.stamp,

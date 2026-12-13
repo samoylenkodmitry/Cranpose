@@ -21,9 +21,15 @@ fn region_slot(region: Option<(f32, f32, f32, f32)>) -> [f32; 4] {
 }
 
 impl ReservedShaderUniforms {
-    // The uniforms of `shader` with the reserved slots filled.
-    pub(super) fn padded(&self, shader: &RuntimeShader) -> [f32; RuntimeShader::MAX_UNIFORMS] {
-        let mut padded = shader.uniforms_padded();
+    // Writes the uniforms of `shader` with the reserved slots filled into `out`.
+    pub(super) fn write_padded(
+        &self,
+        shader: &RuntimeShader,
+        out: &mut [f32; RuntimeShader::MAX_UNIFORMS],
+    ) {
+        let stored = shader.uniforms();
+        out[..stored.len()].copy_from_slice(stored);
+        out[stored.len()..].fill(0.0);
         let (mask_rect, mask_radii) = self
             .mask
             .map_or(([0.0; 4], [0.0; 4]), |mask| (mask.rect, mask.radii));
@@ -35,7 +41,7 @@ impl ReservedShaderUniforms {
             .iter()
             .zip(self.substrate_regions)
         {
-            padded[*slot..*slot + 4].copy_from_slice(&region_slot(region));
+            out[*slot..*slot + 4].copy_from_slice(&region_slot(region));
         }
         let slots = [
             (RuntimeShader::QUAD_PLACEMENT_UNIFORM, self.placement),
@@ -52,8 +58,7 @@ impl ReservedShaderUniforms {
             ),
         ];
         for (start, values) in slots {
-            padded[start..start + 4].copy_from_slice(&values);
+            out[start..start + 4].copy_from_slice(&values);
         }
-        padded
     }
 }

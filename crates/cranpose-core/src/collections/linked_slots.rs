@@ -109,6 +109,32 @@ where
         slot
     }
 
+    // Overwrites `slot`, an occupied entry in `order`, with `key` (whose hash
+    // is `hash`) and `value` in place, then promotes `slot` to newest.
+    pub(super) fn replace_in_place(
+        &mut self,
+        slot: u32,
+        order: &mut Order,
+        hash: u64,
+        key: K,
+        value: V,
+    ) {
+        let old_hash = self.hash(&self.slot(slot).key);
+        if let Ok(entry) = self.index.find_entry(old_hash, |&indexed| indexed == slot) {
+            entry.remove();
+        }
+        {
+            let entry = self.slot_mut(slot);
+            entry.key = key;
+            entry.value = value;
+        }
+        let (slots, hasher) = (&self.slots, &self.hasher);
+        self.index.insert_unique(hash, slot, |&slot| {
+            hasher.hash_one(&occupied(slots, slot).key)
+        });
+        self.promote(slot, order);
+    }
+
     // Takes the entry of `slot` out of `order` and of the slots, with the
     // hash of its key.
     pub(super) fn remove(&mut self, slot: u32, order: &mut Order) -> (u64, LinkedSlot<K, V>) {

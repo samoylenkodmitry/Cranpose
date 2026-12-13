@@ -444,7 +444,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     .shader_cache
                     .position_independent(shader)
                 && let Some(key) = plan.cache_key(candidate.child)
-                && let Some(retained) = self.cached_source(
+                && let Some((texture, region, pixels)) = self.cached_source(
                     (candidate.layer, candidate.child),
                     key,
                     plan.width,
@@ -453,11 +453,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             {
                 let surface = plan.surface(
                     CompositeSource {
-                        texture: retained.texture,
+                        texture,
                         content: SourceContent::retained(&key),
                     },
-                    retained.region,
-                    retained.pixels,
+                    region,
+                    pixels,
                 );
                 nodes.push(candidate.into_node(FgNodeKind::CachedSurface(surface)));
             }
@@ -790,14 +790,39 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let batch_result = if effect_work.is_empty() {
             Ok(())
         } else {
-            let mut batch_outcomes = std::mem::take(&mut blur_batch.resolved_outcomes);
+            let mut outcomes = std::mem::take(&mut blur_batch.outcomes);
             let run = self
-                .resolve_effect_batch(root, &mut effect_work, blur_batch, &mut batch_outcomes)
+                .resolve_effect_batch(root, &effect_work, blur_batch, &mut outcomes)
                 .and_then(|()| {
-                    for (id, outcome) in batch_outcomes.drain(..) {
-                        let node = &nodes[id];
-                        match outcome {
-                            EffectOutcome::Composite(composite) => {
+                    if outcomes.iter().any(Option::is_none) {
+                        for (item, outcome) in effect_work.drain(..).zip(outcomes.drain(..)) {
+                            let id = item.node;
+                            let node = &nodes[id];
+                            match outcome {
+                                Some(EffectOutcome::Composite(composite)) => {
+                                    if node.parent.is_some() {
+                                        node_composites[id] = composite;
+                                    } else {
+                                        resolved[node.child_index] =
+                                            Some(Resolved::Composite(composite));
+                                    }
+                                }
+                                None => {
+                                    if node.parent.is_some() {
+                                        node_composites[id] =
+                                            self.resolve_nested_fallback(root, node, item.surface)?;
+                                    } else {
+                                        resolved[node.child_index] =
+                                            Some(Resolved::Surface(Some(item.surface)));
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        for (item, outcome) in effect_work.iter().zip(outcomes.iter_mut()) {
+                            let id = item.node;
+                            let node = &nodes[id];
+                            if let Some(EffectOutcome::Composite(composite)) = outcome.take() {
                                 if node.parent.is_some() {
                                     node_composites[id] = composite;
                                 } else {
@@ -805,21 +830,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                                         Some(Resolved::Composite(composite));
                                 }
                             }
-                            EffectOutcome::Fallback(surface) => {
-                                if node.parent.is_some() {
-                                    node_composites[id] =
-                                        self.resolve_nested_fallback(root, node, surface)?;
-                                } else {
-                                    resolved[node.child_index] =
-                                        Some(Resolved::Surface(Some(surface)));
-                                }
-                            }
                         }
                     }
                     Ok(())
                 });
-            batch_outcomes.clear();
-            blur_batch.resolved_outcomes = batch_outcomes;
+            outcomes.clear();
+            blur_batch.outcomes = outcomes;
             run
         };
         effect_work.clear();

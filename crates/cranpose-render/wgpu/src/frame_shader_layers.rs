@@ -250,16 +250,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let (width, height) = place.size;
         let key = kept_shader_key(effect, place);
         if let Some(cached) = self.renderer.cached_layer(&key) {
+            let (texture, region) = (Rc::clone(&cached.texture), cached.region);
             self.renderer
                 .frame_stats
                 .record_layer_cache_hit(&key, width, height);
-            return Some(composite_kept_shader(
-                child,
-                place,
-                key,
-                cached.texture,
-                cached.region,
-            ));
+            return Some(composite_kept_shader(child, place, key, texture, region));
         }
         if !self.renderer.layer_cache.fits(width, height) {
             return None;

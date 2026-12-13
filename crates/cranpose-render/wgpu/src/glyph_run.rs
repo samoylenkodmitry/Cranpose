@@ -117,22 +117,43 @@ impl RunGlyphs {
     /// glyph has no compact form: a glyph id or a mask side past 65535, or
     /// as many faces.
     pub(crate) fn of(
-        placements: impl Iterator<Item = AtlasGlyph>,
+        placements: impl ExactSizeIterator<Item = AtlasGlyph>,
         scratch: &mut RunGlyphScratch,
     ) -> Option<Self> {
         scratch.faces.clear();
-        scratch.glyphs.clear();
-        for placement in placements {
-            let face = RunFace::of(&placement);
-            if scratch.faces.last() != Some(&face) {
-                scratch.faces.push(face);
+        let len = placements.len();
+        let glyphs = if let Some(mut spare) = scratch.spare_glyphs.take(len) {
+            let slots = Rc::get_mut(&mut spare).expect("pooled slice is uniquely owned");
+            let mut written = 0usize;
+            for (slot, placement) in slots.iter_mut().zip(placements) {
+                let face = RunFace::of(&placement);
+                if scratch.faces.last() != Some(&face) {
+                    scratch.faces.push(face);
+                }
+                let Some(glyph) = RunGlyph::of(&placement, scratch.faces.len() - 1) else {
+                    scratch.spare_glyphs.give(spare);
+                    return None;
+                };
+                *slot = glyph;
+                written += 1;
             }
-            let glyph = RunGlyph::of(&placement, scratch.faces.len() - 1)?;
-            scratch.glyphs.push(glyph);
-        }
+            debug_assert_eq!(written, len, "pooled slice length matches iterator length");
+            spare
+        } else {
+            scratch.glyphs.clear();
+            for placement in placements {
+                let face = RunFace::of(&placement);
+                if scratch.faces.last() != Some(&face) {
+                    scratch.faces.push(face);
+                }
+                let glyph = RunGlyph::of(&placement, scratch.faces.len() - 1)?;
+                scratch.glyphs.push(glyph);
+            }
+            Rc::from(scratch.glyphs.as_slice())
+        };
         Some(Self {
             faces: scratch.shared_faces(),
-            glyphs: scratch.spare_glyphs.filled(&scratch.glyphs),
+            glyphs,
         })
     }
 

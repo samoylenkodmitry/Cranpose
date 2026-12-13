@@ -98,7 +98,6 @@ pub(crate) struct BlurBatchScratch {
     pub(super) scratch_extents: Vec<(u32, u32)>,
     pub(super) members: Vec<PackedEffectSlot>,
     pub(super) outcomes: Vec<Option<EffectOutcome>>,
-    pub(super) resolved_outcomes: Vec<(usize, EffectOutcome)>,
     pub(super) flat_per_atlas: Vec<RetainedPixels>,
     pub(super) kept_members: Vec<(usize, AtlasPlacement)>,
     pub(super) kept_sources: Vec<Rc<OffscreenTarget>>,
@@ -195,7 +194,6 @@ impl BlurBatchScratch {
         self.singletons.clear();
         self.pure_blurs.clear();
         self.outcomes.clear();
-        self.resolved_outcomes.clear();
         self.flat_per_atlas.clear();
         self.kept_members.clear();
         self.kept_sources.clear();
@@ -293,15 +291,16 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     ) -> SourceDecision {
         let key = plan.cache_key(child);
         if let Some(key) = key
-            && let Some(retained) = self.cached_source((layer, child), key, plan.width, plan.height)
+            && let Some((texture, region, pixels)) =
+                self.cached_source((layer, child), key, plan.width, plan.height)
         {
             return SourceDecision::Cached(plan.surface(
                 CompositeSource {
-                    texture: retained.texture,
+                    texture,
                     content: SourceContent::retained(&key),
                 },
-                retained.region,
-                retained.pixels,
+                region,
+                pixels,
             ));
         }
         SourceDecision::Render(
@@ -383,12 +382,22 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         key: LayerRasterCacheKey,
         width: u32,
         height: u32,
-    ) -> Option<Retained> {
+    ) -> Option<(
+        Rc<OffscreenTarget>,
+        Option<super::DeviceRect>,
+        RetainedPixels,
+    )> {
         let node_id = child.node_id;
-        let retained = self
-            .renderer
-            .cached_layer(&key)
-            .filter(|retained| retained.region.is_none() || can_read_atlas_surface(layer, child))?;
+        let (texture, region, pixels) = {
+            let retained = self.renderer.cached_layer(&key).filter(|retained| {
+                retained.region.is_none() || can_read_atlas_surface(layer, child)
+            })?;
+            (
+                Rc::clone(&retained.texture),
+                retained.region,
+                retained.pixels.clone(),
+            )
+        };
         self.renderer
             .frame_stats
             .record_layer_cache_hit(&key, width, height);
@@ -396,7 +405,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if let Some(gate) = self.source_gate(node_id) {
             gate.hit(key);
         }
-        Some(retained)
+        Some((texture, region, pixels))
     }
 
     /// Keeps `retained` under `key`; `transient` names the pool texture a

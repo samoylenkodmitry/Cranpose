@@ -43,7 +43,6 @@ pub(super) struct EffectWork {
 
 pub(super) enum EffectOutcome {
     Composite(Option<ResolvedComposite>),
-    Fallback(SurfaceRender),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -159,16 +158,16 @@ fn effect_cache_key(
 )]
 impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     // Resolves batched foreground effects for `work` in shared blur and shader
-    // atlas passes, leaving unbatched or compiling entries as fallbacks.
+    // atlas passes, leaving unbatched or compiling entries as `None` in
+    // `outcomes`.
     pub(super) fn resolve_effect_batch(
         &mut self,
         root: SceneView<'_>,
-        work: &mut Vec<EffectWork>,
+        work: &[EffectWork],
         scratch: &mut BlurBatchScratch,
-        resolved: &mut Vec<(usize, EffectOutcome)>,
+        outcomes: &mut Vec<Option<EffectOutcome>>,
     ) -> Result<(), String> {
         scratch.clear();
-        let mut outcomes = std::mem::take(&mut scratch.outcomes);
         outcomes.clear();
         outcomes.resize_with(work.len(), || None);
         for (work_index, item) in work.iter().enumerate() {
@@ -186,20 +185,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
         }
         let result = self
-            .run_foreground_blur_batches((root, work), scratch, &mut outcomes)
-            .and_then(|()| {
-                self.run_foreground_shader_batches((root, work), scratch, &mut outcomes)
-            });
-        resolved.clear();
-        if result.is_ok() {
-            resolved.reserve(work.len());
-            for (item, outcome) in work.drain(..).zip(outcomes.drain(..)) {
-                let outcome = outcome.unwrap_or_else(|| EffectOutcome::Fallback(item.surface));
-                resolved.push((item.node, outcome));
-            }
+            .run_foreground_blur_batches((root, work), scratch, outcomes)
+            .and_then(|()| self.run_foreground_shader_batches((root, work), scratch, outcomes));
+        if result.is_err() {
+            outcomes.clear();
         }
-        outcomes.clear();
-        scratch.outcomes = outcomes;
         scratch.clear();
         result
     }
@@ -338,7 +328,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         cache_key: Option<(NodeId, LayerRasterCacheKey)>,
     ) -> Option<(CompositeSource, Option<DeviceRect>)> {
         let (node_id, key) = cache_key?;
-        let cached = self.renderer.cached_layer(&key)?;
+        let (texture, region) = {
+            let cached = self.renderer.cached_layer(&key)?;
+            (Rc::clone(&cached.texture), cached.region)
+        };
         let (width, height) = surface.pixel_size();
         self.renderer
             .frame_stats
@@ -347,13 +340,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             gate.hit(key);
         }
         let content = surface.source.content.derived(&effect.render_hash());
-        Some((
-            CompositeSource {
-                texture: cached.texture,
-                content,
-            },
-            cached.region,
-        ))
+        Some((CompositeSource { texture, content }, region))
     }
 
     fn admit_effect_cache(

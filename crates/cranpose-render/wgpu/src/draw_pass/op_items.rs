@@ -195,13 +195,15 @@ fn composite_visible(
     })
 }
 
-/// The logical rect a segment's draws are judged against: its scissor
-/// within the target, or the whole target, at the segment's offset, mapped
-/// back through the segment's transform.
-pub(super) fn segment_viewport_rect(target: PassTarget<'_>, segment: &PassSegment<'_>) -> Rect {
-    let (x, y, width, height) = segment
-        .scissor
-        .unwrap_or((0, 0, target.width, target.height));
+// The logical rect a segment's draws are judged against under `scissor`
+// (or the whole target when `None`), at the segment's offset, mapped back
+// through the segment's transform.
+pub(super) fn segment_viewport_rect_for_scissor(
+    target: PassTarget<'_>,
+    segment: &PassSegment<'_>,
+    scissor: Option<(u32, u32, u32, u32)>,
+) -> Rect {
+    let (x, y, width, height) = scissor.unwrap_or((0, 0, target.width, target.height));
     segment_scene_rect(
         segment.transform,
         Rect {
@@ -212,6 +214,13 @@ pub(super) fn segment_viewport_rect(target: PassTarget<'_>, segment: &PassSegmen
         },
         segment.scale,
     )
+}
+
+// The logical rect a segment's draws are judged against: its scissor
+// within the target, or the whole target, at the segment's offset, mapped
+// back through the segment's transform.
+pub(super) fn segment_viewport_rect(target: PassTarget<'_>, segment: &PassSegment<'_>) -> Rect {
+    segment_viewport_rect_for_scissor(target, segment, segment.scissor)
 }
 
 /// Whether drawing `segment` into `target` touches any pixel: some op or

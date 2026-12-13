@@ -1,63 +1,92 @@
+#[cfg(test)]
 use smallvec::SmallVec;
 
-use super::{PlannedRunDraw, ShapePipelineKey};
+use super::{PlannedRunDraw, RunTier, ShapePipelineKey};
 use crate::run_store::RunDrawCall;
 
-/// The draw calls laying a batch's opaque interiors down: last first, so
-/// they go down front to back, one call over each stretch of neighbouring
-/// draws that share the interior pipeline, cut to the span from the stretch's
-/// first draw holding an occluder to its last. The draws between ride along:
-/// the pipeline lays any record's exact interior down and skips the rest, so
-/// taking them costs a few vertices rather than a call, and it shades only a
-/// record's quad, the first two triangles of every band class's pattern.
-pub(crate) fn interior_run_draws(draws: &[RunDrawCall]) -> SmallVec<[PlannedRunDraw; 4]> {
-    struct Stretch {
-        key: ShapePipelineKey,
-        start: u32,
-        span: Option<PlannedRunDraw>,
+struct Stretch {
+    key: ShapePipelineKey,
+    start: u32,
+    span: Option<PlannedRunDraw>,
+}
+
+// Yields the draw calls laying a batch's opaque interiors down front to back
+// without buffering them in a `SmallVec`.
+pub(crate) struct InteriorRunDraws<'a> {
+    draws: std::iter::Rev<std::slice::Iter<'a, RunDrawCall>>,
+    tier: Option<RunTier>,
+    stretch: Option<Stretch>,
+}
+
+impl Iterator for InteriorRunDraws<'_> {
+    type Item = PlannedRunDraw;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        for draw in self.draws.by_ref() {
+            if Some(draw.key.tier) != self.tier {
+                continue;
+            }
+            let Some(key) = draw.key.interior() else {
+                if let Some(emitted) = self.stretch.take().and_then(|open| open.span) {
+                    return Some(emitted);
+                }
+                continue;
+            };
+            let emitted = if self
+                .stretch
+                .as_ref()
+                .is_some_and(|open| open.key != key || open.start != draw.records.end)
+            {
+                self.stretch.take().and_then(|open| open.span)
+            } else {
+                None
+            };
+            let open = self.stretch.get_or_insert(Stretch {
+                key,
+                start: draw.records.end,
+                span: None,
+            });
+            open.start = draw.records.start;
+            if draw.occluders {
+                match &mut open.span {
+                    Some(span) => span.records.start = draw.records.start,
+                    None => {
+                        open.span = Some(PlannedRunDraw {
+                            key,
+                            band_class: draw.band_class,
+                            indices: 0..cranpose_ui_graphics::strip_indices(1),
+                            records: draw.records.clone(),
+                        });
+                    }
+                }
+            }
+            if let Some(emitted) = emitted {
+                return Some(emitted);
+            }
+        }
+        self.stretch.take().and_then(|open| open.span)
     }
-    let mut planned: SmallVec<[PlannedRunDraw; 4]> = SmallVec::new();
-    let mut stretch: Option<Stretch> = None;
+}
+
+// The draw calls laying a batch's opaque interiors down: last first, so
+// they go down front to back, one call over each stretch of neighbouring
+// draws that share the interior pipeline, cut to the span from the stretch's
+// first draw holding an occluder to its last. The draws between ride along:
+// the pipeline lays any record's exact interior down and skips the rest, so
+// taking them costs a few vertices rather than a call, and it shades only a
+// record's quad, the first two triangles of every band class's pattern.
+pub(crate) fn iter_interior_run_draws(draws: &[RunDrawCall]) -> InteriorRunDraws<'_> {
     // A stored run drawn while an arena chunk stays open sits among the
     // chunk's draws, its records in tables of its own: its draws lay their
     // interiors with its batch and leave the chunk's stretches whole.
-    let tier = draws.first().map(|draw| draw.key.tier);
-    for draw in draws
-        .iter()
-        .rev()
-        .filter(|draw| Some(draw.key.tier) == tier)
-    {
-        let Some(key) = draw.key.interior() else {
-            planned.extend(stretch.take().and_then(|open| open.span));
-            continue;
-        };
-        if stretch
-            .as_ref()
-            .is_some_and(|open| open.key != key || open.start != draw.records.end)
-        {
-            planned.extend(stretch.take().and_then(|open| open.span));
-        }
-        let open = stretch.get_or_insert(Stretch {
-            key,
-            start: draw.records.end,
-            span: None,
-        });
-        open.start = draw.records.start;
-        if !draw.occluders {
-            continue;
-        }
-        match &mut open.span {
-            Some(span) => span.records.start = draw.records.start,
-            None => {
-                open.span = Some(PlannedRunDraw {
-                    key,
-                    band_class: draw.band_class,
-                    indices: 0..cranpose_ui_graphics::strip_indices(1),
-                    records: draw.records.clone(),
-                });
-            }
-        }
+    InteriorRunDraws {
+        tier: draws.first().map(|draw| draw.key.tier),
+        draws: draws.iter().rev(),
+        stretch: None,
     }
-    planned.extend(stretch.and_then(|open| open.span));
-    planned
+}
+
+#[cfg(test)]
+pub(crate) fn interior_run_draws(draws: &[RunDrawCall]) -> SmallVec<[PlannedRunDraw; 4]> {
+    iter_interior_run_draws(draws).collect()
 }

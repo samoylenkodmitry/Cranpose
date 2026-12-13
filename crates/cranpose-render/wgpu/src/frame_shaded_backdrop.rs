@@ -356,17 +356,25 @@ fn shaded_content_and_key(
     (SourceContent::retained(&input_key), None)
 }
 
-#[inline(never)]
-fn cached_backdrop_with_key(
+#[inline]
+fn emit_cached_backdrop_with_key(
     renderer: &mut GpuRenderer,
     item: &PendingBackdrop<'_>,
     scale: f32,
     precomputed: Option<ShadedKeys>,
-) -> Option<(ResolvedComposite, Option<ShadedKeys>)> {
+    emit: impl FnOnce(ResolvedComposite),
+) -> Option<(usize, bool, Option<ShadedKeys>)> {
     let key = item.key?;
-    let retained = renderer.cached_layer(&key)?;
-    let RetainedContent::Composite(kind) = &retained.content else {
-        return None;
+    let (source, kind, is_final) = {
+        let retained = renderer.cached_layer(&key)?;
+        let RetainedContent::Composite(kind) = &retained.content else {
+            return None;
+        };
+        (
+            Rc::clone(&retained.texture),
+            replayed_kind(kind, item),
+            matches!(retained.pixels, RetainedPixels::Final),
+        )
     };
     if let Some(gate) = item
         .node_id
@@ -378,41 +386,57 @@ fn cached_backdrop_with_key(
     renderer
         .frame_stats
         .record_layer_cache_hit(&key, width, height);
-    let source = Rc::clone(&retained.texture);
-    let kind = replayed_kind(kind, item);
     let (content, shaded_keys) =
         shaded_content_and_key(renderer, item, key, scale, &kind, precomputed);
-    let composite = ResolvedComposite {
-        z_index: item.z,
+    let z_index = item.z;
+    emit(ResolvedComposite {
+        z_index,
         source,
         content,
         dest: item.capture_rect.tuple(),
         scissor: Some(item.support.unwrap_or(item.visible).tuple()),
         kind,
-    };
-    Some((composite, shaded_keys))
+    });
+    Some((z_index, is_final, shaded_keys))
 }
 
 #[inline(never)]
-fn lookup_shaded_backdrop(
+fn push_cached_backdrop_with_key(
+    renderer: &mut GpuRenderer,
+    item: &PendingBackdrop<'_>,
+    scale: f32,
+    precomputed: Option<ShadedKeys>,
+    pending: &mut Vec<ResolvedComposite>,
+) -> Option<(usize, bool, Option<ShadedKeys>)> {
+    emit_cached_backdrop_with_key(renderer, item, scale, precomputed, |composite| {
+        pending.push(composite);
+    })
+}
+
+#[inline(never)]
+fn push_lookup_shaded_backdrop(
     renderer: &mut GpuRenderer,
     item: &PendingBackdrop<'_>,
     entry: ShadedEntry<'_>,
     keys: ShadedKeys,
-) -> Option<ResolvedComposite> {
-    let retained = renderer.cached_layer(&keys.cache_key)?;
-    let RetainedContent::Composite(ResolvedCompositeKind::Blit {
-        source_viewport: Some(slot_rect),
-        ..
-    }) = &retained.content
-    else {
-        return None;
+    pending: &mut Vec<ResolvedComposite>,
+) -> bool {
+    let (texture, slot_rect) = {
+        let Some(retained) = renderer.cached_layer(&keys.cache_key) else {
+            return false;
+        };
+        let RetainedContent::Composite(ResolvedCompositeKind::Blit {
+            source_viewport: Some(slot_rect),
+            ..
+        }) = &retained.content
+        else {
+            return false;
+        };
+        (Rc::clone(&retained.texture), *slot_rect)
     };
-    let texture = Rc::clone(&retained.texture);
-    let slot_rect = *slot_rect;
     // Keep the upstream blurred capture and its admission gate live so resuming
     // scroll or changing shader uniforms falls back to it without re-blurring.
-    drop(renderer.cached_layer(&entry.input_key));
+    let _: Option<&Retained> = renderer.cached_layer(&entry.input_key);
     if let Some(gate) = renderer.gates.node(entry.node_id, NodeGate::Backdrop) {
         gate.hit(entry.input_key);
     }
@@ -424,14 +448,15 @@ fn lookup_shaded_backdrop(
         entry.rect.size.0,
         entry.rect.size.1,
     );
-    Some(shaded_blit_composite(
+    pending.push(shaded_blit_composite(
         item.z,
         texture,
         keys.content_hash,
         entry.rect,
         item.alpha,
         slot_rect,
-    ))
+    ));
+    true
 }
 
 fn stage_member_disjoint(items: &[PendingBackdrop<'_>], index: usize) -> bool {
@@ -469,23 +494,18 @@ fn take_cached_shader_or_input(
             .is_some()
     {
         let keys = shaded_backdrop_keys(item, entry, scale);
-        if let Some(composite) = lookup_shaded_backdrop(renderer, item, entry, keys) {
-            pending.push(composite);
+        if push_lookup_shaded_backdrop(renderer, item, entry, keys, pending) {
             return true;
         }
         computed_keys = Some(keys);
     }
-    let Some((composite, shaded_keys)) =
-        cached_backdrop_with_key(renderer, item, scale, computed_keys)
+    let Some((z_index, is_final, shaded_keys)) =
+        push_cached_backdrop_with_key(renderer, item, scale, computed_keys, pending)
     else {
         return false;
     };
-    let z_index = composite.z_index;
-    pending.push(composite);
     if let Some((entry, keys)) = entry.zip(shaded_keys)
-        && renderer
-            .cached_layer(&entry.input_key)
-            .is_some_and(|cached| matches!(cached.pixels, RetainedPixels::Final))
+        && is_final
         && renderer.gates.observe_node(
             (entry.node_id, NodeGate::BackdropShader),
             keys.cache_key,
@@ -668,7 +688,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         item: &PendingBackdrop<'_>,
         scale: f32,
     ) -> Option<ResolvedComposite> {
-        cached_backdrop_with_key(self.renderer, item, scale, None).map(|(composite, _)| composite)
+        let mut composite = None;
+        emit_cached_backdrop_with_key(self.renderer, item, scale, None, |resolved| {
+            composite = Some(resolved);
+        });
+        composite
     }
 
     pub(super) fn take_cached_stage_members<'a, 'scene>(

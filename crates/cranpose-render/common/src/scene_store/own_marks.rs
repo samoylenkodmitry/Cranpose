@@ -16,7 +16,7 @@ use super::{
 
 // One own draw of a record: a hash of what it draws, whether a child lies
 // beneath it, and where it draws in the record's space.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct OwnMark {
     print: u64,
     over_children: bool,
@@ -223,8 +223,12 @@ fn remark<R>(
         }
     }
     let span = store.warm[index].own_marks;
-    let read = read(store.marks.pool.span(span), &marks);
-    store.warm[index].own_marks = store.marks.pool.write(span, &marks);
+    let existing = store.marks.pool.span(span);
+    let unchanged = existing == marks.as_slice();
+    let read = read(existing, &marks);
+    if !unchanged {
+        store.warm[index].own_marks = store.marks.pool.write(span, &marks);
+    }
     store.marks.scratch = marks;
     read
 }

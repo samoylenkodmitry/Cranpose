@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use cranpose_ui_graphics::Rect;
 
-use super::{PassSegment, PassTarget, op_draw_bounds, segment_viewport_rect};
+use super::{PassSegment, PassTarget, op_draw_bounds, op_items::segment_viewport_rect_for_scissor};
 use crate::{idle_pool::FrameScratch, scene::DrawOp, scissor::intersect_scissors};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -139,15 +139,15 @@ impl WindowCut {
         }
     }
 
-    // Cuts `segments` to each of `parts` in turn, in their order: each
-    // segment's part in the first, then in the next. The parts share no
-    // pixel, so no pixel draws twice. A single part only narrows each
-    // segment's scissor: the pass tests each op against it once anyway.
-    pub(crate) fn cut<'a>(
+    // Cuts `segments` to each of `parts` in turn, in their order, prepending
+    // one `fill_base` per part when present. Writing into a pre-sized output
+    // avoids growing `segments`, draining the source prefix, and rotating fills.
+    pub(crate) fn cut_with_fills<'a>(
         &'a mut self,
-        segments: &mut Vec<PassSegment<'a>>,
+        segments: &mut smallvec::SmallVec<[PassSegment<'a>; 4]>,
         parts: &[(u32, u32, u32, u32)],
         target: PassTarget<'_>,
+        fill_base: Option<&PassSegment<'a>>,
     ) {
         if let &[only] = parts {
             segments.retain_mut(
@@ -159,6 +159,15 @@ impl WindowCut {
                     None => false,
                 },
             );
+            if let Some(base) = fill_base {
+                segments.insert(
+                    0,
+                    PassSegment {
+                        scissor: Some(only),
+                        ..base.clone()
+                    },
+                );
+            }
             return;
         }
         self.ops.clear();
@@ -169,12 +178,11 @@ impl WindowCut {
                 let Some(Some(scissor)) = intersect_scissors(segment.scissor, Some(part)) else {
                     continue;
                 };
-                let cut = PassSegment {
-                    scissor: Some(scissor),
-                    ..segment.clone()
-                };
                 let start = self.ops.len();
-                let first = self.append_part_ops(segment, segment_viewport_rect(target, &cut));
+                let first = self.append_part_ops(
+                    segment,
+                    segment_viewport_rect_for_scissor(target, segment, Some(scissor)),
+                );
                 self.cuts.push(Cut {
                     source,
                     scissor,
@@ -184,17 +192,26 @@ impl WindowCut {
             }
         }
         let this: &'a Self = self;
-        let sources = segments.len();
+        let fill_count = if fill_base.is_some() { parts.len() } else { 0 };
+        let mut out = smallvec::SmallVec::with_capacity(fill_count + this.cuts.len());
+        if let Some(base) = fill_base {
+            for &scissor in parts {
+                out.push(PassSegment {
+                    scissor: Some(scissor),
+                    ..base.clone()
+                });
+            }
+        }
         for cut in this.cuts.iter() {
-            let segment = segments[cut.source].clone();
-            segments.push(PassSegment {
+            let segment = &segments[cut.source];
+            out.push(PassSegment {
                 ops: &this.ops[cut.ops.clone()],
                 scissor: Some(cut.scissor),
-                first_run_window: segment.first_run_window.filter(|_| cut.first),
-                ..segment
+                first_run_window: segment.first_run_window.clone().filter(|_| cut.first),
+                ..segment.clone()
             });
         }
-        segments.drain(..sources);
+        *segments = out;
     }
 }
 
@@ -243,21 +260,5 @@ impl WindowScissors {
             });
         }
         out
-    }
-
-    pub(crate) fn prepend_fills<'a>(
-        &self,
-        segments: &mut Vec<PassSegment<'a>>,
-        base: &PassSegment<'a>,
-    ) {
-        let slice = self.as_slice();
-        segments.reserve(slice.len());
-        for &scissor in slice {
-            segments.push(PassSegment {
-                scissor: Some(scissor),
-                ..base.clone()
-            });
-        }
-        segments.rotate_right(slice.len());
     }
 }

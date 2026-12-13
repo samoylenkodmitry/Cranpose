@@ -228,21 +228,31 @@ impl LayerCache {
         self.entries.peek(key).is_some()
     }
 
-    pub(crate) fn get(&mut self, key: &LayerRasterCacheKey) -> Option<Retained> {
+    pub(crate) fn get(&mut self, key: &LayerRasterCacheKey) -> Option<&Retained> {
         let frame = self.frame;
-        let entry = self.entries.get_mut(key)?;
-        entry.used = frame;
-        if entry.retained.pixels.is_interim() {
+        let (is_interim, surface) = {
+            let entry = self.entries.get_mut(key)?;
+            entry.used = frame;
+            (
+                entry.retained.pixels.is_interim(),
+                entry.retained.kept_surface(),
+            )
+        };
+        if is_interim {
             self.interim_reads += 1;
         }
-        let retained = entry.retained.clone();
         let entries = &self.entries;
-        self.disk.shown(key, retained.kept_surface(), |inside| {
+        self.disk.shown(key, surface, |inside| {
             entries
                 .peek(inside)
                 .map(|entry| entry.retained.kept_surface())
         });
-        Some(retained)
+        // `get_mut` above promoted `key` to newest, so `iter().next()` borrows
+        // its entry in O(1) without cloning `Retained` or hashing a second time.
+        self.entries.iter().next().map(|(newest, entry)| {
+            debug_assert_eq!(newest, key, "get_mut promotes the requested key to newest");
+            &entry.retained
+        })
     }
 
     // How many reads so far returned an entry that may hold a stand-in.

@@ -1628,17 +1628,21 @@ impl UploadRing {
         (slot, offset)
     }
 
-    /// Places `bytes` in a staged ring, which writes them when the frame is
-    /// staged.
+    // Places `bytes` in a staged ring: direct mapped write or copied staging.
     fn stage(&mut self, device: &wgpu::Device, binding: u64, bytes: &[u8]) -> (usize, u64) {
         debug_assert!(
             self.writes == RingWrites::Staged,
             "only a staged ring holds uploads back"
         );
         let (slot, offset) = self.place(device, binding, bytes.len() as u64);
-        self.staging
-            .resize(self.generations[slot].staged_at + offset as usize, 0);
-        self.staging.extend_from_slice(bytes);
+        if self.chunks.is_some() {
+            self.written.upload_bytes +=
+                write_mapped(&self.generations[slot].buffer, offset, bytes).upload_bytes;
+        } else {
+            self.staging
+                .resize(self.generations[slot].staged_at + offset as usize, 0);
+            self.staging.extend_from_slice(bytes);
+        }
         (slot, offset)
     }
 
@@ -1711,20 +1715,16 @@ impl UploadRing {
         }
     }
 
-    /// Ends the last buffer's staged bytes, padded to the copy alignment:
-    /// a mapped ring writes them into the buffer now and starts over; a
-    /// copied ring keeps them for the frame's copies.
+    // Ends the last buffer's staged bytes: counts a write on mapped rings, pads
+    // staged bytes to the copy alignment on copied rings.
     fn close_staging(&mut self) {
-        let padded = align_u64_to(self.staging.len() as u64, wgpu::COPY_BUFFER_ALIGNMENT);
-        self.staging.resize(padded as usize, 0);
-        if self.chunks.is_none() {
+        if self.chunks.is_some() {
+            let used = self.generations.last().is_some_and(|g| g.cursor > 0);
+            self.written.upload_writes += u32::from(used);
             return;
         }
-        if let Some(generation) = self.generations.last() {
-            self.written +=
-                write_mapped(&generation.buffer, 0, &self.staging[generation.staged_at..]);
-        }
-        self.staging.clear();
+        let padded = align_u64_to(self.staging.len() as u64, wgpu::COPY_BUFFER_ALIGNMENT);
+        self.staging.resize(padded as usize, 0);
     }
 
     /// Writes what the frame still holds and reports the frame's writes:

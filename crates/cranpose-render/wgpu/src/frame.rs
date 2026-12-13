@@ -1864,7 +1864,7 @@ fn flush_segments<'a>(
     flush: &Flush<'a>,
     offset: [f32; 2],
     scale: f32,
-) -> Vec<PassSegment<'a>> {
+) -> smallvec::SmallVec<[PassSegment<'a>; 4]> {
     parts
         .iter()
         .map(|part| match part {
@@ -2447,7 +2447,11 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         self.encode_flush(pass, flush, load_op.unwrap_or(wgpu::LoadOp::Load))?;
         let replayed = composites.len() - prior;
         // Omit the replayed prefix blit; `draw_ops` already hashes record 0.
-        pass.drawn.extend(composites.drain(..).skip(replayed));
+        if replayed == 0 && pass.drawn.is_empty() {
+            std::mem::swap(&mut pass.drawn, &mut composites);
+        } else {
+            pass.drawn.extend(composites.drain(..).skip(replayed));
+        }
         if pass.pending.capacity() == 0 && composites.capacity() > 0 {
             pass.pending = composites;
         }
@@ -2480,29 +2484,31 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         if !complete {
             self.report_nesting_overflow();
         }
-        let mut segments = flush_segments(pass.layer, &parts, &flush, place.offset, pass.scale);
         let (load_op, fill) = self.window_base(&pass.page, load_op);
+        let mut segments = flush_segments(pass.layer, &parts, &flush, place.offset, pass.scale);
         if pass.page.window.is_some() {
             let scissors = pass.page.window_scissors();
-            self.scratch
-                .window_cut
-                .cut(&mut segments, scissors.as_slice(), target);
-            if let Some(fill) = &fill {
-                let base = fill_template(pass.layer.empty(), fill, &pass.page, pass.scale);
-                scissors.prepend_fills(&mut segments, &base);
-            }
+            let base = fill
+                .as_ref()
+                .map(|f| fill_template(pass.layer.empty(), f, &pass.page, pass.scale));
+            self.scratch.window_cut.cut_with_fills(
+                &mut segments,
+                scissors.as_slice(),
+                target,
+                base.as_ref(),
+            );
         }
         let label = LAYER_PASS_LABELS[pass.segments.min(LAYER_PASS_LABELS.len() - 1)];
         pass.segments += 1;
-        let encoded = self.renderer.encode_pass(
-            (self.recorder, &mut self.scratch.pass),
-            target,
-            (segments.as_slice(), SegmentLayout::Stacked),
-            load_op,
-            label,
-        );
-        drop(segments);
-        encoded.map(drop)
+        self.renderer
+            .encode_pass(
+                (self.recorder, &mut self.scratch.pass),
+                target,
+                (segments.as_slice(), SegmentLayout::Stacked),
+                load_op,
+                label,
+            )
+            .map(drop)
     }
 
     /// The load op a pass into `page` starts with, and the fill it draws
@@ -2611,17 +2617,16 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             return Ok(None);
         }
         let (x, y, width, height) = prefix.device_rect;
-        let (pixel_width, pixel_height) = (width as u32, height as u32);
+        let (pw, ph) = (width as u32, height as u32);
         if let Some(retained) = self.renderer.cached_layer(&prefix.key) {
-            self.renderer.frame_stats.record_layer_cache_hit(
-                &prefix.key,
-                pixel_width,
-                pixel_height,
-            );
+            let texture = Rc::clone(&retained.texture);
+            self.renderer
+                .frame_stats
+                .record_layer_cache_hit(&prefix.key, pw, ph);
             if let Some(gate) = self.renderer.gates.fills.get_mut(&prefix.command) {
                 gate.hit(prefix.key);
             }
-            composites.insert(0, prefix_blit(&prefix, retained.texture));
+            composites.insert(0, prefix_blit(&prefix, texture));
             return Ok(Some(FirstRun::Window(prefix.records..u32::MAX)));
         }
         // A frame that draws a window of the page draws only that part of
@@ -2631,7 +2636,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         }
         self.renderer
             .frame_stats
-            .record_layer_cache_miss(&prefix.key, pixel_width, pixel_height);
+            .record_layer_cache_miss(&prefix.key, pw, ph);
         let admits = match self.renderer.gates.fills.entry(prefix.command) {
             Entry::Occupied(mut gate) => {
                 if let Some(dead) = gate.get_mut().observe(prefix.key) {
@@ -2641,19 +2646,16 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             }
             Entry::Vacant(slot) => slot.insert(AdmissionGate::copied(prefix.key)).admits(),
         };
-        let pixels = u64::from(pixel_width) * u64::from(pixel_height);
+        let pixels = u64::from(pw) * u64::from(ph);
         let budget = u64::from(page_size.0) * u64::from(page_size.1);
         if !admits
             || self.prefix_admitted_pixels + pixels > budget
-            || !self.renderer.layer_cache.fits(pixel_width, pixel_height)
+            || !self.renderer.layer_cache.fits(pw, ph)
         {
             return Ok(None);
         }
         let held = self.encode_prefix(pass, &ops[..1], (base, prefix.records))?;
-        let texture = Rc::new(
-            self.renderer
-                .acquire_retained_surface(pixel_width, pixel_height),
-        );
+        let texture = Rc::new(self.renderer.acquire_retained_surface(pw, ph));
         let copy = pass
             .page
             .copy(
@@ -3657,16 +3659,14 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 RasterScale::from_scale(surface.scale),
             );
             if let Some(cached) = self.renderer.cached_layer(&key) {
+                let texture = Rc::clone(&cached.texture);
                 self.renderer
                     .frame_stats
                     .record_layer_cache_hit(&key, width, height);
                 if let Some(gate) = self.renderer.gates.node(node_id, NodeGate::Effect) {
                     gate.hit(key);
                 }
-                return Ok(Some(CompositeSource {
-                    texture: cached.texture,
-                    content,
-                }));
+                return Ok(Some(CompositeSource { texture, content }));
             }
             self.renderer
                 .frame_stats

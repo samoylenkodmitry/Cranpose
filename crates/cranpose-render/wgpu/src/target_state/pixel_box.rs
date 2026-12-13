@@ -130,21 +130,31 @@ pub(super) struct PixelRegion {
     union: PixelBox,
 }
 
+impl Default for PixelRegion {
+    fn default() -> Self {
+        Self {
+            boxes: [PixelBox::EMPTY; MAX_DAMAGE_RECTS],
+            len: 0,
+            union: PixelBox::EMPTY,
+        }
+    }
+}
+
 impl PixelRegion {
-    pub(super) fn from_damage(region: &DamageRects) -> Self {
-        let mut boxes = [PixelBox::EMPTY; MAX_DAMAGE_RECTS];
+    pub(super) fn fill_from_damage(&mut self, region: &DamageRects) {
         let mut len = 0;
         let mut union = PixelBox::EMPTY;
         for &part in region.as_slice() {
             if let Some(area) = PixelBox::covering_device(part)
-                && let Some(slot) = boxes.get_mut(len)
+                && let Some(slot) = self.boxes.get_mut(len)
             {
                 *slot = area;
                 len += 1;
                 union = union.union(area);
             }
         }
-        Self { boxes, len, union }
+        self.len = len;
+        self.union = union;
     }
 
     #[inline]

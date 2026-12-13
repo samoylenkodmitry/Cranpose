@@ -127,9 +127,27 @@ where
                 self.slots.promote(slot, &mut self.order);
                 slot
             }
-            None => self.insert_new(key, value()).0,
+            None => self.insert_new_discarding_evicted(key, value()),
         };
         &self.slots.slot(slot).value
+    }
+
+    // Stores `value` under `key`, which the cache lacks, as the most recently
+    // used entry, overwriting the oldest slot in place when full instead of
+    // moving the evicted entry out by value.
+    #[inline(never)]
+    fn insert_new_discarding_evicted(&mut self, key: K, value: V) -> u32 {
+        let hash = self.slots.hash(&key);
+        if self.slots.len() == self.cap.get()
+            && let Some(slot) = self.order.oldest
+        {
+            self.slots
+                .replace_in_place(slot, &mut self.order, hash, key, value);
+            return slot;
+        }
+        let slot = self.slots.insert(hash, (key, value), self.cap);
+        self.slots.link_newest(slot, &mut self.order);
+        slot
     }
 
     /// Stores `value` under `key` and marks it most recently used. Returns the entry it

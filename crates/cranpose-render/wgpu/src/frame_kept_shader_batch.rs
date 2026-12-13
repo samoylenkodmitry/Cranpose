@@ -211,11 +211,16 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let (width, height) = place.size;
         let key = kept_shader_key(effect, place);
         if let Some(cached) = self.renderer.cached_layer(&key) {
+            let (pixels, texture, region) = (
+                cached.pixels.clone(),
+                Rc::clone(&cached.texture),
+                cached.region,
+            );
             self.renderer
                 .frame_stats
                 .record_layer_cache_hit(&key, width, height);
-            *pixels_slot = cached.pixels;
-            let composite = composite_kept_shader(child, place, key, cached.texture, cached.region);
+            *pixels_slot = pixels;
+            let composite = composite_kept_shader(child, place, key, texture, region);
             record_shader_only_outcome(node, composite, resolved, nested_slot);
             return;
         }
