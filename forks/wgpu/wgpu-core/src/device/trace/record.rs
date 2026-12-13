@@ -266,6 +266,7 @@ impl IntoTrace for ArcCommand {
                 timestamp_writes,
                 occlusion_query_set,
                 multiview_mask,
+                anv_clear_ticket: _,
             } => Command::RunRenderPass {
                 pass: pass.into_trace(),
                 color_attachments: color_attachments.into_trace(),
@@ -273,6 +274,7 @@ impl IntoTrace for ArcCommand {
                 timestamp_writes: timestamp_writes.map(|tw| tw.into_trace()),
                 occlusion_query_set: occlusion_query_set.map(|q| q.to_trace()),
                 multiview_mask,
+                anv_clear_ticket: None,
             },
             ArcCommand::RunRayTracingPass { pass } => Command::RunRayTracingPass {
                 pass: pass.into_trace(),

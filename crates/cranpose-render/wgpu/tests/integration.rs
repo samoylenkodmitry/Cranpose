@@ -11,6 +11,7 @@ mod alpha_mask_pixels;
 mod animated_layer_transform;
 mod animated_shadow_scenes;
 mod annotated_text_baselines;
+mod anv_fast_clear;
 mod arc_tessellation;
 mod arc_trig_fill;
 mod arena_after_small_frames;

@@ -228,6 +228,119 @@ impl super::CommandEncoder {
             }
         })
     }
+
+    fn take_anv_fast_clear_rects(
+        &self,
+        desc: &crate::RenderPassDescriptor<super::QuerySet, super::TextureView>,
+    ) -> Option<super::AnvPassClearRects> {
+        if !self
+            .device
+            .workarounds
+            .contains(super::Workarounds::ANV_FAST_CLEAR_BUG)
+        {
+            return None;
+        }
+        let armed = self
+            .device
+            .anv_pass_clear_rects
+            .take_active(std::thread::current().id())?;
+        if armed.len == 0 {
+            return None;
+        }
+        let clears_color0 = desc
+            .color_attachments
+            .first()
+            .and_then(|att| att.as_ref())
+            .is_some_and(|att| {
+                att.ops.contains(crate::AttachmentOps::LOAD_CLEAR)
+                    && !att.ops.contains(crate::AttachmentOps::LOAD)
+            });
+        clears_color0.then_some(armed)
+    }
+
+    fn anv_full_target_slow_clear(
+        armed: &super::AnvPassClearRects,
+        extent: wgt::Extent3d,
+    ) -> bool {
+        (extent.width >= 2 || extent.height >= 2)
+            && armed.rects[..armed.len].iter().any(|&[x, y, w, h]| {
+                x == 0 && y == 0 && w >= extent.width && h >= extent.height
+            })
+    }
+
+    fn emit_anv_fast_clear_rects(
+        &self,
+        armed: super::AnvPassClearRects,
+        extent: wgt::Extent3d,
+        vk_clear_values: &[vk::ClearValue],
+    ) {
+        if vk_clear_values.is_empty() {
+            return;
+        }
+        let (ext_w, ext_h) = (extent.width, extent.height);
+        let mut vk_rects =
+            ArrayVec::<vk::ClearRect, { super::ANV_MAX_CLEAR_RECTS * 2 }>::new();
+        for &[rx, ry, rw, rh] in &armed.rects[..armed.len] {
+            let x = rx.min(ext_w);
+            let y = ry.min(ext_h);
+            let w = rw.min(ext_w - x);
+            let h = rh.min(ext_h - y);
+            if w == 0 || h == 0 {
+                continue;
+            }
+            if x == 0 && y == 0 && w == ext_w && h == ext_h {
+                if h >= 2 {
+                    let h0 = h / 2;
+                    push_clear_rect(&mut vk_rects, 0, 0, w, h0);
+                    push_clear_rect(&mut vk_rects, 0, h0, w, h - h0);
+                } else if w >= 2 {
+                    let w0 = w / 2;
+                    push_clear_rect(&mut vk_rects, 0, 0, w0, h);
+                    push_clear_rect(&mut vk_rects, w0, 0, w - w0, h);
+                } else {
+                    push_clear_rect(&mut vk_rects, 0, 0, w, h);
+                }
+            } else {
+                push_clear_rect(&mut vk_rects, x, y, w, h);
+            }
+        }
+        if vk_rects.is_empty() {
+            return;
+        }
+        let attachment = [vk::ClearAttachment {
+            aspect_mask: vk::ImageAspectFlags::COLOR,
+            color_attachment: 0,
+            clear_value: vk_clear_values[0],
+        }];
+        unsafe {
+            self.device
+                .raw
+                .cmd_clear_attachments(self.active, &attachment, &vk_rects);
+        }
+    }
+}
+
+fn push_clear_rect(
+    out: &mut ArrayVec<vk::ClearRect, { super::ANV_MAX_CLEAR_RECTS * 2 }>,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+) {
+    let Ok(x) = i32::try_from(x) else {
+        return;
+    };
+    let Ok(y) = i32::try_from(y) else {
+        return;
+    };
+    let _ = out.try_push(vk::ClearRect {
+        rect: vk::Rect2D {
+            offset: vk::Offset2D { x, y },
+            extent: vk::Extent2D { width, height },
+        },
+        base_array_layer: 0,
+        layer_count: 1,
+    });
 }
 
 impl crate::CommandEncoder for super::CommandEncoder {
@@ -974,7 +1087,12 @@ impl crate::CommandEncoder for super::CommandEncoder {
             extent: desc.extent,
         };
 
-        for cat in desc.color_attachments {
+        let anv_armed = self.take_anv_fast_clear_rects(desc);
+        let anv_skip_fast_clear = anv_armed
+            .as_ref()
+            .is_some_and(|armed| Self::anv_full_target_slow_clear(armed, desc.extent));
+
+        for (cat_idx, cat) in desc.color_attachments.iter().enumerate() {
             if let Some(cat) = cat.as_ref() {
                 let color_view = if cat.target.view.dimension == wgt::TextureViewDimension::D3 {
                     let key = super::TempTextureViewKey {
@@ -992,8 +1110,14 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 vk_clear_values.push(vk::ClearValue {
                     color: unsafe { cat.make_vk_clear_color() },
                 });
+                let ops = if cat_idx == 0 && anv_skip_fast_clear {
+                    (cat.ops & !crate::AttachmentOps::LOAD_CLEAR)
+                        | crate::AttachmentOps::LOAD_DONT_CARE
+                } else {
+                    cat.ops
+                };
                 let color = super::ColorAttachmentKey {
-                    base: cat.target.make_attachment_key(cat.ops),
+                    base: cat.target.make_attachment_key(ops),
                     resolve: cat.resolve_target.as_ref().map(|target| {
                         target.make_attachment_key(
                             crate::AttachmentOps::LOAD_CLEAR | crate::AttachmentOps::STORE,
@@ -1083,6 +1207,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 vk::SubpassContents::INLINE,
             );
         };
+        if let Some(armed) = anv_armed {
+            self.emit_anv_fast_clear_rects(armed, desc.extent, &vk_clear_values);
+        }
 
         self.bind_point = vk::PipelineBindPoint::GRAPHICS;
 

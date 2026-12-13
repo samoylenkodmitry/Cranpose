@@ -4,6 +4,15 @@
 pub use offscreen::{COMPOSITION_BYTES_PER_PIXEL, offscreen_render_target_for_tests};
 pub use render::presentable_root_usages;
 mod ablation;
+mod anv_fast_clear;
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    not(target_vendor = "apple"),
+    not(target_os = "windows"),
+    not(target_os = "android"),
+    not(target_os = "zkvm")
+))]
+mod anv_hal;
 mod apple_pool;
 mod arc_trig_fill;
 mod capture_hash;

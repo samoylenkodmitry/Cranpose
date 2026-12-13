@@ -7,7 +7,7 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_ui_graphics::SubstrateSpec;
+use cranpose_ui_graphics::{BlendMode, SubstrateSpec};
 use smallvec::SmallVec;
 
 use super::{
@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     draw_pass::{
-        PassTarget, ResolvedComposite,
+        PassTarget, ResolvedComposite, ResolvedCompositeKind,
         pass_segment::{CompositesSpan, OpsSpan, PassSegmentScratch, PassSegmentSpec},
         segment_draws_anything,
     },
@@ -783,6 +783,10 @@ impl CaptureScratch {
         layer_index: LayerIndex,
     ) {
         let page_untouched = pass.page_untouched();
+        let clear_transparent = matches!(
+            super::shaded_backdrop::capture_clear_op(pass),
+            wgpu::LoadOp::Clear(color) if color == wgpu::Color::TRANSPARENT
+        );
         for ((region, &fixup), &own) in regions.iter().zip(&self.fixups).zip(&self.own) {
             let base_start = self.segments.composites.len();
             if let Some(base) = pass
@@ -795,6 +799,18 @@ impl CaptureScratch {
             }
             if !page_untouched && let Some(blit) = pass.page.blit(region.rect) {
                 self.segments.composites.push(blit);
+            }
+            // The first unmasked blit into a freshly cleared transparent region
+            // is identical under `Src` and avoids blending over fast-cleared tiles.
+            if clear_transparent
+                && let Some(first) = self.segments.composites.get_mut(base_start)
+                && let ResolvedCompositeKind::Blit {
+                    blend_mode: mode @ BlendMode::SrcOver,
+                    rounded_mask: None,
+                    ..
+                } = &mut first.kind
+            {
+                *mode = BlendMode::Src;
             }
             let base_end = self.segments.composites.len();
             let (region_width, region_height) = region.rect.pixel_size();

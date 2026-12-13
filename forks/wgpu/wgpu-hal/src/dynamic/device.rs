@@ -166,6 +166,14 @@ pub trait DynDevice: DynResource {
     fn pipeline_cache_validation_key(&self) -> Option<[u8; 16]> {
         None
     }
+    /// Dynamic version of [Device::claim_anv_pass_clear_ticket]
+    fn claim_anv_pass_clear_ticket(&self) -> Option<core::num::NonZeroU32> {
+        None
+    }
+    /// Dynamic version of [Device::activate_anv_pass_clear_ticket]
+    fn activate_anv_pass_clear_ticket(&self, _ticket: Option<core::num::NonZeroU32>) {}
+    /// Dynamic version of [Device::release_anv_pass_clear_ticket]
+    fn release_anv_pass_clear_ticket(&self, _ticket: core::num::NonZeroU32) {}
     /// Dynamic version of [Device::destroy_pipeline_cache]
     unsafe fn destroy_pipeline_cache(&self, cache: Box<dyn DynPipelineCache>);
 
@@ -572,6 +580,18 @@ impl<D: Device + DynResource> DynDevice for D {
 
     fn pipeline_cache_validation_key(&self) -> Option<[u8; 16]> {
         D::pipeline_cache_validation_key(self)
+    }
+
+    fn claim_anv_pass_clear_ticket(&self) -> Option<core::num::NonZeroU32> {
+        D::claim_anv_pass_clear_ticket(self)
+    }
+
+    fn activate_anv_pass_clear_ticket(&self, ticket: Option<core::num::NonZeroU32>) {
+        D::activate_anv_pass_clear_ticket(self, ticket)
+    }
+
+    fn release_anv_pass_clear_ticket(&self, ticket: core::num::NonZeroU32) {
+        D::release_anv_pass_clear_ticket(self, ticket)
     }
 
     unsafe fn destroy_pipeline_cache(&self, pipeline_cache: Box<dyn DynPipelineCache>) {

@@ -170,22 +170,11 @@ impl GpuRenderer {
                     self.frame_stats.add_draw_calls(composite_draws);
                 }
                 group_glyph_batches(&batches, scratch);
-                let draw_result = {
-                    let frame = PassFrame {
-                        size: (target.width, target.height),
-                        depth,
-                    };
-                    let viewport_bounds = self.surface_atlases.viewport_bounds();
-                    let mut pass = self.begin_scene_pass(recorder, label, target, load_op, depth);
-                    self.draw_batches(
-                        &mut TrackedPass::new(&mut pass, frame.size, viewport_bounds),
-                        frame,
-                        (&batches, segments),
-                        PassCmds::from_scratch(scratch),
-                        &buffers,
-                        &scratch.pending_retained,
-                    )
-                };
+                let draw_result = self.run_scene_pass(
+                    (recorder, scratch),
+                    (label, target, layout, load_op, depth),
+                    (&batches, segments, &buffers),
+                );
                 recorder.record_pass();
                 if !scratch.pending_retained.is_empty() {
                     self.finish_pending_retained(scratch, draw_result.is_ok());
@@ -196,6 +185,44 @@ impl GpuRenderer {
         batches.clear();
         scratch.batches = batches;
         result
+    }
+
+    fn run_scene_pass<C: FrameCommandRecorder>(
+        &mut self,
+        (recorder, scratch): (&mut C, &PassScratch),
+        (label, target, layout, load_op, depth): (
+            &'static str,
+            PassTarget<'_>,
+            SegmentLayout,
+            wgpu::LoadOp<wgpu::Color>,
+            PassDepth,
+        ),
+        (batches, segments, buffers): (&[Batch], PassSegments<'_>, &PassBuffers),
+    ) -> Result<(), String> {
+        let armed = self.anv_fast_clear.arm_pass(
+            &self.device,
+            segments,
+            crate::anv_fast_clear::PreClearPass::new(target, layout, load_op),
+        );
+        let draw_result = {
+            let frame = PassFrame {
+                size: (target.width, target.height),
+                depth,
+            };
+            let bounds = self.surface_atlases.viewport_bounds();
+            let mut pass = self.begin_scene_pass(recorder, label, target, load_op, depth);
+            self.draw_batches(
+                &mut TrackedPass::new(&mut pass, frame.size, bounds),
+                frame,
+                (batches, segments),
+                PassCmds::from_scratch(scratch),
+                (buffers, &scratch.pending_retained),
+            )
+        };
+        if armed {
+            crate::anv_fast_clear::AnvFastClear::clear_pass(&self.device);
+        }
+        draw_result
     }
 
     pub(crate) fn pass_uses_depth(&self, segments: PassSegments<'_>) -> bool {
@@ -427,8 +454,7 @@ impl GpuRenderer {
         frame: PassFrame,
         (batches, segments): (&[Batch], PassSegments<'_>),
         cmds: PassCmds<'_>,
-        buffers: &PassBuffers,
-        pending_retained: &[PendingRetained],
+        (buffers, pending_retained): (&PassBuffers, &[PendingRetained]),
     ) -> Result<(), String> {
         self.draw_interiors_prepass(pass, frame, batches, cmds, pending_retained)?;
         let meshes = buffers.run_meshes(cmds.meshes);

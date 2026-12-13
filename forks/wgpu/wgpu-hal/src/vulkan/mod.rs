@@ -630,6 +630,12 @@ bitflags::bitflags!(
         /// [`Fence`]: super::Fence
         /// [`FencePool`]: super::FencePool
         const DISABLE_TIMELINE_SEMAPHORES = 1 << 4;
+        /// Intel Mesa ANV through 26.3.x can blend stale backing pixels in place
+        /// of the clear color when a blended draw touches a fast-cleared Gen12
+        /// `FCV_CCS_E` color attachment. Renderers query this flag to pre-fill
+        /// un-occluded blended regions with the clear color while keeping
+        /// `CCS_E` enabled.
+        const ANV_FAST_CLEAR_BUG = 1 << 5;
     }
 );
 
@@ -671,6 +677,206 @@ struct RenderPassKey {
     multiview_mask: Option<NonZeroU32>,
     depth_read_only: bool,
     stencil_read_only: bool,
+}
+
+pub(crate) const ANV_MAX_CLEAR_RECTS: usize = 8;
+
+#[derive(Clone, Copy)]
+pub(crate) struct AnvPassClearRects {
+    pub(crate) len: usize,
+    pub(crate) rects: [[u32; 4]; ANV_MAX_CLEAR_RECTS],
+}
+
+#[derive(Default)]
+pub(crate) struct AnvPassClearState {
+    armed_count: core::sync::atomic::AtomicU32,
+    active_count: core::sync::atomic::AtomicU32,
+    pool: Mutex<AnvPassClearPool>,
+}
+
+impl AnvPassClearState {
+    pub(crate) fn arm(&self, thread: std::thread::ThreadId, rects: &[[u32; 4]]) {
+        if self.pool.lock().arm(thread, rects) {
+            self.armed_count
+                .fetch_add(1, core::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub(crate) fn clear_armed(&self, thread: std::thread::ThreadId) {
+        if self
+            .armed_count
+            .load(core::sync::atomic::Ordering::Acquire)
+            == 0
+        {
+            return;
+        }
+        if self.pool.lock().clear_armed(thread) {
+            self.armed_count
+                .fetch_sub(1, core::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub(crate) fn claim_ticket(&self, thread: std::thread::ThreadId) -> Option<NonZeroU32> {
+        if self
+            .armed_count
+            .load(core::sync::atomic::Ordering::Acquire)
+            == 0
+        {
+            return None;
+        }
+        let (removed, ticket) = self.pool.lock().claim_ticket(thread);
+        if removed {
+            self.armed_count
+                .fetch_sub(1, core::sync::atomic::Ordering::Release);
+        }
+        ticket
+    }
+
+    pub(crate) fn release_ticket(&self, ticket: NonZeroU32) {
+        self.pool.lock().release_ticket(ticket);
+    }
+
+    pub(crate) fn activate_ticket(
+        &self,
+        thread: std::thread::ThreadId,
+        ticket: Option<NonZeroU32>,
+    ) {
+        if ticket.is_none()
+            && self
+                .active_count
+                .load(core::sync::atomic::Ordering::Acquire)
+                == 0
+        {
+            return;
+        }
+        let delta = self.pool.lock().activate_ticket(thread, ticket);
+        if delta > 0 {
+            self.active_count
+                .fetch_add(1, core::sync::atomic::Ordering::Release);
+        } else if delta < 0 {
+            self.active_count
+                .fetch_sub(1, core::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub(crate) fn take_active(&self, thread: std::thread::ThreadId) -> Option<AnvPassClearRects> {
+        if self
+            .active_count
+            .load(core::sync::atomic::Ordering::Acquire)
+            == 0
+        {
+            return None;
+        }
+        let entry = self.pool.lock().take_active(thread)?;
+        self.active_count
+            .fetch_sub(1, core::sync::atomic::Ordering::Release);
+        Some(entry)
+    }
+}
+
+#[derive(Default)]
+struct AnvPassClearPool {
+    armed: [Option<(std::thread::ThreadId, AnvPassClearRects)>; 4],
+    active: [Option<(std::thread::ThreadId, AnvPassClearRects)>; 4],
+    tickets: Vec<Option<AnvPassClearRects>>,
+}
+
+impl AnvPassClearPool {
+    fn store_slot(
+        slots: &mut [Option<(std::thread::ThreadId, AnvPassClearRects)>; 4],
+        thread: std::thread::ThreadId,
+        entry: AnvPassClearRects,
+    ) -> bool {
+        if let Some(slot) = slots
+            .iter_mut()
+            .find(|slot| matches!(slot, Some((id, _)) if *id == thread))
+        {
+            *slot = Some((thread, entry));
+            return false;
+        }
+        if let Some(slot) = slots.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some((thread, entry));
+            return true;
+        }
+        false
+    }
+
+    fn take_slot(
+        slots: &mut [Option<(std::thread::ThreadId, AnvPassClearRects)>; 4],
+        thread: std::thread::ThreadId,
+    ) -> Option<AnvPassClearRects> {
+        let slot = slots
+            .iter_mut()
+            .find(|slot| matches!(slot, Some((id, _)) if *id == thread))?;
+        slot.take().map(|(_, rects)| rects)
+    }
+
+    fn arm(&mut self, thread: std::thread::ThreadId, rects: &[[u32; 4]]) -> bool {
+        let len = rects.len().min(ANV_MAX_CLEAR_RECTS);
+        let mut stored = [[0u32; 4]; ANV_MAX_CLEAR_RECTS];
+        stored[..len].copy_from_slice(&rects[..len]);
+        Self::store_slot(
+            &mut self.armed,
+            thread,
+            AnvPassClearRects { len, rects: stored },
+        )
+    }
+
+    fn clear_armed(&mut self, thread: std::thread::ThreadId) -> bool {
+        Self::take_slot(&mut self.armed, thread).is_some()
+    }
+
+    fn claim_ticket(&mut self, thread: std::thread::ThreadId) -> (bool, Option<NonZeroU32>) {
+        let Some(entry) = Self::take_slot(&mut self.armed, thread) else {
+            return (false, None);
+        };
+        if let Some((idx, slot)) = self
+            .tickets
+            .iter_mut()
+            .enumerate()
+            .find(|(_, slot)| slot.is_none())
+        {
+            *slot = Some(entry);
+            return (true, u32::try_from(idx + 1).ok().and_then(NonZeroU32::new));
+        }
+        let idx = self.tickets.len();
+        let Some(ticket) = u32::try_from(idx + 1).ok().and_then(NonZeroU32::new) else {
+            return (true, None);
+        };
+        self.tickets.push(Some(entry));
+        (true, Some(ticket))
+    }
+
+    fn release_ticket(&mut self, ticket: NonZeroU32) {
+        if let Some(slot) = self.tickets.get_mut((ticket.get() - 1) as usize) {
+            *slot = None;
+        }
+    }
+
+    fn activate_ticket(&mut self, thread: std::thread::ThreadId, ticket: Option<NonZeroU32>) -> i8 {
+        let Some(ticket) = ticket else {
+            return if Self::take_slot(&mut self.active, thread).is_some() {
+                -1
+            } else {
+                0
+            };
+        };
+        let entry = self
+            .tickets
+            .get_mut((ticket.get() - 1) as usize)
+            .and_then(Option::take);
+        if let Some(entry) = entry {
+            i8::from(Self::store_slot(&mut self.active, thread, entry))
+        } else if Self::take_slot(&mut self.active, thread).is_some() {
+            -1
+        } else {
+            0
+        }
+    }
+
+    fn take_active(&mut self, thread: std::thread::ThreadId) -> Option<AnvPassClearRects> {
+        Self::take_slot(&mut self.active, thread)
+    }
 }
 
 struct DeviceShared {
@@ -716,6 +922,10 @@ struct DeviceShared {
     /// it is set wait in upstream's stages, and a [`CatchUpBarrier`] covers
     /// the textures earlier buffers left waiting in fewer.
     texture_reads_before_fragment: core::sync::atomic::AtomicBool,
+
+    /// Scissored color-clear rects armed for deferred `LOAD_CLEAR` render
+    /// passes on Intel Mesa ANV through 26.3.x.
+    anv_pass_clear_rects: AnvPassClearState,
 
     // The `drop_guard` field must be the last field of this struct so it is dropped last.
     // Do not add new fields after it.
