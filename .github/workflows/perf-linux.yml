@@ -60,8 +60,11 @@ jobs:
     runs-on: display-samarch1
     # The apps hold the host lock about 35 minutes in all, one app at a time;
     # between apps the job waits for the CI steps and builds that took the
-    # lock.
-    timeout-minutes: 120
+    # lock. With pull request CI running through the night those waits run to
+    # 10 to 18 minutes an app, and the runs of 2026-12-10, -12 and -13 reached
+    # their two-hour limit before the last apps: four hours lets a busy night
+    # finish and publish.
+    timeout-minutes: 240
     # One measure at a time on the one display.
     concurrency:
       group: perf-linux
