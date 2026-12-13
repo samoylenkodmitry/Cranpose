@@ -176,7 +176,10 @@ impl LayoutNodeRegistryState {
 pub(super) fn register_layout_node(
     id: NodeId,
     node: &LayoutNode,
-) -> crate::render_state::AppContextId {
+) -> (
+    crate::render_state::AppContextId,
+    crate::render_state::stale_slices::SliceCollector,
+) {
     crate::render_state::with_current_layout_node_registry(|registry| registry.register(id, node))
 }
 

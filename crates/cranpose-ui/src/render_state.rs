@@ -720,13 +720,13 @@ pub(crate) fn layout_frame_arena_placement_scratch_count() -> usize {
 }
 
 /// Runs `f` on the current app context's layout node registry and returns
-/// that context's id.
+/// that context's id and who collects the slices of the node it registers.
 pub(crate) fn with_current_layout_node_registry(
     f: impl FnOnce(&crate::widgets::nodes::LayoutNodeRegistryState),
-) -> AppContextId {
+) -> (AppContextId, stale_slices::SliceCollector) {
     let context = require_current_app_context("layout node registry access");
     f(&context.layout_node_registry);
-    context.id
+    (context.id, context.state.slice_collector())
 }
 
 pub(crate) fn with_layout_node_registry<R>(

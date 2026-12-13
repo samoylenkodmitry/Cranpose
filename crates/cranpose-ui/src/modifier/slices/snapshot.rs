@@ -177,6 +177,12 @@ impl SlicesSnapshot {
         note_stale(Some(node));
     }
 
+    // Marks the slices stale for a new id with no note: the node collects
+    // them itself once it holds the id, or its app's first scene does.
+    pub(crate) fn take_id_unnoted(&self) {
+        self.stale.set(true);
+    }
+
     // Collects the slices of `source` when they are stale.
     #[inline]
     pub(crate) fn update<'a>(&mut self, source: impl FnOnce() -> SlicesSource<'a>) {

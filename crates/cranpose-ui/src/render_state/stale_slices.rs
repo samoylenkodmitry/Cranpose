@@ -4,7 +4,27 @@
 
 use cranpose_core::{Applier, MemoryApplier, Node, NodeId};
 
-use super::{AppContext, current_app_context, schedule_draw_repass, with_render_state};
+use super::{AppContext, RenderState, current_app_context, schedule_draw_repass, with_render_state};
+
+// Who collects the modifier slices of a layout node that takes an id.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SliceCollector {
+    // A scene of the node's app collected slices: the node collects its own.
+    Node,
+    // No scene of the app collected slices: the first one collects every node.
+    FirstScene,
+}
+
+#[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
+impl RenderState {
+    pub(super) fn slice_collector(&self) -> SliceCollector {
+        if self.stale_slices.borrow().is_some() {
+            SliceCollector::Node
+        } else {
+            SliceCollector::FirstScene
+        }
+    }
+}
 use crate::{subcompose_layout::SubcomposeLayoutNode, widgets::nodes::LayoutNode};
 
 pub(crate) fn schedule_modifier_slices_repass(node_id: NodeId) {
