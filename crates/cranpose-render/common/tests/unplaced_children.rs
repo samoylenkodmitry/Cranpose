@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc};
 
-use cranpose_core::MutableState;
+use cranpose_core::{MutableState, SlotId};
 use cranpose_ui::{
     BoxSpec, Constraints, Layout, MeasureResult, Modifier, TestComposition, run_test_composition,
 };
@@ -135,4 +135,68 @@ fn a_child_its_parent_measures_and_stops_placing_is_drawn_no_more() {
     });
     assert_eq!(fewer, [Color::RED], "only the placed child draws");
     assert_eq!(all, [Color::RED, Color::GREEN, Color::BLUE]);
+}
+
+// Three colored squares, each in a slot a subcompose layout composes every
+// pass, of which it measures and places the first `placed.get()`.
+fn subcomposed_squares(placed: Rc<RefCell<Option<MutableState<usize>>>>) -> TestComposition {
+    run_test_composition(move || {
+        let count = cranpose_core::rememberMutableStateOf(|| 3_usize);
+        *placed.borrow_mut() = Some(count);
+        cranpose_ui::SubcomposeLayout(Modifier::empty(), move |scope, constraints| {
+            let mut placements = Vec::new();
+            for (index, color) in [Color::RED, Color::GREEN, Color::BLUE]
+                .into_iter()
+                .enumerate()
+            {
+                let children = scope.subcompose(SlotId::new(index as u64), (), move || {
+                    cranpose_ui::Box(
+                        Modifier::empty()
+                            .size(Size::new(20.0, 20.0))
+                            .background(color),
+                        BoxSpec::default(),
+                        || {},
+                    );
+                });
+                if index < count.get() {
+                    let child = scope.measure(children[0], constraints);
+                    placements.push(Placement::new(
+                        child.node_id(),
+                        index as f32 * 20.0,
+                        0.0,
+                        0.0,
+                    ));
+                }
+            }
+            scope.layout(60.0, 20.0, placements)
+        });
+    })
+}
+
+#[test]
+fn a_subcomposed_child_its_parent_stops_measuring_and_placing_is_drawn_no_more() {
+    let placed = Rc::default();
+    let mut composition = subcomposed_squares(Rc::clone(&placed));
+    let root = composition.root().expect("a root");
+    let mut scene = initial_graph(&mut composition, root, VIEWPORT);
+    assert_eq!(
+        solid_rect_colors(&scene),
+        [Color::RED, Color::GREEN, Color::BLUE]
+    );
+    let placed = placed.borrow().expect("the count");
+
+    placed.set(1);
+    update_scene(&mut composition, root, VIEWPORT, &mut scene);
+    assert_eq!(
+        solid_rect_colors(&scene),
+        [Color::RED],
+        "only the placed child draws"
+    );
+
+    placed.set(3);
+    update_scene(&mut composition, root, VIEWPORT, &mut scene);
+    assert_eq!(
+        solid_rect_colors(&scene),
+        [Color::RED, Color::GREEN, Color::BLUE]
+    );
 }
