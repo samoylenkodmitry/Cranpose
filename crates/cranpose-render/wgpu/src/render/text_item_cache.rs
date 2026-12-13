@@ -370,13 +370,24 @@ impl TextItemCache {
             self.clear_and_shrink((0, 0, 0, 0));
             return;
         }
-        if self.entries.len() > entry_peak.saturating_mul(2).max(MIN_ENTRY_TRIM)
-            || self.paints.len() > entry_peak.saturating_mul(2).max(MIN_ENTRY_TRIM)
-            || self.plain.len() > plain_peak.saturating_mul(2).max(MIN_PLAIN_TRIM)
-            || self.exact_plain.len() > exact_plain_peak.saturating_mul(2).max(MIN_EXACT_TRIM)
-            || self.exact_turned.len() > exact_turned_peak.saturating_mul(2).max(MIN_EXACT_TRIM)
+        let entry_trim = trim_len(entry_peak, MIN_ENTRY_TRIM);
+        let plain_trim = trim_len(plain_peak, MIN_PLAIN_TRIM);
+        let exact_plain_trim = trim_len(exact_plain_peak, MIN_EXACT_TRIM);
+        let exact_turned_trim = trim_len(exact_turned_peak, MIN_EXACT_TRIM);
+        if self.entries.len() > entry_trim
+            || self.paints.len() > entry_trim
+            || self.plain.len() > plain_trim
+            || self.exact_plain.len() > exact_plain_trim
+            || self.exact_turned.len() > exact_turned_trim
         {
-            self.clear_and_shrink((entry_peak, plain_peak, exact_plain_peak, exact_turned_peak));
+            // A list fills up to its trim length again before the next
+            // clear, and one frame's stores past it: it keeps that room.
+            self.clear_and_shrink((
+                entry_trim.saturating_add(entry_peak),
+                plain_trim.saturating_add(plain_peak),
+                exact_plain_trim.saturating_add(exact_plain_peak),
+                exact_turned_trim.saturating_add(exact_turned_peak),
+            ));
         }
     }
 
@@ -398,10 +409,12 @@ impl TextItemCache {
         self.paints.clear();
     }
 
+    // Empties the cache; each list gives back what is over twice the room
+    // it keeps, the paints the room of the entries.
     #[inline(never)]
     fn clear_and_shrink(
         &mut self,
-        (entry_peak, plain_peak, exact_plain_peak, exact_turned_peak): (usize, usize, usize, usize),
+        (entry_room, plain_room, exact_plain_room, exact_turned_room): (usize, usize, usize, usize),
     ) {
         self.index = IdPages::default();
         self.entries.clear();
@@ -409,21 +422,11 @@ impl TextItemCache {
         self.exact_plain.clear();
         self.exact_turned.clear();
         self.paints.clear();
-        if self.entries.capacity() > entry_peak.saturating_mul(2) {
-            self.entries.shrink_to(entry_peak);
-        }
-        if self.plain.capacity() > plain_peak.saturating_mul(2) {
-            self.plain.shrink_to(plain_peak);
-        }
-        if self.exact_plain.capacity() > exact_plain_peak.saturating_mul(2) {
-            self.exact_plain.shrink_to(exact_plain_peak);
-        }
-        if self.exact_turned.capacity() > exact_turned_peak.saturating_mul(2) {
-            self.exact_turned.shrink_to(exact_turned_peak);
-        }
-        if self.paints.capacity() > entry_peak.saturating_mul(2).max(64) {
-            self.paints.shrink_to(entry_peak);
-        }
+        shrink_past(&mut self.entries, entry_room);
+        shrink_past(&mut self.plain, plain_room);
+        shrink_past(&mut self.exact_plain, exact_plain_room);
+        shrink_past(&mut self.exact_turned, exact_turned_room);
+        shrink_past(&mut self.paints, entry_room);
     }
 
     #[inline]
@@ -804,5 +807,19 @@ impl TextItemCache {
         };
         self.paints.push(paint.clone());
         (slot, true)
+    }
+}
+
+// The length past which a list's stale items clear the cache: twice what
+// the busiest recent frame drew from it, and `min` at least.
+fn trim_len(peak: usize, min: usize) -> usize {
+    peak.saturating_mul(2).max(min)
+}
+
+// Gives back the room of the emptied `list` past `room` once it keeps more
+// than twice that.
+fn shrink_past<T>(list: &mut Vec<T>, room: usize) {
+    if list.capacity() > room.saturating_mul(2) {
+        list.shrink_to(room);
     }
 }
