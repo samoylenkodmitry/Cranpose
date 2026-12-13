@@ -1,5 +1,6 @@
 mod bottom_up;
 mod coordinator_chain;
+mod coordinator_node;
 /// Re-exports of the alignment, arrangement and measurable types that layout policies use.
 pub mod core;
 pub(crate) mod flex_box;
@@ -1413,9 +1414,7 @@ impl LayoutBuilderState {
                 &mut pools.placements,
                 &mut pools.placement_indices,
             );
-            runtime_state
-                .coordinator_chain
-                .intrinsic_from(0, &frame, kind)
+            runtime_state.coordinator_chain.intrinsic(&frame, kind)
         } else {
             policy_intrinsic(
                 runtime_state.measure_policy.as_ref(),

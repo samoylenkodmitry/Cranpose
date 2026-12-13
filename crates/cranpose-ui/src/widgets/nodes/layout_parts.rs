@@ -16,6 +16,10 @@ use crate::{
 // What layout reaches of a node without the applier, and what its parent's
 // record of it, its kept measurement and its draws' coordinator rects share:
 // one allocation, so the measure path that reads them fetches them together.
+// The fields keep their order: the runtime state, built from the node's
+// policy, goes into the block whole, and a first field of more than 128 B
+// that is built off the block goes in by a memcpy call.
+#[repr(C)]
 pub(crate) struct LayoutParts {
     cache: NodeCache,
     layout_state: LayoutCells,
@@ -23,6 +27,13 @@ pub(crate) struct LayoutParts {
     // The record the node's parent keeps of it.
     record: LayoutChildMeasureState,
 }
+
+// Past 344 B, the block an `Rc` of the parts takes moves to the C library
+// allocator's next size, which a scroll that makes nodes pays for.
+const _: () = assert!(
+    size_of::<LayoutParts>() <= 344,
+    "LayoutParts stays at most 344 B"
+);
 
 impl LayoutParts {
     pub(crate) fn new(runtime_state: LayoutRuntimeState) -> Self {

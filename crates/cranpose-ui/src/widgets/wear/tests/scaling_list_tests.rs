@@ -1,3 +1,5 @@
+use cranpose_foundation::lazy::LazyLayoutKey;
+
 use super::*;
 
 fn info(count: usize, viewport: f32, first: f32, last: f32) -> WearScalingLayoutInfo {

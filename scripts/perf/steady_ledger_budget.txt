@@ -101,6 +101,8 @@
 # keeps the textures of a packing the scene flips back to.
 # The wall-t20-start rows come from samarch-1 with CRANPOSE_FONT_SCALE=1 after
 # the startup allocation cuts. The lowered steady rows come from the same build.
+# The wall-t20-start malloc, live and group:modifiers rows come from one run
+# at the head of #3124 (a chain's single coordinator inline) on main a305b1676.
 # row             metric                    budget     spread   (3 runs)
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
@@ -108,15 +110,15 @@ wall-t20         live                         0.00       0.00
 wall-t20         copied                        300          0
 wall-t20         realloc_bytes                  68          0
 wall-t20         peak_malloc                  3.00       0.00
-wall-t20-start   malloc                       6.73       0.01
+wall-t20-start   malloc                       5.67       0.01
 wall-t20-start   realloc                      0.03       0.00
-wall-t20-start   live                         6.72       0.01
+wall-t20-start   live                         5.67       0.01
 wall-t20-start   copied                         52          0
 wall-t20-start   realloc_bytes                 807          0
 wall-t20-start   group:node                   2.00       0.00
 wall-t20-start   group:parent-lists           1.21       0.00
 wall-t20-start   group:policies               0.00       0.00
-wall-t20-start   group:modifiers              2.00       0.00
+wall-t20-start   group:modifiers              1.40       0.00
 wall-t20-start   group:text                   0.84       0.01
 wall-t20-start   group:app                    0.40       0.00
 wall-t20-start   group:other                  0.31       0.00
@@ -298,11 +300,11 @@ subcompose-lazy-rows realloc                  0.00       0.00
 subcompose-lazy-rows live                     0.00       0.00
 subcompose-lazy-rows copied                  40888          0
 subcompose-lazy-rows realloc_bytes               0          0
-subcompose-wear-scaling-scroll malloc        1273.00       0.00
-subcompose-wear-scaling-scroll realloc         16.00       0.00
+subcompose-wear-scaling-scroll malloc        1193.00       0.00
+subcompose-wear-scaling-scroll realloc          0.00       0.00
 subcompose-wear-scaling-scroll live             0.00       0.00
 subcompose-wear-scaling-scroll copied         359744          0
-subcompose-wear-scaling-scroll realloc_bytes    6144          0
+subcompose-wear-scaling-scroll realloc_bytes       0          0
 layout-modifier-chain malloc                  1.00       0.00
 layout-modifier-chain realloc                 0.00       0.00
 layout-modifier-chain live                    0.00       0.00

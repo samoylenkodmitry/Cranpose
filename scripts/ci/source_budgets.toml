@@ -4,7 +4,7 @@
 
 [counts]
 too_many_arguments = 9
-private_docs = 11196
+private_docs = 11192
 for_test_fns = 38
 cranpose_env_names = 76
 source_text_checks = 324
@@ -64,14 +64,13 @@ limit = 1000
 "crates/cranpose-testing/src/robot_helpers.rs" = 1430
 "crates/cranpose-ui-graphics/src/geometry.rs" = 1860
 "crates/cranpose-ui-graphics/src/record.rs" = 1702
-"crates/cranpose-ui/src/layout/mod.rs" = 1937
+"crates/cranpose-ui/src/layout/mod.rs" = 1936
 "crates/cranpose-ui/src/modifier_nodes.rs" = 1161
-"crates/cranpose-ui/src/render_state.rs" = 1284
+"crates/cranpose-ui/src/render_state.rs" = 1275
 "crates/cranpose-ui/src/subcompose_layout.rs" = 1469
 "crates/cranpose-ui/src/text_field_modifier_node.rs" = 1502
 "crates/cranpose-ui/src/widgets/image.rs" = 1042
 "crates/cranpose-ui/src/widgets/lazy_list.rs" = 1451
-"crates/cranpose-ui/src/widgets/wear/scaling_list.rs" = 1011
 "crates/cranpose/src/accessibility.rs" = 2067
 "crates/cranpose/src/android/event_loop.rs" = 2114
 "crates/cranpose/src/app_launcher.rs" = 1361

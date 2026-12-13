@@ -11,8 +11,7 @@ use crate::{
     render_state::AppContext,
 };
 
-// The size a node measured, where its parent placed it, and the stamps that
-// note the node once in each list of changed nodes a take empties.
+// The size a node measured and where its parent placed it.
 #[derive(Default)]
 pub(crate) struct LayoutCells {
     size: Cell<Size>,
@@ -21,11 +20,6 @@ pub(crate) struct LayoutCells {
     // The layout pass that cleared the placed flag while the node was placed.
     cleared_in_pass: Cell<PackedU64>,
     content_offset: Cell<Point>,
-    semantics_stamp: Cell<PackedU64>,
-    // The take of the moved-node list this node was last noted in.
-    moved_noted_in: Cell<PackedU64>,
-    // The take of the reshaped-node list this node was last noted in.
-    reshaped_noted_in: Cell<PackedU64>,
     z_index: Cell<f32>,
     // Whether the node's last placement gave a child a z index other than 0.
     places_children_with_z_index: Cell<bool>,
@@ -78,9 +72,7 @@ impl LayoutCells {
     // geometry of this node, `node_id`.
     #[inline]
     pub(crate) fn note_geometry_change(&self, node_id: NodeId, context: &AppContext) {
-        stamp(&self.reshaped_noted_in, |noted| {
-            context.note_geometry_scene_node(node_id, noted);
-        });
+        context.note_geometry_scene_node(node_id);
     }
 
     // Writes the measured size of node `node_id`, self-reporting an actual
@@ -110,9 +102,6 @@ impl LayoutCells {
             is_placed,
             cleared_in_pass,
             content_offset,
-            semantics_stamp,
-            moved_noted_in,
-            reshaped_noted_in,
             z_index,
             places_children_with_z_index: _,
         } = self;
@@ -121,9 +110,6 @@ impl LayoutCells {
         is_placed.take();
         cleared_in_pass.take();
         content_offset.take();
-        semantics_stamp.take();
-        moved_noted_in.take();
-        reshaped_noted_in.take();
         z_index.take();
         self.set_places_children_with_z_index(false);
     }
@@ -176,9 +162,7 @@ impl LayoutCells {
             if newly_placed {
                 self.note_geometry_change(id, context);
             } else if moved {
-                stamp(&self.moved_noted_in, |noted| {
-                    context.record_moved_scene_node(id, placer, noted);
-                });
+                context.record_moved_scene_node(id, placer);
             }
         }
         if moved || !was_placed {
@@ -203,17 +187,7 @@ impl LayoutCells {
     #[inline]
     pub(crate) fn note_semantics_change(&self, node_id: Option<NodeId>) {
         if let Some(id) = node_id {
-            stamp(&self.semantics_stamp, |noted| {
-                crate::semantics_layout_log::record_layout_change(id, noted);
-            });
+            crate::semantics_layout_log::record_layout_change(id);
         }
     }
-}
-
-// Runs `note` on the stamp `cell` holds, which it may write.
-#[inline]
-fn stamp(cell: &Cell<PackedU64>, note: impl FnOnce(&mut PackedU64)) {
-    let mut noted = cell.get();
-    note(&mut noted);
-    cell.set(noted);
 }

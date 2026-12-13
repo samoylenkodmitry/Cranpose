@@ -3,7 +3,9 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use cranpose_core::{NodeId, PackedU64};
+use cranpose_core::NodeId;
+
+use crate::noted_ids::NotedIds;
 
 const MAX_PENDING: usize = 4096;
 
@@ -16,7 +18,14 @@ pub(crate) struct SemanticsLayoutLog {
     armed: Cell<bool>,
     epoch: Cell<u64>,
     sync: Cell<u64>,
-    pending: RefCell<Vec<NodeId>>,
+    pending: RefCell<Pending>,
+}
+
+// The nodes layout changed since the last sync, and the ids the sync noted.
+#[derive(Default)]
+struct Pending {
+    nodes: Vec<NodeId>,
+    noted: NotedIds,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +40,7 @@ impl Default for SemanticsLayoutLog {
             armed: Cell::new(false),
             epoch: Cell::new(0),
             sync: Cell::new(1),
-            pending: RefCell::new(Vec::new()),
+            pending: RefCell::default(),
         }
     }
 }
@@ -48,18 +57,20 @@ impl SemanticsLayoutLog {
         }
     }
 
-    fn record(&self, node: NodeId, stamp: &mut PackedU64) {
-        let sync = self.sync.get();
-        if !self.armed.get() || stamp.get() == sync {
+    fn record(&self, node: NodeId) {
+        if !self.armed.get() {
             return;
         }
-        *stamp = PackedU64::new(sync);
         let mut pending = self.pending.borrow_mut();
-        if pending.len() < MAX_PENDING {
-            pending.push(node);
+        let Pending { nodes, noted } = &mut *pending;
+        if !noted.note(node, self.sync.get()) {
             return;
         }
-        pending.clear();
+        if nodes.len() < MAX_PENDING {
+            nodes.push(node);
+            return;
+        }
+        nodes.clear();
         drop(pending);
         self.epoch.set(self.epoch.get().wrapping_add(1));
         self.set_armed(false);
@@ -68,13 +79,18 @@ impl SemanticsLayoutLog {
     pub(crate) fn begin_sync(&self, changed: &mut Vec<NodeId>) -> LayoutSync {
         let continuous = self.armed.get();
         changed.clear();
-        std::mem::swap(&mut *self.pending.borrow_mut(), changed);
+        std::mem::swap(&mut self.pending.borrow_mut().nodes, changed);
         self.sync.set(self.sync.get().wrapping_add(1));
         self.set_armed(true);
         LayoutSync {
             epoch: self.epoch.get(),
             continuous,
         }
+    }
+
+    // Gives back the room a burst of changed nodes took.
+    pub(crate) fn trim(&self) {
+        self.pending.borrow_mut().noted.trim(self.sync.get());
     }
 }
 
@@ -87,15 +103,15 @@ impl Drop for SemanticsLayoutLog {
 /// Notes that layout changed `node`, for the semantics logs that are armed.
 /// The check that none is armed is inlined where a layout state changes.
 #[inline]
-pub(crate) fn record_layout_change(node: NodeId, stamp: &mut PackedU64) {
+pub(crate) fn record_layout_change(node: NodeId) {
     if ARMED_LOGS.load(Ordering::Relaxed) != 0 {
-        record_armed_layout_change(node, stamp);
+        record_armed_layout_change(node);
     }
 }
 
 #[inline(never)]
-fn record_armed_layout_change(node: NodeId, stamp: &mut PackedU64) {
-    crate::render_state::with_current_semantics_layout_log(|log| log.record(node, stamp));
+fn record_armed_layout_change(node: NodeId) {
+    crate::render_state::with_current_semantics_layout_log(|log| log.record(node));
 }
 
 #[cfg(test)]

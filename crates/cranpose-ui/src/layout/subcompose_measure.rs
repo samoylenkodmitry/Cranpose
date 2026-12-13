@@ -9,7 +9,7 @@ use cranpose_ui_layout::{AlignmentLines, Constraints, Placement};
 
 use super::{
     KeptChildren, LayoutBuilderState, MeasuredNode,
-    coordinator_chain::{CoordinatorChain, CoordinatorFrame, SubcomposeCoordinatorLeaf},
+    coordinator_chain::{ChainState, CoordinatorFrame, SubcomposeCoordinatorLeaf},
     core::Placeable,
     live_layout_node::{LiveLayoutNode, read_live_layout_node},
     placed_children::PlacedChildren,
@@ -88,7 +88,7 @@ struct SubcomposeLeaf<'a> {
 
 impl SubcomposeCoordinatorLeaf for SubcomposeLeaf<'_> {
     #[inline(never)]
-    fn measure_leaf(&self, chain: &CoordinatorChain, constraints: Constraints) -> Placeable {
+    fn measure_leaf(&self, chain: &ChainState, constraints: Constraints) -> Placeable {
         match self.builder.subcompose_policy_result(
             self.node_handle,
             self.node_id,
@@ -257,9 +257,7 @@ impl LayoutBuilderState {
         let frame = CoordinatorFrame::for_subcompose(density, &leaf);
         let (placeable, moved_coordinators) = {
             let runtime_state = parts.runtime_state().borrow();
-            let placeable = runtime_state
-                .coordinator_chain
-                .measure_from(0, &frame, constraints);
+            let placeable = runtime_state.coordinator_chain.measure(&frame, constraints);
             (placeable, runtime_state.take_moved_coordinators())
         };
         let invalidations = frame.take_invalidations();
