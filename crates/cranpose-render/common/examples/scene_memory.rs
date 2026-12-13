@@ -56,11 +56,11 @@ fn main() {
         .expect("layout");
     let region = Region::new(GLOBAL);
     let mut graph = Scene::new();
-    graph.rebuild_from_applier(&applier, root);
+    graph.rebuild_from_applier(&mut applier, root);
     assert!(graph.root_layer().is_some(), "scene");
     let creation = region.change();
-    let rebuild = |graph: &mut Scene| {
-        graph.rebuild_from_applier(&applier, root);
+    let mut rebuild = |graph: &mut Scene| {
+        graph.rebuild_from_applier(&mut applier, root);
         black_box(&*graph);
     };
     for _ in 0..10 {

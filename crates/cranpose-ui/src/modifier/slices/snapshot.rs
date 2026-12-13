@@ -170,6 +170,13 @@ impl SlicesSnapshot {
         }
     }
 
+    // Marks the slices stale under `node`, the id the node takes; a new
+    // node's slices are stale before it has an id to note.
+    pub(crate) fn take_id(&self, node: NodeId) {
+        self.stale.set(true);
+        note_stale(Some(node));
+    }
+
     // Collects the slices of `source` when they are stale.
     #[inline]
     pub(crate) fn update<'a>(&mut self, source: impl FnOnce() -> SlicesSource<'a>) {

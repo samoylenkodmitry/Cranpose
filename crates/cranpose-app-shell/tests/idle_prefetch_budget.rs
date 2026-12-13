@@ -80,12 +80,7 @@ impl DrawModifierNode for SliceFactoryNode {
     }
 }
 
-// A row's factory: a reused row of another index takes a new one, whose
-// slices its next warm-up collects.
-struct SliceFactoryElement {
-    calls: Rc<Cell<usize>>,
-    index: usize,
-}
+struct SliceFactoryElement(Rc<Cell<usize>>);
 
 impl std::fmt::Debug for SliceFactoryElement {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -95,7 +90,7 @@ impl std::fmt::Debug for SliceFactoryElement {
 
 impl PartialEq for SliceFactoryElement {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.calls, &other.calls) && self.index == other.index
+        Rc::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -103,8 +98,7 @@ impl Eq for SliceFactoryElement {}
 
 impl Hash for SliceFactoryElement {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        Rc::as_ptr(&self.calls).hash(state);
-        self.index.hash(state);
+        Rc::as_ptr(&self.0).hash(state);
     }
 }
 
@@ -114,12 +108,12 @@ impl ModifierNodeElement for SliceFactoryElement {
     fn create(&self) -> Self::Node {
         SliceFactoryNode {
             state: NodeState::new(),
-            calls: Rc::clone(&self.calls),
+            calls: Rc::clone(&self.0),
         }
     }
 
     fn update(&self, node: &mut Self::Node) {
-        node.calls = Rc::clone(&self.calls);
+        node.calls = Rc::clone(&self.0);
     }
 
     fn capabilities(&self) -> NodeCapabilities {
@@ -171,11 +165,10 @@ fn PrefetchList(
         move |scope| {
             scope.items(item_count, {
                 let slice_factory_calls = Rc::clone(&slice_factory_calls);
-                move |index| {
-                    let modifier = Modifier::with_element(SliceFactoryElement {
-                        calls: Rc::clone(&slice_factory_calls),
-                        index,
-                    })
+                move |_| {
+                    let modifier = Modifier::with_element(SliceFactoryElement(Rc::clone(
+                        &slice_factory_calls,
+                    )))
                     .size_points(320.0, 40.0);
                     Box(modifier, BoxSpec::default(), || {});
                 }
@@ -243,9 +236,6 @@ fn idle_prefetch_budget_accounts_for_slice_warming_before_starting_another_pass(
         drive_until_prefetch_is_pending(&mut shell, &[state]),
         "scrolling leaves an item for idle prefetch"
     );
-    // The frames collected the slices of the rows they measured: count the
-    // rows the idle passes warm.
-    slice_factory_calls.set(0);
 
     let first_pass_cost = run_one_idle_pass(&mut shell, None);
     assert_eq!(slice_factory_calls.get(), 1);
@@ -281,7 +271,6 @@ fn idle_prefetch_cost_scales_with_lists_pending_after_a_multi_list_pass() {
     });
     let states = (*state_capture.borrow()).expect("both list states are composed");
     assert!(drive_until_prefetch_is_pending(&mut shell, &states));
-    slice_factory_calls.set(0);
 
     let first_pass_cost = run_one_idle_pass(&mut shell, None);
     assert_eq!(slice_factory_calls.get(), 2);

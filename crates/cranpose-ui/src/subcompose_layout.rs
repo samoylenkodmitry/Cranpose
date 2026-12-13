@@ -1135,8 +1135,8 @@ impl cranpose_core::Node for SubcomposeLayoutNode {
         let previous = self.id.replace(Some(id));
         self.inner.borrow_mut().node_id = Some(id);
         self.modifier_chain.move_to_node_later(previous, Some(id));
-        // The slices carry the node's id; they are collected again when next read.
-        self.mark_modifier_slices_dirty();
+        // The slices carry the node's id; they are collected again.
+        self.modifier_slices_snapshot.take_id(id);
     }
 
     fn on_attached_to_parent(&mut self, parent: NodeId) {

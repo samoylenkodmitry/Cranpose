@@ -89,7 +89,7 @@ fn allocations_per_pass(
         .compute_layout(root, Size::new(400.0, 4000.0))
         .expect("layout");
     let mut graph = Scene::new();
-    graph.rebuild_from_applier(&applier, root);
+    graph.rebuild_from_applier(&mut applier, root);
     assert!(graph.root_layer().is_some(), "render graph");
     assert_eq!(cell_ids(&graph).len(), cells, "every cell is a layer");
     pass(&mut applier, root, &mut graph);
@@ -199,7 +199,7 @@ fn scroll_step_allocations() -> usize {
     applier.set_runtime_handle(handle);
     applier.compute_layout(root, viewport).expect("layout");
     let mut graph = Scene::new();
-    graph.rebuild_from_applier(&applier, root);
+    graph.rebuild_from_applier(&mut applier, root);
     assert!(graph.root_layer().is_some(), "render graph");
     let _ = applier.take_structural_change_parents_attached_to(root);
     applier.clear_runtime_handle();
@@ -219,7 +219,7 @@ fn scroll_step_allocations() -> usize {
         let updates: Vec<_> = dirty.iter().map(|&id| (id, NodeUpdate::Content)).collect();
         let region = Region::new(GLOBAL);
         assert!(
-            graph.update_from_applier(&applier, root, &updates),
+            graph.update_from_applier(&mut applier, root, &updates),
             "the scroll updates the scene in place"
         );
         let allocations = region.change().allocations;
@@ -328,7 +328,7 @@ fn changing_frames(
         applier.set_runtime_handle(handle);
         measure_layout_with_options(&mut applier, root, viewport, FRAME_LAYOUT).expect("layout");
         if graph.root_layer().is_none() {
-            graph.rebuild_from_applier(&applier, root);
+            graph.rebuild_from_applier(&mut applier, root);
         }
         updates.clear();
         applier
@@ -338,7 +338,7 @@ fn changing_frames(
             })
             .expect("the column");
         assert!(
-            graph.update_from_applier(&applier, root, &updates),
+            graph.update_from_applier(&mut applier, root, &updates),
             "the scene takes the update in place"
         );
         applier.clear_runtime_handle();
@@ -398,7 +398,7 @@ fn first_frame_allocations(texts: usize, first: usize) -> usize {
     applier.set_runtime_handle(handle);
     let viewport = Size::new(400.0, 4000.0);
     measure_layout_with_options(&mut applier, root, viewport, FRAME_LAYOUT).expect("layout");
-    Scene::new().rebuild_from_applier(&applier, root);
+    Scene::new().rebuild_from_applier(&mut applier, root);
     applier.clear_runtime_handle();
     region.change().allocations
 }
@@ -538,12 +538,12 @@ fn redraws_reuse_their_recordings(draws: fn(Modifier, Rc<Cell<f32>>) -> Modifier
         .compute_layout(root, Size::new(400.0, 400.0))
         .expect("layout");
     let mut graph = Scene::new();
-    graph.rebuild_from_applier(&applier, root);
+    graph.rebuild_from_applier(&mut applier, root);
     let mut held = Vec::with_capacity(16);
-    let update = |graph: &mut Scene, held: &mut Vec<Rc<CommandRecording>>| {
+    let mut update = |graph: &mut Scene, held: &mut Vec<Rc<CommandRecording>>| {
         width.set(width.get() + 1.0);
         assert!(
-            graph.update_from_applier(&applier, root, &[(root, NodeUpdate::Draws)]),
+            graph.update_from_applier(&mut applier, root, &[(root, NodeUpdate::Draws)]),
             "the node draws again in place"
         );
         held.clear();
@@ -610,7 +610,7 @@ fn build_clickable_scene(depth: usize, clip: ClipMode) -> Scene {
     measure_layout_with_options(&mut applier, root, Size::new(200.0, 200.0), FRAME_LAYOUT)
         .expect("layout");
     let mut scene = Scene::new();
-    scene.rebuild_from_applier(&applier, root);
+    scene.rebuild_from_applier(&mut applier, root);
     applier.clear_runtime_handle();
     scene
 }

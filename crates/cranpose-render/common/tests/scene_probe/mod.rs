@@ -42,7 +42,7 @@ pub(crate) fn initial_graph(
         .compute_layout(root, viewport)
         .expect("composition lays out");
     let mut scene = Scene::new();
-    scene.rebuild_from_applier(&applier, root);
+    scene.rebuild_from_applier(&mut applier, root);
     assert!(scene.root_layer().is_some(), "initial scene");
     applier.clear_runtime_handle();
     scene

@@ -17,7 +17,7 @@ mod geometry_scene_nodes;
 pub(crate) mod measure_reads;
 mod noted_scene_nodes;
 mod pointer_claim;
-mod stale_slices;
+pub(crate) mod stale_slices;
 mod trim;
 
 use dirty_node_set::DirtyNodeSet;
@@ -43,7 +43,7 @@ struct RenderState {
     draw_repasses: RefCell<DirtyNodeSet>,
     layer_property_repasses: RefCell<DirtyNodeSet>,
     modifier_slice_repasses: RefCell<DirtyNodeSet>,
-    stale_slices: RefCell<Vec<NodeId>>,
+    stale_slices: RefCell<Option<Vec<NodeId>>>,
     geometry_scene_nodes: RefCell<NotedSceneNodes<NodeId>>,
     moved_scene_nodes: RefCell<NotedSceneNodes<MovedSceneNode>>,
     /// Nodes whose z index changed: their parents' layers hold the order.

@@ -717,7 +717,6 @@ fn rebuild_surface_scene<R>(
         return;
     };
     let mut applier = app.composition.applier_mut();
-    app.app_context.collect_stale_modifier_slices(&mut applier);
     dirt.log(frame, scene_dirty, dirt.rebuild_path());
     let rebuild_result = if dirt.use_visual_update() {
         // Nothing was composed or laid out: the partial nodes are the draw

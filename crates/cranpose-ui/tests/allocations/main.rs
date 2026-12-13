@@ -1010,8 +1010,9 @@ fn slices_of_one_background_allocate_their_block_and_one_list() {
         )
     };
     drop(node().modifier_slices_snapshot());
-    let fresh = node();
+    let mut fresh = node();
     let region = Region::new(GLOBAL);
+    fresh.update_modifier_slices();
     let draw_len = fresh.modifier_slices().draw_commands().len();
     let inline_change = region.change();
     assert_eq!(draw_len, 1, "the chain draws one background");

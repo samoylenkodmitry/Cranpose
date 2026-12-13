@@ -1066,7 +1066,6 @@ impl LayoutBuilderState {
             let visit = match applier.get_mut(node_id) {
                 Ok(node) => match node.as_any_mut().downcast_mut::<SubcomposeLayoutNode>() {
                     Some(subcompose) => {
-                        subcompose.update_modifier_slices();
                         if keep {
                             subcompose.clear_placed(&self.context);
                         }
@@ -1603,7 +1602,6 @@ impl LayoutBuilderState {
         keep: bool,
     ) -> LayoutNodeVisit<'_> {
         node.clear_placed(&self.context);
-        node.update_modifier_slices();
         if keep && let Some(measured) = self.measurement_to_keep(node, constraints) {
             return LayoutNodeVisit::Keep(KeptNode {
                 ignores_child_sizes: node.cache().ignores_child_sizes(),

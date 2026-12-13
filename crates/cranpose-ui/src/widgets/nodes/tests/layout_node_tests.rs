@@ -100,7 +100,7 @@ fn a_changed_modifier_collects_its_slices_once_at_the_next_update() {
     node.set_modifier(Modifier::empty().background(crate::modifier::Color::WHITE));
     assert!(
         !node.modifier_slices_ready(),
-        "composition leaves the slices to the next measure or scene"
+        "composition leaves the slices to the next scene"
     );
     assert_eq!(node.modifier_slices().draw_commands().len(), 1);
 

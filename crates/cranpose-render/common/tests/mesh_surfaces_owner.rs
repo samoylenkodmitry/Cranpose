@@ -187,7 +187,7 @@ fn child_bounds_on_mesh(
     }
     let child = cursor.node_id;
     let mut scene = Scene::default();
-    scene.rebuild_from_applier(&applier, root);
+    scene.rebuild_from_applier(&mut applier, root);
     let mut found = None;
     scene.node_window_bounds(&mut |visited, rect| {
         if visited == child {

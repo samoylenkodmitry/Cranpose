@@ -1,10 +1,10 @@
-//! The nodes whose modifier slices went stale after a collection: a measure
-//! collects the slices of the nodes it measures, and a scene collects the
-//! rest before it reads them.
+//! The nodes whose modifier slices went stale after a collection, which a
+//! scene collects before it reads them. An app that builds no scene notes
+//! none.
 
-use cranpose_core::{Applier, MemoryApplier, NodeId};
+use cranpose_core::{Applier, MemoryApplier, Node, NodeId};
 
-use super::{AppContext, schedule_draw_repass, with_render_state};
+use super::{AppContext, current_app_context, schedule_draw_repass, with_render_state};
 use crate::{subcompose_layout::SubcomposeLayoutNode, widgets::nodes::LayoutNode};
 
 pub(crate) fn schedule_modifier_slices_repass(node_id: NodeId) {
@@ -17,9 +17,22 @@ pub(crate) fn schedule_modifier_slices_repass(node_id: NodeId) {
     schedule_draw_repass(node_id);
 }
 
-// Notes `node`, whose collected slices its chain just changed.
+// Notes `node`, whose slices went stale, once a scene collects slices.
 pub(crate) fn note_stale_modifier_slices(node: NodeId) {
-    with_render_state(|state| state.stale_slices.borrow_mut().push(node));
+    with_render_state(|state| {
+        if let Some(nodes) = &mut *state.stale_slices.borrow_mut() {
+            nodes.push(node);
+        }
+    });
+}
+
+fn update_modifier_slices(node: &mut dyn Node) {
+    let node = node.as_any_mut();
+    if let Some(layout) = node.downcast_mut::<LayoutNode>() {
+        layout.update_modifier_slices();
+    } else if let Some(subcompose) = node.downcast_mut::<SubcomposeLayoutNode>() {
+        subcompose.update_modifier_slices();
+    }
 }
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
@@ -38,27 +51,36 @@ impl AppContext {
             }
         }
     }
+}
 
-    /// Collects the modifier slices of this app's nodes whose modifier chains
-    /// changed after their slices were collected, so that a scene built next
-    /// reads current slices. Call it before the scene reads the applier.
-    pub fn collect_stale_modifier_slices(&self, applier: &mut MemoryApplier) {
-        let mut nodes = std::mem::take(&mut *self.state.stale_slices.borrow_mut());
-        for &id in &nodes {
-            let Ok(node) = applier.get_mut(id) else {
-                continue;
-            };
-            let node = node.as_any_mut();
-            if let Some(layout) = node.downcast_mut::<LayoutNode>() {
-                layout.update_modifier_slices();
-            } else if let Some(subcompose) = node.downcast_mut::<SubcomposeLayoutNode>() {
-                subcompose.update_modifier_slices();
-            }
+/// Collects the modifier slices of the current app's nodes whose slices went
+/// stale after they were collected, so that a scene that reads `applier` next
+/// reads current slices. An app's first collection takes every node.
+pub fn collect_stale_modifier_slices(applier: &mut MemoryApplier) {
+    let Some(context) = current_app_context() else {
+        return;
+    };
+    let noted = context
+        .state
+        .stale_slices
+        .borrow_mut()
+        .as_mut()
+        .map(std::mem::take);
+    let Some(mut nodes) = noted else {
+        // No node noted its slices before the first scene.
+        applier.for_each_node_mut(update_modifier_slices);
+        *context.state.stale_slices.borrow_mut() = Some(Vec::new());
+        return;
+    };
+    for &id in &nodes {
+        if let Ok(node) = applier.get_mut(id) {
+            update_modifier_slices(node);
         }
-        nodes.clear();
-        let mut held = self.state.stale_slices.borrow_mut();
-        if held.is_empty() {
-            *held = nodes;
-        }
+    }
+    nodes.clear();
+    if let Some(held) = &mut *context.state.stale_slices.borrow_mut()
+        && held.is_empty()
+    {
+        *held = nodes;
     }
 }

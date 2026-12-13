@@ -77,7 +77,7 @@ fn run_case(arcs: usize, readers: usize) {
         .compute_layout(root, Size::new(256.0, 256.0))
         .expect("Canvas layout");
     let mut graph = Scene::new();
-    graph.rebuild_from_applier(&applier, root);
+    graph.rebuild_from_applier(&mut applier, root);
     let initial_fingerprint = canvas_run(graph.root_layer().expect("a scene"))
         .expect("initial Canvas")
         .recording
@@ -85,7 +85,7 @@ fn run_case(arcs: usize, readers: usize) {
     let mut retained: [Option<Arc<ShapeRecorder>>; 4] = std::array::from_fn(|_| None);
     let mut frame = |tick: usize, graph: &mut Scene| {
         angle.set(tick as f32 * 0.005);
-        graph.rebuild_from_applier(&applier, root);
+        graph.rebuild_from_applier(&mut applier, root);
         let run = canvas_run(graph.root_layer().expect("a scene")).expect("recorded Canvas");
         assert_eq!(run.recording.len(), arcs);
         if readers != 0 {
@@ -347,7 +347,7 @@ fn run_with_content_case(arcs: usize) {
         .compute_layout(root, Size::new(256.0, 256.0))
         .expect("with-content layout");
     let mut graph = Scene::new();
-    graph.rebuild_from_applier(&applier, root);
+    graph.rebuild_from_applier(&mut applier, root);
     let initial_runs = runs_for_node(&graph, parent);
     assert_eq!(
         initial_runs.len(),
@@ -375,11 +375,11 @@ fn run_with_content_case(arcs: usize) {
         }) if color == Color::RED
     ));
 
-    let update = |tick: usize, graph: &mut Scene| {
+    let mut update = |tick: usize, graph: &mut Scene| {
         angle.set(tick as f32 * 0.005);
         assert!(
             graph.update_from_applier(
-                &applier,
+                &mut applier,
                 root,
                 &[(parent, cranpose_render_common::NodeUpdate::Content)]
             ),
@@ -484,7 +484,7 @@ fn transform_points(layer: LayerRef<'_>, node_id: cranpose_core::NodeId) -> Opti
 fn run_property_mode(
     arcs: usize,
     layers_only: bool,
-    (applier, root): (&cranpose_core::MemoryApplier, cranpose_core::NodeId),
+    (applier, root): (&mut cranpose_core::MemoryApplier, cranpose_core::NodeId),
     canvas_node: cranpose_core::NodeId,
     angle: &Cell<f32>,
     draw_calls: &Cell<usize>,
@@ -569,18 +569,18 @@ fn run_property_case(arcs: usize, layers_first: bool) {
         .compute_layout(composition_root, Size::new(256.0, 256.0))
         .expect("Canvas layout");
     let mut initial = Scene::new();
-    initial.rebuild_from_applier(&applier, composition_root);
+    initial.rebuild_from_applier(&mut applier, composition_root);
     let initial_transform = transform_points(initial.root_layer().expect("a scene"), canvas_node)
         .expect("initial Canvas node transform");
     let mut content_graph = Scene::new();
-    content_graph.rebuild_from_applier(&applier, composition_root);
+    content_graph.rebuild_from_applier(&mut applier, composition_root);
     let mut layer_graph = initial;
     let initial_calls = draw_calls.get();
-    let measure = |layers_only, graph: &mut Scene| {
+    let mut measure = |layers_only, graph: &mut Scene| {
         run_property_mode(
             arcs,
             layers_only,
-            (&applier, composition_root),
+            (&mut applier, composition_root),
             canvas_node,
             &angle,
             &draw_calls,

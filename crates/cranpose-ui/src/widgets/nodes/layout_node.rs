@@ -252,7 +252,7 @@ impl LayoutNode {
     }
 
     /// Collects the node's modifier slices when its modifier chain changed after the last
-    /// collection. A measure and a scene call it, so that reads find current slices.
+    /// collection. A scene calls it, so that reads find current slices.
     #[inline]
     pub fn update_modifier_slices(&mut self) {
         self.modifier_slices_snapshot
@@ -594,7 +594,7 @@ impl LayoutNode {
         let mut context = self.modifier_chain.context(Some(id));
         self.modifier_chain.move_to_node(previous, &mut context);
         // The slices carry the node's id; they are collected again.
-        self.mark_modifier_slices_dirty();
+        self.modifier_slices_snapshot.take_id(id);
         context.take_invalidations()
     }
 
@@ -728,7 +728,7 @@ impl LayoutNode {
     }
 
     /// Borrows the node's current modifier slices without allocating a shared `Rc`. After its
-    /// chain changed and before the next measure or scene collects them, it collects them for
+    /// chain changed and before the next scene collects them, it collects them for
     /// this read alone.
     pub fn modifier_slices(&self) -> crate::modifier::ModifierSlicesRef<'_> {
         if self.modifier_slices_snapshot.is_stale() {
@@ -738,7 +738,7 @@ impl LayoutNode {
     }
 
     /// Returns the draw commands, pointer input handlers, text and graphics layer data collected
-    /// from the modifier nodes. After its chain changed and before the next measure or scene
+    /// from the modifier nodes. After its chain changed and before the next scene
     /// collects them, it collects them for this read alone.
     pub fn modifier_slices_snapshot(&self) -> Rc<ModifierNodeSlices> {
         if self.modifier_slices_snapshot.is_stale() {

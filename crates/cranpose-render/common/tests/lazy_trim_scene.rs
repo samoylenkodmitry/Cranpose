@@ -112,7 +112,7 @@ fn dropping_leading_keyed_lazy_rows_one_at_a_time_repaints_the_survivors() {
         applier.set_runtime_handle(handle.clone());
         applier.compute_layout(root, VIEWPORT).expect("layout");
         let mut graph = Scene::new();
-        graph.rebuild_from_applier(&applier, root);
+        graph.rebuild_from_applier(&mut applier, root);
         assert!(graph.root_layer().is_some(), "render graph");
         applier.clear_runtime_handle();
         graph
@@ -151,7 +151,7 @@ fn dropping_leading_keyed_lazy_rows_one_at_a_time_repaints_the_survivors() {
                 count - 1
             );
             graph.update_from_applier(
-                &applier,
+                &mut applier,
                 root,
                 &dirty
                     .iter()
