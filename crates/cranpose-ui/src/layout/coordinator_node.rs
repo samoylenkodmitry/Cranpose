@@ -10,7 +10,6 @@ use std::{
 
 use cranpose_foundation::{PLAIN_WORDS_MAX, PlainElement, PlainLayoutFns, PrepareAt};
 use cranpose_ui_layout::Constraints;
-use smallvec::SmallVec;
 
 use crate::{
     modifier::{Point, Size},
@@ -288,37 +287,44 @@ impl CoordinatorNodes {
     }
 
     // Makes the coordinators of `layouts`, in their order: each takes the
-    // old coordinator that stands for it, or a new one.
+    // old coordinator that stands for it, or a new one. A list is sorted in
+    // place: the coordinators before `position` are the new ones.
     pub(super) fn rebuild(&mut self, layouts: &[(usize, Found<'_>)], at: PrepareAt) {
-        let mut previous_nodes: SmallVec<[CoordinatorNode; 8]> = SmallVec::new();
-        let mut list = match std::mem::take(self) {
+        let previous = std::mem::take(self);
+        if let [(index, found)] = layouts {
+            let taken = match previous {
+                Self::One(mut node) => node.takes(*index, found, at).then_some(node),
+                Self::Many(nodes) => nodes
+                    .into_iter()
+                    .find_map(|mut node| node.takes(*index, found, at).then_some(node)),
+            };
+            *self =
+                Self::One(taken.unwrap_or_else(|| CoordinatorNode::new(found.source(*index, at))));
+            return;
+        }
+        let mut list = match previous {
             Self::One(node) => {
-                previous_nodes.push(node);
-                Vec::new()
+                let mut list = Vec::with_capacity(layouts.len());
+                if !layouts.is_empty() {
+                    list.push(node);
+                }
+                list
             }
             Self::Many(mut nodes) => {
-                while let Some(node) = nodes.pop() {
-                    previous_nodes.push(node);
-                }
+                nodes.reserve_exact(layouts.len().saturating_sub(nodes.len()));
                 nodes
             }
         };
-        let mut next = |(index, found): &(usize, Found<'_>)| match previous_nodes
-            .iter_mut()
-            .position(|candidate| candidate.takes(*index, found, at))
-        {
-            Some(position) => previous_nodes.swap_remove(position),
-            None => CoordinatorNode::new(found.source(*index, at)),
-        };
-        *self = match layouts {
-            [only] => Self::One(next(only)),
-            _ => {
-                if list.capacity() < layouts.len() {
-                    list.reserve_exact(layouts.len());
-                }
-                list.extend(layouts.iter().map(next));
-                Self::Many(list)
+        for (position, (index, found)) in layouts.iter().enumerate() {
+            match list[position..]
+                .iter_mut()
+                .position(|node| node.takes(*index, found, at))
+            {
+                Some(offset) => list.swap(position, position + offset),
+                None => list.insert(position, CoordinatorNode::new(found.source(*index, at))),
             }
-        };
+        }
+        list.truncate(layouts.len());
+        *self = Self::Many(list);
     }
 }

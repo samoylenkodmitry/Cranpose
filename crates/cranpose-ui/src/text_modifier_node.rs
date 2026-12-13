@@ -186,7 +186,7 @@ pub(crate) struct TextPreparedLayoutHandle {
 
 impl TextPreparedLayoutOwner {
     fn new(text: AnnotatedString, style: Arc<TextStyle>, options: TextLayoutOptions) -> Self {
-        let style_hash = PackedU64::new(style.render_hash());
+        let style_hash = PackedU64::new(style_render_hash(&style));
         let (overflow, max_lines, min_lines, soft_wrap) =
             TextLayoutSource::pack_options(options.normalized());
         Self {
@@ -230,7 +230,7 @@ impl TextPreparedLayoutOwner {
             return;
         }
         if !same_style {
-            source.style_hash = PackedU64::new(style.render_hash());
+            source.style_hash = PackedU64::new(style_render_hash(style));
         }
         if !shared_style {
             source.style = Arc::clone(style);
@@ -738,8 +738,15 @@ impl PartialEq for TextModifierElement {
 /// How many recent text styles [`shared_text_style`] keeps.
 const SHARED_TEXT_STYLES: usize = 16;
 
+// A text style recently composed, which [`shared_text_style`] shares, and
+// its render hash, which each text node of the style keys its layouts by.
+pub(crate) struct SharedTextStyle {
+    style: Arc<TextStyle>,
+    render_hash: u64,
+}
+
 // The text styles recently composed, which [`shared_text_style`] shares.
-pub(crate) type RecentTextStyles = RecentValues<Arc<TextStyle>, SHARED_TEXT_STYLES>;
+pub(crate) type RecentTextStyles = RecentValues<SharedTextStyle, SHARED_TEXT_STYLES>;
 
 // `style` shared with the texts recently composed with an equal one, so a
 // screen of texts in a few styles keeps a few copies, not one a text, and
@@ -750,11 +757,28 @@ pub(crate) type RecentTextStyles = RecentValues<Arc<TextStyle>, SHARED_TEXT_STYL
 pub(crate) fn shared_text_style(style: &TextStyle) -> Arc<TextStyle> {
     crate::thread_state::with(|state| {
         let mut recent = state.recent_text_styles.borrow_mut();
-        if let Some(kept) = recent.find(|kept| **kept == *style) {
-            return Arc::clone(kept);
+        if let Some(kept) = recent.find(|kept| *kept.style == *style) {
+            return Arc::clone(&kept.style);
         }
-        Arc::clone(recent.keep(Arc::new(style.clone())))
+        let kept = recent.keep(SharedTextStyle {
+            style: Arc::new(style.clone()),
+            render_hash: style.render_hash(),
+        });
+        Arc::clone(&kept.style)
     })
+}
+
+// The render hash of `style`: the one kept with it while it is a shared
+// style, which every text of a screen in a few styles is, or its own.
+fn style_render_hash(style: &Arc<TextStyle>) -> u64 {
+    let kept = crate::thread_state::with(|state| {
+        state
+            .recent_text_styles
+            .borrow()
+            .peek(|kept| Arc::ptr_eq(&kept.style, style))
+            .map(|kept| kept.render_hash)
+    });
+    kept.unwrap_or_else(|| style.render_hash())
 }
 
 impl Hash for TextModifierElement {

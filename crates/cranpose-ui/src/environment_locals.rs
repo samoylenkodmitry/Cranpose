@@ -85,3 +85,13 @@ pub(crate) fn cached_local<T: Clone>(
 ) -> T {
     crate::thread_state::with_environment(|locals| cell(locals).get_or_init(initialize).clone())
 }
+
+// The value in scope of the local that `cell` keeps, read where it is kept:
+// a read through a copy of the local clones and drops its handles, one of
+// them atomic, at each read.
+pub(crate) fn current_local<T: Clone + 'static>(
+    cell: impl FnOnce(&EnvironmentLocals) -> &OnceCell<CompositionLocal<T>>,
+    initialize: impl FnOnce() -> CompositionLocal<T>,
+) -> T {
+    crate::thread_state::with_environment(|locals| cell(locals).get_or_init(initialize).current())
+}
