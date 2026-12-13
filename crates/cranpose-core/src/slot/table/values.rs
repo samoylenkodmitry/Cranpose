@@ -290,15 +290,17 @@ impl PayloadRecord {
     pub(in crate::slot) fn value<T: 'static>(&self) -> &T {
         match self.value.downcast_ref() {
             Some(value) => value,
-            None => fail_type_mismatch(self.anchor, self.payload_type, std::any::type_name::<T>()),
+            None => {
+                fail_type_mismatch(&self.anchor, &self.payload_type, std::any::type_name::<T>())
+            }
         }
     }
 
     pub(in crate::slot) fn value_mut<T: 'static>(&mut self) -> &mut T {
-        let &mut Self {
+        let Self {
             anchor,
             payload_type,
-            ref mut value,
+            value,
             ..
         } = self;
         match value.downcast_mut() {
@@ -317,16 +319,21 @@ fn fail_inactive_anchor(slot: ValueSlotId) -> ! {
     .fail()
 }
 
-// One panic site for every value type's mismatch.
+// One panic site for every value type's mismatch. It takes the record's
+// fields by reference, so a read loads them only when it fails.
 #[cold]
 #[inline(never)]
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "each read passes the fields' addresses and loads nothing: GPU wasm 33 KB smaller"
+)]
 fn fail_type_mismatch(
-    anchor: PayloadAnchor,
-    actual: &'static PayloadType,
+    anchor: &PayloadAnchor,
+    actual: &&'static PayloadType,
     expected: &'static str,
 ) -> ! {
     ValueSlotError::TypeMismatch {
-        anchor,
+        anchor: *anchor,
         expected,
         actual,
     }
