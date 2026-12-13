@@ -135,7 +135,9 @@ fn paged_frames_reallocate_as_still_ones() {
     ) else {
         return;
     };
-    eprintln!("{COUNTED} frames reallocate {paged} times paged a screen a frame, {still} times still");
+    eprintln!(
+        "{COUNTED} frames reallocate {paged} times paged a screen a frame, {still} times still"
+    );
     assert!(
         paged <= still,
         "{COUNTED} frames reallocate {paged} times paged a screen a frame and {still} times on one screen"
