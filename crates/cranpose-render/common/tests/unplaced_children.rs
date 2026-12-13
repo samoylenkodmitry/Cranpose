@@ -1,0 +1,138 @@
+use std::{cell::RefCell, rc::Rc};
+
+use cranpose_core::MutableState;
+use cranpose_ui::{
+    BoxSpec, Constraints, Layout, MeasureResult, Modifier, TestComposition, run_test_composition,
+};
+use cranpose_ui_graphics::{Color, Size};
+use cranpose_ui_layout::{Measurables, MeasurePolicy, MeasureScope, Placement};
+
+use crate::scene_probe::{initial_graph, solid_rect_colors, update_scene};
+
+const VIEWPORT: Size = Size {
+    width: 100.0,
+    height: 100.0,
+};
+
+// How a parent treats its children past the first `placed`: it leaves them
+// unmeasured, or measures them and places none of them.
+#[derive(Clone, Copy, PartialEq)]
+enum Rest {
+    Unmeasured,
+    Measured,
+}
+
+// Places its first `placed` children side by side.
+#[derive(Clone, Copy, PartialEq)]
+struct FirstOnes {
+    placed: usize,
+    rest: Rest,
+}
+
+impl MeasurePolicy for FirstOnes {
+    fn measure(
+        &self,
+        _: &dyn MeasureScope,
+        measurables: Measurables<'_>,
+        constraints: Constraints,
+    ) -> MeasureResult {
+        let mut placements = Vec::new();
+        for (index, child) in measurables.iter().enumerate() {
+            if index < self.placed {
+                let placeable = child.measure(constraints);
+                placements.push(Placement::new(
+                    placeable.node_id(),
+                    index as f32 * 20.0,
+                    0.0,
+                    0.0,
+                ));
+            } else if self.rest == Rest::Measured {
+                drop(child.measure(constraints));
+            }
+        }
+        MeasureResult::new(Size::new(60.0, 20.0), placements)
+    }
+
+    fn min_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
+        0.0
+    }
+
+    fn max_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
+        0.0
+    }
+
+    fn min_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
+        0.0
+    }
+
+    fn max_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
+        0.0
+    }
+}
+
+// Three colored squares under a parent whose policy `policy` holds.
+fn squares(policy: Rc<RefCell<Option<MutableState<FirstOnes>>>>) -> TestComposition {
+    run_test_composition(move || {
+        let first_ones = cranpose_core::rememberMutableStateOf(|| FirstOnes {
+            placed: 3,
+            rest: Rest::Unmeasured,
+        });
+        *policy.borrow_mut() = Some(first_ones);
+        Layout(Modifier::empty(), first_ones.get(), || {
+            for color in [Color::RED, Color::GREEN, Color::BLUE] {
+                cranpose_ui::Box(
+                    Modifier::empty()
+                        .size(Size::new(20.0, 20.0))
+                        .background(color),
+                    BoxSpec::default(),
+                    || {},
+                );
+            }
+        });
+    })
+}
+
+// The squares drawn after the parent switches to `then`, and after it
+// switches back to placing every child.
+fn drawn_after(then: FirstOnes) -> (Vec<Color>, Vec<Color>) {
+    let policy = Rc::default();
+    let mut composition = squares(Rc::clone(&policy));
+    let root = composition.root().expect("a root");
+    let mut scene = initial_graph(&mut composition, root, VIEWPORT);
+    assert_eq!(
+        solid_rect_colors(&scene),
+        [Color::RED, Color::GREEN, Color::BLUE]
+    );
+    let policy = policy.borrow().expect("the policy");
+
+    policy.set(then);
+    update_scene(&mut composition, root, VIEWPORT, &mut scene);
+    let fewer = solid_rect_colors(&scene);
+
+    policy.set(FirstOnes {
+        placed: 3,
+        rest: Rest::Unmeasured,
+    });
+    update_scene(&mut composition, root, VIEWPORT, &mut scene);
+    (fewer, solid_rect_colors(&scene))
+}
+
+#[test]
+fn a_child_its_parent_stops_measuring_and_placing_is_drawn_no_more() {
+    let (fewer, all) = drawn_after(FirstOnes {
+        placed: 1,
+        rest: Rest::Unmeasured,
+    });
+    assert_eq!(fewer, [Color::RED], "only the placed child draws");
+    assert_eq!(all, [Color::RED, Color::GREEN, Color::BLUE]);
+}
+
+#[test]
+fn a_child_its_parent_measures_and_stops_placing_is_drawn_no_more() {
+    let (fewer, all) = drawn_after(FirstOnes {
+        placed: 1,
+        rest: Rest::Measured,
+    });
+    assert_eq!(fewer, [Color::RED], "only the placed child draws");
+    assert_eq!(all, [Color::RED, Color::GREEN, Color::BLUE]);
+}

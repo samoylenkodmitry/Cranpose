@@ -38,6 +38,7 @@ bytemuck = { workspace = true }
 cranpose-render-common = { path = ".", features = ["window-damage", "layer-tree"] }
 # Tests lay text out with Cranpose Test Mono.
 cranpose-ui = { workspace = true, features = ["test-helpers"] }
+cranpose-ui-layout.workspace = true
 stats_alloc = "0.1.10"
 web-time = "1.1.0"
 
