@@ -2,7 +2,8 @@ use std::{cell::RefCell, rc::Rc};
 
 use cranpose_core::{MutableState, SlotId};
 use cranpose_ui::{
-    BoxSpec, Constraints, Layout, MeasureResult, Modifier, TestComposition, run_test_composition,
+    BoxSpec, Constraints, Layout, MeasureResult, Modifier, SubcomposeLayoutScope,
+    SubcomposeMeasureScope, TestComposition, run_test_composition,
 };
 use cranpose_ui_graphics::{Color, Size};
 use cranpose_ui_layout::{Measurables, MeasurePolicy, MeasureScope, Placement};
