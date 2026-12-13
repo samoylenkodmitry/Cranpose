@@ -584,7 +584,7 @@ fn reconcile_translated_children(
     for (placed, kept) in scratch.placed_fresh.iter().zip(scratch.kept.drain(..)) {
         if let Some(child) = kept {
             if let Some(record) = child.as_child() {
-                move_kept_child(applier, store, record, placed, children, dirty_nodes);
+                move_kept_child(applier, store, record, placed, &children, dirty_nodes);
             }
             list.push(child);
         } else if let Some((_, lowered)) = entering.next_if(|(id, _)| *id == placed.id) {
@@ -609,7 +609,7 @@ fn reconcile_shifted_children(
     } = scratch;
     for (&child, placed) in list.iter().zip(&placed_fresh[entering_before..]) {
         if let Some(record) = child.as_child() {
-            move_kept_child(applier, store, record, placed, children, dirty_nodes);
+            move_kept_child(applier, store, record, placed, &children, dirty_nodes);
         }
     }
     if entering.is_empty() {
