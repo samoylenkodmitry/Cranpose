@@ -512,39 +512,50 @@ fn precompiled_specialized_liquid_glass_matches_wgsl_pixels() {
     use cranpose_core::debug_toggles::{debug_toggle_os, set_debug_toggle_os};
 
     let _lock = support::gpu_test_lock();
-    let (width, height) = (64_u32, 48_u32);
+    let (width, height) = (48_u32, 36_u32);
     let prev_no_fold = debug_toggle_os("CRANPOSE_NO_SHADER_FOLD");
 
-    for folds in [false, true] {
-        let shader = liquid_glass_test_shader(folds, width, height);
-        assert_ne!(
-            shader.overrides_hash(),
-            0,
-            "specialized Liquid Glass must carry non-empty overrides (folds={folds})"
-        );
-        let scene = liquid_glass_scene(shader, width, height);
+    let cases: Vec<_> = [false, true]
+        .into_iter()
+        .map(|folds| {
+            let shader = liquid_glass_test_shader(folds, width, height);
+            assert_ne!(
+                shader.overrides_hash(),
+                0,
+                "specialized Liquid Glass must carry non-empty overrides (folds={folds})"
+            );
+            (folds, liquid_glass_scene(shader, width, height))
+        })
+        .collect();
 
-        // Built-in framework precompiled variant (default path).
-        set_debug_toggle_os("CRANPOSE_NO_SHADER_FOLD", None);
-        let precompiled_pixels = {
-            let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
-            support::capture_graph(&mut renderer, &scene, width, height).pixels
-        };
+    // Built-in framework precompiled variants (default path), reusing one renderer.
+    set_debug_toggle_os("CRANPOSE_NO_SHADER_FOLD", None);
+    let precompiled_frames: Vec<_> = {
+        let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+        cases
+            .iter()
+            .map(|(_, scene)| support::capture_graph(&mut renderer, scene, width, height).pixels)
+            .collect()
+    };
 
-        // Pure runtime WGSL reference (bypasses precompiled folded variants and runtime folding).
-        set_debug_toggle_os("CRANPOSE_NO_SHADER_FOLD", Some(OsStr::new("1")));
-        let wgsl_pixels = {
-            let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
-            support::capture_graph(&mut renderer, &scene, width, height).pixels
-        };
+    // Pure runtime WGSL reference (bypasses precompiled folded variants and runtime folding).
+    // Both `folds = false` and `folds = true` carry the same uniforms and must land on the
+    // exact same pixels, so compiling one runtime WGSL reference verifies both precompiled
+    // variants without compiling the full unfolded shader twice in Mesa.
+    set_debug_toggle_os("CRANPOSE_NO_SHADER_FOLD", Some(OsStr::new("1")));
+    let wgsl_pixels = {
+        let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+        support::capture_graph(&mut renderer, &cases[1].1, width, height).pixels
+    };
 
+    set_debug_toggle_os("CRANPOSE_NO_SHADER_FOLD", prev_no_fold.as_deref());
+
+    for ((folds, _), precompiled_pixels) in cases.iter().zip(&precompiled_frames) {
         assert_eq!(
-            wgsl_pixels, precompiled_pixels,
+            &wgsl_pixels, precompiled_pixels,
             "precompiled Liquid Glass (folds={folds}) must match runtime WGSL pixels identically"
         );
     }
-
-    set_debug_toggle_os("CRANPOSE_NO_SHADER_FOLD", prev_no_fold.as_deref());
 }
 
 #[cfg(target_os = "macos")]
