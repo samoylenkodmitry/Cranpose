@@ -71,6 +71,67 @@ impl SlicesStorage {
             Self::Shared(slices) => slices,
         }
     }
+
+    fn collect(
+        &mut self,
+        chain: &ModifierNodeChain,
+        parts: Option<&Rc<LayoutParts>>,
+        density: f32,
+    ) {
+        if !chain.capabilities().intersects(
+            NodeCapabilities::POINTER_INPUT | NodeCapabilities::DRAW | NodeCapabilities::LAYOUT,
+        ) {
+            match self {
+                Self::Inline(slices) => slices.clear(),
+                Self::Shared(shared) => {
+                    if let Some(slices) = Rc::get_mut(shared) {
+                        slices.clear();
+                    } else {
+                        *self = Self::default();
+                    }
+                }
+            }
+            return;
+        }
+        match self {
+            Self::Inline(slices) => {
+                if chain
+                    .capabilities()
+                    .intersects(NodeCapabilities::POINTER_INPUT)
+                    && slices.is_empty()
+                {
+                    let mut shared = Rc::new(ModifierNodeSlices::default());
+                    if let Some(target) = Rc::get_mut(&mut shared) {
+                        collect_modifier_slices_into(chain, target, parts, density);
+                    }
+                    if slices_need_shared_rc(&shared) {
+                        *self = Self::Shared(shared);
+                    } else if let Ok(inline) = Rc::try_unwrap(shared) {
+                        *slices = inline;
+                    }
+                } else {
+                    collect_modifier_slices_into(chain, slices, parts, density);
+                    if slices_need_shared_rc(slices) {
+                        let owned = std::mem::take(slices);
+                        *self = Self::Shared(Rc::new(owned));
+                    }
+                }
+            }
+            Self::Shared(shared) => {
+                if let Some(slices) = Rc::get_mut(shared) {
+                    collect_modifier_slices_into(chain, slices, parts, density);
+                } else {
+                    let mut fresh = ModifierNodeSlices::default();
+                    collect_modifier_slices_into(chain, &mut fresh, parts, density);
+                    *self = if slices_need_shared_rc(&fresh) {
+                        Self::Shared(Rc::new(fresh))
+                    } else {
+                        Self::Inline(fresh)
+                    };
+                }
+            }
+        }
+    }
 }
 
 fn slices_need_shared_rc(slices: &ModifierNodeSlices) -> bool {
@@ -135,60 +196,10 @@ impl SlicesSnapshot {
         parts: Option<&Rc<LayoutParts>>,
         density: f32,
     ) {
-        let mut storage = self.0.borrow_mut();
-        if !chain.capabilities().intersects(
-            NodeCapabilities::POINTER_INPUT | NodeCapabilities::DRAW | NodeCapabilities::LAYOUT,
-        ) {
-            match &mut *storage {
-                SlicesStorage::Inline(slices) => slices.clear(),
-                SlicesStorage::Shared(shared) => {
-                    if let Some(slices) = Rc::get_mut(shared) {
-                        slices.clear();
-                    } else {
-                        *storage = SlicesStorage::default();
-                    }
-                }
-            }
-            return;
-        }
-        match &mut *storage {
-            SlicesStorage::Inline(slices) => {
-                if chain
-                    .capabilities()
-                    .intersects(NodeCapabilities::POINTER_INPUT)
-                    && slices.is_empty()
-                {
-                    let mut shared = Rc::new(ModifierNodeSlices::default());
-                    if let Some(target) = Rc::get_mut(&mut shared) {
-                        collect_modifier_slices_into(chain, target, parts, density);
-                    }
-                    if slices_need_shared_rc(&shared) {
-                        *storage = SlicesStorage::Shared(shared);
-                    } else if let Ok(inline) = Rc::try_unwrap(shared) {
-                        *slices = inline;
-                    }
-                } else {
-                    collect_modifier_slices_into(chain, slices, parts, density);
-                    if slices_need_shared_rc(slices) {
-                        let owned = std::mem::take(slices);
-                        *storage = SlicesStorage::Shared(Rc::new(owned));
-                    }
-                }
-            }
-            SlicesStorage::Shared(shared) => {
-                if let Some(slices) = Rc::get_mut(shared) {
-                    collect_modifier_slices_into(chain, slices, parts, density);
-                } else {
-                    let mut fresh = ModifierNodeSlices::default();
-                    collect_modifier_slices_into(chain, &mut fresh, parts, density);
-                    *storage = if slices_need_shared_rc(&fresh) {
-                        SlicesStorage::Shared(Rc::new(fresh))
-                    } else {
-                        SlicesStorage::Inline(fresh)
-                    };
-                }
-            }
-        }
+        // Collected out of the cell: the chain's nodes run while it collects.
+        let mut storage = self.0.take();
+        storage.collect(chain, parts, density);
+        self.0.replace(storage);
     }
 }
 
