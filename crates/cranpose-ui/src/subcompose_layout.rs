@@ -19,13 +19,14 @@ use web_time::Instant;
 use crate::{
     layout::MeasuredNode,
     modifier::{
-        ElementMatch, Modifier, ModifierChainHandle, ModifierNodeSlices, ResolvedModifiers, Size,
+        ElementMatch, Modifier, ModifierChainHandle, ResolvedModifiers, Size,
     },
     render_state::AppContext,
     widgets::nodes::{ChildPlacement, LayoutNode, LayoutParts, LayoutState, NodeCache},
 };
 
 mod measure_scratch;
+mod modifier_slices;
 mod retained_measure_scope;
 mod retained_slot_children;
 mod subcompose_child;
@@ -718,15 +719,6 @@ impl SubcomposeLayoutNode {
         (invalidations, modifier_changed)
     }
 
-    pub(crate) fn update_modifier_slices(&mut self) {
-        self.modifier_slices_snapshot
-            .update(|| crate::modifier::SlicesSource {
-                chain: self.modifier_chain.chain(),
-                parts: &self.parts,
-                density: self.inner.borrow().density.density(),
-            });
-    }
-
     pub(crate) fn begin_measure(&self) -> crate::layout::SubcomposeMeasureStart {
         let (density, measured_children) = {
             let inner = self.inner.borrow();
@@ -750,10 +742,6 @@ impl SubcomposeLayoutNode {
     pub(crate) fn unplaced_measured(&self) -> Option<Rc<MeasuredChildren>> {
         let scratch = &self.inner.borrow().measured_children_scratch;
         scratch.borrow().has_entries().then(|| Rc::clone(scratch))
-    }
-
-    pub(crate) fn mark_modifier_slices_dirty(&self) {
-        self.modifier_slices_snapshot.mark_stale(self.id.get());
     }
 
     /// Turns debug logging of the modifier chain on or off.
@@ -819,32 +807,6 @@ impl SubcomposeLayoutNode {
 
     pub(crate) fn with_modifier_chain<R>(&self, read: impl FnOnce(&ModifierChainHandle) -> R) -> R {
         read(&self.modifier_chain)
-    }
-
-    fn slices_source(&self) -> crate::modifier::SlicesSource<'_> {
-        crate::modifier::SlicesSource {
-            chain: self.modifier_chain.chain(),
-            parts: &self.parts,
-            density: self.inner.borrow().density.density(),
-        }
-    }
-
-    /// Borrows the node's current modifier slices without allocating a shared `Rc`. After its
-    /// chain changed and before the next scene collects them, it collects them for
-    /// this read alone.
-    pub fn modifier_slices(&self) -> crate::modifier::ModifierSlicesRef<'_> {
-        if self.modifier_slices_snapshot.is_stale() {
-            return crate::modifier::ModifierSlicesRef::aside(&self.slices_source());
-        }
-        self.modifier_slices_snapshot.borrow()
-    }
-
-    /// Returns the modifier slices snapshot for rendering.
-    pub fn modifier_slices_snapshot(&mut self) -> Rc<ModifierNodeSlices> {
-        if self.modifier_slices_snapshot.is_stale() {
-            return crate::modifier::collect_slices_aside(&self.slices_source());
-        }
-        self.modifier_slices_snapshot.get()
     }
 
     /// Borrows the subcomposition state that tracks the slots composed for this node.
