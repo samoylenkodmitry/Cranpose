@@ -1010,8 +1010,9 @@ fn slices_of_one_background_allocate_their_block_and_one_list() {
         )
     };
     drop(node().modifier_slices_snapshot());
-    let fresh = node();
+    let mut fresh = node();
     let region = Region::new(GLOBAL);
+    fresh.update_modifier_slices();
     let draw_len = fresh.modifier_slices().draw_commands().len();
     let inline_change = region.change();
     assert_eq!(draw_len, 1, "the chain draws one background");
@@ -1054,6 +1055,7 @@ fn slices_of_a_text_with_a_background_keep_their_list() {
         Rc::new(StackedRows { reversed: false }),
     );
     let region = Region::new(GLOBAL);
+    node.update_modifier_slices();
     let slices = node.modifier_slices_snapshot();
     let first = region.change();
     assert_eq!(
@@ -1066,6 +1068,7 @@ fn slices_of_a_text_with_a_background_keep_their_list() {
     let blue = modifier(Color::BLUE);
     let region = Region::new(GLOBAL);
     node.set_modifier(blue);
+    node.update_modifier_slices();
     let slices = node.modifier_slices_snapshot();
     let again = region.change();
     assert_eq!(

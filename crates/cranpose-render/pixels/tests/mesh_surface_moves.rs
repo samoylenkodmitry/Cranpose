@@ -116,13 +116,13 @@ fn red_where_the_owner_moves(second: Option<f32>) -> [bool; 3] {
         )
         .expect("layout");
     let mut scene = Scene::default();
-    scene.rebuild_from_applier(&applier, root);
+    scene.rebuild_from_applier(&mut applier, root);
     // Each move changes the panel's layer alone, so the updates after the
     // first may take a shorter way to it.
     let red_at_middle = [-100.0f32, 0.0, 100.0].map(|x| {
         center_x.set(x);
         scene.update_from_applier(
-            &applier,
+            &mut applier,
             root,
             &[(panel, cranpose_render_common::NodeUpdate::Layer)],
         );

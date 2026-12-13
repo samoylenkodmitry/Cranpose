@@ -16,7 +16,7 @@ fn scene_for(rule: &mut ComposeTestRule) -> Scene {
     applier
         .compute_layout(root, VIEWPORT)
         .expect("layout succeeds");
-    scene.rebuild_from_applier(&applier, root);
+    scene.rebuild_from_applier(&mut applier, root);
     assert!(scene.root_layer().is_some(), "scene graph");
     scene
 }

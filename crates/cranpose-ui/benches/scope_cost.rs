@@ -83,6 +83,7 @@ fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
 fn read_slices(composition: &mut Composition<MemoryApplier>) {
     composition.applier_mut().for_each_node_mut(|node| {
         if let Some(layout) = (node as &mut dyn Any).downcast_mut::<LayoutNode>() {
+            layout.update_modifier_slices();
             black_box(layout.modifier_slices_snapshot());
         }
     });

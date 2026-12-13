@@ -18,7 +18,7 @@ fn canvas_graph(composition: &mut TestComposition, root: NodeId, previous: Optio
         .compute_layout(root, Size::new(64.0, 64.0))
         .expect("layout");
     let mut scene = previous.unwrap_or_default();
-    scene.rebuild_from_applier(&applier, root);
+    scene.rebuild_from_applier(&mut applier, root);
     assert!(scene.root_layer().is_some(), "a scene");
     applier.clear_runtime_handle();
     scene

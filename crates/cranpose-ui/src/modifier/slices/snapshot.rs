@@ -3,11 +3,12 @@
 
 use std::{
     any::{Any, TypeId},
-    cell::{Ref, RefCell},
+    cell::{Cell, Ref, RefCell},
     ops::Deref,
     rc::Rc,
 };
 
+use cranpose_core::NodeId;
 use cranpose_foundation::{ModifierNode, ModifierNodeChain, NodeCapabilities};
 use cranpose_ui_graphics::{EdgeInsets, RoundedCornerShape};
 use smallvec::SmallVec;
@@ -77,33 +78,123 @@ fn slices_need_shared_rc(slices: &ModifierNodeSlices) -> bool {
     !slices.pointer_inputs().is_empty() || slices.pointer_icon().is_some()
 }
 
-/// A borrowed reference to a layout node's collected [`ModifierNodeSlices`].
-pub struct ModifierSlicesRef<'a>(Ref<'a, SlicesStorage>);
+/// A layout node's [`ModifierNodeSlices`]: borrowed from the node when they
+/// are current, or collected for this read alone when its chain changed
+/// after the last collection.
+pub struct ModifierSlicesRef<'a>(SlicesRead<'a>);
+
+enum SlicesRead<'a> {
+    Held(Ref<'a, SlicesStorage>),
+    Aside(Rc<ModifierNodeSlices>),
+}
 
 impl Deref for ModifierSlicesRef<'_> {
     type Target = ModifierNodeSlices;
 
     #[inline]
     fn deref(&self) -> &Self::Target {
-        self.0.as_slices()
+        match &self.0 {
+            SlicesRead::Held(storage) => storage.as_slices(),
+            SlicesRead::Aside(slices) => slices,
+        }
     }
 }
 
-// A node's modifier slices. Most nodes have no pointer handlers and keep their
-// slices inline without an `Rc` allocation; nodes that hit-test or whose caller
-// requests an owned snapshot promote to a shared `Rc`.
-#[derive(Default)]
-pub(crate) struct SlicesSnapshot(RefCell<SlicesStorage>);
+// What a layout node's slices are collected from.
+pub(crate) struct SlicesSource<'a> {
+    pub(crate) chain: &'a ModifierNodeChain,
+    pub(crate) parts: &'a Rc<LayoutParts>,
+    pub(crate) density: f32,
+}
+
+impl ModifierSlicesRef<'_> {
+    pub(crate) fn aside(source: &SlicesSource<'_>) -> Self {
+        Self(SlicesRead::Aside(collect_slices_aside(source)))
+    }
+}
+
+// Collects the slices for one read of a node whose snapshot is stale, leaving
+// the snapshot as it is.
+#[cold]
+#[inline(never)]
+pub(crate) fn collect_slices_aside(source: &SlicesSource<'_>) -> Rc<ModifierNodeSlices> {
+    let mut slices = ModifierNodeSlices::default();
+    collect_modifier_slices_into(
+        source.chain,
+        &mut slices,
+        Some(source.parts),
+        source.density,
+    );
+    Rc::new(slices)
+}
+
+// Out of line: most marks find the slices stale already.
+#[cold]
+#[inline(never)]
+fn note_stale(node: Option<NodeId>) {
+    if let Some(node) = node {
+        crate::render_state::note_stale_modifier_slices(node);
+    }
+}
+
+// A node's modifier slices, and whether its chain changed after they were
+// collected. Most nodes have no pointer handlers and keep their slices inline
+// without an `Rc` allocation; nodes that hit-test or whose caller requests an
+// owned snapshot promote to a shared `Rc`.
+pub(crate) struct SlicesSnapshot {
+    storage: RefCell<SlicesStorage>,
+    stale: Cell<bool>,
+}
+
+impl Default for SlicesSnapshot {
+    fn default() -> Self {
+        Self {
+            storage: RefCell::default(),
+            stale: Cell::new(true),
+        }
+    }
+}
 
 impl SlicesSnapshot {
     #[inline]
+    pub(crate) fn is_stale(&self) -> bool {
+        self.stale.get()
+    }
+
+    // Marks the slices stale. A node whose slices were current is noted under
+    // `node`, so that the scene collects them before it reads them.
+    #[inline]
+    pub(crate) fn mark_stale(&self, node: Option<NodeId>) {
+        if !self.stale.replace(true) {
+            note_stale(node);
+        }
+    }
+
+    // Marks the slices stale under `node`, the id the node takes; a new
+    // node's slices are stale before it has an id to note.
+    pub(crate) fn take_id(&self, node: NodeId) {
+        self.stale.set(true);
+        note_stale(Some(node));
+    }
+
+    // Collects the slices of `source` when they are stale.
+    #[inline]
+    pub(crate) fn update<'a>(&mut self, source: impl FnOnce() -> SlicesSource<'a>) {
+        if self.stale.get() {
+            self.collect(&source());
+            self.stale.set(false);
+        }
+    }
+
+    // The slices as last collected.
+    #[inline]
     pub(crate) fn borrow(&self) -> ModifierSlicesRef<'_> {
-        ModifierSlicesRef(self.0.borrow())
+        ModifierSlicesRef(SlicesRead::Held(self.storage.borrow()))
     }
 
     #[inline]
     pub(crate) fn get(&self) -> Rc<ModifierNodeSlices> {
-        if let SlicesStorage::Shared(shared) = &*self.0.borrow() {
+        if let SlicesStorage::Shared(shared) = &*self.storage.borrow() {
             return Rc::clone(shared);
         }
         self.promote_shared()
@@ -112,7 +203,7 @@ impl SlicesSnapshot {
     #[cold]
     #[inline(never)]
     fn promote_shared(&self) -> Rc<ModifierNodeSlices> {
-        let mut storage = self.0.borrow_mut();
+        let mut storage = self.storage.borrow_mut();
         match &mut *storage {
             SlicesStorage::Shared(shared) => Rc::clone(shared),
             SlicesStorage::Inline(slices) => {
@@ -129,13 +220,14 @@ impl SlicesSnapshot {
         }
     }
 
-    pub(crate) fn collect(
-        &self,
-        chain: &ModifierNodeChain,
-        parts: Option<&Rc<LayoutParts>>,
-        density: f32,
-    ) {
-        let mut storage = self.0.borrow_mut();
+    fn collect(&mut self, source: &SlicesSource<'_>) {
+        let SlicesSource {
+            chain,
+            parts,
+            density,
+        } = *source;
+        let parts = Some(parts);
+        let storage = self.storage.get_mut();
         if !chain.capabilities().intersects(
             NodeCapabilities::POINTER_INPUT | NodeCapabilities::DRAW | NodeCapabilities::LAYOUT,
         ) {

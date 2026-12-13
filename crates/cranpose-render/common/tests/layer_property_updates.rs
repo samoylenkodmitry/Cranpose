@@ -55,7 +55,7 @@ fn apply_updates(composition: &mut TestComposition, graph: &mut Scene, updates: 
     let mut applier = composition.applier_mut();
     applier.set_runtime_handle(runtime);
     assert!(
-        graph.update_from_applier(&applier, root, updates),
+        graph.update_from_applier(&mut applier, root, updates),
         "the scene takes the update in place"
     );
     applier.clear_runtime_handle();

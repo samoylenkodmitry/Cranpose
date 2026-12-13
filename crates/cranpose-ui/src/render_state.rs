@@ -17,6 +17,7 @@ mod geometry_scene_nodes;
 pub(crate) mod measure_reads;
 mod noted_scene_nodes;
 mod pointer_claim;
+pub(crate) mod stale_slices;
 mod trim;
 
 use dirty_node_set::DirtyNodeSet;
@@ -34,6 +35,7 @@ pub use draw_observation::{request_current_draw_redraw, retire_draw_observations
 pub use geometry_scene_nodes::{GeometrySceneNodes, MovedSceneNode};
 use noted_scene_nodes::NotedSceneNodes;
 pub use pointer_claim::{PointerClaim, PointerClaimKind};
+pub(crate) use stale_slices::{note_stale_modifier_slices, schedule_modifier_slices_repass};
 
 struct RenderState {
     layout_repasses: RefCell<DirtyNodeSet>,
@@ -41,6 +43,7 @@ struct RenderState {
     draw_repasses: RefCell<DirtyNodeSet>,
     layer_property_repasses: RefCell<DirtyNodeSet>,
     modifier_slice_repasses: RefCell<DirtyNodeSet>,
+    stale_slices: RefCell<Option<Vec<NodeId>>>,
     geometry_scene_nodes: RefCell<NotedSceneNodes<NodeId>>,
     moved_scene_nodes: RefCell<NotedSceneNodes<MovedSceneNode>>,
     /// Nodes whose z index changed: their parents' layers hold the order.
@@ -112,6 +115,7 @@ impl RenderState {
             draw_repasses: RefCell::new(DirtyNodeSet::new()),
             layer_property_repasses: RefCell::new(DirtyNodeSet::new()),
             modifier_slice_repasses: RefCell::new(DirtyNodeSet::new()),
+            stale_slices: RefCell::default(),
             geometry_scene_nodes: RefCell::new(NotedSceneNodes::new()),
             moved_scene_nodes: RefCell::new(NotedSceneNodes::new()),
             z_order_changes: RefCell::new(DirtyNodeSet::new()),
@@ -927,16 +931,6 @@ fn layout_repass_schedule_diagnostics_enabled_for(node_id: NodeId) -> bool {
         LayoutRepassScheduleDiag::All => true,
         LayoutRepassScheduleDiag::Node(target) => target == node_id,
     }
-}
-
-pub(crate) fn schedule_modifier_slices_repass(node_id: NodeId) {
-    with_render_state(|state| {
-        state
-            .modifier_slice_repasses
-            .borrow_mut()
-            .schedule_repass(node_id);
-    });
-    schedule_draw_repass(node_id);
 }
 
 /// Schedules a draw-only repass for a specific node.

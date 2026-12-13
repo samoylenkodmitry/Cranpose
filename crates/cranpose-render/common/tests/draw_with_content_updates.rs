@@ -103,7 +103,7 @@ fn assert_callback_once_per_update(outer_wrapper: bool, around: Around) {
     let mut applier = composition.applier_mut();
     applier.set_runtime_handle(runtime);
     let applied = graph.update_from_applier(
-        &applier,
+        &mut applier,
         root,
         &[(parent, cranpose_render_common::NodeUpdate::Content)],
     );
@@ -120,7 +120,7 @@ fn assert_callback_once_per_update(outer_wrapper: bool, around: Around) {
     before.set(Color(0.5, 0.5, 1.0, 1.0));
     after.set(Color::BLACK);
     let applied = graph.update_from_applier(
-        &applier,
+        &mut applier,
         root,
         &[(parent, cranpose_render_common::NodeUpdate::Draws)],
     );
@@ -134,7 +134,7 @@ fn assert_callback_once_per_update(outer_wrapper: bool, around: Around) {
 
     before.set(Color(1.0, 1.0, 0.0, 1.0));
     after.set(Color(1.0, 0.0, 1.0, 1.0));
-    graph.rebuild_from_applier(&applier, root);
+    graph.rebuild_from_applier(&mut applier, root);
     assert!(
         graph.root_layer().is_some(),
         "full scene update rebuilds graph"
@@ -260,7 +260,7 @@ fn nested_scene_build_does_not_replace_parent_with_content_recording() {
     let runtime = composition.runtime_handle();
     let mut applier = composition.applier_mut();
     applier.set_runtime_handle(runtime);
-    graph.rebuild_from_applier(&applier, root);
+    graph.rebuild_from_applier(&mut applier, root);
     assert!(
         graph.root_layer().is_some(),
         "full scene rebuild after nested build"

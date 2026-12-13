@@ -224,6 +224,7 @@ fn runtime_metadata_for(
 ) -> Option<RuntimeNodeMetadata> {
     if let Ok(meta) = applier.with_node::<LayoutNode, _>(node_id, |layout| {
         let resolved_modifiers = layout.resolved_modifiers();
+        layout.update_modifier_slices();
         let modifier_slices = layout.modifier_slices_snapshot();
         let role = role_from_modifier_slices(&modifier_slices);
         let z_index = modifier_slices.z_index() + layout.with_layout_state(LayoutState::z_index);
@@ -243,6 +244,7 @@ fn runtime_metadata_for(
     }
     applier
         .with_node::<SubcomposeLayoutNode, _>(node_id, |node| {
+            node.update_modifier_slices();
             let modifier_slices = node.modifier_slices_snapshot();
             let placed = node.layout_parts().layout_state().z_index();
             node.with_modifier_chain(|chain| {

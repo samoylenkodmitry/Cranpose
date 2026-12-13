@@ -297,7 +297,7 @@ pub(super) fn painted_groups_fixture() -> RenderFixture {
         .compute_layout(root, size)
         .expect("the composition lays out");
     let mut scene = Scene::new();
-    scene.rebuild_from_applier(&applier, root);
+    scene.rebuild_from_applier(&mut applier, root);
     applier.clear_runtime_handle();
     assert!(scene.root_layer().is_some(), "the composition draws");
     RenderFixture {

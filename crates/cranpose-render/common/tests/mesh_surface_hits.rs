@@ -101,7 +101,7 @@ fn probe() -> Probe {
     applier.set_runtime_handle(handle);
     applier.compute_layout(root, VIEWPORT).expect("layout");
     let mut scene = Scene::default();
-    scene.rebuild_from_applier(&applier, root);
+    scene.rebuild_from_applier(&mut applier, root);
     applier.clear_runtime_handle();
     assert!(scene.root_layer().is_some(), "render graph");
     let targets = scene.hit_targets();
@@ -249,7 +249,7 @@ fn a_camera_that_moves_moves_where_its_surfaces_take_input() {
 
 pub(crate) fn with_scene<T>(
     composition: &mut cranpose_ui::TestComposition,
-    body: impl FnOnce(Scene, &MemoryApplier, NodeId) -> T,
+    body: impl FnOnce(Scene, &mut MemoryApplier, NodeId) -> T,
 ) -> T {
     let root = composition.root().expect("a root");
     let handle = composition.runtime_handle();
@@ -257,15 +257,15 @@ pub(crate) fn with_scene<T>(
     applier.set_runtime_handle(handle);
     applier.compute_layout(root, VIEWPORT).expect("layout");
     let mut scene = Scene::default();
-    scene.rebuild_from_applier(&applier, root);
-    let result = body(scene, &applier, root);
+    scene.rebuild_from_applier(&mut applier, root);
+    let result = body(scene, &mut applier, root);
     applier.clear_runtime_handle();
     result
 }
 
 pub(crate) fn camera_moved(
     scene: &mut Scene,
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     (root, scene_id): (NodeId, NodeId),
 ) {
     scene.update_from_applier(
@@ -675,7 +675,7 @@ fn find_target_on_a_stale_scene_resolves_one_node_without_collecting_all_hits() 
     applier.set_runtime_handle(handle);
     applier.compute_layout(root, VIEWPORT).expect("layout");
     let mut initial_scene = Scene::default();
-    initial_scene.rebuild_from_applier(&applier, root);
+    initial_scene.rebuild_from_applier(&mut applier, root);
     let far = initial_scene
         .hit_targets()
         .into_iter()
@@ -684,7 +684,7 @@ fn find_target_on_a_stale_scene_resolves_one_node_without_collecting_all_hits() 
         .node_id;
 
     let mut scene = Scene::default();
-    scene.rebuild_from_applier(&applier, root);
+    scene.rebuild_from_applier(&mut applier, root);
     applier.clear_runtime_handle();
 
     let direct = scene
@@ -767,7 +767,7 @@ fn find_target_on_stale_scrolled_2d_tree_matches_collected_target() {
     applier.set_runtime_handle(handle);
     applier.compute_layout(root, VIEWPORT).expect("layout");
     let mut scene = Scene::default();
-    scene.rebuild_from_applier(&applier, root);
+    scene.rebuild_from_applier(&mut applier, root);
     let initial = scene.hit_targets();
     let scroller = initial
         .iter()
@@ -782,7 +782,7 @@ fn find_target_on_stale_scrolled_2d_tree_matches_collected_target() {
 
     // Rebuild a fresh stale scene (same state as after a scroll frame before hit_test).
     let mut stale_scene = Scene::default();
-    stale_scene.rebuild_from_applier(&applier, root);
+    stale_scene.rebuild_from_applier(&mut applier, root);
     applier.clear_runtime_handle();
 
     let direct_scroller = stale_scene
@@ -870,7 +870,7 @@ fn press_outside_scene3d_bounds_misses_while_drag_past_edge_continues() {
     applier.set_runtime_handle(handle);
     applier.compute_layout(root, VIEWPORT).expect("layout");
     let mut scene = Scene::default();
-    scene.rebuild_from_applier(&applier, root);
+    scene.rebuild_from_applier(&mut applier, root);
     applier.clear_runtime_handle();
 
     assert!(
@@ -953,7 +953,7 @@ fn a_scene3d_clipped_out_of_its_parent_takes_no_hits() {
         applier.set_runtime_handle(handle);
         applier.compute_layout(root, VIEWPORT).expect("layout");
         let mut scene = Scene::default();
-        scene.rebuild_from_applier(&applier, root);
+        scene.rebuild_from_applier(&mut applier, root);
         applier.clear_runtime_handle();
         scene
     };

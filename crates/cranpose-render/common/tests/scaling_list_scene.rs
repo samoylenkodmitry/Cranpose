@@ -173,7 +173,7 @@ fn tappable_list_scene(count: usize) -> (Scene, Vec<NodeId>, Rc<RefCell<Vec<usiz
         )
         .expect("layout");
     let mut scene = Scene::default();
-    scene.rebuild_from_applier(&applier, root);
+    scene.rebuild_from_applier(&mut applier, root);
     applier.clear_runtime_handle();
     let ids = scene
         .hit_targets()
