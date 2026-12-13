@@ -212,11 +212,13 @@ impl SlotTable {
 
     // The lookup of every value type's read: a per-type copy holds only the
     // downcast.
+    #[inline]
     fn value_record(&self, slot: ValueSlotId, record: Option<usize>) -> &PayloadRecord {
         self.try_value_record(slot, record)
             .unwrap_or_else(|error| error.fail())
     }
 
+    #[inline]
     pub(in crate::slot) fn value_record_mut(
         &mut self,
         slot: ValueSlotId,

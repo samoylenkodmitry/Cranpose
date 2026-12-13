@@ -49,6 +49,7 @@ impl SlotWriteSession<'_> {
 
     // The lookup of every remember and value read: a copy for each value type
     // holds only the downcast.
+    #[inline]
     fn value_record_with_kind_dyn(
         &mut self,
         kind: PayloadKind,
@@ -93,6 +94,7 @@ impl SlotWriteSession<'_> {
     /// the cursor lies within its payloads. This is what the general path
     /// does in that case, reading each record once. `None` leaves the
     /// general path to handle the rest.
+    #[inline]
     fn reuse_value_slot_at_cursor(
         &mut self,
         kind: PayloadKind,
