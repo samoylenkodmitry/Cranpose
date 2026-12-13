@@ -781,19 +781,15 @@ impl Composer {
             .unwrap_or_else(|| Rc::clone(&self.core.slots))
     }
 
+    // The slot accessors below are inlined into each caller: a copy of their
+    // own per closure would repeat the borrows around the closure's body.
+    #[inline(always)]
     fn with_active_slots_host<R>(&self, f: impl FnOnce(&SlotsHost) -> R) -> R {
         let hosts = self.core.slot_hosts.borrow();
         f(hosts.last().unwrap_or(&self.core.slots))
     }
 
-    pub(crate) fn with_slots<R>(&self, f: impl FnOnce(&SlotTable) -> R) -> R {
-        self.with_active_slots_host(|host| f(&host.borrow()))
-    }
-
-    pub(crate) fn with_slots_mut<R>(&self, f: impl FnOnce(&mut SlotTable) -> R) -> R {
-        self.with_active_slots_host(|host| f(&mut host.borrow_mut()))
-    }
-
+    #[inline(always)]
     pub(crate) fn with_slot_session_mut<R>(
         &self,
         f: impl FnOnce(&mut crate::slot::SlotWriteSession<'_>) -> R,
@@ -1288,7 +1284,7 @@ impl Composer {
         handle: ValueSlotHandle<'pass, T>,
         f: impl FnOnce(&T) -> R,
     ) -> R {
-        self.with_slots(|slots| f(slots.value_at(handle.slot, handle.record)))
+        self.with_active_slots_host(|host| f(host.borrow().value_at(handle.slot, handle.record)))
     }
 
     /// Runs `f` with a mutable reference to the value in the slot that `handle` names.
@@ -1297,7 +1293,9 @@ impl Composer {
         handle: ValueSlotHandle<'pass, T>,
         f: impl FnOnce(&mut T) -> R,
     ) -> R {
-        self.with_slots_mut(|slots| f(slots.value_at_mut(handle.slot, handle.record)))
+        self.with_active_slots_host(|host| {
+            f(host.borrow_mut().value_at_mut(handle.slot, handle.record))
+        })
     }
 
     /// Creates a [`MutableState`] holding `initial`, tied to this composer's runtime. It is not

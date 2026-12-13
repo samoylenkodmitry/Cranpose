@@ -23,8 +23,13 @@ impl SlotWriteSession<'_> {
         self.located_value_slot(kind, source, init).0
     }
 
+    // The generic reads below are inlined into the composer's accessor at
+    // each call site: a copy of their own per call site only passes the
+    // arguments on to the non-generic lookups.
+
     /// The value slot at the cursor, its payload record's index and its
     /// value, found by one lookup.
+    #[inline(always)]
     pub(crate) fn value_slot_and_value<T: 'static>(
         &mut self,
         kind: PayloadKind,
@@ -41,6 +46,7 @@ impl SlotWriteSession<'_> {
 
     /// The value slot at the cursor and the index of its payload record when
     /// it has one.
+    #[inline(always)]
     pub(crate) fn located_value_slot<T: 'static>(
         &mut self,
         kind: PayloadKind,
@@ -213,6 +219,7 @@ impl SlotWriteSession<'_> {
             .clone()
     }
 
+    #[inline(always)]
     pub(crate) fn remember_with_kind<T: 'static>(
         &mut self,
         kind: PayloadKind,
