@@ -576,7 +576,18 @@ impl LayoutParts {
 
     // Counts the child unplaced in this pass: its parent's last measure
     // neither measured nor placed it, so the scene drops what it drew.
+    #[inline]
     fn unplace(&self) {
+        if self.layout_state().is_placed() {
+            self.unplace_placed();
+        }
+    }
+
+    // Out of line: a child its parent leaves unmeasured stays so for many
+    // passes, and only the first finds it placed.
+    #[cold]
+    #[inline(never)]
+    fn unplace_placed(&self) {
         let record = self.record();
         record.with_builder(|builder| {
             self.layout_state()
