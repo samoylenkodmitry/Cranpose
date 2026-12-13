@@ -18,10 +18,9 @@ pub(crate) struct ClearedImages {
     pub(crate) kept: Option<Held>,
     /// Whether the composition target keeps the frame for these images.
     pub(crate) copied: bool,
-    // The frame that changed the whole window of a page that costs more
-    // drawn whole than copied, while the composition target keeps it for the
-    // swapchain images that hold a frame from before it: each such image
-    // takes the copy instead of drawing the change again.
+    // The frame that `catches_up`, while the composition target keeps it for
+    // the swapchain images that hold a frame from before it: each such image
+    // takes the copy instead of drawing the window again.
     pub(crate) catch_up_from: Option<u64>,
 }
 

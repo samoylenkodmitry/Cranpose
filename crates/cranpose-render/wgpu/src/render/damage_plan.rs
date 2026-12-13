@@ -108,17 +108,16 @@ impl PresentDamage {
                         &self.frame_damages,
                         &mut self.pool,
                     );
-                    if !(matches!(over.damage, Damage::Full) && keeps_copy(&over, frame)) {
+                    if !catches_up(&over, frame) {
                         return Some(
                             FrameDamagePlan::new(damage, Keeper::Image(image), held)
                                 .over(over, &mut self.pool),
                         );
                     }
-                    // The frame changes the whole window of a page that
-                    // costs more drawn whole than copied, as a landing over
-                    // stand-ins does: the composition target keeps it, and
-                    // the images that hold a frame from before it take the
-                    // copy.
+                    // The frame draws the whole window over stand-ins once
+                    // a pipeline landed: the composition target keeps it,
+                    // and the images that hold a frame from before it take
+                    // the copy.
                     self.pool.give_damage(over.damage);
                     self.pool.give_damage(over.stand_ins);
                     self.cleared.catch_up_from = Some(frame.packet.frame_id);
@@ -132,8 +131,8 @@ impl PresentDamage {
                 // may follow takes the frame whole.
                 let lighter = whole_when_lighter(damage.clone(), frame, &mut self.pool);
                 let keeping = keeps_copy(&lighter, frame);
-                self.cleared.catch_up_from = (keeping && matches!(damage.damage, Damage::Full))
-                    .then_some(frame.packet.frame_id);
+                self.cleared.catch_up_from =
+                    catches_up(&lighter, frame).then_some(frame.packet.frame_id);
                 self.pool.give_damage(lighter.damage);
                 self.pool.give_damage(lighter.stand_ins);
                 (damage, keeping, Some(image))
@@ -148,6 +147,14 @@ impl PresentDamage {
         let keeper = Keeper::Cleared { keeping, image };
         Some(FrameDamagePlan::new(since, keeper, held).whole(&mut self.pool))
     }
+}
+
+// Whether the composition target keeps a copy of `frame`, which draws a page
+// that costs more drawn whole than copied whole over stand-ins once a
+// pipeline landed, for the swapchain images that hold a frame from before
+// it: each such image would otherwise draw the whole window again.
+fn catches_up(since: &Since, frame: &FrameWindow<'_>) -> bool {
+    since.own_sake == Some(OwnSake::StandIns) && keeps_copy(since, frame)
 }
 
 // The targets a window frame keeps its pixels in.
@@ -516,18 +523,13 @@ impl GpuRenderer {
                     &frame,
                     &mut self.damage.pool,
                 );
+                if catches_up(&damage, &frame) {
+                    self.damage.cleared.catch_up_from = Some(packet.frame_id);
+                }
                 // A culled packet holds the draws of a part of the window:
                 // one that needs the whole window goes back unchanged, and
                 // the whole packet decides.
-                let keeping = keeps_copy(&damage, &frame);
-                if keeping || packet.culled.is_some() {
-                    // A frame that changes the whole window of a page that
-                    // costs more drawn whole than copied, as a landing over
-                    // stand-ins does: the images that hold a frame from
-                    // before it take the copy.
-                    if keeping && matches!(damage.damage, Damage::Full) {
-                        self.damage.cleared.catch_up_from = Some(packet.frame_id);
-                    }
+                if keeps_copy(&damage, &frame) || packet.culled.is_some() {
                     let keeper = Keeper::Composition {
                         image: swapchain_image,
                     };
