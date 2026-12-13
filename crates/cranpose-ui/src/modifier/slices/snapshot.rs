@@ -170,17 +170,15 @@ impl SlicesSnapshot {
         }
     }
 
-    // Marks the slices stale under `node`, the id the node takes; a new
-    // node's slices are stale before it has an id to note.
-    pub(crate) fn take_id(&self, node: NodeId) {
+    // Marks the slices stale for the id a node takes. A new node is noted
+    // when a pass places it, as the scene reads only placed nodes; a node
+    // `renamed` from another id is noted under the new one now, as it may
+    // stay placed.
+    pub(crate) fn take_id(&self, renamed: Option<NodeId>) {
         self.stale.set(true);
-        note_stale(Some(node));
-    }
-
-    // Marks the slices stale for a new id with no note: the node collects
-    // them itself once it holds the id, or its app's first scene does.
-    pub(crate) fn take_id_unnoted(&self) {
-        self.stale.set(true);
+        if renamed.is_some() {
+            note_stale(renamed);
+        }
     }
 
     // Collects the slices of `source` when they are stale.

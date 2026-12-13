@@ -161,6 +161,7 @@ impl LayoutCells {
         if let Some(id) = node_id {
             if newly_placed {
                 self.note_geometry_change(id, context);
+                context.note_placed_slices(id);
             } else if moved {
                 context.record_moved_scene_node(id, placer);
             }

@@ -148,7 +148,7 @@ fn layout_node_registry_frees_its_room_after_large_cleanup() {
         let nodes: Vec<_> = (0..2048)
             .map(|id| {
                 let node = fresh_node();
-                let (owner_context_id, _) = register_layout_node(NodeId(id), &node);
+                let owner_context_id = register_layout_node(NodeId(id), &node);
                 (id, owner_context_id, node)
             })
             .collect();

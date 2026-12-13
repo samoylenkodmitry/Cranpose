@@ -21,7 +21,7 @@ use crate::{
         Modifier, ModifierChainHandle, ModifierLocalsHandle, ModifierNodeSlices, Point,
         ResolvedModifiers, Size,
     },
-    render_state::{AppContext, stale_slices::SliceCollector},
+    render_state::AppContext,
     widgets::{
         layout::{LayoutEnvironment, ModifierApply},
         nodes::{
@@ -559,13 +559,12 @@ impl LayoutNode {
 
     /// Set this node's ID (called by applier after creation).
     pub fn set_node_id(&mut self, id: NodeId) {
-        let (invalidations, collector) = self.take_node_id(id);
+        let invalidations = self.take_node_id(id);
         self.dispatch_modifier_invalidations_with_prev(
             &invalidations,
             NodeCapabilities::empty(),
             false,
         );
-        self.collect_slices_after_id(collector);
     }
 
     // Takes `id` and `parent` at once, as a node a pass made under a parent
@@ -574,15 +573,13 @@ impl LayoutNode {
     fn mount_under_made_parent(&mut self, parent: NodeId, id: NodeId) {
         self.parent.set(Some(parent));
         self.folded_parent.set(Some(parent));
-        let (invalidations, collector) = self.take_node_id(id);
+        let invalidations = self.take_node_id(id);
         self.dispatch_made_node_invalidations(&invalidations);
-        self.collect_slices_after_id(collector);
     }
 
     // Takes `id` as the node's id: the node registers under it and its chain
-    // moves to it. Returns what the chain asks to invalidate for the move and
-    // who collects the node's slices.
-    fn take_node_id(&mut self, id: NodeId) -> (ModifierInvalidations, SliceCollector) {
+    // moves to it. Returns what the chain asks to invalidate for the move.
+    fn take_node_id(&mut self, id: NodeId) -> ModifierInvalidations {
         let previous = self.id.replace(Some(id));
         if let Some(existing) = previous
             && let Some(owner_context_id) = self.owner_context_id.take()
@@ -591,22 +588,14 @@ impl LayoutNode {
         }
         // The new entry holds the node's parent, capabilities and modifier
         // locals as they are now.
-        let (owner_context_id, collector) = register_layout_node(id, self);
+        let owner_context_id = register_layout_node(id, self);
         self.owner_context_id.set(Some(owner_context_id));
 
         let mut context = self.modifier_chain.context(Some(id));
         self.modifier_chain.move_to_node(previous, &mut context);
         // The slices carry the node's id; they are collected again.
-        self.modifier_slices_snapshot.take_id_unnoted();
-        (context.take_invalidations(), collector)
-    }
-
-    // Collects the slices of the node, which took its id and dispatched what
-    // its chain asked for, when its app's scenes collect slices.
-    fn collect_slices_after_id(&mut self, collector: SliceCollector) {
-        if collector == SliceCollector::Node {
-            self.update_modifier_slices();
-        }
+        self.modifier_slices_snapshot.take_id(previous.map(|_| id));
+        context.take_invalidations()
     }
 
     /// Get this node's ID.
