@@ -166,6 +166,7 @@ impl VolumeLayers {
             log::error!("cranpose xr: the 3D content ends: {error}");
             self.failed = true;
             self.eyes = None;
+            self.size.reset();
             self.drawn = None;
             self.pass.release(guest);
             space.volumes().held().set(false);
@@ -195,6 +196,7 @@ impl VolumeLayers {
         let held = space.volumes().held();
         if self.hold.frame(contents, Instant::now()) {
             self.eyes = None;
+            self.size.reset();
             self.pass.release(guest);
             held.set(false);
         } else if contents > 0 && !held.get_non_reactive() {

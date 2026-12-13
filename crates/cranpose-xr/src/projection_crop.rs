@@ -2,11 +2,12 @@
 //!
 //! A projection layer over the whole view stores every pixel of both eyes each frame, while the
 //! volumes often fill a small part of it, such as a page of controls a meter ahead. The layer
-//! covers instead the box that holds the content of every shown volume and every controller's
-//! model, as each eye sees it, with a margin. Its images keep the pixels for a unit of tangent of
-//! the whole view, so the content draws as sharp as before. A volume whose content may reach
-//! anywhere, a box that reaches behind the eye and the pictures of other layers drawn into the
-//! projection take the whole view.
+//! covers instead the box that holds the visible content of every shown volume and every
+//! controller's model, as each eye sees it, with a margin. Boxes outside an eye's view frustum are
+//! culled; when no box intersects either eye's view, no projection layer draws. Its images keep
+//! the pixels for a unit of tangent of the whole view, so the content draws as sharp as before. A
+//! volume whose content may reach anywhere, a visible box that reaches nearer than `NEAREST` and
+//! the pictures of other layers drawn into the projection take the whole view.
 //!
 //! The images change their size in steps, and only when the content needs more room or needs much
 //! less for a while: a new size makes new swapchains, which the content's size changes too often
@@ -22,12 +23,13 @@ const HEADROOM: (u32, u32) = (23, 20);
 const WORTH: f32 = 0.85;
 // The share of the current pixels below which the need must fall to shrink the images
 const SHRINK_BELOW: f32 = 0.6;
-// The frames for which the need must stay that small before the images shrink: a quarter of a
-// second at 120 Hz
-const SHRINK_AFTER: u32 = 30;
+// The frames for which the need must stay that small before the images shrink: five seconds at
+// 120 Hz, matching `SceneHold` so moving hand-held volumes do not thrash swapchains
+const SHRINK_AFTER: u32 = 600;
 // The margin around the content's box, in pixels of the image
 const MARGIN_PIXELS: f32 = 4.0;
-// A corner nearer the eye's plane than this, in meters, leaves the crop to the whole view
+// A visible box with a corner nearer the eye's plane than this, in meters, leaves the crop to the
+// whole view
 const NEAREST: f32 = 0.05;
 
 // A box in the room, in meters: its middle and the half of each of its three edges as a vector.
@@ -99,20 +101,53 @@ impl Tangents {
             down: view.angle_down.tan(),
         }
     }
+
+    fn center(view: &FieldOfView) -> Self {
+        let all = Self::of(view);
+        let mid_x = (all.left + all.right) * 0.5;
+        let mid_y = (all.down + all.up) * 0.5;
+        Self {
+            left: mid_x,
+            right: mid_x,
+            up: mid_y,
+            down: mid_y,
+        }
+    }
 }
 
-// The part of `eye`'s view that `boxes` cover, within the view, or `None` when a box reaches
-// beside or behind the eye, where the whole view must show.
-pub(crate) fn seen_part(eye: &RenderViewpoint, boxes: &[RoomBox]) -> Option<Tangents> {
-    let view = Tangents::of(&eye.field_of_view);
-    let mut seen: Option<Tangents> = None;
-    for corner in boxes.iter().flat_map(RoomBox::corners) {
+// What an eye's view sees of the scene's boxes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SeenPart {
+    // Every box lies outside this eye's view frustum
+    Empty,
+    // Visible boxes cover these tangents inside the eye's view
+    Part(Tangents),
+    // A visible box reaches nearer than `NEAREST`, so the whole view must show
+    Whole,
+}
+
+fn seen_box(eye: &RenderViewpoint, view: &Tangents, box_: &RoomBox) -> SeenPart {
+    let mut corners = [[0.0f32; 3]; 8];
+    for (slot, corner) in corners.iter_mut().zip(box_.corners()) {
         let offset = std::array::from_fn(|axis| corner[axis] - eye.pose.position[axis]);
         let [x, y, z] = eye.pose.unrotate(offset);
-        let ahead = -z;
-        if ahead < NEAREST {
-            return None;
-        }
+        *slot = [x, y, -z];
+    }
+    // Five-plane convex frustum cull: if every corner of the box lies outside any one plane of
+    // the eye's frustum, the box cannot intersect the view.
+    if corners.iter().all(|&[_, _, ahead]| ahead <= 0.0)
+        || corners.iter().all(|&[x, _, ahead]| x <= view.left * ahead)
+        || corners.iter().all(|&[x, _, ahead]| x >= view.right * ahead)
+        || corners.iter().all(|&[_, y, ahead]| y <= view.down * ahead)
+        || corners.iter().all(|&[_, y, ahead]| y >= view.up * ahead)
+    {
+        return SeenPart::Empty;
+    }
+    if corners.iter().any(|&[_, _, ahead]| ahead < NEAREST) {
+        return SeenPart::Whole;
+    }
+    let mut seen: Option<Tangents> = None;
+    for [x, y, ahead] in corners {
         let (across, up) = (
             (x / ahead).clamp(view.left, view.right),
             (y / ahead).clamp(view.down, view.up),
@@ -128,7 +163,29 @@ pub(crate) fn seen_part(eye: &RenderViewpoint, boxes: &[RoomBox]) -> Option<Tang
         part.up = part.up.max(up);
         part.down = part.down.min(up);
     }
-    seen
+    seen.map_or(SeenPart::Empty, SeenPart::Part)
+}
+
+// The part of `eye`'s view that `boxes` cover, within the view, culling boxes completely outside
+// the eye's frustum and falling back to `SeenPart::Whole` when a visible box reaches nearer than
+// `NEAREST`.
+pub(crate) fn seen_part(eye: &RenderViewpoint, boxes: &[RoomBox]) -> SeenPart {
+    let view = Tangents::of(&eye.field_of_view);
+    let mut seen: Option<Tangents> = None;
+    for box_ in boxes {
+        match seen_box(eye, &view, box_) {
+            SeenPart::Empty => {}
+            SeenPart::Whole => return SeenPart::Whole,
+            SeenPart::Part(box_part) => {
+                let part = seen.get_or_insert(box_part);
+                part.left = part.left.min(box_part.left);
+                part.right = part.right.max(box_part.right);
+                part.up = part.up.max(box_part.up);
+                part.down = part.down.min(box_part.down);
+            }
+        }
+    }
+    seen.map_or(SeenPart::Empty, SeenPart::Part)
 }
 
 // The size of the layer's images, which changes in steps as the content needs.
@@ -140,6 +197,12 @@ pub(crate) struct LayerSize {
 }
 
 impl LayerSize {
+    // Clears the remembered size once the scene frees its swapchains.
+    pub(crate) fn reset(&mut self) {
+        self.current = None;
+        self.small = 0;
+    }
+
     // The size of the images for a frame that needs `need` pixels, or the whole view's `whole`
     // pixels for `None`. A need beyond the current size grows the images at once, with room to
     // spare. A need below a share of them shrinks them once it has held for a while.
@@ -205,7 +268,8 @@ pub(crate) fn region_about(part: &Tangents, whole: &ImageRegion, size: (u32, u32
 }
 
 // What each eye's image shows for `content`: the images' size and each eye's region of its view,
-// for eyes whose whole view takes images of `whole` pixels. `None` while an eye's view is empty.
+// for eyes whose whole view takes images of `whole` pixels. `None` while an eye's view is empty or
+// every box lies outside both eyes' view frustums.
 pub(crate) fn crop(
     size: &mut LayerSize,
     eyes: [&RenderViewpoint; 2],
@@ -218,20 +282,38 @@ pub(crate) fn crop(
     ];
     let parts = match content {
         Content::Boxes(boxes) => match (seen_part(eyes[0], boxes), seen_part(eyes[1], boxes)) {
-            (Some(left), Some(right)) => Some([left, right]),
-            _ => None,
+            (SeenPart::Empty, SeenPart::Empty) => return None,
+            (SeenPart::Part(left), SeenPart::Part(right)) => Some([Some(left), Some(right)]),
+            (SeenPart::Part(left), SeenPart::Empty) => Some([Some(left), None]),
+            (SeenPart::Empty, SeenPart::Part(right)) => Some([None, Some(right)]),
+            (SeenPart::Whole, _) | (_, SeenPart::Whole) => None,
         },
         Content::Whole => None,
     };
     let need = parts.map(|parts| {
-        let [left, right] = [0, 1].map(|eye| pixels_of(&parts[eye], regions[eye].focal_length));
-        (left.0.max(right.0), left.1.max(right.1))
+        let mut width = 1u32;
+        let mut height = 1u32;
+        for (eye, part) in parts.into_iter().enumerate() {
+            if let Some(part) = part {
+                let pixels = pixels_of(&part, regions[eye].focal_length);
+                width = width.max(pixels.0);
+                height = height.max(pixels.1);
+            }
+        }
+        (width, height)
     });
     let images = size.next(need, whole);
     match parts {
         Some(parts) if images != whole => Some((
             images,
-            [0, 1].map(|eye| region_about(&parts[eye], &regions[eye], images)),
+            [0, 1].map(|eye| match parts[eye] {
+                Some(part) => region_about(&part, &regions[eye], images),
+                None => region_about(
+                    &Tangents::center(&eyes[eye].field_of_view),
+                    &regions[eye],
+                    images,
+                ),
+            }),
         )),
         _ => Some((whole, regions)),
     }
