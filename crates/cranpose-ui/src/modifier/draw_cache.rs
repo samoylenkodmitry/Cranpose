@@ -16,8 +16,7 @@ impl Modifier {
     /// Example: `Modifier::empty().draw_with_content(|scope| { ... })`
     pub fn draw_with_content(self, f: impl Fn(&mut dyn DrawScope) + 'static) -> Self {
         let func = Rc::new(move |scope: &mut DrawScopeDefault| f(scope));
-        let modifier = Self::with_element(DrawCommandElement::new(DrawCommand::WithContent(func)));
-        self.then(modifier)
+        self.push_draw_command(DrawCommand::WithContent(func))
     }
 
     /// Draw content behind.
@@ -25,8 +24,7 @@ impl Modifier {
     /// Example: `Modifier::empty().draw_behind(|scope| { ... })`
     pub fn draw_behind(self, f: impl Fn(&mut dyn DrawScope) + 'static) -> Self {
         let func = Rc::new(move |scope: &mut DrawScopeDefault| f(scope));
-        let modifier = Self::with_element(DrawCommandElement::new(DrawCommand::Behind(func)));
-        self.then(modifier)
+        self.push_draw_command(DrawCommand::Behind(func))
     }
 
     /// Draw with cache.
@@ -35,7 +33,17 @@ impl Modifier {
     pub fn draw_with_cache(self, build: impl FnOnce(&mut DrawCacheBuilder)) -> Self {
         let mut builder = DrawCacheBuilder::default();
         build(&mut builder);
-        let commands = builder.finish();
+        self.push_draw_commands(builder.finish())
+    }
+
+    #[inline(never)]
+    fn push_draw_command(self, command: DrawCommand) -> Self {
+        let modifier = Self::with_element(DrawCommandElement::new(command));
+        self.then(modifier)
+    }
+
+    #[inline(never)]
+    fn push_draw_commands(self, commands: Vec<DrawCommand>) -> Self {
         let modifier = Self::with_element(DrawCommandElement::from_commands(commands));
         self.then(modifier)
     }

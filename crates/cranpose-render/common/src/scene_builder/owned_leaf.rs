@@ -1,0 +1,462 @@
+// Simple leaf nodes owned directly by their parent record: eligibility,
+// one-pass lowering into the parent's item span and in-place updates.
+
+use cranpose_core::{MemoryApplier, NodeId, RecordId};
+#[cfg(feature = "window-damage")]
+use cranpose_ui::Rect;
+use cranpose_ui::{DrawCommand, Point, Size};
+
+use super::{
+    Level, LowerContext, OwnDraws, SnapshotNodeData,
+    draw_recording::{background_item, text_item},
+    inline_leaf::{lowers_inline, write_leaf_child},
+    lend_placed_node_data, read_placed_node_data,
+    text_node::{TextNodeParts, refresh_text_node},
+    write_node_layer,
+};
+#[cfg(feature = "window-damage")]
+use crate::graph::{CONTAINED_DRAW_SLACK, inflate_rect, rect_within};
+use crate::{
+    NodeUpdate,
+    scene_store::{
+        Item, ItemKind, LayerHead, LayerRef, OwnedLeaf, OwnedLeafFlags, OwnedLeafRef, RecordKind,
+        RecordSeed, SceneStore,
+    },
+};
+
+const MAX_OWNED_LEAF_ITEMS: usize = 0x3FFF;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LeafOwnership {
+    Allowed,
+    Disallowed,
+}
+
+impl LeafOwnership {
+    #[inline]
+    pub(super) fn from_head(head: &LayerHead<'_>) -> Self {
+        if !head.translated_content_context && head.content_offset == Point::default() {
+            Self::Allowed
+        } else {
+            Self::Disallowed
+        }
+    }
+
+    #[inline]
+    pub(super) fn from_layer(layer: LayerRef<'_>) -> Self {
+        if !layer.translated_content_context() && layer.content_offset() == Point::default() {
+            Self::Allowed
+        } else {
+            Self::Disallowed
+        }
+    }
+
+    #[inline]
+    pub(super) fn from_layout(
+        slices: &cranpose_ui::ModifierNodeSlices,
+        content_offset: Point,
+    ) -> Self {
+        if !slices.translated_content_context() && content_offset == Point::default() {
+            Self::Allowed
+        } else {
+            Self::Disallowed
+        }
+    }
+}
+
+// Whether `node_id` of `data` can live directly in its parent's item span.
+pub(super) fn can_own_in_parent(
+    data: &SnapshotNodeData<'_>,
+    node_id: NodeId,
+    ownership: LeafOwnership,
+) -> bool {
+    ownership == LeafOwnership::Allowed
+        && lowers_inline(data)
+        && node_id.0 <= u32::MAX as usize
+        && !data.modifier_slices.motion_context_animated()
+        && data.layout_state.content_offset() == Point::default()
+        && data
+            .modifier_slices
+            .draw_commands()
+            .iter()
+            .all(|command| matches!(command, DrawCommand::Background(_)))
+}
+
+// Whether an owned leaf of `data` fits compact item-index limits at
+// `item_start` in its parent's item span.
+fn fits_owned_slot(data: &SnapshotNodeData<'_>, item_start: usize) -> bool {
+    let max_items =
+        data.modifier_slices.draw_commands().len() + usize::from(data.modifier_slices.has_text());
+    item_start <= u16::MAX as usize && max_items <= MAX_OWNED_LEAF_ITEMS
+}
+
+#[cfg(feature = "window-damage")]
+fn leaf_bounds(size: Size) -> Rect {
+    inflate_rect(
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width: size.width,
+            height: size.height,
+        },
+        CONTAINED_DRAW_SLACK,
+    )
+}
+
+#[cfg(feature = "window-damage")]
+fn shape_contained(store: &SceneStore, item: Item, size: Size) -> bool {
+    store
+        .shapes(item)
+        .coverage()
+        .is_none_or(|covered| rect_within(covered, leaf_bounds(size)))
+}
+
+#[cfg(not(feature = "window-damage"))]
+fn shape_contained(_store: &SceneStore, _item: Item, _size: Size) -> bool {
+    false
+}
+
+#[cfg(feature = "window-damage")]
+fn text_contained(store: &SceneStore, item: Item, size: Size) -> bool {
+    store.text(item).draws_within(leaf_bounds(size))
+}
+
+#[cfg(not(feature = "window-damage"))]
+fn text_contained(_store: &SceneStore, _item: Item, _size: Size) -> bool {
+    false
+}
+
+// Writes the draws and text of a parent-owned leaf directly into `list` in
+// leaf-local coordinates, reusing items from `own` when updating in place, and
+// returns its `OwnedLeaf` descriptor.
+#[inline(never)]
+pub(super) fn write_owned_leaf_items(
+    store: &mut SceneStore,
+    (list, own): (&mut Vec<Item>, &mut OwnDraws<'_>),
+    node_id: NodeId,
+    data: &SnapshotNodeData<'_>,
+    recorded_start: usize,
+) -> OwnedLeaf {
+    let origin = data.layout_state.position();
+    let size = data.layout_state.size();
+    let slices = &data.modifier_slices;
+    let start_in_list = list.len();
+    let mut contained = cfg!(feature = "window-damage");
+    for command in slices.draw_commands() {
+        if let DrawCommand::Background(background) = command {
+            let item = background_item(store, own, background, size);
+            if contained {
+                contained = shape_contained(store, item, size);
+            }
+            list.push(item);
+        }
+    }
+    let mut pixel_sensitive = false;
+    if slices.has_text()
+        && let Some(item) = text_item(store, own, (node_id, slices), size)
+    {
+        pixel_sensitive = true;
+        if contained {
+            contained = text_contained(store, item, size);
+        }
+        list.push(item);
+    }
+    let item_len = list.len() - start_in_list;
+    OwnedLeaf::new(
+        node_id,
+        origin,
+        size,
+        recorded_start,
+        item_len,
+        OwnedLeafFlags {
+            pixel_sensitive,
+            contained,
+        },
+    )
+    .expect("fits_owned_slot verified node, start and length bounds")
+}
+
+pub(super) struct ChildSink<'a> {
+    pub(super) list: &'a mut Vec<Item>,
+    pub(super) owned: &'a mut Vec<OwnedLeaf>,
+    pub(super) remaining: usize,
+}
+
+// Lowers the placed child `node_id` directly into `out` as a parent-owned leaf
+// when `out` is `Some` and eligible, otherwise inserts a child record (and
+// pushes `Item::child(record)` into `out.list` when `out` is `Some`).
+pub(super) fn lower_child_into(
+    applier: &mut MemoryApplier,
+    store: &mut SceneStore,
+    (parent, ownership): (RecordId, LeafOwnership),
+    node_id: NodeId,
+    context: LowerContext,
+    mut out: Option<ChildSink<'_>>,
+) -> Option<Item> {
+    lend_placed_node_data(applier, node_id, Level::Child, |data, applier| {
+        if let Some(sink) = &mut out
+            && can_own_in_parent(&data, node_id, ownership)
+            && fits_owned_slot(&data, sink.list.len())
+        {
+            let item_start = sink.list.len();
+            let leaf = write_owned_leaf_items(
+                store,
+                (sink.list, &mut OwnDraws::none()),
+                node_id,
+                &data,
+                item_start,
+            );
+            if sink.owned.is_empty() && sink.remaining > 1 {
+                sink.owned.reserve(sink.remaining);
+            }
+            sink.owned.push(leaf);
+            return None;
+        }
+        let record = if lowers_inline(&data) {
+            let record = store.insert(RecordSeed {
+                kind: RecordKind::Leaf,
+                node: Some(node_id),
+                parent: Some(parent),
+            });
+            write_leaf_child(store, (record, node_id), &data, context);
+            record
+        } else {
+            let record = store.insert(RecordSeed {
+                kind: RecordKind::Layer,
+                node: Some(node_id),
+                parent: Some(parent),
+            });
+            write_node_layer(applier, store, node_id, &data, context, record);
+            record
+        };
+        let item = Item::child(record);
+        if let Some(sink) = out {
+            sink.list.push(item);
+        }
+        Some(item)
+    })
+    .flatten()
+}
+
+// Outcome of attempting an in-place update of an owned leaf slot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OwnedLeafUpdate {
+    Unchanged,
+    Updated,
+    ReconcileParent,
+}
+
+// Whether a `RecordKind::Leaf` child can now be demoted into its parent's
+// owned-leaf span.
+pub(super) fn can_demote_leaf(
+    applier: &mut MemoryApplier,
+    store: &SceneStore,
+    record: RecordId,
+    node_id: NodeId,
+    ownership: LeafOwnership,
+) -> bool {
+    ownership == LeafOwnership::Allowed
+        && store.kind(record) == RecordKind::Leaf
+        && read_placed_node_data(applier, node_id, Level::Child, |data| {
+            can_own_in_parent(&data, node_id, ownership)
+        })
+        .unwrap_or(false)
+}
+
+// Updates an owned leaf slot in place when it stays simple and keeps its item
+// count. Returns `Some(OwnedLeafUpdate::ReconcileParent)` when its parent must
+// reconcile a promotion or item-count change, or `None` when the node's data
+// is gone. Caller notifies content change on `parent` when `Updated`.
+pub(super) fn update_owned_leaf_slot(
+    applier: &mut MemoryApplier,
+    store: &mut SceneStore,
+    (parent, slot, leaf): (RecordId, usize, OwnedLeaf),
+    (node_id, kind, ownership): (NodeId, NodeUpdate, LeafOwnership),
+) -> Option<OwnedLeafUpdate> {
+    read_placed_node_data(applier, node_id, Level::Child, |data| {
+        if !can_own_in_parent(&data, node_id, ownership)
+            || !fits_owned_slot(&data, leaf.item_start())
+        {
+            return OwnedLeafUpdate::ReconcileParent;
+        }
+        let moved = matches!(
+            kind,
+            NodeUpdate::Moved | NodeUpdate::Layer | NodeUpdate::MovedLayer
+        );
+        if moved && leaf.size() == data.layout_state.size() {
+            let new_origin = data.layout_state.position();
+            if leaf.origin() != new_origin {
+                store.update_owned_leaf(parent, slot, leaf.with_origin(new_origin));
+                return OwnedLeafUpdate::Updated;
+            }
+            return OwnedLeafUpdate::Unchanged;
+        }
+        if retext_owned_leaf(store, (parent, slot, leaf), node_id, &data)
+            || rewrite_owned_leaf(store, (parent, slot, leaf), node_id, &data)
+        {
+            OwnedLeafUpdate::Updated
+        } else {
+            OwnedLeafUpdate::ReconcileParent
+        }
+    })
+}
+
+// Updates an owned leaf in place when it stays simple and keeps its item
+// count. Returns `Some(false)` when its parent must reconcile a promotion or
+// item-count change, or `None` when the node's data is gone.
+pub(super) fn update_dirty_owned_leaf(
+    applier: &mut MemoryApplier,
+    store: &mut SceneStore,
+    (leaf_ref, node_id, kind): (OwnedLeafRef, NodeId, NodeUpdate),
+) -> Option<bool> {
+    let Some((parent, slot, leaf)) = store.resolve_owned(leaf_ref) else {
+        return Some(true);
+    };
+    let ownership = LeafOwnership::from_layer(store.layer(parent));
+    let outcome = update_owned_leaf_slot(
+        applier,
+        store,
+        (parent, slot, leaf),
+        (node_id, kind, ownership),
+    )?;
+    if outcome == OwnedLeafUpdate::Updated {
+        store.note_content_change(parent);
+    }
+    Some(outcome != OwnedLeafUpdate::ReconcileParent)
+}
+
+#[inline(never)]
+fn try_retext_owned_leaf(
+    store: &mut SceneStore,
+    parent: RecordId,
+    item: Item,
+    node_id: NodeId,
+    data: &SnapshotNodeData<'_>,
+    new_start: usize,
+) -> Option<OwnedLeaf> {
+    let slices = &data.modifier_slices;
+    if item.kind() != ItemKind::Text
+        || !slices.draw_commands().is_empty()
+        || !slices.has_text()
+        || new_start > u16::MAX as usize
+    {
+        return None;
+    }
+    let origin = data.layout_state.position();
+    let size = data.layout_state.size();
+    let parts = TextNodeParts::of(node_id, slices, size);
+    if !refresh_text_node(store.text_mut(parent, item), &parts) {
+        return None;
+    }
+    let contained = text_contained(store, item, size);
+    OwnedLeaf::new(
+        node_id,
+        origin,
+        size,
+        new_start,
+        1,
+        OwnedLeafFlags {
+            pixel_sensitive: true,
+            contained,
+        },
+    )
+}
+
+#[inline(never)]
+fn retext_owned_leaf(
+    store: &mut SceneStore,
+    (parent, slot, leaf): (RecordId, usize, OwnedLeaf),
+    node_id: NodeId,
+    data: &SnapshotNodeData<'_>,
+) -> bool {
+    if leaf.item_len() != 1 {
+        return false;
+    }
+    let item = store.items(parent)[leaf.item_start()];
+    let Some(updated) =
+        try_retext_owned_leaf(store, parent, item, node_id, data, leaf.item_start())
+    else {
+        return false;
+    };
+    store.update_owned_leaf(parent, slot, updated);
+    true
+}
+
+// Updates a kept text owned leaf during a container translate step, writing
+// its refreshed text into the existing text item at its new position and size.
+pub(super) fn retext_kept_owned_leaf(
+    applier: &mut MemoryApplier,
+    store: &mut SceneStore,
+    (parent, old_item, old_leaf): (RecordId, Item, OwnedLeaf),
+    new_start: usize,
+) -> Option<OwnedLeaf> {
+    if old_item.kind() != ItemKind::Text {
+        return None;
+    }
+    let node_id = old_leaf.node_id();
+    read_placed_node_data(applier, node_id, Level::Child, |data| {
+        if !can_own_in_parent(&data, node_id, LeafOwnership::Allowed) {
+            return None;
+        }
+        try_retext_owned_leaf(store, parent, old_item, node_id, &data, new_start)
+    })
+    .flatten()
+}
+
+// Moves a kept owned leaf to `new_origin` during a container translate step:
+// because owned leaf items live in leaf-local coordinates, both text and shape
+// leaves keep their existing items in place without re-recording.
+pub(super) fn move_kept_owned_leaf(
+    old_items: &[Item],
+    old_leaf: OwnedLeaf,
+    new_origin: Point,
+    list: &mut Vec<Item>,
+) -> Option<OwnedLeaf> {
+    let new_start = list.len();
+    let updated = old_leaf.relocated(new_origin, new_start, old_items.len())?;
+    list.extend_from_slice(old_items);
+    Some(updated)
+}
+
+#[inline(never)]
+fn rewrite_owned_leaf(
+    store: &mut SceneStore,
+    (parent, slot, leaf): (RecordId, usize, OwnedLeaf),
+    node_id: NodeId,
+    data: &SnapshotNodeData<'_>,
+) -> bool {
+    let mut old = store.lists.take();
+    match &store.items(parent)[leaf.item_range()] {
+        [] => {}
+        [only] => old.push(*only),
+        [first, second] => {
+            old.push(*first);
+            old.push(*second);
+        }
+        rest => old.extend_from_slice(rest),
+    }
+    let mut own = OwnDraws::of(parent, &old, &[]);
+    let mut new_items = store.lists.take();
+    let new_leaf = write_owned_leaf_items(
+        store,
+        (&mut new_items, &mut own),
+        node_id,
+        data,
+        leaf.item_start(),
+    );
+    let ok = if new_items.len() == old.len() {
+        store.replace_owned_leaf_items_in_place(parent, slot, &new_items, new_leaf);
+        own.finish(store);
+        true
+    } else {
+        for &item in &new_items {
+            if !old.contains(&item) {
+                store.remove_item(item);
+            }
+        }
+        false
+    };
+    store.lists.give(new_items);
+    store.lists.give(old);
+    ok
+}

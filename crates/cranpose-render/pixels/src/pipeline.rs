@@ -8,7 +8,7 @@ use cranpose_render_common::{
     layer_shadow::ShadowLight,
     layer_transform::{apply_layer_affine_to_rect, apply_layer_to_rect, layer_uniform_scale},
     primitive_emit::resolve_clip,
-    scene_store::{ItemKind, LayerRef, SceneStore},
+    scene_store::{ItemRef, LayerEntry, LayerRef, SceneStore},
     text_decoration::{visit_text_backgrounds, visit_text_lines},
     text_paint::resolve_text_color_without_gradient_fallback,
     text_raster::GlyphInk,
@@ -139,11 +139,11 @@ fn flush_copies(reuse: &mut Option<Reuse<'_>>, scene: &mut RasterScene) {
 
 fn content_needs_rigid_snap(layer: LayerRef<'_>, translated_content_context: bool) -> bool {
     let (mut draws, mut texts) = (false, false);
-    for kind in layer.item_kinds() {
-        match kind {
-            ItemKind::Draw => draws = true,
-            ItemKind::Text => texts = true,
-            ItemKind::Child | ItemKind::Run | ItemKind::Shape => {}
+    for entry in layer.entries() {
+        match entry {
+            LayerEntry::Item(ItemRef::Draw(_)) => draws = true,
+            LayerEntry::Item(ItemRef::Text(_)) => texts = true,
+            LayerEntry::Item(_) | LayerEntry::OwnedLeaf(_) => {}
         }
     }
     (translated_content_context && (draws || texts)) || (draws && texts)
@@ -307,7 +307,7 @@ mod space;
 
 #[cfg(test)]
 pub(crate) use draw_child::push_draw_primitive;
-use draw_child::render_draw_child;
+use draw_child::{render_draw_child, render_owned_leaf};
 pub(crate) use in_place::{Changed, InPlaceUpdate, PushRoot, UpdatedReach};
 use layer_shadow::push_layer_shadow;
 use space::{push_seen_surfaces, spaced_layer};
@@ -737,12 +737,10 @@ fn push_layer_items(
     // ends that.
     let frame_root = is_frame_root(layer, context, translated_snap_anchor);
     let culled = frame_root.then_some(scene.culled);
-    // Worked out at the first child layer: most layers have none.
+    let entry_ctx = (layer, &transform, translated_snap_anchor, primitive_context);
     let mut children_same_as_before = None;
-    for child in layer.items() {
-        let Some(subtree) = Subtree::of_child(child) else {
-            flush_copies(reuse, scene);
-            render_draw_child(scene, child, primitive_context);
+    for entry in layer.entries() {
+        let Some(subtree) = dispatch_layer_entry(entry, entry_ctx, scene, reuse) else {
             continue;
         };
         if let Subtree::Layer(child_layer) = subtree {
@@ -760,19 +758,18 @@ fn push_layer_items(
             }
         }
         let same_as_before = *children_same_as_before.get_or_insert_with(|| {
-            let passed_down = PassedDown {
-                transform,
-                alpha: mapping.content_style.alpha,
-                color_filter: mapping.content_style.color_filter.clone(),
-                clip: visual_clip,
-                snap_anchor: translated_snap_anchor,
-                translated: effective_translated_content_context,
-                framed: frame_root && content_follows_offset(layer),
-            };
             note_passed_down(
                 scene,
                 record,
-                passed_down,
+                PassedDown {
+                    transform,
+                    alpha: mapping.content_style.alpha,
+                    color_filter: mapping.content_style.color_filter.clone(),
+                    clip: visual_clip,
+                    snap_anchor: translated_snap_anchor,
+                    translated: effective_translated_content_context,
+                    framed: frame_root && content_follows_offset(layer),
+                },
                 context,
                 passed_down_before,
                 reuse,
@@ -798,6 +795,40 @@ fn push_layer_items(
         );
     }
     scene.forget_frame_if_culled(record, culled);
+}
+
+fn dispatch_layer_entry<'a>(
+    entry: LayerEntry<'a>,
+    (layer, transform, translated_snap_anchor, primitive_context): (
+        LayerRef<'a>,
+        &ProjectiveTransform,
+        Option<Point>,
+        PrimitiveRenderContext<'_>,
+    ),
+    scene: &mut RasterScene,
+    reuse: &mut Option<Reuse<'_>>,
+) -> Option<Subtree<'a>> {
+    let child = match entry {
+        LayerEntry::OwnedLeaf(leaf) => {
+            flush_copies(reuse, scene);
+            render_owned_leaf(
+                scene,
+                layer,
+                leaf,
+                transform,
+                translated_snap_anchor,
+                primitive_context,
+            );
+            return None;
+        }
+        LayerEntry::Item(child) => child,
+    };
+    let Some(subtree) = Subtree::of_child(child) else {
+        flush_copies(reuse, scene);
+        render_draw_child(scene, child, primitive_context);
+        return None;
+    };
+    Some(subtree)
 }
 
 // Whether `layer`, pushed with the translated snap anchor `anchor`, is the

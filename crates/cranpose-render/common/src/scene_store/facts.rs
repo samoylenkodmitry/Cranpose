@@ -384,8 +384,11 @@ pub(super) fn own_draw_facts(layer: LayerRef<'_>) -> OwnDrawFacts {
 #[inline(never)]
 fn work_out_own_draw_facts(layer: LayerRef<'_>) -> OwnDrawFacts {
     let mut facts = OwnDrawFacts::default();
-    for item in layer.own_draws() {
-        let (pixel_sensitive, drawn) = match item {
+    layer.for_each_non_owned_item(|raw| {
+        if raw.kind() == ItemKind::Child {
+            return;
+        }
+        let (pixel_sensitive, drawn) = match ItemRef::of(layer.store, raw) {
             ItemRef::Text(_) => (true, true),
             ItemRef::Draw(draw) => (
                 primitive_is_pixel_sensitive(&draw.primitive),
@@ -399,11 +402,11 @@ fn work_out_own_draw_facts(layer: LayerRef<'_>) -> OwnDrawFacts {
                 run.summary.has_non_shadow,
             ),
             ItemRef::Shape(shape) => (false, shape.shape_count() > 0),
-            ItemRef::Layer(_) | ItemRef::Leaf(_) => (false, false),
+            ItemRef::Layer(_) | ItemRef::Leaf(_) => return,
         };
         facts.pixel_sensitive |= pixel_sensitive;
         facts.drawn |= drawn;
-    }
+    });
     let row = &layer.store.facts.rows[layer.id.index()];
     let mut kept = row.get();
     kept.set_own(facts);
@@ -494,34 +497,64 @@ fn work_out_child_facts(layer: LayerRef<'_>) -> ChildFacts {
 // Whether the items of `layer` put nothing outside `bounds` of it.
 #[cfg(feature = "window-damage")]
 fn items_draw_within(layer: LayerRef<'_>, bounds: Rect) -> bool {
-    layer.items().all(|item| match item {
-        ItemRef::Draw(_) => false,
-        ItemRef::Text(text) => text.draws_within(bounds),
-        ItemRef::Run(run) => run.draws_within(bounds),
-        ItemRef::Shape(shape) => shape
-            .coverage()
-            .is_none_or(|covered| rect_within(covered, bounds)),
-        ItemRef::Layer(child) => {
-            let graphics_layer = child.graphics_layer();
-            graphics_layer.shadow_elevation <= 0.0
-                && graphics_layer.render_effect.is_none()
-                && graphics_layer.backdrop_effect.is_none()
-                && rect_within(
-                    child
-                        .transform_to_parent()
-                        .bounds_for_rect(inflate_rect(child.local_bounds(), CONTAINED_DRAW_SLACK)),
-                    bounds,
-                )
-                && contained(child)
-        }
-        ItemRef::Leaf(leaf) => {
+    let items = layer.store.items(layer.id);
+    let owned = layer.owned_leaves();
+    let mut pos = 0usize;
+    let mut leaf_cursor = 0usize;
+    while pos < items.len() {
+        while let Some(&leaf) = owned.get(leaf_cursor)
+            && leaf.item_start() == pos
+        {
+            leaf_cursor += 1;
+            pos += leaf.item_len();
             let origin = leaf.origin();
-            rect_within(
+            if !(rect_within(
                 inflate_rect(leaf.node_rect(), CONTAINED_DRAW_SLACK).translate(origin.x, origin.y),
                 bounds,
-            ) && contained(leaf)
+            ) && leaf.draws_within_bounds())
+            {
+                return false;
+            }
         }
-    })
+        let Some(&raw) = items.get(pos) else {
+            break;
+        };
+        pos += 1;
+        let ok = match ItemRef::of(layer.store, raw) {
+            ItemRef::Draw(_) => false,
+            ItemRef::Text(text) => text.draws_within(bounds),
+            ItemRef::Run(run) => run.draws_within(bounds),
+            ItemRef::Shape(shape) => shape
+                .coverage()
+                .is_none_or(|covered| rect_within(covered, bounds)),
+            ItemRef::Layer(child) => {
+                let graphics_layer = child.graphics_layer();
+                graphics_layer.shadow_elevation <= 0.0
+                    && graphics_layer.render_effect.is_none()
+                    && graphics_layer.backdrop_effect.is_none()
+                    && rect_within(
+                        child.transform_to_parent().bounds_for_rect(inflate_rect(
+                            child.local_bounds(),
+                            CONTAINED_DRAW_SLACK,
+                        )),
+                        bounds,
+                    )
+                    && contained(child)
+            }
+            ItemRef::Leaf(leaf) => {
+                let origin = leaf.origin();
+                rect_within(
+                    inflate_rect(leaf.node_rect(), CONTAINED_DRAW_SLACK)
+                        .translate(origin.x, origin.y),
+                    bounds,
+                ) && contained(leaf)
+            }
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
 }
 
 // What of a record's properties its containment and reach and its parent's

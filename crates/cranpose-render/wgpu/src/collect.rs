@@ -30,6 +30,7 @@ use crate::{
 
 mod backdrop_space;
 mod layer_motion;
+mod owned_leaf;
 mod push_content;
 mod raster_scale;
 mod retained;
@@ -39,6 +40,7 @@ mod shown;
 mod space_children;
 use backdrop_space::{detach_flat_backdrop, resting_glass_effects, wrap_backdrop_in_own_space};
 pub(crate) use layer_motion::LayerMotion;
+use owned_leaf::collect_owned_leaf;
 use push_content::{assign_shadow_anchor, push_content};
 pub(crate) use push_content::{assign_snap_anchor_since, snap_mark};
 use raster_scale::RasterScale;
@@ -689,17 +691,69 @@ fn collect_into(
     {
         return false;
     }
+    collect_layer_entries(
+        layer,
+        content_offset,
+        (&child_context, &content, allow_rigid_snap),
+        motion,
+        out,
+    )
+}
+
+fn collect_layer_entries(
+    layer: LayerRef<'_>,
+    content_offset: Point,
+    (child_context, content, allow_rigid_snap): (&WalkContext<'_>, &ContentContext<'_>, bool),
+    motion: &mut LayerMotion,
+    out: &mut SceneWriter<'_>,
+) -> bool {
     let mut has_pixel_sensitive_subtree =
-        context.settings.wants_pixel_sensitive && layer.own_draw_facts().pixel_sensitive;
-    for child in layer.items() {
+        child_context.settings.wants_pixel_sensitive && layer.own_draw_facts().pixel_sensitive;
+    let owned = layer.owned_leaves();
+    if owned.is_empty() {
+        for child in layer.items() {
+            has_pixel_sensitive_subtree |= match child {
+                ItemRef::Layer(child_layer) => {
+                    collect_child(child_layer, motion, child_context, out)
+                }
+                ItemRef::Leaf(inline) => collect_inline(inline, content_offset, child_context, out),
+                _ => {
+                    push_content(out.bank(), child, content);
+                    false
+                }
+            };
+        }
+        return has_pixel_sensitive_subtree;
+    }
+    let total = layer.item_count();
+    let mut pos = 0usize;
+    let mut leaf_cursor = 0usize;
+    while pos < total {
+        while let Some(&leaf) = owned.get(leaf_cursor)
+            && leaf.item_start() == pos
+        {
+            leaf_cursor += 1;
+            pos += leaf.item_len();
+            has_pixel_sensitive_subtree |=
+                collect_owned_leaf(layer, leaf, (child_context, content, allow_rigid_snap), out);
+        }
+        let Some(child) = layer.item(pos) else {
+            break;
+        };
+        pos += 1;
         has_pixel_sensitive_subtree |= match child {
-            ItemRef::Layer(child_layer) => collect_child(child_layer, motion, &child_context, out),
-            ItemRef::Leaf(inline) => collect_inline(inline, content_offset, &child_context, out),
-            ItemRef::Draw(_) | ItemRef::Text(_) | ItemRef::Run(_) | ItemRef::Shape(_) => {
-                push_content(out.bank(), child, &content);
+            ItemRef::Layer(child_layer) => collect_child(child_layer, motion, child_context, out),
+            ItemRef::Leaf(inline) => collect_inline(inline, content_offset, child_context, out),
+            _ => {
+                push_content(out.bank(), child, content);
                 false
             }
         };
+    }
+    while let Some(&leaf) = owned.get(leaf_cursor) {
+        leaf_cursor += 1;
+        has_pixel_sensitive_subtree |=
+            collect_owned_leaf(layer, leaf, (child_context, content, allow_rigid_snap), out);
     }
     has_pixel_sensitive_subtree
 }

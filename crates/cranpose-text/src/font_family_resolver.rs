@@ -158,7 +158,7 @@ impl FontFamilyResolver {
             visit(0..text.len(), primary);
             return;
         }
-        self.fallback_runs(text, request, visit);
+        self.fallback_runs(text, request, &mut visit);
     }
 
     // `typeface_runs` of a text the primary typeface does not draw alone.
@@ -168,7 +168,7 @@ impl FontFamilyResolver {
         &self,
         text: &str,
         request: FontRequest<'_>,
-        visit: impl FnMut(Range<usize>, usize),
+        visit: &mut dyn FnMut(Range<usize>, usize),
     ) {
         self.fallback_chain(request).split(text, visit);
     }

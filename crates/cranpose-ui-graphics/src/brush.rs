@@ -88,7 +88,16 @@ impl Brush {
 
     /// The brush with each colour through `paint`. A gradient keeps its colour
     /// list, shared, when `paint` leaves every colour's bits as they are.
+    #[inline]
     pub fn map_colors(self, paint: impl Fn(Color) -> Color) -> Self {
+        match self {
+            Self::Solid(color) => Self::Solid(paint(color)),
+            gradient => gradient.map_gradient_colors(&paint),
+        }
+    }
+
+    #[inline(never)]
+    fn map_gradient_colors(self, paint: &dyn Fn(Color) -> Color) -> Self {
         let map = |colors: Arc<[Color]>| {
             let bits = |color: Color| {
                 [

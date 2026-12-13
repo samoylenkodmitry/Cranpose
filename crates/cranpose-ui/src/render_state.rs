@@ -56,8 +56,8 @@ struct RenderState {
     /// Whether `font_scale` leaves every size as it is, read by every text
     /// measured instead of the curve.
     font_scale_identity: Cell<bool>,
-    /// `font_scale`'s fingerprint, computed when the curve is set.
-    font_scale_fingerprint: Cell<u32>,
+    // Combined fingerprint of `density_bits` and `font_scale`.
+    text_scale_fingerprint: Cell<u32>,
 }
 
 #[doc(hidden)]
@@ -108,6 +108,8 @@ pub(crate) struct AppContextId(std::num::NonZeroU32);
 
 impl RenderState {
     fn new_with_density(density: f32) -> Self {
+        let density_bits = normalize_density(density).to_bits();
+        let (font_scale, stamp) = display_scale::default_text_scale(density_bits);
         Self {
             layout_repasses: RefCell::new(DirtyNodeSet::new()),
             measure_repasses: RefCell::new(DirtyNodeSet::new()),
@@ -121,12 +123,10 @@ impl RenderState {
             pointer_invalidated: Cell::new(false),
             focus_invalidated: Cell::new(false),
             layout_invalidated: Cell::new(false),
-            density_bits: Cell::new(normalize_density(density).to_bits()),
-            font_scale: Cell::new(crate::font_scale::FontScaleCurve::linear(1.0)),
+            density_bits: Cell::new(density_bits),
+            font_scale: Cell::new(font_scale),
             font_scale_identity: Cell::new(true),
-            font_scale_fingerprint: Cell::new(
-                crate::font_scale::FontScaleCurve::linear(1.0).fingerprint(),
-            ),
+            text_scale_fingerprint: Cell::new(stamp),
         }
     }
 }

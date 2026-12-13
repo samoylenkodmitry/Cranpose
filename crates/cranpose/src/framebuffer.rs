@@ -115,14 +115,25 @@ impl Framebuffer {
     /// embedded default font of the `embedded-default-font` feature.
     ///
     /// Frames start once the host calls [`Self::set_active`].
-    #[inline(never)]
     pub fn new(
         width: u32,
         height: u32,
         density: f32,
         theme: SystemTheme,
         fonts: &[&'static [u8]],
-        mut content: impl FnMut() + 'static,
+        content: impl FnMut() + 'static,
+    ) -> Result<Self, SurfaceError> {
+        Self::new_boxed(width, height, density, theme, fonts, Box::new(content))
+    }
+
+    #[inline(never)]
+    fn new_boxed(
+        width: u32,
+        height: u32,
+        density: f32,
+        theme: SystemTheme,
+        fonts: &[&'static [u8]],
+        mut content: Box<dyn FnMut()>,
     ) -> Result<Self, SurfaceError> {
         frame_bytes(width, height, density)?;
         let environment = PlatformEnvironment::new();
@@ -135,7 +146,7 @@ impl Framebuffer {
         let mut shell = AppShell::new_with_size_and_density(
             PixelsRenderer::with_fonts(fonts),
             default_root_key(),
-            move || root_environment.compose_root(&mut content),
+            move || root_environment.compose_root(&mut *content),
             (width, height),
             (width as f32 / density, height as f32 / density),
             density,

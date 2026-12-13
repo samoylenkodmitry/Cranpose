@@ -50,6 +50,7 @@ pub(super) fn store_heap_bytes(store: &SceneStore) -> usize {
         + store.node_records.heap_bytes()
         + store.lists.heap_bytes()
         + store.items.heap_bytes()
+        + store.owned_leaves.heap_bytes()
         + marks
         + store.transforms.heap_bytes()
         + props

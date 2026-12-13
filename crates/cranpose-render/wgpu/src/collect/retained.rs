@@ -7,11 +7,14 @@
 use cranpose_core::RecordRef;
 use cranpose_render_common::{
     primitive_emit::resolve_clip,
-    scene_store::{ItemRef, LayerRef, Reach},
+    scene_store::{ItemRef, LayerRef, OwnedLeaf, Reach},
 };
 use cranpose_ui_graphics::{Point, Rect};
 
-use super::{LayerMotion, WalkContext, WalkSettings, collect_child, collect_inline, push_content};
+use super::{
+    LayerMotion, WalkContext, WalkSettings, collect_child, collect_inline, collect_owned_leaf,
+    push_content,
+};
 use crate::{
     retained_pass::{RetainedCatalog, RetainedChunkRef, RetainedKeyBuilder, RetainedSpan},
     scene::ContentContext,
@@ -237,6 +240,48 @@ fn emit_retained_span(
     }
 }
 
+fn consume_owned_leaves(
+    layer: LayerRef<'_>,
+    owned: &[OwnedLeaf],
+    (leaf_cursor, index): (&mut usize, &mut usize),
+    (child_context, content, allow_rigid_snap): (&WalkContext<'_>, &ContentContext<'_>, bool),
+    out: &mut SceneWriter<'_>,
+) {
+    while *leaf_cursor < owned.len() && owned[*leaf_cursor].item_start() == *index {
+        let leaf = owned[*leaf_cursor];
+        *leaf_cursor += 1;
+        collect_owned_leaf(layer, leaf, (child_context, content, allow_rigid_snap), out);
+        *index += leaf.item_len();
+    }
+}
+
+fn collect_ineligible_item(
+    item: ItemRef<'_>,
+    content_offset: Point,
+    (child_context, plain_context, content): (
+        &WalkContext<'_>,
+        &WalkContext<'_>,
+        &ContentContext<'_>,
+    ),
+    motion: &mut LayerMotion,
+    out: &mut SceneWriter<'_>,
+) {
+    let item_context = match item {
+        ItemRef::Layer(child)
+            if child.item_count() == 0
+                || (child.was_mutated()
+                    && child.changes().placed_in(child_context.settings.update))
+                || child
+                    .cached_subtree_items()
+                    .is_some_and(|count| u32::from(count) < MIN_CHUNK_ITEMS) =>
+        {
+            plain_context
+        }
+        _ => child_context,
+    };
+    collect_one(item, content_offset, (item_context, content), motion, out);
+}
+
 #[inline(never)]
 fn collect_retained_items(
     layer: LayerRef<'_>,
@@ -259,26 +304,29 @@ fn collect_retained_items(
         settings: &plain_settings,
         ..*child_context
     };
+    let owned = layer.owned_leaves();
+    let allow_rigid_snap = child_context.translated || !layer.motion_context_animated();
+    let mut leaf_cursor = 0usize;
     let mut index = 0;
     while index < total {
+        consume_owned_leaves(
+            layer,
+            owned,
+            (&mut leaf_cursor, &mut index),
+            (child_context, content, allow_rigid_snap),
+            out,
+        );
         let Some(item) = layer.item(index) else {
             break;
         };
         let Some(first) = eligible_member(item, layer_mutated, child_context, retained) else {
-            let item_context = match item {
-                ItemRef::Layer(child)
-                    if child.item_count() == 0
-                        || (child.was_mutated()
-                            && child.changes().placed_in(child_context.settings.update))
-                        || child
-                            .cached_subtree_items()
-                            .is_some_and(|count| u32::from(count) < MIN_CHUNK_ITEMS) =>
-                {
-                    &plain_context
-                }
-                _ => child_context,
-            };
-            collect_one(item, content_offset, (item_context, content), motion, out);
+            collect_ineligible_item(
+                item,
+                content_offset,
+                (child_context, &plain_context, content),
+                motion,
+                out,
+            );
             index += 1;
             continue;
         };

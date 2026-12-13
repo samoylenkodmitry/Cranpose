@@ -34,15 +34,24 @@ pub(super) fn trim(store: &mut SceneStore) -> bool {
     store
         .items
         .pack(store.tree.iter_mut().map(|row| &mut row.items));
-    store.lists.shrink_to(store.items.len());
+    let max_items = store
+        .tree
+        .iter()
+        .map(|row| row.items.len())
+        .max()
+        .unwrap_or(0);
+    store
+        .lists
+        .shrink_to(max_items, store.owned_leaves.max_span_len());
     #[cfg(feature = "window-damage")]
     store
         .marks
         .pool
         .pack(store.warm.iter_mut().map(|row| &mut row.own_marks));
     store.trim_shapes();
+    store.owned_leaves.trim();
     let records = &store.node_records;
-    store.recordings.trim(|node| records.get(node).is_some());
+    store.recordings.trim(|node| records.is_live(node));
     store.journal.trim();
     store.tree.trim_growth_slack();
     store.geo.trim_growth_slack();
@@ -104,6 +113,7 @@ fn cut_free_rows(store: &mut SceneStore) -> bool {
     cut_rows(&mut store.warm, keep);
     cut_rows(&mut store.generations, keep);
     store.facts.cut_rows(keep);
+    store.owned_leaves.cut_rows(keep);
     true
 }
 

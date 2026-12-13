@@ -13,7 +13,63 @@ use super::RecordKind;
 
 const DENSE_NODE_LIMIT: usize = 4 * 1024 * 1024;
 const QUEUED_RELEASE_BIT: u32 = 1 << 31;
-const RECORD_INDEX_MASK: u32 = !QUEUED_RELEASE_BIT;
+const OWNED_LEAF_BIT: u32 = 1 << 30;
+const VALUE_MASK: u32 = !(QUEUED_RELEASE_BIT | OWNED_LEAF_BIT);
+const OWNED_PARENT_BITS: u32 = 20;
+const OWNED_PARENT_MASK: u32 = (1 << OWNED_PARENT_BITS) - 1;
+const OWNED_PARENT_LIMIT: usize = 1 << OWNED_PARENT_BITS;
+const OWNED_SLOT_LIMIT: usize = 1 << 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LookupTarget {
+    Record(RecordId),
+    Owned { parent: RecordId, slot: u32 },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReleaseQueue {
+    Idle,
+    Queued,
+}
+
+impl ReleaseQueue {
+    fn is_queued(self) -> bool {
+        self == Self::Queued
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ReleaseMatch {
+    Record(RecordId),
+    Owned(RecordId),
+}
+
+impl ReleaseMatch {
+    fn matches(self, slot: NodeSlot) -> Option<ReleaseQueue> {
+        match (self, slot) {
+            (
+                Self::Record(expected),
+                NodeSlot::Live {
+                    record: current,
+                    queued_release,
+                },
+            )
+            | (
+                Self::Owned(expected),
+                NodeSlot::Owned {
+                    parent: current,
+                    queued_release,
+                    ..
+                },
+            ) if current == expected => Some(if queued_release {
+                ReleaseQueue::Queued
+            } else {
+                ReleaseQueue::Idle
+            }),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 struct CompactSlot(u32);
@@ -21,16 +77,17 @@ struct CompactSlot(u32);
 impl CompactSlot {
     const EMPTY: Self = Self(0);
     const RELEASED: Self = Self(1);
+    const OVERFLOW: Self = Self(2);
 
-    fn live(record: RecordId, queued_release: bool) -> Self {
+    fn live(record: RecordId, release: ReleaseQueue) -> Self {
         let index = u32::try_from(record.index())
             .ok()
-            .and_then(|index| index.checked_add(2))
-            .filter(|&encoded| encoded < QUEUED_RELEASE_BIT)
+            .and_then(|index| index.checked_add(3))
+            .filter(|&encoded| encoded < OWNED_LEAF_BIT)
             .expect("node record index exceeds compact slot range");
         Self(
             index
-                | if queued_release {
+                | if release.is_queued() {
                     QUEUED_RELEASE_BIT
                 } else {
                     0
@@ -38,30 +95,54 @@ impl CompactSlot {
         )
     }
 
+    fn owned(parent: RecordId, slot: u32, release: ReleaseQueue) -> Option<Self> {
+        let parent_row = parent.index();
+        let slot_index = slot as usize;
+        if parent_row >= OWNED_PARENT_LIMIT || slot_index >= OWNED_SLOT_LIMIT {
+            return None;
+        }
+        let parent_bits = u32::try_from(parent_row).ok()?;
+        let bits = OWNED_LEAF_BIT
+            | (slot << OWNED_PARENT_BITS)
+            | parent_bits
+            | if release.is_queued() {
+                QUEUED_RELEASE_BIT
+            } else {
+                0
+            };
+        Some(Self(bits))
+    }
+
+    #[inline]
+    fn is_overflow(self) -> bool {
+        self.0 == Self::OVERFLOW.0
+    }
+
     fn decode(self) -> Option<NodeSlot> {
+        if (self.0 & OWNED_LEAF_BIT) != 0 {
+            let queued_release = (self.0 & QUEUED_RELEASE_BIT) != 0;
+            let parent_row = (self.0 & OWNED_PARENT_MASK) as usize;
+            let slot = (self.0 & VALUE_MASK) >> OWNED_PARENT_BITS;
+            let parent =
+                RecordId::from_index(parent_row).expect("compact slot holds a valid parent");
+            return Some(NodeSlot::Owned {
+                parent,
+                slot,
+                queued_release,
+            });
+        }
         match self.0 {
-            0 => None,
+            0 | 2 => None,
             1 => Some(NodeSlot::Released),
             bits => {
                 let queued_release = (bits & QUEUED_RELEASE_BIT) != 0;
-                let row = ((bits & RECORD_INDEX_MASK) - 2) as usize;
+                let row = ((bits & VALUE_MASK) - 3) as usize;
                 let record = RecordId::from_index(row).expect("compact slot holds a valid record");
                 Some(NodeSlot::Live {
                     record,
                     queued_release,
                 })
             }
-        }
-    }
-
-    fn encode(slot: Option<NodeSlot>) -> Self {
-        match slot {
-            None => Self::EMPTY,
-            Some(NodeSlot::Released) => Self::RELEASED,
-            Some(NodeSlot::Live {
-                record,
-                queued_release,
-            }) => Self::live(record, queued_release),
         }
     }
 }
@@ -72,7 +153,23 @@ enum NodeSlot {
         record: RecordId,
         queued_release: bool,
     },
+    Owned {
+        parent: RecordId,
+        slot: u32,
+        queued_release: bool,
+    },
     Released,
+}
+
+impl NodeSlot {
+    fn is_queued_release(self) -> bool {
+        match self {
+            Self::Live { queued_release, .. } | Self::Owned { queued_release, .. } => {
+                queued_release
+            }
+            Self::Released => true,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -93,18 +190,38 @@ impl NodeRecords {
     }
 
     pub(super) fn get(&self, node: NodeId) -> Option<RecordId> {
+        match self.slot(node) {
+            Some(LookupTarget::Record(record)) => Some(record),
+            Some(LookupTarget::Owned { .. }) | None => None,
+        }
+    }
+
+    pub(super) fn slot(&self, node: NodeId) -> Option<LookupTarget> {
         let slot = if node.0 < DENSE_NODE_LIMIT {
-            self.dense
+            let compact = self
+                .dense
                 .get(node.0)
                 .copied()
-                .and_then(CompactSlot::decode)
+                .unwrap_or(CompactSlot::EMPTY);
+            if compact.is_overflow() {
+                self.overflow_slot(node)
+            } else {
+                compact.decode()
+            }
         } else {
             self.overflow_slot(node)
         };
         match slot {
-            Some(NodeSlot::Live { record, .. }) => Some(record),
+            Some(NodeSlot::Live { record, .. }) => Some(LookupTarget::Record(record)),
+            Some(NodeSlot::Owned { parent, slot, .. }) => {
+                Some(LookupTarget::Owned { parent, slot })
+            }
             Some(NodeSlot::Released) | None => None,
         }
+    }
+
+    pub(super) fn is_live(&self, node: NodeId) -> bool {
+        self.slot(node).is_some()
     }
 
     pub(super) fn enable_release_tracking(&mut self) {
@@ -113,27 +230,52 @@ impl NodeRecords {
 
     #[cold]
     #[inline(never)]
-    fn claim_overflow(&mut self, record: RecordId, node: NodeId) {
+    fn claim_overflow(&mut self, slot_value: NodeSlot, node: NodeId) {
         self.overflow
             .get_or_insert_default()
             .entry(node)
             .and_modify(|slot| {
-                let queued_release = !matches!(
-                    *slot,
-                    NodeSlot::Live {
-                        queued_release: false,
-                        ..
-                    }
-                );
-                *slot = NodeSlot::Live {
-                    record,
-                    queued_release,
+                let queued_release = slot.is_queued_release();
+                *slot = match slot_value {
+                    NodeSlot::Live { record, .. } => NodeSlot::Live {
+                        record,
+                        queued_release,
+                    },
+                    NodeSlot::Owned { parent, slot, .. } => NodeSlot::Owned {
+                        parent,
+                        slot,
+                        queued_release,
+                    },
+                    NodeSlot::Released => NodeSlot::Released,
                 };
             })
-            .or_insert(NodeSlot::Live {
-                record,
-                queued_release: false,
-            });
+            .or_insert(slot_value);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn take_overflow_queued(&mut self, node: NodeId) -> bool {
+        self.overflow
+            .as_deref_mut()
+            .and_then(|map| map.remove(&node))
+            .is_some_and(NodeSlot::is_queued_release)
+    }
+
+    fn prepare_dense_slot(&mut self, node: NodeId) -> ReleaseQueue {
+        if node.0 >= self.dense.len() {
+            self.dense.resize(node.0 + 1, CompactSlot::EMPTY);
+        }
+        let current = self.dense[node.0];
+        let queued = if current.is_overflow() {
+            self.take_overflow_queued(node)
+        } else {
+            current.decode().is_some_and(NodeSlot::is_queued_release)
+        };
+        if queued {
+            ReleaseQueue::Queued
+        } else {
+            ReleaseQueue::Idle
+        }
     }
 
     // Notes that `record`, of kind `kind`, draws for `node`.
@@ -142,77 +284,95 @@ impl NodeRecords {
             return;
         };
         if node.0 < DENSE_NODE_LIMIT {
-            if node.0 >= self.dense.len() {
-                self.dense.resize(node.0 + 1, CompactSlot::EMPTY);
-            }
-            let queued_release = matches!(
-                self.dense[node.0].decode(),
-                Some(
-                    NodeSlot::Released
-                        | NodeSlot::Live {
-                            queued_release: true,
-                            ..
-                        }
-                )
-            );
-            self.dense[node.0] = CompactSlot::live(record, queued_release);
+            let release = self.prepare_dense_slot(node);
+            self.dense[node.0] = CompactSlot::live(record, release);
             return;
         }
-        self.claim_overflow(record, node);
+        self.claim_overflow(
+            NodeSlot::Live {
+                record,
+                queued_release: false,
+            },
+            node,
+        );
+    }
+
+    // Notes that `parent` owns `node` as an inline leaf at `slot`.
+    pub(super) fn claim_owned(&mut self, parent: RecordId, slot: u32, node: NodeId) {
+        if node.0 < DENSE_NODE_LIMIT {
+            let release = self.prepare_dense_slot(node);
+            if let Some(compact) = CompactSlot::owned(parent, slot, release) {
+                self.dense[node.0] = compact;
+                return;
+            }
+            self.dense[node.0] = CompactSlot::OVERFLOW;
+            self.claim_overflow(
+                NodeSlot::Owned {
+                    parent,
+                    slot,
+                    queued_release: release.is_queued(),
+                },
+                node,
+            );
+            return;
+        }
+        self.claim_overflow(
+            NodeSlot::Owned {
+                parent,
+                slot,
+                queued_release: false,
+            },
+            node,
+        );
     }
 
     #[cold]
     #[inline(never)]
-    fn release_overflow(&mut self, record: RecordId, node: NodeId) {
+    fn finish_overflow_release(&mut self, node: NodeId, release: ReleaseQueue) {
         let Some(overflow) = self.overflow.as_deref_mut() else {
             return;
         };
-        let Some(slot) = overflow.get_mut(&node) else {
-            return;
-        };
-        let NodeSlot::Live {
-            record: current,
-            queued_release,
-        } = *slot
-        else {
-            return;
-        };
-        if current != record {
-            return;
-        }
         if self.track_released {
-            *slot = NodeSlot::Released;
-            if !queued_release {
+            if let Some(slot) = overflow.get_mut(&node) {
+                *slot = NodeSlot::Released;
+            }
+            if !release.is_queued() {
                 self.released.push(node);
             }
         } else {
             overflow.remove(&node);
+            if node.0 < self.dense.len() && self.dense[node.0].is_overflow() {
+                self.dense[node.0] = CompactSlot::EMPTY;
+            }
         }
     }
 
-    // Notes that `record`, of kind `kind`, no longer draws for `node`. A
-    // record the node took since stays its record.
-    pub(super) fn release(&mut self, record: RecordId, kind: RecordKind, node: Option<NodeId>) {
-        let Some(node) = own_node(kind, node) else {
+    #[cold]
+    #[inline(never)]
+    fn release_overflow(&mut self, expected: ReleaseMatch, node: NodeId) {
+        let Some(slot) = self.overflow_slot(node) else {
             return;
         };
+        if let Some(release) = expected.matches(slot) {
+            self.finish_overflow_release(node, release);
+        }
+    }
+
+    fn release_matching(&mut self, expected: ReleaseMatch, node: NodeId) {
         if node.0 < DENSE_NODE_LIMIT {
             let Some(slot) = self.dense.get_mut(node.0) else {
                 return;
             };
-            let Some(NodeSlot::Live {
-                record: current,
-                queued_release,
-            }) = slot.decode()
-            else {
-                return;
-            };
-            if current != record {
+            if slot.is_overflow() {
+                self.release_overflow(expected, node);
                 return;
             }
+            let Some(release) = slot.decode().and_then(|decoded| expected.matches(decoded)) else {
+                return;
+            };
             if self.track_released {
                 *slot = CompactSlot::RELEASED;
-                if !queued_release {
+                if !release.is_queued() {
                     self.released.push(node);
                 }
             } else {
@@ -220,7 +380,22 @@ impl NodeRecords {
             }
             return;
         }
-        self.release_overflow(record, node);
+        self.release_overflow(expected, node);
+    }
+
+    // Notes that `record`, of kind `kind`, no longer draws for `node`. A
+    // record or owned leaf the node took since stays its location.
+    pub(super) fn release(&mut self, record: RecordId, kind: RecordKind, node: Option<NodeId>) {
+        let Some(node) = own_node(kind, node) else {
+            return;
+        };
+        self.release_matching(ReleaseMatch::Record(record), node);
+    }
+
+    // Notes that `parent` no longer owns `node` as an inline leaf. A record or
+    // another parent the node took since stays its location.
+    pub(super) fn release_owned(&mut self, parent: RecordId, node: NodeId) {
+        self.release_matching(ReleaseMatch::Owned(parent), node);
     }
 
     #[cold]
@@ -234,11 +409,15 @@ impl NodeRecords {
             reason = "take_unmounted sorts the nodes it hands out"
         )]
         for (&node, slot) in overflow {
-            if let NodeSlot::Live { queued_release, .. } = *slot {
-                *slot = NodeSlot::Released;
-                if !queued_release {
-                    self.released.push(node);
+            let queued_release = match *slot {
+                NodeSlot::Live { queued_release, .. } | NodeSlot::Owned { queued_release, .. } => {
+                    queued_release
                 }
+                NodeSlot::Released => continue,
+            };
+            *slot = NodeSlot::Released;
+            if !queued_release {
+                self.released.push(node);
             }
         }
     }
@@ -252,11 +431,18 @@ impl NodeRecords {
             return;
         }
         for (index, slot) in self.dense.iter_mut().enumerate() {
-            if let Some(NodeSlot::Live { queued_release, .. }) = slot.decode() {
-                *slot = CompactSlot::RELEASED;
-                if !queued_release {
-                    self.released.push(NodeId(index));
-                }
+            if slot.is_overflow() {
+                continue;
+            }
+            let queued_release = match slot.decode() {
+                Some(
+                    NodeSlot::Live { queued_release, .. } | NodeSlot::Owned { queued_release, .. },
+                ) => queued_release,
+                Some(NodeSlot::Released) | None => continue,
+            };
+            *slot = CompactSlot::RELEASED;
+            if !queued_release {
+                self.released.push(NodeId(index));
             }
         }
         if self.overflow.is_some() {
@@ -268,6 +454,7 @@ impl NodeRecords {
     #[inline(never)]
     fn retain_overflow(
         overflow: &mut Option<Box<HashMap<NodeId, NodeSlot>>>,
+        dense: &mut [CompactSlot],
         node: NodeId,
         is_live: &mut dyn FnMut(NodeId) -> bool,
         out: &mut Vec<NodeId>,
@@ -279,13 +466,20 @@ impl NodeRecords {
             Some(NodeSlot::Released) => {
                 if !is_live(node) {
                     records.remove(&node);
+                    if let Some(slot) = dense.get_mut(node.0)
+                        && slot.is_overflow()
+                    {
+                        *slot = CompactSlot::EMPTY;
+                    }
                     out.push(node);
                     false
                 } else {
                     true
                 }
             }
-            Some(NodeSlot::Live { queued_release, .. }) => {
+            Some(
+                NodeSlot::Live { queued_release, .. } | NodeSlot::Owned { queued_release, .. },
+            ) => {
                 *queued_release = false;
                 false
             }
@@ -313,6 +507,9 @@ impl NodeRecords {
                 let Some(slot) = dense.get_mut(node.0) else {
                     return false;
                 };
+                if slot.is_overflow() {
+                    return Self::retain_overflow(overflow, dense, node, &mut is_live, out);
+                }
                 match slot.decode() {
                     Some(NodeSlot::Released) => {
                         if !is_live(node) {
@@ -324,16 +521,22 @@ impl NodeRecords {
                         }
                     }
                     Some(NodeSlot::Live { record, .. }) => {
-                        *slot = CompactSlot::encode(Some(NodeSlot::Live {
-                            record,
-                            queued_release: false,
-                        }));
+                        *slot = CompactSlot::live(record, ReleaseQueue::Idle);
+                        false
+                    }
+                    Some(NodeSlot::Owned {
+                        parent,
+                        slot: leaf_slot,
+                        ..
+                    }) => {
+                        *slot = CompactSlot::owned(parent, leaf_slot, ReleaseQueue::Idle)
+                            .expect("compact owned slot stays in range");
                         false
                     }
                     None => false,
                 }
             } else {
-                Self::retain_overflow(overflow, node, &mut is_live, out)
+                Self::retain_overflow(overflow, dense, node, &mut is_live, out)
             }
         });
         if out.len() > 1 {

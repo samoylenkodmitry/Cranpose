@@ -17,7 +17,9 @@ use crate::{
 };
 
 mod dirty_records;
-use dirty_records::{DirtyPlace, update_dirty_records};
+use dirty_records::{
+    DirtyPlace, forget_dirty_node, remove_dirty_descendants, update_dirty_records,
+};
 mod draw_recording;
 #[cfg(feature = "layer-tree")]
 pub(crate) use draw_recording::draw_command_items;
@@ -31,13 +33,9 @@ mod hit_graph;
 pub(crate) use hit_graph::HitGraphState;
 use hit_graph::rebuild_tracking_hits;
 mod inline_leaf;
-use inline_leaf::{lower_child, update_dirty_inline};
+use inline_leaf::update_dirty_inline;
 mod layer_shape;
 use layer_shape::{shaped_graphics_layer, shaped_outer_graphics_layer};
-mod text_node;
-mod translate_geometry;
-use text_node::translate_unwrapped;
-use translate_geometry::{KeptChild, TranslateGeometry, move_kept_child, translate_retained_child};
 mod node_data;
 use node_data::{
     PlacedGeometry, lend_node_data, lend_placed_node_data, placed_child_geometry, read_node_data,
@@ -51,9 +49,15 @@ use node_layer::{
     slices_hit_something, with_node_layer, wrapper_bounds, wrapper_levels, write_node_content,
     write_node_layer, write_wrapper_chain,
 };
+mod owned_leaf;
 mod parent_origin;
 use parent_origin::ParentOrigin;
+mod text_node;
+use text_node::translate_unwrapped;
+mod translate_geometry;
+use translate_geometry::{KeptChild, TranslateGeometry, move_kept_child, translate_retained_child};
 mod translate_layer;
+mod translate_owned;
 pub(crate) use translate_layer::TranslateScratch;
 use translate_layer::{
     ItemParts, TranslatedContainer, translate_tracking_hits, translated_container,
@@ -348,7 +352,7 @@ fn update_window_followers(
     let mut followers = std::mem::take(&mut store.window_followers);
     followers.each_kept(
         |node| {
-            store.record_of(node).is_some()
+            store.has_node(node)
                 && read_node_data(applier, node, |data| data.modifier_slices.follows_window())
                     .unwrap_or(false)
         },
@@ -431,10 +435,10 @@ fn name_drawn_ancestors(
 ) {
     ancestors.clear();
     nodes.retain(|&node, _| {
-        if store.record_of(node).is_some() {
+        if store.has_node(node) {
             return true;
         }
-        match climb(applier, node, |above| store.record_of(above).is_some()) {
+        match climb(applier, node, |above| store.has_node(above)) {
             ClimbEnd::Stop(ancestor) => {
                 ancestors.push(ancestor);
                 false
@@ -444,10 +448,7 @@ fn name_drawn_ancestors(
         }
     });
     for &ancestor in ancestors.iter() {
-        nodes
-            .entry(ancestor)
-            .and_modify(|kind| *kind = kind.merge(NodeUpdate::Content))
-            .or_insert(NodeUpdate::Content);
+        nodes.insert(ancestor, NodeUpdate::Content);
     }
 }
 
@@ -602,15 +603,22 @@ fn redraw_retained_layer(
         }
         let before_own = OwnDrawsStamp::of(store.layer(container));
         let parts = ItemParts::of(store, container);
+        let old_before_len = parts.children_start();
         let mut list = store.lists.take();
         list.extend_from_slice(parts.children());
         let mut own = parts.own_draws();
-        write_own_content_around_children(
+        let new_before_len = write_own_content_around_children(
             store,
             container,
             (&mut list, &mut own),
             &data.modifier_slices,
             data.layout_state.size(),
+        );
+        let delta = new_before_len as isize - old_before_len as isize;
+        let shifted = store.shift_owned_leaf_starts(container, delta);
+        debug_assert!(
+            shifted,
+            "redraw_retained_layer keeps owned leaf starts in u16"
         );
         store.replace_redrawn_items(container, &list);
         own.finish(store);
@@ -947,42 +955,6 @@ fn note_space_change() {
 fn release_for_rebuild(store: &mut SceneStore, record: RecordId) {
     store.drop_items(record);
     store.set_hit_test(record, None);
-}
-
-fn forget_dirty_subtree(
-    store: &SceneStore,
-    record: RecordId,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
-) {
-    if let Some(node_id) = layer_identity(store.layer(record)) {
-        dirty_nodes.remove(&node_id);
-    }
-    remove_dirty_descendants(store, record, dirty_nodes);
-}
-
-// Takes the node of `item`, an item of a record, and every node beneath it
-// out of `dirty_nodes`.
-fn forget_dirty_node(
-    store: &SceneStore,
-    item: Item,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
-) {
-    if let Some(record) = item.as_child() {
-        forget_dirty_subtree(store, record, dirty_nodes);
-    }
-}
-
-fn remove_dirty_descendants(
-    store: &SceneStore,
-    record: RecordId,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
-) {
-    for child in store.layer(record).children() {
-        if let Some(node_id) = child.node_id() {
-            dirty_nodes.remove(&node_id);
-        }
-        remove_dirty_descendants(store, child.id(), dirty_nodes);
-    }
 }
 
 // The node an item of a record draws: a child record's, `None` for the

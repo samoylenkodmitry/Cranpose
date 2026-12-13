@@ -936,7 +936,7 @@ impl RenderScene for Scene {
     }
 
     fn draws(&self, node: NodeId) -> bool {
-        self.store.record_of(node).is_some()
+        self.store.has_node(node)
     }
 
     fn drawn_parent(&self, node: NodeId) -> Option<NodeId> {

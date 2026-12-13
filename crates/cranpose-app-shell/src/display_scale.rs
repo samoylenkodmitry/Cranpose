@@ -1,10 +1,26 @@
-use std::{fmt::Debug, rc::Rc};
+use std::{cell::RefCell, fmt::Debug, rc::Rc};
 
 use cranpose_render_common::Renderer;
 use cranpose_runtime_std::StdRuntime;
 use cranpose_ui::AppContext;
 
 use crate::AppShell;
+
+pub(crate) fn wrap_root_content(content: impl FnMut() + 'static) -> Box<dyn FnMut()> {
+    wrap_boxed_root_content(Rc::new(RefCell::new(content)))
+}
+
+#[inline(never)]
+fn wrap_boxed_root_content(app_content: Rc<RefCell<dyn FnMut()>>) -> Box<dyn FnMut()> {
+    Box::new(move || {
+        let app_content = Rc::clone(&app_content);
+        cranpose_ui::density::ProvideDensity(cranpose_ui::Density::from_host(), move || {
+            cranpose_ui::widgets::PopupHost(move || {
+                (app_content.borrow_mut())();
+            });
+        });
+    })
+}
 
 pub(crate) struct ShellInitContext {
     pub(crate) runtime: StdRuntime,
@@ -87,7 +103,7 @@ where
         Self::new_with_context(
             renderer,
             root_key,
-            content,
+            wrap_root_content(content),
             buffer_size,
             viewport,
             ShellInitContext::with_display_scale(scale),

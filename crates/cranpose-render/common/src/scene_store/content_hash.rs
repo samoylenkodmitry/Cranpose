@@ -73,22 +73,25 @@ impl OwnDrawsStamp {
 
 #[cfg(feature = "window-damage")]
 fn hash_own_draws<H: Hasher>(layer: LayerRef<'_>, state: &mut H) {
-    layer.item_count().hash(state);
-    for (position, item) in layer.items().enumerate() {
-        if !matches!(item, ItemRef::Layer(_) | ItemRef::Leaf(_)) {
+    let mut position = 0usize;
+    layer.for_each_non_owned_item(|raw| {
+        if let Some(child_id) = raw.as_child() {
+            let child = LayerRef::new(layer.store, child_id);
+            if child.kind() == RecordKind::DrawGroup {
+                position.hash(state);
+                3u8.hash(state);
+                hash_projective_transform(child.transform_to_parent(), state);
+                hash_optional_rect(child.shadow_clip(), state);
+                hash_child_composite(child.graphics_layer(), state);
+                hash_content(child, state, true, MotionHash::Included);
+            }
+        } else {
             position.hash(state);
-            hash_own_item(item, state);
-        } else if let ItemRef::Layer(child) = item
-            && child.kind() == RecordKind::DrawGroup
-        {
-            position.hash(state);
-            3u8.hash(state);
-            hash_projective_transform(child.transform_to_parent(), state);
-            hash_optional_rect(child.shadow_clip(), state);
-            hash_child_composite(child.graphics_layer(), state);
-            hash_content(child, state, true, MotionHash::Included);
+            hash_own_item(ItemRef::of(layer.store, raw), state);
         }
-    }
+        position += 1;
+    });
+    position.hash(state);
 }
 
 fn hash_own_item<H: Hasher>(item: ItemRef<'_>, state: &mut H) -> bool {
@@ -154,6 +157,22 @@ fn hash_content<H: Hasher>(
     );
 }
 
+fn hash_leaf_header<H: Hasher>(
+    origin: Point,
+    translated_offset: Option<Point>,
+    node_rect: Rect,
+    motion_animated: Option<bool>,
+    state: &mut H,
+) {
+    4u8.hash(state);
+    let offset = translated_offset.unwrap_or_default();
+    hash_point(Point::new(origin.x - offset.x, origin.y - offset.y), state);
+    node_rect.render_hash().hash(state);
+    if let Some(animated) = motion_animated {
+        animated.hash(state);
+    }
+}
+
 fn hash_items<H: Hasher>(
     layer: LayerRef<'_>,
     translated_offset: Option<Point>,
@@ -161,7 +180,24 @@ fn hash_items<H: Hasher>(
     state: &mut H,
 ) {
     layer.item_count().hash(state);
-    for item in layer.items() {
+    for entry in layer.entries() {
+        let item = match entry {
+            super::LayerEntry::OwnedLeaf(leaf) => {
+                hash_leaf_header(
+                    leaf.origin(),
+                    translated_offset,
+                    leaf.node_rect(),
+                    matches!(motion, MotionHash::Included).then(|| layer.motion_context_animated()),
+                    state,
+                );
+                leaf.item_len().hash(state);
+                for item in layer.items_in(leaf.item_range()) {
+                    hash_own_item(item, state);
+                }
+                continue;
+            }
+            super::LayerEntry::Item(item) => item,
+        };
         if hash_own_item(item, state) {
             continue;
         }
@@ -172,14 +208,13 @@ fn hash_items<H: Hasher>(
                 hash_child_layer(child, translated_offset, motion, state);
             }
             ItemRef::Leaf(leaf) => {
-                4u8.hash(state);
-                let offset = translated_offset.unwrap_or_default();
-                let origin = leaf.origin();
-                hash_point(Point::new(origin.x - offset.x, origin.y - offset.y), state);
-                leaf.node_rect().render_hash().hash(state);
-                if matches!(motion, MotionHash::Included) {
-                    leaf.motion_context_animated().hash(state);
-                }
+                hash_leaf_header(
+                    leaf.origin(),
+                    translated_offset,
+                    leaf.node_rect(),
+                    matches!(motion, MotionHash::Included).then(|| leaf.motion_context_animated()),
+                    state,
+                );
                 hash_items(leaf, None, motion, state);
             }
         }

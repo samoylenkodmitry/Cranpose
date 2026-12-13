@@ -27,7 +27,9 @@ pub(super) fn rigid_snap_anchor(layer_bounds: Rect, layer: &GraphicsLayer) -> Op
 }
 
 pub(super) fn layer_has_pixel_sensitive_subtree(layer: LayerRef<'_>) -> bool {
-    layer.own_draw_facts().pixel_sensitive || layer.children().any(child_is_pixel_sensitive)
+    layer.own_draw_facts().pixel_sensitive
+        || layer.has_pixel_sensitive_owned_leaf()
+        || layer.children().any(child_is_pixel_sensitive)
 }
 
 // Whether `child` draws text or an image its parent moves with it: a leaf,

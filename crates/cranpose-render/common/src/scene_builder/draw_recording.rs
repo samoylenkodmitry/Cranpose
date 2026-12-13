@@ -612,7 +612,7 @@ fn draw_segments(store: &mut SceneStore, record: RecordId, item: Item, segments:
 
 // The item of a background's shapes: the shape item in its place, which
 // keeps its shapes while their print stays, or a new one.
-fn background_item(
+pub(super) fn background_item(
     store: &mut SceneStore,
     own: &mut OwnDraws<'_>,
     background: &BackgroundDraw,

@@ -12,8 +12,9 @@ use smallvec::SmallVec;
 use super::{
     DrawPass, DrawTarget, GroupPaint, Inherited, Level, NodeCommands, NodeDraws, OwnDraws,
     SlicesView, SnapshotNodeData, TranslateAncestorContext, TranslateGeometry, append_draw_nodes,
-    draw_nodes, inline_leaf::lower_child, layer_node_capacity, lend_placed_node_data,
-    note_space_change, shaped_graphics_layer, shaped_outer_graphics_layer, text_item,
+    draw_nodes, layer_node_capacity, lend_placed_node_data, note_space_change,
+    owned_leaf::{ChildSink, LeafOwnership, lower_child_into},
+    shaped_graphics_layer, shaped_outer_graphics_layer, text_item,
 };
 use crate::{
     graph::{CachePolicy, HitTestNode, IsolationReasons, PrimitivePhase, ProjectiveTransform},
@@ -21,7 +22,8 @@ use crate::{
         laid_out_transform_to_window, layer_scales_or_rotates, layer_transform_to_parent,
     },
     scene_store::{
-        HeadKind, Item, LayerHead, LayerRef, RecordFlags, RecordKind, RecordSeed, SceneStore,
+        HeadKind, Item, LayerHead, LayerRef, OwnedLeaf, RecordFlags, RecordKind, RecordSeed,
+        SceneStore,
     },
 };
 
@@ -303,14 +305,23 @@ fn write_layer_with_outer(
     levels: &[WrapperLevel<'_>],
     place: WrapperPlacement,
     draws: DrawTarget<'_>,
-    write_content: impl FnOnce(&mut SceneStore, RecordId, &mut Vec<Item>, Option<&GraphicsLayer>),
+    write_content: impl FnOnce(
+        &mut SceneStore,
+        RecordId,
+        &mut Vec<Item>,
+        &mut Vec<OwnedLeaf>,
+        Option<&GraphicsLayer>,
+    ),
 ) {
     if levels.is_empty() {
         begin_record(store, target, head.kind, head.content_offset);
         let mut list = store.lists.take();
-        write_content(store, target, &mut list, head.graphics_layer);
+        let mut owned = store.lists.take_leaves();
+        write_content(store, target, &mut list, &mut owned, head.graphics_layer);
         store.write_items(target, &list);
+        store.write_owned_leaves(target, &owned);
         store.lists.give(list);
+        store.lists.give_leaves(owned);
         assign_layer(store, target, head);
         return;
     }
@@ -338,9 +349,12 @@ fn write_layer_with_outer(
     });
     begin_record(store, layer, head.kind, head.content_offset);
     let mut list = store.lists.take();
-    write_content(store, layer, &mut list, head.graphics_layer);
+    let mut owned = store.lists.take_leaves();
+    write_content(store, layer, &mut list, &mut owned, head.graphics_layer);
     store.write_items(layer, &list);
+    store.write_owned_leaves(layer, &owned);
     store.lists.give(list);
+    store.lists.give_leaves(owned);
     assign_layer(store, layer, head);
     write_wrapper_chain(store, &wrappers, layer, levels, place, draws);
 }
@@ -393,7 +407,10 @@ pub(super) fn lower_root_into(
         // window's root holds a part of the nodes, so its arrays grow as
         // they go. The lent root counts apart.
         if !data.window_root {
-            store.reserve_records(applier.len() + 1);
+            let nodes = applier.len() + 1;
+            // Simple leaves share their parent record instead of allocating
+            // rows of their own, while node lookup still holds every node.
+            store.reserve_records(nodes.div_ceil(2), nodes);
         }
         let root = root_record(store, node_id);
         write_node_layer(applier, store, node_id, &data, LowerContext::ROOT, root);
@@ -522,6 +539,7 @@ pub(super) fn write_node_layer(
                 placement: head.origin_in_parent,
                 parent_content_offset: context.inherited.parent_content_offset,
             };
+            let ownership = LeafOwnership::from_head(head);
             write_layer_with_outer(
                 store,
                 target,
@@ -529,12 +547,19 @@ pub(super) fn write_node_layer(
                 &levels,
                 place,
                 draws,
-                |store, record, list, layer| {
+                |store, record, list, owned, layer| {
                     let draws = DrawTarget {
                         paint: layer.map(GroupPaint::Layer),
                         ..draws
                     };
-                    let written = (0, children.len());
+                    let written = (
+                        0,
+                        if ownership == LeafOwnership::Allowed {
+                            children.len() * 2
+                        } else {
+                            children.len()
+                        },
+                    );
                     write_node_content(
                         store,
                         record,
@@ -543,12 +568,19 @@ pub(super) fn write_node_layer(
                         draws,
                         written,
                         |store, list| {
-                            for &child_id in children {
-                                if let Some(child) =
-                                    lower_child(applier, store, record, child_id, child_context)
-                                {
-                                    list.push(child);
-                                }
+                            for (index, &child_id) in children.iter().enumerate() {
+                                lower_child_into(
+                                    applier,
+                                    store,
+                                    (record, ownership),
+                                    child_id,
+                                    child_context,
+                                    Some(ChildSink {
+                                        list,
+                                        owned,
+                                        remaining: children.len() - index,
+                                    }),
+                                );
                             }
                         },
                     );

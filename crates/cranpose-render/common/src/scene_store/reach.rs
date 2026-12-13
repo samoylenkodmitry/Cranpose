@@ -3,6 +3,8 @@
 
 #[cfg(feature = "window-damage")]
 use cranpose_core::RecordId;
+#[cfg(feature = "window-damage")]
+use cranpose_ui::Point;
 use cranpose_ui::Rect;
 #[cfg(feature = "window-damage")]
 use cranpose_ui_graphics::{
@@ -103,6 +105,29 @@ pub struct ShadowCaster {
     pub height: f32,
 }
 
+#[cfg(feature = "window-damage")]
+fn placed_owned_reach(
+    owned: &[super::OwnedLeaf],
+    leaf_cursor: &mut usize,
+    pos: usize,
+    content_offset: Point,
+    reach: Reach,
+) -> Reach {
+    while *leaf_cursor < owned.len() && owned[*leaf_cursor].item_range().end <= pos {
+        *leaf_cursor += 1;
+    }
+    if let Some(leaf) = owned
+        .get(*leaf_cursor)
+        .filter(|leaf| leaf.item_range().contains(&pos))
+    {
+        let origin = leaf.origin();
+        reach
+            .mapped(|rect| rect.translate(origin.x + content_offset.x, origin.y + content_offset.y))
+    } else {
+        reach
+    }
+}
+
 // Works out the reach of `id` when a change left it stale, after that of
 // each of its children a change left stale.
 #[cfg(feature = "window-damage")]
@@ -112,10 +137,13 @@ pub(super) fn refresh(store: &mut SceneStore, id: RecordId) {
         return;
     }
     let span = store.tree[index].items;
-    let own_valid = store.tree[index].reach_state.own_valid();
-    let has_marks = store.tree[index]
-        .flags
-        .contains(RecordFlags::OWN_MARKS_HELD);
+    let content_offset = store.content_offset(id);
+    let shift_owned = content_offset != Point::default() && !store.owned_leaves(id).is_empty();
+    let own_valid = !shift_owned && store.tree[index].reach_state.own_valid();
+    let has_marks = !shift_owned
+        && store.tree[index]
+            .flags
+            .contains(RecordFlags::OWN_MARKS_HELD);
     let mut own = if own_valid {
         stored_own_reach(store, id)
     } else {
@@ -123,12 +151,20 @@ pub(super) fn refresh(store: &mut SceneStore, id: RecordId) {
     };
     let scan_own_items = !own_valid && !has_marks;
     let mut children = Reach::Empty;
+    let mut leaf_cursor = 0usize;
     for position in 0..span.len() {
         let item = store.items.span(span)[position];
         if let Some(child) = item.as_child() {
             refresh(store, child);
             children = children.union(child_reach(LayerRef::new(store, child)));
         } else if scan_own_items && let Some(reach) = own_draw_reach(ItemRef::of(store, item)) {
+            let reach = placed_owned_reach(
+                store.owned_leaves(id),
+                &mut leaf_cursor,
+                position,
+                content_offset,
+                reach,
+            );
             own = own.union(reach);
         }
     }
@@ -161,9 +197,13 @@ pub(super) fn stored_own_reach(store: &SceneStore, id: RecordId) -> Reach {
 #[cold]
 #[inline(never)]
 pub(super) fn own_items_reach(layer: LayerRef<'_>) -> Reach {
+    let content_offset = layer.content_offset();
+    let owned = layer.owned_leaves();
+    let mut leaf_cursor = 0usize;
     let mut own = Reach::Empty;
-    for item in layer.items() {
+    for (pos, item) in layer.items().enumerate() {
         if let Some(reach) = own_draw_reach(item) {
+            let reach = placed_owned_reach(owned, &mut leaf_cursor, pos, content_offset, reach);
             own = own.union(reach);
         }
     }

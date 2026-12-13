@@ -347,7 +347,18 @@ impl ShapeChunks {
                 self.chunks[id.index()].reset();
                 id
             }
-            None => self.insert_chunk(0, CHUNK_SHAPES, ChunkAge::Young),
+            None => {
+                // Once a store holds a chunk already, subsequent young chunks
+                // start at `MIN_DEAD_SHAPES` (the smallest size compaction can
+                // run at), avoiding 0->4->8->16 reallocs without changing
+                // compaction points or tiny single-chunk scenes.
+                let initial = if self.chunks.values().next().is_some() {
+                    MIN_DEAD_SHAPES
+                } else {
+                    0
+                };
+                self.insert_chunk(initial, CHUNK_SHAPES, ChunkAge::Young)
+            }
         };
         self.open = Some(id);
         id

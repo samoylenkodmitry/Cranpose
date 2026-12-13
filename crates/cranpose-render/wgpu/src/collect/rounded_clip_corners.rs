@@ -1,7 +1,7 @@
 use cranpose_render_common::{
     graph::{DrawRunNode, TextPrimitiveNode},
     primitive_emit::resolve_clip,
-    scene_store::{ItemRef, LayerRef, Reach},
+    scene_store::{ItemRef, LayerEntry, LayerRef, OwnedLeaf, Reach},
 };
 use cranpose_ui_graphics::{
     DrawPrimitive, GraphicsLayer, LayerShape, Point, RecordLane, Rect, RenderEffect,
@@ -170,9 +170,39 @@ fn nodes_admit_corners(
         };
         visible.is_none_or(|visible| corners.admits(expand_rect(visible, corners.aa_margin)))
     };
-    layer
-        .items()
-        .all(|child| node_admits_corners(child, offset, inherited_clip, corners, &check))
+    if !layer.has_owned_leaves() {
+        return layer
+            .items()
+            .all(|child| node_admits_corners(child, offset, inherited_clip, corners, &check));
+    }
+    layer.entries().all(|entry| match entry {
+        LayerEntry::Item(child) => {
+            node_admits_corners(child, offset, inherited_clip, corners, &check)
+        }
+        LayerEntry::OwnedLeaf(leaf) => {
+            owned_leaf_stays_clear(leaf, offset, corners) || {
+                let origin = leaf.origin();
+                let leaf_offset = Point::new(offset.x + origin.x, offset.y + origin.y);
+                let leaf_check = |rect: Rect, primitive_clip: Option<Rect>| -> bool {
+                    let rect = rect.translate(leaf_offset.x, leaf_offset.y);
+                    let clip = resolve_clip(
+                        inherited_clip,
+                        primitive_clip.map(|clip| clip.translate(leaf_offset.x, leaf_offset.y)),
+                    );
+                    let visible = match clip {
+                        Some(clip) => rect.intersect(clip),
+                        None => Some(rect),
+                    };
+                    visible.is_none_or(|visible| {
+                        corners.admits(expand_rect(visible, corners.aa_margin))
+                    })
+                };
+                layer.items_in(leaf.item_range()).all(|child| {
+                    node_admits_corners(child, leaf_offset, inherited_clip, corners, &leaf_check)
+                })
+            }
+        }
+    })
 }
 
 fn node_admits_corners(
@@ -250,7 +280,27 @@ pub(super) fn content_takes_rounded_clip(
 }
 
 fn nodes_take_corners(layer: LayerRef<'_>, offset: Point, corners: &RoundedClipCorners) -> bool {
-    layer.items().all(|node| match node {
+    if !layer.has_owned_leaves() {
+        return layer
+            .items()
+            .all(|node| node_takes_corners(node, offset, corners));
+    }
+    layer.entries().all(|entry| match entry {
+        LayerEntry::OwnedLeaf(leaf) => {
+            owned_leaf_stays_clear(leaf, offset, corners) || {
+                let origin = leaf.origin();
+                let leaf_offset = Point::new(offset.x + origin.x, offset.y + origin.y);
+                layer
+                    .items_in(leaf.item_range())
+                    .all(|node| node_takes_corners(node, leaf_offset, corners))
+            }
+        }
+        LayerEntry::Item(node) => node_takes_corners(node, offset, corners),
+    })
+}
+
+fn node_takes_corners(node: ItemRef<'_>, offset: Point, corners: &RoundedClipCorners) -> bool {
+    match node {
         ItemRef::Draw(draw) if draw.clip.is_none() && takes_rounded_clip(&draw.primitive) => true,
         ItemRef::Draw(draw) => {
             primitive_stays_clear(&draw.primitive, corners.raster_scale, |rect| {
@@ -273,7 +323,20 @@ fn nodes_take_corners(layer: LayerRef<'_>, offset: Point, corners: &RoundedClipC
                     corners,
                 )
         }
-    })
+    }
+}
+
+fn owned_leaf_stays_clear(leaf: OwnedLeaf, offset: Point, corners: &RoundedClipCorners) -> bool {
+    let origin = leaf.origin();
+    stays_clear(
+        expand_rect(
+            leaf.node_rect(),
+            cranpose_render_common::graph::CONTAINED_DRAW_SLACK,
+        )
+        .translate(origin.x, origin.y),
+        offset,
+        corners,
+    ) && leaf.draws_within_bounds()
 }
 
 fn child_takes_corners(child: LayerRef<'_>, offset: Point, corners: &RoundedClipCorners) -> bool {

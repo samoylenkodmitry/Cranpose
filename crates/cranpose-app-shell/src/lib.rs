@@ -382,17 +382,18 @@ where
         Self::new_with_context(
             renderer,
             root_key,
-            content,
+            display_scale::wrap_root_content(content),
             buffer_size,
             viewport,
             display_scale::ShellInitContext::with_density(density),
         )
     }
 
+    #[inline(never)]
     pub(crate) fn new_with_context(
         mut renderer: R,
         root_key: cranpose_core::Key,
-        content: impl FnMut() + 'static,
+        mut build: Box<dyn FnMut()>,
         buffer_size: (u32, u32),
         viewport: (f32, f32),
         init: display_scale::ShellInitContext,
@@ -405,15 +406,6 @@ where
         renderer.set_root_scale(density);
         let mut composition = Composition::with_runtime(MemoryApplier::new(), runtime.runtime());
         composition.set_pausable_budget(Some(PAUSABLE_BUDGET));
-        let app_content = Rc::new(RefCell::new(content));
-        let mut build: Box<dyn FnMut()> = Box::new(move || {
-            let app_content = Rc::clone(&app_content);
-            cranpose_ui::density::ProvideDensity(cranpose_ui::Density::from_host(), move || {
-                cranpose_ui::widgets::PopupHost(move || {
-                    (app_content.borrow_mut())();
-                });
-            });
-        });
         renderer.attach_app_context_services(&app_context);
         app_context.enter(|| {
             if let Err(err) = composition.render_stable(root_key, &mut *build) {
