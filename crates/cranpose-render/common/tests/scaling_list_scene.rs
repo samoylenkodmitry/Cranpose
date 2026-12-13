@@ -86,7 +86,7 @@ fn scaling_list_scene() -> SceneStore {
             },
         )
         .expect("layout");
-    let graph = build_from_applier(&applier, root).expect("render graph");
+    let graph = build_from_applier(&mut applier, root).expect("render graph");
     applier.clear_runtime_handle();
     graph
 }

@@ -18,6 +18,7 @@ enum Place {
 }
 
 impl<'a> LentNode<'a> {
+    #[inline]
     pub(super) fn take(applier: &'a mut MemoryApplier, id: NodeId) -> Option<Self> {
         let (place, node) = match applier.resolve_node_index(id) {
             Some(slot) => (
@@ -37,6 +38,7 @@ impl<'a> LentNode<'a> {
     }
 
     /// The lent node, and the applier that serves the other nodes while it is lent.
+    #[inline]
     pub fn parts(&mut self) -> (&mut dyn Node, &mut MemoryApplier) {
         let node = self
             .node
@@ -47,6 +49,7 @@ impl<'a> LentNode<'a> {
 }
 
 impl Drop for LentNode<'_> {
+    #[inline]
     fn drop(&mut self) {
         let Some(node) = self.node.take() else {
             return;

@@ -67,7 +67,7 @@ fn repro_screen_paragraphs_paint_the_height_they_measured() {
                 .height
         })
         .collect();
-    let graph = build_from_applier(&applier, root).expect("render graph");
+    let graph = build_from_applier(&mut applier, root).expect("render graph");
     applier.clear_runtime_handle();
     let painted_root = graph.root_layer().expect("a scene");
 

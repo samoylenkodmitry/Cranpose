@@ -1589,7 +1589,7 @@ pub(super) fn retained_and_fresh_painted_rects(
         .app_context
         .enter(|| {
             cranpose_render_common::scene_builder::build_from_applier(
-                &shell.app.composition.applier_mut(),
+                &mut shell.app.composition.applier_mut(),
                 root,
             )
         })

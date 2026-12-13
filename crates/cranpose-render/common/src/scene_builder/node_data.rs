@@ -1,32 +1,33 @@
 // What the scene builder reads of a layout node in the applier: its layout,
 // its modifier slices and its children in the order they draw.
 
-use std::any::Any;
+use std::{any::Any, borrow::Borrow};
 
-use cranpose_core::{MemoryApplier, NodeId};
+use cranpose_core::{MemoryApplier, Node, NodeId};
 use cranpose_ui::{LayoutNode, Point, Size, SubcomposeLayoutNode, widgets::LayoutState};
 use cranpose_ui_graphics::shared_sort;
 
 use super::{Level, SlicesView, SnapshotNodeData};
 
 pub(super) fn read_placed_node_data<R>(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     node_id: NodeId,
     level: Level,
     read: impl FnOnce(SnapshotNodeData<'_>) -> R,
 ) -> Option<R> {
-    read_node_data(applier, node_id, |mut data| {
-        if data.window_root {
-            if level == Level::Child {
-                return None;
-            }
-            data.layout_state = data.layout_state.at_origin();
-        }
-        if !data.layout_state.is_placed() {
+    read_node_data(applier, node_id, |data| Some(read(placed(data, level)?)))?
+}
+
+// `data` as its parent lowers it at `level`: a window root lowers alone, at
+// the origin; `None` when the node is not placed.
+fn placed(mut data: SnapshotNodeData<'_>, level: Level) -> Option<SnapshotNodeData<'_>> {
+    if data.window_root {
+        if level == Level::Child {
             return None;
         }
-        Some(read(data))
-    })?
+        data.layout_state = data.layout_state.at_origin();
+    }
+    data.layout_state.is_placed().then_some(data)
 }
 
 #[derive(Clone, Copy)]
@@ -59,91 +60,160 @@ pub(super) fn placed_child_geometry(
 }
 
 pub(super) fn read_node_data<R>(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     node_id: NodeId,
     read: impl FnOnce(SnapshotNodeData<'_>) -> R,
 ) -> Option<R> {
-    let mut read = Some(read);
-    let mut out = None;
-    let mut invoke = |data: SnapshotNodeData<'_>| {
-        if let Some(read) = read.take() {
-            out = Some(read(data));
-        }
-    };
-    // On wasm32, erase the closure so scene-builder call sites share one copy
-    // of the node lookup; on native targets keep it generic so it inlines.
-    #[cfg(target_arch = "wasm32")]
-    read_node_data_inner(
-        applier,
-        node_id,
-        &mut invoke as &mut dyn for<'a> FnMut(SnapshotNodeData<'a>),
-    );
-    #[cfg(not(target_arch = "wasm32"))]
-    read_node_data_inner(applier, node_id, &mut invoke);
-    out
+    let node: &dyn Any = applier.get_ref(node_id).ok()?;
+    if slices_stale(node) {
+        return read_collected(applier, node_id, read);
+    }
+    erased_node_data(node, &*applier, |data, _| read(data))
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), inline)]
-fn read_node_data_inner<F: FnMut(SnapshotNodeData<'_>) + ?Sized>(
-    applier: &MemoryApplier,
+// `read_node_data` of a node whose slices are stale: lends the node, which
+// collects them, and reads it.
+#[cold]
+#[inline(never)]
+fn read_collected<R>(
+    applier: &mut MemoryApplier,
     node_id: NodeId,
-    read: &mut F,
-) {
-    let Ok(node) = applier.get_ref(node_id) else {
-        return;
-    };
-    let node: &dyn Any = node;
+    read: impl FnOnce(SnapshotNodeData<'_>) -> R,
+) -> Option<R> {
+    lend_node_data(applier, node_id, |data, _| read(data))
+}
+
+// Whether the slices of `node` went stale since they were collected.
+#[inline]
+fn slices_stale(node: &dyn Any) -> bool {
     if let Some(node) = node.downcast_ref::<LayoutNode>() {
-        let z_order = z_ordered_children(applier, node_id, node.children());
-        let children = z_order.as_deref().unwrap_or_else(|| node.children());
-        let layout_state = node.layout_state();
-        let window_root = node.is_window_root();
-        let slices = node.modifier_slices();
-        let modifier_slices = SlicesView::of(&slices);
-        read(SnapshotNodeData {
-            layout_state,
-            modifier_slices,
-            children,
-            window_root,
-        });
-        return;
+        return node.modifier_slices_stale();
     }
-    let Some(node) = node.downcast_ref::<SubcomposeLayoutNode>() else {
-        return;
-    };
+    node.downcast_ref::<SubcomposeLayoutNode>()
+        .is_some_and(SubcomposeLayoutNode::modifier_slices_stale)
+}
+
+// Collects the slices of `node` when they went stale.
+#[inline]
+fn collect_slices(node: &mut dyn Node) {
+    let node = node.as_any_mut();
+    if let Some(node) = node.downcast_mut::<LayoutNode>() {
+        node.update_modifier_slices();
+    } else if let Some(node) = node.downcast_mut::<SubcomposeLayoutNode>() {
+        node.update_modifier_slices();
+    }
+}
+
+// Reads the node `node_id` lent out of `applier`, so that `read` reaches the
+// other nodes through the applier, as a parent that lowers its children does.
+pub(super) fn lend_node_data<R>(
+    applier: &mut MemoryApplier,
+    node_id: NodeId,
+    read: impl FnOnce(SnapshotNodeData<'_>, &mut MemoryApplier) -> R,
+) -> Option<R> {
+    let mut lent = applier.lend(node_id)?;
+    let (node, applier) = lent.parts();
+    collect_slices(node);
+    let node: &dyn Any = node;
+    erased_node_data(node, applier, read)
+}
+
+pub(super) fn lend_placed_node_data<R>(
+    applier: &mut MemoryApplier,
+    node_id: NodeId,
+    level: Level,
+    read: impl FnOnce(SnapshotNodeData<'_>, &mut MemoryApplier) -> R,
+) -> Option<R> {
+    lend_node_data(applier, node_id, |data, applier| {
+        let data = placed(data, level)?;
+        Some(read(data, applier))
+    })?
+}
+
+// `node_data` for `read`. On wasm32 the closure is erased, so that the
+// scene builder's reads share one copy of the node read; on native targets
+// it stays generic, so that it inlines.
+#[inline]
+fn erased_node_data<A: Borrow<MemoryApplier>, R>(
+    node: &dyn Any,
+    applier: A,
+    read: impl FnOnce(SnapshotNodeData<'_>, A) -> R,
+) -> Option<R> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return node_data(node, applier, read);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut read = Some(read);
+        let mut out = None;
+        let mut invoke = |data: SnapshotNodeData<'_>, applier: A| {
+            if let Some(read) = read.take() {
+                out = Some(read(data, applier));
+            }
+        };
+        let _: Option<()> = node_data(
+            node,
+            applier,
+            &mut invoke as &mut dyn FnMut(SnapshotNodeData<'_>, A),
+        );
+        out
+    }
+}
+
+// The data of `node`, read with `applier`, which serves the children's z
+// order and goes to `read` with the data.
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+fn node_data<A: Borrow<MemoryApplier>, R>(
+    node: &dyn Any,
+    applier: A,
+    read: impl FnOnce(SnapshotNodeData<'_>, A) -> R,
+) -> Option<R> {
+    if let Some(node) = node.downcast_ref::<LayoutNode>() {
+        let places_by_z = || node.with_layout_state(LayoutState::places_children_with_z_index);
+        let z_order = z_ordered_children(applier.borrow(), places_by_z, node.children());
+        let slices = node.modifier_slices();
+        let data = SnapshotNodeData {
+            layout_state: node.layout_state(),
+            modifier_slices: SlicesView::of(&slices),
+            children: z_order.as_deref().unwrap_or_else(|| node.children()),
+            window_root: node.is_window_root(),
+        };
+        return Some(read(data, applier));
+    }
+    let node = node.downcast_ref::<SubcomposeLayoutNode>()?;
     let layout_state = node.layout_state();
     let slices = node.modifier_slices();
-    let modifier_slices = SlicesView::of(&slices);
     node.with_active_children(|children| {
-        let z_order = z_ordered_children(applier, node_id, children);
-        read(SnapshotNodeData {
+        let places_by_z = || layout_state.places_children_with_z_index();
+        let z_order = z_ordered_children(applier.borrow(), places_by_z, children);
+        let data = SnapshotNodeData {
             layout_state,
-            modifier_slices,
+            modifier_slices: SlicesView::of(&slices),
             children: z_order.as_deref().unwrap_or(children),
             window_root: false,
-        });
-    });
+        };
+        Some(read(data, applier))
+    })
 }
 
 #[inline]
 fn z_ordered_children(
     applier: &MemoryApplier,
-    parent: NodeId,
+    places_by_z: impl FnOnce() -> bool,
     children: &[NodeId],
 ) -> Option<Vec<NodeId>> {
     if children.len() < 2 || !cranpose_ui::z_index_in_use() {
         return None;
     }
-    z_sorted_children(applier, parent, children)
+    z_sorted_children(applier, places_by_z, children)
 }
 
 #[inline(never)]
 fn z_sorted_children(
     applier: &MemoryApplier,
-    parent: NodeId,
+    places_by_z: impl FnOnce() -> bool,
     children: &[NodeId],
 ) -> Option<Vec<NodeId>> {
-    if !cranpose_ui::z_index_modifier_in_use() && !places_children_with_z_index(applier, parent) {
+    if !cranpose_ui::z_index_modifier_in_use() && !places_by_z() {
         return None;
     }
     let mut previous = f32::NEG_INFINITY;
@@ -162,18 +232,6 @@ fn z_sorted_children(
         .collect();
     shared_sort::sort_by(&mut ordered, |a, b| a.0.total_cmp(&b.0));
     Some(ordered.into_iter().map(|(_, child)| child).collect())
-}
-
-fn places_children_with_z_index(applier: &MemoryApplier, node_id: NodeId) -> bool {
-    let Ok(node) = applier.get_ref(node_id) else {
-        return false;
-    };
-    let node: &dyn Any = node;
-    if let Some(node) = node.downcast_ref::<LayoutNode>() {
-        return node.with_layout_state(LayoutState::places_children_with_z_index);
-    }
-    node.downcast_ref::<SubcomposeLayoutNode>()
-        .is_some_and(|node| node.layout_state().places_children_with_z_index())
 }
 
 fn node_z_index(applier: &MemoryApplier, node_id: NodeId) -> f32 {

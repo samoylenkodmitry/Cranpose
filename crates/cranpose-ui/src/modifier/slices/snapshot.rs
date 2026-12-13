@@ -8,7 +8,6 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_core::NodeId;
 use cranpose_foundation::{ModifierNode, ModifierNodeChain, NodeCapabilities};
 use cranpose_ui_graphics::{EdgeInsets, RoundedCornerShape};
 use smallvec::SmallVec;
@@ -140,15 +139,6 @@ pub(crate) fn collect_slices_aside(source: &SlicesSource<'_>) -> Rc<ModifierNode
     Rc::new(slices)
 }
 
-// Out of line: most marks find the slices stale already.
-#[cold]
-#[inline(never)]
-fn note_stale(node: Option<NodeId>) {
-    if let Some(node) = node {
-        crate::render_state::note_stale_modifier_slices(node);
-    }
-}
-
 // A node's modifier slices, and whether its chain changed after they were
 // collected. Most nodes have no pointer handlers and keep their slices inline
 // without an `Rc` allocation; nodes that hit-test or whose caller requests an
@@ -173,20 +163,10 @@ impl SlicesSnapshot {
         self.stale.get()
     }
 
-    // Marks the slices stale. A node whose slices were current is noted under
-    // `node`, so that the scene collects them before it reads them.
+    // Marks the slices stale: the next read collects them.
     #[inline]
-    pub(crate) fn mark_stale(&self, node: Option<NodeId>) {
-        if !self.stale.replace(true) {
-            note_stale(node);
-        }
-    }
-
-    // Marks the slices stale under `node`, the id the node takes; a new
-    // node's slices are stale before it has an id to note.
-    pub(crate) fn take_id(&self, node: NodeId) {
+    pub(crate) fn mark_stale(&self) {
         self.stale.set(true);
-        note_stale(Some(node));
     }
 
     // Collects the slices of `source` when they are stale.

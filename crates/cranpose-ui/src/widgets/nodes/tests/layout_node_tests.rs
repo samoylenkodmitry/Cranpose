@@ -99,7 +99,7 @@ fn a_changed_modifier_collects_its_slices_once_at_the_next_update() {
     node.set_node_id(NodeId(7));
     node.set_modifier(Modifier::empty().background(crate::modifier::Color::WHITE));
     assert!(
-        !node.modifier_slices_ready(),
+        node.modifier_slices_stale(),
         "composition leaves the slices to the next scene"
     );
     assert_eq!(node.modifier_slices().draw_commands().len(), 1);
@@ -107,7 +107,7 @@ fn a_changed_modifier_collects_its_slices_once_at_the_next_update() {
     node.update_modifier_slices();
     let slices = node.modifier_slices_snapshot();
     assert_eq!(slices.draw_commands().len(), 1);
-    assert!(node.modifier_slices_ready());
+    assert!(!node.modifier_slices_stale());
     assert!(
         Rc::ptr_eq(&slices, &node.modifier_slices_snapshot()),
         "a second read reuses the collected slices"

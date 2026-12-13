@@ -12,8 +12,8 @@ use smallvec::SmallVec;
 use super::{
     DrawPass, DrawTarget, GroupPaint, Inherited, Level, NodeCommands, NodeDraws, OwnDraws,
     SlicesView, SnapshotNodeData, TranslateAncestorContext, TranslateGeometry, append_draw_nodes,
-    draw_nodes, inline_leaf::lower_child, layer_node_capacity, note_space_change,
-    read_placed_node_data, shaped_graphics_layer, shaped_outer_graphics_layer, text_item,
+    draw_nodes, inline_leaf::lower_child, layer_node_capacity, lend_placed_node_data,
+    note_space_change, shaped_graphics_layer, shaped_outer_graphics_layer, text_item,
 };
 use crate::{
     graph::{CachePolicy, HitTestNode, IsolationReasons, PrimitivePhase, ProjectiveTransform},
@@ -382,18 +382,18 @@ impl AbsOrigin {
 }
 
 pub(super) fn lower_root_into(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     node_id: NodeId,
 ) -> bool {
-    read_placed_node_data(applier, node_id, Level::Root, |data| {
+    lend_placed_node_data(applier, node_id, Level::Root, |data, applier| {
         // Each placed node takes a record. Under the main window's root lie
         // all the nodes of the applier but those of other windows: room for
         // all of them spares the record arrays every doubling. Another
         // window's root holds a part of the nodes, so its arrays grow as
-        // they go.
+        // they go. The lent root counts apart.
         if !data.window_root {
-            store.reserve_records(applier.len());
+            store.reserve_records(applier.len() + 1);
         }
         let root = root_record(store, node_id);
         write_node_layer(applier, store, node_id, &data, LowerContext::ROOT, root);
@@ -489,7 +489,7 @@ pub(super) fn with_node_layer<R>(
 }
 
 pub(super) fn write_node_layer(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     node_id: NodeId,
     data: &SnapshotNodeData<'_>,

@@ -271,15 +271,15 @@ impl LayoutNode {
         }
     }
 
-    /// Whether the modifier slices are built and current.
-    #[cfg(test)]
-    pub(crate) fn modifier_slices_ready(&self) -> bool {
-        !self.modifier_slices_snapshot.is_stale()
+    /// Whether the node's modifier chain changed after its modifier slices were last
+    /// collected.
+    pub fn modifier_slices_stale(&self) -> bool {
+        self.modifier_slices_snapshot.is_stale()
     }
 
     #[inline]
     pub(crate) fn mark_modifier_slices_dirty(&self) {
-        self.modifier_slices_snapshot.mark_stale(self.id.get());
+        self.modifier_slices_snapshot.mark_stale();
     }
 
     #[cfg(test)]
@@ -594,7 +594,7 @@ impl LayoutNode {
         let mut context = self.modifier_chain.context(Some(id));
         self.modifier_chain.move_to_node(previous, &mut context);
         // The slices carry the node's id; they are collected again.
-        self.modifier_slices_snapshot.take_id(id);
+        self.modifier_slices_snapshot.mark_stale();
         context.take_invalidations()
     }
 

@@ -254,7 +254,7 @@ fn rebuilt_picture(shell: &mut AppShell<ScopedUpdateCountingRenderer>) -> Vec<St
     let graph = shell
         .app
         .app_context
-        .enter(|| build_from_applier(&shell.app.composition.applier_mut(), root))
+        .enter(|| build_from_applier(&mut shell.app.composition.applier_mut(), root))
         .expect("a whole-scene rebuild should lower the root");
     let mut picture = Vec::new();
     scene_picture(graph.root_layer().expect("a scene"), 0, &mut picture);

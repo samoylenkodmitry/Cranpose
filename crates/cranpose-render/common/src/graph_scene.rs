@@ -673,11 +673,10 @@ impl Scene {
     /// Lowers the layout tree below `root` again from the applier, its records
     /// reusing the scene's storage. The hit targets follow it.
     pub fn rebuild_from_applier(&mut self, applier: &mut MemoryApplier, root: NodeId) {
-        cranpose_ui::collect_stale_modifier_slices(applier);
         self.rebuild(applier, root);
     }
 
-    fn rebuild(&mut self, applier: &MemoryApplier, root: NodeId) {
+    fn rebuild(&mut self, applier: &mut MemoryApplier, root: NodeId) {
         self.hits.get_mut().list.stale = true;
         self.layer_moves += 1;
         if crate::scene_builder::rebuild_from_applier(applier, root, &mut self.store) {
@@ -739,7 +738,6 @@ impl Scene {
         root: NodeId,
         updates: SceneUpdates<'_>,
     ) -> bool {
-        cranpose_ui::collect_stale_modifier_slices(applier);
         let report = crate::scene_builder::update_from_applier(applier, &mut self.store, updates);
         if updates.is_empty() || !report.applied() {
             self.rebuild(applier, root);
