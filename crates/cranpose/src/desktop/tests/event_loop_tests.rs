@@ -1099,14 +1099,10 @@ fn primary_pointer_poll_synchronizes_global_position_before_releasing() {
     let position = PhysicalPosition::new(112.0, 57.0);
 
     assert_eq!(
-        primary_pointer_gesture_poll_action(
-            true,
-            false,
-            Some(NativeWindowPointerState {
-                position,
-                primary_down: false,
-            }),
-        ),
+        primary_pointer_gesture_poll_action(Some(NativeWindowPointerState {
+            position,
+            primary_down: false,
+        })),
         PrimaryPointerGesturePollAction::ReleaseAt(position)
     );
 }
@@ -1119,28 +1115,15 @@ fn primary_pointer_poll_preserves_pressed_recovery_state() {
     };
 
     assert_eq!(
-        primary_pointer_gesture_poll_action(true, false, Some(pointer)),
+        primary_pointer_gesture_poll_action(Some(pointer)),
         PrimaryPointerGesturePollAction::Pressed(pointer)
     );
 }
 
 #[test]
-fn primary_pointer_poll_ignores_inactive_synthetic_and_unavailable_input() {
-    let pointer = Some(NativeWindowPointerState {
-        position: PhysicalPosition::new(112.0, 57.0),
-        primary_down: false,
-    });
-
+fn primary_pointer_poll_ignores_unavailable_input() {
     assert_eq!(
-        primary_pointer_gesture_poll_action(false, false, pointer),
-        PrimaryPointerGesturePollAction::Inactive
-    );
-    assert_eq!(
-        primary_pointer_gesture_poll_action(true, true, pointer),
-        PrimaryPointerGesturePollAction::Inactive
-    );
-    assert_eq!(
-        primary_pointer_gesture_poll_action(true, false, None),
+        primary_pointer_gesture_poll_action(None),
         PrimaryPointerGesturePollAction::Inactive
     );
 }
