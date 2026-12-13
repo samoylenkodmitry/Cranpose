@@ -64,15 +64,54 @@ pub(super) fn read_node_data<R>(
     node_id: NodeId,
     read: impl FnOnce(SnapshotNodeData<'_>) -> R,
 ) -> Option<R> {
-    let node: &dyn Any = applier.get_ref(node_id).ok()?;
-    if slices_stale(node) {
-        return read_collected(applier, node_id, read);
+    #[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
+    {
+        let mut read = Some(read);
+        let mut out = None;
+        read_node_data_erased(applier, node_id, &mut |data| {
+            if let Some(read) = read.take() {
+                out = Some(read(data));
+            }
+        });
+        out
     }
-    erased_node_data(node, &*applier, |data, _| read(data))
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    {
+        let node: &dyn Any = applier.get_ref(node_id).ok()?;
+        if slices_stale(node) {
+            return read_collected(applier, node_id, read);
+        }
+        erased_node_data(node, &*applier, |data, _| read(data))
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
+#[inline(never)]
+fn read_node_data_erased(
+    applier: &mut MemoryApplier,
+    node_id: NodeId,
+    read: &mut dyn FnMut(SnapshotNodeData<'_>),
+) {
+    let Ok(node) = applier.get_ref(node_id) else {
+        return;
+    };
+    let node: &dyn Any = node;
+    if slices_stale(node) {
+        let Some(mut lent) = applier.lend(node_id) else {
+            return;
+        };
+        let (node, applier) = lent.parts();
+        collect_slices(node);
+        let node: &dyn Any = node;
+        let _: Option<()> = erased_node_data(node, &*applier, |data, _| read(data));
+        return;
+    }
+    let _: Option<()> = erased_node_data(node, &*applier, |data, _| read(data));
 }
 
 // `read_node_data` of a node whose slices are stale: lends the node, which
 // collects them, and reads it.
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 #[cold]
 #[inline(never)]
 fn read_collected<R>(
@@ -130,18 +169,18 @@ pub(super) fn lend_placed_node_data<R>(
     })?
 }
 
-// `node_data` for `read`. On wasm32 the closure is erased, so that the
-// scene builder's reads share one copy of the node read; on native targets
-// it stays generic, so that it inlines.
+// `node_data` for `read`. On wasm32 and espidf the closure is erased, so that
+// the scene builder's reads share one copy of the node read; on other native
+// targets it stays generic, so that it inlines.
 #[inline]
 fn erased_node_data<A: Borrow<MemoryApplier>, R>(
     node: &dyn Any,
     applier: A,
     read: impl FnOnce(SnapshotNodeData<'_>, A) -> R,
 ) -> Option<R> {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     return node_data(node, applier, read);
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
     {
         let mut read = Some(read);
         let mut out = None;
@@ -161,7 +200,7 @@ fn erased_node_data<A: Borrow<MemoryApplier>, R>(
 
 // The data of `node`, read with `applier`, which serves the children's z
 // order and goes to `read` with the data.
-#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(not(any(target_arch = "wasm32", target_os = "espidf")), inline)]
 fn node_data<A: Borrow<MemoryApplier>, R>(
     node: &dyn Any,
     applier: A,

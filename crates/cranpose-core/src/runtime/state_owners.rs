@@ -6,6 +6,7 @@ use crate::thread_state;
 struct StateOwnerFrame;
 
 impl Drop for StateOwnerFrame {
+    #[inline(never)]
     fn drop(&mut self) {
         thread_state::runtimes(|state| state.state_owners.borrow_mut().pop());
     }
@@ -29,26 +30,24 @@ impl Drop for StateOwnerFrame {
 /// states to whoever is building the value puts them back on the object's
 /// lifetime: the slot drops the value, the value drops the states.
 pub(crate) fn collecting_states<T>(build: impl FnOnce() -> T) -> (T, Vec<Rc<StateHandleLease>>) {
-    thread_state::runtimes(push_state_owner);
-    let frame = StateOwnerFrame;
+    let frame = enter_state_owner();
     let value = build();
-    let states = thread_state::runtimes(take_owned_states);
-    drop(frame);
+    let states = leave_state_owner(frame);
     (value, states)
 }
 
 // Outside `collecting_states`, so each type it builds makes no thread state
 // access of its own.
-fn push_state_owner(state: &thread_state::RuntimeThreadState) {
-    state.state_owners.borrow_mut().push(Vec::new());
+#[inline(never)]
+fn enter_state_owner() -> StateOwnerFrame {
+    thread_state::runtimes(|state| state.state_owners.borrow_mut().push(Vec::new()));
+    StateOwnerFrame
 }
 
-fn take_owned_states(state: &thread_state::RuntimeThreadState) -> Vec<Rc<StateHandleLease>> {
-    state
-        .state_owners
-        .borrow_mut()
-        .last_mut()
-        .map_or_default(std::mem::take)
+#[inline(never)]
+fn leave_state_owner(frame: StateOwnerFrame) -> Vec<Rc<StateHandleLease>> {
+    std::mem::forget(frame);
+    thread_state::runtimes(|state| state.state_owners.borrow_mut().pop().unwrap_or_default())
 }
 
 pub(super) fn hand_to_current_owner(lease: &Rc<StateHandleLease>) -> bool {

@@ -65,7 +65,18 @@ pub(crate) fn payload_make<T: 'static>(
     init: impl FnOnce() -> T,
 ) -> impl FnMut() -> Box<dyn std::any::Any> {
     let mut init = Some(init);
-    move || Box::new(init.take().expect("payload init must run at most once")())
+    move || {
+        let Some(init) = init.take() else {
+            payload_init_reused();
+        };
+        Box::new(init())
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn payload_init_reused() -> ! {
+    panic!("payload init must run at most once")
 }
 
 #[cfg(test)]

@@ -1,10 +1,13 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+};
 
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 
 use super::{
     INVALID_SNAPSHOT_ID, ObjectId, PREEXISTING_SNAPSHOT_ID, RecordValue, SNAPSHOT_ID_MAX,
-    StateRecord, retire_record_value,
+    StateRecord, active_snapshot, retire_record_value,
 };
 use crate::{
     collections::map::HashSet,
@@ -43,6 +46,14 @@ impl RecordChain {
         Self {
             records: RefCell::new(records),
         }
+    }
+
+    #[inline(never)]
+    pub(crate) fn initial(head: Box<dyn RecordValue>, tail: Box<dyn RecordValue>) -> Self {
+        let snapshot_id = active_snapshot().snapshot_id();
+        let tail = StateRecord::with_boxed(PREEXISTING_SNAPSHOT_ID, tail);
+        let head = StateRecord::with_boxed(snapshot_id, head);
+        Self::new(smallvec![head, tail])
     }
 
     pub(crate) fn head(&self) -> Rc<StateRecord> {
@@ -309,4 +320,27 @@ impl RecordChain {
             ids.push(record.snapshot_id());
         }
     }
+}
+
+#[inline(never)]
+pub(super) fn install_apply_observer_slot(
+    slot: &OnceCell<Box<dyn Fn() + 'static>>,
+    observer: Box<dyn Fn() + 'static>,
+) {
+    if let Err(observer) = slot.set(observer) {
+        drop(observer);
+        panic!("state observer already installed");
+    }
+}
+
+#[cold]
+#[inline(never)]
+pub(super) fn state_read_failed(failure: &super::StateReadFailure) -> ! {
+    panic!("{failure}")
+}
+
+#[cold]
+#[inline(never)]
+pub(super) fn state_record_value_missing() -> ! {
+    panic!("StateRecord value missing or wrong type")
 }

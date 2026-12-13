@@ -8,7 +8,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 
 use crate::{
     RuntimeHandle, ScopeId, StateId,
@@ -33,6 +33,7 @@ use readable_record::{ReadNotice, StateReadFailure, readable_record_for_active_s
 pub(crate) use record_apply::box_typed_merge;
 use record_apply::{commit_merged_state_record, merge_state_records, promote_state_record};
 pub(crate) use record_chain::RecordChain;
+use record_chain::{install_apply_observer_slot, state_read_failed, state_record_value_missing};
 pub use snapshot_state_list::SnapshotStateList;
 use state_watchers::{StateWatchers, register_current_state_scope};
 
@@ -95,7 +96,8 @@ impl StateRecord {
         Self::with_boxed(snapshot_id, Box::new(value))
     }
 
-    fn with_boxed(snapshot_id: SnapshotId, value: Box<dyn RecordValue>) -> Rc<Self> {
+    #[inline(never)]
+    pub(super) fn with_boxed(snapshot_id: SnapshotId, value: Box<dyn RecordValue>) -> Rc<Self> {
         Rc::new(Self {
             snapshot_id: Cell::new(snapshot_id),
             tombstone: Cell::new(false),
@@ -191,8 +193,10 @@ impl StateRecord {
     }
 
     pub(crate) fn with_value<T: Any, R>(&self, f: impl FnOnce(&T) -> R) -> R {
-        self.try_with_value(f)
-            .unwrap_or_else(|| panic!("StateRecord value missing or wrong type"))
+        let Some(value) = self.try_with_value(f) else {
+            state_record_value_missing();
+        };
+        value
     }
 
     pub(crate) fn try_with_value<T: Any, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
@@ -662,14 +666,11 @@ impl<T: Clone + 'static> SnapshotMutableState<T> {
     }
 
     pub(crate) fn new_in_rc(initial: T, policy: Rc<dyn MutationPolicy<T>>) -> Rc<Self> {
-        let snapshot = active_snapshot();
-        let snapshot_id = snapshot.snapshot_id();
-
-        let tail = StateRecord::new(PREEXISTING_SNAPSHOT_ID, initial.clone());
-        let head = StateRecord::new(snapshot_id, initial);
-
+        let tail = Box::new(initial.clone());
+        let head = Box::new(initial);
+        let records = RecordChain::initial(head, tail);
         Rc::new_cyclic(|weak_self| Self {
-            records: RecordChain::new(smallvec![head, tail]),
+            records,
             policy,
             id: ObjectId(weak_self.as_ptr() as usize),
             weak_self: Weak::clone(weak_self),
@@ -679,10 +680,7 @@ impl<T: Clone + 'static> SnapshotMutableState<T> {
     }
 
     pub(crate) fn set_apply_observer(&self, observer: Box<dyn Fn() + 'static>) {
-        assert!(
-            self.apply_observer.set(observer).is_ok(),
-            "state observer already installed"
-        );
+        install_apply_observer_slot(&self.apply_observer, observer);
     }
 
     fn upgrade_self(&self) -> Option<Rc<Self>> {
@@ -709,9 +707,10 @@ impl<T: Clone + 'static> SnapshotMutableState<T> {
     }
 
     pub(crate) fn with_value<R>(&self, f: impl FnOnce(&T) -> R) -> R {
-        let record = self
-            .readable_record_for_active_snapshot()
-            .unwrap_or_else(|failure| panic!("{failure}"));
+        let record = match self.readable_record_for_active_snapshot() {
+            Ok(record) => record,
+            Err(failure) => state_read_failed(&failure),
+        };
         record.with_value(f)
     }
 
@@ -882,6 +881,7 @@ fn notify_subscriber_callbacks(callbacks: &RefCell<Vec<Rc<dyn Fn()>>>) {
 // What a state's apply observer runs: invalidates the scopes that read the
 // state, on the UI thread. The arena finds the readers by the state's id, so
 // the closure is one function for every state type.
+#[inline(never)]
 fn watcher_invalidation(runtime: RuntimeHandle, state_id: StateId) -> Box<dyn Fn()> {
     Box::new(move || {
         let ui_runtime = runtime.clone();
@@ -956,7 +956,7 @@ trait StateArenaHandle<T: Clone + 'static> {
 
     fn runtime_handle(&self) -> RuntimeHandle {
         runtime::runtime_handle_by_id(self.runtime_id())
-            .unwrap_or_else(|| panic!("runtime {:?} dropped", self.runtime_id()))
+            .unwrap_or_else(|| runtime::runtime_id_dropped(self.runtime_id()))
     }
 
     fn runtime_handle_opt(&self) -> Option<RuntimeHandle> {
@@ -967,7 +967,7 @@ trait StateArenaHandle<T: Clone + 'static> {
         runtime::with_state_arena_by_id(self.runtime_id(), |arena| {
             arena.with_typed::<T, R>(self.state_id(), f)
         })
-        .unwrap_or_else(|| panic!("runtime {:?} dropped", self.runtime_id()))
+        .unwrap_or_else(|| runtime::runtime_id_dropped(self.runtime_id()))
     }
 
     fn try_with_inner<R>(&self, f: impl FnOnce(&MutableStateInner<T>) -> R) -> Option<R> {

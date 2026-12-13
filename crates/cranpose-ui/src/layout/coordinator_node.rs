@@ -100,19 +100,24 @@ impl<'a> Found<'a> {
                 .map(|(layout, words)| match layout {
                     None => Self::PassThrough,
                     Some(layout) => {
-                        let kind = if node_ref.plain::<PaddingElement>().is_some() {
-                            DirectLayoutKind::Padding
-                        } else if node_ref.plain::<FillElement>().is_some() {
-                            DirectLayoutKind::Fill
-                        } else if node_ref.plain::<SizeElement>().is_some() {
-                            DirectLayoutKind::Size
-                        } else if node_ref.plain::<OffsetElement>().is_some() {
-                            DirectLayoutKind::Offset
-                        } else if node_ref.plain::<FractionalOffsetElement>().is_some() {
-                            DirectLayoutKind::FractionalOffset
-                        } else {
-                            DirectLayoutKind::Unsupported
-                        };
+                        let kind = node_ref.plain_words().map_or(
+                            DirectLayoutKind::Unsupported,
+                            |(fns, words)| {
+                                if fns.read::<PaddingElement>(words).is_some() {
+                                    DirectLayoutKind::Padding
+                                } else if fns.read::<FillElement>(words).is_some() {
+                                    DirectLayoutKind::Fill
+                                } else if fns.read::<SizeElement>(words).is_some() {
+                                    DirectLayoutKind::Size
+                                } else if fns.read::<OffsetElement>(words).is_some() {
+                                    DirectLayoutKind::Offset
+                                } else if fns.read::<FractionalOffsetElement>(words).is_some() {
+                                    DirectLayoutKind::FractionalOffset
+                                } else {
+                                    DirectLayoutKind::Unsupported
+                                }
+                            },
+                        );
                         Self::Plain(layout, kind, words)
                     }
                 }),
@@ -206,6 +211,7 @@ impl CoordinatorNode {
     // Whether the coordinator stands for `found` at `modifier_index`: the
     // same node, or a plain element of the same measure, whose words it
     // then takes.
+    #[inline(never)]
     pub(super) fn takes(
         &mut self,
         modifier_index: usize,
@@ -289,6 +295,7 @@ impl CoordinatorNodes {
     // Makes the coordinators of `layouts`, in their order: each takes the
     // old coordinator that stands for it, or a new one. A list is sorted in
     // place: the coordinators before `position` are the new ones.
+    #[inline(never)]
     pub(super) fn rebuild(&mut self, layouts: &[(usize, Found<'_>)], at: PrepareAt) {
         let previous = std::mem::take(self);
         if let [(index, found)] = layouts {
