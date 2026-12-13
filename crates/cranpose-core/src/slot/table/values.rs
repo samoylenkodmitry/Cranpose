@@ -34,7 +34,7 @@ pub(crate) enum ValueSlotError {
     TypeMismatch {
         anchor: PayloadAnchor,
         expected: &'static str,
-        actual: &'static str,
+        actual: &'static PayloadType,
     },
 }
 
@@ -45,18 +45,6 @@ impl ValueSlotError {
     #[inline(never)]
     fn fail(&self) -> ! {
         panic!("{self}")
-    }
-
-    fn type_mismatch(
-        anchor: PayloadAnchor,
-        payload_type: &PayloadType,
-        expected: &'static str,
-    ) -> Self {
-        Self::TypeMismatch {
-            anchor,
-            expected,
-            actual: (payload_type.type_name)(),
-        }
     }
 }
 
@@ -96,7 +84,11 @@ impl fmt::Display for ValueSlotError {
                 anchor,
                 expected,
                 actual,
-            } => write!(f, "value slot {anchor:?} has type {actual}, not {expected}"),
+            } => write!(
+                f,
+                "value slot {anchor:?} has type {}, not {expected}",
+                (actual.type_name)()
+            ),
         }
     }
 }
@@ -242,13 +234,14 @@ impl SlotTable {
         record: Option<usize>,
     ) -> Result<&T, ValueSlotError> {
         let payload = self.try_value_record(slot, record)?;
-        payload.value.downcast_ref().ok_or_else(|| {
-            ValueSlotError::type_mismatch(
-                payload.anchor,
-                payload.payload_type,
-                std::any::type_name::<T>(),
-            )
-        })
+        payload
+            .value
+            .downcast_ref()
+            .ok_or_else(|| ValueSlotError::TypeMismatch {
+                anchor: payload.anchor,
+                expected: std::any::type_name::<T>(),
+                actual: payload.payload_type,
+            })
     }
 
     #[cfg(test)]
@@ -298,15 +291,15 @@ impl PayloadRecord {
     }
 
     pub(in crate::slot) fn value_mut<T: 'static>(&mut self) -> &mut T {
-        let Self {
+        let &mut Self {
             anchor,
             payload_type,
-            value,
+            ref mut value,
             ..
         } = self;
         match value.downcast_mut() {
             Some(value) => value,
-            None => fail_type_mismatch(*anchor, payload_type, std::any::type_name::<T>()),
+            None => fail_type_mismatch(anchor, payload_type, std::any::type_name::<T>()),
         }
     }
 }
@@ -316,8 +309,13 @@ impl PayloadRecord {
 #[inline(never)]
 fn fail_type_mismatch(
     anchor: PayloadAnchor,
-    payload_type: &PayloadType,
+    actual: &'static PayloadType,
     expected: &'static str,
 ) -> ! {
-    ValueSlotError::type_mismatch(anchor, payload_type, expected).fail()
+    ValueSlotError::TypeMismatch {
+        anchor,
+        expected,
+        actual,
+    }
+    .fail()
 }
