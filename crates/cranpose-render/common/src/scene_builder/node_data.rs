@@ -97,22 +97,24 @@ fn read_fresh_node_data<R>(
     node_id: NodeId,
     read: impl FnOnce(SnapshotNodeData<'_>) -> R,
 ) -> Option<R> {
-    let mut node = ReadNode::of(applier.get_ref(node_id).ok()?)?;
-    if node.slices_stale() {
-        collect_in_place(applier, node_id);
-        node = ReadNode::of(applier.get_ref(node_id).ok()?)?;
-    }
-    erased_node_data(node, &*applier, |data, _| read(data))
+    let (node, applier) = match ReadNode::of(applier.get_ref(node_id).ok()?)? {
+        fresh if !fresh.slices_stale() => (fresh, &*applier),
+        _ => collect_in_place(applier, node_id)?,
+    };
+    erased_node_data(node, applier, |data, _| read(data))
 }
 
-// Collects the slices of the node `node_id`, which went stale since they
-// were collected, in the applier.
+// The node `node_id`, whose slices went stale since they were collected,
+// with its slices collected in the applier, and the applier.
 #[cold]
 #[inline(never)]
-fn collect_in_place(applier: &mut MemoryApplier, node_id: NodeId) {
-    if let Ok(node) = applier.get_mut(node_id) {
-        collect_slices(node);
-    }
+fn collect_in_place(
+    applier: &mut MemoryApplier,
+    node_id: NodeId,
+) -> Option<(ReadNode<'_>, &MemoryApplier)> {
+    collect_slices(applier.get_mut(node_id).ok()?);
+    let applier: &MemoryApplier = applier;
+    Some((ReadNode::of(applier.get_ref(node_id).ok()?)?, applier))
 }
 
 // A node the scene builder reads, by its kind.
