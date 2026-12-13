@@ -50,6 +50,7 @@ mod text_input;
 ))]
 mod threaded_capture;
 mod window_level;
+mod window_surface;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows_cursor;
 #[cfg(all(feature = "desktop-menus", target_os = "windows"))]

@@ -539,8 +539,9 @@ accesskit_unix = { version = "0.24.2", default-features = false, features = ["as
 # NetworkManager's state over the system bus (`linux_network`). The version
 # AccessKit's AT-SPI adapter already resolves.
 zbus = { version = "5.19", optional = true, default-features = false, features = ["async-io", "blocking-api"] }
-# The version winit's X11 backend already resolves.
-x11rb = { version = "0.14.0", optional = true }
+# The version and the libxcb loading winit's X11 backend already resolves;
+# a window's surface presents on an XCB connection of its own.
+x11rb = { version = "0.14.0", optional = true, features = ["allow-unsafe-code", "dl-libxcb"] }
 wgpu = { workspace = true, optional = true, features = [
     "std",
     "vulkan",

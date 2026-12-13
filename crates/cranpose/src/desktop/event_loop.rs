@@ -25,6 +25,7 @@ use winit::{
     not(target_arch = "wasm32"),
     feature = "desktop-x11"
 ))]
+use super::window_surface::create_window_surface;
 use super::x11_window_client::{X11WindowClient, native_window_x11_id};
 use super::{
     frame_wake::{FrameWakes, window_frame_waker},
@@ -1574,10 +1575,7 @@ impl App {
                 create_started.elapsed().as_millis()
             );
         };
-        let surface = context
-            .gpu
-            .instance
-            .create_surface(Arc::clone(&window))
+        let surface = create_window_surface(&context.gpu.instance, &context.gpu.adapter, &window)
             .map_err(LaunchError::SurfaceCreate)?;
         surface.keep_presented_images(true);
         trace_step("create_surface");
@@ -5080,7 +5078,7 @@ impl GpuStart {
         window: &Arc<dyn Window>,
     ) -> Option<(OpenedGpu, wgpu::Surface<'static>)> {
         let gpu = self.0.take()?.join().ok()??;
-        let surface = gpu.instance.create_surface(Arc::clone(window)).ok()?;
+        let surface = create_window_surface(&gpu.instance, &gpu.adapter, window).ok()?;
         surface.keep_presented_images(true);
         gpu.adapter
             .is_surface_supported(&surface)

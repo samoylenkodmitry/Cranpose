@@ -6,6 +6,7 @@
 //! current scene while the frames stay where they are, then hands the
 //! surface over between two frames.
 
+use super::window_surface::create_window_surface;
 use std::{
     collections::VecDeque,
     sync::{Arc, OnceLock},
@@ -224,7 +225,7 @@ impl PrimaryPresent {
             InlineAdoption::Adopted(surface) => surface,
             InlineAdoption::Surfaceless => {
                 log::warn!("[present-thread] the present thread held no surface: made anew");
-                match host.gpu.instance.create_surface(Arc::clone(window)) {
+                match create_window_surface(&host.gpu.instance, &host.gpu.adapter, window) {
                     Ok(surface) => {
                         self.reconfigure_on_return = true;
                         surface
