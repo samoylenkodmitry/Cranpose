@@ -232,8 +232,7 @@ fn node_data<A: Borrow<MemoryApplier>, R>(
 ) -> Option<R> {
     let node = match node {
         ReadNode::Layout(node) => {
-            let places_by_z =
-                || node.with_layout_state(LayoutState::places_children_with_z_index);
+            let places_by_z = || node.with_layout_state(LayoutState::places_children_with_z_index);
             let z_order = z_ordered_children(applier.borrow(), places_by_z, node.children());
             let slices = node.modifier_slices();
             let data = SnapshotNodeData {
