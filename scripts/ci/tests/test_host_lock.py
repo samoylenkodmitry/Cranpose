@@ -27,7 +27,7 @@ class HostLockProcesses(unittest.TestCase):
         self.addCleanup(self.scratch.cleanup)
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        for name in ("bash", "dirname", "date", "python3"):
+        for name in ("bash", "dirname", "date", "python3", "nice"):
             (self.bin / name).symlink_to(shutil.which(name))
         self.env = dict(os.environ)
         self.env.pop("CRANPOSE_HOST_LOCK_HELD", None)
@@ -83,6 +83,23 @@ class HostLockProcesses(unittest.TestCase):
     def assert_success(self, child):
         output, _ = child.communicate(timeout=5)
         self.assertEqual(child.returncode, 0, output)
+
+    def test_shared_command_outside_ci_yields_the_cpu(self):
+        base = os.nice(0)
+        for mode, actions, expected in [
+            ("--shared", None, 19),
+            ("--shared", "true", base),
+            ("--exclusive", None, base),
+        ]:
+            with self.subTest(mode=mode, actions=actions):
+                env = dict(self.env)
+                env.pop("GITHUB_ACTIONS", None)
+                if actions is not None:
+                    env["GITHUB_ACTIONS"] = actions
+                child = self.start(mode, "import os; print(os.nice(0))", env=env)
+                output, _ = child.communicate(timeout=5)
+                self.assertEqual(child.returncode, 0, output)
+                self.assertEqual(int(output.strip().splitlines()[-1]), expected, output)
 
     def test_shared_commands_overlap(self):
         first, release = self.holder("--shared")

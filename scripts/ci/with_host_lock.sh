@@ -73,6 +73,14 @@ if [[ "$#" -eq 0 ]]; then
   exit 64
 fi
 
+# Shared holders run side by side, so a worker's build at full parallelism
+# took the CPU from the CI job beside it and ran the job out of its work
+# budget. A shared command outside CI yields the CPU to CI jobs; a
+# measurement runs alone and keeps its priority.
+if [[ "$mode" == "shared" && "${GITHUB_ACTIONS:-}" != "true" ]]; then
+  set -- nice -n 19 "$@"
+fi
+
 if ! host_capacity_lock_available; then
   echo "with_host_lock: cannot lock this host; refusing to run the $mode command" >&2
   exit 1
