@@ -39,6 +39,7 @@ mod text_decorations;
 mod text_glyph_fallback;
 mod text_ownership;
 mod text_updates;
+mod unmeasured_children;
 mod unplaced_children;
 mod wear_faded_row_composite;
 mod window_origins;
