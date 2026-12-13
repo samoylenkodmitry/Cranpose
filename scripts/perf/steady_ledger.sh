@@ -209,10 +209,14 @@ jobs_of() {
     echo "$run $side fb-$COUNTED_FRAMES dashboard"
 }
 
-# Runs the job lines on stdin, as many at once as the host has cores.
+# Runs the job lines on stdin, as many at once as the host has cores, under
+# the host's exclusive lock: the jobs take every core, so a build or a CI job
+# beside them runs out of its time. A caller that holds the host lock (the
+# nightly holds it shared) keeps its mode, because an exclusive take inside a
+# shared hold waits for itself.
 run_jobs() {
     command -v valgrind > /dev/null || die "valgrind 3.15 or newer is needed (DHAT's copy mode)"
-    "$lock" --shared xargs -P "$(nproc)" -L 1 "$self" --dir "$dir" --job
+    "$lock" "--${CRANPOSE_HOST_LOCK_HELD:-exclusive}" xargs -P "$(nproc)" -L 1 "$self" --dir "$dir" --job
 }
 
 ledger() {
