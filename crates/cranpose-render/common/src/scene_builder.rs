@@ -39,7 +39,10 @@ mod translate_geometry;
 use text_node::translate_unwrapped;
 use translate_geometry::{KeptChild, TranslateGeometry, move_kept_child, translate_retained_child};
 mod node_data;
-use node_data::{PlacedGeometry, placed_child_geometry, read_node_data, read_placed_node_data};
+use node_data::{
+    PlacedGeometry, lend_node_data, lend_placed_node_data, placed_child_geometry, read_node_data,
+    read_placed_node_data,
+};
 mod node_layer;
 use node_layer::{
     AbsOrigin, LowerContext, WrapperLevel, WrapperPlacement, assign_layer, assign_wrapper_head,
@@ -197,7 +200,7 @@ pub(crate) fn trim_dirty_room() {
 
 /// Builds the records of the layout tree below `root`, read from `applier`.
 /// Returns `None` when `root` cannot be lowered to a layer.
-pub fn build_from_applier(applier: &MemoryApplier, root: NodeId) -> Option<SceneStore> {
+pub fn build_from_applier(applier: &mut MemoryApplier, root: NodeId) -> Option<SceneStore> {
     let mut store = SceneStore::new();
     rebuild_from_applier(applier, root, &mut store).then_some(store)
 }
@@ -206,7 +209,7 @@ pub fn build_from_applier(applier: &MemoryApplier, root: NodeId) -> Option<Scene
 // the store's rows and arenas. Returns `false` and leaves the store empty
 // when `root` cannot be lowered to a layer.
 pub(crate) fn rebuild_from_applier(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     root: NodeId,
     store: &mut SceneStore,
 ) -> bool {
@@ -229,7 +232,7 @@ pub(crate) fn rebuild_from_applier(
 // Applies `updates` to `store` in place, and reports whether the hit targets
 // must be collected again or why the store must be built again.
 pub(crate) fn update_from_applier(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     updates: SceneUpdates<'_>,
 ) -> GraphUpdateReport {
@@ -270,7 +273,7 @@ fn changes_layer(update: NodeUpdate) -> bool {
 }
 
 fn update_from_applier_inner(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     updates: SceneUpdates<'_>,
 ) -> GraphUpdateReport {
@@ -291,7 +294,7 @@ fn update_from_applier_inner(
 }
 
 fn update_dirty_nodes(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     room: &mut DirtyRoom,
 ) -> GraphUpdateReport {
@@ -337,7 +340,7 @@ fn update_dirty_nodes(
 // line: few frames show such a node.
 #[inline(never)]
 fn update_window_followers(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     nodes: &mut HashMap<NodeId, NodeUpdate>,
     order: &mut Vec<DirtyPlace>,
@@ -360,7 +363,7 @@ fn update_window_followers(
 // Updates the root and the records of the nodes in `nodes`, taking each node
 // it updates out of `nodes`.
 fn update_named_nodes(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     nodes: &mut HashMap<NodeId, NodeUpdate>,
     order: &mut Vec<DirtyPlace>,
@@ -387,7 +390,7 @@ fn update_named_nodes(
 // leaves no node in `nodes`. Out of line: most frames leave the root alone.
 #[inline(never)]
 fn update_dirty_root(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     nodes: &mut HashMap<NodeId, NodeUpdate>,
     (root, root_id, kind): (RecordId, NodeId, NodeUpdate),
@@ -421,7 +424,7 @@ fn update_dirty_root(
 // drops those a subcompose node above keeps inactive, which draw nothing.
 // `ancestors` is room for the nodes named.
 fn name_drawn_ancestors(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &SceneStore,
     nodes: &mut HashMap<NodeId, NodeUpdate>,
     ancestors: &mut Vec<NodeId>,
@@ -532,7 +535,7 @@ enum Wrapping {
 }
 
 fn try_update_retained_layer(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     layer: RecordId,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
@@ -564,7 +567,7 @@ fn try_update_retained_layer(
 // layer keeps. False, with nothing written, when the node changed in more than
 // its draws. It reads no window geometry above the layer.
 fn redraw_retained_layer(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     container: RecordId,
     level: Level,
@@ -622,7 +625,7 @@ fn redraw_retained_layer(
 }
 
 fn move_retained_layer(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     layer: RecordId,
     ancestors: TranslateAncestorContext<'_>,
@@ -737,7 +740,7 @@ fn update_wrapper_chain_properties(
 }
 
 fn update_layer_properties(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     container: RecordId,
     level: Level,
@@ -758,7 +761,7 @@ fn update_layer_properties(
         return None;
     }
     let placement = layer.origin_in_parent();
-    read_placed_node_data(applier, node_id, level, |data| {
+    let (changes, publish) = read_placed_node_data(applier, node_id, level, |data| {
         let (wrappers, target) = collect_wrapper_chain(store, container, node_id)?;
         let slices = &data.modifier_slices;
         let state = &data.layout_state;
@@ -813,19 +816,23 @@ fn update_layer_properties(
             changes |=
                 update_wrapper_chain_properties(store, &wrappers, target, &levels, outer_place);
         }
-        let layer = store.layer(target);
-        if layer.has_origin_sinks()
-            && let Some(child_abs) = &child_context.parent_abs
-        {
-            for child in layer.children() {
-                publish_retained_window_geometry(applier, child, child_abs);
-            }
+        let publish = store
+            .layer(target)
+            .has_origin_sinks()
+            .then_some(child_context.parent_abs)
+            .flatten()
+            .map(|child_abs| (target, child_abs));
+        Some((changes, publish))
+    })??;
+    if let Some((target, child_abs)) = publish {
+        for child in store.layer(target).children() {
+            publish_retained_window_geometry(applier, child, &child_abs);
         }
-        Some(changes)
-    })?
+    }
+    Some(changes)
 }
 
-pub(crate) fn publish_space(applier: &MemoryApplier, store: &SceneStore) {
+pub(crate) fn publish_space(applier: &mut MemoryApplier, store: &SceneStore) {
     if !crate::thread_state::with(|state| state.space_changed.replace(false)) {
         return;
     }
@@ -834,7 +841,7 @@ pub(crate) fn publish_space(applier: &MemoryApplier, store: &SceneStore) {
 
 #[cold]
 #[inline(never)]
-fn publish_space_now(applier: &MemoryApplier, store: &SceneStore) {
+fn publish_space_now(applier: &mut MemoryApplier, store: &SceneStore) {
     let Some(root_layer) = store.root_layer() else {
         return;
     };
@@ -872,7 +879,7 @@ fn publish_space_now(applier: &MemoryApplier, store: &SceneStore) {
 }
 
 fn publish_content_geometry(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     layer: LayerRef<'_>,
     to_window: ProjectiveTransform,
 ) {
@@ -895,7 +902,7 @@ fn publish_content_geometry(
 }
 
 fn publish_retained_window_geometry(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     layer: LayerRef<'_>,
     parent_abs: &AbsOrigin,
 ) {

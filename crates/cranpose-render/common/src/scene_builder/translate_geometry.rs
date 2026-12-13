@@ -148,7 +148,7 @@ pub(super) enum KeptChild {
 // kept children only move.
 #[inline]
 pub(super) fn move_kept_child(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     record: RecordId,
     placed: &PlacedChild,
@@ -172,7 +172,7 @@ pub(super) fn move_kept_child(
 // publishes window origins publishes them again from there.
 #[inline(never)]
 fn move_kept_layer(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     record: RecordId,
     position: Point,
@@ -195,7 +195,7 @@ fn move_kept_layer(
 // whose text cannot be written in place stays dirty for the walk beneath.
 #[inline(never)]
 fn write_kept_label(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     record: RecordId,
     placed: &PlacedChild,

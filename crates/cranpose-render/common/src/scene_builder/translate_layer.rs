@@ -11,9 +11,9 @@ use super::{
     DrawTarget, GraphChanges, GroupPaint, Inherited, KeptChild, LowerContext, OwnDraws,
     ParentOrigin, PlacedGeometry, SnapshotNodeData, TranslateAncestorContext, TranslateGeometry,
     WrapperPlacement, Wrapping, child_identity, clear_wrapper_draws, collect_wrapper_chain,
-    forget_dirty_node, hit_test_from_slices, layer_and_node_bounds, layer_identity, lower_child,
-    modifier_slices_have_origin_sinks, move_kept_child, placed_child_geometry, placing_transform,
-    read_node_data, retained_wrapper_matches_layout, set_bounds, shaped_graphics_layer,
+    forget_dirty_node, hit_test_from_slices, layer_and_node_bounds, layer_identity, lend_node_data,
+    lower_child, modifier_slices_have_origin_sinks, move_kept_child, placed_child_geometry,
+    placing_transform, retained_wrapper_matches_layout, set_bounds, shaped_graphics_layer,
     shaped_outer_graphics_layer, text_node, translate_unwrapped, wrapper_bounds, wrapper_levels,
     write_node_content, write_wrapper_chain,
 };
@@ -26,7 +26,7 @@ use crate::{
 };
 
 pub(super) fn translate_tracking_hits(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     layer: RecordId,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
@@ -44,7 +44,7 @@ pub(super) fn holds_hit_geometry(layer: LayerRef<'_>) -> bool {
 }
 
 fn try_translate_scrolled_layer(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     container: RecordId,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
@@ -53,7 +53,7 @@ fn try_translate_scrolled_layer(
     let Some(node_id) = layer_identity(store.layer(container)) else {
         return false;
     };
-    read_node_data(applier, node_id, |data| {
+    lend_node_data(applier, node_id, |data, applier| {
         if store.layer(container).kind() != RecordKind::Wrapper {
             return translate_unwrapped(applier, store, container, dirty_nodes, ancestors, &data);
         }
@@ -216,7 +216,7 @@ enum ChildOrder {
 }
 
 fn translated_children(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &SceneStore,
     children: &[Item],
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
@@ -483,7 +483,7 @@ impl ItemParts {
 }
 
 fn build_entering_children(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     container: RecordId,
     scratch: &mut TranslateScratch,
@@ -557,7 +557,7 @@ pub(super) fn apply_translated_container_state(
 }
 
 fn reconcile_translated_children(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     list: &mut Vec<Item>,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
@@ -594,7 +594,7 @@ fn reconcile_translated_children(
 }
 
 fn reconcile_shifted_children(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     list: &mut Vec<Item>,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
@@ -678,7 +678,7 @@ fn with_translate_scratch<R>(f: impl FnOnce(&mut TranslateScratch) -> R) -> R {
 }
 
 pub(super) fn translate_layer_from_data(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     container: RecordId,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,

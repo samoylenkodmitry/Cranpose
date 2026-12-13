@@ -47,7 +47,7 @@ impl TextNodeParts {
 // `data`: a label that drew its text alone takes its text and place where
 // it is, any other layer the full update.
 pub(super) fn translate_unwrapped(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     container: RecordId,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
@@ -129,7 +129,7 @@ pub(super) fn translate_leaf_text(
 // no longer draws text alone, which leaves it to the walk beneath the
 // container.
 pub(super) fn retext_kept_leaf(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     layer: RecordId,
     children: TranslateAncestorContext<'_>,

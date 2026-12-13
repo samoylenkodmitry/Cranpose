@@ -7,7 +7,7 @@ use cranpose_ui::{ModifierNodeSlices, Point, Rect, Size};
 use super::{
     AbsOrigin, DrawTarget, Level, LowerContext, SnapshotNodeData, assign_layer,
     draw_recording::OwnDraws,
-    modifier_slices_have_origin_sinks,
+    lend_placed_node_data, modifier_slices_have_origin_sinks,
     node_layer::NodeContent,
     read_placed_node_data, remove_dirty_descendants, slices_hit_something,
     text_node::{TextNodeParts, drawn_text, refresh_text_node},
@@ -45,13 +45,13 @@ pub(super) fn lowers_inline(data: &SnapshotNodeData<'_>) -> bool {
 // Lowers the placed child `node_id` into a record under `parent`: a leaf
 // when it needs no layer of its own, else its layer.
 pub(super) fn lower_child(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     parent: RecordId,
     node_id: NodeId,
     context: LowerContext,
 ) -> Option<Item> {
-    read_placed_node_data(applier, node_id, Level::Child, |data| {
+    lend_placed_node_data(applier, node_id, Level::Child, |data, applier| {
         // The record takes the kind it is written as, so its insert is the
         // only change a reader sees.
         let kind = if lowers_inline(&data) {
@@ -72,7 +72,7 @@ pub(super) fn lower_child(
 // Writes the placed child `node_id` of `data` into `record`, whose items
 // are empty, as `kind`: a leaf when it lowers inline, else its layer.
 fn write_placed_child(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     (record, node_id): (RecordId, NodeId),
     (data, kind): (SnapshotNodeData<'_>, RecordKind),
@@ -233,30 +233,34 @@ fn layer_from_content(
 // geometry changed: only a node that takes a layer with a hit target changes
 // it. `None` when the node's data is gone.
 pub(super) fn update_dirty_inline(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     (record, node_id, kind): (RecordId, NodeId, NodeUpdate),
     context: LowerContext,
     window: impl FnOnce(&SceneStore) -> AbsOrigin,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
 ) -> Option<bool> {
-    read_placed_node_data(applier, node_id, Level::Child, |data| {
-        if lowers_inline(&data) {
-            // Without a layer the node's layer properties draw nothing:
-            // a node that kept its size only moves.
-            let moved = matches!(
-                kind,
-                NodeUpdate::Moved | NodeUpdate::Layer | NodeUpdate::MovedLayer
-            );
-            if moved && store.layer(record).size() == data.layout_state.size() {
-                place_inline(store, record, &data, context);
-                return false;
-            }
-            if !retext_inline(store, record, &data, context) {
-                rewrite_inline(store, (record, node_id), kind, &data, context);
-            }
-            return false;
+    let inline = read_placed_node_data(applier, node_id, Level::Child, |data| {
+        if !lowers_inline(&data) {
+            return None;
         }
+        // Without a layer the node's layer properties draw nothing: a node
+        // that kept its size only moves.
+        let moved = matches!(
+            kind,
+            NodeUpdate::Moved | NodeUpdate::Layer | NodeUpdate::MovedLayer
+        );
+        if moved && store.layer(record).size() == data.layout_state.size() {
+            place_inline(store, record, &data, context);
+        } else if !retext_inline(store, record, &data, context) {
+            rewrite_inline(store, (record, node_id), kind, &data, context);
+        }
+        Some(false)
+    })?;
+    if let Some(changed) = inline {
+        return Some(changed);
+    }
+    lend_placed_node_data(applier, node_id, Level::Child, |data, applier| {
         store.drop_items(record);
         let context = LowerContext {
             parent_abs: Some(window(store)),
@@ -308,7 +312,7 @@ fn retext_inline(
 // when it no longer draws its text alone inline, which leaves it to the
 // walk beneath the container.
 pub(super) fn retext_kept_inline(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     record: RecordId,
     context: LowerContext,
@@ -330,7 +334,7 @@ pub(super) fn retext_kept_inline(
 // fields, inline here: most kept layers have properties or children.
 #[inline]
 pub(super) fn fold_kept_leaf(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     record: RecordId,
     parent_content_offset: Point,
@@ -354,7 +358,7 @@ pub(super) fn fold_kept_leaf(
 // is.
 #[inline(never)]
 fn fold_leaf_layer(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     record: RecordId,
     parent_content_offset: Point,

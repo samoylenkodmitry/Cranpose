@@ -677,7 +677,7 @@ impl Scene {
         self.rebuild(applier, root);
     }
 
-    fn rebuild(&mut self, applier: &MemoryApplier, root: NodeId) {
+    fn rebuild(&mut self, applier: &mut MemoryApplier, root: NodeId) {
         self.hits.get_mut().list.stale = true;
         self.layer_moves += 1;
         if crate::scene_builder::rebuild_from_applier(applier, root, &mut self.store) {

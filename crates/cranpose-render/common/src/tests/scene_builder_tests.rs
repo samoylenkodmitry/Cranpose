@@ -63,11 +63,11 @@ fn scene_snapshot_preserves_children_beyond_inline_capacity_in_order() {
     let stored_children = applier
         .with_node::<LayoutNode, _>(root, |node| node.children().as_ptr())
         .expect("root layout node");
-    read_node_data(&applier, root, |data| {
+    read_node_data(&mut applier, root, |data| {
         assert_eq!(data.children.as_ptr(), stored_children);
     })
     .expect("root scene data");
-    let graph = built(&applier, root).expect("graph");
+    let graph = built(&mut applier, root).expect("graph");
     let mut labels = Vec::new();
     collect_text_labels(graph.root_layer().expect("a scene"), &mut labels);
     assert_eq!(
@@ -134,13 +134,13 @@ fn scene_read_keeps_lazy_children_stable_while_the_handle_changes() {
         .downcast_ref::<SubcomposeLayoutNode>()
         .expect("lazy root")
         .handle();
-    read_node_data(&applier, root, |data| {
+    read_node_data(&mut applier, root, |data| {
         assert_eq!(data.children, expected);
         handle.set_active_children(std::iter::empty());
         assert_eq!(data.children, expected);
     })
     .expect("scene data");
-    read_node_data(&applier, root, |data| assert!(data.children.is_empty()))
+    read_node_data(&mut applier, root, |data| assert!(data.children.is_empty()))
         .expect("updated scene data");
     applier.clear_runtime_handle();
 }
@@ -155,14 +155,14 @@ struct Built {
 impl Built {
     fn update_from_applier(
         &mut self,
-        applier: &MemoryApplier,
+        applier: &mut MemoryApplier,
         _root: NodeId,
         updates: SceneUpdates<'_>,
     ) -> GraphUpdateReport {
         update_from_applier(applier, &mut self.store, updates)
     }
 
-    fn rebuild_from_applier(&mut self, applier: &MemoryApplier, root: NodeId) {
+    fn rebuild_from_applier(&mut self, applier: &mut MemoryApplier, root: NodeId) {
         assert!(
             rebuild_from_applier(applier, root, &mut self.store),
             "the root lowers"
@@ -175,7 +175,7 @@ impl Built {
 }
 
 // The scene of the layout tree below `root`, built from scratch.
-fn built(applier: &MemoryApplier, root: NodeId) -> Option<Built> {
+fn built(applier: &mut MemoryApplier, root: NodeId) -> Option<Built> {
     let mut built = Built::default();
     rebuild_from_applier(applier, root, &mut built.store).then_some(built)
 }
@@ -200,7 +200,7 @@ fn record_changes(graph: &Built) -> HashMap<NodeId, RecordChanges> {
 // a clean node drew anew: a scroll moves clean rows, it writes none again.
 fn update_keeping_clean_records(
     graph: &mut Built,
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     root: NodeId,
     dirty: &[NodeId],
 ) -> GraphUpdateReport {
@@ -376,7 +376,7 @@ fn rounded_corners_clip_to_bounds_builds_graph_shape_clip_from_modifier_chain() 
             },
         )
         .expect("rounded clip layout");
-    let graph = built(&applier, root).expect("rounded clip graph");
+    let graph = built(&mut applier, root).expect("rounded clip graph");
     applier.clear_runtime_handle();
 
     let graph_root = graph.root_layer().expect("a scene");
@@ -457,7 +457,7 @@ fn a_draw_before_the_graphics_layer_wraps_the_clipped_layer_in_the_parents_space
             },
         )
         .expect("layout");
-    let graph = built(&applier, root).expect("graph");
+    let graph = built(&mut applier, root).expect("graph");
     applier.clear_runtime_handle();
     let card_id = card_id.borrow().expect("card id");
     let graph_root = graph.root_layer().expect("a scene");
@@ -514,7 +514,7 @@ fn a_dirty_wrapped_node_is_rebuilt_as_one_wrapper() {
     let mut applier = composition.applier_mut();
     applier.set_runtime_handle(handle);
     applier.compute_layout(root, viewport).expect("layout");
-    let mut graph = built(&applier, root).expect("graph");
+    let mut graph = built(&mut applier, root).expect("graph");
     applier.clear_runtime_handle();
     drop(applier);
     let card_id = card_id.borrow().expect("card id");
@@ -530,7 +530,7 @@ fn a_dirty_wrapped_node_is_rebuilt_as_one_wrapper() {
     applier.compute_layout(root, viewport).expect("layout");
     assert!(
         graph
-            .update_from_applier(&applier, root, &[(card_id, NodeUpdate::Content)])
+            .update_from_applier(&mut applier, root, &[(card_id, NodeUpdate::Content)])
             .applied()
     );
     applier.clear_runtime_handle();
@@ -584,7 +584,7 @@ fn update_graph_from_applier_replaces_dirty_child_layer() {
     applier
         .compute_layout(root, viewport)
         .expect("initial layout");
-    let mut graph = built(&applier, root).expect("initial graph");
+    let mut graph = built(&mut applier, root).expect("initial graph");
     let child_id = child_id_holder
         .borrow()
         .expect("text child id should be captured");
@@ -615,7 +615,7 @@ fn update_graph_from_applier_replaces_dirty_child_layer() {
 
     assert!(
         graph
-            .update_from_applier(&applier, root, &[(child_id, NodeUpdate::Content)])
+            .update_from_applier(&mut applier, root, &[(child_id, NodeUpdate::Content)])
             .applied(),
         "dirty child should be replaceable from retained applier state"
     );
@@ -725,8 +725,11 @@ fn dirty_update_leaves_the_hashes_a_full_walk_leaves() {
     applier
         .compute_layout(root, viewport)
         .expect("initial layout");
-    let mut graph = built(&applier, root).expect("initial graph");
-    assert_dirty_hash_road_matches_full_walk(&graph, &built(&applier, root).expect("fresh graph"));
+    let mut graph = built(&mut applier, root).expect("initial graph");
+    assert_dirty_hash_road_matches_full_walk(
+        &graph,
+        &built(&mut applier, root).expect("fresh graph"),
+    );
     applier.clear_runtime_handle();
     drop(applier);
 
@@ -749,7 +752,7 @@ fn dirty_update_leaves_the_hashes_a_full_walk_leaves() {
     let child_id = child_id_holder
         .borrow()
         .expect("text child id should be captured");
-    let report = graph.update_from_applier(&applier, root, &[(child_id, NodeUpdate::Content)]);
+    let report = graph.update_from_applier(&mut applier, root, &[(child_id, NodeUpdate::Content)]);
     applier.clear_runtime_handle();
 
     assert!(
@@ -757,7 +760,10 @@ fn dirty_update_leaves_the_hashes_a_full_walk_leaves() {
         "dirty child update should apply in place, got {:?}",
         report.update
     );
-    assert_dirty_hash_road_matches_full_walk(&graph, &built(&applier, root).expect("fresh graph"));
+    assert_dirty_hash_road_matches_full_walk(
+        &graph,
+        &built(&mut applier, root).expect("fresh graph"),
+    );
 }
 
 #[test]
@@ -810,7 +816,7 @@ fn dirty_update_with_a_new_row_leaves_the_hashes_a_full_walk_leaves() {
     applier
         .compute_layout(root, viewport)
         .expect("initial layout");
-    let mut graph = built(&applier, root).expect("initial graph");
+    let mut graph = built(&mut applier, root).expect("initial graph");
     applier.clear_runtime_handle();
     drop(applier);
 
@@ -831,7 +837,7 @@ fn dirty_update_with_a_new_row_leaves_the_hashes_a_full_walk_leaves() {
         .compute_layout(root, viewport)
         .expect("updated layout");
     let column_id = column_id_holder.borrow().expect("column id");
-    let report = graph.update_from_applier(&applier, root, &[(column_id, NodeUpdate::Content)]);
+    let report = graph.update_from_applier(&mut applier, root, &[(column_id, NodeUpdate::Content)]);
     applier.clear_runtime_handle();
 
     assert!(
@@ -845,7 +851,10 @@ fn dirty_update_with_a_new_row_leaves_the_hashes_a_full_walk_leaves() {
         labels.iter().any(|label| label == "row 2"),
         "the new row must be in the patched graph, got {labels:?}"
     );
-    assert_dirty_hash_road_matches_full_walk(&graph, &built(&applier, root).expect("fresh graph"));
+    assert_dirty_hash_road_matches_full_walk(
+        &graph,
+        &built(&mut applier, root).expect("fresh graph"),
+    );
 }
 
 #[test]
@@ -920,7 +929,7 @@ fn scene_build_publishes_live_translated_window_rect_without_layout_tree() {
 
     for offset in [Point { x: 7.0, y: 11.0 }, Point { x: -3.0, y: 5.0 }] {
         translation.set(offset);
-        let _graph = built(&applier, root).expect("scene graph");
+        let _graph = built(&mut applier, root).expect("scene graph");
         assert_eq!(
             sink.get(),
             Rect {
@@ -979,7 +988,7 @@ fn scrolled_list_under_a_composited_layer_keeps_the_hashes_a_full_walk_leaves() 
     applier
         .compute_layout(root, viewport)
         .expect("scrolled layout");
-    let report = graph.update_from_applier(&applier, root, &content(&dirty_nodes));
+    let report = graph.update_from_applier(&mut applier, root, &content(&dirty_nodes));
     applier.clear_runtime_handle();
 
     assert!(
@@ -987,7 +996,10 @@ fn scrolled_list_under_a_composited_layer_keeps_the_hashes_a_full_walk_leaves() 
         "scroll update should apply in place, got {:?}",
         report.update
     );
-    assert_dirty_hash_road_matches_full_walk(&graph, &built(&applier, root).expect("fresh graph"));
+    assert_dirty_hash_road_matches_full_walk(
+        &graph,
+        &built(&mut applier, root).expect("fresh graph"),
+    );
 }
 
 #[test]
@@ -1022,7 +1034,7 @@ fn update_graph_from_applier_refreshes_scroll_content_offset() {
     applier
         .compute_layout(root, viewport)
         .expect("initial scroll layout");
-    let mut graph = built(&applier, root).expect("initial graph");
+    let mut graph = built(&mut applier, root).expect("initial graph");
     let initial_target_top = find_text_top(graph.root_layer().expect("a scene"), "scroll target")
         .expect("initial target text");
     applier.clear_runtime_handle();
@@ -1047,7 +1059,7 @@ fn update_graph_from_applier_refreshes_scroll_content_offset() {
     applier
         .compute_layout(root, viewport)
         .expect("scrolled layout");
-    let report = graph.update_from_applier(&applier, root, &content(&dirty_nodes));
+    let report = graph.update_from_applier(&mut applier, root, &content(&dirty_nodes));
     applier.clear_runtime_handle();
 
     assert!(
@@ -1061,7 +1073,10 @@ fn update_graph_from_applier_refreshes_scroll_content_offset() {
         updated_target_top < initial_target_top - consumed_scroll * 0.75,
         "partial graph update must refresh scroll content offset: initial_y={initial_target_top} updated_y={updated_target_top} dirty_nodes={dirty_nodes:?}"
     );
-    assert_dirty_hash_road_matches_full_walk(&graph, &built(&applier, root).expect("fresh graph"));
+    assert_dirty_hash_road_matches_full_walk(
+        &graph,
+        &built(&mut applier, root).expect("fresh graph"),
+    );
 }
 
 #[test]
@@ -1112,7 +1127,7 @@ fn an_overmarked_ancestor_chain_over_a_scroll_moves_the_rows() {
     applier
         .compute_layout(root, viewport)
         .expect("scrolled layout");
-    let report = update_keeping_clean_records(&mut graph, &applier, root, &dirty_nodes);
+    let report = update_keeping_clean_records(&mut graph, &mut applier, root, &dirty_nodes);
     applier.clear_runtime_handle();
 
     assert!(
@@ -1126,7 +1141,10 @@ fn an_overmarked_ancestor_chain_over_a_scroll_moves_the_rows() {
         updated_row_top < initial_row_top - consumed_scroll * 0.75,
         "the translation must land through the chain: initial_y={initial_row_top} updated_y={updated_row_top}"
     );
-    assert_dirty_hash_road_matches_full_walk(&graph, &built(&applier, root).expect("fresh graph"));
+    assert_dirty_hash_road_matches_full_walk(
+        &graph,
+        &built(&mut applier, root).expect("fresh graph"),
+    );
 }
 
 #[test]
@@ -1171,7 +1189,7 @@ fn a_scrolled_container_moves_each_clean_row_by_the_scroll() {
     applier
         .compute_layout(root, viewport)
         .expect("scrolled layout");
-    let report = update_keeping_clean_records(&mut graph, &applier, root, &dirty_nodes);
+    let report = update_keeping_clean_records(&mut graph, &mut applier, root, &dirty_nodes);
     applier.clear_runtime_handle();
 
     assert!(
@@ -1190,7 +1208,10 @@ fn a_scrolled_container_moves_each_clean_row_by_the_scroll() {
             "row {index} did not follow the scroll: initial_y={initial_row_top} updated_y={updated_row_top}"
         );
     }
-    assert_dirty_hash_road_matches_full_walk(&graph, &built(&applier, root).expect("fresh graph"));
+    assert_dirty_hash_road_matches_full_walk(
+        &graph,
+        &built(&mut applier, root).expect("fresh graph"),
+    );
 }
 
 #[test]
@@ -1297,7 +1318,7 @@ fn assert_shadowed_scroll_reuses_children(wrapped_root: bool) {
     applier
         .compute_layout(root, viewport)
         .expect("scrolled layout");
-    let report = update_keeping_clean_records(&mut graph, &applier, root, &dirty_nodes);
+    let report = update_keeping_clean_records(&mut graph, &mut applier, root, &dirty_nodes);
 
     assert!(report.applied(), "got {:?}", report.update);
     let updated_row_top =
@@ -1309,8 +1330,11 @@ fn assert_shadowed_scroll_reuses_children(wrapped_root: bool) {
         .filter(|layer| layer.wraps().is_some())
         .count();
     assert_eq!(wrappers, 12, "every row keeps exactly one wrapper");
-    assert_dirty_hash_road_matches_full_walk(&graph, &built(&applier, root).expect("fresh graph"));
-    let fresh = built(&applier, root).expect("fresh graph");
+    assert_dirty_hash_road_matches_full_walk(
+        &graph,
+        &built(&mut applier, root).expect("fresh graph"),
+    );
+    let fresh = built(&mut applier, root).expect("fresh graph");
     applier.clear_runtime_handle();
     let hashes = |layer: LayerRef<'_>| (layer.target_content_hash(), layer.effect_hash());
     assert_eq!(
@@ -1335,7 +1359,7 @@ fn assert_shadowed_scroll_reuses_children(wrapped_root: bool) {
         .expect("changed row layout");
     let mut dirty = row_ids.clone();
     dirty.push(first_text.get().expect("first text node"));
-    let report = graph.update_from_applier(&applier, root, &content(&dirty));
+    let report = graph.update_from_applier(&mut applier, root, &content(&dirty));
     assert!(report.applied());
     let graph_root = graph.root_layer().expect("a scene");
     assert!(find_text_top(graph_root, "changed row").is_some());
@@ -1358,13 +1382,16 @@ fn assert_shadowed_scroll_reuses_children(wrapped_root: bool) {
         *clicks.borrow(),
         (0..12).map(|index| (index, 1)).collect::<Vec<_>>()
     );
-    let fresh = built(&applier, root).expect("fresh changed graph");
+    let fresh = built(&mut applier, root).expect("fresh changed graph");
     applier.clear_runtime_handle();
     assert_eq!(
         collect_text_tops(graph.root_layer().expect("a scene")),
         collect_text_tops(fresh.root_layer().expect("a scene"))
     );
-    assert_dirty_hash_road_matches_full_walk(&graph, &built(&applier, root).expect("fresh graph"));
+    assert_dirty_hash_road_matches_full_walk(
+        &graph,
+        &built(&mut applier, root).expect("fresh graph"),
+    );
 }
 
 fn take_redraw_nodes(applier: &mut MemoryApplier, node: NodeId, out: &mut Vec<NodeId>) {
@@ -1430,7 +1457,7 @@ fn a_sliding_lazy_window_shows_what_a_fresh_build_shows() {
     applier
         .compute_layout(root, viewport)
         .expect("initial lazy layout");
-    let mut graph = built(&applier, root).expect("initial graph");
+    let mut graph = built(&mut applier, root).expect("initial graph");
     let _ = applier.take_structural_change_parents_attached_to(root);
     let initial_row_top =
         find_text_top(graph.root_layer().expect("a scene"), "row 4").expect("initial row text");
@@ -1458,8 +1485,8 @@ fn a_sliding_lazy_window_shows_what_a_fresh_build_shows() {
         "a lazy scroll must mark the list dirty"
     );
 
-    let report = update_keeping_clean_records(&mut graph, &applier, root, &dirty_nodes);
-    let fresh = built(&applier, root).expect("fresh comparison graph");
+    let report = update_keeping_clean_records(&mut graph, &mut applier, root, &dirty_nodes);
+    let fresh = built(&mut applier, root).expect("fresh comparison graph");
     applier.clear_runtime_handle();
 
     assert!(
@@ -1479,7 +1506,10 @@ fn a_sliding_lazy_window_shows_what_a_fresh_build_shows() {
         "the retained rows must move with the scroll: \
          initial_y={initial_row_top} updated_y={updated_row_top}"
     );
-    assert_dirty_hash_road_matches_full_walk(&graph, &built(&applier, root).expect("fresh graph"));
+    assert_dirty_hash_road_matches_full_walk(
+        &graph,
+        &built(&mut applier, root).expect("fresh graph"),
+    );
 }
 
 fn collect_layer_origins(layer: LayerRef<'_>) -> Vec<(Option<NodeId>, Option<NodeId>, Point)> {
@@ -1575,7 +1605,7 @@ fn a_lazy_jump_of_any_distance_patches_to_what_a_fresh_build_shows() {
         applier
             .compute_layout(root, viewport)
             .expect("initial lazy layout");
-        let mut graph = built(&applier, root).expect("initial graph");
+        let mut graph = built(&mut applier, root).expect("initial graph");
         let _ = applier.take_structural_change_parents_attached_to(root);
         applier.clear_runtime_handle();
         drop(applier);
@@ -1596,10 +1626,10 @@ fn a_lazy_jump_of_any_distance_patches_to_what_a_fresh_build_shows() {
         take_redraw_nodes(&mut applier, root, &mut dirty_nodes);
         dirty_nodes.sort_unstable();
         dirty_nodes.dedup();
-        let report = update_keeping_clean_records(&mut graph, &applier, root, &dirty_nodes);
+        let report = update_keeping_clean_records(&mut graph, &mut applier, root, &dirty_nodes);
         assert!(report.applied(), "delta {delta}: boundary frame must apply");
 
-        let fresh = built(&applier, root).expect("fresh comparison graph");
+        let fresh = built(&mut applier, root).expect("fresh comparison graph");
         applier.clear_runtime_handle();
 
         let patched_texts = collect_text_tops(graph.root_layer().expect("a scene"));
@@ -1674,7 +1704,7 @@ fn update_graph_from_applier_keeps_parent_content_offset_for_dirty_scroll_child(
     applier
         .compute_layout(root, viewport)
         .expect("scrolled layout");
-    let mut graph = built(&applier, root).expect("scrolled graph");
+    let mut graph = built(&mut applier, root).expect("scrolled graph");
     let child_id = child_id_holder
         .borrow()
         .expect("text child id should be captured");
@@ -1702,7 +1732,7 @@ fn update_graph_from_applier_keeps_parent_content_offset_for_dirty_scroll_child(
     let child_id = child_id_holder
         .borrow()
         .expect("text child id should remain captured");
-    let report = graph.update_from_applier(&applier, root, &[(child_id, NodeUpdate::Content)]);
+    let report = graph.update_from_applier(&mut applier, root, &[(child_id, NodeUpdate::Content)]);
     applier.clear_runtime_handle();
 
     assert!(
@@ -1821,7 +1851,7 @@ fn dirty_scrolled_overlay_graphics_layer_stays_aligned_with_underlay() {
     applier
         .compute_layout(root, viewport)
         .expect("scrolled layout");
-    let mut graph = built(&applier, root).expect("scrolled graph");
+    let mut graph = built(&mut applier, root).expect("scrolled graph");
     applier.clear_runtime_handle();
     drop(applier);
 
@@ -1849,7 +1879,8 @@ fn dirty_scrolled_overlay_graphics_layer_stays_aligned_with_underlay() {
     let handle = composition.runtime_handle();
     let mut applier = composition.applier_mut();
     applier.set_runtime_handle(handle);
-    let report = graph.update_from_applier(&applier, root, &[(overlay_id, NodeUpdate::Content)]);
+    let report =
+        graph.update_from_applier(&mut applier, root, &[(overlay_id, NodeUpdate::Content)]);
     applier.clear_runtime_handle();
 
     assert!(
@@ -1908,7 +1939,7 @@ fn update_graph_from_applier_refreshes_dirty_graphics_layer_transform() {
     applier
         .compute_layout(root, viewport)
         .expect("initial layout");
-    let mut graph = built(&applier, root).expect("initial graph");
+    let mut graph = built(&mut applier, root).expect("initial graph");
     let node_id = node_id_holder
         .borrow()
         .expect("graphics layer node id should be captured");
@@ -1929,7 +1960,7 @@ fn update_graph_from_applier_refreshes_dirty_graphics_layer_transform() {
     let handle = composition.runtime_handle();
     let mut applier = composition.applier_mut();
     applier.set_runtime_handle(handle);
-    let report = graph.update_from_applier(&applier, root, &[(node_id, NodeUpdate::Layer)]);
+    let report = graph.update_from_applier(&mut applier, root, &[(node_id, NodeUpdate::Layer)]);
     assert!(
         report.applied(),
         "dirty graphics layer should be replaceable from retained applier state, got {:?}",
@@ -1987,7 +2018,7 @@ fn update_graph_from_applier_reports_hit_dirty_for_moved_clickable_layer() {
     applier
         .compute_layout(root, viewport)
         .expect("initial layout");
-    let mut graph = built(&applier, root).expect("initial graph");
+    let mut graph = built(&mut applier, root).expect("initial graph");
     let node_id = node_id_holder
         .borrow()
         .expect("graphics layer node id should be captured");
@@ -2004,7 +2035,7 @@ fn update_graph_from_applier_reports_hit_dirty_for_moved_clickable_layer() {
     let handle = composition.runtime_handle();
     let mut applier = composition.applier_mut();
     applier.set_runtime_handle(handle);
-    let report = graph.update_from_applier(&applier, root, &[(node_id, NodeUpdate::Layer)]);
+    let report = graph.update_from_applier(&mut applier, root, &[(node_id, NodeUpdate::Layer)]);
     applier.clear_runtime_handle();
 
     assert!(
@@ -2121,7 +2152,7 @@ fn lazy_column_item_text_keeps_unspecified_motion_at_origin() {
             },
         )
         .expect("lazy column layout");
-    let graph = built(&applier, root).expect("lazy column graph");
+    let graph = built(&mut applier, root).expect("lazy column graph");
     applier.clear_runtime_handle();
 
     assert_eq!(
@@ -2163,7 +2194,7 @@ fn scrolled_lazy_column_item_text_keeps_unspecified_motion_at_rest() {
     let mut applier = composition.applier_mut();
     applier.set_runtime_handle(handle);
     let active_children = lay_out_lazy_column(&mut applier, root);
-    let graph = built(&applier, root).expect("lazy column graph");
+    let graph = built(&mut applier, root).expect("lazy column graph");
     let child_debug: Vec<String> = active_children
         .iter()
         .map(|&child_id| {
@@ -2242,7 +2273,7 @@ fn scrolled_lazy_column_render_graph_holds_only_viewport_rows() {
     let mut applier = composition.applier_mut();
     applier.set_runtime_handle(handle);
     let active_children = lay_out_lazy_column(&mut applier, root);
-    let graph = built(&applier, root).expect("lazy column graph");
+    let graph = built(&mut applier, root).expect("lazy column graph");
     applier.clear_runtime_handle();
 
     let visible_indices: Vec<_> = list_state
@@ -2307,7 +2338,7 @@ fn scrolled_lazy_column_uses_visible_item_offset_as_snap_anchor_offset() {
             },
         )
         .expect("lazy column layout");
-    let graph = built(&applier, root).expect("lazy column graph");
+    let graph = built(&mut applier, root).expect("lazy column graph");
     applier.clear_runtime_handle();
 
     let layout_info = list_state.layout_info();
@@ -2401,7 +2432,7 @@ fn wrapped_paragraph_paints_the_height_it_measured() {
             "test setup expects a genuinely multi-line paragraph, got {measured_height}"
         );
 
-        let graph = built(&applier, root).expect("render graph");
+        let graph = built(&mut applier, root).expect("render graph");
         applier.clear_runtime_handle();
 
         fn squashed(value: &str) -> String {
@@ -2521,7 +2552,7 @@ fn paint_body(
             find_text_primitive(root, &|text| text.node_id == body_id).expect("painted paragraph");
         layout_lines(&painted.layout, painted.render_text.text())
     };
-    let graph = built(&applier, root).expect("render graph");
+    let graph = built(&mut applier, root).expect("render graph");
     applier.clear_runtime_handle();
     let prepare_at = |width: f32| {
         let prepared = cranpose_ui::text::prepare_text_layout(
@@ -2794,7 +2825,7 @@ fn a_child_that_leaves_for_a_window_leaves_its_parent_s_scene_with_it() {
     let mut applier = composition.applier_mut();
     applier.set_runtime_handle(handle);
     applier.compute_layout(root, viewport).expect("layout");
-    let mut graph = built(&applier, root).expect("graph");
+    let mut graph = built(&mut applier, root).expect("graph");
     applier.clear_runtime_handle();
     drop(applier);
     let mut labels = Vec::new();
@@ -2815,7 +2846,7 @@ fn a_child_that_leaves_for_a_window_leaves_its_parent_s_scene_with_it() {
     applier.set_runtime_handle(handle);
     applier.compute_layout(root, viewport).expect("layout");
     let patched = graph
-        .update_from_applier(&applier, root, &[(root, NodeUpdate::Content)])
+        .update_from_applier(&mut applier, root, &[(root, NodeUpdate::Content)])
         .applied();
     applier.clear_runtime_handle();
     drop(applier);
@@ -2843,17 +2874,18 @@ fn lay_out_lazy_column(applier: &mut MemoryApplier, root: NodeId) -> Vec<NodeId>
             },
         )
         .expect("lazy column layout");
-    let node: &dyn Any = applier.get_ref(root).expect("root node");
-    let node = node
-        .downcast_ref::<SubcomposeLayoutNode>()
-        .expect("lazy column should be subcompose");
-    node.with_active_children(|children| {
-        read_node_data(applier, root, |data| {
-            assert_eq!(data.children.as_ptr(), children.as_ptr());
-        })
-        .expect("lazy column scene data");
-        children.to_vec()
+    let active_children = |applier: &MemoryApplier| {
+        let node: &dyn Any = applier.get_ref(root).expect("root node");
+        node.downcast_ref::<SubcomposeLayoutNode>()
+            .expect("lazy column should be subcompose")
+            .with_active_children(|children| (children.as_ptr(), children.to_vec()))
+    };
+    let (live, children) = active_children(applier);
+    read_node_data(applier, root, |data| {
+        assert_eq!(data.children.as_ptr(), live);
     })
+    .expect("lazy column scene data");
+    children
 }
 
 fn scrolling_rows_column(scroll_state: ScrollState, row_modifier: fn() -> Modifier) {
@@ -2906,7 +2938,7 @@ fn initial_scrolled_graph(composition: &mut cranpose_ui::TestComposition) -> (No
     applier
         .compute_layout(root, scroll_viewport())
         .expect("initial scroll layout");
-    let graph = built(&applier, root).expect("initial graph");
+    let graph = built(&mut applier, root).expect("initial graph");
     applier.clear_runtime_handle();
     (root, graph)
 }
@@ -2965,7 +2997,7 @@ fn a_field_rebuilt_under_a_scrolled_translated_column_publishes_its_window_origi
     let mut applier = composition.applier_mut();
     applier.set_runtime_handle(handle);
     applier.compute_layout(root, viewport).expect("layout");
-    let mut graph = built(&applier, root).expect("graph");
+    let mut graph = built(&mut applier, root).expect("graph");
     applier.clear_runtime_handle();
     drop(applier);
 
@@ -2996,7 +3028,7 @@ fn a_field_rebuilt_under_a_scrolled_translated_column_publishes_its_window_origi
             }
         })
         .expect("the field is a layout node");
-    let report = graph.update_from_applier(&applier, root, &content(&dirty_nodes));
+    let report = graph.update_from_applier(&mut applier, root, &content(&dirty_nodes));
     assert!(report.applied(), "the scroll patches the graph");
     let patched = field_window_origin(&mut applier, field);
     assert_eq!(
@@ -3007,7 +3039,7 @@ fn a_field_rebuilt_under_a_scrolled_translated_column_publishes_its_window_origi
         },
         "the rebuilt field adds up its ancestors' origins, scroll and translation"
     );
-    built(&applier, root).expect("fresh graph");
+    built(&mut applier, root).expect("fresh graph");
     assert_eq!(field_window_origin(&mut applier, field), patched);
     applier.clear_runtime_handle();
 }
@@ -3036,8 +3068,8 @@ fn rebuilt_text_nodes_share_their_layouts_render_text_and_style() {
     let mut applier = composition.applier_mut();
     applier.set_runtime_handle(handle);
     applier.compute_layout(root, viewport).expect("layout");
-    let first = built(&applier, root).expect("graph");
-    let second = built(&applier, root).expect("rebuilt graph");
+    let first = built(&mut applier, root).expect("graph");
+    let second = built(&mut applier, root).expect("rebuilt graph");
     applier.clear_runtime_handle();
 
     let (mut before, mut after) = (Vec::new(), Vec::new());
@@ -3111,7 +3143,7 @@ fn built_layers_know_whether_their_content_stays_inside() {
             },
         )
         .expect("layout");
-    let graph = built(&applier, root).expect("graph");
+    let graph = built(&mut applier, root).expect("graph");
     applier.clear_runtime_handle();
 
     let inside = inside_holder.borrow().expect("inside column");
@@ -3176,7 +3208,7 @@ fn a_dirty_child_that_starts_publishing_window_origins_marks_its_ancestors() {
     applier
         .compute_layout(root, viewport)
         .expect("initial layout");
-    let mut graph = built(&applier, root).expect("initial graph");
+    let mut graph = built(&mut applier, root).expect("initial graph");
     applier.clear_runtime_handle();
     drop(applier);
     let (outer, inner) = *ids.borrow();
@@ -3204,10 +3236,10 @@ fn a_dirty_child_that_starts_publishing_window_origins_marks_its_ancestors() {
         .expect("updated layout");
     assert!(
         graph
-            .update_from_applier(&applier, root, &[(inner, NodeUpdate::Content)])
+            .update_from_applier(&mut applier, root, &[(inner, NodeUpdate::Content)])
             .applied()
     );
-    let fresh = built(&applier, root).expect("fresh graph");
+    let fresh = built(&mut applier, root).expect("fresh graph");
     applier.clear_runtime_handle();
 
     assert!(
@@ -3294,7 +3326,7 @@ fn a_node_changed_alone_frame_after_frame_updates_as_a_fresh_scene_draws_it() {
     let mut applier = composition.applier_mut();
     applier.set_runtime_handle(handle.clone());
     applier.compute_layout(root, viewport).expect("layout");
-    let mut graph = built(&applier, root).expect("graph");
+    let mut graph = built(&mut applier, root).expect("graph");
     applier.clear_runtime_handle();
     drop(applier);
     let (padded, leaf) = ids.borrow().expect("the ids");
@@ -3323,10 +3355,10 @@ fn a_node_changed_alone_frame_after_frame_updates_as_a_fresh_scene_draws_it() {
         applier.compute_layout(root, viewport).expect("layout");
         assert!(
             graph
-                .update_from_applier(&applier, root, &[(dirty, NodeUpdate::Content)])
+                .update_from_applier(&mut applier, root, &[(dirty, NodeUpdate::Content)])
                 .applied()
         );
-        let fresh = built(&applier, root).expect("fresh graph");
+        let fresh = built(&mut applier, root).expect("fresh graph");
         applier.clear_runtime_handle();
         drop(applier);
 
@@ -3359,7 +3391,7 @@ fn the_same_dirty_nodes_frame_after_frame_update_as_a_fresh_scene_does() {
     let mut applier = composition.applier_mut();
     applier.set_runtime_handle(handle.clone());
     applier.compute_layout(root, viewport).expect("layout");
-    let mut graph = built(&applier, root).expect("graph");
+    let mut graph = built(&mut applier, root).expect("graph");
     applier.clear_runtime_handle();
     drop(applier);
     let (padded, leaf) = ids.borrow().expect("the ids");
@@ -3393,8 +3425,12 @@ fn the_same_dirty_nodes_frame_after_frame_update_as_a_fresh_scene_does() {
         let mut applier = composition.applier_mut();
         applier.set_runtime_handle(handle.clone());
         applier.compute_layout(root, viewport).expect("layout");
-        assert!(graph.update_from_applier(&applier, root, dirty).applied());
-        let fresh = built(&applier, root).expect("fresh graph");
+        assert!(
+            graph
+                .update_from_applier(&mut applier, root, dirty)
+                .applied()
+        );
+        let fresh = built(&mut applier, root).expect("fresh graph");
         applier.clear_runtime_handle();
         drop(applier);
 
@@ -3663,7 +3699,7 @@ fn update_graph_from_applier_reports_failed_dirty_child_rebuild() {
         .expect("the child is a node");
 
     let report = composed.scene.update_from_applier(
-        &MemoryApplier::new(),
+        &mut MemoryApplier::new(),
         root,
         &[(child, NodeUpdate::Content)],
     );
@@ -3726,7 +3762,7 @@ fn a_second_build_records_the_same_draws_and_leaves_the_live_scene_unchanged() {
     let recorded = (*first_run(composed.root()).recording).clone();
 
     let root = composed.composition.root().expect("a composition root");
-    let again = built(&composed.composition.applier_mut(), root).expect("a scene");
+    let again = built(&mut composed.composition.applier_mut(), root).expect("a scene");
 
     assert_eq!(
         *first_run(again.root_layer().expect("a scene")).recording,

@@ -6,10 +6,10 @@ use cranpose_core::{MemoryApplier, NodeId, RecordId, collections::map::HashMap};
 
 use super::{
     AbsOrigin, GraphChanges, Inherited, Level, LowerContext, ParentOrigin,
-    TranslateAncestorContext, inline_leaf::fold_kept_leaf, note_space_change,
-    parent_origin::ChildrenOrigin, read_placed_node_data, rebuild_tracking_hits,
-    redraw_retained_layer, release_for_rebuild, remove_dirty_descendants,
-    try_update_retained_layer, update_dirty_inline, write_node_layer,
+    TranslateAncestorContext, inline_leaf::fold_kept_leaf, lend_placed_node_data,
+    note_space_change, parent_origin::ChildrenOrigin, rebuild_tracking_hits, redraw_retained_layer,
+    release_for_rebuild, remove_dirty_descendants, try_update_retained_layer, update_dirty_inline,
+    write_node_layer,
 };
 use crate::{
     NodeUpdate,
@@ -25,7 +25,7 @@ pub(crate) type DirtyPlace = (u32, RecordId, NodeId);
 // holds no record of stay. `order` is room for the nodes. `None` when the
 // data of a node is gone.
 pub(super) fn update_dirty_records(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     dirty: &mut HashMap<NodeId, NodeUpdate>,
     order: &mut Vec<DirtyPlace>,
@@ -92,7 +92,7 @@ fn depth(store: &SceneStore, mut record: RecordId) -> u32 {
 }
 
 fn update_dirty_record(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     (record, node, kind): (RecordId, NodeId, NodeUpdate),
     lineage: &Lineage,
@@ -179,7 +179,7 @@ impl ParentPass {
 }
 
 fn update_dirty_layer(
-    applier: &MemoryApplier,
+    applier: &mut MemoryApplier,
     store: &mut SceneStore,
     (layer, node_id, kind): (RecordId, NodeId, NodeUpdate),
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
@@ -211,7 +211,7 @@ fn update_dirty_layer(
     let context = pass.lower_context(Some(*lineage.children.read(store)));
     let hit_graph_dirty = rebuild_tracking_hits(store, layer, |store, layer| {
         release_for_rebuild(store, layer);
-        read_placed_node_data(applier, node_id, Level::Child, |data| {
+        lend_placed_node_data(applier, node_id, Level::Child, |data, applier| {
             write_node_layer(applier, store, node_id, &data, context, layer);
         })
         .is_some()
