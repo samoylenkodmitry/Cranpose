@@ -702,11 +702,13 @@ impl App {
             .app
             .as_ref()
             .is_some_and(AppShell::has_active_primary_gesture);
-        let synthetic_primary_down = self.robot.synthetic_primary_down();
-
-        let action = primary_pointer_gesture_poll_action(active, synthetic_primary_down, || {
-            native_window_global_pointer_state(&self.native_window_platform_probe)
-        });
+        // A robot drives its own presses: the platform pointer has no say.
+        if !active || self.robot.synthetic_primary_down() {
+            return false;
+        }
+        let action = primary_pointer_gesture_poll_action(native_window_global_pointer_state(
+            &self.native_window_platform_probe,
+        ));
 
         let (Some(window), Some(platform), Some(app)) =
             (&self.window, &self.platform, self.app.as_mut())
