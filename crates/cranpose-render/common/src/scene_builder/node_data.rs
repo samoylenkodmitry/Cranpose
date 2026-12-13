@@ -3,7 +3,7 @@
 
 use std::{any::Any, borrow::Borrow};
 
-use cranpose_core::{MemoryApplier, NodeId};
+use cranpose_core::{Applier, MemoryApplier, Node, NodeId};
 use cranpose_ui::{LayoutNode, Point, Size, SubcomposeLayoutNode, widgets::LayoutState};
 use cranpose_ui_graphics::shared_sort;
 
@@ -64,26 +64,48 @@ pub(super) fn read_node_data<R>(
     node_id: NodeId,
     read: impl FnOnce(SnapshotNodeData<'_>) -> R,
 ) -> Option<R> {
-    let applier: &MemoryApplier = applier;
     let node: &dyn Any = applier.get_ref(node_id).ok()?;
-    let mut read = Some(read);
-    let mut out = None;
-    let mut invoke = |data: SnapshotNodeData<'_>, _: &MemoryApplier| {
-        if let Some(read) = read.take() {
-            out = Some(read(data));
-        }
-    };
-    // On wasm32, erase the closure so scene-builder call sites share one copy
-    // of the node read; on native targets keep it generic so it inlines.
-    #[cfg(target_arch = "wasm32")]
-    let _: Option<()> = node_data(
-        node,
-        applier,
-        &mut invoke as &mut dyn for<'a> FnMut(SnapshotNodeData<'a>, &MemoryApplier),
-    );
-    #[cfg(not(target_arch = "wasm32"))]
-    let _: Option<()> = node_data(node, applier, &mut invoke);
-    out
+    if slices_stale(node) {
+        return read_collected(applier, node_id, read);
+    }
+    erased_node_data(node, &*applier, |data, _| read(data))
+}
+
+// `read_node_data` of a node whose slices are stale: collects them, then
+// reads.
+#[cold]
+#[inline(never)]
+fn read_collected<R>(
+    applier: &mut MemoryApplier,
+    node_id: NodeId,
+    read: impl FnOnce(SnapshotNodeData<'_>) -> R,
+) -> Option<R> {
+    collect_slices(applier.get_mut(node_id).ok()?);
+    let applier: &MemoryApplier = applier;
+    erased_node_data(applier.get_ref(node_id).ok()?, applier, |data, _| {
+        read(data)
+    })
+}
+
+// Whether the slices of `node` went stale since they were collected.
+#[inline]
+fn slices_stale(node: &dyn Any) -> bool {
+    if let Some(node) = node.downcast_ref::<LayoutNode>() {
+        return node.modifier_slices_stale();
+    }
+    node.downcast_ref::<SubcomposeLayoutNode>()
+        .is_some_and(SubcomposeLayoutNode::modifier_slices_stale)
+}
+
+// Collects the slices of `node` when they went stale.
+#[inline]
+fn collect_slices(node: &mut dyn Node) {
+    let node = node.as_any_mut();
+    if let Some(node) = node.downcast_mut::<LayoutNode>() {
+        node.update_modifier_slices();
+    } else if let Some(node) = node.downcast_mut::<SubcomposeLayoutNode>() {
+        node.update_modifier_slices();
+    }
 }
 
 // Reads the node `node_id` lent out of `applier`, so that `read` reaches the
@@ -95,23 +117,9 @@ pub(super) fn lend_node_data<R>(
 ) -> Option<R> {
     let mut lent = applier.lend(node_id)?;
     let (node, applier) = lent.parts();
+    collect_slices(node);
     let node: &dyn Any = node;
-    let mut read = Some(read);
-    let mut out = None;
-    let mut invoke = |data: SnapshotNodeData<'_>, applier: &mut MemoryApplier| {
-        if let Some(read) = read.take() {
-            out = Some(read(data, applier));
-        }
-    };
-    #[cfg(target_arch = "wasm32")]
-    let _: Option<()> = node_data(
-        node,
-        applier,
-        &mut invoke as &mut dyn for<'a> FnMut(SnapshotNodeData<'a>, &mut MemoryApplier),
-    );
-    #[cfg(not(target_arch = "wasm32"))]
-    let _: Option<()> = node_data(node, applier, &mut invoke);
-    out
+    erased_node_data(node, applier, read)
 }
 
 pub(super) fn lend_placed_node_data<R>(
@@ -124,6 +132,35 @@ pub(super) fn lend_placed_node_data<R>(
         let data = placed(data, level)?;
         Some(read(data, applier))
     })?
+}
+
+// `node_data` for `read`. On wasm32 the closure is erased, so that the
+// scene builder's reads share one copy of the node read; on native targets
+// it stays generic, so that it inlines.
+#[inline]
+fn erased_node_data<A: Borrow<MemoryApplier>, R>(
+    node: &dyn Any,
+    applier: A,
+    read: impl FnOnce(SnapshotNodeData<'_>, A) -> R,
+) -> Option<R> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return node_data(node, applier, read);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut read = Some(read);
+        let mut out = None;
+        let mut invoke = |data: SnapshotNodeData<'_>, applier: A| {
+            if let Some(read) = read.take() {
+                out = Some(read(data, applier));
+            }
+        };
+        let _: Option<()> = node_data(
+            node,
+            applier,
+            &mut invoke as &mut dyn FnMut(SnapshotNodeData<'_>, A),
+        );
+        out
+    }
 }
 
 // The data of `node`, read with `applier`, which serves the children's z

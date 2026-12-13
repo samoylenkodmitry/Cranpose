@@ -18,9 +18,7 @@ use web_time::Instant;
 
 use crate::{
     layout::MeasuredNode,
-    modifier::{
-        ElementMatch, Modifier, ModifierChainHandle, ResolvedModifiers, Size,
-    },
+    modifier::{ElementMatch, Modifier, ModifierChainHandle, ResolvedModifiers, Size},
     render_state::AppContext,
     widgets::nodes::{ChildPlacement, LayoutNode, LayoutParts, LayoutState, NodeCache},
 };
@@ -1103,7 +1101,7 @@ impl cranpose_core::Node for SubcomposeLayoutNode {
         self.inner.borrow_mut().node_id = Some(id);
         self.modifier_chain.move_to_node_later(previous, Some(id));
         // The slices carry the node's id; they are collected again.
-        self.modifier_slices_snapshot.take_id(id);
+        self.modifier_slices_snapshot.mark_stale();
     }
 
     fn on_attached_to_parent(&mut self, parent: NodeId) {

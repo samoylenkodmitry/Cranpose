@@ -5,7 +5,9 @@ use crate::modifier::ModifierNodeSlices;
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl SubcomposeLayoutNode {
-    pub(crate) fn update_modifier_slices(&mut self) {
+    /// Collects the node's modifier slices when its modifier chain changed after the last
+    /// collection. A scene calls it, so that reads find current slices.
+    pub fn update_modifier_slices(&mut self) {
         self.modifier_slices_snapshot
             .update(|| crate::modifier::SlicesSource {
                 chain: self.modifier_chain.chain(),
@@ -14,8 +16,14 @@ impl SubcomposeLayoutNode {
             });
     }
 
+    /// Whether the node's modifier chain changed after its modifier slices were last
+    /// collected.
+    pub fn modifier_slices_stale(&self) -> bool {
+        self.modifier_slices_snapshot.is_stale()
+    }
+
     pub(crate) fn mark_modifier_slices_dirty(&self) {
-        self.modifier_slices_snapshot.mark_stale(self.id.get());
+        self.modifier_slices_snapshot.mark_stale();
     }
 
     fn slices_source(&self) -> crate::modifier::SlicesSource<'_> {

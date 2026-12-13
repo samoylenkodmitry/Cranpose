@@ -35,7 +35,7 @@ pub use draw_observation::{request_current_draw_redraw, retire_draw_observations
 pub use geometry_scene_nodes::{GeometrySceneNodes, MovedSceneNode};
 use noted_scene_nodes::NotedSceneNodes;
 pub use pointer_claim::{PointerClaim, PointerClaimKind};
-pub(crate) use stale_slices::{note_stale_modifier_slices, schedule_modifier_slices_repass};
+pub(crate) use stale_slices::schedule_modifier_slices_repass;
 
 struct RenderState {
     layout_repasses: RefCell<DirtyNodeSet>,
@@ -43,7 +43,6 @@ struct RenderState {
     draw_repasses: RefCell<DirtyNodeSet>,
     layer_property_repasses: RefCell<DirtyNodeSet>,
     modifier_slice_repasses: RefCell<DirtyNodeSet>,
-    stale_slices: RefCell<Option<Vec<NodeId>>>,
     geometry_scene_nodes: RefCell<NotedSceneNodes<NodeId>>,
     moved_scene_nodes: RefCell<NotedSceneNodes<MovedSceneNode>>,
     /// Nodes whose z index changed: their parents' layers hold the order.
@@ -115,7 +114,6 @@ impl RenderState {
             draw_repasses: RefCell::new(DirtyNodeSet::new()),
             layer_property_repasses: RefCell::new(DirtyNodeSet::new()),
             modifier_slice_repasses: RefCell::new(DirtyNodeSet::new()),
-            stale_slices: RefCell::default(),
             geometry_scene_nodes: RefCell::new(NotedSceneNodes::new()),
             moved_scene_nodes: RefCell::new(NotedSceneNodes::new()),
             z_order_changes: RefCell::new(DirtyNodeSet::new()),

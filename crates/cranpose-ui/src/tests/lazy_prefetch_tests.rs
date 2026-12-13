@@ -83,7 +83,7 @@ fn warming_builds_the_slices_of_every_node_under_a_prefetched_item() {
     let outside = applier.create(Box::new(node()));
     let dirty = |applier: &mut cranpose_core::MemoryApplier, id| {
         applier
-            .with_node::<LayoutNode, _>(id, |node| !node.modifier_slices_ready())
+            .with_node::<LayoutNode, _>(id, |node| node.modifier_slices_stale())
             .expect("a layout node")
     };
     assert!(dirty(&mut applier, row) && dirty(&mut applier, leaf));
