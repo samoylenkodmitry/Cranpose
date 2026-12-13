@@ -53,18 +53,15 @@ impl SlotWriteSession<'_> {
         source: Key,
         init: impl FnOnce() -> T,
     ) -> (ValueSlotId, Option<usize>) {
-        let mut init = Some(init);
-        let mut make = move || -> Box<dyn std::any::Any> {
-            Box::new(init.take().expect("payload init must run at most once")())
-        };
-        let mut init = PayloadInit::new::<T>(source, &mut make);
-        self.value_slot_with_kind_dyn(kind, &mut init)
+        PayloadInit::with(source, init, |init| {
+            self.value_slot_with_kind_dyn(kind, init)
+        })
     }
 
     /// The value slot at the cursor, and the index of its payload record
     /// when it has one.
     #[inline(never)]
-    fn value_slot_with_kind_dyn(
+    pub(crate) fn value_slot_with_kind_dyn(
         &mut self,
         kind: PayloadKind,
         init: &mut PayloadInit<'_>,

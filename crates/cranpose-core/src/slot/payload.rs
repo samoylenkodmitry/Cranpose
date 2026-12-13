@@ -16,7 +16,7 @@ pub(in crate::slot) struct PayloadLocationRefresh {
     pub(in crate::slot) start: usize,
 }
 
-pub(in crate::slot) struct PayloadInit<'a> {
+pub(crate) struct PayloadInit<'a> {
     payload_type: &'static PayloadType,
     source: crate::Key,
     make: &'a mut dyn FnMut() -> Box<dyn std::any::Any>,
@@ -43,6 +43,20 @@ impl<'a> PayloadInit<'a> {
             source,
             make,
         }
+    }
+
+    // Inlined into each caller, which has a copy of its own per `init`.
+    #[inline(always)]
+    pub(crate) fn with<T: 'static, R>(
+        source: crate::Key,
+        init: impl FnOnce() -> T,
+        f: impl FnOnce(&mut PayloadInit<'_>) -> R,
+    ) -> R {
+        let mut init = Some(init);
+        let mut make = move || -> Box<dyn std::any::Any> {
+            Box::new(init.take().expect("payload init must run at most once")())
+        };
+        f(&mut PayloadInit::new::<T>(source, &mut make))
     }
 
     pub(in crate::slot) fn matches(&self, payload: &PayloadRecord) -> bool {

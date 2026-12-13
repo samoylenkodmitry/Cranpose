@@ -3,7 +3,7 @@ use std::marker::PhantomData;
 use super::Composer;
 use crate::{
     Key, Owned, SlotsHost,
-    slot::{PayloadKind, ValueSlotId},
+    slot::{PayloadInit, PayloadKind, ValueSlotId},
 };
 
 /// A typed reference to a value stored in a slot, made by `Composer::use_value_slot`. It is valid
@@ -51,6 +51,16 @@ impl Composer {
         self.with_active_slots_host(|host| host.with_write_session(f))
     }
 
+    // The value slot that `init` names, found under one borrow for every
+    // value type.
+    fn locate_value_slot(
+        &self,
+        kind: PayloadKind,
+        init: &mut PayloadInit<'_>,
+    ) -> (ValueSlotId, Option<usize>) {
+        self.with_slot_session_mut(|slots| slots.value_slot_with_kind_dyn(kind, init))
+    }
+
     /// Returns the value `init` made on the first composition at this call site. Later compositions
     /// return the same value until the call site leaves the composition.
     #[track_caller]
@@ -89,8 +99,8 @@ impl Composer {
     #[track_caller]
     pub fn use_value_slot<T: 'static>(&self, init: impl FnOnce() -> T) -> ValueSlotHandle<'_, T> {
         let source = crate::caller_location_key();
-        let (slot, record) = self.with_slot_session_mut(|slots| {
-            slots.located_value_slot(PayloadKind::Internal, source, init)
+        let (slot, record) = PayloadInit::with(source, init, |init| {
+            self.locate_value_slot(PayloadKind::Internal, init)
         });
         ValueSlotHandle::new(slot, record)
     }
@@ -101,8 +111,8 @@ impl Composer {
         source: Key,
         init: impl FnOnce() -> T,
     ) -> ValueSlotHandle<'_, T> {
-        let (slot, record) = self.with_slot_session_mut(|slots| {
-            slots.located_value_slot(PayloadKind::Param, source, init)
+        let (slot, record) = PayloadInit::with(source, init, |init| {
+            self.locate_value_slot(PayloadKind::Param, init)
         });
         ValueSlotHandle::new(slot, record)
     }
@@ -151,8 +161,8 @@ impl Composer {
         init: impl FnOnce() -> T,
     ) -> ValueSlotHandle<'_, T> {
         let source = crate::caller_location_key();
-        let (slot, record) = self.with_slot_session_mut(|slots| {
-            slots.located_value_slot(PayloadKind::Return, source, init)
+        let (slot, record) = PayloadInit::with(source, init, |init| {
+            self.locate_value_slot(PayloadKind::Return, init)
         });
         ValueSlotHandle::new(slot, record)
     }
