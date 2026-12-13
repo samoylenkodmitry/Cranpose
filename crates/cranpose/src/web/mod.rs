@@ -29,11 +29,7 @@ pub(crate) mod device_motion;
 pub(crate) mod drop;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod event_loop;
-#[cfg(all(
-    target_arch = "wasm32",
-    feature = "renderer-wgpu",
-    cranpose_first_screen_glsl
-))]
+#[cfg(all(target_arch = "wasm32", feature = "renderer-wgpu"))]
 mod first_screen_glsl;
 pub(crate) mod floating_window;
 #[cfg(target_arch = "wasm32")]

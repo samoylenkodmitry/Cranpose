@@ -72,9 +72,7 @@ if [ "${CRANPOSE_WEB_RECORD_FIRST_SCREEN:-1}" != "0" ] && [ -x "$RECORD_HELPER" 
         "$SCRIPT_DIR" \
         index.html \
         "$SCRIPT_DIR/target/first-screen" \
-        "$SCRIPT_DIR/pkg/first_screen_glsl.txt" \
-        -- \
-        "$WASM_PACK" "${WASM_PACK_ARGS[@]}"
+        "$SCRIPT_DIR/pkg"
 fi
 
 if [ -f "pkg/isolated_demo_bg.wasm" ]; then
