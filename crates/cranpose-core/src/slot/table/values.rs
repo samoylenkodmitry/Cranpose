@@ -164,37 +164,38 @@ impl SlotTable {
         ))
     }
 
-    /// The index of the slot's payload record: `record` when the slot's
-    /// record sits there, else found through the slot's anchor.
+    // The index of the slot's payload record when `record` names it.
     #[inline]
-    fn value_record_index(
-        &self,
-        slot: ValueSlotId,
-        record: Option<usize>,
-    ) -> Result<usize, ValueSlotError> {
-        if let Some(index) = record
-            && slot.storage_id() == self.storage_id()
-            && self
-                .payloads
-                .get(index)
-                .is_some_and(|payload| payload.anchor == slot.anchor())
-        {
-            return Ok(index);
-        }
-        self.anchored_value_record_index(slot)
+    fn recorded_index(&self, slot: ValueSlotId, record: Option<usize>) -> Option<usize> {
+        record.filter(|&index| {
+            slot.storage_id() == self.storage_id()
+                && self
+                    .payloads
+                    .get(index)
+                    .is_some_and(|payload| payload.anchor == slot.anchor())
+        })
     }
 
+    // The index found through the slot's anchor; a slot that names no active
+    // record fails.
     #[inline(never)]
-    fn anchored_value_record_index(&self, slot: ValueSlotId) -> Result<usize, ValueSlotError> {
-        Ok(self.checked_value_slot(slot)?.0.absolute_payload_index)
+    fn anchored_value_record_index(&self, slot: ValueSlotId) -> usize {
+        match self.checked_value_slot(slot) {
+            Ok((checked, _)) => checked.absolute_payload_index,
+            Err(error) => error.fail(),
+        }
     }
 
+    #[cfg(test)]
     fn try_value_record(
         &self,
         slot: ValueSlotId,
         record: Option<usize>,
     ) -> Result<&PayloadRecord, ValueSlotError> {
-        let index = self.value_record_index(slot, record)?;
+        let index = match self.recorded_index(slot, record) {
+            Some(index) => index,
+            None => self.checked_value_slot(slot)?.0.absolute_payload_index,
+        };
         self.payloads
             .get(index)
             .ok_or_else(|| ValueSlotError::InactiveAnchor {
@@ -203,11 +204,16 @@ impl SlotTable {
     }
 
     // The lookup of every value type's read: a per-type copy holds only the
-    // downcast.
+    // downcast. The check of `record` inlines; the lookup by anchor does not.
     #[inline]
     fn value_record(&self, slot: ValueSlotId, record: Option<usize>) -> &PayloadRecord {
-        self.try_value_record(slot, record)
-            .unwrap_or_else(|error| error.fail())
+        let index = self
+            .recorded_index(slot, record)
+            .unwrap_or_else(|| self.anchored_value_record_index(slot));
+        match self.payloads.get(index) {
+            Some(payload) => payload,
+            None => fail_inactive_anchor(slot),
+        }
     }
 
     #[inline]
@@ -217,14 +223,12 @@ impl SlotTable {
         record: Option<usize>,
     ) -> &mut PayloadRecord {
         let index = self
-            .value_record_index(slot, record)
-            .unwrap_or_else(|error| error.fail());
-        self.payloads.get_mut(index).unwrap_or_else(|| {
-            ValueSlotError::InactiveAnchor {
-                anchor: slot.anchor(),
-            }
-            .fail()
-        })
+            .recorded_index(slot, record)
+            .unwrap_or_else(|| self.anchored_value_record_index(slot));
+        match self.payloads.get_mut(index) {
+            Some(payload) => payload,
+            None => fail_inactive_anchor(slot),
+        }
     }
 
     #[cfg(test)]
@@ -302,6 +306,15 @@ impl PayloadRecord {
             None => fail_type_mismatch(anchor, payload_type, std::any::type_name::<T>()),
         }
     }
+}
+
+#[cold]
+#[inline(never)]
+fn fail_inactive_anchor(slot: ValueSlotId) -> ! {
+    ValueSlotError::InactiveAnchor {
+        anchor: slot.anchor(),
+    }
+    .fail()
 }
 
 // One panic site for every value type's mismatch.
