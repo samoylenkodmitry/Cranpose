@@ -44,7 +44,6 @@ pub(crate) struct SlotsHostInner {
 }
 
 impl SlotsHostInner {
-    #[inline(never)]
     fn write_session(&mut self) -> slot::SlotWriteSession<'_> {
         let Self {
             table,

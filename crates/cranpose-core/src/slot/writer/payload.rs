@@ -48,7 +48,6 @@ impl SlotWriteSession<'_> {
 
     // The lookup of every remember and value read: a copy for each value type
     // holds only the downcast.
-    #[inline(never)]
     fn value_record_with_kind_dyn(
         &mut self,
         kind: PayloadKind,
