@@ -157,6 +157,8 @@ mod native_window_wakes;
 mod present_choice;
 #[path = "primary_frame.rs"]
 mod primary_frame;
+#[path = "primary_pointer_poll.rs"]
+mod primary_pointer_poll;
 #[path = "primary_present.rs"]
 mod primary_present;
 #[path = "primary_surface.rs"]
@@ -171,6 +173,7 @@ use held_press::{
     held_press_on_screen, held_press_step, native_window_press_anchor, press_belongs_here,
 };
 use native_window_wakes::native_window_wakes;
+use primary_pointer_poll::{PrimaryPointerGesturePollAction, primary_pointer_gesture_poll_action};
 use primary_surface::{
     PrimarySurface, apply_primary_surface_resize, headless_requested_viewport,
     primary_viewport_for_surface_size, surface_logical_viewport_size,
@@ -701,11 +704,9 @@ impl App {
             .is_some_and(AppShell::has_active_primary_gesture);
         let synthetic_primary_down = self.robot.synthetic_primary_down();
 
-        let action = primary_pointer_gesture_poll_action(
-            active,
-            synthetic_primary_down,
-            native_window_global_pointer_state(&self.native_window_platform_probe),
-        );
+        let action = primary_pointer_gesture_poll_action(active, synthetic_primary_down, || {
+            native_window_global_pointer_state(&self.native_window_platform_probe)
+        });
 
         let (Some(window), Some(platform), Some(app)) =
             (&self.window, &self.platform, self.app.as_mut())
@@ -2064,6 +2065,13 @@ impl App {
         &mut self,
         app: &mut AppShell<WgpuRenderer>,
     ) -> bool {
+        // With no window to take a press and none held, the pointer query,
+        // a round trip to the X server, finds nothing to do.
+        if !self.native_global_primary_down
+            && !self.native_windows.values().any(takes_global_primary_press)
+        {
+            return false;
+        }
         let platform_probe = &self.native_window_platform_probe;
         let Some(pointer) = native_window_global_pointer_state(platform_probe) else {
             self.native_global_primary_down = false;
@@ -2082,8 +2090,7 @@ impl App {
         }
 
         let Some(window_id) = self.native_windows.iter().find_map(|(window_id, native)| {
-            (native.options.visible
-                && native.active_drag.is_none()
+            (takes_global_primary_press(native)
                 && native_window_surface_contains_pointer(platform_probe, native, pointer.position))
             .then_some(*window_id)
         }) else {
@@ -3672,27 +3679,10 @@ fn press_to_hand_over(
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum PrimaryPointerGesturePollAction {
-    Inactive,
-    Pressed(NativeWindowPointerState),
-    ReleaseAt(PhysicalPosition<f64>),
-}
-
-fn primary_pointer_gesture_poll_action(
-    active_primary_gesture: bool,
-    synthetic_primary_down: bool,
-    pointer: Option<NativeWindowPointerState>,
-) -> PrimaryPointerGesturePollAction {
-    if !active_primary_gesture || synthetic_primary_down {
-        return PrimaryPointerGesturePollAction::Inactive;
-    }
-
-    match pointer {
-        Some(pointer) if pointer.primary_down => PrimaryPointerGesturePollAction::Pressed(pointer),
-        Some(pointer) => PrimaryPointerGesturePollAction::ReleaseAt(pointer.position),
-        None => PrimaryPointerGesturePollAction::Inactive,
-    }
+// Whether a press of the primary button outside every window may start in
+// `native`: a visible window that no drag moves.
+fn takes_global_primary_press(native: &NativeWindowSurface) -> bool {
+    native.options.visible && native.active_drag.is_none()
 }
 
 #[cfg(all(

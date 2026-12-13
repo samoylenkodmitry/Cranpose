@@ -1099,14 +1099,12 @@ fn primary_pointer_poll_synchronizes_global_position_before_releasing() {
     let position = PhysicalPosition::new(112.0, 57.0);
 
     assert_eq!(
-        primary_pointer_gesture_poll_action(
-            true,
-            false,
+        primary_pointer_gesture_poll_action(true, false, || {
             Some(NativeWindowPointerState {
                 position,
                 primary_down: false,
-            }),
-        ),
+            })
+        }),
         PrimaryPointerGesturePollAction::ReleaseAt(position)
     );
 }
@@ -1119,28 +1117,28 @@ fn primary_pointer_poll_preserves_pressed_recovery_state() {
     };
 
     assert_eq!(
-        primary_pointer_gesture_poll_action(true, false, Some(pointer)),
+        primary_pointer_gesture_poll_action(true, false, || Some(pointer)),
         PrimaryPointerGesturePollAction::Pressed(pointer)
     );
 }
 
 #[test]
 fn primary_pointer_poll_ignores_inactive_synthetic_and_unavailable_input() {
-    let pointer = Some(NativeWindowPointerState {
-        position: PhysicalPosition::new(112.0, 57.0),
-        primary_down: false,
-    });
+    // An inactive or synthetic gesture asks the platform for no pointer.
+    let no_query = || -> Option<NativeWindowPointerState> {
+        panic!("an inactive or synthetic gesture queries the pointer")
+    };
 
     assert_eq!(
-        primary_pointer_gesture_poll_action(false, false, pointer),
+        primary_pointer_gesture_poll_action(false, false, no_query),
         PrimaryPointerGesturePollAction::Inactive
     );
     assert_eq!(
-        primary_pointer_gesture_poll_action(true, true, pointer),
+        primary_pointer_gesture_poll_action(true, true, no_query),
         PrimaryPointerGesturePollAction::Inactive
     );
     assert_eq!(
-        primary_pointer_gesture_poll_action(true, false, None),
+        primary_pointer_gesture_poll_action(true, false, || None),
         PrimaryPointerGesturePollAction::Inactive
     );
 }
