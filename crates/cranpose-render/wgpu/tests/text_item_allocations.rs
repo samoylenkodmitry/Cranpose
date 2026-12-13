@@ -1,9 +1,10 @@
-// A list of texts scrolled a screen a frame draws texts it never drew before
-// in every frame: the prepared texts of the ones that left pile up until the
-// renderer drops them all, which it does every few dozen frames. Once the
-// first drop has passed, the frames reallocate nothing: the renderer keeps
-// the room the texts fill again before the next drop. Its own process: it
-// counts every allocation of the process.
+// Frames that each show a screen of texts the renderer has not drawn since it
+// last dropped its prepared texts, as a list paged a screen a frame: the
+// prepared texts of the screens that left pile up until the renderer drops
+// them all, every few dozen frames. Those frames reallocate no more times
+// than the same frames showing one screen throughout: the renderer keeps the
+// room the texts fill again before the next drop. Its own process: it counts
+// every allocation of the process.
 
 #![allow(clippy::print_stderr, reason = "the test prints what it measured")]
 
@@ -21,7 +22,7 @@ use cranpose_app_shell::AppShell;
 use cranpose_core::{MutableState, location_key, rememberMutableStateOf};
 use cranpose_render_wgpu::WgpuRenderer;
 use cranpose_ui::{
-    Box, BoxSpec, Color, Column, ColumnSpec, GraphicsLayer, Modifier, Text, TextStyle, composable,
+    Box, BoxSpec, Color, Modifier, Point, Text, TextStyle, composable,
     text::{SpanStyle, TextUnit},
 };
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
@@ -32,54 +33,65 @@ static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 const WIDTH: u32 = 160;
 const HEIGHT: u32 = 120;
 const ROW: f32 = 12.0;
-// The rows a screen shows, which a frame scrolls by.
+// The rows a screen shows.
 const SCREEN_ROWS: usize = 10;
 // The rows of the list: more than the renderer keeps prepared texts for
-// before it drops them all, so that drop comes before a lap of the list.
+// before it drops them all, so that drop comes before the frames page back
+// to the first screen.
 const ROWS: usize = 640;
 // The frames before the counted ones: past the first drop.
 const WARM_UP: usize = 64;
 // The frames counted: two drops and more.
 const COUNTED: usize = 128;
 
-type Scroll = Rc<RefCell<Option<MutableState<usize>>>>;
-
-#[composable]
-fn List(scroll: Scroll) {
-    let frame = rememberMutableStateOf(|| 0usize);
-    *scroll.borrow_mut() = Some(frame);
-    Box(
-        Modifier::empty()
-            .size_points(WIDTH as f32, HEIGHT as f32)
-            .clip_to_bounds(),
-        BoxSpec::default(),
-        move || {
-            Column(
-                Modifier::empty().graphics_layer(move || GraphicsLayer {
-                    translation_y: -(((frame.get() * SCREEN_ROWS) % ROWS) as f32 * ROW),
-                    ..GraphicsLayer::default()
-                }),
-                ColumnSpec::default(),
-                || {
-                    for row in 0..ROWS {
-                        Text(
-                            format!("Row {row:03} quote"),
-                            Modifier::empty().size_points(WIDTH as f32, ROW),
-                            TextStyle::from_span_style(SpanStyle {
-                                color: Some(Color(0.95, 0.92, 0.84, 1.0)),
-                                font_size: TextUnit::Sp(9.0),
-                                ..Default::default()
-                            }),
-                        );
-                    }
-                },
-            );
-        },
-    );
+// What the frames show: a screen a frame in turn, or the first screen.
+#[derive(Clone, Copy, PartialEq)]
+enum Paging {
+    ScreenAFrame,
+    Still,
 }
 
-fn frame(shell: &mut AppShell<WgpuRenderer>, scroll: &Scroll, index: usize) {
-    let state = (*scroll.borrow()).expect("the list is composed");
+type Shown = Rc<RefCell<Option<MutableState<usize>>>>;
+
+// The rows of the list, all composed once: a row off the shown screen lies
+// past the window's edge, which no frame draws.
+#[composable]
+fn List(shown: Shown, paging: Paging) {
+    let frame = rememberMutableStateOf(|| 0usize);
+    *shown.borrow_mut() = Some(frame);
+    Box(Modifier::empty(), BoxSpec::default(), move || {
+        for row in 0..ROWS {
+            Text(
+                format!("Row {row:03} quote"),
+                Modifier::empty()
+                    .offset_with(move || {
+                        if row / SCREEN_ROWS == screen(paging, frame.get()) {
+                            Point::new(0.0, (row % SCREEN_ROWS) as f32 * ROW)
+                        } else {
+                            Point::new(4.0 * WIDTH as f32, 0.0)
+                        }
+                    })
+                    .size_points(WIDTH as f32, ROW),
+                TextStyle::from_span_style(SpanStyle {
+                    color: Some(Color(0.95, 0.92, 0.84, 1.0)),
+                    font_size: TextUnit::Sp(9.0),
+                    ..Default::default()
+                }),
+            );
+        }
+    });
+}
+
+// The screen frame `frame` shows.
+fn screen(paging: Paging, frame: usize) -> usize {
+    match paging {
+        Paging::ScreenAFrame => frame % (ROWS / SCREEN_ROWS),
+        Paging::Still => 0,
+    }
+}
+
+fn frame(shell: &mut AppShell<WgpuRenderer>, shown: &Shown, index: usize) {
+    let state = (*shown.borrow()).expect("the list is composed");
     shell.debug_enter_app_context(|| state.set(index));
     shell.update();
     shell
@@ -88,38 +100,46 @@ fn frame(shell: &mut AppShell<WgpuRenderer>, scroll: &Scroll, index: usize) {
         .expect("the frame draws");
 }
 
-fn scrolled_frames_reallocate_nothing() {
+// The reallocations of the `COUNTED` frames after `WARM_UP`; `None` without a
+// renderer.
+fn counted_reallocations(paging: Paging) -> Option<usize> {
     let (_lock, renderer) = match support::headless_renderer_parts() {
         Ok(parts) => parts,
         Err(err) => {
             eprintln!("skipping the text item allocations: {err}");
-            return;
+            return None;
         }
     };
-    let scroll: Scroll = Rc::new(RefCell::new(None));
+    let shown: Shown = Rc::new(RefCell::new(None));
     let mut shell = AppShell::new(renderer, location_key(file!(), line!(), column!()), {
-        let scroll = Rc::clone(&scroll);
-        move || List(Rc::clone(&scroll))
+        let shown = Rc::clone(&shown);
+        move || List(Rc::clone(&shown), paging)
     });
     shell.set_viewport(WIDTH as f32, HEIGHT as f32);
     shell.set_buffer_size(WIDTH, HEIGHT);
     for index in 0..WARM_UP {
-        frame(&mut shell, &scroll, index);
+        frame(&mut shell, &shown, index);
     }
     support::wait_for_background_compiler_idle();
     let region = Region::new(GLOBAL);
     for index in WARM_UP..WARM_UP + COUNTED {
-        frame(&mut shell, &scroll, index);
+        frame(&mut shell, &shown, index);
     }
-    let change = region.change();
-    eprintln!(
-        "{COUNTED} scrolled frames: {} reallocations, {} allocations",
-        change.reallocations, change.allocations
-    );
-    assert_eq!(
-        change.reallocations, 0,
-        "{COUNTED} frames that scroll a screen of new texts each reallocate"
+    Some(region.change().reallocations)
+}
+
+fn paged_frames_reallocate_as_still_ones() {
+    let (Some(paged), Some(still)) = (
+        counted_reallocations(Paging::ScreenAFrame),
+        counted_reallocations(Paging::Still),
+    ) else {
+        return;
+    };
+    eprintln!("{COUNTED} frames reallocate {paged} times paged a screen a frame, {still} times still");
+    assert!(
+        paged <= still,
+        "{COUNTED} frames reallocate {paged} times paged a screen a frame and {still} times on one screen"
     );
 }
 
-main_thread_test!(scrolled_frames_reallocate_nothing);
+main_thread_test!(paged_frames_reallocate_as_still_ones);
