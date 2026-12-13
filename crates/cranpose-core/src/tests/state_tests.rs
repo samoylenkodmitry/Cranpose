@@ -1,3 +1,5 @@
+use smallvec::smallvec;
+
 use super::*;
 
 fn writable_record(

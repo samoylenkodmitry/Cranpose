@@ -39,7 +39,7 @@ pub use debug_stats::RuntimeDebugStats;
 pub(crate) use frame_callbacks::FrameCallbackQueues;
 pub(crate) use registered_runtime::{runtime_handle_by_id, with_state_arena_by_id};
 pub(crate) use scope_runtime::ScopeRuntime;
-pub(crate) use state_arena::{DerivedRefresh, StateArena};
+pub(crate) use state_arena::{DerivedRefresh, StateArena, runtime_id_dropped};
 pub use state_arena::{StateArenaDebugStats, StateId};
 pub(crate) use state_owners::collecting_states;
 use state_owners::hand_to_current_owner;
@@ -851,13 +851,7 @@ impl RuntimeHandle {
     }
 
     pub(crate) fn alloc_state<T: Clone + 'static>(&self, value: T) -> Rc<StateHandleLease> {
-        let id = self.with_state_arena(|arena| arena.alloc(value, self.clone()));
-        let lease = Rc::new(StateHandleLease {
-            id,
-            runtime: self.clone(),
-        });
-        self.with_state_arena(|arena| arena.register_lease(id, &lease));
-        lease
+        self.alloc_state_with_policy(value, Rc::new(crate::state::NeverEqual))
     }
 
     pub(crate) fn alloc_state_with_policy<T: Clone + 'static>(
@@ -865,27 +859,18 @@ impl RuntimeHandle {
         value: T,
         policy: Rc<dyn MutationPolicy<T>>,
     ) -> Rc<StateHandleLease> {
-        let id =
-            self.with_state_arena(|arena| arena.alloc_with_policy(value, self.clone(), policy));
-        let lease = Rc::new(StateHandleLease {
-            id,
-            runtime: self.clone(),
-        });
-        self.with_state_arena(|arena| arena.register_lease(id, &lease));
-        lease
+        let id = state_arena::claim_state_slot(self);
+        let inner = crate::MutableStateInner::new_with_policy(value, self.clone(), policy);
+        inner.install_snapshot_observer(id);
+        let typed_cell = Rc::new(state_arena::TypedStateCell::new(inner));
+        let cell: Rc<dyn Any> = Rc::<state_arena::TypedStateCell<T>>::clone(&typed_cell);
+        state_arena::finish_state_cell(self, id, cell, Some(typed_cell))
     }
 
     /// Stores `value` in a new plain cell, whose lease goes to the value
     /// being remembered, or else to the runtime; returns the cell's id.
     pub(crate) fn alloc_owned_plain<T: 'static>(&self, value: T) -> StateId {
-        let id = self.with_state_arena(|arena| arena.alloc_plain(value));
-        let lease = Rc::new(StateHandleLease {
-            id,
-            runtime: self.clone(),
-        });
-        self.with_state_arena(|arena| arena.register_lease(id, &lease));
-        self.hand_to_owner(&lease);
-        id
+        state_arena::alloc_owned_plain_cell(self, Rc::new(value))
     }
 
     pub(crate) fn alloc_persistent_state<T: Clone + 'static>(
@@ -926,8 +911,10 @@ impl RuntimeHandle {
     }
 
     pub(crate) fn with_state_arena<R>(&self, f: impl FnOnce(&StateArena) -> R) -> R {
-        self.try_with_state_arena(f)
-            .unwrap_or_else(|| panic!("runtime dropped"))
+        let Some(result) = self.try_with_state_arena(f) else {
+            state_arena::runtime_dropped();
+        };
+        result
     }
 
     pub(crate) fn try_with_state_arena<R>(&self, f: impl FnOnce(&StateArena) -> R) -> Option<R> {

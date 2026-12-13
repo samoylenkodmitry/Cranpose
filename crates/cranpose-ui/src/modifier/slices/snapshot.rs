@@ -323,17 +323,8 @@ fn collect_modifier_slices_into(
         node_ref.with_node(|node| {
             let any = node.as_any();
 
-            if has_pointer
-                && node_caps.intersects(NodeCapabilities::POINTER_INPUT)
-                && let Some(pointer_node) = node.as_pointer_input_node()
-            {
-                if let Some(handler) = pointer_node.pointer_input_handler() {
-                    slices.rare_mut().pointer_inputs.push(handler);
-                }
-                if let Some(sink) = pointer_node.layout_size_sink() {
-                    slices.rare_mut().pointer_input_sizes.push(sink);
-                }
-                collect_pointer_icon(any, slices);
+            if has_pointer && node_caps.intersects(NodeCapabilities::POINTER_INPUT) {
+                collect_pointer_input(node, any, slices);
             }
 
             if has_draw && node_caps.intersects(NodeCapabilities::DRAW) {
@@ -358,16 +349,35 @@ fn collect_modifier_slices_into(
 
     // Room for the indication and backgrounds at once so pushing the
     // indication does not spill to capacity 2 right before backgrounds grow it.
-    slices
-        .primary
-        .reserve_draws_exact(usize::from(indication.is_some()) + backgrounds.slots.len());
-    IndicationSite::place(indication, &backgrounds, slices);
-    backgrounds.insert_into(slices);
+    let trailing = usize::from(indication.is_some()) + backgrounds.slots.len();
+    if trailing > 0 {
+        slices.primary.reserve_draws_exact(trailing);
+        if let Some(site) = indication {
+            site.place(&backgrounds, slices);
+        }
+        if !backgrounds.slots.is_empty() {
+            backgrounds.insert_into(slices);
+        }
+    }
     // The slices stay for as long as the chain does, and so would the room
     // growth left past the commands. A collect into these again pushes as
     // many commands on rebuild so they fit without growing. Skip a 4 -> 3
     // shrink on spilled vectors so 3-draw nodes do not realloc on every build.
     slices.primary.shrink_draws();
+}
+
+#[cold]
+#[inline(never)]
+fn collect_pointer_input(node: &dyn ModifierNode, any: &dyn Any, slices: &mut ModifierNodeSlices) {
+    if let Some(pointer_node) = node.as_pointer_input_node() {
+        if let Some(handler) = pointer_node.pointer_input_handler() {
+            slices.rare_mut().pointer_inputs.push(handler);
+        }
+        if let Some(sink) = pointer_node.layout_size_sink() {
+            slices.rare_mut().pointer_input_sizes.push(sink);
+        }
+        collect_pointer_icon(any, slices);
+    }
 }
 
 fn collect_layout_node(
@@ -376,45 +386,54 @@ fn collect_layout_node(
     (layout_ordinal, padding): (usize, EdgeInsets),
     slices: &mut ModifierNodeSlices,
 ) {
-    if let Some(motion_context_node) = any.downcast_ref::<MotionContextAnimatedNode>() {
-        let rare = slices.rare_mut();
-        rare.motion_context_animated |= motion_context_node.is_active();
-        rare.scrollable_container |= motion_context_node.handles_gestures();
-    }
-
-    collect_window_geometry_sink(
-        any,
-        // The text a selectable wraps is the layout node after it.
-        (parts, layout_ordinal + 1, padding),
-        slices,
-    );
-
-    if let Some(translated_content_node) = any.downcast_ref::<TranslatedContentContextNode>() {
-        let rare = slices.rare_mut();
-        rare.translated_content_context = translated_content_node.is_active();
-        rare.translated_content_context_identity = Some(translated_content_node.identity());
-        rare.translated_content_offset_reader = translated_content_node.content_offset_reader();
-    }
-
-    if let Some(text_node) = any.downcast_ref::<TextModifierNode>() {
+    let kind = Any::type_id(any);
+    if let Some(text_node) = as_kind::<TextModifierNode>(any, kind) {
         slices.primary.set_text(TextSlice::Text {
             layout: text_node.prepared_layout_handle(),
             coordinator: CoordinatorRect::new(parts, layout_ordinal, padding),
         });
+    } else if let Some(motion_context_node) = as_kind::<MotionContextAnimatedNode>(any, kind) {
+        let rare = slices.rare_mut();
+        rare.motion_context_animated |= motion_context_node.is_active();
+        rare.scrollable_container |= motion_context_node.handles_gestures();
+    } else if let Some(translated_content_node) = as_kind::<TranslatedContentContextNode>(any, kind)
+    {
+        let rare = slices.rare_mut();
+        rare.translated_content_context = translated_content_node.is_active();
+        rare.translated_content_context_identity = Some(translated_content_node.identity());
+        rare.translated_content_offset_reader = translated_content_node.content_offset_reader();
+    } else if let Some(text_field_node) = as_kind::<TextFieldModifierNode>(any, kind) {
+        collect_text_field_node(text_field_node, parts, (layout_ordinal, padding), slices);
+    } else if kind == TypeId::of::<WindowRectReporterNode>()
+        || kind == TypeId::of::<SelectableTextNode>()
+    {
+        collect_window_geometry_sink(
+            any,
+            // The text a selectable wraps is the layout node after it.
+            (parts, layout_ordinal + 1, padding),
+            slices,
+        );
     }
+}
 
-    if let Some(text_field_node) = any.downcast_ref::<TextFieldModifierNode>() {
-        let coordinator = CoordinatorRect::new(parts, layout_ordinal, padding);
-        text_field_node.set_content_origin(coordinator.clone());
-        slices.primary.set_text(TextSlice::Field(Rc::new(FieldText {
-            content: text_field_node.shown_text(),
-            style: text_field_node.style().clone(),
-            layout: text_field_node.layout_handle(),
-            pan: text_field_node.text_pan_resolver(),
-            coordinator,
-        })));
-        slices.rare_mut().text_window = Some(text_field_node.window_sink());
-    }
+#[cold]
+#[inline(never)]
+fn collect_text_field_node(
+    text_field_node: &TextFieldModifierNode,
+    parts: Option<&Rc<LayoutParts>>,
+    (layout_ordinal, padding): (usize, EdgeInsets),
+    slices: &mut ModifierNodeSlices,
+) {
+    let coordinator = CoordinatorRect::new(parts, layout_ordinal, padding);
+    text_field_node.set_content_origin(coordinator.clone());
+    slices.primary.set_text(TextSlice::Field(Rc::new(FieldText {
+        content: text_field_node.shown_text(),
+        style: text_field_node.style().clone(),
+        layout: text_field_node.layout_handle(),
+        pan: text_field_node.text_pan_resolver(),
+        coordinator,
+    })));
+    slices.rare_mut().text_window = Some(text_field_node.window_sink());
 }
 
 /// The chain's backgrounds as the walk finds them. Each draws at its place in
@@ -531,14 +550,7 @@ impl Backgrounds {
             self.shape(shape.shape());
             slices.set_corner_shape(self.last_shape);
         } else if fns.read::<ClipToBoundsElement>(words).is_some() {
-            layers.split_if_drawn(slices);
-            if layers.active == ActiveLayer::OffsetOnly {
-                slices.set_layer_coordinator(site.coordinator());
-            }
-            slices.layer_mut().clip_to_bounds = true;
-            slices.set_corner_shape(self.last_shape);
-            slices.enter_layer(|| site.coordinator());
-            layers.active = ActiveLayer::Layer;
+            self.take_clip_to_bounds(site, slices, layers);
         }
         fns.capabilities()
             .contains(NodeCapabilities::LAYOUT)
@@ -575,8 +587,27 @@ impl Backgrounds {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn take_clip_to_bounds(
+        &self,
+        site: PlainSite<'_>,
+        slices: &mut ModifierNodeSlices,
+        layers: &mut LayerTrack,
+    ) {
+        layers.split_if_drawn(slices);
+        if layers.active == ActiveLayer::OffsetOnly {
+            slices.set_layer_coordinator(site.coordinator());
+        }
+        slices.layer_mut().clip_to_bounds = true;
+        slices.set_corner_shape(self.last_shape);
+        slices.enter_layer(|| site.coordinator());
+        layers.active = ActiveLayer::Layer;
+    }
+
     // Inserts every background at its place, the last first so the places
     // of those before it still hold.
+    #[inline(never)]
     fn insert_into(&mut self, slices: &mut ModifierNodeSlices) {
         // Popped in place: an iterator that owns the slots would take a copy
         // of the whole inline list.
@@ -603,6 +634,8 @@ impl Backgrounds {
 
 /// Where layout reports a node's window geometry: a scroll viewport's rect,
 /// or the origin of a selectable text, whose content is `text`'s rect.
+#[cold]
+#[inline(never)]
 fn collect_window_geometry_sink(
     any: &dyn Any,
     (parts, ordinal, padding): (Option<&Rc<LayoutParts>>, usize, EdgeInsets),
@@ -627,12 +660,12 @@ struct IndicationSite {
 }
 
 impl IndicationSite {
-    // Draws the chain's indication, if it has one, over the control's
-    // surface, in front of its content.
-    fn place(site: Option<Self>, backgrounds: &Backgrounds, slices: &mut ModifierNodeSlices) {
-        let Some(Self { look, own }) = site else {
-            return;
-        };
+    // Draws the chain's indication over the control's surface, in front of its
+    // content.
+    #[cold]
+    #[inline(never)]
+    fn place(self, backgrounds: &Backgrounds, slices: &mut ModifierNodeSlices) {
+        let Self { look, own } = self;
         let surface = backgrounds.surface(own);
         slices
             .primary
@@ -658,16 +691,6 @@ fn collect_draw_node(
     // The node's type, asked once: each check below compares it, where a
     // downcast would ask the node again.
     let kind = Any::type_id(any);
-    if let Some(clickable) = as_kind::<ClickableNode>(any, kind) {
-        *indication = Some(IndicationSite {
-            look: clickable.look(),
-            own: site.coordinator(),
-        });
-    }
-    if let Some(z_index_node) = as_kind::<crate::modifier::z_index::ZIndexNode>(any, kind) {
-        slices.rare_mut().z_index += z_index_node.z_index();
-    }
-
     let draws_before = slices.primary.draw_len();
     if let Some(commands) = as_kind::<DrawCommandNode>(any, kind) {
         slices.primary.extend_draws(
@@ -675,40 +698,73 @@ fn collect_draw_node(
                 .observed_commands(site.modifier_index)
                 .map(|command| placed_draw_command(command, site)),
         );
+        if slices.primary.draw_len() > draws_before {
+            layers.note_draw();
+        }
+        return;
+    } else if let Some(clickable) = as_kind::<ClickableNode>(any, kind) {
+        *indication = Some(IndicationSite {
+            look: clickable.look(),
+            own: site.coordinator(),
+        });
+    } else if let Some(z_index_node) = as_kind::<crate::modifier::z_index::ZIndexNode>(any, kind) {
+        slices.rare_mut().z_index += z_index_node.z_index();
+    } else if let Some(offset_node) = as_kind::<OffsetPxNode>(any, kind) {
+        collect_offset_node(offset_node, site, slices, layers);
+        return;
+    } else if let Some(layer_node) = as_kind::<GraphicsLayerNode>(any, kind) {
+        collect_graphics_layer_node(layer_node, site, slices, layers);
+        return;
     }
 
     if let Some(draw_node) = node.as_draw_node() {
         collect_draw_closures(draw_node, site, slices);
+        if slices.primary.draw_len() > draws_before {
+            layers.note_draw();
+        }
     }
-    if slices.primary.draw_len() > draws_before {
-        layers.note_draw();
-    }
+}
 
-    if let Some(offset_node) = as_kind::<OffsetPxNode>(any, kind) {
-        if offset_node.reads() == OffsetReads::WindowGeometry {
-            slices.rare_mut().follows_window = true;
-        }
-        slices.push_placement_offset(offset_node.offset_resolver());
-        layers.split_for_offset(slices);
-        let layer_node = offset_node.layer();
-        slices.push_graphics_layer(
-            layer_node.layer_snapshot(),
-            layer_node.layer_resolver(site.modifier_index),
-        );
-        slices.enter_layer(|| site.coordinator());
-        layers.active = ActiveLayer::OffsetOnly;
-    } else if let Some(layer_node) = as_kind::<GraphicsLayerNode>(any, kind) {
-        layers.split_if_drawn(slices);
-        if layers.active == ActiveLayer::OffsetOnly {
-            slices.set_layer_coordinator(site.coordinator());
-        }
-        slices.push_graphics_layer(
-            layer_node.layer_snapshot(),
-            layer_node.layer_resolver(site.modifier_index),
-        );
-        slices.enter_layer(|| site.coordinator());
-        layers.active = ActiveLayer::Layer;
+#[cold]
+#[inline(never)]
+fn collect_offset_node(
+    offset_node: &OffsetPxNode,
+    site: PlainSite<'_>,
+    slices: &mut ModifierNodeSlices,
+    layers: &mut LayerTrack,
+) {
+    if offset_node.reads() == OffsetReads::WindowGeometry {
+        slices.rare_mut().follows_window = true;
     }
+    slices.push_placement_offset(offset_node.offset_resolver());
+    layers.split_for_offset(slices);
+    let layer_node = offset_node.layer();
+    slices.push_graphics_layer(
+        layer_node.layer_snapshot(),
+        layer_node.layer_resolver(site.modifier_index),
+    );
+    slices.enter_layer(|| site.coordinator());
+    layers.active = ActiveLayer::OffsetOnly;
+}
+
+#[cold]
+#[inline(never)]
+fn collect_graphics_layer_node(
+    layer_node: &GraphicsLayerNode,
+    site: PlainSite<'_>,
+    slices: &mut ModifierNodeSlices,
+    layers: &mut LayerTrack,
+) {
+    layers.split_if_drawn(slices);
+    if layers.active == ActiveLayer::OffsetOnly {
+        slices.set_layer_coordinator(site.coordinator());
+    }
+    slices.push_graphics_layer(
+        layer_node.layer_snapshot(),
+        layer_node.layer_resolver(site.modifier_index),
+    );
+    slices.enter_layer(|| site.coordinator());
+    layers.active = ActiveLayer::Layer;
 }
 
 // `any` as a `T` when its type `kind` is `T`.
@@ -722,6 +778,7 @@ fn as_kind<T: Any>(any: &dyn Any, kind: TypeId) -> Option<&T> {
 
 /// A draw node's behind and overlay closures, or what its `draw` records
 /// when it has no overlay closure.
+#[inline(never)]
 fn collect_draw_closures(
     draw_node: &dyn cranpose_foundation::DrawModifierNode,
     site: PlainSite<'_>,
@@ -745,26 +802,40 @@ fn placed_draw_command(command: DrawCommand, site: PlainSite<'_>) -> DrawCommand
     if !site.displaceable {
         return command;
     }
-    let place = |draw: crate::draw::DrawCommandFn| -> crate::draw::DrawCommandFn {
-        let coordinator = site.coordinator();
-        Rc::new(move |scope: &mut cranpose_ui_graphics::DrawScopeDefault| {
-            use cranpose_ui_graphics::DrawScope as _;
+    placed_draw_command_displaced(command, site)
+}
 
-            let insets = coordinator.insets(scope.size());
-            if insets.is_zero() {
-                draw(scope);
-            } else {
-                scope.draw_inset(insets, |inner| draw(inner));
-            }
-        })
-    };
+#[inline(never)]
+fn placed_draw_command_displaced(command: DrawCommand, site: PlainSite<'_>) -> DrawCommand {
     match command {
-        DrawCommand::Behind(draw) => DrawCommand::Behind(place(draw)),
-        DrawCommand::WithContent(draw) => DrawCommand::WithContent(place(draw)),
-        DrawCommand::Overlay(draw) => DrawCommand::Overlay(place(draw)),
+        DrawCommand::Behind(draw) => {
+            DrawCommand::Behind(wrap_placed_draw(draw, site.coordinator()))
+        }
+        DrawCommand::WithContent(draw) => {
+            DrawCommand::WithContent(wrap_placed_draw(draw, site.coordinator()))
+        }
+        DrawCommand::Overlay(draw) => {
+            DrawCommand::Overlay(wrap_placed_draw(draw, site.coordinator()))
+        }
         // A background sits in its own coordinator's rect already.
         background @ DrawCommand::Background(_) => background,
     }
+}
+
+fn wrap_placed_draw(
+    draw: crate::draw::DrawCommandFn,
+    coordinator: CoordinatorRect,
+) -> crate::draw::DrawCommandFn {
+    Rc::new(move |scope: &mut cranpose_ui_graphics::DrawScopeDefault| {
+        use cranpose_ui_graphics::DrawScope as _;
+
+        let insets = coordinator.insets(scope.size());
+        if insets.is_zero() {
+            draw(scope);
+        } else {
+            scope.draw_inset(insets, |inner| draw(inner));
+        }
+    })
 }
 
 /// Collects modifier node slices by instantiating a temporary node chain from a [`Modifier`].

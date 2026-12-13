@@ -5,17 +5,21 @@ use std::{
 };
 
 use super::{RuntimeHandle, StateHandleLease};
-use crate::{
-    MutableStateInner, RecomposeScope, ScopeId,
-    collections::map::HashMap,
-    state::{MutationPolicy, NeverEqual},
-};
+#[cfg(test)]
+use crate::state::{MutationPolicy, NeverEqual};
+use crate::{MutableStateInner, RecomposeScope, ScopeId, collections::map::HashMap};
 
-struct TypedStateCell<T: Clone + 'static> {
+pub(super) struct TypedStateCell<T: Clone + 'static> {
     inner: MutableStateInner<T>,
 }
 
-trait ScopeWatchCell {
+impl<T: Clone + 'static> TypedStateCell<T> {
+    pub(super) fn new(inner: MutableStateInner<T>) -> Self {
+        Self { inner }
+    }
+}
+
+pub(super) trait ScopeWatchCell {
     fn unregister_scope(&self, scope_id: ScopeId);
     fn forget_scope(&self, scope_id: ScopeId);
     fn invalidate_watchers(&self);
@@ -95,12 +99,14 @@ impl StateArena {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn alloc<T: Clone + 'static>(&self, value: T, runtime: RuntimeHandle) -> StateId {
         self.alloc_with_policy(value, runtime, Rc::new(NeverEqual))
     }
 
-    /// A free cell's id, for a new value to take.
-    fn claim_slot(&self) -> StateId {
+    // A free cell's id, for a new value to take.
+    #[inline(never)]
+    pub(super) fn claim_slot(&self) -> StateId {
         let mut inner = self.inner.borrow_mut();
         loop {
             let Some(slot) = inner.free.pop() else {
@@ -128,6 +134,24 @@ impl StateArena {
         }
     }
 
+    #[inline(never)]
+    pub(super) fn store_cell_and_lease(
+        &self,
+        id: StateId,
+        cell: Rc<dyn Any>,
+        watcher_cell: Option<Rc<dyn ScopeWatchCell>>,
+        lease: Option<&Rc<StateHandleLease>>,
+    ) {
+        let mut arena = self.inner.borrow_mut();
+        let slot_entry = &mut arena.cells[id.slot_index()];
+        slot_entry.cell = Some(cell);
+        slot_entry.watcher_cell = watcher_cell;
+        if let Some(lease) = lease {
+            slot_entry.lease = Some(Rc::downgrade(lease));
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn alloc_with_policy<T: Clone + 'static>(
         &self,
         value: T,
@@ -135,29 +159,16 @@ impl StateArena {
         policy: Rc<dyn MutationPolicy<T>>,
     ) -> StateId {
         let id = self.claim_slot();
-        let slot = id.slot();
         let inner = MutableStateInner::new_with_policy(value, runtime, policy);
         inner.install_snapshot_observer(id);
         let typed_cell = Rc::new(TypedStateCell { inner });
         let cell: Rc<dyn Any> = Rc::<TypedStateCell<T>>::clone(&typed_cell);
         let watcher_cell: Rc<dyn ScopeWatchCell> = typed_cell;
-        let mut arena = self.inner.borrow_mut();
-        let slot_entry = &mut arena.cells[slot as usize];
-        slot_entry.cell = Some(cell);
-        slot_entry.watcher_cell = Some(watcher_cell);
+        self.store_cell_and_lease(id, cell, Some(watcher_cell), None);
         id
     }
 
-    /// Stores `value` in a cell of its own, which keeps no snapshot records
-    /// and no readers: see [`crate::RuntimeCell`].
-    pub(crate) fn alloc_plain<T: 'static>(&self, value: T) -> StateId {
-        let id = self.claim_slot();
-        let cell: Rc<dyn Any> = Rc::new(value);
-        self.inner.borrow_mut().cells[id.slot_index()].cell = Some(cell);
-        id
-    }
-
-    /// The value [`Self::alloc_plain`] stored for `id`, while it lives.
+    // The plain value stored for `id`, while it lives.
     pub(crate) fn plain<T: 'static>(&self, id: StateId) -> Option<Rc<T>> {
         Rc::downcast::<T>(self.get_cell_opt(id)?).ok()
     }
@@ -173,22 +184,11 @@ impl StateArena {
     }
 
     fn get_typed<T: Clone + 'static>(&self, id: StateId) -> Rc<TypedStateCell<T>> {
-        match self.get_cell_opt(id) {
-            None => panic!(
-                "state cell missing: slot={}, gen={}, expected={}",
-                id.slot(),
-                id.generation(),
-                std::any::type_name::<T>(),
-            ),
-            Some(cell) => Rc::downcast::<TypedStateCell<T>>(cell).unwrap_or_else(|_| {
-                panic!(
-                    "state cell type mismatch: slot={}, gen={}, expected={}",
-                    id.slot(),
-                    id.generation(),
-                    std::any::type_name::<T>(),
-                )
-            }),
-        }
+        let Some(cell) = self.get_cell_opt(id) else {
+            state_cell_missing(id, std::any::type_name::<T>());
+        };
+        Rc::downcast::<TypedStateCell<T>>(cell)
+            .unwrap_or_else(|_| state_cell_type_mismatch(id, std::any::type_name::<T>()))
     }
 
     fn get_typed_opt<T: Clone + 'static>(&self, id: StateId) -> Option<Rc<TypedStateCell<T>>> {
@@ -305,6 +305,7 @@ impl StateArena {
             .cloned()
     }
 
+    #[cfg(test)]
     pub(crate) fn register_lease(&self, id: StateId, lease: &Rc<StateHandleLease>) {
         let mut inner = self.inner.borrow_mut();
         let Some(slot) = inner.cells.get_mut(id.slot_index()) else {
@@ -349,6 +350,68 @@ impl StateId {
     pub(crate) const fn generation(self) -> u32 {
         self.generation
     }
+}
+
+#[cold]
+#[inline(never)]
+pub(super) fn runtime_dropped() -> ! {
+    panic!("runtime dropped")
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn runtime_id_dropped(id: super::RuntimeId) -> ! {
+    panic!("runtime {id:?} dropped")
+}
+
+#[inline(never)]
+pub(super) fn claim_state_slot(runtime: &RuntimeHandle) -> StateId {
+    runtime.with_state_arena(StateArena::claim_slot)
+}
+
+#[inline(never)]
+pub(super) fn finish_state_cell(
+    runtime: &RuntimeHandle,
+    id: StateId,
+    cell: Rc<dyn Any>,
+    watcher_cell: Option<Rc<dyn ScopeWatchCell>>,
+) -> Rc<StateHandleLease> {
+    let lease = Rc::new(StateHandleLease {
+        id,
+        runtime: runtime.clone(),
+    });
+    runtime.with_state_arena(|arena| {
+        arena.store_cell_and_lease(id, cell, watcher_cell, Some(&lease));
+    });
+    lease
+}
+
+#[inline(never)]
+pub(super) fn alloc_owned_plain_cell(runtime: &RuntimeHandle, cell: Rc<dyn Any>) -> StateId {
+    let id = claim_state_slot(runtime);
+    let lease = finish_state_cell(runtime, id, cell, None);
+    runtime.hand_to_owner(&lease);
+    id
+}
+
+#[cold]
+#[inline(never)]
+fn state_cell_missing(id: StateId, expected: &'static str) -> ! {
+    panic!(
+        "state cell missing: slot={}, gen={}, expected={expected}",
+        id.slot(),
+        id.generation(),
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn state_cell_type_mismatch(id: StateId, expected: &'static str) -> ! {
+    panic!(
+        "state cell type mismatch: slot={}, gen={}, expected={expected}",
+        id.slot(),
+        id.generation(),
+    )
 }
 
 #[cfg(test)]

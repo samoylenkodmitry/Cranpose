@@ -1066,16 +1066,15 @@ fn observe_draw_command(
     };
     let observation =
         crate::render_state::DrawObservationScope::new(node_id, modifier_index, command_index);
+    let wrap = |draw: crate::draw::DrawCommandFn| -> crate::draw::DrawCommandFn {
+        Rc::new(move |scope| {
+            crate::render_state::observe_draw_reads(observation, || draw(scope));
+        })
+    };
     match command {
-        DrawCommand::Behind(draw) => DrawCommand::Behind(Rc::new(move |scope| {
-            crate::render_state::observe_draw_reads(observation, || draw(scope));
-        })),
-        DrawCommand::WithContent(draw) => DrawCommand::WithContent(Rc::new(move |scope| {
-            crate::render_state::observe_draw_reads(observation, || draw(scope));
-        })),
-        DrawCommand::Overlay(draw) => DrawCommand::Overlay(Rc::new(move |scope| {
-            crate::render_state::observe_draw_reads(observation, || draw(scope));
-        })),
+        DrawCommand::Behind(draw) => DrawCommand::Behind(wrap(draw)),
+        DrawCommand::WithContent(draw) => DrawCommand::WithContent(wrap(draw)),
+        DrawCommand::Overlay(draw) => DrawCommand::Overlay(wrap(draw)),
         // A background reads no state.
         background @ DrawCommand::Background(_) => background,
     }

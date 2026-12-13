@@ -513,15 +513,25 @@ pub fn with_or_fresh<T: 'static, R>(
     if let Ok(Some(result)) = key.try_with(|state| f.take().map(|f| f(state))) {
         return result;
     }
-    with_fresh(fresh, f.expect("the closure runs on exactly one state"))
+    let Some(f) = f else {
+        fresh_closure_missing();
+    };
+    with_fresh(fresh, f)
 }
 
 // Out of line, so a caller keeps no room on its stack for the fresh state,
 // which takes hundreds of bytes for some crates' states and which only a
 // late destructor at thread exit needs.
+#[cold]
 #[inline(never)]
 fn with_fresh<T, R>(fresh: impl FnOnce() -> T, f: impl FnOnce(&T) -> R) -> R {
     f(&fresh_state(fresh))
+}
+
+#[cold]
+#[inline(never)]
+fn fresh_closure_missing() -> ! {
+    panic!("the closure runs on exactly one state")
 }
 
 // forwards on purpose: out of line, a state's construction takes one copy
