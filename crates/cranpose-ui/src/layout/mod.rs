@@ -857,16 +857,7 @@ fn process_pending_layout_repasses(
     applier: &mut MemoryApplier,
     root: NodeId,
 ) -> Result<(), NodeError> {
-    for node_id in context.take_modifier_slice_repass_nodes() {
-        if let Ok(node) = applier.get_mut(node_id) {
-            let any = node.as_any_mut();
-            if let Some(layout) = any.downcast_mut::<LayoutNode>() {
-                layout.mark_modifier_slices_dirty();
-            } else if let Some(subcompose) = any.downcast_mut::<SubcomposeLayoutNode>() {
-                subcompose.mark_modifier_slices_dirty();
-            }
-        }
-    }
+    context.mark_slice_repasses_stale(applier);
     let measure_repass_nodes = context.take_measure_repass_nodes();
     let repass_nodes = context.take_layout_repass_nodes();
     if measure_repass_nodes.is_empty() && repass_nodes.is_empty() {
@@ -1075,6 +1066,7 @@ impl LayoutBuilderState {
             let visit = match applier.get_mut(node_id) {
                 Ok(node) => match node.as_any_mut().downcast_mut::<SubcomposeLayoutNode>() {
                     Some(subcompose) => {
+                        subcompose.update_modifier_slices();
                         if keep {
                             subcompose.clear_placed(&self.context);
                         }
@@ -1611,6 +1603,7 @@ impl LayoutBuilderState {
         keep: bool,
     ) -> LayoutNodeVisit<'_> {
         node.clear_placed(&self.context);
+        node.update_modifier_slices();
         if keep && let Some(measured) = self.measurement_to_keep(node, constraints) {
             return LayoutNodeVisit::Keep(KeptNode {
                 ignores_child_sizes: node.cache().ignores_child_sizes(),

@@ -178,9 +178,9 @@ impl LayoutNode {
         prev_caps: NodeCapabilities,
         in_place: bool,
     ) {
-        let keep_slices = in_place && !self.modifier_slices_dirty.get();
+        let keep_slices = in_place && !self.modifier_slices_snapshot.is_stale();
         if !keep_slices {
-            self.modifier_slices_dirty.set(true);
+            self.mark_modifier_slices_dirty();
         }
         self.dispatch_modifier_invalidations_with_prev(invalidations, prev_caps, keep_slices);
     }

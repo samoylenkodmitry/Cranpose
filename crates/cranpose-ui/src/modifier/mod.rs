@@ -98,11 +98,11 @@ pub(crate) use semantics::{
     SemanticsRequesterElement, collect_semantics_from_chain, collect_semantics_into,
     collect_shared_semantics_into, semantics_reach_of_chain,
 };
-pub(crate) use slices::SlicesSnapshot;
 pub use slices::{
     ModifierNodeSlices, ModifierNodeSlicesDebugStats, ModifierSlicesRef, OuterLayerSlice,
     SliceTextRef, collect_modifier_slices, collect_slices_from_modifier,
 };
+pub(crate) use slices::{SlicesSnapshot, SlicesSource, collect_slices_aside};
 pub(crate) use window_root::WindowPopupLayer;
 pub use window_root::{
     WindowRootDescriptor, WindowRootElement, WindowRootEntry, WindowRootNode, WindowRootRegistry,

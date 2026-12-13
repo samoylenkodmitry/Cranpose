@@ -191,6 +191,7 @@ fn build_semantics_node_from_live_nodes(
 ) -> Result<SemanticsNode, NodeError> {
     let (role, has_config, bounds, child_frame, mut placement) = match applier
         .with_node::<LayoutNode, _>(node_id, |layout| {
+            layout.update_modifier_slices();
             let slices = layout.modifier_slices();
             let role = role_from_modifier_slices(&slices);
             let has_config = collect_semantics_into(layout.modifier_chain().chain(), scratch);
@@ -209,6 +210,7 @@ fn build_semantics_node_from_live_nodes(
         Ok(data) => data,
         Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => {
             match applier.with_node::<SubcomposeLayoutNode, _>(node_id, |subcompose| {
+                subcompose.update_modifier_slices();
                 let slices = subcompose.modifier_slices_snapshot();
                 subcompose.clear_needs_semantics();
                 let state = subcompose.layout_state();
@@ -613,6 +615,7 @@ impl<'a> SemanticsUpdate<'a> {
                 } else {
                     layout.semantics_reach()
                 };
+                layout.update_modifier_slices();
                 let slices = layout.modifier_slices();
                 let (bounds, child_frame) =
                     transformed_semantics_frame(&state, ctx.origin, ctx.parent_transform, &slices);
@@ -654,6 +657,7 @@ impl<'a> SemanticsUpdate<'a> {
                 if !state.is_placed() {
                     return None;
                 }
+                subcompose.update_modifier_slices();
                 let slices = subcompose.modifier_slices_snapshot();
                 let (bounds, child_frame) =
                     transformed_semantics_frame(&state, ctx.origin, ctx.parent_transform, &slices);

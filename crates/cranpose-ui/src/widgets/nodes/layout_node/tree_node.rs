@@ -169,7 +169,6 @@ impl Node for LayoutNode {
             needs_redraw,
             needs_pointer_pass,
             needs_focus_sync,
-            modifier_slices_dirty,
             debug_modifiers,
             id,
             parent,
@@ -201,7 +200,6 @@ impl Node for LayoutNode {
         needs_pointer_pass.set(false);
         needs_focus_sync.set(false);
         debug_modifiers.set(false);
-        modifier_slices_dirty.set(true);
     }
 
     fn rehouse_for_recycle(&self) -> Option<Box<dyn Node>> {

@@ -58,7 +58,6 @@ pub struct LayoutNode {
     needs_redraw: Cell<bool>,
     needs_pointer_pass: Cell<bool>,
     needs_focus_sync: Cell<bool>,
-    modifier_slices_dirty: Cell<bool>,
     debug_modifiers: Cell<bool>,
 
     id: NodeIdCell,
@@ -158,12 +157,11 @@ impl LayoutNode {
             needs_redraw,
             needs_pointer_pass,
             needs_focus_sync,
-            modifier_slices_dirty,
             debug_modifiers,
             id,
             parent,
             folded_parent,
-            modifier_slices_snapshot: _,
+            modifier_slices_snapshot,
             semantics_reach,
             owner_context_id,
             modifier_chain,
@@ -181,7 +179,7 @@ impl LayoutNode {
                 && !needs_pointer_pass.get()
                 && !needs_focus_sync.get()
                 && !debug_modifiers.get()
-                && modifier_slices_dirty.get(),
+                && modifier_slices_snapshot.is_stale(),
             "only a shell fills"
         );
         let measure_policy = match shell {
@@ -239,7 +237,6 @@ impl LayoutNode {
             debug_modifiers: Cell::new(false),
             is_virtual,
             modifier_slices_snapshot: crate::modifier::SlicesSnapshot::default(),
-            modifier_slices_dirty: Cell::new(true),
             parts,
         }
     }
@@ -254,23 +251,35 @@ impl LayoutNode {
         self.modifier_chain.modifier()
     }
 
-    fn update_modifier_slices_cache(&self) {
-        self.modifier_slices_snapshot.collect(
-            self.modifier_chain.chain(),
-            Some(&self.parts),
-            self.density.density(),
-        );
-        self.modifier_slices_dirty.set(false);
+    /// Collects the node's modifier slices when its modifier chain changed after the last
+    /// collection. A measure and a scene call it, so that reads find current slices.
+    #[inline]
+    pub fn update_modifier_slices(&mut self) {
+        self.modifier_slices_snapshot
+            .update(|| crate::modifier::SlicesSource {
+                chain: self.modifier_chain.chain(),
+                parts: &self.parts,
+                density: self.density.density(),
+            });
+    }
+
+    fn slices_source(&self) -> crate::modifier::SlicesSource<'_> {
+        crate::modifier::SlicesSource {
+            chain: self.modifier_chain.chain(),
+            parts: &self.parts,
+            density: self.density.density(),
+        }
     }
 
     /// Whether the modifier slices are built and current.
     #[cfg(test)]
     pub(crate) fn modifier_slices_ready(&self) -> bool {
-        !self.modifier_slices_dirty.get()
+        !self.modifier_slices_snapshot.is_stale()
     }
 
+    #[inline]
     pub(crate) fn mark_modifier_slices_dirty(&self) {
-        self.modifier_slices_dirty.set(true);
+        self.modifier_slices_snapshot.mark_stale(self.id.get());
     }
 
     #[cfg(test)]
@@ -293,7 +302,7 @@ impl LayoutNode {
         let curr_caps = self.modifier_capabilities();
         for invalidation in invalidations {
             if !keep_slices {
-                self.modifier_slices_dirty.set(true);
+                self.mark_modifier_slices_dirty();
             }
             let has_capability =
                 |capability| curr_caps.contains(capability) || prev_caps.contains(capability);
@@ -404,7 +413,7 @@ impl LayoutNode {
         if *self.density != density {
             self.density = crate::density::shared_density(density);
             self.parts.cache().clear();
-            self.modifier_slices_dirty.set(true);
+            self.mark_modifier_slices_dirty();
             self.mark_needs_measure();
         }
     }
@@ -413,7 +422,7 @@ impl LayoutNode {
     pub fn set_layout_direction(&mut self, direction: crate::LayoutDirection) {
         if self.modifier_chain.set_layout_direction(direction) {
             self.parts.cache().clear();
-            self.modifier_slices_dirty.set(true);
+            self.mark_modifier_slices_dirty();
             self.mark_needs_measure();
         }
     }
@@ -584,8 +593,8 @@ impl LayoutNode {
 
         let mut context = self.modifier_chain.context(Some(id));
         self.modifier_chain.move_to_node(previous, &mut context);
-        // The slices carry the node's id; they are collected again when next read.
-        self.modifier_slices_dirty.set(true);
+        // The slices carry the node's id; they are collected again.
+        self.mark_modifier_slices_dirty();
         context.take_invalidations()
     }
 
@@ -718,19 +727,22 @@ impl LayoutNode {
         }
     }
 
-    /// Borrows the node's current modifier slices without allocating a shared `Rc`.
+    /// Borrows the node's current modifier slices without allocating a shared `Rc`. After its
+    /// chain changed and before the next measure or scene collects them, it collects them for
+    /// this read alone.
     pub fn modifier_slices(&self) -> crate::modifier::ModifierSlicesRef<'_> {
-        if self.modifier_slices_dirty.get() {
-            self.update_modifier_slices_cache();
+        if self.modifier_slices_snapshot.is_stale() {
+            return crate::modifier::ModifierSlicesRef::aside(&self.slices_source());
         }
         self.modifier_slices_snapshot.borrow()
     }
 
     /// Returns the draw commands, pointer input handlers, text and graphics layer data collected
-    /// from the modifier nodes. The snapshot is rebuilt after the chain changed.
+    /// from the modifier nodes. After its chain changed and before the next measure or scene
+    /// collects them, it collects them for this read alone.
     pub fn modifier_slices_snapshot(&self) -> Rc<ModifierNodeSlices> {
-        if self.modifier_slices_dirty.get() {
-            self.update_modifier_slices_cache();
+        if self.modifier_slices_snapshot.is_stale() {
+            return crate::modifier::collect_slices_aside(&self.slices_source());
         }
         self.modifier_slices_snapshot.get()
     }
@@ -854,7 +866,6 @@ impl Clone for LayoutNode {
             debug_modifiers: Cell::new(self.debug_modifiers.get()),
             is_virtual: self.is_virtual,
             modifier_slices_snapshot: crate::modifier::SlicesSnapshot::default(),
-            modifier_slices_dirty: Cell::new(true),
             parts: Rc::clone(&self.parts),
         };
         node.sync_modifier_chain(&self.modifier(), None, None);
