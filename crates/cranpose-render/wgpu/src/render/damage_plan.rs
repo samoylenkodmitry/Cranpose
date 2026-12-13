@@ -108,10 +108,25 @@ impl PresentDamage {
                         &self.frame_damages,
                         &mut self.pool,
                     );
-                    return Some(
-                        FrameDamagePlan::new(damage, Keeper::Image(image), held)
-                            .over(over, &mut self.pool),
-                    );
+                    if !(matches!(over.damage, Damage::Full) && keeps_copy(&over, frame)) {
+                        return Some(
+                            FrameDamagePlan::new(damage, Keeper::Image(image), held)
+                                .over(over, &mut self.pool),
+                        );
+                    }
+                    // The frame changes the whole window of a page that
+                    // costs more drawn whole than copied, as a landing over
+                    // stand-ins does: the composition target keeps it, and
+                    // the images that hold a frame from before it take the
+                    // copy.
+                    self.pool.give_damage(over.damage);
+                    self.pool.give_damage(over.stand_ins);
+                    self.cleared.catch_up_from = Some(frame.packet.frame_id);
+                    let keeper = Keeper::Cleared {
+                        keeping: true,
+                        image: Some(image),
+                    };
+                    return Some(FrameDamagePlan::new(damage, keeper, held).whole(&mut self.pool));
                 }
                 // An image that comes without a frame while more such images
                 // may follow takes the frame whole.
@@ -433,7 +448,14 @@ impl GpuRenderer {
     fn copy_serves(&self, content: ImageContent) -> bool {
         match content {
             ImageContent::Cleared => true,
-            ImageContent::Numbered(_) => self.damage.swapchain.may_hand_out_unknown(),
+            ImageContent::Numbered(_) => {
+                self.damage.swapchain.may_hand_out_unknown()
+                    || self
+                        .damage
+                        .cleared
+                        .catch_up_from
+                        .is_some_and(|frame| self.damage.swapchain.holds_frame_before(frame))
+            }
             ImageContent::Untracked => false,
         }
     }

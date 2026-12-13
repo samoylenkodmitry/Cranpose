@@ -141,6 +141,10 @@ enum Scene {
     // from the first frame on: the window's first frames draw whole with
     // its placeholder.
     EarlyShader,
+    // Three window-wide boxes under a layer painted by a shader no other
+    // test draws: a page that costs more drawn whole than copied, whose
+    // first frames draw whole with the placeholder.
+    LayeredEarlyShader,
     // A layer painted by a shader whose compile outlasts a few frames, at
     // the spot from the first frame on.
     SlowShader,
@@ -622,6 +626,23 @@ fn Changing(scene: Scene, step: MutableState<u32>) {
         | Scene::SwappedSiblings => Spots(scene, step),
         Scene::WallCursor => WallCursor(step),
         Scene::SlowShaderAndSpot => SlowShaderAndSpot(step),
+        Scene::LayeredEarlyShader => {
+            for layer in 0..3 {
+                Box(
+                    rect_modifier([0.0, 0.0, WIDTH as f32, HEIGHT as f32]).background(shade(layer)),
+                    BoxSpec::default(),
+                    || {},
+                );
+            }
+            Box(
+                spot().graphics_layer(|| GraphicsLayer {
+                    render_effect: Some(unseen_shader("layered early")),
+                    ..Default::default()
+                }),
+                BoxSpec::default(),
+                || {},
+            );
+        }
         Scene::MovedCaster => {
             let [x, y, width, height] = SPOT;
             Box(
@@ -1602,6 +1623,46 @@ fn a_frame_drawn_whole_with_a_stand_in_is_drawn_whole_again_over_its_image_after
             "{label}: a frame that keeps the stand-ins drew the whole window"
         );
     });
+}
+
+// A heavy page whose first frames draw whole with a placeholder while a
+// shader compiles, in the images of a swapchain: the frame after the landing
+// draws the window into its image once, and the frames into the images that
+// hold a frame from before the landing copy it instead of drawing it again.
+#[test]
+fn images_behind_a_landing_on_a_heavy_page_take_a_copy_of_it() {
+    let Some((_lock, renderer)) = support::headless_renderer_parts_compiling_in_background_for(
+        wgpu::TextureFormat::Rgba8Unorm,
+    )
+    .map_err(|err| eprintln!("skipping (headless WGPU init failed): {err}"))
+    .ok() else {
+        return;
+    };
+    let mut harness = Harness::new(
+        renderer,
+        Scene::LayeredEarlyShader,
+        1.0,
+        Keeper::Swapchain(DIRECT),
+    );
+    let mut landed = None;
+    for index in 0..16 + SWAPCHAIN_IMAGES {
+        let frame = harness.frame(0);
+        let label = format!("frame {index}: {:?}", frame.stats);
+        if !frame.stats.pipelines_settled() {
+            assert!(landed.is_none(), "{label}: the shader landed before");
+            support::wait_for_background_compiler_idle();
+            continue;
+        }
+        support::assert_same_bytes(&label, WIDTH, &frame.kept, &frame.direct);
+        let landing = *landed.get_or_insert(index);
+        if (landing + 1..landing + SWAPCHAIN_IMAGES).contains(&index) {
+            assert!(
+                copies_a_window(&frame.stats) && frame.stats.repainted_pixels == 0,
+                "{label}: an image behind the landing drew the window again"
+            );
+        }
+    }
+    assert!(landed.is_some(), "the shader landed");
 }
 
 // A still page whose first frame draws a placeholder while a shader
