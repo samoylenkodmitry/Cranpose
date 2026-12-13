@@ -3,7 +3,7 @@
 
 use std::{any::Any, borrow::Borrow};
 
-use cranpose_core::{Applier, MemoryApplier, Node, NodeId};
+use cranpose_core::{MemoryApplier, Node, NodeId};
 use cranpose_ui::{LayoutNode, Point, Size, SubcomposeLayoutNode, widgets::LayoutState};
 use cranpose_ui_graphics::shared_sort;
 
@@ -71,8 +71,8 @@ pub(super) fn read_node_data<R>(
     erased_node_data(node, &*applier, |data, _| read(data))
 }
 
-// `read_node_data` of a node whose slices are stale: collects them, then
-// reads.
+// `read_node_data` of a node whose slices are stale: lends the node, which
+// collects them, and reads it.
 #[cold]
 #[inline(never)]
 fn read_collected<R>(
@@ -80,11 +80,7 @@ fn read_collected<R>(
     node_id: NodeId,
     read: impl FnOnce(SnapshotNodeData<'_>) -> R,
 ) -> Option<R> {
-    collect_slices(applier.get_mut(node_id).ok()?);
-    let applier: &MemoryApplier = applier;
-    erased_node_data(applier.get_ref(node_id).ok()?, applier, |data, _| {
-        read(data)
-    })
+    lend_node_data(applier, node_id, |data, _| read(data))
 }
 
 // Whether the slices of `node` went stale since they were collected.

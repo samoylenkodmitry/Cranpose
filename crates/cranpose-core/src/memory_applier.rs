@@ -357,6 +357,7 @@ impl MemoryApplier {
 
     /// Lends the node `id` until the returned [`LentNode`] is dropped; `None` when `id` names no
     /// live node.
+    #[inline]
     pub fn lend(&mut self, id: NodeId) -> Option<LentNode<'_>> {
         LentNode::take(self, id)
     }

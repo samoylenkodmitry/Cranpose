@@ -43,7 +43,8 @@ pub(super) fn lowers_inline(data: &SnapshotNodeData<'_>) -> bool {
 }
 
 // Lowers the placed child `node_id` into a record under `parent`: a leaf
-// when it needs no layer of its own, else its layer.
+// when it needs no layer of its own, else its layer, which lowers the
+// node's children through the applier while the node is lent.
 pub(super) fn lower_child(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
@@ -54,37 +55,41 @@ pub(super) fn lower_child(
     lend_placed_node_data(applier, node_id, Level::Child, |data, applier| {
         // The record takes the kind it is written as, so its insert is the
         // only change a reader sees.
-        let kind = if lowers_inline(&data) {
-            RecordKind::Leaf
-        } else {
-            RecordKind::Layer
-        };
-        let record = store.insert(RecordSeed {
-            kind,
-            node: Some(node_id),
-            parent: Some(parent),
-        });
-        write_placed_child(applier, store, (record, node_id), (data, kind), context);
+        if lowers_inline(&data) {
+            let record = insert_child(store, parent, node_id, RecordKind::Leaf);
+            write_leaf_child(store, (record, node_id), &data, context);
+            return Item::child(record);
+        }
+        let record = insert_child(store, parent, node_id, RecordKind::Layer);
+        write_node_layer(applier, store, node_id, &data, context, record);
         Item::child(record)
     })
 }
 
+fn insert_child(
+    store: &mut SceneStore,
+    parent: RecordId,
+    node_id: NodeId,
+    kind: RecordKind,
+) -> RecordId {
+    store.insert(RecordSeed {
+        kind,
+        node: Some(node_id),
+        parent: Some(parent),
+    })
+}
+
 // Writes the placed child `node_id` of `data` into `record`, whose items
-// are empty, as `kind`: a leaf when it lowers inline, else its layer.
-fn write_placed_child(
-    applier: &mut MemoryApplier,
+// are empty, as a leaf, which takes a layer when its draws group.
+fn write_leaf_child(
     store: &mut SceneStore,
     (record, node_id): (RecordId, NodeId),
-    (data, kind): (SnapshotNodeData<'_>, RecordKind),
+    data: &SnapshotNodeData<'_>,
     context: LowerContext,
 ) {
-    if kind != RecordKind::Leaf {
-        write_node_layer(applier, store, node_id, &data, context, record);
-        return;
-    }
-    write_inline(store, record, node_id, &data, context);
+    write_inline(store, record, node_id, data, context);
     if !draws_inline(store, record) {
-        layer_from_content(store, record, node_id, &data, context);
+        layer_from_content(store, record, node_id, data, context);
     }
 }
 
@@ -266,13 +271,7 @@ pub(super) fn update_dirty_inline(
             parent_abs: Some(window(store)),
             ..context
         };
-        write_placed_child(
-            applier,
-            store,
-            (record, node_id),
-            (data, RecordKind::Layer),
-            context,
-        );
+        write_node_layer(applier, store, node_id, &data, context, record);
         remove_dirty_descendants(store, record, dirty_nodes);
         holds_hit_geometry(store.layer(record))
     })
