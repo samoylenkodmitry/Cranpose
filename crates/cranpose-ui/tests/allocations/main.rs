@@ -1055,6 +1055,7 @@ fn slices_of_a_text_with_a_background_keep_their_list() {
         Rc::new(StackedRows { reversed: false }),
     );
     let region = Region::new(GLOBAL);
+    node.update_modifier_slices();
     let slices = node.modifier_slices_snapshot();
     let first = region.change();
     assert_eq!(
@@ -1067,6 +1068,7 @@ fn slices_of_a_text_with_a_background_keep_their_list() {
     let blue = modifier(Color::BLUE);
     let region = Region::new(GLOBAL);
     node.set_modifier(blue);
+    node.update_modifier_slices();
     let slices = node.modifier_slices_snapshot();
     let again = region.change();
     assert_eq!(
