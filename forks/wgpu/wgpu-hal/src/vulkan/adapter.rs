@@ -2566,6 +2566,11 @@ impl super::Instance {
                 phd_capabilities.is_driver(vk::DriverId::ARM_PROPRIETARY)
                     && arm_driver_leaks_timeline_semaphores(&info.driver_info),
             );
+            workarounds.set(
+                super::Workarounds::ANV_FAST_CLEAR_BUG,
+                phd_capabilities.is_driver(vk::DriverId::INTEL_OPEN_SOURCE_MESA)
+                    && anv_has_fcv_fast_clear_bug(phd_capabilities.properties.driver_version),
+            );
         };
 
         if let Some(driver) = phd_capabilities.driver {
@@ -3280,6 +3285,7 @@ impl super::Adapter {
             #[cfg(windows)]
             dxgi_interop: wgpu_sync::OnceCell::new(),
             texture_reads_before_fragment: core::sync::atomic::AtomicBool::new(false),
+            anv_pass_clear_rects: Default::default(),
         });
 
         let relay_semaphores = super::RelaySemaphores::new(&shared)?;
@@ -3815,6 +3821,14 @@ fn arm_driver_leaks_timeline_semaphores(driver_info: &str) -> bool {
     }
 }
 
+// Mesa ANV encodes driverVersion with VK_MAKE_VERSION. Match Mesa releases
+// through 26.3.x where Gen12 FCV_CCS_E compression shows fast-clear pixel leaks.
+fn anv_has_fcv_fast_clear_bug(driver_version: u32) -> bool {
+    let major = vk::api_version_major(driver_version);
+    let minor = vk::api_version_minor(driver_version);
+    (major, minor) <= (26, 3)
+}
+
 /// Convert Vulkan component type to wgt::CooperativeScalarType.
 fn map_vk_component_type(ty: vk::ComponentTypeKHR) -> Option<wgt::CooperativeScalarType> {
     match ty {
@@ -3941,7 +3955,12 @@ fn query_cooperative_matrix_properties(
 
 #[cfg(test)]
 mod tests {
-    use super::arm_driver_leaks_timeline_semaphores as leaks;
+    use ash::vk;
+
+    use super::{
+        anv_has_fcv_fast_clear_bug as anv_fcv_bug,
+        arm_driver_leaks_timeline_semaphores as leaks,
+    };
 
     #[test]
     fn arm_timeline_semaphore_driver_versions() {
@@ -3954,5 +3973,14 @@ mod tests {
         assert!(leaks("?"));
         assert!(leaks("v1.x50p0"));
         assert!(leaks("v1.r50"));
+    }
+
+    #[test]
+    fn anv_fcv_color_compression_driver_versions() {
+        assert!(anv_fcv_bug(vk::make_api_version(0, 25, 0, 0)));
+        assert!(anv_fcv_bug(vk::make_api_version(0, 26, 3, 1)));
+        assert!(anv_fcv_bug(vk::make_api_version(0, 26, 3, 9)));
+        assert!(!anv_fcv_bug(vk::make_api_version(0, 26, 4, 0)));
+        assert!(!anv_fcv_bug(vk::make_api_version(0, 27, 0, 0)));
     }
 }

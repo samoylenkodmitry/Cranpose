@@ -526,6 +526,7 @@ pub(crate) struct GpuRenderer {
     /// How run tables and retained glyph runs reach the GPU, and whether
     /// kept layer surfaces stay in their atlas: see [`UploadMode::copy_free`].
     pub(crate) copy_free: UploadMode,
+    pub(crate) anv_fast_clear: crate::anv_fast_clear::AnvFastClear,
     pub(crate) stage_side_scratch: StageSideScratch,
     deferred_offscreen_releases: Vec<OffscreenTarget>,
     pub(crate) effect_renderer: EffectRenderer,
@@ -609,12 +610,11 @@ impl GpuRenderer {
         let composition_format = crate::offscreen::composition_format(display_format);
         let surface_atlases = crate::frame::SurfaceAtlases::new(&init, composition_format);
         let (device, queue) = (init.target.device, init.target.queue);
-        let (adapter_backend, adapter_downlevel) =
-            (init.target.adapter_backend, init.target.adapter_downlevel);
+        let adapter_backend = init.target.adapter_backend;
         let copy_free = UploadMode::copy_free(&device, adapter_backend);
         let mut run_store = RunStore::new(
             &device,
-            RunBufferMode::for_device(&device, adapter_downlevel),
+            RunBufferMode::for_device(&device, init.target.adapter_downlevel),
             copy_free,
         );
         let uniform_bind_group_layout = create_viewport_uniform_layout(&device);
@@ -632,7 +632,6 @@ impl GpuRenderer {
             },
             TEXT_GLYPH_ATLAS_MIN_SIZE,
         );
-
         landings::configure_glass_material_folds();
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -707,6 +706,7 @@ impl GpuRenderer {
             renderer_pipelines::overlay_shaders(&device, adapter_backend, layouts);
 
         let mut renderer = Self {
+            anv_fast_clear: crate::anv_fast_clear::AnvFastClear::new(&device),
             queue,
             device_errors: init.device_errors,
             renderer_epoch: init.renderer_epoch,

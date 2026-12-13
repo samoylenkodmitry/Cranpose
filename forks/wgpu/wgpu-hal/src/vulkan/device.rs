@@ -927,6 +927,37 @@ impl super::Device {
         &self.shared.instance
     }
 
+    /// Reports whether this Vulkan device runs on Intel Mesa ANV through 26.3.x
+    /// with the Gen12 `FCV_CCS_E` fast-clear pixel-leak defect.
+    pub fn has_anv_fast_clear_bug(&self) -> bool {
+        self.shared
+            .workarounds
+            .contains(super::Workarounds::ANV_FAST_CLEAR_BUG)
+    }
+
+    /// Arms scissored `[x, y, width, height]` color-clear rects to be issued
+    /// via `vkCmdClearAttachments` at the start of the next `LOAD_CLEAR` render
+    /// pass begun on the calling thread. No-op when [`Self::has_anv_fast_clear_bug`]
+    /// is false.
+    pub fn arm_anv_pass_clear_rects(&self, rects: &[[u32; 4]]) {
+        if !self.has_anv_fast_clear_bug() || rects.is_empty() {
+            return;
+        }
+        self.shared
+            .anv_pass_clear_rects
+            .arm(std::thread::current().id(), rects);
+    }
+
+    /// Clears any unconsumed ANV color-clear rects armed for the calling thread.
+    pub fn clear_anv_pass_clear_rects(&self) {
+        if !self.has_anv_fast_clear_bug() {
+            return;
+        }
+        self.shared
+            .anv_pass_clear_rects
+            .clear_armed(std::thread::current().id());
+    }
+
     fn get_memory_properties(&self) -> Option<MemoryProperties> {
         if !self
             .shared
@@ -2758,6 +2789,28 @@ impl crate::Device for super::Device {
     }
     fn pipeline_cache_validation_key(&self) -> Option<[u8; 16]> {
         Some(self.shared.pipeline_cache_validation_key)
+    }
+    fn claim_anv_pass_clear_ticket(&self) -> Option<NonZeroU32> {
+        if !self.has_anv_fast_clear_bug() {
+            return None;
+        }
+        self.shared
+            .anv_pass_clear_rects
+            .claim_ticket(std::thread::current().id())
+    }
+    fn activate_anv_pass_clear_ticket(&self, ticket: Option<NonZeroU32>) {
+        if !self.has_anv_fast_clear_bug() {
+            return;
+        }
+        self.shared
+            .anv_pass_clear_rects
+            .activate_ticket(std::thread::current().id(), ticket);
+    }
+    fn release_anv_pass_clear_ticket(&self, ticket: NonZeroU32) {
+        if !self.has_anv_fast_clear_bug() {
+            return;
+        }
+        self.shared.anv_pass_clear_rects.release_ticket(ticket);
     }
     unsafe fn destroy_pipeline_cache(&self, cache: super::PipelineCache) {
         unsafe { self.shared.raw.destroy_pipeline_cache(cache.raw, None) }

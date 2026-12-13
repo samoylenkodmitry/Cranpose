@@ -26,7 +26,7 @@ impl FirstRun {
         }
     }
 
-    pub(super) fn drawn_range(first: Option<Self>) -> Range<u32> {
+    pub(crate) fn drawn_range(first: Option<Self>) -> Range<u32> {
         match first {
             Some(Self::Window(window)) => window,
             Some(Self::SnappedPageFill(_)) | None => 0..u32::MAX,
@@ -373,7 +373,7 @@ impl<'s> PassSegments<'s> {
     }
 
     #[inline]
-    pub(super) fn iter(self) -> impl ExactSizeIterator<Item = PassSegment<'s>> {
+    pub(crate) fn iter(self) -> impl ExactSizeIterator<Item = PassSegment<'s>> {
         (0..self.len()).map(move |index| self.at(index))
     }
 }

@@ -313,6 +313,7 @@ pub struct RenderPass {
     timestamp_writes: Option<PassTimestampWrites>,
     occlusion_query_set: Option<Arc<QuerySet>>,
     multiview_mask: Option<NonZeroU32>,
+    anv_clear_ticket: Option<NonZeroU32>,
 
     // Resource binding dedupe state.
     current_bind_groups: BindGroupStateChange,
@@ -337,15 +338,19 @@ impl RenderPass {
             multiview_mask,
         } = desc;
 
+        let device = parent.device().clone();
+        let anv_clear_ticket = device.raw().claim_anv_pass_clear_ticket();
+
         Self {
             base: BasePass::new(label),
-            device: parent.device().clone(),
+            device,
             parent: Some(parent),
             color_attachments,
             depth_stencil_attachment,
             timestamp_writes,
             occlusion_query_set,
             multiview_mask,
+            anv_clear_ticket,
 
             current_bind_groups: BindGroupStateChange::new(),
             current_pipeline: StateChange::new(),
@@ -362,6 +367,7 @@ impl RenderPass {
             timestamp_writes: None,
             occlusion_query_set: None,
             multiview_mask: None,
+            anv_clear_ticket: None,
             current_bind_groups: BindGroupStateChange::new(),
             current_pipeline: StateChange::new(),
         }
@@ -374,6 +380,14 @@ impl RenderPass {
 
     pub fn device(&self) -> &Arc<Device> {
         &self.device
+    }
+}
+
+impl Drop for RenderPass {
+    fn drop(&mut self) {
+        if let Some(ticket) = self.anv_clear_ticket.take() {
+            self.device.raw().release_anv_pass_clear_ticket(ticket);
+        }
     }
 }
 
@@ -1234,6 +1248,7 @@ impl RenderPassInfo {
         snatch_guard: &SnatchGuard<'_>,
         query_set_writes: &mut QuerySetWrites,
         multiview_mask: Option<NonZeroU32>,
+        anv_clear_ticket: &mut Option<NonZeroU32>,
     ) -> Result<Self, RenderPassErrorInner> {
         profiling::scope!("RenderPassInfo::start");
 
@@ -1759,11 +1774,18 @@ impl RenderPassInfo {
             timestamp_writes: timestamp_writes_hal,
             occlusion_query_set: occlusion_query_set_hal,
         };
-        unsafe {
+        if let Some(ticket) = anv_clear_ticket.take() {
+            device.raw().activate_anv_pass_clear_ticket(Some(ticket));
+        }
+        let begin_result = unsafe {
             encoder
                 .begin_render_pass(&hal_desc)
-                .map_err(|e| device.handle_hal_error(e))?;
+                .map_err(|e| device.handle_hal_error(e))
         };
+        if begin_result.is_err() {
+            device.raw().activate_anv_pass_clear_ticket(None);
+        }
+        begin_result?;
         drop(color_attachments_hal); // Drop, so we can consume `color_attachments` for the tracker.
 
         // Can't borrow the tracker more than once, so have to add to the tracker after the `begin_render_pass` hal call.
@@ -2251,6 +2273,7 @@ impl RenderPass {
                 timestamp_writes: self.timestamp_writes.take(),
                 occlusion_query_set: self.occlusion_query_set.take(),
                 multiview_mask: self.multiview_mask,
+                anv_clear_ticket: self.anv_clear_ticket.take(),
             })
         })
     }
@@ -2327,10 +2350,20 @@ pub(super) fn encode_render_pass(
     mut timestamp_writes: Option<PassTimestampWrites>,
     occlusion_query_set: Option<Arc<QuerySet>>,
     multiview_mask: Option<NonZeroU32>,
+    anv_clear_ticket: Option<NonZeroU32>,
 ) -> Result<(), RenderPassError> {
     let pass_scope = PassErrorScope::Pass;
 
     let device = parent_state.device;
+    struct TicketGuard<'a>(&'a Device, Option<NonZeroU32>);
+    impl Drop for TicketGuard<'_> {
+        fn drop(&mut self) {
+            if let Some(ticket) = self.1.take() {
+                self.0.raw().release_anv_pass_clear_ticket(ticket);
+            }
+        }
+    }
+    let mut anv_clear_ticket = TicketGuard(device, anv_clear_ticket);
 
     let mut indirect_draw_validation_batcher = crate::indirect_validation::DrawBatcher::new();
 
@@ -2380,6 +2413,7 @@ pub(super) fn encode_render_pass(
             parent_state.snatch_guard,
             parent_state.query_set_writes,
             multiview_mask,
+            &mut anv_clear_ticket.1,
         )
         .map_pass_err(pass_scope)?;
 

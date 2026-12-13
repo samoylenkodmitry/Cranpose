@@ -1189,6 +1189,11 @@ pub trait Device: WasmNotSendSync {
     fn pipeline_cache_validation_key(&self) -> Option<[u8; 16]> {
         None
     }
+    fn claim_anv_pass_clear_ticket(&self) -> Option<NonZeroU32> {
+        None
+    }
+    fn activate_anv_pass_clear_ticket(&self, _ticket: Option<NonZeroU32>) {}
+    fn release_anv_pass_clear_ticket(&self, _ticket: NonZeroU32) {}
     unsafe fn destroy_pipeline_cache(&self, cache: <Self::A as Api>::PipelineCache);
 
     unsafe fn create_query_set(

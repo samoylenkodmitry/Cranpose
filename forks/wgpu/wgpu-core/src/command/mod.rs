@@ -373,7 +373,8 @@ impl CommandEncoderStatus {
                 *self = st;
                 Err(EncoderStateError::Ended)
             }
-            Self::Recording(_) => {
+            Self::Recording(mut inner) => {
+                inner.release_anv_clear_tickets();
                 *self = make_error_state(EncoderStateError::Unlocked);
                 Err(EncoderStateError::Unlocked)
             }
@@ -403,8 +404,15 @@ impl CommandEncoderStatus {
                 }
                 Self::Finished(inner)
             }
-            Self::Consumed | Self::Finished(_) => make_error_state(EncoderStateError::Ended),
-            Self::Locked(_) => make_error_state(EncoderStateError::Locked),
+            Self::Consumed => make_error_state(EncoderStateError::Ended),
+            Self::Finished(mut inner) => {
+                inner.release_anv_clear_tickets();
+                make_error_state(EncoderStateError::Ended)
+            }
+            Self::Locked(mut inner) => {
+                inner.release_anv_clear_tickets();
+                make_error_state(EncoderStateError::Locked)
+            }
             st @ Self::Error(_) => st,
             Self::Transitioning => unreachable!(),
         }
@@ -417,7 +425,14 @@ impl CommandEncoderStatus {
     ///
     /// Since we do not track the state of an invalid encoder, it is not
     /// necessary to unlock an encoder that has been invalidated.
+    fn release_anv_clear_tickets(&mut self) {
+        if let Self::Recording(data) | Self::Locked(data) | Self::Finished(data) = self {
+            data.release_anv_clear_tickets();
+        }
+    }
+
     fn invalidate<E: Clone + Into<CommandEncoderError>>(&mut self, err: E) -> E {
+        self.release_anv_clear_tickets();
         #[cfg(feature = "trace")]
         let trace_commands = match self {
             Self::Recording(cmd_buf_data) => Some(
@@ -538,6 +553,7 @@ impl Drop for CommandEncoder {
         profiling::scope!("CommandEncoder::drop");
         api_log!("CommandEncoder::drop {:?}", self as *const _);
         resource_log!("Drop {}", self.error_ident());
+        self.data.lock().release_anv_clear_tickets();
     }
 }
 
@@ -890,6 +906,24 @@ pub struct CommandBufferMutable {
 }
 
 impl CommandBufferMutable {
+    fn release_anv_clear_tickets(&mut self) {
+        for command in &mut self.commands {
+            if let ArcCommand::RunRenderPass {
+                anv_clear_ticket, ..
+            } = command
+            {
+                if let Some(ticket) = anv_clear_ticket.take() {
+                    self.encoder
+                        .device
+                        .raw()
+                        .release_anv_pass_clear_ticket(ticket);
+                }
+            }
+        }
+    }
+}
+
+impl CommandBufferMutable {
     pub(crate) fn into_baked_commands(self) -> BakedCommands {
         BakedCommands {
             encoder: self.encoder,
@@ -1164,7 +1198,29 @@ impl CommandEncoder {
             );
         }
 
-        for command in commands {
+        struct CommandTicketGuard<'a> {
+            device: &'a Device,
+            commands: alloc::vec::IntoIter<ArcCommand>,
+        }
+        impl Drop for CommandTicketGuard<'_> {
+            fn drop(&mut self) {
+                for command in &mut self.commands {
+                    if let ArcCommand::RunRenderPass {
+                        anv_clear_ticket: Some(ticket),
+                        ..
+                    } = command
+                    {
+                        self.device.raw().release_anv_pass_clear_ticket(ticket);
+                    }
+                }
+            }
+        }
+
+        let mut command_guard = CommandTicketGuard {
+            device,
+            commands: commands.into_iter(),
+        };
+        while let Some(command) = command_guard.commands.next() {
             if matches!(
                 command,
                 ArcCommand::RunRenderPass { .. }
@@ -1201,6 +1257,7 @@ impl CommandEncoder {
                         timestamp_writes,
                         occlusion_query_set,
                         multiview_mask,
+                        anv_clear_ticket,
                     } => {
                         api_log!(
                             "Begin encoding render pass with '{}' label",
@@ -1214,6 +1271,7 @@ impl CommandEncoder {
                             timestamp_writes,
                             occlusion_query_set,
                             multiview_mask,
+                            anv_clear_ticket,
                         );
                         match res.as_ref() {
                             Err(err) => {

@@ -55,8 +55,13 @@ simulator's and a macOS virtual machine's paravirtual GPU), whether a
 pipeline cache holds pipelines not yet read out (Metal's archive adds, Vulkan's
 data size), one Vulkan memory allocator, naga IR shared through `Arc` and,
 on Linux, the hardware Vulkan drivers loaded directly beside a software
-driver below.
-`cranpose-wgpu-core` requires those, makes template modules, allocates
+driver below. `wgpu_hal::vulkan::Device::has_anv_fast_clear_bug`,
+`arm_anv_pass_clear_rects`, and `clear_anv_pass_clear_rects` identify
+Intel Mesa ANV through 26.3.x and issue scissored `vkCmdClearAttachments`
+on un-occluded blended regions over fast clears while keeping `CCS_E`
+compression.
+`cranpose-wgpu-core` requires those, forwards ANV scissored color-clear
+tickets across deferred render passes, makes template modules, allocates
 `zero_buffer` lazily on first zero-fill, initializes `IndirectValidation` lazily
 on first `BufferUsages::INDIRECT` buffer, skips empty `PendingWrites` buffer
 transit encoders on `Metal` and `Noop`, reuses one open `Metal` / `Noop`

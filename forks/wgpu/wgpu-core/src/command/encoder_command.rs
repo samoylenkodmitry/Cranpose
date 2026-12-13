@@ -159,6 +159,8 @@ pub enum Command<R: ReferenceType> {
         timestamp_writes: Option<crate::command::PassTimestampWrites<R::QuerySet>>,
         occlusion_query_set: Option<R::QuerySet>,
         multiview_mask: Option<NonZero<u32>>,
+        #[cfg_attr(feature = "serde", serde(skip))]
+        anv_clear_ticket: Option<NonZero<u32>>,
     },
     BuildAccelerationStructures {
         blas: Vec<crate::ray_tracing::OwnedBlasBuildEntry<R>>,

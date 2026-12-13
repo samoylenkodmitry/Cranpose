@@ -297,7 +297,7 @@ fn prefix_blit(prefix: &OpaquePrefix, texture: Rc<OffscreenTarget>) -> ResolvedC
         scissor: None,
         kind: ResolvedCompositeKind::Blit {
             alpha: 1.0,
-            blend_mode: BlendMode::SrcOver,
+            blend_mode: BlendMode::Src,
             rounded_mask: None,
             sample_mode: CompositeSampleMode::Nearest,
             source_viewport: None,
