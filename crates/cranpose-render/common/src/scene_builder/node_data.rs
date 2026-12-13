@@ -104,6 +104,48 @@ fn collect_slices(node: &mut dyn Node) {
     }
 }
 
+// Reads the node `node_id` with `applier` shared, for a step that reaches
+// other nodes and changes none: a node whose slices went stale reads them
+// collected aside.
+pub(super) fn read_node_shared<R>(
+    applier: &MemoryApplier,
+    node_id: NodeId,
+    read: impl FnOnce(SnapshotNodeData<'_>) -> R,
+) -> Option<R> {
+    let node: &dyn Any = applier.get_ref(node_id).ok()?;
+    erased_node_data(node, applier, |data, _| read(data))
+}
+
+// What a shared read of a node found: the result of the read, or slices that
+// went stale, which a read that lends the node collects.
+pub(super) enum SharedRead<R> {
+    Read(R),
+    Stale,
+}
+
+// Reads the node `node_id` with `applier` shared while its slices are
+// current; `None` when no layout node lives under `node_id`.
+pub(super) fn read_current_shared<R>(
+    applier: &MemoryApplier,
+    node_id: NodeId,
+    read: impl FnOnce(SnapshotNodeData<'_>) -> R,
+) -> Option<SharedRead<R>> {
+    let node: &dyn Any = applier.get_ref(node_id).ok()?;
+    if slices_stale(node) {
+        return Some(SharedRead::Stale);
+    }
+    erased_node_data(node, applier, |data, _| read(data)).map(SharedRead::Read)
+}
+
+pub(super) fn read_placed_shared<R>(
+    applier: &MemoryApplier,
+    node_id: NodeId,
+    level: Level,
+    read: impl FnOnce(SnapshotNodeData<'_>) -> R,
+) -> Option<R> {
+    read_node_shared(applier, node_id, |data| Some(read(placed(data, level)?)))?
+}
+
 // Reads the node `node_id` lent out of `applier`, so that `read` reaches the
 // other nodes through the applier, as a parent that lowers its children does.
 pub(super) fn lend_node_data<R>(

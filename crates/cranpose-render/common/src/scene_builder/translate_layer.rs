@@ -11,7 +11,7 @@ use super::{
     DrawTarget, GraphChanges, GroupPaint, Inherited, KeptChild, LowerContext, OwnDraws,
     ParentOrigin, PlacedGeometry, SnapshotNodeData, TranslateAncestorContext, TranslateGeometry,
     WrapperPlacement, Wrapping, child_identity, clear_wrapper_draws, collect_wrapper_chain,
-    forget_dirty_node, hit_test_from_slices, layer_and_node_bounds, layer_identity, lend_node_data,
+    forget_dirty_node, hit_test_from_slices, layer_and_node_bounds, layer_identity, lend_node_data, read_current_shared, SharedRead,
     lower_child, modifier_slices_have_origin_sinks, move_kept_child, placed_child_geometry,
     placing_transform, retained_wrapper_matches_layout, set_bounds, shaped_graphics_layer,
     shaped_outer_graphics_layer, text_node, translate_unwrapped, wrapper_bounds, wrapper_levels,
@@ -53,72 +53,98 @@ fn try_translate_scrolled_layer(
     let Some(node_id) = layer_identity(store.layer(container)) else {
         return false;
     };
+    // A container whose children all stay translates with the applier
+    // shared; one that a child enters, or whose slices went stale, is lent.
+    let at = (container, node_id);
+    let shared: &MemoryApplier = applier;
+    match read_current_shared(shared, node_id, |data| {
+        translate_scrolled(Reach::Shared(shared), store, at, dirty_nodes, ancestors, &data)
+    }) {
+        None => return false,
+        Some(SharedRead::Read(Translated::Done(done))) => return done,
+        Some(SharedRead::Read(Translated::EnteringChildren) | SharedRead::Stale) => {}
+    }
     lend_node_data(applier, node_id, |data, applier| {
-        if store.layer(container).kind() != RecordKind::Wrapper {
-            return translate_unwrapped(applier, store, container, dirty_nodes, ancestors, &data);
-        }
-        let slices = &data.modifier_slices;
-        let levels = wrapper_levels(node_id, slices);
-        if levels.is_empty() {
-            return false;
-        }
-        let size = data.layout_state.size();
-        let placement = data.layout_state.position();
-        let Some((wrappers, inner)) = collect_wrapper_chain(store, container, node_id) else {
-            return false;
-        };
-        if wrappers.len() != levels.len()
-            || !wrappers.iter().zip(levels.iter()).all(|(&wrapper, level)| {
-                let (local_bounds, _) = wrapper_bounds(level, size);
-                let expected = level
-                    .outer
-                    .and_then(|outer| shaped_outer_graphics_layer(outer, local_bounds));
-                retained_wrapper_matches_layout(store.layer(wrapper), level, size)
-                    && graphics_layers_read_alike(
-                        store.graphics_layer(wrapper),
-                        expected.as_deref(),
-                    )
-            })
-        {
-            return false;
-        }
-        if !translate_layer_from_data(
-            applier,
-            store,
-            inner,
-            dirty_nodes,
-            ancestors,
-            &data,
-            Wrapping::Wrapped,
-        ) {
-            return false;
-        }
-        let draws = DrawTarget {
-            size,
-            motion_context_animated: store.layer(inner).motion_context_animated(),
-            paint: None,
-        };
-        let before_wrappers: smallvec::SmallVec<[OwnDrawsStamp; 4]> = wrappers
-            .iter()
-            .map(|&wrapper| OwnDrawsStamp::of(store.layer(wrapper)))
-            .collect();
-        for index in 0..wrappers.len() {
-            let kept = wrappers.get(index + 1).copied().unwrap_or(inner);
-            clear_wrapper_draws(store, wrappers[index], kept);
-        }
-        let place = WrapperPlacement {
-            placement,
-            parent_content_offset: ancestors.inherited.parent_content_offset,
-        };
-        write_wrapper_chain(store, &wrappers, inner, &levels, place, draws);
-        for (&wrapper, &before_own) in wrappers.iter().zip(before_wrappers.iter()).rev() {
-            if before_own.changed(store.layer(wrapper)) {
-                store.note_content_change(wrapper);
-            }
-        }
-        true
+        let step = translate_scrolled(Reach::Lent(applier), store, at, dirty_nodes, ancestors, &data);
+        matches!(step, Translated::Done(true))
     })
     .unwrap_or(false)
+}
+
+// Translates the scrolled `container` of the node `node_id`, read as `data`,
+// reaching the other nodes through `applier`.
+fn translate_scrolled(
+    applier: Reach<'_>,
+    store: &mut SceneStore,
+    (container, node_id): (RecordId, NodeId),
+    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+    ancestors: TranslateAncestorContext<'_>,
+    data: &SnapshotNodeData<'_>,
+) -> Translated {
+    if store.layer(container).kind() != RecordKind::Wrapper {
+        return translate_unwrapped(applier, store, container, dirty_nodes, ancestors, data);
+    }
+    let slices = &data.modifier_slices;
+    let levels = wrapper_levels(node_id, slices);
+    if levels.is_empty() {
+        return Translated::Done(false);
+    }
+    let size = data.layout_state.size();
+    let placement = data.layout_state.position();
+    let Some((wrappers, inner)) = collect_wrapper_chain(store, container, node_id) else {
+        return Translated::Done(false);
+    };
+    if wrappers.len() != levels.len()
+        || !wrappers.iter().zip(levels.iter()).all(|(&wrapper, level)| {
+            let (local_bounds, _) = wrapper_bounds(level, size);
+            let expected = level
+                .outer
+                .and_then(|outer| shaped_outer_graphics_layer(outer, local_bounds));
+            retained_wrapper_matches_layout(store.layer(wrapper), level, size)
+                && graphics_layers_read_alike(
+                    store.graphics_layer(wrapper),
+                    expected.as_deref(),
+                )
+        })
+    {
+        return Translated::Done(false);
+    }
+    match translate_layer_from_data(
+        applier,
+        store,
+        inner,
+        dirty_nodes,
+        ancestors,
+        data,
+        Wrapping::Wrapped,
+    ) {
+        Translated::Done(true) => {}
+        stopped => return stopped,
+    }
+    let draws = DrawTarget {
+        size,
+        motion_context_animated: store.layer(inner).motion_context_animated(),
+        paint: None,
+    };
+    let before_wrappers: smallvec::SmallVec<[OwnDrawsStamp; 4]> = wrappers
+        .iter()
+        .map(|&wrapper| OwnDrawsStamp::of(store.layer(wrapper)))
+        .collect();
+    for index in 0..wrappers.len() {
+        let kept = wrappers.get(index + 1).copied().unwrap_or(inner);
+        clear_wrapper_draws(store, wrappers[index], kept);
+    }
+    let place = WrapperPlacement {
+        placement,
+        parent_content_offset: ancestors.inherited.parent_content_offset,
+    };
+    write_wrapper_chain(store, &wrappers, inner, &levels, place, draws);
+    for (&wrapper, &before_own) in wrappers.iter().zip(before_wrappers.iter()).rev() {
+        if before_own.changed(store.layer(wrapper)) {
+            store.note_content_change(wrapper);
+        }
+    }
+    Translated::Done(true)
 }
 
 pub(super) struct TranslatedContainer {
@@ -216,10 +242,9 @@ enum ChildOrder {
 }
 
 fn translated_children(
-    applier: &mut MemoryApplier,
+    applier: &MemoryApplier,
     store: &SceneStore,
     children: &[Item],
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
     fresh_children: &[NodeId],
     scratch: &mut TranslateScratch,
 ) -> Option<ChildOrder> {
@@ -266,7 +291,6 @@ fn translated_children(
             &mut scratch.old_index_by_id,
         )
     };
-    scratch.fresh_slices = check_retained_children(store, children, dirty_nodes, placed_fresh)?;
     Some(order)
 }
 
@@ -557,7 +581,7 @@ pub(super) fn apply_translated_container_state(
 }
 
 fn reconcile_translated_children(
-    applier: &mut MemoryApplier,
+    applier: &MemoryApplier,
     store: &mut SceneStore,
     list: &mut Vec<Item>,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
@@ -594,7 +618,7 @@ fn reconcile_translated_children(
 }
 
 fn reconcile_shifted_children(
-    applier: &mut MemoryApplier,
+    applier: &MemoryApplier,
     store: &mut SceneStore,
     list: &mut Vec<Item>,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
@@ -678,14 +702,14 @@ fn with_translate_scratch<R>(f: impl FnOnce(&mut TranslateScratch) -> R) -> R {
 }
 
 pub(super) fn translate_layer_from_data(
-    applier: &mut MemoryApplier,
+    mut applier: Reach<'_>,
     store: &mut SceneStore,
     container: RecordId,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
     ancestors: TranslateAncestorContext<'_>,
     data: &SnapshotNodeData<'_>,
     wrapping: Wrapping,
-) -> bool {
+) -> Translated {
     let inherited = ancestors.inherited;
     let SnapshotNodeData {
         layout_state,
@@ -708,7 +732,7 @@ pub(super) fn translate_layer_from_data(
     )
     .is_none()
     {
-        return false;
+        return Translated::Done(false);
     }
     // The container's own draws and text are recorded again around the
     // children it keeps: an unchanged draw reuses its recording, while
@@ -716,15 +740,26 @@ pub(super) fn translate_layer_from_data(
     let before_own = OwnDrawsStamp::of(store.layer(container));
     let mut parts = ItemParts::of(store, container);
     let mut list = store.lists.take();
+    let mut entering = false;
     let translated = with_translate_scratch(|scratch| {
         let order = translated_children(
-            applier,
+            applier.shared(),
             store,
             parts.children(),
-            dirty_nodes,
             fresh_children,
             scratch,
         )?;
+        // A child that enters lowers through a lent container: a shared
+        // step stops here, before it changes anything.
+        if matches!(applier, Reach::Shared(_))
+            && scratch.placed_fresh.iter().any(|placed| placed.old_index.is_none())
+        {
+            entering = true;
+            return None;
+        }
+        let fresh_slices =
+            check_retained_children(store, parts.children(), dirty_nodes, &mut scratch.placed_fresh)?;
+        scratch.fresh_slices = fresh_slices;
         let geometry = translated_geometry(
             store,
             container,
@@ -742,7 +777,12 @@ pub(super) fn translate_layer_from_data(
         }
         // The children are placed against the container's new content offset.
         store.set_content_offset(container, geometry.content_offset);
-        build_entering_children(applier, store, container, scratch, dirty_nodes, children);
+        match &mut applier {
+            Reach::Lent(applier) => {
+                build_entering_children(applier, store, container, scratch, dirty_nodes, children);
+            }
+            Reach::Shared(_) => scratch.entering.clear(),
+        }
         apply_translated_container_state(
             store,
             container,
@@ -752,7 +792,7 @@ pub(super) fn translate_layer_from_data(
             &geometry,
         );
         reconcile_translated_children(
-            applier,
+            applier.shared(),
             store,
             &mut list,
             dirty_nodes,
@@ -765,7 +805,11 @@ pub(super) fn translate_layer_from_data(
     if translated.is_none() {
         store.lists.give(list);
         parts.give_back(store);
-        return false;
+        return if entering {
+            Translated::EnteringChildren
+        } else {
+            Translated::Done(false)
+        };
     }
     let mut own = parts.own_draws();
     finish_translated_container(
@@ -778,7 +822,31 @@ pub(super) fn translate_layer_from_data(
     );
     own.finish(store);
     parts.remove_gone(store);
-    true
+    Translated::Done(true)
+}
+
+// What a translate step reaches the other nodes through: the applier shared,
+// which lowers no node, or the applier of a lent container, which lowers the
+// children that enter it.
+pub(super) enum Reach<'a> {
+    Shared(&'a MemoryApplier),
+    Lent(&'a mut MemoryApplier),
+}
+
+impl Reach<'_> {
+    fn shared(&self) -> &MemoryApplier {
+        match self {
+            Self::Shared(applier) => applier,
+            Self::Lent(applier) => applier,
+        }
+    }
+}
+
+// How a translate step ended: done, translated or not, or stopped before
+// any change because a child enters a container read with the applier shared.
+pub(super) enum Translated {
+    Done(bool),
+    EnteringChildren,
 }
 
 // Writes the items of `container` a translate step kept and built in

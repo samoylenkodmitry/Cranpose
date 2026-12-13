@@ -7,9 +7,10 @@ use cranpose_ui::{
 
 use super::{
     SnapshotNodeData, TranslateAncestorContext, TranslateGeometry, TranslatedContainer, Wrapping,
-    modifier_slices_have_origin_sinks, read_node_data,
+    modifier_slices_have_origin_sinks, read_node_shared,
     translate_layer::{
-        apply_translated_container_state, translate_layer_from_data, translated_write,
+        Reach, Translated, apply_translated_container_state, translate_layer_from_data,
+        translated_write,
     },
     translated_container,
 };
@@ -47,17 +48,17 @@ impl TextNodeParts {
 // `data`: a label that drew its text alone takes its text and place where
 // it is, any other layer the full update.
 pub(super) fn translate_unwrapped(
-    applier: &mut MemoryApplier,
+    applier: Reach<'_>,
     store: &mut SceneStore,
     container: RecordId,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
     ancestors: TranslateAncestorContext<'_>,
     data: &SnapshotNodeData<'_>,
-) -> bool {
+) -> Translated {
     if draws_text_alone(store, container)
         && let Some(done) = translate_leaf_text(store, container, data, ancestors)
     {
-        return done;
+        return Translated::Done(done);
     }
     translate_layer_from_data(
         applier,
@@ -129,13 +130,13 @@ pub(super) fn translate_leaf_text(
 // no longer draws text alone, which leaves it to the walk beneath the
 // container.
 pub(super) fn retext_kept_leaf(
-    applier: &mut MemoryApplier,
+    applier: &MemoryApplier,
     store: &mut SceneStore,
     layer: RecordId,
     children: TranslateAncestorContext<'_>,
 ) -> Option<bool> {
     let node_id = store.layer(layer).node_id()?;
-    read_node_data(applier, node_id, |data| {
+    read_node_shared(applier, node_id, |data| {
         translate_leaf_text(store, layer, &data, children)
     })
     .flatten()

@@ -9,7 +9,7 @@ use super::{
     draw_recording::OwnDraws,
     lend_placed_node_data, modifier_slices_have_origin_sinks,
     node_layer::NodeContent,
-    read_placed_node_data, remove_dirty_descendants, slices_hit_something,
+    read_placed_node_data, read_placed_shared, remove_dirty_descendants, slices_hit_something,
     text_node::{TextNodeParts, drawn_text, refresh_text_node},
     translate_layer::holds_hit_geometry,
     with_node_layer, write_node_layer,
@@ -311,7 +311,7 @@ fn retext_inline(
 // when it no longer draws its text alone inline, which leaves it to the
 // walk beneath the container.
 pub(super) fn retext_kept_inline(
-    applier: &mut MemoryApplier,
+    applier: &MemoryApplier,
     store: &mut SceneStore,
     record: RecordId,
     context: LowerContext,
@@ -319,7 +319,7 @@ pub(super) fn retext_kept_inline(
     let Some(node_id) = store.layer(record).owner() else {
         return false;
     };
-    read_placed_node_data(applier, node_id, Level::Child, |data| {
+    read_placed_shared(applier, node_id, Level::Child, |data| {
         lowers_inline(&data) && retext_inline(store, record, &data, context)
     })
     .unwrap_or(false)

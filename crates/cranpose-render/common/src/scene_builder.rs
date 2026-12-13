@@ -40,8 +40,8 @@ use text_node::translate_unwrapped;
 use translate_geometry::{KeptChild, TranslateGeometry, move_kept_child, translate_retained_child};
 mod node_data;
 use node_data::{
-    PlacedGeometry, lend_node_data, lend_placed_node_data, placed_child_geometry, read_node_data,
-    read_placed_node_data,
+    PlacedGeometry, SharedRead, lend_node_data, lend_placed_node_data, placed_child_geometry,
+    read_current_shared, read_node_data, read_node_shared, read_placed_node_data, read_placed_shared,
 };
 mod node_layer;
 use node_layer::{
@@ -910,7 +910,7 @@ fn publish_content_geometry(
 }
 
 fn publish_retained_window_geometry(
-    applier: &mut MemoryApplier,
+    applier: &MemoryApplier,
     layer: LayerRef<'_>,
     parent_abs: &AbsOrigin,
 ) {
@@ -922,7 +922,7 @@ fn publish_retained_window_geometry(
         && let Some(node_id) = layer.node_id()
     {
         let origin = layer.origin_in_parent();
-        read_node_data(applier, node_id, |data| {
+        read_node_shared(applier, node_id, |data| {
             data.modifier_slices.publish_window_geometry(
                 Point {
                     x: parent_abs.content_origin.x + origin.x,
