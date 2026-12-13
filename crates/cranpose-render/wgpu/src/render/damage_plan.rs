@@ -132,7 +132,8 @@ impl PresentDamage {
                 // may follow takes the frame whole.
                 let lighter = whole_when_lighter(damage.clone(), frame, &mut self.pool);
                 let keeping = keeps_copy(&lighter, frame);
-                self.cleared.catch_up_from = keeping.then_some(frame.packet.frame_id);
+                self.cleared.catch_up_from = (keeping && matches!(damage.damage, Damage::Full))
+                    .then_some(frame.packet.frame_id);
                 self.pool.give_damage(lighter.damage);
                 self.pool.give_damage(lighter.stand_ins);
                 (damage, keeping, Some(image))
@@ -518,7 +519,15 @@ impl GpuRenderer {
                 // A culled packet holds the draws of a part of the window:
                 // one that needs the whole window goes back unchanged, and
                 // the whole packet decides.
-                if keeps_copy(&damage, &frame) || packet.culled.is_some() {
+                let keeping = keeps_copy(&damage, &frame);
+                if keeping || packet.culled.is_some() {
+                    // A frame that changes the whole window of a page that
+                    // costs more drawn whole than copied, as a landing over
+                    // stand-ins does: the images that hold a frame from
+                    // before it take the copy.
+                    if keeping && matches!(damage.damage, Damage::Full) {
+                        self.damage.cleared.catch_up_from = Some(packet.frame_id);
+                    }
                     let keeper = Keeper::Composition {
                         image: swapchain_image,
                     };
