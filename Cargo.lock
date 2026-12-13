@@ -1574,6 +1574,7 @@ dependencies = [
  "cranpose-tiny-skia",
  "cranpose-ui",
  "cranpose-ui-graphics",
+ "cranpose-ui-layout",
  "smallvec",
  "stats_alloc",
  "thiserror 2.0.21",

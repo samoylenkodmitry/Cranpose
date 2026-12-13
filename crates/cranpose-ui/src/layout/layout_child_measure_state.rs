@@ -574,6 +574,16 @@ impl LayoutParts {
         });
     }
 
+    // Counts the child unplaced in this pass: its parent's last measure
+    // neither measured nor placed it, so the scene drops what it drew.
+    fn unplace(&self) {
+        let record = self.record();
+        record.with_builder(|builder| {
+            self.layout_state()
+                .clear_placed(Some(record.child_id()), &builder.context);
+        });
+    }
+
     // The intrinsic size of a child that is a layout node, from its
     // modifier chain and measure policy, without measuring it. `None` for
     // another node type, which measures for it.
@@ -747,6 +757,7 @@ impl LayoutRuntimeState {
             let record = child.record();
             if !record.take_measured_this_pass() {
                 record.set_in_parent_offset(None);
+                child.unplace();
                 continue;
             }
             let Some(measured) = child.cache().held_measurement() else {
