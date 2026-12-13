@@ -4,7 +4,7 @@ use cranpose_core::{
     MemoryApplier, NodeId, RecordId,
     collections::{growth_slack::GrowthSlack, map::HashMap},
 };
-use cranpose_ui::{ModifierNodeSlices, Point, Rect, SubcomposeLayoutNode};
+use cranpose_ui::{ModifierNodeSlices, ModifierSlicesRef, Point, Rect, SubcomposeLayoutNode};
 
 use crate::{
     NodeUpdate, SceneUpdates,
@@ -65,18 +65,10 @@ struct SlicesView<'a> {
 
 impl<'a> SlicesView<'a> {
     #[inline]
-    fn borrowed(slices: &'a ModifierNodeSlices) -> Self {
+    fn of(slices: &'a ModifierSlicesRef<'_>) -> Self {
         Self {
             slices,
-            shared: None,
-        }
-    }
-
-    #[inline]
-    fn shared_ref(slices: &'a Rc<ModifierNodeSlices>) -> Self {
-        Self {
-            slices,
-            shared: Some(slices),
+            shared: slices.shared(),
         }
     }
 

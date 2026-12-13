@@ -433,7 +433,6 @@ impl SubcomposeMeasureScopeImpl<'_> {
         self.state.reusable_slots_count()
     }
 
-    /// Whether `slot_id` still has a composition: active or in the reuse pool.
     pub(crate) fn slot_is_retained(&self, slot_id: SlotId) -> bool {
         self.state.slot_is_retained(slot_id)
     }
@@ -773,7 +772,6 @@ impl SubcomposeLayoutNode {
         self.modifier_chain.resolved_modifiers()
     }
 
-    /// What the chain tells the parent's measure policy about this node.
     pub(crate) fn parent_data(&self) -> crate::modifier::SharedParentData {
         self.modifier_chain.parent_data()
     }
@@ -819,19 +817,32 @@ impl SubcomposeLayoutNode {
         crate::modifier::semantics_reach_of_chain(self.modifier_chain.chain())
     }
 
-    /// Runs `read` with the node's modifier chain.
     pub(crate) fn with_modifier_chain<R>(&self, read: impl FnOnce(&ModifierChainHandle) -> R) -> R {
         read(&self.modifier_chain)
     }
 
-    /// Returns the modifier slices snapshot for rendering.
-    pub fn modifier_slices_snapshot(&self) -> Rc<ModifierNodeSlices> {
+    fn slices_source(&self) -> crate::modifier::SlicesSource<'_> {
+        crate::modifier::SlicesSource {
+            chain: self.modifier_chain.chain(),
+            parts: &self.parts,
+            density: self.inner.borrow().density.density(),
+        }
+    }
+
+    /// Borrows the node's current modifier slices without allocating a shared `Rc`. After its
+    /// chain changed and before the next scene collects them, it collects them for
+    /// this read alone.
+    pub fn modifier_slices(&self) -> crate::modifier::ModifierSlicesRef<'_> {
         if self.modifier_slices_snapshot.is_stale() {
-            return crate::modifier::collect_slices_aside(&crate::modifier::SlicesSource {
-                chain: self.modifier_chain.chain(),
-                parts: &self.parts,
-                density: self.inner.borrow().density.density(),
-            });
+            return crate::modifier::ModifierSlicesRef::aside(&self.slices_source());
+        }
+        self.modifier_slices_snapshot.borrow()
+    }
+
+    /// Returns the modifier slices snapshot for rendering.
+    pub fn modifier_slices_snapshot(&mut self) -> Rc<ModifierNodeSlices> {
+        if self.modifier_slices_snapshot.is_stale() {
+            return crate::modifier::collect_slices_aside(&self.slices_source());
         }
         self.modifier_slices_snapshot.get()
     }
@@ -898,8 +909,6 @@ impl SubcomposeLayoutNode {
         self.parts.cache().dirt().measure
     }
 
-    /// Clears the node's layout flag and its descendants': a layout pass
-    /// visited them.
     pub(crate) fn clear_needs_layout(&self) {
         self.parts.cache().clear_layout_dirt();
     }
@@ -910,7 +919,6 @@ impl SubcomposeLayoutNode {
         crate::modal_nodes::reach_changed(self.id.get());
     }
 
-    /// The id this node was inserted under, once it is.
     pub(crate) fn id(&self) -> Option<NodeId> {
         self.id.get()
     }
@@ -1106,9 +1114,6 @@ impl cranpose_core::Node for SubcomposeLayoutNode {
         inner.children.extend_from_slice(children);
     }
 
-    /// The node adds a slot host when a slot is first composed and drops it
-    /// when the slot is disposed; a measure pass, which composes only the
-    /// slots it needs, does not list the rest.
     fn keeps_own_children(&self) -> bool {
         true
     }
@@ -1185,8 +1190,6 @@ impl cranpose_core::Node for SubcomposeLayoutNode {
         crate::modal_nodes::reach_changed(self.id.get());
     }
 
-    /// One flag serves both: the tree merges a subcompose node on every
-    /// update, and a descendant's change leaves its reach as it was.
     fn mark_descendant_needs_semantics(&self) {
         self.needs_semantics.set(true);
     }
@@ -1356,10 +1359,6 @@ impl SubcomposeLayoutNodeHandle {
             .recycle_placements(placements);
     }
 
-    /// The lazy items' roots the last pass placed, in the order of its
-    /// placements, or none: see
-    /// [`PlacedRootsScope::layout_with_placed_roots`].
-    /// [`Self::recycle_placed_roots`] gives the storage back.
     pub(crate) fn take_placed_roots(&self) -> Vec<Rc<LazyItemRoots>> {
         std::mem::take(&mut self.inner.borrow_mut().measure_scratch.placed_roots)
     }
@@ -1394,16 +1393,6 @@ struct SubcomposeLayoutNodeInner {
 }
 
 impl SubcomposeLayoutNodeInner {
-    /// Writes the children this node placed, self-reporting an actual change
-    /// to the scene phase the way [`LayoutState::place`] reports a move.
-    ///
-    /// These children *are* the node's render-graph children, and a
-    /// subcomposition changes them without the applier seeing an insert or a
-    /// remove: a lazy row that leaves the content keeps its nodes parked in
-    /// the reusable pool, still attached and still carrying the position it
-    /// was last placed at. Nothing else in the frame then says the child set
-    /// shrank, so a scoped scene update would keep the departed row's layer
-    /// and paint it under the row that took its place.
     fn replace_placed_children<I>(&mut self, children: I)
     where
         I: IntoIterator<Item = NodeId>,

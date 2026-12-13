@@ -444,15 +444,13 @@ impl HitRegion {
 
     fn live_modifier_slices(&self, applier: &mut MemoryApplier) -> Option<Rc<ModifierNodeSlices>> {
         if let Ok(modifier_slices) =
-            applier.with_node::<LayoutNode, _>(self.node_id, |node| node.modifier_slices_snapshot())
+            applier.with_node(self.node_id, LayoutNode::modifier_slices_snapshot)
         {
             return Some(modifier_slices);
         }
 
         applier
-            .with_node::<SubcomposeLayoutNode, _>(self.node_id, |node| {
-                node.modifier_slices_snapshot()
-            })
+            .with_node(self.node_id, SubcomposeLayoutNode::modifier_slices_snapshot)
             .ok()
     }
 }
