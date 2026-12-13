@@ -611,6 +611,10 @@ jobs:
         id: provision
         run: scripts/ci/provision_toolchain.sh
       - name: Measure the steady frames against their budgets
+        # steady_ledger.sh takes the host lock itself: shared for its builds,
+        # exclusive for its valgrind jobs, which take every core. An outer
+        # shared lock would hold those jobs shared beside other CI jobs.
+        shell: bash --noprofile --norc -eo pipefail {0}
         run: just steady-ledger
       - name: Arena occlusion-cut scan benchmark
         run: just bench-occlusion-cut-scan --warmup=4 --frames=20
