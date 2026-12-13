@@ -12,6 +12,9 @@ use crate::{
 };
 
 mod applier_impl;
+mod lent_node;
+
+pub use lent_node::LentNode;
 
 /// The stock [`Applier`]: it keeps nodes in memory under ids that stay stable for the life of the
 /// node.
@@ -350,6 +353,12 @@ impl MemoryApplier {
             }
         }
         false
+    }
+
+    /// Lends the node `id` until the returned [`LentNode`] is dropped; `None` when `id` names no
+    /// live node.
+    pub fn lend(&mut self, id: NodeId) -> Option<LentNode<'_>> {
+        LentNode::take(self, id)
     }
 
     /// Runs `f` on the node `id` as an `N`. Returns an error if the node does not exist or is not

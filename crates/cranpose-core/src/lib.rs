@@ -78,7 +78,9 @@ mod memory_applier;
 mod worker_job;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod worker_pool;
-pub use memory_applier::{MemoryApplier, MemoryApplierDebugStats, SceneNodeAttachmentScratch};
+pub use memory_applier::{
+    LentNode, MemoryApplier, MemoryApplierDebugStats, SceneNodeAttachmentScratch,
+};
 mod movable_content;
 mod node;
 #[cfg(any(test, debug_assertions))]
