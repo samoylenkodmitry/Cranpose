@@ -273,33 +273,33 @@ fn run_launch_span(
         if elapsed_ms >= span_ms {
             break;
         }
-        let outcome = step_outcome(present, stats.as_ref());
+        let stats = stats.as_ref();
+        let outcome = step_outcome(present, stats);
         assert!(
             present != cranpose_render_wgpu::PresentOutcome::Presented || stats.is_some(),
             "missing frame stats after presented frame"
         );
-        let first_iteration = slot == 0;
-        slot += 1;
         if outcome == StepOutcome::Presented {
             image_drawn[index] = true;
             last_presented_image = Some(index);
         }
-        let sample_memory = first_iteration
+        let sample_memory = slot == 0
             || (settle.phase == FramePhase::Settling && outcome == StepOutcome::Presented)
             || (settle.phase == FramePhase::Resting
                 && tracker.resting_checks() < rest_count as u64)
             || elapsed_ms.saturating_sub(last_mem_poll_ms) >= MEMORY_POLL_INTERVAL_MS;
+        slot += 1;
         if sample_memory {
             last_mem_poll_ms = elapsed_ms;
             if let Some((rss, hwm)) = proc_status_footprint() {
                 tracker.note_footprint_sample(rss.max(hwm));
             }
-            cached_gpu_bytes = gpu_allocated_bytes(device, stats.as_ref());
+            cached_gpu_bytes = gpu_allocated_bytes(device, stats);
         }
         let _: StepOutcome = record_wgpu_step(
             &mut tracker,
             present,
-            stats.as_ref(),
+            stats,
             StepMemory {
                 gpu_allocated_bytes: cached_gpu_bytes,
                 wasm_memory_bytes: 0,
@@ -308,7 +308,7 @@ fn run_launch_span(
             elapsed_ms,
         );
         let _: bool = settle
-            .advance(&mut tracker, outcome, stats.as_ref(), elapsed_ms)
+            .advance(&mut tracker, outcome, Some(index), stats, elapsed_ms)
             .unwrap_or_else(|msg| panic!("{msg}: {stats:?}"));
         if outcome != StepOutcome::Presented {
             // Yield during idle or cancelled polls so background compilers and the OS make progress.
@@ -320,10 +320,10 @@ fn run_launch_span(
     assert_eq!(
         settle.phase,
         FramePhase::Resting,
-        "effect-layers-launch did not settle within {span_secs}s (presented={}, idle_polls={}, settled_streak={}): {:?}",
+        "effect-layers-launch did not settle within {span_secs}s (presented={}, idle_polls={}, current_images={}): {:?}",
         tracker.total_frames,
         tracker.idle_polls,
-        settle.streak,
+        settle.current_images(),
         shell.renderer().last_frame_stats()
     );
     assert!(

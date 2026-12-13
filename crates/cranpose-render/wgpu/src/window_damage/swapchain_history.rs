@@ -89,6 +89,14 @@ impl SwapchainHistory {
         (unseen || unknown) && self.reused < images.max(1)
     }
 
+    // Whether an image the surface handed out holds no frame, or a frame
+    // drawn before `frame`.
+    pub(crate) fn holds_frame_before(&self, frame: u64) -> bool {
+        self.held.iter().enumerate().any(|(index, held)| {
+            self.seen & (1 << index) != 0 && held.as_ref().is_none_or(|held| held.frame < frame)
+        })
+    }
+
     // Whether `image` comes holding no frame the history follows.
     pub(crate) fn holds_none(&self, image: PresentedImage) -> bool {
         !image.kept

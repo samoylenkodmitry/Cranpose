@@ -148,7 +148,7 @@ fn draw_web_frame(
         elapsed_ms,
     );
     let settled = settle
-        .advance(tracker, outcome, stats.as_ref(), elapsed_ms)
+        .advance(tracker, outcome, None, stats.as_ref(), elapsed_ms)
         .map_err(JsValue::from_str)?;
     Ok(WebFrameStep::Recorded { settled })
 }
@@ -363,10 +363,10 @@ async fn run_web_span(
         (process_elapsed_ms(&performance, opts.launch_offset_ms) as u64).max(span_ms);
     if settle.phase != FramePhase::Resting {
         return Err(JsValue::from_str(&format!(
-            "web effect launch did not settle within {}s (presented={}, settled_streak={}): {:?}",
+            "web effect launch did not settle within {}s (presented={}, current_images={}): {:?}",
             opts.span_secs,
             tracker.total_frames,
-            settle.streak,
+            settle.current_images(),
             shell.renderer().last_frame_stats()
         )));
     }

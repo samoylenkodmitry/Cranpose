@@ -18,6 +18,10 @@ pub(crate) struct ClearedImages {
     pub(crate) kept: Option<Held>,
     /// Whether the composition target keeps the frame for these images.
     pub(crate) copied: bool,
+    // The frame that `catches_up`, while the composition target keeps it for
+    // the swapchain images that hold a frame from before it: each such image
+    // takes the copy instead of drawing the window again.
+    pub(crate) catch_up_from: Option<u64>,
 }
 
 impl ClearedImages {
@@ -60,7 +64,13 @@ impl ClearedImages {
     /// draw straight into their images again.
     pub(crate) fn take_back(&mut self, target: &mut Option<Held>, pool: &mut DamageRectsPool) {
         pool.give_held(std::mem::replace(&mut self.kept, target.take()));
+        self.let_go();
+    }
+
+    // Ends the composition target's copy for these images.
+    pub(crate) fn let_go(&mut self) {
         self.copied = false;
+        self.catch_up_from = None;
     }
 }
 

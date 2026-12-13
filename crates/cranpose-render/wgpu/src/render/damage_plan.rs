@@ -108,15 +108,31 @@ impl PresentDamage {
                         &self.frame_damages,
                         &mut self.pool,
                     );
-                    return Some(
-                        FrameDamagePlan::new(damage, Keeper::Image(image), held)
-                            .over(over, &mut self.pool),
-                    );
+                    if !catches_up(&over, frame) {
+                        return Some(
+                            FrameDamagePlan::new(damage, Keeper::Image(image), held)
+                                .over(over, &mut self.pool),
+                        );
+                    }
+                    // The frame draws the whole window over stand-ins once
+                    // a pipeline landed: the composition target keeps it,
+                    // and the images that hold a frame from before it take
+                    // the copy.
+                    self.pool.give_damage(over.damage);
+                    self.pool.give_damage(over.stand_ins);
+                    self.cleared.catch_up_from = Some(frame.packet.frame_id);
+                    let keeper = Keeper::Cleared {
+                        keeping: true,
+                        image: Some(image),
+                    };
+                    return Some(FrameDamagePlan::new(damage, keeper, held).whole(&mut self.pool));
                 }
                 // An image that comes without a frame while more such images
                 // may follow takes the frame whole.
                 let lighter = whole_when_lighter(damage.clone(), frame, &mut self.pool);
                 let keeping = keeps_copy(&lighter, frame);
+                self.cleared.catch_up_from =
+                    catches_up(&lighter, frame).then_some(frame.packet.frame_id);
                 self.pool.give_damage(lighter.damage);
                 self.pool.give_damage(lighter.stand_ins);
                 (damage, keeping, Some(image))
@@ -131,6 +147,14 @@ impl PresentDamage {
         let keeper = Keeper::Cleared { keeping, image };
         Some(FrameDamagePlan::new(since, keeper, held).whole(&mut self.pool))
     }
+}
+
+// Whether the composition target keeps a copy of `frame`, which draws a page
+// that costs more drawn whole than copied whole over stand-ins once a
+// pipeline landed, for the swapchain images that hold a frame from before
+// it: each such image would otherwise draw the whole window again.
+fn catches_up(since: &Since, frame: &FrameWindow<'_>) -> bool {
+    since.own_sake == Some(OwnSake::StandIns) && keeps_copy(since, frame)
 }
 
 // The targets a window frame keeps its pixels in.
@@ -433,7 +457,14 @@ impl GpuRenderer {
     fn copy_serves(&self, content: ImageContent) -> bool {
         match content {
             ImageContent::Cleared => true,
-            ImageContent::Numbered(_) => self.damage.swapchain.may_hand_out_unknown(),
+            ImageContent::Numbered(_) => {
+                self.damage.swapchain.may_hand_out_unknown()
+                    || self
+                        .damage
+                        .cleared
+                        .catch_up_from
+                        .is_some_and(|frame| self.damage.swapchain.holds_frame_before(frame))
+            }
             ImageContent::Untracked => false,
         }
     }
@@ -492,6 +523,9 @@ impl GpuRenderer {
                     &frame,
                     &mut self.damage.pool,
                 );
+                if catches_up(&damage, &frame) {
+                    self.damage.cleared.catch_up_from = Some(packet.frame_id);
+                }
                 // A culled packet holds the draws of a part of the window:
                 // one that needs the whole window goes back unchanged, and
                 // the whole packet decides.
@@ -504,7 +538,7 @@ impl GpuRenderer {
                 // The frame changes most of the window, or costs less drawn
                 // whole than copied: it draws straight into the image, and
                 // the composition target lets the frame go.
-                self.damage.cleared.copied = false;
+                self.damage.cleared.let_go();
                 *frame_root = FrameRoot::Surface {
                     image: Rc::clone(cleared),
                     keep: None,
@@ -679,7 +713,7 @@ impl GpuRenderer {
                 .damage
                 .cleared
                 .take_back(&mut composition.kept, &mut self.damage.pool),
-            None => self.damage.cleared.copied = false,
+            None => self.damage.cleared.let_go(),
         }
     }
 
