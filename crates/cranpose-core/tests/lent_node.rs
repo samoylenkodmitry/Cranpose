@@ -48,7 +48,11 @@ fn a_lent_node_goes_back_when_a_panic_unwinds_through_the_lend() {
     let unwound = catch_unwind(AssertUnwindSafe(|| {
         let mut held = applier.lend(lent).expect("a live node lends");
         let (node, _) = held.parts();
-        assert_ne!(label_of(node), 7, "the reader fails while it holds the node");
+        assert_ne!(
+            label_of(node),
+            7,
+            "the reader fails while it holds the node"
+        );
     }));
 
     assert!(unwound.is_err());
