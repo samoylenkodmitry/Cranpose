@@ -150,13 +150,18 @@ pub(super) fn lend_node_data<R>(
     let mut lent = applier.lend(node_id)?;
     let (node, applier) = lent.parts();
     let node = node.as_any_mut();
-    if let Some(node) = node.downcast_mut::<LayoutNode>() {
-        node.update_modifier_slices();
-        return erased_node_data(ReadNode::Layout(node), applier, read);
-    }
-    let node = node.downcast_mut::<SubcomposeLayoutNode>()?;
-    node.update_modifier_slices();
-    erased_node_data(ReadNode::Subcompose(node), applier, read)
+    let node = match node.downcast_mut::<LayoutNode>() {
+        Some(node) => {
+            node.update_modifier_slices();
+            ReadNode::Layout(node)
+        }
+        None => {
+            let node = node.downcast_mut::<SubcomposeLayoutNode>()?;
+            node.update_modifier_slices();
+            ReadNode::Subcompose(node)
+        }
+    };
+    erased_node_data(node, applier, read)
 }
 
 pub(super) fn lend_placed_node_data<R>(
