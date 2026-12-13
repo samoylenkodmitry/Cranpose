@@ -21,7 +21,10 @@ impl SlotWriteSession<'_> {
         source: Key,
         init: impl FnOnce() -> T,
     ) -> ValueSlotId {
-        self.located_value_slot(kind, source, init).0
+        PayloadInit::with(source, init, |init| {
+            self.value_slot_with_kind_dyn(kind, init)
+        })
+        .0
     }
 
     // The generic reads below are inlined into the composer's accessor at
@@ -40,20 +43,6 @@ impl SlotWriteSession<'_> {
         PayloadInit::with(source, init, |init| {
             let (slot, record_index, payload) = self.value_record_with_kind_dyn(kind, init);
             (slot, record_index, payload.value_mut())
-        })
-    }
-
-    /// The value slot at the cursor and the index of its payload record when
-    /// it has one.
-    #[inline(always)]
-    pub(crate) fn located_value_slot<T: 'static>(
-        &mut self,
-        kind: PayloadKind,
-        source: Key,
-        init: impl FnOnce() -> T,
-    ) -> (ValueSlotId, Option<usize>) {
-        PayloadInit::with(source, init, |init| {
-            self.value_slot_with_kind_dyn(kind, init)
         })
     }
 

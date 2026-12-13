@@ -205,7 +205,7 @@ impl SlotTable {
         let index = self.value_record_index(slot, record)?;
         self.payloads
             .get(index)
-            .ok_or(ValueSlotError::InactiveAnchor {
+            .ok_or_else(|| ValueSlotError::InactiveAnchor {
                 anchor: slot.anchor(),
             })
     }

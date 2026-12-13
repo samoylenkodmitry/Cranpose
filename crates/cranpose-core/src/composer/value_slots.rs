@@ -34,6 +34,7 @@ impl<T: 'static> ValueSlotHandle<'_, T> {
     }
 }
 
+#[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl Composer {
     // The slot accessors below are inlined into each caller: a copy of their
     // own per closure would repeat the borrows around the closure's body.
