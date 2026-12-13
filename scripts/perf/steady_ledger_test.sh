@@ -157,6 +157,31 @@ output=$(STEADY_LEDGER_SHARED="$work_dir/lock-remote-shared" \
 check "remote base-tar extracts and acquires host shared lock before fatlto.lock" 2 \
     "LOCK_ORDER mode=--shared fatlto=unset" "$output" "$actual"
 
+# The valgrind jobs take every core: alone they hold the host exclusive lock;
+# under a caller that holds the host lock they keep its mode, since an
+# exclusive take inside a shared hold would wait for itself.
+jobs_shared="$work_dir/jobs-shared"
+mkdir -p "$jobs_shared/base/cafe/bin" "$jobs_shared/base/tree/src/scripts/ci" "$work_dir/fake-bin"
+touch "$jobs_shared/base/cafe/bin/built"
+cat > "$jobs_shared/base/tree/src/scripts/ci/with_host_lock.sh" <<'LOCK'
+#!/usr/bin/env bash
+echo "RUN_JOBS mode=$1 held=${CRANPOSE_HOST_LOCK_HELD:-unset}"
+exit 3
+LOCK
+chmod +x "$jobs_shared/base/tree/src/scripts/ci/with_host_lock.sh"
+printf '#!/bin/sh\n' > "$work_dir/fake-bin/valgrind"
+chmod +x "$work_dir/fake-bin/valgrind"
+actual=0
+output=$(env -u CRANPOSE_HOST_LOCK_HELD PATH="$work_dir/fake-bin:$PATH" STEADY_LEDGER_SHARED="$jobs_shared" \
+    bash "$HERE/steady_ledger.sh" --dir "$work_dir/jobs-run" --base-tar "$work_dir/none.tar" cafe 2>&1) ||
+    actual=$?
+check "valgrind jobs take the host exclusive lock" 3 "RUN_JOBS mode=--exclusive held=unset" "$output" "$actual"
+actual=0
+output=$(env CRANPOSE_HOST_LOCK_HELD=shared PATH="$work_dir/fake-bin:$PATH" STEADY_LEDGER_SHARED="$jobs_shared" \
+    bash "$HERE/steady_ledger.sh" --dir "$work_dir/jobs-run" --base-tar "$work_dir/none.tar" cafe 2>&1) ||
+    actual=$?
+check "valgrind jobs run inside a caller's shared hold" 3 "RUN_JOBS mode=--shared held=shared" "$output" "$actual"
+
 if [ "$failures" -gt 0 ]; then
     echo "$failures steady ledger check(s) failed" >&2
     exit 1
