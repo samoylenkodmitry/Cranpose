@@ -47,7 +47,7 @@ impl MeasurePolicy for FirstOnes {
                     0.0,
                 ));
             } else if self.rest == Rest::Measured {
-                drop(child.measure(constraints));
+                let _measured = child.measure(constraints);
             }
         }
         MeasureResult::new(Size::new(60.0, 20.0), placements)
@@ -101,7 +101,8 @@ fn drawn_after(then: FirstOnes) -> (Vec<Color>, Vec<Color>) {
     let mut scene = initial_graph(&mut composition, root, VIEWPORT);
     assert_eq!(
         solid_rect_colors(&scene),
-        [Color::RED, Color::GREEN, Color::BLUE]
+        [Color::RED, Color::GREEN, Color::BLUE],
+        "every child draws while placed"
     );
     let policy = policy.borrow().expect("the policy");
 
@@ -124,7 +125,11 @@ fn a_child_its_parent_stops_measuring_and_placing_is_drawn_no_more() {
         rest: Rest::Unmeasured,
     });
     assert_eq!(fewer, [Color::RED], "only the placed child draws");
-    assert_eq!(all, [Color::RED, Color::GREEN, Color::BLUE]);
+    assert_eq!(
+        all,
+        [Color::RED, Color::GREEN, Color::BLUE],
+        "every child draws once placed again"
+    );
 }
 
 #[test]
@@ -134,7 +139,11 @@ fn a_child_its_parent_measures_and_stops_placing_is_drawn_no_more() {
         rest: Rest::Measured,
     });
     assert_eq!(fewer, [Color::RED], "only the placed child draws");
-    assert_eq!(all, [Color::RED, Color::GREEN, Color::BLUE]);
+    assert_eq!(
+        all,
+        [Color::RED, Color::GREEN, Color::BLUE],
+        "every child draws once placed again"
+    );
 }
 
 // Three colored squares, each in a slot a subcompose layout composes every
@@ -181,7 +190,8 @@ fn a_subcomposed_child_its_parent_stops_measuring_and_placing_is_drawn_no_more()
     let mut scene = initial_graph(&mut composition, root, VIEWPORT);
     assert_eq!(
         solid_rect_colors(&scene),
-        [Color::RED, Color::GREEN, Color::BLUE]
+        [Color::RED, Color::GREEN, Color::BLUE],
+        "every child draws while placed"
     );
     let placed = placed.borrow().expect("the count");
 
@@ -197,6 +207,7 @@ fn a_subcomposed_child_its_parent_stops_measuring_and_placing_is_drawn_no_more()
     update_scene(&mut composition, root, VIEWPORT, &mut scene);
     assert_eq!(
         solid_rect_colors(&scene),
-        [Color::RED, Color::GREEN, Color::BLUE]
+        [Color::RED, Color::GREEN, Color::BLUE],
+        "every child draws while placed"
     );
 }
