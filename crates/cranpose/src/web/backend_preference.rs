@@ -82,6 +82,7 @@ export function probeWebGl2() {
     }
     try {
         const c = document.createElement("canvas");
+        c.dataset.cranposeProbe = "1";
         let msg = "";
         const onErr = (e) => {
             const s = typeof e?.statusMessage === "string" ? e.statusMessage.trim() : "";

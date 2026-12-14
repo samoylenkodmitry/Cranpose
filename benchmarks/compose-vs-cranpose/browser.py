@@ -82,6 +82,12 @@ PERF_SCRIPT = """\
     }
   }, 1000);
   var watched = new WeakSet();
+  var isProbeCanvas = function (el) {
+    return Boolean(
+      (el && el.dataset && el.dataset.cranposeProbe === '1') ||
+      (window.HTMLCanvasElement && el instanceof window.HTMLCanvasElement && !el.isConnected)
+    );
+  };
   [window.HTMLCanvasElement, window.OffscreenCanvas].forEach(function (type) {
     if (!type) return;
     var getContext = type.prototype.getContext;
@@ -89,9 +95,13 @@ PERF_SCRIPT = """\
       if (!watched.has(this)) {
         watched.add(this);
         this.addEventListener('webglcontextlost', function (event) {
-          report('PERF page context_lost ' + now() + ' ' + (event.statusMessage || ''));
+          var kind = isProbeCanvas(this) ? 'probe_context_lost' : 'context_lost';
+          report('PERF page ' + kind + ' ' + now() + ' ' + (event.statusMessage || ''));
         });
-        this.addEventListener('webglcontextrestored', function () { report('PERF page context_restored ' + now()); });
+        this.addEventListener('webglcontextrestored', function () {
+          var kind = isProbeCanvas(this) ? 'probe_context_restored' : 'context_restored';
+          report('PERF page ' + kind + ' ' + now());
+        });
       }
       return getContext.apply(this, arguments);
     };
@@ -115,8 +125,10 @@ SCRIPT_TAG = b'<script src="/__perf.js"></script>'
 PAGE_VISIBILITY = re.compile(r'PERF page visibility (?P<state>\w+) \d+$')
 PAGE_BEAT = re.compile(r'PERF page beat (?P<clock>\d+) (?P<request>-?\d+) (?P<requests>\d+)$')
 PAGE_UPDATES = re.compile(r'PERF page updates (?P<clock>\d+)(?P<frames>( [\d.]+:\d+)*)$')
-PAGE_GPU_EVENT = re.compile(r'PERF page (?P<event>context_lost|context_restored|device_lost) \d+ ?(?P<detail>.*)$',
-                            re.DOTALL)
+PAGE_GPU_EVENT = re.compile(
+    r'PERF page (?P<event>(?:probe_)?context_lost|(?:probe_)?context_restored|device_lost) \d+ ?(?P<detail>.*)$',
+    re.DOTALL,
+)
 # A page that logs an error each frame would fill its leg's record.
 PAGE_ERRORS_KEPT = 20
 

@@ -82,6 +82,7 @@ class BrowserServerTest(unittest.TestCase):
         since = self.server.mark()
         started = time.monotonic()
         for line in ('PERF page visibility visible 120', 'PERF first_frame', 'PERF page beat 1120 1100 31',
+                     'PERF page probe_context_lost 1200 ',
                      'PERF page context_lost 1500 ', 'PERF page context_restored 1700',
                      'PERF page device_lost 1800 unknown the GPU process exited',
                      # wasm-logger's styled arguments, as the console script joins them.
@@ -96,7 +97,7 @@ class BrowserServerTest(unittest.TestCase):
         self.assertTrue(record['hidden'])
         self.assertEqual([state for _, state in record['visibility']], ['visible', 'hidden'])
         self.assertEqual([(event, detail) for _, event, detail in record['gpu_events']],
-                         [('context_lost', ''), ('context_restored', ''),
+                         [('probe_context_lost', ''), ('context_lost', ''), ('context_restored', ''),
                           ('device_lost', 'unknown the GPU process exited')])
         self.assertEqual([text for _, text in record['errors']],
                          ['console.error: %cERROR%c render.rs:1068%c [gpu-device] device lost (Unknown): gone',
