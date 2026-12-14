@@ -613,9 +613,10 @@ impl WgpuRenderer {
             submit,
         } = self.backend.sync_mut()?;
         // A frame the GPU's lag defers builds nothing: its retry builds it
-        // once, current.
-        if apple_pool::drain_after(|| gpu_renderer.uploads_behind(submit)) {
-            return Ok(PresentOutcome::Cancelled(CancelReason::UploadsBehind));
+        // once, current. A lost device cancels immediately so host recovery
+        // runs instead of deferring forever on `UploadsBehind`.
+        if let Err(reason) = apple_pool::drain_after(|| gpu_renderer.check_uploads_behind(submit)) {
+            return Ok(PresentOutcome::Cancelled(reason));
         }
         let epochs = (self.renderer_epoch, self.surface_epoch);
         let output = FrameOutput::display(texture, view, image);

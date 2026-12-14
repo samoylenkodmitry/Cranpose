@@ -264,3 +264,178 @@ fn a_still_scene_rests_after_the_gpu_ran_behind() {
         "still frames after each image's catch-up drew (frame, (passes, pixels)): {late:?}"
     );
 }
+
+#[derive(Clone, Copy)]
+enum PostLossPath {
+    SyncRender,
+    HeldPacket,
+}
+
+fn gpu_heavy_shader_page(frame: u8) -> cranpose_render_common::graph::LayerNode {
+    use cranpose_render_common::graph::{ProjectiveTransform, RenderNode};
+    use cranpose_ui_graphics::{
+        GraphicsLayer, RUNTIME_SHADER_PRELUDE_WGSL, RenderEffect, RuntimeShader,
+    };
+
+    let source = format!(
+        "{RUNTIME_SHADER_PRELUDE_WGSL}\n\
+@fragment\n\
+fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{\n\
+    var acc = vec4<f32>(input.uv.x + u[0].x, input.uv.y, 0.25, 1.0);\n\
+    for (var i = 0u; i < 4096u; i = i + 1u) {{\n\
+        acc = fract(acc * 1.00013 + vec4<f32>(0.0007, 0.0011, 0.0013, 0.0));\n\
+    }}\n\
+    return vec4<f32>(acc.rgb, 1.0);\n\
+}}"
+    );
+    let side = 1024.0;
+    let shift = f32::from(frame % 32);
+    let mut shader = RuntimeShader::new(&source);
+    shader.set_float(0, shift * 0.01);
+    let child = RenderNode::Layer(Box::new(crate::shared_test_support::layer_node(
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width: side,
+            height: side,
+        },
+        ProjectiveTransform::translation(0.0, 0.0),
+        GraphicsLayer {
+            render_effect: Some(RenderEffect::runtime_shader(shader)),
+            ..GraphicsLayer::default()
+        },
+        vec![support::solid_rect(
+            Rect {
+                x: shift,
+                y: 0.0,
+                width: side - shift,
+                height: side,
+            },
+            Color::from_rgb_u8(255, frame, 0),
+        )],
+    )));
+    support::page_graph(1024, 1024, vec![child])
+}
+
+fn dedicated_mapped_target(
+    surface_format: wgpu::TextureFormat,
+) -> Result<
+    (
+        std::sync::MutexGuard<'static, ()>,
+        cranpose_render_wgpu::WgpuRenderer,
+        cranpose_render_wgpu::GpuTarget,
+    ),
+    String,
+> {
+    let lock = support::gpu_test_lock();
+    let adapter = support::device::headless_adapter(wgpu::Backends::all())?;
+    let required_features = cranpose_render_wgpu::optional_device_features(&adapter);
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("Unpaced Device Loss Test Device"),
+        required_features,
+        ..Default::default()
+    }))
+    .map_err(|err| format!("device request failed: {err:?}"))?;
+    let target = cranpose_render_wgpu::GpuTarget::on_adapter(
+        &adapter,
+        std::sync::Arc::new(device),
+        std::sync::Arc::new(queue),
+        surface_format,
+    );
+    Ok((
+        lock,
+        cranpose_render_wgpu::WgpuRenderer::new(&[support::TEST_FONT]),
+        target,
+    ))
+}
+
+fn verify_device_loss_while_uploads_behind(path: PostLossPath) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let (_lock, mut renderer, target) = match dedicated_mapped_target(format) {
+        Ok(parts) => parts,
+        Err(err) => {
+            eprintln!("skipping (headless WGPU init failed: {err})");
+            return;
+        }
+    };
+    let losses = Arc::new(AtomicUsize::new(0));
+    let losses_for_handler = Arc::clone(&losses);
+    renderer.set_device_lost_handler(Arc::new(move || {
+        losses_for_handler.fetch_add(1, Ordering::SeqCst);
+    }));
+    renderer.init_gpu_compiling_inline_for_tests(target.clone());
+    let (texture, view) = support::render_target(
+        &target.device,
+        1024,
+        1024,
+        format,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+    );
+    // Warm the shader pipeline once so subsequent submits queue back-to-back.
+    renderer.scene_mut().describe(&gpu_heavy_shader_page(0));
+    let warmup = renderer
+        .render_swapchain_image_for_tests(&texture, &view, 0, 1, false)
+        .expect("warmup frame renders");
+    assert_eq!(
+        warmup,
+        PresentOutcome::Presented,
+        "warmup frame must present before filling upload generations"
+    );
+    drop(target.device.poll(wgpu::PollType::wait_indefinitely()));
+
+    let behind = (1..=32u8).any(|frame| {
+        renderer.scene_mut().describe(&gpu_heavy_shader_page(frame));
+        renderer
+            .render_swapchain_image_for_tests(&texture, &view, 0, 1, false)
+            .expect("frame renders or defers")
+            == PresentOutcome::Cancelled(CancelReason::UploadsBehind)
+    });
+    if !behind {
+        eprintln!("skipping: the GPU kept up with the unpaced frames");
+        return;
+    }
+
+    renderer.scene_mut().describe(&gpu_heavy_shader_page(33));
+    let held_packet = matches!(path, PostLossPath::HeldPacket).then(|| {
+        renderer
+            .build_frame_packet_for_tests(1024, 1024)
+            .expect("packet builds before loss")
+    });
+    target.device.destroy();
+
+    let outcome = match path {
+        PostLossPath::SyncRender => renderer
+            .render_swapchain_image_for_tests(&texture, &view, 0, 1, false)
+            .expect("destroyed device cancels cleanly while uploads are behind"),
+        PostLossPath::HeldPacket => renderer
+            .render_held_packet_for_tests(
+                &texture,
+                &view,
+                1024,
+                1024,
+                held_packet.expect("held packet"),
+            )
+            .expect("destroyed device cancels held packet cleanly while uploads are behind"),
+    };
+    assert_eq!(
+        outcome,
+        PresentOutcome::Cancelled(CancelReason::DeviceLost),
+        "a destroyed device must report DeviceLost rather than UploadsBehind"
+    );
+    assert_eq!(
+        losses.load(Ordering::SeqCst),
+        1,
+        "detecting a destroyed device while uploads are behind must notify loss once"
+    );
+}
+
+#[test]
+fn destroyed_device_while_uploads_behind_reports_device_lost() {
+    verify_device_loss_while_uploads_behind(PostLossPath::SyncRender);
+    verify_device_loss_while_uploads_behind(PostLossPath::HeldPacket);
+}

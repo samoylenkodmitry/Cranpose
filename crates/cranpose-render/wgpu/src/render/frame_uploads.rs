@@ -111,9 +111,37 @@ pub(crate) struct DrawParts<'a> {
 #[expect(clippy::multiple_inherent_impl, reason = "frame uploads in their file")]
 impl GpuRenderer {
     // Whether the GPU still reads the upload buffers of so many frames that
-    // the next frame is deferred: a caller asks before it builds the frame.
-    pub(crate) fn uploads_behind(&self, submit: &mut FrameSubmit) -> bool {
-        submit.executor.upload_allocators.behind_gpu(&self.device)
+    // the next frame is deferred, or the device has already been lost: a caller
+    // asks before it builds the frame so a destroyed device never loops on
+    // `UploadsBehind`.
+    pub(crate) fn check_uploads_behind(
+        &self,
+        submit: &mut FrameSubmit,
+    ) -> Result<(), CancelReason> {
+        if self.device_errors.lost() {
+            return Err(CancelReason::DeviceLost);
+        }
+        if !submit.executor.upload_allocators.behind_gpu(&self.device) {
+            return Ok(());
+        }
+        Err(self.resolve_uploads_behind())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn resolve_uploads_behind(&self) -> CancelReason {
+        // `behind_gpu` polled the device once; a lost or destroyed device
+        // leaves pending maps behind and must report `DeviceLost` so host
+        // recovery runs.
+        if self.device_errors.lost() {
+            return CancelReason::DeviceLost;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.device.is_valid() {
+            self.device_errors.mark_lost();
+            return CancelReason::DeviceLost;
+        }
+        CancelReason::UploadsBehind
     }
 
     #[inline]
@@ -138,24 +166,29 @@ impl GpuRenderer {
             self.frame_txn.note_deferred_for_slot();
             return Err(CancelReason::SubmitQueueFull);
         }
-        if self.uploads_behind(submit) {
-            // A screenshot is taken outside the frame loop: it waits for the
-            // GPU. Every other frame is deferred, and its caller learns so.
-            if !matches!(output.mode, OutputMode::Screenshot) {
-                return Err(CancelReason::UploadsBehind);
-            }
-            drop(self.device.poll(wgpu::PollType::wait_indefinitely()));
-        }
-        let uploads = &submit.executor.upload_allocators;
-        self.frame_stats.upload_buffers.set(uploads.buffer_count());
-        self.device_errors.begin_frame().map_err(|failure| {
+        let device_state = self.device_errors.begin_frame().map_err(|failure| {
             #[cfg(not(target_arch = "wasm32"))]
             let failure = self.resolve_submit_failure(failure);
             match failure {
                 crate::device_error_sentry::SubmitDeviceFailure::Lost => CancelReason::DeviceLost,
                 crate::device_error_sentry::SubmitDeviceFailure::Error => CancelReason::DeviceError,
             }
-        })
+        })?;
+        match self.check_uploads_behind(submit) {
+            Ok(()) => {}
+            Err(CancelReason::UploadsBehind) if matches!(output.mode, OutputMode::Screenshot) => {
+                // A screenshot is taken outside the frame loop: it waits for the
+                // GPU. Every other frame is deferred, and its caller learns so.
+                drop(self.device.poll(wgpu::PollType::wait_indefinitely()));
+                if self.device_errors.lost() {
+                    return Err(CancelReason::DeviceLost);
+                }
+            }
+            Err(reason) => return Err(reason),
+        }
+        let uploads = &submit.executor.upload_allocators;
+        self.frame_stats.upload_buffers.set(uploads.buffer_count());
+        Ok(device_state)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
