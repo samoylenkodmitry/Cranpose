@@ -17,7 +17,7 @@ use cranpose_foundation::{
 use cranpose_macros::composable;
 use cranpose_render_common::{
     graph_scene,
-    scene_store::{ItemRef, LayerRef},
+    scene_store::{ItemRef, LayerEntry, LayerRef},
 };
 use cranpose_ui::{
     Alignment, BlendMode, Box, BoxSpec, Brush, Button, ButtonSpec, Color, Column, ColumnSpec,
@@ -1548,14 +1548,28 @@ pub(super) fn painted_rects(root: LayerRef<'_>) -> PaintedRects {
     ) {
         let transform = layer.transform_to_parent().then(parent);
         let alpha = parent_alpha * layer.opacity();
-        for item in layer.items() {
-            match item {
-                ItemRef::Layer(child) | ItemRef::Leaf(child) => {
-                    collect(child, (transform, alpha), out);
+        let mut visit_item = |item: ItemRef<'_>, item_transform| match item {
+            ItemRef::Layer(child) | ItemRef::Leaf(child) => {
+                collect(child, (item_transform, alpha), out);
+            }
+            ItemRef::Run(run) => push_rects(run.primitives(), (item_transform, alpha), out),
+            ItemRef::Shape(shape) => push_rects(shape.primitives(), (item_transform, alpha), out),
+            ItemRef::Draw(_) | ItemRef::Text(_) => {}
+        };
+        for entry in layer.entries() {
+            match entry {
+                LayerEntry::Item(item) => visit_item(item, transform),
+                LayerEntry::OwnedLeaf(leaf) => {
+                    let origin = leaf.origin();
+                    let leaf_transform =
+                        cranpose_render_common::graph::ProjectiveTransform::translation(
+                            origin.x, origin.y,
+                        )
+                        .then(transform);
+                    for item in layer.items_in(leaf.item_range()) {
+                        visit_item(item, leaf_transform);
+                    }
                 }
-                ItemRef::Run(run) => push_rects(run.primitives(), (transform, alpha), out),
-                ItemRef::Shape(shape) => push_rects(shape.primitives(), (transform, alpha), out),
-                ItemRef::Draw(_) | ItemRef::Text(_) => {}
             }
         }
     }
@@ -5850,21 +5864,34 @@ fn solid_rect_y_in_layer(layer: LayerRef<'_>, offset_y: f32, color: Color) -> Op
 }
 
 fn solid_rect_y_in(layer: LayerRef<'_>, base: f32, color: Color) -> Option<f32> {
-    let rect_y = |primitive: &DrawPrimitive| match primitive {
+    let rect_y = |origin_y: f32, primitive: &DrawPrimitive| match primitive {
         DrawPrimitive::Rect { rect, brush, .. } | DrawPrimitive::RoundRect { rect, brush, .. }
             if solid_brush_matches(brush, color) =>
         {
-            Some(base + rect.y)
+            Some(origin_y + rect.y)
         }
         _ => None,
     };
-    layer.items().find_map(|item| match item {
-        ItemRef::Layer(child) => solid_rect_y_in_layer(child, base, color),
-        ItemRef::Leaf(leaf) => solid_rect_y_in(leaf, base + leaf.origin().y, color),
-        ItemRef::Draw(draw) => rect_y(&draw.primitive),
-        ItemRef::Run(run) => run.primitives().find_map(|primitive| rect_y(&primitive)),
-        ItemRef::Shape(shape) => shape.primitives().find_map(|primitive| rect_y(&primitive)),
+    let item_y = |origin_y: f32, item: ItemRef<'_>| match item {
+        ItemRef::Layer(child) => solid_rect_y_in_layer(child, origin_y, color),
+        ItemRef::Leaf(leaf) => solid_rect_y_in(leaf, origin_y + leaf.origin().y, color),
+        ItemRef::Draw(draw) => rect_y(origin_y, &draw.primitive),
+        ItemRef::Run(run) => run
+            .primitives()
+            .find_map(|primitive| rect_y(origin_y, &primitive)),
+        ItemRef::Shape(shape) => shape
+            .primitives()
+            .find_map(|primitive| rect_y(origin_y, &primitive)),
         ItemRef::Text(_) => None,
+    };
+    layer.entries().find_map(|entry| match entry {
+        LayerEntry::Item(item) => item_y(base, item),
+        LayerEntry::OwnedLeaf(leaf) => {
+            let leaf_y = base + leaf.origin().y;
+            layer
+                .items_in(leaf.item_range())
+                .find_map(|item| item_y(leaf_y, item))
+        }
     })
 }
 
@@ -6012,11 +6039,22 @@ fn graph_scene_text_y(scene: &graph_scene::Scene, needle: &str) -> Option<f32> {
     }
 
     fn walk_items(layer: LayerRef<'_>, base: f32, needle: &str) -> Option<f32> {
-        layer.items().find_map(|item| match item {
-            ItemRef::Layer(child) => walk(child, base, needle),
-            ItemRef::Leaf(leaf) => walk_items(leaf, base + leaf.origin().y, needle),
-            ItemRef::Text(text) if text.render_text.text() == needle => Some(base + text.rect.y),
+        let item_y = |origin_y: f32, item: ItemRef<'_>| match item {
+            ItemRef::Layer(child) => walk(child, origin_y, needle),
+            ItemRef::Leaf(leaf) => walk_items(leaf, origin_y + leaf.origin().y, needle),
+            ItemRef::Text(text) if text.render_text.text() == needle => {
+                Some(origin_y + text.rect.y)
+            }
             ItemRef::Text(_) | ItemRef::Draw(_) | ItemRef::Run(_) | ItemRef::Shape(_) => None,
+        };
+        layer.entries().find_map(|entry| match entry {
+            LayerEntry::Item(item) => item_y(base, item),
+            LayerEntry::OwnedLeaf(leaf) => {
+                let leaf_y = base + leaf.origin().y;
+                layer
+                    .items_in(leaf.item_range())
+                    .find_map(|item| item_y(leaf_y, item))
+            }
         })
     }
 
