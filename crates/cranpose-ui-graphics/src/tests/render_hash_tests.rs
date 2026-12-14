@@ -330,3 +330,127 @@ fn a_shaders_declared_support_and_sample_domain_are_part_of_its_hash() {
     assert_ne!(plain.render_hash(), bounded.render_hash());
     assert_ne!(supported.render_hash(), bounded.render_hash());
 }
+
+#[test]
+fn runtime_shader_separates_program_identity_from_uniform_parameters() {
+    let mut base = RuntimeShader::new("// tint shader");
+    base.set_float(0, 0.25);
+
+    let mut updated_uniform = base.clone();
+    updated_uniform.set_float(0, 0.75);
+
+    assert!(
+        base.same_program(&updated_uniform),
+        "changing a uniform must keep the shader program identity"
+    );
+    assert_eq!(
+        base.program_hash(),
+        updated_uniform.program_hash(),
+        "program_hash must ignore uniform parameter updates"
+    );
+    assert!(
+        !base.same_parameters(&updated_uniform),
+        "changing a uniform must change parameters equality"
+    );
+    assert_ne!(
+        base.parameters_hash(),
+        updated_uniform.parameters_hash(),
+        "parameters_hash must track uniform changes"
+    );
+    assert_ne!(
+        base.render_hash(),
+        updated_uniform.render_hash(),
+        "full render_hash must still distinguish different uniform outputs"
+    );
+
+    let mut overridden = base.clone();
+    overridden.set_override("MODE", 1.0);
+    assert!(
+        !base.same_program(&overridden),
+        "changing pipeline overrides must change program identity"
+    );
+    assert_ne!(
+        base.program_hash(),
+        overridden.program_hash(),
+        "program_hash must track pipeline overrides"
+    );
+
+    let mut padded = base.clone();
+    padded.set_input_padding(8.0);
+    assert!(
+        !base.same_program(&padded),
+        "changing input padding must change program identity"
+    );
+}
+
+#[test]
+fn render_effect_chain_and_graphics_layer_separate_program_and_parameters() {
+    use crate::{GraphicsLayer, layer_transform::GraphicsLayerDiff};
+
+    let mut base = RuntimeShader::new("// tint shader");
+    base.set_float(0, 0.25);
+    let mut updated_uniform = base.clone();
+    updated_uniform.set_float(0, 0.75);
+    let mut overridden = base.clone();
+    overridden.set_override("MODE", 1.0);
+
+    let mut chain_a = RenderEffect::blur(4.0).then(RenderEffect::runtime_shader(base.clone()));
+    let chain_b =
+        RenderEffect::blur(4.0).then(RenderEffect::runtime_shader(updated_uniform.clone()));
+    assert!(
+        chain_a.same_program(&chain_b),
+        "chained effect with identical prefix and shader program must keep program identity"
+    );
+    assert_eq!(
+        chain_a.program_hash(),
+        chain_b.program_hash(),
+        "chained program_hash must stay invariant across tail shader uniform changes"
+    );
+    assert!(
+        !chain_a.same_parameters(&chain_b),
+        "chained parameters equality must reflect tail uniform change"
+    );
+    assert!(
+        chain_a.copy_parameters_from(&chain_b),
+        "copy_parameters_from must copy uniforms in place for matching programs"
+    );
+    assert!(
+        chain_a.same_parameters(&chain_b),
+        "copy_parameters_from must leave parameters equal"
+    );
+    assert_eq!(
+        chain_a.render_hash(),
+        chain_b.render_hash(),
+        "copied parameters must produce identical full render_hash"
+    );
+
+    let different_blur =
+        RenderEffect::blur(8.0).then(RenderEffect::runtime_shader(updated_uniform.clone()));
+    assert!(
+        !chain_a.same_program(&different_blur),
+        "changing blur radius changes capture padding and must change program identity"
+    );
+
+    let layer_a = GraphicsLayer {
+        render_effect: Some(RenderEffect::runtime_shader(base)),
+        ..GraphicsLayer::default()
+    };
+    let layer_b = GraphicsLayer {
+        render_effect: Some(RenderEffect::runtime_shader(updated_uniform)),
+        ..GraphicsLayer::default()
+    };
+    let layer_c = GraphicsLayer {
+        render_effect: Some(RenderEffect::runtime_shader(overridden)),
+        ..GraphicsLayer::default()
+    };
+    assert_eq!(
+        layer_a.diff_kind(&layer_b),
+        GraphicsLayerDiff::AnimatingOnly,
+        "uniform-only render_effect update must classify as AnimatingOnly"
+    );
+    assert_eq!(
+        layer_a.diff_kind(&layer_c),
+        GraphicsLayerDiff::Full,
+        "shader override/program change must classify as Full"
+    );
+}

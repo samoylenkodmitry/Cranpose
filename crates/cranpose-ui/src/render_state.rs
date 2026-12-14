@@ -12,7 +12,7 @@ pub(crate) type ModifierChainTraceCallback =
     dyn Fn(&[crate::modifier::ModifierChainInspectorNode]) + Send + Sync + 'static;
 mod dirty_node_set;
 mod display_scale;
-mod draw_observation;
+pub(crate) mod draw_observation;
 mod geometry_scene_nodes;
 pub(crate) mod measure_reads;
 mod noted_scene_nodes;

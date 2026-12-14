@@ -551,6 +551,76 @@ fn lazy_graphics_layer_resolver_update_self_invalidates_without_auto_draw_invali
 }
 
 #[test]
+fn static_render_effect_uniform_update_schedules_layer_property_repass_only() {
+    let _app_context = crate::render_state::app_context_test_scope();
+
+    let mut shader_a = RuntimeShader::new("// uniform test shader");
+    shader_a.set_float(0, 0.2);
+    let mut shader_b = shader_a.clone();
+    shader_b.set_float(0, 0.8);
+    let mut shader_override = shader_b.clone();
+    shader_override.set_override("FAST_PATH", 1.0);
+
+    let first = Modifier::empty().graphics_layer_value(GraphicsLayer {
+        render_effect: Some(RenderEffect::runtime_shader(shader_a)),
+        ..GraphicsLayer::default()
+    });
+    let second = Modifier::empty().graphics_layer_value(GraphicsLayer {
+        render_effect: Some(RenderEffect::runtime_shader(shader_b)),
+        ..GraphicsLayer::default()
+    });
+    let third = Modifier::empty().graphics_layer_value(GraphicsLayer {
+        render_effect: Some(RenderEffect::runtime_shader(shader_override)),
+        ..GraphicsLayer::default()
+    });
+
+    let mut handle = ModifierChainHandle::new();
+    drop(handle.update_on_node(Some(NodeId(42)), &first));
+    let _cleared_invalidation: bool = crate::take_render_invalidation();
+    drop(crate::take_draw_repass_nodes());
+    let mut layer_repasses = Vec::new();
+    crate::take_layer_property_repass_nodes_into(&mut layer_repasses);
+    layer_repasses.clear();
+
+    let invalidations = handle.update_on_node(Some(NodeId(42)), &second);
+    assert!(
+        invalidations.is_empty(),
+        "uniform-only static render_effect update must not emit auto draw invalidations"
+    );
+    assert!(
+        crate::take_render_invalidation(),
+        "uniform-only static render_effect update must request a render pass"
+    );
+    assert!(
+        crate::take_draw_repass_nodes().is_empty(),
+        "uniform-only static render_effect update must not schedule a draw repass"
+    );
+    crate::take_layer_property_repass_nodes_into(&mut layer_repasses);
+    assert_eq!(
+        layer_repasses,
+        vec![NodeId(42)],
+        "uniform-only static render_effect update must schedule a layer property repass"
+    );
+
+    layer_repasses.clear();
+    let program_invalidations = handle.update_on_node(Some(NodeId(42)), &third);
+    assert!(
+        program_invalidations.is_empty(),
+        "GraphicsLayerElement manages its own invalidation on program updates"
+    );
+    assert_eq!(
+        crate::take_draw_repass_nodes(),
+        vec![NodeId(42)],
+        "changing shader overrides/program must still schedule a draw repass"
+    );
+    crate::take_layer_property_repass_nodes_into(&mut layer_repasses);
+    assert!(
+        layer_repasses.is_empty(),
+        "program change should route through draw repass rather than layer property repass"
+    );
+}
+
+#[test]
 fn shader_background_wraps_runtime_shader_as_backdrop_effect() {
     let _app_context = crate::render_state::app_context_test_scope();
     use crate::modifier_nodes::GraphicsLayerNode;

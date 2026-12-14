@@ -298,7 +298,7 @@ fn hash_projective_transform<H: Hasher>(transform: ProjectiveTransform, state: &
     }
 }
 
-fn hash_optional_render_effect(effect: Option<&RenderEffect>) -> u64 {
+pub(super) fn hash_optional_render_effect(effect: Option<&RenderEffect>) -> u64 {
     finish_hash(|state| hash_optional_render_effect_to(effect, state))
 }
 

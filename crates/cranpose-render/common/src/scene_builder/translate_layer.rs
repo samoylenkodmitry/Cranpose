@@ -174,7 +174,9 @@ pub(super) fn translated_container(
     let mut changed = false;
     if resized {
         let shaped = shaped_graphics_layer(modifier_slices, local_bounds);
-        changed = store.write_graphics_layer(container, shaped.as_deref());
+        changed = store
+            .write_graphics_layer(container, shaped.as_deref())
+            .changed();
     }
     changed |= set_bounds(store, container, local_bounds, node_bounds);
     if changed {

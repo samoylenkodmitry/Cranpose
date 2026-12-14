@@ -71,18 +71,18 @@ pub static RUNTIME_SHADER_PRELUDE_WGSL: &str = framework_wgsl!("runtime_shader_p
 /// shaders should preserve premultiplied output semantics.
 #[derive(Clone, Debug)]
 pub struct RuntimeShader {
-    source: Arc<str>,
-    source_hash: u64,
-    uniforms: RuntimeShaderUniforms,
-    specialization: Option<Arc<ShaderSpecialization>>,
+    pub(crate) source: Arc<str>,
+    pub(crate) source_hash: u64,
+    pub(crate) uniforms: RuntimeShaderUniforms,
+    pub(crate) specialization: Option<Arc<ShaderSpecialization>>,
     pub(crate) padding: crate::effect_capture_rect::ShaderPadding,
-    output_padding: f32,
-    batched_source: bool,
-    position_independent: bool,
-    preserves_transparency: bool,
-    domains: Option<Box<ShaderDomains>>,
-    placeholder: Option<ShaderPlaceholder>,
-    precompiled: Option<Arc<crate::PrecompiledShader>>,
+    pub(crate) output_padding: f32,
+    pub(crate) batched_source: bool,
+    pub(crate) position_independent: bool,
+    pub(crate) preserves_transparency: bool,
+    pub(crate) domains: Option<Box<ShaderDomains>>,
+    pub(crate) placeholder: Option<ShaderPlaceholder>,
+    pub(crate) precompiled: Option<Arc<crate::PrecompiledShader>>,
 }
 
 /// What a renderer draws in place of a shader's effect while the shader's
@@ -107,12 +107,12 @@ pub struct PlaceholderShape {
 }
 
 #[derive(Clone, Debug, Default)]
-struct ShaderSpecialization {
-    overrides: Vec<(&'static str, f64)>,
+pub(crate) struct ShaderSpecialization {
+    pub(crate) overrides: Vec<(&'static str, f64)>,
     overrides_hash: OnceLock<u64>,
-    substrates: ArrayVec<SubstrateSpec, MAX_SUBSTRATES>,
-    exact: bool,
-    large_draws: Option<LargeDrawSpecialization>,
+    pub(crate) substrates: ArrayVec<SubstrateSpec, MAX_SUBSTRATES>,
+    pub(crate) exact: bool,
+    pub(crate) large_draws: Option<LargeDrawSpecialization>,
 }
 
 impl ShaderSpecialization {
@@ -131,12 +131,10 @@ impl ShaderSpecialization {
     }
 }
 
-/// The specialization a shader's draws covering at least `min_pixels`
-/// device pixels compile instead of its own.
 #[derive(Clone, Debug)]
-struct LargeDrawSpecialization {
-    min_pixels: u64,
-    specialization: Arc<ShaderSpecialization>,
+pub(crate) struct LargeDrawSpecialization {
+    pub(crate) min_pixels: u64,
+    pub(crate) specialization: Arc<ShaderSpecialization>,
 }
 
 /// The pipeline specialization one draw of a [`RuntimeShader`] compiles,
@@ -232,7 +230,7 @@ static DEFAULT_SHADER_SPECIALIZATION: ShaderSpecialization = ShaderSpecializatio
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct ShaderDomains {
+pub(crate) struct ShaderDomains {
     output_support: Option<Rect>,
     sample_domain: Option<Rect>,
 }
@@ -273,7 +271,7 @@ pub enum SubstrateSpec {
 }
 
 impl SubstrateSpec {
-    fn same_bits(&self, other: &Self) -> bool {
+    pub(crate) fn same_bits(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Mean, Self::Mean) => true,
             (Self::Average { block: a }, Self::Average { block: b }) => a == b,
@@ -806,24 +804,7 @@ impl RuntimeShader {
 
 impl PartialEq for RuntimeShader {
     fn eq(&self, other: &Self) -> bool {
-        self.source_hash == other.source_hash
-            && (Arc::ptr_eq(&self.source, &other.source)
-                || self.source.as_ref() == other.source.as_ref())
-            && self.uniforms.as_slice() == other.uniforms.as_slice()
-            && self.overrides().len() == other.overrides().len()
-            && self
-                .overrides()
-                .iter()
-                .zip(other.overrides())
-                .all(|(a, b)| a.0 == b.0 && a.1.to_bits() == b.1.to_bits())
-            && self.padding.same_bits(other.padding)
-            && self.output_padding.to_bits() == other.output_padding.to_bits()
-            && self.batched_source == other.batched_source
-            && self.position_independent == other.position_independent
-            && self.preserves_transparency == other.preserves_transparency
-            && self.substrates() == other.substrates()
-            && self.domains == other.domains
-            && self.placeholder == other.placeholder
+        self.same_program(other) && self.uniforms.as_slice() == other.uniforms.as_slice()
     }
 }
 
