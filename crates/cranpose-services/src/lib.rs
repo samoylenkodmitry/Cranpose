@@ -92,6 +92,8 @@ pub use app_info::{
     AppInfo, AppInfoRef, app_info, build_version, clear_platform_app_info, set_platform_app_info,
     version_name,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use app_update::enable_default_github_app_updater;
 pub use app_update::{
     AppUpdateCapabilities, AppUpdateError, AppUpdateObserver, AppUpdateStatus, AppUpdater,
     AppUpdaterRef, DigestAlgorithm, DigestVerifier, GitHubReleaseUpdate, PackageDigest,

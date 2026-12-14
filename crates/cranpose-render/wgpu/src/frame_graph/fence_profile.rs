@@ -157,7 +157,7 @@ pub(crate) fn end_frame(
         }
         let frames = f64::from(profile.frames);
         let mut totals = std::mem::take(&mut profile.totals);
-        totals.sort_by(|a, b| b.1.total_cmp(&a.1));
+        cranpose_ui_graphics::shared_sort::sort_by(&mut totals, |a, b| b.1.total_cmp(&a.1));
         let total_ms: f64 = totals.iter().map(|(_, ms, _)| ms).sum::<f64>() / frames;
         let mut line = format!(
             "[gpu-fence] frames={} total={total_ms:.2}ms/frame",

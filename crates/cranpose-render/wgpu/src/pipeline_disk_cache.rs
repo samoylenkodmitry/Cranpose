@@ -345,32 +345,29 @@ fn current_contents(file: &[u8]) -> Option<Contents<'_>> {
     })
 }
 
-/// The file holding `shapes`, the first screen's ahead of the records, the
-/// other records, and `blob`.
-pub(crate) fn file_bytes<'a>(
-    shapes: impl Iterator<Item = Recorded<u64>> + Clone,
-    shaders: impl Iterator<Item = Recorded<&'a ShaderPipelineRecord>>,
-    fixed: impl Iterator<Item = Recorded<&'a str>>,
+// The file holding `shapes`, the first screen's ahead of the records, the
+// other records, and `blob`.
+#[inline(never)]
+pub(crate) fn file_bytes(
+    shapes: &[Recorded<u64>],
+    shaders: &[Recorded<&ShaderPipelineRecord>],
+    fixed: &[Recorded<&str>],
     blob: &[u8],
 ) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(4096 + blob.len());
     bytes.extend_from_slice(&blob_key());
     bytes.extend_from_slice(&crate::render::ShapePipelineKey::DISK_LAYOUT);
-    let first_screen = shapes.clone().filter(|shape| shape.first_screen);
-    bytes.extend_from_slice(
-        &u32::try_from(first_screen.clone().count())
-            .ok()?
-            .to_le_bytes(),
-    );
-    for shape in first_screen {
+    let first_count = shapes.iter().filter(|shape| shape.first_screen).count();
+    bytes.extend_from_slice(&u32::try_from(first_count).ok()?.to_le_bytes());
+    for shape in shapes.iter().filter(|shape| shape.first_screen) {
         bytes.extend_from_slice(&shape.entry.to_le_bytes());
     }
-    pipeline_records::encode(
-        shapes.filter(|shape| !shape.first_screen),
-        shaders,
-        fixed,
-        &mut bytes,
-    )?;
+    let other_shapes: Vec<_> = shapes
+        .iter()
+        .copied()
+        .filter(|shape| !shape.first_screen)
+        .collect();
+    pipeline_records::encode(&other_shapes, shaders, fixed, &mut bytes)?;
     bytes.extend_from_slice(blob);
     Some(bytes)
 }

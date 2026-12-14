@@ -138,8 +138,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         blur_batch: &mut super::surface_sources::BlurBatchScratch,
     ) -> Result<(), String> {
         let kept = if self.renderer.copy_free == UploadMode::Mapped {
-            batch.sort_unstable_by_key(|member| member.retain.is_none());
-            batch.partition_point(|member| member.retain.is_some())
+            let mut kept_len = 0;
+            for i in 0..batch.len() {
+                if batch[i].retain.is_some() {
+                    batch.swap(kept_len, i);
+                    kept_len += 1;
+                }
+            }
+            kept_len
         } else {
             0
         };
@@ -499,12 +505,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     && already_filled.get(index).and_then(Option::as_ref).is_none()
             })
             .collect();
-        order.sort_unstable_by(|&a, &b| {
-            shader_fills[b]
-                .size
-                .1
-                .cmp(&shader_fills[a].size.1)
-                .then_with(|| a.cmp(&b))
+        cranpose_ui_graphics::shared_sort::sort_positions(&mut order, &mut |a, b| {
+            shader_fills[b].size.1.cmp(&shader_fills[a].size.1)
         });
         let mut drawn = 0u32;
         for fill_idx in order {

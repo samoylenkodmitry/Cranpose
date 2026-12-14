@@ -954,9 +954,7 @@ pub fn try_run(settings: AppSettings, content: impl FnMut() + 'static) -> Result
     super::media::register();
     super::host::register();
     super::bundled_assets::register();
-    cranpose_services::set_platform_app_updater(Arc::new(
-        cranpose_services::GitHubAppUpdater::new(),
-    ));
+    cranpose_services::enable_default_github_app_updater();
     #[cfg(feature = "storekit")]
     cranpose_storekit::register();
     settings.start_process();

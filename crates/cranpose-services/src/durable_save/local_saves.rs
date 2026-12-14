@@ -100,6 +100,7 @@ pub(crate) fn register(
     key: String,
     read: impl Fn() -> Option<String> + 'static,
 ) -> SaveableRegistration {
+    super::arm_durable_saves();
     let id = NEXT_SAVE.next();
     crate::thread_state::with(|state| {
         let mut saves = state.local_saves.borrow_mut();
@@ -146,6 +147,7 @@ pub(crate) fn saved(store: Option<&PreferencesRef>, key: &str) -> Option<String>
 /// stored ones are removed from `store` at the next save boundary. The
 /// values `retain` keeps under those keys are dropped.
 pub(crate) fn forget(store: Option<PreferencesRef>, prefix: String, keep: Vec<String>) {
+    super::arm_durable_saves();
     let keys = Arc::new(Forget { prefix, keep });
     if let Some(store) = &store {
         super::stop_preference_saves(store, &keys);

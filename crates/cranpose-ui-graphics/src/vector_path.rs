@@ -322,7 +322,7 @@ const INSERTION_SORT_MAX_EDGES: usize = 32;
 
 // Sorts edges by the position paired with each for the initial top-y order.
 fn sort_by_position(edges: &mut [(f32, &Edge)]) {
-    edges.sort_unstable_by(|(a, _), (b, _)| a.total_cmp(b));
+    crate::shared_sort::sort_by(edges, |(a, _), (b, _)| a.total_cmp(b));
 }
 
 // Nearly-sorted crossing order for adjacent scanlines.

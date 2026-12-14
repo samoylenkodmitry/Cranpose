@@ -821,13 +821,7 @@ impl GpuRenderer {
         if !records.has_first_screen() {
             return self.warm_unrecorded_first_screen(records);
         }
-        self.effect_renderer.warm_first_screen_shaders(
-            records
-                .shaders
-                .iter()
-                .filter(|shader| shader.first_screen)
-                .map(|shader| &shader.entry),
-        );
+        self.effect_renderer.warm_first_screen_shaders(records);
         self.text.glyph_atlas.prepare_for_first_screen(records);
     }
 
@@ -849,10 +843,10 @@ impl GpuRenderer {
         for key in warm_up::recorded_shape_keys(records) {
             shapes.warm_with(key, compiler);
         }
-        self.effect_renderer
-            .warm_recorded_shaders(records.shaders.iter().map(|s| &s.entry));
+        self.effect_renderer.warm_recorded_shaders(records);
     }
 
+    #[inline(never)]
     fn warm_fixed_pipelines(
         &self,
         records: &crate::pipeline_records::PipelineRecords,
@@ -881,6 +875,7 @@ impl GpuRenderer {
 
     /// Hands `visit` every fixed pipeline, the effect renderer's too, with
     /// the job that builds it.
+    #[inline(never)]
     fn for_each_fixed_pipeline(
         &self,
         visit: &mut dyn FnMut(&FixedPipeline, &dyn Fn() -> FixedPipelineJob),

@@ -210,3 +210,22 @@ fn save_before_another_frame_restores_the_latest_value() {
     compose(&mut replacement, &slot);
     assert_eq!(slot.get().expect("restored counter").get(), 2);
 }
+
+#[test]
+fn pause_lifecycle_runs_registered_durable_saves() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use cranpose_services::{LifecycleState, dispatch_lifecycle_state, register_durable_save};
+
+    let _guard = serial();
+    let runs = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&runs);
+    let registration = register_durable_save(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    });
+    dispatch_lifecycle_state(LifecycleState::Resumed);
+    dispatch_lifecycle_state(LifecycleState::Paused);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    drop(registration);
+}

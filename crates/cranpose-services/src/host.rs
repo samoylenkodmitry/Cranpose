@@ -341,7 +341,7 @@ pub fn dispatch_lifecycle_state(to: LifecycleState) {
         return;
     }
     if matches!(to, LifecycleState::Paused) {
-        let outcome = run_durable_saves(durable_save_deadline());
+        let outcome = crate::durable_save::run_registered_durable_saves(durable_save_deadline());
         if matches!(
             outcome,
             DurableSaveOutcome::TimedOut | DurableSaveOutcome::Failed

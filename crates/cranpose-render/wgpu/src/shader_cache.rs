@@ -738,12 +738,13 @@ impl ShaderPipelineCache {
 
     // Builds recorded first-screen framework shader pipelines ahead of Frame 0
     // (on WebGPU via `createRenderPipelineAsync`, on WebGL via GLSL templates).
-    pub(crate) fn build_first_screen_ahead<'a>(
+    #[inline(never)]
+    pub(crate) fn build_first_screen_ahead(
         &mut self,
-        records: impl IntoIterator<Item = &'a ShaderPipelineRecord>,
-        sources: impl IntoIterator<Item = &'static str>,
+        records: &[&ShaderPipelineRecord],
+        sources: &[&'static str],
     ) {
-        for (key, constants) in self.decode_recorded_sources(records, sources) {
+        for (key, constants) in self.decode_recorded_sources_slice(records, sources) {
             if self.pipelines.contains_key(&key) {
                 continue;
             }
@@ -758,26 +759,26 @@ impl ShaderPipelineCache {
         &self.compiler
     }
 
-    pub(crate) fn warm_recorded<'a>(
+    #[inline(never)]
+    pub(crate) fn warm_recorded(
         &mut self,
-        records: impl IntoIterator<Item = &'a ShaderPipelineRecord>,
-        sources: impl IntoIterator<Item = &'static str>,
+        records: &[&ShaderPipelineRecord],
+        sources: &[&'static str],
     ) {
-        for (key, constants) in self.decode_records(records, sources) {
+        for (key, constants) in self.decode_records_slice(records, sources) {
             self.queue_warm_up(key, constants);
         }
     }
 
-    /// [`Self::warm_recorded`] for first-screen pipelines behind a shared
-    /// stand-in per source when multiple materials share exact folds. Pipelines
-    /// covered by a stand-in wait for [`Self::queue_after_first_frame`].
+    // First-screen pipelines behind a shared stand-in per source when materials share exact folds.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn warm_first_screen<'a>(
+    #[inline(never)]
+    pub(crate) fn warm_first_screen(
         &mut self,
-        records: impl IntoIterator<Item = &'a ShaderPipelineRecord>,
-        sources: impl IntoIterator<Item = &'static str>,
+        records: &[&ShaderPipelineRecord],
+        sources: &[&'static str],
     ) {
-        let recorded = self.decode_records(records, sources);
+        let recorded = self.decode_records_slice(records, sources);
         // What the driver cache holds builds in milliseconds: no stand-in.
         let (cached, recorded): (Vec<_>, Vec<_>) =
             recorded.into_iter().partition(|(key, _)| self.cached(*key));
@@ -854,31 +855,33 @@ impl ShaderPipelineCache {
         }
     }
 
-    fn decode_records<'a>(
+    fn decode_records_slice(
         &mut self,
-        records: impl IntoIterator<Item = &'a ShaderPipelineRecord>,
-        sources: impl IntoIterator<Item = &'static str>,
+        records: &[&ShaderPipelineRecord],
+        sources: &[&'static str],
     ) -> Vec<(PipelineKey, Vec<(&'static str, f64)>)> {
         if !self.compiler.builds_ahead() {
             return Vec::new();
         }
-        self.decode_recorded_sources(records, sources)
+        self.decode_recorded_sources_slice(records, sources)
     }
 
-    fn decode_recorded_sources<'a>(
+    #[inline(never)]
+    fn decode_recorded_sources_slice(
         &mut self,
-        records: impl IntoIterator<Item = &'a ShaderPipelineRecord>,
-        sources: impl IntoIterator<Item = &'static str>,
+        records: &[&ShaderPipelineRecord],
+        sources: &[&'static str],
     ) -> Vec<(PipelineKey, Vec<(&'static str, f64)>)> {
         if self.forced_hash != 0 {
             return Vec::new();
         }
         let sources: smallvec::SmallVec<[(u64, &'static str); 8]> = sources
-            .into_iter()
+            .iter()
+            .copied()
             .map(|text| (runtime_shader_source_hash(text), text))
             .collect();
         let mut decoded = Vec::new();
-        for record in records {
+        for &record in records {
             let Some(&(_, text)) = sources.iter().find(|(hash, _)| *hash == record.source) else {
                 continue;
             };

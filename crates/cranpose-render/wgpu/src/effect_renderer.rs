@@ -19,6 +19,7 @@ use crate::{
     offscreen::{OffscreenPool, OffscreenTarget},
     pipeline_compiler::{CompileLane, PipelineCompiler},
     pipeline_recorder::PipelineRecorder,
+    pipeline_records::PipelineRecords,
     render::PassDepth,
     scissor::{read_scissor, scaled_scissor, widened_scissor},
     shader_cache::{
@@ -989,23 +990,22 @@ impl EffectRenderer {
         }
     }
 
-    // Queues recorded built-in runtime shader pipelines.
-    pub(crate) fn warm_recorded_shaders<'a>(
-        &mut self,
-        records: impl IntoIterator<Item = &'a crate::pipeline_records::ShaderPipelineRecord>,
-    ) {
-        self.shader_cache
-            .warm_recorded(records, framework_shader_sources());
+    pub(crate) fn warm_recorded_shaders(&mut self, records: &PipelineRecords) {
+        let records: Vec<_> = records.shaders.iter().map(|s| &s.entry).collect();
+        let sources: Vec<_> = framework_shader_sources().collect();
+        self.shader_cache.warm_recorded(&records, &sources);
     }
 
-    /// Queues recorded first-screen shader pipelines behind shared stand-ins.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn warm_first_screen_shaders<'a>(
-        &mut self,
-        records: impl IntoIterator<Item = &'a crate::pipeline_records::ShaderPipelineRecord>,
-    ) {
-        self.shader_cache
-            .warm_first_screen(records, framework_shader_sources());
+    pub(crate) fn warm_first_screen_shaders(&mut self, records: &PipelineRecords) {
+        let records: Vec<_> = records
+            .shaders
+            .iter()
+            .filter(|s| s.first_screen)
+            .map(|s| &s.entry)
+            .collect();
+        let sources: Vec<_> = framework_shader_sources().collect();
+        self.shader_cache.warm_first_screen(&records, &sources);
     }
 
     /// Queues the recorded pipelines a stand-in drew the first frame for.

@@ -449,9 +449,9 @@ pub(super) fn pack_sizes_into(
     scratch.packer.reset(limit, shelf_width);
     scratch.order.clear();
     scratch.order.extend(0..sizes.len());
-    scratch
-        .order
-        .sort_unstable_by(|&a, &b| sizes[b].1.cmp(&sizes[a].1).then_with(|| a.cmp(&b)));
+    cranpose_ui_graphics::shared_sort::sort_positions(&mut scratch.order, &mut |a, b| {
+        sizes[b].1.cmp(&sizes[a].1)
+    });
     scratch.slots.clear();
     scratch.slots.resize(sizes.len(), None);
     for &pos in &scratch.order {

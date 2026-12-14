@@ -134,24 +134,25 @@ pub(crate) fn encode_first_screen(
     bytes.push(backend as u8);
     bytes.extend_from_slice(&viewport.0.to_le_bytes());
     bytes.extend_from_slice(&viewport.1.to_le_bytes());
-    encode(
-        drawn
-            .shapes
-            .iter()
-            .filter(|shape| shape.first_screen)
-            .copied(),
-        drawn
-            .shaders
-            .iter()
-            .filter(|shader| shader.first_screen)
-            .map(Recorded::as_ref),
-        drawn
-            .fixed
-            .iter()
-            .filter(|fixed| fixed.first_screen)
-            .map(|fixed| fixed.as_ref().map(|label| *label)),
-        &mut bytes,
-    )?;
+    let shapes: Vec<_> = drawn
+        .shapes
+        .iter()
+        .filter(|shape| shape.first_screen)
+        .copied()
+        .collect();
+    let shaders: Vec<_> = drawn
+        .shaders
+        .iter()
+        .filter(|shader| shader.first_screen)
+        .map(Recorded::as_ref)
+        .collect();
+    let fixed: Vec<_> = drawn
+        .fixed
+        .iter()
+        .filter(|fixed| fixed.first_screen)
+        .map(|fixed| fixed.as_ref().map(|label| *label))
+        .collect();
+    encode(&shapes, &shaders, &fixed, &mut bytes)?;
     Some(bytes)
 }
 
@@ -268,15 +269,13 @@ pub(crate) fn merge_visited(
     let mut bytes = VISITED.to_vec();
     bytes.extend_from_slice(&crate::render::ShapePipelineKey::DISK_LAYOUT);
     bytes.push(backend as u8);
-    encode(
-        merged.shapes.iter().copied(),
-        merged.shaders.iter().map(Recorded::as_ref),
-        merged
-            .fixed
-            .iter()
-            .map(|fixed| fixed.as_ref().map(String::as_str)),
-        &mut bytes,
-    )?;
+    let shaders: Vec<_> = merged.shaders.iter().map(Recorded::as_ref).collect();
+    let fixed: Vec<_> = merged
+        .fixed
+        .iter()
+        .map(|fixed| fixed.as_ref().map(String::as_str))
+        .collect();
+    encode(&merged.shapes, &shaders, &fixed, &mut bytes)?;
     Some(bytes)
 }
 
@@ -308,20 +307,21 @@ fn size_distance(drawn: (u32, u32), viewport: (u32, u32)) -> f64 {
     times(drawn.0, viewport.0) + times(drawn.1, viewport.1)
 }
 
-/// Appends a section holding the records to `bytes`, or `None` when one of
-/// them does not fit the layout.
-pub(crate) fn encode<'a>(
-    shapes: impl Iterator<Item = Recorded<u64>>,
-    shaders: impl Iterator<Item = Recorded<&'a ShaderPipelineRecord>>,
-    fixed: impl Iterator<Item = Recorded<&'a str>>,
+// Appends a section holding the records to `bytes`, or `None` when one of
+// them does not fit the layout.
+#[inline(never)]
+pub(crate) fn encode(
+    shapes: &[Recorded<u64>],
+    shaders: &[Recorded<&ShaderPipelineRecord>],
+    fixed: &[Recorded<&str>],
     bytes: &mut Vec<u8>,
 ) -> Option<()> {
     bytes.extend_from_slice(SECTION);
-    put_list(bytes, shapes, |bytes, key| {
+    put_list(bytes, shapes, |bytes, &key| {
         bytes.extend_from_slice(&key.to_le_bytes());
         Some(())
     })?;
-    put_list(bytes, shaders, |bytes, record| {
+    put_list(bytes, shaders, |bytes, &record| {
         bytes.extend_from_slice(&record.source.to_le_bytes());
         bytes.extend_from_slice(&record.overrides.to_le_bytes());
         bytes.extend_from_slice(&u16::try_from(record.constants.len()).ok()?.to_le_bytes());
@@ -331,21 +331,21 @@ pub(crate) fn encode<'a>(
         }
         Some(())
     })?;
-    put_list(bytes, fixed, put_name)
+    put_list(bytes, fixed, |bytes, &label| put_name(bytes, label))
 }
 
-/// Appends the count of `records`, then each entry `put` writes followed by
-/// its age and first-screen flag in one byte.
+// Appends the count of `records`, then each entry `put` writes followed by
+// its age and first-screen flag in one byte.
 fn put_list<T>(
     bytes: &mut Vec<u8>,
-    records: impl Iterator<Item = Recorded<T>>,
-    mut put: impl FnMut(&mut Vec<u8>, T) -> Option<()>,
+    records: &[Recorded<T>],
+    mut put: impl FnMut(&mut Vec<u8>, &T) -> Option<()>,
 ) -> Option<()> {
     let count_at = bytes.len();
     bytes.extend_from_slice(&[0; 4]);
     let mut count = 0_u32;
     for record in records {
-        put(bytes, record.entry)?;
+        put(bytes, &record.entry)?;
         let age = (record.age < 0x80).then_some(record.age)?;
         bytes.push(age << 1 | u8::from(record.first_screen));
         count = count.checked_add(1)?;

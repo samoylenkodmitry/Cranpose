@@ -555,7 +555,7 @@ fn release_op(
 
 fn ensure_sorted_by_key<T, K: Ord>(values: &mut [T], key: impl Fn(&T) -> K) {
     if !values.is_sorted_by_key(&key) {
-        values.sort_by_key(key);
+        cranpose_ui_graphics::shared_sort::sort_by(values, |a, b| key(a).cmp(&key(b)));
     }
 }
 
@@ -685,7 +685,7 @@ impl<'scene> LayerPass<'scene> {
             }
         }
         self.blockers.truncate(blocker_count);
-        self.deferred.sort_by_key(draw_op_z);
+        ensure_sorted_by_key(&mut self.deferred, draw_op_z);
         (Cow::Owned(now_ops), now)
     }
 
@@ -3931,7 +3931,7 @@ fn merge_draw_ops(
         }
     };
     merged.extend(deferred);
-    merged.sort_by_key(draw_op_z);
+    ensure_sorted_by_key(&mut merged, draw_op_z);
     Cow::Owned(merged)
 }
 

@@ -176,7 +176,9 @@ pub(crate) fn encode_blob(
         })
         .filter(|(head, _)| launch.wrapping_sub(head.last) < KEPT_LAUNCHES)
         .collect();
-    ordered.sort_unstable_by_key(|(head, _)| (launch.wrapping_sub(head.last), head.key));
+    cranpose_ui_graphics::shared_sort::sort_by(&mut ordered, |(a, _), (b, _)| {
+        (launch.wrapping_sub(a.last), a.key).cmp(&(launch.wrapping_sub(b.last), b.key))
+    });
     let mut out = Vec::with_capacity(HEADER_BYTES);
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&file_key().to_le_bytes());
@@ -575,11 +577,9 @@ fn kept_order(
         })
         .filter(|indexed| launch.wrapping_sub(indexed.head.last) < KEPT_LAUNCHES)
         .collect();
-    kept.sort_unstable_by_key(|indexed| {
-        (
-            launch.wrapping_sub(indexed.head.last),
-            Reverse(indexed.offset),
-        )
+    cranpose_ui_graphics::shared_sort::sort_by(&mut kept, |a, b| {
+        (launch.wrapping_sub(a.head.last), Reverse(a.offset))
+            .cmp(&(launch.wrapping_sub(b.head.last), Reverse(b.offset)))
     });
     kept
 }

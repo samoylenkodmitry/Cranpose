@@ -76,8 +76,9 @@ impl<'a> ResolveStages<'a> {
                 .max()
                 .unwrap_or(0);
         }
-        self.pending
-            .sort_unstable_by_key(|item| (item.stage, item.z));
+        cranpose_ui_graphics::shared_sort::sort_by(&mut self.pending, |a, b| {
+            (a.stage, a.z).cmp(&(b.stage, b.z))
+        });
         self.pending
     }
 }
@@ -417,8 +418,12 @@ impl StagePlanScratch {
                         .push((planned.work_size, SideSlotTarget::Substrate(index, order)));
                 }
             }
-            self.side_requests
-                .sort_unstable_by_key(|((width, height), _)| (Reverse(*height), Reverse(*width)));
+            cranpose_ui_graphics::shared_sort::sort_by(
+                &mut self.side_requests,
+                |((aw, ah), _), ((bw, bh), _)| {
+                    (Reverse(*ah), Reverse(*aw)).cmp(&(Reverse(*bh), Reverse(*bw)))
+                },
+            );
             self.side_packer.reset(limit, limit);
             for &((width, height), target) in &self.side_requests {
                 let rect = self
