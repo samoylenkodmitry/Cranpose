@@ -28,6 +28,7 @@ pub mod nodes;
 pub mod padding_values;
 pub mod pager;
 pub mod popup;
+pub mod popup_placement;
 pub mod progress_indicator;
 pub mod row;
 pub mod scaffold;
@@ -73,6 +74,10 @@ pub use nodes::*;
 pub use padding_values::*;
 pub use pager::*;
 pub use popup::*;
+pub use popup_placement::{
+    AnchorPlacement, PlacedPopup, PopupArea, PopupCandidate, PopupClamp, PopupCrossAlign,
+    PopupSide, place_at_point, place_beside_anchor, place_over_anchor,
+};
 pub use progress_indicator::*;
 pub use row::*;
 pub use scaffold::*;
