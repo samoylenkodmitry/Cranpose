@@ -29,6 +29,7 @@ use crate::{
     shared_shader::SharedShader,
 };
 
+mod blit_labels;
 mod blur_draw;
 mod blur_pipelines;
 mod glass_interior;
@@ -865,7 +866,7 @@ impl EffectRenderer {
             ],
         );
 
-        let offset_pipeline = FixedPipeline::new("effect/offset");
+        let offset_pipeline = pipeline_cache.fixed_pipeline(surface_format, "effect/offset");
 
         let blit_layouts = [
             Some(&effect_texture_bind_group_layout),
@@ -879,24 +880,8 @@ impl EffectRenderer {
             &blit_layouts,
         );
 
-        let blit_pipeline = [
-            FixedPipeline::new("effect/blit-src-over"),
-            FixedPipeline::new("effect/blit-src-over-nearest-unmasked"),
-            FixedPipeline::new("effect/blit-src-over-depth"),
-            FixedPipeline::new("effect/blit-src-over-nearest-unmasked-depth"),
-        ];
-        let blit_pipeline_src = [
-            FixedPipeline::new("effect/blit-src"),
-            FixedPipeline::new("effect/blit-src-nearest-unmasked"),
-            FixedPipeline::new("effect/blit-src-depth"),
-            FixedPipeline::new("effect/blit-src-nearest-unmasked-depth"),
-        ];
-        let blit_pipeline_dst_out = [
-            FixedPipeline::new("effect/blit-dst-out"),
-            FixedPipeline::new("effect/blit-dst-out-nearest-unmasked"),
-            FixedPipeline::new("effect/blit-dst-out-depth"),
-            FixedPipeline::new("effect/blit-dst-out-nearest-unmasked-depth"),
-        ];
+        let [blit_pipeline, blit_pipeline_src, blit_pipeline_dst_out] = blit_labels::BLIT_LABELS
+            .map(|labels| pipeline_cache.fixed_array(surface_format, labels));
 
         let projective_blit_shader = SharedShader::new(
             device,
@@ -905,24 +890,12 @@ impl EffectRenderer {
             shaders::PROJECTIVE_BLIT,
             &blit_layouts,
         );
-        let projective_blit_pipeline = [
-            FixedPipeline::new("effect/projective-src-over"),
-            FixedPipeline::new("effect/projective-src-over-texels"),
-            FixedPipeline::new("effect/projective-src-over-depth"),
-            FixedPipeline::new("effect/projective-src-over-texels-depth"),
-        ];
-        let projective_blit_pipeline_src = [
-            FixedPipeline::new("effect/projective-src"),
-            FixedPipeline::new("effect/projective-src-texels"),
-            FixedPipeline::new("effect/projective-src-depth"),
-            FixedPipeline::new("effect/projective-src-texels-depth"),
-        ];
-        let projective_blit_pipeline_dst_out = [
-            FixedPipeline::new("effect/projective-dst-out"),
-            FixedPipeline::new("effect/projective-dst-out-texels"),
-            FixedPipeline::new("effect/projective-dst-out-depth"),
-            FixedPipeline::new("effect/projective-dst-out-texels-depth"),
-        ];
+        let [
+            projective_blit_pipeline,
+            projective_blit_pipeline_src,
+            projective_blit_pipeline_dst_out,
+        ] = blit_labels::PROJECTIVE_LABELS
+            .map(|labels| pipeline_cache.fixed_array(surface_format, labels));
 
         let effect_linear_sampler = linear_clamp_sampler(device);
         let layouts = [
@@ -932,12 +905,13 @@ impl EffectRenderer {
         let blurs = BlurPipelines::new(
             blur_shader,
             compiler.paced(adapter_backend, device),
-            pipeline_cache.cache.clone(),
+            &pipeline_cache,
             recorder.clone(),
             surface_format,
             adapter_backend,
         );
-        let glass_interior = GlassInteriorPipeline::new(device, layouts.map(Some), &blurs);
+        let glass_interior =
+            GlassInteriorPipeline::new(device, layouts.map(Some), &blurs, &pipeline_cache);
         Self {
             offscreen_pool: OffscreenPool::new(device, surface_format),
             shader_cache: ShaderPipelineCache::new(

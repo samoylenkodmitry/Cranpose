@@ -3,9 +3,10 @@ use std::{fmt::Write as _, time::Duration};
 use cranpose_render_common::graph::{LayerNode, ProjectiveTransform, RenderNode};
 use cranpose_render_wgpu::{
     pipeline_disk_cache::{
-        precompiled_modules_created, retain_device_cache, runtime_modules_created,
+        QuietClock, precompiled_modules_created, retain_device_cache, runtime_modules_created,
+        whole_reads,
     },
-    pipelines_created,
+    pipelines_created, pipelines_created_off_frame,
 };
 use cranpose_ui_graphics::{
     Color, GraphicsLayer, RUNTIME_SHADER_PRELUDE_WGSL, Rect, RenderEffect, RuntimeShader,
@@ -212,4 +213,130 @@ fn dropping_first_host_before_pipeline_finishes_reuses_compiled_module_and_relea
         "retained pending runtime shader modules must be released once pipelines settle"
     );
     drop(receiver);
+}
+
+fn ten_windows_scene() -> LayerNode {
+    let blurred_card = shared_test_support::layer_node(
+        Rect {
+            x: 2.0,
+            y: 2.0,
+            width: 14.0,
+            height: 10.0,
+        },
+        ProjectiveTransform::identity(),
+        GraphicsLayer {
+            render_effect: Some(RenderEffect::blur(2.0)),
+            ..Default::default()
+        },
+        vec![support::round_rect_fill(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 14.0,
+                height: 10.0,
+            },
+            Color::rgba(0.9, 0.3, 0.2, 1.0),
+            4.0,
+            None,
+        )],
+    );
+    let custom_layer = shared_test_support::layer_node(
+        Rect {
+            x: 16.0,
+            y: 4.0,
+            width: 14.0,
+            height: 16.0,
+        },
+        ProjectiveTransform::identity(),
+        GraphicsLayer {
+            render_effect: Some(RenderEffect::runtime_shader(unique_shader("ten-windows"))),
+            ..Default::default()
+        },
+        vec![support::solid_rect(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 14.0,
+                height: 16.0,
+            },
+            Color::WHITE,
+        )],
+    );
+    support::page_graph(
+        WIDTH,
+        HEIGHT,
+        vec![
+            support::solid_rect(BOUNDS, Color::rgba(0.1, 0.15, 0.2, 1.0)),
+            support::round_rect_fill(
+                Rect {
+                    x: 4.0,
+                    y: 14.0,
+                    width: 10.0,
+                    height: 8.0,
+                },
+                Color::rgba(0.2, 0.8, 0.4, 1.0),
+                3.0,
+                None,
+            ),
+            RenderNode::Layer(Box::new(blurred_card)),
+            RenderNode::Layer(Box::new(custom_layer)),
+        ],
+    )
+}
+
+#[test]
+fn ten_windows_sharing_device_reuse_all_pipelines_and_avoid_extra_cache_reads() {
+    let _guard = support::gpu_test_lock();
+    let _cache = support::TempCacheToggle::new("ten-windows.bin");
+    let clock = QuietClock::install();
+    let Ok(device) = request_device("shared-device-ten-windows") else {
+        return;
+    };
+    let _pin = retain_device_cache(device.device(), || {});
+    let scene = ten_windows_scene();
+
+    let mut first = support::LockedRenderer::on_device_compiling_in_background(&device);
+    let baseline = support::capture_graph_settled(&mut first, &scene, WIDTH, HEIGHT);
+    assert!(
+        first.wait_for_background_pipelines(Duration::from_secs(20)),
+        "first window pipelines must settle"
+    );
+    support::wait_for_background_compiler_idle();
+    let (revision, _) = clock.wait_until_settled_quiet_wait();
+    clock.expire(revision);
+    clock.wait_until_persisted(revision);
+    drop(first);
+
+    let pipelines_after_first = pipelines_created() + pipelines_created_off_frame();
+    let reads_after_first = whole_reads();
+    assert!(
+        pipelines_after_first > 0,
+        "first window must build at least one pipeline"
+    );
+
+    for index in 0..10 {
+        let mut window = support::LockedRenderer::on_device_compiling_in_background(&device);
+        let frame = support::capture_graph(&mut window, &scene, WIDTH, HEIGHT);
+        assert!(
+            window.wait_for_background_pipelines(Duration::from_secs(20)),
+            "window {index} background pipelines must stay idle"
+        );
+        support::wait_for_background_compiler_idle();
+        assert_eq!(
+            frame.pixels, baseline.pixels,
+            "window {index} must match the first window pixel for pixel on its first frame"
+        );
+        drop(window);
+    }
+
+    assert_eq!(
+        pipelines_created() + pipelines_created_off_frame(),
+        pipelines_after_first,
+        "ten subsequent windows on the shared device must build zero additional pipelines"
+    );
+    assert_eq!(
+        whole_reads(),
+        reads_after_first,
+        "ten subsequent windows on the shared device must trigger zero extra pipeline cache reads"
+    );
 }

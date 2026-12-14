@@ -66,7 +66,7 @@ use table_update::TableUpdate;
 /// The run-table binding mode the device supports: storage buffers hold a
 /// recording whole and draw wide arcs as bands; the uniform fallback (the
 /// WebGL floor) draws every run from fixed-size chunks as quads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct RunBufferMode {
     pub(crate) storage: bool,
     pub(crate) trig_fill: bool,

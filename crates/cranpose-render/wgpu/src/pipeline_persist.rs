@@ -10,7 +10,7 @@ use std::{
 use web_time::{Duration, Instant};
 
 use crate::{
-    pipeline_disk_cache::{PERSIST_LOCK, file_bytes, file_path, write_atomic},
+    pipeline_disk_cache::{PERSIST_LOCK, file_header_bytes, file_path, write_atomic_parts},
     pipeline_recorder::PipelineRecorder,
     pipeline_records::{PipelineRecords, Recorded, ShaderPipelineRecord},
 };
@@ -114,29 +114,33 @@ impl WaitWindows {
 // stack replaces the OS 2 MiB default when it spawns on the first cache write.
 const PERSIST_STACK_BYTES: usize = 256 * 1024;
 
-fn file_matches(path: &Path, bytes: &[u8]) -> bool {
+fn file_matches_parts(path: &Path, parts: &[&[u8]]) -> bool {
     let Ok(mut file) = std::fs::File::open(path) else {
         return false;
     };
     let Ok(meta) = file.metadata() else {
         return false;
     };
-    if meta.len() != bytes.len() as u64 {
+    let expected_len: u64 = parts.iter().map(|part| part.len() as u64).sum();
+    if meta.len() != expected_len {
         return false;
     }
     let mut buf = [0u8; 8192];
-    let mut offset = 0;
-    while offset < bytes.len() {
-        let read = match file.read(&mut buf) {
-            Ok(0) => return false,
-            Ok(read) => read,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return false,
-        };
-        if bytes.get(offset..offset + read) != Some(&buf[..read]) {
-            return false;
+    for part in parts {
+        let mut offset = 0;
+        while offset < part.len() {
+            let want = (part.len() - offset).min(buf.len());
+            let read = match file.read(&mut buf[..want]) {
+                Ok(0) => return false,
+                Ok(read) => read,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return false,
+            };
+            if part.get(offset..offset + read) != Some(&buf[..read]) {
+                return false;
+            }
+            offset += read;
         }
-        offset += read;
     }
     true
 }
@@ -164,7 +168,7 @@ fn write_file(job: &mut WatcherJob) {
     // A launch closed before its first frame keeps the last launch's shapes
     // and fixed pipelines, while merging any runtime shaders whose background
     // warm-up finished (for example Android `MY_PACKAGE_REPLACED` preparation).
-    let (bytes, key_count) = {
+    let (header, key_count) = {
         let warmed = recorder.warmed_shaders().clone();
         let prev_fixed: Vec<_> = previous
             .fixed
@@ -183,7 +187,7 @@ fn write_file(job: &mut WatcherJob) {
             let shaders = recent(&session_shaders, &prev_shaders);
             let fixed = recent(&drawn.fixed, &prev_fixed);
             let count = shapes.len() + shaders.len() + fixed.len();
-            (file_bytes(&shapes, &shaders, &fixed, &blob), count)
+            (file_header_bytes(&shapes, &shaders, &fixed), count)
         } else {
             let shaders = if previous.from_other_build {
                 warmed_after_update(&previous.shaders, &warmed)
@@ -192,18 +196,19 @@ fn write_file(job: &mut WatcherJob) {
             };
             let count = previous.shapes.len() + shaders.len() + prev_fixed.len();
             (
-                file_bytes(&previous.shapes, &shaders, &prev_fixed, &blob),
+                file_header_bytes(&previous.shapes, &shaders, &prev_fixed),
                 count,
             )
         }
     };
-    let Some(bytes) = bytes else {
+    let Some(header) = header else {
         return;
     };
-    if file_matches(path, &bytes) {
+    let parts = [header.as_slice(), blob.as_slice()];
+    if file_matches_parts(path, &parts) {
         return;
     }
-    match write_atomic(path, &bytes) {
+    match write_atomic_parts(path, &parts) {
         Ok(()) => {
             job.path_generation = bump_path_generation(path);
             log::info!(

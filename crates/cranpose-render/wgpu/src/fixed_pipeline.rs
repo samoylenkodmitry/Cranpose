@@ -32,13 +32,26 @@ fn demands_priority(lane: CompileLane) -> bool {
 
 impl FixedPipeline {
     pub(crate) fn new(label: &'static str) -> Self {
+        Self::from_resource(LazyGpuResource::new(label))
+    }
+
+    pub(crate) fn from_resource(resource: LazyGpuResource<wgpu::RenderPipeline>) -> Self {
         Self {
-            resource: LazyGpuResource::new(label),
+            resource,
             queued_epoch: Cell::new(0),
             demanded_epoch: Cell::new(0),
             cached: Cell::new(false),
             drawn: Cell::new(false),
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn shared(
+        shared: &crate::shared_device_pipelines::SharedDevicePipelines,
+        format: wgpu::TextureFormat,
+        label: &'static str,
+    ) -> Self {
+        Self::from_resource(shared.fixed_pipeline(format, label))
     }
 
     /// The pipeline for a draw, built here if nothing has built it yet. The

@@ -32,6 +32,8 @@ mod geometry;
 mod idle_pool;
 mod kept_pixels;
 mod kept_pixels_file;
+#[cfg(not(target_arch = "wasm32"))]
+mod shared_device_pipelines;
 pub use kept_pixels_file::kept_pixels_build_key;
 mod layer_cache;
 mod renderer_impl;

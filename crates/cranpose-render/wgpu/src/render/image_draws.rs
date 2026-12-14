@@ -52,8 +52,11 @@ const IMAGE_PIPELINES: [[&str; 8]; 3] = [
     ],
 ];
 
-pub(super) fn new_image_pipelines() -> [[FixedPipeline; 8]; 3] {
-    IMAGE_PIPELINES.map(|group| group.map(FixedPipeline::new))
+pub(super) fn new_image_pipelines(
+    pipeline_cache: &crate::shader_cache::PipelineCacheTarget,
+    format: wgpu::TextureFormat,
+) -> [[FixedPipeline; 8]; 3] {
+    IMAGE_PIPELINES.map(|group| group.map(|label| pipeline_cache.fixed_pipeline(format, label)))
 }
 
 #[repr(C)]

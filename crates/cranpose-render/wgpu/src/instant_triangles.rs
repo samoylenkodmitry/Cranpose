@@ -166,7 +166,7 @@ mod pipelines {
         blend.index() * 2 + depth.index()
     }
 
-    struct InstantBindings {
+    pub(crate) struct InstantBindings {
         texels: [wgpu::BindGroup; 5],
         untextured: wgpu::BindGroup,
     }
@@ -245,13 +245,23 @@ mod pipelines {
             device: &wgpu::Device,
             backend: wgpu::Backend,
             layouts: (&wgpu::BindGroupLayout, &wgpu::BindGroupLayout),
+            #[cfg(not(target_arch = "wasm32"))] shared: (
+                &crate::shared_device_pipelines::SharedDevicePipelines,
+                wgpu::TextureFormat,
+            ),
         ) -> Option<Self> {
             #[cfg(target_arch = "wasm32")]
             if backend != wgpu::Backend::BrowserWebGpu {
                 let _ = (device, layouts);
                 return None;
             }
-            Some(Self::new(device, backend, layouts))
+            Some(Self::new(
+                device,
+                backend,
+                layouts,
+                #[cfg(not(target_arch = "wasm32"))]
+                shared,
+            ))
         }
 
         // `layouts` are the viewport uniform's and the image texture's, which
@@ -260,6 +270,10 @@ mod pipelines {
             device: &wgpu::Device,
             backend: wgpu::Backend,
             (uniform, texture): (&wgpu::BindGroupLayout, &wgpu::BindGroupLayout),
+            #[cfg(not(target_arch = "wasm32"))] (shared, format): (
+                &crate::shared_device_pipelines::SharedDevicePipelines,
+                wgpu::TextureFormat,
+            ),
         ) -> Self {
             let texels_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Instant Texels Bind Group Layout"),
@@ -274,8 +288,17 @@ mod pipelines {
                     count: None,
                 }],
             });
+            #[cfg(not(target_arch = "wasm32"))]
+            let pipelines =
+                INSTANT_PIPELINES.map(|label| FixedPipeline::shared(shared, format, label));
+            #[cfg(target_arch = "wasm32")]
+            let pipelines = INSTANT_PIPELINES.map(FixedPipeline::new);
+            #[cfg(not(target_arch = "wasm32"))]
+            let bindings = shared.instant_bindings();
+            #[cfg(target_arch = "wasm32")]
+            let bindings = Arc::new(OnceLock::new());
             Self {
-                pipelines: INSTANT_PIPELINES.map(FixedPipeline::new),
+                pipelines,
                 shader: SharedShader::new(
                     device,
                     backend,
@@ -285,7 +308,7 @@ mod pipelines {
                 ),
                 texels_layout,
                 texture_layout: texture.clone(),
-                bindings: Arc::new(OnceLock::new()),
+                bindings,
             }
         }
 
@@ -356,6 +379,8 @@ mod pipelines {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use pipelines::InstantBindings;
 pub(crate) use pipelines::InstantPipelines;
 
 // The built instant pipeline and what its draws bind beside their own.

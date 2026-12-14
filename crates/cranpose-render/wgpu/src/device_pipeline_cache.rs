@@ -282,6 +282,7 @@ pub(crate) struct DevicePipelineCache {
     pub(crate) first_screen: FirstScreenPipelines,
     pub(crate) recorder: PipelineRecorder,
     pub(crate) runtime_shaders: Arc<SharedRuntimeShaders>,
+    pub(crate) device_pipelines: Arc<crate::shared_device_pipelines::SharedDevicePipelines>,
     watcher: Option<PersistWatcher>,
 }
 
@@ -364,6 +365,7 @@ impl DevicePipelineCache {
             first_screen,
             recorder,
             runtime_shaders: Arc::default(),
+            device_pipelines: Arc::default(),
             watcher,
         });
         live.push(Arc::downgrade(&shared));

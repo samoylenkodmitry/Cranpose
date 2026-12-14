@@ -35,7 +35,7 @@ use crate::{
     run_store::{ArenaBinding, PlacementData, RunBufferMode, RunDrawCall, RunStore, StoredTables},
     scene::{ImageDraw, RunDraw, SnapAnchor, TextDraw},
     scissor::{intersect_target_rects, target_rect_between},
-    shape_pipelines::{PipelineDemand, ShapePipelineFactory, ShapePipelines},
+    shape_pipelines::{PipelineDemand, ShapePipelines},
     shared_shader::SharedShader,
 };
 
@@ -658,17 +658,18 @@ impl GpuRenderer {
             crate::draw_pass::lays_interiors_first(adapter_backend),
             pipeline_compiler.is_active(),
         );
+        let cache = crate::shader_cache::PipelineCacheTarget::of(&device, pipeline_cache.clone());
         let effect_renderer = EffectRenderer::new(
             &device,
             pipeline_compiler.clone(),
-            crate::shader_cache::PipelineCacheTarget::of(&device, pipeline_cache.clone()),
+            cache.clone(),
             composition_format,
             adapter_backend,
             recorder.clone(),
         );
-        let output_converter = OutputConverter::new(&device, adapter_backend, display_format);
+        let output_converter = cache.output_converter(&device, adapter_backend, display_format);
         let screenshot_converter =
-            OutputConverter::new(&device, adapter_backend, wgpu::TextureFormat::Rgba8Unorm);
+            cache.output_converter(&device, adapter_backend, wgpu::TextureFormat::Rgba8Unorm);
         let effects_ms = instant_ms(effects_started, Instant::now());
         let shape_shader = SharedShader::new(
             &device,
@@ -684,18 +685,13 @@ impl GpuRenderer {
                 pipeline_cache.clone(),
                 shape_shader.clone(),
                 recorder.clone(),
+                cache.arc_trig_fill_pipeline(run_store.mode()),
             );
             warm_up::warm_trig_if_recorded(&fill, &first_screen, &pipeline_compiler);
             run_store.attach_trig_fill(fill);
         }
         let shape_pipelines = ShapePipelines::new(
-            ShapePipelineFactory {
-                device: Arc::clone(&device),
-                cache: pipeline_cache.clone(),
-                format: composition_format,
-                shader: shape_shader,
-                mode: run_store.mode(),
-            },
+            cache.shape_factory(&device, composition_format, shape_shader, run_store.mode()),
             adapter_backend,
             &pipeline_compiler,
             warm_up::shape_keys_from_first_screen(first_screen),
@@ -732,14 +728,17 @@ impl GpuRenderer {
                 drew_placeholder: Cell::new(false),
                 stand_ins: StandIns::default(),
                 shape_pipelines,
-                image_pipelines: image_draws::new_image_pipelines(),
-                glyph_atlas_pipeline: glyph_atlas::GLYPH_ATLAS_PIPELINES.map(FixedPipeline::new),
-                rrect_shadow_pipeline: RRECT_SHADOW_PIPELINES.map(FixedPipeline::new),
-                mesh_pipelines: MESH_FALLBACK_PIPELINES.map(FixedPipeline::new),
-                instant: crate::instant_triangles::InstantPipelines::for_backend(
+                image_pipelines: image_draws::new_image_pipelines(&cache, composition_format),
+                glyph_atlas_pipeline: cache
+                    .fixed_array(composition_format, glyph_atlas::GLYPH_ATLAS_PIPELINES),
+                rrect_shadow_pipeline: cache
+                    .fixed_array(composition_format, RRECT_SHADOW_PIPELINES),
+                mesh_pipelines: cache.fixed_array(composition_format, MESH_FALLBACK_PIPELINES),
+                instant: cache.instant_pipelines(
                     &device,
                     adapter_backend,
                     layouts,
+                    composition_format,
                 ),
                 image_shader,
                 glyph_atlas_shader,
@@ -753,7 +752,7 @@ impl GpuRenderer {
             device,
             depth_targets: DepthTargets::default(),
             sampled_targets: SampledTargets::default(),
-            scene_pass: crate::scene_pass::ScenePass::default(),
+            scene_pass: cache.scene_pass(composition_format),
             depth_gate,
             text: TextResources::new(text_glyph_atlas, copy_free),
             viewport_uniforms: ViewportUniforms::default(),

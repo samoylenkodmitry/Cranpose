@@ -15,6 +15,7 @@ impl OutputConverter {
         device: &wgpu::Device,
         backend: wgpu::Backend,
         format: wgpu::TextureFormat,
+        pipeline: LazyGpuResource<wgpu::RenderPipeline>,
     ) -> Self {
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Output Conversion Bind Group Layout"),
@@ -38,7 +39,7 @@ impl OutputConverter {
         );
         Self {
             bind_group_layout,
-            pipeline: LazyGpuResource::new("output-conversion"),
+            pipeline,
             shader,
             format,
         }
