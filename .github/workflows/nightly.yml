@@ -595,13 +595,15 @@ jobs:
   # counts the copies; the runners with these labels are samarch-1's, which
   # have valgrind (the overflow runner carries no `cranpose-heavy`). The
   # measurement takes about a minute on samarch-1; the fat LTO build takes
-  # up to about 12 minutes from a cold target.
+  # up to about 12 minutes from a cold target. Its valgrind jobs wait for the
+  # exclusive host lock, which the robot suite (120-minute cap) may hold, and
+  # a 45-minute cap cancelled the job twice inside that wait.
   steady-ledger:
     name: steady-frame ledger (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
     runs-on: [self-hosted, Linux, cranpose-heavy]
-    timeout-minutes: 45
+    timeout-minutes: 90
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
