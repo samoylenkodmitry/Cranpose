@@ -38,14 +38,19 @@ impl Entry {
 #[derive(Clone, Default)]
 pub(crate) struct HashCache {
     entries: RefCell<HashMap<u32, Entry>>,
+    carried_update: Option<SceneUpdate>,
+    carried_count: u32,
 }
 
 impl HashCache {
     // Drops the hashes of the record at `index`, which leaves its row.
     pub(super) fn remove(&mut self, index: usize) {
         let entries = self.entries.get_mut();
-        if !entries.is_empty() {
-            entries.remove(&row(index));
+        if !entries.is_empty()
+            && let Some(removed) = entries.remove(&row(index))
+            && self.carried_update == Some(removed.rev)
+        {
+            self.carried_count = self.carried_count.saturating_sub(1);
         }
     }
 
@@ -109,6 +114,29 @@ impl HashCache {
 
     pub(super) fn clear(&mut self) {
         self.entries.get_mut().clear();
+        self.carried_update = None;
+        self.carried_count = 0;
+    }
+
+    #[inline]
+    pub(super) fn has_carried(&self, update: SceneUpdate) -> bool {
+        self.carried_update == Some(update) && self.carried_count > 0
+    }
+
+    // Drops an entry carried forward in `update` when a later mutation in the
+    // same update changes the record or one of its descendants.
+    pub(super) fn invalidate_carried(&mut self, index: usize, update: SceneUpdate) -> bool {
+        if !self.has_carried(update) {
+            return false;
+        }
+        let key = row(index);
+        let entries = self.entries.get_mut();
+        if entries.get(&key).is_some_and(|entry| entry.rev == update) {
+            entries.remove(&key);
+            self.carried_count = self.carried_count.saturating_sub(1);
+            return true;
+        }
+        false
     }
 
     // Carries a record's cached `target_content` and `translated_content`
@@ -122,6 +150,9 @@ impl HashCache {
         next_rev: SceneUpdate,
         effect_hash: impl FnOnce() -> u64,
     ) {
+        if prev_rev == next_rev {
+            return;
+        }
         let entries = self.entries.get_mut();
         if let Some(entry) = entries.get_mut(&row(index))
             && entry.rev == prev_rev
@@ -129,6 +160,12 @@ impl HashCache {
             entry.rev = next_rev;
             if (entry.present & HAS_DIRECT) != 0 {
                 entry.direct.effect = effect_hash();
+            }
+            if self.carried_update == Some(next_rev) {
+                self.carried_count = self.carried_count.saturating_add(1);
+            } else {
+                self.carried_update = Some(next_rev);
+                self.carried_count = 1;
             }
         }
     }

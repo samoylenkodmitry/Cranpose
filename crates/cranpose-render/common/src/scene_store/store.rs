@@ -890,7 +890,7 @@ impl SceneStore {
             tree.flags = tree.flags.with(RecordFlags::MUTATED);
         }
         tree.content_rev = update;
-        let raise = tree.subtree_rev != update;
+        let raise = tree.subtree_rev != update || self.hashes.has_carried(update);
         self.note_content_run(index);
         if raise {
             self.raise_subtree_revs(id);
@@ -903,6 +903,7 @@ impl SceneStore {
     pub fn note_property_change(&mut self, id: RecordId) {
         let update = self.update;
         let index = id.index();
+        self.hashes.invalidate_carried(index, update);
         if self.tree[index].content_rev != update {
             self.log(RecordEvent::Changed, id);
         }
@@ -943,7 +944,8 @@ impl SceneStore {
     #[inline]
     pub(super) fn note_subtree_change(&mut self, from: Option<RecordId>) {
         if let Some(record) = from
-            && self.tree[record.index()].subtree_rev != self.update
+            && (self.tree[record.index()].subtree_rev != self.update
+                || self.hashes.has_carried(self.update))
         {
             self.raise_subtree_revs(record);
         }
@@ -955,10 +957,17 @@ impl SceneStore {
         let mut current = Some(from);
         while let Some(record) = current {
             let index = record.index();
-            let tree = &mut self.tree[index];
-            if tree.subtree_rev == update {
-                break;
+            if self.tree[index].subtree_rev == update {
+                if !self.hashes.has_carried(update) {
+                    break;
+                }
+                if self.hashes.invalidate_carried(index, update) {
+                    self.note_content_run(index);
+                }
+                current = self.tree[index].parent;
+                continue;
             }
+            let tree = &mut self.tree[index];
             tree.subtree_rev = update;
             current = tree.parent;
             self.note_content_run(index);
