@@ -1,8 +1,12 @@
 use std::path::PathBuf;
 
-use cranpose::{AppLauncher, RobotScreenshot};
+use cranpose::{AppLauncher, RobotScreenshot, RobotTimelineAction, RobotTimelineStep};
 
 use crate::{liquid_tab_reference, robot_exit, robot_shot};
+
+const FRAME_MS: f32 = 1000.0 / 60.0;
+const SETTLE_FRAMES: usize = 54;
+const SWEEP_STEPS: usize = 40;
 
 pub(crate) fn main() -> anyhow::Result<()> {
     let output = PathBuf::from(
@@ -17,22 +21,27 @@ pub(crate) fn main() -> anyhow::Result<()> {
         .with_headless(true)
         .with_test_driver(move |robot| {
             robot_exit::arm_timeout(90);
-            robot_shot::settle(&robot, 700);
-            robot.touch_down(172.417, 904.0).expect("hold Browse");
-            let mut anchors = Vec::with_capacity(43);
-            for (index, position) in [158.0, 187.0, 158.0].into_iter().enumerate() {
-                robot.touch_move(position, 904.0).expect("move held lens");
-                robot_shot::settle(&robot, 900);
-                anchors.push(capture_anchor(&robot, &output, index));
+            robot.wait_for_idle().expect("settle initial tab bar");
+            let steps = anchor_timeline();
+            let frames = robot
+                .capture_interaction_keyframes(1.0, &steps)
+                .expect("capture anchored content");
+            assert_eq!(frames.len(), 3 + SWEEP_STEPS, "expected 43 anchor frames");
+            let changing_sweep_frames = frames[3..]
+                .windows(2)
+                .filter(|pair| pair[0].pixels != pair[1].pixels)
+                .count();
+            if changing_sweep_frames < 30 {
+                robot_exit::fail(
+                    &robot,
+                    &format!("moving lens sweep drew only {changing_sweep_frames} changing frames"),
+                );
             }
-            for step in 0..40 {
-                let progress = if step < 20 { step + 1 } else { 39 - step } as f32 / 20.0;
-                let position = 158.0 + 29.0 * progress;
-                robot.touch_move(position, 904.0).expect("sweep held lens");
-                robot.pump_frames(1).expect("draw moving lens");
-                anchors.push(capture_anchor(&robot, &output, step + 3));
-            }
-            robot.touch_up(158.0, 904.0).expect("release");
+            let anchors: Vec<[f32; 2]> = frames
+                .iter()
+                .enumerate()
+                .map(|(index, shot)| measure_anchor(shot, &output, index))
+                .collect();
             for (axis, message) in [
                 "the lens translated the icon relative to neighboring tab anchors",
                 "the moving lens shifted the caption relative to its icon",
@@ -40,14 +49,22 @@ pub(crate) fn main() -> anyhow::Result<()> {
             .into_iter()
             .enumerate()
             {
-                let (min, max) = anchors
+                let (min_idx, min) = anchors
                     .iter()
-                    .map(|anchor| anchor[axis])
-                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), value| {
-                        (min.min(value), max.max(value))
-                    });
+                    .enumerate()
+                    .map(|(idx, anchor)| (idx, anchor[axis]))
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .expect("at least one anchor");
+                let (max_idx, max) = anchors
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, anchor)| (idx, anchor[axis]))
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .expect("at least one anchor");
                 let drift = max - min;
-                println!("Browse anchor axis {axis}: {min}..{max}; drift {drift} pt");
+                println!(
+                    "Browse anchor axis {axis}: {min} (frame {min_idx})..{max} (frame {max_idx}); drift {drift} pt"
+                );
                 if drift > 0.5 {
                     robot_exit::fail(&robot, message);
                 }
@@ -63,14 +80,68 @@ pub(crate) fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn capture_anchor(robot: &cranpose::Robot, output: &std::path::Path, index: usize) -> [f32; 2] {
-    let shot = robot.screenshot().expect("capture anchored content");
-    robot_shot::save_checked(&output.join(format!("anchor-{index}.png")), &shot)
+fn anchor_timeline() -> Vec<RobotTimelineStep> {
+    let mut steps = Vec::with_capacity(1 + 3 * (1 + SETTLE_FRAMES) + SWEEP_STEPS * 2 + 1);
+    steps.push(RobotTimelineStep {
+        advance_ms: 0.0,
+        actions: vec![
+            RobotTimelineAction::MoveTo {
+                x: 172.417,
+                y: 904.0,
+            },
+            RobotTimelineAction::MouseDown,
+        ],
+        capture: false,
+    });
+    for position in [158.0, 187.0, 158.0] {
+        steps.push(RobotTimelineStep {
+            advance_ms: 0.0,
+            actions: vec![RobotTimelineAction::MoveTo {
+                x: position,
+                y: 904.0,
+            }],
+            capture: false,
+        });
+        for frame in 0..SETTLE_FRAMES {
+            steps.push(RobotTimelineStep {
+                advance_ms: FRAME_MS,
+                actions: Vec::new(),
+                capture: frame + 1 == SETTLE_FRAMES,
+            });
+        }
+    }
+    for step in 0..SWEEP_STEPS {
+        let progress = if step < 20 { step + 1 } else { 39 - step } as f32 / 20.0;
+        let position = 158.0 + 29.0 * progress;
+        steps.push(RobotTimelineStep {
+            advance_ms: 0.0,
+            actions: vec![RobotTimelineAction::MoveTo {
+                x: position,
+                y: 904.0,
+            }],
+            capture: false,
+        });
+        steps.push(RobotTimelineStep {
+            advance_ms: FRAME_MS,
+            actions: Vec::new(),
+            capture: true,
+        });
+    }
+    steps.push(RobotTimelineStep {
+        advance_ms: 0.0,
+        actions: vec![RobotTimelineAction::MouseUp],
+        capture: false,
+    });
+    steps
+}
+
+fn measure_anchor(shot: &RobotScreenshot, output: &std::path::Path, index: usize) -> [f32; 2] {
+    robot_shot::save_checked(&output.join(format!("anchor-{index}.png")), shot)
         .expect("save pixels");
-    let browse = ink_center(&shot, 172.417, true, false);
-    let caption = ink_center(&shot, 172.417, true, true);
-    let neighbors = (ink_center(&shot, 77.25, false, false).0
-        + ink_center(&shot, 267.583, false, false).0)
+    let browse = ink_center(shot, 172.417, true, false);
+    let caption = ink_center(shot, 172.417, true, true);
+    let neighbors = (ink_center(shot, 77.25, false, false).0
+        + ink_center(shot, 267.583, false, false).0)
         * 0.5;
     [browse.0 - neighbors, caption.1 - browse.1]
 }
