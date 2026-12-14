@@ -109,6 +109,7 @@ impl GlassInteriorPipeline {
         device: &wgpu::Device,
         layouts: [Option<&wgpu::BindGroupLayout>; 2],
         blurs: &BlurPipelines,
+        pipeline_cache: &crate::shader_cache::PipelineCacheTarget,
     ) -> Self {
         let shader = SharedShader::new(
             device,
@@ -119,7 +120,8 @@ impl GlassInteriorPipeline {
         );
         Self {
             shader,
-            pipeline: FixedPipeline::new("effect/liquid-glass-interior"),
+            pipeline: pipeline_cache
+                .fixed_pipeline(blurs.surface_format, "effect/liquid-glass-interior"),
             compiler: blurs.compiler.clone(),
             pipeline_cache: blurs.pipeline_cache.clone(),
             recorder: blurs.recorder.clone(),

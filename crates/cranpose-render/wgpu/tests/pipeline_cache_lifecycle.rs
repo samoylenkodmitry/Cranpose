@@ -370,11 +370,11 @@ fn a_second_renderer_on_a_device_reads_the_cache_only_for_pipelines_the_device_l
     second
         .capture_frame(16, 16)
         .expect("second renderer's frame");
-    assert!(
-        pipelines_created() > built,
-        "the second renderer builds its pipelines"
+    assert_eq!(
+        pipelines_created(),
+        built,
+        "a second renderer on the same device must reuse already-built pipelines"
     );
-    settle();
     assert_eq!(
         whole_reads(),
         reads,

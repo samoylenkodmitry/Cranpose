@@ -21,6 +21,8 @@ pub(crate) struct ShapePipelineFactory {
     pub(crate) format: wgpu::TextureFormat,
     pub(crate) shader: SharedShader,
     pub(crate) mode: RunBufferMode,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) shared_pipelines: Arc<crate::shared_device_pipelines::SharedDevicePipelines>,
 }
 
 /// Builds the value a key names, on whichever thread asks.
@@ -28,6 +30,10 @@ pub(crate) trait KeyedBuild: CompilerSend + CompilerSync + 'static {
     type Output: CompilerSend + CompilerSync + 'static;
 
     fn build(&self, key: ShapePipelineKey) -> Self::Output;
+
+    fn shared_slot(&self, _key: ShapePipelineKey) -> Arc<OnceLock<Self::Output>> {
+        Arc::new(OnceLock::new())
+    }
 
     // Whether inserted pipeline handles may still be compiling asynchronously
     // until `landed` / `await_ready` report completion.
@@ -82,6 +88,12 @@ impl KeyedBuild for ShapePipelineFactory {
             key,
             self.mode,
         )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn shared_slot(&self, key: ShapePipelineKey) -> Arc<OnceLock<Self::Output>> {
+        self.shared_pipelines
+            .shape_pipeline(self.format, self.mode, key)
     }
 }
 
@@ -398,12 +410,13 @@ impl<B: KeyedBuild> Slots<B> {
         }
     }
 
-    fn entry(
-        entries: &mut HashMap<ShapePipelineKey, Entry<B::Output>>,
+    fn entry<'a>(
+        entries: &'a mut HashMap<ShapePipelineKey, Entry<B::Output>>,
+        builder: &B,
         key: ShapePipelineKey,
-    ) -> &mut Entry<B::Output> {
+    ) -> &'a mut Entry<B::Output> {
         entries.entry(key).or_insert_with(|| Entry {
-            value: Arc::new(OnceLock::new()),
+            value: builder.shared_slot(key),
             needed: false,
             ready: false,
             cached: false,
@@ -417,7 +430,7 @@ impl<B: KeyedBuild> Slots<B> {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn trust_cached(&mut self, key: ShapePipelineKey) {
-        Self::entry(&mut self.entries, key).cached = true;
+        Self::entry(&mut self.entries, &self.builder, key).cached = true;
     }
 
     fn cached(&self, key: ShapePipelineKey) -> bool {
@@ -426,7 +439,7 @@ impl<B: KeyedBuild> Slots<B> {
 
     /// Records that a draw needs `key`.
     pub(crate) fn need(&mut self, key: ShapePipelineKey) -> Need {
-        let entry = Self::entry(&mut self.entries, key);
+        let entry = Self::entry(&mut self.entries, &self.builder, key);
         let first = !entry.needed;
         entry.needed = true;
         Need {
@@ -477,7 +490,7 @@ impl<B: KeyedBuild> Slots<B> {
     /// Builds `key`'s value here unless a job already built it, or waits
     /// for the job building it.
     pub(crate) fn build(&mut self, key: ShapePipelineKey) {
-        Self::entry(&mut self.entries, key)
+        Self::entry(&mut self.entries, &self.builder, key)
             .value
             .get_or_init(|| self.builder.build(key));
     }
@@ -520,7 +533,7 @@ impl<B: KeyedBuild> Slots<B> {
     // built now.
     pub(crate) fn build_wanted(&mut self, mut built: impl FnMut(ShapePipelineKey)) {
         for key in self.wanted.drain() {
-            let value = &Self::entry(&mut self.entries, key).value;
+            let value = &Self::entry(&mut self.entries, &self.builder, key).value;
             if value.get().is_none() {
                 value.get_or_init(|| self.builder.build(key));
                 built(key);
@@ -531,7 +544,7 @@ impl<B: KeyedBuild> Slots<B> {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn build_next_wanted(&mut self, mut built: impl FnMut(ShapePipelineKey)) -> bool {
         while let Some(key) = self.wanted.0.pop() {
-            let value = &Self::entry(&mut self.entries, key).value;
+            let value = &Self::entry(&mut self.entries, &self.builder, key).value;
             if value.get().is_none() {
                 value.get_or_init(|| self.builder.build(key));
                 built(key);
@@ -556,7 +569,7 @@ fn warm_entry<B: KeyedBuild>(
     lane: CompileLane,
 ) -> Option<Pending<B::Output>> {
     use crate::pipeline_compiler::QueueState;
-    let entry = Slots::<B>::entry(entries, key);
+    let entry = Slots::<B>::entry(entries, builder, key);
     if entry.value.get().is_some() {
         return None;
     }

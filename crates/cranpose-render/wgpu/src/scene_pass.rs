@@ -476,6 +476,20 @@ pub(crate) struct SpaceShading {
 }
 
 impl ScenePass {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn with_shared(
+        shared: &crate::shared_device_pipelines::SharedDevicePipelines,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        Self {
+            pipelines: SAMPLES.map(|samples| {
+                ScenePipeline::ALL
+                    .map(|kind| FixedPipeline::shared(shared, format, kind.record_label(samples)))
+            }),
+            ..Self::default()
+        }
+    }
+
     // The fixed pipeline of `kind` that takes `samples`.
     pub(crate) fn pipeline(&self, kind: ScenePipeline, samples: Multisample) -> &FixedPipeline {
         &self.pipelines[sample_slot(samples)][kind as usize]

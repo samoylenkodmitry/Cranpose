@@ -345,16 +345,15 @@ fn current_contents(file: &[u8]) -> Option<Contents<'_>> {
     })
 }
 
-// The file holding `shapes`, the first screen's ahead of the records, the
-// other records, and `blob`.
+// The header holding `shapes` (the first screen's ahead of the records) and the
+// other records, written ahead of the driver blob without copying the blob.
 #[inline(never)]
-pub(crate) fn file_bytes(
+pub(crate) fn file_header_bytes(
     shapes: &[Recorded<u64>],
     shaders: &[Recorded<&ShaderPipelineRecord>],
     fixed: &[Recorded<&str>],
-    blob: &[u8],
 ) -> Option<Vec<u8>> {
-    let mut bytes = Vec::with_capacity(4096 + blob.len());
+    let mut bytes = Vec::with_capacity(4096);
     bytes.extend_from_slice(&blob_key());
     bytes.extend_from_slice(&crate::render::ShapePipelineKey::DISK_LAYOUT);
     let first_count = shapes.iter().filter(|shape| shape.first_screen).count();
@@ -368,23 +367,29 @@ pub(crate) fn file_bytes(
         .filter(|shape| !shape.first_screen)
         .collect();
     pipeline_records::encode(&other_shapes, shaders, fixed, &mut bytes)?;
-    bytes.extend_from_slice(blob);
     Some(bytes)
 }
 
 pub(crate) static PERSIST_LOCK: Mutex<()> = Mutex::new(());
 
-fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn write_file_parts(path: &Path, parts: &[&[u8]]) -> std::io::Result<()> {
     let mut file = std::fs::File::create(path)?;
-    file.write_all(bytes)
+    for part in parts {
+        file.write_all(part)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic_parts(path, &[bytes])
+}
+
+pub(crate) fn write_atomic_parts(path: &Path, parts: &[&[u8]]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = crate::kept_pixels_file::unique_temp_path(path);
-    if let Err(error) = write_file(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path)) {
+    if let Err(error) = write_file_parts(&tmp, parts).and_then(|()| std::fs::rename(&tmp, path)) {
         drop(std::fs::remove_file(&tmp));
         return Err(error);
     }

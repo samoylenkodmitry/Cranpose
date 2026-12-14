@@ -88,6 +88,7 @@ impl ArcTrigFill {
         cache: Option<wgpu::PipelineCache>,
         shader: SharedShader,
         recorder: crate::pipeline_recorder::PipelineRecorder,
+        pipeline: LazyGpuResource<wgpu::ComputePipeline>,
     ) -> Self {
         let table = |binding, read_only| wgpu::BindGroupLayoutEntry {
             binding,
@@ -116,7 +117,7 @@ impl ArcTrigFill {
                 shader,
                 layout,
             },
-            pipeline: LazyGpuResource::new("Arc Trig Fill Pipeline"),
+            pipeline,
             bind_group_layout,
             window_rows: window_rows(&device.limits()),
             used: AtomicBool::new(false),
@@ -125,6 +126,9 @@ impl ArcTrigFill {
     }
 
     pub(crate) fn warm(&self, compiler: &PipelineCompiler) {
+        if self.pipeline.get().is_some() {
+            return;
+        }
         let builder = self.builder.clone();
         let pipeline = self.pipeline.clone();
         compiler.enqueue(CompileLane::WarmUp, move || {

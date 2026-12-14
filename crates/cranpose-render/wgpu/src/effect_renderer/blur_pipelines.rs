@@ -87,19 +87,21 @@ impl BlurPipelines {
     pub(super) fn new(
         shader: SharedShader,
         compiler: PipelineCompiler,
-        pipeline_cache: Option<wgpu::PipelineCache>,
+        pipeline_cache: &crate::shader_cache::PipelineCacheTarget,
         recorder: PipelineRecorder,
         surface_format: wgpu::TextureFormat,
         adapter_backend: wgpu::Backend,
     ) -> Self {
         Self {
             shader,
-            kernels: BLUR_LABELS.map(FixedPipeline::new),
-            downsamples: BLUR_DOWNSAMPLE_LABELS.map(|labels| labels.map(FixedPipeline::new)),
-            mean: FixedPipeline::new("effect/mean"),
+            kernels: BLUR_LABELS.map(|label| pipeline_cache.fixed_pipeline(surface_format, label)),
+            downsamples: BLUR_DOWNSAMPLE_LABELS.map(|labels| {
+                labels.map(|label| pipeline_cache.fixed_pipeline(surface_format, label))
+            }),
+            mean: pipeline_cache.fixed_pipeline(surface_format, "effect/mean"),
             families_queued: Cell::new(0),
             compiler,
-            pipeline_cache,
+            pipeline_cache: pipeline_cache.cache.clone(),
             recorder,
             surface_format,
             adapter_backend,

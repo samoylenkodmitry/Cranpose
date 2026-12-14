@@ -122,12 +122,14 @@ impl ShaderSource {
     }
 }
 
-// Bundles the driver cache with the device-wide runtime shader table on native targets.
+// Bundles the driver cache with the device-wide runtime shader and fixed pipeline tables on native targets.
 #[derive(Clone)]
 pub(crate) struct PipelineCacheTarget {
     pub(crate) cache: Option<wgpu::PipelineCache>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) shared: Arc<SharedRuntimeShaders>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) device_pipelines: Arc<crate::shared_device_pipelines::SharedDevicePipelines>,
 }
 
 impl PipelineCacheTarget {
@@ -142,12 +144,114 @@ impl PipelineCacheTarget {
         device: &Arc<wgpu::Device>,
         cache: Option<wgpu::PipelineCache>,
     ) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let device_cache = crate::device_pipeline_cache::DevicePipelineCache::of(device);
         Self {
             cache,
             #[cfg(not(target_arch = "wasm32"))]
-            shared: Arc::clone(
-                &crate::device_pipeline_cache::DevicePipelineCache::of(device).runtime_shaders,
-            ),
+            shared: Arc::clone(&device_cache.runtime_shaders),
+            #[cfg(not(target_arch = "wasm32"))]
+            device_pipelines: Arc::clone(&device_cache.device_pipelines),
+        }
+    }
+
+    pub(crate) fn fixed_pipeline(
+        &self,
+        format: wgpu::TextureFormat,
+        label: &'static str,
+    ) -> crate::fixed_pipeline::FixedPipeline {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::fixed_pipeline::FixedPipeline::shared(&self.device_pipelines, format, label)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = format;
+            crate::fixed_pipeline::FixedPipeline::new(label)
+        }
+    }
+
+    pub(crate) fn fixed_array<const N: usize>(
+        &self,
+        format: wgpu::TextureFormat,
+        labels: [&'static str; N],
+    ) -> [crate::fixed_pipeline::FixedPipeline; N] {
+        labels.map(|label| self.fixed_pipeline(format, label))
+    }
+
+    pub(crate) fn instant_pipelines(
+        &self,
+        device: &wgpu::Device,
+        backend: wgpu::Backend,
+        layouts: (&wgpu::BindGroupLayout, &wgpu::BindGroupLayout),
+        format: wgpu::TextureFormat,
+    ) -> Option<crate::instant_triangles::InstantPipelines> {
+        #[cfg(target_arch = "wasm32")]
+        let _ = format;
+        crate::instant_triangles::InstantPipelines::for_backend(
+            device,
+            backend,
+            layouts,
+            #[cfg(not(target_arch = "wasm32"))]
+            (&self.device_pipelines, format),
+        )
+    }
+
+    pub(crate) fn scene_pass(&self, format: wgpu::TextureFormat) -> crate::scene_pass::ScenePass {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::scene_pass::ScenePass::with_shared(&self.device_pipelines, format)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = format;
+            crate::scene_pass::ScenePass::default()
+        }
+    }
+
+    pub(crate) fn output_converter(
+        &self,
+        device: &wgpu::Device,
+        backend: wgpu::Backend,
+        format: wgpu::TextureFormat,
+    ) -> crate::output_conversion::OutputConverter {
+        #[cfg(not(target_arch = "wasm32"))]
+        let pipeline = self.device_pipelines.output_converter(format);
+        #[cfg(target_arch = "wasm32")]
+        let pipeline = LazyGpuResource::new("output-conversion");
+        crate::output_conversion::OutputConverter::new(device, backend, format, pipeline)
+    }
+
+    pub(crate) fn shape_factory(
+        &self,
+        device: &Arc<wgpu::Device>,
+        format: wgpu::TextureFormat,
+        shader: crate::shared_shader::SharedShader,
+        mode: crate::run_store::RunBufferMode,
+    ) -> crate::shape_pipelines::ShapePipelineFactory {
+        crate::shape_pipelines::ShapePipelineFactory {
+            device: Arc::clone(device),
+            cache: self.cache.clone(),
+            format,
+            shader,
+            mode,
+            #[cfg(not(target_arch = "wasm32"))]
+            shared_pipelines: Arc::clone(&self.device_pipelines),
+        }
+    }
+
+    pub(crate) fn arc_trig_fill_pipeline(
+        &self,
+        mode: crate::run_store::RunBufferMode,
+    ) -> LazyGpuResource<wgpu::ComputePipeline> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.device_pipelines.arc_trig_fill(mode)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = mode;
+            LazyGpuResource::new("Arc Trig Fill Pipeline")
         }
     }
 
@@ -157,6 +261,8 @@ impl PipelineCacheTarget {
             cache,
             #[cfg(not(target_arch = "wasm32"))]
             shared: Arc::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            device_pipelines: Arc::default(),
         }
     }
 }
