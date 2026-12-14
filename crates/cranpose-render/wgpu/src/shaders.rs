@@ -6,20 +6,24 @@ use crate::shared_shader::ShaderCode;
 
 pub(crate) const SHADER: &str = wgsl::SHAPE_WGSL;
 
-/// A built-in module's code, with its GLSL templates where the build script
-/// wrote them.
+// A built-in module's code, with its GLSL templates where the build script
+// wrote them and its static WGSL hash for build-time precompiled lookup.
 macro_rules! built_in {
     ($($name:ident = $wgsl:ident;)+) => {$(
         #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
         pub(crate) const $name: ShaderCode = ShaderCode::built_in(
             || Cow::Borrowed(wgsl::$wgsl),
+            cranpose_ui_graphics::runtime_shader_source_hash(wgsl::$wgsl),
             crate::shared_shader::BuiltIn {
                 name: stringify!($name),
                 glsl: crate::gl_templates::$name,
             },
         );
         #[cfg(not(all(target_arch = "wasm32", feature = "gl-templates")))]
-        pub(crate) const $name: ShaderCode = ShaderCode::wgsl(|| Cow::Borrowed(wgsl::$wgsl));
+        pub(crate) const $name: ShaderCode = ShaderCode::static_wgsl(
+            || Cow::Borrowed(wgsl::$wgsl),
+            cranpose_ui_graphics::runtime_shader_source_hash(wgsl::$wgsl),
+        );
     )+};
 }
 

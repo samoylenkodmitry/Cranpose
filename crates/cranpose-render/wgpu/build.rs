@@ -8,6 +8,10 @@
 //!   all built-in framework runtime shaders (including Liquid Glass).
 //! - On web (`wasm32`): pre-folded, compacted WGSL for specialized Liquid Glass
 //!   presets so WebGPU compilers parse and optimize far less code.
+//!
+//! Writes `OUT_DIR/framework_fixed_shaders.rs`:
+//! - On native targets: `.metallib` (Apple) or optimized SPIR-V (Vulkan) for
+//!   Cranpose's built-in fixed core modules and override-specialized stages.
 
 #![allow(
     clippy::disallowed_methods,
@@ -31,6 +35,14 @@ fn main() {
     }
     if let Err(error) = bundle.build() {
         println!("cargo::error=precompile framework runtime shaders failed: {error}");
+    }
+    let mut fixed_bundle =
+        cranpose_shader_precompile::ShaderModuleBundle::new("framework_fixed_shaders");
+    if !is_wasm {
+        fixed_bundle.add_framework_fixed_core_shaders();
+    }
+    if let Err(error) = fixed_bundle.build() {
+        println!("cargo::error=precompile framework fixed shaders failed: {error}");
     }
 }
 

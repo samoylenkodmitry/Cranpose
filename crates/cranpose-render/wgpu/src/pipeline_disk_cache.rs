@@ -396,9 +396,18 @@ pub use crate::precompiled_shaders::{
     clear_prebuilt_metal_archives, clear_registered_precompiled_shader_variants,
     prebuilt_metal_archive_stats,
 };
-pub use crate::precompiled_shaders::{
-    register_prebuilt_metal_archive, register_precompiled_shader_variant,
-    register_precompiled_shader_variants,
+#[cfg(feature = "test-support")]
+pub use crate::precompiled_stages::clear_registered_precompiled_shader_stages;
+pub use crate::{
+    precompiled_shaders::{
+        register_prebuilt_metal_archive, register_precompiled_shader_variant,
+        register_precompiled_shader_variants,
+    },
+    precompiled_stages::{
+        clear_external_precompiled_shader_target, fixed_precompiled_modules_created,
+        register_precompiled_shader_stage, register_precompiled_shader_stages,
+        set_external_precompiled_shader_target,
+    },
 };
 
 fn bytes_to_le_words(bytes: &[u8]) -> Vec<u32> {
@@ -486,6 +495,58 @@ pub(crate) fn create_passthrough_shader_module(
         std::thread::current().name().unwrap_or("unnamed thread"),
     );
     Some(module)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn create_precompiled_stage_passthrough_module(
+    device: &wgpu::Device,
+    backend: wgpu::Backend,
+    payload: &cranpose_ui_graphics::PrecompiledStagePayload,
+) -> Option<wgpu::ShaderModule> {
+    use std::borrow::Cow;
+
+    use cranpose_ui_graphics::PrecompiledStagePayload;
+
+    let desc = match (backend, payload) {
+        (wgpu::Backend::Metal, PrecompiledStagePayload::MetalLib(bytes)) if !bytes.is_empty() => {
+            wgpu::ShaderModuleDescriptorPassthrough {
+                label: Some("Fixed Shader Precompiled MetalLib"),
+                metallib: Some(Cow::Borrowed(bytes.as_ref())),
+                ..Default::default()
+            }
+        }
+        (wgpu::Backend::Vulkan, PrecompiledStagePayload::BinaryWords(bytes))
+            if bytes.len() >= 20 && bytes.len().is_multiple_of(4) =>
+        {
+            wgpu::ShaderModuleDescriptorPassthrough {
+                label: Some("Fixed Shader Precompiled SPIR-V"),
+                spirv: Some(Cow::Owned(bytes_to_le_words(bytes.as_ref()))),
+                ..Default::default()
+            }
+        }
+        (wgpu::Backend::Noop, PrecompiledStagePayload::BinaryWords(bytes))
+            if !bytes.is_empty() && bytes.len().is_multiple_of(4) =>
+        {
+            wgpu::ShaderModuleDescriptorPassthrough {
+                label: Some("Fixed Shader Precompiled Custom Binary"),
+                spirv: Some(Cow::Owned(bytes_to_le_words(bytes.as_ref()))),
+                ..Default::default()
+            }
+        }
+        (wgpu::Backend::Noop, PrecompiledStagePayload::Wgsl(source)) if !source.is_empty() => {
+            wgpu::ShaderModuleDescriptorPassthrough {
+                label: Some("Fixed Shader Precompiled Custom WGSL"),
+                wgsl: Some(Cow::Borrowed(source.as_ref())),
+                ..Default::default()
+            }
+        }
+        _ => return None,
+    };
+    // SAFETY: `payload` bytecode was validated and compiled offline against
+    // Cranpose's fixed shader pipeline layouts (or supplied by the host's
+    // matching external shader compiler).
+    #[expect(unsafe_code, reason = "wgpu passthrough loads precompiled bytecode")]
+    Some(unsafe { device.create_shader_module_passthrough(desc) })
 }
 
 pub(crate) fn prebuilt_metal_archive_active(device: &wgpu::Device) -> bool {

@@ -161,12 +161,24 @@ fn build_msl_options_with_map(per_entry_point_map: msl::EntryPointResourceMap) -
 
 fn build_module_msl_options(
     module: &naga::Module,
+    stage: ShaderStage,
     exported_entry: &str,
+    excluded_bindings: &[(u32, u32)],
 ) -> Result<msl::Options, String> {
+    let mut has_storage = false;
     let mut bindings: Vec<(ResourceBinding, BindingSlotKind)> = module
         .global_variables
         .iter()
-        .filter_map(|(_, var)| Some((var.binding?, classify_binding(module, var)?)))
+        .filter_map(|(_, var)| {
+            let binding = var.binding?;
+            if excluded_bindings.contains(&(binding.group, binding.binding)) {
+                return None;
+            }
+            if matches!(var.space, naga::AddressSpace::Storage { .. }) {
+                has_storage = true;
+            }
+            Some((binding, classify_binding(module, var)?))
+        })
         .collect();
     bindings.sort_by_key(|(binding, _)| (binding.group, binding.binding));
     let mut buffers = 0usize;
@@ -193,7 +205,11 @@ fn build_module_msl_options(
         };
         resources.insert(binding, target);
     }
-    let sizes_buffer = Some(next_slot(&mut buffers, "sizes buffer")?);
+    let sizes_buffer = if stage == ShaderStage::Vertex || has_storage {
+        Some(next_slot(&mut buffers, "sizes buffer")?)
+    } else {
+        None
+    };
     let mut per_entry_point_map = msl::EntryPointResourceMap::default();
     per_entry_point_map.insert(
         exported_entry.to_owned(),
@@ -288,17 +304,17 @@ fn emit_msl_stage_with_options(
     vertex_input: VertexInputMode,
 ) -> Result<(String, String), String> {
     let mut module = shader.module.clone();
-    let Some(ep) = module
+    module
         .entry_points
-        .iter_mut()
-        .find(|ep| ep.stage == stage && ep.name == original_entry)
-    else {
+        .retain(|ep| ep.stage == stage && ep.name == original_entry);
+    let Some(ep) = module.entry_points.first_mut() else {
         return Err(format!(
             "`{}` missing entry point `{original_entry}`",
             shader.name
         ));
     };
     exported_entry.clone_into(&mut ep.name);
+    naga::compact::compact(&mut module, naga::compact::KeepUnused::No);
 
     let mut validator = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
@@ -542,18 +558,28 @@ pub(crate) fn compile_modules_metallib(
     bundle_name: &str,
     out_dir: &Path,
     shaders: &[AnalyzedShader],
+    excluded_except: &[&[((u32, u32), String)]],
 ) -> Result<ModuleMetalOutput, String> {
+    use cranpose_ui_graphics::FxHashMap;
+
     let cache_dir = out_dir.join(format!("{bundle_name}_module_metal_cache"));
     fs::create_dir_all(&cache_dir)
         .map_err(|err| format!("create `{}` failed: {err}", cache_dir.display()))?;
     let mut entry_points = Vec::with_capacity(shaders.len());
     let mut jobs = Vec::new();
+    let mut seen_stages: FxHashMap<(u64, ShaderStage, u64), String> = FxHashMap::default();
     for (mod_idx, shader) in shaders.iter().enumerate() {
+        let rules = excluded_except.get(mod_idx).copied().unwrap_or(&[]);
         let mut module_entries = Vec::with_capacity(shader.module.entry_points.len());
         for (ep_idx, ep) in shader.module.entry_points.iter().enumerate() {
             let exported = format!("cranpose_m{mod_idx}_e{ep_idx}");
             let namespace = format!("cp_m{mod_idx}_e{ep_idx}");
-            let options = build_module_msl_options(&shader.module, &exported)?;
+            let excluded: Vec<(u32, u32)> = rules
+                .iter()
+                .filter(|(_, keep_entry)| keep_entry != &ep.name)
+                .map(|&(binding, _)| binding)
+                .collect();
+            let options = build_module_msl_options(&shader.module, ep.stage, &exported, &excluded)?;
             let (msl, translated) = emit_msl_stage_with_options(
                 shader,
                 ep.stage,
@@ -563,6 +589,17 @@ pub(crate) fn compile_modules_metallib(
                 &options,
                 VertexInputMode::StageIn,
             )?;
+            let canonical_msl = msl.replace(&exported, "$EP").replace(&namespace, "$NS");
+            let dedup_key = (
+                shader.source_hash,
+                ep.stage,
+                fnv1a_bytes(canonical_msl.as_bytes()),
+            );
+            if let Some(existing) = seen_stages.get(&dedup_key) {
+                module_entries.push((ep.stage, ep.name.clone(), existing.clone()));
+                continue;
+            }
+            seen_stages.insert(dedup_key, translated.clone());
             module_entries.push((ep.stage, ep.name.clone(), translated.clone()));
             jobs.push((jobs.len(), translated, msl));
         }

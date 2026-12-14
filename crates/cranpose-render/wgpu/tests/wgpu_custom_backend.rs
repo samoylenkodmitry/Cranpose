@@ -6,9 +6,19 @@
 use std::{borrow::Cow, sync::Arc};
 
 use cranpose_app_shell::{AppShell, default_root_key};
-use cranpose_render_wgpu::{GpuTarget, PresentOutcome, WgpuRenderer, WorkerSpawnFailureGuard};
+use cranpose_render_wgpu::{
+    GpuTarget, PresentOutcome, WgpuRenderer, WorkerSpawnFailureGuard,
+    precompiled_stages::{
+        clear_external_precompiled_shader_target, clear_registered_precompiled_shader_stages,
+        register_precompiled_shader_stages, set_external_precompiled_shader_target,
+    },
+};
 use cranpose_ui::{Box as CranposeBox, BoxSpec, Color, GraphicsLayer, Modifier};
-use cranpose_ui_graphics::{PrecompiledShader, RenderEffect, RuntimeShader};
+use cranpose_ui_graphics::{
+    PrecompiledShader, PrecompiledStage, PrecompiledStageKey, PrecompiledStagePayload,
+    RenderEffect, RuntimeShader, canonical_shader_overrides_hash, framework_shaders,
+    runtime_shader_source_hash,
+};
 
 const NOOP_EFFECT_WGSL: &str = r"
 @group(0) @binding(0) var src_tex: texture_2d<f32>;
@@ -205,4 +215,135 @@ fn noop_backend_routes_precompiled_binary_and_wgsl_to_passthrough() {
         position_independent: true,
         sizes_input: false,
     });
+}
+
+struct ExternalStageCleanupGuard;
+
+impl Drop for ExternalStageCleanupGuard {
+    fn drop(&mut self) {
+        clear_external_precompiled_shader_target();
+        clear_registered_precompiled_shader_stages();
+    }
+}
+
+fn render_faded_layer_on_noop(
+    adapter: &wgpu::Adapter,
+    device: &Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
+) -> Option<wgpu::Error> {
+    let mut renderer = WgpuRenderer::new(&[]);
+    renderer.init_gpu(GpuTarget::on_adapter(
+        adapter,
+        Arc::clone(device),
+        queue,
+        wgpu::TextureFormat::Rgba8Unorm,
+    ));
+    let mut shell = AppShell::new_with_size_and_density(
+        renderer,
+        default_root_key(),
+        || {
+            CranposeBox(
+                Modifier::empty()
+                    .fill_max_size()
+                    .graphics_layer(|| GraphicsLayer {
+                        alpha: 0.5,
+                        ..Default::default()
+                    })
+                    .background(Color::rgba(0.2, 0.4, 0.8, 1.0)),
+                BoxSpec::default(),
+                || {},
+            );
+        },
+        (64, 64),
+        (64.0, 64.0),
+        1.0,
+    );
+    shell.update();
+    let (target, view) = create_render_target(device);
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    drop(shell.renderer().render(&target, &view, 64, 64));
+    pollster::block_on(scope.pop())
+}
+
+#[test]
+fn noop_backend_dispatches_registered_fixed_stages_only_for_matching_compiler_and_target() {
+    let _cleanup = ExternalStageCleanupGuard;
+    let (_instance, adapter) = noop_instance_and_adapter();
+    let features = cranpose_render_wgpu::optional_device_features(&adapter);
+    assert!(
+        features.contains(wgpu::Features::PASSTHROUGH_SHADERS),
+        "noop adapter must expose PASSTHROUGH_SHADERS"
+    );
+
+    let blit_source_hash = runtime_shader_source_hash(framework_shaders::BLIT_WGSL);
+    let general_overrides = canonical_shader_overrides_hash(&[("BLIT_UNMASKED_NEAREST", 0.0)]);
+    let nearest_overrides = canonical_shader_overrides_hash(&[("BLIT_UNMASKED_NEAREST", 1.0)]);
+    let fake_crnp: &'static [u8] = &[0x43, 0x52, 0x4E, 0x50, 0x89, 0x00, 0x00, 0x00];
+
+    let mut registered = Vec::new();
+    for overrides in [general_overrides, nearest_overrides] {
+        for entry in ["blit_vs", "blit_fs"] {
+            registered.push((
+                PrecompiledStageKey::new(blit_source_hash, overrides, entry, "crnp-v1", "nv-sm89"),
+                PrecompiledStage {
+                    compiled_entry: Cow::Borrowed(entry),
+                    library_hash: 0xC0DE_0089 ^ overrides,
+                    payload: PrecompiledStagePayload::BinaryWords(Cow::Borrowed(fake_crnp)),
+                },
+            ));
+        }
+    }
+    register_precompiled_shader_stages(registered);
+
+    // Mismatched compiler_id / target must never collide with `("crnp-v1", "nv-sm89")`.
+    set_external_precompiled_shader_target("crnp-v2", "nv-sm89");
+    let (device_wrong_compiler, queue_wrong_compiler) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: features,
+            ..Default::default()
+        }))
+        .expect("noop device for wrong compiler");
+    let wrong_compiler_err = render_faded_layer_on_noop(
+        &adapter,
+        &Arc::new(device_wrong_compiler),
+        Arc::new(queue_wrong_compiler),
+    );
+    assert!(
+        wrong_compiler_err.is_none(),
+        "mismatched compiler_id must not load registered stage: {wrong_compiler_err:?}"
+    );
+
+    set_external_precompiled_shader_target("crnp-v1", "nv-sm86");
+    let (device_wrong_arch, queue_wrong_arch) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: features,
+            ..Default::default()
+        }))
+        .expect("noop device for wrong target");
+    let wrong_arch_err = render_faded_layer_on_noop(
+        &adapter,
+        &Arc::new(device_wrong_arch),
+        Arc::new(queue_wrong_arch),
+    );
+    assert!(
+        wrong_arch_err.is_none(),
+        "mismatched target arch must not load registered stage: {wrong_arch_err:?}"
+    );
+
+    // Matching `(compiler_id, target)` dispatches the folded override stage via passthrough.
+    set_external_precompiled_shader_target("crnp-v1", "nv-sm89");
+    let (device_match, queue_match) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: features,
+            ..Default::default()
+        }))
+        .expect("noop device for matching target");
+    let match_err =
+        render_faded_layer_on_noop(&adapter, &Arc::new(device_match), Arc::new(queue_match))
+            .expect("matching external fixed stage must reach create_shader_module_passthrough");
+    let message = match_err.to_string();
+    assert!(
+        message.contains("create_shader_module_passthrough"),
+        "expected passthrough dispatch for matched folded fixed stage, got: {message}"
+    );
 }

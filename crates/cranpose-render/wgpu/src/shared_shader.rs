@@ -1,11 +1,13 @@
 use std::borrow::Cow;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{
-    Arc, Condvar, Mutex, PoisonError, Weak,
+    Arc, Condvar, Mutex, OnceLock, PoisonError, Weak,
     atomic::{AtomicBool, Ordering},
 };
 
 use crate::lazy_resource::LazyGpuResource;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::precompiled_stages::DeviceFixedModules;
 
 #[cfg(not(target_arch = "wasm32"))]
 static STAGES_FOLDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -39,26 +41,59 @@ pub fn shader_stages_flattened() -> u64 {
     }
 }
 
-/// A pipeline's two stages and the override constants it is built with.
+// A pipeline's two stages, their entry-point names inside those modules, and
+// the override constants it is built with.
 pub(crate) struct Stages<'c> {
     pub(crate) vertex: wgpu::ShaderModule,
+    pub(crate) vertex_entry: Cow<'c, str>,
     pub(crate) fragment: wgpu::ShaderModule,
+    pub(crate) fragment_entry: Cow<'c, str>,
     pub(crate) constants: &'c [(&'c str, f64)],
 }
 
 impl Stages<'_> {
-    // These stages at their `entries`, the vertex entry first. Strip vertex
-    // shaders take no pipeline override constants.
-    pub(crate) fn strip(
-        &self,
-        (vertex, fragment): (&'static str, &'static str),
-    ) -> StripStages<'_> {
+    // These stages at their resolved entry points. Strip vertex shaders take no
+    // pipeline override constants.
+    pub(crate) fn strip(&self) -> StripStages<'_> {
         StripStages {
-            vertex: (&self.vertex, vertex),
-            fragment: (&self.fragment, fragment),
+            vertex: (&self.vertex, self.vertex_entry.as_ref()),
+            fragment: (&self.fragment, self.fragment_entry.as_ref()),
             fragment_constants: self.constants,
         }
     }
+
+    pub(crate) fn vertex_state<'a>(
+        &'a self,
+        buffers: &'a [Option<wgpu::VertexBufferLayout<'a>>],
+    ) -> wgpu::VertexState<'a> {
+        wgpu::VertexState {
+            module: &self.vertex,
+            entry_point: Some(self.vertex_entry.as_ref()),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers,
+        }
+    }
+
+    pub(crate) fn fragment_state<'a>(
+        &'a self,
+        targets: &'a [Option<wgpu::ColorTargetState>],
+    ) -> wgpu::FragmentState<'a> {
+        wgpu::FragmentState {
+            module: &self.fragment,
+            entry_point: Some(self.fragment_entry.as_ref()),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: self.constants,
+                ..Default::default()
+            },
+            targets,
+        }
+    }
+}
+
+// One compute stage module and its entry-point symbol inside that module.
+pub(crate) struct ComputeStage<'c> {
+    pub(crate) module: wgpu::ShaderModule,
+    pub(crate) entry: Cow<'c, str>,
 }
 
 // A strip pipeline's two stages, each a module and its entry point, and the
@@ -131,7 +166,7 @@ fn register_parsed_cache(cache: &Arc<ParsedCache>) {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn has_parsed_cache() -> bool {
-    HAS_PARSED.load(Ordering::Acquire)
+    HAS_PARSED.load(Ordering::Acquire) || crate::precompiled_stages::has_cached_modules()
 }
 
 // Drops every parsed module, each after its cache's lock and before the
@@ -152,12 +187,13 @@ pub(crate) fn clear_parsed_cache() {
         drop(ready);
         true
     });
+    drop(caches);
+    crate::precompiled_stages::clear_cached_modules();
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn parse_wgsl(label: &str, code: ShaderCode) -> Option<ParsedModule> {
-    let source = (code.wgsl)();
-    let module = naga::front::wgsl::parse_str(&source)
+fn parse_wgsl(label: &str, source: &str) -> Option<ParsedModule> {
+    let module = naga::front::wgsl::parse_str(source)
         .inspect_err(|error| {
             log::error!("[shader-fold] {label} does not parse: {error}");
         })
@@ -176,7 +212,11 @@ fn parse_wgsl(label: &str, code: ShaderCode) -> Option<ParsedModule> {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ParsedCache {
-    fn get_or_parse(self: &Arc<Self>, label: &str, code: ShaderCode) -> Option<Arc<ParsedModule>> {
+    fn get_or_parse(
+        self: &Arc<Self>,
+        label: &str,
+        load_source: impl FnOnce() -> Cow<'static, str>,
+    ) -> Option<Arc<ParsedModule>> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             match &*state {
@@ -199,7 +239,8 @@ impl ParsedCache {
             cache: self,
             armed: true,
         };
-        let parsed = parse_wgsl(label, code).map(Arc::new);
+        let source = load_source();
+        let parsed = parse_wgsl(label, &source).map(Arc::new);
         let next = match &parsed {
             Some(entry) => ParsedState::Ready(Arc::clone(entry)),
             None => ParsedState::Failed,
@@ -217,12 +258,14 @@ impl ParsedCache {
     }
 }
 
-/// A shader module's code: its WGSL, and on the web the GLSL templates of
-/// its entry points, which a WebGL device builds its pipelines from without
-/// running naga on the page.
+// A shader module's code: its WGSL, optional static source hash for
+// build-time precompiled lookup, and on the web the GLSL templates of its
+// entry points, which a WebGL device builds its pipelines from without
+// running naga on the page.
 #[derive(Clone, Copy)]
 pub(crate) struct ShaderCode {
     wgsl: fn() -> Cow<'static, str>,
+    source_hash: Option<u64>,
     #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
     built_in: Option<BuiltIn>,
 }
@@ -241,16 +284,32 @@ impl ShaderCode {
     pub(crate) const fn wgsl(wgsl: fn() -> Cow<'static, str>) -> Self {
         Self {
             wgsl,
+            source_hash: None,
             #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
             built_in: None,
         }
     }
 
-    /// A built-in module: its WGSL, its name and its templates.
-    #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
-    pub(crate) const fn built_in(wgsl: fn() -> Cow<'static, str>, built_in: BuiltIn) -> Self {
+    // Static built-in WGSL module with a compile-time source hash for
+    // precompiled stage lookup.
+    #[cfg(not(all(target_arch = "wasm32", feature = "gl-templates")))]
+    pub(crate) const fn static_wgsl(wgsl: fn() -> Cow<'static, str>, source_hash: u64) -> Self {
         Self {
             wgsl,
+            source_hash: Some(source_hash),
+        }
+    }
+
+    // A built-in module: its WGSL, its static source hash, its name and its templates.
+    #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+    pub(crate) const fn built_in(
+        wgsl: fn() -> Cow<'static, str>,
+        source_hash: u64,
+        built_in: BuiltIn,
+    ) -> Self {
+        Self {
+            wgsl,
+            source_hash: Some(source_hash),
             built_in: Some(built_in),
         }
     }
@@ -267,11 +326,16 @@ impl ShaderCode {
         device.create_shader_module_glsl_templates(Some(label), built_in.glsl)
     }
 
-    fn wgsl_module(&self, device: &wgpu::Device, label: &str) -> wgpu::ShaderModule {
+    fn wgsl_module(
+        &self,
+        device: &wgpu::Device,
+        label: &str,
+        source: Cow<'static, str>,
+    ) -> wgpu::ShaderModule {
         crate::render::pipeline_builds::record_fixed_wgsl_module();
         device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(label),
-            source: wgpu::ShaderSource::Wgsl((self.wgsl)()),
+            source: wgpu::ShaderSource::Wgsl(source),
         })
     }
 }
@@ -292,6 +356,10 @@ pub(crate) struct SharedShader {
     module: LazyGpuResource<wgpu::ShaderModule>,
     #[cfg(not(target_arch = "wasm32"))]
     parsed: Arc<ParsedCache>,
+    #[cfg(not(target_arch = "wasm32"))]
+    dynamic_source: Arc<OnceLock<(u64, Cow<'static, str>)>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    fixed_modules: Arc<DeviceFixedModules>,
     layout: wgpu::PipelineLayout,
 }
 
@@ -311,12 +379,110 @@ impl SharedShader {
             module: LazyGpuResource::new(label),
             #[cfg(not(target_arch = "wasm32"))]
             parsed: Arc::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            dynamic_source: Arc::new(OnceLock::new()),
+            #[cfg(not(target_arch = "wasm32"))]
+            fixed_modules: DeviceFixedModules::of(device),
             layout: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
                 bind_group_layouts,
                 immediate_size: 0,
             }),
         }
+    }
+
+    fn load_wgsl_source(&self) -> Cow<'static, str> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((_, source)) = self.dynamic_source.get() {
+            return source.clone();
+        }
+        (self.code.wgsl)()
+    }
+
+    fn precompiled_source_hash(&self) -> Option<u64> {
+        if let Some(hash) = self.code.source_hash {
+            return Some(hash);
+        }
+        if !crate::precompiled_stages::has_registered_stages() {
+            return None;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (hash, _) = self.dynamic_source.get_or_init(|| {
+                let source = (self.code.wgsl)();
+                let hash = cranpose_ui_graphics::runtime_shader_source_hash(&source);
+                (hash, source)
+            });
+            Some(*hash)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let source = (self.code.wgsl)();
+            Some(cranpose_ui_graphics::runtime_shader_source_hash(&source))
+        }
+    }
+
+    fn stage_module(
+        &self,
+        stage: &cranpose_ui_graphics::PrecompiledStage,
+    ) -> Option<wgpu::ShaderModule> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.fixed_modules.module(self.backend, stage)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::precompiled_stages::create_webgpu_stage_module(&self.device, self.backend, stage)
+        }
+    }
+
+    fn precompiled_stages<'c>(
+        &self,
+        (vertex, fragment): (&'c str, &'c str),
+        constants: &[(&str, f64)],
+    ) -> Option<Stages<'c>> {
+        let source_hash = self.precompiled_source_hash()?;
+        let overrides_hash = cranpose_ui_graphics::canonical_shader_overrides_hash(constants);
+        let vs = crate::precompiled_stages::lookup_precompiled_stage(
+            self.backend,
+            source_hash,
+            overrides_hash,
+            vertex,
+        )?;
+        let fs = crate::precompiled_stages::lookup_precompiled_stage(
+            self.backend,
+            source_hash,
+            overrides_hash,
+            fragment,
+        )?;
+        let vertex_module = self.stage_module(&vs)?;
+        let fragment_module = if vs.library_hash == fs.library_hash {
+            vertex_module.clone()
+        } else {
+            self.stage_module(&fs)?
+        };
+        Some(Stages {
+            vertex: vertex_module,
+            vertex_entry: vs.compiled_entry.clone(),
+            fragment: fragment_module,
+            fragment_entry: fs.compiled_entry.clone(),
+            constants: &[],
+        })
+    }
+
+    fn precompiled_compute_stage<'c>(&self, entry: &'c str) -> Option<ComputeStage<'c>> {
+        let source_hash = self.precompiled_source_hash()?;
+        let stage = crate::precompiled_stages::lookup_precompiled_stage(
+            self.backend,
+            source_hash,
+            0,
+            entry,
+        )?;
+        let module = self.stage_module(&stage)?;
+        Some(ComputeStage {
+            module,
+            entry: stage.compiled_entry.clone(),
+        })
     }
 
     /// The shader's module, made on the first call.
@@ -329,7 +495,8 @@ impl SharedShader {
             {
                 return module;
             }
-            self.code.wgsl_module(&self.device, self.label)
+            let source = self.load_wgsl_source();
+            self.code.wgsl_module(&self.device, self.label, source)
         })
     }
 
@@ -337,20 +504,16 @@ impl SharedShader {
         &self.layout
     }
 
-    /// The two stages of a pipeline with `constants`, whose entry points are
-    /// `vertex` and `fragment`. On a native device each is specialized by
-    /// the constants and folded on its own (see [`cranpose_shader_passes::fold`]), so
-    /// the driver compiles only the code they keep; on WebGL a program of the
-    /// page's first-screen GLSL holds both alike (`crate::first_screen_glsl`).
-    /// Elsewhere, or where naga refuses the shader, both share the module,
-    /// which the device specializes.
-    #[cfg_attr(
-        all(target_arch = "wasm32", not(feature = "gl-templates")),
-        expect(unused_variables, reason = "the web specializes the shared module")
-    )]
+    // The two stages of a pipeline with `constants`, whose entry points are
+    // `vertex` and `fragment`. On native devices this checks precompiled
+    // `.metallib`, SPIR-V, or registered external stages first, then folds and
+    // flattens each stage on its own (see `cranpose_shader_passes::fold`).
+    // On WebGL a program of the page's first-screen GLSL holds both alike
+    // (`crate::first_screen_glsl`). Elsewhere, or where naga refuses the
+    // shader, both share the module, which the device specializes.
     pub(crate) fn stages<'c>(
         &self,
-        (vertex, fragment): (&str, &str),
+        (vertex, fragment): (&'c str, &'c str),
         constants: &'c [(&'c str, f64)],
     ) -> Stages<'c> {
         #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
@@ -371,44 +534,58 @@ impl SharedShader {
             {
                 return Stages {
                     vertex: module.clone(),
+                    vertex_entry: Cow::Borrowed(vertex),
                     fragment: module,
+                    fragment_entry: Cow::Borrowed(fragment),
                     constants: &[],
                 };
             }
         }
+        if let Some(stages) = self.precompiled_stages((vertex, fragment), constants) {
+            return stages;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if self.should_fold()
-            && let Some((vertex, fragment)) = self
+            && let Some((vertex_module, fragment_module)) = self
                 .folded(naga::ShaderStage::Vertex, vertex, constants)
                 .zip(self.folded(naga::ShaderStage::Fragment, fragment, constants))
         {
             return Stages {
-                vertex,
-                fragment,
+                vertex: vertex_module,
+                vertex_entry: Cow::Borrowed(vertex),
+                fragment: fragment_module,
+                fragment_entry: Cow::Borrowed(fragment),
                 constants: &[],
             };
         }
         let module = self.module().clone();
         Stages {
             vertex: module.clone(),
+            vertex_entry: Cow::Borrowed(vertex),
             fragment: module,
+            fragment_entry: Cow::Borrowed(fragment),
             constants,
         }
     }
 
-    // One compute stage module, folded and flattened on native backends when enabled.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(unused_variables, reason = "the web compiles the shared module")
-    )]
-    pub(crate) fn compute_stage(&self, entry: &str) -> wgpu::ShaderModule {
+    // One compute stage module, precompiled or folded and flattened on native backends when enabled.
+    pub(crate) fn compute_stage<'c>(&self, entry: &'c str) -> ComputeStage<'c> {
+        if let Some(stage) = self.precompiled_compute_stage(entry) {
+            return stage;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if self.should_fold()
             && let Some(module) = self.folded(naga::ShaderStage::Compute, entry, &[])
         {
-            return module;
+            return ComputeStage {
+                module,
+                entry: Cow::Borrowed(entry),
+            };
         }
-        self.module().clone()
+        ComputeStage {
+            module: self.module().clone(),
+            entry: Cow::Borrowed(entry),
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -420,7 +597,8 @@ impl SharedShader {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn parsed(&self) -> Option<Arc<ParsedModule>> {
-        self.parsed.get_or_parse(self.label, self.code)
+        self.parsed
+            .get_or_parse(self.label, || self.load_wgsl_source())
     }
 
     /// The `stage` of entry point `entry` with `constants`, specialized and

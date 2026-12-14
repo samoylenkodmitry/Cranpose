@@ -123,11 +123,18 @@ pub use path::*;
 pub use path_fill::*;
 pub use point::Point;
 pub use pointer_icon::*;
-pub use precompiled_shader::PrecompiledShader;
+pub use precompiled_shader::{
+    PRECOMPILED_COMPILER_NAGA_MSL, PRECOMPILED_COMPILER_NAGA_SPV, PRECOMPILED_COMPILER_NAGA_WGSL,
+    PRECOMPILED_TARGET_IOS_METAL, PRECOMPILED_TARGET_IOS_SIM_METAL, PRECOMPILED_TARGET_MACOS_METAL,
+    PRECOMPILED_TARGET_VULKAN_SPIRV, PRECOMPILED_TARGET_WEB_WGSL, PrecompiledShader,
+    PrecompiledStage, PrecompiledStageKey, PrecompiledStagePayload,
+};
 pub use record::*;
 pub use render_effect::*;
 pub use render_hash::*;
-pub use runtime_shader_source::{runtime_shader_overrides_hash, runtime_shader_source_hash};
+pub use runtime_shader_source::{
+    canonical_shader_overrides_hash, runtime_shader_overrides_hash, runtime_shader_source_hash,
+};
 pub use shader_warm_up::*;
 pub use shadow::*;
 pub use shape_records::*;

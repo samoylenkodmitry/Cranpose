@@ -148,13 +148,13 @@ pub(super) fn create_image_pipeline(
             layout: Some(shader.layout()),
             vertex: wgpu::VertexState {
                 module: &stages.vertex,
-                entry_point: Some(vertex_entry),
+                entry_point: Some(stages.vertex_entry.as_ref()),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: if rounded { &buffers } else { &buffers[..1] },
             },
             fragment: Some(wgpu::FragmentState {
                 module: &stages.fragment,
-                entry_point: Some(fragment_entry),
+                entry_point: Some(stages.fragment_entry.as_ref()),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: surface_format,
