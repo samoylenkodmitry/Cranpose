@@ -20,6 +20,7 @@ members = [
     "crates/cranpose-animation",
     "crates/cranpose-ui",
     "crates/cranpose-liquid",
+    "crates/cranpose-script",
     "crates/cranpose-testing",
     "crates/cranpose-platform/desktop-winit",
     "crates/cranpose-platform/android",
