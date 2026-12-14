@@ -1654,6 +1654,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "cranpose-script"
+version = "0.32.0"
+dependencies = [
+ "cranpose-core",
+ "cranpose-foundation",
+ "cranpose-liquid",
+ "cranpose-macros",
+ "cranpose-testing",
+ "cranpose-text",
+ "cranpose-ui",
+ "cranpose-ui-graphics",
+ "thiserror 2.0.21",
+ "web-time",
+]
+
+[[package]]
 name = "cranpose-services"
 version = "0.32.0"
 dependencies = [
