@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import ios_robot
-from desktop_access import LinuxAdapter, MacAdapter, NativeAdapter
+from desktop_access import LinuxAdapter, MacAdapter, NativeAdapter, WindowsAdapter
 from desktop_robot import run_checks, wait_for
 from ios_robot import verify_recovery_log, verify_summary
 
@@ -102,6 +102,13 @@ class DesktopContractTests(unittest.TestCase):
             api.AXUIElementSetMessagingTimeout.return_value = -1
             with self.assertRaisesRegex(RuntimeError, 'accessibility timeout: -1'):
                 MacAdapter(42)
+
+    def test_windows_queries_use_a_configurable_timeout(self):
+        with patch('desktop_access.subprocess.check_output', return_value='[]') as check_output:
+            self.assertEqual(WindowsAdapter(42).nodes(), [])
+            self.assertEqual(check_output.call_args.kwargs['timeout'], 60)
+            WindowsAdapter(42, timeout=90).nodes()
+            self.assertEqual(check_output.call_args.kwargs['timeout'], 90)
 
     def test_all_native_scenarios_must_execute(self):
         report = {'passed': []}
@@ -304,6 +311,47 @@ class IosPrepareTests(unittest.TestCase):
         self.assertIsInstance(raised, subprocess.TimeoutExpired)
         self.assertNotIn('prepare_attempts', report)
         self.assertEqual((len(installs), shutdowns), (ios_robot.PREPARE_ATTEMPTS, ios_robot.PREPARE_ATTEMPTS - 1))
+
+    def test_reading_the_app_log_boots_the_simulator_first(self):
+        order = []
+
+        def fake_boot(device_id):
+            order.append(('boot', device_id))
+
+        def fake_command(*args, **kwargs):
+            order.append(('command', args))
+            return 'log output'
+
+        with patch.object(ios_robot, 'boot', side_effect=fake_boot), \
+                patch.object(ios_robot, 'command', side_effect=fake_command):
+            result = ios_robot.read_app_log('UDID', 'io.cranpose.demo')
+        self.assertEqual(result, 'log output')
+        self.assertEqual(order[0], ('boot', 'UDID'))
+        self.assertEqual(order[1][0], 'command')
+        self.assertEqual(order[1][1][:4], ('xcrun', 'simctl', 'spawn', 'UDID'))
+
+    def test_boot_handles_shutting_down_and_booting_states(self):
+        for state, expect_shutdown, expect_boot in [
+                ('Booted', False, False),
+                ('Booting', False, False),
+                ('Shutdown', False, True),
+                ('Shutting Down', True, True)]:
+            with self.subTest(state=state):
+                calls = []
+
+                def fake_command(*args, **kwargs):
+                    calls.append(args)
+                    if args[:3] == ('xcrun', 'simctl', 'list'):
+                        return json.dumps({'devices': {'iOS': [{'udid': 'UDID', 'state': state}]}})
+                    return ''
+
+                with patch.object(ios_robot, 'command', side_effect=fake_command), \
+                        patch.object(ios_robot.subprocess, 'run') as shutdown:
+                    ios_robot.boot('UDID')
+                self.assertEqual(shutdown.call_count, int(expect_shutdown))
+                boot_calls = [c for c in calls if c[:3] == ('xcrun', 'simctl', 'boot')]
+                self.assertEqual(len(boot_calls), int(expect_boot))
+                self.assertEqual(calls[-1][:4], ('xcrun', 'simctl', 'bootstatus', 'UDID'))
 
 
 if __name__ == '__main__':

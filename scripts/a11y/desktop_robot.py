@@ -27,14 +27,18 @@ def require(condition, message):
 
 
 def run_checks(adapter, report):
-    def node(name):
-        return wait_for(lambda: next((n for n in adapter.nodes() if n['name'] == name), None), name)
+    def node(name, timeout=20):
+        return wait_for(
+            lambda: next((n for n in adapter.nodes() if n['name'] == name), None),
+            name,
+            timeout=timeout,
+        )
 
     def passed(name):
         report['passed'].append(name)
         print(f'PASS: {name}', flush=True)
 
-    node('Accessibility robot')
+    node('Accessibility robot', timeout=60)
     node('Action count: 0')
     node('Account, Account')
     require(node('Remove')['enabled'], 'the nested control must remain enabled')
