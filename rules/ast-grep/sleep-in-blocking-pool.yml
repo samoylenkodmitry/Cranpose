@@ -1,0 +1,20 @@
+id: sleep-in-blocking-pool
+language: rust
+severity: warning
+message: Sleeping inside launchBlocking or withBlocking holds a shared pool thread and delays other callers; use delay, runAfter, or an animation delay instead.
+rule:
+  kind: call_expression
+  all:
+    - has:
+        field: function
+        regex: (^|::)(std::thread::|thread::)sleep$
+    - inside:
+        kind: closure_expression
+        stopBy: end
+        inside:
+          kind: arguments
+          inside:
+            kind: call_expression
+            has:
+              field: function
+              regex: (^|::)(launchBlocking|withBlocking)$

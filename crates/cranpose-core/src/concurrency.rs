@@ -190,6 +190,23 @@ pub async fn interval(period: Duration, mut tick: impl FnMut()) {
     }
 }
 
+/// Runs `callback` on the current runtime's UI thread after `duration` has elapsed.
+///
+/// The wait uses [`delay`] and holds no blocking worker thread. The runtime owns
+/// the returned task until it finishes; calling [`TaskHandle::cancel`] or
+/// dropping the runtime cancels the pending timer and suppresses `callback`.
+///
+/// Returns `None` when no composition runtime is active on this thread.
+/// Inside composition, prefer [`rememberCoroutineScope`] with [`delay`] so the
+/// timer is cancelled when the composable leaves.
+#[expect(non_snake_case, reason = "names follow Compose's casing")]
+pub fn runAfter(duration: Duration, callback: impl FnOnce() + 'static) -> Option<TaskHandle> {
+    spawn_ui_task(async move {
+        delay(duration).await;
+        callback();
+    })
+}
+
 /// The producing half of an [`EventStream`].
 ///
 /// A service that receives events from outside the composition — a platform

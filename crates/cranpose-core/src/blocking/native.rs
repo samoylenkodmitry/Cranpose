@@ -1,5 +1,6 @@
 use std::{
     collections::VecDeque,
+    future::Future,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Condvar, Mutex, PoisonError, Weak},
     task::{Context, Poll, Waker},
@@ -7,6 +8,8 @@ use std::{
 
 use event_listener::{Event, IntoNotification};
 
+#[cfg(debug_assertions)]
+use super::misuse::{MisuseTracker, PoolLoad, QueuedMeta, emit_queue_wait};
 use super::{BlockingError, BlockingExecutorConfig};
 
 pub(super) struct Executor {
@@ -25,29 +28,55 @@ impl Executor {
         }
     }
 
+    #[cfg_attr(debug_assertions, track_caller)]
     pub(super) fn try_submit<T, F>(&self, work: F) -> Result<Pending<T>, BlockingError>
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
+        #[cfg(debug_assertions)]
+        let caller = std::panic::Location::caller();
+        #[cfg(debug_assertions)]
+        return self.pool.try_submit(&mut Some(work), caller);
+        #[cfg(not(debug_assertions))]
         self.pool.try_submit(&mut Some(work))
     }
 
-    pub(super) async fn submit<T, F>(&self, work: F) -> Result<Pending<T>, BlockingError>
+    #[cfg_attr(debug_assertions, track_caller)]
+    #[allow(
+        clippy::manual_async_fn,
+        reason = "captures #[track_caller] synchronously in debug builds while staying plain async in release"
+    )]
+    pub(super) fn submit<T, F>(
+        &self,
+        work: F,
+    ) -> impl Future<Output = Result<Pending<T>, BlockingError>> + '_
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        let mut work = Some(work);
-        loop {
-            match self.pool.try_submit(&mut work) {
-                Err(BlockingError::Saturated) => {}
-                result => return result,
-            }
-            let listener = self.pool.capacity.listen();
-            match self.pool.try_submit(&mut work) {
-                Err(BlockingError::Saturated) => listener.await,
-                result => return result,
+        #[cfg(debug_assertions)]
+        let caller = std::panic::Location::caller();
+        async move {
+            let mut work = Some(work);
+            loop {
+                #[cfg(debug_assertions)]
+                let first = self.pool.try_submit(&mut work, caller);
+                #[cfg(not(debug_assertions))]
+                let first = self.pool.try_submit(&mut work);
+                match first {
+                    Err(BlockingError::Saturated) => {}
+                    result => return result,
+                }
+                let listener = self.pool.capacity.listen();
+                #[cfg(debug_assertions)]
+                let second = self.pool.try_submit(&mut work, caller);
+                #[cfg(not(debug_assertions))]
+                let second = self.pool.try_submit(&mut work);
+                match second {
+                    Err(BlockingError::Saturated) => listener.await,
+                    result => return result,
+                }
             }
         }
     }
@@ -89,11 +118,15 @@ struct PoolState {
     workers: usize,
     running: usize,
     closed: bool,
+    #[cfg(debug_assertions)]
+    misuse: MisuseTracker,
 }
 
-struct QueuedJob {
+pub(super) struct QueuedJob {
     completion_key: usize,
     work: Box<dyn Job>,
+    #[cfg(debug_assertions)]
+    pub(super) meta: QueuedMeta,
 }
 
 trait Job: Send {
@@ -124,12 +157,52 @@ where
 }
 
 impl Pool {
-    fn try_submit<T, F>(self: &Arc<Self>, work: &mut Option<F>) -> Result<Pending<T>, BlockingError>
+    fn try_submit<T, F>(
+        self: &Arc<Self>,
+        work: &mut Option<F>,
+        #[cfg(debug_assertions)] caller: &'static std::panic::Location<'static>,
+    ) -> Result<Pending<T>, BlockingError>
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        #[cfg(debug_assertions)]
+        let (result, queue_warnings) = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let load = PoolLoad::from_counts(state.running, self.config.max_threads.get());
+            let warnings = {
+                let PoolState { queue, misuse, .. } = &mut *state;
+                misuse.check_waiting(queue, load)
+            };
+            let result = self.admit_locked(&mut state, work, caller);
+            drop(state);
+            (result, warnings)
+        };
+        #[cfg(debug_assertions)]
+        for warning in queue_warnings {
+            emit_queue_wait(warning);
+        }
+        #[cfg(not(debug_assertions))]
+        let result = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            self.admit_locked(&mut state, work)
+        };
+        if result.is_ok() {
+            self.available.notify_one();
+        }
+        result
+    }
+
+    fn admit_locked<T, F>(
+        self: &Arc<Self>,
+        state: &mut PoolState,
+        work: &mut Option<F>,
+        #[cfg(debug_assertions)] caller: &'static std::panic::Location<'static>,
+    ) -> Result<Pending<T>, BlockingError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
         if state.closed {
             return Err(BlockingError::Shutdown);
         }
@@ -160,9 +233,9 @@ impl Pool {
                 work: work.take().expect("work submitted once"),
                 completion: Arc::clone(&completion),
             }),
+            #[cfg(debug_assertions)]
+            meta: QueuedMeta::now(caller),
         });
-        drop(state);
-        self.available.notify_one();
         Ok(Pending {
             completion,
             queue: Some(QueueTicket {
@@ -172,14 +245,34 @@ impl Pool {
         })
     }
 
-    fn next(&self) -> Option<QueuedJob> {
+    fn next(&self) -> Option<(QueuedJob, Running<'_>)> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             if let Some(job) = state.queue.pop_front() {
                 state.running += 1;
+                #[cfg(debug_assertions)]
+                let (active_id, wait_warning) = {
+                    let load = PoolLoad::from_counts(state.workers, self.config.max_threads.get());
+                    state.misuse.start(
+                        QueuedMeta {
+                            caller: job.meta.caller,
+                            enqueued_at: job.meta.enqueued_at,
+                        },
+                        load,
+                    )
+                };
                 drop(state);
+                #[cfg(debug_assertions)]
+                if let Some(warning) = wait_warning {
+                    emit_queue_wait(warning);
+                }
                 self.notify_capacity(1);
-                return Some(job);
+                let running = Running {
+                    pool: self,
+                    #[cfg(debug_assertions)]
+                    active_id,
+                };
+                return Some((job, running));
             }
             if state.closed {
                 state.workers -= 1;
@@ -198,8 +291,8 @@ impl Pool {
     }
 
     fn run(&self) {
-        while let Some(job) = self.next() {
-            let _ = catch_unwind(AssertUnwindSafe(|| job.work.run(Running(self))));
+        while let Some((job, running)) = self.next() {
+            let _ = catch_unwind(AssertUnwindSafe(|| job.work.run(running)));
         }
     }
 
@@ -225,15 +318,37 @@ impl Pool {
     }
 }
 
-struct Running<'a>(&'a Pool);
+struct Running<'a> {
+    pool: &'a Pool,
+    #[cfg(debug_assertions)]
+    active_id: u64,
+}
 
 impl Drop for Running<'_> {
     fn drop(&mut self) {
-        self.0
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .running -= 1;
+        #[cfg(debug_assertions)]
+        let warnings = {
+            let mut state = self
+                .pool
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let load = PoolLoad::from_counts(state.running, self.pool.config.max_threads.get());
+            let PoolState { queue, misuse, .. } = &mut *state;
+            let warnings = misuse.finish(self.active_id, queue, load);
+            state.running -= 1;
+            warnings
+        };
+        #[cfg(debug_assertions)]
+        warnings.emit();
+        #[cfg(not(debug_assertions))]
+        {
+            self.pool
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .running -= 1;
+        }
     }
 }
 
