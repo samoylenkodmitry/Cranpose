@@ -1017,10 +1017,7 @@ impl EffectRenderer {
     // Trusts the loaded driver cache with the shader pipelines `records` names
     // so a frame needing one builds it as a cache hit instead of a placeholder.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn trust_cached_shaders(
-        &mut self,
-        records: &crate::pipeline_records::PipelineRecords,
-    ) {
+    pub(crate) fn trust_cached_shaders(&mut self, records: &PipelineRecords) {
         self.shader_cache
             .trust_cached(records.shaders.iter().map(|shader| &shader.entry));
     }

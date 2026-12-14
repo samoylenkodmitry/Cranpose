@@ -148,7 +148,7 @@ pub fn DurableSaveEffect<K: PartialEq + 'static>(
 mod local_saves;
 
 pub use local_saves::SaveableRegistration;
-pub(crate) use local_saves::{LocalSaves, forget, register as register_local, saved};
+pub(crate) use local_saves::{forget, register as register_local, saved};
 
 struct PreferenceBatch {
     store: PreferencesRef,

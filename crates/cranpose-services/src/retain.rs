@@ -63,11 +63,15 @@ impl<T: Clone + 'static> Hold<T> {
         let scope = SaveableScope::current();
         let key = scope.key(key);
         let held = crate::thread_state::with(|state| {
-            let mut retained = state.retained.borrow_mut();
-            let entry = retained.values.get_mut(&key)?;
-            let value = entry.value.downcast_ref::<T>()?.clone();
-            entry.holders += 1;
-            Some(value)
+            state
+                .retained
+                .with_mut_if_init::<RetainedValues, _>(|retained| {
+                    let entry = retained.values.get_mut(&key)?;
+                    let value = entry.value.downcast_ref::<T>()?.clone();
+                    entry.holders += 1;
+                    Some(value)
+                })
+                .flatten()
         });
         if let Some(value) = held {
             return Self { key, value };
@@ -75,14 +79,16 @@ impl<T: Clone + 'static> Hold<T> {
         // The factory runs while nothing is borrowed: it may retain too.
         let value = factory();
         let replaced = crate::thread_state::with(|state| {
-            state.retained.borrow_mut().values.insert(
-                key.clone(),
-                Retained {
-                    value: Rc::new(value.clone()),
-                    holders: 1,
-                    kept: scope.namespace().is_some(),
-                },
-            )
+            state.retained.with_mut::<RetainedValues, _>(|retained| {
+                retained.values.insert(
+                    key.clone(),
+                    Retained {
+                        value: Rc::new(value.clone()),
+                        holders: 1,
+                        kept: scope.namespace().is_some(),
+                    },
+                )
+            })
         });
         drop(replaced);
         Self { key, value }
@@ -92,13 +98,17 @@ impl<T: Clone + 'static> Hold<T> {
 impl<T> Drop for Hold<T> {
     fn drop(&mut self) {
         let retired = crate::thread_state::try_with(|state| {
-            let mut retained = state.retained.borrow_mut();
-            let entry = retained.values.get_mut(&self.key)?;
-            entry.holders = entry.holders.saturating_sub(1);
-            if entry.holders > 0 || entry.kept {
-                return None;
-            }
-            retained.values.remove(&self.key)
+            state
+                .retained
+                .with_mut_if_init::<RetainedValues, _>(|retained| {
+                    let entry = retained.values.get_mut(&self.key)?;
+                    entry.holders = entry.holders.saturating_sub(1);
+                    if entry.holders > 0 || entry.kept {
+                        return None;
+                    }
+                    retained.values.remove(&self.key)
+                })
+                .flatten()
         })
         .flatten();
         drop(retired);

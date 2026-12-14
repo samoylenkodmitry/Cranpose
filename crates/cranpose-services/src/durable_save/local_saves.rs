@@ -5,7 +5,7 @@
 use std::{collections::BTreeMap, rc::Rc, sync::Arc};
 
 use super::{NEXT_SAVE, SaveBatch};
-use crate::preferences::PreferencesRef;
+use crate::{preferences::PreferencesRef, retain::RetainedValues};
 
 struct LocalSave {
     /// `None` keeps the value only in memory.
@@ -69,25 +69,39 @@ pub struct SaveableRegistration {
 impl Drop for SaveableRegistration {
     fn drop(&mut self) {
         crate::thread_state::try_with(|state| {
-            let removed = state.local_saves.borrow_mut().live.remove(&self.id);
+            let removed = state
+                .local_saves
+                .with_mut_if_init::<LocalSaves, _>(|saves| saves.live.remove(&self.id))
+                .flatten();
             let Some(save) = removed else {
                 return;
             };
             let Some(value) = (save.read)() else {
                 return;
             };
-            let stored = save.store.as_ref().is_some_and(|store| {
-                !state.local_saves.borrow().forgotten(store, &save.key)
-                    && store.get(&save.key).as_deref() == Some(value.as_str())
-            });
+            let forgotten = state
+                .local_saves
+                .with::<LocalSaves, _>(|saves| {
+                    save.store
+                        .as_ref()
+                        .is_some_and(|store| saves.forgotten(store, &save.key))
+                })
+                .unwrap_or(false);
+            let stored = !forgotten
+                && save
+                    .store
+                    .as_ref()
+                    .is_some_and(|store| store.get(&save.key).as_deref() == Some(value.as_str()));
             if !stored {
-                state.local_saves.borrow_mut().retired.insert(
-                    save.key.clone(),
-                    RetiredSave {
-                        store: save.store.clone(),
-                        value,
-                    },
-                );
+                state.local_saves.with_mut::<LocalSaves, _>(|saves| {
+                    saves.retired.insert(
+                        save.key.clone(),
+                        RetiredSave {
+                            store: save.store.clone(),
+                            value,
+                        },
+                    );
+                });
             }
         });
     }
@@ -103,16 +117,17 @@ pub(crate) fn register(
     super::arm_durable_saves();
     let id = NEXT_SAVE.next();
     crate::thread_state::with(|state| {
-        let mut saves = state.local_saves.borrow_mut();
-        saves.retired.remove(&key);
-        saves.live.insert(
-            id,
-            Rc::new(LocalSave {
-                store,
-                key,
-                read: Box::new(read),
-            }),
-        )
+        state.local_saves.with_mut::<LocalSaves, _>(|saves| {
+            saves.retired.remove(&key);
+            saves.live.insert(
+                id,
+                Rc::new(LocalSave {
+                    store,
+                    key,
+                    read: Box::new(read),
+                }),
+            );
+        });
     });
     SaveableRegistration {
         id,
@@ -124,15 +139,19 @@ pub(crate) fn register(
 /// composition, else the stored one unless it waits to be removed.
 pub(crate) fn saved(store: Option<&PreferencesRef>, key: &str) -> Option<String> {
     let (retired, forgotten) = crate::thread_state::with(|state| {
-        let saves = state.local_saves.borrow();
-        (
-            saves
-                .retired
-                .get(key)
-                .filter(|retired| same_store(retired.store.as_ref(), store))
-                .map(|retired| retired.value.clone()),
-            store.is_some_and(|store| saves.forgotten(store, key)),
-        )
+        state
+            .local_saves
+            .with::<LocalSaves, _>(|saves| {
+                (
+                    saves
+                        .retired
+                        .get(key)
+                        .filter(|retired| same_store(retired.store.as_ref(), store))
+                        .map(|retired| retired.value.clone()),
+                    store.is_some_and(|store| saves.forgotten(store, key)),
+                )
+            })
+            .unwrap_or((None, false))
     });
     if retired.is_some() {
         return retired;
@@ -153,16 +172,22 @@ pub(crate) fn forget(store: Option<PreferencesRef>, prefix: String, keep: Vec<St
         super::stop_preference_saves(store, &keys);
     }
     let (stopped, retired): (Vec<_>, _) = crate::thread_state::with(|state| {
-        let mut saves = state.local_saves.borrow_mut();
-        saves.retired.retain(|key, _| !keys.matches(key));
-        if let Some(store) = store {
-            saves.forgotten.push((store, Arc::clone(&keys)));
-        }
-        let retired = state.retained.borrow_mut().forget(|key| keys.matches(key));
-        let stopped = saves
-            .live
-            .extract_if(.., |_, save| keys.matches(&save.key))
-            .collect();
+        let stopped = state.local_saves.with_mut::<LocalSaves, _>(|saves| {
+            saves.retired.retain(|key, _| !keys.matches(key));
+            if let Some(store) = store {
+                saves.forgotten.push((store, Arc::clone(&keys)));
+            }
+            saves
+                .live
+                .extract_if(.., |_, save| keys.matches(&save.key))
+                .collect()
+        });
+        let retired = state
+            .retained
+            .with_mut_if_init::<RetainedValues, _>(|retained| {
+                retained.forget(|key| keys.matches(key))
+            })
+            .unwrap_or_default();
         (stopped, retired)
     });
     drop(stopped);
@@ -179,24 +204,28 @@ pub(crate) struct Sampled {
 /// Adds this thread's durable saves to `batch`.
 pub(super) fn sample(batch: &mut SaveBatch) -> Sampled {
     let (live, retired, forgotten) = crate::thread_state::with(|state| {
-        let saves = state.local_saves.borrow();
-        (
-            saves
-                .live
-                .values()
-                .filter(|save| save.store.is_some())
-                .cloned()
-                .collect::<Vec<_>>(),
-            saves
-                .retired
-                .iter()
-                .filter_map(|(key, retired)| {
-                    let store = retired.store.as_ref()?;
-                    Some((Arc::clone(store), key.clone(), retired.value.clone()))
-                })
-                .collect::<Vec<_>>(),
-            saves.forgotten.clone(),
-        )
+        state
+            .local_saves
+            .with::<LocalSaves, _>(|saves| {
+                (
+                    saves
+                        .live
+                        .values()
+                        .filter(|save| save.store.is_some())
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                    saves
+                        .retired
+                        .iter()
+                        .filter_map(|(key, retired)| {
+                            let store = retired.store.as_ref()?;
+                            Some((Arc::clone(store), key.clone(), retired.value.clone()))
+                        })
+                        .collect::<Vec<_>>(),
+                    saves.forgotten.clone(),
+                )
+            })
+            .unwrap_or_default()
     });
     let sampled_forgotten = forgotten.len();
     for (store, keys) in forgotten {
@@ -223,18 +252,21 @@ impl Sampled {
     /// wrote, unless a newer value replaced one meanwhile.
     pub(super) fn completed(self) {
         crate::thread_state::with(|state| {
-            let mut saves = state.local_saves.borrow_mut();
-            let forgotten = self.forgotten.min(saves.forgotten.len());
-            saves.forgotten.drain(..forgotten);
-            for (key, value) in self.retired {
-                if saves
-                    .retired
-                    .get(&key)
-                    .is_some_and(|retired| retired.value == value)
-                {
-                    saves.retired.remove(&key);
-                }
-            }
+            state
+                .local_saves
+                .with_mut_if_init::<LocalSaves, _>(|saves| {
+                    let forgotten = self.forgotten.min(saves.forgotten.len());
+                    saves.forgotten.drain(..forgotten);
+                    for (key, value) in self.retired {
+                        if saves
+                            .retired
+                            .get(&key)
+                            .is_some_and(|retired| retired.value == value)
+                        {
+                            saves.retired.remove(&key);
+                        }
+                    }
+                });
         });
     }
 }
