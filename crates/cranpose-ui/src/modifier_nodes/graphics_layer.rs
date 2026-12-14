@@ -9,7 +9,7 @@ use cranpose_foundation::{
     DelegatableNode, ModifierNode, ModifierNodeContext, ModifierNodeElement, NodeCapabilities,
     NodeState,
 };
-use cranpose_ui_graphics::ColorFilter;
+use cranpose_ui_graphics::{ColorFilter, layer_transform::GraphicsLayerDiff};
 
 use super::{attach_draw_observer, detach_draw_observer, hash_f32_value};
 use crate::modifier::GraphicsLayer;
@@ -156,11 +156,26 @@ impl GraphicsLayerNode {
     }
 
     fn set_static(&mut self, layer: GraphicsLayer) {
-        let changed = self.layer != layer || self.layer_resolver.is_some();
-        self.layer = layer;
-        self.layer_resolver = None;
-        if changed && let Some(node_id) = self.node_id.get() {
-            crate::render_state::schedule_draw_repass(node_id);
+        let diff = if self.layer_resolver.is_some() {
+            GraphicsLayerDiff::Full
+        } else {
+            self.layer.diff_kind(&layer)
+        };
+        match diff {
+            GraphicsLayerDiff::Unchanged => {}
+            GraphicsLayerDiff::AnimatingOnly => {
+                self.layer.copy_animating_fields_from(&layer);
+                if let Some(node_id) = self.node_id.get() {
+                    crate::render_state::draw_observation::schedule_layer_property_repass(node_id);
+                }
+            }
+            GraphicsLayerDiff::Full => {
+                self.layer = layer;
+                self.layer_resolver = None;
+                if let Some(node_id) = self.node_id.get() {
+                    crate::render_state::schedule_draw_repass(node_id);
+                }
+            }
         }
     }
 
@@ -231,6 +246,10 @@ impl ModifierNodeElement for GraphicsLayerElement {
 
     fn capabilities(&self) -> NodeCapabilities {
         NodeCapabilities::DRAW
+    }
+
+    fn auto_invalidate_on_update(&self) -> bool {
+        false
     }
 }
 

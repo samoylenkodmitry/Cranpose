@@ -6,8 +6,13 @@ use cranpose_core::{NodeId, RuntimeHandle, SnapshotStateObserver, current_runtim
 use super::{
     request_render_invalidation, require_current_app_context, schedule_draw_repass,
     schedule_draw_repass_for_app_context, schedule_layer_property_repass_for_app_context,
-    with_draw_observer,
+    schedule_layer_property_repass_in_context, with_draw_observer,
 };
+
+pub(crate) fn schedule_layer_property_repass(node_id: NodeId) {
+    let context = require_current_app_context("render state access");
+    schedule_layer_property_repass_in_context(&context, node_id);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct DrawObservationScope {

@@ -79,17 +79,20 @@ impl SceneStore {
             isolation,
             cache_policy,
         } = head;
+        let index = record.index();
+        let prev_rev = self.tree[index].subtree_rev;
         let (record_kind, node) = kind.record();
         if self.node(record) != Some(node) {
             // A record that draws for another node starts a new run of changes.
             self.strip_props(record);
         }
-        let mut changed = self.set_kind(record, record_kind, Some(node));
-        changed |= self.set_content_offset(record, content_offset);
+        let mut content_inputs_changed = self.set_kind(record, record_kind, Some(node));
+        content_inputs_changed |= self.set_content_offset(record, content_offset);
         let size = node_bounds.unwrap_or(local_bounds);
-        changed |= self.write_size(record, size.width, size.height);
-        changed |= self.set_placement(record, origin_in_parent, Some(transform_to_parent));
-        changed |= self.write_graphics_layer(record, graphics_layer);
+        content_inputs_changed |= self.write_size(record, size.width, size.height);
+        let placed_changed =
+            self.set_placement(record, origin_in_parent, Some(transform_to_parent));
+        let layer_write = self.write_graphics_layer(record, graphics_layer);
         let layer_bounds = node_bounds.map(|_| local_bounds);
         let props = (layer_bounds, translated_content_offset, hit_test);
         if !props_stay(self.props(record), props, (isolation, cache_policy)) {
@@ -102,7 +105,7 @@ impl SceneStore {
                 props.isolation = isolation;
                 props.cache_policy = cache_policy;
             });
-            changed = true;
+            content_inputs_changed = true;
         }
         let after_children = matches!(
             kind,
@@ -120,11 +123,24 @@ impl SceneStore {
             | flag_if(translated_content_context, RecordFlags::TRANSLATED_CONTENT)
             | flag_if(after_children, RecordFlags::AFTER_CHILDREN)
             | flag_if(has_origin_sinks, RecordFlags::ORIGIN_SINKS);
-        changed |= self.write_flags(record, flags);
+        content_inputs_changed |= self.write_flags(record, flags);
+        let changed = content_inputs_changed || placed_changed || layer_write.changed();
         // A head that stayed adds nothing to a change the update already
         // noted for the record, as a redraw of its draws notes.
         if changed || self.content_rev(record) != self.update() {
+            let keep_content_hash = !content_inputs_changed
+                && layer_write.preserves_local_content()
+                && prev_rev != self.update();
             self.note_property_change(record);
+            if keep_content_hash {
+                let effect = super::content_hash::hash_optional_render_effect(
+                    self.graphics_layer(record)
+                        .and_then(|layer| layer.render_effect.as_ref()),
+                );
+                let next_rev = self.update();
+                self.hashes
+                    .advance_composite_only(index, prev_rev, next_rev, || effect);
+            }
         }
     }
 }

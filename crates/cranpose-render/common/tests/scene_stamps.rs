@@ -128,3 +128,54 @@ fn a_cleared_store_loses_its_stamps() {
     store.clear();
     assert_eq!(stamped_since(&store, before), None);
 }
+
+#[test]
+fn animating_render_effect_uniforms_keeps_target_content_hash_and_avoids_churn() {
+    use cranpose_ui_graphics::{GraphicsLayer, RenderEffect, RuntimeShader};
+
+    let (mut store, _, children) = store_with_children(2);
+    let target = children[0];
+
+    let mut shader = RuntimeShader::new("// animated uniform scene store test");
+    shader.set_float(0, 0.1);
+    let layer_a = GraphicsLayer {
+        render_effect: Some(RenderEffect::runtime_shader(shader.clone())),
+        ..GraphicsLayer::default()
+    };
+
+    store.begin_update();
+    store.set_graphics_layer(target, Some(&layer_a));
+    store.finish_update();
+
+    let initial_content_hash = store.layer(target).target_content_hash();
+    let initial_effect_hash = store.layer(target).effect_hash();
+
+    for step in 1u8..=4 {
+        let mut next_shader = shader.clone();
+        next_shader.set_float(0, f32::from(step) * 0.2);
+        let next_layer = GraphicsLayer {
+            render_effect: Some(RenderEffect::runtime_shader(next_shader)),
+            ..GraphicsLayer::default()
+        };
+        store.begin_update();
+        store.set_graphics_layer(target, Some(&next_layer));
+        store.finish_update();
+
+        let view = store.layer(target);
+        assert_eq!(
+            view.target_content_hash(),
+            initial_content_hash,
+            "animating shader uniforms on step {step} must preserve target_content_hash"
+        );
+        assert_ne!(
+            view.effect_hash(),
+            initial_effect_hash,
+            "animating shader uniforms on step {step} must update effect_hash"
+        );
+        #[cfg(feature = "window-damage")]
+        assert!(
+            !view.content_churns(store.update()),
+            "animating shader uniforms on step {step} must not trip content_churns"
+        );
+    }
+}

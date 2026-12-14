@@ -111,6 +111,28 @@ impl HashCache {
         self.entries.get_mut().clear();
     }
 
+    // Carries a record's cached `target_content` and `translated_content`
+    // hashes forward across an update that changed only the record's outer
+    // composite properties (transform, composite opacity, or effect
+    // parameters) without changing what the record itself draws.
+    pub(super) fn advance_composite_only(
+        &mut self,
+        index: usize,
+        prev_rev: SceneUpdate,
+        next_rev: SceneUpdate,
+        effect_hash: impl FnOnce() -> u64,
+    ) {
+        let entries = self.entries.get_mut();
+        if let Some(entry) = entries.get_mut(&row(index))
+            && entry.rev == prev_rev
+        {
+            entry.rev = next_rev;
+            if (entry.present & HAS_DIRECT) != 0 {
+                entry.direct.effect = effect_hash();
+            }
+        }
+    }
+
     pub(super) fn heap_bytes(&self) -> usize {
         // A table keeps one control byte beside each slot.
         self.entries.borrow().capacity() * (size_of::<(u32, Entry)>() + 1)

@@ -6,22 +6,29 @@ use cranpose_ui::{GraphicsLayer, Rect};
 use cranpose_ui_graphics::layer_transform::GraphicsLayerDiff;
 
 use super::{GraphicsLayerId, LayerProps, PropsId, RecordFlags, SceneStore};
-use crate::graph::HitTestNode;
+use crate::{graph::HitTestNode, layer_composition::local_content_layer_for};
 
-// Copies the flat float fields a layer animation changes from frame to frame,
-// leaving child space facts, containment inputs and refcounted payloads alone.
-fn copy_animating_fields(target: &mut GraphicsLayer, next: &GraphicsLayer) {
-    target.alpha = next.alpha;
-    target.scale = next.scale;
-    target.scale_x = next.scale_x;
-    target.scale_y = next.scale_y;
-    target.rotation_x = next.rotation_x;
-    target.rotation_y = next.rotation_y;
-    target.rotation_z = next.rotation_z;
-    target.camera_distance = next.camera_distance;
-    target.transform_origin = next.transform_origin;
-    target.translation_x = next.translation_x;
-    target.translation_y = next.translation_y;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GraphicsLayerWrite {
+    Unchanged,
+    AnimatingOnly { local_content_unchanged: bool },
+    Full,
+}
+
+impl GraphicsLayerWrite {
+    pub(crate) fn changed(self) -> bool {
+        !matches!(self, Self::Unchanged)
+    }
+
+    pub(super) fn preserves_local_content(self) -> bool {
+        matches!(
+            self,
+            Self::Unchanged
+                | Self::AnimatingOnly {
+                    local_content_unchanged: true,
+                }
+        )
+    }
 }
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
@@ -106,39 +113,64 @@ impl SceneStore {
     /// that keeps one keeps its slot. A changed layer notes a property
     /// change.
     pub fn set_graphics_layer(&mut self, id: RecordId, layer: Option<&GraphicsLayer>) {
-        if self.write_graphics_layer(id, layer) {
+        let index = id.index();
+        let prev_rev = self.tree[index].subtree_rev;
+        let write = self.write_graphics_layer(id, layer);
+        if write.changed() {
+            let next_rev = self.update();
+            let keep_content_hash = write.preserves_local_content() && prev_rev != next_rev;
             self.note_property_change(id);
+            if keep_content_hash {
+                let effect = super::content_hash::hash_optional_render_effect(
+                    self.graphics_layer(id)
+                        .and_then(|layer| layer.render_effect.as_ref()),
+                );
+                self.hashes
+                    .advance_composite_only(index, prev_rev, next_rev, || effect);
+            }
         }
     }
 
     // Writes the graphics layer of `id` for the scene builder, which notes
-    // the change itself; `false` when it stays.
+    // the change itself.
     #[inline]
     pub(crate) fn write_graphics_layer(
         &mut self,
         id: RecordId,
         layer: Option<&GraphicsLayer>,
-    ) -> bool {
+    ) -> GraphicsLayerWrite {
         // Most records keep no graphics layer; test the hot flag before
         // touching the cold `warm` table.
-        (layer.is_some()
-            || self.tree[id.index()]
+        if layer.is_none()
+            && !self.tree[id.index()]
                 .flags
-                .contains(RecordFlags::HAS_GRAPHICS_LAYER))
-            && self.replace_graphics_layer(id, layer)
+                .contains(RecordFlags::HAS_GRAPHICS_LAYER)
+        {
+            return GraphicsLayerWrite::Unchanged;
+        }
+        self.replace_graphics_layer(id, layer)
     }
 
     #[inline(never)]
-    fn replace_graphics_layer(&mut self, id: RecordId, layer: Option<&GraphicsLayer>) -> bool {
+    fn replace_graphics_layer(
+        &mut self,
+        id: RecordId,
+        layer: Option<&GraphicsLayer>,
+    ) -> GraphicsLayerWrite {
         let index = id.index();
         let (slot_update, space_changed, stale) = match (self.warm[index].graphics_layer, layer) {
             (Some(slot), Some(layer)) => {
                 let current = &mut self.graphics_layers[slot.index()];
                 match current.diff_kind(layer) {
-                    GraphicsLayerDiff::Unchanged => return false,
+                    GraphicsLayerDiff::Unchanged => return GraphicsLayerWrite::Unchanged,
                     GraphicsLayerDiff::AnimatingOnly => {
-                        copy_animating_fields(current, layer);
-                        return true;
+                        let local_content_unchanged =
+                            local_content_layer_for(current).alpha.to_bits()
+                                == local_content_layer_for(layer).alpha.to_bits();
+                        current.copy_animating_fields_from(layer);
+                        return GraphicsLayerWrite::AnimatingOnly {
+                            local_content_unchanged,
+                        };
                     }
                     GraphicsLayerDiff::Full => {
                         let space_changed = current.space.is_some() != layer.space.is_some();
@@ -158,7 +190,7 @@ impl SceneStore {
                 let slot = GraphicsLayerId::from_index(self.graphics_layers.insert(layer.clone()));
                 (Some(Some(slot)), layer.space.is_some(), true)
             }
-            (None, None) => return false,
+            (None, None) => return GraphicsLayerWrite::Unchanged,
         };
         if let Some(slot) = slot_update {
             self.warm[index].graphics_layer = slot;
@@ -179,7 +211,7 @@ impl SceneStore {
         if stale {
             self.stale_with_parent(index);
         }
-        true
+        GraphicsLayerWrite::Full
     }
 
     // Writes the layer bounds of `id` for the scene builder, which notes the

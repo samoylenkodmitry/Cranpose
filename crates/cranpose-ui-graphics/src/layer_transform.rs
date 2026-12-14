@@ -23,6 +23,37 @@ pub enum GraphicsLayerDiff {
     Full,
 }
 
+fn same_optional_effect_program(
+    left: Option<&crate::RenderEffect>,
+    right: Option<&crate::RenderEffect>,
+) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.same_program(b),
+        _ => false,
+    }
+}
+
+fn same_optional_effect_parameters(
+    left: Option<&crate::RenderEffect>,
+    right: Option<&crate::RenderEffect>,
+) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.same_parameters(b),
+        _ => false,
+    }
+}
+
+fn copy_optional_effect_parameters(
+    target: &mut Option<crate::RenderEffect>,
+    next: Option<&crate::RenderEffect>,
+) {
+    if let (Some(dst), Some(src)) = (target.as_mut(), next) {
+        let _copied = dst.copy_parameters_from(src);
+    }
+}
+
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "geometry.rs is at its line budget"
@@ -48,6 +79,14 @@ impl GraphicsLayer {
             )
             && same_f32(self.translation_x, other.translation_x)
             && same_f32(self.translation_y, other.translation_y)
+            && same_optional_effect_parameters(
+                self.render_effect.as_ref(),
+                other.render_effect.as_ref(),
+            )
+            && same_optional_effect_parameters(
+                self.backdrop_effect.as_ref(),
+                other.backdrop_effect.as_ref(),
+            )
     }
 
     #[inline]
@@ -85,8 +124,30 @@ impl GraphicsLayer {
             && *compositing_strategy == other.compositing_strategy
             && *blend_mode == other.blend_mode
             && *color_filter == other.color_filter
-            && *render_effect == other.render_effect
-            && *backdrop_effect == other.backdrop_effect
+            && same_optional_effect_program(render_effect.as_ref(), other.render_effect.as_ref())
+            && same_optional_effect_program(
+                backdrop_effect.as_ref(),
+                other.backdrop_effect.as_ref(),
+            )
+    }
+
+    /// Copies animating transform, opacity, and matching render/backdrop effect
+    /// parameter bytes from `next` without replacing static layer identity.
+    #[doc(hidden)]
+    pub fn copy_animating_fields_from(&mut self, next: &Self) {
+        self.alpha = next.alpha;
+        self.scale = next.scale;
+        self.scale_x = next.scale_x;
+        self.scale_y = next.scale_y;
+        self.rotation_x = next.rotation_x;
+        self.rotation_y = next.rotation_y;
+        self.rotation_z = next.rotation_z;
+        self.camera_distance = next.camera_distance;
+        self.transform_origin = next.transform_origin;
+        self.translation_x = next.translation_x;
+        self.translation_y = next.translation_y;
+        copy_optional_effect_parameters(&mut self.render_effect, next.render_effect.as_ref());
+        copy_optional_effect_parameters(&mut self.backdrop_effect, next.backdrop_effect.as_ref());
     }
 
     #[doc(hidden)]
