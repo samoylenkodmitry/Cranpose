@@ -36,6 +36,18 @@ pub(super) struct ResolveStages<'a> {
 }
 
 impl<'a> ResolveStages<'a> {
+    pub(super) fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    pub(super) fn reserve(&mut self, additional: usize) {
+        self.pending.reserve(additional);
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.pending.clear();
+    }
+
     pub(super) fn push(&mut self, mut item: PendingBackdrop<'a>) {
         item.stage = self
             .pending
@@ -54,9 +66,12 @@ impl<'a> ResolveStages<'a> {
     // cards, leaves backdrops anchored by an overlap directly above their
     // dependency, avoids pulling earlier still rows into a later overlay's
     // stage, and keeps cached and uncached atlas layouts identical.
-    pub(super) fn into_sorted(mut self, sort_order: &mut Vec<usize>) -> PendingBackdrops<'a> {
+    pub(super) fn sort_in_place(
+        &mut self,
+        sort_order: &mut Vec<usize>,
+    ) -> &mut [PendingBackdrop<'a>] {
         let Some(max_stage) = self.pending.iter().map(|item| item.stage).max() else {
-            return self.pending;
+            return self.pending.as_mut_slice();
         };
         for index in (0..self.pending.len()).rev() {
             if self.pending[index].stage != 0 {
@@ -83,7 +98,7 @@ impl<'a> ResolveStages<'a> {
             sort_order,
             |a, b| (a.stage, a.z).cmp(&(b.stage, b.z)),
         );
-        self.pending
+        self.pending.as_mut_slice()
     }
 }
 

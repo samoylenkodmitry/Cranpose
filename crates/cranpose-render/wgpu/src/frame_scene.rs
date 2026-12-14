@@ -279,9 +279,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     /// Draws the held surfaces before `event`, unless it is another surface
     /// of their scene.
-    pub(super) fn end_scene_before(
+    pub(super) fn end_scene_before<'scene>(
         &mut self,
-        pass: &mut LayerPass<'_>,
+        pass: &mut LayerPass<'scene>,
+        stages: &mut super::ResolveStages<'scene>,
         event: &Event,
     ) -> Result<(), String> {
         let Some(held) = pass.meshes.first() else {
@@ -297,18 +298,22 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if same_scene {
             return Ok(());
         }
-        self.draw_meshes(pass)
+        self.draw_meshes(pass, stages)
     }
 
     /// Draws the held surfaces of one scene in a pass of their own, over
     /// what the page holds beneath the first of them.
-    pub(super) fn draw_meshes(&mut self, pass: &mut LayerPass<'_>) -> Result<(), String> {
+    pub(super) fn draw_meshes<'scene>(
+        &mut self,
+        pass: &mut LayerPass<'scene>,
+        stages: &mut super::ResolveStages<'scene>,
+    ) -> Result<(), String> {
         let Some(first) = pass.meshes.first() else {
             return Ok(());
         };
         let first_z = first.z;
         let scene = Arc::clone(&first.mesh.scene);
-        self.run_stages(pass)?;
+        self.run_stages(pass, stages)?;
         // A scene that averages its samples into a blank page replaces the page's clear
         let into_page = pass.resolves_into_page(&scene, first_z);
         if !into_page {

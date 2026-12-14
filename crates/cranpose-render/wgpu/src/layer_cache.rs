@@ -546,12 +546,9 @@ impl LayerCache {
 
     pub(crate) fn take_released(
         &mut self,
-    ) -> impl Iterator<Item = (Option<FrameTextureDescriptor>, OffscreenTarget)> + '_ {
+    ) -> impl Iterator<Item = (Option<FrameTextureDescriptor>, Rc<OffscreenTarget>)> + '_ {
         self.retired
             .extract_if(.., |(_, texture)| Rc::strong_count(texture) == 1)
-            .filter_map(|(transient, texture)| {
-                Rc::into_inner(texture).map(|target| (transient, target))
-            })
     }
 
     pub(crate) fn len(&self) -> usize {

@@ -512,7 +512,6 @@ impl WgpuFrameGraphExecutor {
         pass_count: u32,
     ) -> Result<FrameGraphExecution, FrameGraphError> {
         if pass_count == 0 {
-            self.transient_textures.flush_releases();
             return Err(FrameGraphError::NoDeclaredPasses);
         }
         let uploads = self.upload_allocators.encode_pending(device);
@@ -526,7 +525,6 @@ impl WgpuFrameGraphExecutor {
         let (submission, upload_writes) =
             Self::submit_frame(queue, encoder, before_passes, self.pass_timer.as_ref());
         self.upload_allocators.recall();
-        self.transient_textures.flush_releases();
         let retained_texture_bytes = self.retained_texture_bytes();
         let (transient_acquires, transient_news) = self.transient_textures.take_counts();
         Ok(FrameGraphExecution {
@@ -567,9 +565,6 @@ impl WgpuFrameGraphExecutor {
             pass_timer: self.pass_timer.as_ref(),
         };
         let result = run(&mut context);
-        if result.is_err() {
-            self.transient_textures.flush_releases();
-        }
         let recorded_pass_count = result?;
         log_frame_graph_pass_timing(pass_start, pass_label, pass_index);
         Ok(recorded_pass_count)
@@ -967,7 +962,7 @@ impl FrameCommandRecorder for PassContext<'_> {
         descriptor: FrameTextureDescriptor,
         target: Rc<OffscreenTarget>,
     ) {
-        self.transient_textures.push_release(descriptor, target);
+        self.transient_textures.release(descriptor, target);
     }
 
     fn copy_texture_region(&mut self, copy: TextureRegionCopy<'_>) {
@@ -1025,7 +1020,6 @@ impl WgpuFrameEncoder<'_> {
             self.pass_timer,
         );
         self.uploads.recall();
-        transient_releases.release_pending();
         let retained_texture_bytes = transient_releases.retained_texture_bytes();
         let (transient_acquires, transient_news) = transient_releases.take_counts();
         FrameGraphExecution {
@@ -1068,11 +1062,7 @@ impl<'a> PendingTransientReleases<'a> {
     }
 
     fn push_release(&mut self, descriptor: FrameTextureDescriptor, target: Rc<OffscreenTarget>) {
-        self.transient_textures.push_release(descriptor, target);
-    }
-
-    fn release_pending(&mut self) {
-        self.transient_textures.flush_releases();
+        self.transient_textures.release(descriptor, target);
     }
 
     fn retained_texture_bytes(&self) -> u64 {
@@ -1081,13 +1071,6 @@ impl<'a> PendingTransientReleases<'a> {
 
     fn take_counts(&mut self) -> (u32, u32) {
         self.transient_textures.take_counts()
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-impl Drop for PendingTransientReleases<'_> {
-    fn drop(&mut self) {
-        self.release_pending();
     }
 }
 

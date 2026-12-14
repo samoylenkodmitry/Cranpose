@@ -9,11 +9,11 @@ use crate::{
 #[derive(Default)]
 pub(crate) struct TransientTexturePool {
     pub(crate) available: IdlePool<PooledTransientTexture>,
-    pending_releases: Vec<(FrameTextureDescriptor, Rc<OffscreenTarget>)>,
-    /// The bytes of transient textures the busiest recent frame used. The
-    /// pool keeps that much between frames: the frame allocates it anyway,
-    /// so keeping it adds nothing to the peak and spares recreating every
-    /// texture each frame once a scene outgrows a fixed budget.
+    live_bytes: u64,
+    peak_live_bytes: u64,
+    held_returned_bytes: u64,
+    /// The peak bytes of transient textures concurrently live in the busiest
+    /// recent frame, plus cached transients returned to the pool.
     working_set: RecentPeak,
     // The sizes the byte budget dropped, and the sizes a frame made again
     // after such a drop: a scene that cycles through more textures than one
@@ -51,7 +51,7 @@ impl TransientTexturePool {
             .available
             .take(|entry| descriptor.served_by(entry.descriptor))
         {
-            self.working_set.add(entry.descriptor.estimated_bytes());
+            self.note_live(entry.descriptor.estimated_bytes());
             if self.cycled.iter().any(|size| descriptor.served_by(*size)) {
                 mark_size(&mut self.cycled, descriptor);
             }
@@ -62,7 +62,7 @@ impl TransientTexturePool {
         if let Some(size) = self.dropped.take(|size| descriptor.served_by(*size)) {
             mark_size(&mut self.cycled, size);
         }
-        self.working_set.add(descriptor.estimated_bytes());
+        self.note_live(descriptor.estimated_bytes());
         Rc::new(OffscreenTarget::new_labeled(
             device,
             descriptor.format,
@@ -72,20 +72,13 @@ impl TransientTexturePool {
         ))
     }
 
-    pub(super) fn push_release(
-        &mut self,
-        descriptor: FrameTextureDescriptor,
-        target: Rc<OffscreenTarget>,
-    ) {
-        self.pending_releases.push((descriptor, target));
-    }
-
-    pub(super) fn flush_releases(&mut self) {
-        let mut pending = std::mem::take(&mut self.pending_releases);
-        for (descriptor, target) in pending.drain(..) {
-            self.release(descriptor, target);
-        }
-        self.pending_releases = pending;
+    fn note_live(&mut self, bytes: u64) {
+        self.live_bytes = self.live_bytes.saturating_add(bytes);
+        self.peak_live_bytes = self.peak_live_bytes.max(self.live_bytes);
+        self.working_set.reach(
+            self.peak_live_bytes
+                .saturating_add(self.held_returned_bytes),
+        );
     }
 
     /// Takes `target` back when nothing else holds it. The request that
@@ -100,6 +93,11 @@ impl TransientTexturePool {
             return;
         }
         let descriptor = descriptor.sized_as(&target);
+        self.live_bytes = self.live_bytes.saturating_sub(descriptor.estimated_bytes());
+        self.put_available(descriptor, target);
+    }
+
+    fn put_available(&mut self, descriptor: FrameTextureDescriptor, target: Rc<OffscreenTarget>) {
         let ceiling = self
             .max_bytes
             .unwrap_or(crate::gpu_memory_budget::DEFAULT_BUDGET_BYTES);
@@ -121,12 +119,24 @@ impl TransientTexturePool {
         descriptor: FrameTextureDescriptor,
         target: Rc<OffscreenTarget>,
     ) {
-        self.working_set
-            .add(descriptor.sized_as(&target).estimated_bytes());
-        self.release(descriptor, target);
+        if Rc::strong_count(&target) != 1 {
+            return;
+        }
+        let descriptor = descriptor.sized_as(&target);
+        self.held_returned_bytes = self
+            .held_returned_bytes
+            .saturating_add(descriptor.estimated_bytes());
+        self.working_set.reach(
+            self.peak_live_bytes
+                .saturating_add(self.held_returned_bytes),
+        );
+        self.put_available(descriptor, target);
     }
 
     pub(super) fn end_frame(&mut self) {
+        self.live_bytes = 0;
+        self.peak_live_bytes = 0;
+        self.held_returned_bytes = 0;
         self.available.end_frame();
         self.dropped.end_frame();
         self.cycled.end_frame();

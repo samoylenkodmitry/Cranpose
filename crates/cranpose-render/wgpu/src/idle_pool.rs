@@ -123,11 +123,6 @@ pub(crate) struct RecentPeak {
 }
 
 impl RecentPeak {
-    /// Adds `amount` to what this frame asks for.
-    pub(crate) fn add(&mut self, amount: u64) {
-        self.frame = self.frame.saturating_add(amount);
-    }
-
     /// Raises what this frame asks for to at least `amount`.
     pub(crate) fn reach(&mut self, amount: u64) {
         self.frame = self.frame.max(amount);
