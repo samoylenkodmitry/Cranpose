@@ -51,6 +51,7 @@ mod blurred_edge_treatment;
 mod brush;
 mod brush_sampler;
 mod color;
+pub mod compositor_backdrop;
 mod content_pool;
 mod draw_group;
 mod draw_placement;
@@ -105,6 +106,17 @@ pub use blurred_edge_treatment::BlurredEdgeTreatment;
 pub use brush::*;
 pub use brush_sampler::*;
 pub use color::*;
+pub use compositor_backdrop::{
+    BackdropCapability, BackdropClientId, BackdropContractError, BackdropScratchClass,
+    BackdropScratchLedger, BackdropShaderPass, COMPOSITOR_BACKDROP_CONTRACT_VERSION,
+    CompositorBackdropLimits, CompositorBackdropPlan, CompositorSurfaceId, CompositorSurfaceInput,
+    DEFAULT_BACKDROP_SCRATCH_SIZE_CLASS_PX, DEFAULT_MAX_BACKDROP_CUMULATIVE_FOOTPRINT_PIXELS,
+    DEFAULT_MAX_BACKDROP_PASSES, DEFAULT_MAX_BACKDROP_REGIONS_PER_WINDOW,
+    DEFAULT_MAX_BACKDROP_SAMPLING_MARGIN_PX, DEFAULT_MAX_BACKDROP_SCRATCH_BYTES,
+    DEFAULT_MAX_BACKDROP_UNIFORM_BYTES, PlannedBackdropPass, ProtectedBackdropPolicy,
+    ScopedBackdropRegion, SurfaceScanoutMode, TrustedBackdropShaderId, ValidatedWindowBackdrops,
+    WindowBackdropMetadata, plan_compositor_backdrops,
+};
 pub use content_pool::*;
 pub use draw_group::*;
 pub use draw_placement::DrawPlacement;
