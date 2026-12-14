@@ -97,7 +97,7 @@ impl<'a> ControlPackContext<'a> {
     pub fn content_composer(&self, closure: ScriptClosure) -> ScriptContent {
         let child = self.host.child_host();
         ScriptContent::new(Rc::new(move || {
-            child.invoke_content_closure(closure.clone());
+            child.invoke_content_closure(&closure);
         }))
     }
 }

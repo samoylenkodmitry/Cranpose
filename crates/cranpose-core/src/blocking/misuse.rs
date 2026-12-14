@@ -71,18 +71,20 @@ impl Warnings {
             );
         }
         for wait in self.queue_waits {
-            emit_queue_wait(wait);
+            emit_queue_wait(&wait);
         }
     }
 }
 
-pub(super) fn emit_queue_wait(wait: QueueWaitWarning) {
+pub(super) fn emit_queue_wait(wait: &QueueWaitWarning) {
     let mut holders = String::new();
     for (index, (location, elapsed)) in wait.holders.iter().enumerate() {
         if index > 0 {
             holders.push_str(", ");
         }
-        let _ = write!(holders, "{location} ({}ms)", elapsed.as_millis());
+        if write!(holders, "{location} ({}ms)", elapsed.as_millis()).is_err() {
+            break;
+        }
     }
     if holders.is_empty() {
         holders.push_str("none");
@@ -157,7 +159,7 @@ impl MisuseTracker {
 
     pub(super) fn start(
         &mut self,
-        meta: QueuedMeta,
+        meta: &QueuedMeta,
         load: PoolLoad,
     ) -> (u64, Option<QueueWaitWarning>) {
         let now = Instant::now();

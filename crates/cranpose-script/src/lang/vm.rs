@@ -56,7 +56,7 @@ pub fn exec_program(
     let mut vm = Vm::new(budget.clone());
     let flow = vm.exec_block(&program.stmts, false, host)?;
     if vm.funcs.iter().any(|func| func.name == "App") {
-        return vm.eval_call("App", Vec::new(), host);
+        return vm.eval_call("App", &[], host);
     }
     Ok(flow.into_value())
 }
@@ -64,7 +64,7 @@ pub fn exec_program(
 /// Invokes a captured [`ScriptClosure`] against `host` under `budget`.
 pub fn invoke_closure(
     closure: &ScriptClosure,
-    args: Vec<ScriptValue>,
+    args: &[ScriptValue],
     budget: &StepBudget,
     host: &mut dyn ScriptHost,
 ) -> Result<ScriptValue, ScriptError> {
@@ -344,7 +344,10 @@ impl Vm {
             Expr::Var(name) => self.eval_var(name, host),
             Expr::List(items) => self.eval_list(items, host),
             Expr::Index(base_e, idx_e) => self.eval_index(base_e, idx_e, host),
-            Expr::Unary(op, inner) => eval_unary(*op, self.eval(inner, host)?),
+            Expr::Unary(op, inner) => {
+                let value = self.eval(inner, host)?;
+                eval_unary(*op, &value)
+            }
             Expr::Binary(op, lhs_e, rhs_e) => self.eval_binary_expr(*op, lhs_e, rhs_e, host),
             Expr::Call(name, arg_exprs) => self.eval_call_expr(name, arg_exprs, host),
             Expr::MethodCall(recv_e, name, arg_exprs) => {
@@ -394,7 +397,7 @@ impl Vm {
         for arg in arg_exprs {
             args.push(self.eval(arg, host)?);
         }
-        self.eval_call(name, args, host)
+        self.eval_call(name, &args, host)
     }
 
     fn eval_method_expr(
@@ -466,10 +469,10 @@ impl Vm {
     fn eval_call(
         &mut self,
         name: &str,
-        args: Vec<ScriptValue>,
+        args: &[ScriptValue],
         host: &mut dyn ScriptHost,
     ) -> Result<ScriptValue, ScriptError> {
-        if let Some(res) = host.call(name, args.clone(), &self.budget) {
+        if let Some(res) = host.call(name, args.to_vec(), &self.budget) {
             return res;
         }
         if let Some(ScriptValue::Closure(closure)) = self.lookup_var(name) {
@@ -495,11 +498,11 @@ impl Vm {
             self.depth -= 1;
             return Ok(res?.into_value());
         }
-        eval_pure_builtin(name, &args)
+        eval_pure_builtin(name, args)
     }
 }
 
-fn eval_unary(op: UnOp, value: ScriptValue) -> Result<ScriptValue, ScriptError> {
+fn eval_unary(op: UnOp, value: &ScriptValue) -> Result<ScriptValue, ScriptError> {
     match op {
         UnOp::Neg => match value {
             ScriptValue::Int(v) => Ok(ScriptValue::Int(v.wrapping_neg())),
