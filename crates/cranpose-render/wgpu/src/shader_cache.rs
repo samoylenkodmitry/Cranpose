@@ -129,6 +129,7 @@ pub(crate) struct ShaderPipelineCache {
     factory: PipelineFactory,
     compiler: PipelineCompiler,
     sources: FxHashMap<u64, ShaderSource>,
+    facts_cache: FxHashMap<u64, ModuleFacts>,
     shared: SharedRuntimeStore,
     pipelines: FxHashMap<PipelineKey, PipelineSlot>,
     forced: Vec<&'static str>,
@@ -182,6 +183,7 @@ impl ShaderPipelineCache {
             },
             compiler,
             sources: FxHashMap::default(),
+            facts_cache: FxHashMap::default(),
             shared,
             pipelines: FxHashMap::default(),
             forced: Vec::new(),
@@ -302,34 +304,33 @@ impl ShaderPipelineCache {
 
     fn facts(&mut self, shader: &RuntimeShader) -> ModuleFacts {
         let hash = shader.source_hash();
-        if let Some(pre) =
-            crate::precompiled_shaders::lookup_precompiled(hash, 0, shader.precompiled())
-        {
-            return ModuleFacts {
-                position_independent: pre.position_independent,
-                sizes_input: pre.sizes_input,
-            };
-        }
-        if let Some(known) = self.shared.facts(hash) {
+        if let Some(&known) = self.facts_cache.get(&hash) {
             return known;
         }
-        self.ensure_source(hash, shader.source(), shader.precompiled().cloned());
-        let Some(source) = self.sources.get_mut(&hash) else {
-            return ModuleFacts::UNKNOWN;
-        };
-        if let Some(known) = source.facts {
-            return known;
-        }
-        let known = source
-            .module
-            .get_or_insert_with(|| self.shared.module(hash, MODULE_LABEL))
-            .for_draw(&self.recorder, self.factory.backend, || {
-                self.factory.module(&source.text, hash)
-            })
-            .as_ref()
-            .map_or(ModuleFacts::UNKNOWN, |module| module.facts);
-        source.facts = Some(known);
-        self.note_module_out(hash);
+        let known =
+            crate::precompiled_shaders::lookup_precompiled_facts(hash, shader.precompiled())
+                .or_else(|| self.shared.facts(hash))
+                .unwrap_or_else(|| {
+                    self.ensure_source(hash, shader.source(), shader.precompiled().cloned());
+                    let Some(source) = self.sources.get_mut(&hash) else {
+                        return ModuleFacts::UNKNOWN;
+                    };
+                    if let Some(known) = source.facts {
+                        return known;
+                    }
+                    let known = source
+                        .module
+                        .get_or_insert_with(|| self.shared.module(hash, MODULE_LABEL))
+                        .for_draw(&self.recorder, self.factory.backend, || {
+                            self.factory.module(&source.text, hash)
+                        })
+                        .as_ref()
+                        .map_or(ModuleFacts::UNKNOWN, |module| module.facts);
+                    source.facts = Some(known);
+                    self.note_module_out(hash);
+                    known
+                });
+        self.facts_cache.insert(hash, known);
         known
     }
 

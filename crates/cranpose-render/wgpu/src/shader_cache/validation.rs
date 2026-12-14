@@ -79,9 +79,9 @@ fn webgl_builtin_runtime_templates(
 #[derive(Clone, Copy)]
 pub(crate) struct ModuleFacts {
     // its fragment stage ignores the pixel position
-    pub(super) position_independent: bool,
+    pub(crate) position_independent: bool,
     // it asks `textureDimensions` of its input texture
-    pub(super) sizes_input: bool,
+    pub(crate) sizes_input: bool,
 }
 
 pub(crate) struct RuntimeShaderModule {

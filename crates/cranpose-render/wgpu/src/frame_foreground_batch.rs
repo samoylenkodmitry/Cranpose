@@ -134,47 +134,6 @@ fn nested_window(plan: &SurfacePlan) -> Window {
     reason = "foreground pass batching in its file"
 )]
 impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
-    pub(super) fn take_layer_composites(
-        &mut self,
-        layer: SceneView<'_>,
-    ) -> (Vec<ResolvedComposite>, Vec<ResolvedComposite>) {
-        let expected = layer.children().len()
-            + layer.backdrop_layers().len()
-            + layer.effect_layers().len()
-            + layer.shadow_draws().len();
-        match self.renderer.stage_side_scratch.layer_composites.pop() {
-            Some((mut drawn, mut pending)) => {
-                if expected > drawn.capacity() {
-                    drawn.reserve(expected);
-                }
-                if expected > pending.capacity() {
-                    pending.reserve(expected);
-                }
-                (drawn, pending)
-            }
-            None => (Vec::with_capacity(expected), Vec::with_capacity(expected)),
-        }
-    }
-
-    pub(super) fn return_layer_composites(
-        &mut self,
-        mut drawn: Vec<ResolvedComposite>,
-        mut pending: Vec<ResolvedComposite>,
-        mut resolved: Vec<Option<Resolved>>,
-    ) {
-        drawn.clear();
-        pending.clear();
-        resolved.clear();
-        self.renderer
-            .stage_side_scratch
-            .layer_composites
-            .push((drawn, pending));
-        self.renderer
-            .stage_side_scratch
-            .layer_resolved
-            .push(resolved);
-    }
-
     // Resolves isolated foreground layers bottom-up by dependency level into
     // shared surface, kept-shader, and effect atlas passes ahead of their z.
     fn skip_direct_child(pass: &LayerPass<'_>, child: &ChildLayer) -> bool {

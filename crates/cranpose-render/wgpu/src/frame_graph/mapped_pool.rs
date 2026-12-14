@@ -49,6 +49,7 @@ const MAX_GENERATIONS_MAPPING: usize = 2 * MAX_POOLED_GENERATIONS;
 pub(crate) struct MappedPool<T> {
     free: Vec<T>,
     mapping: Vec<(T, Arc<MapProgress>)>,
+    progress_pool: Vec<Arc<MapProgress>>,
     min_free: usize,
     idle_frames: u64,
 }
@@ -58,6 +59,7 @@ impl<T> Default for MappedPool<T> {
         Self {
             free: Vec::new(),
             mapping: Vec::new(),
+            progress_pool: Vec::new(),
             min_free: usize::MAX,
             idle_frames: 0,
         }
@@ -124,14 +126,31 @@ impl<T: MappedBuffers> MappedPool<T> {
         self.recycle_frame(std::iter::once(item), |_| true, floor, requests);
     }
 
+    fn take_progress(&mut self, buffer_count: usize) -> Arc<MapProgress> {
+        while let Some(progress) = self.progress_pool.pop() {
+            if Arc::strong_count(&progress) == 1 {
+                progress.remaining.store(buffer_count, Ordering::Relaxed);
+                progress.failed.store(false, Ordering::Relaxed);
+                return progress;
+            }
+        }
+        Arc::new(MapProgress {
+            remaining: AtomicUsize::new(buffer_count),
+            failed: AtomicBool::new(false),
+        })
+    }
+
+    fn return_progress(&mut self, progress: Arc<MapProgress>) {
+        if self.progress_pool.len() < MAX_GENERATIONS_MAPPING && Arc::strong_count(&progress) == 1 {
+            self.progress_pool.push(progress);
+        }
+    }
+
     /// Takes back `item`, unmapped and read by the frame about to be
     /// submitted, and asks for its buffers once `requests` is recalled.
     pub(crate) fn recycle(&mut self, item: T, requests: &mut MapRequests) {
         let buffers = item.mapped_buffers();
-        let progress = Arc::new(MapProgress {
-            remaining: AtomicUsize::new(buffers.len()),
-            failed: AtomicBool::new(false),
-        });
+        let progress = self.take_progress(buffers.len());
         requests.0.extend(
             buffers
                 .iter()
@@ -184,9 +203,11 @@ impl<T: MappedBuffers> MappedPool<T> {
         while index < self.mapping.len() {
             let progress = &self.mapping[index].1;
             if progress.failed.load(Ordering::Acquire) {
-                self.mapping.swap_remove(index);
+                let (_, progress) = self.mapping.swap_remove(index);
+                self.return_progress(progress);
             } else if progress.remaining.load(Ordering::Acquire) == 0 {
-                let (item, _) = self.mapping.swap_remove(index);
+                let (item, progress) = self.mapping.swap_remove(index);
+                self.return_progress(progress);
                 self.free.push(item);
             } else {
                 index += 1;
@@ -207,6 +228,7 @@ impl<T: MappedBuffers> MappedPool<T> {
     pub(crate) fn clear(&mut self) {
         self.free.clear();
         self.mapping.clear();
+        self.progress_pool.clear();
         self.min_free = usize::MAX;
         self.idle_frames = 0;
     }

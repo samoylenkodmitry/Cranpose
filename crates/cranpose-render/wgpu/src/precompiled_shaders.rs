@@ -64,6 +64,28 @@ pub fn clear_registered_precompiled_shader_variants() {
     map.clear();
 }
 
+pub(crate) fn lookup_precompiled_facts(
+    source_hash: u64,
+    shader_attached: Option<&Arc<PrecompiledShader>>,
+) -> Option<crate::shader_cache::ModuleFacts> {
+    let from = |pre: &PrecompiledShader| crate::shader_cache::ModuleFacts {
+        position_independent: pre.position_independent,
+        sizes_input: pre.sizes_input,
+    };
+    if let Some(pre) = shader_attached {
+        return Some(from(pre));
+    }
+    if let Some(facts) = registered_variants()
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&(source_hash, 0))
+        .map(|pre| from(pre))
+    {
+        return Some(facts);
+    }
+    framework_runtime_shaders::precompiled_variant(source_hash, 0).map(|pre| from(&pre))
+}
+
 pub(crate) fn lookup_precompiled(
     source_hash: u64,
     overrides_hash: u64,

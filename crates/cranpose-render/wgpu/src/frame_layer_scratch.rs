@@ -1,0 +1,260 @@
+// Per-layer reusable scratch storage for `FrameExecutor::render_layer` and
+// `flush_page`, eliminating per-frame heap allocations across steady-state
+// foreground and backdrop shader passes.
+
+use super::{
+    Blocker, DeviceRect, Event, FrameExecutor, LayerPass, Resolved, composite_coverage,
+    composite_z, draw_op_z, ensure_sorted_by_key, scene_surfaces, stage_plan,
+};
+use crate::{
+    draw_pass::{ResolvedComposite, op_draw_bounds},
+    frame_graph::FrameCommandRecorder,
+    scene::DrawOp,
+    scenes::SceneView,
+};
+
+#[derive(Default)]
+pub(super) struct LayerFlushScratch {
+    pub(super) release_composites: Vec<ResolvedComposite>,
+    pub(super) release_drain: Vec<ResolvedComposite>,
+    pub(super) release_ops: Vec<DrawOp>,
+    pub(super) merged_ops: Vec<DrawOp>,
+    pub(super) in_place_batch: Vec<usize>,
+}
+
+impl LayerFlushScratch {
+    pub(super) fn clear(&mut self) {
+        self.release_composites.clear();
+        self.release_drain.clear();
+        self.release_ops.clear();
+        self.merged_ops.clear();
+        self.in_place_batch.clear();
+    }
+}
+
+#[derive(Default)]
+pub(super) struct LayerPassScratch {
+    pub(super) drawn: Vec<ResolvedComposite>,
+    pub(super) pending: Vec<ResolvedComposite>,
+    pub(super) deferred: Vec<DrawOp>,
+    pub(super) blockers: Vec<Blocker>,
+    pub(super) excluded: Vec<(usize, usize)>,
+    pub(super) resolved: Vec<Option<Resolved>>,
+    pub(super) in_place: Vec<usize>,
+    pub(super) meshes: Vec<scene_surfaces::PendingMesh>,
+    pub(super) events: Vec<(usize, Event)>,
+    pub(super) flush: LayerFlushScratch,
+}
+
+impl LayerPassScratch {
+    pub(super) fn clear(&mut self) {
+        self.drawn.clear();
+        self.pending.clear();
+        self.deferred.clear();
+        self.blockers.clear();
+        self.excluded.clear();
+        self.resolved.clear();
+        self.in_place.clear();
+        self.meshes.clear();
+        self.events.clear();
+        self.flush.clear();
+    }
+}
+
+pub(super) enum FlushedOps<'scene> {
+    Borrowed(&'scene [DrawOp]),
+    Merged,
+    Released,
+}
+
+impl<'scene> FlushedOps<'scene> {
+    pub(super) fn as_slice<'a>(
+        &'a self,
+        merged: &'a [DrawOp],
+        released: &'a [DrawOp],
+    ) -> &'a [DrawOp]
+    where
+        'scene: 'a,
+    {
+        match self {
+            Self::Borrowed(ops) => ops,
+            Self::Merged => merged,
+            Self::Released => released,
+        }
+    }
+}
+
+pub(super) fn blocked_coverage(holes: &mut Vec<Blocker>, z: usize, coverage: DeviceRect) -> bool {
+    let blocked = holes
+        .iter()
+        .filter(|hole| hole.z < z)
+        .find_map(|hole| hole.rect.intersect(coverage).map(|part| part == coverage));
+    let Some(fully_covered) = blocked else {
+        return false;
+    };
+    if !fully_covered {
+        holes.push(Blocker { z, rect: coverage });
+    }
+    true
+}
+
+fn release_op(
+    op: DrawOp,
+    scene: SceneView<'_>,
+    scale: f32,
+    holes: &mut Vec<Blocker>,
+    deferred: &mut Vec<DrawOp>,
+    now_ops: &mut Vec<DrawOp>,
+) {
+    let blocked = op_draw_bounds(scene, &op, scale).is_some_and(|bounds| {
+        blocked_coverage(holes, op.z_index, DeviceRect::from_logical(bounds, scale))
+    });
+    if blocked {
+        deferred.push(op);
+    } else {
+        now_ops.push(op);
+    }
+}
+
+fn ops_below_into<'scene>(
+    scene_ops: &'scene [DrawOp],
+    drawn_z: usize,
+    z: usize,
+    excluded: &[(usize, usize)],
+    deferred: &mut Vec<DrawOp>,
+    merged: &mut Vec<DrawOp>,
+) -> FlushedOps<'scene> {
+    let range = if drawn_z >= z || scene_ops.is_empty() {
+        &scene_ops[0..0]
+    } else {
+        let start = scene_ops.partition_point(|op| op.z_index < drawn_z);
+        let end = scene_ops.partition_point(|op| op.z_index < z);
+        &scene_ops[start..end]
+    };
+    let deferred_end = deferred.partition_point(|op| op.z_index < z);
+    if excluded.is_empty() && deferred_end == 0 {
+        return FlushedOps::Borrowed(range);
+    }
+    merged.clear();
+    if excluded.is_empty() {
+        merged.extend_from_slice(range);
+    } else {
+        merged.extend(range.iter().copied().filter(|op| {
+            !excluded
+                .iter()
+                .any(|(from, to)| op.z_index >= *from && op.z_index < *to)
+        }));
+    }
+    if deferred_end > 0 {
+        merged.extend(deferred.drain(..deferred_end));
+        ensure_sorted_by_key(merged, draw_op_z);
+    }
+    FlushedOps::Merged
+}
+
+pub(super) fn prepare_flush<'scene>(
+    pass: &mut LayerPass<'scene>,
+    z: usize,
+    scratch: &mut LayerFlushScratch,
+) -> FlushedOps<'scene> {
+    scratch.clear();
+    let ops_src = ops_below_into(
+        pass.layer.draw_ops(),
+        pass.drawn_z,
+        z,
+        &pass.excluded,
+        &mut pass.deferred,
+        &mut scratch.merged_ops,
+    );
+    ensure_sorted_by_key(&mut pass.pending, composite_z);
+    let end = pass.pending.partition_point(|c| c.z_index < z);
+    let in_place_end = pass
+        .in_place
+        .partition_point(|&index| pass.layer.children()[index].z_index < z);
+    scratch
+        .in_place_batch
+        .extend(pass.in_place.drain(..in_place_end));
+    if pass.blockers.is_empty() {
+        scratch.release_composites.extend(
+            pass.pending
+                .drain(..end)
+                .filter(|composite| composite_coverage(composite).is_some()),
+        );
+        ensure_sorted_by_key(&mut scratch.release_composites, composite_z);
+        ensure_sorted_by_key(&mut pass.deferred, draw_op_z);
+        return ops_src;
+    }
+    scratch.release_drain.extend(pass.pending.drain(..end));
+    let (scene, scale) = (pass.layer, pass.scale);
+    let blocker_count = pass.blockers.len();
+    let input_ops: &[DrawOp] = match ops_src {
+        FlushedOps::Borrowed(ops) => ops,
+        FlushedOps::Merged => &scratch.merged_ops,
+        FlushedOps::Released => unreachable!("prepare_flush has not released yet"),
+    };
+    let mut ops = input_ops.iter().copied().peekable();
+    let mut composites = scratch.release_drain.drain(..).peekable();
+    loop {
+        let take_composite = match (composites.peek(), ops.peek()) {
+            (None, None) => break,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (Some(composite), Some(op)) => composite.z_index <= op.z_index,
+        };
+        if take_composite {
+            if let Some(composite) = composites.next() {
+                stage_plan::release_split_composite(
+                    composite,
+                    pass.page.offset,
+                    blocker_count,
+                    &mut pass.blockers,
+                    &mut scratch.release_composites,
+                    &mut pass.pending,
+                );
+            }
+        } else if let Some(op) = ops.next() {
+            release_op(
+                op,
+                scene,
+                scale,
+                &mut pass.blockers,
+                &mut pass.deferred,
+                &mut scratch.release_ops,
+            );
+        }
+    }
+    pass.blockers.truncate(blocker_count);
+    ensure_sorted_by_key(&mut pass.deferred, draw_op_z);
+    FlushedOps::Released
+}
+
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "layer scratch pooling in its file"
+)]
+impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
+    pub(super) fn take_layer_scratch(&mut self, layer: SceneView<'_>) -> LayerPassScratch {
+        let expected = layer.children().len()
+            + layer.backdrop_layers().len()
+            + layer.effect_layers().len()
+            + layer.shadow_draws().len();
+        let mut scratch = self
+            .renderer
+            .stage_side_scratch
+            .layer_scratch
+            .pop()
+            .unwrap_or_default();
+        if expected > scratch.drawn.capacity() {
+            scratch.drawn.reserve(expected);
+        }
+        if expected > scratch.pending.capacity() {
+            scratch.pending.reserve(expected);
+        }
+        scratch
+    }
+
+    pub(super) fn return_layer_scratch(&mut self, mut scratch: LayerPassScratch) {
+        scratch.clear();
+        self.renderer.stage_side_scratch.layer_scratch.push(scratch);
+    }
+}

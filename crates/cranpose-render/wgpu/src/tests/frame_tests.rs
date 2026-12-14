@@ -381,7 +381,7 @@ fn a_child_drawn_in_place_draws_its_children_at_their_z_under_composed_transform
     );
     let layer = layer_of(&mut scenes, &[], vec![child]);
     let layer = scenes.view(layer);
-    let mut parts = Vec::new();
+    let mut parts = FlushParts::new();
     assert!(push_in_place(
         &mut parts,
         (layer, &layer.children()[0]),
@@ -446,7 +446,7 @@ fn layers_drawn_in_place_past_the_resolve_depth_are_left_out() {
     }
     let layer = layer_of(&mut scenes, &[], vec![nested]);
     let layer = scenes.view(layer);
-    let mut parts = Vec::new();
+    let mut parts = FlushParts::new();
     assert!(!push_in_place(
         &mut parts,
         (layer, &layer.children()[0]),
@@ -497,7 +497,7 @@ fn a_scaled_child_drawn_in_place_draws_at_its_parent_s_scale_times_its_own() {
     let child = scaled(1, 0.5, vec![grandchild]);
     let layer = layer_of(&mut scenes, &[], vec![child]);
     let layer = scenes.view(layer);
-    let mut parts = Vec::new();
+    let mut parts = FlushParts::new();
     assert!(push_in_place(
         &mut parts,
         (layer, &layer.children()[0]),

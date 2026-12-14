@@ -1519,7 +1519,7 @@ impl EffectRenderer {
             );
         }
         let (horizontal_source, horizontal_region) = match &small {
-            Some((_, small)) => (small, whole_scratch),
+            Some((_, small)) => (small.as_ref(), whole_scratch),
             None => (source, whole_source),
         };
         self.encode_blur_pass(

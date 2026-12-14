@@ -23,7 +23,7 @@ use crate::{
     collect::{ChildLayer, in_place_content_scale, similarity_scale, uniform_scale_translation},
     draw_pass::{
         FirstRun, PassScratch, PassSegment, PassTarget, PassWindowScratch, ResolvedComposite,
-        ResolvedCompositeKind, SegmentLayout, SourceContent, op_draw_bounds,
+        ResolvedCompositeKind, SegmentLayout, SourceContent,
     },
     effect_renderer::{
         AtlasBlurOutput, AtlasSideWork, BlurRegion, BlurSpec, CompositeSampleMode, EffectReads,
@@ -500,6 +500,7 @@ struct LayerPass<'a> {
     /// The mesh surfaces of a scene rendered and waiting for the scene's
     /// pass.
     meshes: Vec<scene_surfaces::PendingMesh>,
+    flush: layer_scratch::LayerFlushScratch,
 }
 
 const LAYER_PASS_LABELS: [&str; 6] = [
@@ -521,38 +522,6 @@ struct Blocker {
     rect: DeviceRect,
 }
 
-fn blocked_coverage(holes: &mut Vec<Blocker>, z: usize, coverage: DeviceRect) -> bool {
-    let blocked = holes
-        .iter()
-        .filter(|hole| hole.z < z)
-        .find_map(|hole| hole.rect.intersect(coverage).map(|part| part == coverage));
-    let Some(fully_covered) = blocked else {
-        return false;
-    };
-    if !fully_covered {
-        holes.push(Blocker { z, rect: coverage });
-    }
-    true
-}
-
-fn release_op(
-    op: DrawOp,
-    scene: SceneView<'_>,
-    scale: f32,
-    holes: &mut Vec<Blocker>,
-    deferred: &mut Vec<DrawOp>,
-    now_ops: &mut Vec<DrawOp>,
-) {
-    let blocked = op_draw_bounds(scene, &op, scale).is_some_and(|bounds| {
-        blocked_coverage(holes, op.z_index, DeviceRect::from_logical(bounds, scale))
-    });
-    if blocked {
-        deferred.push(op);
-    } else {
-        now_ops.push(op);
-    }
-}
-
 fn ensure_sorted_by_key<T, K: Ord>(values: &mut [T], key: impl Fn(&T) -> K) {
     if !values.is_sorted_by_key(&key) {
         cranpose_ui_graphics::shared_sort::sort_by(values, |a, b| key(a).cmp(&key(b)));
@@ -567,7 +536,7 @@ fn composite_z(composite: &ResolvedComposite) -> usize {
     composite.z_index
 }
 
-impl<'scene> LayerPass<'scene> {
+impl LayerPass<'_> {
     /// What the layer draws of its page: the page's window.
     fn window(&self) -> Window {
         self.page.window()
@@ -591,15 +560,6 @@ impl<'scene> LayerPass<'scene> {
         self.in_place_allowed && child.in_place
     }
 
-    /// The children left to draw in place below `z`, in z order.
-    fn take_in_place_below(&mut self, z: usize) -> Vec<usize> {
-        let children = self.layer.children();
-        let end = self
-            .in_place
-            .partition_point(|&index| children[index].z_index < z);
-        self.in_place.drain(..end).collect()
-    }
-
     /// Records how the child at `index` draws, resolved ahead of its z.
     fn resolve(&mut self, index: usize, resolved: Resolved) {
         if self.resolved.len() <= index {
@@ -614,79 +574,10 @@ impl<'scene> LayerPass<'scene> {
         self.resolved.get(index).and_then(Option::as_ref)
     }
 
-    /// The ops between the page's drawn z and `z` outside the excluded
-    /// ranges, with the deferred ops below `z`, in z order.
     /// Whether the page still awaits its clear: nothing has been drawn on it
     /// in this frame, so blitting or copying it would read stale pixels.
     fn page_untouched(&self) -> bool {
         matches!(self.load_op, Some(wgpu::LoadOp::Clear(_)))
-    }
-
-    fn take_ops_below(&mut self, z: usize) -> Cow<'scene, [DrawOp]> {
-        let ops = filtered_ops_in_range(self.layer.draw_ops(), self.drawn_z, z, &self.excluded);
-        let deferred_end = self.deferred.partition_point(|op| op.z_index < z);
-        if deferred_end == 0 {
-            return ops;
-        }
-        merge_draw_ops(ops, self.deferred.drain(..deferred_end))
-    }
-
-    fn release<'ops>(
-        &mut self,
-        ops: Cow<'ops, [DrawOp]>,
-        end: usize,
-    ) -> (Cow<'ops, [DrawOp]>, Vec<ResolvedComposite>) {
-        // Keep `self.pending` storage while blockers exist so deferred items never re-grow it.
-        let mut composites = if self.blockers.is_empty() && end > 0 && end == self.pending.len() {
-            std::mem::take(&mut self.pending)
-        } else {
-            self.pending.drain(..end).collect()
-        };
-        if self.blockers.is_empty() {
-            composites.retain(|composite| composite_coverage(composite).is_some());
-            ensure_sorted_by_key(&mut composites, composite_z);
-            ensure_sorted_by_key(&mut self.deferred, draw_op_z);
-            return (ops, composites);
-        }
-        let (scene, scale) = (self.layer, self.scale);
-        let (op_count, composite_count) = (ops.len(), composites.len());
-        let mut ops = ops.iter().copied().peekable();
-        let mut composites = composites.into_iter().peekable();
-        let blocker_count = self.blockers.len();
-        let mut now_ops = Vec::with_capacity(op_count);
-        let mut now = Vec::with_capacity(composite_count);
-        loop {
-            let take_composite = match (composites.peek(), ops.peek()) {
-                (None, None) => break,
-                (Some(_), None) => true,
-                (None, Some(_)) => false,
-                (Some(composite), Some(op)) => composite.z_index <= op.z_index,
-            };
-            if take_composite {
-                if let Some(composite) = composites.next() {
-                    stage_plan::release_split_composite(
-                        composite,
-                        self.page.offset,
-                        blocker_count,
-                        &mut self.blockers,
-                        &mut now,
-                        &mut self.pending,
-                    );
-                }
-            } else if let Some(op) = ops.next() {
-                release_op(
-                    op,
-                    scene,
-                    scale,
-                    &mut self.blockers,
-                    &mut self.deferred,
-                    &mut now_ops,
-                );
-            }
-        }
-        self.blockers.truncate(blocker_count);
-        ensure_sorted_by_key(&mut self.deferred, draw_op_z);
-        (Cow::Owned(now_ops), now)
     }
 
     /// The pending composites below `z`, in z order.
@@ -1699,8 +1590,7 @@ pub(crate) struct StageSideScratch {
     shaded: shaded_backdrop::ShadedBackdropScratch,
     pub(crate) foreground: surface_sources::ForegroundBatchScratch,
     transients: Vec<(FrameTextureDescriptor, Rc<OffscreenTarget>)>,
-    layer_composites: Vec<(Vec<ResolvedComposite>, Vec<ResolvedComposite>)>,
-    layer_resolved: Vec<Vec<Option<Resolved>>>,
+    layer_scratch: Vec<layer_scratch::LayerPassScratch>,
     occlusion: occlusion::OcclusionScratch,
 }
 
@@ -1796,6 +1686,8 @@ enum FlushPart<'s> {
     },
 }
 
+type FlushParts<'s> = smallvec::SmallVec<[FlushPart<'s>; 4]>;
+
 /// The parts of a flush of `ops` and `composites` with the children at
 /// `in_place` drawn between them at their z, and whether every nested child
 /// was within the resolve depth.
@@ -1806,8 +1698,8 @@ fn flush_parts<'s>(
     in_place: &[usize],
     target: &InPlaceTarget,
     depth: usize,
-) -> (Vec<FlushPart<'s>>, bool) {
-    let mut parts = Vec::with_capacity(in_place.len() * 2 + 1);
+) -> (FlushParts<'s>, bool) {
+    let mut parts = FlushParts::new();
     let mut complete = true;
     let (mut op_start, mut composite_start) = (0, 0);
     for &index in in_place {
@@ -1900,7 +1792,7 @@ fn flush_segments<'a>(
         .collect()
 }
 
-fn push_page_part(parts: &mut Vec<FlushPart<'_>>, ops: Range<usize>, composites: Range<usize>) {
+fn push_page_part(parts: &mut FlushParts<'_>, ops: Range<usize>, composites: Range<usize>) {
     if !ops.is_empty() || !composites.is_empty() {
         parts.push(FlushPart::Page { ops, composites });
     }
@@ -1911,7 +1803,7 @@ fn push_page_part(parts: &mut Vec<FlushPart<'_>>, ops: Range<usize>, composites:
 // its own scale under its transform composed onto `outer`. `false` when the
 // nesting passes the resolve depth and the layers below it are left out.
 fn push_in_place<'s>(
-    parts: &mut Vec<FlushPart<'s>>,
+    parts: &mut FlushParts<'s>,
     (layer, child): (SceneView<'s>, &'s ChildLayer),
     outer: SegmentTransform,
     scale: f32,
@@ -1927,7 +1819,7 @@ fn push_in_place<'s>(
     let transform = transform.then(outer);
     let scene = layer.content(child);
     let ops = scene.draw_ops();
-    let push_ops = |parts: &mut Vec<FlushPart<'s>>, ops: &'s [DrawOp]| {
+    let push_ops = |parts: &mut FlushParts<'s>, ops: &'s [DrawOp]| {
         if !ops.is_empty() {
             parts.push(FlushPart::InPlace {
                 scene,
@@ -2016,6 +1908,7 @@ fn z_ordered_ops(ops: &[DrawOp]) -> Cow<'_, [DrawOp]> {
     Cow::Owned(ops)
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Event {
     Child(usize),
     Backdrop(usize),
@@ -2194,7 +2087,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
 
     fn release_transients(&mut self) {
         for (descriptor, target) in self.transients.drain(..) {
-            if let Ok(target) = Rc::try_unwrap(target) {
+            if Rc::strong_count(&target) == 1 {
                 self.recorder
                     .release_transient_offscreen(descriptor, target);
             }
@@ -2221,7 +2114,6 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let target = self
             .recorder
             .acquire_transient_offscreen(&self.renderer.device, descriptor);
-        let target = Rc::new(target);
         self.transients.push((descriptor, Rc::clone(&target)));
         target
     }
@@ -2248,37 +2140,45 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             }
             return Ok(());
         }
-        let (drawn, pending) = self.take_layer_composites(layer);
+        let scratch = self.take_layer_scratch(layer);
+        let mut events = scratch.events;
         let mut pass = LayerPass {
             layer,
             page,
             scale,
             beneath,
-            drawn,
-            pending,
-            deferred: Vec::new(),
-            blockers: Vec::new(),
-            excluded: Vec::new(),
+            drawn: scratch.drawn,
+            pending: scratch.pending,
+            deferred: scratch.deferred,
+            blockers: scratch.blockers,
+            excluded: scratch.excluded,
             stages: ResolveStages::default(),
             start_z: 0,
             drawn_z: 0,
             load_op: Some(load_op),
             segments: 0,
-            resolved: self
-                .renderer
-                .stage_side_scratch
-                .layer_resolved
-                .pop()
-                .unwrap_or_default(),
+            resolved: scratch.resolved,
             in_place_allowed: !layer.contains_backdrop() && layer.effect_layers().is_empty(),
             blur_batch,
-            in_place: Vec::new(),
-            meshes: Vec::new(),
+            in_place: scratch.in_place,
+            meshes: scratch.meshes,
+            flush: scratch.flush,
         };
         self.depth += 1;
-        let result = self.render_layer_inner(&mut pass);
+        let result = self.render_layer_inner(&mut pass, &mut events);
         self.depth -= 1;
-        self.return_layer_composites(pass.drawn, pass.pending, pass.resolved);
+        self.return_layer_scratch(layer_scratch::LayerPassScratch {
+            drawn: pass.drawn,
+            pending: pass.pending,
+            deferred: pass.deferred,
+            blockers: pass.blockers,
+            excluded: pass.excluded,
+            resolved: pass.resolved,
+            in_place: pass.in_place,
+            meshes: pass.meshes,
+            events,
+            flush: pass.flush,
+        });
         result
     }
 
@@ -2292,16 +2192,20 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         }
     }
 
-    fn render_layer_inner(&mut self, pass: &mut LayerPass<'_>) -> Result<(), String> {
+    fn render_layer_inner(
+        &mut self,
+        pass: &mut LayerPass<'_>,
+        events: &mut Vec<(usize, Event)>,
+    ) -> Result<(), String> {
         let (layer, scale) = (pass.layer, pass.scale);
         let window = pass.window();
         let capture_bounds = pass.capture_bounds();
         let cover_z =
             capture_bounds.map_or(0, |cover| opaque_cover_z(layer, to_rect(cover), scale));
         (pass.start_z, pass.drawn_z) = (cover_z, cover_z);
-        let events = self.visible_events(pass, cover_z, capture_bounds);
-        self.resolve_foreground_batches(pass, &events)?;
-        for (z, event) in events {
+        self.visible_events_into(pass, cover_z, capture_bounds, events);
+        self.resolve_foreground_batches(pass, events)?;
+        for &(z, event) in events.iter() {
             self.end_scene_before(pass, &event)?;
             match event {
                 Event::Backdrop(index) => {
@@ -2408,16 +2312,26 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
     }
 
     fn flush_page(&mut self, pass: &mut LayerPass<'_>, z: usize) -> Result<(), String> {
-        let ops = pass.take_ops_below(z);
-        ensure_sorted_by_key(&mut pass.pending, composite_z);
-        let end = pass.pending.partition_point(|c| c.z_index < z);
-        let (ops, mut composites) = pass.release(ops, end);
-        let in_place = pass.take_in_place_below(z);
+        let mut flush_scratch = std::mem::take(&mut pass.flush);
+        let result = self.flush_page_with(pass, z, &mut flush_scratch);
+        flush_scratch.clear();
+        pass.flush = flush_scratch;
+        result
+    }
+
+    fn flush_page_with(
+        &mut self,
+        pass: &mut LayerPass<'_>,
+        z: usize,
+        scratch: &mut layer_scratch::LayerFlushScratch,
+    ) -> Result<(), String> {
+        let ops_src = layer_scratch::prepare_flush(pass, z, scratch);
+        let ops = ops_src.as_slice(&scratch.merged_ops, &scratch.release_ops);
         let mut load_op = pass.load_op.take();
-        if ops.is_empty() && composites.is_empty() && in_place.is_empty() {
-            if pass.pending.capacity() == 0 && composites.capacity() > 0 {
-                pass.pending = std::mem::take(&mut composites);
-            }
+        if ops.is_empty()
+            && scratch.release_composites.is_empty()
+            && scratch.in_place_batch.is_empty()
+        {
             if load_op.is_none() {
                 pass.drawn_z = pass.drawn_z.max(z);
                 return Ok(());
@@ -2428,33 +2342,33 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 return Ok(());
             }
         }
-        let first_z = in_place
+        let first_z = scratch
+            .in_place_batch
             .first()
             .map_or(usize::MAX, |&i| pass.layer.children()[i].z_index);
-        let prior = composites.len();
+        let prior = scratch.release_composites.len();
         let first_run_window = match load_op {
-            Some(base) => {
-                self.reuse_opaque_prefix(pass, &ops, base, &mut composites, &mut load_op, first_z)?
-            }
+            Some(base) => self.reuse_opaque_prefix(
+                pass,
+                ops,
+                base,
+                &mut scratch.release_composites,
+                &mut load_op,
+                first_z,
+            )?,
             None => None,
         };
         let flush = Flush {
-            ops: &ops,
-            composites: &composites,
-            in_place: &in_place,
+            ops,
+            composites: &scratch.release_composites,
+            in_place: &scratch.in_place_batch,
             first_run_window,
         };
         self.encode_flush(pass, flush, load_op.unwrap_or(wgpu::LoadOp::Load))?;
-        let replayed = composites.len() - prior;
+        let replayed = scratch.release_composites.len() - prior;
         // Omit the replayed prefix blit; `draw_ops` already hashes record 0.
-        if replayed == 0 && pass.drawn.is_empty() {
-            std::mem::swap(&mut pass.drawn, &mut composites);
-        } else {
-            pass.drawn.extend(composites.drain(..).skip(replayed));
-        }
-        if pass.pending.capacity() == 0 && composites.capacity() > 0 {
-            pass.pending = composites;
-        }
+        pass.drawn
+            .extend(scratch.release_composites.drain(..).skip(replayed));
         ensure_sorted_by_key(&mut pass.drawn, composite_z);
         pass.drawn_z = pass.drawn_z.max(z);
         Ok(())
@@ -3911,6 +3825,7 @@ fn pending_draw_ops<'a>(
     merge_draw_ops(ops, deferred.iter().copied())
 }
 
+#[cfg(test)]
 fn merge_draw_ops(
     ops: Cow<'_, [DrawOp]>,
     deferred: impl ExactSizeIterator<Item = DrawOp>,
@@ -4040,6 +3955,11 @@ pub(crate) use composites::{composites_nothing, draws_nothing};
 
 #[path = "frame_scene.rs"]
 mod scene_surfaces;
+
+#[path = "frame_layer_scratch.rs"]
+mod layer_scratch;
+#[cfg(test)]
+use layer_scratch::blocked_coverage;
 
 #[path = "frame_occlusion.rs"]
 mod occlusion;

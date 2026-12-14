@@ -28,9 +28,11 @@ use crate::{
     scenes::LayerIndex,
 };
 
+pub(super) type PendingBackdrops<'a> = SmallVec<[PendingBackdrop<'a>; 8]>;
+
 #[derive(Default)]
 pub(super) struct ResolveStages<'a> {
-    pending: Vec<PendingBackdrop<'a>>,
+    pending: PendingBackdrops<'a>,
 }
 
 impl<'a> ResolveStages<'a> {
@@ -52,7 +54,7 @@ impl<'a> ResolveStages<'a> {
     // cards, leaves backdrops anchored by an overlap directly above their
     // dependency, avoids pulling earlier still rows into a later overlay's
     // stage, and keeps cached and uncached atlas layouts identical.
-    pub(super) fn into_sorted(mut self, sort_order: &mut Vec<usize>) -> Vec<PendingBackdrop<'a>> {
+    pub(super) fn into_sorted(mut self, sort_order: &mut Vec<usize>) -> PendingBackdrops<'a> {
         let Some(max_stage) = self.pending.iter().map(|item| item.stage).max() else {
             return self.pending;
         };

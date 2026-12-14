@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use super::FrameTextureDescriptor;
 use crate::{
     idle_pool::{IdlePool, RecentPeak},
@@ -7,6 +9,7 @@ use crate::{
 #[derive(Default)]
 pub(crate) struct TransientTexturePool {
     pub(crate) available: IdlePool<PooledTransientTexture>,
+    pending_releases: Vec<(FrameTextureDescriptor, Rc<OffscreenTarget>)>,
     /// The bytes of transient textures the busiest recent frame used. The
     /// pool keeps that much between frames: the frame allocates it anyway,
     /// so keeping it adds nothing to the peak and spares recreating every
@@ -25,7 +28,7 @@ pub(crate) struct TransientTexturePool {
 
 pub(crate) struct PooledTransientTexture {
     pub(crate) descriptor: FrameTextureDescriptor,
-    target: OffscreenTarget,
+    target: Rc<OffscreenTarget>,
 }
 
 const MAX_RETAINED_TRANSIENT_TEXTURES: usize = 64;
@@ -42,7 +45,7 @@ impl TransientTexturePool {
         &mut self,
         device: &wgpu::Device,
         descriptor: FrameTextureDescriptor,
-    ) -> OffscreenTarget {
+    ) -> Rc<OffscreenTarget> {
         self.acquires = self.acquires.saturating_add(1);
         if let Some(entry) = self
             .available
@@ -60,18 +63,42 @@ impl TransientTexturePool {
             mark_size(&mut self.cycled, size);
         }
         self.working_set.add(descriptor.estimated_bytes());
-        OffscreenTarget::new_labeled(
+        Rc::new(OffscreenTarget::new_labeled(
             device,
             descriptor.format,
             descriptor.width,
             descriptor.height,
             descriptor.label,
-        )
+        ))
     }
 
-    /// Takes `target` back. The request that acquired it may have been
-    /// smaller, so the pool records the texture's own size.
-    pub(super) fn release(&mut self, descriptor: FrameTextureDescriptor, target: OffscreenTarget) {
+    pub(super) fn push_release(
+        &mut self,
+        descriptor: FrameTextureDescriptor,
+        target: Rc<OffscreenTarget>,
+    ) {
+        self.pending_releases.push((descriptor, target));
+    }
+
+    pub(super) fn flush_releases(&mut self) {
+        let mut pending = std::mem::take(&mut self.pending_releases);
+        for (descriptor, target) in pending.drain(..) {
+            self.release(descriptor, target);
+        }
+        self.pending_releases = pending;
+    }
+
+    /// Takes `target` back when nothing else holds it. The request that
+    /// acquired it may have been smaller, so the pool records the texture's
+    /// own size.
+    pub(super) fn release(
+        &mut self,
+        descriptor: FrameTextureDescriptor,
+        target: Rc<OffscreenTarget>,
+    ) {
+        if Rc::strong_count(&target) != 1 {
+            return;
+        }
         let descriptor = descriptor.sized_as(&target);
         let ceiling = self
             .max_bytes
@@ -92,7 +119,7 @@ impl TransientTexturePool {
     pub(super) fn return_held(
         &mut self,
         descriptor: FrameTextureDescriptor,
-        target: OffscreenTarget,
+        target: Rc<OffscreenTarget>,
     ) {
         self.working_set
             .add(descriptor.sized_as(&target).estimated_bytes());
