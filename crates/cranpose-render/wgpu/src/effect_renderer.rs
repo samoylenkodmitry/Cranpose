@@ -56,7 +56,7 @@ use upload_specs::{
     projective_blit_uniform_spec, projective_blit_vertex_spec,
 };
 
-const MAX_BLUR_KERNEL_CACHE_ITEMS: usize = 32;
+const MAX_BLUR_KERNEL_CACHE_ITEMS: usize = 128;
 const BLUR_TILE_MODES: [TileMode; 4] = [
     TileMode::Clamp,
     TileMode::Repeated,

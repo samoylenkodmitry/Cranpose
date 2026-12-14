@@ -110,8 +110,21 @@ pub(crate) struct BlurBatchScratch {
 }
 
 #[derive(Default)]
+pub(super) struct ForegroundPlanScratch {
+    pub(super) nodes: Vec<FgNode>,
+    pub(super) cached_composites: Vec<Option<ResolvedComposite>>,
+}
+
+impl ForegroundPlanScratch {
+    pub(super) fn clear(&mut self) {
+        self.nodes.clear();
+        self.cached_composites.clear();
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct ForegroundBatchScratch {
-    pub(super) fg_nodes: Vec<FgNode>,
+    pub(super) plan: ForegroundPlanScratch,
     pub(super) fg_surface_batch: Vec<SurfaceBatchMember>,
     pub(super) fg_member_composites: Vec<ResolvedComposite>,
     pub(super) fg_effect_work: Vec<EffectWork>,

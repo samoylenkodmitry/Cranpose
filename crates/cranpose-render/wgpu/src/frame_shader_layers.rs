@@ -22,7 +22,7 @@ use crate::{
     effect_renderer::{EffectReads, QuadPlacement, RoundedCompositeMask, ShaderCompositeBatchItem},
     frame_graph::FrameCommandRecorder,
     kept_pixels::disk_key,
-    layer_cache::{LayerRemoval, Retained},
+    layer_cache::Retained,
     offscreen::OffscreenTarget,
     pending_pipelines::RetainedPixels,
     render::{
@@ -349,12 +349,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         shader: &RuntimeShader,
         layer_rect: [f32; 4],
         cache_key: Option<(NodeId, LayerRasterCacheKey)>,
-    ) -> Option<((NodeId, LayerRasterCacheKey), Option<LayerRasterCacheKey>)> {
-        let (node_id, key) = cache_key?;
+    ) -> bool {
+        let Some((node_id, key)) = cache_key else {
+            return false;
+        };
         if !matches!(surface.pixels, RetainedPixels::Final)
             || !self.can_batch_foreground_shader(surface, shader)
         {
-            return None;
+            return false;
         }
         let layer_pixels = crate::effect_renderer::layer_pixels(layer_rect);
         let specialization = shader.draw_specialization(layer_pixels);
@@ -364,26 +366,18 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .shader_cache
             .is_ready_without_queueing(shader, specialization)
         {
-            return None;
+            return false;
         }
         let (width, height) = surface.pixel_size();
         if !self.renderer.layer_cache.fits(width, height) {
-            return None;
+            return false;
         }
-        if !self.renderer.gates.observe_node(
+        self.renderer.gates.observe_node(
             (node_id, NodeGate::Effect),
             key,
             AdmissionGate::resting_shader,
             &mut self.renderer.frame_txn,
-        ) {
-            return None;
-        }
-        let retire_source = self
-            .renderer
-            .gates
-            .node(node_id, NodeGate::Source)
-            .map(|gate| gate.key());
-        Some(((node_id, key), retire_source))
+        )
     }
 
     pub(super) fn try_cached_surface_effect_composite(
@@ -438,8 +432,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             let layer_rect = layer_pixel_rect(child, surface.rect, surface.scale);
             let size = surface.pixel_size();
             let cache_key = surface_effect_cache_key(child, surface, effect, layer_rect);
-            if let Some(((node_id, key), retire_source)) =
-                self.should_bake_foreground_shader(surface, shader, layer_rect, cache_key)
+            if let Some((node_id, key)) = cache_key
+                && self.should_bake_foreground_shader(surface, shader, layer_rect, cache_key)
             {
                 let dest_tex = Rc::new(self.renderer.acquire_retained_surface(size.0, size.1));
                 let mark = self.renderer.stand_in_mark();
@@ -451,20 +445,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     EffectReads::default(),
                 )?;
                 let pixels = surface.pixels.with(&self.retained_pixels_since(mark));
-                if self.renderer.stage_layer_insert(
-                    key,
+                self.stage_retained_effect(
+                    (node_id, key),
                     Retained::surface(Rc::clone(&dest_tex), pixels),
                     None,
-                ) {
-                    self.renderer
-                        .frame_txn
-                        .stage_node_admission(node_id, NodeGate::Effect);
-                    if let Some(src_key) = retire_source {
-                        self.renderer
-                            .frame_txn
-                            .stage_layer_remove(src_key, LayerRemoval::DropSharedAtlas);
-                    }
-                }
+                    super::effect_batch::SourceRetirement::Retire,
+                );
                 let content = foreground_shader_content(
                     child,
                     surface.source.content,
