@@ -14,6 +14,7 @@ use super::{
     flat_children::{SurfaceBatchMember, can_read_atlas_surface},
     kept_shader_batch::{FilledShader, KeptShaderFill},
     shader_layers::{ShaderPlace, shader_only_place},
+    surface_sources::ForegroundPlanScratch,
 };
 use crate::{
     collect::ChildLayer,
@@ -85,7 +86,7 @@ pub(super) struct FgNode {
 
 pub(super) enum FgNodeKind {
     ShaderOnly(ShaderPlace),
-    CachedComposite(ResolvedComposite),
+    CachedComposite(usize),
     CachedSurface(SurfaceRender),
     Surface {
         plan: SurfacePlan,
@@ -247,10 +248,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         } else {
             direct_candidates
         };
-        let mut nodes = std::mem::take(&mut self.renderer.stage_side_scratch.foreground.fg_nodes);
-        nodes.clear();
-        if node_cap > nodes.capacity() {
-            nodes.reserve(node_cap);
+        let mut plan = std::mem::take(&mut self.renderer.stage_side_scratch.foreground.plan);
+        plan.clear();
+        if node_cap > plan.nodes.capacity() {
+            plan.nodes.reserve(node_cap);
         }
         for (_, event) in events {
             let &Event::Child(index) = event else {
@@ -262,18 +263,18 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     pass,
                     (index, child, scale, &target, nesting, scope),
                     &mut resolved,
-                    &mut nodes,
+                    &mut plan,
                 );
             }
         }
 
-        let run = if nodes.is_empty() {
+        let run = if plan.nodes.is_empty() {
             Ok(())
         } else {
-            self.execute_foreground_tree(layer, &mut nodes, &mut resolved, pass.blur_batch)
+            self.execute_foreground_tree(layer, &mut plan, &mut resolved, pass.blur_batch)
         };
-        nodes.clear();
-        self.renderer.stage_side_scratch.foreground.fg_nodes = nodes;
+        plan.clear();
+        self.renderer.stage_side_scratch.foreground.plan = plan;
         pass.resolved = resolved;
         run
     }
@@ -310,7 +311,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             SurfaceBatchScope,
         ),
         resolved: &mut [Option<Resolved>],
-        nodes: &mut Vec<FgNode>,
+        plan_scratch: &mut ForegroundPlanScratch,
     ) {
         let layer = pass.layer;
         if !child.mesh.is_empty() || composites_nothing(layer, child) {
@@ -322,7 +323,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         };
         if let Some(place) = self.plan_shader_only((layer, child), scale, &frame, visible) {
             if child.cache_policy == CachePolicy::Offscreen {
-                nodes.push(FgNode {
+                plan_scratch.nodes.push(FgNode {
                     layer: layer.layer(),
                     parent: None,
                     child_index: index,
@@ -358,7 +359,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         };
         let content = layer.content(child);
         if content.children().is_empty() {
-            self.plan_flat_leaf(candidate, resolved, nodes);
+            self.plan_flat_leaf(candidate, resolved, &mut plan_scratch.nodes);
             return;
         }
         if nesting != NestingPlan::FlattenNested
@@ -370,21 +371,28 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let Some(plan) = self.direct_surface_plan(&candidate, resolved) else {
             return;
         };
-        let Some(parent_id) = self.plan_direct_surface(candidate, plan, resolved, nodes) else {
+        let Some(parent_id) =
+            self.plan_direct_surface(candidate, plan, resolved, &mut plan_scratch.nodes)
+        else {
             return;
         };
         let child_window = nested_window(&plan);
-        let (sub_children, max_sub_level) =
-            self.plan_nested_children(parent_id, content, plan.surface_scale, &child_window, nodes);
+        let (sub_children, max_sub_level) = self.plan_nested_children(
+            parent_id,
+            content,
+            plan.surface_scale,
+            &child_window,
+            plan_scratch,
+        );
         let level = if sub_children.is_empty() {
             0
         } else {
             max_sub_level + 1
         };
-        nodes[parent_id].level = level;
+        plan_scratch.nodes[parent_id].level = level;
         if let FgNodeKind::Surface {
             sub_children: slot, ..
-        } = &mut nodes[parent_id].kind
+        } = &mut plan_scratch.nodes[parent_id].kind
         {
             *slot = sub_children;
         }
@@ -513,7 +521,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         content: SceneView<'_>,
         scale: f32,
         target: &Window,
-        nodes: &mut Vec<FgNode>,
+        plan_scratch: &mut ForegroundPlanScratch,
     ) -> (Vec<usize>, usize) {
         let mut sub_children = Vec::with_capacity(content.children().len());
         let mut max_level = 0;
@@ -538,8 +546,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 kind,
             };
             if let Some(place) = self.plan_shader_only((content, child), scale, &frame, visible) {
-                sub_children.push(nodes.len());
-                nodes.push(node(visible, FgNodeKind::ShaderOnly(place)));
+                sub_children.push(plan_scratch.nodes.len());
+                plan_scratch
+                    .nodes
+                    .push(node(visible, FgNodeKind::ShaderOnly(place)));
                 continue;
             }
             let shown = child_surface_bound(child, frame.snap, scale, target).unwrap_or(visible);
@@ -549,19 +559,25 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             if let Some(composite) = self
                 .try_cached_direct_shader_effect(child, &plan, frame.snap, shown, visible, scale)
             {
-                sub_children.push(nodes.len());
-                nodes.push(node(shown, FgNodeKind::CachedComposite(composite)));
+                let cached_index = plan_scratch.cached_composites.len();
+                plan_scratch.cached_composites.push(Some(composite));
+                sub_children.push(plan_scratch.nodes.len());
+                plan_scratch
+                    .nodes
+                    .push(node(shown, FgNodeKind::CachedComposite(cached_index)));
                 continue;
             }
             let gate = self.nested_admission_gate();
             match self.source_decision((content, child), &plan, gate) {
                 SourceDecision::Cached(surface) => {
-                    sub_children.push(nodes.len());
-                    nodes.push(node(shown, FgNodeKind::CachedSurface(surface)));
+                    sub_children.push(plan_scratch.nodes.len());
+                    plan_scratch
+                        .nodes
+                        .push(node(shown, FgNodeKind::CachedSurface(surface)));
                 }
                 SourceDecision::Render(retain) => {
-                    let id = nodes.len();
-                    nodes.push(node(
+                    let id = plan_scratch.nodes.len();
+                    plan_scratch.nodes.push(node(
                         shown,
                         FgNodeKind::Surface {
                             plan,
@@ -579,18 +595,18 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                             grandchildren,
                             plan.surface_scale,
                             &child_window,
-                            nodes,
+                            plan_scratch,
                         );
                         let has_grand = !grand.is_empty();
                         if let FgNodeKind::Surface {
                             sub_children: slot, ..
-                        } = &mut nodes[id].kind
+                        } = &mut plan_scratch.nodes[id].kind
                         {
                             *slot = grand;
                         }
                         if has_grand { grand_max + 1 } else { 0 }
                     };
-                    nodes[id].level = level;
+                    plan_scratch.nodes[id].level = level;
                     max_level = max_level.max(level);
                     sub_children.push(id);
                 }
@@ -640,10 +656,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     fn execute_foreground_tree(
         &mut self,
         root: SceneView<'_>,
-        nodes: &mut [FgNode],
+        plan: &mut ForegroundPlanScratch,
         resolved: &mut [Option<Resolved>],
         blur_batch: &mut super::surface_sources::BlurBatchScratch,
     ) -> Result<(), String> {
+        let nodes = &mut plan.nodes;
+        let cached_composites = &mut plan.cached_composites;
         let max_level = nodes.iter().map(|node| node.level).max().unwrap_or(0);
         let mut node_composites = std::mem::take(&mut blur_batch.fg_node_composites);
         let mut node_pixels = std::mem::take(&mut blur_batch.fg_node_pixels);
@@ -675,7 +693,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 let mut filled_shaders = Vec::new();
                 surfaces.clear();
                 self.resolve_surface_level(
-                    (root, nodes),
+                    (root, nodes, cached_composites),
                     &level_ids,
                     (&shader_plan.fills, &mut filled_shaders),
                     (&mut node_composites, &node_pixels),
@@ -713,7 +731,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     fn resolve_surface_level(
         &mut self,
-        (root, nodes): (SceneView<'_>, &mut [FgNode]),
+        (root, nodes, cached_composites): (
+            SceneView<'_>,
+            &mut [FgNode],
+            &mut [Option<ResolvedComposite>],
+        ),
         level_ids: &[usize],
         shader_fills: (&[KeptShaderFill<'_>], &mut Vec<Option<FilledShader>>),
         (node_composites, node_pixels): (&mut [Option<ResolvedComposite>], &[RetainedPixels]),
@@ -734,8 +756,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         for &id in level_ids {
             let node = &mut nodes[id];
             match std::mem::replace(&mut node.kind, FgNodeKind::Done) {
-                FgNodeKind::CachedComposite(composite) => {
-                    node_composites[id] = Some(composite);
+                FgNodeKind::CachedComposite(cached_index) => {
+                    node_composites[id] = cached_composites[cached_index].take();
                 }
                 FgNodeKind::CachedSurface(surface) => {
                     results.push((id, surface));

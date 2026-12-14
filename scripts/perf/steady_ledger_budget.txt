@@ -106,6 +106,10 @@
 # The lowered copied rows (wall-t20, feed, ticker-present, particles, present
 # effect/shadow rows, grid/deep/charts/dashboard) and ticker-present realloc
 # come from the steady-frame copy/realloc cuts on main 30593666d.
+# The lowered copied rows of blurs-64-present, blur-shader-64-present and
+# backdrop-miss-64-present come from moving FgNodeKind::CachedComposite out of
+# line, shrinking ShaderWorkItem and sizing the blur kernel cache to 128 on
+# main fcf18af40.
 # row             metric                    budget     spread   (3 runs)
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
@@ -206,13 +210,13 @@ shadows-present  peak_malloc               1617.00       0.00
 blurs-64-present malloc                     150.03       0.00
 blurs-64-present realloc                     58.50       0.00
 blurs-64-present live                        -0.02       0.00
-blurs-64-present copied                     520338         82
+blurs-64-present copied                     503096         82
 blurs-64-present realloc_bytes               56217          9
 blurs-64-present peak_malloc                151.00       0.00
 blur-shader-64-present malloc                     356.03       0.00
 blur-shader-64-present realloc                     71.50       0.00
 blur-shader-64-present live                        -0.02       0.00
-blur-shader-64-present copied                     632618         74
+blur-shader-64-present copied                     615804         74
 blur-shader-64-present realloc_bytes              101392          0
 blur-shader-64-present peak_malloc                357.00       0.00
 backdrop-hit-64-present malloc                      91.02       0.07
@@ -224,7 +228,7 @@ backdrop-hit-64-present peak_malloc                 94.00       0.00
 backdrop-miss-64-present malloc                     186.03       0.10
 backdrop-miss-64-present realloc                     88.50       0.00
 backdrop-miss-64-present live                         0.00       0.17
-backdrop-miss-64-present copied                     715384         75
+backdrop-miss-64-present copied                     698840         75
 backdrop-miss-64-present realloc_bytes              136928          0
 backdrop-miss-64-present peak_malloc                187.00       0.00
 shadows-64-present malloc                    6498.63       3.57

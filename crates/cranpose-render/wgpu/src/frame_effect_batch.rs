@@ -65,6 +65,18 @@ pub(super) struct BlurWorkItem {
     cache_key: Option<(NodeId, LayerRasterCacheKey)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShaderAdmission {
+    Check,
+    PreAdmitted,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SourceRetirement {
+    Keep,
+    Retire,
+}
+
 pub(super) struct ShaderWorkItem {
     work_index: usize,
     shader: Arc<RuntimeShader>,
@@ -75,8 +87,7 @@ pub(super) struct ShaderWorkItem {
     dest_size: (u32, u32),
     pixels: RetainedPixels,
     cache_key: Option<(NodeId, LayerRasterCacheKey)>,
-    admitted: Option<(NodeId, LayerRasterCacheKey)>,
-    retire_source: Option<LayerRasterCacheKey>,
+    admission: ShaderAdmission,
 }
 
 impl ShaderWorkItem {
@@ -85,11 +96,8 @@ impl ShaderWorkItem {
         shader: &Arc<RuntimeShader>,
         surface: &SurfaceRender,
         layer_pixel_rect: [f32; 4],
-        cache: (
-            Option<EffectCacheKey>,
-            Option<EffectCacheKey>,
-            Option<LayerRasterCacheKey>,
-        ),
+        cache_key: Option<EffectCacheKey>,
+        admission: ShaderAdmission,
     ) -> Self {
         Self {
             work_index,
@@ -100,9 +108,8 @@ impl ShaderWorkItem {
             layer_pixel_rect,
             dest_size: surface.pixel_size(),
             pixels: surface.pixels.clone(),
-            cache_key: cache.0,
-            admitted: cache.1,
-            retire_source: cache.2,
+            cache_key,
+            admission,
         }
     }
 }
@@ -114,7 +121,7 @@ struct AtlasRetainSpec<'a> {
     size: (u32, u32),
     storage: EffectAtlasStorage,
     admitted: Option<(NodeId, LayerRasterCacheKey)>,
-    retire_source: Option<LayerRasterCacheKey>,
+    retirement: SourceRetirement,
 }
 
 struct PureBlurAtlasCtx<'a> {
@@ -197,15 +204,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 return Some(EffectOutcome::Composite(Some(composite)));
             }
             let cache_key = surface_effect_cache_key(child, surface, effect, layer_rect);
-            if let Some((admitted, retire_source)) =
-                self.should_bake_foreground_shader(surface, shader, layer_rect, cache_key)
-            {
+            if self.should_bake_foreground_shader(surface, shader, layer_rect, cache_key) {
                 shaders.push(ShaderWorkItem::from_surface(
                     work_index,
                     shader,
                     surface,
                     layer_rect,
-                    (cache_key, Some(admitted), retire_source),
+                    cache_key,
+                    ShaderAdmission::PreAdmitted,
                 ));
                 return None;
             }
@@ -261,7 +267,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             shader,
             surface,
             layer_rect,
-            (cache_key, None, None),
+            cache_key,
+            ShaderAdmission::Check,
         ));
         None
     }
@@ -543,7 +550,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 size: item.surface_size,
                 storage: ctx.storage,
                 admitted: cache,
-                retire_source: None,
+                retirement: SourceRetirement::Keep,
             };
             outcomes[item.work_index] =
                 Some(self.finish_effect_atlas_slot((ctx.root, entry), spec, pixels));
@@ -712,8 +719,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                         dest_size: item.surface_size,
                         pixels: entry.surface.pixels.with(&pass_pixels),
                         cache_key: item.cache_key,
-                        admitted: None,
-                        retire_source: None,
+                        admission: ShaderAdmission::Check,
                     });
                 }
             }
@@ -726,18 +732,18 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         scratch: &mut BlurBatchScratch,
         outcomes: &mut [Option<EffectOutcome>],
     ) -> Result<(), String> {
-        let needs_region = scratch
-            .shaders
-            .iter()
-            .any(|item| item.source_region.is_some() || item.admitted.is_some());
+        let needs_region = scratch.shaders.iter().any(|item| {
+            item.source_region.is_some() || item.admission == ShaderAdmission::PreAdmitted
+        });
         if scratch.shaders.len() < 2 && !needs_region {
             return Ok(());
         }
         scratch.admitted.clear();
         for (i, item) in scratch.shaders.iter().enumerate() {
-            let decision = item
-                .admitted
-                .or_else(|| self.admit_effect_cache(item.cache_key, item.dest_size));
+            let decision = match item.admission {
+                ShaderAdmission::PreAdmitted => item.cache_key,
+                ShaderAdmission::Check => self.admit_effect_cache(item.cache_key, item.dest_size),
+            };
             scratch.admitted.push((i, decision));
         }
         scratch.split_admitted(self.renderer.copy_free);
@@ -816,7 +822,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     size: item.dest_size,
                     storage,
                     admitted,
-                    retire_source: item.retire_source,
+                    retirement: match item.admission {
+                        ShaderAdmission::PreAdmitted => SourceRetirement::Retire,
+                        ShaderAdmission::Check => SourceRetirement::Keep,
+                    },
                 };
                 outcomes[item.work_index] =
                     Some(self.finish_effect_atlas_slot((root, entry), spec, pixels));
@@ -850,18 +859,24 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         }));
     }
 
-    fn stage_retained_effect(
+    pub(super) fn stage_retained_effect(
         &mut self,
         (node_id, key): EffectCacheKey,
         retained: Retained,
         transient: Option<crate::frame_graph::FrameTextureDescriptor>,
-        retire_source: Option<LayerRasterCacheKey>,
+        retirement: SourceRetirement,
     ) {
         if self.renderer.stage_layer_insert(key, retained, transient) {
             self.renderer
                 .frame_txn
                 .stage_node_admission(node_id, NodeGate::Effect);
-            if let Some(src_key) = retire_source {
+            if retirement == SourceRetirement::Retire
+                && let Some(src_key) = self
+                    .renderer
+                    .gates
+                    .node(node_id, NodeGate::Source)
+                    .map(|gate| gate.key())
+            {
                 self.renderer
                     .frame_txn
                     .stage_layer_remove(src_key, crate::layer_cache::LayerRemoval::DropSharedAtlas);
@@ -902,7 +917,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             } else {
                 Retained::surface_in(Rc::clone(spec.atlas), region, pixels)
             };
-            self.stage_retained_effect(admitted, kept, transient, spec.retire_source);
+            self.stage_retained_effect(admitted, kept, transient, spec.retirement);
             return if whole { (in_atlas.0, None) } else { in_atlas };
         }
         let retained = Rc::new(
@@ -923,7 +938,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             admitted,
             Retained::surface(Rc::clone(&retained), pixels),
             None,
-            spec.retire_source,
+            spec.retirement,
         );
         (
             CompositeSource {
