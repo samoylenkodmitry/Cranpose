@@ -21,7 +21,7 @@ use crate::{
     },
     effect_renderer::{BlurDest, BlurSpec, CompositeSampleMode},
     frame::{DeviceRect, FrameRecording, Window},
-    frame_graph::FrameCommandRecorder,
+    frame_graph::{FrameCommandRecorder, FrameTextureDescriptor},
     geometry::{DevicePixelBounds, translation_stable_anchored_device_pixel_bounds},
     offscreen::OffscreenTarget,
     scene::{RunDraw, ShadowDraw, TextDraw},
@@ -274,48 +274,66 @@ impl GpuRenderer {
         } else {
             self.shadow_transient(frame, "Shadow Result", result_width, result_height)
         };
-        let source = if full_size_result {
-            Rc::clone(&result)
-        } else {
-            self.shadow_transient(frame, "Shadow Source", width, height)
-        };
+        let source_transient = (!full_size_result).then(|| {
+            self.acquire_pass_local_transient(frame.recorder, "Shadow Source", width, height)
+        });
         let offset = [bounds.x, bounds.y];
-        let target = PassTarget {
-            view: &source.view,
-            width,
-            height,
+        let drew = {
+            let source_view = source_transient
+                .as_ref()
+                .map_or(&result.view, |(_, target)| &target.view);
+            let target = PassTarget {
+                view: source_view,
+                width,
+                height,
+            };
+            self.encode_shadow_scene(
+                (frame.recorder, frame.pass_scratch),
+                target,
+                (
+                    shadow.shapes.as_ref(),
+                    &shadow.texts,
+                    blur_reach(shadow.blur_radius, root_scale),
+                ),
+                (offset, root_scale),
+                (
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    "Shadow Source Pass",
+                ),
+            )
         };
-        let drew = self.encode_shadow_scene(
-            (frame.recorder, frame.pass_scratch),
-            target,
-            (
-                shadow.shapes.as_ref(),
-                &shadow.texts,
-                blur_reach(shadow.blur_radius, root_scale),
-            ),
-            (offset, root_scale),
-            (
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                "Shadow Source Pass",
-            ),
-        );
-        match drew {
-            Ok(true) => {}
+        let result = match drew {
+            Ok(true) => {
+                if pixel_radius > 0.0 {
+                    let source_ref = source_transient
+                        .as_ref()
+                        .map_or_else(|| result.as_ref(), |(_, target)| target.as_ref());
+                    self.blur_shadow_surface(frame, source_ref, &result, pixel_radius);
+                }
+                Some(result)
+            }
             Ok(false) => {
-                drop(source);
                 if retained {
                     self.shadow_surfaces.keep_spare(result);
                 }
-                return None;
+                None
             }
             Err(error) => {
                 log::error!("shadow source pass failed: {error}");
-                return None;
+                None
             }
+        };
+        if let Some((descriptor, target)) = source_transient {
+            frame
+                .recorder
+                .release_transient_offscreen(descriptor, target);
         }
-        if pixel_radius > 0.0 {
-            self.blur_shadow_surface(frame, &source, &result, pixel_radius);
-        }
+        let result = result?;
+        let target = PassTarget {
+            view: &result.view,
+            width,
+            height,
+        };
         if let Some(cutout_run) = &shadow.post_blur_cutouts
             && let Err(error) = self.encode_shadow_scene(
                 (frame.recorder, frame.pass_scratch),
@@ -371,21 +389,23 @@ impl GpuRenderer {
             crate::effect_renderer::blur_scratch_size(pixel_radius, pixel_radius, width, height);
         let (result_width, result_height) = (result.width, result.height);
         let full_size_result = (result_width, result_height) == (width, height);
-        let scratch_descriptor = self.transient_offscreen_descriptor(
+        let (scratch_descriptor, scratch) = self.acquire_pass_local_transient(
+            frame.recorder,
             "Shadow Blur Scratch",
             scratch_width,
             scratch_height,
         );
-        let scratch = frame
-            .recorder
-            .acquire_transient_offscreen(&self.device, scratch_descriptor);
-        let blurred = if full_size_result && (scratch_width, scratch_height) != (width, height) {
-            Some(self.shadow_transient(frame, "Shadow Blur Result", scratch_width, scratch_height))
-        } else {
-            None
-        };
+        let blurred = (full_size_result && (scratch_width, scratch_height) != (width, height))
+            .then(|| {
+                self.acquire_pass_local_transient(
+                    frame.recorder,
+                    "Shadow Blur Result",
+                    scratch_width,
+                    scratch_height,
+                )
+            });
         let (view, size) = match &blurred {
-            Some(blurred) => (&blurred.view, (scratch_width, scratch_height)),
+            Some((_, blurred)) => (&blurred.view, (scratch_width, scratch_height)),
             None => (&result.view, (result_width, result_height)),
         };
         let passes = self.effect_renderer.encode_blur_scissored_ping_pong_passes(
@@ -405,14 +425,17 @@ impl GpuRenderer {
         frame
             .recorder
             .release_transient_offscreen(scratch_descriptor, scratch);
-        if let Some(blurred) = &blurred {
+        if let Some((descriptor, blurred)) = blurred {
             self.effect_renderer.encode_upscale_pass(
                 frame.recorder,
                 &self.device,
-                blurred,
+                &blurred,
                 &result.view,
             );
             frame.recorder.record_pass();
+            frame
+                .recorder
+                .release_transient_offscreen(descriptor, blurred);
         }
     }
 
@@ -430,6 +453,18 @@ impl GpuRenderer {
 
     /// A transient surface of a shadow's frame, released with the frame's
     /// transients.
+    fn acquire_pass_local_transient<C: FrameCommandRecorder>(
+        &self,
+        recorder: &mut C,
+        label: &'static str,
+        width: u32,
+        height: u32,
+    ) -> (FrameTextureDescriptor, Rc<OffscreenTarget>) {
+        let descriptor = self.transient_offscreen_descriptor(label, width, height);
+        let target = recorder.acquire_transient_offscreen(&self.device, descriptor);
+        (descriptor, target)
+    }
+
     fn shadow_transient<C: FrameCommandRecorder>(
         &self,
         frame: &mut FrameRecording<'_, C>,
@@ -437,10 +472,8 @@ impl GpuRenderer {
         width: u32,
         height: u32,
     ) -> Rc<OffscreenTarget> {
-        let descriptor = self.transient_offscreen_descriptor(label, width, height);
-        let target = frame
-            .recorder
-            .acquire_transient_offscreen(&self.device, descriptor);
+        let (descriptor, target) =
+            self.acquire_pass_local_transient(frame.recorder, label, width, height);
         frame.transients.push((descriptor, Rc::clone(&target)));
         target
     }

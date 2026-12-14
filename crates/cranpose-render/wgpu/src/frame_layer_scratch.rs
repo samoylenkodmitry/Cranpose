@@ -3,12 +3,14 @@
 // foreground and backdrop shader passes.
 
 use super::{
-    Blocker, DeviceRect, Event, FrameExecutor, LayerPass, Resolved, composite_coverage,
-    composite_z, draw_op_z, ensure_sorted_by_key, scene_surfaces, stage_plan,
+    Beneath, Blocker, DeviceRect, Event, Flush, FlushPart, FrameExecutor, LayerPass, Page,
+    Resolved, composite_coverage, composite_z, draw_op_z, ensure_sorted_by_key, scene_surfaces,
+    stage_plan, surface_sources,
 };
 use crate::{
-    draw_pass::{ResolvedComposite, op_draw_bounds},
+    draw_pass::{PassSegment, ResolvedComposite, op_draw_bounds},
     frame_graph::FrameCommandRecorder,
+    geometry::SegmentTransform,
     scene::DrawOp,
     scenes::SceneView,
 };
@@ -175,11 +177,18 @@ pub(super) fn prepare_flush<'scene>(
         .in_place_batch
         .extend(pass.in_place.drain(..in_place_end));
     if pass.blockers.is_empty() {
-        scratch.release_composites.extend(
-            pass.pending
-                .drain(..end)
-                .filter(|composite| composite_coverage(composite).is_some()),
-        );
+        if end == pass.pending.len() {
+            std::mem::swap(&mut scratch.release_composites, &mut pass.pending);
+            scratch
+                .release_composites
+                .retain(|composite| composite_coverage(composite).is_some());
+        } else {
+            scratch.release_composites.extend(
+                pass.pending
+                    .drain(..end)
+                    .filter(|composite| composite_coverage(composite).is_some()),
+            );
+        }
         ensure_sorted_by_key(&mut scratch.release_composites, composite_z);
         ensure_sorted_by_key(&mut pass.deferred, draw_op_z);
         return ops_src;
@@ -233,7 +242,7 @@ pub(super) fn prepare_flush<'scene>(
     reason = "layer scratch pooling in its file"
 )]
 impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
-    pub(super) fn take_layer_scratch(&mut self, layer: SceneView<'_>) -> LayerPassScratch {
+    pub(super) fn take_layer_scratch(&mut self, layer: SceneView<'_>) -> Box<LayerPassScratch> {
         let expected = layer.children().len()
             + layer.backdrop_layers().len()
             + layer.effect_layers().len()
@@ -250,11 +259,127 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if expected > scratch.pending.capacity() {
             scratch.pending.reserve(expected);
         }
+        if expected > scratch.flush.release_composites.capacity() {
+            scratch.flush.release_composites.reserve(expected);
+        }
         scratch
     }
 
-    pub(super) fn return_layer_scratch(&mut self, mut scratch: LayerPassScratch) {
+    pub(super) fn return_layer_scratch(&mut self, mut scratch: Box<LayerPassScratch>) {
         scratch.clear();
         self.renderer.stage_side_scratch.layer_scratch.push(scratch);
     }
+}
+
+pub(super) fn open_layer_pass<'a>(
+    scratch: &mut LayerPassScratch,
+    layer: SceneView<'a>,
+    page: Page,
+    scale: f32,
+    beneath: &'a Beneath<'a>,
+    load_op: wgpu::LoadOp<wgpu::Color>,
+    blur_batch: &'a mut surface_sources::BlurBatchScratch,
+) -> LayerPass<'a> {
+    LayerPass {
+        layer,
+        page,
+        scale,
+        beneath,
+        drawn: std::mem::take(&mut scratch.drawn),
+        pending: std::mem::take(&mut scratch.pending),
+        deferred: std::mem::take(&mut scratch.deferred),
+        blockers: std::mem::take(&mut scratch.blockers),
+        excluded: std::mem::take(&mut scratch.excluded),
+        start_z: 0,
+        drawn_z: 0,
+        load_op: Some(load_op),
+        segments: 0,
+        resolved: std::mem::take(&mut scratch.resolved),
+        in_place_allowed: !layer.contains_backdrop() && layer.effect_layers().is_empty(),
+        blur_batch,
+        in_place: std::mem::take(&mut scratch.in_place),
+        meshes: std::mem::take(&mut scratch.meshes),
+        flush: std::mem::take(&mut scratch.flush),
+    }
+}
+
+pub(super) fn close_layer_pass(
+    scratch: &mut LayerPassScratch,
+    pass: LayerPass<'_>,
+    events: Vec<(usize, Event)>,
+) {
+    scratch.drawn = pass.drawn;
+    scratch.pending = pass.pending;
+    scratch.deferred = pass.deferred;
+    scratch.blockers = pass.blockers;
+    scratch.excluded = pass.excluded;
+    scratch.resolved = pass.resolved;
+    scratch.in_place = pass.in_place;
+    scratch.meshes = pass.meshes;
+    scratch.events = events;
+    scratch.flush = pass.flush;
+}
+
+pub(super) fn page_only_segments<'a>(
+    scene: SceneView<'a>,
+    flush: &Flush<'a>,
+    offset: [f32; 2],
+    scale: f32,
+) -> smallvec::SmallVec<[PassSegment<'a>; 4]> {
+    let mut single = smallvec::SmallVec::new();
+    if !flush.ops.is_empty() || !flush.composites.is_empty() {
+        single.push(PassSegment {
+            scene,
+            ops: flush.ops,
+            composites: flush.composites,
+            offset,
+            scissor: None,
+            first_run_window: flush.first_run_window.clone(),
+            transform: SegmentTransform::IDENTITY,
+            scale,
+        });
+    }
+    single
+}
+
+pub(super) fn flush_segments<'a>(
+    scene: SceneView<'a>,
+    parts: &[FlushPart<'a>],
+    flush: &Flush<'a>,
+    offset: [f32; 2],
+    scale: f32,
+) -> smallvec::SmallVec<[PassSegment<'a>; 4]> {
+    parts
+        .iter()
+        .map(|part| match part {
+            FlushPart::Page { ops, composites } => PassSegment {
+                scene,
+                ops: &flush.ops[ops.clone()],
+                composites: &flush.composites[composites.clone()],
+                offset,
+                scissor: None,
+                first_run_window: (ops.start == 0)
+                    .then(|| flush.first_run_window.clone())
+                    .flatten(),
+                transform: SegmentTransform::IDENTITY,
+                scale,
+            },
+            FlushPart::InPlace {
+                scene,
+                ops,
+                transform,
+                scale,
+                scissor,
+            } => PassSegment {
+                scene: *scene,
+                ops,
+                composites: &[],
+                offset,
+                scissor: *scissor,
+                first_run_window: None,
+                transform: *transform,
+                scale: *scale,
+            },
+        })
+        .collect()
 }

@@ -429,3 +429,94 @@ fn a_new_scrolled_size_matches_fresh_then_reuses_its_exact_textures() {
         &reference.pixels,
     );
 }
+
+fn animated_shadow_grid(
+    cols: usize,
+    rows: usize,
+    width: u32,
+    height: u32,
+    frame: f32,
+) -> LayerNode {
+    let mut children = support::striped_page(width, height);
+    let cell_w = 56.0;
+    let cell_h = 36.0;
+    for row in 0..rows {
+        for col in 0..cols {
+            let index = row * cols + col;
+            let x = 16.0 + col as f32 * (cell_w + 20.0);
+            let y = 16.0 + row as f32 * (cell_h + 20.0);
+            let mut card = shared_test_support::layer_node(
+                rect(0.0, 0.0, cell_w, cell_h),
+                ProjectiveTransform::translation(x, y),
+                GraphicsLayer::default(),
+                vec![RenderNode::Primitive(PrimitiveEntry {
+                    phase: PrimitivePhase::BeforeChildren,
+                    node: PrimitiveNode::Draw(Box::new(DrawPrimitiveNode {
+                        primitive: DrawPrimitive::Shadow(ShadowPrimitive::Drop {
+                            shape: Box::new(DrawPrimitive::Rect {
+                                rect: rect(0.0, 0.0, cell_w, cell_h),
+                                brush: Brush::solid(Color(
+                                    frame,
+                                    0.0,
+                                    (index as f32 + 1.0) / 65.0,
+                                    0.5,
+                                )),
+                                stroke: None,
+                            }),
+                            cutout: None,
+                            blur_radius: 10.0,
+                            blend_mode: BlendMode::SrcOver,
+                        }),
+                        clip: None,
+                    })),
+                })],
+            );
+            card.node_id = Some(cranpose_core::NodeId(100 + index));
+            children.push(RenderNode::Layer(Box::new(card)));
+        }
+    }
+    support::page_graph(width, height, children)
+}
+
+#[test]
+fn many_animated_blurred_shadows_reuse_pass_local_scratch_without_allocating_textures() {
+    let Ok(mut renderer) = support::headless_renderer() else {
+        eprintln!("skipping (headless WGPU init failed)");
+        return;
+    };
+    let (width, height) = (640, 480);
+    let warm = animated_shadow_grid(8, 8, width, height, 0.2);
+    support::capture_graph(&mut renderer, &warm, width, height);
+
+    let next = animated_shadow_grid(8, 8, width, height, 0.6);
+    let pooled = support::capture_graph(&mut renderer, &next, width, height);
+    let stats = renderer.last_frame_stats().expect("frame stats");
+    assert_eq!(
+        stats.shadow_shape_cache_misses, 64,
+        "all 64 animated shadows should re-blur on the colour change: {stats:?}"
+    );
+    assert!(
+        stats.offscreen_acquires >= 256,
+        "64 blurred shadows should acquire retained and pass-local scratch surfaces: {stats:?}"
+    );
+    assert!(
+        stats.offscreen_news <= 64,
+        "pass-local blur scratch across 64 shadows must be reused without allocating new transient textures: {stats:?}"
+    );
+    assert!(
+        stats.offscreen_pool_size <= 8,
+        "reused pass-local blur scratch must stay bounded instead of pooling 64 copies: {stats:?}"
+    );
+
+    let mut fresh = support::headless_renderer_beside_locked().expect("second headless renderer");
+    fresh.scene_mut().describe(&next);
+    let reference = fresh
+        .capture_frame(width, height)
+        .expect("fresh capture should succeed");
+    support::assert_same_bytes(
+        "64 animated blurred shadows with intra-frame scratch reuse versus fresh renderer",
+        width,
+        &pooled.pixels,
+        &reference.pixels,
+    );
+}

@@ -488,17 +488,14 @@ struct LayerPass<'a> {
     deferred: Vec<DrawOp>,
     blockers: Vec<Blocker>,
     excluded: Vec<(usize, usize)>,
-    stages: ResolveStages<'a>,
-    pub(super) start_z: usize,
+    start_z: usize,
     drawn_z: usize,
     load_op: Option<wgpu::LoadOp<wgpu::Color>>,
     segments: usize,
     resolved: Vec<Option<Resolved>>,
     in_place_allowed: bool,
-    pub(super) blur_batch: &'a mut surface_sources::BlurBatchScratch,
+    blur_batch: &'a mut surface_sources::BlurBatchScratch,
     in_place: Vec<usize>,
-    /// The mesh surfaces of a scene rendered and waiting for the scene's
-    /// pass.
     meshes: Vec<scene_surfaces::PendingMesh>,
     flush: layer_scratch::LayerFlushScratch,
 }
@@ -1595,7 +1592,11 @@ pub(crate) struct StageSideScratch {
     shaded: shaded_backdrop::ShadedBackdropScratch,
     pub(crate) foreground: surface_sources::ForegroundBatchScratch,
     transients: Vec<(FrameTextureDescriptor, Rc<OffscreenTarget>)>,
-    layer_scratch: Vec<layer_scratch::LayerPassScratch>,
+    #[expect(
+        clippy::vec_box,
+        reason = "move 8-byte pointer instead of 336-byte LayerPassScratch on pop/push"
+    )]
+    layer_scratch: Vec<Box<layer_scratch::LayerPassScratch>>,
     occlusion: occlusion::OcclusionScratch,
 }
 
@@ -1752,49 +1753,6 @@ struct Flush<'a> {
     composites: &'a [ResolvedComposite],
     in_place: &'a [usize],
     first_run_window: Option<FirstRun>,
-}
-
-/// The segments a flush's parts draw as, in order, at the page's offset.
-fn flush_segments<'a>(
-    scene: SceneView<'a>,
-    parts: &[FlushPart<'a>],
-    flush: &Flush<'a>,
-    offset: [f32; 2],
-    scale: f32,
-) -> smallvec::SmallVec<[PassSegment<'a>; 4]> {
-    parts
-        .iter()
-        .map(|part| match part {
-            FlushPart::Page { ops, composites } => PassSegment {
-                scene,
-                ops: &flush.ops[ops.clone()],
-                composites: &flush.composites[composites.clone()],
-                offset,
-                scissor: None,
-                first_run_window: (ops.start == 0)
-                    .then(|| flush.first_run_window.clone())
-                    .flatten(),
-                transform: SegmentTransform::IDENTITY,
-                scale,
-            },
-            FlushPart::InPlace {
-                scene,
-                ops,
-                transform,
-                scale,
-                scissor,
-            } => PassSegment {
-                scene: *scene,
-                ops,
-                composites: &[],
-                offset,
-                scissor: *scissor,
-                first_run_window: None,
-                transform: *transform,
-                scale: *scale,
-            },
-        })
-        .collect()
 }
 
 fn push_page_part(parts: &mut FlushParts<'_>, ops: Range<usize>, composites: Range<usize>) {
@@ -2145,45 +2103,23 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             }
             return Ok(());
         }
-        let scratch = self.take_layer_scratch(layer);
-        let mut events = scratch.events;
-        let mut pass = LayerPass {
+        let mut scratch = self.take_layer_scratch(layer);
+        let mut events = std::mem::take(&mut scratch.events);
+        let mut stages = ResolveStages::default();
+        let mut pass = layer_scratch::open_layer_pass(
+            &mut scratch,
             layer,
             page,
             scale,
             beneath,
-            drawn: scratch.drawn,
-            pending: scratch.pending,
-            deferred: scratch.deferred,
-            blockers: scratch.blockers,
-            excluded: scratch.excluded,
-            stages: ResolveStages::default(),
-            start_z: 0,
-            drawn_z: 0,
-            load_op: Some(load_op),
-            segments: 0,
-            resolved: scratch.resolved,
-            in_place_allowed: !layer.contains_backdrop() && layer.effect_layers().is_empty(),
+            load_op,
             blur_batch,
-            in_place: scratch.in_place,
-            meshes: scratch.meshes,
-            flush: scratch.flush,
-        };
+        );
         self.depth += 1;
-        let result = self.render_layer_inner(&mut pass, &mut events);
+        let result = self.render_layer_inner(&mut pass, &mut events, &mut stages);
         self.depth -= 1;
-        self.return_layer_scratch(layer_scratch::LayerPassScratch {
-            drawn: pass.drawn,
-            pending: pass.pending,
-            deferred: pass.deferred,
-            blockers: pass.blockers,
-            excluded: pass.excluded,
-            resolved: pass.resolved,
-            in_place: pass.in_place,
-            meshes: pass.meshes,
-            events,
-            flush: pass.flush,
-        });
+        layer_scratch::close_layer_pass(&mut scratch, pass, events);
+        self.return_layer_scratch(scratch);
         result
     }
 
@@ -2197,10 +2133,11 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         }
     }
 
-    fn render_layer_inner(
+    fn render_layer_inner<'scene>(
         &mut self,
-        pass: &mut LayerPass<'_>,
+        pass: &mut LayerPass<'scene>,
         events: &mut Vec<(usize, Event)>,
+        stages: &mut ResolveStages<'scene>,
     ) -> Result<(), String> {
         let (layer, scale) = (pass.layer, pass.scale);
         let window = pass.window();
@@ -2210,21 +2147,14 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         (pass.start_z, pass.drawn_z) = (cover_z, cover_z);
         self.visible_events_into(pass, cover_z, capture_bounds, events);
         self.resolve_foreground_batches(pass, events)?;
+        if !self.renderer.ablation.stages {
+            stages.reserve(layer.backdrop_layers().len());
+        }
         for &(z, event) in events.iter() {
-            self.end_scene_before(pass, &event)?;
+            self.end_scene_before(pass, stages, &event)?;
             match event {
                 Event::Backdrop(index) => {
-                    let backdrop = &layer.backdrop_layers()[index];
-                    if !self.renderer.ablation.stages
-                        && let Some(item) =
-                            plan_backdrop(backdrop, z, scale, &window, capture_bounds)
-                    {
-                        if self.backdrop_draws_now(&item) {
-                            pass.stages.push(item);
-                        } else if let Some(placeholder) = self.backdrop_placeholder(&item, scale) {
-                            pass.pending.push(placeholder);
-                        }
-                    }
+                    self.backdrop_event(pass, stages, index, z, &window);
                 }
                 Event::Shadow(index) => {
                     let shadow = &layer.shadow_draws()[index];
@@ -2243,27 +2173,51 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                     );
                 }
                 Event::Effect(index) => {
-                    self.run_stages(pass)?;
+                    self.run_stages(pass, stages)?;
                     let effect = &layer.effect_layers()[index];
                     pass.excluded.push((effect.z_start, effect.z_end));
                     if let Some(composite) = self.resolve_effect_range(pass, effect)? {
                         pass.pending.push(composite);
                     }
                 }
-                Event::Child(index) => self.child_event(pass, index, z)?,
+                Event::Child(index) => self.child_event(pass, stages, index, z)?,
             }
         }
-        self.draw_meshes(pass)?;
-        self.run_stages(pass)?;
+        self.draw_meshes(pass, stages)?;
+        self.run_stages(pass, stages)?;
         self.flush_page(pass, usize::MAX)
+    }
+
+    fn backdrop_event<'scene>(
+        &mut self,
+        pass: &mut LayerPass<'scene>,
+        stages: &mut ResolveStages<'scene>,
+        index: usize,
+        z: usize,
+        window: &Window,
+    ) {
+        if self.renderer.ablation.stages {
+            return;
+        }
+        let backdrop = &pass.layer.backdrop_layers()[index];
+        let Some(item) = plan_backdrop(backdrop, z, pass.scale, window, pass.capture_bounds())
+        else {
+            return;
+        };
+        if self.backdrop_draws_now(&item) {
+            stages.push(item);
+        } else if let Some(placeholder) = self.backdrop_placeholder(&item, pass.scale) {
+            pass.pending.push(placeholder);
+        }
     }
 
     /// A child at its z: left to draw in place with the flush that reaches
     /// it, or resolved into a composite now, once the page beneath a child
     /// that reads it back is drawn.
-    fn child_event(
+    fn child_event<'scene>(
         &mut self,
-        pass: &mut LayerPass<'_>,
+        pass: &mut LayerPass<'scene>,
+        stages: &mut ResolveStages<'scene>,
         index: usize,
         z: usize,
     ) -> Result<(), String> {
@@ -2282,7 +2236,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             return Ok(());
         }
         if layer.reads_backdrop(child) {
-            self.run_stages(pass)?;
+            self.run_stages(pass, stages)?;
             self.flush_page(pass, z + 1)?;
         }
         self.resolve_child(pass, index, child)
@@ -2372,8 +2326,12 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         self.encode_flush(pass, flush, load_op.unwrap_or(wgpu::LoadOp::Load))?;
         let replayed = scratch.release_composites.len() - prior;
         // Omit the replayed prefix blit; `draw_ops` already hashes record 0.
-        pass.drawn
-            .extend(scratch.release_composites.drain(..).skip(replayed));
+        if replayed == 0 && pass.drawn.is_empty() {
+            std::mem::swap(&mut pass.drawn, &mut scratch.release_composites);
+        } else {
+            pass.drawn
+                .extend(scratch.release_composites.drain(..).skip(replayed));
+        }
         ensure_sorted_by_key(&mut pass.drawn, composite_z);
         pass.drawn_z = pass.drawn_z.max(z);
         Ok(())
@@ -2386,25 +2344,29 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         load_op: wgpu::LoadOp<wgpu::Color>,
     ) -> Result<(), String> {
         let target = pass.page.pass_target();
-        let place = InPlaceTarget {
-            scale: pass.scale,
-            window: pass.window(),
-            size: (target.width, target.height),
-            offset: pass.page.offset,
-        };
-        let (parts, complete) = flush_parts(
-            pass.layer,
-            flush.ops,
-            flush.composites,
-            flush.in_place,
-            &place,
-            self.depth,
-        );
-        if !complete {
-            self.report_nesting_overflow();
-        }
         let (load_op, fill) = self.window_base(&pass.page, load_op);
-        let mut segments = flush_segments(pass.layer, &parts, &flush, place.offset, pass.scale);
+        let mut segments = if flush.in_place.is_empty() {
+            layer_scratch::page_only_segments(pass.layer, &flush, pass.page.offset, pass.scale)
+        } else {
+            let place = InPlaceTarget {
+                scale: pass.scale,
+                window: pass.window(),
+                size: (target.width, target.height),
+                offset: pass.page.offset,
+            };
+            let (parts, complete) = flush_parts(
+                pass.layer,
+                flush.ops,
+                flush.composites,
+                flush.in_place,
+                &place,
+                self.depth,
+            );
+            if !complete {
+                self.report_nesting_overflow();
+            }
+            layer_scratch::flush_segments(pass.layer, &parts, &flush, place.offset, pass.scale)
+        };
         if pass.page.window.is_some() {
             let scissors = pass.page.window_scissors();
             let base = fill
@@ -2598,9 +2560,16 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         Ok(Some(FirstRun::Window(prefix.records..u32::MAX)))
     }
 
-    fn run_stages(&mut self, pass: &mut LayerPass<'_>) -> Result<(), String> {
+    fn run_stages<'scene>(
+        &mut self,
+        pass: &mut LayerPass<'scene>,
+        stages: &mut ResolveStages<'scene>,
+    ) -> Result<(), String> {
+        if stages.is_empty() {
+            return Ok(());
+        }
         let mut plan = std::mem::take(&mut self.renderer.stage_side_scratch.plan);
-        let mut pending = std::mem::take(&mut pass.stages).into_sorted(&mut plan.sort_order);
+        let pending = stages.sort_in_place(&mut plan.sort_order);
         let stage_count = pending.last().map_or(0, |item| item.stage + 1);
         self.renderer.frame_stats.record_stages(stage_count as u32);
         let diagnose = stage_diagnostics_enabled();
@@ -2650,6 +2619,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         std::mem::swap(&mut pass.blockers, &mut plan.blockers);
         plan.clear_outputs();
         shaded.clear();
+        stages.clear();
         self.renderer.stage_side_scratch.plan = plan;
         self.renderer.stage_side_scratch.shaded = shaded;
         result

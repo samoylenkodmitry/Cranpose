@@ -733,12 +733,7 @@ impl GpuRenderer {
         for target in self.deferred_offscreen_releases.drain(..) {
             self.effect_renderer.release_offscreen(target);
         }
-        for (transient, target) in self.layer_cache.take_released() {
-            match transient {
-                Some(descriptor) => executor.return_cached_transient(descriptor, target),
-                None => self.effect_renderer.release_offscreen(target),
-            }
-        }
+        self.return_released_layer_targets(executor);
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -958,10 +953,16 @@ impl GpuRenderer {
         txn.layer_index.clear();
         txn.layer_removals.clear();
         for insert in txn.layer_inserts.drain(..) {
-            if let Ok(target) = Rc::try_unwrap(insert.retained.texture) {
+            if Rc::strong_count(&insert.retained.texture) == 1 {
                 match insert.transient {
-                    Some(descriptor) => executor.return_cached_transient(descriptor, target),
-                    None => self.effect_renderer.release_offscreen(target),
+                    Some(descriptor) => {
+                        executor.return_cached_transient(descriptor, insert.retained.texture);
+                    }
+                    None => {
+                        if let Some(target) = Rc::into_inner(insert.retained.texture) {
+                            self.effect_renderer.release_offscreen(target);
+                        }
+                    }
                 }
             }
         }

@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use cranpose_render_common::memory_budget::retained_texture_budget_bytes;
 
 use crate::{
@@ -161,15 +163,23 @@ impl GpuRenderer {
         executor: &mut WgpuFrameGraphExecutor,
     ) {
         self.layer_cache.remove_nodes(nodes);
-        for (transient, target) in self.layer_cache.take_released() {
-            match transient {
-                Some(descriptor) => executor.return_cached_transient(descriptor, target),
-                None => self.effect_renderer.release_offscreen(target),
-            }
-        }
+        self.return_released_layer_targets(executor);
         self.layer_cache.discard_released();
         self.gates.remove_nodes(nodes);
         self.shadow_surfaces.remove_nodes(nodes);
+    }
+
+    pub(crate) fn return_released_layer_targets(&mut self, executor: &mut WgpuFrameGraphExecutor) {
+        for (transient, target) in self.layer_cache.take_released() {
+            match transient {
+                Some(descriptor) => executor.return_cached_transient(descriptor, target),
+                None => {
+                    if let Some(target) = Rc::into_inner(target) {
+                        self.effect_renderer.release_offscreen(target);
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn end_frame_pools(&mut self, executor: &mut WgpuFrameGraphExecutor) {
