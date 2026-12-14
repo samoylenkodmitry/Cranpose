@@ -34,7 +34,11 @@ def boot(device_id):
     """Boots the simulator, unless it runs already, and waits until it is ready."""
     devices = json.loads(command('xcrun', 'simctl', 'list', 'devices', 'available', '--json'))
     device = next(d for group in devices['devices'].values() for d in group if d['udid'] == device_id)
-    if device['state'] != 'Booted':
+    state = device['state']
+    if state == 'Shutting Down':
+        subprocess.run(['xcrun', 'simctl', 'shutdown', device_id], check=False, timeout=120)
+        state = 'Shutdown'
+    if state not in ('Booted', 'Booting'):
         command('xcrun', 'simctl', 'boot', device_id)
     command('xcrun', 'simctl', 'bootstatus', device_id, '-b', timeout=STEP_SECONDS)
 
@@ -113,6 +117,9 @@ def verify_recovery_log(app_log):
 
 
 def read_app_log(device_id, bundle_id):
+    # `xcodebuild` can leave the simulator shut down once tests finish; ensure
+    # it is booted before reading the persisted unified log store.
+    boot(device_id)
     return command(
         'xcrun', 'simctl', 'spawn', device_id, 'log', 'show', '--last', '1h', '--style', 'compact',
         '--predicate', f'subsystem == "{bundle_id}"')

@@ -128,14 +128,16 @@ class LinuxAdapter(NativeAdapter):
 
 
 class WindowsAdapter(NativeAdapter):
-    def __init__(self, pid):
+    def __init__(self, pid, timeout=60):
         self.pid = pid
+        self.timeout = timeout
 
     def command(self, operation, name='', value=''):
         script = Path(__file__).with_name('windows_access.ps1')
         output = subprocess.check_output(
             ['powershell.exe', '-NoProfile', '-File', str(script), '-AppProcessId', str(self.pid),
-             '-Operation', operation, '-Name', name, '-Value', str(value)], text=True, timeout=20)
+             '-Operation', operation, '-Name', name, '-Value', str(value)],
+            text=True, timeout=self.timeout)
         return json.loads(output)
 
     def nodes(self):
