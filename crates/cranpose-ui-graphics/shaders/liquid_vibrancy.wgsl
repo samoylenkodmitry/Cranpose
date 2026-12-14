@@ -1,10 +1,11 @@
 override VIBRANCY_MASK: bool = false;
 
 fn source_uv(local: vec2<f32>) -> vec2<f32> {
-    let origin = u[62].xy;
+    let region = region_extent();
+    let origin = region.xy + u[62].xy;
     let extent = u[62].zw;
     return clamp(origin + local * extent, origin + vec2<f32>(0.5), origin + extent - vec2<f32>(0.5))
-        / vec2<f32>(textureDimensions(input_texture));
+        / max(vec2<f32>(textureDimensions(input_texture)), vec2<f32>(1.0));
 }
 
 fn content_projection() -> vec2<f32> {
@@ -53,10 +54,11 @@ fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {
     let base_offset = select(0.0, 0.95, light_ink);
     let base_ink = clamp(source.rgb - vec3<f32>(luminance * base_gain) + vec3<f32>(base_offset * source.a), vec3<f32>(0.0), vec3<f32>(1.0));
     if !VIBRANCY_MASK & (u[1].z <= 0.0) {
-        return vec4<f32>(base_ink, source.a);
+        return vec4<f32>(base_ink, source.a) * composite_factor(input.uv);
     }
     let scale = u[62].zw / max(u[0].yz, vec2<f32>(0.001));
-    let position = (uv * vec2<f32>(textureDimensions(input_texture)) - u[62].xy) / scale;
+    let origin = region_extent().xy + u[62].xy;
+    let position = (uv * vec2<f32>(textureDimensions(input_texture)) - origin) / scale;
     let distance = content_distance(position);
     let aa = 0.5 / max(min(scale.x, scale.y), 0.001);
     let selected = (1.0 - smoothstep(-aa, aa, distance)) * u[2].a;
@@ -67,9 +69,9 @@ fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {
         let projected_uv = source_uv(projected / max(u[0].yz, vec2<f32>(0.001)));
         let projected_source = textureSampleLevel(input_texture, input_sampler, projected_uv, 0.0);
         let ink = mix(source, projected_source, selected);
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0 - ink.a);
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0 - ink.a) * composite_factor(input.uv);
     }
     let accent_offset = select(0.5, 0.0, light_ink);
     let accent_ink = clamp(source.rgb * 0.5 + (u[2].rgb - vec3<f32>(accent_offset)) * source.a, vec3<f32>(0.0), vec3<f32>(1.0));
-    return vec4<f32>(mix(base_ink, accent_ink, selected), source.a);
+    return vec4<f32>(mix(base_ink, accent_ink, selected), source.a) * composite_factor(input.uv);
 }

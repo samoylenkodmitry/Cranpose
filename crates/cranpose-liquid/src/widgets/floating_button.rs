@@ -65,6 +65,7 @@ fn lighting_shader() -> RuntimeShader {
             let mut shader =
                 RuntimeShader::new(cranpose_ui_graphics::LIQUID_FLOATING_LIGHTING_WGSL);
             shader.set_position_independent(true);
+            shader.set_batched_source(true);
             shader
         })
         .clone()

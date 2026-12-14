@@ -9,7 +9,7 @@ fn get_vec2(index: u32) -> vec2<f32> {
 @fragment
 fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {
     let uv = input.uv;
-    let tex_size = vec2<f32>(textureDimensions(input_texture));
+    let tex_size = input_size();
 
     // Effect layer pixel rect injected by renderer in uniform slot 62.
     let effect_rect = vec4<f32>(get_float(248u), get_float(249u), get_float(250u), get_float(251u));
@@ -46,6 +46,6 @@ fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {
         keep_alpha = clamp((start_px - axis_value) / span, 0.0, 1.0);
     }
 
-    let sample = textureSampleLevel(input_texture, input_sampler, uv, 0.0);
-    return sample * keep_alpha;
+    let sample = textureSampleLevel(input_texture, input_sampler, region_uv(uv), 0.0);
+    return sample * (keep_alpha * composite_factor(uv));
 }

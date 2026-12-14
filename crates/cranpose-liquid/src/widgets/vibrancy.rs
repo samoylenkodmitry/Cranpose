@@ -48,7 +48,7 @@ fn shader(pass: InkPass) -> RuntimeShader {
             shader.set_float(0, 0.9);
             shader.set_override("VIBRANCY_MASK", f64::from(matches!(pass, InkPass::Mask)));
             let backdrop = matches!(pass, InkPass::Color);
-            shader.set_batched_source(backdrop);
+            shader.set_batched_source(true);
             shader.set_substrates(if backdrop {
                 &[SubstrateSpec::Mean]
             } else {

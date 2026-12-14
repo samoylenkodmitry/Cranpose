@@ -136,6 +136,17 @@ pub(super) fn shader_atlas_batch_item(
 
 #[expect(clippy::multiple_inherent_impl, reason = "shader layers in their file")]
 impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
+    // Whether a shader-only layer can run inside a shared shader atlas pass
+    // and composite onto its parent with any alpha, rounded clip, or blend mode.
+    pub(super) fn shader_only_atlas_eligible(&mut self, shader: &RuntimeShader) -> bool {
+        shader.substrates().is_empty()
+            && self
+                .renderer
+                .effect_renderer
+                .shader_cache
+                .position_independent(shader)
+    }
+
     // Whether a child's runtime shader can draw in the final pass over the
     // child's content: the shader must apply the child's clip and alpha
     // itself unless the child has neither.
@@ -145,14 +156,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         shader: &RuntimeShader,
     ) -> bool {
         let plain = child.alpha >= 1.0 && child.rounded_clip.is_none();
-        shader.substrates().is_empty()
-            && child.blend_mode == BlendMode::SrcOver
+        child.blend_mode == BlendMode::SrcOver
             && (plain || shader.batched_source())
-            && self
-                .renderer
-                .effect_renderer
-                .shader_cache
-                .position_independent(shader)
+            && self.shader_only_atlas_eligible(shader)
     }
 
     /// The child's shader drawn in the final pass over its surface: `None`
@@ -491,7 +497,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let RenderEffect::Shader { shader } = effect else {
             return None;
         };
-        if !draws_nothing(layer.content(child)) || !self.shader_tail_composites(child, shader) {
+        if !draws_nothing(layer.content(child)) || !self.shader_only_atlas_eligible(shader) {
             return None;
         }
         let place = shader_only_place((layer, child), effect, shader, z, scale, frame, visible)?;
@@ -500,6 +506,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             && let Some(kept) = self.kept_shader_output(child, effect, shader, &place)
         {
             return Some(kept);
+        }
+        if !self.shader_tail_composites(child, shader) {
+            return None;
         }
         if !self.shader_draws_or_paces(effect, shader, layer_pixel_rect, place.size, 1) {
             return Some(self.shader_placeholder(child, shader, &place));
@@ -734,11 +743,17 @@ pub(super) fn shader_only_place(
     visible: DeviceRect,
 ) -> Option<ShaderPlace> {
     let downscaled_offscreen = frame.translation.is_none() && can_project_kept_shader(child);
-    if frame.translation.is_none() && !downscaled_offscreen {
+    let projected_transient = frame.translation.is_none() && can_project_transient_shader(child);
+    if frame.translation.is_none() && !downscaled_offscreen && !projected_transient {
         return None;
     }
     let support =
         child_composite_support(child, shader.output_support(), frame.snap, scale, visible)?;
+    let surface_scale = if projected_transient {
+        scale * child.surface_scale
+    } else {
+        scale
+    };
     let surface_logical = if downscaled_offscreen {
         let padding = effect.input_padding() + effect.output_padding();
         let rect = expand_rect(child.local_bounds, padding);
@@ -746,34 +761,48 @@ pub(super) fn shader_only_place(
     } else {
         child_surface_rect((layer, child), scale)?
     };
-    let surface_rect = DeviceRect::from_logical(surface_logical, scale).snap_out();
+    let child_rect = DeviceRect::from_logical(surface_logical, surface_scale).snap_out();
+    let (surface_rect, placement, pixel_rect) = if let Some(translation) = frame.translation {
+        let mut pixel_rect = layer_pixel_rect(child, child_rect, surface_scale);
+        let exact_x = child_rect.x + translation.x * scale;
+        let exact_y = child_rect.y + translation.y * scale;
+        let dest_x = exact_x.round();
+        let dest_y = exact_y.round();
+        if child.cache_policy != CachePolicy::Offscreen {
+            pixel_rect[0] += exact_x - dest_x;
+            pixel_rect[1] += exact_y - dest_y;
+        }
+        (
+            child_rect,
+            ShaderPlacement::Grid(DeviceRect {
+                x: dest_x,
+                y: dest_y,
+                width: child_rect.width,
+                height: child_rect.height,
+            }),
+            pixel_rect,
+        )
+    } else if let Some(grid) = frame.grid.filter(|_| projected_transient) {
+        let offset = Point::new(grid.x * scale, grid.y * scale);
+        let dest = child_rect.translated(offset).snap_out();
+        let surface_rect = dest.translated(Point::new(-offset.x, -offset.y));
+        let pixel_rect = layer_pixel_rect(child, surface_rect, surface_scale);
+        (surface_rect, ShaderPlacement::Grid(dest), pixel_rect)
+    } else {
+        (
+            child_rect,
+            ShaderPlacement::Projected { dest: frame.dest },
+            layer_pixel_rect(child, child_rect, surface_scale),
+        )
+    };
     let (width, height) = surface_rect.pixel_size();
     if u64::from(width) * u64::from(height) > MAX_SURFACE_PIXELS {
         return None;
     }
-    let mut pixel_rect = layer_pixel_rect(child, surface_rect, scale);
-    let placement = match frame.translation {
-        Some(translation) => {
-            let exact_x = surface_rect.x + translation.x * scale;
-            let exact_y = surface_rect.y + translation.y * scale;
-            let dest_x = exact_x.round();
-            let dest_y = exact_y.round();
-            if child.cache_policy != CachePolicy::Offscreen {
-                pixel_rect[0] += exact_x - dest_x;
-                pixel_rect[1] += exact_y - dest_y;
-            }
-            ShaderPlacement::Grid(DeviceRect {
-                x: dest_x,
-                y: dest_y,
-                width: surface_rect.width,
-                height: surface_rect.height,
-            })
-        }
-        None => ShaderPlacement::Projected { dest: frame.dest },
-    };
     Some(ShaderPlace {
         z,
         surface_rect,
+        surface_scale,
         placement,
         visible: support,
         layer_pixel_rect: pixel_rect,
@@ -791,6 +820,10 @@ fn can_project_kept_shader(child: &ChildLayer) -> bool {
         && axis_aligned_downscale(child.transform)
 }
 
+fn can_project_transient_shader(child: &ChildLayer) -> bool {
+    child.cache_policy != CachePolicy::Offscreen && child.mesh.is_empty()
+}
+
 pub(super) fn composite_kept_shader(
     child: &ChildLayer,
     place: &ShaderPlace,
@@ -798,10 +831,17 @@ pub(super) fn composite_kept_shader(
     texture: Rc<OffscreenTarget>,
     region: Option<DeviceRect>,
 ) -> Option<ResolvedComposite> {
-    let source = CompositeSource {
-        texture,
-        content: SourceContent::retained(&key),
-    };
+    composite_shader_atlas_output(child, place, SourceContent::retained(&key), texture, region)
+}
+
+pub(super) fn composite_shader_atlas_output(
+    child: &ChildLayer,
+    place: &ShaderPlace,
+    content: SourceContent,
+    texture: Rc<OffscreenTarget>,
+    region: Option<DeviceRect>,
+) -> Option<ResolvedComposite> {
+    let source = CompositeSource { texture, content };
     match place.placement {
         ShaderPlacement::Grid(dest) => Some(
             CompositeSlot {
@@ -816,7 +856,7 @@ pub(super) fn composite_kept_shader(
             let surface = SurfaceRender {
                 source: source.clone(),
                 rect: place.surface_rect,
-                scale: place.scale,
+                scale: place.surface_scale,
                 grid_dest: None,
                 region,
                 pixels: RetainedPixels::Final,
@@ -863,6 +903,7 @@ pub(super) enum ShaderPlacement {
 pub(super) struct ShaderPlace {
     pub(super) z: usize,
     pub(super) surface_rect: DeviceRect,
+    pub(super) surface_scale: f32,
     pub(super) placement: ShaderPlacement,
     pub(super) visible: DeviceRect,
     pub(super) layer_pixel_rect: [f32; 4],

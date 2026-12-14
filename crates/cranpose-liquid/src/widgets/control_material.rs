@@ -160,6 +160,7 @@ fn shader(foreground: bool) -> RuntimeShader {
         .get_or_init(|| {
             let mut shader = RuntimeShader::new(cranpose_ui_graphics::LIQUID_CONTROL_CONTENT_WGSL);
             shader.set_position_independent(true);
+            shader.set_batched_source(true);
             shader
         })
         .clone();
