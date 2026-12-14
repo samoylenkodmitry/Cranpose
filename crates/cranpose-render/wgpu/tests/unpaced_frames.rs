@@ -271,7 +271,7 @@ enum PostLossPath {
     HeldPacket,
 }
 
-fn gpu_heavy_shader_page(frame: usize) -> cranpose_render_common::graph::LayerNode {
+fn gpu_heavy_shader_page(frame: u8) -> cranpose_render_common::graph::LayerNode {
     use cranpose_render_common::graph::{ProjectiveTransform, RenderNode};
     use cranpose_ui_graphics::{
         GraphicsLayer, RUNTIME_SHADER_PRELUDE_WGSL, RenderEffect, RuntimeShader,
@@ -289,7 +289,7 @@ fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{\n\
 }}"
     );
     let side = 1024.0;
-    let shift = (frame % 32) as f32;
+    let shift = f32::from(frame % 32);
     let mut shader = RuntimeShader::new(&source);
     shader.set_float(0, shift * 0.01);
     let child = RenderNode::Layer(Box::new(crate::shared_test_support::layer_node(
@@ -311,7 +311,7 @@ fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{\n\
                 width: side - shift,
                 height: side,
             },
-            Color::from_rgb_u8(255, (frame % 255) as u8, 0),
+            Color::from_rgb_u8(255, frame, 0),
         )],
     )));
     support::page_graph(1024, 1024, vec![child])
@@ -381,10 +381,14 @@ fn verify_device_loss_while_uploads_behind(path: PostLossPath) {
     let warmup = renderer
         .render_swapchain_image_for_tests(&texture, &view, 0, 1, false)
         .expect("warmup frame renders");
-    assert_eq!(warmup, PresentOutcome::Presented);
+    assert_eq!(
+        warmup,
+        PresentOutcome::Presented,
+        "warmup frame must present before filling upload generations"
+    );
     drop(target.device.poll(wgpu::PollType::wait_indefinitely()));
 
-    let behind = (1..=32).any(|frame| {
+    let behind = (1..=32u8).any(|frame| {
         renderer.scene_mut().describe(&gpu_heavy_shader_page(frame));
         renderer
             .render_swapchain_image_for_tests(&texture, &view, 0, 1, false)
