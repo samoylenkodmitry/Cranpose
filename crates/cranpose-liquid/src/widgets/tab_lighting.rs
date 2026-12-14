@@ -15,6 +15,7 @@ fn shader() -> RuntimeShader {
             // A framework source is not analyzed on the web, so it declares
             // what the analysis found elsewhere.
             shader.set_position_independent(true);
+            shader.set_batched_source(true);
             shader
         })
         .clone()

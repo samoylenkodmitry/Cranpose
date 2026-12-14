@@ -11,14 +11,13 @@ use super::{
     clip_to_placeholder, composite_z, composites_nothing, draws_nothing,
     effect_batch::{EffectOutcome, EffectWork},
     ensure_sorted_by_key,
-    flat_children::{SurfaceBatchMember, can_read_atlas_surface},
+    flat_children::{SurfaceBatchMember, SurfaceStorage, can_read_atlas_surface},
     kept_shader_batch::{FilledShader, KeptShaderFill},
-    shader_layers::{ShaderPlace, shader_only_place},
+    shader_layers::{ShaderPlace, ShaderPlacement, shader_only_place},
     surface_sources::ForegroundPlanScratch,
 };
 use crate::{
     collect::ChildLayer,
-    draw_pass::SourceContent,
     frame_graph::{FrameCommandRecorder, UploadMode},
     pending_pipelines::RetainedPixels,
     render::admission_gate::AdmissionGate,
@@ -91,6 +90,7 @@ pub(super) enum FgNodeKind {
     Surface {
         plan: SurfacePlan,
         retain: Option<LayerRasterCacheKey>,
+        storage: SurfaceStorage,
         sub_children: Vec<usize>,
     },
     Done,
@@ -247,7 +247,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             if let Some(RenderEffect::Shader { shader }) = &child.effect
                 && draws_nothing(content.content(child))
                 && child.backdrop.is_none()
-                && self.shader_tail_composites(child, shader)
+                && self.shader_only_atlas_eligible(shader)
             {
                 return true;
             }
@@ -281,7 +281,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return;
         };
         if let Some(place) = self.plan_shader_only((layer, child), scale, &frame, visible) {
-            if child.cache_policy == CachePolicy::Offscreen {
+            if self.shader_only_needs_atlas(child, &place) {
                 plan_scratch.nodes.push(FgNode {
                     layer: layer.layer(),
                     parent: None,
@@ -422,6 +422,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 nodes.push(candidate.into_node(FgNodeKind::Surface {
                     plan,
                     retain,
+                    storage: SurfaceStorage::Atlas,
                     sub_children: Vec::new(),
                 }));
                 Some(id)
@@ -443,29 +444,26 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 return;
             }
             if let Some(RenderEffect::Shader { shader }) = &candidate.child.effect
-                && shader.substrates().is_empty()
-                && self
-                    .renderer
-                    .effect_renderer
-                    .shader_cache
-                    .position_independent(shader)
-                && let Some(key) = plan.cache_key(candidate.child)
-                && let Some((texture, region, pixels)) = self.cached_source(
-                    (candidate.layer, candidate.child),
-                    key,
-                    plan.width,
-                    plan.height,
-                )
+                && self.shader_only_atlas_eligible(shader)
             {
-                let surface = plan.surface(
-                    CompositeSource {
-                        texture,
-                        content: SourceContent::retained(&key),
-                    },
-                    region,
-                    pixels,
-                );
-                nodes.push(candidate.into_node(FgNodeKind::CachedSurface(surface)));
+                match self.source_decision(
+                    (candidate.layer, candidate.child),
+                    &plan,
+                    AdmissionGate::rendered,
+                ) {
+                    SourceDecision::Cached(surface) if surface.region.is_none() => {
+                        nodes.push(candidate.into_node(FgNodeKind::CachedSurface(surface)));
+                    }
+                    SourceDecision::Cached(_) => {}
+                    SourceDecision::Render(retain) => {
+                        nodes.push(candidate.into_node(FgNodeKind::Surface {
+                            plan,
+                            retain,
+                            storage: SurfaceStorage::Standalone,
+                            sub_children: Vec::new(),
+                        }));
+                    }
+                }
             }
             return;
         }
@@ -541,6 +539,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                         FgNodeKind::Surface {
                             plan,
                             retain,
+                            storage: SurfaceStorage::Atlas,
                             sub_children: Vec::new(),
                         },
                     ));
@@ -585,11 +584,23 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let RenderEffect::Shader { shader } = effect else {
             return None;
         };
-        if !draws_nothing(layer.content(child)) || !self.shader_tail_composites(child, shader) {
+        if !draws_nothing(layer.content(child)) || !self.shader_only_atlas_eligible(shader) {
             return None;
         }
         let z = child.z_index;
         shader_only_place((layer, child), effect, shader, z, scale, frame, visible)
+    }
+
+    fn shader_only_needs_atlas(&mut self, child: &ChildLayer, place: &ShaderPlace) -> bool {
+        if child.cache_policy == CachePolicy::Offscreen
+            || matches!(place.placement, ShaderPlacement::Projected { .. })
+        {
+            return true;
+        }
+        match child.effect.as_ref() {
+            Some(RenderEffect::Shader { shader }) => !self.shader_tail_composites(child, shader),
+            _ => false,
+        }
     }
 
     fn nested_admission_gate(&self) -> fn(LayerRasterCacheKey) -> AdmissionGate {
@@ -724,6 +735,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 FgNodeKind::Surface {
                     plan,
                     retain,
+                    storage,
                     sub_children,
                 } => {
                     let comp_start = member_composites.len();
@@ -742,6 +754,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                         child_index: node.child_index,
                         plan,
                         retain,
+                        storage,
                         composites: comp_start..comp_end,
                         child_pixels,
                     });

@@ -85,7 +85,8 @@ impl Default for GradientFadeMaskSpec {
 /// - 3: feather in dp
 /// - 4: corner radius in dp
 /// - 5: direction code (0=L->R, 1=R->L, 2=T->B, 3=B->T)
-pub static GRADIENT_CUT_MASK_WGSL: &str = runtime_shader_wgsl!("gradient_cut_mask.wgsl");
+pub static GRADIENT_CUT_MASK_WGSL: &str =
+    runtime_shader_wgsl!("runtime_shader_region.wgsl", "gradient_cut_mask.wgsl");
 
 /// WGSL shader for rounded-rectangle alpha masking with feathered edges.
 ///
@@ -93,7 +94,8 @@ pub static GRADIENT_CUT_MASK_WGSL: &str = runtime_shader_wgsl!("gradient_cut_mas
 /// - 0,1: container size in dp
 /// - 2: edge feather in dp
 /// - 3,4,5,6: corner radii in dp (top-left, top-right, bottom-right, bottom-left)
-pub static ROUNDED_ALPHA_MASK_WGSL: &str = runtime_shader_wgsl!("rounded_alpha_mask.wgsl");
+pub static ROUNDED_ALPHA_MASK_WGSL: &str =
+    runtime_shader_wgsl!("runtime_shader_region.wgsl", "rounded_alpha_mask.wgsl");
 
 /// WGSL shader for directional fade-out alpha masking (DstOut-style).
 ///
@@ -102,7 +104,8 @@ pub static ROUNDED_ALPHA_MASK_WGSL: &str = runtime_shader_wgsl!("rounded_alpha_m
 /// - 2: fade start in dp
 /// - 3: fade end in dp
 /// - 4: direction code (0=L->R, 1=R->L, 2=T->B, 3=B->T)
-pub static GRADIENT_FADE_DST_OUT_WGSL: &str = runtime_shader_wgsl!("gradient_fade_dst_out.wgsl");
+pub static GRADIENT_FADE_DST_OUT_WGSL: &str =
+    runtime_shader_wgsl!("runtime_shader_region.wgsl", "gradient_fade_dst_out.wgsl");
 
 /// Builds a directional cut mask effect.
 ///
@@ -115,6 +118,7 @@ pub fn gradient_cut_mask_effect(
 ) -> RenderEffect {
     let mut shader = RuntimeShader::new(GRADIENT_CUT_MASK_WGSL);
     shader.set_position_independent(true);
+    shader.set_batched_source(true);
     shader.set_float2(0, area_width.max(1.0), area_height.max(1.0));
     shader.set_float(2, spec.progress.clamp(0.0, 1.0));
     shader.set_float(3, spec.feather.max(0.0));
@@ -150,6 +154,7 @@ pub fn rounded_corner_alpha_mask_effect(
 ) -> RenderEffect {
     let mut shader = RuntimeShader::new(ROUNDED_ALPHA_MASK_WGSL);
     shader.set_position_independent(true);
+    shader.set_batched_source(true);
     shader.set_float2(0, area_width.max(1.0), area_height.max(1.0));
     shader.set_float(2, edge_feather.max(0.0));
     shader.set_float4(
@@ -174,6 +179,7 @@ pub fn gradient_fade_dst_out_effect(
 ) -> RenderEffect {
     let mut shader = RuntimeShader::new(GRADIENT_FADE_DST_OUT_WGSL);
     shader.set_position_independent(true);
+    shader.set_batched_source(true);
     shader.set_float2(0, area_width.max(1.0), area_height.max(1.0));
     shader.set_float(2, spec.start);
     shader.set_float(3, spec.end);

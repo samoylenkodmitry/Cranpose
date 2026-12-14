@@ -103,6 +103,7 @@ mod page_background;
 mod pass_timing_report;
 mod path_fill;
 mod pipeline_cache_lifecycle;
+mod pixel_local_shader_atlas;
 mod pixel_sensitive_collection;
 mod precompiled_fixed_stages;
 mod precompiled_shader_parity;

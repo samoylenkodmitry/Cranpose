@@ -21,7 +21,7 @@ fn rounded_rect_alpha(local_px: vec2<f32>, size_px: vec2<f32>, corner_radius_px:
 @fragment
 fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {
     let uv = input.uv;
-    let tex_size = vec2<f32>(textureDimensions(input_texture));
+    let tex_size = input_size();
 
     // Effect layer pixel rect injected by renderer in uniform slot 62.
     let effect_rect = vec4<f32>(get_float(248u), get_float(249u), get_float(250u), get_float(251u));
@@ -61,6 +61,6 @@ fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {
     let shape_alpha = rounded_rect_alpha(local_px, size_px, corner_radius_px);
     let mask = directional_alpha * shape_alpha;
 
-    let sample = textureSampleLevel(input_texture, input_sampler, uv, 0.0);
-    return sample * mask;
+    let sample = textureSampleLevel(input_texture, input_sampler, region_uv(uv), 0.0);
+    return sample * (mask * composite_factor(uv));
 }

@@ -129,7 +129,7 @@ fn evaluate_brush(local: vec2<f32>) -> vec4<f32> {
 }
 
 fn sample_mask_alpha(uv: vec2<f32>) -> f32 {
-    return textureSampleLevel(input_texture, input_sampler, uv, 0.0).a;
+    return textureSampleLevel(input_texture, input_sampler, region_uv(uv), 0.0).a;
 }
 
 fn max_dilated_alpha(uv: vec2<f32>, texel: vec2<f32>, radius_px: f32, center_alpha: f32) -> f32 {
@@ -162,7 +162,7 @@ fn max_dilated_alpha(uv: vec2<f32>, texel: vec2<f32>, radius_px: f32, center_alp
 
 @fragment
 fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {
-    let sampled = textureSampleLevel(input_texture, input_sampler, input.uv, 0.0);
+    let sampled = textureSampleLevel(input_texture, input_sampler, region_uv(input.uv), 0.0);
     let draw_mode = uniform_u32(u[5].x);
     let fill_alpha = sampled.a;
     if (draw_mode == DRAW_FILL && fill_alpha <= 0.0) {
@@ -174,7 +174,7 @@ fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {
     let layer_origin = layer_rect.xy;
     let layer_size = max(layer_rect.zw, vec2<f32>(0.00001));
     let layer_max = layer_origin + layer_size;
-    let tex_size = vec2<f32>(textureDimensions(input_texture));
+    let tex_size = input_size();
     let pixel = input.uv * tex_size;
     if (pixel.x < layer_origin.x || pixel.y < layer_origin.y ||
         pixel.x > layer_max.x || pixel.y > layer_max.y) {
@@ -200,6 +200,6 @@ fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {
 
     let brush = evaluate_brush(local);
     let alpha_multiplier = clamp(u[0].w, 0.0, 1.0);
-    let out_alpha = material_alpha * brush.a * alpha_multiplier;
+    let out_alpha = material_alpha * brush.a * alpha_multiplier * composite_factor(input.uv);
     return vec4<f32>(brush.rgb * out_alpha, out_alpha);
 }

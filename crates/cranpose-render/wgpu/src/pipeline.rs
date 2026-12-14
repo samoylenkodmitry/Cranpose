@@ -196,6 +196,7 @@ fn build_gpu_text_effect(
     let effect_rect = expand_text_effect_rect(text_rect, stroke_padding);
     let mut shader = RuntimeShader::new(GPU_TEXT_BRUSH_EFFECT_SHADER);
     shader.set_position_independent(true);
+    shader.set_batched_source(true);
     shader.set_input_padding(stroke_padding);
     let logical_width = text_rect.width.max(f32::EPSILON);
     let logical_height = text_rect.height.max(f32::EPSILON);
@@ -217,85 +218,16 @@ fn build_gpu_text_effect(
         1.0
     };
 
-    let (brush_type, colors, stops, tile_mode) = match &material.brush {
-        Brush::LinearGradient {
-            colors,
-            stops,
-            start,
-            end,
-            tile_mode,
-        } => {
-            let resolved_start_x = resolve_gradient_component(logical_width, start.x);
-            let resolved_start_y = resolve_gradient_component(logical_height, start.y);
-            let resolved_end_x = resolve_gradient_component(logical_width, end.x);
-            let resolved_end_y = resolve_gradient_component(logical_height, end.y);
-            set_shader_vec4(
-                &mut shader,
-                2,
-                [
-                    resolved_start_x,
-                    resolved_start_y,
-                    resolved_end_x,
-                    resolved_end_y,
-                ],
-            );
-            (
-                GPU_TEXT_BRUSH_KIND_LINEAR,
-                colors,
-                stops.as_deref(),
-                *tile_mode,
-            )
-        }
-        Brush::RadialGradient {
-            colors,
-            stops,
-            center,
-            radius,
-            tile_mode,
-        } => {
-            set_shader_vec4(&mut shader, 3, [center.x, center.y, *radius, 0.0]);
-            (
-                GPU_TEXT_BRUSH_KIND_RADIAL,
-                colors,
-                stops.as_deref(),
-                *tile_mode,
-            )
-        }
-        Brush::SweepGradient {
-            colors,
-            stops,
-            center,
-        } => {
-            set_shader_vec4(&mut shader, 4, [center.x, center.y, 0.0, 0.0]);
-            (
-                GPU_TEXT_BRUSH_KIND_SWEEP,
-                colors,
-                stops.as_deref(),
-                TileMode::Clamp,
-            )
-        }
-        Brush::Solid(color) => {
-            set_shader_vec4(
-                &mut shader,
-                GPU_TEXT_BRUSH_EFFECT_FIRST_STOP_SLOT,
-                [color.r(), color.g(), color.b(), color.a()],
-            );
-            shader.set_float((GPU_TEXT_BRUSH_EFFECT_FIRST_STOP_SLOT + 1) * 4, 0.0);
-            set_shader_vec4(
-                &mut shader,
-                0,
-                [
-                    GPU_TEXT_BRUSH_KIND_SOLID,
-                    1.0,
-                    tile_mode_to_shader_uniform(TileMode::Clamp),
-                    alpha,
-                ],
-            );
-            return Some((RenderEffect::runtime_shader(shader), effect_rect));
-        }
+    let Some(gradient) = write_gpu_text_brush_header(
+        &mut shader,
+        &material.brush,
+        (logical_width, logical_height),
+        alpha,
+    ) else {
+        return Some((RenderEffect::runtime_shader(shader), effect_rect));
     };
 
-    let stop_count = colors.len();
+    let stop_count = gradient.colors.len();
     if stop_count == 0 || stop_count > GPU_TEXT_BRUSH_EFFECT_MAX_STOPS {
         return None;
     }
@@ -304,15 +236,15 @@ fn build_gpu_text_effect(
         &mut shader,
         0,
         [
-            brush_type,
+            gradient.brush_type,
             stop_count as f32,
-            tile_mode_to_shader_uniform(tile_mode),
+            tile_mode_to_shader_uniform(gradient.tile_mode),
             alpha,
         ],
     );
 
-    let resolved_stops = normalized_gradient_stops(stop_count, stops);
-    for (index, color) in colors.iter().enumerate() {
+    let resolved_stops = normalized_gradient_stops(stop_count, gradient.stops);
+    for (index, color) in gradient.colors.iter().enumerate() {
         let color_slot = GPU_TEXT_BRUSH_EFFECT_FIRST_STOP_SLOT + index * 2;
         set_shader_vec4(
             &mut shader,
@@ -323,6 +255,94 @@ fn build_gpu_text_effect(
     }
 
     Some((RenderEffect::runtime_shader(shader), effect_rect))
+}
+
+struct GpuTextGradient<'a> {
+    brush_type: f32,
+    colors: &'a [Color],
+    stops: Option<&'a [f32]>,
+    tile_mode: TileMode,
+}
+
+fn write_gpu_text_brush_header<'a>(
+    shader: &mut RuntimeShader,
+    brush: &'a Brush,
+    (logical_width, logical_height): (f32, f32),
+    alpha: f32,
+) -> Option<GpuTextGradient<'a>> {
+    match brush {
+        Brush::LinearGradient {
+            colors,
+            stops,
+            start,
+            end,
+            tile_mode,
+        } => {
+            set_shader_vec4(
+                shader,
+                2,
+                [
+                    resolve_gradient_component(logical_width, start.x),
+                    resolve_gradient_component(logical_height, start.y),
+                    resolve_gradient_component(logical_width, end.x),
+                    resolve_gradient_component(logical_height, end.y),
+                ],
+            );
+            Some(GpuTextGradient {
+                brush_type: GPU_TEXT_BRUSH_KIND_LINEAR,
+                colors,
+                stops: stops.as_deref(),
+                tile_mode: *tile_mode,
+            })
+        }
+        Brush::RadialGradient {
+            colors,
+            stops,
+            center,
+            radius,
+            tile_mode,
+        } => {
+            set_shader_vec4(shader, 3, [center.x, center.y, *radius, 0.0]);
+            Some(GpuTextGradient {
+                brush_type: GPU_TEXT_BRUSH_KIND_RADIAL,
+                colors,
+                stops: stops.as_deref(),
+                tile_mode: *tile_mode,
+            })
+        }
+        Brush::SweepGradient {
+            colors,
+            stops,
+            center,
+        } => {
+            set_shader_vec4(shader, 4, [center.x, center.y, 0.0, 0.0]);
+            Some(GpuTextGradient {
+                brush_type: GPU_TEXT_BRUSH_KIND_SWEEP,
+                colors,
+                stops: stops.as_deref(),
+                tile_mode: TileMode::Clamp,
+            })
+        }
+        Brush::Solid(color) => {
+            set_shader_vec4(
+                shader,
+                GPU_TEXT_BRUSH_EFFECT_FIRST_STOP_SLOT,
+                [color.r(), color.g(), color.b(), color.a()],
+            );
+            shader.set_float((GPU_TEXT_BRUSH_EFFECT_FIRST_STOP_SLOT + 1) * 4, 0.0);
+            set_shader_vec4(
+                shader,
+                0,
+                [
+                    GPU_TEXT_BRUSH_KIND_SOLID,
+                    1.0,
+                    tile_mode_to_shader_uniform(TileMode::Clamp),
+                    alpha,
+                ],
+            );
+            None
+        }
+    }
 }
 
 fn gpu_text_effect_for_style(

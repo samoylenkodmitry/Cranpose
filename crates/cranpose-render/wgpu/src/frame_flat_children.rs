@@ -32,6 +32,12 @@ use crate::{
     scenes::{LayerIndex, SceneView},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SurfaceStorage {
+    Atlas,
+    Standalone,
+}
+
 pub(super) struct SurfaceBatchMember {
     pub(super) index: usize,
     // The layer the child is a child of.
@@ -39,6 +45,7 @@ pub(super) struct SurfaceBatchMember {
     pub(super) child_index: usize,
     pub(super) plan: SurfacePlan,
     pub(super) retain: Option<LayerRasterCacheKey>,
+    pub(super) storage: SurfaceStorage,
     pub(super) composites: Range<usize>,
     pub(super) child_pixels: RetainedPixels,
 }
@@ -137,11 +144,25 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         surfaces: &mut Vec<(usize, SurfaceRender)>,
         blur_batch: &mut super::surface_sources::BlurBatchScratch,
     ) -> Result<(), String> {
+        let mut standalone_len = 0;
+        for i in 0..batch.len() {
+            if batch[i].storage == SurfaceStorage::Standalone {
+                batch.swap(standalone_len, i);
+                standalone_len += 1;
+            }
+        }
+        let (standalone, atlased) = batch.split_at_mut(standalone_len);
+        for member in standalone {
+            surfaces.push((
+                member.index,
+                self.render_member_alone(root, member, member_composites, blur_batch)?,
+            ));
+        }
         let kept = if self.renderer.copy_free == UploadMode::Mapped {
             let mut kept_len = 0;
-            for i in 0..batch.len() {
-                if batch[i].retain.is_some() {
-                    batch.swap(kept_len, i);
+            for i in 0..atlased.len() {
+                if atlased[i].retain.is_some() {
+                    atlased.swap(kept_len, i);
                     kept_len += 1;
                 }
             }
@@ -149,7 +170,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         } else {
             0
         };
-        let (kept, drawn) = batch.split_at(kept);
+        let (kept, drawn) = atlased.split_at(kept);
         for (group, retention) in [
             (kept, AtlasRetention::KeptInPlace),
             (drawn, AtlasRetention::Transient),

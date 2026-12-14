@@ -87,7 +87,8 @@ pub const MODULES: [(&str, &str); 11] = [
 ];
 
 /// RuntimeShader source for GPU text brush effects (gradient/stroked text).
-pub static GPU_TEXT_BRUSH_EFFECT_WGSL: &str = runtime_shader_wgsl!("gpu_text_brush_effect.wgsl");
+pub static GPU_TEXT_BRUSH_EFFECT_WGSL: &str =
+    runtime_shader_wgsl!("runtime_shader_region.wgsl", "gpu_text_brush_effect.wgsl");
 
 /// Each built-in runtime shader module, by stable name: used on WebGL to
 /// precompile build-time GLSL templates and exact first-screen GLSL without

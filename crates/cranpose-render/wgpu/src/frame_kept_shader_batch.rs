@@ -8,14 +8,14 @@ use cranpose_render_common::{graph::CachePolicy, raster_cache::LayerRasterCacheK
 use cranpose_ui_graphics::{MAX_SUBSTRATES, RenderEffect, RuntimeShader};
 
 use super::{
-    AtlasPlacement, CompositeSlot, CompositeSource, DeviceRect, FrameExecutor, Resolved,
-    ResolvedComposite, ResolvedCompositeKind, TRANSPARENT_SOURCE,
+    AtlasPlacement, CompositeSlot, CompositeSource, DeviceRect, FrameExecutor, PendingBackdrop,
+    Resolved, ResolvedComposite, ResolvedCompositeKind, TRANSPARENT_SOURCE,
     effect_batch::EffectAtlasStorage,
     foreground_batch::{FgNode, FgNodeKind},
     pack_sizes_into,
     shader_layers::{
-        ShaderAtlasSlot, ShaderPlace, ShaderPlacement, composite_kept_shader, kept_shader_key,
-        shader_atlas_batch_item,
+        ShaderAtlasSlot, ShaderPlace, ShaderPlacement, composite_kept_shader,
+        composite_shader_atlas_output, kept_shader_key, shader_atlas_batch_item,
     },
     square_width,
 };
@@ -57,6 +57,7 @@ struct ShaderOnlyCandidate {
 pub(super) struct FillPlan<'a> {
     pub(super) fills: Vec<KeptShaderFill<'a>>,
     candidates: Vec<ShaderOnlyCandidate>,
+    transient: smallvec::SmallVec<[usize; 16]>,
     deferred: Vec<usize>,
     planned_pixels: u64,
 }
@@ -138,6 +139,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 (resolved, node_composites),
             );
         }
+        if !plan.transient.is_empty() {
+            self.finish_transient_shader_only(
+                (root, nodes),
+                &plan.transient,
+                (resolved, node_composites, node_pixels),
+                blur_batch,
+            )?;
+        }
         self.finish_deferred_shaders(root, nodes, &plan.deferred, resolved, node_composites);
         Ok(())
     }
@@ -206,9 +215,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return;
         };
         if child.cache_policy != CachePolicy::Offscreen {
-            if node.parent.is_some() {
-                *nested_slot = self.resolve_transient_shader_only(child, effect, shader, place);
-            }
+            self.classify_transient_shader_only(
+                id,
+                (child, effect, shader, place, node),
+                resolved,
+                nested_slot,
+                plan,
+            );
             return;
         }
         let (width, height) = place.size;
@@ -228,9 +241,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return;
         }
         if !self.renderer.layer_cache.fits(width, height) {
-            if node.parent.is_some() {
-                *nested_slot = self.resolve_transient_shader_only(child, effect, shader, place);
-            }
+            self.classify_transient_shader_only(
+                id,
+                (child, effect, shader, place, node),
+                resolved,
+                nested_slot,
+                plan,
+            );
             return;
         }
         let stored_key = disk_key(&key);
@@ -400,21 +417,17 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         .into()
     }
 
-    fn encode_kept_shader_atlas(
+    fn pack_shader_atlases(
         &mut self,
-        fills: &[KeptShaderFill<'_>],
+        storage: EffectAtlasStorage,
         blur_batch: &mut super::surface_sources::BlurBatchScratch,
-    ) -> Result<Vec<Option<FilledShader>>, String> {
+        fill_sizes: impl FnOnce(&mut Vec<(u32, u32)>),
+    ) -> (super::surface_atlas::PackScratch, Vec<Rc<OffscreenTarget>>) {
         let limit = self.renderer.surface_atlases.limit();
-        let storage = if self.renderer.copy_free == UploadMode::Mapped {
-            EffectAtlasStorage::KeptInPlace
-        } else {
-            EffectAtlasStorage::Transient
-        };
         let mut sizes = std::mem::take(&mut blur_batch.dest_sizes);
         let mut pack = std::mem::take(&mut blur_batch.dest_pack);
         sizes.clear();
-        sizes.extend(fills.iter().map(|fill| fill.size));
+        fill_sizes(&mut sizes);
         let shelf_width = match storage {
             EffectAtlasStorage::KeptInPlace => square_width(&sizes, limit),
             EffectAtlasStorage::Transient => {
@@ -424,22 +437,29 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         pack_sizes_into(&sizes, limit, shelf_width, &mut pack);
         blur_batch.dest_sizes = sizes;
         let mut atlases = std::mem::take(&mut blur_batch.dest_atlases);
+        self.acquire_effect_atlases_into(&pack.packer, limit, storage, &mut atlases);
+        (pack, atlases)
+    }
+
+    fn encode_kept_shader_atlas(
+        &mut self,
+        fills: &[KeptShaderFill<'_>],
+        blur_batch: &mut super::surface_sources::BlurBatchScratch,
+    ) -> Result<Vec<Option<FilledShader>>, String> {
+        let storage = if self.renderer.copy_free == UploadMode::Mapped {
+            EffectAtlasStorage::KeptInPlace
+        } else {
+            EffectAtlasStorage::Transient
+        };
+        let (pack, mut atlases) = self.pack_shader_atlases(storage, blur_batch, |sizes| {
+            sizes.extend(fills.iter().map(|fill| fill.size));
+        });
         let mut members = std::mem::take(&mut blur_batch.kept_members);
         let mut sources = std::mem::take(&mut blur_batch.kept_sources);
-        self.acquire_effect_atlases_into(&pack.packer, limit, storage, &mut atlases);
-        let slots = &pack.slots;
         let mut results: Vec<Option<FilledShader>> = vec![None; fills.len()];
         let run = (|| -> Result<(), String> {
             for (atlas_idx, atlas) in atlases.iter().enumerate() {
-                members.clear();
-                members.extend(
-                    slots
-                        .iter()
-                        .copied()
-                        .enumerate()
-                        .filter_map(|(i, slot)| Some((i, slot.filter(|s| s.atlas == atlas_idx)?))),
-                );
-                if members.is_empty() {
+                if !collect_atlas_members(&pack.slots, atlas_idx, &mut members) {
                     continue;
                 }
                 sources.clear();
@@ -482,13 +502,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
             Ok(())
         })();
-        sources.clear();
-        members.clear();
-        atlases.clear();
-        blur_batch.kept_sources = sources;
-        blur_batch.kept_members = members;
-        blur_batch.dest_atlases = atlases;
-        blur_batch.dest_pack = pack;
+        restore_shader_atlas_scratch(
+            blur_batch,
+            pack,
+            &mut atlases,
+            &mut members,
+            Some(&mut sources),
+        );
         run?;
         Ok(results)
     }
@@ -557,6 +577,312 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             pixels: held.clone(),
         }
     }
+
+    fn classify_transient_shader_only(
+        &mut self,
+        id: usize,
+        (child, effect, shader, place, node): (
+            &ChildLayer,
+            &RenderEffect,
+            &Arc<RuntimeShader>,
+            &ShaderPlace,
+            &FgNode,
+        ),
+        resolved: &mut [Option<Resolved>],
+        nested_slot: &mut Option<ResolvedComposite>,
+        plan: &mut FillPlan<'_>,
+    ) {
+        if matches!(place.placement, ShaderPlacement::Grid(_))
+            && self.shader_tail_composites(child, shader)
+        {
+            if node.parent.is_some() {
+                *nested_slot = self.resolve_transient_shader_only(child, effect, shader, place);
+            }
+            return;
+        }
+        if !self.effect_draws_now(effect, place.layer_pixel_rect, place.size) {
+            let placeholder = self.shader_placeholder(child, shader, place);
+            record_shader_only_outcome(node, placeholder, resolved, nested_slot);
+            return;
+        }
+        plan.transient.push(id);
+    }
+
+    fn finish_transient_shader_only(
+        &mut self,
+        (root, nodes): (crate::scenes::SceneView<'_>, &[FgNode]),
+        transient: &[usize],
+        outputs: (
+            &mut [Option<Resolved>],
+            &mut [Option<ResolvedComposite>],
+            &mut [RetainedPixels],
+        ),
+        blur_batch: &mut super::surface_sources::BlurBatchScratch,
+    ) -> Result<(), String> {
+        let should_batch = transient.len() >= 2
+            || transient
+                .first()
+                .is_some_and(|&id| nodes[id].parent.is_some());
+        if !should_batch {
+            return Ok(());
+        }
+        let (pack, mut atlases) =
+            self.pack_shader_atlases(EffectAtlasStorage::Transient, blur_batch, |sizes| {
+                sizes.extend(transient.iter().map(|&id| match &nodes[id].kind {
+                    FgNodeKind::ShaderOnly(place) => place.size,
+                    _ => (0, 0),
+                }));
+            });
+        let mut members = std::mem::take(&mut blur_batch.kept_members);
+        let mut sources = std::mem::take(&mut blur_batch.kept_sources);
+        let (resolved, node_composites, node_pixels) = outputs;
+        let run = (|| -> Result<(), String> {
+            for (atlas_idx, atlas) in atlases.iter().enumerate() {
+                if !collect_atlas_members(&pack.slots, atlas_idx, &mut members) {
+                    continue;
+                }
+                self.encode_transient_shader_atlas_slice(
+                    atlas,
+                    (root, nodes, transient),
+                    (&members, &mut sources),
+                    (resolved, node_composites, node_pixels),
+                )?;
+            }
+            Ok(())
+        })();
+        restore_shader_atlas_scratch(
+            blur_batch,
+            pack,
+            &mut atlases,
+            &mut members,
+            Some(&mut sources),
+        );
+        run
+    }
+
+    fn encode_transient_shader_atlas_slice(
+        &mut self,
+        atlas: &Rc<OffscreenTarget>,
+        (root, nodes, transient): (crate::scenes::SceneView<'_>, &[FgNode], &[usize]),
+        (members, sources): (&[(usize, AtlasPlacement)], &mut Vec<Rc<OffscreenTarget>>),
+        (resolved, node_composites, node_pixels): (
+            &mut [Option<Resolved>],
+            &mut [Option<ResolvedComposite>],
+            &mut [RetainedPixels],
+        ),
+    ) -> Result<(), String> {
+        sources.clear();
+        sources.extend(members.iter().map(|&(i, _)| {
+            let node = &nodes[transient[i]];
+            let (_, child) = root.child_of(node.layer, node.child_index);
+            let FgNodeKind::ShaderOnly(place) = &node.kind else {
+                unreachable!("transient list holds only ShaderOnly nodes");
+            };
+            let Some(RenderEffect::Shader { shader }) = child.effect.as_ref() else {
+                unreachable!("ShaderOnly node has a shader effect");
+            };
+            let input = self.transparent_input(shader);
+            self.renderer
+                .transparent_source(self.recorder, place.size, input)
+        }));
+        let atlas_size = (atlas.width, atlas.height);
+        let batch_items = members
+            .iter()
+            .zip(sources.iter())
+            .filter_map(|(&(i, slot), source)| {
+                let node = &nodes[transient[i]];
+                let (_, child) = root.child_of(node.layer, node.child_index);
+                let FgNodeKind::ShaderOnly(place) = &node.kind else {
+                    return None;
+                };
+                let RenderEffect::Shader { shader } = child.effect.as_ref()? else {
+                    return None;
+                };
+                shader_atlas_batch_item(
+                    slot,
+                    place.size,
+                    atlas_size,
+                    ShaderAtlasSlot {
+                        source: source.as_ref(),
+                        shader: shader.as_ref(),
+                        layer_pixel_rect: place.layer_pixel_rect,
+                        source_region: None,
+                        source_logical_size: None,
+                    },
+                )
+            });
+        let held = self.encode_shader_atlas(
+            atlas,
+            "Transient Shader Atlas Pass",
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            batch_items,
+        )?;
+        for &(i, slot) in members {
+            let node_id = transient[i];
+            let node = &nodes[node_id];
+            let FgNodeKind::ShaderOnly(place) = &node.kind else {
+                continue;
+            };
+            let (_, child) = root.child_of(node.layer, node.child_index);
+            let region = DeviceRect {
+                x: slot.x as f32,
+                y: slot.y as f32,
+                width: place.size.0 as f32,
+                height: place.size.1 as f32,
+            };
+            node_pixels[node_id] = held.clone();
+            let composite = composite_shader_atlas_output(
+                child,
+                place,
+                SourceContent::Transient,
+                Rc::clone(atlas),
+                Some(region),
+            );
+            record_shader_only_outcome(node, composite, resolved, &mut node_composites[node_id]);
+        }
+        Ok(())
+    }
+
+    // Resolves standalone backdrop captures in a stage, collapsing two or more
+    // independent shader backdrops that cannot draw in the parent pass into one
+    // shared shader atlas pass while keeping each capture texture isolated.
+    pub(super) fn resolve_single_backdrops(
+        &mut self,
+        items: &[PendingBackdrop<'_>],
+        singles: &mut [Option<Rc<OffscreenTarget>>],
+        scale: f32,
+        blur_batch: &mut super::surface_sources::BlurBatchScratch,
+        out: &mut Vec<ResolvedComposite>,
+    ) -> Result<(), String> {
+        let mut batched: smallvec::SmallVec<[usize; 16]> = smallvec::SmallVec::new();
+        for (index, item) in items.iter().enumerate() {
+            if singles[index].is_some()
+                && let RenderEffect::Shader { shader } = item.effect
+                && !item.composites_tail(shader)
+                && self.shader_only_atlas_eligible(shader)
+            {
+                batched.push(index);
+            }
+        }
+        if batched.len() >= 2 {
+            self.encode_backdrop_shader_atlas(items, &batched, singles, blur_batch, out)?;
+        }
+        for (index, item) in items.iter().enumerate() {
+            if let Some(capture) = singles[index].take() {
+                out.push(self.resolve_captured_backdrop(item, capture, scale)?);
+            }
+        }
+        Ok(())
+    }
+
+    fn encode_backdrop_shader_atlas(
+        &mut self,
+        items: &[PendingBackdrop<'_>],
+        batched: &[usize],
+        singles: &mut [Option<Rc<OffscreenTarget>>],
+        blur_batch: &mut super::surface_sources::BlurBatchScratch,
+        out: &mut Vec<ResolvedComposite>,
+    ) -> Result<(), String> {
+        let (pack, mut atlases) =
+            self.pack_shader_atlases(EffectAtlasStorage::Transient, blur_batch, |sizes| {
+                sizes.extend(batched.iter().map(|&index| {
+                    let capture = singles[index].as_ref().expect("batched backdrop capture");
+                    (capture.width, capture.height)
+                }));
+            });
+        let mut members = std::mem::take(&mut blur_batch.kept_members);
+        let run = (|| -> Result<(), String> {
+            for (atlas_idx, atlas) in atlases.iter().enumerate() {
+                if !collect_atlas_members(&pack.slots, atlas_idx, &mut members) {
+                    continue;
+                }
+                let atlas_size = (atlas.width, atlas.height);
+                let batch_items = members.iter().filter_map(|&(i, slot)| {
+                    let index = batched[i];
+                    let item = &items[index];
+                    let capture = singles[index].as_ref()?;
+                    let RenderEffect::Shader { shader } = item.effect else {
+                        return None;
+                    };
+                    shader_atlas_batch_item(
+                        slot,
+                        (capture.width, capture.height),
+                        atlas_size,
+                        ShaderAtlasSlot {
+                            source: capture.as_ref(),
+                            shader: shader.as_ref(),
+                            layer_pixel_rect: item.layer_pixel_rect(),
+                            source_region: None,
+                            source_logical_size: None,
+                        },
+                    )
+                });
+                self.encode_shader_atlas(
+                    atlas,
+                    "Backdrop Shader Atlas Pass",
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    batch_items,
+                )?;
+                for &(i, slot) in &members {
+                    let index = batched[i];
+                    let Some(capture) = singles[index].take() else {
+                        continue;
+                    };
+                    let region = (
+                        slot.x as f32,
+                        slot.y as f32,
+                        capture.width as f32,
+                        capture.height as f32,
+                    );
+                    out.push(super::backdrop_blit(
+                        &items[index],
+                        CompositeSource {
+                            texture: Rc::clone(atlas),
+                            content: SourceContent::Transient,
+                        },
+                        Some(region),
+                    ));
+                }
+            }
+            Ok(())
+        })();
+        restore_shader_atlas_scratch(blur_batch, pack, &mut atlases, &mut members, None);
+        run
+    }
+}
+
+fn collect_atlas_members(
+    slots: &[Option<AtlasPlacement>],
+    atlas_idx: usize,
+    members: &mut Vec<(usize, AtlasPlacement)>,
+) -> bool {
+    members.clear();
+    members.extend(
+        slots
+            .iter()
+            .copied()
+            .enumerate()
+            .filter_map(|(i, slot)| Some((i, slot.filter(|s| s.atlas == atlas_idx)?))),
+    );
+    !members.is_empty()
+}
+
+fn restore_shader_atlas_scratch(
+    blur_batch: &mut super::surface_sources::BlurBatchScratch,
+    pack: super::surface_atlas::PackScratch,
+    atlases: &mut Vec<Rc<OffscreenTarget>>,
+    members: &mut Vec<(usize, AtlasPlacement)>,
+    sources: Option<&mut Vec<Rc<OffscreenTarget>>>,
+) {
+    if let Some(sources) = sources {
+        sources.clear();
+        blur_batch.kept_sources = std::mem::take(sources);
+    }
+    members.clear();
+    atlases.clear();
+    blur_batch.kept_members = std::mem::take(members);
+    blur_batch.dest_atlases = std::mem::take(atlases);
+    blur_batch.dest_pack = pack;
 }
 
 pub(super) fn kept_shader_composite(

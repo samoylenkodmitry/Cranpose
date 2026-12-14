@@ -1241,14 +1241,19 @@ fn composite_coverage(composite: &ResolvedComposite) -> Option<DeviceRect> {
 
 /// A backdrop's result blitted where the backdrop sits, through its rounded
 /// mask and scissored to what is visible.
-fn backdrop_blit(item: &PendingBackdrop<'_>, source: CompositeSource) -> ResolvedComposite {
-    item.slot(source).composite(ResolvedCompositeKind::Blit {
+fn backdrop_blit(
+    item: &PendingBackdrop<'_>,
+    source: CompositeSource,
+    source_viewport: Option<(f32, f32, f32, f32)>,
+) -> ResolvedComposite {
+    let kind = ResolvedCompositeKind::Blit {
         alpha: item.alpha,
         blend_mode: BlendMode::SrcOver,
         rounded_mask: item.rounded_mask,
         sample_mode: CompositeSampleMode::Nearest,
-        source_viewport: None,
-    })
+        source_viewport,
+    };
+    item.slot(source).composite(kind)
 }
 
 /// A transformed child's surface projected through its transform; none
@@ -2868,12 +2873,8 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 self.renderer.stage_side_scratch = scratch;
                 side_result?;
             }
-            for (index, item) in items.iter().enumerate() {
-                if let Some(capture) = plan.singles[index].take() {
-                    plan.outputs
-                        .push(self.resolve_captured_backdrop(item, capture, scale)?);
-                }
-            }
+            let out = &mut plan.outputs;
+            self.resolve_single_backdrops(items, &mut plan.singles, scale, pass.blur_batch, out)?;
             Ok(())
         })();
         plan.singles.clear();
@@ -3151,13 +3152,11 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             reads,
             "Backdrop Effect",
         )?;
-        Ok(backdrop_blit(
-            item,
-            CompositeSource {
-                texture: result,
-                content: SourceContent::Transient,
-            },
-        ))
+        let source = CompositeSource {
+            texture: result,
+            content: SourceContent::Transient,
+        };
+        Ok(backdrop_blit(item, source, None))
     }
 
     /// Reads what a backdrop at `z` in the layer sees within `rect` into a

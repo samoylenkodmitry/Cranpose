@@ -1,8 +1,8 @@
 @fragment
 fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {
-    let source = textureSampleLevel(input_texture, input_sampler, input.uv, 0.0);
+    let source = textureSampleLevel(input_texture, input_sampler, region_uv(input.uv), 0.0);
     let scale = u[62].zw / max(u[0].xy, vec2<f32>(0.001));
-    let position = (input.uv * vec2<f32>(textureDimensions(input_texture)) - u[62].xy) / scale;
+    let position = (input.uv * input_size() - u[62].xy) / scale;
     let half_size = u[0].xy * 0.5;
     let radius = min(half_size.x, half_size.y);
     let q = abs(position - half_size) - half_size + vec2<f32>(radius);
@@ -18,5 +18,5 @@ fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {
     let lit_luma = dot(lit, vec3<f32>(0.2126, 0.7152, 0.0722));
     let local = clamp((lit - vec3<f32>(lit_luma)) * 2.7272727 + vec3<f32>(lit_luma * 1.8181818), vec3<f32>(0.0), vec3<f32>(1.0));
     let mask = blurred_disk(length(position - u[0].zw), u[1].z);
-    return vec4<f32>(mix(lit, local, mask * u[1].y), source.a) * coverage;
+    return vec4<f32>(mix(lit, local, mask * u[1].y), source.a) * (coverage * composite_factor(input.uv));
 }
