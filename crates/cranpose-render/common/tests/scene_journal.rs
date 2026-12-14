@@ -283,6 +283,7 @@ fn keyed_squares(swapped: Rc<RefCell<Option<MutableState<bool>>>>) -> cranpose_u
                         cranpose_ui::Box(
                             Modifier::empty()
                                 .size(Size::new(40.0, 40.0))
+                                .clip_to_bounds()
                                 .background(colour),
                             BoxSpec::default(),
                             || {},
@@ -340,6 +341,7 @@ fn keyed_row_order(
                         let node = cranpose_ui::Box(
                             Modifier::empty()
                                 .size(Size::new(20.0, 20.0))
+                                .clip_to_bounds()
                                 .background(Color::RED),
                             BoxSpec::default(),
                             || {},
@@ -395,6 +397,79 @@ fn swapping_two_middle_children_leaves_parent_and_outer_children_unchanged() {
         "expected one of the two swapped siblings ({:?} or {:?}), got {changed:?}",
         ids[1],
         ids[2]
+    );
+}
+
+#[test]
+fn reordering_owned_leaf_siblings_redrawn_without_touching_distant_sibling() {
+    let swapped: Rc<RefCell<Option<MutableState<bool>>>> = Rc::default();
+    let swapped_slot = Rc::clone(&swapped);
+    let mut composition = cranpose_ui::run_test_composition(move || {
+        let state = cranpose_core::rememberMutableStateOf(|| false);
+        *swapped_slot.borrow_mut() = Some(state);
+        cranpose_ui::Box(
+            Modifier::empty().size(Size::new(240.0, 240.0)),
+            BoxSpec::default(),
+            move || {
+                let first = if state.get() { Color::BLUE } else { Color::RED };
+                let second = if state.get() { Color::RED } else { Color::BLUE };
+                cranpose_ui::Box(
+                    Modifier::empty()
+                        .offset(10.0, 10.0)
+                        .size(Size::new(20.0, 20.0))
+                        .background(first),
+                    BoxSpec::default(),
+                    || {},
+                );
+                cranpose_ui::Box(
+                    Modifier::empty()
+                        .offset(100.0, 100.0)
+                        .size(Size::new(20.0, 20.0))
+                        .background(Color::GREEN),
+                    BoxSpec::default(),
+                    || {},
+                );
+                cranpose_ui::Box(
+                    Modifier::empty()
+                        .offset(190.0, 190.0)
+                        .size(Size::new(20.0, 20.0))
+                        .background(second),
+                    BoxSpec::default(),
+                    || {},
+                );
+            },
+        );
+    });
+    let root = composition.root().expect("a root");
+    let viewport = Size::new(240.0, 240.0);
+    let mut scene = initial_graph(&mut composition, root, viewport);
+    scene.follow(RecordEvents::ALL);
+    let read = Some(scene.store().version());
+
+    swapped.borrow().expect("the swap state").set(true);
+    update_scene(&mut composition, root, viewport, &mut scene);
+    let redrawn: Vec<Rect> = match scene.store().changes_since(read) {
+        JournalRead::Changes(entries) => entries
+            .iter()
+            .filter_map(|entry| match entry.event {
+                RecordEvent::Redrawn(Reach::Finite(rect)) => Some(rect),
+                _ => None,
+            })
+            .collect(),
+        JournalRead::Lost => Vec::new(),
+    };
+    let untouched = Rect {
+        x: 100.0,
+        y: 100.0,
+        width: 20.0,
+        height: 20.0,
+    };
+    assert_eq!(redrawn.len(), 2, "two swapped owned leaves emit two rects");
+    assert!(
+        redrawn
+            .iter()
+            .all(|rect| rect.intersect(untouched).is_none()),
+        "untouched middle leaf must not be covered by swapped siblings: {redrawn:?}"
     );
 }
 

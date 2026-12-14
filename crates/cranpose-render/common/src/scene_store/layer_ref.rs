@@ -42,6 +42,47 @@ pub enum ItemRef<'a> {
     Shape(ShapeRef<'a>),
 }
 
+/// One draw-order entry of a record: either a regular item or a simple child
+/// leaf owned directly in the record's item span.
+#[derive(Clone, Copy)]
+pub enum LayerEntry<'a> {
+    /// A regular item belonging to the record itself or a child record.
+    Item(ItemRef<'a>),
+    /// A simple child leaf owned directly in the record's item span.
+    OwnedLeaf(super::OwnedLeaf),
+}
+
+/// Draw-order iterator over a record's items and parent-owned leaves.
+pub struct LayerEntries<'a> {
+    store: &'a SceneStore,
+    items: &'a [Item],
+    owned: &'a [super::OwnedLeaf],
+    pos: usize,
+    leaf: usize,
+}
+
+impl<'a> Iterator for LayerEntries<'a> {
+    type Item = LayerEntry<'a>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some(&leaf) = self.owned.get(self.leaf)
+            && leaf.item_start() == self.pos
+        {
+            self.leaf += 1;
+            self.pos += leaf.item_len();
+            return Some(LayerEntry::OwnedLeaf(leaf));
+        }
+        if let Some(&item) = self.items.get(self.pos) {
+            self.pos += 1;
+            return Some(LayerEntry::Item(ItemRef::of(self.store, item)));
+        }
+        let &leaf = self.owned.get(self.leaf)?;
+        self.leaf += 1;
+        Some(LayerEntry::OwnedLeaf(leaf))
+    }
+}
+
 /// What a record and its subtree were at their last changes, and where the
 /// record sat in its parent's layer: two values taken of one record agree
 /// where nothing changed in between.
@@ -678,6 +719,74 @@ impl<'a> LayerRef<'a> {
             .items(self.id)
             .iter()
             .filter_map(move |item| item.as_child().map(|child| Self::new(store, child)))
+    }
+
+    /// Simple child leaves whose draws and text sit directly in this record's
+    /// item span, sorted by item position.
+    #[inline]
+    pub fn owned_leaves(self) -> &'a [super::OwnedLeaf] {
+        self.store.owned_leaves(self.id)
+    }
+
+    /// Whether this record owns any simple child leaves in its item span.
+    #[inline]
+    pub fn has_owned_leaves(self) -> bool {
+        !self.owned_leaves().is_empty()
+    }
+
+    /// Whether any owned child leaf in this record draws pixel-sensitive
+    /// content (text or image).
+    #[inline]
+    pub fn has_pixel_sensitive_owned_leaf(self) -> bool {
+        self.owned_leaves()
+            .iter()
+            .any(|leaf| leaf.pixel_sensitive())
+    }
+
+    /// The record's items in `range` in draw order.
+    #[inline]
+    pub fn items_in(self, range: std::ops::Range<usize>) -> impl Iterator<Item = ItemRef<'a>> + 'a {
+        let store = self.store;
+        store.items(self.id)[range]
+            .iter()
+            .map(move |item| ItemRef::of(store, *item))
+    }
+
+    /// Walks this record's regular items and parent-owned leaves in draw order.
+    #[inline]
+    pub fn entries(self) -> LayerEntries<'a> {
+        LayerEntries {
+            store: self.store,
+            items: self.store.items(self.id),
+            owned: self.store.owned_leaves(self.id),
+            pos: 0,
+            leaf: 0,
+        }
+    }
+
+    // Walks raw item handles belonging to this record itself or its child
+    // records, skipping items owned by parent-owned leaves without constructing
+    // `ItemRef` for skipped entries.
+    #[cfg(feature = "window-damage")]
+    #[inline]
+    pub(super) fn for_each_non_owned_item(self, mut visit: impl FnMut(Item)) {
+        let items = self.store.items(self.id);
+        let owned = self.owned_leaves();
+        let mut pos = 0usize;
+        let mut leaf = 0usize;
+        while pos < items.len() {
+            while let Some(&owned_leaf) = owned.get(leaf)
+                && owned_leaf.item_start() == pos
+            {
+                leaf += 1;
+                pos += owned_leaf.item_len();
+            }
+            let Some(&raw) = items.get(pos) else {
+                break;
+            };
+            pos += 1;
+            visit(raw);
+        }
     }
 }
 

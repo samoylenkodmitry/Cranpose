@@ -131,6 +131,10 @@ pub enum JournalRead<'a> {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Journal {
     entries: UpdateLog<JournalEntry>,
+    // Owned leaf nodes that left the store while it followed leave events,
+    // kept lazily as compact `u32` ids so frames where none leave allocate and
+    // copy nothing.
+    left_nodes: Vec<(SceneUpdate, u32)>,
     // The records each update made, changed or moved, while the store
     // follows the stamps.
     stamps: UpdateLog<RecordRef>,
@@ -198,15 +202,38 @@ impl Journal {
     // Starts the changes of `update`, forgetting the oldest beyond what a
     // store of `rows` record rows keeps.
     pub(super) fn begin(&mut self, update: SceneUpdate, rows: usize) {
-        self.entries
-            .begin(update, ENTRY_UPDATES, ROWS_KEPT * rows + ENTRIES_KEPT);
+        let entry_cap = ROWS_KEPT * rows + ENTRIES_KEPT;
+        self.entries.begin(update, ENTRY_UPDATES, entry_cap);
+        if !self.left_nodes.is_empty() {
+            self.prune_left_nodes();
+        }
         if self.follows_stamps() {
             self.stamps.begin(update, STAMP_UPDATES, MOST_STAMPS);
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn prune_left_nodes(&mut self) {
+        if let Some(oldest) = self.entries.oldest_update() {
+            let drop_count = self
+                .left_nodes
+                .partition_point(|&(logged, _)| oldest.is_after(logged));
+            if drop_count > 0 {
+                self.left_nodes.drain(..drop_count);
+            }
+        } else {
+            self.left_nodes.clear();
+        }
+    }
+
     pub(super) fn log(&mut self, entry: JournalEntry) {
         self.entries.push(entry, usize::MAX);
+    }
+
+    pub(super) fn log_left_node(&mut self, update: SceneUpdate, node: NodeId) {
+        let id = u32::try_from(node.0).expect("owned leaf node id fits in u32");
+        self.left_nodes.push((update, id));
     }
 
     // Whether the store follows the records each update stamps.
@@ -224,6 +251,7 @@ impl Journal {
     // changes lost. `update` is the store's update from now on.
     pub(super) fn clear(&mut self, update: SceneUpdate) {
         self.entries.clear();
+        self.left_nodes.clear();
         self.stamps.clear();
         self.cleared = Some(update);
         self.changed = update;
@@ -234,11 +262,14 @@ impl Journal {
     // further behind works from the store as it is.
     pub(super) fn trim(&mut self) {
         self.entries.trim();
+        self.left_nodes = Vec::new();
         self.stamps.trim();
     }
 
     pub(super) fn heap_bytes(&self) -> usize {
-        self.entries.heap_bytes() + self.stamps.heap_bytes()
+        self.entries.heap_bytes()
+            + self.left_nodes.capacity() * size_of::<(SceneUpdate, u32)>()
+            + self.stamps.heap_bytes()
     }
 
     // The changes of the updates after `read`, the update a reader read
@@ -247,6 +278,20 @@ impl Journal {
         self.entries
             .since(read, now)
             .map_or(JournalRead::Lost, JournalRead::Changes)
+    }
+
+    pub(super) fn left_nodes_since(
+        &self,
+        read: SceneUpdate,
+        now: SceneUpdate,
+    ) -> &[(SceneUpdate, u32)] {
+        if read == now || self.left_nodes.is_empty() {
+            return &[];
+        }
+        let start = self
+            .left_nodes
+            .partition_point(|&(logged, _)| !logged.is_after(read));
+        &self.left_nodes[start..]
     }
 
     // The records the updates after `read` stamped, when the store's update

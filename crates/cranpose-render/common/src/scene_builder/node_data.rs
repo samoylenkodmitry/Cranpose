@@ -130,6 +130,20 @@ impl<'a> ReadNode<'a> {
             .map(Self::Subcompose)
     }
 
+    #[inline(never)]
+    fn of_mut(node: &'a mut dyn Any) -> Option<Self> {
+        if node.is::<LayoutNode>() {
+            let node = node
+                .downcast_mut::<LayoutNode>()
+                .expect("checked LayoutNode");
+            node.update_modifier_slices();
+            return Some(Self::Layout(node));
+        }
+        let node = node.downcast_mut::<SubcomposeLayoutNode>()?;
+        node.update_modifier_slices();
+        Some(Self::Subcompose(node))
+    }
+
     // Whether the slices of the node went stale since they were collected.
     #[inline]
     fn slices_stale(self) -> bool {
@@ -149,18 +163,7 @@ pub(super) fn lend_node_data<R>(
 ) -> Option<R> {
     let mut lent = applier.lend(node_id)?;
     let (node, applier) = lent.parts();
-    let node = node.as_any_mut();
-    let node = match node.downcast_mut::<LayoutNode>() {
-        Some(node) => {
-            node.update_modifier_slices();
-            ReadNode::Layout(node)
-        }
-        None => {
-            let node = node.downcast_mut::<SubcomposeLayoutNode>()?;
-            node.update_modifier_slices();
-            ReadNode::Subcompose(node)
-        }
-    };
+    let node = ReadNode::of_mut(node.as_any_mut())?;
     erased_node_data(node, applier, read)
 }
 
@@ -253,18 +256,14 @@ fn z_ordered_children(
     if children.len() < 2 || !cranpose_ui::z_index_in_use() {
         return None;
     }
-    z_sorted_children(applier, places_by_z, children)
-}
-
-#[inline(never)]
-fn z_sorted_children(
-    applier: &MemoryApplier,
-    places_by_z: impl FnOnce() -> bool,
-    children: &[NodeId],
-) -> Option<Vec<NodeId>> {
     if !cranpose_ui::z_index_modifier_in_use() && !places_by_z() {
         return None;
     }
+    z_sorted_children(applier, children)
+}
+
+#[inline(never)]
+fn z_sorted_children(applier: &MemoryApplier, children: &[NodeId]) -> Option<Vec<NodeId>> {
     let mut previous = f32::NEG_INFINITY;
     let in_order = children.iter().all(|&child| {
         let z_index = node_z_index(applier, child);

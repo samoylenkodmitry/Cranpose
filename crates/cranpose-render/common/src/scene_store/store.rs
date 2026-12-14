@@ -13,9 +13,9 @@ use cranpose_ui_graphics::CommandRecording;
 
 use super::{
     ChildOrder, Facts, GeoRecord, HashCache, Item, ItemKind, ItemLists, Journal, JournalEntry,
-    JournalRead, LayerProps, LayerRef, NodeRecords, Reach, RecordEvent, RecordEvents, RecordFlags,
-    RecordKind, RecordNode, ShapeChunks, ShapeRun, Slab, Span, SpanPool, TreeRecord, WarmRecord,
-    recordings::Recordings,
+    JournalRead, LayerProps, LayerRef, NodeRecords, OwnedLeaves, Reach, RecordEvent, RecordEvents,
+    RecordFlags, RecordKind, RecordNode, ShapeChunks, ShapeRun, Slab, Span, SpanPool, TreeRecord,
+    WarmRecord, recordings::Recordings,
 };
 #[cfg(feature = "window-damage")]
 use super::{ReachState, ReachStates, own_marks};
@@ -38,6 +38,7 @@ pub struct SceneStore {
     pub(super) generation_floor: u32,
     pub(super) free_rows: Vec<u32>,
     pub(super) items: SpanPool<Item>,
+    pub(super) owned_leaves: OwnedLeaves,
     #[cfg(feature = "window-damage")]
     pub(super) marks: own_marks::Marks,
     pub(super) props: Slab<LayerProps>,
@@ -63,7 +64,7 @@ pub struct SceneStore {
 /// One state of one store: what it held after one of its updates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SceneVersion {
-    store: StoreId,
+    pub(super) store: StoreId,
     update: SceneUpdate,
 }
 
@@ -113,6 +114,7 @@ impl SceneStore {
             generation_floor: 0,
             free_rows: Vec::new(),
             items: SpanPool::default(),
+            owned_leaves: OwnedLeaves::default(),
             #[cfg(feature = "window-damage")]
             marks: own_marks::Marks::default(),
             props: Slab::default(),
@@ -468,6 +470,7 @@ impl SceneStore {
         self.generations.clear();
         self.free_rows = Vec::new();
         self.items.clear();
+        self.owned_leaves.clear();
         #[cfg(feature = "window-damage")]
         self.marks.clear();
         self.props.clear();
@@ -491,14 +494,14 @@ impl SceneStore {
     // Makes room for `records` records past the rows free to take, so a
     // build that makes them moves none of the record arrays to a larger
     // block on the way.
-    pub(crate) fn reserve_records(&mut self, records: usize) {
+    pub(crate) fn reserve_records(&mut self, records: usize, nodes: usize) {
         let more = records.saturating_sub(self.free_rows.len());
         self.tree.reserve_exact(more);
         self.geo.reserve_exact(more);
         self.warm.reserve_exact(more);
         self.generations.reserve_exact(more);
         self.facts.reserve_rows(self.tree.len() + more);
-        self.node_records.reserve(more);
+        self.node_records.reserve(nodes);
     }
 
     /// Makes a record from `seed`, changed in the update in progress, with no
@@ -568,6 +571,7 @@ impl SceneStore {
         let index = id.index();
         self.node_records
             .release(id, self.tree[index].kind, self.node(id));
+        self.release_parent_owned_leaves(id);
         if let Some(parent) = self.tree[index].parent {
             self.stale(parent.index());
         }
@@ -776,21 +780,6 @@ impl SceneStore {
         self.node_records.get(node)
     }
 
-    // The node whose record holds the records of `node`: the one to draw
-    // again for the records of `node` to leave. `None` when no record draws
-    // for `node` or its record is the root.
-    pub(crate) fn drawn_parent(&self, node: NodeId) -> Option<NodeId> {
-        let mut record = self.record_of(node)?;
-        loop {
-            record = self.parent(record)?;
-            if let Some(parent) = self.node(record)
-                && parent != node
-            {
-                return Some(parent);
-            }
-        }
-    }
-
     /// The flags of `id`.
     #[inline]
     pub fn flags(&self, id: RecordId) -> RecordFlags {
@@ -847,6 +836,7 @@ impl SceneStore {
         self.log(RecordEvent::Released, id);
         self.node_records
             .release(id, self.tree[index].kind, self.node(id));
+        self.release_parent_owned_leaves(id);
         self.node_records.claim(id, kind, node);
         self.tree[index].kind = kind;
         self.warm[index].node = node.map(RecordNode::of);
@@ -858,6 +848,7 @@ impl SceneStore {
     // Removes every item of `id` for the scene builder, which notes the
     // change itself.
     pub(crate) fn drop_items(&mut self, id: RecordId) {
+        self.release_parent_owned_leaves(id);
         let index = id.index();
         let span = self.tree[index].items;
         if span.len() != 0 {

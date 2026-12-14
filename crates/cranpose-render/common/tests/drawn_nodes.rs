@@ -35,9 +35,13 @@ fn toggled_square(shown: Rc<RefCell<Option<MutableState<bool>>>>) -> cranpose_ui
     })
 }
 
-// The node of the first record in the root record of `scene`.
+// The node of the first child drawn by the root record of `scene`.
 fn first_child_node(scene: &Scene) -> Option<NodeId> {
-    scene.root_layer()?.items().find_map(|item| match item {
+    let root = scene.root_layer()?;
+    if let Some(leaf) = root.owned_leaves().first() {
+        return Some(leaf.node_id());
+    }
+    root.items().find_map(|item| match item {
         ItemRef::Layer(child) | ItemRef::Leaf(child) => child.node_id(),
         ItemRef::Draw(_) | ItemRef::Text(_) | ItemRef::Run(_) | ItemRef::Shape(_) => None,
     })

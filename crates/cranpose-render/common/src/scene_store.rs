@@ -18,6 +18,7 @@ mod node_records;
 mod overlay_layer;
 #[cfg(feature = "window-damage")]
 mod own_marks;
+mod owned_leaves;
 mod placement;
 mod reach;
 mod record_props;
@@ -45,11 +46,14 @@ use journal::Journal;
 pub use journal::{JournalEntry, JournalRead, RecordEvent, RecordEvents};
 pub(crate) use layer_head::{HeadKind, LayerHead};
 pub use layer_props::LayerProps;
-pub use layer_ref::{ItemRef, LayerRef, RecordChanges};
+pub use layer_ref::{ItemRef, LayerEntries, LayerEntry, LayerRef, RecordChanges};
 pub use leaf_write::Leaf;
 pub(crate) use motion::MotionState;
 use node_records::NodeRecords;
 pub use overlay_layer::OverlayLayer;
+pub use owned_leaves::OwnedLeaf;
+use owned_leaves::OwnedLeaves;
+pub(crate) use owned_leaves::{NodeLocation, OwnedLeafFlags, OwnedLeafRef};
 pub use placement::Placement;
 pub use reach::{BLUR_PIXEL_SLACK, Extent, Reach, ShadowCaster};
 pub(crate) use records::{

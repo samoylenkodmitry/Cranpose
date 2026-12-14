@@ -87,12 +87,19 @@ fn picture(graph: &Scene) -> Vec<String> {
 // Whether the scene draws `text` through a layer of its own.
 fn text_has_layer(graph: &Scene, text: &str) -> bool {
     fn search(layer: LayerRef<'_>, text: &str, in_layer: bool) -> Option<bool> {
-        layer.items().find_map(|item| match item {
-            ItemRef::Layer(layer) => search(layer, text, layer.node_id().is_some()),
-            ItemRef::Leaf(leaf) => search(leaf, text, false),
-            ItemRef::Text(drawn) if drawn.render_text.text() == text => Some(in_layer),
-            ItemRef::Text(_) | ItemRef::Draw(_) | ItemRef::Run(_) | ItemRef::Shape(_) => None,
-        })
+        let owned = layer.owned_leaves();
+        layer
+            .items()
+            .enumerate()
+            .find_map(|(pos, item)| match item {
+                ItemRef::Layer(layer) => search(layer, text, layer.node_id().is_some()),
+                ItemRef::Leaf(leaf) => search(leaf, text, false),
+                ItemRef::Text(drawn) if drawn.render_text.text() == text => {
+                    let in_owned = owned.iter().any(|leaf| leaf.item_range().contains(&pos));
+                    Some(in_layer && !in_owned)
+                }
+                ItemRef::Text(_) | ItemRef::Draw(_) | ItemRef::Run(_) | ItemRef::Shape(_) => None,
+            })
     }
     search(graph.root_layer().expect("a scene"), text, true).expect("the text draws")
 }

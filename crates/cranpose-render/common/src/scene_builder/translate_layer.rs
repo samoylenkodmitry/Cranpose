@@ -8,20 +8,21 @@ use cranpose_core::{MemoryApplier, NodeId, RecordId, collections::map::HashMap};
 use cranpose_ui::{ModifierNodeSlices, Point, Rect, Size, widgets::LayoutState};
 
 use super::{
-    DrawTarget, GraphChanges, GroupPaint, Inherited, KeptChild, LowerContext, OwnDraws,
-    ParentOrigin, PlacedGeometry, SnapshotNodeData, TranslateAncestorContext, TranslateGeometry,
-    WrapperPlacement, Wrapping, child_identity, clear_wrapper_draws, collect_wrapper_chain,
-    forget_dirty_node, hit_test_from_slices, layer_and_node_bounds, layer_identity, lend_node_data,
-    lower_child, modifier_slices_have_origin_sinks, move_kept_child, placed_child_geometry,
-    placing_transform, retained_wrapper_matches_layout, set_bounds, shaped_graphics_layer,
-    shaped_outer_graphics_layer, text_node, translate_unwrapped, wrapper_bounds, wrapper_levels,
-    write_node_content, write_wrapper_chain,
+    DrawTarget, GraphChanges, GroupPaint, Inherited, KeptChild, OwnDraws, ParentOrigin,
+    PlacedGeometry, SnapshotNodeData, TranslateAncestorContext, TranslateGeometry,
+    WrapperPlacement, Wrapping, clear_wrapper_draws, collect_wrapper_chain, hit_test_from_slices,
+    layer_and_node_bounds, layer_identity, lend_node_data, modifier_slices_have_origin_sinks,
+    owned_leaf::LeafOwnership, placed_child_geometry, placing_transform,
+    retained_wrapper_matches_layout, set_bounds, shaped_graphics_layer,
+    shaped_outer_graphics_layer, translate_owned::translate_mixed_branch, translate_unwrapped,
+    wrapper_bounds, wrapper_levels, write_node_content, write_wrapper_chain,
 };
 use crate::{
     NodeUpdate,
     graph::graphics_layers_read_alike,
     scene_store::{
-        Item, LayerRef, MotionState, OwnDrawsStamp, RecordKind, SceneStore, TranslatedWrite,
+        Item, LayerRef, MotionState, OwnDrawsStamp, OwnedLeaf, RecordKind, SceneStore,
+        TranslatedWrite,
     },
 };
 
@@ -187,87 +188,100 @@ pub(super) fn translated_container(
     Some(TranslatedContainer { node_id })
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum OldChild {
+    Record(Item),
+    Owned(usize),
+}
+
 #[derive(Default)]
 pub(crate) struct TranslateScratch {
-    placed_fresh: Vec<PlacedChild>,
+    pub(super) placed_fresh: Vec<PlacedChild>,
     // Whether a child of `placed_fresh` enters or is a kept label that takes
     // its text again: slices the store has not seen.
-    fresh_slices: bool,
-    old_ids: Vec<NodeId>,
-    old_index_by_id: HashMap<NodeId, usize>,
-    retained: Vec<Option<Item>>,
-    kept: Vec<Option<Item>>,
-    entering: Vec<(NodeId, Item)>,
+    pub(super) fresh_slices: bool,
+    pub(super) old_ids: Vec<NodeId>,
+    pub(super) old_index_by_id: HashMap<NodeId, usize>,
+    pub(super) old_children: Vec<OldChild>,
+    pub(super) kept_old: Vec<bool>,
+    pub(super) leaving_owned_nodes: Vec<NodeId>,
 }
 
 pub(super) struct PlacedChild {
     pub(super) id: NodeId,
     pub(super) geometry: PlacedGeometry,
-    old_index: Option<usize>,
+    pub(super) old_index: Option<usize>,
     pub(super) kept: KeptChild,
 }
 
-enum ChildOrder {
-    Shifted {
-        kept: Range<usize>,
-        entering_before: usize,
-    },
-    Mixed,
-}
-
-fn translated_children(
-    applier: &mut MemoryApplier,
-    store: &SceneStore,
-    children: &[Item],
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+pub(super) fn collect_placed_fresh(
+    applier: &MemoryApplier,
     fresh_children: &[NodeId],
-    scratch: &mut TranslateScratch,
-) -> Option<ChildOrder> {
-    let placed_fresh = &mut scratch.placed_fresh;
+    placed_fresh: &mut Vec<PlacedChild>,
+) {
     placed_fresh.clear();
     for &id in fresh_children {
-        let Some(geometry) = placed_child_geometry(applier, id) else {
-            continue;
-        };
-        placed_fresh.push(PlacedChild {
-            id,
-            geometry,
-            old_index: None,
-            kept: KeptChild::Left,
-        });
+        if let Some(geometry) = placed_child_geometry(applier, id) {
+            placed_fresh.push(PlacedChild {
+                id,
+                geometry,
+                old_index: None,
+                kept: KeptChild::Left,
+            });
+        }
     }
-    let children_unchanged = children.len() == placed_fresh.len()
-        && children
+}
+
+pub(super) fn classify_kept_child(
+    placed: &mut PlacedChild,
+    old_rect: Rect,
+    text_alone: &dyn Fn() -> bool,
+    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+) -> Option<bool> {
+    let fits = Rect::from_size(placed.geometry.size) == old_rect;
+    placed.kept = match dirty_nodes.get_mut(&placed.id) {
+        None if !fits => return None,
+        None => KeptChild::Moved,
+        Some(kind @ (NodeUpdate::Moved | NodeUpdate::MovedLayer)) if !fits => {
+            *kind = NodeUpdate::Content;
+            KeptChild::Left
+        }
+        Some(NodeUpdate::Moved) => {
+            dirty_nodes.remove(&placed.id);
+            KeptChild::Moved
+        }
+        // The child moves with the others; the walk beneath the container
+        // then gives it its new layer properties or draws where it now lies.
+        Some(NodeUpdate::Layer | NodeUpdate::Draws) if fits => KeptChild::Moved,
+        Some(NodeUpdate::Content) if text_alone() => KeptChild::Retexted,
+        Some(_) => KeptChild::Left,
+    };
+    Some(matches!(placed.kept, KeptChild::Retexted))
+}
+
+#[inline(never)]
+pub(super) fn match_child_ids(
+    old_ids: &[NodeId],
+    placed_fresh: &mut [PlacedChild],
+    old_index_by_id: &mut HashMap<NodeId, usize>,
+) {
+    let unchanged = old_ids.len() == placed_fresh.len()
+        && old_ids
             .iter()
             .zip(placed_fresh.iter())
-            .all(|(&child, placed)| child_identity(store, child) == Some(placed.id));
-    let order = if children_unchanged {
+            .all(|(&old_id, placed)| old_id == placed.id);
+    if unchanged {
         for (index, placed) in placed_fresh.iter_mut().enumerate() {
             placed.old_index = Some(index);
         }
-        ChildOrder::Shifted {
-            kept: 0..placed_fresh.len(),
-            entering_before: 0,
-        }
-    } else {
-        let old_ids = &mut scratch.old_ids;
-        old_ids.clear();
-        let (mut lowest, mut highest) = (NodeId(usize::MAX), NodeId(0));
-        for &child in children {
-            let id = child_identity(store, child)?;
-            lowest = lowest.min(id);
-            highest = highest.max(id);
-            old_ids.push(id);
-        }
-        match_old_children(
-            old_ids,
-            lowest..=highest,
-            placed_fresh,
-            &mut scratch.old_index_by_id,
-        )
-    };
-    scratch.fresh_slices = check_retained_children(store, children, dirty_nodes, placed_fresh)?;
-    Some(order)
+        return;
+    }
+    let (mut lowest, mut highest) = (NodeId(usize::MAX), NodeId(0));
+    for &id in old_ids {
+        lowest = lowest.min(id);
+        highest = highest.max(id);
+    }
+    match_old_children(old_ids, lowest..=highest, placed_fresh, old_index_by_id);
 }
 
 const MATCH_SEARCHES: usize = 16;
@@ -277,14 +291,10 @@ fn match_old_children(
     old_id_range: RangeInclusive<NodeId>,
     placed_fresh: &mut [PlacedChild],
     old_index_by_id: &mut HashMap<NodeId, usize>,
-) -> ChildOrder {
+) {
     let mut cursor = 0;
     let mut searches = 0;
     let mut mapped = false;
-    let mut kept: Option<Range<usize>> = None;
-    let mut entering_before = 0;
-    let mut entering_after = 0;
-    let mut shifted = true;
     for placed in placed_fresh {
         let old_index = if old_ids.get(cursor) == Some(&placed.id) {
             Some(cursor)
@@ -301,74 +311,11 @@ fn match_old_children(
             }
             old_index_by_id.get(&placed.id).copied()
         };
-        match (old_index, kept.as_mut()) {
-            (Some(index), Some(kept)) => {
-                shifted &= entering_after == 0 && index == kept.end;
-                kept.end = index + 1;
-            }
-            (Some(index), None) => kept = Some(index..index + 1),
-            (None, Some(_)) => entering_after += 1,
-            (None, None) => entering_before += 1,
-        }
         if let Some(index) = old_index {
             cursor = index + 1;
         }
         placed.old_index = old_index;
     }
-    if shifted {
-        ChildOrder::Shifted {
-            kept: kept.unwrap_or(0..0),
-            entering_before,
-        }
-    } else {
-        ChildOrder::Mixed
-    }
-}
-
-// Sets how the step keeps each child of `placed_fresh` that `children`
-// held. `None` when a child that is not dirty no longer fits its layer; else
-// whether a child enters or is a kept label that takes its text again.
-fn check_retained_children(
-    store: &SceneStore,
-    children: &[Item],
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
-    placed_fresh: &mut [PlacedChild],
-) -> Option<bool> {
-    let mut fresh_slices = false;
-    for placed in placed_fresh {
-        let Some(old_index) = placed.old_index else {
-            fresh_slices = true;
-            continue;
-        };
-        let child = children[old_index].as_child()?;
-        let layer = store.layer(child);
-        let text_alone = || match layer.kind() {
-            RecordKind::Leaf => text_node::text_alone(store.items(child)),
-            RecordKind::Layer | RecordKind::Wrapper | RecordKind::DrawGroup => {
-                text_node::draws_text_alone(store, child)
-            }
-        };
-        let fits = Rect::from_size(placed.geometry.size) == layer.node_rect();
-        placed.kept = match dirty_nodes.get_mut(&placed.id) {
-            None if !fits => return None,
-            None => KeptChild::Moved,
-            Some(kind @ (NodeUpdate::Moved | NodeUpdate::MovedLayer)) if !fits => {
-                *kind = NodeUpdate::Content;
-                KeptChild::Left
-            }
-            Some(NodeUpdate::Moved) => {
-                dirty_nodes.remove(&placed.id);
-                KeptChild::Moved
-            }
-            // The child moves with the others; the walk beneath the container
-            // then gives it its new layer properties or draws where it now lies.
-            Some(NodeUpdate::Layer | NodeUpdate::Draws) if fits => KeptChild::Moved,
-            Some(NodeUpdate::Content) if text_alone() => KeptChild::Retexted,
-            Some(_) => KeptChild::Left,
-        };
-        fresh_slices |= matches!(placed.kept, KeptChild::Retexted);
-    }
-    Some(fresh_slices)
 }
 
 // The items of a container a translate step parts: the children its own
@@ -376,8 +323,10 @@ fn check_retained_children(
 // container holds them all until the step writes its new items.
 pub(super) struct ItemParts {
     container: RecordId,
-    // The container's items before the step, then the children that leave.
+    // The container's items before the step, then the items/records that leave.
     items: Vec<Item>,
+    // Owned leaves of the container before the step.
+    old_owned: Vec<OwnedLeaf>,
     // Where the children lie among the items before the step.
     children: Range<usize>,
     // How many items the container held before the step.
@@ -387,23 +336,46 @@ pub(super) struct ItemParts {
 impl ItemParts {
     // Parts the items of `container`; a draw group counts as an own draw.
     pub(super) fn of(store: &mut SceneStore, container: RecordId) -> Self {
+        let children = children_item_range(store, container);
+        Self::of_range(store, container, children)
+    }
+
+    pub(super) fn of_range(
+        store: &mut SceneStore,
+        container: RecordId,
+        children: Range<usize>,
+    ) -> Self {
         let mut items = store.lists.take();
         items.extend_from_slice(store.items(container));
-        let is_child = |item: &Item| {
-            item.as_child()
-                .is_some_and(|child| store.layer(child).kind() != RecordKind::DrawGroup)
-        };
-        let first = items.iter().position(is_child).unwrap_or(items.len());
-        let end = items
-            .iter()
-            .rposition(is_child)
-            .map_or(first, |last| last + 1);
+        let mut old_owned = store.lists.take_leaves();
+        old_owned.extend_from_slice(store.owned_leaves(container));
         Self {
             container,
             held: items.len(),
             items,
-            children: first..end,
+            old_owned,
+            children,
         }
+    }
+
+    pub(super) fn children_start(&self) -> usize {
+        self.children.start
+    }
+
+    pub(super) fn old_owned(&self) -> &[OwnedLeaf] {
+        &self.old_owned
+    }
+
+    pub(super) fn all_items(&self) -> &[Item] {
+        &self.items
+    }
+
+    pub(super) fn push_leaving_item(&mut self, item: Item) {
+        self.items.push(item);
+    }
+
+    pub(super) fn push_leaving_range(&mut self, range: Range<usize>) {
+        self.items.extend_from_within(range);
     }
 
     pub(super) fn children(&self) -> &[Item] {
@@ -420,53 +392,6 @@ impl ItemParts {
         )
     }
 
-    // Keeps the children in `kept`, in order, in `list`; the others leave.
-    fn keep_range(
-        &mut self,
-        store: &SceneStore,
-        kept: Range<usize>,
-        list: &mut Vec<Item>,
-        dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
-    ) {
-        for (index, position) in self.children.clone().enumerate() {
-            let child = self.items[position];
-            if kept.contains(&index) {
-                list.push(child);
-            } else {
-                forget_dirty_node(store, child, dirty_nodes);
-                self.items.push(child);
-            }
-        }
-    }
-
-    // Keeps the children the placed children of `scratch` take again; the
-    // others leave.
-    fn keep_placed(
-        &mut self,
-        store: &SceneStore,
-        scratch: &mut TranslateScratch,
-        dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
-    ) {
-        let TranslateScratch {
-            placed_fresh,
-            retained,
-            kept,
-            ..
-        } = scratch;
-        retained.clear();
-        retained.extend(self.children().iter().copied().map(Some));
-        kept.clear();
-        kept.extend(
-            placed_fresh
-                .iter()
-                .map(|placed| placed.old_index.and_then(|index| retained[index].take())),
-        );
-        for leaving in retained.drain(..).flatten() {
-            forget_dirty_node(store, leaving, dirty_nodes);
-            self.items.push(leaving);
-        }
-    }
-
     // Removes the children that left once the container holds its new
     // items: a record made since takes no row a child the container held
     // until then.
@@ -479,46 +404,56 @@ impl ItemParts {
 
     pub(super) fn give_back(self, store: &mut SceneStore) {
         store.lists.give(self.items);
+        store.lists.give_leaves(self.old_owned);
     }
 }
 
-fn build_entering_children(
-    applier: &mut MemoryApplier,
-    store: &mut SceneStore,
-    container: RecordId,
-    scratch: &mut TranslateScratch,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
-    children: TranslateAncestorContext<'_>,
-) {
-    let entering = &mut scratch.entering;
-    entering.clear();
-    let context = LowerContext::beneath(children, store);
-    for placed in &scratch.placed_fresh {
-        if placed.old_index.is_some() {
-            continue;
+pub(super) fn children_item_range(store: &SceneStore, container: RecordId) -> Range<usize> {
+    let items = store.items(container);
+    let old_owned = store.owned_leaves(container);
+    let is_child = |item: &Item| {
+        item.as_child()
+            .is_some_and(|child| store.kind(child) != RecordKind::DrawGroup)
+    };
+    let first_owned = old_owned.first().map(|leaf| leaf.item_start());
+    let first = if first_owned == Some(0) {
+        0
+    } else {
+        let first_record = items.iter().position(is_child);
+        match (first_record, first_owned) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) | (None, Some(a)) => a,
+            (None, None) => items.len(),
         }
-        let Some(lowered) = lower_child(applier, store, container, placed.id, context) else {
-            continue;
-        };
-        if let Some(record) = lowered.as_child() {
-            store.note_content_change(record);
+    };
+    let end_owned = old_owned
+        .last()
+        .map(|leaf| leaf.item_start() + leaf.item_len());
+    let end = if end_owned == Some(items.len()) {
+        items.len()
+    } else {
+        let end_record = items.iter().rposition(is_child).map(|last| last + 1);
+        match (end_record, end_owned) {
+            (Some(a), Some(b)) => a.max(b),
+            (Some(a), None) | (None, Some(a)) => a,
+            (None, None) => first,
         }
-        forget_dirty_node(store, lowered, dirty_nodes);
-        entering.push((placed.id, lowered));
-    }
+    };
+    first..end
 }
 
+#[inline(never)]
 pub(super) fn write_own_content_around_children(
     store: &mut SceneStore,
     container: RecordId,
     (list, own): (&mut Vec<Item>, &mut OwnDraws<'_>),
     modifier_slices: &ModifierNodeSlices,
     size: Size,
-) {
+) -> usize {
     if modifier_slices.draw_commands()[modifier_slices.outer_draw_command_count()..].is_empty()
         && !modifier_slices.has_text()
     {
-        return;
+        return 0;
     }
     let kept = list.len();
     let draws = DrawTarget {
@@ -526,6 +461,7 @@ pub(super) fn write_own_content_around_children(
         motion_context_animated: store.layer(container).motion_context_animated(),
         paint: Some(GroupPaint::Record(container)),
     };
+    let mut before_len = 0usize;
     write_node_content(
         store,
         container,
@@ -533,10 +469,14 @@ pub(super) fn write_own_content_around_children(
         modifier_slices,
         draws,
         (kept, 0),
-        |_, _| {},
+        |_, list| {
+            before_len = list.len() - kept;
+        },
     );
+    before_len
 }
 
+#[inline(never)]
 pub(super) fn apply_translated_container_state(
     store: &mut SceneStore,
     container: RecordId,
@@ -554,78 +494,6 @@ pub(super) fn apply_translated_container_state(
     );
     store.set_placement(container, position, transform);
     geometry.publish(modifier_slices, layout_state.size());
-}
-
-fn reconcile_translated_children(
-    applier: &mut MemoryApplier,
-    store: &mut SceneStore,
-    list: &mut Vec<Item>,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
-    scratch: &mut TranslateScratch,
-    order: ChildOrder,
-    children: TranslateAncestorContext<'_>,
-) {
-    if let ChildOrder::Shifted {
-        entering_before, ..
-    } = order
-    {
-        reconcile_shifted_children(
-            applier,
-            store,
-            list,
-            dirty_nodes,
-            scratch,
-            entering_before,
-            children,
-        );
-        return;
-    }
-    let mut entering = scratch.entering.drain(..).peekable();
-    for (placed, kept) in scratch.placed_fresh.iter().zip(scratch.kept.drain(..)) {
-        if let Some(child) = kept {
-            if let Some(record) = child.as_child() {
-                move_kept_child(applier, store, record, placed, &children, dirty_nodes);
-            }
-            list.push(child);
-        } else if let Some((_, lowered)) = entering.next_if(|(id, _)| *id == placed.id) {
-            list.push(lowered);
-        }
-    }
-}
-
-fn reconcile_shifted_children(
-    applier: &mut MemoryApplier,
-    store: &mut SceneStore,
-    list: &mut Vec<Item>,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
-    scratch: &mut TranslateScratch,
-    entering_before: usize,
-    children: TranslateAncestorContext<'_>,
-) {
-    let TranslateScratch {
-        placed_fresh,
-        entering,
-        ..
-    } = scratch;
-    for (&child, placed) in list.iter().zip(&placed_fresh[entering_before..]) {
-        if let Some(record) = child.as_child() {
-            move_kept_child(applier, store, record, placed, &children, dirty_nodes);
-        }
-    }
-    if entering.is_empty() {
-        return;
-    }
-    // The children built for the step lie in their placed order, and those
-    // placed before the kept ones come first.
-    let mut built = entering.iter().peekable();
-    let built_before = placed_fresh[..entering_before]
-        .iter()
-        .filter(|placed| built.next_if(|(id, _)| *id == placed.id).is_some())
-        .count();
-    if built_before > 0 {
-        list.splice(0..0, entering.drain(..built_before).map(|(_, item)| item));
-    }
-    list.extend(entering.drain(..).map(|(_, item)| item));
 }
 
 // Whether a translate step of `container`, a layer of a node with `slices`
@@ -647,6 +515,7 @@ fn reads_window_origin(
 // children of `scratch` in, laid out as `layout_state` by a node with
 // `slices`: where it lies in the window, worked out from `parent_abs`, only
 // when the step reads it.
+#[inline(never)]
 fn translated_geometry(
     store: &SceneStore,
     container: RecordId,
@@ -677,6 +546,30 @@ fn with_translate_scratch<R>(f: impl FnOnce(&mut TranslateScratch) -> R) -> R {
     })
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct TranslateInputs<'a, 's> {
+    pub(super) layout_state: &'a LayoutState,
+    pub(super) modifier_slices: &'a super::SlicesView<'s>,
+    pub(super) fresh_children: &'a [NodeId],
+    pub(super) ancestors: TranslateAncestorContext<'a>,
+}
+
+pub(super) fn translated_geometry_for(
+    store: &SceneStore,
+    container: RecordId,
+    scratch: &TranslateScratch,
+    inputs: TranslateInputs<'_, '_>,
+) -> TranslateGeometry {
+    translated_geometry(
+        store,
+        container,
+        scratch,
+        inputs.layout_state,
+        inputs.modifier_slices,
+        inputs.ancestors.parent_abs,
+    )
+}
+
 pub(super) fn translate_layer_from_data(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
@@ -698,6 +591,10 @@ pub(super) fn translate_layer_from_data(
     } else {
         *layout_state
     };
+    let ownership = LeafOwnership::from_layout(modifier_slices, layout_state.content_offset());
+    if ownership == LeafOwnership::Disallowed && store.layer(container).has_owned_leaves() {
+        return false;
+    }
     if translated_container(
         store,
         container,
@@ -714,88 +611,121 @@ pub(super) fn translate_layer_from_data(
     // children it keeps: an unchanged draw reuses its recording, while
     // building the container anew lowered every child layer beneath it too.
     let before_own = OwnDrawsStamp::of(store.layer(container));
-    let mut parts = ItemParts::of(store, container);
-    let mut list = store.lists.take();
-    let translated = with_translate_scratch(|scratch| {
-        let order = translated_children(
-            applier,
-            store,
-            parts.children(),
-            dirty_nodes,
-            fresh_children,
-            scratch,
-        )?;
-        let geometry = translated_geometry(
-            store,
-            container,
-            scratch,
-            &layout_state,
-            modifier_slices,
-            ancestors.parent_abs,
-        );
-        let children = geometry.children_context(store.layer(container), ancestors);
-        match &order {
-            ChildOrder::Shifted { kept, .. } => {
-                parts.keep_range(store, kept.clone(), &mut list, dirty_nodes);
-            }
-            ChildOrder::Mixed => parts.keep_placed(store, scratch, dirty_nodes),
-        }
-        // The children are placed against the container's new content offset.
-        store.set_content_offset(container, geometry.content_offset);
-        build_entering_children(applier, store, container, scratch, dirty_nodes, children);
-        apply_translated_container_state(
-            store,
-            container,
-            modifier_slices,
-            &layout_state,
-            inherited.parent_content_offset,
-            &geometry,
-        );
-        reconcile_translated_children(
-            applier,
-            store,
-            &mut list,
-            dirty_nodes,
-            scratch,
-            order,
-            children,
-        );
-        Some(())
-    });
-    if translated.is_none() {
-        store.lists.give(list);
-        parts.give_back(store);
-        return false;
-    }
-    let mut own = parts.own_draws();
-    finish_translated_container(
-        store,
-        container,
-        (list, &mut own),
+    let inputs = TranslateInputs {
+        layout_state: &layout_state,
         modifier_slices,
-        layout_state.size(),
-        before_own,
-    );
-    own.finish(store);
-    parts.remove_gone(store);
-    true
+        fresh_children,
+        ancestors,
+    };
+    with_translate_scratch(|scratch| {
+        translate_mixed_branch(
+            applier,
+            store,
+            (container, ownership),
+            before_own,
+            dirty_nodes,
+            scratch,
+            inputs,
+        )
+    })
 }
 
-// Writes the items of `container` a translate step kept and built in
-// `list`, around its own draws and text, and brings its handlers and facts
-// up to date.
-fn finish_translated_container(
+#[inline(never)]
+pub(super) fn finish_kept_children_layer(
     store: &mut SceneStore,
     container: RecordId,
-    (mut list, own): (Vec<Item>, &mut OwnDraws<'_>),
-    modifier_slices: &super::SlicesView<'_>,
-    size: Size,
-    before_own: OwnDrawsStamp,
-) {
-    write_own_content_around_children(store, container, (&mut list, own), modifier_slices, size);
+    old_range: Range<usize>,
+    (modifier_slices, size, before_own): (&super::SlicesView<'_>, Size, OwnDrawsStamp),
+) -> bool {
+    let has_new_own =
+        !modifier_slices.draw_commands()[modifier_slices.outer_draw_command_count()..].is_empty()
+            || modifier_slices.has_text();
+    let has_old_own = old_range.start > 0 || old_range.end < store.items(container).len();
+    if !has_new_own && !has_old_own {
+        let write = translated_write(store, container, modifier_slices, None, before_own);
+        store.write_translated(container, write);
+        return true;
+    }
+    let mut old_items = store.lists.take();
+    old_items.extend_from_slice(store.items(container));
+    let mut list = store.lists.take();
+    let mut own = OwnDraws::of(
+        container,
+        &old_items[..old_range.start],
+        &old_items[old_range.end..],
+    );
+    let mut new_before = 0usize;
+    if has_new_own {
+        let draws = DrawTarget {
+            size,
+            motion_context_animated: store.layer(container).motion_context_animated(),
+            paint: Some(GroupPaint::Record(container)),
+        };
+        write_node_content(
+            store,
+            container,
+            (&mut list, &mut own),
+            modifier_slices,
+            draws,
+            (0, 0),
+            |_, list| {
+                new_before = list.len();
+                list.extend_from_slice(&old_items[old_range.clone()]);
+            },
+        );
+    } else {
+        list.extend_from_slice(&old_items[old_range.clone()]);
+    }
+    let delta = new_before as isize - old_range.start as isize;
+    if !store.shift_owned_leaf_starts(container, delta) {
+        own.finish(store);
+        store.lists.give(list);
+        store.lists.give(old_items);
+        return false;
+    }
     let write = translated_write(store, container, modifier_slices, Some(&list), before_own);
     store.write_translated(container, write);
     store.lists.give(list);
+    own.finish(store);
+    store.lists.give(old_items);
+    true
+}
+
+#[inline(never)]
+pub(super) fn finish_translated_layer(
+    store: &mut SceneStore,
+    container: RecordId,
+    (modifier_slices, size, before_own): (&super::SlicesView<'_>, Size, OwnDrawsStamp),
+    (parts, mut list, mut new_owned, leaving_owned): (
+        ItemParts,
+        Vec<Item>,
+        Vec<OwnedLeaf>,
+        &[NodeId],
+    ),
+) -> bool {
+    let mut own = parts.own_draws();
+    let new_before = write_own_content_around_children(
+        store,
+        container,
+        (&mut list, &mut own),
+        modifier_slices,
+        size,
+    );
+    if new_before > 0 {
+        for leaf in &mut new_owned {
+            *leaf = leaf
+                .shifted(new_before as isize)
+                .expect("owned leaf offset stays within u16");
+        }
+    }
+    let write = translated_write(store, container, modifier_slices, Some(&list), before_own);
+    store.write_translated(container, write);
+    let owned_changed = store.replace_owned_leaves(container, &new_owned, leaving_owned);
+    store.lists.give(list);
+    store.lists.give_leaves(new_owned);
+    own.finish(store);
+    parts.remove_gone(store);
+    owned_changed
 }
 
 // What a translate step writes into `container`, a layer of a node with

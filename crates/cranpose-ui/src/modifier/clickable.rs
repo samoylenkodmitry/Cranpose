@@ -16,7 +16,12 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().clickable(|pt| println!("Clicked at {:?}", pt))`
     pub fn clickable(self, handler: impl Fn(Point) + 'static) -> Self {
-        self.clickable_with_indication(current_indication(), handler)
+        self.clickable_default_handler(Rc::new(handler))
+    }
+
+    #[inline(never)]
+    fn clickable_default_handler(self, handler: Rc<dyn Fn(Point)>) -> Self {
+        self.clickable_indication_handler(current_indication(), handler)
     }
 
     /// Make the component clickable with `indication` in place of the one of
@@ -29,7 +34,16 @@ impl Modifier {
         indication: Indication,
         handler: impl Fn(Point) + 'static,
     ) -> Self {
-        let element = ClickableElement::with_handler(Rc::new(handler)).indication(indication);
+        self.clickable_indication_handler(indication, Rc::new(handler))
+    }
+
+    #[inline(never)]
+    fn clickable_indication_handler(
+        self,
+        indication: Indication,
+        handler: Rc<dyn Fn(Point)>,
+    ) -> Self {
+        let element = ClickableElement::with_handler(handler).indication(indication);
         self.clickable_with_element(element)
     }
 
@@ -39,12 +53,23 @@ impl Modifier {
         indication: Indication,
         handler: impl Fn(Point) + 'static,
     ) -> Self {
-        let element = ClickableElement::with_handler(Rc::new(handler))
+        self.clickable_source_handler(interaction_source, indication, Rc::new(handler))
+    }
+
+    #[inline(never)]
+    fn clickable_source_handler(
+        self,
+        interaction_source: MutableInteractionSource,
+        indication: Indication,
+        handler: Rc<dyn Fn(Point)>,
+    ) -> Self {
+        let element = ClickableElement::with_handler(handler)
             .indication(indication)
             .interaction_source(interaction_source);
         self.clickable_with_element(element)
     }
 
+    #[inline(never)]
     fn clickable_with_element(self, element: ClickableElement) -> Self {
         let modifier = Self::with_element(element).with_inspector_metadata(inspector_metadata(
             "clickable",
@@ -63,8 +88,17 @@ impl Modifier {
         on_press: impl Fn(Point) + 'static,
         on_click: impl Fn(Point) + 'static,
     ) -> Self {
-        let element = ClickableElement::with_handlers(Rc::new(on_press), Rc::new(on_click))
-            .indication(current_indication());
+        self.clickable_on_press_handlers(Rc::new(on_press), Rc::new(on_click))
+    }
+
+    #[inline(never)]
+    fn clickable_on_press_handlers(
+        self,
+        on_press: Rc<dyn Fn(Point)>,
+        on_click: Rc<dyn Fn(Point)>,
+    ) -> Self {
+        let element =
+            ClickableElement::with_handlers(on_press, on_click).indication(current_indication());
         let modifier = Self::with_element(element).with_inspector_metadata(inspector_metadata(
             "clickableOnPress",
             |info| {

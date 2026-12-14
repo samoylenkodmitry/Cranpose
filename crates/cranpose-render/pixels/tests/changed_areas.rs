@@ -1678,7 +1678,9 @@ fn ClippedPair(_captured: Step) {
                     .offset(140.0, 100.0)
                     .width(40.0)
                     .height(40.0)
-                    .background(color(5, 6)),
+                    .draw_behind(move |scope| {
+                        scope.draw_rect(Brush::solid(color(5, 6)));
+                    }),
                 BoxSpec::default(),
                 || {},
             );

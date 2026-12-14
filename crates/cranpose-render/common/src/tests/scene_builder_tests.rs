@@ -294,12 +294,27 @@ fn find_inline_by_node_id(layer: LayerRef<'_>, node_id: NodeId) -> Option<LayerR
     })
 }
 
+fn find_owned_leaf_transform(layer: LayerRef<'_>, node_id: NodeId) -> Option<ProjectiveTransform> {
+    if let Some(leaf) = layer
+        .owned_leaves()
+        .iter()
+        .find(|leaf| leaf.node_id() == node_id)
+    {
+        let origin = leaf.origin();
+        return Some(ProjectiveTransform::translation(origin.x, origin.y));
+    }
+    layer
+        .children()
+        .find_map(|child| find_owned_leaf_transform(child, node_id))
+}
+
 // Where the node `node_id` is placed in its parent: its layer's transform,
 // or the translation that places it when it draws in its parent's layer.
 fn find_node_transform(layer: LayerRef<'_>, node_id: NodeId) -> Option<ProjectiveTransform> {
     find_layer_by_node_id(layer, node_id)
         .or_else(|| find_inline_by_node_id(layer, node_id))
         .map(LayerRef::transform_to_parent)
+        .or_else(|| find_owned_leaf_transform(layer, node_id))
 }
 
 fn find_layer_origin(layer: LayerRef<'_>, node_id: NodeId) -> Option<Point> {

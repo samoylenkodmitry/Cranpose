@@ -86,20 +86,93 @@ impl Span {
     }
 }
 
+// Non-generic free-list allocator shared by every `SpanPool<T>` so each item
+// type does not duplicate size-class and free-list bookkeeping.
+#[derive(Clone, Copy)]
+enum SpanAlloc {
+    Empty,
+    Copy(Span),
+    Append { target: Span, cap: usize },
+}
+
+#[derive(Clone, Default)]
+struct SpanFreeList {
+    free: Vec<Vec<u32>>,
+}
+
+impl SpanFreeList {
+    fn free_span(&mut self, span: Span) {
+        if span.len == 0 {
+            return;
+        }
+        let class = class_of(span.len);
+        if self.free.len() <= class {
+            self.free.resize_with(class + 1, Vec::new);
+        }
+        self.free[class].push(span.start);
+    }
+
+    #[inline(never)]
+    fn prepare(&mut self, span: Span, new_len: usize, pool_len: usize) -> SpanAlloc {
+        if new_len == 0 {
+            self.free_span(span);
+            return SpanAlloc::Empty;
+        }
+        let len = u32::try_from(new_len).expect("a record holds fewer than 2^32 entries");
+        if span.len > 0 && class_of(span.len) == class_of(len) {
+            return SpanAlloc::Copy(Span {
+                start: span.start,
+                len,
+            });
+        }
+        self.free_span(span);
+        let class = class_of(len);
+        if let Some(start) = self.free.get_mut(class).and_then(Vec::pop) {
+            return SpanAlloc::Copy(Span { start, len });
+        }
+        let start = u32::try_from(pool_len).expect("fewer than 2^32 items");
+        SpanAlloc::Append {
+            target: Span { start, len },
+            cap: 1usize << class,
+        }
+    }
+
+    fn free_slots(&self) -> usize {
+        self.free
+            .iter()
+            .enumerate()
+            .map(|(class, starts)| starts.len() << class)
+            .sum()
+    }
+
+    fn heap_bytes(&self) -> usize {
+        self.free.capacity() * size_of::<Vec<u32>>()
+            + self
+                .free
+                .iter()
+                .map(|class| class.capacity() * size_of::<u32>())
+                .sum::<usize>()
+    }
+
+    fn clear(&mut self) {
+        self.free.clear();
+    }
+}
+
 // Entries of the store's records, each record's in one span. A span takes
 // room of the power of two at or above its length, so it grows in place up
 // to that room; a freed span's room goes to the next span of its size class.
 #[derive(Clone)]
 pub(crate) struct SpanPool<T> {
     items: Vec<T>,
-    free: Vec<Vec<u32>>,
+    free: SpanFreeList,
 }
 
 impl<T> Default for SpanPool<T> {
     fn default() -> Self {
         Self {
             items: Vec::new(),
-            free: Vec::new(),
+            free: SpanFreeList::default(),
         }
     }
 }
@@ -113,61 +186,61 @@ impl<T: Copy> SpanPool<T> {
         &self.items[span.range()]
     }
 
+    pub(crate) fn span_mut(&mut self, span: Span) -> &mut [T] {
+        &mut self.items[span.range()]
+    }
+
+    #[inline]
+    pub(crate) fn write_into(dst: &mut [T], items: &[T]) {
+        match items {
+            [] => {}
+            [only] => dst[0] = *only,
+            [first, second] => {
+                dst[0] = *first;
+                dst[1] = *second;
+            }
+            _ => dst.copy_from_slice(items),
+        }
+    }
+
     // Writes `items` into `span`'s room when they fit it, else into new
     // room, giving the old back.
     pub(crate) fn write(&mut self, span: Span, items: &[T]) -> Span {
         // Most often a record keeps as many entries as it held.
         if items.len() == span.len() {
-            self.items[span.range()].copy_from_slice(items);
+            Self::write_into(&mut self.items[span.range()], items);
             return span;
         }
-        let Some(&first) = items.first() else {
-            self.free_span(span);
-            return Span::default();
-        };
-        let len = u32::try_from(items.len()).expect("a record holds fewer than 2^32 entries");
-        if span.len > 0 && class_of(span.len) == class_of(len) {
-            let span = Span {
-                start: span.start,
-                len,
-            };
-            self.items[span.range()].copy_from_slice(items);
-            return span;
+        match self.free.prepare(span, items.len(), self.items.len()) {
+            SpanAlloc::Empty => Span::default(),
+            SpanAlloc::Copy(target) => {
+                Self::write_into(&mut self.items[target.range()], items);
+                target
+            }
+            SpanAlloc::Append { target, cap } => {
+                match items {
+                    [only] => self.items.push(*only),
+                    [first, second] => {
+                        self.items.reserve(2);
+                        self.items.push(*first);
+                        self.items.push(*second);
+                    }
+                    _ => {
+                        self.items.extend_from_slice(items);
+                        self.items.resize(target.start as usize + cap, items[0]);
+                    }
+                }
+                target
+            }
         }
-        self.free_span(span);
-        let class = class_of(len);
-        if let Some(start) = self.free.get_mut(class).and_then(Vec::pop) {
-            let span = Span { start, len };
-            self.items[span.range()].copy_from_slice(items);
-            return span;
-        }
-        // New room at the end: the entries, then the rest of their size
-        // class's room filled with the first.
-        let start = u32::try_from(self.items.len()).expect("fewer than 2^32 items");
-        self.items.extend_from_slice(items);
-        self.items.resize(start as usize + (1usize << class), first);
-        Span { start, len }
     }
 
     pub(crate) fn free_span(&mut self, span: Span) {
-        if span.len == 0 {
-            return;
-        }
-        let class = class_of(span.len);
-        if self.free.len() <= class {
-            self.free.resize_with(class + 1, Vec::new);
-        }
-        self.free[class].push(span.start);
+        self.free.free_span(span);
     }
 
     pub(crate) fn heap_bytes(&self) -> usize {
-        self.items.capacity() * size_of::<T>()
-            + self.free.capacity() * size_of::<Vec<u32>>()
-            + self
-                .free
-                .iter()
-                .map(|class| class.capacity() * size_of::<u32>())
-                .sum::<usize>()
+        self.items.capacity() * size_of::<T>() + self.free.heap_bytes()
     }
 
     // Lets go of every span, and of the room of the free lists, which no
@@ -175,11 +248,6 @@ impl<T: Copy> SpanPool<T> {
     pub(crate) fn clear(&mut self) {
         self.items.clear();
         self.free.clear();
-    }
-
-    // The entries the spans hold room for, free ones among them.
-    pub(super) fn len(&self) -> usize {
-        self.items.len()
     }
 
     pub(crate) fn trim_growth_slack(&mut self) {
@@ -191,18 +259,13 @@ impl<T: Copy> SpanPool<T> {
     // its size class, so the room of the free spans goes. `spans` names
     // every span the pool holds.
     pub(super) fn pack<'a>(&mut self, spans: impl Iterator<Item = &'a mut Span>) {
-        let free: usize = self
-            .free
-            .iter()
-            .enumerate()
-            .map(|(class, starts)| starts.len() << class)
-            .sum();
+        let free = self.free.free_slots();
         if 2 * free <= self.items.len() {
             return;
         }
         let mut packed = Self {
             items: Vec::with_capacity(self.items.len() - free),
-            free: Vec::new(),
+            free: SpanFreeList::default(),
         };
         for span in spans {
             *span = packed.write(Span::default(), self.span(*span));
@@ -216,6 +279,7 @@ impl<T: Copy> SpanPool<T> {
 #[derive(Clone, Default)]
 pub(crate) struct ItemLists {
     lists: Vec<Vec<Item>>,
+    leaves: Vec<Vec<super::OwnedLeaf>>,
 }
 
 impl ItemLists {
@@ -223,10 +287,18 @@ impl ItemLists {
         self.lists.pop().unwrap_or_default()
     }
 
-    // Gives back the room of the kept lists past `len` items.
-    pub(super) fn shrink_to(&mut self, len: usize) {
+    pub(crate) fn take_leaves(&mut self) -> Vec<super::OwnedLeaf> {
+        self.leaves.pop().unwrap_or_default()
+    }
+
+    // Gives back the room of the kept scratch lists past what the largest
+    // record needs.
+    pub(super) fn shrink_to(&mut self, max_items: usize, max_leaves: usize) {
         for list in &mut self.lists {
-            list.shrink_to(len);
+            list.shrink_to(max_items);
+        }
+        for list in &mut self.leaves {
+            list.shrink_to(max_leaves);
         }
     }
 
@@ -237,12 +309,25 @@ impl ItemLists {
         }
     }
 
+    pub(crate) fn give_leaves(&mut self, mut list: Vec<super::OwnedLeaf>) {
+        list.clear();
+        if list.capacity() > 0 {
+            self.leaves.push(list);
+        }
+    }
+
     pub(super) fn heap_bytes(&self) -> usize {
         self.lists.capacity() * size_of::<Vec<Item>>()
             + self
                 .lists
                 .iter()
                 .map(|list| list.capacity() * size_of::<Item>())
+                .sum::<usize>()
+            + self.leaves.capacity() * size_of::<Vec<super::OwnedLeaf>>()
+            + self
+                .leaves
+                .iter()
+                .map(|list| list.capacity() * size_of::<super::OwnedLeaf>())
                 .sum::<usize>()
     }
 }

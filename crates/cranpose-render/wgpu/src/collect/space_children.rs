@@ -4,14 +4,14 @@
 use std::sync::Arc;
 
 use cranpose_render_common::{
-    scene_store::{ItemRef, LayerRef},
+    scene_store::{ItemRef, LayerEntry, LayerRef},
     space::{EyeView, SeenSurface, SpaceTree, scene_of},
 };
 
 use super::{
     LayerMotion, MeshChild, MeshChildren, SceneDraw, SeenDraw, WalkContext, WalkSettings,
-    collect_child, collect_inline, collect_isolated_child, layer_has_pixel_sensitive_subtree,
-    push_content,
+    collect_child, collect_inline, collect_isolated_child, collect_owned_leaf,
+    layer_has_pixel_sensitive_subtree, push_content,
 };
 use crate::{scene::ContentContext, scenes::SceneWriter};
 
@@ -86,7 +86,16 @@ pub(super) fn collect_space_children(
     let mut has_pixel_sensitive_subtree = context.settings.wants_pixel_sensitive
         && (layer.own_draw_facts().pixel_sensitive
             || (is_window_scene && pending.is_none() && layer_has_pixel_sensitive_subtree(layer)));
-    for child in layer.items() {
+    let allow_rigid_snap = context.translated || !layer.motion_context_animated();
+    for entry in layer.entries() {
+        let child = match entry {
+            LayerEntry::OwnedLeaf(leaf) => {
+                has_pixel_sensitive_subtree |=
+                    collect_owned_leaf(layer, leaf, (&context, content, allow_rigid_snap), out);
+                continue;
+            }
+            LayerEntry::Item(child) => child,
+        };
         has_pixel_sensitive_subtree |= match child {
             ItemRef::Layer(child_layer) => {
                 if let Some((draw, view)) = pending.take_if(|_| child_layer.has_space()) {

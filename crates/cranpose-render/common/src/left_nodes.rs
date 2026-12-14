@@ -30,6 +30,9 @@ impl LeftNodes {
                         .filter(|entry| entry.event.leaves())
                         .filter_map(|entry| entry.node),
                 );
+                for &(_, node) in store.left_owned_nodes_since(read) {
+                    left.push(NodeId(node as usize));
+                }
                 true
             }
             JournalRead::Lost => false,

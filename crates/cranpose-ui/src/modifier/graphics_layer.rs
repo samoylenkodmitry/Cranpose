@@ -77,7 +77,12 @@ impl Modifier {
     ///   [`PointerEvent::global_position`](crate::modifier::PointerEvent::global_position),
     ///   which no layer transform touches.
     pub fn graphics_layer(self, layer: impl Fn() -> GraphicsLayer + 'static) -> Self {
-        let modifier = Self::with_element(LazyGraphicsLayerElement::new(Rc::new(layer)))
+        self.lazy_graphics_layer(Rc::new(layer))
+    }
+
+    #[inline(never)]
+    fn lazy_graphics_layer(self, layer: Rc<dyn Fn() -> GraphicsLayer>) -> Self {
+        let modifier = Self::with_element(LazyGraphicsLayerElement::new(layer))
             .with_inspector_metadata(inspector_metadata("graphicsLayer", |info| {
                 info.add_property("lazy", "true");
             }));

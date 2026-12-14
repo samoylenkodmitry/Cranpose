@@ -7,7 +7,7 @@
 use std::mem::{size_of, size_of_val};
 
 use cranpose_core::{RecordId, RecordRef, collections::map::HashMap};
-use cranpose_ui::Rect;
+use cranpose_ui::{Point, Rect};
 
 use super::{
     LayerRef, Reach, RecordEvent, RecordFlags, RecordKind, SceneStore, SpanPool, content_hash,
@@ -33,6 +33,9 @@ pub(crate) struct Marks {
     // The marks of the own draws of the record whose end of update is
     // being worked out.
     scratch: Vec<OwnMark>,
+    // Separate changed reaches collected for one redrawn record; reused across
+    // records and updates so steady partial frames allocate nothing.
+    changed_scratch: Vec<Reach>,
     // Unclipped finite own-draw rects for records whose own draws differ from
     // their settled subtree reach.
     pub(super) own_reach_rects: HashMap<RecordId, Rect>,
@@ -44,6 +47,7 @@ impl Marks {
     pub(super) fn clear(&mut self) {
         self.pool.clear();
         self.redrawn.clear();
+        self.changed_scratch.clear();
         self.own_reach_rects.clear();
         self.tracks_redrawn_reach = false;
     }
@@ -51,6 +55,7 @@ impl Marks {
     pub(super) fn heap_bytes(&self) -> usize {
         self.pool.heap_bytes()
             + size_of_val(self.scratch.as_slice())
+            + size_of_val(self.changed_scratch.as_slice())
             + self.own_reach_rects.capacity() * size_of::<(RecordId, Rect)>()
     }
 }
@@ -124,6 +129,7 @@ pub(super) fn settle(store: &mut SceneStore) {
 #[inline(never)]
 fn settle_redrawn(store: &mut SceneStore, follow: bool) {
     let mut redrawn = std::mem::take(&mut store.marks.redrawn);
+    let mut changed = std::mem::take(&mut store.marks.changed_scratch);
     for record in redrawn.drain(..) {
         let Some(id) = store.resolve(record) else {
             continue;
@@ -150,21 +156,34 @@ fn settle_redrawn(store: &mut SceneStore, follow: bool) {
         if !flags.contains(RecordFlags::OWN_MARKS_HELD) {
             continue;
         }
-        let changed = remark(store, id, changed);
-        if changed != Reach::Empty {
+        changed.clear();
+        remark(store, id, |old, new| {
+            collect_changed(old, new, &mut changed);
+        });
+        if !changed.is_empty() {
             let clip = LayerRef::new(store, id).visual_clip_rect();
-            let changed = changed.within(clip);
+            let reach_before =
+                (store.tree[index].kind == RecordKind::Leaf).then(|| store.reach(index));
+            let mut all_within = reach_before.is_some();
+            for part in changed.drain(..) {
+                let part = part.within(clip);
+                if part == Reach::Empty {
+                    continue;
+                }
+                if let Some(before) = reach_before {
+                    all_within &= reach::holds(before, part);
+                }
+                store.log(RecordEvent::Redrawn(part), id);
+            }
             // The store holds the reach of the refresh before the update
             // still, the one a reader's areas follow.
-            if store.tree[index].kind == RecordKind::Leaf
-                && reach::holds(store.reach(index), changed)
-            {
+            if all_within {
                 let flags = &mut store.tree[index].flags;
                 *flags = flags.with(RecordFlags::REDRAWN_WITHIN);
             }
-            store.log(RecordEvent::Redrawn(changed), id);
         }
     }
+    store.marks.changed_scratch = changed;
     store.marks.redrawn = redrawn;
 }
 
@@ -209,16 +228,40 @@ fn remark<R>(
     let mut marks = std::mem::take(&mut store.marks.scratch);
     marks.clear();
     let mut over_children = false;
-    for item in LayerRef::new(store, id).items() {
+    let layer = LayerRef::new(store, id);
+    let content_offset = layer.content_offset();
+    let owned = layer.owned_leaves();
+    let mut leaf_cursor = 0usize;
+    for (pos, item) in layer.items().enumerate() {
+        while leaf_cursor < owned.len() && owned[leaf_cursor].item_range().end <= pos {
+            leaf_cursor += 1;
+        }
+        let owned_origin = owned
+            .get(leaf_cursor)
+            .filter(|leaf| leaf.item_range().contains(&pos))
+            .map(|leaf| {
+                let origin = leaf.origin();
+                Point::new(origin.x + content_offset.x, origin.y + content_offset.y)
+            });
         match (
             content_hash::own_draw_print(item),
             reach::own_draw_reach(item),
         ) {
-            (Some(print), Some(reach)) => marks.push(OwnMark {
-                print,
-                over_children,
-                reach,
-            }),
+            (Some(mut print), Some(reach)) => {
+                let reach = if let Some(origin) = owned_origin {
+                    let origin_mix = u64::from(origin.x.to_bits()).rotate_left(17)
+                        ^ u64::from(origin.y.to_bits()).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                    print ^= origin_mix;
+                    reach.mapped(|rect| rect.translate(origin.x, origin.y))
+                } else {
+                    reach
+                };
+                marks.push(OwnMark {
+                    print,
+                    over_children,
+                    reach,
+                });
+            }
             _ => over_children = true,
         }
     }
@@ -233,21 +276,119 @@ fn remark<R>(
     read
 }
 
-// Where the draws of `old` and `new` differ: those past the run they start
-// with alike and before the run they end with alike.
-fn changed(old: &[OwnMark], new: &[OwnMark]) -> Reach {
-    let alike = |(old, new): (&OwnMark, &OwnMark)| {
-        (old.print, old.over_children) == (new.print, new.over_children)
-    };
-    let start = old.iter().zip(new).take_while(|&pair| alike(pair)).count();
+const MAX_SEPARATE_CHANGES: usize = 128;
+
+#[inline]
+fn marks_alike(old: &OwnMark, new: &OwnMark) -> bool {
+    (old.print, old.over_children) == (new.print, new.over_children)
+}
+
+#[inline]
+fn rects_touch_or_overlap(a: Rect, b: Rect) -> bool {
+    a.x <= b.x + b.width && b.x <= a.x + a.width && a.y <= b.y + b.height && b.y <= a.y + a.height
+}
+
+fn push_change(out: &mut Vec<Reach>, part: Reach) {
+    if part == Reach::Empty {
+        return;
+    }
+    if part == Reach::Unknown {
+        out.clear();
+        out.push(Reach::Unknown);
+        return;
+    }
+    if matches!(out.first(), Some(Reach::Unknown)) {
+        return;
+    }
+    if out.len() >= MAX_SEPARATE_CHANGES {
+        let merged = out.drain(..).fold(part, Reach::union);
+        out.push(merged);
+        return;
+    }
+    out.push(part);
+}
+
+fn push_pair_change(out: &mut Vec<Reach>, old: Reach, new: Reach) {
+    match (old, new) {
+        (Reach::Empty, other) | (other, Reach::Empty) => push_change(out, other),
+        (Reach::Unknown, _) | (_, Reach::Unknown) => push_change(out, Reach::Unknown),
+        (Reach::Finite(a), Reach::Finite(b)) if rects_touch_or_overlap(a, b) => {
+            push_change(out, Reach::Finite(a.union(b)));
+        }
+        (Reach::Finite(a), Reach::Finite(b)) => {
+            push_change(out, Reach::Finite(a));
+            push_change(out, Reach::Finite(b));
+        }
+    }
+}
+
+// Collects the separate areas where `old` and `new` differ, skipping unchanged
+// marks in between so distant edited leaves stay separate damage rects.
+fn collect_changed(old: &[OwnMark], new: &[OwnMark], out: &mut Vec<Reach>) {
+    let start = old
+        .iter()
+        .zip(new)
+        .take_while(|&(o, n)| marks_alike(o, n))
+        .count();
     let (old, new) = (&old[start..], &new[start..]);
+    if old.is_empty() && new.is_empty() {
+        return;
+    }
     let end = old
         .iter()
         .rev()
         .zip(new.iter().rev())
-        .take_while(|&pair| alike(pair))
+        .take_while(|&(o, n)| marks_alike(o, n))
         .count();
-    reach(&old[..old.len() - end]).union(reach(&new[..new.len() - end]))
+    let old = &old[..old.len() - end];
+    let new = &new[..new.len() - end];
+    if old.len() == new.len() {
+        for (o, n) in old.iter().zip(new) {
+            if !marks_alike(o, n) {
+                push_pair_change(out, o.reach, n.reach);
+            }
+        }
+        return;
+    }
+    let common = old.len().min(new.len());
+    let front_matches = old[..common]
+        .iter()
+        .zip(&new[..common])
+        .filter(|&(o, n)| marks_alike(o, n))
+        .count();
+    let back_matches = old[old.len() - common..]
+        .iter()
+        .zip(&new[new.len() - common..])
+        .filter(|&(o, n)| marks_alike(o, n))
+        .count();
+    if front_matches >= back_matches {
+        for (o, n) in old[..common].iter().zip(&new[..common]) {
+            if !marks_alike(o, n) {
+                push_pair_change(out, o.reach, n.reach);
+            }
+        }
+        for mark in &old[common..] {
+            push_change(out, mark.reach);
+        }
+        for mark in &new[common..] {
+            push_change(out, mark.reach);
+        }
+    } else {
+        for mark in &old[..old.len() - common] {
+            push_change(out, mark.reach);
+        }
+        for mark in &new[..new.len() - common] {
+            push_change(out, mark.reach);
+        }
+        for (o, n) in old[old.len() - common..]
+            .iter()
+            .zip(&new[new.len() - common..])
+        {
+            if !marks_alike(o, n) {
+                push_pair_change(out, o.reach, n.reach);
+            }
+        }
+    }
 }
 
 // Where the draws of `marks` reach.

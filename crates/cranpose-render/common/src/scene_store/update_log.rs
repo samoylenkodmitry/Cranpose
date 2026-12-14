@@ -107,6 +107,10 @@ impl<T> UpdateLog<T> {
         }
     }
 
+    pub(super) fn oldest_update(&self) -> Option<SceneUpdate> {
+        self.updates.first().map(|&(update, _)| update)
+    }
+
     pub(super) fn clear(&mut self) {
         self.items.clear();
         self.updates.clear();

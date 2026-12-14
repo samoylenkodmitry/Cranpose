@@ -39,11 +39,22 @@ impl Modifier {
         F: Fn(PointerInputScope) -> Fut + 'static,
         Fut: Future<Output = ()> + 'static,
     {
-        let element = PointerInputElement::new(
-            KeyToken::declaration_site(std::panic::Location::caller()),
-            vec![KeyToken::new(&key)],
+        self.push_pointer_input(
+            std::panic::Location::caller(),
+            KeyToken::new(&key),
             pointer_input_handler(handler),
-        );
+        )
+    }
+
+    #[inline(never)]
+    fn push_pointer_input(
+        self,
+        caller: &'static std::panic::Location<'static>,
+        key: KeyToken,
+        handler: PointerInputHandler,
+    ) -> Self {
+        let element =
+            PointerInputElement::new(KeyToken::declaration_site(caller), vec![key], handler);
         let key_count = element.key_count();
         let handler_id = element.handler_id();
         self.then(

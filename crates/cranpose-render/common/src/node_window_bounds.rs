@@ -254,15 +254,31 @@ fn collect_bounds(
         }
     };
     if let Some(node_id) = node_id {
-        let rect = layer.node_rect();
-        match frame {
-            SurfaceFrame::Flat(to_window) => visit(node_id, bounds_for_rect(&to_window, rect)),
-            SurfaceFrame::Curved { index, to_surface } => {
-                record_curved_node(&mut curved[index], node_id, rect, to_surface);
-            }
-        }
+        visit_node_bounds(node_id, layer.node_rect(), frame, curved, visit);
     }
     for child in layer.children() {
         collect_bounds(child, frame, surfaces, curved, visit);
+    }
+    let content_offset = layer.content_offset();
+    for &leaf in layer.owned_leaves() {
+        let rect = leaf
+            .bounds_in_parent()
+            .translate(content_offset.x, content_offset.y);
+        visit_node_bounds(leaf.node_id(), rect, frame, curved, visit);
+    }
+}
+
+fn visit_node_bounds(
+    node_id: NodeId,
+    rect: Rect,
+    frame: SurfaceFrame,
+    curved: &mut [CurvedSurface],
+    visit: &mut dyn FnMut(NodeId, Rect),
+) {
+    match frame {
+        SurfaceFrame::Flat(to_window) => visit(node_id, bounds_for_rect(&to_window, rect)),
+        SurfaceFrame::Curved { index, to_surface } => {
+            record_curved_node(&mut curved[index], node_id, rect, to_surface);
+        }
     }
 }

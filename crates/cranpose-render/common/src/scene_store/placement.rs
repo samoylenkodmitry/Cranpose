@@ -82,6 +82,10 @@ impl SceneStore {
         let changed = !super::records::same_pair(self.warm[index].content_offset, offset);
         if changed {
             self.warm[index].content_offset = offset;
+            #[cfg(feature = "window-damage")]
+            if !self.owned_leaves(id).is_empty() {
+                self.tree[index].reach_state.invalidate_own();
+            }
             self.stale(index);
             self.moved(index);
         }

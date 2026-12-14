@@ -1,26 +1,68 @@
 // How a layer's own primitives, draw runs and text become raster items.
 
 use cranpose_render_common::{
-    graph::{DrawPrimitiveNode, TextPrimitiveNode},
+    graph::{DrawPrimitiveNode, ProjectiveTransform, TextPrimitiveNode},
     layer_transform::apply_layer_to_rect,
     primitive_emit::{
         DrawPrimitiveSink, ImageDrawParams, PrimitiveClipSpace, ShapeDrawParams, TextDrawParams,
         draw_shape_params_for_primitive, emit_draw_primitive, resolve_primitive_clip,
     },
-    scene_store::ItemRef,
+    scene_store::{ItemRef, LayerRef, OwnedLeaf},
     text_raster::GlyphInk,
 };
-use cranpose_ui_graphics::{BlendMode, DrawPrimitive, GraphicsLayer, Rect};
+use cranpose_ui_graphics::{BlendMode, DrawPrimitive, GraphicsLayer, Point, Rect};
 
 use super::{
     PrimitiveRenderContext, RasterLayerBounds, TextPlacement,
     layer_shadow::{
         blur_samples, expanded_shape_rect, push_blurred_shape_samples, scale_brush_alpha,
     },
-    push_text_style_draws,
+    push_text_style_draws, rigid_snap_anchor,
 };
 use crate::scene::{ImageDraw, RasterScene, TextDraw};
 
+#[inline(never)]
+fn transform_bounds(transform: &ProjectiveTransform, rect: Rect) -> Rect {
+    transform.bounds_for_rect(rect)
+}
+
+#[inline(never)]
+pub(super) fn render_owned_leaf(
+    scene: &mut RasterScene,
+    layer: LayerRef<'_>,
+    leaf: OwnedLeaf,
+    transform: &ProjectiveTransform,
+    translated_snap_anchor: Option<Point>,
+    primitive_context: PrimitiveRenderContext<'_>,
+) {
+    let range = leaf.item_range();
+    let size = leaf.size();
+    if range.is_empty() || size.width <= 0.0 || size.height <= 0.0 {
+        return;
+    }
+    let content_offset = layer.content_offset();
+    let bounds = leaf
+        .bounds_in_parent()
+        .translate(content_offset.x, content_offset.y);
+    let transformed_bounds = transform_bounds(transform, bounds);
+    let layer_bounds =
+        RasterLayerBounds::from_transformed_bounds(transformed_bounds, leaf.node_rect());
+    let leaf_snap_anchor = translated_snap_anchor.or_else(|| {
+        (primitive_context.content_offset_translation && leaf.pixel_sensitive())
+            .then(|| rigid_snap_anchor(transformed_bounds, primitive_context.node_layer))
+            .flatten()
+    });
+    let leaf_context = PrimitiveRenderContext {
+        layer_bounds,
+        layer_snap_anchor: leaf_snap_anchor,
+        ..primitive_context
+    };
+    for item in layer.items_in(range) {
+        render_draw_child(scene, item, leaf_context);
+    }
+}
+
+#[inline(never)]
 pub(super) fn render_draw_child(
     scene: &mut RasterScene,
     child: ItemRef<'_>,

@@ -484,20 +484,20 @@ pub(crate) fn route_nodes_by_surface<R: Renderer>(
     lane: SurfaceDirtyLane,
     scratch: &mut SurfaceRoutingScratch,
 ) {
-    let nodes = nodes.into_iter();
+    let mut nodes = nodes.into_iter();
     if nodes.size_hint().1 == Some(0) {
         scratch.attached.clear();
         scratch.owners.clear();
         return;
     }
-    route_batch_by_surface(app, surfaces, nodes, lane, scratch);
+    route_batch_by_surface(app, surfaces, &mut nodes, lane, scratch);
 }
 
 #[inline(never)]
 fn route_batch_by_surface<R: Renderer>(
     app: &mut ShellApp,
     surfaces: &mut [RootSurface<R>],
-    nodes: impl Iterator<Item = NodeId>,
+    nodes: &mut dyn Iterator<Item = NodeId>,
     lane: SurfaceDirtyLane,
     scratch: &mut SurfaceRoutingScratch,
 ) {
@@ -515,7 +515,6 @@ fn route_batch_by_surface<R: Renderer>(
         if surface.scene_records == SceneRecords::Owed {
             scratch.attached.clear();
             scratch.owners.clear();
-            let mut nodes = nodes;
             if nodes.next().is_some() {
                 surface.take_whole_scene_dirt(primary_root);
             }

@@ -17,7 +17,7 @@ use super::{
 use crate::{
     NodeUpdate,
     graph::ProjectiveTransform,
-    scene_store::{Item, ItemKind, Leaf, RecordFlags, RecordKind, RecordSeed, SceneStore},
+    scene_store::{Item, ItemKind, Leaf, RecordFlags, RecordKind, SceneStore},
 };
 
 // Whether a node with `slices`, `size` and no children draws in its
@@ -42,46 +42,9 @@ pub(super) fn lowers_inline(data: &SnapshotNodeData<'_>) -> bool {
         && slices_lower_inline(&data.modifier_slices, data.layout_state.size())
 }
 
-// Lowers the placed child `node_id` into a record under `parent`: a leaf
-// when it needs no layer of its own, else its layer, which lowers the
-// node's children through the applier while the node is lent.
-pub(super) fn lower_child(
-    applier: &mut MemoryApplier,
-    store: &mut SceneStore,
-    parent: RecordId,
-    node_id: NodeId,
-    context: LowerContext,
-) -> Option<Item> {
-    lend_placed_node_data(applier, node_id, Level::Child, |data, applier| {
-        // The record takes the kind it is written as, so its insert is the
-        // only change a reader sees.
-        if lowers_inline(&data) {
-            let record = insert_child(store, parent, node_id, RecordKind::Leaf);
-            write_leaf_child(store, (record, node_id), &data, context);
-            return Item::child(record);
-        }
-        let record = insert_child(store, parent, node_id, RecordKind::Layer);
-        write_node_layer(applier, store, node_id, &data, context, record);
-        Item::child(record)
-    })
-}
-
-fn insert_child(
-    store: &mut SceneStore,
-    parent: RecordId,
-    node_id: NodeId,
-    kind: RecordKind,
-) -> RecordId {
-    store.insert(RecordSeed {
-        kind,
-        node: Some(node_id),
-        parent: Some(parent),
-    })
-}
-
 // Writes the placed child `node_id` of `data` into `record`, whose items
 // are empty, as a leaf, which takes a layer when its draws group.
-fn write_leaf_child(
+pub(super) fn write_leaf_child(
     store: &mut SceneStore,
     (record, node_id): (RecordId, NodeId),
     data: &SnapshotNodeData<'_>,
@@ -329,7 +292,8 @@ pub(super) fn retext_kept_inline(
 // leaf drawn in its parent's layer, placed in a parent whose content is
 // offset by `parent_content_offset`, once the node lowers inline, as a fresh
 // build lowers it: a leaf whose graphics layer, clip or pointer handling
-// went away. Every other layer keeps its layer after a check of its own
+// went away. Returns `true` when the folded leaf can also be owned directly by
+// its parent record. Every other layer keeps its layer after a check of its own
 // fields, inline here: most kept layers have properties or children.
 #[inline]
 pub(super) fn fold_kept_leaf(
@@ -337,40 +301,60 @@ pub(super) fn fold_kept_leaf(
     store: &mut SceneStore,
     record: RecordId,
     parent_content_offset: Point,
-) {
+) -> bool {
     let layer = store.layer(record);
     if layer.kind() == RecordKind::Layer
         && layer.props().is_none()
         && layer.node_id().is_some()
         && !layer.clip_to_bounds()
         && !layer.translated_content_context()
+        && !layer.has_owned_leaves()
         && layer.children().next().is_none()
         && !layer.has_origin_sinks()
     {
-        fold_leaf_layer(applier, store, record, parent_content_offset);
+        fold_leaf_layer(applier, store, record, parent_content_offset)
+    } else {
+        false
     }
 }
 
 // Turns `record`, a leaf's layer without properties, into the leaf drawn in
 // its parent's layer when its node lowers inline. A leaf's own draws
 // without a group draw alike in either record, so the content stays as it
-// is.
+// is. Returns `true` when the leaf can also be owned directly by its parent.
 #[inline(never)]
 fn fold_leaf_layer(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
     record: RecordId,
     parent_content_offset: Point,
-) {
+) -> bool {
     let layer = store.layer(record);
     let Some(node_id) = layer.node_id() else {
-        return;
+        return false;
     };
-    if !read_placed_node_data(applier, node_id, Level::Child, |data| lowers_inline(&data))
-        .unwrap_or(false)
-    {
-        return;
-    }
+    let parent_allows_owned = store.parent(record).is_some_and(|parent| {
+        let parent_layer = store.layer(parent);
+        parent_layer.kind() == RecordKind::Layer
+            && super::owned_leaf::LeafOwnership::from_layer(parent_layer)
+                == super::owned_leaf::LeafOwnership::Allowed
+    });
+    let Some(demote) = read_placed_node_data(applier, node_id, Level::Child, |data| {
+        if !lowers_inline(&data) {
+            return None;
+        }
+        let demote = parent_allows_owned
+            && super::owned_leaf::can_own_in_parent(
+                &data,
+                node_id,
+                super::owned_leaf::LeafOwnership::Allowed,
+            );
+        Some(demote)
+    })
+    .flatten() else {
+        return false;
+    };
+    let layer = store.layer(record);
     let origin = layer.origin_in_parent();
     let motion = layer
         .flags()
@@ -386,4 +370,5 @@ fn fold_leaf_layer(
     );
     store.write_flags(record, motion);
     store.note_content_change(record);
+    demote
 }

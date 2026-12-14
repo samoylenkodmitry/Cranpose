@@ -29,10 +29,25 @@ impl AppContext {
         context.state.font_scale_identity.set(curve.is_identity());
         context
             .state
-            .font_scale_fingerprint
-            .set(curve.fingerprint());
+            .text_scale_fingerprint
+            .set(text_scale_fingerprint(
+                context.state.density_bits.get(),
+                curve,
+            ));
         context
     }
+}
+
+pub(super) fn default_text_scale(density_bits: u32) -> (crate::font_scale::FontScaleCurve, u32) {
+    let curve = crate::font_scale::FontScaleCurve::linear(1.0);
+    (curve, text_scale_fingerprint(density_bits, curve))
+}
+
+pub(super) fn text_scale_fingerprint(
+    density_bits: u32,
+    curve: crate::font_scale::FontScaleCurve,
+) -> u32 {
+    density_bits.wrapping_mul(16_777_619) ^ curve.fingerprint()
 }
 
 pub(super) fn normalize_density(density: f32) -> f32 {
@@ -73,6 +88,9 @@ pub fn set_density(density: f32) {
     with_render_state(|state| {
         let old_bits = state.density_bits.replace(new_bits);
         if old_bits != new_bits {
+            state
+                .text_scale_fingerprint
+                .set(text_scale_fingerprint(new_bits, state.font_scale.get()));
             state.layout_invalidated.set(true);
         }
     });
@@ -113,12 +131,13 @@ pub(crate) fn current_host_density() -> Option<(f32, crate::font_scale::FontScal
 }
 
 /// What a prepared text layout is valid for: the text service's generation
-/// and the font scale curve's fingerprint, read in one app context access.
+/// and the display density + font scale curve's fingerprint, read in one app
+/// context access.
 pub(crate) fn text_layout_stamp() -> (u64, u32) {
     let context = require_current_app_context("text layout stamp access");
     (
         context.text.generation(),
-        context.state.font_scale_fingerprint.get(),
+        context.state.text_scale_fingerprint.get(),
     )
 }
 
@@ -164,7 +183,9 @@ pub fn set_font_scale_curve(curve: crate::font_scale::FontScaleCurve) {
         if state.font_scale.get() != curve {
             state.font_scale.set(curve);
             state.font_scale_identity.set(curve.is_identity());
-            state.font_scale_fingerprint.set(curve.fingerprint());
+            state
+                .text_scale_fingerprint
+                .set(text_scale_fingerprint(state.density_bits.get(), curve));
             state.layout_invalidated.set(true);
         }
     });
