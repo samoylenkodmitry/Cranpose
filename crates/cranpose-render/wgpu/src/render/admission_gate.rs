@@ -7,6 +7,9 @@ use cranpose_render_common::{graph::DrawCommandId, raster_cache::LayerRasterCach
 use crate::layer_cache::LayerCache;
 
 const MAX_ADMISSION_PATIENCE: u32 = 16;
+// The frames a shader that can draw in place holds its content and uniforms
+// still before baking its output and retiring its source surface.
+const RESTING_SHADER_PATIENCE: u32 = 4;
 // The frames a layer that can draw in place holds its content still before
 // its surface is kept.
 const IN_PLACE_PATIENCE: u32 = MAX_ADMISSION_PATIENCE;
@@ -91,6 +94,17 @@ impl AdmissionGate {
             AdmissionCost::Copy {
                 patience: 2,
                 floor: 1,
+                ceiling: MAX_ADMISSION_PATIENCE,
+            },
+        )
+    }
+
+    pub(crate) fn resting_shader(key: LayerRasterCacheKey) -> Self {
+        Self::with_cost(
+            key,
+            AdmissionCost::Copy {
+                patience: RESTING_SHADER_PATIENCE,
+                floor: RESTING_SHADER_PATIENCE,
                 ceiling: MAX_ADMISSION_PATIENCE,
             },
         )
@@ -256,7 +270,7 @@ impl AdmissionGates {
         match slot {
             Some(gate) => {
                 if let Some(dead) = gate.observe(key) {
-                    frame_txn.stage_layer_remove(dead);
+                    frame_txn.stage_layer_remove(dead, crate::layer_cache::LayerRemoval::Pool);
                 }
                 gate.admits()
             }

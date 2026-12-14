@@ -6,9 +6,9 @@ use cranpose_render_common::{graph::CachePolicy, raster_cache::LayerRasterCacheK
 use cranpose_ui_graphics::RenderEffect;
 
 use super::{
-    ChildFrame, CompositeSource, DeviceRect, FrameExecutor, LayerPass, Resolved, ResolvedComposite,
-    SourceDecision, SurfacePlan, SurfaceRender, Window, child_surface_bound, clip_to_placeholder,
-    composite_z, composites_nothing, draws_nothing,
+    ChildFrame, CompositeSource, DeviceRect, Event, FrameExecutor, LayerPass, Resolved,
+    ResolvedComposite, SourceDecision, SurfacePlan, SurfaceRender, Window, child_surface_bound,
+    clip_to_placeholder, composite_z, composites_nothing, draws_nothing,
     effect_batch::{EffectOutcome, EffectWork},
     ensure_sorted_by_key,
     flat_children::{SurfaceBatchMember, can_read_atlas_surface},
@@ -85,6 +85,7 @@ pub(super) struct FgNode {
 
 pub(super) enum FgNodeKind {
     ShaderOnly(ShaderPlace),
+    CachedComposite(ResolvedComposite),
     CachedSurface(SurfaceRender),
     Surface {
         plan: SurfacePlan,
@@ -184,6 +185,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     pub(super) fn resolve_foreground_batches(
         &mut self,
         pass: &mut LayerPass<'_>,
+        events: &[(usize, Event)],
     ) -> Result<(), String> {
         let layer = pass.layer;
         if layer.children().len() < 2 {
@@ -195,7 +197,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let mut isolated_flat = 0usize;
         let mut isolated_nested = 0usize;
         let mut direct_candidates = 0usize;
-        for child in layer.children() {
+        for (_, event) in events {
+            let &Event::Child(index) = event else {
+                continue;
+            };
+            let child = &layer.children()[index];
             if Self::skip_direct_child(pass, child) {
                 continue;
             }
@@ -213,6 +219,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     }
                 }
             }
+        }
+        if direct_candidates == 0 {
+            return Ok(());
         }
         let nesting = if nested_containers >= 2 {
             NestingPlan::FlattenNested
@@ -243,7 +252,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if node_cap > nodes.capacity() {
             nodes.reserve(node_cap);
         }
-        for (index, child) in layer.children().iter().enumerate() {
+        for (_, event) in events {
+            let &Event::Child(index) = event else {
+                continue;
+            };
+            let child = &layer.children()[index];
             if !Self::skip_direct_child(pass, child) {
                 self.plan_direct_child(
                     pass,
@@ -397,6 +410,26 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         Some(plan)
     }
 
+    fn resolve_cached_shader_candidate(
+        &mut self,
+        candidate: &DirectSurfaceCandidate<'_>,
+        plan: &SurfacePlan,
+        resolved: &mut [Option<Resolved>],
+    ) -> bool {
+        let Some(composite) = self.try_cached_direct_shader_effect(
+            candidate.child,
+            plan,
+            candidate.frame.snap,
+            candidate.shown,
+            candidate.visible,
+            candidate.scale,
+        ) else {
+            return false;
+        };
+        resolved[candidate.index] = Some(Resolved::Composite(Some(composite)));
+        true
+    }
+
     fn plan_direct_surface(
         &mut self,
         candidate: DirectSurfaceCandidate<'_>,
@@ -404,6 +437,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         resolved: &mut [Option<Resolved>],
         nodes: &mut Vec<FgNode>,
     ) -> Option<usize> {
+        if self.resolve_cached_shader_candidate(&candidate, &plan, resolved) {
+            return None;
+        }
         let gate = self.batch_admission_gate(candidate.mode, candidate.scope);
         match self.source_decision((candidate.layer, candidate.child), &plan, gate) {
             SourceDecision::Cached(surface) => {
@@ -436,6 +472,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return;
         };
         if !can_read_atlas_surface(candidate.layer, candidate.child) {
+            if self.resolve_cached_shader_candidate(&candidate, &plan, resolved) {
+                return;
+            }
             if let Some(RenderEffect::Shader { shader }) = &candidate.child.effect
                 && shader.substrates().is_empty()
                 && self
@@ -507,6 +546,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             let Some(plan) = SurfacePlan::of((content, child), scale, frame.grid, shown) else {
                 continue;
             };
+            if let Some(composite) = self
+                .try_cached_direct_shader_effect(child, &plan, frame.snap, shown, visible, scale)
+            {
+                sub_children.push(nodes.len());
+                nodes.push(node(shown, FgNodeKind::CachedComposite(composite)));
+                continue;
+            }
             let gate = self.nested_admission_gate();
             match self.source_decision((content, child), &plan, gate) {
                 SourceDecision::Cached(surface) => {
@@ -688,6 +734,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         for &id in level_ids {
             let node = &mut nodes[id];
             match std::mem::replace(&mut node.kind, FgNodeKind::Done) {
+                FgNodeKind::CachedComposite(composite) => {
+                    node_composites[id] = Some(composite);
+                }
                 FgNodeKind::CachedSurface(surface) => {
                     results.push((id, surface));
                 }

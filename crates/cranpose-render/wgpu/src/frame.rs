@@ -34,7 +34,7 @@ use crate::{
         FrameCommandRecorder, FrameTextureDescriptor, TextureRegionCopy, copy_compatible,
     },
     geometry::{SegmentTransform, snap_delta_for_anchor},
-    layer_cache::Retained,
+    layer_cache::{LayerRemoval, Retained},
     offscreen::OffscreenTarget,
     opaque_prefix::{
         OpaquePrefix, PageFill, PrefixContext, opaque_cover_z, opaque_prefix, page_fill_color,
@@ -2299,9 +2299,9 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let cover_z =
             capture_bounds.map_or(0, |cover| opaque_cover_z(layer, to_rect(cover), scale));
         (pass.start_z, pass.drawn_z) = (cover_z, cover_z);
-        self.resolve_foreground_batches(pass)?;
-
-        for (z, event) in self.visible_events(pass, cover_z, capture_bounds) {
+        let events = self.visible_events(pass, cover_z, capture_bounds);
+        self.resolve_foreground_batches(pass, &events)?;
+        for (z, event) in events {
             self.end_scene_before(pass, &event)?;
             match event {
                 Event::Backdrop(index) => {
@@ -2640,7 +2640,9 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let admits = match self.renderer.gates.fills.entry(prefix.command) {
             Entry::Occupied(mut gate) => {
                 if let Some(dead) = gate.get_mut().observe(prefix.key) {
-                    self.renderer.frame_txn.stage_layer_remove(dead);
+                    self.renderer
+                        .frame_txn
+                        .stage_layer_remove(dead, LayerRemoval::Pool);
                 }
                 gate.get().admits()
             }
@@ -3458,7 +3460,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
 
     /// Runs an effect chain over `source` into `dest`, a texture of the same
     /// size.
-    fn apply_effect_into(
+    pub(super) fn apply_effect_into(
         &mut self,
         source: &Rc<OffscreenTarget>,
         dest: &OffscreenTarget,
@@ -3530,9 +3532,12 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             }
             Some(Resolved::Surface(resolved)) => resolved,
             Some(Resolved::InPlace) | None => {
-                let shader_only =
-                    self.shader_only_child((pass.layer, child), z, scale, &frame, visible);
-                if let Some(composite) = shader_only {
+                if let Some(composite) = self.resolve_standalone_shader_shortcut(
+                    (pass.layer, child),
+                    (z, scale),
+                    &frame,
+                    (shown, visible),
+                ) {
                     pass.pending.extend(composite);
                     return Ok(());
                 }
@@ -3606,7 +3611,9 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let Some(effect) = &child.effect else {
             return Ok(ThroughEffect::plain(surface));
         };
-        let drawn = match self.shader_tail_over_surface(child, surface, snap, z, scale, shown) {
+        let drawn = match self
+            .shader_effect_over_surface((child, surface, effect), (snap, z, scale, shown))?
+        {
             Some(Some(composite)) => return Ok(ThroughEffect::Tail(composite)),
             Some(None) => None,
             None => self.effect_over_surface(child, surface, effect)?,
@@ -3642,22 +3649,9 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             return Ok(None);
         }
         let content = surface.source.content.derived(&effect.render_hash());
-        let retained = surface.source.content.retained_hash().zip(child.node_id);
-        if let Some((input, node_id)) = retained {
-            let [x, y, w, h] = layer_pixel_rect;
-            let key = LayerRasterCacheKey::layer_effect(
-                Some(node_id),
-                input,
-                effect.render_hash(),
-                Rect {
-                    x,
-                    y,
-                    width: w,
-                    height: h,
-                },
-                (width, height),
-                RasterScale::from_scale(surface.scale),
-            );
+        if let Some((node_id, key)) =
+            shader_layers::surface_effect_cache_key(child, surface, effect, layer_pixel_rect)
+        {
             if let Some(cached) = self.renderer.cached_layer(&key) {
                 let texture = Rc::clone(&cached.texture);
                 self.renderer

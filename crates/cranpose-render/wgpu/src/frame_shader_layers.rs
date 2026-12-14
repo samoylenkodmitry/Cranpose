@@ -3,28 +3,136 @@
 
 use std::rc::Rc;
 
+use cranpose_core::NodeId;
 use cranpose_render_common::{
     graph::{CachePolicy, ProjectiveTransform},
     raster_cache::{LayerRasterCacheKey, RasterScale},
 };
-use cranpose_ui_graphics::{BlendMode, Point, Rect, RenderEffect, RenderHash, RuntimeShader};
+use cranpose_ui_graphics::{
+    BlendMode, MAX_SUBSTRATES, Point, Rect, RenderEffect, RenderHash, RuntimeShader,
+};
 
 use super::{
-    ChildFrame, ChildLayer, CompositeSlot, CompositeSource, DeviceRect, FrameExecutor,
-    MAX_SURFACE_PIXELS, ResolvedComposite, SourceContent, SurfaceRender, TRANSPARENT_SOURCE,
-    child_composite_support, child_surface_rect, draws_nothing, expand_rect, grid_rounded_mask,
-    layer_pixel_rect, placeholder_mask, projected_child_composite,
+    AtlasPlacement, ChildFrame, ChildLayer, CompositeSlot, CompositeSource, DeviceRect,
+    FrameExecutor, MAX_SURFACE_PIXELS, ResolvedComposite, SourceContent, SurfacePlan,
+    SurfaceRender, TRANSPARENT_SOURCE, child_composite_support, child_surface_rect, draws_nothing,
+    expand_rect, grid_rounded_mask, layer_pixel_rect, placeholder_mask, projected_child_composite,
 };
 use crate::{
-    effect_renderer::{EffectReads, RoundedCompositeMask},
+    effect_renderer::{EffectReads, QuadPlacement, RoundedCompositeMask, ShaderCompositeBatchItem},
     frame_graph::FrameCommandRecorder,
     kept_pixels::disk_key,
-    layer_cache::Retained,
+    layer_cache::{LayerRemoval, Retained},
     offscreen::OffscreenTarget,
     pending_pipelines::RetainedPixels,
-    render::transparent_sources::TransparentInput,
+    render::{
+        admission_gate::{AdmissionGate, NodeGate},
+        transparent_sources::TransparentInput,
+    },
     scenes::SceneView,
 };
+
+const FOREGROUND_BAKED_DOMAIN: u64 = 0x4647_5348_4144_4552;
+
+pub(super) fn foreground_shader_content(
+    child: &ChildLayer,
+    base: SourceContent,
+    effect_hash: u64,
+    dest: Option<DeviceRect>,
+) -> SourceContent {
+    if let (Some(input_hash), Some(dest)) = (base.retained_hash(), dest)
+        && child.rounded_clip.is_none()
+        && child.blend_mode == BlendMode::SrcOver
+    {
+        return SourceContent::baked_backdrop(
+            &(
+                FOREGROUND_BAKED_DOMAIN,
+                input_hash,
+                effect_hash,
+                dest.width.to_bits(),
+                dest.height.to_bits(),
+            ),
+            [dest.x, dest.y],
+            child.alpha,
+        );
+    }
+    base.derived(&effect_hash)
+}
+
+fn layer_effect_cache_key(
+    child: &ChildLayer,
+    input: u64,
+    layer_rect: [f32; 4],
+    surface_scale: f32,
+    pixel_size: (u32, u32),
+    effect: &RenderEffect,
+) -> Option<(NodeId, LayerRasterCacheKey)> {
+    let node_id = child.node_id?;
+    let [x, y, width, height] = layer_rect;
+    let key = LayerRasterCacheKey::layer_effect(
+        Some(node_id),
+        input,
+        effect.render_hash(),
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        },
+        pixel_size,
+        RasterScale::from_scale(surface_scale),
+    );
+    Some((node_id, key))
+}
+
+pub(super) fn surface_effect_cache_key(
+    child: &ChildLayer,
+    surface: &SurfaceRender,
+    effect: &RenderEffect,
+    layer_rect: [f32; 4],
+) -> Option<(NodeId, LayerRasterCacheKey)> {
+    let input = surface.source.content.retained_hash()?;
+    layer_effect_cache_key(
+        child,
+        input,
+        layer_rect,
+        surface.scale,
+        surface.pixel_size(),
+        effect,
+    )
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ShaderAtlasSlot<'a> {
+    pub(super) source: &'a OffscreenTarget,
+    pub(super) shader: &'a RuntimeShader,
+    pub(super) layer_pixel_rect: [f32; 4],
+    pub(super) source_region: Option<(f32, f32, f32, f32)>,
+    pub(super) source_logical_size: Option<(f32, f32)>,
+}
+
+pub(super) fn shader_atlas_batch_item(
+    slot: AtlasPlacement,
+    size: (u32, u32),
+    atlas_size: (u32, u32),
+    spec: ShaderAtlasSlot<'_>,
+) -> Option<ShaderCompositeBatchItem<'_>> {
+    let dest = (slot.x as f32, slot.y as f32, size.0 as f32, size.1 as f32);
+    let placement = QuadPlacement::in_target(dest, atlas_size)?;
+    Some(ShaderCompositeBatchItem {
+        source: spec.source,
+        shader: spec.shader,
+        layer_pixel_rect: spec.layer_pixel_rect,
+        source_region: spec.source_region,
+        source_logical_size: spec.source_logical_size,
+        substrate_regions: [None; MAX_SUBSTRATES],
+        rounded_mask: None,
+        alpha: 1.0,
+        scissor: Some((slot.x, slot.y, size.0, size.1)),
+        dest_viewport: dest,
+        placement,
+    })
+}
 
 #[expect(clippy::multiple_inherent_impl, reason = "shader layers in their file")]
 impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
@@ -76,9 +184,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if !self.effect_draws_now(effect, layer_pixel_rect, source_size) {
             return Some(None);
         }
+        let mut source = surface.source.clone();
+        source.content =
+            foreground_shader_content(child, source.content, effect.render_hash(), Some(dest));
         let slot = CompositeSlot {
             z,
-            source: surface.source.clone(),
+            source,
             dest,
             visible,
         };
@@ -89,6 +200,292 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             surface.region.map(DeviceRect::tuple),
             grid_rounded_mask(child, snap, scale),
         )))
+    }
+
+    pub(super) fn encode_shader_atlas<'a, I>(
+        &mut self,
+        atlas: &OffscreenTarget,
+        label: &'static str,
+        load_op: wgpu::LoadOp<wgpu::Color>,
+        items: I,
+    ) -> Result<RetainedPixels, String>
+    where
+        I: IntoIterator<Item = ShaderCompositeBatchItem<'a>>,
+        I::IntoIter: Clone,
+    {
+        let mark = self.renderer.stand_in_mark();
+        let mut draw_items = items.into_iter();
+        let mut prepare_items = draw_items.clone();
+        let passes = self.renderer.effect_renderer.encode_shader_atlas_pass(
+            self.recorder,
+            &self.renderer.device,
+            atlas,
+            (label, load_op),
+            [&mut prepare_items, &mut draw_items],
+        )?;
+        self.recorder.record_passes(passes);
+        Ok(self.retained_pixels_since(mark))
+    }
+
+    fn cached_shader_composite(
+        &mut self,
+        child: &ChildLayer,
+        (node_id, key): (NodeId, LayerRasterCacheKey),
+        (base, effect, dest, visible, size): (
+            SourceContent,
+            &RenderEffect,
+            DeviceRect,
+            DeviceRect,
+            (u32, u32),
+        ),
+        (snap, scale): (Point, f32),
+    ) -> Option<ResolvedComposite> {
+        let (texture, region) = {
+            let cached = self.renderer.cached_layer(&key)?;
+            (Rc::clone(&cached.texture), cached.region)
+        };
+        self.renderer
+            .frame_stats
+            .record_layer_cache_hit(&key, size.0, size.1);
+        if let Some(gate) = self.renderer.gates.node(node_id, NodeGate::Effect) {
+            gate.hit(key);
+        }
+        let content = foreground_shader_content(child, base, effect.render_hash(), Some(dest));
+        Some(
+            CompositeSlot {
+                z: child.z_index,
+                source: CompositeSource { texture, content },
+                dest,
+                visible,
+            }
+            .grid_child(child, region, snap, scale),
+        )
+    }
+
+    pub(super) fn try_cached_direct_shader_effect(
+        &mut self,
+        child: &ChildLayer,
+        plan: &SurfacePlan,
+        snap: Point,
+        shown: DeviceRect,
+        visible: DeviceRect,
+        scale: f32,
+    ) -> Option<ResolvedComposite> {
+        let effect = child.effect.as_ref()?;
+        let RenderEffect::Shader { shader } = effect else {
+            return None;
+        };
+        if !shader.substrates().is_empty()
+            || !self
+                .renderer
+                .effect_renderer
+                .shader_cache
+                .position_independent(shader)
+        {
+            return None;
+        }
+        let dest = plan.grid_dest?;
+        let source_key = plan.cache_key(child)?;
+        let base = SourceContent::retained(&source_key);
+        let input = base.retained_hash()?;
+        let layer_rect = layer_pixel_rect(child, plan.surface_rect, plan.surface_scale);
+        let cache_key = layer_effect_cache_key(
+            child,
+            input,
+            layer_rect,
+            plan.surface_scale,
+            (plan.width, plan.height),
+            effect,
+        )?;
+        self.cached_shader_composite(
+            child,
+            cache_key,
+            (
+                base,
+                effect,
+                dest,
+                dest.intersect(shown).unwrap_or(visible),
+                (plan.width, plan.height),
+            ),
+            (snap, scale),
+        )
+    }
+
+    pub(super) fn resolve_standalone_shader_shortcut(
+        &mut self,
+        (layer, child): (SceneView<'_>, &ChildLayer),
+        (z, scale): (usize, f32),
+        frame: &ChildFrame,
+        (shown, visible): (DeviceRect, DeviceRect),
+    ) -> Option<Option<ResolvedComposite>> {
+        if let Some(composite) = self.shader_only_child((layer, child), z, scale, frame, visible) {
+            return Some(composite);
+        }
+        if !matches!(child.effect, Some(RenderEffect::Shader { .. })) {
+            return None;
+        }
+        let plan = SurfacePlan::of((layer, child), scale, frame.grid, shown)?;
+        self.try_cached_direct_shader_effect(child, &plan, frame.snap, shown, visible, scale)
+            .map(Some)
+    }
+
+    pub(super) fn can_batch_foreground_shader(
+        &mut self,
+        surface: &SurfaceRender,
+        shader: &RuntimeShader,
+    ) -> bool {
+        shader.substrates().is_empty()
+            && (surface.region.is_none() || shader.batched_source())
+            && self
+                .renderer
+                .effect_renderer
+                .shader_cache
+                .position_independent(shader)
+    }
+
+    pub(super) fn should_bake_foreground_shader(
+        &mut self,
+        surface: &SurfaceRender,
+        shader: &RuntimeShader,
+        layer_rect: [f32; 4],
+        cache_key: Option<(NodeId, LayerRasterCacheKey)>,
+    ) -> Option<((NodeId, LayerRasterCacheKey), Option<LayerRasterCacheKey>)> {
+        let (node_id, key) = cache_key?;
+        if !matches!(surface.pixels, RetainedPixels::Final)
+            || !self.can_batch_foreground_shader(surface, shader)
+        {
+            return None;
+        }
+        let layer_pixels = crate::effect_renderer::layer_pixels(layer_rect);
+        let specialization = shader.draw_specialization(layer_pixels);
+        if !self
+            .renderer
+            .effect_renderer
+            .shader_cache
+            .is_ready_without_queueing(shader, specialization)
+        {
+            return None;
+        }
+        let (width, height) = surface.pixel_size();
+        if !self.renderer.layer_cache.fits(width, height) {
+            return None;
+        }
+        if !self.renderer.gates.observe_node(
+            (node_id, NodeGate::Effect),
+            key,
+            AdmissionGate::resting_shader,
+            &mut self.renderer.frame_txn,
+        ) {
+            return None;
+        }
+        let retire_source = self
+            .renderer
+            .gates
+            .node(node_id, NodeGate::Source)
+            .map(|gate| gate.key());
+        Some(((node_id, key), retire_source))
+    }
+
+    pub(super) fn try_cached_surface_effect_composite(
+        &mut self,
+        child: &ChildLayer,
+        surface: &SurfaceRender,
+        effect: &RenderEffect,
+        snap: Point,
+        shown: DeviceRect,
+        scale: f32,
+    ) -> Option<ResolvedComposite> {
+        let RenderEffect::Shader { shader } = effect else {
+            return None;
+        };
+        if !self.can_batch_foreground_shader(surface, shader) {
+            return None;
+        }
+        let dest = surface.grid_dest?;
+        let layer_rect = layer_pixel_rect(child, surface.rect, surface.scale);
+        let cache_key = surface_effect_cache_key(child, surface, effect, layer_rect)?;
+        self.cached_shader_composite(
+            child,
+            cache_key,
+            (
+                surface.source.content,
+                effect,
+                dest,
+                dest.intersect(shown).unwrap_or(dest),
+                surface.pixel_size(),
+            ),
+            (snap, scale),
+        )
+    }
+
+    pub(super) fn shader_effect_over_surface(
+        &mut self,
+        (child, surface, effect): (&ChildLayer, &SurfaceRender, &RenderEffect),
+        (snap, z, scale, shown): (Point, usize, f32, DeviceRect),
+    ) -> Result<Option<Option<ResolvedComposite>>, String> {
+        let RenderEffect::Shader { shader } = effect else {
+            return Ok(None);
+        };
+        if let Some(cached) =
+            self.try_cached_surface_effect_composite(child, surface, effect, snap, shown, scale)
+        {
+            return Ok(Some(Some(cached)));
+        }
+        if surface.region.is_none()
+            && let Some(dest) = surface.grid_dest
+            && let Some(visible) = dest.intersect(shown)
+        {
+            let layer_rect = layer_pixel_rect(child, surface.rect, surface.scale);
+            let size = surface.pixel_size();
+            let cache_key = surface_effect_cache_key(child, surface, effect, layer_rect);
+            if let Some(((node_id, key), retire_source)) =
+                self.should_bake_foreground_shader(surface, shader, layer_rect, cache_key)
+            {
+                let dest_tex = Rc::new(self.renderer.acquire_retained_surface(size.0, size.1));
+                let mark = self.renderer.stand_in_mark();
+                self.apply_effect_into(
+                    &surface.source.texture,
+                    &dest_tex,
+                    effect,
+                    layer_rect,
+                    EffectReads::default(),
+                )?;
+                let pixels = surface.pixels.with(&self.retained_pixels_since(mark));
+                if self.renderer.stage_layer_insert(
+                    key,
+                    Retained::surface(Rc::clone(&dest_tex), pixels),
+                    None,
+                ) {
+                    self.renderer
+                        .frame_txn
+                        .stage_node_admission(node_id, NodeGate::Effect);
+                    if let Some(src_key) = retire_source {
+                        self.renderer
+                            .frame_txn
+                            .stage_layer_remove(src_key, LayerRemoval::DropSharedAtlas);
+                    }
+                }
+                let content = foreground_shader_content(
+                    child,
+                    surface.source.content,
+                    effect.render_hash(),
+                    Some(dest),
+                );
+                return Ok(Some(Some(
+                    CompositeSlot {
+                        z,
+                        source: CompositeSource {
+                            texture: dest_tex,
+                            content,
+                        },
+                        dest,
+                        visible,
+                    }
+                    .grid_child(child, None, snap, scale),
+                )));
+            }
+        }
+        Ok(self.shader_tail_over_surface(child, surface, snap, z, scale, shown))
     }
 
     // A child that draws only its shader, composited without a surface of
