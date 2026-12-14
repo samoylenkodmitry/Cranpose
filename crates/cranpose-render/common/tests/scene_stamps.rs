@@ -179,3 +179,135 @@ fn animating_render_effect_uniforms_keeps_target_content_hash_and_avoids_churn()
         );
     }
 }
+
+fn carried_hash_shader(value: f32) -> cranpose_ui_graphics::RenderEffect {
+    let mut shader = cranpose_ui_graphics::RuntimeShader::new("// carried hash invalidation test");
+    shader.set_float(0, value);
+    cranpose_ui_graphics::RenderEffect::runtime_shader(shader)
+}
+
+fn carried_hash_store() -> (SceneStore, RecordId, RecordId, RecordId) {
+    use cranpose_render_common::{
+        graph::{DrawRunNode, LayerNode, PrimitivePhase, RenderNode},
+        scene_store::ItemRef,
+    };
+    use cranpose_ui_graphics::{Brush, Color, DrawPrimitive, GraphicsLayer, Rect, Size};
+
+    let make_child = |node_id: usize| LayerNode {
+        node_id: Some(NodeId(node_id)),
+        size: Size::new(40.0, 40.0),
+        children: vec![RenderNode::DrawRun(DrawRunNode::new(
+            PrimitivePhase::BeforeChildren,
+            vec![DrawPrimitive::Rect {
+                rect: Rect::from_size(Size::new(20.0, 20.0)),
+                brush: Brush::solid(Color(0.2, 0.2, 0.2, 1.0)),
+                stroke: None,
+            }],
+        ))],
+        ..Default::default()
+    };
+    let root_node = LayerNode {
+        node_id: Some(NodeId(1)),
+        size: Size::new(200.0, 100.0),
+        graphics_layer: GraphicsLayer {
+            render_effect: Some(carried_hash_shader(0.1)),
+            ..GraphicsLayer::default()
+        }
+        .into(),
+        children: vec![
+            RenderNode::Layer(Box::new(make_child(2))),
+            RenderNode::Layer(Box::new(make_child(3))),
+        ],
+        ..Default::default()
+    };
+    let mut store = SceneStore::new();
+    store.describe(&root_node);
+    let root = store.root().expect("described store has root");
+    let children: Vec<RecordId> = store
+        .layer(root)
+        .items()
+        .filter_map(|item| match item {
+            ItemRef::Layer(child) => Some(child.id()),
+            _ => None,
+        })
+        .collect();
+    (store, root, children[0], children[1])
+}
+
+#[test]
+fn carried_composite_hash_invalidates_when_descendant_changes_in_same_update() {
+    use cranpose_render_common::{
+        graph::{DrawPrimitiveNode, ProjectiveTransform},
+        scene_store::{Leaf, RecordFlags},
+    };
+    use cranpose_ui_graphics::{Brush, Color, DrawPrimitive, GraphicsLayer, Point, Rect, Size};
+
+    let (mut store, root, child_leaf, child_layer) = carried_hash_store();
+    let hash0 = store.layer(root).target_content_hash();
+    let set_root_uniform = |store: &mut SceneStore, value: f32| {
+        let next = GraphicsLayer {
+            render_effect: Some(carried_hash_shader(value)),
+            ..GraphicsLayer::default()
+        };
+        store.set_graphics_layer(root, Some(&next));
+    };
+
+    // Same update: root carries hash on uniform change, then child redraws.
+    store.begin_update();
+    set_root_uniform(&mut store, 0.2);
+    let draw = store.add_draw(DrawPrimitiveNode {
+        clip: None,
+        primitive: DrawPrimitive::Rect {
+            rect: Rect::from_size(Size::new(20.0, 20.0)),
+            brush: Brush::solid(Color(0.2, 0.8, 0.6, 1.0)),
+            stroke: None,
+        },
+    });
+    store.write_leaf(
+        child_leaf,
+        Leaf {
+            node: NodeId(2),
+            origin_in_parent: Point::ZERO,
+            content_offset: Point::ZERO,
+            size: Size::new(40.0, 40.0),
+            flags: RecordFlags::default(),
+        },
+        &[draw],
+    );
+    store.finish_update();
+    let hash1 = store.layer(root).target_content_hash();
+    assert_ne!(
+        hash1, hash0,
+        "child content change in same update must invalidate carried target_content_hash"
+    );
+
+    // Same update: root carries hash on uniform change, then child moves.
+    store.begin_update();
+    set_root_uniform(&mut store, 0.3);
+    store.set_placement(
+        child_layer,
+        Point::new(12.0, 4.0),
+        Some(ProjectiveTransform::translation(12.0, 4.0)),
+    );
+    store.finish_update();
+    let hash2 = store.layer(root).target_content_hash();
+    assert_ne!(
+        hash2, hash1,
+        "child move in same update must invalidate carried target_content_hash"
+    );
+
+    // Same update: root carries hash on uniform change, then child alpha changes.
+    store.begin_update();
+    set_root_uniform(&mut store, 0.4);
+    let faded = GraphicsLayer {
+        alpha: 0.5,
+        ..GraphicsLayer::default()
+    };
+    store.set_graphics_layer(child_layer, Some(&faded));
+    store.finish_update();
+    let hash3 = store.layer(root).target_content_hash();
+    assert_ne!(
+        hash3, hash2,
+        "child property change in same update must invalidate carried target_content_hash"
+    );
+}
