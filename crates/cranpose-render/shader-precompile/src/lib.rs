@@ -17,6 +17,7 @@ mod metal_archive;
 mod module_emit;
 mod modules;
 mod spirv;
+mod trusted_backdrop;
 mod wgsl;
 
 use std::{
@@ -37,6 +38,10 @@ use metal_archive::{BinaryArchiveOutput, MetalArchiveSpec};
 pub use modules::{
     CompiledEntryPoint, CompiledModule, CompiledStageKind, ModulePrecompileReport,
     ShaderModuleBundle,
+};
+pub use trusted_backdrop::{
+    TrustedBackdropShaderFacts, TrustedBackdropSourceError, TrustedBackdropWgslError,
+    TrustedBackdropWgslLimits, validate_trusted_backdrop_module, validate_trusted_backdrop_wgsl,
 };
 
 /// Default iOS Apple Silicon GPU architectures for offline `metal-tt` native
