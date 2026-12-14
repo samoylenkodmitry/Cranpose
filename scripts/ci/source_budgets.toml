@@ -18,6 +18,7 @@ half_state_words = 0
 "hashset-of-node-ids" = 11
 "manager-helper-util" = 8
 "rc-refcell-in-public-signature" = 2
+"sleep-in-blocking-pool" = 0
 "state-holder-rebuilt" = 0
 "std-time-in-wasm-sources" = 0
 "unsafe-outside-boundary-modules" = 0

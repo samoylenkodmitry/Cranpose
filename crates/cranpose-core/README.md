@@ -36,13 +36,20 @@ owners an explicit state lifetime.
 
 `withBlocking` runs synchronous work on a shared native executor and returns
 `Result<T, BlockingError>`. The pool starts threads on demand up to the available
-CPU count, allows four waiting jobs per CPU, and retires idle threads after
-30 seconds. A full queue suspends the future until capacity is available, without
-blocking the UI thread or requiring an application retry loop. `BlockingExecutor`
-provides explicit thread, queue, and idle limits: `submit(work).await` waits for
-capacity, while `try_submit(work)` returns `Saturated` immediately when full.
-Suspended callers still own their captured data; bound concurrent producers when
-creating large batches.
+CPU count (one thread per CPU core), allows four waiting jobs per CPU, and retires
+idle threads after 30 seconds. A sleep (`std::thread::sleep`), lock wait, or
+channel receive inside a job holds a worker thread and delays every other caller
+of the pool. Use `delay`, `runAfter` (outside composition), or an animation delay
+for timers, and place long-running or blocking-wait work on its own
+`BlockingExecutor` or dedicated thread. In debug builds, the executor warns once
+per call site when a job runs longer than 1 s or waits longer than 100 ms while
+all worker threads are busy; release builds omit these checks. A full queue
+suspends the future until capacity is available, without blocking the UI thread or
+requiring an application retry loop. `BlockingExecutor` provides explicit thread,
+queue, and idle limits: `submit(work).await` waits for capacity, while
+`try_submit(work)` returns `Saturated` immediately when full. Suspended callers
+still own their captured data; bound concurrent producers when creating large
+batches.
 
 Dropping a work future removes a waiting job and releases its captures. A running
 closure cannot be interrupted. Use `withBlocking` inside a composition's

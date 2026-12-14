@@ -17,7 +17,7 @@ use std::{
 
 use cranpose_core::{
     BlockingError, BlockingExecutor, BlockingExecutorConfig, BlockingTask, Composition, Key,
-    MemoryApplier, launchBlocking, withBlocking,
+    MemoryApplier, launchBlocking, runAfter, withBlocking,
 };
 
 struct Waiter(std::thread::Thread);
@@ -505,4 +505,272 @@ fn launch_blocking_waits_for_capacity_without_rejecting_callbacks_or_blocking_ui
     }));
     observed.borrow_mut().sort_unstable();
     assert_eq!(*observed.borrow(), (0..jobs).collect::<Vec<_>>());
+}
+
+fn hold_for(duration: Duration) {
+    let (_tx, rx) = mpsc::channel::<()>();
+    let _ = rx.recv_timeout(duration);
+}
+
+#[test]
+fn run_after_returns_none_without_an_active_runtime() {
+    let missing = std::thread::spawn(|| runAfter(Duration::from_millis(10), || {}).is_none())
+        .join()
+        .expect("fresh thread joins");
+    assert!(
+        missing,
+        "runAfter must report absence of a runtime on threads without one"
+    );
+}
+
+#[test]
+fn run_after_runs_callback_on_ui_thread_after_delay() {
+    let composition = Composition::new(MemoryApplier::new());
+    let runtime = composition.runtime_handle();
+    let ui_thread = std::thread::current().id();
+    let ran_on = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&ran_on);
+    let started = Instant::now();
+    let handle = runAfter(Duration::from_millis(25), move || {
+        seen.set(Some(std::thread::current().id()));
+    });
+    assert!(
+        handle.is_some(),
+        "runAfter must schedule on an active runtime outside composition"
+    );
+    finish(std::future::poll_fn(|context| {
+        runtime.drain_ui();
+        if ran_on.get().is_some() {
+            Poll::Ready(())
+        } else {
+            hold_for(Duration::from_millis(5));
+            context.waker().wake_by_ref();
+            Poll::Pending
+        }
+    }));
+    assert_eq!(
+        ran_on.get(),
+        Some(ui_thread),
+        "runAfter callback must execute on the UI thread"
+    );
+    assert!(
+        started.elapsed() >= Duration::from_millis(15),
+        "runAfter callback fired before its delay elapsed"
+    );
+}
+
+#[test]
+fn run_after_cancel_and_runtime_drop_suppress_callbacks() {
+    let composition = Composition::new(MemoryApplier::new());
+    let runtime = composition.runtime_handle();
+    let cancelled_ran = Rc::new(Cell::new(false));
+    let flag = Rc::clone(&cancelled_ran);
+    let handle = runAfter(Duration::from_millis(20), move || flag.set(true))
+        .expect("runAfter schedules on active runtime");
+    runtime.drain_ui();
+    handle.cancel();
+    hold_for(Duration::from_millis(40));
+    runtime.drain_ui();
+    assert!(
+        !cancelled_ran.get(),
+        "cancelling a TaskHandle must suppress the runAfter callback"
+    );
+
+    let dropped_ran = Rc::new(Cell::new(false));
+    let drop_flag = Rc::clone(&dropped_ran);
+    let _handle = runAfter(Duration::from_millis(20), move || drop_flag.set(true))
+        .expect("runAfter schedules before runtime drop");
+    runtime.drain_ui();
+    drop(composition);
+    hold_for(Duration::from_millis(40));
+    assert!(
+        !dropped_ran.get(),
+        "dropping the runtime must cancel pending runAfter timers"
+    );
+}
+
+#[cfg(debug_assertions)]
+mod debug_misuse_tests {
+    use std::sync::{Mutex, OnceLock};
+
+    use super::*;
+
+    struct CapturingLogger {
+        warnings: Mutex<Vec<String>>,
+    }
+
+    impl log::Log for CapturingLogger {
+        fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+            metadata.level() <= log::Level::Warn
+        }
+
+        fn log(&self, record: &log::Record<'_>) {
+            if record.level() == log::Level::Warn {
+                self.warnings
+                    .lock()
+                    .expect("warning log lock")
+                    .push(record.args().to_string());
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    fn captured_warnings() -> Vec<String> {
+        static LOGGER: OnceLock<CapturingLogger> = OnceLock::new();
+        let logger = LOGGER.get_or_init(|| CapturingLogger {
+            warnings: Mutex::new(Vec::new()),
+        });
+        static INSTALLED: OnceLock<()> = OnceLock::new();
+        INSTALLED.get_or_init(|| {
+            let _ = log::set_logger(logger);
+            log::set_max_level(log::LevelFilter::Warn);
+        });
+        logger.warnings.lock().expect("warning log lock").clone()
+    }
+
+    #[inline(never)]
+    fn submit_long_job_once(executor: &BlockingExecutor) -> (BlockingTask<()>, u32) {
+        let site_line = line!() + 2;
+        let task = executor
+            .try_submit(|| hold_for(Duration::from_millis(1_050)))
+            .expect("admit long job");
+        (task, site_line)
+    }
+
+    #[inline(never)]
+    fn occupy_named(executor: &BlockingExecutor) -> (BlockingTask<()>, mpsc::Sender<()>, u32) {
+        let (started, entered) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let site_line = line!() + 2;
+        let task = executor
+            .try_submit(move || {
+                started.send(()).expect("report start");
+                released
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("release holder");
+            })
+            .expect("admit holder");
+        entered
+            .recv_timeout(Duration::from_secs(5))
+            .expect("holder starts");
+        (task, release, site_line)
+    }
+
+    #[inline(never)]
+    fn submit_waiter_named(executor: &BlockingExecutor) -> (BlockingTask<usize>, u32) {
+        let site_line = line!() + 1;
+        let task = executor.try_submit(|| 7).expect("admit waiter");
+        (task, site_line)
+    }
+
+    #[test]
+    fn debug_warns_once_per_call_site_when_a_job_runs_past_the_limit() {
+        let _ = captured_warnings();
+        let executor = executor();
+        let (first, site_line) = submit_long_job_once(&executor);
+        assert_eq!(finish(first), Ok(()));
+        let (second, second_line) = submit_long_job_once(&executor);
+        assert_eq!(second_line, site_line);
+        assert_eq!(finish(second), Ok(()));
+
+        let marker = format!("{}:{site_line}:", file!());
+        let matches: Vec<String> = captured_warnings()
+            .into_iter()
+            .filter(|line| line.contains(&marker) && line.contains("ran for"))
+            .collect();
+        assert_eq!(
+            matches.len(),
+            1,
+            "expected exactly one long-run warning for {marker}, saw: {matches:?}"
+        );
+    }
+
+    #[test]
+    fn debug_warns_once_per_call_site_when_queued_work_waits_for_busy_threads() {
+        let _ = captured_warnings();
+        let executor = executor();
+        let (holder, release, holder_line) = occupy_named(&executor);
+        let (waiter, waiter_line) = submit_waiter_named(&executor);
+        hold_for(Duration::from_millis(140));
+        release.send(()).expect("release holder");
+        assert_eq!(finish(holder), Ok(()));
+        assert_eq!(finish(waiter), Ok(7));
+
+        let (holder2, release2, _) = occupy_named(&executor);
+        let (waiter2, waiter_line2) = submit_waiter_named(&executor);
+        assert_eq!(waiter_line2, waiter_line);
+        hold_for(Duration::from_millis(140));
+        release2.send(()).expect("release second holder");
+        assert_eq!(finish(holder2), Ok(()));
+        assert_eq!(finish(waiter2), Ok(7));
+
+        let waiter_marker = format!("{}:{waiter_line}:", file!());
+        let holder_marker = format!("{}:{holder_line}:", file!());
+        let matches: Vec<String> = captured_warnings()
+            .into_iter()
+            .filter(|line| line.contains(&waiter_marker) && line.contains("waited"))
+            .collect();
+        assert_eq!(
+            matches.len(),
+            1,
+            "expected exactly one queue-wait warning for {waiter_marker}, saw: {matches:?}"
+        );
+        assert!(
+            matches[0].contains(&holder_marker),
+            "queue-wait warning must name the thread holder {holder_marker}, saw: {}",
+            matches[0]
+        );
+    }
+
+    #[test]
+    fn debug_with_blocking_and_launch_blocking_report_caller_locations() {
+        let _ = captured_warnings();
+        let composition = Composition::new(MemoryApplier::new());
+        let runtime = composition.runtime_handle();
+        let launched_done = Rc::new(Cell::new(false));
+        let done_flag = Rc::clone(&launched_done);
+
+        let launch_line = line!() + 1;
+        let _handle = launchBlocking(
+            || hold_for(Duration::from_millis(1_050)),
+            move |result| {
+                assert_eq!(result, Ok(()));
+                done_flag.set(true);
+            },
+        )
+        .expect("admit launchBlocking");
+        runtime.drain_ui();
+
+        let with_line = line!() + 1;
+        let with_fut = withBlocking(|| hold_for(Duration::from_millis(1_050)));
+        assert_eq!(finish(with_fut), Ok(()));
+
+        finish(std::future::poll_fn(|context| {
+            runtime.drain_ui();
+            if launched_done.get() {
+                Poll::Ready(())
+            } else {
+                hold_for(Duration::from_millis(10));
+                context.waker().wake_by_ref();
+                Poll::Pending
+            }
+        }));
+
+        let warnings = captured_warnings();
+        let with_marker = format!("{}:{with_line}:", file!());
+        let launch_marker = format!("{}:{launch_line}:", file!());
+        assert!(
+            warnings
+                .iter()
+                .any(|line| line.contains(&with_marker) && line.contains("ran for")),
+            "withBlocking must report caller site {with_marker}, saw: {warnings:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|line| line.contains(&launch_marker) && line.contains("ran for")),
+            "launchBlocking must report caller site {launch_marker}, saw: {warnings:?}"
+        );
+    }
 }

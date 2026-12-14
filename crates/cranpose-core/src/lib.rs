@@ -206,7 +206,7 @@ pub use computed_state::{ComputedState, computedStateOf};
 pub use concurrency::{
     CollectEvents, CoroutineScope, Delay, EventChannel, EventSender, EventStream, EventStreamNext,
     ProduceScope, collectAsState, delay, interval, produceState, rememberCoroutineScope,
-    rememberEventStream, spawn_ui_task,
+    rememberEventStream, runAfter, spawn_ui_task,
 };
 #[doc(hidden)]
 pub use debug_trace::{

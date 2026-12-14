@@ -357,7 +357,7 @@ mod composition_api {
         mutableStateListOf, mutableStateMap, mutableStateMapOf, mutableStateOf,
         mutableStateOfNeverEqual, produceState, remember, rememberCoroutineScope,
         rememberEventStream, rememberKeyed, rememberMovableContentOf, rememberMutableStateOf,
-        rememberMutableStateOfNeverEqual, rememberUpdatedState, staticCompositionLocalOf,
+        rememberMutableStateOfNeverEqual, rememberUpdatedState, runAfter, staticCompositionLocalOf,
         withBlocking,
     };
 }

@@ -9,6 +9,8 @@ use std::{
 
 use crate::runtime::{TaskHandle, current_runtime_handle};
 
+#[cfg(all(not(target_arch = "wasm32"), debug_assertions))]
+mod misuse;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 
@@ -61,7 +63,20 @@ impl Default for BlockingExecutorConfig {
 ///
 /// Clones share one pool. Dropping the last executor or calling `shutdown`
 /// rejects new submissions and fails waiting jobs; running jobs may finish.
-/// The default limits use the available CPU count and four waiting jobs per CPU.
+/// The default limits use one thread per available CPU core and four waiting
+/// jobs per CPU (`BlockingExecutorConfig::default`).
+///
+/// A sleep (`std::thread::sleep`), lock wait, or channel receive inside a job
+/// holds a worker thread and delays every other caller of the pool. Use
+/// [`delay`](crate::delay), [`runAfter`](crate::runAfter), or an animation
+/// delay for timers, and place long-running or blocking-wait work on its own
+/// `BlockingExecutor` or dedicated thread.
+///
+/// In debug builds, the executor logs a warning once per call site when a job
+/// runs longer than 1 s or waits longer than 100 ms while all worker threads
+/// are busy (naming the call sites holding the threads). Release builds omit
+/// these checks.
+///
 /// Web submissions return `Unsupported` without executing the closure.
 #[derive(Clone)]
 pub struct BlockingExecutor {
@@ -95,6 +110,7 @@ impl BlockingExecutor {
     ///
     /// The returned future owns the job: dropping it removes waiting work and
     /// releases its captures. A job already taken by a worker may finish.
+    #[cfg_attr(debug_assertions, track_caller)]
     pub fn try_submit<T, F>(&self, work: F) -> Result<BlockingTask<T>, BlockingError>
     where
         T: Send + 'static,
@@ -119,20 +135,29 @@ impl BlockingExecutor {
     /// returning `Saturated`. Dropping the future cancels admission or queued work.
     /// Each suspended caller retains its closure until admission or cancellation;
     /// applications should bound the number of concurrent producer tasks.
-    pub async fn submit<T, F>(&self, work: F) -> Result<T, BlockingError>
+    #[cfg_attr(debug_assertions, track_caller)]
+    #[allow(
+        clippy::manual_async_fn,
+        reason = "captures #[track_caller] synchronously on native debug builds"
+    )]
+    pub fn submit<T, F>(&self, work: F) -> impl Future<Output = Result<T, BlockingError>> + '_
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            let inner = self.inner.submit(work).await?;
-            BlockingTask { inner }.await
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = work;
-            Err(BlockingError::Unsupported)
+        let pending = self.inner.submit(work);
+        async move {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let inner = pending.await?;
+                BlockingTask { inner }.await
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = work;
+                Err(BlockingError::Unsupported)
+            }
         }
     }
 
@@ -183,6 +208,7 @@ fn shared_executor() -> &'static BlockingExecutor {
 /// on the executor's threads, and in a Web Worker in a browser.
 pub trait BlockingWork<T>: 'static {
     #[doc(hidden)]
+    #[cfg_attr(debug_assertions, track_caller)]
     fn run_blocking(self) -> impl Future<Output = Result<T, BlockingError>>;
 }
 
@@ -191,6 +217,7 @@ where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
+    #[cfg_attr(debug_assertions, track_caller)]
     fn run_blocking(self) -> impl Future<Output = Result<T, BlockingError>> {
         shared_executor().submit(self)
     }
@@ -198,32 +225,55 @@ where
 
 impl<J: crate::WorkerJob> BlockingWork<J::Output> for crate::WorkerCall<J> {
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[cfg_attr(debug_assertions, track_caller)]
     fn run_blocking(self) -> impl Future<Output = Result<J::Output, BlockingError>> {
         shared_executor().submit(move || J::run(self.input))
     }
 
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-    async fn run_blocking(self) -> Result<J::Output, BlockingError> {
-        use crate::WorkerData;
-        crate::worker_pool::run(J::NAME, self.input.into_bytes())
-            .await
-            .map(J::Output::from_bytes)
+    #[cfg_attr(debug_assertions, track_caller)]
+    #[allow(
+        clippy::manual_async_fn,
+        reason = "trait method carries #[track_caller] in debug builds"
+    )]
+    fn run_blocking(self) -> impl Future<Output = Result<J::Output, BlockingError>> {
+        async move {
+            use crate::WorkerData;
+            crate::worker_pool::run(J::NAME, self.input.into_bytes())
+                .await
+                .map(J::Output::from_bytes)
+        }
     }
 }
 
 /// Runs synchronous work off the UI thread when first polled: a closure, or
 /// a worker job's call.
 ///
+/// Work runs on the shared pool, which has one thread per CPU core
+/// (`BlockingExecutorConfig::default`). A sleep (`std::thread::sleep`), lock
+/// wait, or channel receive inside a job holds a thread and delays every other
+/// caller of the pool. Use [`delay`](crate::delay), [`runAfter`](crate::runAfter),
+/// or an animation delay for timers, and put long-running or waiting work in
+/// its own [`BlockingExecutor`] or its own thread.
+///
 /// A full queue suspends this future until capacity is available, keeping the UI
 /// thread free. Shutdown and unwinding panics are reported as errors. Dropping
 /// the future releases its captures and cancels work not yet started. Running
 /// work cannot be interrupted. Bound concurrent callers to bound the memory
 /// retained by their suspended futures.
+///
+/// In debug builds, the pool warns once per call site when a job runs longer
+/// than 1 s or waits longer than 100 ms while all threads are busy. Release
+/// builds omit these checks.
+///
 /// On Web a closure returns `Unsupported` without running, and a worker job's
 /// call runs in a Web Worker.
 #[expect(non_snake_case, reason = "names follow Compose's casing")]
-pub async fn withBlocking<T>(work: impl BlockingWork<T>) -> Result<T, BlockingError> {
-    work.run_blocking().await
+#[cfg_attr(debug_assertions, track_caller)]
+pub fn withBlocking<T>(
+    work: impl BlockingWork<T>,
+) -> impl Future<Output = Result<T, BlockingError>> {
+    work.run_blocking()
 }
 
 /// Starts blocking work and delivers its result on the current runtime's UI
@@ -231,17 +281,30 @@ pub async fn withBlocking<T>(work: impl BlockingWork<T>) -> Result<T, BlockingEr
 /// Execution errors are delivered to `on_ui`; only a missing runtime is returned
 /// immediately without invoking the callback.
 ///
+/// Work runs on the shared pool, which has one thread per CPU core
+/// (`BlockingExecutorConfig::default`). A sleep (`std::thread::sleep`), lock
+/// wait, or channel receive inside `work` holds a thread and delays every other
+/// caller of the pool. Use [`delay`](crate::delay), [`runAfter`](crate::runAfter),
+/// or an animation delay for timers, and put long-running or waiting work in
+/// its own [`BlockingExecutor`] or its own thread.
+///
 /// The runtime owns the returned task until completion. Calling its `cancel`
 /// method, or dropping the runtime, cancels waiting work and the callback.
 /// For screen ownership, prefer `rememberCoroutineScope().launch` with
 /// `withBlocking`. Without a live runtime this returns `NoRuntime`.
+///
+/// In debug builds, the pool warns once per call site when a job runs longer
+/// than 1 s or waits longer than 100 ms while all threads are busy. Release
+/// builds omit these checks.
 #[expect(non_snake_case, reason = "names follow Compose's casing")]
+#[cfg_attr(debug_assertions, track_caller)]
 pub fn launchBlocking<T: 'static>(
     work: impl BlockingWork<T>,
     on_ui: impl FnOnce(Result<T, BlockingError>) + 'static,
 ) -> Result<TaskHandle, BlockingError> {
     let runtime = current_runtime_handle().ok_or(BlockingError::NoRuntime)?;
+    let pending = withBlocking(work);
     runtime
-        .spawn_ui(async move { on_ui(withBlocking(work).await) })
+        .spawn_ui(async move { on_ui(pending.await) })
         .ok_or(BlockingError::NoRuntime)
 }
