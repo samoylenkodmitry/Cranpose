@@ -43,6 +43,28 @@ console.log('PERF first_frame');
 </script></body></html>"""
 
 
+# Detached probe canvas deliberately loses its context while the connected
+# presenting canvas stays alive.
+PROBE_ONLY_PAGE = """<!doctype html>
+<html><head><meta charset="utf-8"></head><body><canvas id="c" width="8" height="8"></canvas><script>
+var probe = document.createElement('canvas');
+probe.dataset.cranposeProbe = '1';
+var pgl = probe.getContext('webgl2') || probe.getContext('webgl');
+if (pgl) {
+  var ext = pgl.getExtension('WEBGL_lose_context');
+  if (ext) ext.loseContext();
+}
+var gl = document.getElementById('c').getContext('webgl');
+var moved = 0;
+var frame = function () {
+  window.__perfUpdate(++moved);
+  if (moved < 10) requestAnimationFrame(frame);
+};
+requestAnimationFrame(frame);
+console.log('PERF first_frame');
+</script></body></html>"""
+
+
 def chrome():
     found = os.environ.get('CHROME') or shutil.which('chromium') or shutil.which('google-chrome')
     if not found and Path(MAC_CHROME).exists():
@@ -143,6 +165,30 @@ class PageRecordInChromeTest(unittest.TestCase):
         self.assertGreater(updates[0][0], started)
         self.assertLess(updates[-1][0], time.monotonic())
         self.assertGreater(covered - updates[-1][0], 1.0)
+
+    def test_a_detached_probe_canvas_context_loss_is_distinguished_from_presenting_canvas(self):
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        (Path(folder.name) / 'app').mkdir()
+        (Path(folder.name) / 'app' / 'index.html').write_text(PROBE_ONLY_PAGE)
+        server = BrowserServer(Path(folder.name))
+        self.addCleanup(server.server.server_close)
+        self.addCleanup(server.server.shutdown)
+        since, started = server.mark(), time.monotonic()
+        browser, pipe = tied_chrome([f'--user-data-dir={folder.name}/profile', f'{server.base}/app/index.html'])
+        self.addCleanup(stop_chrome, browser, pipe)
+        server.wait_for('PERF first_frame', 60, since)
+        deadline = time.monotonic() + 20
+        record = None
+        while time.monotonic() < deadline:
+            record = server.page_record(since, started, time.monotonic())
+            if record and record['gpu_events']:
+                break
+            time.sleep(0.2)
+        self.assertIsNotNone(record, 'the page posted no line of its own')
+        events = [event for _, event, _ in record['gpu_events']]
+        self.assertIn('probe_context_lost', events, f'expected probe_context_lost, got {events!r}')
+        self.assertNotIn('context_lost', events, f'probe canvas must not record presenting context_lost: {events!r}')
 
     def test_a_page_whose_renderer_ended_fails_its_leg_while_chrome_lives(self):
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
