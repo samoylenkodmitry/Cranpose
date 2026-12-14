@@ -338,22 +338,12 @@ mod pipelines {
                     wgpu::RenderPipelineDescriptor {
                         label: Some("Instant Pipeline"),
                         layout: Some(shader.layout()),
-                        vertex: wgpu::VertexState {
-                            module: &stages.vertex,
-                            entry_point: Some("image_vs_main"),
-                            compilation_options: wgpu::PipelineCompilationOptions::default(),
-                            buffers: &[Some(Vertex::desc())],
-                        },
-                        fragment: Some(wgpu::FragmentState {
-                            module: &stages.fragment,
-                            entry_point: Some("instant_fs_main"),
-                            compilation_options: wgpu::PipelineCompilationOptions::default(),
-                            targets: &[Some(wgpu::ColorTargetState {
-                                format,
-                                blend: Some(blend.blend_state()),
-                                write_mask: wgpu::ColorWrites::ALL,
-                            })],
-                        }),
+                        vertex: stages.vertex_state(&[Some(Vertex::desc())]),
+                        fragment: Some(stages.fragment_state(&[Some(wgpu::ColorTargetState {
+                            format,
+                            blend: Some(blend.blend_state()),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })])),
                         primitive: wgpu::PrimitiveState::default(),
                         depth_stencil: depth.overlay_state(),
                         multisample: wgpu::MultisampleState::default(),

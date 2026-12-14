@@ -169,3 +169,82 @@ fn compiles_all_framework_fixed_modules_and_compute_to_metallib() {
         }
     }
 }
+
+#[test]
+fn builds_framework_fixed_core_shaders_with_unified_stage_keys() {
+    let out = temp_dir("fixed_core_spirv");
+    let mut bundle =
+        ShaderModuleBundle::new("framework_fixed_test").with_target(PrecompileTarget::VulkanSpirV);
+    bundle.add_framework_fixed_core_shaders();
+    let report = bundle
+        .build_into(&out)
+        .expect("framework fixed core shaders must build to SPIR-V");
+    assert_eq!(
+        report.target,
+        PrecompileTarget::VulkanSpirV,
+        "explicit VulkanSpirV target must resolve to VulkanSpirV"
+    );
+    assert!(
+        report.module_count >= 24,
+        "expected fixed core modules plus blur/blit/projective variants, got {}",
+        report.module_count
+    );
+    assert!(
+        report.stage_count >= 50,
+        "expected per-entry stage rows across all fixed core shaders, got {}",
+        report.stage_count
+    );
+    let generated = fs::read_to_string(&report.generated_rs).expect("read generated stage module");
+    assert!(
+        generated.contains("pub fn precompiled_stage("),
+        "generated code must expose precompiled_stage lookup"
+    );
+    assert!(
+        generated.contains("\"naga-spv\"") && generated.contains("\"vulkan-spirv\""),
+        "generated stage table must stamp unified compiler_id and target"
+    );
+    assert!(
+        generated.contains("\"blur_downsample_fs\"") && generated.contains("\"blit_fs\""),
+        "generated stage table must include specialized fixed shader entry points"
+    );
+    drop(fs::remove_dir_all(&out));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn builds_framework_fixed_core_shaders_to_metallib_stage_table() {
+    let has_metal = std::process::Command::new("xcrun")
+        .args(["--sdk", "macosx", "--find", "metal"])
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if !has_metal {
+        return;
+    }
+    let out = temp_dir("fixed_core_metal");
+    let mut bundle =
+        ShaderModuleBundle::new("framework_fixed_metal").with_target(PrecompileTarget::MacOsMetal);
+    bundle.add_framework_fixed_core_shaders();
+    let report = bundle
+        .build_into(&out)
+        .expect("framework fixed core shaders must build to MetalLib");
+    assert_eq!(
+        report.target,
+        PrecompileTarget::MacOsMetal,
+        "explicit MacOsMetal target must resolve to MacOsMetal"
+    );
+    assert!(
+        report.stage_count >= 50,
+        "expected per-entry stage rows for Metal fixed core shaders, got {}",
+        report.stage_count
+    );
+    let generated = fs::read_to_string(&report.generated_rs).expect("read generated Metal module");
+    assert!(
+        generated.contains("const METALLIB: &[u8] = include_bytes!("),
+        "Metal stage bundle must embed one shared metallib archive"
+    );
+    assert!(
+        generated.contains("\"naga-msl\"") && generated.contains("\"macos-metal\""),
+        "Metal stage table must stamp unified compiler_id and target"
+    );
+    drop(fs::remove_dir_all(&out));
+}

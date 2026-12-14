@@ -100,14 +100,27 @@ pub(crate) fn analyze_runtime_shader(
     finalize_analyzed(name, source, module, Some(fragment_index), constants)
 }
 
-pub(crate) fn analyze_module(
+pub(crate) fn analyze_module_entries(
     name: &str,
     source: &str,
     constants: &[(&str, f64)],
+    keep_entries: &[&str],
 ) -> Result<AnalyzedShader, String> {
-    let module = parse_module(name, source)?;
+    let mut module = parse_module(name, source)?;
     if module.entry_points.is_empty() {
         return Err(format!("`{name}` declares no shader entry points"));
+    }
+    if !keep_entries.is_empty() {
+        for &wanted in keep_entries {
+            if !module.entry_points.iter().any(|ep| ep.name == wanted) {
+                return Err(format!(
+                    "`{name}` is missing requested entry point `{wanted}`"
+                ));
+            }
+        }
+        module
+            .entry_points
+            .retain(|ep| keep_entries.iter().any(|wanted| *wanted == ep.name));
     }
     let fragment_index = module
         .entry_points

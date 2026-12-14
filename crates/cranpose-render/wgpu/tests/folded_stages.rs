@@ -101,12 +101,19 @@ fn constant_free_scene() -> LayerNode {
 }
 
 fn assert_folded_matches_shared(build_scene: fn() -> LayerNode) {
+    let _guard = support::gpu_test_lock();
+    let Ok(device) = support::device::HeadlessDevice::request_without_features(
+        wgpu::Backends::all(),
+        wgpu::Limits::default(),
+        "folded-stages-runtime-naga",
+        wgpu::Features::PASSTHROUGH_SHADERS,
+    ) else {
+        return;
+    };
     let before = cranpose_render_wgpu::shader_stages_folded();
     let flattened_before = cranpose_render_wgpu::shader_stages_flattened();
     let folded = {
-        let Ok(mut renderer) = support::headless_renderer() else {
-            return;
-        };
+        let mut renderer = support::LockedRenderer::on_device(&device);
         support::capture_graph(&mut renderer, &build_scene(), SIZE, SIZE).pixels
     };
     assert!(
@@ -117,17 +124,14 @@ fn assert_folded_matches_shared(build_scene: fn() -> LayerNode) {
         cranpose_render_wgpu::shader_stages_flattened() > flattened_before,
         "the frame's pipelines took flattened stages"
     );
-    // Toggles are process-wide: the renderer's lock keeps other tests from
-    // drawing while this one is on.
-    let shared = support::headless_renderer().map(|mut renderer| {
-        cranpose_core::debug_toggles::set_debug_toggle(NO_SHADER_FOLD, Some("1"));
-        let pixels = support::capture_graph(&mut renderer, &build_scene(), SIZE, SIZE).pixels;
-        cranpose_core::debug_toggles::set_debug_toggle(NO_SHADER_FOLD, None);
-        pixels
-    });
-    let Ok(shared) = shared else {
-        return;
+    // Toggles are process-wide: the GPU lock keeps other tests from drawing
+    // while this one is on.
+    cranpose_core::debug_toggles::set_debug_toggle(NO_SHADER_FOLD, Some("1"));
+    let shared = {
+        let mut renderer = support::LockedRenderer::on_device(&device);
+        support::capture_graph(&mut renderer, &build_scene(), SIZE, SIZE).pixels
     };
+    cranpose_core::debug_toggles::set_debug_toggle(NO_SHADER_FOLD, None);
     let differing = support::differing_pixels(SIZE, &folded, &shared);
     assert!(
         differing.is_empty(),

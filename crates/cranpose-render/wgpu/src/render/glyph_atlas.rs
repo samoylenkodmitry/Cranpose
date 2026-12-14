@@ -67,7 +67,7 @@ pub(super) fn create_glyph_atlas_pipeline(
             layout: Some(shader.layout()),
             vertex: wgpu::VertexState {
                 module: &stages.vertex,
-                entry_point: Some(entries.0),
+                entry_point: Some(stages.vertex_entry.as_ref()),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &[Some(match quads {
                     GlyphQuads::Turned => TurnedGlyph::desc(),
@@ -76,7 +76,7 @@ pub(super) fn create_glyph_atlas_pipeline(
             },
             fragment: Some(wgpu::FragmentState {
                 module: &stages.fragment,
-                entry_point: Some(entries.1),
+                entry_point: Some(stages.fragment_entry.as_ref()),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: surface_format,

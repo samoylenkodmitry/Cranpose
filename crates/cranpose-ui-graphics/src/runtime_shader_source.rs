@@ -3,10 +3,20 @@
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
+const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
 /// The hash [`crate::RuntimeShader::source_hash`] gives a shader built from
 /// `source`.
-pub fn runtime_shader_source_hash(source: &str) -> u64 {
-    hash_shader_bytes(source.bytes())
+pub const fn runtime_shader_source_hash(source: &str) -> u64 {
+    let bytes = source.as_bytes();
+    let mut hash = FNV_OFFSET_BASIS;
+    let mut index = 0;
+    while index < bytes.len() {
+        hash = (hash ^ bytes[index] as u64).wrapping_mul(FNV_PRIME);
+        index += 1;
+    }
+    hash
 }
 
 /// The hash [`crate::DrawSpecialization::overrides_hash`] gives a non-empty
@@ -21,10 +31,29 @@ pub fn runtime_shader_overrides_hash<'a>(
     )
 }
 
-pub(crate) fn hash_shader_bytes(bytes: impl IntoIterator<Item = u8>) -> u64 {
-    const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+/// Canonical hash of pipeline `override` constants (`0` when empty).
+///
+/// Sorts keys lexicographically and keeps the last value for duplicate names so
+/// build-time and runtime callers match regardless of slice order.
+pub fn canonical_shader_overrides_hash(overrides: &[(&str, f64)]) -> u64 {
+    if overrides.is_empty() {
+        return 0;
+    }
+    let strictly_sorted = overrides.windows(2).all(|pair| pair[0].0 < pair[1].0);
+    if strictly_sorted {
+        return runtime_shader_overrides_hash(overrides.iter().copied());
+    }
+    let mut sorted: Vec<(&str, f64)> = Vec::with_capacity(overrides.len());
+    for &(name, value) in overrides {
+        match sorted.binary_search_by(|(existing, _)| existing.cmp(&name)) {
+            Ok(idx) => sorted[idx].1 = value,
+            Err(idx) => sorted.insert(idx, (name, value)),
+        }
+    }
+    runtime_shader_overrides_hash(sorted)
+}
 
+pub(crate) fn hash_shader_bytes(bytes: impl IntoIterator<Item = u8>) -> u64 {
     bytes.into_iter().fold(FNV_OFFSET_BASIS, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
     })

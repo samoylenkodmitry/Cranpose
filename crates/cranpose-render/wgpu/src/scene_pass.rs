@@ -706,7 +706,7 @@ pub(crate) fn scene_pipeline_job(
             &device,
             cache.as_ref(),
             spec.label,
-            (&layout, stages.strip(spec.entry_points)),
+            (&layout, stages.strip()),
             (targets, depth_state(&spec, shadow), spec.samples),
         )
     }

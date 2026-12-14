@@ -732,7 +732,7 @@ fn fullscreen_pipeline_job(
             &format!("effect {label} entry={fragment_entry}"),
             label,
             shader.layout(),
-            stages.strip((vertex_entry, fragment_entry)),
+            stages.strip(),
             (
                 wgpu::ColorTargetState {
                     format: surface_format,
@@ -772,7 +772,7 @@ fn projective_pipeline_job(
                 layout: Some(shader.layout()),
                 vertex: wgpu::VertexState {
                     module: &stages.vertex,
-                    entry_point: Some("projective_blit_vs"),
+                    entry_point: Some(stages.vertex_entry.as_ref()),
                     buffers: &[Some(wgpu::VertexBufferLayout {
                         array_stride: size_of::<ProjectiveBlitVertex>() as u64,
                         step_mode: wgpu::VertexStepMode::Vertex,
@@ -788,7 +788,7 @@ fn projective_pipeline_job(
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &stages.fragment,
-                    entry_point: Some("projective_blit_fs"),
+                    entry_point: Some(stages.fragment_entry.as_ref()),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: surface_format,
                         blend: Some(blend),

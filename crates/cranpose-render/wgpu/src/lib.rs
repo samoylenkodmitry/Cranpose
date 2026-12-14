@@ -82,6 +82,8 @@ mod pipeline_recorder;
 mod pipeline_records;
 /// Registration of build-time precompiled runtime shader variants.
 pub mod precompiled_shaders;
+/// Registration and lookup of build-time precompiled general shader stages.
+pub mod precompiled_stages;
 #[cfg(not(target_arch = "wasm32"))]
 mod present_handle;
 #[cfg(not(target_arch = "wasm32"))]

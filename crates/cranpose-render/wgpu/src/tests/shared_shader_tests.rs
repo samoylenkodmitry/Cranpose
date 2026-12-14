@@ -36,13 +36,13 @@ fn pipeline_from_stages(
         layout: Some(shader.layout()),
         vertex: wgpu::VertexState {
             module: &stages.vertex,
-            entry_point: Some("vs_main"),
+            entry_point: Some(stages.vertex_entry.as_ref()),
             buffers: &[],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
             module: &stages.fragment,
-            entry_point: Some("fs_main"),
+            entry_point: Some(stages.fragment_entry.as_ref()),
             targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
             compilation_options: wgpu::PipelineCompilationOptions {
                 constants: stages.constants,
@@ -62,7 +62,9 @@ fn pipeline(device: &wgpu::Device, shader: &SharedShader, tint: f64) -> wgpu::Re
     let module = shader.module().clone();
     let stages = super::Stages {
         vertex: module.clone(),
+        vertex_entry: Cow::Borrowed("vs_main"),
         fragment: module,
+        fragment_entry: Cow::Borrowed("fs_main"),
         constants: &constants,
     };
     pipeline_from_stages(device, shader, &stages)

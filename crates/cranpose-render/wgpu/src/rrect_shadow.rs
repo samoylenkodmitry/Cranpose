@@ -194,22 +194,12 @@ pub(crate) fn create_rrect_shadow_pipeline(
         wgpu::RenderPipelineDescriptor {
             label: Some("Round Rect Shadow Pipeline"),
             layout: Some(shader.layout()),
-            vertex: wgpu::VertexState {
-                module: &stages.vertex,
-                entry_point: Some("rrect_shadow_vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(ShadowInstance::desc())],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &stages.fragment,
-                entry_point: Some("rrect_shadow_fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: surface_format,
-                    blend: Some(blend_state_for_mode(BlendMode::SrcOver)),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
+            vertex: stages.vertex_state(&[Some(ShadowInstance::desc())]),
+            fragment: Some(stages.fragment_state(&[Some(wgpu::ColorTargetState {
+                format: surface_format,
+                blend: Some(blend_state_for_mode(BlendMode::SrcOver)),
+                write_mask: wgpu::ColorWrites::ALL,
+            })])),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleStrip,
                 strip_index_format: None,

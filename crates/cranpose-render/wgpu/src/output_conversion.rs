@@ -57,13 +57,13 @@ impl OutputConverter {
                 layout: Some(self.shader.layout()),
                 vertex: wgpu::VertexState {
                     module: &stages.vertex,
-                    entry_point: Some("vs_main"),
+                    entry_point: Some(stages.vertex_entry.as_ref()),
                     buffers: &[],
                     compilation_options: Default::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &stages.fragment,
-                    entry_point: Some("fs_main"),
+                    entry_point: Some(stages.fragment_entry.as_ref()),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: self.format,
                         blend: None,

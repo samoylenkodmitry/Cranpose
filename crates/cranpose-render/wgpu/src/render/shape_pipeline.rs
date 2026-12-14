@@ -822,7 +822,7 @@ pub(crate) fn create_shape_pipeline(
             layout: Some(shader.layout()),
             vertex: wgpu::VertexState {
                 module: &stages.vertex,
-                entry_point: Some(vertex_entry),
+                entry_point: Some(stages.vertex_entry.as_ref()),
                 compilation_options: wgpu::PipelineCompilationOptions {
                     constants: &vertex_constants,
                     ..wgpu::PipelineCompilationOptions::default()
@@ -831,7 +831,7 @@ pub(crate) fn create_shape_pipeline(
             },
             fragment: Some(wgpu::FragmentState {
                 module: &stages.fragment,
-                entry_point: Some(fragment_entry),
+                entry_point: Some(stages.fragment_entry.as_ref()),
                 compilation_options: wgpu::PipelineCompilationOptions {
                     constants: &fragment_constants,
                     ..wgpu::PipelineCompilationOptions::default()

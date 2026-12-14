@@ -104,6 +104,7 @@ mod pass_timing_report;
 mod path_fill;
 mod pipeline_cache_lifecycle;
 mod pixel_sensitive_collection;
+mod precompiled_fixed_stages;
 mod precompiled_shader_parity;
 mod present_frames_in_flight;
 mod present_runtime_contract;
