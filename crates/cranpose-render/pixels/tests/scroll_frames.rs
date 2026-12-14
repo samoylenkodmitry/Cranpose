@@ -421,9 +421,9 @@ fn fractional_offscreen_image_and_text_scroll_keeps_pixels_and_draws() {
         "initial frame records the descendant draw once"
     );
 
-    shell.set_cursor(WIDTH as f32 * 0.5, 130.0);
-    shell.pointer_pressed();
-    shell.set_cursor(WIDTH as f32 * 0.5, 100.0);
+    shell.set_cursor_at_time(WIDTH as f32 * 0.5, 130.0, Some(0));
+    shell.pointer_pressed_at_time(Some(0));
+    shell.set_cursor_at_time(WIDTH as f32 * 0.5, 100.0, Some(16));
     shell.update();
     let scroll_state = scroll_cell.borrow().expect("scroll state");
     let scroll = scroll_state.value();
@@ -455,9 +455,9 @@ fn fractional_offscreen_image_and_text_scroll_keeps_pixels_and_draws() {
         "pixels settled offscreen fractional content must match the settled reference pixel by pixel"
     );
 
-    reference.set_cursor(WIDTH as f32 * 0.5, 130.0);
-    reference.pointer_pressed();
-    reference.set_cursor(WIDTH as f32 * 0.5, 100.0);
+    reference.set_cursor_at_time(WIDTH as f32 * 0.5, 130.0, Some(0));
+    reference.pointer_pressed_at_time(Some(0));
+    reference.set_cursor_at_time(WIDTH as f32 * 0.5, 100.0, Some(16));
     reference.update();
     let expected = render_rgba(&mut reference, WIDTH, HEIGHT);
     let expected_strip = row_band(&expected, WIDTH, 56 - shift, 76);
@@ -466,7 +466,7 @@ fn fractional_offscreen_image_and_text_scroll_keeps_pixels_and_draws() {
         "pixels scrolling offscreen fractional content must match active non-translated motion pixel by pixel"
     );
 
-    shell.pointer_released();
+    shell.pointer_released_at_time(Some(100));
     let mut time_ns = 16_000_000u64;
     for _ in 0..120 {
         shell.update_at_frame_time_nanos(time_ns);
@@ -521,16 +521,16 @@ fn scroll_stop_keeps_nested_animated_offscreen_child_unsnapped() {
     let outer = outer_cell.borrow().expect("outer scroll");
     let inner = inner_cell.borrow().expect("inner scroll");
 
-    shell.set_cursor(WIDTH as f32 * 0.5, 130.0);
-    shell.pointer_pressed();
-    shell.set_cursor(WIDTH as f32 * 0.5, 100.0);
+    shell.set_cursor_at_time(WIDTH as f32 * 0.5, 130.0, Some(0));
+    shell.pointer_pressed_at_time(Some(0));
+    shell.set_cursor_at_time(WIDTH as f32 * 0.5, 100.0, Some(16));
     shell.update();
     assert!(outer.is_scroll_in_progress());
     inner.animate_scroll_to(24.0);
     shell.update_at_frame_time_nanos(16_000_000);
     assert!(inner.is_scroll_in_progress());
 
-    shell.pointer_released();
+    shell.pointer_released_at_time(Some(100));
     shell.update_at_frame_time_nanos(32_000_000);
     let mut time_ns = 48_000_000u64;
     while outer.is_scroll_in_progress() && inner.is_scroll_in_progress() && time_ns < 500_000_000 {
@@ -552,9 +552,9 @@ fn scroll_stop_keeps_nested_animated_offscreen_child_unsnapped() {
     let actual = render_rgba(&mut shell, WIDTH, HEIGHT);
     let mut reference =
         fractional_offscreen_scrollable_reference(image, 10.5 - inner_shift, 60.0 - outer_shift);
-    reference.set_cursor(WIDTH as f32 * 0.5, 130.0);
-    reference.pointer_pressed();
-    reference.set_cursor(WIDTH as f32 * 0.5, 100.0);
+    reference.set_cursor_at_time(WIDTH as f32 * 0.5, 130.0, Some(0));
+    reference.pointer_pressed_at_time(Some(0));
+    reference.set_cursor_at_time(WIDTH as f32 * 0.5, 100.0, Some(16));
     reference.update();
     let expected = render_rgba(&mut reference, WIDTH, HEIGHT);
     let top = whole_pixel_u32((56.0 - outer_shift).max(0.0).floor());
