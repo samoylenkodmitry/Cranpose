@@ -94,7 +94,7 @@ impl ComposeHost {
                 budget: budget.clone(),
                 phase: EvalPhase::Event,
             };
-            if let Err(err) = invoke_closure(&cl, args, &budget, &mut host) {
+            if let Err(err) = invoke_closure(&cl, &args, &budget, &mut host) {
                 store.borrow_mut().last_error = Some(err);
                 rev_state.set(rev_state.get().wrapping_add(1));
             }
@@ -128,24 +128,24 @@ impl ComposeHost {
                 budget: budget.clone(),
                 phase: EvalPhase::Draw,
             };
-            let _res = invoke_closure(&cl, vec![tag_id(TAG_DRAW, 0)], &budget, &mut host);
+            let _res = invoke_closure(&cl, &[tag_id(TAG_DRAW, 0)], &budget, &mut host);
             let ops = std::mem::take(&mut arena.borrow_mut().draw_ops);
             replay_draw_ops(&ops, scope);
         })
     }
 
-    pub(crate) fn invoke_content_closure(&self, cl: ScriptClosure) {
+    pub(crate) fn invoke_content_closure(&self, cl: &ScriptClosure) {
         let mut child = self.child_host();
-        if let Err(err) = invoke_closure(&cl, Vec::new(), &self.budget, &mut child) {
+        if let Err(err) = invoke_closure(cl, &[], &self.budget, &mut child) {
             self.arena.borrow_mut().record_error(err);
         }
     }
 
-    pub(crate) fn invoke_indexed_closure(&self, cl: ScriptClosure, index: usize) {
+    pub(crate) fn invoke_indexed_closure(&self, cl: &ScriptClosure, index: usize) {
         let mut child = self.child_host();
         child.arena.borrow_mut().key_prefix.push(index.to_string());
         let item_val = ScriptValue::Int(i64::try_from(index).unwrap_or(i64::MAX));
-        if let Err(err) = invoke_closure(&cl, vec![item_val], &self.budget, &mut child) {
+        if let Err(err) = invoke_closure(cl, &[item_val], &self.budget, &mut child) {
             child.arena.borrow_mut().record_error(err);
         }
         child.arena.borrow_mut().key_prefix.pop();
@@ -198,7 +198,7 @@ impl ComposeHost {
             return Ok(existing);
         }
         let val = if let Some(cl) = init {
-            invoke_closure(&cl, Vec::new(), budget, self)?
+            invoke_closure(&cl, &[], budget, self)?
         } else {
             args.last().cloned().unwrap_or(ScriptValue::Null)
         };
@@ -223,7 +223,7 @@ impl ComposeHost {
             .first()
             .and_then(ScriptValue::as_closure)
             .ok_or_else(|| ScriptError::Runtime("derived_state(|| expr)".to_string()))?;
-        invoke_closure(&cl, Vec::new(), budget, self)
+        invoke_closure(&cl, &[], budget, self)
     }
 
     fn call_launched_effect(
@@ -263,7 +263,7 @@ impl ComposeHost {
             }
         };
         if changed {
-            let _ = invoke_closure(&cl, Vec::new(), budget, self)?;
+            drop(invoke_closure(&cl, &[], budget, self)?);
         }
         Ok(ScriptValue::Null)
     }
@@ -439,7 +439,7 @@ impl ComposeHost {
         let node_key = self.arena.borrow_mut().next_node_key();
         let child = self.child_host();
         key(node_key, move || {
-            child.invoke_content_closure(cl);
+            child.invoke_content_closure(&cl);
         });
         self.arena.borrow_mut().key_prefix.pop();
         Ok(ScriptValue::Null)

@@ -114,7 +114,7 @@ fn lex_string(src: &str, i: &mut usize) -> Result<Tok, ScriptError> {
                 other => text.push(other as char),
             }
             *i += 1;
-        } else if let Some(ch) = src[*i..].chars().next() {
+        } else if let Some(ch) = src.get(*i..).and_then(|tail| tail.chars().next()) {
             text.push(ch);
             *i += ch.len_utf8();
         } else {
@@ -144,7 +144,12 @@ fn lex_radix_int(src: &str, i: &mut usize) -> Result<Tok, ScriptError> {
     {
         *i += 1;
     }
-    let clean: String = src[start..*i].chars().filter(|&ch| ch != '_').collect();
+    let clean: String = src
+        .get(start..*i)
+        .unwrap_or_default()
+        .chars()
+        .filter(|&ch| ch != '_')
+        .collect();
     let value = u64::from_str_radix(&clean, radix)
         .map_err(|_| ScriptError::Lex("invalid hex/bin literal".to_string()))?;
     Ok(Tok::Int(i64::from_ne_bytes(value.to_ne_bytes())))
@@ -164,7 +169,12 @@ fn lex_number(src: &str, i: &mut usize) -> Result<Tok, ScriptError> {
             *i += 1;
         }
     }
-    let clean: String = src[start..*i].chars().filter(|&ch| ch != '_').collect();
+    let clean: String = src
+        .get(start..*i)
+        .unwrap_or_default()
+        .chars()
+        .filter(|&ch| ch != '_')
+        .collect();
     if is_float {
         let value = clean
             .parse::<f64>()
@@ -189,7 +199,7 @@ fn lex_ident_or_keyword(src: &str, i: &mut usize) -> Tok {
     while *i < bytes.len() && (bytes[*i].is_ascii_alphanumeric() || bytes[*i] == b'_') {
         *i += 1;
     }
-    match &src[start..*i] {
+    match src.get(start..*i).unwrap_or_default() {
         "let" | "var" => Tok::KwLet,
         "fn" | "def" | "function" => Tok::KwFn,
         "if" => Tok::KwIf,

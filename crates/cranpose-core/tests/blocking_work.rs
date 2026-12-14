@@ -509,7 +509,11 @@ fn launch_blocking_waits_for_capacity_without_rejecting_callbacks_or_blocking_ui
 
 fn hold_for(duration: Duration) {
     let (_tx, rx) = mpsc::channel::<()>();
-    let _ = rx.recv_timeout(duration);
+    assert_eq!(
+        rx.recv_timeout(duration),
+        Err(mpsc::RecvTimeoutError::Timeout),
+        "blocking hold channel must time out"
+    );
 }
 
 #[test]
@@ -623,7 +627,7 @@ mod debug_misuse_tests {
         });
         static INSTALLED: OnceLock<()> = OnceLock::new();
         INSTALLED.get_or_init(|| {
-            let _ = log::set_logger(logger);
+            drop(log::set_logger(logger));
             log::set_max_level(log::LevelFilter::Warn);
         });
         logger.warnings.lock().expect("warning log lock").clone()
@@ -666,7 +670,7 @@ mod debug_misuse_tests {
 
     #[test]
     fn debug_warns_once_per_call_site_when_a_job_runs_past_the_limit() {
-        let _ = captured_warnings();
+        drop(captured_warnings());
         let executor = executor();
         let (first, site_line) = submit_long_job_once(&executor);
         assert_eq!(finish(first), Ok(()));
@@ -688,7 +692,7 @@ mod debug_misuse_tests {
 
     #[test]
     fn debug_warns_once_per_call_site_when_queued_work_waits_for_busy_threads() {
-        let _ = captured_warnings();
+        drop(captured_warnings());
         let executor = executor();
         let (holder, release, holder_line) = occupy_named(&executor);
         let (waiter, waiter_line) = submit_waiter_named(&executor);
@@ -725,7 +729,7 @@ mod debug_misuse_tests {
 
     #[test]
     fn debug_with_blocking_and_launch_blocking_report_caller_locations() {
-        let _ = captured_warnings();
+        drop(captured_warnings());
         let composition = Composition::new(MemoryApplier::new());
         let runtime = composition.runtime_handle();
         let launched_done = Rc::new(Cell::new(false));

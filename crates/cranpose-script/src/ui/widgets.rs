@@ -153,7 +153,7 @@ fn compose_column(host: &ComposeHost, args: &[ScriptValue]) -> Result<ScriptValu
     key(node_key, move || {
         Column(modifier.clone(), spec, move || {
             if let Some(ref cl) = content {
-                child.invoke_content_closure(cl.clone());
+                child.invoke_content_closure(cl);
             }
         });
     });
@@ -172,7 +172,7 @@ fn compose_row(host: &ComposeHost, args: &[ScriptValue]) -> Result<ScriptValue, 
     key(node_key, move || {
         Row(modifier.clone(), spec, move || {
             if let Some(ref cl) = content {
-                child.invoke_content_closure(cl.clone());
+                child.invoke_content_closure(cl);
             }
         });
     });
@@ -191,7 +191,7 @@ fn compose_box(host: &ComposeHost, args: &[ScriptValue]) -> Result<ScriptValue, 
     key(node_key, move || {
         Box(modifier.clone(), spec, move || {
             if let Some(ref cl) = content {
-                child.invoke_content_closure(cl.clone());
+                child.invoke_content_closure(cl);
             }
         });
     });
@@ -241,7 +241,7 @@ fn compose_card(
     key(node_key, move || {
         Box(modifier.clone(), BoxSpec::default(), move || {
             if let Some(ref cl) = content {
-                child.invoke_content_closure(cl.clone());
+                child.invoke_content_closure(cl);
             }
         });
     });
@@ -373,7 +373,7 @@ fn compose_button(host: &ComposeHost, args: &[ScriptValue]) -> Result<ScriptValu
             },
             move || {
                 if let Some(ref cl) = body {
-                    h.invoke_content_closure(cl.clone());
+                    h.invoke_content_closure(cl);
                 } else if let Some(ref s) = lbl {
                     Text(
                         s.clone(),
@@ -792,7 +792,7 @@ fn compose_lazy_column(
                     let cl_i = cl_outer.clone();
                     let hi = h.child_host();
                     key(u64::try_from(index).unwrap_or(u64::MAX), move || {
-                        hi.invoke_indexed_closure(cl_i.clone(), index);
+                        hi.invoke_indexed_closure(&cl_i, index);
                     });
                 }
             },

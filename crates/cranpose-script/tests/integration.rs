@@ -342,9 +342,9 @@ fn shader_handles_enforce_session_isolation_and_uniform_cap() {
         ))
         .expect("handle lookup syntax is valid");
     let isolated_view = isolated.clone();
-    let _ = run_test_composition(move || {
+    drop(run_test_composition(move || {
         ScriptView(isolated_view.clone());
-    });
+    }));
     assert!(
         matches!(isolated.last_error(), Some(ScriptError::ShaderNotFound(_))),
         "unregistered shader handle in another session must fail with ShaderNotFound, got {:?}",
@@ -359,9 +359,9 @@ fn shader_handles_enforce_session_isolation_and_uniform_cap() {
         ))
         .expect("oversized uniform script parses");
     let over_view = session.clone();
-    let _ = run_test_composition(move || {
+    drop(run_test_composition(move || {
         ScriptView(over_view.clone());
-    });
+    }));
     assert!(
         matches!(
             session.last_error(),

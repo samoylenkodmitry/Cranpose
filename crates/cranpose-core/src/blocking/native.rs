@@ -180,7 +180,7 @@ impl Pool {
         };
         #[cfg(debug_assertions)]
         for warning in queue_warnings {
-            emit_queue_wait(warning);
+            emit_queue_wait(&warning);
         }
         #[cfg(not(debug_assertions))]
         let result = {
@@ -253,18 +253,12 @@ impl Pool {
                 #[cfg(debug_assertions)]
                 let (active_id, wait_warning) = {
                     let load = PoolLoad::from_counts(state.workers, self.config.max_threads.get());
-                    state.misuse.start(
-                        QueuedMeta {
-                            caller: job.meta.caller,
-                            enqueued_at: job.meta.enqueued_at,
-                        },
-                        load,
-                    )
+                    state.misuse.start(&job.meta, load)
                 };
                 drop(state);
                 #[cfg(debug_assertions)]
                 if let Some(warning) = wait_warning {
-                    emit_queue_wait(warning);
+                    emit_queue_wait(&warning);
                 }
                 self.notify_capacity(1);
                 let running = Running {
