@@ -10,13 +10,14 @@ use cranpose_foundation::{
     Measurable, ModifierNode, ModifierNodeContext, ModifierNodeElement, NodeCapabilities,
     NodeState, PointerEvent, PointerInputNode, Size,
 };
-use cranpose_ui_graphics::{ColorFilter, DrawScope, PointerIcon};
+use cranpose_ui_graphics::{DrawScope, PointerIcon};
 
 mod alignment;
 mod background;
 pub(crate) mod clickable;
 mod clip;
 mod fill;
+mod graphics_layer;
 mod intrinsic_size;
 mod offset;
 mod padding;
@@ -28,6 +29,9 @@ pub use background::{BackgroundElement, CornerShapeElement};
 pub use clickable::{ClickableElement, ClickableNode};
 pub(crate) use clip::ClipToBoundsElement;
 pub use fill::{FillDirection, FillElement};
+pub(crate) use graphics_layer::{
+    GraphicsLayerElement, GraphicsLayerNode, LazyGraphicsLayerElement,
+};
 pub(crate) use intrinsic_size::IntrinsicSizeElement;
 pub use offset::{FractionalOffsetElement, OffsetElement};
 pub use padding::PaddingElement;
@@ -37,128 +41,11 @@ pub(crate) use weight::WeightElement;
 
 use crate::{
     draw::DrawCommand,
-    modifier::{BlendMode, Brush, CompositingStrategy, GraphicsLayer, RoundedCornerShape},
+    modifier::{Brush, RoundedCornerShape},
 };
 
 fn hash_f32_value<H: Hasher>(state: &mut H, value: f32) {
     state.write_u32(value.to_bits());
-}
-
-/// Hashes which 3D role a layer has and which mesh it is drawn on: equal
-/// layers hash alike, and the camera and placement are left to equality.
-fn hash_space<H: Hasher>(state: &mut H, space: Option<&cranpose_ui_graphics::space::LayerSpace>) {
-    use cranpose_ui_graphics::space::LayerSpace;
-    match space {
-        None => state.write_u8(0),
-        Some(LayerSpace::Scene(_)) => state.write_u8(1),
-        Some(LayerSpace::Surface(surfaces)) => {
-            state.write_u8(2);
-            state.write_u64(surfaces.owner().mesh.id());
-        }
-        Some(LayerSpace::Transform(_)) => state.write_u8(3),
-    }
-}
-
-fn hash_graphics_layer<H: Hasher>(state: &mut H, layer: &GraphicsLayer) {
-    hash_f32_value(state, layer.alpha);
-    hash_f32_value(state, layer.scale);
-    hash_f32_value(state, layer.scale_x);
-    hash_f32_value(state, layer.scale_y);
-    hash_f32_value(state, layer.rotation_x);
-    hash_f32_value(state, layer.rotation_y);
-    hash_f32_value(state, layer.rotation_z);
-    hash_f32_value(state, layer.camera_distance);
-    hash_f32_value(state, layer.transform_origin.pivot_fraction_x);
-    hash_f32_value(state, layer.transform_origin.pivot_fraction_y);
-    hash_f32_value(state, layer.translation_x);
-    hash_f32_value(state, layer.translation_y);
-    hash_space(state, layer.space.as_deref());
-    hash_f32_value(state, layer.shadow_elevation);
-    hash_f32_value(state, layer.ambient_shadow_color.r());
-    hash_f32_value(state, layer.ambient_shadow_color.g());
-    hash_f32_value(state, layer.ambient_shadow_color.b());
-    hash_f32_value(state, layer.ambient_shadow_color.a());
-    hash_f32_value(state, layer.spot_shadow_color.r());
-    hash_f32_value(state, layer.spot_shadow_color.g());
-    hash_f32_value(state, layer.spot_shadow_color.b());
-    hash_f32_value(state, layer.spot_shadow_color.a());
-    match layer.shape {
-        crate::modifier::LayerShape::Rectangle => {
-            state.write_u8(0);
-        }
-        crate::modifier::LayerShape::Rounded(shape) => {
-            state.write_u8(1);
-            let radii = shape.radii();
-            hash_f32_value(state, radii.top_left);
-            hash_f32_value(state, radii.top_right);
-            hash_f32_value(state, radii.bottom_right);
-            hash_f32_value(state, radii.bottom_left);
-        }
-    }
-    state.write_u8(layer.clip as u8);
-    match &layer.color_filter {
-        Some(ColorFilter::Tint(color)) => {
-            state.write_u8(1);
-            hash_f32_value(state, color.r());
-            hash_f32_value(state, color.g());
-            hash_f32_value(state, color.b());
-            hash_f32_value(state, color.a());
-        }
-        Some(ColorFilter::Modulate(color)) => {
-            state.write_u8(2);
-            hash_f32_value(state, color.r());
-            hash_f32_value(state, color.g());
-            hash_f32_value(state, color.b());
-            hash_f32_value(state, color.a());
-        }
-        Some(ColorFilter::Matrix(matrix)) => {
-            state.write_u8(3);
-            for &value in matrix.iter() {
-                hash_f32_value(state, value);
-            }
-        }
-        None => state.write_u8(0),
-    }
-    state.write_u8(layer.render_effect.is_some() as u8);
-    state.write_u8(layer.backdrop_effect.is_some() as u8);
-    let compositing_tag = match layer.compositing_strategy {
-        CompositingStrategy::Auto => 0,
-        CompositingStrategy::Offscreen => 1,
-        CompositingStrategy::ModulateAlpha => 2,
-    };
-    state.write_u8(compositing_tag);
-    let blend_tag = match layer.blend_mode {
-        BlendMode::Clear => 0,
-        BlendMode::Src => 1,
-        BlendMode::Dst => 2,
-        BlendMode::SrcOver => 3,
-        BlendMode::DstOver => 4,
-        BlendMode::SrcIn => 5,
-        BlendMode::DstIn => 6,
-        BlendMode::SrcOut => 7,
-        BlendMode::DstOut => 8,
-        BlendMode::SrcAtop => 9,
-        BlendMode::DstAtop => 10,
-        BlendMode::Xor => 11,
-        BlendMode::Plus => 12,
-        BlendMode::Modulate => 13,
-        BlendMode::Screen => 14,
-        BlendMode::Overlay => 15,
-        BlendMode::Darken => 16,
-        BlendMode::Lighten => 17,
-        BlendMode::ColorDodge => 18,
-        BlendMode::ColorBurn => 19,
-        BlendMode::HardLight => 20,
-        BlendMode::SoftLight => 21,
-        BlendMode::Difference => 22,
-        BlendMode::Exclusion => 23,
-        BlendMode::Multiply => 24,
-        BlendMode::Hue => 25,
-        BlendMode::Saturation => 26,
-        BlendMode::Color => 27,
-        BlendMode::Luminosity => 28,
-    };
-    state.write_u8(blend_tag);
 }
 
 macro_rules! impl_layout_modifier_node {
@@ -346,203 +233,6 @@ impl ModifierNodeElement for BorderElement {
 
     fn capabilities(&self) -> NodeCapabilities {
         NodeCapabilities::DRAW
-    }
-}
-
-pub(crate) struct GraphicsLayerNode {
-    layer: GraphicsLayer,
-    layer_resolver: Option<Rc<dyn Fn() -> GraphicsLayer>>,
-    node_id: Rc<Cell<Option<NodeId>>>,
-    state: NodeState,
-}
-
-impl GraphicsLayerNode {
-    pub(crate) fn new(layer: GraphicsLayer) -> Self {
-        Self {
-            layer,
-            layer_resolver: None,
-            node_id: Rc::new(Cell::new(None)),
-            state: NodeState::new(),
-        }
-    }
-
-    pub(crate) fn new_lazy(layer_resolver: Rc<dyn Fn() -> GraphicsLayer>) -> Self {
-        Self {
-            layer: GraphicsLayer::default(),
-            layer_resolver: Some(layer_resolver),
-            node_id: Rc::new(Cell::new(None)),
-            state: NodeState::new(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn layer(&self) -> GraphicsLayer {
-        if let Some(resolve) = self.layer_resolver(0) {
-            resolve()
-        } else {
-            self.layer.clone()
-        }
-    }
-
-    pub(crate) fn layer_snapshot(&self) -> GraphicsLayer {
-        self.layer.clone()
-    }
-
-    pub(crate) fn layer_resolver(
-        &self,
-        modifier_index: usize,
-    ) -> Option<Rc<dyn Fn() -> GraphicsLayer>> {
-        self.layer_resolver.as_ref().map(|resolve| {
-            let resolve = Rc::clone(resolve);
-            let node_id = Rc::clone(&self.node_id);
-            Rc::new(move || {
-                if let Some(node_id) = node_id.get() {
-                    let scope = crate::render_state::DrawObservationScope::layer_properties(
-                        node_id,
-                        modifier_index,
-                    );
-                    crate::render_state::observe_draw_reads(scope, || resolve())
-                } else {
-                    resolve()
-                }
-            }) as Rc<dyn Fn() -> GraphicsLayer>
-        })
-    }
-
-    fn set_static(&mut self, layer: GraphicsLayer) {
-        let changed = self.layer != layer || self.layer_resolver.is_some();
-        self.layer = layer;
-        self.layer_resolver = None;
-        if changed && let Some(node_id) = self.node_id.get() {
-            crate::render_state::schedule_draw_repass(node_id);
-        }
-    }
-
-    pub(crate) fn set_lazy(&mut self, layer_resolver: Rc<dyn Fn() -> GraphicsLayer>) {
-        let changed = self
-            .layer_resolver
-            .as_ref()
-            .is_none_or(|current| !Rc::ptr_eq(current, &layer_resolver));
-        self.layer_resolver = Some(layer_resolver);
-        if changed && let Some(node_id) = self.node_id.get() {
-            crate::render_state::schedule_draw_repass(node_id);
-        }
-    }
-}
-
-impl DelegatableNode for GraphicsLayerNode {
-    fn node_state(&self) -> &NodeState {
-        &self.state
-    }
-}
-
-impl ModifierNode for GraphicsLayerNode {
-    fn on_attach(&mut self, context: &mut dyn ModifierNodeContext) {
-        attach_draw_observer(&self.node_id, context);
-    }
-
-    fn on_detach(&mut self) {
-        detach_draw_observer(&self.node_id);
-    }
-}
-
-impl std::fmt::Debug for GraphicsLayerNode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GraphicsLayerNode")
-            .field("layer", &self.layer)
-            .field("lazy", &self.layer_resolver.is_some())
-            .finish()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct GraphicsLayerElement {
-    layer: GraphicsLayer,
-}
-
-impl GraphicsLayerElement {
-    pub(crate) fn new(layer: GraphicsLayer) -> Self {
-        Self { layer }
-    }
-}
-
-impl Hash for GraphicsLayerElement {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        hash_graphics_layer(state, &self.layer);
-    }
-}
-
-impl ModifierNodeElement for GraphicsLayerElement {
-    type Node = GraphicsLayerNode;
-
-    fn create(&self) -> Self::Node {
-        GraphicsLayerNode::new(self.layer.clone())
-    }
-
-    fn update(&self, node: &mut Self::Node) {
-        node.set_static(self.layer.clone());
-    }
-
-    fn capabilities(&self) -> NodeCapabilities {
-        NodeCapabilities::DRAW
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct LazyGraphicsLayerElement {
-    layer_resolver: Rc<dyn Fn() -> GraphicsLayer>,
-}
-
-impl LazyGraphicsLayerElement {
-    pub(crate) fn new(layer_resolver: Rc<dyn Fn() -> GraphicsLayer>) -> Self {
-        Self { layer_resolver }
-    }
-}
-
-impl std::fmt::Debug for LazyGraphicsLayerElement {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LazyGraphicsLayerElement")
-            .field("resolver", &"<closure>")
-            .finish()
-    }
-}
-
-impl PartialEq for LazyGraphicsLayerElement {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.layer_resolver, &other.layer_resolver)
-    }
-}
-
-impl Eq for LazyGraphicsLayerElement {}
-
-impl Hash for LazyGraphicsLayerElement {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        let ptr = Rc::as_ptr(&self.layer_resolver) as *const ();
-        ptr.hash(state);
-    }
-}
-
-impl ModifierNodeElement for LazyGraphicsLayerElement {
-    type Node = GraphicsLayerNode;
-
-    fn create(&self) -> Self::Node {
-        GraphicsLayerNode::new_lazy(Rc::clone(&self.layer_resolver))
-    }
-
-    fn update(&self, node: &mut Self::Node) {
-        node.set_lazy(Rc::clone(&self.layer_resolver));
-    }
-
-    fn capabilities(&self) -> NodeCapabilities {
-        NodeCapabilities::DRAW
-    }
-
-    fn always_update(&self) -> bool {
-        true
-    }
-
-    fn auto_invalidate_on_update(&self) -> bool {
-        false
     }
 }
 
