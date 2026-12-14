@@ -16,19 +16,66 @@ pub fn sort_positions(positions: &mut [usize], compare: &mut dyn FnMut(usize, us
 
 // The longest list `sort_by` sorts in place, with no list of positions.
 const SORTED_IN_PLACE: usize = 20;
+// The longest list `sort_by` sorts with a stack position buffer before allocating.
+const STACK_POSITIONS: usize = 128;
 
 /// Sorts `items` by `compare` and keeps equal items in their order, as
-/// [`slice::sort_by`] does. A list of up to 20 items sorts in place; a
-/// longer one sorts through [`sort_positions`] and allocates a list of
-/// `items.len()` positions.
+/// [`slice::sort_by`] does. Already-sorted lists return immediately; lists of
+/// up to 20 items sort in place; lists of up to 128 items use a stack buffer of
+/// positions; longer lists allocate `items.len()` positions.
 pub fn sort_by<T>(items: &mut [T], mut compare: impl FnMut(&T, &T) -> Ordering) {
     if items.len() <= SORTED_IN_PLACE {
         insert_in_order(items, &mut compare);
         return;
     }
-    let mut order: Vec<usize> = (0..items.len()).collect();
-    sort_positions(&mut order, &mut |a, b| compare(&items[a], &items[b]));
-    place_in_order(items, &mut order);
+    if is_sorted(items, &mut compare) {
+        return;
+    }
+    let mut stack = [0usize; STACK_POSITIONS];
+    let mut heap = Vec::new();
+    let order = if items.len() <= STACK_POSITIONS {
+        &mut stack[..items.len()]
+    } else {
+        heap.resize(items.len(), 0);
+        &mut heap[..]
+    };
+    sort_with_positions(items, order, &mut compare);
+}
+
+/// Sorts `items` by `compare` and keeps equal items in their order, reusing
+/// `order` for the position scratch so steady-frame callers do not allocate.
+pub fn sort_by_with_scratch<T>(
+    items: &mut [T],
+    order: &mut Vec<usize>,
+    mut compare: impl FnMut(&T, &T) -> Ordering,
+) {
+    if items.len() <= SORTED_IN_PLACE {
+        insert_in_order(items, &mut compare);
+        return;
+    }
+    if is_sorted(items, &mut compare) {
+        return;
+    }
+    order.resize(items.len(), 0);
+    sort_with_positions(items, order, &mut compare);
+}
+
+fn is_sorted<T>(items: &[T], compare: &mut impl FnMut(&T, &T) -> Ordering) -> bool {
+    items
+        .windows(2)
+        .all(|pair| compare(&pair[0], &pair[1]) != Ordering::Greater)
+}
+
+fn sort_with_positions<T>(
+    items: &mut [T],
+    order: &mut [usize],
+    compare: &mut impl FnMut(&T, &T) -> Ordering,
+) {
+    for (index, slot) in order.iter_mut().enumerate() {
+        *slot = index;
+    }
+    sort_positions(order, &mut |a, b| compare(&items[a], &items[b]));
+    place_in_order(items, order);
 }
 
 // Moves each item back past the items before it that compare greater.

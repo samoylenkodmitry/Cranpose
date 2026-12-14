@@ -2678,11 +2678,11 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
     }
 
     fn run_stages(&mut self, pass: &mut LayerPass<'_>) -> Result<(), String> {
-        let mut pending = std::mem::take(&mut pass.stages).into_sorted();
+        let mut plan = std::mem::take(&mut self.renderer.stage_side_scratch.plan);
+        let mut pending = std::mem::take(&mut pass.stages).into_sorted(&mut plan.sort_order);
         let stage_count = pending.last().map_or(0, |item| item.stage + 1);
         self.renderer.frame_stats.record_stages(stage_count as u32);
         let diagnose = stage_diagnostics_enabled();
-        let mut plan = std::mem::take(&mut self.renderer.stage_side_scratch.plan);
         let mut shaded = std::mem::take(&mut self.renderer.stage_side_scratch.shaded);
         shaded.clear();
         std::mem::swap(&mut pass.blockers, &mut plan.blockers);

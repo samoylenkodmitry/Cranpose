@@ -52,7 +52,7 @@ impl<'a> ResolveStages<'a> {
     // cards, leaves backdrops anchored by an overlap directly above their
     // dependency, avoids pulling earlier still rows into a later overlay's
     // stage, and keeps cached and uncached atlas layouts identical.
-    pub(super) fn into_sorted(mut self) -> Vec<PendingBackdrop<'a>> {
+    pub(super) fn into_sorted(mut self, sort_order: &mut Vec<usize>) -> Vec<PendingBackdrop<'a>> {
         let Some(max_stage) = self.pending.iter().map(|item| item.stage).max() else {
             return self.pending;
         };
@@ -76,9 +76,11 @@ impl<'a> ResolveStages<'a> {
                 .max()
                 .unwrap_or(0);
         }
-        cranpose_ui_graphics::shared_sort::sort_by(&mut self.pending, |a, b| {
-            (a.stage, a.z).cmp(&(b.stage, b.z))
-        });
+        cranpose_ui_graphics::shared_sort::sort_by_with_scratch(
+            &mut self.pending,
+            sort_order,
+            |a, b| (a.stage, a.z).cmp(&(b.stage, b.z)),
+        );
         self.pending
     }
 }
@@ -304,6 +306,7 @@ pub(super) struct StagePlanScratch {
     packer: AtlasPacker,
     side_packer: AtlasPacker,
     side_requests: Vec<((u32, u32), SideSlotTarget)>,
+    pub(super) sort_order: Vec<usize>,
     pub(super) layout: StageLayout,
     pub(super) blockers: Vec<Blocker>,
     pub(super) view_members: Vec<(usize, AtlasPlacement)>,
@@ -418,8 +421,9 @@ impl StagePlanScratch {
                         .push((planned.work_size, SideSlotTarget::Substrate(index, order)));
                 }
             }
-            cranpose_ui_graphics::shared_sort::sort_by(
+            cranpose_ui_graphics::shared_sort::sort_by_with_scratch(
                 &mut self.side_requests,
+                &mut self.sort_order,
                 |((aw, ah), _), ((bw, bh), _)| {
                     (Reverse(*ah), Reverse(*aw)).cmp(&(Reverse(*bh), Reverse(*bw)))
                 },
