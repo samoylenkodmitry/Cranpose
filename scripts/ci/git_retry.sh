@@ -30,9 +30,10 @@ attempt=1
 while true; do
     err_file="$(mktemp)"
     set +e
-    "$git_bin" "$@" 2> >(tee "$err_file" >&2)
+    "$git_bin" "$@" 2>"$err_file"
     rc=$?
     set -e
+    cat "$err_file" >&2
     if [ "$rc" -eq 0 ]; then
         rm -f "$err_file"
         exit 0

@@ -244,12 +244,13 @@ FAKE_GIT_COUNT="$T5/c1" FAKE_GIT_FAILS=2 GIT_BIN="$FAKE_GIT" GIT_RETRY_ATTEMPTS=
 [ "$(cat "$T5/c1")" = "3" ] || fail "git_retry did not succeed on attempt 3"
 pass "git_retry recovers after transient curl 92 HTTP/2 fetch errors"
 
-# 6. git_retry fails cleanly once bounded attempts are exhausted.
+# 6. git_retry fails cleanly once bounded attempts are exhausted and preserves stderr.
 if FAKE_GIT_COUNT="$T5/c2" FAKE_GIT_FAILS=10 GIT_BIN="$FAKE_GIT" GIT_RETRY_ATTEMPTS=3 GIT_RETRY_DELAY_SECS=0 \
-    bash "$RETRY" fetch origin main >/dev/null 2>&1; then
+    bash "$RETRY" fetch origin main >/dev/null 2>"$T5/c2.err"; then
     fail "git_retry should have failed when retries exhausted"
 fi
 [ "$(cat "$T5/c2")" = "3" ] || fail "git_retry did not stop at GIT_RETRY_ATTEMPTS=3"
+grep -q "curl 92" "$T5/c2.err" || fail "git_retry did not forward git stderr"
 pass "git_retry stops and fails after bounded network retries"
 
 # 7. git_retry does not retry non-network errors.
