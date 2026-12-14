@@ -260,6 +260,7 @@ impl Renderer for WgpuRenderer {
     }
 
     fn attach_app_context_services(&mut self, app_context: &cranpose_ui::AppContext) {
+        crate::precompiled_shaders::register_bundled_metal_archives();
         install_text_fonts(app_context, &self.frontend.text_fonts);
         self.frontend.app_context = Some(app_context.downgrade());
     }

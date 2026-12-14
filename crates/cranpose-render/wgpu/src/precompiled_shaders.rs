@@ -6,6 +6,8 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use cranpose_ui_graphics::{FxHashMap, PrecompiledShader};
@@ -15,6 +17,13 @@ use crate::lazy_resource::LazyGpuResource;
 mod framework_runtime_shaders {
     include!(concat!(env!("OUT_DIR"), "/framework_runtime_shaders.rs"));
 }
+
+mod manifest_runtime_shaders {
+    include!(concat!(env!("OUT_DIR"), "/manifest_runtime_shaders.rs"));
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+static BUNDLED_ARCHIVES_REGISTERED: AtomicBool = AtomicBool::new(false);
 
 type RegisteredVariantMap = FxHashMap<(u64, u64), Arc<PrecompiledShader>>;
 
@@ -83,6 +92,9 @@ pub(crate) fn lookup_precompiled_facts(
     {
         return Some(facts);
     }
+    if let Some(pre) = manifest_runtime_shaders::precompiled_variant(source_hash, 0) {
+        return Some(from(&pre));
+    }
     framework_runtime_shaders::precompiled_variant(source_hash, 0).map(|pre| from(&pre))
 }
 
@@ -106,6 +118,9 @@ pub(crate) fn lookup_precompiled(
         .cloned()
     {
         return Some(pre);
+    }
+    if let Some(pre) = manifest_runtime_shaders::precompiled_variant(source_hash, overrides_hash) {
+        return Some(Arc::new(pre));
     }
     framework_runtime_shaders::precompiled_variant(source_hash, overrides_hash).map(Arc::new)
 }
@@ -249,11 +264,75 @@ pub fn register_prebuilt_metal_archive(path: PathBuf, target_archs: &[&str]) {
     let _ = (path, target_archs);
 }
 
+/// Locates a bundled offline-compiled Metal binary archive by `filename` inside
+/// the application or extension bundle (checking beside the executable, in
+/// `../Resources/`, in the containing `.app` bundle `../../` for iOS app
+/// extensions, and inside `PlugIns/*.appex/` for iOS host apps) and registers
+/// it for `target_archs`.
+///
+/// On non-Apple targets or when `filename` is `None`, this is a no-op.
+pub fn register_bundle_metal_archive(filename: Option<&str>, target_archs: &[&str]) {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    if let Some(name) = filename
+        && !name.is_empty()
+        && let Some(found) = find_bundle_metal_archive(name)
+    {
+        wgpu::hal::metal::register_prebuilt_binary_archive_path(found, target_archs);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    let _ = (filename, target_archs);
+}
+
+/// Auto-registers any bundled Apple `MTLBinaryArchive` files generated at build
+/// time for Cranpose's manifest and framework runtime shader bundles.
+///
+/// Safe to call multiple times; registration runs once per process (and resets
+/// if `clear_prebuilt_metal_archives` is called in tests). On non-Apple targets
+/// this is a no-op.
+pub fn register_bundled_metal_archives() {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        if BUNDLED_ARCHIVES_REGISTERED.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        register_bundle_metal_archive(
+            manifest_runtime_shaders::BINARY_ARCHIVE_FILE,
+            manifest_runtime_shaders::BINARY_ARCHIVE_ARCHS,
+        );
+        register_bundle_metal_archive(
+            framework_runtime_shaders::BINARY_ARCHIVE_FILE,
+            framework_runtime_shaders::BINARY_ARCHIVE_ARCHS,
+        );
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn find_bundle_metal_archive(name: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let direct = [
+        dir.join(name),
+        dir.join("..").join("Resources").join(name),
+        dir.join("..").join("..").join(name),
+    ];
+    if let Some(found) = direct.into_iter().find(|path| path.is_file()) {
+        return Some(found);
+    }
+    let plugins = std::fs::read_dir(dir.join("PlugIns")).ok()?;
+    plugins
+        .filter_map(Result::ok)
+        .map(|entry| entry.path().join(name))
+        .find(|path| path.is_file())
+}
+
 /// Clears registered prebuilt Metal binary archives and resets hit/miss counters.
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub fn clear_prebuilt_metal_archives() {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    wgpu::hal::metal::clear_prebuilt_binary_archives();
+    {
+        BUNDLED_ARCHIVES_REGISTERED.store(false, Ordering::Release);
+        wgpu::hal::metal::clear_prebuilt_binary_archives();
+    }
 }
 
 pub(crate) fn metal_archive_stats() -> (u64, u64) {

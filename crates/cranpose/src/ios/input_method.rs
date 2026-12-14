@@ -93,6 +93,7 @@ impl KeyboardWindow for KeyboardLayer {
     fn device(
         adapter: &wgpu::Adapter,
     ) -> Result<(wgpu::Device, wgpu::Queue), KeyboardSurfaceError> {
+        cranpose_render_wgpu::precompiled_shaders::register_bundled_metal_archives();
         Ok(pollster::block_on(adapter.request_device(
             &super::event_loop::ios_device_descriptor(adapter),
         ))?)
