@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import ios_robot
+import web_ime_robot
 from desktop_access import LinuxAdapter, MacAdapter, NativeAdapter, WindowsAdapter
 from desktop_robot import run_checks, wait_for
 from ios_robot import verify_recovery_log, verify_summary
@@ -352,6 +353,44 @@ class IosPrepareTests(unittest.TestCase):
                 boot_calls = [c for c in calls if c[:3] == ('xcrun', 'simctl', 'boot')]
                 self.assertEqual(len(boot_calls), int(expect_boot))
                 self.assertEqual(calls[-1][:4], ('xcrun', 'simctl', 'bootstatus', 'UDID'))
+
+
+class WebDriverSessionTests(unittest.TestCase):
+    TIMEOUT_ERROR = (
+        '{"value":{"error":"session not created","message":"Could not create a session: '
+        'The session timed out while connecting to a Safari instance."}}'
+    )
+    PERMANENT_ERROR = (
+        '{"value":{"error":"session not created","message":"Allow Remote Automation is disabled."}}'
+    )
+
+    def test_retries_only_transient_session_start_timeouts(self):
+        session_reply = {'sessionId': 's1', 'capabilities': {'browserName': 'safari'}}
+        for message, recover, expected_posts in [
+                (self.TIMEOUT_ERROR, True, 2),
+                (self.TIMEOUT_ERROR, False, web_ime_robot.SESSION_ATTEMPTS),
+                (self.PERMANENT_ERROR, False, 1)]:
+            with self.subTest(message=message, recover=recover):
+                posts = []
+
+                def fake_call(_self, method, path, payload=None):
+                    if method == 'GET' and path == '/status':
+                        return {'ready': True}
+                    posts.append((method, path, payload))
+                    if recover and len(posts) == 2:
+                        return session_reply
+                    raise RuntimeError(message)
+
+                with patch.object(web_ime_robot.WebDriver, 'call', autospec=True, side_effect=fake_call), \
+                        patch.object(web_ime_robot.time, 'sleep') as sleep:
+                    if recover:
+                        driver = web_ime_robot.WebDriver('http://127.0.0.1:4444', {'browserName': 'safari'})
+                        self.assertEqual(driver.session, '/session/s1')
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            web_ime_robot.WebDriver('http://127.0.0.1:4444', {'browserName': 'safari'})
+                self.assertEqual(len(posts), expected_posts)
+                self.assertEqual(sleep.call_count, expected_posts - 1)
 
 
 if __name__ == '__main__':

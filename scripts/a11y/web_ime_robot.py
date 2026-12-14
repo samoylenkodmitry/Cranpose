@@ -14,6 +14,15 @@ ENABLE_MIRROR = """(() => {
 })()"""
 
 
+SESSION_ATTEMPTS = 3
+SESSION_RETRY_DELAY = 2.0
+
+
+def is_transient_session_error(error):
+    text = str(error).lower()
+    return 'session not created' in text and 'timed out' in text
+
+
 class WebDriver:
     def __init__(self, endpoint, capabilities):
         self.endpoint = endpoint.rstrip('/')
@@ -27,9 +36,19 @@ class WebDriver:
                 if time.monotonic() >= deadline:
                     raise
                 time.sleep(0.1)
-        result = self.call('POST', '/session', {'capabilities': {'alwaysMatch': capabilities}})
+        result = self.create_session(capabilities)
         self.session = '/session/' + result['sessionId']
         self.capabilities = result['capabilities']
+
+    def create_session(self, capabilities):
+        payload = {'capabilities': {'alwaysMatch': capabilities}}
+        for attempt in range(1, SESSION_ATTEMPTS + 1):
+            try:
+                return self.call('POST', '/session', payload)
+            except RuntimeError as error:
+                if attempt == SESSION_ATTEMPTS or not is_transient_session_error(error):
+                    raise
+                time.sleep(SESSION_RETRY_DELAY)
 
     def call(self, method, path, payload=None):
         data = None if payload is None else json.dumps(payload).encode()
