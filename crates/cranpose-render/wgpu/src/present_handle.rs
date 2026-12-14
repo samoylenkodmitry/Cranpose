@@ -1,14 +1,13 @@
 // The producer's end of a present thread: it starts the thread, hands it
 // packets and controls, and takes back the frames the thread returns.
 
-use std::sync::{
-    Arc,
-    atomic::Ordering,
-    mpsc::{Receiver, Sender, channel, sync_channel},
-};
+#[cfg(feature = "test-support")]
+use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::{Arc, atomic::Ordering};
 
 use crate::{
     frame_packet::{FramePacket, MAX_FRAMES_IN_FLIGHT, RenderReturns},
+    present_queue::{PresentReceiver, PresentSender, bounded, unbounded},
     present_runtime::{
         PresentControl, PresentMsg, PresentRuntimeInit, PresentState, PresentStatus, PresentWaker,
         WarmFrame,
@@ -16,8 +15,8 @@ use crate::{
 };
 
 pub(crate) struct PresentHandle {
-    msg_tx: Sender<PresentMsg>,
-    returns_rx: Receiver<RenderReturns>,
+    msg_tx: PresentSender<PresentMsg>,
+    returns_rx: PresentReceiver<RenderReturns>,
     status: Arc<PresentStatus>,
     thread: Option<std::thread::JoinHandle<()>>,
     outstanding: usize,
@@ -28,8 +27,8 @@ const PRESENT_THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 impl PresentHandle {
     pub(crate) fn spawn(init: PresentRuntimeInit, waker: PresentWaker) -> Result<Self, String> {
-        let (msg_tx, msg_rx) = channel::<PresentMsg>();
-        let (returns_tx, returns_rx) = sync_channel::<RenderReturns>(MAX_FRAMES_IN_FLIGHT);
+        let (msg_tx, msg_rx) = unbounded::<PresentMsg>(4);
+        let (returns_tx, returns_rx) = bounded::<RenderReturns>(MAX_FRAMES_IN_FLIGHT);
         let status = Arc::new(PresentStatus::default());
         let thread_status = Arc::clone(&status);
         let thread = std::thread::Builder::new()
@@ -57,9 +56,9 @@ impl PresentHandle {
     pub(crate) fn new_inline(
         init: PresentRuntimeInit,
         waker: PresentWaker,
-    ) -> (Self, PresentState, Receiver<PresentMsg>) {
-        let (msg_tx, msg_rx) = channel::<PresentMsg>();
-        let (returns_tx, returns_rx) = sync_channel::<RenderReturns>(MAX_FRAMES_IN_FLIGHT);
+    ) -> (Self, PresentState, PresentReceiver<PresentMsg>) {
+        let (msg_tx, msg_rx) = unbounded::<PresentMsg>(4);
+        let (returns_tx, returns_rx) = bounded::<RenderReturns>(MAX_FRAMES_IN_FLIGHT);
         let status = Arc::new(PresentStatus::default());
         let state = PresentState::new(init, returns_tx, Arc::clone(&status), waker);
         (
@@ -103,8 +102,8 @@ impl PresentHandle {
                 self.outstanding += 1;
                 Ok(())
             }
-            Err(error) => {
-                let PresentMsg::Packet(packet) = error.0 else {
+            Err(msg) => {
+                let PresentMsg::Packet(packet) = msg else {
                     unreachable!("publish only sends packets");
                 };
                 Err(Box::new(packet))
@@ -125,8 +124,8 @@ impl PresentHandle {
                 self.outstanding += 1;
                 Ok(())
             }
-            Err(error) => {
-                let PresentMsg::Warm(frame) = error.0 else {
+            Err(msg) => {
+                let PresentMsg::Warm(frame) = msg else {
                     unreachable!("warm only sends warm frames");
                 };
                 Err(Box::new(frame))

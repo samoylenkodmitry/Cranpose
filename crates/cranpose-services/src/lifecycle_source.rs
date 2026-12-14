@@ -58,20 +58,23 @@ pub(crate) fn observed_lifecycle_state() -> LifecycleState {
         return current_lifecycle_state();
     };
     let state = crate::thread_state::with(|thread| {
-        let mut sources = thread.locals.lifecycle_sources.borrow_mut();
-        if let Some(source) = sources
-            .iter()
-            .find(|source| source.runtime.id() == runtime.id())
-        {
-            return source.state;
-        }
-        // A runtime that is gone leaves its source behind until the next
-        // runtime of this thread reads the local.
-        sources.retain(|source| source.state.is_alive());
-        let source = LifecycleSource::new(runtime);
-        let state = source.state;
-        sources.push(source);
-        state
+        thread
+            .lifecycle_sources
+            .with_mut::<Vec<LifecycleSource>, _>(|sources| {
+                if let Some(source) = sources
+                    .iter()
+                    .find(|source| source.runtime.id() == runtime.id())
+                {
+                    return source.state;
+                }
+                // A runtime that is gone leaves its source behind until the next
+                // runtime of this thread reads the local.
+                sources.retain(|source| source.state.is_alive());
+                let source = LifecycleSource::new(runtime);
+                let state = source.state;
+                sources.push(source);
+                state
+            })
     });
     state.get()
 }

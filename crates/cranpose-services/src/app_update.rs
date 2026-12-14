@@ -9,9 +9,8 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use cranpose_core::ProcessIds;
+use parking_lot::RwLock;
 use sha2::{Digest, Sha256};
-
-use crate::registry::ServiceRegistry;
 
 /// How a package's bytes are checked against what the release promised.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -365,23 +364,70 @@ pub struct AppUpdateCapabilities {
 /// Shared updater service.
 pub type AppUpdaterRef = Arc<dyn AppUpdater>;
 
-static PLATFORM_UPDATER: ServiceRegistry<dyn AppUpdater> = ServiceRegistry::new();
+enum UpdaterSlot {
+    Empty,
+    #[cfg(not(target_arch = "wasm32"))]
+    DefaultGitHub,
+    Installed(AppUpdaterRef),
+}
+
+static PLATFORM_UPDATER: RwLock<UpdaterSlot> = RwLock::new(UpdaterSlot::Empty);
+
+/// Enables the default [`crate::GitHubAppUpdater`] lazily when no explicit
+/// platform updater is installed.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn enable_default_github_app_updater() {
+    *PLATFORM_UPDATER.write() = UpdaterSlot::DefaultGitHub;
+}
+
+#[cfg(target_arch = "wasm32")]
+fn active_app_updater() -> Option<AppUpdaterRef> {
+    match &*PLATFORM_UPDATER.read() {
+        UpdaterSlot::Empty => None,
+        UpdaterSlot::Installed(updater) => Some(Arc::clone(updater)),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn active_app_updater() -> Option<AppUpdaterRef> {
+    match &*PLATFORM_UPDATER.read() {
+        UpdaterSlot::Empty => return None,
+        UpdaterSlot::Installed(updater) => return Some(Arc::clone(updater)),
+        UpdaterSlot::DefaultGitHub => {}
+    }
+    let updater: AppUpdaterRef = Arc::new(crate::GitHubAppUpdater::new());
+    let mut slot = PLATFORM_UPDATER.write();
+    match &*slot {
+        UpdaterSlot::Empty => {
+            drop(slot);
+            None
+        }
+        UpdaterSlot::Installed(existing) => {
+            let existing = Arc::clone(existing);
+            drop(slot);
+            Some(existing)
+        }
+        UpdaterSlot::DefaultGitHub => {
+            *slot = UpdaterSlot::Installed(Arc::clone(&updater));
+            drop(slot);
+            Some(updater)
+        }
+    }
+}
 
 /// Installs the platform updater.
 pub fn set_platform_app_updater(updater: AppUpdaterRef) {
-    PLATFORM_UPDATER.set(updater);
+    *PLATFORM_UPDATER.write() = UpdaterSlot::Installed(updater);
 }
 
 /// Removes the platform updater.
 pub fn clear_platform_app_updater() {
-    PLATFORM_UPDATER.clear();
+    *PLATFORM_UPDATER.write() = UpdaterSlot::Empty;
 }
 
 /// What this host can do about application updates.
 pub fn app_update_capabilities() -> AppUpdateCapabilities {
-    PLATFORM_UPDATER
-        .get()
-        .map_or_default(|updater| updater.capabilities())
+    active_app_updater().map_or_default(|updater| updater.capabilities())
 }
 
 /// Returns whether this host can install application updates.
@@ -405,7 +451,7 @@ fn publish_failure(error: AppUpdateError) -> Result<(), AppUpdateError> {
 
 /// Starts update discovery and publishes the initial state.
 pub fn check_for_app_update(source: &GitHubReleaseUpdate) -> Result<(), AppUpdateError> {
-    let Some(updater) = PLATFORM_UPDATER.get() else {
+    let Some(updater) = active_app_updater() else {
         return publish_failure(AppUpdateError::Unsupported);
     };
     if !updater.capabilities().check {
@@ -424,7 +470,7 @@ pub fn check_for_app_update(source: &GitHubReleaseUpdate) -> Result<(), AppUpdat
 /// megabytes to learn the feed was misconfigured, and nothing reaches an
 /// installer unchecked because its digest was unreadable.
 pub fn install_app_update(package: &UpdatePackage) -> Result<(), AppUpdateError> {
-    let Some(updater) = PLATFORM_UPDATER.get() else {
+    let Some(updater) = active_app_updater() else {
         return publish_failure(AppUpdateError::Unsupported);
     };
     if !updater.capabilities().install {

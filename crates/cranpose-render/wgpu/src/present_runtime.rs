@@ -1,8 +1,10 @@
+#[cfg(feature = "test-support")]
+use std::sync::mpsc::Receiver;
 use std::{
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
-        mpsc::{Receiver, SyncSender, TryRecvError, TrySendError},
+        mpsc::SyncSender,
     },
     time::Duration,
 };
@@ -14,6 +16,7 @@ use crate::{TestImages, test_target::TestTarget};
 use crate::{
     frame_packet::{CancelReason, FramePacket, PresentOutcome, PresentTimings, RenderReturns},
     gpu_target::GpuRendererInit,
+    present_queue::{PresentReceiver, PresentSender, TryRecvError, TrySendError},
     render::{FrameOutput, FrameSubmit, GpuRenderer, frame_history},
 };
 
@@ -260,7 +263,7 @@ pub(crate) struct PresentState {
     renderer_epoch: u64,
     surface_epoch: u64,
     waiting_packet: Option<FramePacket>,
-    returns_tx: SyncSender<RenderReturns>,
+    returns_tx: PresentSender<RenderReturns>,
     status: Arc<PresentStatus>,
     waker: PresentWaker,
     clock: Option<PresentClock>,
@@ -270,7 +273,7 @@ pub(crate) struct PresentState {
 impl PresentState {
     pub(crate) fn new(
         init: PresentRuntimeInit,
-        returns_tx: SyncSender<RenderReturns>,
+        returns_tx: PresentSender<RenderReturns>,
         status: Arc<PresentStatus>,
         waker: PresentWaker,
     ) -> Self {
@@ -330,7 +333,7 @@ impl PresentState {
         }
     }
 
-    pub(crate) fn run(mut self, rx: Receiver<PresentMsg>) {
+    pub(crate) fn run(mut self, rx: PresentReceiver<PresentMsg>) {
         loop {
             let msg = if self.waiting_packet.is_some() {
                 match rx.try_recv() {
@@ -340,8 +343,8 @@ impl PresentState {
                 }
             } else {
                 match rx.recv() {
-                    Ok(msg) => Some(msg),
-                    Err(_) => break,
+                    Some(msg) => Some(msg),
+                    None => break,
                 }
             };
             match msg {

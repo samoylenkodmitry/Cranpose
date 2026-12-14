@@ -219,7 +219,9 @@ impl KeptMemory {
             })
             .collect();
         // Drop oldest entries first until within the browser pixel budget.
-        order.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        cranpose_ui_graphics::shared_sort::sort_by(&mut order, |a, b| {
+            b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0))
+        });
         for (key, _, len) in order {
             if total <= WEB_MOST_BYTES {
                 break;

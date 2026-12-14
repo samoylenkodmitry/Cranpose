@@ -166,45 +166,33 @@ fn write_file(job: &mut WatcherJob) {
     // warm-up finished (for example Android `MY_PACKAGE_REPLACED` preparation).
     let (bytes, key_count) = {
         let warmed = recorder.warmed_shaders().clone();
+        let prev_fixed: Vec<_> = previous
+            .fixed
+            .iter()
+            .map(|label| label.as_ref().map(String::as_str))
+            .collect();
         if recorder.frame_drawn() {
             let drawn = recorder.drawn();
-            let shapes = recent(
-                drawn.shapes.iter().copied(),
-                previous.shapes.iter().copied(),
-            );
+            let shapes = recent(&drawn.shapes, &previous.shapes);
             let session_shaders = session_with_warmed(&drawn.shaders, &warmed);
-            let carried_previous =
-                (!previous.from_other_build).then_some(previous.shaders.as_slice());
-            let shaders = recent(
-                session_shaders.iter().copied(),
-                carried_previous.into_iter().flatten().map(Recorded::as_ref),
-            );
-            let fixed = recent(
-                drawn.fixed.iter().copied(),
-                previous
-                    .fixed
-                    .iter()
-                    .map(|label| label.as_ref().map(String::as_str)),
-            );
-            let count = shapes.clone().count() + shaders.clone().count() + fixed.clone().count();
-            (file_bytes(shapes, shaders, fixed, &blob), count)
+            let prev_shaders: Vec<_> = if previous.from_other_build {
+                Vec::new()
+            } else {
+                previous.shaders.iter().map(Recorded::as_ref).collect()
+            };
+            let shaders = recent(&session_shaders, &prev_shaders);
+            let fixed = recent(&drawn.fixed, &prev_fixed);
+            let count = shapes.len() + shaders.len() + fixed.len();
+            (file_bytes(&shapes, &shaders, &fixed, &blob), count)
         } else {
             let shaders = if previous.from_other_build {
                 warmed_after_update(&previous.shaders, &warmed)
             } else {
                 previous_with_warmed(&previous.shaders, &warmed)
             };
-            let count = previous.shapes.len() + shaders.len() + previous.fixed.len();
+            let count = previous.shapes.len() + shaders.len() + prev_fixed.len();
             (
-                file_bytes(
-                    previous.shapes.iter().copied(),
-                    shaders.into_iter(),
-                    previous
-                        .fixed
-                        .iter()
-                        .map(|label| label.as_ref().map(String::as_str)),
-                    &blob,
-                ),
+                file_bytes(&previous.shapes, &shaders, &prev_fixed, &blob),
                 count,
             )
         }
@@ -303,20 +291,26 @@ fn warmed_after_update<'a>(
 }
 
 fn recent<T: Copy + PartialEq>(
-    session: impl Iterator<Item = Recorded<T>> + Clone,
-    previous: impl Iterator<Item = Recorded<T>> + Clone,
-) -> impl Iterator<Item = Recorded<T>> + Clone {
-    let drawn = session.clone();
-    session
-        .chain(previous.filter_map(move |record| {
-            let unseen = !drawn.clone().any(|drawn| drawn.entry == record.entry);
-            (unseen && record.age + 1 < RECORDED_LAUNCHES).then_some(Recorded {
+    session: &[Recorded<T>],
+    previous: &[Recorded<T>],
+) -> Vec<Recorded<T>> {
+    let mut out = Vec::with_capacity(session.len().min(MAX_RECORDS));
+    out.extend(session.iter().copied().take(MAX_RECORDS));
+    for &record in previous {
+        if out.len() >= MAX_RECORDS {
+            break;
+        }
+        if !session.iter().any(|drawn| drawn.entry == record.entry)
+            && record.age + 1 < RECORDED_LAUNCHES
+        {
+            out.push(Recorded {
                 age: record.age + 1,
                 first_screen: false,
                 ..record
-            })
-        }))
-        .take(MAX_RECORDS)
+            });
+        }
+    }
+    out
 }
 
 static CHANGES: PersistSignal = PersistSignal::new();

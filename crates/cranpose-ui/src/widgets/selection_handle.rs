@@ -271,6 +271,57 @@ pub fn SelectionHandle(
     on_long_press: impl Fn() + 'static,
     on_tap: impl Fn() + 'static,
 ) {
+    render_selection_handle(
+        HandleSpec {
+            kind,
+            line_height,
+            radius,
+            color,
+        },
+        HandleCallbacks {
+            tip: Box::new(tip),
+            to_window: Box::new(to_window),
+            on_drag: Rc::new(on_drag),
+            on_drag_end: Rc::new(on_drag_end),
+            on_long_press: Rc::new(on_long_press),
+            on_tap: Rc::new(on_tap),
+        },
+    );
+}
+
+#[derive(Clone, Copy)]
+struct HandleSpec {
+    kind: HandleKind,
+    line_height: f32,
+    radius: f32,
+    color: Color,
+}
+
+struct HandleCallbacks {
+    tip: Box<dyn Fn() -> Point>,
+    to_window: Box<dyn Fn() -> ProjectiveTransform>,
+    on_drag: Rc<dyn Fn(Point)>,
+    on_drag_end: Rc<dyn Fn()>,
+    on_long_press: Rc<dyn Fn()>,
+    on_tap: Rc<dyn Fn()>,
+}
+
+#[inline(never)]
+fn render_selection_handle(spec: HandleSpec, callbacks: HandleCallbacks) {
+    let HandleSpec {
+        kind,
+        line_height,
+        radius,
+        color,
+    } = spec;
+    let HandleCallbacks {
+        tip,
+        to_window,
+        on_drag,
+        on_drag_end,
+        on_long_press,
+        on_tap,
+    } = callbacks;
     let shape = handle_shape(kind, radius, line_height);
     let glide: Rc<Cell<GlideState>> =
         remember(|| Rc::new(Cell::new(GlideState::unplaced()))).with(Rc::clone);
@@ -283,10 +334,6 @@ pub fn SelectionHandle(
     let glide_for_draw = Rc::clone(&glide);
     let path_data = shape.path_data;
     let box_size = shape.box_size;
-    let on_drag: Rc<dyn Fn(Point)> = Rc::new(on_drag);
-    let on_drag_end: Rc<dyn Fn()> = Rc::new(on_drag_end);
-    let on_long_press: Rc<dyn Fn()> = Rc::new(on_long_press);
-    let on_tap: Rc<dyn Fn()> = Rc::new(on_tap);
 
     let at = move || {
         let at = to_window().map_point(tip());

@@ -1,23 +1,46 @@
-use std::cell::{Cell, RefCell};
 #[cfg(target_arch = "wasm32")]
 use std::rc::Rc;
-
-use cranpose_core::collections::map::HashMap;
+use std::{
+    any::Any,
+    cell::{Cell, RefCell},
+};
 
 use crate::{
-    accessibility_state::AccessibilityState,
-    app_info::AppInfoRef,
-    browser_history::BrowserHistoryRef,
-    composition_locals::ServiceLocals,
-    content::ContentResolverRef,
-    device_info::DeviceInfoRef,
-    durable_save::LocalSaves,
-    file_picker::{FilePickerRef, RecoveredPick},
-    retain::RetainedValues,
-    share_sheet::ShareSheetRef,
-    theme::SystemTheme,
-    uri_handler::UriHandlerRef,
+    accessibility_state::AccessibilityState, app_info::AppInfoRef,
+    browser_history::BrowserHistoryRef, composition_locals::ServiceLocals,
+    content::ContentResolverRef, device_info::DeviceInfoRef, file_picker::FilePickerRef,
+    share_sheet::ShareSheetRef, theme::SystemTheme, uri_handler::UriHandlerRef,
 };
+
+#[derive(Default)]
+pub(crate) struct LazySlot(RefCell<Option<Box<dyn Any>>>);
+
+impl LazySlot {
+    pub(crate) fn with<T: 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
+        self.0
+            .borrow()
+            .as_ref()
+            .and_then(|entry| entry.downcast_ref::<T>())
+            .map(f)
+    }
+
+    pub(crate) fn with_mut<T: Default + 'static, R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        f(self
+            .0
+            .borrow_mut()
+            .get_or_insert_with(|| Box::new(T::default()))
+            .downcast_mut::<T>()
+            .expect("lazy slot holds matching type"))
+    }
+
+    pub(crate) fn with_mut_if_init<T: 'static, R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        self.0
+            .borrow_mut()
+            .as_mut()
+            .and_then(|entry| entry.downcast_mut::<T>())
+            .map(f)
+    }
+}
 
 pub(crate) struct ServiceThreadState {
     pub(crate) locals: ServiceLocals,
@@ -31,12 +54,13 @@ pub(crate) struct ServiceThreadState {
     pub(crate) accessibility_state: Cell<AccessibilityState>,
     pub(crate) platform_system_theme: Cell<Option<SystemTheme>>,
     pub(crate) detected_system_theme: Cell<Option<SystemTheme>>,
-    pub(crate) local_saves: RefCell<LocalSaves>,
-    pub(crate) retained: RefCell<RetainedValues>,
-    pub(crate) recovered_picks: RefCell<HashMap<String, RecoveredPick>>,
+    pub(crate) lifecycle_sources: LazySlot,
+    pub(crate) local_saves: LazySlot,
+    pub(crate) retained: LazySlot,
+    pub(crate) recovered_picks: LazySlot,
     pub(crate) in_flight_request: RefCell<Option<String>>,
-    pub(crate) registered_request_keys: RefCell<HashMap<String, usize>>,
-    /// The browser's shared image loader, made on first use.
+    pub(crate) registered_request_keys: LazySlot,
+    // The browser's shared image loader, made on first use.
     #[cfg(all(target_arch = "wasm32", feature = "image-loading"))]
     pub(crate) image_loader: RefCell<Option<crate::image_loading::ImageLoader>>,
     #[cfg(target_arch = "wasm32")]
@@ -65,11 +89,12 @@ impl ServiceThreadState {
             }),
             platform_system_theme: Cell::new(None),
             detected_system_theme: Cell::new(None),
-            local_saves: RefCell::default(),
-            retained: RefCell::default(),
-            recovered_picks: RefCell::new(HashMap::default()),
+            lifecycle_sources: LazySlot::default(),
+            local_saves: LazySlot::default(),
+            retained: LazySlot::default(),
+            recovered_picks: LazySlot::default(),
             in_flight_request: RefCell::new(None),
-            registered_request_keys: RefCell::new(HashMap::default()),
+            registered_request_keys: LazySlot::default(),
             #[cfg(all(target_arch = "wasm32", feature = "image-loading"))]
             image_loader: RefCell::new(None),
             #[cfg(target_arch = "wasm32")]

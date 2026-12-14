@@ -790,6 +790,6 @@ fn grid_lines(
         lines.extend([edges.0 + hole, edges.1 - hole]);
     }
     lines.retain(|&line| line >= span.0 && line <= span.1);
-    lines.sort_by(f32::total_cmp);
+    cranpose_ui_graphics::shared_sort::sort_by(lines, f32::total_cmp);
     lines.dedup();
 }

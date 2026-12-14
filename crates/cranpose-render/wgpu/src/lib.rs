@@ -87,6 +87,8 @@ mod present_handle;
 #[cfg(not(target_arch = "wasm32"))]
 mod present_observer;
 #[cfg(not(target_arch = "wasm32"))]
+mod present_queue;
+#[cfg(not(target_arch = "wasm32"))]
 mod present_runtime;
 #[cfg(not(target_arch = "wasm32"))]
 mod present_thread;

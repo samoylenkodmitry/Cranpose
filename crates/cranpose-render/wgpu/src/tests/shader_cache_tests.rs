@@ -174,7 +174,8 @@ fn a_first_screens_shared_stand_in_draws_its_materials_before_their_own() {
             }
         })
         .collect();
-    cache.warm_first_screen(&records, [text]);
+    let refs: Vec<_> = records.iter().collect();
+    cache.warm_first_screen(&refs, &[text]);
     for shader in &materials {
         let (_, fit) = cache
             .get_or_create(shader, shader.draw_specialization(0))

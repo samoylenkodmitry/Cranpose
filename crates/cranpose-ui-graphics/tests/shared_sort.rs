@@ -14,7 +14,7 @@ fn keys(count: usize, seed: u32) -> Vec<(u32, usize)> {
 
 #[test]
 fn shared_sort_matches_the_standard_stable_sort() {
-    for count in [0, 1, 2, 3, 17, 20, 21, 64, 1500] {
+    for count in [0, 1, 2, 3, 17, 20, 21, 64, 128, 129, 1500] {
         for seed in 0..4 {
             let mut shared = keys(count, seed);
             let mut standard = shared.clone();
@@ -34,4 +34,18 @@ fn sorted_positions_keep_ties_in_order() {
     let mut standard = items;
     standard.sort_by_key(|&(key, _)| std::cmp::Reverse(key));
     assert_eq!(sorted, standard);
+}
+
+#[test]
+fn sort_by_with_scratch_matches_the_standard_stable_sort() {
+    let mut scratch = Vec::new();
+    for count in [0, 1, 20, 21, 64, 128, 129, 400] {
+        for seed in 0..3 {
+            let mut shared = keys(count, seed);
+            let mut standard = shared.clone();
+            shared_sort::sort_by_with_scratch(&mut shared, &mut scratch, |a, b| a.0.cmp(&b.0));
+            standard.sort_by_key(|&(key, _)| key);
+            assert_eq!(shared, standard, "{count} items, seed {seed}");
+        }
+    }
 }

@@ -392,7 +392,9 @@ impl PassTimer {
                 passes: total.passes,
             })
             .collect();
-        entries.sort_by(|a, b| b.total_ms.total_cmp(&a.total_ms));
+        cranpose_ui_graphics::shared_sort::sort_by(&mut entries, |a, b| {
+            b.total_ms.total_cmp(&a.total_ms)
+        });
         GpuPassTimingReport {
             frames: self.frames_harvested.get(),
             invalid_frames: self.invalid_frames.get(),

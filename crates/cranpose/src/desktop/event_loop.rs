@@ -496,7 +496,7 @@ struct App {
 impl App {
     fn new(
         mut settings: AppSettings,
-        content: impl FnMut() + 'static,
+        content: Box<dyn FnMut()>,
         launch_error: Rc<RefCell<Option<LaunchError>>>,
         event_proxy: EventLoopProxy,
         gpu_start: GpuStart,
@@ -517,7 +517,7 @@ impl App {
         let platform_env = crate::platform_env::PlatformEnvironment::new();
         let env_for_content = Rc::clone(&platform_env);
         let mut content = content;
-        let content = move || env_for_content.compose_root(&mut content);
+        let content = move || env_for_content.compose_root(&mut *content);
 
         Self {
             #[cfg(feature = "webview")]
@@ -5111,11 +5111,12 @@ fn request_primary_device(
 /// With no reachable X display the application runs on Wayland.
 ///
 /// **Note:** Applications should use `AppLauncher` instead of calling this directly.
+pub fn try_run(settings: AppSettings, content: impl FnMut() + 'static) -> Result<(), LaunchError> {
+    try_run_boxed(settings, Box::new(content))
+}
+
 #[allow(unused_mut, reason = "only some platforms change the settings")]
-pub fn try_run(
-    mut settings: AppSettings,
-    content: impl FnMut() + 'static,
-) -> Result<(), LaunchError> {
+fn try_run_boxed(mut settings: AppSettings, content: Box<dyn FnMut()>) -> Result<(), LaunchError> {
     crate::application_id::register(settings.application_id.as_deref());
 
     let gpu_start = GpuStart::open(settings.gpu_requirements);
@@ -5132,9 +5133,7 @@ pub fn try_run(
 
     super::platform_services::register();
 
-    cranpose_services::set_platform_app_updater(Arc::new(
-        cranpose_services::GitHubAppUpdater::new(),
-    ));
+    cranpose_services::enable_default_github_app_updater();
 
     super::incoming::publish_launch_arguments();
 

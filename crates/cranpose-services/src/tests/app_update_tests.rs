@@ -263,3 +263,28 @@ fn observer_receives_current_and_changed_status() {
     drop(observer);
     set_app_update_status(AppUpdateStatus::Idle);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn default_github_updater_enables_checks_lazily_and_clears() {
+    let _guard = crate::registry::test_service_guard();
+    clear_platform_app_updater();
+    assert!(!app_update_checks_supported());
+    assert!(!app_updates_supported());
+
+    enable_default_github_app_updater();
+    assert_eq!(
+        app_update_capabilities(),
+        crate::GitHubAppUpdater::new().capabilities()
+    );
+    assert_eq!(app_update_checks_supported(), cfg!(feature = "http-native"));
+    assert!(!app_updates_supported());
+
+    let custom = Arc::new(RecordingUpdater::new());
+    set_platform_app_updater(custom);
+    assert!(app_updates_supported());
+
+    clear_platform_app_updater();
+    assert!(!app_update_checks_supported());
+    assert!(!app_updates_supported());
+}

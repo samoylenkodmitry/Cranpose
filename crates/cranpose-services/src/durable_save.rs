@@ -46,7 +46,19 @@ enum SaveWork {
 }
 
 static NEXT_SAVE: ProcessIds = ProcessIds::starting_at(1);
+static REGISTERED_RUNNER: OnceLock<fn(Duration) -> DurableSaveOutcome> = OnceLock::new();
 type Saves = BTreeMap<u64, Arc<SaveWork>>;
+
+pub(super) fn arm_durable_saves() {
+    REGISTERED_RUNNER.get_or_init(|| run_durable_saves);
+}
+
+pub(crate) fn run_registered_durable_saves(deadline: Duration) -> DurableSaveOutcome {
+    match REGISTERED_RUNNER.get() {
+        Some(run) => run(deadline),
+        None => DurableSaveOutcome::Nothing,
+    }
+}
 
 fn saves() -> &'static Mutex<Saves> {
     static SAVES: OnceLock<Mutex<Saves>> = OnceLock::new();
@@ -69,6 +81,7 @@ impl Drop for DurableSaveRegistration {
 }
 
 fn register(work: SaveWork) -> DurableSaveRegistration {
+    arm_durable_saves();
     let id = NEXT_SAVE.next();
     saves()
         .lock()
@@ -135,7 +148,7 @@ pub fn DurableSaveEffect<K: PartialEq + 'static>(
 mod local_saves;
 
 pub use local_saves::SaveableRegistration;
-pub(crate) use local_saves::{LocalSaves, forget, register as register_local, saved};
+pub(crate) use local_saves::{forget, register as register_local, saved};
 
 struct PreferenceBatch {
     store: PreferencesRef,

@@ -316,7 +316,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             self.start_page(pass)?;
         }
         let mut meshes = std::mem::take(&mut pass.meshes);
-        meshes.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+        cranpose_ui_graphics::shared_sort::sort_by(&mut meshes, |a, b| b.depth.total_cmp(&a.depth));
         let drew = self.encode_scene_pass(pass, &meshes, (first_z, into_page))?;
         if into_page {
             if drew {

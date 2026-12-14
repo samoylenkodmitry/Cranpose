@@ -62,7 +62,7 @@ impl SemanticsNode {
             return ReaderOrder::Composed(self.children.iter());
         }
         let mut children: Vec<_> = self.children.iter().collect();
-        children.sort_by(|left, right| {
+        cranpose_ui_graphics::shared_sort::sort_by(&mut children, |left, right| {
             index(left)
                 .partial_cmp(&index(right))
                 .unwrap_or(std::cmp::Ordering::Equal)

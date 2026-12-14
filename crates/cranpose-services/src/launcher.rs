@@ -27,7 +27,7 @@
 
 use std::{cell::Cell, future::Future, rc::Rc};
 
-use cranpose_core::{RuntimeHandle, current_runtime_handle};
+use cranpose_core::{RuntimeHandle, collections::map::HashMap, current_runtime_handle};
 use cranpose_macros::composable;
 
 use crate::{
@@ -71,19 +71,30 @@ fn in_flight_request() -> Option<String> {
         .or_else(|| preferences().get(IN_FLIGHT_PREFERENCE))
 }
 
+type RecoveredPicks = HashMap<String, RecoveredPick>;
+type RegisteredRequestKeys = HashMap<String, usize>;
+
 fn drain_recovered(picker: &FilePickerRef) {
     while let Some(pick) = picker.take_recovered_pick() {
         let Some(key) = in_flight_request() else {
             log::warn!("cranpose: a recovered pick arrived with no request in flight; dropping it");
             continue;
         };
-        crate::thread_state::with(|state| state.recovered_picks.borrow_mut().insert(key, pick));
+        crate::thread_state::with(|state| {
+            state
+                .recovered_picks
+                .with_mut::<RecoveredPicks, _>(|picks| picks.insert(key, pick))
+        });
     }
 }
 
 fn take_recovered(request_key: &str) -> Option<RecoveredPick> {
-    let recovered =
-        crate::thread_state::with(|state| state.recovered_picks.borrow_mut().remove(request_key));
+    let recovered = crate::thread_state::with(|state| {
+        state
+            .recovered_picks
+            .with_mut_if_init::<RecoveredPicks, _>(|picks| picks.remove(request_key))
+            .flatten()
+    });
     if recovered.is_some() {
         finish_request(request_key);
     }
@@ -94,9 +105,13 @@ fn take_recovered(request_key: &str) -> Option<RecoveredPick> {
 /// teardown so one composition's in-flight request never leaks into the next.
 pub fn clear_launcher_state() {
     crate::thread_state::with(|state| {
-        state.recovered_picks.borrow_mut().clear();
+        state
+            .recovered_picks
+            .with_mut_if_init::<RecoveredPicks, _>(HashMap::clear);
         *state.in_flight_request.borrow_mut() = None;
-        state.registered_request_keys.borrow_mut().clear();
+        state
+            .registered_request_keys
+            .with_mut_if_init::<RegisteredRequestKeys, _>(HashMap::clear);
     });
 }
 
@@ -150,14 +165,17 @@ struct KeyRegistration {
 impl KeyRegistration {
     fn new(request_key: &str) -> Self {
         crate::thread_state::with(|state| {
-            let mut keys = state.registered_request_keys.borrow_mut();
-            let count = keys.entry(request_key.to_string()).or_insert(0);
-            *count += 1;
-            debug_assert!(
-                *count == 1,
-                "launcher request key `{request_key}` is registered {count} times; \
-                 keys must be unique so a recovered result reaches the right launcher"
-            );
+            state
+                .registered_request_keys
+                .with_mut::<RegisteredRequestKeys, _>(|keys| {
+                    let count = keys.entry(request_key.to_string()).or_insert(0);
+                    *count += 1;
+                    debug_assert!(
+                        *count == 1,
+                        "launcher request key `{request_key}` is registered {count} times; \
+                         keys must be unique so a recovered result reaches the right launcher"
+                    );
+                });
         });
         Self {
             request_key: request_key.to_string(),
@@ -168,13 +186,16 @@ impl KeyRegistration {
 impl Drop for KeyRegistration {
     fn drop(&mut self) {
         crate::thread_state::try_with(|state| {
-            let mut keys = state.registered_request_keys.borrow_mut();
-            if let Some(count) = keys.get_mut(&self.request_key) {
-                *count -= 1;
-                if *count == 0 {
-                    keys.remove(&self.request_key);
-                }
-            }
+            state
+                .registered_request_keys
+                .with_mut_if_init::<RegisteredRequestKeys, _>(|keys| {
+                    if let Some(count) = keys.get_mut(&self.request_key) {
+                        *count -= 1;
+                        if *count == 0 {
+                            keys.remove(&self.request_key);
+                        }
+                    }
+                });
         });
     }
 }

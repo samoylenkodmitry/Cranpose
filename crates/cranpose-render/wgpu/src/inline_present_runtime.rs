@@ -1,16 +1,17 @@
-use std::sync::mpsc::Receiver;
-
-use crate::present_runtime::{PresentMsg, PresentState};
+use crate::{
+    present_queue::PresentReceiver,
+    present_runtime::{PresentMsg, PresentState},
+};
 
 #[doc(hidden)]
 pub struct InlinePresentRuntime {
     state: PresentState,
-    msg_rx: Receiver<PresentMsg>,
+    msg_rx: PresentReceiver<PresentMsg>,
     shutdown_seen: bool,
 }
 
 impl InlinePresentRuntime {
-    pub(crate) fn new(state: PresentState, msg_rx: Receiver<PresentMsg>) -> Self {
+    pub(crate) fn new(state: PresentState, msg_rx: PresentReceiver<PresentMsg>) -> Self {
         Self {
             state,
             msg_rx,

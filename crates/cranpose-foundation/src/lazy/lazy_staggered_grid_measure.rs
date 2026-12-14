@@ -604,7 +604,7 @@ fn publish<S: LazyStaggeredItemSource>(
                 .any(|item| item.offset + item.main_axis_size > viewport - pass.after + 0.5));
     // The items beyond the viewport are placed, but not in view.
     visible.extend(placed);
-    visible.sort_unstable_by_key(|item| item.index);
+    cranpose_ui_graphics::shared_sort::sort_by(&mut visible, |a, b| a.index.cmp(&b.index));
     LazyListMeasureResult {
         visible_items: visible,
         first_visible_item_index: first,

@@ -178,10 +178,11 @@ impl GpuRenderer {
                 );
             }
         });
-        self.effect_renderer.shader_cache.build_first_screen_ahead(
-            records.shaders.iter().map(|shader| &shader.entry),
-            crate::effect_renderer::framework_shader_sources(),
-        );
+        let shaders: Vec<_> = records.shaders.iter().map(|shader| &shader.entry).collect();
+        let sources: Vec<_> = crate::effect_renderer::framework_shader_sources().collect();
+        self.effect_renderer
+            .shader_cache
+            .build_first_screen_ahead(&shaders, &sources);
     }
 
     // Queues visited-screen records on the warm-up lane for idle compilation.

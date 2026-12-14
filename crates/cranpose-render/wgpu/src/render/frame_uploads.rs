@@ -247,7 +247,6 @@ impl GpuRenderer {
         outcome
     }
 
-    #[inline]
     pub(super) fn finish_render_outcome(
         &mut self,
         outcome: Result<FrameGraphSubmit, String>,
