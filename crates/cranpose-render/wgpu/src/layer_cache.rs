@@ -22,6 +22,12 @@ use crate::{
 const MAX_ENTRIES: usize = 4096;
 const CONSTRAINED_IDLE_FRAMES: u64 = 4;
 
+#[derive(Clone, Copy)]
+pub(crate) enum LayerRemoval {
+    Pool,
+    DropSharedAtlas,
+}
+
 #[derive(Clone)]
 pub(crate) enum RetainedContent {
     Surface,
@@ -477,12 +483,23 @@ impl LayerCache {
     }
 
     fn release(&mut self, entry: Retained) {
+        self.release_entry(entry, LayerRemoval::Pool);
+    }
+
+    fn release_entry(&mut self, entry: Retained, removal: LayerRemoval) {
         if entry.pixels.is_interim() {
             self.interim_entries = self.interim_entries.saturating_sub(1);
         }
         let id = texture_id(&entry.texture);
         match self.ledger.detach(id, entry.area()) {
-            Some(allocation) => self.retired.push((allocation.transient, entry.texture)),
+            Some(allocation)
+                if matches!(removal, LayerRemoval::Pool)
+                    || allocation.transient.is_some()
+                    || entry.region.is_none() =>
+            {
+                self.retired.push((allocation.transient, entry.texture));
+            }
+            Some(_) => {}
             None if self.ledger.sparse(id) && !self.sparse.contains(&id) => self.sparse.push(id),
             None => {}
         }
@@ -516,8 +533,14 @@ impl LayerCache {
 
     // Commits a frame-staged or end-of-frame layer removal.
     pub(crate) fn commit_remove(&mut self, key: &LayerRasterCacheKey) {
+        self.commit_remove_as(key, LayerRemoval::Pool);
+    }
+
+    // Commits a staged layer removal with explicit pool handling for shared
+    // source atlases superseded by a baked effect.
+    pub(crate) fn commit_remove_as(&mut self, key: &LayerRasterCacheKey, removal: LayerRemoval) {
         if let Some(entry) = self.pop_entry(key) {
-            self.release(entry.retained);
+            self.release_entry(entry.retained, removal);
         }
     }
 

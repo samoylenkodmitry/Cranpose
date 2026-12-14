@@ -1,7 +1,10 @@
 use cranpose_app_shell::AppShell;
 use cranpose_core::location_key;
-use cranpose_liquid::{Glass, GlassDynamics, LiquidColors};
-use cranpose_ui::{Box, BoxSpec, Color, Modifier};
+use cranpose_liquid::{
+    Glass, GlassDynamics, GlassSurface, LiquidCard, LiquidColors, LiquidTheme, LiquidThemeSpec,
+    SchemeMode,
+};
+use cranpose_ui::{Box, BoxSpec, Color, Modifier, Text, TextStyle};
 use cranpose_ui_graphics::{Brush, GraphicsLayer, Rect, RenderEffect};
 
 #[path = "support/liquid_scroll_scene.rs"]
@@ -198,12 +201,22 @@ fn assert_opaque_cover_skips_glass(frame: SnippetsFrame) {
         "an opaque cover must skip occluded shadows: {:?}",
         covered.stats
     );
+    assert_eq!(
+        covered.stats.shader_pixels, 0,
+        "an opaque cover must skip occluded foreground shader children: {:?}",
+        covered.stats
+    );
+    assert_eq!(
+        covered.stats.layer_cache_hits, 0,
+        "an opaque cover must not touch occluded child layer cache entries: {:?}",
+        covered.stats
+    );
     drop(_lock);
     let (_lock, bare_renderer) =
         support::headless_renderer_parts_with_display_format(wgpu::TextureFormat::Rgba8Unorm)
             .expect("second headless renderer");
     let mut bare_pixels = Vec::new();
-    let _bare = run_scroll_scene(
+    let bare = run_scroll_scene(
         bare_renderer,
         ScrollScene::Snippets {
             underlay: GlassUnderlay::None,
@@ -217,6 +230,18 @@ fn assert_opaque_cover_skips_glass(frame: SnippetsFrame) {
             bare_pixels = support::read_texture(device, queue, texture);
         },
     );
+    assert_eq!(
+        covered.stats.shape_interior_draws, bare.stats.shape_interior_draws,
+        "skipping occluded shader children must preserve interiors-first draws: covered={:?} bare={:?}",
+        covered.stats, bare.stats
+    );
+    if matches!(frame, SnippetsFrame::Partial) {
+        assert_eq!(
+            covered.stats.repainted_pixels, bare.stats.repainted_pixels,
+            "occluded backdrops must not widen window damage: covered={:?} bare={:?}",
+            covered.stats, bare.stats
+        );
+    }
     assert_eq!(
         covered_pixels, bare_pixels,
         "skipping occluded content beneath an opaque cover must preserve output bytes"
@@ -546,5 +571,167 @@ fn clipped_surface_refraction_card_matches_outward_padding() {
         support::max_channel_delta(&actual, &expected),
         0,
         "clipped surface refraction must keep its full inward sample domain"
+    );
+}
+
+#[test]
+fn resting_glass_keys_bake_foreground_shader_and_keep_single_damage_rect() {
+    let Ok((_lock, renderer)) =
+        support::headless_renderer_parts_with_display_format(wgpu::TextureFormat::Rgba8Unorm)
+    else {
+        return;
+    };
+    let mut partial_pixels = Vec::new();
+    let sample = run_scroll_scene(
+        renderer,
+        ScrollScene::Snippets {
+            underlay: GlassUnderlay::ThirtyKeys,
+            frame: SnippetsFrame::Partial,
+            alpha_u8: 250,
+            budget_bytes: None,
+        },
+        10,
+        11,
+        |device, queue, texture| {
+            partial_pixels = support::read_texture(device, queue, texture);
+        },
+    );
+    let stats = &sample.stats;
+    assert_eq!(
+        stats.shader_pixels, 0,
+        "resting glass key foreground masks must bake into cached blits: {stats:?}"
+    );
+    assert_eq!(
+        stats.layer_cache_hits_by_kind[0], 0,
+        "baking foreground masks must retire unmasked source entries: {stats:?}"
+    );
+    assert_eq!(
+        stats.layer_cache_hits_by_kind[4], 30,
+        "all 30 resting glass keys must hit cached foreground effect entries: {stats:?}"
+    );
+    assert!(
+        stats.shape_interior_draws >= 1,
+        "baking foreground shaders must keep interiors-first enabled: {stats:?}"
+    );
+    assert!(
+        stats.draw_calls <= 110,
+        "clustered backdrop damage must not shatter draws into slivers: {stats:?}"
+    );
+    assert!(
+        stats.shape_fill_pixels <= 10_000_000,
+        "single merged damage rect must not multiply shape fills: {stats:?}"
+    );
+    drop(_lock);
+
+    // Compare against a run with window damage ablated so full-frame draw
+    // pixels match the partial-damage frame byte-for-byte.
+    let (_lock, full_renderer) =
+        support::headless_renderer_parts_with_display_format(wgpu::TextureFormat::Rgba8Unorm)
+            .expect("second headless renderer");
+    cranpose_core::debug_toggles::set_debug_toggle("CRANPOSE_ABLATE", Some("window_damage"));
+    let mut full_pixels = Vec::new();
+    let _full = run_scroll_scene(
+        full_renderer,
+        ScrollScene::Snippets {
+            underlay: GlassUnderlay::ThirtyKeys,
+            frame: SnippetsFrame::Partial,
+            alpha_u8: 250,
+            budget_bytes: None,
+        },
+        10,
+        11,
+        |device, queue, texture| {
+            full_pixels = support::read_texture(device, queue, texture);
+        },
+    );
+    cranpose_core::debug_toggles::set_debug_toggle("CRANPOSE_ABLATE", None);
+    assert_eq!(
+        partial_pixels, full_pixels,
+        "clustered partial damage with baked foreground shaders must match full draw bytes"
+    );
+}
+
+#[test]
+fn resting_liquid_card_behind_glass_retires_source_without_backdrop_miss() {
+    let Ok((_lock, renderer)) =
+        support::headless_renderer_parts_with_display_format(wgpu::TextureFormat::Rgba8Unorm)
+    else {
+        return;
+    };
+    let (width, height) = (240_u32, 240_u32);
+    let mut shell = AppShell::new_with_size_and_density(
+        renderer,
+        location_key(file!(), line!(), column!()),
+        || {
+            LiquidTheme(LiquidThemeSpec::system(SchemeMode::Dark), || {
+                Box(
+                    Modifier::empty()
+                        .size_points(240.0, 240.0)
+                        .background(Color::rgba(0.08, 0.10, 0.16, 1.0)),
+                    BoxSpec::default(),
+                    || {
+                        Box(
+                            Modifier::empty()
+                                .offset(20.0, 20.0)
+                                .size_points(140.0, 120.0),
+                            BoxSpec::default(),
+                            || {
+                                LiquidCard(Modifier::empty().fill_max_size(), || {
+                                    Text("Card", Modifier::empty(), TextStyle::default());
+                                });
+                            },
+                        );
+                        GlassSurface(
+                            Modifier::empty()
+                                .offset(80.0, 60.0)
+                                .size_points(120.0, 120.0),
+                            Glass::regular(),
+                            || {},
+                        );
+                    },
+                );
+            });
+        },
+        (width, height),
+        (240.0, 240.0),
+        1.0,
+    );
+    shell.update();
+    let before_bake = support::settle(|| support::update_and_capture(&mut shell, width, height));
+
+    // Advance past RESTING_SHADER_PATIENCE so the LiquidCard foreground shader
+    // bakes and promotes from Shader to Blit under the overlapping GlassSurface.
+    let mut promote_backdrop_misses = 0_u32;
+    let mut after_bake = before_bake.clone();
+    let mut final_stats = None;
+    for _ in 0..10 {
+        let (stats, frame) = support::update_and_capture(&mut shell, width, height);
+        if stats.layer_cache_hits_by_kind[4] > 0 {
+            promote_backdrop_misses += stats.layer_cache_misses_by_kind[1];
+        }
+        after_bake = frame;
+        final_stats = Some(stats);
+    }
+    let stats = final_stats.expect("final stats");
+    assert_eq!(
+        stats.shader_pixels, 0,
+        "resting LiquidCard behind glass must bake its foreground shader: {stats:?}"
+    );
+    assert_eq!(
+        stats.layer_cache_hits_by_kind[0], 0,
+        "source surface must be retired once foreground effect is cached: {stats:?}"
+    );
+    assert!(
+        stats.layer_cache_hits_by_kind[4] >= 1,
+        "resting LiquidCard foreground must hit cached effect entry: {stats:?}"
+    );
+    assert_eq!(
+        promote_backdrop_misses, 0,
+        "promoting foreground shader to cached blit must not invalidate overlapping glass backdrops"
+    );
+    let max_delta = support::max_channel_delta(&after_bake.pixels, &before_bake.pixels);
+    assert!(
+        max_delta <= 1,
+        "baked foreground shader pixels must match pre-bake shader tail within 1 LSB: max_delta={max_delta}"
     );
 }

@@ -21,6 +21,10 @@ const _: () = assert!(MAX_DAMAGE_RECTS < 256, "a u8 counts the rects");
 // pixels some patchwork frames drew whole and the steady frame rate fell
 // from 60 to 58.7. At 16384 every frame drew whole and it fell to 50.
 const RECT_COST: f32 = 1024.0;
+// Two overlapping rects whose bounding union leaves less than this share
+// uncovered merge into one rect instead of splitting the pass across a tiny
+// margin strip.
+const OVERLAP_MERGE_SHARE: f32 = 0.02;
 // The widest gap on either axis across which two rects may merge below
 // `MAX_DAMAGE_RECTS`: `sqrt(RECT_COST)`, so a thin rect cannot bridge a wide
 // strip of untouched content just because `gap * height` stays below
@@ -718,7 +722,10 @@ impl Merge<'_> {
     ) -> OverlapStep {
         let part = self.held.rects[usize::from(at)];
         let overlap = overlap_box(part, rect);
-        if added_pixels(part, rect) + (overlap.2 - overlap.0) * (overlap.3 - overlap.1) < RECT_COST
+        let union = rect.union(part);
+        let uncovered =
+            added_pixels(part, rect) + (overlap.2 - overlap.0) * (overlap.3 - overlap.1);
+        if uncovered < RECT_COST.max(union.width * union.height * OVERLAP_MERGE_SHARE)
             || pending.splits >= MAX_OVERLAP_SPLITS
         {
             return OverlapStep::Continue(rect.union(self.take(at, added)));

@@ -45,6 +45,7 @@ pub(super) struct Shelf {
 pub(super) struct Atlas {
     width: u32,
     height: u32,
+    items: u32,
     shelves: Vec<Shelf>,
 }
 
@@ -54,6 +55,14 @@ impl Atlas {
             padded_dimension(self.width, limit),
             padded_dimension(self.height, limit),
         )
+    }
+
+    pub(super) fn kept_size(&self, limit: u32) -> (u32, u32) {
+        if self.items <= 1 {
+            (self.width.max(1).min(limit), self.height.max(1).min(limit))
+        } else {
+            self.padded_size(limit)
+        }
     }
 
     fn place_in(
@@ -71,6 +80,7 @@ impl Atlas {
                 };
                 shelf.x += width;
                 self.width = self.width.max(shelf.x);
+                self.items += 1;
                 return Some(placement);
             }
         }
@@ -87,6 +97,7 @@ impl Atlas {
             });
             self.height += height;
             self.width = self.width.max(width);
+            self.items += 1;
             return Some(placement);
         }
         None
@@ -554,12 +565,14 @@ impl AtlasPacker {
         if let Some(atlas) = self.atlases.get_mut(atlas_index) {
             atlas.width = width;
             atlas.height = height;
+            atlas.items = 1;
             atlas.shelves.clear();
             atlas.shelves.push(shelf);
         } else {
             self.atlases.push(Atlas {
                 width,
                 height,
+                items: 1,
                 shelves: vec![shelf],
             });
         }

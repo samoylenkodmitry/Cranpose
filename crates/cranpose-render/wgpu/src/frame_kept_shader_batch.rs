@@ -10,10 +10,13 @@ use cranpose_ui_graphics::{MAX_SUBSTRATES, RenderEffect, RuntimeShader};
 use super::{
     AtlasPlacement, CompositeSlot, CompositeSource, DeviceRect, FrameExecutor, Resolved,
     ResolvedComposite, ResolvedCompositeKind, TRANSPARENT_SOURCE,
-    effect_batch::{EffectAtlasStorage, ShaderAtlasSlot, shader_atlas_batch_item},
+    effect_batch::EffectAtlasStorage,
     foreground_batch::{FgNode, FgNodeKind},
     pack_sizes_into,
-    shader_layers::{ShaderPlace, ShaderPlacement, composite_kept_shader, kept_shader_key},
+    shader_layers::{
+        ShaderAtlasSlot, ShaderPlace, ShaderPlacement, composite_kept_shader, kept_shader_key,
+        shader_atlas_batch_item,
+    },
     square_width,
 };
 use crate::{

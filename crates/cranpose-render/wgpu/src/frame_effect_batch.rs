@@ -5,22 +5,26 @@
 use std::{rc::Rc, sync::Arc};
 
 use cranpose_core::NodeId;
-use cranpose_render_common::raster_cache::{LayerRasterCacheKey, RasterScale};
-use cranpose_ui_graphics::{MAX_SUBSTRATES, Rect, RenderEffect, RenderHash, RuntimeShader};
+use cranpose_render_common::raster_cache::LayerRasterCacheKey;
+use cranpose_ui_graphics::{MAX_SUBSTRATES, RenderEffect, RenderHash, RuntimeShader};
 
 use super::{
     AtlasPacker, AtlasPlacement, BatchedEffect, ChildFrame, CompositeSlot, CompositeSource,
     DeviceRect, FrameExecutor, ResolvedComposite, ResolvedCompositeKind, SurfaceRender,
     flat_children::batched_foreground_effect,
-    grid_rounded_mask, layer_pixel_rect, pack_sizes_into, projected_child_composite, square_width,
+    grid_rounded_mask, layer_pixel_rect, pack_sizes_into, projected_child_composite,
+    shader_layers::{
+        ShaderAtlasSlot, foreground_shader_content, shader_atlas_batch_item,
+        surface_effect_cache_key,
+    },
+    square_width,
     surface_sources::{BlurBatchScratch, BlurEmitScratch, StorageBucket},
 };
 use crate::{
-    collect::ChildLayer,
     draw_pass::SourceContent,
     effect_renderer::{
-        AtlasBlurOutput, AtlasSideWork, BlurRegion, BlurSpec, CompositeSampleMode, QuadPlacement,
-        ShaderCompositeBatchItem, blur_scratch_size,
+        AtlasBlurOutput, AtlasSideWork, BlurRegion, BlurSpec, CompositeSampleMode,
+        blur_scratch_size,
     },
     frame_graph::{FrameCommandRecorder, TextureRegionCopy, copy_compatible},
     layer_cache::Retained,
@@ -71,6 +75,36 @@ pub(super) struct ShaderWorkItem {
     dest_size: (u32, u32),
     pixels: RetainedPixels,
     cache_key: Option<(NodeId, LayerRasterCacheKey)>,
+    admitted: Option<(NodeId, LayerRasterCacheKey)>,
+    retire_source: Option<LayerRasterCacheKey>,
+}
+
+impl ShaderWorkItem {
+    fn from_surface(
+        work_index: usize,
+        shader: &Arc<RuntimeShader>,
+        surface: &SurfaceRender,
+        layer_pixel_rect: [f32; 4],
+        cache: (
+            Option<EffectCacheKey>,
+            Option<EffectCacheKey>,
+            Option<LayerRasterCacheKey>,
+        ),
+    ) -> Self {
+        Self {
+            work_index,
+            shader: Arc::clone(shader),
+            source: Rc::clone(&surface.source.texture),
+            source_region: surface.region.map(DeviceRect::tuple),
+            source_logical_size: None,
+            layer_pixel_rect,
+            dest_size: surface.pixel_size(),
+            pixels: surface.pixels.clone(),
+            cache_key: cache.0,
+            admitted: cache.1,
+            retire_source: cache.2,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -80,6 +114,7 @@ struct AtlasRetainSpec<'a> {
     size: (u32, u32),
     storage: EffectAtlasStorage,
     admitted: Option<(NodeId, LayerRasterCacheKey)>,
+    retire_source: Option<LayerRasterCacheKey>,
 }
 
 struct PureBlurAtlasCtx<'a> {
@@ -95,62 +130,6 @@ struct PureBlurAtlasCtx<'a> {
 type EffectCacheKey = (NodeId, LayerRasterCacheKey);
 pub(super) type AdmittedEffect = (usize, Option<EffectCacheKey>);
 pub(super) type PackedEffectSlot = (usize, Option<EffectCacheKey>, AtlasPlacement);
-
-#[derive(Clone, Copy)]
-pub(super) struct ShaderAtlasSlot<'a> {
-    pub(super) source: &'a OffscreenTarget,
-    pub(super) shader: &'a RuntimeShader,
-    pub(super) layer_pixel_rect: [f32; 4],
-    pub(super) source_region: Option<(f32, f32, f32, f32)>,
-    pub(super) source_logical_size: Option<(f32, f32)>,
-}
-
-pub(super) fn shader_atlas_batch_item(
-    slot: AtlasPlacement,
-    size: (u32, u32),
-    atlas_size: (u32, u32),
-    spec: ShaderAtlasSlot<'_>,
-) -> Option<ShaderCompositeBatchItem<'_>> {
-    let dest = (slot.x as f32, slot.y as f32, size.0 as f32, size.1 as f32);
-    let placement = QuadPlacement::in_target(dest, atlas_size)?;
-    Some(ShaderCompositeBatchItem {
-        source: spec.source,
-        shader: spec.shader,
-        layer_pixel_rect: spec.layer_pixel_rect,
-        source_region: spec.source_region,
-        source_logical_size: spec.source_logical_size,
-        substrate_regions: [None; MAX_SUBSTRATES],
-        rounded_mask: None,
-        alpha: 1.0,
-        scissor: Some((slot.x, slot.y, size.0, size.1)),
-        dest_viewport: dest,
-        placement,
-    })
-}
-
-fn effect_cache_key(
-    child: &ChildLayer,
-    surface: &SurfaceRender,
-    effect: &RenderEffect,
-    layer_rect: [f32; 4],
-) -> Option<(NodeId, LayerRasterCacheKey)> {
-    let (input, node_id) = surface.source.content.retained_hash().zip(child.node_id)?;
-    let [x, y, width, height] = layer_rect;
-    let key = LayerRasterCacheKey::layer_effect(
-        Some(node_id),
-        input,
-        effect.render_hash(),
-        Rect {
-            x,
-            y,
-            width,
-            height,
-        },
-        surface.pixel_size(),
-        RasterScale::from_scale(surface.scale),
-    );
-    Some((node_id, key))
-}
 
 #[expect(
     clippy::multiple_inherent_impl,
@@ -204,6 +183,33 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     ) -> Option<EffectOutcome> {
         let (_, child) = root.child_of(item.layer, item.child_index);
         let surface = &item.surface;
+        let layer_rect = layer_pixel_rect(child, surface.rect, surface.scale);
+        let size = surface.pixel_size();
+        if let RenderEffect::Shader { shader } = effect {
+            if let Some(composite) = self.try_cached_surface_effect_composite(
+                child,
+                surface,
+                effect,
+                item.frame.snap,
+                item.shown,
+                item.scale,
+            ) {
+                return Some(EffectOutcome::Composite(Some(composite)));
+            }
+            let cache_key = surface_effect_cache_key(child, surface, effect, layer_rect);
+            if let Some((admitted, retire_source)) =
+                self.should_bake_foreground_shader(surface, shader, layer_rect, cache_key)
+            {
+                shaders.push(ShaderWorkItem::from_surface(
+                    work_index,
+                    shader,
+                    surface,
+                    layer_rect,
+                    (cache_key, Some(admitted), retire_source),
+                ));
+                return None;
+            }
+        }
         if let Some(tail) = self.shader_tail_over_surface(
             child,
             surface,
@@ -214,8 +220,6 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         ) {
             return tail.map(|composite| EffectOutcome::Composite(Some(composite)));
         }
-        let layer_rect = layer_pixel_rect(child, surface.rect, surface.scale);
-        let size = surface.pixel_size();
         if !self.effect_draws_now(effect, layer_rect, size) {
             let source = surface.source.clone();
             let waiting = self.finish_surface_composite((root, item), source, Some(effect));
@@ -241,17 +245,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let RenderEffect::Shader { shader } = effect else {
             return None;
         };
-        if !shader.substrates().is_empty()
-            || (surface.region.is_some() && !shader.batched_source())
-            || !self
-                .renderer
-                .effect_renderer
-                .shader_cache
-                .position_independent(shader)
-        {
+        if !self.can_batch_foreground_shader(surface, shader) {
             return None;
         }
-        let cache_key = effect_cache_key(child, surface, effect, layer_rect);
+        let cache_key = surface_effect_cache_key(child, surface, effect, layer_rect);
         if let Some((source, region)) = self.try_cached_effect(surface, effect, cache_key) {
             return Some(EffectOutcome::Composite(self.composite_effect_surface(
                 (root, item),
@@ -259,17 +256,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 region,
             )));
         }
-        shaders.push(ShaderWorkItem {
+        shaders.push(ShaderWorkItem::from_surface(
             work_index,
-            shader: Arc::clone(shader),
-            source: Rc::clone(&surface.source.texture),
-            source_region: surface.region.map(DeviceRect::tuple),
-            source_logical_size: None,
-            layer_pixel_rect: layer_rect,
-            dest_size: size,
-            pixels: surface.pixels.clone(),
-            cache_key,
-        });
+            shader,
+            surface,
+            layer_rect,
+            (cache_key, None, None),
+        ));
         None
     }
 
@@ -293,7 +286,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let cache_key = if composites_tail {
             None
         } else {
-            let key = effect_cache_key(child, surface, effect, layer_rect);
+            let key = surface_effect_cache_key(child, surface, effect, layer_rect);
             if let Some((source, region)) = self.try_cached_effect(surface, effect, key) {
                 return Some(EffectOutcome::Composite(self.composite_effect_surface(
                     (root, item),
@@ -457,31 +450,6 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         }
     }
 
-    pub(super) fn encode_shader_atlas<'a, I>(
-        &mut self,
-        atlas: &OffscreenTarget,
-        label: &'static str,
-        load_op: wgpu::LoadOp<wgpu::Color>,
-        items: I,
-    ) -> Result<RetainedPixels, String>
-    where
-        I: IntoIterator<Item = ShaderCompositeBatchItem<'a>>,
-        I::IntoIter: Clone,
-    {
-        let mark = self.renderer.stand_in_mark();
-        let mut draw_items = items.into_iter();
-        let mut prepare_items = draw_items.clone();
-        let passes = self.renderer.effect_renderer.encode_shader_atlas_pass(
-            self.recorder,
-            &self.renderer.device,
-            atlas,
-            (label, load_op),
-            [&mut prepare_items, &mut draw_items],
-        )?;
-        self.recorder.record_passes(passes);
-        Ok(self.retained_pixels_since(mark))
-    }
-
     fn finish_effect_atlas_slot(
         &mut self,
         (root, entry): (SceneView<'_>, &EffectWork),
@@ -490,7 +458,16 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     ) -> EffectOutcome {
         let (_, child) = root.child_of(entry.layer, entry.child_index);
         let effect_hash = child.effect.as_ref().map_or(0, RenderEffect::render_hash);
-        let content = entry.surface.source.content.derived(&effect_hash);
+        let content = if matches!(child.effect, Some(RenderEffect::Shader { .. })) {
+            foreground_shader_content(
+                child,
+                entry.surface.source.content,
+                effect_hash,
+                entry.surface.grid_dest,
+            )
+        } else {
+            entry.surface.source.content.derived(&effect_hash)
+        };
         let (source, region) = self.retain_effect_from_atlas(spec, content, pixels);
         EffectOutcome::Composite(self.composite_effect_surface((root, entry), source, region))
     }
@@ -566,6 +543,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 size: item.surface_size,
                 storage: ctx.storage,
                 admitted: cache,
+                retire_source: None,
             };
             outcomes[item.work_index] =
                 Some(self.finish_effect_atlas_slot((ctx.root, entry), spec, pixels));
@@ -734,6 +712,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                         dest_size: item.surface_size,
                         pixels: entry.surface.pixels.with(&pass_pixels),
                         cache_key: item.cache_key,
+                        admitted: None,
+                        retire_source: None,
                     });
                 }
             }
@@ -749,13 +729,15 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let needs_region = scratch
             .shaders
             .iter()
-            .any(|item| item.source_region.is_some());
+            .any(|item| item.source_region.is_some() || item.admitted.is_some());
         if scratch.shaders.len() < 2 && !needs_region {
             return Ok(());
         }
         scratch.admitted.clear();
         for (i, item) in scratch.shaders.iter().enumerate() {
-            let decision = self.admit_effect_cache(item.cache_key, item.dest_size);
+            let decision = item
+                .admitted
+                .or_else(|| self.admit_effect_cache(item.cache_key, item.dest_size));
             scratch.admitted.push((i, decision));
         }
         scratch.split_admitted(self.renderer.copy_free);
@@ -834,6 +816,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     size: item.dest_size,
                     storage,
                     admitted,
+                    retire_source: item.retire_source,
                 };
                 outcomes[item.work_index] =
                     Some(self.finish_effect_atlas_slot((root, entry), spec, pixels));
@@ -855,7 +838,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             let renderer = &mut *self.renderer;
             match storage {
                 EffectAtlasStorage::KeptInPlace => {
-                    let size = atlas.padded_size(limit);
+                    let size = atlas.kept_size(limit);
                     Rc::new(renderer.acquire_retained_surface(size.0, size.1))
                 }
                 EffectAtlasStorage::Transient => {
@@ -865,6 +848,25 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 }
             }
         }));
+    }
+
+    fn stage_retained_effect(
+        &mut self,
+        (node_id, key): EffectCacheKey,
+        retained: Retained,
+        transient: Option<crate::frame_graph::FrameTextureDescriptor>,
+        retire_source: Option<LayerRasterCacheKey>,
+    ) {
+        if self.renderer.stage_layer_insert(key, retained, transient) {
+            self.renderer
+                .frame_txn
+                .stage_node_admission(node_id, NodeGate::Effect);
+            if let Some(src_key) = retire_source {
+                self.renderer
+                    .frame_txn
+                    .stage_layer_remove(src_key, crate::layer_cache::LayerRemoval::DropSharedAtlas);
+            }
+        }
     }
 
     fn retain_effect_from_atlas(
@@ -886,21 +888,22 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             },
             Some(region),
         );
-        let Some((node_id, key)) = spec.admitted else {
+        let Some(admitted) = spec.admitted else {
             return in_atlas;
         };
         if spec.storage == EffectAtlasStorage::KeptInPlace {
             let transient = self.transient_descriptor(spec.atlas);
-            if self.renderer.stage_layer_insert(
-                key,
-                Retained::surface_in(Rc::clone(spec.atlas), region, pixels),
-                transient,
-            ) {
-                self.renderer
-                    .frame_txn
-                    .stage_node_admission(node_id, NodeGate::Effect);
-            }
-            return in_atlas;
+            let whole = spec.slot.x == 0
+                && spec.slot.y == 0
+                && spec.atlas.width == spec.size.0
+                && spec.atlas.height == spec.size.1;
+            let kept = if whole {
+                Retained::surface(Rc::clone(spec.atlas), pixels)
+            } else {
+                Retained::surface_in(Rc::clone(spec.atlas), region, pixels)
+            };
+            self.stage_retained_effect(admitted, kept, transient, spec.retire_source);
+            return if whole { (in_atlas.0, None) } else { in_atlas };
         }
         let retained = Rc::new(
             self.renderer
@@ -916,15 +919,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             dest_origin: [0, 0],
             size: [spec.size.0, spec.size.1],
         });
-        if self.renderer.stage_layer_insert(
-            key,
+        self.stage_retained_effect(
+            admitted,
             Retained::surface(Rc::clone(&retained), pixels),
             None,
-        ) {
-            self.renderer
-                .frame_txn
-                .stage_node_admission(node_id, NodeGate::Effect);
-        }
+            spec.retire_source,
+        );
         (
             CompositeSource {
                 texture: retained,

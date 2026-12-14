@@ -1,7 +1,12 @@
 // Reverse-z occlusion filtering for backdrops and blurred shadows covered by a
 // later whole-pixel opaque solid rectangle in the same layer.
 
-use super::{DeviceRect, Event, FrameExecutor, LayerPass, plan_backdrop};
+use cranpose_ui_graphics::{RenderEffect, expand_rect};
+
+use super::{
+    ChildLayer, DeviceRect, Event, FrameExecutor, LayerPass, Window, child_device_rect, child_snap,
+    child_visible, composites_nothing, plan_backdrop, scene_bounds, union_rect,
+};
 use crate::{
     frame_graph::FrameCommandRecorder, opaque_prefix::opaque_solid_rects,
     render::blurred_shadow::shadow_coverage, scene::EffectLayer, scenes::SceneView,
@@ -44,7 +49,7 @@ fn contains_rect(outer: DeviceRect, inner: DeviceRect) -> bool {
         && outer.y + outer.height >= inner.y + inner.height
 }
 
-fn is_occluded(
+pub(super) fn is_rect_occluded(
     z: usize,
     bounds: DeviceRect,
     occluders: &[(usize, DeviceRect)],
@@ -64,6 +69,55 @@ fn is_occluded(
                 reader_z <= occ_z && reader_rect.intersect(bounds).is_some()
             })
     })
+}
+
+enum ChildBounds {
+    Empty,
+    Bounded(DeviceRect),
+    Unknown,
+}
+
+fn child_painted_bounds(
+    layer: SceneView<'_>,
+    child: &ChildLayer,
+    scale: f32,
+    window: &Window,
+) -> ChildBounds {
+    let snap = child_snap(child, scale);
+    let content = layer.content(child);
+    let padding = child
+        .effect
+        .as_ref()
+        .map_or(0.0, RenderEffect::output_padding);
+    let local = if let Some(rclip) = child.rounded_clip {
+        union_rect(Some(child.local_bounds), Some(rclip.rect))
+    } else if content.children().is_empty()
+        && content.effect_layers().is_empty()
+        && content.backdrop_layers().is_empty()
+    {
+        union_rect(
+            Some(child.local_bounds),
+            scene_bounds(content, scale * child.surface_scale),
+        )
+    } else if let Some(clip) = child.clip {
+        return match window.cut(DeviceRect::from_logical(
+            clip.translate(snap.x, snap.y),
+            scale,
+        )) {
+            Some(rect) => ChildBounds::Bounded(rect),
+            None => ChildBounds::Empty,
+        };
+    } else {
+        return ChildBounds::Unknown;
+    };
+    let Some(local) = local else {
+        return ChildBounds::Empty;
+    };
+    let reach = child_device_rect(child, expand_rect(local, padding), snap, scale);
+    match child_visible(child, reach, snap, scale, window) {
+        Some(rect) => ChildBounds::Bounded(rect),
+        None => ChildBounds::Empty,
+    }
 }
 
 // The lists `visible_events` fills and clears again, kept across frames.
@@ -139,7 +193,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                         continue;
                     };
                     let painted = item.support.unwrap_or(item.visible);
-                    if is_occluded(
+                    if is_rect_occluded(
                         z,
                         painted,
                         &scratch.occluders,
@@ -160,7 +214,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                         scratch.hidden.push(index);
                         continue;
                     };
-                    if is_occluded(
+                    if is_rect_occluded(
                         z,
                         coverage,
                         &scratch.occluders,
@@ -176,6 +230,27 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     let child = &layer.children()[child_index];
                     if layer.reads_backdrop(child) {
                         reader_barrier_z = Some(z);
+                        continue;
+                    }
+                    if composites_nothing(layer, child) {
+                        scratch.hidden.push(index);
+                        continue;
+                    }
+                    match child_painted_bounds(layer, child, pass.scale, &window) {
+                        ChildBounds::Empty => scratch.hidden.push(index),
+                        ChildBounds::Bounded(painted)
+                            if is_rect_occluded(
+                                z,
+                                painted,
+                                &scratch.occluders,
+                                effects,
+                                reader_barrier_z,
+                                &scratch.live_readers,
+                            ) =>
+                        {
+                            scratch.hidden.push(index);
+                        }
+                        ChildBounds::Bounded(_) | ChildBounds::Unknown => {}
                     }
                 }
             }

@@ -22,7 +22,7 @@ use super::{
 use crate::device_error_sentry::DeviceErrorSentry;
 use crate::{
     frame_graph::{FrameCommandRecorder, FrameTextureDescriptor, WgpuFrameGraphExecutor},
-    layer_cache::Retained,
+    layer_cache::{LayerRemoval, Retained},
     offscreen::OffscreenTarget,
     pending_pipelines::RetainedPixels,
     retained_pass::{RetainedChunk, RetainedChunkKey},
@@ -38,7 +38,7 @@ struct StagedLayerInsert {
 #[derive(Clone, Copy)]
 enum LayerOp {
     Insert(u32),
-    Remove,
+    Remove(LayerRemoval),
 }
 
 struct StagedShadow {
@@ -429,11 +429,12 @@ impl FrameCacheTxn {
         self.staged.layer_index.insert(key, op);
     }
 
-    pub(crate) fn stage_layer_remove(&mut self, key: LayerRasterCacheKey) {
+    pub(crate) fn stage_layer_remove(&mut self, key: LayerRasterCacheKey, removal: LayerRemoval) {
         self.staged.has_writes = true;
         self.staged.layer_removals.push(key);
-        self.staged.layer_ops.push(LayerOp::Remove);
-        self.staged.layer_index.insert(key, LayerOp::Remove);
+        let op = LayerOp::Remove(removal);
+        self.staged.layer_ops.push(op);
+        self.staged.layer_index.insert(key, op);
     }
 
     pub(crate) fn stage_node_admission(&mut self, node_id: NodeId, kind: NodeGate) {
@@ -466,7 +467,7 @@ impl FrameCacheTxn {
                 }
                 Some(Some(&insert.retained))
             }
-            LayerOp::Remove => Some(None),
+            LayerOp::Remove(_) => Some(None),
         }
     }
 
@@ -592,7 +593,7 @@ impl GpuRenderer {
             && self.frame_txn.staged.layer_index.contains_key(&key))
             || self.layer_cache.contains(&key)
         {
-            self.frame_txn.stage_layer_remove(key);
+            self.frame_txn.stage_layer_remove(key, LayerRemoval::Pool);
         }
     }
 
@@ -801,9 +802,9 @@ impl GpuRenderer {
                     self.layer_cache
                         .commit_insert(insert.key, insert.retained, insert.transient);
                 }
-                LayerOp::Remove => {
+                LayerOp::Remove(removal) => {
                     let key = removals.next().expect("staged removal matches op order");
-                    self.layer_cache.commit_remove(&key);
+                    self.layer_cache.commit_remove_as(&key, removal);
                 }
             }
         }
@@ -840,8 +841,8 @@ impl GpuRenderer {
                     }
                     read_insert += 1;
                 }
-                LayerOp::Remove => {
-                    txn.layer_ops[write_op] = LayerOp::Remove;
+                op @ LayerOp::Remove(_) => {
+                    txn.layer_ops[write_op] = op;
                     write_op += 1;
                 }
             }
