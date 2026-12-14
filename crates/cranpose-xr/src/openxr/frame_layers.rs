@@ -180,7 +180,6 @@ impl FrameLayers {
             } else {
                 Depth::Ignored
             };
-            let raw = |layer| Raw::new(layer, depth, Flags::EMPTY);
             let quad = |quad: &QuadLayer<'_>| {
                 Raw::new(RawLayer::Quad(quad.to_raw(space)), depth, quad.settings())
             };
@@ -195,9 +194,10 @@ impl FrameLayers {
                 }
                 Stage::Volumes => {
                     if let Some(volume) = &volumes {
+                        let settings = volume.settings();
                         self.projections.push(volume.to_raw(space));
                         let layer = RawLayer::Projection(self.projections.len() - 1);
-                        self.layers.push(raw(layer));
+                        self.layers.push(Raw::new(layer, depth, settings));
                     }
                 }
                 Stage::Panels => {

@@ -418,7 +418,7 @@ impl VolumeLayers {
             eyes: [eye(0), eye(1)],
             alpha: Alpha::Premultiplied,
             origin: RowOrigin::BottomUp,
-            sharpening: Sharpening::None,
+            sharpening: Sharpening::Normal,
         })
     }
 

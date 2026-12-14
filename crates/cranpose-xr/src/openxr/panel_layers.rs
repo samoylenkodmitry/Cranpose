@@ -17,15 +17,15 @@ use super::{
     session::{LayerSource, QuadLayer, XrSession},
 };
 use crate::{
-    METERS_PER_DP,
+    METERS_PER_DP, Sharpening, SuperSamplingPattern,
     projected_pass::{Picture, ProjectedLayer},
     space::{PanelKind, PanelSlot, Shape, Space},
 };
 
-// Pixels of a panel's image in one dp. A dp is a millimeter, and a millimeter a meter away
-// covers about one and a half pixels of a Quest 3's display, so the compositor samples the
-// image close to one to one.
-pub(crate) const DENSITY: f32 = 1.5;
+// Pixels of a panel's image in one dp. A dp is a millimeter; a Quest 3's display spans roughly
+// 2 to 3.2 pixels per millimeter across typical 0.45 m to 0.75 m UI distances, so 2.5 keeps
+// panel text crisp when sampled by the compositor.
+pub(crate) const DENSITY: f32 = 2.5;
 
 // How many pixels beyond a panel's size a copy takes from the atlas when the panel's image is
 // larger than the panel. They are the atlas's empty margin, so the pixels of the image next to
@@ -106,17 +106,23 @@ impl PanelLayers {
             .iter()
             .find(|image| image.id == slot.id && image.shown)?;
         let size = slot.size().map(|dp| dp * METERS_PER_DP);
+        let source = LayerSource::Image {
+            size: image.content,
+            opaque: false,
+            sampling: SuperSamplingPattern::Pentagon,
+            sharpening: Sharpening::Normal,
+        };
         Some(match slot.shape {
             Shape::Flat => Layer::Quad(QuadLayer {
                 swapchain: &image.swapchain,
-                source: LayerSource::Drawn(image.content),
+                source,
                 pose: slot.pose,
                 size,
                 space: None,
             }),
             Shape::Curved { radius } => Layer::Cylinder(CylinderLayer {
                 swapchain: &image.swapchain,
-                source: LayerSource::Drawn(image.content),
+                source,
                 pose: slot.pose,
                 radius,
                 size,
