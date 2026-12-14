@@ -16,7 +16,8 @@ use crate::{
 
 /// Render pipeline attachment and blend state translated offline by `metal-tt`
 /// into an Apple `MTLBinaryArchive`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
 pub struct MetalPipelineDescriptor {
     /// Metal `MTLPixelFormat` name for color attachment 0 (for example `"BGRA8Unorm"`).
     pub pixel_format: String,
@@ -61,6 +62,19 @@ impl Default for MetalPipelineDescriptor {
 }
 
 impl MetalPipelineDescriptor {
+    /// Returns Cranpose's canonical runtime-shader composition pipeline
+    /// descriptors (`BGRA8Unorm` for SDR/sRGB displays and `RGBA8Unorm` for
+    /// HDR/offscreen targets, single-sample premultiplied alpha).
+    pub fn cranpose_composition_targets() -> Vec<Self> {
+        vec![
+            Self::default(),
+            Self {
+                pixel_format: "RGBA8Unorm".to_owned(),
+                ..Self::default()
+            },
+        ]
+    }
+
     fn append_cache_key(&self, out: &mut String) {
         use std::fmt::Write;
         write!(

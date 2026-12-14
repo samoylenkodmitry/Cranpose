@@ -400,6 +400,7 @@ pub use crate::precompiled_shaders::{
 pub use crate::precompiled_stages::clear_registered_precompiled_shader_stages;
 pub use crate::{
     precompiled_shaders::{
+        register_bundle_metal_archive, register_bundled_metal_archives,
         register_prebuilt_metal_archive, register_precompiled_shader_variant,
         register_precompiled_shader_variants,
     },

@@ -1709,6 +1709,8 @@ dependencies = [
  "cranpose-naga",
  "cranpose-shader-passes",
  "cranpose-ui-graphics",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

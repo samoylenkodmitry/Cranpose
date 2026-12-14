@@ -35,6 +35,10 @@ mod framework_fixed_shaders {
     include!(concat!(env!("OUT_DIR"), "/framework_fixed_shaders.rs"));
 }
 
+mod manifest_fixed_shaders {
+    include!(concat!(env!("OUT_DIR"), "/manifest_fixed_shaders.rs"));
+}
+
 type StageBucket = Vec<(PrecompiledStageKey, Arc<PrecompiledStage>)>;
 type RegisteredStageMap = FxHashMap<(u64, u64), StageBucket>;
 type ExternalTargetPair = (Cow<'static, str>, Cow<'static, str>);
@@ -202,6 +206,15 @@ pub(crate) fn lookup_precompiled_stage(
         {
             return Some(Arc::clone(stage));
         }
+    }
+    if let Some(stage) = manifest_fixed_shaders::precompiled_stage(
+        source_hash,
+        overrides_hash,
+        entry,
+        compiler_id.as_ref(),
+        target.as_ref(),
+    ) {
+        return Some(Arc::new(stage));
     }
     framework_fixed_shaders::precompiled_stage(
         source_hash,

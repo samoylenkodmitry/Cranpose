@@ -46,6 +46,8 @@ fn cache_file(directories: &PlatformDirectories) -> PathBuf {
 }
 
 pub(crate) fn publish() {
+    #[cfg(feature = "renderer-wgpu")]
+    cranpose_render_wgpu::precompiled_shaders::register_bundled_metal_archives();
     if let Some(shared) = ios_shared_cache_dir() {
         hand_to_renderer(shared.join(PIPELINE_CACHE_FILE_NAME));
         return;

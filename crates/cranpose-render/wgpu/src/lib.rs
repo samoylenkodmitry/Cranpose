@@ -226,6 +226,7 @@ impl WgpuRenderer {
 
     /// Create a renderer that hands the app the fonts of `text_system`.
     pub fn with_text_system(text_system: WgpuTextSystem) -> Self {
+        precompiled_shaders::register_bundled_metal_archives();
         Self {
             frontend: RendererFrontend::new(text_system.fonts().clone()),
             backend: PresentBackend::None,

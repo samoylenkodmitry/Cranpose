@@ -12,6 +12,7 @@ mod analyze;
 mod external;
 mod framework;
 mod inventory;
+mod manifest;
 mod metal;
 mod metal_archive;
 mod module_emit;
@@ -31,6 +32,12 @@ pub use external::{
     ExternalStageTarget,
 };
 pub use inventory::{InventoryShader, WGSL_INVENTORY_MAGIC, parse_wgsl_inventory};
+pub use manifest::{
+    CapturedShaderVariant, ManifestBundleConfig, ManifestPrecompileReport, PreparedManifestBundles,
+    SHADER_MANIFEST_VERSION, ShaderManifest, ShaderManifestModule, build_manifest,
+    build_manifest_into, load_shader_manifest, parse_captured_shader_records,
+    prepare_manifest_bundles,
+};
 use metal::AppleSdk;
 pub use metal_archive::MetalPipelineDescriptor;
 use metal_archive::{BinaryArchiveOutput, MetalArchiveSpec};

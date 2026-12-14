@@ -68,6 +68,7 @@ impl EmbeddedView {
         content: impl FnMut() + 'static,
     ) -> Result<Self, EmbeddedViewError> {
         validate_readback_size(width, height, density)?;
+        cranpose_render_wgpu::precompiled_shaders::register_bundled_metal_archives();
         let adapter = pollster::block_on(OFFSCREEN_INSTANCE.request_adapter(
             &wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::LowPower,
