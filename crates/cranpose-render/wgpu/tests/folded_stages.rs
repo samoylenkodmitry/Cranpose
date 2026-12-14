@@ -126,13 +126,12 @@ fn assert_folded_matches_shared(build_scene: fn() -> LayerNode) {
     );
     // Toggles are process-wide: the GPU lock keeps other tests from drawing
     // while this one is on.
+    cranpose_core::debug_toggles::set_debug_toggle(NO_SHADER_FOLD, Some("1"));
     let shared = {
         let mut renderer = support::LockedRenderer::on_device(&device);
-        cranpose_core::debug_toggles::set_debug_toggle(NO_SHADER_FOLD, Some("1"));
-        let pixels = support::capture_graph(&mut renderer, &build_scene(), SIZE, SIZE).pixels;
-        cranpose_core::debug_toggles::set_debug_toggle(NO_SHADER_FOLD, None);
-        pixels
+        support::capture_graph(&mut renderer, &build_scene(), SIZE, SIZE).pixels
     };
+    cranpose_core::debug_toggles::set_debug_toggle(NO_SHADER_FOLD, None);
     let differing = support::differing_pixels(SIZE, &folded, &shared);
     assert!(
         differing.is_empty(),
