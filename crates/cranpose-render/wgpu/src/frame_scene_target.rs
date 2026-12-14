@@ -179,6 +179,10 @@ impl SceneTarget {
     }
 }
 
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "scene target helpers in their file"
+)]
 impl LayerPass<'_> {
     // Whether `scene`, whose first surface lies at `z`, can average its samples straight into the
     // page: it covers the page whole, the page still holds its transparent clear, and nothing

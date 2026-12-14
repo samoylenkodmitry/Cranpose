@@ -6,7 +6,7 @@ pub(crate) mod submit_nothing;
 pub(crate) mod texture_copies;
 mod transient_pool;
 
-use std::fmt;
+use std::{fmt, rc::Rc};
 
 use buffer_uploads::{BeforePassWriter, BufferUploads};
 pub(crate) use mapped_pool::{
@@ -299,11 +299,10 @@ impl ResourceGraph {
     }
 }
 
-// What a frame's passes leave for its end: the transient textures to
-// release once it is submitted, the bytes those took and the copies made.
-#[derive(Default)]
+// What a frame's passes leave for its end: the bytes transient textures took
+// and the copies made.
+#[derive(Clone, Copy, Default)]
 struct FrameTally {
-    releases: Vec<(FrameTextureDescriptor, OffscreenTarget)>,
     transient_bytes: u64,
     copies: TextureCopyStats,
 }
@@ -415,9 +414,10 @@ impl WgpuFrameGraphExecutor {
     pub(crate) fn return_cached_transient(
         &mut self,
         descriptor: FrameTextureDescriptor,
-        target: OffscreenTarget,
+        target: impl Into<Rc<OffscreenTarget>>,
     ) {
-        self.transient_textures.return_held(descriptor, target);
+        self.transient_textures
+            .return_held(descriptor, target.into());
     }
 
     pub(crate) fn retained_texture_bytes(&self) -> u64 {
@@ -512,7 +512,7 @@ impl WgpuFrameGraphExecutor {
         pass_count: u32,
     ) -> Result<FrameGraphExecution, FrameGraphError> {
         if pass_count == 0 {
-            release_pending_transients(&mut self.transient_textures, tally.releases);
+            self.transient_textures.flush_releases();
             return Err(FrameGraphError::NoDeclaredPasses);
         }
         let uploads = self.upload_allocators.encode_pending(device);
@@ -526,7 +526,7 @@ impl WgpuFrameGraphExecutor {
         let (submission, upload_writes) =
             Self::submit_frame(queue, encoder, before_passes, self.pass_timer.as_ref());
         self.upload_allocators.recall();
-        release_pending_transients(&mut self.transient_textures, tally.releases);
+        self.transient_textures.flush_releases();
         let retained_texture_bytes = self.retained_texture_bytes();
         let (transient_acquires, transient_news) = self.transient_textures.take_counts();
         Ok(FrameGraphExecution {
@@ -568,10 +568,7 @@ impl WgpuFrameGraphExecutor {
         };
         let result = run(&mut context);
         if result.is_err() {
-            release_pending_transients(
-                &mut self.transient_textures,
-                std::mem::take(&mut tally.releases),
-            );
+            self.transient_textures.flush_releases();
         }
         let recorded_pass_count = result?;
         log_frame_graph_pass_timing(pass_start, pass_label, pass_index);
@@ -842,11 +839,11 @@ pub(crate) trait FrameCommandRecorder {
         &mut self,
         device: &wgpu::Device,
         descriptor: FrameTextureDescriptor,
-    ) -> OffscreenTarget;
+    ) -> Rc<OffscreenTarget>;
     fn release_transient_offscreen(
         &mut self,
         descriptor: FrameTextureDescriptor,
-        target: OffscreenTarget,
+        target: Rc<OffscreenTarget>,
     );
     /// Copies a region between two textures of copy-compatible formats.
     fn copy_texture_region(&mut self, copy: TextureRegionCopy<'_>);
@@ -957,7 +954,7 @@ impl FrameCommandRecorder for PassContext<'_> {
         &mut self,
         device: &wgpu::Device,
         descriptor: FrameTextureDescriptor,
-    ) -> OffscreenTarget {
+    ) -> Rc<OffscreenTarget> {
         self.tally.transient_bytes = self
             .tally
             .transient_bytes
@@ -968,9 +965,9 @@ impl FrameCommandRecorder for PassContext<'_> {
     fn release_transient_offscreen(
         &mut self,
         descriptor: FrameTextureDescriptor,
-        target: OffscreenTarget,
+        target: Rc<OffscreenTarget>,
     ) {
-        self.tally.releases.push((descriptor, target));
+        self.transient_textures.push_release(descriptor, target);
     }
 
     fn copy_texture_region(&mut self, copy: TextureRegionCopy<'_>) {
@@ -1054,33 +1051,28 @@ impl WgpuFrameEncoder<'_> {
 #[cfg(target_arch = "wasm32")]
 struct PendingTransientReleases<'a> {
     transient_textures: &'a mut TransientTexturePool,
-    pending: Vec<(FrameTextureDescriptor, OffscreenTarget)>,
 }
 
 #[cfg(target_arch = "wasm32")]
 impl<'a> PendingTransientReleases<'a> {
     fn new(transient_textures: &'a mut TransientTexturePool) -> Self {
-        Self {
-            transient_textures,
-            pending: Vec::new(),
-        }
+        Self { transient_textures }
     }
 
     fn acquire(
         &mut self,
         device: &wgpu::Device,
         descriptor: FrameTextureDescriptor,
-    ) -> OffscreenTarget {
+    ) -> Rc<OffscreenTarget> {
         self.transient_textures.acquire(device, descriptor)
     }
 
-    fn push_release(&mut self, descriptor: FrameTextureDescriptor, target: OffscreenTarget) {
-        self.pending.push((descriptor, target));
+    fn push_release(&mut self, descriptor: FrameTextureDescriptor, target: Rc<OffscreenTarget>) {
+        self.transient_textures.push_release(descriptor, target);
     }
 
     fn release_pending(&mut self) {
-        let pending = std::mem::take(&mut self.pending);
-        release_pending_transients(self.transient_textures, pending);
+        self.transient_textures.flush_releases();
     }
 
     fn retained_texture_bytes(&self) -> u64 {
@@ -1185,7 +1177,7 @@ impl FrameCommandRecorder for WgpuFrameEncoder<'_> {
         &mut self,
         device: &wgpu::Device,
         descriptor: FrameTextureDescriptor,
-    ) -> OffscreenTarget {
+    ) -> Rc<OffscreenTarget> {
         self.transient_texture_bytes = self
             .transient_texture_bytes
             .saturating_add(descriptor.estimated_bytes());
@@ -1195,7 +1187,7 @@ impl FrameCommandRecorder for WgpuFrameEncoder<'_> {
     fn release_transient_offscreen(
         &mut self,
         descriptor: FrameTextureDescriptor,
-        target: OffscreenTarget,
+        target: Rc<OffscreenTarget>,
     ) {
         self.transient_releases.push_release(descriptor, target);
     }
@@ -1217,15 +1209,6 @@ impl FrameCommandRecorder for WgpuFrameEncoder<'_> {
 pub(crate) fn align_u64_to(value: u64, alignment: u64) -> u64 {
     debug_assert!(alignment > 0);
     value.div_ceil(alignment) * alignment
-}
-
-fn release_pending_transients(
-    transient_pool: &mut TransientTexturePool,
-    pending_releases: Vec<(FrameTextureDescriptor, OffscreenTarget)>,
-) {
-    for (descriptor, target) in pending_releases {
-        transient_pool.release(descriptor, target);
-    }
 }
 
 fn build_pass_schedule(passes: &[PassNode<'_>]) -> Result<Vec<usize>, FrameGraphError> {

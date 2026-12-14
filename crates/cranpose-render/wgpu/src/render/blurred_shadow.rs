@@ -438,11 +438,9 @@ impl GpuRenderer {
         height: u32,
     ) -> Rc<OffscreenTarget> {
         let descriptor = self.transient_offscreen_descriptor(label, width, height);
-        let target = Rc::new(
-            frame
-                .recorder
-                .acquire_transient_offscreen(&self.device, descriptor),
-        );
+        let target = frame
+            .recorder
+            .acquire_transient_offscreen(&self.device, descriptor);
         frame.transients.push((descriptor, Rc::clone(&target)));
         target
     }

@@ -26,14 +26,14 @@ use crate::{
 // placement they share until one arrives under another placement or
 // something else takes a z between them.
 pub(crate) struct LooseRun {
-    pub(super) recorder: ShapeRecorder,
+    pub(super) recorder: Option<Arc<ShapeRecorder>>,
     pub(super) placement: Placement,
 }
 
 impl Default for LooseRun {
     fn default() -> Self {
         Self {
-            recorder: ShapeRecorder::default(),
+            recorder: None,
             placement: Placement::at(Point::default(), None, None),
         }
     }
@@ -58,6 +58,8 @@ pub(crate) struct SceneBank {
     next_z: usize,
     // Recorders of shadows the bank drew before, cleared for the next.
     recorders: RecorderPool,
+    // Recorders of loose shape runs the bank flushed before, cleared for the next.
+    loose_recorders: RecorderPool,
     // When the room a burst of draws left in the lists goes back.
     retention: RoomRetention,
     // The bank of the next depth, once a layer that deep was written.
@@ -223,28 +225,44 @@ impl SceneBank {
     }
 
     pub(crate) fn push_loose(&mut self, primitive: DrawPrimitive, placement: Placement) {
-        if !self.loose.recorder.is_empty() && self.loose.placement != placement {
+        if self
+            .loose
+            .recorder
+            .as_ref()
+            .is_some_and(|recorder| !recorder.is_empty())
+            && self.loose.placement != placement
+        {
             self.flush_loose();
         }
         self.loose.placement = placement;
-        if let Recorded::Other(other) = self.loose.recorder.push_primitive(primitive) {
+        let recorder = self
+            .loose
+            .recorder
+            .get_or_insert_with(|| self.loose_recorders.take());
+        let recorder = Arc::get_mut(recorder).expect("unflushed loose recorder is uniquely owned");
+        if let Recorded::Other(other) = recorder.push_primitive(primitive) {
             unreachable!("only shapes join a loose run, not {other:?}");
         }
     }
 
     #[inline]
     pub(crate) fn flush_loose(&mut self) {
-        if !self.loose.recorder.is_empty() {
+        if self
+            .loose
+            .recorder
+            .as_ref()
+            .is_some_and(|recorder| !recorder.is_empty())
+        {
             self.push_loose_run();
         }
     }
 
     #[inline(never)]
     fn push_loose_run(&mut self) {
-        let Some(run) = RunDraw::whole(
-            Arc::new(std::mem::take(&mut self.loose.recorder)),
-            self.loose.placement.clone(),
-        ) else {
+        let Some(recorder) = self.loose.recorder.take() else {
+            return;
+        };
+        let Some(run) = RunDraw::whole(recorder, self.loose.placement.clone()) else {
             return;
         };
         self.push_run_unflushed(run);
@@ -329,14 +347,14 @@ impl SceneBank {
 
     // Drops the draws past `marks`, those of layers written after them.
     pub(super) fn truncate(&mut self, marks: &ListMarks) {
-        self.truncate_keeping(marks, self.recorder_limit());
+        self.truncate_keeping(marks, (self.recorder_limit(), self.loose_recorder_limit()));
     }
 
-    // Drops the draws past `marks`, keeping their shadows' recorders while
-    // the pool holds fewer than `recorder_limit`.
-    fn truncate_keeping(&mut self, marks: &ListMarks, recorder_limit: usize) {
-        self.recycle_shadows(marks.shadow_draws, recorder_limit);
-        self.runs.truncate(marks.runs);
+    // Drops the draws past `marks`, keeping their shadows' and loose runs'
+    // recorders while their pools hold fewer than their limits.
+    fn truncate_keeping(&mut self, marks: &ListMarks, (shadow_limit, loose_limit): (usize, usize)) {
+        self.recycle_shadows(marks.shadow_draws, shadow_limit);
+        self.recycle_loose_runs(marks.runs, loose_limit);
         self.images.truncate(marks.images);
         self.texts.truncate(marks.texts);
         self.rrect_shadows.truncate(marks.rrect_shadows);
@@ -346,24 +364,40 @@ impl SceneBank {
         self.effect_layers.truncate(marks.effect_layers);
         self.backdrop_layers.truncate(marks.backdrop_layers);
         self.children.truncate(marks.children);
-        self.loose.recorder.clear();
+        if let Some(recorder) = self.loose.recorder.take() {
+            self.loose_recorders.give_back(recorder, loose_limit);
+        }
     }
 
-    // Drops every draw, keeping the lists' room and the shadows' recorders,
+    // Drops every draw, keeping the lists' room and the pooled recorders,
     // after each gives back what a burst left past what recent frames take.
-    // The frame's shadows give back their recorders against the room the
+    // The frame's draws give back their recorders against the room the
     // frame had, not the room a burst's settle leaves: the pool keeps them
     // and lets the older ones go as it settles.
     pub(super) fn clear(&mut self) {
-        let recorder_limit = self.recorder_limit();
+        let limits = (self.recorder_limit(), self.loose_recorder_limit());
         self.settle_room();
-        self.truncate_keeping(&ListMarks::default(), recorder_limit);
+        self.truncate_keeping(&ListMarks::default(), limits);
         self.recorders.settle();
+        self.loose_recorders.settle();
     }
 
     // The recorders the bank keeps: twice the shadows it holds room for.
     fn recorder_limit(&self) -> usize {
         self.shadow_draws.capacity().saturating_mul(2)
+    }
+
+    // The loose-run recorders the bank keeps: one per run slot it holds room for.
+    fn loose_recorder_limit(&self) -> usize {
+        self.runs.capacity()
+    }
+
+    // Keeps the recorders of loose runs past `from` that nothing else holds,
+    // cleared, for later frames while the pool holds fewer than `limit`.
+    fn recycle_loose_runs(&mut self, from: usize, limit: usize) {
+        for run in self.runs.drain(from..) {
+            self.loose_recorders.give_back(run.recorder, limit);
+        }
     }
 
     // Keeps the recorders of the shadows past `from` that nothing else
@@ -390,10 +424,11 @@ impl SceneBank {
     }
 
     // Gives back at rest the room past the lists' draws, and the kept
-    // shadow recorders.
+    // recorders.
     pub(super) fn trim(&mut self) {
         self.give_back_room();
         self.recorders.trim();
+        self.loose_recorders.trim();
     }
 
     // Gives back the room past the lists' draws, past an eighth of them.
@@ -417,7 +452,10 @@ impl SceneBank {
         let mut bytes = 0;
         let mut bank = Some(self);
         while let Some(at) = bank {
-            bytes += size_of::<Self>() + at.room().1 + at.recorders.heap_bytes();
+            bytes += size_of::<Self>()
+                + at.room().1
+                + at.recorders.heap_bytes()
+                + at.loose_recorders.heap_bytes();
             bank = at.deeper.as_deref();
         }
         bytes

@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use cranpose_render_common::geometry::{blur_scratch_block, substrate_scratch_block};
 use cranpose_ui_graphics::RenderEffect;
 
@@ -18,7 +20,7 @@ pub(crate) struct RecordedEffectScratchTargets {
 
 struct RecordedEffectScratchTarget {
     descriptor: FrameTextureDescriptor,
-    target: OffscreenTarget,
+    target: Rc<OffscreenTarget>,
 }
 
 impl RecordedEffectScratchTargets {
@@ -28,7 +30,7 @@ impl RecordedEffectScratchTargets {
         }
     }
 
-    fn push(&mut self, descriptor: FrameTextureDescriptor, target: OffscreenTarget) {
+    fn push(&mut self, descriptor: FrameTextureDescriptor, target: Rc<OffscreenTarget>) {
         self.targets
             .push(RecordedEffectScratchTarget { descriptor, target });
     }
@@ -58,7 +60,7 @@ impl<'a> EffectScratchTargetProvider<'a> for RecordedEffectScratchTargetRefs<'a>
         let target = self
             .targets
             .get(index)
-            .map(|scratch| &scratch.target)
+            .map(|scratch| scratch.target.as_ref())
             .ok_or_else(|| format!("render effect scratch target {index} was not acquired"))?;
         self.next += 1;
         Ok(target)

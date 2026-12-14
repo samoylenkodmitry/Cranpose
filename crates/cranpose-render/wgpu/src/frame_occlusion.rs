@@ -14,8 +14,8 @@ use crate::{
 
 // The layer's children, backdrops, effects and surface shadows by z, a
 // backdrop first, then a shadow, an effect and a child at one z.
-fn layer_events(layer: SceneView<'_>) -> Vec<(usize, Event)> {
-    let mut events: Vec<(usize, Event)> = Vec::new();
+fn layer_events_into(layer: SceneView<'_>, events: &mut Vec<(usize, Event)>) {
+    events.clear();
     for (index, child) in layer.children().iter().enumerate() {
         events.push((child.z_index, Event::Child(index)));
     }
@@ -39,7 +39,6 @@ fn layer_events(layer: SceneView<'_>) -> Vec<(usize, Event)> {
         };
         (*z, order)
     });
-    events
 }
 
 fn contains_rect(outer: DeviceRect, inner: DeviceRect) -> bool {
@@ -131,22 +130,23 @@ pub(super) struct OcclusionScratch {
 
 #[expect(clippy::multiple_inherent_impl, reason = "occlusion pass in its file")]
 impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
-    pub(super) fn visible_events(
+    pub(super) fn visible_events_into(
         &mut self,
         pass: &LayerPass<'_>,
         cover_z: usize,
         capture_bounds: Option<DeviceRect>,
-    ) -> Vec<(usize, Event)> {
+        events: &mut Vec<(usize, Event)>,
+    ) {
         let layer = pass.layer;
-        let mut events = layer_events(layer);
+        layer_events_into(layer, events);
         events.retain(|(z, _)| *z >= cover_z);
         if events.is_empty() || layer.children().iter().any(|child| !child.mesh.is_empty()) {
-            return events;
+            return;
         }
         let mut scratch = std::mem::take(&mut self.renderer.stage_side_scratch.occlusion);
         opaque_solid_rects(layer, cover_z, pass.scale, &mut scratch.occluders);
         if !scratch.occluders.is_empty() {
-            self.hide_occluded(pass, capture_bounds, &events, &mut scratch);
+            self.hide_occluded(pass, capture_bounds, events, &mut scratch);
             let mut index = 0;
             events.retain(|_| {
                 let hidden = scratch.hidden.last() == Some(&index);
@@ -161,7 +161,6 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         scratch.live_readers.clear();
         scratch.hidden.clear();
         self.renderer.stage_side_scratch.occlusion = scratch;
-        events
     }
 
     // Pushes onto `scratch.hidden` the events that draw nothing or that a
