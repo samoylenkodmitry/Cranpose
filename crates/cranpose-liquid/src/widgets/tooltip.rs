@@ -11,9 +11,12 @@ use cranpose_foundation::LiveRegionMode;
 use cranpose_macros::composable;
 use cranpose_ui::{
     FocusWithin, Layout, Modifier, Rect, Size, Text, TextStyle, rememberMutableInteractionSource,
-    widgets::{Box, BoxSpec, Popup, local_popup_viewport},
+    widgets::{
+        AnchorPlacement, Box, BoxSpec, Popup, PopupArea, PopupCandidate, PopupClamp,
+        PopupCrossAlign, local_popup_viewport, place_beside_anchor,
+    },
 };
-use cranpose_ui_graphics::{Brush, CornerRadii, Point};
+use cranpose_ui_graphics::{Brush, CornerRadii, EdgeInsets, Point};
 use cranpose_ui_layout::{
     Constraints, Measurables, MeasurePolicy, MeasureResult, MeasureScope, Placement,
 };
@@ -188,39 +191,28 @@ impl MeasurePolicy for TooltipPlacement {
             min_height: 0.0,
             max_height: viewport.height,
         };
+        let area = PopupArea::from_viewport(viewport, EdgeInsets::default(), EDGE);
+        let candidates = [
+            PopupCandidate::above(GAP),
+            PopupCandidate::below(pointer_room),
+            PopupCandidate::left(GAP),
+        ];
+        let spec = AnchorPlacement {
+            candidates: &candidates,
+            fallback: PopupCandidate::right(pointer_room),
+            cross_align: PopupCrossAlign::Center,
+            clamp: PopupClamp::CrossAxisAndFallback,
+        };
         let placements = measurables
             .iter()
             .map(|measurable| {
                 let placeable = measurable.measure(loose);
-                let (width, height) = (placeable.width(), placeable.height());
-                let inside =
-                    |start: f32, size: f32, extent: f32| start.min(extent - EDGE - size).max(EDGE);
-                let centred_x = inside(
-                    anchor.x + (anchor.width - width) * 0.5,
-                    width,
-                    viewport.width,
-                );
-                let above = anchor.y - GAP - height;
-                let under = anchor.y + anchor.height + pointer_room;
-                let (x, y) = if above >= EDGE {
-                    (centred_x, above)
-                } else if under + height <= viewport.height - EDGE {
-                    (centred_x, under)
-                } else {
-                    let left = anchor.x - GAP - width;
-                    let x = if left >= EDGE {
-                        left
-                    } else {
-                        inside(
-                            anchor.x + anchor.width + pointer_room,
-                            width,
-                            viewport.width,
-                        )
-                    };
-                    let centred_y = anchor.y + (anchor.height - height) * 0.5;
-                    (x, inside(centred_y, height, viewport.height))
+                let size = Size {
+                    width: placeable.width(),
+                    height: placeable.height(),
                 };
-                Placement::new(placeable.node_id(), x, y, 0.0)
+                let placed = place_beside_anchor(anchor, size, area, spec);
+                Placement::new(placeable.node_id(), placed.bounds.x, placed.bounds.y, 0.0)
             })
             .collect();
         MeasureResult::new(viewport, placements)

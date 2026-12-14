@@ -37,6 +37,10 @@ use crate::{
         Row, RowSpec, Text,
         box_widget::{Box, BoxSpec},
         popup::{Popup, local_popup_viewport},
+        popup_placement::{
+            AnchorPlacement, PopupArea, PopupCandidate, PopupClamp, PopupCrossAlign,
+            place_beside_anchor,
+        },
     },
 };
 
@@ -349,16 +353,49 @@ pub struct MenuAnchor {
 }
 
 impl MenuAnchor {
+    fn rect(self) -> Rect {
+        Rect {
+            x: self.center_x,
+            y: self.line_top,
+            width: 0.0,
+            height: self.line_bottom - self.line_top,
+        }
+    }
+
+    fn place_in(self, width: f32, viewport_width: f32) -> Rect {
+        let max_width = if viewport_width > 0.0 {
+            viewport_width - 2.0 * MENU_SCREEN_MARGIN
+        } else {
+            f32::INFINITY
+        };
+        let area = PopupArea::from_bounds(Rect {
+            x: MENU_SCREEN_MARGIN,
+            y: MENU_SCREEN_MARGIN,
+            width: max_width,
+            height: f32::INFINITY,
+        });
+        place_beside_anchor(
+            self.rect(),
+            Size {
+                width,
+                height: MENU_HEIGHT,
+            },
+            Some(area),
+            AnchorPlacement {
+                candidates: &[PopupCandidate::above(MENU_GAP_ABOVE_LINE)],
+                fallback: PopupCandidate::below(MENU_GAP_ABOVE_LINE),
+                cross_align: PopupCrossAlign::Center,
+                clamp: PopupClamp::CrossAxisOnly,
+            },
+        )
+        .bounds
+    }
+
     /// The menu's top edge: its bottom rides `MENU_GAP_ABOVE_LINE` above the
     /// line, or, when that would cross the window's top margin, its top rides
     /// the same gap below the line.
     pub fn menu_top(self) -> f32 {
-        let above = self.line_top - MENU_GAP_ABOVE_LINE - MENU_HEIGHT;
-        if above >= MENU_SCREEN_MARGIN {
-            above
-        } else {
-            self.line_bottom + MENU_GAP_ABOVE_LINE
-        }
+        self.place_in(0.0, 0.0).y
     }
 }
 
@@ -437,12 +474,9 @@ pub fn LiquidTextMenu(
         width += MENU_HEIGHT;
     }
 
-    let mut x = anchor.center_x - width * 0.5;
-    if viewport.width > 0.0 {
-        x = x.min(viewport.width - MENU_SCREEN_MARGIN - width);
-    }
-    x = x.max(MENU_SCREEN_MARGIN);
-    let y = anchor.menu_top();
+    let placed = anchor.place_in(width, viewport.width);
+    let x = placed.x;
+    let y = placed.y;
 
     let anchor = Rect {
         x,

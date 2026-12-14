@@ -4,7 +4,11 @@ use cranpose_core::rememberMutableStateOf;
 use cranpose_macros::composable;
 use cranpose_ui::{
     Modifier, Rect, Size,
-    widgets::{Box, BoxSpec, DialogSpec, DialogWithScrim, DismissReason, local_popup_viewport},
+    widgets::{
+        AnchorPlacement, Box, BoxSpec, DialogSpec, DialogWithScrim, DismissReason, PopupArea,
+        PopupCandidate, PopupClamp, PopupCrossAlign, PopupSide, local_popup_viewport,
+        place_beside_anchor,
+    },
     window_insets,
 };
 use cranpose_ui_graphics::{Color, EdgeInsets, GraphicsLayer, Point};
@@ -148,21 +152,52 @@ struct PopoverPlacement {
 
 impl PopoverPlacement {
     fn new(anchor: Rect, card: Size, viewport: Size, insets: EdgeInsets) -> Self {
-        let safe = Rect {
-            x: insets.left + EDGE,
-            y: insets.top + EDGE,
-            width: viewport.width - insets.left - insets.right - EDGE * 2.0,
-            height: viewport.height - insets.top - insets.bottom - EDGE * 2.0,
+        let area = PopupArea::from_viewport(viewport, insets, EDGE).unwrap_or_else(|| {
+            PopupArea::from_bounds(Rect {
+                x: insets.left + EDGE,
+                y: insets.top + EDGE,
+                width: viewport.width - insets.left - insets.right - EDGE * 2.0,
+                height: viewport.height - insets.top - insets.bottom - EDGE * 2.0,
+            })
+        });
+        let room_left = area.room(anchor, PopupSide::Left);
+        let room_right = area.room(anchor, PopupSide::Right);
+        let room_above = area.room(anchor, PopupSide::Above);
+        let room_below = area.room(anchor, PopupSide::Below);
+        let horizontal = if room_right >= room_left {
+            PopupSide::Right
+        } else {
+            PopupSide::Left
         };
-        let edge = tail_edge(anchor, card, safe);
-        let (card, tip) = card_beside(edge, anchor, card, safe);
-        let node = node_around(edge, card);
+        let vertical_fallback = if room_above >= room_below {
+            PopupSide::Above
+        } else {
+            PopupSide::Below
+        };
+        let candidates = [
+            PopupCandidate::new(horizontal, TAIL_HEIGHT),
+            PopupCandidate::above(TAIL_HEIGHT),
+        ];
+        let placed = place_beside_anchor(
+            anchor,
+            card,
+            Some(area),
+            AnchorPlacement {
+                candidates: &candidates,
+                fallback: PopupCandidate::new(vertical_fallback, TAIL_HEIGHT),
+                cross_align: PopupCrossAlign::Center,
+                clamp: PopupClamp::CrossAxisOnly,
+            },
+        );
+        let edge = tail_edge_for_side(placed.side);
+        let tip = tail_tip(edge, anchor, placed.bounds);
+        let node = node_around(edge, placed.bounds);
         Self {
             node,
             card: Rect {
-                x: card.x - node.x,
-                y: card.y - node.y,
-                ..card
+                x: placed.bounds.x - node.x,
+                y: placed.bounds.y - node.y,
+                ..placed.bounds
             },
             tail: GlassTail {
                 tip: (tip.x - node.x, tip.y - node.y),
@@ -204,34 +239,18 @@ impl PopoverPlacement {
     }
 }
 
-// The card's edge that the tail leaves: a side when the card fits beside the
-// anchor, the side with more room; else the bottom, the card above the
-// anchor, when it fits there or has more room there; else the top.
-fn tail_edge(anchor: Rect, card: Size, safe: Rect) -> GlassTailEdge {
-    let room_left = anchor.x - safe.x;
-    let room_right = safe.x + safe.width - (anchor.x + anchor.width);
-    let room_above = anchor.y - safe.y;
-    let room_below = safe.y + safe.height - (anchor.y + anchor.height);
-    if room_left.max(room_right) >= card.width + TAIL_HEIGHT {
-        if room_right >= room_left {
-            GlassTailEdge::Left
-        } else {
-            GlassTailEdge::Right
-        }
-    } else if room_above >= card.height + TAIL_HEIGHT || room_above >= room_below {
-        GlassTailEdge::Bottom
-    } else {
-        GlassTailEdge::Top
+// The card's edge that faces the anchor for the chosen popup side.
+fn tail_edge_for_side(side: PopupSide) -> GlassTailEdge {
+    match side {
+        PopupSide::Right => GlassTailEdge::Left,
+        PopupSide::Left => GlassTailEdge::Right,
+        PopupSide::Above => GlassTailEdge::Bottom,
+        PopupSide::Below => GlassTailEdge::Top,
     }
 }
 
-// The card in window coordinates on the far side of its tail from the
-// anchor, centred on the anchor and inside `safe`, and the tail's tip on the
-// anchor's facing edge, kept off the card's rounded corners.
-fn card_beside(edge: GlassTailEdge, anchor: Rect, card: Size, safe: Rect) -> (Rect, Point) {
-    let centred = |start: f32, length: f32, size: f32, middle: f32| {
-        (middle - size * 0.5).min(start + length - size).max(start)
-    };
+// The tail's tip on the anchor's facing edge, kept off the card's rounded corners.
+fn tail_tip(edge: GlassTailEdge, anchor: Rect, card: Rect) -> Point {
     let along = |value: f32, start: f32, length: f32| {
         value
             .min(start + length - CARD_RADIUS)
@@ -241,39 +260,15 @@ fn card_beside(edge: GlassTailEdge, anchor: Rect, card: Size, safe: Rect) -> (Re
         anchor.x + anchor.width * 0.5,
         anchor.y + anchor.height * 0.5,
     );
-    let beside = |x: f32, tip_x: f32| {
-        let y = centred(safe.y, safe.height, card.height, middle.y);
-        (
-            Rect {
-                x,
-                y,
-                width: card.width,
-                height: card.height,
-            },
-            Point::new(tip_x, along(middle.y, y, card.height)),
-        )
-    };
-    let over = |y: f32, tip_y: f32| {
-        let x = centred(safe.x, safe.width, card.width, middle.x);
-        (
-            Rect {
-                x,
-                y,
-                width: card.width,
-                height: card.height,
-            },
-            Point::new(along(middle.x, x, card.width), tip_y),
-        )
-    };
     match edge {
-        GlassTailEdge::Left => beside(
-            anchor.x + anchor.width + TAIL_HEIGHT,
+        GlassTailEdge::Left => Point::new(
             anchor.x + anchor.width,
+            along(middle.y, card.y, card.height),
         ),
-        GlassTailEdge::Right => beside(anchor.x - TAIL_HEIGHT - card.width, anchor.x),
-        GlassTailEdge::Bottom => over(anchor.y - TAIL_HEIGHT - card.height, anchor.y),
-        GlassTailEdge::Top => over(
-            anchor.y + anchor.height + TAIL_HEIGHT,
+        GlassTailEdge::Right => Point::new(anchor.x, along(middle.y, card.y, card.height)),
+        GlassTailEdge::Bottom => Point::new(along(middle.x, card.x, card.width), anchor.y),
+        GlassTailEdge::Top => Point::new(
+            along(middle.x, card.x, card.width),
             anchor.y + anchor.height,
         ),
     }
