@@ -408,7 +408,7 @@ impl MeshBuilder {
 }
 
 /// The shape stage's step between two records' depths.
-const DEPTH_STEP: f32 = 1.0 / 1_048_576.0;
+const DEPTH_STEP: f32 = 1.0 / 65_535.0;
 const INFINITE_GRADIENT_POINT: f32 = 1.0e30;
 
 type Point = [f32; 2];

@@ -1069,7 +1069,7 @@ var<private> frag: VertexOutput;
 
 // Depth steps one record apart: 2^-20, a whole number of ulps below 1, so
 // every record's depth is exact and interpolation cannot reorder two.
-const DEPTH_STEP: f32 = 1.0 / 1048576.0;
+const DEPTH_STEP: f32 = 1.0 / 65535.0;
 
 // The depth of the record at `instance`: its place in the pass's draw
 // order, counted from the batch's first record in `uniforms.reserved.x` and

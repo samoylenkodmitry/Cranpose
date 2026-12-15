@@ -331,7 +331,8 @@ pub(crate) fn texture_format_bytes_per_pixel(format: wgpu::TextureFormat) -> u64
         | wgpu::TextureFormat::Rg8Unorm
         | wgpu::TextureFormat::Rg8Snorm
         | wgpu::TextureFormat::Rg8Uint
-        | wgpu::TextureFormat::Rg8Sint => 2,
+        | wgpu::TextureFormat::Rg8Sint
+        | wgpu::TextureFormat::Depth16Unorm => 2,
         wgpu::TextureFormat::R32Uint
         | wgpu::TextureFormat::R32Sint
         | wgpu::TextureFormat::R32Float
@@ -1470,20 +1471,6 @@ impl UploadMode {
         match backend {
             wgpu::Backend::Metal => Self::for_device(device),
             _ => Self::Copied,
-        }
-    }
-
-    /// How many times a frame's uploads a ring's buffer may hold and stay
-    /// for the next frames. A copied ring keeps one buffer, so it keeps a
-    /// roomy one. A mapped ring keeps one for each frame in flight, made at
-    /// a quarter more than the frame that asked: at four times, the buffers
-    /// of a screen's first frames, which upload everything, stayed. On the
-    /// desktop gauntlet at tier 16 its vertex buffers held 13.3 MB for
-    /// frames of 3.2 MB.
-    pub(crate) fn shrink_factor(self) -> u64 {
-        match self {
-            Self::Copied => 4,
-            Self::Mapped => 2,
         }
     }
 }

@@ -348,3 +348,72 @@ fn shadow_surfaces_respect_shared_budget_and_prune_on_unmount() {
         1,
     );
 }
+
+#[test]
+fn oversized_frame_buffers_reclaim_after_startup_spike() {
+    use cranpose_render_common::Renderer as _;
+
+    let _lock = support::gpu_test_lock();
+    let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+    let device = renderer.try_device().expect("device").clone();
+    let (texture, view) = support::swapchain_target(&device, 256, 256);
+
+    let spike_nodes: Vec<_> = (0..4_000)
+        .map(|i| {
+            let x = ((i % 64) * 4) as f32;
+            let y = ((i / 64) * 4) as f32;
+            support::solid_rect(
+                Rect {
+                    x,
+                    y,
+                    width: 3.0,
+                    height: 3.0,
+                },
+                Color(((i % 7) as f32) / 7.0, 0.4, 0.7, 1.0),
+            )
+        })
+        .collect();
+    let spike = support::page_graph(256, 256, spike_nodes);
+    renderer.scene_mut().describe(&spike);
+    support::draw_settled(&mut renderer, |r| {
+        r.render_swapchain_image_for_tests(&texture, &view, 0, 2, false)
+    })
+    .expect("draw spike frame");
+    let _poll = device.poll(wgpu::PollType::wait_indefinitely());
+    let after_spike = device
+        .generate_allocator_report()
+        .map(|report| report.total_allocated_bytes);
+
+    let small = support::page_graph(
+        256,
+        256,
+        vec![support::solid_rect(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 16.0,
+                height: 16.0,
+            },
+            Color(0.2, 0.5, 0.8, 1.0),
+        )],
+    );
+    renderer.scene_mut().describe(&small);
+    for frame in 1..=130u32 {
+        support::draw_settled(&mut renderer, |r| {
+            r.render_swapchain_image_for_tests(&texture, &view, frame % 2, 2, false)
+        })
+        .expect("draw small frame");
+    }
+    let _poll = device.poll(wgpu::PollType::wait_indefinitely());
+    let after_steady = device
+        .generate_allocator_report()
+        .map(|report| report.total_allocated_bytes);
+    drop(renderer);
+
+    if let (Some(spike_bytes), Some(steady_bytes)) = (after_spike, after_steady) {
+        assert!(
+            steady_bytes < spike_bytes,
+            "steady frames after a startup spike must reclaim oversized GPU buffers              (spike={spike_bytes} steady={steady_bytes})"
+        );
+    }
+}

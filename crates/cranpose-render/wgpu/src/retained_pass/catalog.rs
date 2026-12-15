@@ -162,6 +162,7 @@ pub(crate) struct RetainedChunkRef {
     pub(crate) key: RetainedChunkKey,
     pub(crate) bounds: Rect,
     pub(crate) has_occluders: bool,
+    pub(crate) depth_span: u32,
     pub(crate) item_count: u32,
 }
 
@@ -176,9 +177,16 @@ pub(crate) struct RetainedSpan {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RetainedChunkMeta {
+    pub(crate) has_occluders: bool,
+    pub(crate) depth_span: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RetainedCatalogEntry {
     pub(crate) key: RetainedChunkKey,
     pub(crate) has_occluders: bool,
+    pub(crate) depth_span: u32,
 }
 
 // Live GPU retained chunk catalog sent back to the producer only when it changes.
@@ -190,7 +198,7 @@ pub(crate) struct RetainedCatalogUpdate {
 // Producer-side mirror of the GPU retained chunk keys currently resident.
 #[derive(Default)]
 pub(crate) struct RetainedCatalog {
-    entries: HashMap<RetainedChunkKey, bool>,
+    entries: HashMap<RetainedChunkKey, RetainedChunkMeta>,
 }
 
 impl RetainedCatalog {
@@ -202,17 +210,23 @@ impl RetainedCatalog {
         self.entries.clear();
         self.entries.reserve(update.entries.len());
         for entry in update.entries {
-            self.entries.insert(entry.key, entry.has_occluders);
+            self.entries.insert(
+                entry.key,
+                RetainedChunkMeta {
+                    has_occluders: entry.has_occluders,
+                    depth_span: entry.depth_span,
+                },
+            );
         }
     }
 
     #[inline]
-    pub(crate) fn lookup(&self, key: RetainedChunkKey) -> Option<bool> {
+    pub(crate) fn lookup(&self, key: RetainedChunkKey) -> Option<RetainedChunkMeta> {
         self.entries.get(&key).copied()
     }
 
     pub(crate) fn heap_bytes(&self) -> usize {
-        self.entries.capacity() * size_of::<(RetainedChunkKey, bool)>()
+        self.entries.capacity() * size_of::<(RetainedChunkKey, RetainedChunkMeta)>()
     }
 }
 

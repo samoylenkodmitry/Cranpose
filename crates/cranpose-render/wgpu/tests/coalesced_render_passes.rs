@@ -40,7 +40,7 @@ fn depth_texture(device: &wgpu::Device) -> wgpu::Texture {
     make_texture(
         device,
         "coalesced depth",
-        wgpu::TextureFormat::Depth32Float,
+        wgpu::TextureFormat::Depth16Unorm,
         wgpu::TextureUsages::RENDER_ATTACHMENT,
     )
 }

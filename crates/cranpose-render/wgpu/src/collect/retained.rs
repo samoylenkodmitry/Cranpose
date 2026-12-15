@@ -349,7 +349,7 @@ fn collect_retained_items(
             index = group.end;
             continue;
         };
-        if let Some(has_occluders) = can_skip_chunk(
+        if let Some(meta) = can_skip_chunk(
             group.first_record,
             key,
             group.bounds,
@@ -359,7 +359,8 @@ fn collect_retained_items(
             out.bank().push_retained_chunk(RetainedChunkRef {
                 key,
                 bounds: group.bounds,
-                has_occluders,
+                has_occluders: meta.has_occluders,
+                depth_span: meta.depth_span,
                 item_count: group.items,
             });
             index = group.end;
@@ -479,11 +480,11 @@ fn can_skip_chunk(
     bounds: Rect,
     context: &WalkContext<'_>,
     retained: RetainedCollect<'_>,
-) -> Option<bool> {
+) -> Option<crate::retained_pass::RetainedChunkMeta> {
     if retained.allow_skip != RetainedSkip::Allow {
         return None;
     }
-    let has_occluders = retained.catalog.lookup(key)?;
+    let meta = retained.catalog.lookup(key)?;
     if context.settings.shown.is_some() {
         let target = retained.shown?;
         let setting = retained.setting?;
@@ -491,5 +492,5 @@ fn can_skip_chunk(
             return None;
         }
     }
-    Some(has_occluders)
+    Some(meta)
 }

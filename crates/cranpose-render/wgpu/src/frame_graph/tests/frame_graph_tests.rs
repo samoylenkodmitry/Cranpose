@@ -178,16 +178,22 @@ fn a_copied_ring_outlives_the_frames_that_fill_a_quarter_of_it() {
 }
 
 #[test]
-fn a_mapped_ring_outlives_the_frames_that_fill_half_of_it() {
-    let capacity = 16 * MIN_UPLOAD_BUFFER_BYTES;
+fn a_mapped_ring_outlives_the_frames_that_fill_two_thirds_of_it() {
+    let capacity = 15 * MIN_UPLOAD_BUFFER_BYTES;
     let mapped = super::UploadMode::Mapped;
-    assert!(ring_outlives_frame(capacity, capacity / 2, mapped));
-    assert!(ring_outlives_frame(capacity, capacity / 2 - 1, mapped));
-    assert!(!ring_outlives_frame(
-        capacity,
-        (capacity - MIN_UPLOAD_BUFFER_BYTES) / 2,
-        mapped
-    ));
+    let two_thirds = 10 * MIN_UPLOAD_BUFFER_BYTES;
+    assert!(
+        ring_outlives_frame(capacity, two_thirds, mapped),
+        "1.5x capacity stays pooled"
+    );
+    assert!(
+        ring_outlives_frame(capacity, two_thirds - 1, mapped),
+        "just below 1.5x stays pooled after upload alignment"
+    );
+    assert!(
+        !ring_outlives_frame(capacity, capacity / 2, mapped),
+        "a 2x doubled growth buffer is reclaimed on mapped rings"
+    );
 }
 
 #[test]

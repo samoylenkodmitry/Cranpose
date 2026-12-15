@@ -263,12 +263,11 @@ pub(crate) fn take_largest_fitting<T>(
 // `MIN_UPLOAD_BUFFER_BYTES` a ring makes its buffers in, so a ring keeps the
 // buffer it makes for such a frame's need.
 pub(crate) fn ring_outlives_frame(capacity: u64, staged: u64, mode: super::UploadMode) -> bool {
-    staged == 0
-        || capacity
-            <= super::align_u64_to(
-                staged.saturating_mul(mode.shrink_factor()),
-                super::MIN_UPLOAD_BUFFER_BYTES,
-            )
+    let limit = match mode {
+        super::UploadMode::Copied => staged.saturating_mul(4),
+        super::UploadMode::Mapped => staged.saturating_add(staged / 2),
+    };
+    staged == 0 || capacity <= super::align_u64_to(limit, super::MIN_UPLOAD_BUFFER_BYTES)
 }
 
 pub(crate) fn mapped_open_capacity(
