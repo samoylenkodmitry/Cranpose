@@ -243,3 +243,86 @@ fn a_renderer_given_a_new_device_drops_its_inline_one_without_waiting_for_its_bu
         "replacing the inline renderer",
     );
 }
+
+#[test]
+fn a_present_thread_prepared_on_the_same_device_reuses_uploaded_images() {
+    let _lock = support::gpu_test_lock();
+    let Some(target) = target_or_skip("reuse uploaded images") else {
+        return;
+    };
+    const SIDE: u32 = 1024;
+    let image_bytes = (SIDE * SIDE * 4) as u64;
+    let pixels = vec![180u8; image_bytes as usize];
+    let image = cranpose_ui_graphics::ImageBitmap::from_rgba8(SIDE, SIDE, pixels)
+        .expect("large rgba image");
+    let graph = support::contract_layer(
+        Some(cranpose_core::NodeId(8_801)),
+        cranpose_render_common::graph::CachePolicy::None,
+        cranpose_ui_graphics::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: WIDTH as f32,
+            height: HEIGHT as f32,
+        },
+        cranpose_render_common::graph::ProjectiveTransform::identity(),
+        vec![support::draw_node(
+            cranpose_ui_graphics::DrawPrimitive::Image {
+                rect: cranpose_ui_graphics::Rect {
+                    x: 8.0,
+                    y: 8.0,
+                    width: 64.0,
+                    height: 64.0,
+                },
+                image,
+                alpha: 1.0,
+                color_filter: None,
+                sampling: cranpose_ui_graphics::ImageSampling::Linear,
+                src_rect: None,
+            },
+            None,
+        )],
+    );
+
+    let mut renderer = WgpuRenderer::new(&[support::TEST_FONT]);
+    renderer.init_gpu_compiling_inline_for_tests(target.clone());
+    let before_pixels = window_pixels(&mut renderer, &target, &graph);
+    let allocated_before = target
+        .device
+        .generate_allocator_report()
+        .map(|report| report.total_allocated_bytes);
+
+    renderer
+        .prepare_present_thread(target.clone(), Arc::new(|| {}), None, None)
+        .expect("the present thread starts");
+    let deadline = Instant::now() + WARM_DEADLINE;
+    loop {
+        if renderer.warm_next_backend(&image_config()) == NextBackend::Ready {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the present thread never got warm"
+        );
+        std::thread::yield_now();
+    }
+    let allocated_while_both_live = target
+        .device
+        .generate_allocator_report()
+        .map(|report| report.total_allocated_bytes);
+
+    assert_eq!(
+        window_pixels(&mut renderer, &target, &graph),
+        before_pixels,
+        "inline frames keep matching pixels after sharing images with the warming thread"
+    );
+    if let (Some(before), Some(during)) = (allocated_before, allocated_while_both_live) {
+        let growth = during.saturating_sub(before);
+        // The warming thread owns its own small targets (128x96 depth/warm image
+        // and text atlas) but must not allocate a duplicate 4 MiB copy of the
+        // already-uploaded image texture.
+        assert!(
+            growth < image_bytes,
+            "warming a same-device present thread grew allocated GPU memory by {growth} bytes              (>= {image_bytes} byte image); uploaded image textures were duplicated"
+        );
+    }
+}

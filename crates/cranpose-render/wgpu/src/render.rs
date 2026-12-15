@@ -578,37 +578,14 @@ fn create_viewport_uniform_layout(device: &wgpu::Device) -> wgpu::BindGroupLayou
     })
 }
 
-fn create_image_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("Image Texture Bind Group Layout"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    multisampled: false,
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-        ],
-    })
-}
-
 #[expect(clippy::multiple_inherent_impl, reason = "draw passes in draw_pass")]
 impl GpuRenderer {
-    pub(crate) fn new(init: crate::gpu_target::GpuRendererInit) -> Self {
+    pub(crate) fn new(mut init: crate::gpu_target::GpuRendererInit) -> Self {
         let construction_started = Instant::now();
         let display_format = init.target.surface_format;
         let composition_format = crate::offscreen::composition_format(display_format);
         let surface_atlases = crate::frame::SurfaceAtlases::new(&init, composition_format);
+        let (image_bind_group_layout, images) = init_image_resources(&mut init);
         let (device, queue) = (init.target.device, init.target.queue);
         let adapter_backend = init.target.adapter_backend;
         let copy_free = UploadMode::copy_free(&device, adapter_backend);
@@ -618,7 +595,6 @@ impl GpuRenderer {
             copy_free,
         );
         let uniform_bind_group_layout = create_viewport_uniform_layout(&device);
-        let image_bind_group_layout = create_image_bind_group_layout(&device);
         let image_nearest_sampler =
             device.create_sampler(&image_sampler_descriptor(ImageSampling::Nearest));
         let image_linear_sampler =
@@ -759,7 +735,7 @@ impl GpuRenderer {
             run_store,
             retained_chunks: crate::retained_pass::RetainedPassCache::default(),
             retained_miss: false,
-            images: ImageTextures::new(),
+            images,
             copy_free,
             stage_side_scratch: StageSideScratch::default(),
             deferred_offscreen_releases: Vec::new(),
@@ -1747,6 +1723,12 @@ impl GpuRenderer {
         self.draw_run_calls(pass, &self.run_store.arena_binding(chunk), calls)
     }
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn shared_images(&self) -> Option<SharedImageTextures> {
+        self.images
+            .snapshot(&self.pipelines.image_bind_group_layout)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn surface_format(&self) -> wgpu::TextureFormat {
         self.display_format
     }
@@ -2088,7 +2070,9 @@ mod image_draws;
 pub(crate) use draw_space::{ArenaPlacement, DrawSpace, clipped_bounds};
 use draw_space::{draw_rect_is_visible_in_viewport, expand_rect, snapped_quad_bounds};
 mod image_textures;
-use image_textures::ImageTextures;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use image_textures::SharedImageTextures;
+use image_textures::{ImageTextures, init_image_resources};
 mod text_glyph_cache;
 mod text_item_cache;
 mod text_resources;

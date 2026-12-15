@@ -333,6 +333,7 @@ impl ImageBatch {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct CachedImageTexture {
     pub(super) bind_groups: ImageBindGroups,
     pub(super) _texture: wgpu::Texture,
@@ -340,6 +341,7 @@ pub(super) struct CachedImageTexture {
     pub(super) bytes: usize,
 }
 
+#[derive(Clone)]
 pub(super) struct ImageBindGroups {
     pub(super) alpha_mask: bool,
     pub(super) nearest: wgpu::BindGroup,

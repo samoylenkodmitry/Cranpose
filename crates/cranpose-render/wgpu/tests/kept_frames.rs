@@ -115,6 +115,10 @@ fn shows_scene_advances_kept_pixels_and_settles_warmup() {
             renderer.shows_scene(width, height),
             "unchanged shader scene stays shown while kept-pixel readbacks advance"
         );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "poll background shader readback persistence in integration test"
+        )]
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(

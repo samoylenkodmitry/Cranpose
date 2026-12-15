@@ -675,12 +675,12 @@ fn a_final_frame_clears_a_superseded_placeholder_landing_so_shows_scene_settles(
     drop(hold);
     support::wait_for_background_compiler_idle();
 
+    let shows_scene = renderer.shows_scene(WIDTH, HEIGHT);
+    let needs_warmup = renderer.needs_frame_warmup();
+    drop(renderer);
+    assert!(shows_scene, "surface already shows the final plain scene");
     assert!(
-        renderer.shows_scene(WIDTH, HEIGHT),
-        "surface already shows the final plain scene"
-    );
-    assert!(
-        !renderer.needs_frame_warmup(),
+        !needs_warmup,
         "an obsolete compile landing after a superseding final frame must not keep warmup active"
     );
 }
@@ -714,18 +714,23 @@ fn shows_scene_does_not_skip_a_due_deferred_fill() {
     .expect("draw first throttled frame");
 
     let deadline = Instant::now() + Duration::from_millis(100);
-    while renderer.frame_warmup_due_in() != Some(Duration::ZERO)
-        && !renderer.needs_frame_warmup()
+    while renderer
+        .frame_warmup_due_in()
+        .is_some_and(|due| !due.is_zero())
         && Instant::now() < deadline
     {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "wait for deferred fill pacing deadline in integration test"
+        )]
         std::thread::sleep(Duration::from_millis(1));
     }
+    let needs_warmup = renderer.needs_frame_warmup();
+    let shows_scene = renderer.shows_scene(width, height);
+    drop(renderer);
+    assert!(needs_warmup, "deferred fill must become due for warmup");
     assert!(
-        renderer.needs_frame_warmup(),
-        "deferred fill must become due for warmup"
-    );
-    assert!(
-        !renderer.shows_scene(width, height),
+        !shows_scene,
         "a surface with a due deferred fill must render instead of claiming it shows the scene"
     );
 }
