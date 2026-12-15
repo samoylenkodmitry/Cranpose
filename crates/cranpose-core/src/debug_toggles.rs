@@ -33,11 +33,18 @@ impl DebugToggle {
     }
 
     /// Reads the toggle's value through `read`.
+    #[inline]
     pub fn with<R>(&self, read: impl FnOnce(Option<&str>) -> R) -> R {
         let generation = GENERATION.load(Ordering::Acquire);
         if self.absent_generation.load(Ordering::Acquire) == generation {
             return read(None);
         }
+        self.with_slow(generation, read)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn with_slow<R>(&self, generation: u64, read: impl FnOnce(Option<&str>) -> R) -> R {
         let mut cached = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
         if cached.as_ref().is_none_or(|(seen, _)| *seen != generation) {
             *cached = Some((generation, debug_toggle(self.name)));
@@ -50,21 +57,25 @@ impl DebugToggle {
     }
 
     /// Whether the toggle holds any value.
+    #[inline]
     pub fn is_set(&self) -> bool {
         self.with(|value| value.is_some())
     }
 
     /// Whether the toggle is switched on: `1`, `true` or `yes`.
+    #[inline]
     pub fn flag(&self) -> bool {
         self.with(|value| matches!(value, Some("1" | "true" | "yes")))
     }
 
     /// Whether the toggle holds exactly `expected`.
+    #[inline]
     pub fn equals(&self, expected: &str) -> bool {
         self.with(|value| value == Some(expected))
     }
 
     /// The toggle parsed as `T`, when set and well formed.
+    #[inline]
     pub fn parse<T: FromStr>(&self) -> Option<T> {
         self.with(|value| value.and_then(|value| value.parse().ok()))
     }

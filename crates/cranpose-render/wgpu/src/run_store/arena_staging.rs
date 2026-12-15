@@ -10,7 +10,7 @@ use super::{
     painted_stops,
 };
 use crate::{
-    idle_pool::{RecentPeak, shrink_vec_to_peak},
+    idle_pool::{RecentPeak, note_vec_len, shrink_vec_to_peak},
     run_geometry::ShapeFill,
     scene::Placement,
 };
@@ -53,14 +53,30 @@ pub(crate) struct ArenaStaging {
 
 impl ArenaStaging {
     pub(super) fn note_lens(&mut self) {
-        self.peaks.bodies.reach(self.bodies.len() as u64);
-        self.peaks.curves.reach(self.curves.len() as u64);
-        self.peaks.brushes.reach(self.brushes.len() as u64);
-        self.peaks.stops.reach(self.stops.len() as u64);
-        self.peaks.placements.reach(self.placements.len() as u64);
-        self.peaks.brush_map.reach(self.brush_map.len() as u64);
-        self.peaks.painted.reach(self.painted.len() as u64);
-        self.peaks.draws.reach(self.draws.len() as u64);
+        note_vec_len(&self.bodies, self.bodies.capacity(), &mut self.peaks.bodies);
+        note_vec_len(&self.curves, self.curves.capacity(), &mut self.peaks.curves);
+        note_vec_len(
+            &self.brushes,
+            self.brushes.capacity(),
+            &mut self.peaks.brushes,
+        );
+        note_vec_len(&self.stops, self.stops.capacity(), &mut self.peaks.stops);
+        note_vec_len(
+            &self.placements,
+            self.placements.capacity(),
+            &mut self.peaks.placements,
+        );
+        note_vec_len(
+            &self.brush_map,
+            self.brush_map.capacity(),
+            &mut self.peaks.brush_map,
+        );
+        note_vec_len(
+            &self.painted,
+            self.painted.capacity(),
+            &mut self.peaks.painted,
+        );
+        note_vec_len(&self.draws, self.draws.capacity(), &mut self.peaks.draws);
     }
 
     pub(super) fn clear(&mut self) {

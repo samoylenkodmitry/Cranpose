@@ -11,7 +11,7 @@ use std::{fmt, rc::Rc};
 use buffer_uploads::{BeforePassWriter, BufferUploads};
 pub(crate) use mapped_pool::{
     MAX_POOLED_GENERATIONS, MapRequests, MappedBuffers, MappedPool, UploadGeneration,
-    mapped_open_capacity, ring_outlives_frame, take_largest_fitting,
+    mapped_open_capacity, take_largest_fitting,
 };
 use pass_timing::{GpuPassTimingReport, PassTimer};
 use texture_copies::encode_texture_region_copy;
@@ -555,7 +555,8 @@ impl WgpuFrameGraphExecutor {
         (pass_index, pass_label): (usize, Option<&'static str>),
         run: impl for<'pass> FnOnce(&mut PassContext<'pass>) -> Result<u32, FrameGraphError>,
     ) -> Result<u32, FrameGraphError> {
-        let pass_start = Instant::now();
+        let pass_timing = frame_graph_pass_telemetry_threshold_ms()
+            .map(|threshold_ms| (Instant::now(), threshold_ms));
         let mut context = PassContext {
             device,
             encoder,
@@ -567,7 +568,9 @@ impl WgpuFrameGraphExecutor {
         };
         let result = run(&mut context);
         let recorded_pass_count = result?;
-        log_frame_graph_pass_timing(pass_start, pass_label, pass_index);
+        if let Some((pass_start, threshold_ms)) = pass_timing {
+            log_frame_graph_pass_timing(pass_start, threshold_ms, pass_label, pass_index);
+        }
         Ok(recorded_pass_count)
     }
 
@@ -1709,60 +1712,16 @@ impl UploadRing {
         stats
     }
 
-    /// Ends the frame before its submit: a copied ring keeps its last
-    /// buffer, unless the frame used a small part of it; a mapped ring
-    /// unmaps the frame's buffers, to map them again after the submit,
-    /// and drops those the frame used a small part of.
     fn finish_frame(&mut self) {
-        let staged = self
-            .generations
-            .iter()
-            .map(|generation| generation.cursor)
-            .sum();
-        match &mut self.chunks {
-            Some(chunks) => {
-                if staged > 0 {
-                    self.recent.reach(staged);
-                    self.recent.end_frame();
-                    self.last_total = staged;
-                    self.frame_need = align_u64_to(staged + staged / 4, MIN_UPLOAD_BUFFER_BYTES);
-                }
-                mapped_pool::recycle_ring(
-                    &mut self.generations,
-                    self.recent.value(),
-                    chunks,
-                    &mut self.requests,
-                );
-            }
-            None => {
-                let keep = self.generations.len().saturating_sub(1);
-                self.generations.drain(..keep);
-                if let Some(last) = self.generations.last()
-                    && !ring_outlives_frame(last.capacity, staged, UploadMode::Copied)
-                {
-                    self.generations.clear();
-                }
-            }
-        }
-        self.reset();
+        mapped_pool::finish_upload_ring(self);
     }
 
     fn recall(&mut self) {
         self.requests.recall();
     }
 
-    /// Opens a frame. Buffers of a frame that never finished stay usable:
-    /// a copied ring's since nothing was copied into them, a mapped
-    /// ring's since nothing was submitted.
     fn reset(&mut self) {
-        let keep = self.generations.len().saturating_sub(1);
-        self.generations.drain(..keep);
-        for generation in &mut self.generations {
-            generation.cursor = 0;
-            generation.staged_at = 0;
-        }
-        self.staging.clear();
-        self.written = FrameCommandStats::default();
+        mapped_pool::reset_upload_ring(self);
     }
 }
 
@@ -1881,6 +1840,7 @@ pub(crate) struct FrameUploadAllocators {
     buffers: BufferUploads,
     /// Made on the first upload, once the device says how uploads reach it.
     rings: Option<[UploadRing; 3]>,
+    rings_dirty: bool,
 }
 
 fn frame_rings(device: &wgpu::Device, mode: UploadMode) -> [UploadRing; 3] {
@@ -1926,6 +1886,7 @@ impl FrameUploadAllocators {
             "upload_uniform requires a uniform allocator spec"
         );
         let binding = align_u64_to(spec.size.max(bytes.len() as u64), 16);
+        self.rings_dirty = true;
         let ring = &mut self
             .rings
             .get_or_insert_with(|| frame_rings(device, UploadMode::for_device(device)))
@@ -1966,7 +1927,12 @@ impl FrameUploadAllocators {
             UploadAllocatorKind::Uniform,
             "upload_buffer takes a vertex or index allocator spec"
         );
-        let Self { buffers, rings } = self;
+        let Self {
+            buffers,
+            rings,
+            rings_dirty,
+        } = self;
+        *rings_dirty = true;
         let ring = &mut rings
             .get_or_insert_with(|| frame_rings(device, UploadMode::for_device(device)))
             [spec.kind.ring()];
@@ -2003,7 +1969,11 @@ impl FrameUploadAllocators {
     }
 
     fn encode_pending(&mut self, writer: &impl BeforePassWriter) -> FrameCommandStats {
-        let Self { buffers, rings } = self;
+        let Self {
+            buffers,
+            rings,
+            rings_dirty: _,
+        } = self;
         let mut stats = FrameCommandStats::default();
         for ring in rings.iter_mut().flatten() {
             stats += ring.stage_pending(&mut |buffer, offset, bytes| {
@@ -2019,6 +1989,7 @@ impl FrameUploadAllocators {
                 ring.finish_frame();
             }
         }
+        self.rings_dirty = false;
     }
 
     pub(crate) fn trim_idle(&mut self) {
@@ -2034,8 +2005,11 @@ impl FrameUploadAllocators {
 
     pub(crate) fn reset(&mut self) {
         self.buffers.reset();
-        for ring in self.rings.iter_mut().flatten() {
-            ring.reset();
+        if self.rings_dirty {
+            self.rings_dirty = false;
+            for ring in self.rings.iter_mut().flatten() {
+                ring.reset();
+            }
         }
     }
 }

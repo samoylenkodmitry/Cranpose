@@ -547,7 +547,7 @@ fn take_cached_members<'a, 'scene>(
             disjoint,
             scale,
             limit,
-            &mut pass.pending,
+            pass.pending,
             &mut shaded.candidates,
         ) {
             if kept != index {
@@ -714,8 +714,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         limit: u32,
         shaded: &mut ShadedBackdropScratch,
     ) {
-        ensure_sorted_by_key(&mut pass.pending, composite_z);
-        let sheet_count = prepare_shaded_pack(&pass.pending, limit, shaded);
+        ensure_sorted_by_key(pass.pending, composite_z);
+        let sheet_count = prepare_shaded_pack(pass.pending, limit, shaded);
         for sheet_index in 0..sheet_count {
             let Some(sheet) = shaded.pack.packer.atlases().get(sheet_index) else {
                 break;
@@ -723,7 +723,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             let atlas_size = sheet.padded_size(limit);
             if !self.renderer.layer_cache.fits(atlas_size.0, atlas_size.1)
                 || !collect_sheet_members(
-                    &pass.pending,
+                    pass.pending,
                     &shaded.candidates,
                     &shaded.pack,
                     sheet_index,
@@ -774,7 +774,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             ) {
                 commit_shaded_sheet(
                     self.renderer,
-                    &mut pass.pending,
+                    pass.pending,
                     &shaded.candidates,
                     &shaded.members,
                     &atlas,

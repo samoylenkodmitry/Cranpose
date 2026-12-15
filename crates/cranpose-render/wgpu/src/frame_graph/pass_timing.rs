@@ -507,14 +507,14 @@ pub(crate) fn frame_graph_pass_telemetry_threshold_ms() -> Option<f64> {
         .threshold_ms()
 }
 
+#[cold]
+#[inline(never)]
 pub(super) fn log_frame_graph_pass_timing(
     start: Instant,
+    threshold_ms: f64,
     label: Option<&'static str>,
     pass_index: usize,
 ) {
-    let Some(threshold_ms) = frame_graph_pass_telemetry_threshold_ms() else {
-        return;
-    };
     let total_ms = start.elapsed().as_secs_f64() * 1000.0;
     if total_ms < threshold_ms {
         return;

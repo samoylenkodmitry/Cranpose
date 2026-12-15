@@ -6,8 +6,17 @@ use cranpose_ui_graphics::Rect;
 
 use super::{
     BatchBreaks, FrameDamage, FrameStatsSnapshot, IsolatedLayerStat, TOP_ISOLATED_LAYER_LIMIT,
-    shadow_cache_diagnostics_enabled,
+    WindowRects, shadow_cache_diagnostics_enabled,
 };
+
+#[derive(Clone, Copy, Default)]
+enum FrameDamageKind {
+    #[default]
+    Untracked,
+    Skipped,
+    Full,
+    Part,
+}
 use crate::{frame_graph::FrameCommandStats, run_geometry::ShapeFill};
 
 #[derive(Default)]
@@ -67,7 +76,8 @@ pub(crate) struct FrameStats {
     pub draw_calls: Cell<u32>,
     pub batch_breaks: Cell<BatchBreaks>,
     pub glyph_pixels: Cell<f64>,
-    pub damage: Cell<FrameDamage>,
+    damage_kind: Cell<FrameDamageKind>,
+    damage_rects: Cell<WindowRects>,
     pub repainted_pixels: Cell<u64>,
     pub kept_stand_in_pixels: Cell<u64>,
     pub text_image_cache_hits: Cell<u32>,
@@ -427,7 +437,41 @@ impl FrameStats {
         );
     }
 
+    pub(crate) fn set_damage(&self, damage: FrameDamage) {
+        match damage {
+            FrameDamage::Untracked => self.damage_kind.set(FrameDamageKind::Untracked),
+            FrameDamage::Skipped => self.damage_kind.set(FrameDamageKind::Skipped),
+            FrameDamage::Full => self.damage_kind.set(FrameDamageKind::Full),
+            FrameDamage::Part(rects) => {
+                self.damage_kind.set(FrameDamageKind::Part);
+                self.damage_rects.set(rects);
+            }
+        }
+    }
+
+    fn damage(&self) -> FrameDamage {
+        match self.damage_kind.get() {
+            FrameDamageKind::Untracked => FrameDamage::Untracked,
+            FrameDamageKind::Skipped => FrameDamage::Skipped,
+            FrameDamageKind::Full => FrameDamage::Full,
+            FrameDamageKind::Part => FrameDamage::Part(self.damage_rects.get()),
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn snapshot(&self) -> FrameStatsSnapshot {
+        self.snapshot_with_pipelines(crate::render::pipelines_created())
+    }
+
+    fn top_isolated_layers(&self) -> [Option<IsolatedLayerStat>; TOP_ISOLATED_LAYER_LIMIT] {
+        if self.top_isolated_layer_count.get() == 0 {
+            [None; TOP_ISOLATED_LAYER_LIMIT]
+        } else {
+            *self.top_isolated_layers.borrow()
+        }
+    }
+
+    pub(crate) fn snapshot_with_pipelines(&self, pipelines_created: u64) -> FrameStatsSnapshot {
         let retained_texture_bytes = self
             .offscreen_pool_bytes
             .get()
@@ -488,7 +532,7 @@ impl FrameStats {
             shape_specialized_draws: self.shape_specialized_draws.get(),
             shape_interior_draws: self.shape_interior_draws.get(),
             depth_passes: self.depth_passes.get(),
-            pipelines_created: crate::render::pipelines_created(),
+            pipelines_created,
             shader_pipeline_fallback_draws: self.shader_pipeline_fallback_draws.get(),
             shader_specialized_draws: self.shader_specialized_draws.get(),
             placeholder_draws: self.placeholder_draws.get(),
@@ -497,7 +541,7 @@ impl FrameStats {
             draw_calls: self.draw_calls.get(),
             batch_breaks: self.batch_breaks.get(),
             glyph_pixels: self.glyph_pixels.get(),
-            damage: self.damage.get(),
+            damage: self.damage(),
             repainted_pixels: self.repainted_pixels.get(),
             kept_stand_in_pixels: self.kept_stand_in_pixels.get(),
             text_image_cache_hits: self.text_image_cache_hits.get(),
@@ -520,7 +564,7 @@ impl FrameStats {
             shadow_surface_owners: self.shadow_surface_owners.get(),
             shadow_surface_bytes: self.shadow_surface_bytes.get(),
             image_cache_size: self.image_cache_size.get(),
-            top_isolated_layers: *self.top_isolated_layers.borrow(),
+            top_isolated_layers: self.top_isolated_layers(),
             top_isolated_layer_count: self.top_isolated_layer_count.get(),
         }
     }
@@ -582,7 +626,7 @@ impl FrameStats {
         self.draw_calls.set(0);
         self.batch_breaks.set(BatchBreaks::default());
         self.glyph_pixels.set(0.0);
-        self.damage.set(FrameDamage::default());
+        self.damage_kind.set(FrameDamageKind::Untracked);
         self.repainted_pixels.set(0);
         self.kept_stand_in_pixels.set(0);
         self.text_image_cache_hits.set(0);
@@ -597,14 +641,33 @@ impl FrameStats {
         self.text_item_exact_hits.set(0);
         self.text_item_shifted_hits.set(0);
         self.text_item_paint_slots.set(0);
-        *self.top_isolated_layers.borrow_mut() = [None; TOP_ISOLATED_LAYER_LIMIT];
-        self.top_isolated_layer_count.set(0);
+        if self.top_isolated_layer_count.get() != 0 {
+            *self.top_isolated_layers.borrow_mut() = [None; TOP_ISOLATED_LAYER_LIMIT];
+            self.top_isolated_layer_count.set(0);
+        }
         self.shadow_shape_cache_miss_log_count.set(0);
+    }
+
+    pub(crate) fn reset_carrying(&self, carried: &Self) {
+        self.reset();
+        self.upload_buffers.set(carried.upload_buffers.get());
+        self.offscreen_pool_size
+            .set(carried.offscreen_pool_size.get());
+        self.offscreen_pool_bytes
+            .set(carried.offscreen_pool_bytes.get());
+        self.text_pool_size.set(carried.text_pool_size.get());
+        self.layer_cache_size.set(carried.layer_cache_size.get());
+        self.layer_cache_bytes.set(carried.layer_cache_bytes.get());
+        self.shadow_surface_owners
+            .set(carried.shadow_surface_owners.get());
+        self.shadow_surface_bytes
+            .set(carried.shadow_surface_bytes.get());
+        self.image_cache_size.set(carried.image_cache_size.get());
     }
 
     pub(crate) fn maybe_print_snapshot(
         &self,
-        snapshot: FrameStatsSnapshot,
+        snapshot: &FrameStatsSnapshot,
         frame_count: &mut u64,
         enabled: bool,
     ) {

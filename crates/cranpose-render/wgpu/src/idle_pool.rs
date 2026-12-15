@@ -82,10 +82,15 @@ impl<T> IdlePool<T> {
     /// them are held. The items this frame handed back all wait for the
     /// next frame.
     pub(crate) fn end_frame_keeping(&mut self, max_idle: usize) {
-        let earlier = self
-            .available
-            .partition_point(|(_, returned)| *returned < self.frame);
-        self.available.drain(..earlier.saturating_sub(max_idle));
+        if !self.available.is_empty() {
+            let earlier = self
+                .available
+                .partition_point(|(_, returned)| *returned < self.frame);
+            let excess = earlier.saturating_sub(max_idle);
+            if excess > 0 {
+                self.available.drain(..excess);
+            }
+        }
         self.end_frame();
     }
 
@@ -93,9 +98,11 @@ impl<T> IdlePool<T> {
     /// [`IDLE_FRAMES`].
     pub(crate) fn end_frame(&mut self) {
         self.frame += 1;
-        let oldest_kept = self.frame.saturating_sub(IDLE_FRAMES);
-        self.available
-            .retain(|(_, returned)| *returned >= oldest_kept);
+        if !self.available.is_empty() {
+            let oldest_kept = self.frame.saturating_sub(IDLE_FRAMES);
+            self.available
+                .retain(|(_, returned)| *returned >= oldest_kept);
+        }
     }
 
     pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = &T> {
@@ -133,7 +140,11 @@ impl RecentPeak {
         self.peak.max(self.frame)
     }
 
+    #[inline]
     pub(crate) fn end_frame(&mut self) {
+        if self.frame == 0 && self.peak == 0 {
+            return;
+        }
         self.frames_since_peak = self.frames_since_peak.saturating_add(1);
         if self.frame >= self.peak || self.frames_since_peak > IDLE_FRAMES {
             self.peak = self.frame;
@@ -173,22 +184,44 @@ impl<T> Default for FrameScratch<T> {
 }
 
 impl<T> FrameScratch<T> {
+    #[inline]
     pub(crate) fn note_len(&mut self, len: usize) {
-        self.peak.reach(len as u64);
+        if self.items.capacity() > min_shrink_cap::<T>() || len > min_shrink_cap::<T>() {
+            self.peak.reach(len as u64);
+        }
     }
 
     /// Empties the vector for its next use, noting the length the last use
     /// reached.
+    #[inline]
     pub(crate) fn clear(&mut self) {
-        self.peak.reach(self.items.len() as u64);
-        self.items.clear();
+        if !self.items.is_empty() {
+            if self.items.capacity() > min_shrink_cap::<T>() {
+                self.peak.reach(self.items.len() as u64);
+            }
+            self.items.clear();
+        }
     }
 
     /// Ends a frame, emptying the vector after its last use.
-    #[inline(never)]
+    #[inline]
     pub(crate) fn end_frame(&mut self) {
+        let cap = self.items.capacity();
+        if cap == 0 {
+            return;
+        }
         let len = self.items.len();
-        self.items.clear();
+        if len != 0 {
+            self.items.clear();
+        }
+        if cap > min_shrink_cap::<T>() {
+            self.end_frame_oversized(len);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn end_frame_oversized(&mut self, len: usize) {
         if let Some(target) = self
             .peak
             .shrink_target(len, self.items.capacity(), size_of::<T>())
@@ -200,8 +233,31 @@ impl<T> FrameScratch<T> {
 
 const MIN_SHRINK_BYTES: usize = 4096;
 
-#[inline(never)]
+const fn min_shrink_cap<T>() -> usize {
+    if size_of::<T>() == 0 {
+        usize::MAX
+    } else {
+        MIN_SHRINK_BYTES / size_of::<T>()
+    }
+}
+
+#[inline]
+pub(crate) fn note_vec_len<T>(items: &[T], capacity: usize, peak: &mut RecentPeak) {
+    if capacity > min_shrink_cap::<T>() {
+        peak.reach(items.len() as u64);
+    }
+}
+
+#[inline]
 pub(crate) fn shrink_vec_to_peak<T>(items: &mut Vec<T>, peak: &mut RecentPeak) {
+    if items.capacity() > min_shrink_cap::<T>() {
+        shrink_oversized_vec(items, peak);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn shrink_oversized_vec<T>(items: &mut Vec<T>, peak: &mut RecentPeak) {
     if let Some(target) = peak.shrink_target(0, items.capacity(), size_of::<T>()) {
         items.shrink_to(target);
     }

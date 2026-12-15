@@ -378,9 +378,7 @@ pub(super) fn count_damage(
     viewport: (u32, u32),
     stats: &FrameStats,
 ) {
-    stats
-        .damage
-        .set(plan.map_or(FrameDamage::Untracked, |plan| plan.damage.stats()));
+    stats.set_damage(plan.map_or(FrameDamage::Untracked, |plan| plan.damage.stats()));
     let repainted_pixels = plan.map_or_else(
         || Repaint::Whole.pixels(viewport),
         |plan| plan.repaint.pixels(viewport),

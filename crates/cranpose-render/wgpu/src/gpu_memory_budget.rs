@@ -71,7 +71,24 @@ pub(crate) fn enforce_shared_budget(
     shadow_surfaces.set_budget_bytes(limit);
     offscreen_pool.set_budget_bytes(limit);
     transient_textures.set_budget_bytes(limit);
+    trim_over_shared_budget(
+        limit,
+        layer_cache,
+        shadow_surfaces,
+        offscreen_pool,
+        transient_textures,
+        surface_atlases,
+    );
+}
 
+fn trim_over_shared_budget(
+    limit: u64,
+    layer_cache: &mut LayerCache,
+    shadow_surfaces: &mut ShadowSurfaces,
+    offscreen_pool: &mut OffscreenPool,
+    transient_textures: &mut TransientTexturePool,
+    surface_atlases: &mut SurfaceAtlases,
+) {
     let layer = layer_cache.bytes();
     let shadow_cache = shadow_surfaces.bytes();
     let shadow_spares = shadow_surfaces.spares_bytes();
@@ -189,6 +206,13 @@ impl GpuRenderer {
         self.sampled_targets.end_frame();
         self.scene_pass.end_frame();
         self.surface_atlases.end_frame();
-        self.set_memory_budget(self.layer_cache.shared_budget(), executor);
+        trim_over_shared_budget(
+            self.layer_cache.shared_budget().bytes(),
+            &mut self.layer_cache,
+            &mut self.shadow_surfaces,
+            self.effect_renderer.offscreen_pool_mut(),
+            executor.transient_textures_mut(),
+            &mut self.surface_atlases,
+        );
     }
 }

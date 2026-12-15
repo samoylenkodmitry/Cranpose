@@ -483,21 +483,21 @@ struct LayerPass<'a> {
     page: Page,
     scale: f32,
     beneath: &'a Beneath<'a>,
-    drawn: Vec<ResolvedComposite>,
-    pending: Vec<ResolvedComposite>,
-    deferred: Vec<DrawOp>,
-    blockers: Vec<Blocker>,
-    excluded: Vec<(usize, usize)>,
+    drawn: &'a mut Vec<ResolvedComposite>,
+    pending: &'a mut Vec<ResolvedComposite>,
+    deferred: &'a mut Vec<DrawOp>,
+    blockers: &'a mut Vec<Blocker>,
+    excluded: &'a mut Vec<(usize, usize)>,
     start_z: usize,
     drawn_z: usize,
     load_op: Option<wgpu::LoadOp<wgpu::Color>>,
     segments: usize,
-    resolved: Vec<Option<Resolved>>,
+    resolved: &'a mut Vec<Option<Resolved>>,
     in_place_allowed: bool,
     blur_batch: &'a mut surface_sources::BlurBatchScratch,
-    in_place: Vec<usize>,
-    meshes: Vec<scene_surfaces::PendingMesh>,
-    flush: layer_scratch::LayerFlushScratch,
+    in_place: &'a mut Vec<usize>,
+    meshes: &'a mut Vec<scene_surfaces::PendingMesh>,
+    flush: Option<&'a mut layer_scratch::LayerFlushScratch>,
 }
 
 const LAYER_PASS_LABELS: [&str; 6] = [
@@ -579,7 +579,7 @@ impl LayerPass<'_> {
 
     /// The pending composites below `z`, in z order.
     fn pending_below(&mut self, z: usize) -> &[ResolvedComposite] {
-        ensure_sorted_by_key(&mut self.pending, composite_z);
+        ensure_sorted_by_key(self.pending, composite_z);
         let end = self
             .pending
             .partition_point(|composite| composite.z_index < z);
@@ -2104,21 +2104,15 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             return Ok(());
         }
         let mut scratch = self.take_layer_scratch(layer);
-        let mut events = std::mem::take(&mut scratch.events);
-        let mut stages = ResolveStages::default();
-        let mut pass = layer_scratch::open_layer_pass(
-            &mut scratch,
-            layer,
-            page,
-            scale,
-            beneath,
-            load_op,
-            blur_batch,
-        );
-        self.depth += 1;
-        let result = self.render_layer_inner(&mut pass, &mut events, &mut stages);
-        self.depth -= 1;
-        layer_scratch::close_layer_pass(&mut scratch, pass, events);
+        let result = {
+            let mut stages = ResolveStages::default();
+            let args = (layer, page, scale, beneath, load_op, blur_batch);
+            let (mut pass, events) = layer_scratch::open_layer_pass(&mut scratch, args);
+            self.depth += 1;
+            let result = self.render_layer_inner(&mut pass, events, &mut stages);
+            self.depth -= 1;
+            result
+        };
         self.return_layer_scratch(scratch);
         result
     }
@@ -2169,7 +2163,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                         z,
                         scale,
                         &window,
-                        &mut pass.pending,
+                        pass.pending,
                     );
                 }
                 Event::Effect(index) => {
@@ -2271,10 +2265,13 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
     }
 
     fn flush_page(&mut self, pass: &mut LayerPass<'_>, z: usize) -> Result<(), String> {
-        let mut flush_scratch = std::mem::take(&mut pass.flush);
-        let result = self.flush_page_with(pass, z, &mut flush_scratch);
+        let flush_scratch = pass
+            .flush
+            .take()
+            .expect("flush scratch is always present outside flush_page");
+        let result = self.flush_page_with(pass, z, flush_scratch);
         flush_scratch.clear();
-        pass.flush = flush_scratch;
+        pass.flush = Some(flush_scratch);
         result
     }
 
@@ -2327,12 +2324,12 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let replayed = scratch.release_composites.len() - prior;
         // Omit the replayed prefix blit; `draw_ops` already hashes record 0.
         if replayed == 0 && pass.drawn.is_empty() {
-            std::mem::swap(&mut pass.drawn, &mut scratch.release_composites);
+            std::mem::swap(pass.drawn, &mut scratch.release_composites);
         } else {
             pass.drawn
                 .extend(scratch.release_composites.drain(..).skip(replayed));
         }
-        ensure_sorted_by_key(&mut pass.drawn, composite_z);
+        ensure_sorted_by_key(pass.drawn, composite_z);
         pass.drawn_z = pass.drawn_z.max(z);
         Ok(())
     }
@@ -2575,7 +2572,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let diagnose = stage_diagnostics_enabled();
         let mut shaded = std::mem::take(&mut self.renderer.stage_side_scratch.shaded);
         shaded.clear();
-        std::mem::swap(&mut pass.blockers, &mut plan.blockers);
+        std::mem::swap(pass.blockers, &mut plan.blockers);
         let limit = self.renderer.max_texture_dim().min(MAX_ATLAS_DIM);
         let shelf_width = pass.shelf_width();
         let result = (|| -> Result<(), String> {
@@ -2616,7 +2613,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             Ok(())
         })();
         pass.blockers.clear();
-        std::mem::swap(&mut pass.blockers, &mut plan.blockers);
+        std::mem::swap(pass.blockers, &mut plan.blockers);
         plan.clear_outputs();
         shaded.clear();
         stages.clear();
@@ -2639,7 +2636,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 .iter()
                 .any(|item| item.node_id.is_some() && item.batched.is_some())
         {
-            ensure_sorted_by_key(&mut pass.pending, composite_z);
+            ensure_sorted_by_key(pass.pending, composite_z);
         }
         for (index, item) in items.iter_mut().enumerate() {
             let signature = item_cache_signature(item, layout.as_deref(), index, limit);
@@ -2898,7 +2895,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         }
         let cache_keys_use_pending = backdrop_cache_keys_use_pending(pass);
         if cache_keys_use_pending && item.node_id.is_some() && item.batched.is_some() {
-            ensure_sorted_by_key(&mut pass.pending, composite_z);
+            ensure_sorted_by_key(pass.pending, composite_z);
         }
         if item
             .batched
@@ -3168,7 +3165,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         texture: &Rc<OffscreenTarget>,
         label: &'static str,
     ) -> Result<(), String> {
-        ensure_sorted_by_key(&mut pass.pending, composite_z);
+        ensure_sorted_by_key(pass.pending, composite_z);
         let mut capture = std::mem::take(&mut self.renderer.stage_side_scratch.capture);
         capture.clear();
         let target = PassTarget {
@@ -3191,7 +3188,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             capture.build_segments(pass, regions, layer_index);
             let view = capture
                 .segments
-                .view(pass.layer, &pass.deferred, &pass.pending);
+                .view(pass.layer, pass.deferred, pass.pending);
             self.renderer.encode_pass(
                 (self.recorder, &mut self.scratch.pass),
                 target,
@@ -3617,11 +3614,11 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let beneath = if plan.content_backdrop {
             self.start_page(pass)?;
             let parent_rect = pass.window().bounds;
-            ensure_sorted_by_key(&mut pass.pending, composite_z);
+            ensure_sorted_by_key(pass.pending, composite_z);
             let shift = plan.grid_offset.filter(|_| plan.translated);
             beneath_for_child(
                 (pass.layer, &pass.page, pass.scale, pass.beneath.base),
-                (&pass.drawn, &pass.pending),
+                (pass.drawn, pass.pending),
                 (child, parent_rect),
                 z,
                 shift,

@@ -217,7 +217,7 @@ impl LayerPass<'_> {
                 .in_place
                 .iter()
                 .all(|&index| self.layer.children()[index].z_index >= z)
-            && filtered_ops_in_range(self.layer.draw_ops(), self.drawn_z, z, &self.excluded)
+            && filtered_ops_in_range(self.layer.draw_ops(), self.drawn_z, z, self.excluded)
                 .is_empty()
     }
 }

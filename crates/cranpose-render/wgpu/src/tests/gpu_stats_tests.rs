@@ -201,10 +201,10 @@ fn maybe_print_snapshot_only_advances_frame_counter_when_enabled() {
     let snapshot = stats.snapshot();
     let mut frame_count = 0;
 
-    stats.maybe_print_snapshot(snapshot, &mut frame_count, false);
+    stats.maybe_print_snapshot(&snapshot, &mut frame_count, false);
     assert_eq!(frame_count, 0);
 
-    stats.maybe_print_snapshot(snapshot, &mut frame_count, true);
+    stats.maybe_print_snapshot(&snapshot, &mut frame_count, true);
     assert_eq!(frame_count, 1);
 }
 

@@ -199,7 +199,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             SurfaceBatchScope::Single
         };
 
-        let mut resolved = std::mem::take(&mut pass.resolved);
+        let mut resolved = std::mem::take(pass.resolved);
         resolved.clear();
         resolved.resize_with(layer.children().len(), || None);
         let node_cap = if nesting == NestingPlan::FlattenNested {
@@ -234,7 +234,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         };
         plan.clear();
         self.renderer.stage_side_scratch.foreground.plan = plan;
-        pass.resolved = resolved;
+        *pass.resolved = resolved;
         run
     }
 

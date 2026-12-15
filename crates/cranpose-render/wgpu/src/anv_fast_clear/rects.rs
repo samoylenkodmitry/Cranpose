@@ -19,7 +19,7 @@ pub(super) const MAX_PRE_CLEAR_RECTS: usize = 8;
 const MAX_SUBTRACT_PIECES: usize = 8;
 const MAX_COALESCE_WASTE_PX: u64 = 4096;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Rect4 {
     x0: f32,
     y0: f32,
@@ -432,15 +432,48 @@ fn record_rect_fringes(
     valid_interior: Option<Rect4>,
     collector: &mut RectCollector,
 ) {
-    match valid_interior {
-        Some(inner) => {
-            let mut fringes: SmallVec<[Rect4; 4]> = SmallVec::new();
-            subtract_rect(clipped, inner, &mut fringes);
-            for fringe in fringes {
-                collector.record_blended(fringe);
-            }
-        }
-        None => collector.record_blended(clipped),
+    let Some(inner) = valid_interior else {
+        collector.record_blended(clipped);
+        return;
+    };
+    if inner == clipped {
+        return;
+    }
+    let Some(cut) = clipped.intersect(inner) else {
+        collector.record_blended(clipped);
+        return;
+    };
+    if cut.y0 > clipped.y0 {
+        collector.record_blended(Rect4 {
+            x0: clipped.x0,
+            y0: clipped.y0,
+            x1: clipped.x1,
+            y1: cut.y0,
+        });
+    }
+    if clipped.y1 > cut.y1 {
+        collector.record_blended(Rect4 {
+            x0: clipped.x0,
+            y0: cut.y1,
+            x1: clipped.x1,
+            y1: clipped.y1,
+        });
+    }
+    if cut.x0 > clipped.x0 {
+        collector.record_blended(Rect4 {
+            x0: clipped.x0,
+            y0: cut.y0,
+            x1: cut.x0,
+            y1: cut.y1,
+        });
+    }
+    if clipped.x1 > cut.x1 {
+        collector.record_blended(Rect4 {
+            x0: cut.x1,
+            y0: cut.y0,
+            x1: clipped.x1,
+            y1: cut.y1,
+        });
     }
 }
 
@@ -646,9 +679,20 @@ fn record_blended(
     rects: &mut SmallVec<[PixelRect; MAX_PRE_CLEAR_RECTS]>,
     target_size: (u32, u32),
 ) {
-    if rects.iter().any(|rect| rect.contains_rect4(raw))
-        || covers.iter().any(|cover| cover.contains(raw))
-    {
+    if rects.iter().any(|rect| rect.contains_rect4(raw)) {
+        return;
+    }
+    if covers.is_empty() {
+        if let Some(aligned) = align_ccs_rect(raw, target_size) {
+            if rects.is_empty() {
+                rects.push(aligned);
+            } else {
+                push_coalesced_rect(rects, aligned, target_size);
+            }
+        }
+        return;
+    }
+    if covers.iter().any(|cover| cover.contains(raw)) {
         return;
     }
     let mut pieces: SmallVec<[Rect4; MAX_SUBTRACT_PIECES]> = SmallVec::new();

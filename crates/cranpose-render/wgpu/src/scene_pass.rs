@@ -627,13 +627,19 @@ impl ScenePass {
         self.meshes.end_frame();
         self.scratch_vertices.end_frame();
         self.solid.end_frame();
-        self.volumes.retain(|kept| kept.source.strong_count() > 0);
-        self.shaded.retain(|kept| kept.source.strong_count() > 0);
-        self.shadow_map_idle += 1;
-        if self.shadow_map_idle > IDLE_FRAMES {
-            self.shadow_map = None;
-        } else if let Some(map) = &mut self.shadow_map {
-            map.tick_half_masks();
+        if !self.volumes.is_empty() {
+            self.volumes.retain(|kept| kept.source.strong_count() > 0);
+        }
+        if !self.shaded.is_empty() {
+            self.shaded.retain(|kept| kept.source.strong_count() > 0);
+        }
+        if self.shadow_map.is_some() {
+            self.shadow_map_idle += 1;
+            if self.shadow_map_idle > IDLE_FRAMES {
+                self.shadow_map = None;
+            } else if let Some(map) = &mut self.shadow_map {
+                map.tick_half_masks();
+            }
         }
     }
 }
