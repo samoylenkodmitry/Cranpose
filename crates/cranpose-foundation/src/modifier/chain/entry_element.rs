@@ -73,7 +73,7 @@ enum Held<'a> {
     },
     PlainOwned {
         fns: &'static PlainFns,
-        words: PlainEntryWords,
+        words: PlainEntryWords<'static>,
     },
 }
 
@@ -82,7 +82,7 @@ impl<'a> HeldElement<'a> {
         Self(Held::Plain { fns, words })
     }
 
-    pub(super) fn of_owned_words(fns: &'static PlainFns, words: PlainEntryWords) -> Self {
+    pub(super) fn of_owned_words(fns: &'static PlainFns, words: PlainEntryWords<'static>) -> Self {
         Self(Held::PlainOwned { fns, words })
     }
 }

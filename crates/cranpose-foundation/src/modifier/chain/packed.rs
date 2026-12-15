@@ -11,15 +11,21 @@ use super::{
 /// Number of `u32` words held inline by a packed plain modifier chain (32 B).
 pub const PACKED_CHAIN_WORDS: usize = 8;
 
-/// A plain element's value words returned by value so callers read packed and
-/// unpacked chains identically without borrowing heap storage.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PlainEntryWords {
-    words: [u32; PLAIN_WORDS_MAX],
-    len: u8,
+/// A plain element's value words: borrowed directly from an unpacked chain
+/// entry with zero copying, or held inline when decoded from a packed chain.
+#[derive(Clone, Copy, Debug)]
+pub struct PlainEntryWords<'a>(PlainEntryWordsKind<'a>);
+
+#[derive(Clone, Copy, Debug)]
+enum PlainEntryWordsKind<'a> {
+    Borrowed(&'a [u32]),
+    Inline {
+        words: [u32; PLAIN_WORDS_MAX],
+        len: u8,
+    },
 }
 
-impl PlainEntryWords {
+impl<'a> PlainEntryWords<'a> {
     /// Packs the first `len` words of `words` (`len <= PLAIN_WORDS_MAX`).
     #[inline]
     pub fn new(words: [u32; PLAIN_WORDS_MAX], len: usize) -> Self {
@@ -27,32 +33,38 @@ impl PlainEntryWords {
             len <= PLAIN_WORDS_MAX,
             "plain element word count fits in PLAIN_WORDS_MAX"
         );
-        Self {
+        Self(PlainEntryWordsKind::Inline {
             words,
             len: u8::try_from(len).unwrap_or(0),
-        }
+        })
     }
 
-    /// Packs a slice of up to [`PLAIN_WORDS_MAX`] words.
+    /// Borrows an unpacked entry's words without copying.
     #[inline]
-    pub fn from_slice(src: &[u32]) -> Self {
-        let mut words = [0u32; PLAIN_WORDS_MAX];
-        let len = src.len().min(PLAIN_WORDS_MAX);
-        words[..len].copy_from_slice(&src[..len]);
-        Self {
-            words,
-            len: u8::try_from(len).unwrap_or(0),
-        }
+    pub fn borrowed(src: &'a [u32]) -> Self {
+        Self(PlainEntryWordsKind::Borrowed(src))
     }
 
     /// Returns the element's populated words as a slice.
     #[inline]
     pub fn as_slice(&self) -> &[u32] {
-        &self.words[..usize::from(self.len)]
+        match &self.0 {
+            PlainEntryWordsKind::Borrowed(slice) => slice,
+            PlainEntryWordsKind::Inline { words, len } => &words[..usize::from(*len)],
+        }
     }
 }
 
-impl Deref for PlainEntryWords {
+impl PartialEq for PlainEntryWords<'_> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for PlainEntryWords<'_> {}
+
+impl Deref for PlainEntryWords<'_> {
     type Target = [u32];
 
     #[inline]
@@ -168,7 +180,10 @@ impl ChainEntries {
     }
 
     #[inline]
-    pub(super) fn plain_words(&self, index: usize) -> Option<(&'static PlainFns, PlainEntryWords)> {
+    pub(super) fn plain_words(
+        &self,
+        index: usize,
+    ) -> Option<(&'static PlainFns, PlainEntryWords<'_>)> {
         match self {
             Self::Packed { codec, words } => {
                 let (fns, decoded) = (codec.plain_entry)(words, index)?;
@@ -178,7 +193,7 @@ impl ChainEntries {
                 .as_entry_slice()
                 .get(index)?
                 .plain_words()
-                .map(|(fns, slice)| (fns, PlainEntryWords::from_slice(slice))),
+                .map(|(fns, slice)| (fns, PlainEntryWords::borrowed(slice))),
         }
     }
 

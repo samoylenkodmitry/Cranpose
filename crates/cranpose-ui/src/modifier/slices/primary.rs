@@ -8,10 +8,7 @@ use smallvec::SmallVec;
 use super::FieldText;
 use crate::{
     draw::DrawCommand,
-    modifier::{
-        Rect, Size,
-        coordinator_rect::{CompactCoordinatorRect, CoordinatorRect},
-    },
+    modifier::{Rect, Size, coordinator_rect::CoordinatorRect},
     text_modifier_node::TextPreparedLayoutHandle,
 };
 
@@ -257,23 +254,16 @@ impl PrimarySlice {
     }
 }
 
-pub(super) struct InsetTextSlice {
-    pub(super) layout: TextPreparedLayoutHandle,
-    pub(super) coordinator: CoordinatorRect,
-}
-
 // The text a node shows and the coordinator rect it draws in. A `Text`'s
-// string, style and options live on its `TextModifierNode`, shared through the
-// chain's `Rc<RefCell<dyn ModifierNode>>` (16 B) alongside a 16 B compact
-// coordinator rect; asymmetric fallback padding and text fields spill behind
-// `Rc` so `TextSlice` stays 32 B.
+// string, style and options live on its `TextModifierNode`, shared through a
+// thin 8 B handle alongside the 24 B `CoordinatorRect` so even symmetric and
+// single-axis asymmetric padding fit inline in 32 B with no extra allocation.
 #[derive(Clone)]
 pub(super) enum TextSlice {
     Text {
         layout: TextPreparedLayoutHandle,
-        coordinator: CompactCoordinatorRect,
+        coordinator: CoordinatorRect,
     },
-    TextInset(Rc<InsetTextSlice>),
     Field(Rc<FieldText>),
 }
 
@@ -281,22 +271,15 @@ const _: () = assert!(size_of::<TextSlice>() <= 32, "TextSlice stays at most 32 
 
 impl TextSlice {
     pub(super) fn text(layout: TextPreparedLayoutHandle, coordinator: CoordinatorRect) -> Self {
-        match coordinator.try_into_compact() {
-            Ok(coordinator) => Self::Text {
-                layout,
-                coordinator,
-            },
-            Err(coordinator) => Self::TextInset(Rc::new(InsetTextSlice {
-                layout,
-                coordinator,
-            })),
+        Self::Text {
+            layout,
+            coordinator,
         }
     }
 
     pub(super) fn rect(&self, node_size: Size) -> Rect {
         match self {
             Self::Text { coordinator, .. } => coordinator.rect(node_size),
-            Self::TextInset(inset) => inset.coordinator.rect(node_size),
             Self::Field(field) => field.coordinator.rect(node_size),
         }
     }

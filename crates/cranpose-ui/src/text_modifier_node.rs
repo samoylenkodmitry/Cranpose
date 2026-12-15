@@ -9,7 +9,7 @@ use cranpose_core::PackedU64;
 use cranpose_foundation::{
     Constraints, DelegatableNode, DrawModifierNode, InvalidationKind, LayoutModifierNode,
     Measurable, ModifierNode, ModifierNodeContext, ModifierNodeElement, NodeCapabilities,
-    NodeState, SemanticsConfiguration, SemanticsNode, Size,
+    NodeHandle, NodeState, SemanticsConfiguration, SemanticsNode, Size, WeakNodeHandle,
 };
 use smallvec::SmallVec;
 
@@ -35,6 +35,7 @@ pub struct TextModifierNode {
     layout: TextPreparedLayoutOwner,
     density: Density,
     state: NodeState,
+    self_handle: WeakNodeHandle<Self>,
 }
 
 const PREPARED_LAYOUT_CACHE_CAPACITY: usize = 4;
@@ -178,8 +179,13 @@ impl TextLayoutSource {
 
 #[derive(Clone)]
 pub(crate) struct TextPreparedLayoutHandle {
-    node: Rc<RefCell<dyn ModifierNode>>,
+    node: NodeHandle<TextModifierNode>,
 }
+
+const _: () = assert!(
+    size_of::<TextPreparedLayoutHandle>() <= 8,
+    "TextPreparedLayoutHandle stays a thin 8 B handle"
+);
 
 impl std::fmt::Debug for TextPreparedLayoutHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -389,16 +395,13 @@ impl TextPreparedLayoutOwner {
 }
 
 impl TextPreparedLayoutHandle {
-    pub(crate) fn from_node(node: Rc<RefCell<dyn ModifierNode>>) -> Self {
+    pub(crate) fn from_handle(node: NodeHandle<TextModifierNode>) -> Self {
         Self { node }
     }
 
+    #[inline]
     fn borrow_node(&self) -> Ref<'_, TextModifierNode> {
-        Ref::map(self.node.borrow(), |node| {
-            node.as_any()
-                .downcast_ref::<TextModifierNode>()
-                .expect("TextPreparedLayoutHandle always wraps a TextModifierNode")
-        })
+        self.node.borrow()
     }
 
     pub(crate) fn annotated_text(&self) -> Ref<'_, AnnotatedString> {
@@ -455,11 +458,29 @@ impl TextModifierNode {
         options: TextLayoutOptions,
         density: Density,
     ) -> Self {
+        Self::with_self_handle(text, style.into(), options, density, WeakNodeHandle::new())
+    }
+
+    fn with_self_handle(
+        text: AnnotatedString,
+        style: Arc<TextStyle>,
+        options: TextLayoutOptions,
+        density: Density,
+        self_handle: WeakNodeHandle<Self>,
+    ) -> Self {
         Self {
-            layout: TextPreparedLayoutOwner::new(text, style.into(), options),
+            layout: TextPreparedLayoutOwner::new(text, style, options),
             density,
             state: NodeState::new(),
+            self_handle,
         }
+    }
+
+    #[inline]
+    pub(crate) fn layout_handle(&self) -> Option<TextPreparedLayoutHandle> {
+        self.self_handle
+            .upgrade()
+            .map(TextPreparedLayoutHandle::from_handle)
     }
 
     /// The text's size rounded up to whole device pixels, as Compose sizes a
@@ -795,12 +816,24 @@ impl ModifierNodeElement for TextModifierElement {
         }
     });
 
+    const NEEDS_SELF_HANDLE: bool = true;
+
     fn create(&self) -> Self::Node {
         TextModifierNode::new(
             self.text.clone(),
             Arc::clone(&self.style),
             self.options,
             self.density,
+        )
+    }
+
+    fn create_with_handle(&self, handle: &WeakNodeHandle<Self::Node>) -> Self::Node {
+        TextModifierNode::with_self_handle(
+            self.text.clone(),
+            Arc::clone(&self.style),
+            self.options,
+            self.density,
+            handle.clone(),
         )
     }
 

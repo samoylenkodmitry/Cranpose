@@ -24,7 +24,7 @@ pub use any_element::*;
 pub use chain::*;
 pub use chain_node_ref::{ModifierChainIter, ModifierChainNodeRef};
 pub use node_capabilities::NodeCapabilities;
-pub use node_element::ModifierNodeElement;
+pub use node_element::{ModifierNodeElement, NodeHandle, WeakNodeHandle};
 pub use scroll_axis_range::ScrollAxisRange;
 pub use semantics_configuration::{SemanticsConfiguration, SemanticsSpec};
 

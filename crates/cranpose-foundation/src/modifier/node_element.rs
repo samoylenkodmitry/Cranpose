@@ -1,10 +1,89 @@
 // The typed modifier element: what makes and updates a node of a chain.
 
-use std::{any::type_name, fmt, hash::Hash};
+use std::{
+    any::type_name,
+    cell::{Ref, RefCell},
+    fmt,
+    hash::Hash,
+    rc::{Rc, Weak},
+};
 
 use cranpose_core::ProvidedValue;
 
 use super::{InvalidationKind, ModifierNode, NodeCapabilities};
+
+/// Typed strong handle to a modifier node inside its chain allocation.
+///
+/// Shares the single heap allocation owned by [`super::ModifierNodeChain`]
+/// through a thin pointer so slices and render snapshots read the node without
+/// a second allocation or a trait-object downcast.
+pub struct NodeHandle<N>(Rc<RefCell<N>>);
+
+impl<N> Clone for NodeHandle<N> {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self(Rc::clone(&self.0))
+    }
+}
+
+impl<N: fmt::Debug> fmt::Debug for NodeHandle<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("NodeHandle").field(&self.0).finish()
+    }
+}
+
+impl<N> NodeHandle<N> {
+    /// Borrows the underlying modifier node immutably.
+    #[inline]
+    pub fn borrow(&self) -> Ref<'_, N> {
+        self.0.borrow()
+    }
+}
+
+/// Typed weak handle to a modifier node inside its chain allocation.
+///
+/// Passed to [`ModifierNodeElement::create_with_handle`] when
+/// [`ModifierNodeElement::NEEDS_SELF_HANDLE`] is `true`, allowing the node to
+/// hand out thin [`NodeHandle`] references without forming a reference cycle.
+pub struct WeakNodeHandle<N>(Weak<RefCell<N>>);
+
+impl<N> Clone for WeakNodeHandle<N> {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self(Weak::clone(&self.0))
+    }
+}
+
+impl<N> Default for WeakNodeHandle<N> {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<N> fmt::Debug for WeakNodeHandle<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WeakNodeHandle").finish_non_exhaustive()
+    }
+}
+
+impl<N> WeakNodeHandle<N> {
+    /// Creates an empty weak handle that never upgrades.
+    #[inline]
+    pub fn new() -> Self {
+        Self(Weak::new())
+    }
+
+    pub(crate) fn from_weak(weak: Weak<RefCell<N>>) -> Self {
+        Self(weak)
+    }
+
+    /// Upgrades to a strong [`NodeHandle`] while the chain allocation is alive.
+    #[inline]
+    pub fn upgrade(&self) -> Option<NodeHandle<N>> {
+        self.0.upgrade().map(NodeHandle)
+    }
+}
 
 /// Strongly typed modifier elements that can create and update nodes while
 /// exposing equality/hash/inspector contracts that mirror Jetpack Compose.
@@ -26,8 +105,18 @@ pub trait ModifierNodeElement: fmt::Debug + Hash + PartialEq + Sized + 'static {
         Self::FROM_NODE.is_some_and(|from_node| from_node(node) == *self)
     }
 
+    /// Whether the chain constructs this element's node with a self-referential
+    /// [`WeakNodeHandle`] via [`Self::create_with_handle`].
+    const NEEDS_SELF_HANDLE: bool = false;
+
     /// Creates a new modifier node instance for this element.
     fn create(&self) -> Self::Node;
+
+    /// Creates a new modifier node instance with a typed weak handle to its
+    /// chain allocation when [`Self::NEEDS_SELF_HANDLE`] is `true`.
+    fn create_with_handle(&self, _handle: &WeakNodeHandle<Self::Node>) -> Self::Node {
+        self.create()
+    }
 
     /// Brings an existing modifier node up to date with the element's data.
     fn update(&self, node: &mut Self::Node);
