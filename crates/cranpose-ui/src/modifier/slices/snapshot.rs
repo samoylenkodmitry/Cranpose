@@ -3,7 +3,7 @@
 
 use std::{
     any::{Any, TypeId},
-    cell::{Cell, RefCell},
+    cell::Cell,
     ops::Deref,
     rc::Rc,
 };
@@ -29,7 +29,7 @@ use crate::{
         WindowRectReporterNode, clickable::ClickLook,
     },
     text_field_modifier_node::TextFieldModifierNode,
-    text_modifier_node::{TextModifierNode, TextPreparedLayoutHandle},
+    text_modifier_node::TextModifierNode,
     widgets::nodes::LayoutParts,
 };
 
@@ -400,14 +400,7 @@ fn collect_modifier_slices_into(
             // `InPlaceReach::of` names the layout elements whose values no
             // slice reads; a slice that reads one here takes it off that list.
             if has_layout && node_caps.intersects(NodeCapabilities::LAYOUT) {
-                let node_rc = (node_ref.delegate_depth() == 0)
-                    .then(|| {
-                        node_ref
-                            .entry_index()
-                            .and_then(|idx| chain.get_node_rc(idx))
-                    })
-                    .flatten();
-                collect_layout_node(any, node_rc, parts, (layout_ordinal, padding), slices);
+                collect_layout_node(any, parts, (layout_ordinal, padding), slices);
                 layout_ordinal += 1;
             }
         });
@@ -448,16 +441,15 @@ fn collect_pointer_input(node: &dyn ModifierNode, any: &dyn Any, slices: &mut Mo
 
 fn collect_layout_node(
     any: &dyn Any,
-    node_rc: Option<&Rc<RefCell<dyn ModifierNode>>>,
     parts: Option<&Rc<LayoutParts>>,
     (layout_ordinal, padding): (usize, EdgeInsets),
     slices: &mut ModifierNodeSlices,
 ) {
     let kind = Any::type_id(any);
-    if kind == TypeId::of::<TextModifierNode>() {
-        if let Some(node_rc) = node_rc {
+    if let Some(text_node) = as_kind::<TextModifierNode>(any, kind) {
+        if let Some(handle) = text_node.layout_handle() {
             slices.primary.set_text(TextSlice::text(
-                TextPreparedLayoutHandle::from_node(Rc::clone(node_rc)),
+                handle,
                 CoordinatorRect::new(parts, layout_ordinal, padding),
             ));
         }

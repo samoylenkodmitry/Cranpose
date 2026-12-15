@@ -14,7 +14,7 @@ use cranpose_core::{PackedU64, ProvidedValue, hash::default};
 
 use super::{
     InvalidationKind, ModifierNode, ModifierNodeElement, NodeCapabilities, PlainFns, PlainValue,
-    PlainWords,
+    PlainWords, WeakNodeHandle,
 };
 
 /// Type-erased modifier element used by the runtime to reconcile chains.
@@ -235,7 +235,15 @@ where
     }
 
     fn create_node(&self) -> Rc<RefCell<dyn ModifierNode>> {
-        Rc::new(RefCell::new(self.element.create()))
+        if E::NEEDS_SELF_HANDLE {
+            let node: Rc<RefCell<E::Node>> = Rc::new_cyclic(|weak| {
+                let handle = WeakNodeHandle::from_weak(std::rc::Weak::clone(weak));
+                RefCell::new(self.element.create_with_handle(&handle))
+            });
+            node
+        } else {
+            Rc::new(RefCell::new(self.element.create()))
+        }
     }
 
     fn can_update_node(&self, node: &dyn ModifierNode) -> bool {

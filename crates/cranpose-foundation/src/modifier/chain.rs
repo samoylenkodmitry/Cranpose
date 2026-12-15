@@ -798,7 +798,7 @@ impl ModifierNodeChain {
 
     /// The table and the words of the plain element at `index`.
     #[inline]
-    pub fn plain_words(&self, index: usize) -> Option<(&'static PlainFns, PlainEntryWords)> {
+    pub fn plain_words(&self, index: usize) -> Option<(&'static PlainFns, PlainEntryWords<'_>)> {
         self.entries.plain_words(index)
     }
 

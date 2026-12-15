@@ -627,3 +627,99 @@ fn packed_chain_transitions_between_plain_and_stateful_modifiers_preserve_layout
         "restored packed tile keeps bounds"
     );
 }
+
+#[test]
+fn text_with_symmetric_and_asymmetric_padding_preserves_content_rect_and_background() {
+    let text_slot = Rc::new(Cell::new(None));
+    let slot = Rc::clone(&text_slot);
+    let mut composition = cranpose_ui::run_test_composition(move || {
+        let label = cranpose_core::rememberMutableStateOf(|| "Tag");
+        slot.set(Some(label));
+        Box(
+            Modifier::empty().content_description("wrapper"),
+            BoxSpec::default(),
+            move || {
+                Text(
+                    label.get(),
+                    Modifier::empty()
+                        .background(RED)
+                        .rounded_corners(14.0)
+                        .padding_symmetric(12.0, 6.0),
+                    TextStyle::default(),
+                );
+            },
+        );
+    });
+
+    let layout = layout_composition(&mut composition, VIEWPORT);
+    let chip = subject_box(&layout);
+    let id = chip.node_id;
+    let size = Size {
+        width: chip.rect.width,
+        height: chip.rect.height,
+    };
+    let (content, draw_len, content_rect) = composition
+        .applier_mut()
+        .with_node::<LayoutNode, _>(id, |node| {
+            let slices = node.modifier_slices();
+            (
+                slices.text_content().map(|text| text.to_string()),
+                slices.draw_commands().len(),
+                slices.text_content_rect(size),
+            )
+        })
+        .expect("chip layout node");
+    assert_eq!(content.as_deref(), Some("Tag"), "initial chip text matches");
+    assert_eq!(draw_len, 1, "chip background draw preserved");
+    assert_eq!(
+        (content_rect.x, content_rect.y),
+        (12.0, 6.0),
+        "symmetric horizontal and vertical text inset preserved"
+    );
+    assert!(
+        (content_rect.width - (size.width - 24.0)).abs() < 0.01
+            && (content_rect.height - (size.height - 12.0)).abs() < 0.01,
+        "symmetric padded text rect fits inside node bounds"
+    );
+
+    text_slot.get().expect("label state").set("Updated");
+    while composition.process_invalid_scopes().expect("recompose") {}
+    let updated_layout = layout_composition(&mut composition, VIEWPORT);
+    let updated_chip = subject_box(&updated_layout);
+    let updated_size = Size {
+        width: updated_chip.rect.width,
+        height: updated_chip.rect.height,
+    };
+    let (updated_content, updated_rect) = composition
+        .applier_mut()
+        .with_node::<LayoutNode, _>(id, |node| {
+            let slices = node.modifier_slices();
+            (
+                slices.text_content().map(|text| text.to_string()),
+                slices.text_content_rect(updated_size),
+            )
+        })
+        .expect("updated chip layout node");
+    assert_eq!(
+        updated_content.as_deref(),
+        Some("Updated"),
+        "recomposed chip text updates through shared thin handle"
+    );
+    assert_eq!(
+        (updated_rect.x, updated_rect.y),
+        (12.0, 6.0),
+        "updated chip keeps symmetric text inset"
+    );
+
+    // Also verify fully asymmetric padding on standalone slice collection.
+    let asymmetric = collect_slices_from_modifier(
+        &Modifier::empty()
+            .padding_each(5.0, 3.0, 9.0, 7.0)
+            .then(Modifier::empty().background(BLUE)),
+    );
+    assert_eq!(
+        asymmetric.draw_commands().len(),
+        1,
+        "asymmetric padded draw preserved"
+    );
+}

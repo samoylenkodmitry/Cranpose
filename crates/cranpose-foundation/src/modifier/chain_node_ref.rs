@@ -95,7 +95,7 @@ impl ModifierChainNodeRef<'_> {
 
     /// The table and the words of the plain element at this position.
     #[inline]
-    pub fn plain_words(&self) -> Option<(&'static PlainFns, PlainEntryWords)> {
+    pub fn plain_words(&self) -> Option<(&'static PlainFns, PlainEntryWords<'_>)> {
         let path = self.path()?;
         path.delegates()
             .is_empty()

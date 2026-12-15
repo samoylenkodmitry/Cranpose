@@ -634,7 +634,6 @@ impl ModifierNodeSlices {
     pub fn annotated_text(&self) -> Option<SliceTextRef<'_, crate::text::AnnotatedString>> {
         Some(SliceTextRef(match self.primary.text()? {
             TextSlice::Text { layout, .. } => TextBorrow::Layout(layout.annotated_text()),
-            TextSlice::TextInset(inset) => TextBorrow::Layout(inset.layout.annotated_text()),
             TextSlice::Field(field) => TextBorrow::Field(&field.content),
         }))
     }
@@ -658,7 +657,6 @@ impl ModifierNodeSlices {
     pub fn text_style(&self) -> Option<SliceTextRef<'_, TextStyle>> {
         Some(SliceTextRef(match self.primary.text()? {
             TextSlice::Text { layout, .. } => TextBorrow::Layout(layout.style()),
-            TextSlice::TextInset(inset) => TextBorrow::Layout(inset.layout.style()),
             TextSlice::Field(field) => TextBorrow::Field(&field.style),
         }))
     }
@@ -669,7 +667,6 @@ impl ModifierNodeSlices {
     pub fn text_layout_options(&self) -> Option<TextLayoutOptions> {
         match self.primary.text()? {
             TextSlice::Text { layout, .. } => Some(layout.options()),
-            TextSlice::TextInset(inset) => Some(inset.layout.options()),
             TextSlice::Field(_) => Some(TextLayoutOptions::default()),
         }
     }
@@ -684,7 +681,7 @@ impl ModifierNodeSlices {
     pub fn text_pan_resolver(&self) -> Option<TextPanResolver> {
         match self.primary.text()? {
             TextSlice::Field(field) => field.pan.clone(),
-            TextSlice::Text { .. } | TextSlice::TextInset(_) => None,
+            TextSlice::Text { .. } => None,
         }
     }
 
@@ -722,7 +719,6 @@ impl ModifierNodeSlices {
     pub fn measured_text_layout(&self) -> Option<Rc<crate::text::PreparedTextLayout>> {
         match self.primary.text()? {
             TextSlice::Text { layout, .. } => layout.measured_layout(),
-            TextSlice::TextInset(inset) => inset.layout.measured_layout(),
             TextSlice::Field(field) => Some(field.layout.measured_layout(&field.style)),
         }
     }

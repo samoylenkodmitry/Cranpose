@@ -404,6 +404,7 @@ async function explainerScrollInvariant() {
         window.__vTime = 1000.0;
         window.__clockFrozen = false;
         window.__appFrames = 0;
+        window.__pendingPipelines = 0;
         const origRaf = window.requestAnimationFrame.bind(window);
         window.__origRaf = origRaf;
         Performance.prototype.now = function() { return window.__vTime; };
@@ -415,6 +416,13 @@ async function explainerScrollInvariant() {
             window.__appFrames++;
             return out;
         });
+        if (typeof GPUDevice !== "undefined" && GPUDevice.prototype.createRenderPipelineAsync) {
+            const origAsync = GPUDevice.prototype.createRenderPipelineAsync;
+            GPUDevice.prototype.createRenderPipelineAsync = function(desc) {
+                window.__pendingPipelines++;
+                return origAsync.call(this, desc).finally(() => { window.__pendingPipelines--; });
+            };
+        }
     })();`;
     const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: clockHook });
     await cdp.send("Emulation.setDeviceMetricsOverride", {
@@ -466,6 +474,7 @@ async function explainerScrollInvariant() {
     };
     const diffShift = (a, b, y0, ch) => {
         let diff = 0, maxD = 0;
+        const samples = [];
         for (let y = y0; y < y0 + ch; y++) {
             const yb = y - 1;
             for (let x = 0; x < scrollW; x++) {
@@ -479,10 +488,13 @@ async function explainerScrollInvariant() {
                 if (d > 0) {
                     diff++;
                     if (d > maxD) maxD = d;
+                    if (samples.length < 4) {
+                        samples.push(`(${x},${y})[${a[ia]},${a[ia + 1]},${a[ia + 2]}->${b[ib]},${b[ib + 1]},${b[ib + 2]}]`);
+                    }
                 }
             }
         }
-        return { diff, maxD };
+        return { diff, maxD, samples };
     };
     try {
         await open("tab=explainer", backend);
@@ -540,6 +552,9 @@ async function explainerScrollInvariant() {
             await cdp.evaluate("window.__clockFrozen = false;");
             await scrollTo(section.y);
             await pause(400);
+            if (backend === "webgpu") {
+                await cdp.until("window.__pendingPipelines === 0", FIRST_DRAW_WAIT_MS);
+            }
             await cdp.evaluate("window.__clockFrozen = true;");
             await waitPresent();
             const img0 = await capture();
@@ -550,9 +565,9 @@ async function explainerScrollInvariant() {
             }
             await scrollTo(section.y + 1);
             const img1 = await capture();
-            const { diff, maxD } = diffShift(img0, img1, section.y0, section.ch);
+            const { diff, maxD, samples } = diffShift(img0, img1, section.y0, section.ch);
             if (diff > 0) {
-                errors.push(`${section.name} crawled on 1 px scroll: ${diff} px differ (max ${maxD})`);
+                errors.push(`${section.name} crawled on 1 px scroll: ${diff} px differ (max ${maxD}; ${samples.join(" ")})`);
             }
         }
         await leave();
