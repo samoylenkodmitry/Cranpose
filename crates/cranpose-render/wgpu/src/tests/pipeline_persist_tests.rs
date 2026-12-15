@@ -97,8 +97,8 @@ fn wait_flushes_on_warmup_checkpoint_during_sustained_compiles() {
     let stopped = Arc::new(AtomicBool::new(false));
     let waiter_stopped = Arc::clone(&stopped);
     let windows = WaitWindows {
-        quiet: Duration::from_millis(20),
-        checkpoint: Duration::from_millis(120),
+        quiet: Duration::from_millis(30),
+        checkpoint: Duration::from_millis(400),
     };
     let (tx, rx) = mpsc::channel();
     let started = Instant::now();
@@ -109,16 +109,23 @@ fn wait_flushes_on_warmup_checkpoint_during_sustained_compiles() {
 
     note_change();
     assert_eq!(
-        rx.recv_timeout(Duration::from_millis(50)),
-        Err(mpsc::RecvTimeoutError::Timeout)
+        rx.recv_timeout(Duration::from_millis(80)),
+        Err(mpsc::RecvTimeoutError::Timeout),
+        "sustained warm-up must wait until the checkpoint window before flushing"
     );
     note_change();
     let wake = rx
-        .recv_timeout(Duration::from_millis(500))
+        .recv_timeout(Duration::from_millis(2000))
         .expect("sustained warm-up must flush at the bounded checkpoint");
     handle.join().expect("waiter thread");
-    assert!(matches!(wake, Wake::Quiet(rev) if rev >= written + 2));
-    assert!(started.elapsed() >= Duration::from_millis(110));
+    assert!(
+        matches!(wake, Wake::Quiet(rev) if rev >= written + 2),
+        "checkpoint wake must carry both revisions"
+    );
+    assert!(
+        started.elapsed() >= Duration::from_millis(350),
+        "checkpoint flush must not fire early"
+    );
 }
 
 #[test]

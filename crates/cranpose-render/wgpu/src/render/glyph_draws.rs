@@ -875,7 +875,9 @@ pub(crate) fn defer_retained_glyph_runs(
         if retained(&cmds[read]) {
             moved.push(cmds[read].clone());
         } else {
-            cmds.swap(kept, read);
+            if kept != read {
+                cmds.swap(kept, read);
+            }
             kept += 1;
         }
     }
@@ -898,7 +900,9 @@ pub(crate) fn group_glyph_kinds(cmds: &mut [GlyphDrawCmd], moved: &mut Vec<Glyph
         if cmds[read].kind() == Some(kind) {
             moved.push(cmds[read].clone());
         } else {
-            cmds.swap(kept, read);
+            if kept != read {
+                cmds.swap(kept, read);
+            }
             kept += 1;
         }
     }

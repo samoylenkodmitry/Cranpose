@@ -49,3 +49,37 @@ fn sort_by_with_scratch_matches_the_standard_stable_sort() {
         }
     }
 }
+
+#[test]
+fn shared_sort_handles_full_and_subslice_rotations() {
+    let mut scratch = Vec::new();
+    for len in [21usize, 25, 65, 140] {
+        let base: Vec<(usize, usize)> = (0..len).map(|i| (i / 2, i)).collect();
+        for (lo, hi, shift) in [
+            (0, len, 1),
+            (0, len, len - 1),
+            (0, len, len / 3),
+            (3, len - 2, 1),
+            (3, len - 2, (len - 5) - 1),
+        ] {
+            let mut input = base.clone();
+            input[lo..hi].rotate_right(shift);
+            let mut expected = input.clone();
+            expected.sort_by_key(|&(key, _)| key);
+
+            let mut by_slice = input.clone();
+            shared_sort::sort_by(&mut by_slice, |a, b| a.0.cmp(&b.0));
+            assert_eq!(
+                by_slice, expected,
+                "sort_by rotation len={len} slice={lo}..{hi} shift={shift}"
+            );
+
+            let mut by_scratch = input;
+            shared_sort::sort_by_with_scratch(&mut by_scratch, &mut scratch, |a, b| a.0.cmp(&b.0));
+            assert_eq!(
+                by_scratch, expected,
+                "sort_by_with_scratch rotation len={len} slice={lo}..{hi} shift={shift}"
+            );
+        }
+    }
+}

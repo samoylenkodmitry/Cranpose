@@ -92,7 +92,31 @@ fn insert_in_order<T>(items: &mut [T], compare: &mut impl FnMut(&T, &T) -> Order
 // Moves the item at `order[place]` to `place` for every place, following
 // each cycle of the order once; marks each place done in `order`.
 fn place_in_order<T>(items: &mut [T], order: &mut [usize]) {
-    for start in 0..order.len() {
+    let Some(lo) = order.iter().enumerate().position(|(i, &pos)| pos != i) else {
+        return;
+    };
+    let hi = order
+        .iter()
+        .enumerate()
+        .rposition(|(i, &pos)| pos != i)
+        .map_or(lo, |i| i + 1);
+    let sub = &order[lo..hi];
+    let len = sub.len();
+    if let Some(&first) = sub.first()
+        && first > lo
+        && first < hi
+    {
+        let shift = first - lo;
+        if sub
+            .iter()
+            .enumerate()
+            .all(|(k, &pos)| pos == lo + (k + shift) % len)
+        {
+            items[lo..hi].rotate_left(shift);
+            return;
+        }
+    }
+    for start in lo..hi {
         let mut place = start;
         loop {
             let source = order[place];

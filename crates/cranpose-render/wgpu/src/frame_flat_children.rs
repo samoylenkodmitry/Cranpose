@@ -147,7 +147,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let mut standalone_len = 0;
         for i in 0..batch.len() {
             if batch[i].storage == SurfaceStorage::Standalone {
-                batch.swap(standalone_len, i);
+                if standalone_len != i {
+                    batch.swap(standalone_len, i);
+                }
                 standalone_len += 1;
             }
         }
@@ -162,7 +164,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             let mut kept_len = 0;
             for i in 0..atlased.len() {
                 if atlased[i].retain.is_some() {
-                    atlased.swap(kept_len, i);
+                    if kept_len != i {
+                        atlased.swap(kept_len, i);
+                    }
                     kept_len += 1;
                 }
             }

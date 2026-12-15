@@ -106,6 +106,7 @@
 # The lowered copied rows (wall-t20, feed, ticker-present, particles, present
 # effect/shadow rows, grid/deep/charts/dashboard) and ticker-present realloc
 # come from the steady-frame copy/realloc cuts on main 30593666d.
+# movable-heavy malloc spread widened to 2.00 for HashMap seed variance (2295.02..2296.65 across 11 runs on 47fcdca72).
 # The lowered copied rows of blurs-64-present, blur-shader-64-present and
 # backdrop-miss-64-present come from moving FgNodeKind::CachedComposite out of
 # line, shrinking ShaderWorkItem and sizing the blur kernel cache to 128 on
@@ -280,7 +281,7 @@ movable-lazy     realloc                      2.13       0.00
 movable-lazy     live                         0.87       0.00
 movable-lazy     copied                      23444          0
 movable-lazy     realloc_bytes                 290          0
-movable-heavy    malloc                    2295.05       0.33
+movable-heavy    malloc                    2295.05       2.00
 movable-heavy    realloc                    138.00       0.00
 movable-heavy    live                         0.00       0.00
 movable-heavy    copied                    1003098       1387
