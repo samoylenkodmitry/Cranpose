@@ -365,7 +365,9 @@ fn check_written_uploads(
     };
     allocators.buffers.batch_queued(batched);
     let odd: Vec<u8> = (1..=13).collect();
-    let large = vec![2; MIN_UPLOAD_BUFFER_BYTES as usize * 2];
+    let large_len =
+        usize::try_from(MIN_UPLOAD_BUFFER_BYTES).expect("min upload buffer fits in usize") * 2;
+    let large = vec![2; large_len];
     let last = [3; 16];
     let spec = super::UploadAllocatorSpec::vertex("Direct Upload Test", 0);
     let uploads: Vec<_> = [&odd[..], &large, &last[..]]

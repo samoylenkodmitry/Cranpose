@@ -526,10 +526,10 @@ fn depth16_pass_order_depths_are_strictly_decreasing_and_distinct() {
         2,
         "interior depth buffer uses 16-bit depth"
     );
-    let mut previous = u16::MAX;
+    let mut previous = f32::from(u16::MAX);
     for index in 0..65_534u32 {
         let depth = crate::render::pass_order_depth(index);
-        let quantized = (depth.clamp(0.0, 1.0) * 65_535.0).round() as u16;
+        let quantized = (depth.clamp(0.0, 1.0) * f32::from(u16::MAX)).round();
         assert!(
             quantized < previous,
             "pass_order_depth({index}) = {depth} quantized to {quantized}, not strictly below {previous}"
@@ -537,7 +537,7 @@ fn depth16_pass_order_depths_are_strictly_decreasing_and_distinct() {
         previous = quantized;
     }
     assert!(
-        previous > 0,
+        previous > 0.0,
         "65,534 pass ordinals stay strictly above 0.0 in Depth16Unorm"
     );
 }
