@@ -308,6 +308,7 @@ fn collect_retained_items(
     let allow_rigid_snap = child_context.translated || !layer.motion_context_animated();
     let mut leaf_cursor = 0usize;
     let mut index = 0;
+    let mut emitted_chunk = false;
     while index < total {
         consume_owned_leaves(
             layer,
@@ -349,6 +350,7 @@ fn collect_retained_items(
             index = group.end;
             continue;
         };
+        emitted_chunk = true;
         if let Some(meta) = can_skip_chunk(
             group.first_record,
             key,
@@ -375,6 +377,23 @@ fn collect_retained_items(
             (motion, out),
         );
         index = group.end;
+    }
+    if total == 1 && !emitted_chunk {
+        cache_small_single_item_facts(layer);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn cache_small_single_item_facts(layer: LayerRef<'_>) {
+    let child_below_min = match layer.item(0) {
+        Some(ItemRef::Layer(child) | ItemRef::Leaf(child)) => child
+            .cached_subtree_items()
+            .is_some_and(|count| u32::from(count) < MIN_CHUNK_ITEMS),
+        _ => true,
+    };
+    if child_below_min && layer.cached_subtree_items().is_none() {
+        let _: (bool, u16) = layer.flat_retainable_items();
     }
 }
 
