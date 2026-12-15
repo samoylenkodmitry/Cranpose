@@ -288,6 +288,10 @@ impl App {
 }
 
 #[cfg(feature = "robot")]
+#[expect(
+    clippy::iter_over_hash_type,
+    reason = "diagnostic timeout summary only; order of waiting windows does not affect behavior"
+)]
 pub(super) fn native_idle_wait_summary(
     app: &mut AppShell<WgpuRenderer>,
     native_windows: &cranpose_core::collections::map::HashMap<
@@ -295,8 +299,6 @@ pub(super) fn native_idle_wait_summary(
         NativeWindowSurface,
     >,
 ) -> String {
-    use std::fmt::Write as _;
-
     use cranpose_render_common::Renderer as _;
 
     let mut summary = String::new();
@@ -313,8 +315,7 @@ pub(super) fn native_idle_wait_summary(
         }
         let (width, height) = surface.buffer_size();
         let shows_scene = surface.renderer().shows_scene(width, height);
-        let _ = write!(
-            summary,
+        summary.push_str(&format!(
             "; native({:?} gen={} target={:?} redraw={} owed={} dirty={} awaits_pipelines={} warmup={} shows_scene={})",
             native.options.title,
             native.robot.generation,
@@ -325,7 +326,7 @@ pub(super) fn native_idle_wait_summary(
             surface.renderer().awaits_pipelines(),
             surface.renderer().needs_frame_warmup(),
             shows_scene,
-        );
+        ));
     }
     summary
 }

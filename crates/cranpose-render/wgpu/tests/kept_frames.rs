@@ -115,7 +115,7 @@ fn shows_scene_advances_kept_pixels_and_settles_warmup() {
             renderer.shows_scene(width, height),
             "unchanged shader scene stays shown while kept-pixel readbacks advance"
         );
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        support::pause(std::time::Duration::from_millis(5));
     }
     assert!(
         !renderer.needs_frame_warmup(),
