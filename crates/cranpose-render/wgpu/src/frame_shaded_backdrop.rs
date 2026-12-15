@@ -550,9 +550,11 @@ fn take_cached_members<'a, 'scene>(
             &mut pass.pending,
             &mut shaded.candidates,
         ) {
-            items.swap(kept, index);
-            if let Some(layout) = layout.as_deref_mut() {
-                layout.swap_slots(kept, index);
+            if kept != index {
+                items.swap(kept, index);
+                if let Some(layout) = layout.as_deref_mut() {
+                    layout.swap_slots(kept, index);
+                }
             }
             kept += 1;
         }

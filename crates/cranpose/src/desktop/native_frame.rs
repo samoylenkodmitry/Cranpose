@@ -60,6 +60,7 @@ fn render_native_output(
         SurfaceRenderAction::Present => NativeRedraw::Presented,
         SurfaceRenderAction::Unchanged => {
             native.surface_dirty = false;
+            native.robot.note_presented();
             NativeRedraw::Settled
         }
         SurfaceRenderAction::Retry => {
