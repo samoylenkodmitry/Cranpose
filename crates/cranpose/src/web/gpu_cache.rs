@@ -11,6 +11,24 @@ use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
 #[wasm_bindgen(inline_js = r#"
 const DB_NAME = "cranpose-gpu-cache";
 const STORE = "blobs";
+const PRESENT_KEY = "cranpose_gpu_cache_v1";
+
+function hasSavedCache() {
+    try {
+        if (typeof localStorage !== "undefined") {
+            return localStorage.getItem(PRESENT_KEY) === "1";
+        }
+    } catch (_) {}
+    return true;
+}
+
+function markCacheSaved() {
+    try {
+        if (typeof localStorage !== "undefined") {
+            localStorage.setItem(PRESENT_KEY, "1");
+        }
+    } catch (_) {}
+}
 
 function openDb() {
     return new Promise((resolve) => {
@@ -54,6 +72,9 @@ function readKey(store, key) {
 
 export function loadGpuCache(firstScreenKey, visitedKey, keptPixelsKey) {
     const empty = [null, null, null];
+    if (!hasSavedCache()) {
+        return Promise.resolve(empty);
+    }
     const work = openDb().then((db) => {
         if (!db) return empty;
         return new Promise((resolve) => {
@@ -99,7 +120,10 @@ export function saveGpuCacheBlob(prefix, key, bytes) {
                     }
                 }
             };
-            tx.oncomplete = () => db.close();
+            tx.oncomplete = () => {
+                markCacheSaved();
+                db.close();
+            };
             tx.onerror = () => db.close();
             tx.onabort = () => db.close();
         } catch (_) {

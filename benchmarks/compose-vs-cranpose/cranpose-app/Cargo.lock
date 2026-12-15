@@ -631,7 +631,6 @@ dependencies = [
  "cranpose-platform-desktop-winit",
  "cranpose-platform-web",
  "cranpose-render-common",
- "cranpose-render-pixels",
  "cranpose-render-wgpu",
  "cranpose-services",
  "cranpose-text",
@@ -928,6 +927,8 @@ dependencies = [
  "cranpose-naga",
  "cranpose-shader-passes",
  "cranpose-ui-graphics",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

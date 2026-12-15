@@ -14,10 +14,7 @@ use super::{
     pipeline_landing::{GpuTarget, PipelineLanding},
     renderer::WebRenderer,
 };
-use crate::{
-    app_launcher::AppSettings,
-    wgpu_surface::{SurfaceFrame, current_surface_texture, present_initial_placeholder_frame},
-};
+use crate::{app_launcher::AppSettings, wgpu_surface::present_initial_placeholder_frame};
 
 #[derive(Debug)]
 struct BrowserDisplayHandle;
@@ -95,7 +92,7 @@ pub(super) async fn start(
     };
     let _ = canvas.set_attribute("data-cranpose-backend", backend_attr);
 
-    let mut surface_config = configure_surface(&surface, &adapter, (buffer_width, buffer_height))?;
+    let surface_config = configure_surface(&surface, &adapter, (buffer_width, buffer_height))?;
 
     // The renderer starts, and with it the first screen's recorded
     // pipelines, before the surface: the page reads nothing back from the
@@ -136,9 +133,9 @@ pub(super) async fn start(
         &surface,
         &device,
         &queue,
-        &mut surface_config,
+        &surface_config,
         metrics,
-    )?;
+    );
     log::info!(
         "Web canvas css={width}x{height}, buffer={actual_width}x{actual_height}, effective_scale={effective_scale:.2}, device_scale={scale_factor:.2}"
     );
@@ -206,53 +203,23 @@ fn present_initial_frame(
     surface: &wgpu::Surface<'static>,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    surface_config: &mut wgpu::SurfaceConfiguration,
+    surface_config: &wgpu::SurfaceConfiguration,
     metrics: &CanvasMetrics,
-) -> Result<(u32, u32, f64), JsValue> {
-    let surface_format = surface_config.format;
+) -> (u32, u32, f64) {
     if backend == wgpu::Backend::BrowserWebGpu {
         present_initial_placeholder_frame(
             surface,
             device,
             queue,
-            surface_format,
+            surface_config.format,
             "web initial present",
         );
-        return Ok((
-            surface_config.width,
-            surface_config.height,
-            metrics.render_scale,
-        ));
     }
-    let probe = match current_surface_texture(surface, "web probe") {
-        SurfaceFrame::Ready(probe) => probe,
-        SurfaceFrame::Reconfigure => {
-            return Err("failed to probe surface texture: surface needs reconfiguration".into());
-        }
-        SurfaceFrame::Skip => {
-            return Err("failed to probe surface texture: surface unavailable".into());
-        }
-    };
-    let actual_width = probe.texture.width();
-    let actual_height = probe.texture.height();
-    let probe_view = probe.texture.create_view(&wgpu::TextureViewDescriptor {
-        format: Some(surface_format.remove_srgb_suffix()),
-        ..Default::default()
-    });
-    cranpose_render_wgpu::clear_to_default_background(device, queue, &probe_view);
-    queue.present(probe);
-    let (width, height) = metrics.css;
-    let effective_scale =
-        if actual_width < surface_config.width || actual_height < surface_config.height {
-            let fit_x = actual_width as f64 / width as f64;
-            let fit_y = actual_height as f64 / height as f64;
-            surface_config.width = actual_width;
-            surface_config.height = actual_height;
-            fit_x.min(fit_y)
-        } else {
-            metrics.render_scale
-        };
-    Ok((actual_width, actual_height, effective_scale))
+    (
+        surface_config.width,
+        surface_config.height,
+        metrics.render_scale,
+    )
 }
 
 pub(crate) struct OpenedDevice {
