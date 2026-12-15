@@ -31,6 +31,7 @@ mod long_press;
 mod minimum_interactive;
 mod offset;
 pub(crate) mod packed;
+pub(crate) mod packed_chain;
 mod padding;
 mod pointer_icon;
 pub(crate) mod pointer_input;

@@ -3,8 +3,7 @@
 
 use std::{any::TypeId, cell::RefCell, rc::Rc};
 
-use cranpose_core::collections::one_or_many::OneOrMany;
-
+// Compact inline chain storage lives in `packed`.
 use super::{
     AnyModifierElement, DynModifierElement, ElementMaker, InvalidationKind, MAX_DELEGATE_DEPTH,
     ModifierChainIter, ModifierChainNodeRef, ModifierNode, ModifierNodeContext,
@@ -14,11 +13,20 @@ use super::{
 mod entry;
 mod entry_element;
 mod in_place;
+mod packed;
 mod plain;
 use entry::ModifierNodeEntry;
 use entry_element::EntryElement;
 pub use entry_element::HeldElement;
-use in_place::{InPlace, ReconcileScratch, update_entry_in_place};
+use in_place::{
+    InPlace, ReconcileScratch, request_auto_invalidations, request_update_auto_invalidations,
+    update_entry_in_place,
+};
+use packed::ChainEntries;
+pub use packed::{
+    PACKED_CHAIN_WORDS, PackedChainCodec, PackedDiffInvalidationsFn, PackedPlainEntry,
+    PackedPlainLayout, PlainEntryWords,
+};
 pub(crate) use plain::PlainWords;
 pub use plain::{
     PLAIN_WORDS_MAX, PlainElement, PlainFns, PlainIntrinsic, PlainLayout, PlainLayoutFns,
@@ -71,50 +79,6 @@ where
     result
 }
 
-fn request_update_auto_invalidations(
-    element: &dyn AnyModifierElement,
-    context: &mut dyn ModifierNodeContext,
-    capabilities: NodeCapabilities,
-) {
-    if let Some(kind) = element.update_invalidation_kind() {
-        let capabilities = NodeCapabilities::for_invalidation(kind);
-        context.push_active_capabilities(capabilities);
-        context.invalidate(kind);
-        context.pop_active_capabilities();
-    } else if element.auto_invalidates_on_update() {
-        request_auto_invalidations(context, capabilities);
-    }
-}
-
-fn request_auto_invalidations(
-    context: &mut dyn ModifierNodeContext,
-    capabilities: NodeCapabilities,
-) {
-    if capabilities.is_empty() {
-        return;
-    }
-
-    context.push_active_capabilities(capabilities);
-
-    if capabilities.contains(NodeCapabilities::LAYOUT) {
-        context.invalidate(InvalidationKind::Layout);
-    }
-    if capabilities.contains(NodeCapabilities::DRAW) {
-        context.invalidate(InvalidationKind::Draw);
-    }
-    if capabilities.contains(NodeCapabilities::POINTER_INPUT) {
-        context.invalidate(InvalidationKind::PointerInput);
-    }
-    if capabilities.contains(NodeCapabilities::SEMANTICS) {
-        context.invalidate(InvalidationKind::Semantics);
-    }
-    if capabilities.contains(NodeCapabilities::FOCUS) {
-        context.invalidate(InvalidationKind::Focus);
-    }
-
-    context.pop_active_capabilities();
-}
-
 fn attach_node_tree(node: &mut dyn ModifierNode, context: &mut dyn ModifierNodeContext) {
     visit_node_tree_mut(node, &mut |n| {
         if !n.node_state().is_attached() {
@@ -144,7 +108,7 @@ fn detach_node_tree(node: &mut dyn ModifierNode) {
 /// same type. Removed nodes detach automatically so callers do not need
 /// to manually manage their lifetimes.
 pub struct ModifierNodeChain {
-    entries: OneOrMany<ModifierNodeEntry>,
+    entries: ChainEntries,
     pub(super) aggregated_capabilities: NodeCapabilities,
     // While a node of the chain delegates: the chain's nodes in order,
     // delegates after the node that delegates to them, each with its
@@ -357,7 +321,7 @@ impl ModifierNodeChain {
     /// layout node's do once the node has its id.
     pub fn detached() -> Self {
         Self {
-            entries: OneOrMany::new(),
+            entries: ChainEntries::Empty,
             aggregated_capabilities: NodeCapabilities::empty(),
             delegated_order: None,
             attached: false,
@@ -370,7 +334,7 @@ impl ModifierNodeChain {
             return;
         }
         self.attached = false;
-        for entry in &self.entries {
+        for entry in self.entries.as_entry_slice() {
             entry.detach();
         }
     }
@@ -386,9 +350,35 @@ impl ModifierNodeChain {
             return;
         }
         self.attached = true;
-        for node in self.entries.iter().filter_map(ModifierNodeEntry::node) {
+        for node in self
+            .entries
+            .as_entry_slice()
+            .iter()
+            .filter_map(ModifierNodeEntry::node)
+        {
             attach_node_tree(&mut *node.borrow_mut(), context);
         }
+    }
+
+    /// Stores a 32-byte packed pure-plain chain inline with no heap allocation,
+    /// requesting only the invalidations that differ from the previous chain.
+    pub fn update_from_packed(
+        &mut self,
+        codec: &'static PackedChainCodec,
+        words: [u32; PACKED_CHAIN_WORDS],
+        context: &mut dyn ModifierNodeContext,
+    ) {
+        packed::update_from_packed(self, codec, words, context);
+    }
+
+    /// Returns the inline packed words when this chain stores a packed chain
+    /// encoded with `codec`.
+    #[inline]
+    pub fn packed_words(
+        &self,
+        codec: &'static PackedChainCodec,
+    ) -> Option<&[u32; PACKED_CHAIN_WORDS]> {
+        self.entries.packed_words(codec)
     }
 
     /// Reconcile the chain against the provided elements, attaching newly
@@ -430,9 +420,13 @@ impl ModifierNodeChain {
         if element_count != self.entries.len() {
             return false;
         }
+        if self.entries.is_packed() {
+            self.entries.materialize_packed();
+        }
         let mut relink = false;
         let updated = self
             .entries
+            .as_entry_slice_mut()
             .iter_mut()
             .zip(elements)
             .enumerate()
@@ -462,8 +456,8 @@ impl ModifierNodeChain {
     /// invalidates, by the node's capabilities, after its caller updated the
     /// node in place and left its capabilities as they were.
     pub fn invalidate_last(&self, context: &mut dyn ModifierNodeContext) {
-        if let Some(entry) = self.entries.last() {
-            request_auto_invalidations(context, entry.capabilities());
+        if let Some(capabilities) = self.entries.last_capabilities() {
+            request_auto_invalidations(context, capabilities);
         }
     }
 
@@ -501,9 +495,11 @@ impl ModifierNodeChain {
         for (idx, element) in elements.enumerate() {
             elements_count = idx + 1;
             if fast_path_failed_at.is_none() && idx < old_len {
-                if let Some(outcome) =
-                    update_entry_in_place(&mut self.entries[idx], element, context)
-                {
+                if let Some(outcome) = update_entry_in_place(
+                    &mut self.entries.as_entry_slice_mut()[idx],
+                    element,
+                    context,
+                ) {
                     relink |= outcome == InPlace::Relink;
                     continue;
                 }
@@ -517,7 +513,9 @@ impl ModifierNodeChain {
             let idx = elements_count;
             elements_count += 1;
             if fast_path_failed_at.is_none() && idx < old_len {
-                if let Some(outcome) = tail.update_in_place(&mut self.entries[idx], context) {
+                if let Some(outcome) =
+                    tail.update_in_place(&mut self.entries.as_entry_slice_mut()[idx], context)
+                {
                     relink |= outcome == InPlace::Relink;
                 } else {
                     fast_path_failed_at = Some(idx);
@@ -635,21 +633,19 @@ impl ModifierNodeChain {
     /// Resets all nodes in the chain. This mirrors the behaviour of
     /// Jetpack Compose's `onReset` callback.
     pub fn reset(&mut self) {
-        for node in self.entries.iter().filter_map(ModifierNodeEntry::node) {
+        for node in self
+            .entries
+            .as_entry_slice()
+            .iter()
+            .filter_map(ModifierNodeEntry::node)
+        {
             reset_node_tree(&mut *node.borrow_mut());
         }
     }
 
     /// Detaches every node in the chain and clears internal storage.
     pub fn detach_all(&mut self) {
-        for entry in std::mem::take(&mut self.entries) {
-            entry.detach();
-            if let Some(node) = entry.node() {
-                node.borrow()
-                    .node_state()
-                    .set_capabilities(NodeCapabilities::empty());
-            }
-        }
+        self.entries.detach_and_clear();
         self.sync_chain_links();
     }
 
@@ -667,7 +663,7 @@ impl ModifierNodeChain {
     /// the chain was last updated from, or equal ones it kept, or the nodes
     /// that hold every value of them.
     pub fn held_elements(&self) -> impl ExactSizeIterator<Item = HeldElement<'_>> {
-        self.entries.iter().map(ModifierNodeEntry::held)
+        (0..self.entries.len()).map(|index| self.entries.held(index))
     }
 
     /// Returns the aggregated capability mask for the entire chain.
@@ -797,13 +793,13 @@ impl ModifierNodeChain {
     /// element, which has none. Coordinators compare it with the node they
     /// hold and clone it only to hold a new one.
     pub fn get_node_rc(&self, index: usize) -> Option<&Rc<RefCell<dyn ModifierNode>>> {
-        self.entries.get(index).and_then(ModifierNodeEntry::node)
+        self.entries.node_rc(index)
     }
 
     /// The table and the words of the plain element at `index`.
     #[inline]
-    pub fn plain_words(&self, index: usize) -> Option<(&'static PlainFns, &[u32])> {
-        self.entries.get(index)?.plain_words()
+    pub fn plain_words(&self, index: usize) -> Option<(&'static PlainFns, PlainEntryWords)> {
+        self.entries.plain_words(index)
     }
 
     /// How the plain element at `index` measures, with every word of its
@@ -812,14 +808,15 @@ impl ModifierNodeChain {
     pub fn plain_layout(
         &self,
         index: usize,
-    ) -> Option<(Option<&'static PlainLayoutFns>, &[u32; PLAIN_WORDS_MAX])> {
-        self.entries.get(index)?.plain_layout()
+    ) -> Option<(Option<&'static PlainLayoutFns>, [u32; PLAIN_WORDS_MAX])> {
+        self.entries.plain_layout(index)
     }
 
     /// The value of the plain element at `index`, when it is an `E`.
     #[inline]
     pub fn plain<E: PlainElement>(&self, index: usize) -> Option<E> {
-        self.entries.get(index)?.held().plain()
+        let (fns, words) = self.entries.plain_words(index)?;
+        fns.read(&words)
     }
 
     /// Returns true if the chain contains any nodes matching the given invalidation kind.
@@ -833,9 +830,12 @@ impl ModifierNodeChain {
     where
         F: FnMut(&mut dyn ModifierNode, NodeCapabilities),
     {
+        if self.entries.is_packed() {
+            return;
+        }
         for index in 0..self.order_len() {
             let (path, cached_caps, _agg) = self.order_at(index);
-            let Some(node) = self.entries[path.entry()].node() else {
+            let Some(node) = self.entries.node_rc(path.entry()) else {
                 continue;
             };
             let mut node_borrow = node.borrow_mut();
@@ -863,7 +863,7 @@ impl ModifierNodeChain {
         path: NodePath,
         f: impl FnOnce(&dyn ModifierNode) -> R,
     ) -> Option<R> {
-        let node_borrow = self.entries[path.entry()].node()?.borrow();
+        let node_borrow = self.entries.node_rc(path.entry())?.borrow();
         let mut current: &dyn ModifierNode = &*node_borrow;
         for &delegate_index in path.delegates() {
             current = nth_delegate(current, delegate_index as usize)?;
@@ -883,14 +883,7 @@ impl ModifierNodeChain {
     pub(super) fn order_at(&self, index: usize) -> (NodePath, NodeCapabilities, NodeCapabilities) {
         match self.delegated_order.as_deref() {
             Some(order) => order[index],
-            None => {
-                let entry = &self.entries[index];
-                (
-                    NodePath::root(index),
-                    entry.capabilities(),
-                    entry.aggregate(),
-                )
-            }
+            None => self.entries.order_at(index),
         }
     }
 
@@ -899,6 +892,7 @@ impl ModifierNodeChain {
     fn sync_chain_links(&mut self) {
         let delegating = self
             .entries
+            .as_entry_slice()
             .iter()
             .filter_map(ModifierNodeEntry::node)
             .any(|node| delegates(&*node.borrow()));
@@ -912,6 +906,10 @@ impl ModifierNodeChain {
 
     // Works out the union of capabilities from each node to the tail.
     fn link_aggregates(&mut self) {
+        if let ChainEntries::Packed { codec, words } = self.entries {
+            self.aggregated_capabilities = (codec.capabilities)(&words);
+            return;
+        }
         let mut aggregate = NodeCapabilities::empty();
         if let Some(order) = self.delegated_order.as_deref_mut() {
             for (_, caps, aggregate_child) in order.iter_mut().rev() {
@@ -919,7 +917,7 @@ impl ModifierNodeChain {
                 *aggregate_child = aggregate;
             }
         } else {
-            for entry in self.entries.iter_mut().rev() {
+            for entry in self.entries.as_entry_slice_mut().iter_mut().rev() {
                 aggregate |= entry.capabilities();
                 entry.set_aggregate(aggregate);
             }
@@ -933,7 +931,7 @@ impl ModifierNodeChain {
         let order = self.delegated_order.get_or_insert_default();
         order.clear();
         let mut path_buf = [0usize; MAX_DELEGATE_DEPTH];
-        for (index, entry) in self.entries.iter().enumerate() {
+        for (index, entry) in self.entries.as_entry_slice().iter().enumerate() {
             match entry.node() {
                 Some(node) => {
                     Self::enumerate_link_order(&*node.borrow(), index, &mut path_buf, 0, order);

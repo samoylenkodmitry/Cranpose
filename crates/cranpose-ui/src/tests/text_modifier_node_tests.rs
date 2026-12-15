@@ -81,7 +81,7 @@ fn a_measured_node_exposes_the_layout_it_measured() {
             .layout
             .measure_layout(TextBounds::between((0.0, 120.0)));
         let prepared = node
-            .prepared_layout_handle()
+            .layout
             .measured_layout()
             .expect("measured node exposes its layout");
         (
@@ -112,7 +112,7 @@ fn a_text_laid_out_after_new_fonts_takes_their_glyphs() {
     fn glyphs(node: &TextModifierNode, widths: (f32, f32)) -> Vec<Vec<(u32, u32)>> {
         node.layout.measure_layout(TextBounds::between(widths));
         let prepared = node
-            .prepared_layout_handle()
+            .layout
             .measured_layout()
             .expect("a measured node has a layout");
         (0..prepared.layout.line_count())

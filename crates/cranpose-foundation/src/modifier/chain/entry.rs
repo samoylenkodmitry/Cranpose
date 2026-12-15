@@ -54,6 +54,10 @@ impl ModifierNodeEntry {
         let fns = value.fns();
         let mut words = [0; PLAIN_WORDS_MAX];
         value.write_words(&mut words[..fns.words()]);
+        Self::from_plain_words(fns, words)
+    }
+
+    pub(super) fn from_plain_words(fns: &'static PlainFns, words: [u32; PLAIN_WORDS_MAX]) -> Self {
         Self::Plain {
             fns,
             words,

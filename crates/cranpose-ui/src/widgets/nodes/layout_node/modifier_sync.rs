@@ -26,6 +26,24 @@ impl LayoutNode {
     #[inline(never)]
     pub fn set_modifier(&mut self, modifier: Modifier) {
         self.record_source_trace();
+        if let Some(packed) = modifier.as_packed() {
+            let reads_locals = self
+                .modifier_capabilities()
+                .contains(NodeCapabilities::MODIFIER_LOCALS);
+            if let Some(matched) = self.modifier_chain.match_packed_for_set(packed) {
+                if matched.equal && !reads_locals {
+                    return;
+                }
+                let update = matched.in_place;
+                let modifier_changed = update.is_some() || !matched.structural;
+                self.sync_modifier_chain_packed(&modifier, packed, update);
+                if modifier_changed {
+                    self.parts.cache().clear();
+                    self.request_semantics_update();
+                }
+                return;
+            }
+        }
         // Unpack a packed modifier once for both the match check and any sync.
         modifier.with_elements(|elements| self.set_modifier_elements(&modifier, elements));
     }
@@ -98,8 +116,32 @@ impl LayoutNode {
         in_place: Option<InPlaceUpdate>,
         text_tail: Option<&mut Option<TextModifierElement>>,
     ) -> bool {
+        if text_tail.is_none()
+            && let Some(packed) = modifier.as_packed()
+        {
+            return self.sync_modifier_chain_packed(modifier, packed, in_place);
+        }
         modifier.with_elements(|elements| {
             self.sync_modifier_chain_elements(modifier, elements, in_place, text_tail)
+        })
+    }
+
+    #[inline(never)]
+    fn sync_modifier_chain_packed(
+        &mut self,
+        modifier: &Modifier,
+        packed: crate::modifier::packed::Packed,
+        in_place: Option<InPlaceUpdate>,
+    ) -> bool {
+        self.run_chain_sync(|chain, resolver, context| {
+            if in_place.is_some_and(|update| chain.update_packed_in_place(packed, update, context))
+            {
+                return (true, ModifierInvalidations::new());
+            }
+            (
+                false,
+                chain.update_packed(modifier, packed, resolver, context),
+            )
         })
     }
 
@@ -113,6 +155,29 @@ impl LayoutNode {
         in_place: Option<InPlaceUpdate>,
         text_tail: Option<&mut Option<TextModifierElement>>,
     ) -> bool {
+        self.run_chain_sync(|chain, resolver, context| {
+            if in_place.is_some_and(|update| {
+                chain.update_elements_in_place(modifier, elements, update, context)
+            }) {
+                return (true, ModifierInvalidations::new());
+            }
+            (
+                false,
+                chain.update_with_resolver_and_tail(
+                    modifier, elements, text_tail, resolver, context,
+                ),
+            )
+        })
+    }
+
+    fn run_chain_sync(
+        &mut self,
+        reconcile: impl FnOnce(
+            &mut crate::modifier::ModifierChainHandle,
+            &mut crate::modifier::ModifierLocalAncestorResolver<'_>,
+            &mut cranpose_foundation::BasicModifierNodeContext,
+        ) -> (bool, ModifierInvalidations),
+    ) -> bool {
         let prev_caps = self.modifier_capabilities();
         let prev_len = self.modifier_chain.chain().len();
         let start_parent = self.parent();
@@ -122,21 +187,25 @@ impl LayoutNode {
         self.modifier_chain
             .set_debug_logging(self.debug_modifiers.get());
         let mut context = self.modifier_chain.context(self.id.get());
-        let in_place = in_place.is_some_and(|update| {
-            self.modifier_chain
-                .update_elements_in_place(modifier, elements, update, &mut context)
-        });
-        let modifier_local_invalidations = if in_place {
-            ModifierInvalidations::new()
-        } else {
-            self.modifier_chain.update_with_resolver_and_tail(
-                modifier,
-                elements,
-                text_tail,
-                &mut resolver,
-                &mut context,
-            )
-        };
+        let (in_place, modifier_local_invalidations) =
+            reconcile(&mut self.modifier_chain, &mut resolver, &mut context);
+        self.finish_chain_sync(
+            prev_caps,
+            prev_len,
+            in_place,
+            context,
+            modifier_local_invalidations,
+        )
+    }
+
+    fn finish_chain_sync(
+        &self,
+        prev_caps: NodeCapabilities,
+        prev_len: usize,
+        in_place: bool,
+        mut context: cranpose_foundation::BasicModifierNodeContext,
+        modifier_local_invalidations: ModifierInvalidations,
+    ) -> bool {
         let curr_caps = self.modifier_capabilities();
         if prev_caps.contains(NodeCapabilities::WINDOW_ROOT)
             != curr_caps.contains(NodeCapabilities::WINDOW_ROOT)

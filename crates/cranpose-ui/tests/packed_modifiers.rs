@@ -525,3 +525,105 @@ fn inspector_records_all_elements_of_packed_joined_and_overflow_chains() {
         ]
     );
 }
+
+#[test]
+fn packed_chain_transitions_between_plain_and_stateful_modifiers_preserve_layout_and_draw() {
+    let phase_slot = Rc::new(Cell::new(None));
+    let slot = Rc::clone(&phase_slot);
+    let tile = Modifier::empty()
+        .size_points(40.0, 20.0)
+        .background(RED)
+        .rounded_corners(4.0)
+        .padding(3.0);
+    let recolored = Modifier::empty()
+        .size_points(40.0, 20.0)
+        .background(BLUE)
+        .rounded_corners(4.0)
+        .padding(3.0);
+    let tile_for_compose = tile.clone();
+    let recolored_for_compose = recolored.clone();
+
+    let mut composition = cranpose_ui::run_test_composition(move || {
+        let phase = cranpose_core::rememberMutableStateOf(|| 0_u8);
+        slot.set(Some(phase));
+        let tile = tile_for_compose.clone();
+        let recolored = recolored_for_compose.clone();
+        Box(
+            Modifier::empty().content_description("wrapper"),
+            BoxSpec::default(),
+            move || {
+                let modifier = match phase.get() {
+                    0 => tile.clone(),
+                    1 => recolored.clone(),
+                    2 => recolored.clone().clickable(|_| {}),
+                    _ => tile.clone(),
+                };
+                Box(modifier, BoxSpec::default(), || {});
+            },
+        );
+    });
+
+    let layout = layout_composition(&mut composition, VIEWPORT);
+    let subject = subject_box(&layout);
+    let id = subject.node_id;
+    assert_eq!(
+        rect(subject),
+        (0.0, 0.0, 40.0, 20.0),
+        "initial packed tile size"
+    );
+
+    let phase = phase_slot.get().expect("phase state");
+    let mut step = |next_phase: u8| {
+        composition
+            .applier_mut()
+            .with_node::<LayoutNode, _>(id, |node| {
+                node.clear_needs_redraw();
+            })
+            .expect("subject layout node");
+        phase.set(next_phase);
+        while composition.process_invalid_scopes().expect("recompose") {}
+        let flags = composition
+            .applier_mut()
+            .with_node::<LayoutNode, _>(id, |node| {
+                (node.needs_measure(), node.needs_redraw(), node.modifier())
+            })
+            .expect("subject layout node");
+        let after = layout_composition(&mut composition, VIEWPORT);
+        (flags, rect(subject_box(&after)))
+    };
+
+    let ((needs_measure, needs_redraw, held), bounds) = step(1);
+    assert!(
+        !needs_measure,
+        "recoloring a packed chain must not invalidate measure"
+    );
+    assert!(needs_redraw, "recoloring a packed chain invalidates redraw");
+    assert_eq!(held, recolored, "recolored packed chain matches modifier");
+    assert_eq!(
+        bounds,
+        (0.0, 0.0, 40.0, 20.0),
+        "recolored packed tile keeps bounds"
+    );
+
+    let ((_, _, _), bounds) = step(2);
+    assert_eq!(
+        bounds,
+        (0.0, 0.0, 40.0, 20.0),
+        "stateful transition preserves bounds"
+    );
+
+    let ((_, needs_redraw, held), bounds) = step(3);
+    assert!(
+        needs_redraw,
+        "returning to the original tile invalidates redraw"
+    );
+    assert_eq!(
+        held, tile,
+        "returning from stateful to packed restores original modifier"
+    );
+    assert_eq!(
+        bounds,
+        (0.0, 0.0, 40.0, 20.0),
+        "restored packed tile keeps bounds"
+    );
+}

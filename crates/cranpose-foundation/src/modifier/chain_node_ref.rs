@@ -1,7 +1,10 @@
 //! Read-only handles on the positions of a [`ModifierNodeChain`], and the
 //! iterator over them.
 
-use super::{ModifierNode, ModifierNodeChain, NodeCapabilities, NodePath, PlainElement, PlainFns};
+use super::{
+    ModifierNode, ModifierNodeChain, NodeCapabilities, NodePath, PlainElement, PlainEntryWords,
+    PlainFns,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TraversalDirection {
@@ -92,7 +95,7 @@ impl ModifierChainNodeRef<'_> {
 
     /// The table and the words of the plain element at this position.
     #[inline]
-    pub fn plain_words(&self) -> Option<(&'static PlainFns, &[u32])> {
+    pub fn plain_words(&self) -> Option<(&'static PlainFns, PlainEntryWords)> {
         let path = self.path()?;
         path.delegates()
             .is_empty()
@@ -104,7 +107,7 @@ impl ModifierChainNodeRef<'_> {
     #[inline]
     pub fn plain<E: PlainElement>(&self) -> Option<E> {
         let (fns, words) = self.plain_words()?;
-        fns.read(words)
+        fns.read(&words)
     }
 
     /// Provides access to the node via a closure, properly handling RefCell borrows.

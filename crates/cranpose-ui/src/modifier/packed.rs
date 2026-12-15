@@ -476,8 +476,54 @@ const fn encode_padding(spec: PaddingSpec, out: &mut [u32; 5]) -> (u32, usize) {
     }
 }
 
+#[derive(Clone)]
+pub(crate) enum PackedOp {
+    Background(Color),
+    Corner(RoundedCornerShape),
+    Size(SizeElement),
+    Weight(WeightElement),
+    Offset(OffsetElement),
+    FractionalOffset(FractionalOffsetElement),
+    Alignment(AlignmentElement),
+    Fill(FillElement),
+    Intrinsic(IntrinsicSizeElement),
+    Padding(PaddingElement),
+    ClipToBounds,
+}
+
+#[inline]
+fn decode_op(tag: Tag, sub: u8, words: &[u32; 5]) -> PackedOp {
+    match tag {
+        Tag::Background => PackedOp::Background(decode_background_element(sub, words).color()),
+        Tag::Corner => PackedOp::Corner(decode_corner_element(sub, words).shape()),
+        Tag::Size => PackedOp::Size(decode_size_element(sub, words)),
+        Tag::Weight => PackedOp::Weight(WeightElement::new(f32::from_bits(words[0]), sub != 0)),
+        Tag::Offset => PackedOp::Offset(OffsetElement::new(
+            f32::from_bits(words[0]),
+            f32::from_bits(words[1]),
+            sub != 0,
+        )),
+        Tag::FractionalOffset => PackedOp::FractionalOffset(FractionalOffsetElement::new(
+            f32::from_bits(words[0]),
+            f32::from_bits(words[1]),
+        )),
+        Tag::Alignment => PackedOp::Alignment(AlignmentElement::from_words(words)),
+        Tag::FillFull | Tag::FillFraction => {
+            let fraction = if matches!(tag, Tag::FillFull) {
+                1.0
+            } else {
+                f32::from_bits(words[0])
+            };
+            PackedOp::Fill(decode_fill_element(sub, fraction))
+        }
+        Tag::Intrinsic => PackedOp::Intrinsic(decode_intrinsic_element(sub)),
+        Tag::Padding => PackedOp::Padding(decode_padding_element(sub, words)),
+        Tag::ClipToBounds => PackedOp::ClipToBounds,
+    }
+}
+
 #[derive(Clone, Copy)]
-pub(super) struct Packed {
+pub(crate) struct Packed {
     words: [u32; PACKED_WORDS],
     ops: [u8; 3],
     #[expect(dead_code, reason = "niche byte shared by ModifierKind")]
@@ -560,8 +606,32 @@ impl Packed {
     }
 
     #[inline]
-    pub(super) const fn len(self) -> usize {
+    pub(crate) const fn len(self) -> usize {
         self.len_u32() as usize
+    }
+
+    #[inline]
+    pub(crate) const fn to_chain_words(self) -> [u32; 8] {
+        [
+            self.words[0],
+            self.words[1],
+            self.words[2],
+            self.words[3],
+            self.words[4],
+            self.words[5],
+            self.words[6],
+            u32::from_le_bytes([self.ops[0], self.ops[1], self.ops[2], 0]),
+        ]
+    }
+
+    #[inline]
+    pub(crate) const fn from_chain_words(raw: [u32; 8]) -> Self {
+        let ops = raw[7].to_le_bytes();
+        Self {
+            words: [raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6]],
+            ops: [ops[0], ops[1], ops[2]],
+            room: Room::Zero,
+        }
     }
 
     #[inline]
@@ -652,14 +722,28 @@ impl Packed {
     }
 
     #[inline]
-    pub(super) fn same_encoding(&self, other: &Self) -> bool {
+    pub(crate) fn same_encoding(&self, other: &Self) -> bool {
         self.ops == other.ops && self.words == other.words
     }
 
-    #[inline(never)]
-    pub(super) fn unpack_into(&self, dst: &mut ModifierElements) {
+    #[inline]
+    fn load_words(words: &[u32]) -> [u32; 5] {
+        // Fixed arms keep the 0..5 word loads in registers instead of emitting `memcpy`.
+        match words {
+            [] => [0; 5],
+            [w0] => [*w0, 0, 0, 0, 0],
+            [w0, w1] => [*w0, *w1, 0, 0, 0],
+            [w0, w1, w2, w3] => [*w0, *w1, *w2, *w3, 0],
+            [w0, w1, w2, w3, w4, ..] => [*w0, *w1, *w2, *w3, *w4],
+            _ => [0; 5],
+        }
+    }
+
+    #[inline]
+    fn for_each_raw(&self, mut f: impl FnMut(usize, Tag, u8, &[u32; 5])) {
         let mut ops_bits = self.meta();
         let mut word_offset = 0;
+        let mut index = 0;
         while ops_bits != 0 {
             let code = (ops_bits & OP_MASK) as usize;
             ops_bits >>= OP_BITS;
@@ -672,16 +756,43 @@ impl Packed {
                 break;
             };
             word_offset += count;
-            // Fixed arms keep the 0..5 word loads in registers instead of emitting `memcpy`.
-            let buf = match words {
-                [] => [0; 5],
-                [w0] => [*w0, 0, 0, 0, 0],
-                [w0, w1] => [*w0, *w1, 0, 0, 0],
-                [w0, w1, w2, w3] => [*w0, *w1, *w2, *w3, 0],
-                [w0, w1, w2, w3, w4, ..] => [*w0, *w1, *w2, *w3, *w4],
-                _ => [0; 5],
-            };
-            dst.push(decode_element(tag, sub, &buf));
+            let buf = Self::load_words(words);
+            f(index, tag, sub, &buf);
+            index += 1;
         }
+    }
+
+    #[inline]
+    pub(crate) fn for_each_op(&self, mut f: impl FnMut(usize, PackedOp)) {
+        self.for_each_raw(|index, tag, sub, buf| f(index, decode_op(tag, sub, buf)));
+    }
+
+    #[inline]
+    pub(crate) fn decode_all(&self) -> ([Option<PackedOp>; MAX_OPS], usize) {
+        let mut ops = [const { None }; MAX_OPS];
+        let mut count = 0;
+        self.for_each_op(|index, op| {
+            if index < MAX_OPS {
+                ops[index] = Some(op);
+                count = index + 1;
+            }
+        });
+        (ops, count)
+    }
+
+    #[inline]
+    pub(crate) fn op_at(&self, target: usize) -> Option<PackedOp> {
+        let mut found = None;
+        self.for_each_raw(|index, tag, sub, buf| {
+            if index == target {
+                found = Some(decode_op(tag, sub, buf));
+            }
+        });
+        found
+    }
+
+    #[inline(never)]
+    pub(super) fn unpack_into(&self, dst: &mut ModifierElements) {
+        self.for_each_raw(|_, tag, sub, buf| dst.push(decode_element(tag, sub, buf)));
     }
 }

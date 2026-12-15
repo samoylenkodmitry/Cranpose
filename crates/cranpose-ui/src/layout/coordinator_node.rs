@@ -76,7 +76,7 @@ pub(super) enum Found<'a> {
     Plain(
         &'static PlainLayoutFns,
         DirectLayoutKind,
-        &'a [u32; PLAIN_WORDS_MAX],
+        [u32; PLAIN_WORDS_MAX],
     ),
     PassThrough,
 }
@@ -103,6 +103,7 @@ impl<'a> Found<'a> {
                         let kind = node_ref.plain_words().map_or(
                             DirectLayoutKind::Unsupported,
                             |(fns, words)| {
+                                let words = words.as_slice();
                                 if fns.read::<PaddingElement>(words).is_some() {
                                     DirectLayoutKind::Padding
                                 } else if fns.read::<FillElement>(words).is_some() {
@@ -135,7 +136,7 @@ impl<'a> Found<'a> {
                 index,
                 kind,
                 layout,
-                words: layout.prepare(words, at),
+                words: layout.prepare(&words, at),
             },
             Self::PassThrough => Source::PassThrough(index),
         }
@@ -204,7 +205,7 @@ impl CoordinatorNode {
         } = &mut self.source
             && let Some((_, found)) = chain.plain_layout(usize::from(*index))
         {
-            *words = layout.prepare(found, at);
+            *words = layout.prepare(&found, at);
         }
     }
 

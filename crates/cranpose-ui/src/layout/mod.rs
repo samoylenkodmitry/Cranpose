@@ -1316,7 +1316,7 @@ impl LayoutBuilderState {
         );
 
         if let Some(err) = runtime_state.take_child_error() {
-            for child in runtime_state.child_states() {
+            for child in runtime_state.child_states().iter() {
                 child.record().set_measured_this_pass(false);
             }
             if runtime_state.take_moved_coordinators() {
@@ -1395,23 +1395,22 @@ impl LayoutBuilderState {
         drop(applier);
 
         let runtime_state = parts.runtime_state().borrow();
+        let child_states = runtime_state.child_states();
+        let child_list = layout_runtime_state::ChildMeasurableList::new(&child_states);
+        let children = child_list.measurables(&chain);
         let value = if chain.uses_chain {
             let scope = crate::density::DensityMeasureScope::new(chain.density);
             let frame = CoordinatorFrame::new(
                 &runtime_state.measure_policy,
                 &scope,
-                runtime_state.child_measurables(&chain),
-                runtime_state.child_states(),
+                children,
+                &child_states,
                 &mut pools.placements,
                 &mut pools.placement_indices,
             );
             runtime_state.coordinator_chain.intrinsic(&frame, kind)
         } else {
-            policy_intrinsic(
-                runtime_state.measure_policy.as_ref(),
-                runtime_state.child_measurables(&chain),
-                kind,
-            )
+            policy_intrinsic(runtime_state.measure_policy.as_ref(), children, kind)
         };
         match runtime_state.take_child_error() {
             Some(err) => Err(err),
@@ -1552,8 +1551,8 @@ impl LayoutBuilderState {
         child_id: NodeId,
     ) -> Result<ChildChange, NodeError> {
         let runtime_state = runtime_state.borrow();
-        let Some((offset, state)) = runtime_state
-            .child_states()
+        let child_states = runtime_state.child_states();
+        let Some((offset, state)) = child_states
             .get(*next_state..)
             .unwrap_or_default()
             .iter()

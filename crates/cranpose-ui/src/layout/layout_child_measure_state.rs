@@ -2,24 +2,21 @@
 // records to the children before a pass over them.
 
 use std::{
-    any::Any,
-    cell::Cell,
+    cell::{Cell, Ref, RefCell},
     rc::{Rc, Weak},
 };
 
 use cranpose_core::{MemoryApplier, Node, NodeError, NodeId, NodeIdCell, PackedU64};
 use cranpose_ui_graphics::shared_sort::sort_positions;
-use cranpose_ui_layout::{
-    AlignmentLines, Constraints, Measurable, Measurables, MeasurePolicy, Placement,
-};
+use cranpose_ui_layout::{AlignmentLines, Constraints, MeasurePolicy, Placement};
 use smallvec::SmallVec;
 
 use super::{
-    LayoutBuilderState, LayoutRuntimeState, MeasuredNode, ModifierChainInputs,
-    layout_child_measurable::LayoutChildMeasurable,
+    LayoutBuilderState, LayoutRuntimeState, MeasuredNode,
+    layout_child_measurable::LayoutChildMeasurable, layout_runtime_state::ChildStatesRef,
 };
 use crate::{
-    modifier::{Point, SharedParentData, WindowPopupLayer},
+    modifier::{Point, SharedParentData},
     render_state::AppContext,
     subcompose_layout::{SubcomposeLayoutNode, SubcomposeSlot},
     widgets::nodes::{
@@ -46,28 +43,32 @@ impl LayoutBuilderState {
         else {
             return Ok(());
         };
+        let mut list = children.list.borrow_mut();
         let mut bound = 0;
         for &child_id in child_ids {
-            if self.bind_layout_child(applier, children, bound, child_id)? {
+            if self.bind_layout_child(applier, children, &mut list, bound, child_id)? {
                 bound += 1;
             }
         }
-        children.truncate(bound);
+        LayoutChildren::truncate_list(children, &mut list, bound);
         Ok(())
     }
 
     fn bind_layout_child(
         &self,
         applier: &mut MemoryApplier,
-        children: &mut LayoutChildren,
+        children: &Rc<LayoutChildren>,
+        list: &mut SmallVec<[LayoutChildMeasurable; 2]>,
         position: usize,
         child_id: NodeId,
     ) -> Result<bool, NodeError> {
-        if children.rebind_unchanged(position, child_id, self) {
+        if LayoutChildren::rebind_unchanged(children, list, position, child_id, self) {
             return Ok(true);
         }
         let bound = applier.with_node::<LayoutNode, _>(child_id, |child| {
-            children.bind(
+            LayoutChildren::bind(
+                children,
+                list,
                 (position, child_id),
                 LayoutChildBinding {
                     parts: child.layout_parts(),
@@ -83,7 +84,9 @@ impl LayoutBuilderState {
             Ok(()) => Ok(true),
             Err(NodeError::TypeMismatch { .. }) => {
                 match applier.with_node::<SubcomposeLayoutNode, _>(child_id, |child| {
-                    children.bind(
+                    LayoutChildren::bind(
+                        children,
+                        list,
                         (position, child_id),
                         LayoutChildBinding {
                             parts: child.layout_parts(),
@@ -232,9 +235,10 @@ const FLAG_COUNTED_Z_INDEX: u8 = 1 << 5;
 pub(crate) struct LayoutChildMeasureState {
     // The child, `None` until a parent binds the record.
     node_id: NodeIdCell,
-    // The frame of the parent that bound the record last, `None` once that
+    // The children list and frame of the parent that bound the record last,
+    // held weak so parent and child records form no cycle; `None` once that
     // parent let the child go.
-    frame: Cell<Option<Rc<LayoutChildFrame>>>,
+    frame: Cell<Option<Weak<LayoutChildren>>>,
     // The revision of the child's cache when the record last read the child.
     revision: Cell<u32>,
     pub(super) cache_epoch: Cell<PackedU64>,
@@ -359,44 +363,46 @@ impl LayoutChildMeasureState {
         self.node_id.get().unwrap_or_default()
     }
 
-    // Whether `frame`'s parent holds the record.
-    fn is_of(&self, frame: &Rc<LayoutChildFrame>) -> bool {
+    // Whether `children`'s parent holds the record.
+    fn is_of(&self, children: &Rc<LayoutChildren>) -> bool {
+        self.is_of_ptr(Rc::as_ptr(children))
+    }
+
+    fn is_of_ptr(&self, children: *const LayoutChildren) -> bool {
         read_cell(&self.frame, |held| {
-            held.as_ref().is_some_and(|held| Rc::ptr_eq(held, frame))
+            held.as_ref()
+                .is_some_and(|weak| std::ptr::eq(weak.as_ptr(), children))
+        })
+    }
+
+    // Runs `read` on the parent's frame while the parent is still alive.
+    fn with_frame<R>(&self, read: impl FnOnce(&LayoutChildFrame) -> R) -> Option<R> {
+        read_cell(&self.frame, |frame| {
+            let children = frame.as_ref()?.upgrade()?;
+            Some(read(&children.frame))
         })
     }
 
     // Whether the pass that binds the record measures its parent.
     pub(super) fn measures(&self) -> bool {
-        read_cell(&self.frame, |frame| {
-            frame.as_deref().is_some_and(LayoutChildFrame::measures)
-        })
+        self.with_frame(LayoutChildFrame::measures).unwrap_or(false)
     }
 
     // The builder of the pass the record's parent is bound to.
     pub(super) fn builder(&self) -> Option<Rc<LayoutBuilderState>> {
-        read_cell(&self.frame, |frame| {
-            frame
-                .as_ref()
-                .and_then(|frame| read_cell(&frame.builder, Clone::clone))
-        })
+        self.with_frame(|frame| read_cell(&frame.builder, Clone::clone))
+            .flatten()
     }
 
     // Runs `read` on the builder of the pass the record's parent is bound
     // to; `None` while it is bound to none.
     pub(super) fn with_builder<R>(&self, read: impl FnOnce(&LayoutBuilderState) -> R) -> Option<R> {
-        read_cell(&self.frame, |frame| {
-            let frame = frame.as_ref()?;
-            read_cell(&frame.builder, |builder| builder.as_deref().map(read))
-        })
+        self.with_frame(|frame| read_cell(&frame.builder, |builder| builder.as_deref().map(read)))
+            .flatten()
     }
 
     fn record_error(&self, err: NodeError) {
-        read_cell(&self.frame, |frame| {
-            if let Some(frame) = frame.as_ref() {
-                frame.record_error(err);
-            }
-        });
+        self.with_frame(|frame| frame.record_error(err));
     }
 
     // Whether `policy` reads a change from the parent data of the record's
@@ -424,11 +430,7 @@ impl LayoutChildMeasureState {
             return;
         }
         self.set_flag(FLAG_COUNTED_Z_INDEX, has_z_index);
-        read_cell(&self.frame, |frame| {
-            if let Some(frame) = frame.as_ref() {
-                frame.count_placed_z_index(before, has_z_index);
-            }
-        });
+        self.with_frame(|frame| frame.count_placed_z_index(before, has_z_index));
     }
 
     // Takes the record from the parent that holds it: the child leaves
@@ -491,18 +493,18 @@ impl LayoutParts {
         &self,
         child_id: NodeId,
         binding: &LayoutChildBinding<'_>,
-        frame: &Rc<LayoutChildFrame>,
+        children: &Rc<LayoutChildren>,
         pass: &LayoutBuilderState,
     ) {
         let record = self.record();
-        if !record.is_of(frame) {
+        if !record.is_of(children) {
             record.release();
-            record.frame.set(Some(Rc::clone(frame)));
+            record.frame.set(Some(Rc::downgrade(children)));
         }
         record.node_id.set(Some(child_id));
         let cache = self.cache();
         let dirt = (binding.dirty, binding.descendant_dirty);
-        record.bind_cache(cache, dirt, frame.measures(), pass);
+        record.bind_cache(cache, dirt, children.frame.measures(), pass);
         record.revision.set(cache.revision());
         record.note_z_index(self.layout_state().z_index() != 0.0);
         record.set_flag(FLAG_LAYOUT_NODE, binding.layout_node);
@@ -510,23 +512,23 @@ impl LayoutParts {
     }
 
     // Binds the record again to the layout node it holds, for the parent
-    // whose frame is `frame`, without a look at the node, while the node's
-    // cache has the revision of the record's last read: the node's parent
-    // data is then as the record holds it, and the node's flags sit in its
-    // cache. `false` otherwise.
-    fn rebind_unchanged(&self, frame: &Rc<LayoutChildFrame>, pass: &LayoutBuilderState) -> bool {
+    // whose children list is `children`, without a look at the node, while
+    // the node's cache has the revision of the record's last read: the node's
+    // parent data is then as the record holds it, and the node's flags sit in
+    // its cache. `false` otherwise.
+    fn rebind_unchanged(&self, children: &Rc<LayoutChildren>, pass: &LayoutBuilderState) -> bool {
         let record = self.record();
         let cache = self.cache();
         let unchanged = record.is_layout_node()
             && cache.revision() == record.revision.get()
-            && record.is_of(frame);
+            && record.is_of(children);
         if unchanged {
             let dirt = cache.dirt();
             let dirty = dirt.measure || dirt.layout;
             record.bind_cache(
                 cache,
                 (dirty, dirt.descendant.layout),
-                frame.measures(),
+                children.frame.measures(),
                 pass,
             );
         }
@@ -556,10 +558,7 @@ impl LayoutParts {
 
     pub(super) fn place_retained(&self, position: Point) {
         let record = self.record();
-        read_cell(&record.frame, |frame| {
-            let Some(frame) = frame.as_ref() else {
-                return;
-            };
+        record.with_frame(|frame| {
             read_cell(&frame.builder, |builder| {
                 let Some(builder) = builder.as_ref() else {
                     return;
@@ -659,40 +658,12 @@ impl LayoutParts {
     reason = "a node's children records in their file"
 )]
 impl LayoutRuntimeState {
-    pub(super) fn child_states(&self) -> &[LayoutChildMeasurable] {
-        self.children
-            .as_deref()
-            .map_or(&[], |children| children.list.as_slice())
-    }
-
-    // The children the node's measure policy measures: all of them but a
-    // window root's popup layer.
-    pub(super) fn child_measurables(&self, chain: &ModifierChainInputs) -> Measurables<'_> {
-        let children = self
-            .children
-            .as_deref()
-            .map_or_else(Measurables::empty, |children| Measurables::new(children));
-        if chain.window_root && self.popup_layer().is_some() {
-            children.take(children.len() - 1)
-        } else {
-            children
-        }
-    }
-
-    // A window root's popup layer: its last child, when that child is one.
-    // The child's data is read through `Any`, whose methods run no code of
-    // the app: callers look for the layer under the runtime state's borrow.
-    pub(super) fn popup_layer(&self) -> Option<&LayoutChildMeasurable> {
-        let last = self.child_states().last()?;
-        let is_layer = read_cell(&last.record().parent_data, |data| {
-            data.read(|data| {
-                data.layout_data.as_deref().is_some_and(|layout_data| {
-                    let layout_data: &dyn Any = layout_data;
-                    layout_data.is::<WindowPopupLayer>()
-                })
-            })
-        });
-        is_layer.then_some(last)
+    pub(super) fn child_states(&self) -> ChildStatesRef<'_> {
+        ChildStatesRef(
+            self.children
+                .as_ref()
+                .map(|children| Ref::map(children.list.borrow(), |list| list.as_slice())),
+        )
     }
 
     // Binds the children's frame of the node `parent` to `builder` for a
@@ -704,16 +675,17 @@ impl LayoutRuntimeState {
         (parent, parts): (NodeId, &Rc<LayoutParts>),
         pass: ChildPass,
         count: usize,
-    ) -> Option<&mut LayoutChildren> {
+    ) -> Option<&Rc<LayoutChildren>> {
         if count == 0 {
-            if let Some(mut children) = self.children.take() {
-                children.truncate(0);
+            if let Some(children) = self.children.take() {
+                let mut list = children.list.borrow_mut();
+                LayoutChildren::truncate_list(&children, &mut list, 0);
             }
             return None;
         }
         let children = self
             .children
-            .get_or_insert_with(|| Box::new(LayoutChildren::with_capacity(count, parts)));
+            .get_or_insert_with(|| Rc::new(LayoutChildren::with_capacity(count, parts)));
         children.frame.bind(builder, parent, pass);
         Some(children)
     }
@@ -727,10 +699,11 @@ impl LayoutRuntimeState {
     // Lets go of every child, as the node leaves the tree: the list keeps
     // its room for up to `KEPT_CHILD_ROOM` children.
     pub(super) fn release_children(&mut self) {
-        if let Some(children) = self.children.as_deref_mut() {
-            children.truncate(0);
-            if children.list.capacity() > KEPT_CHILD_ROOM {
-                children.list = SmallVec::new();
+        if let Some(children) = &self.children {
+            let mut list = children.list.borrow_mut();
+            LayoutChildren::truncate_list(children, &mut list, 0);
+            if list.capacity() > KEPT_CHILD_ROOM {
+                *list = SmallVec::new();
             }
         }
     }
@@ -738,8 +711,8 @@ impl LayoutRuntimeState {
     // Makes the children's frame the frame of a new node, in place: false
     // while a child's record still holds it.
     pub(super) fn restart_child_frame(&self) -> bool {
-        self.children.as_deref().is_none_or(|children| {
-            let unique = Rc::strong_count(&children.frame) == 1;
+        self.children.as_ref().is_none_or(|children| {
+            let unique = Rc::weak_count(children) == 0;
             if unique {
                 children.frame.start_over();
             }
@@ -764,7 +737,8 @@ impl LayoutRuntimeState {
         placement_indices: &[usize],
         content_offset: Point,
     ) {
-        for (index, child) in self.child_states().iter().enumerate() {
+        let child_states = self.child_states();
+        for (index, child) in child_states.iter().enumerate() {
             let record = child.record();
             if !record.take_measured_this_pass() {
                 record.set_in_parent_offset(None);
@@ -866,25 +840,33 @@ pub(super) fn placement_for_child<'a>(
         .filter(|placement| placement.node_id == node_id)
 }
 
-// What a node keeps for measuring its children, in their order: the parts
-// of each child, which hold the node's record of it and which the node's
-// measure policy measures. Up to two children fit inline in the 24-byte
+// What a node keeps for measuring its children, in their order, alongside
+// the frame those children borrow during a pass — combined into one `Rc`
+// allocation per parent. Up to two children fit inline in the 24-byte
 // `SmallVec` header with no separate backing allocation.
 pub(super) struct LayoutChildren {
-    list: SmallVec<[LayoutChildMeasurable; 2]>,
-    frame: Rc<LayoutChildFrame>,
+    pub(super) frame: LayoutChildFrame,
+    list: RefCell<SmallVec<[LayoutChildMeasurable; 2]>>,
 }
 
 const _: () = assert!(
-    size_of::<LayoutChildren>() <= 32,
-    "LayoutChildren stays at most 32 B"
+    size_of::<LayoutChildren>() <= 72,
+    "LayoutChildren stays at most 72 B"
 );
 
 impl LayoutChildren {
+    #[cfg(test)]
+    pub(super) fn empty() -> Self {
+        Self {
+            frame: LayoutChildFrame::new(Weak::new()),
+            list: RefCell::new(SmallVec::new()),
+        }
+    }
+
     fn with_capacity(count: usize, parent_parts: &Rc<LayoutParts>) -> Self {
         Self {
-            list: SmallVec::with_capacity(count),
-            frame: Rc::new(LayoutChildFrame::new(Rc::downgrade(parent_parts))),
+            frame: LayoutChildFrame::new(Rc::downgrade(parent_parts)),
+            list: RefCell::new(SmallVec::with_capacity(count)),
         }
     }
 
@@ -892,92 +874,86 @@ impl LayoutChildren {
     // record holds: see `LayoutParts::rebind_unchanged`.
     #[inline]
     fn rebind_unchanged(
-        &self,
+        this: &Rc<Self>,
+        list: &[LayoutChildMeasurable],
         position: usize,
         child_id: NodeId,
         pass: &LayoutBuilderState,
     ) -> bool {
-        self.list.get(position).is_some_and(|child| {
-            child.record().node_id.get() == Some(child_id)
-                && child.rebind_unchanged(&self.frame, pass)
+        list.get(position).is_some_and(|child| {
+            child.record().node_id.get() == Some(child_id) && child.rebind_unchanged(this, pass)
         })
     }
 
     // Binds the child `child_id`, as `binding` reads it, at `position`,
     // for a pass `bind_children` bound.
     fn bind(
-        &mut self,
+        this: &Rc<Self>,
+        list: &mut SmallVec<[LayoutChildMeasurable; 2]>,
         (position, child_id): (usize, NodeId),
         binding: LayoutChildBinding<'_>,
         pass: &LayoutBuilderState,
     ) {
-        let here = self
-            .list
+        let here = list
             .get(position)
             .is_some_and(|child| Rc::ptr_eq(child, binding.parts));
         if !here {
-            self.bind_at(position, binding.parts);
+            Self::bind_at(list, position, binding.parts);
         }
-        binding
-            .parts
-            .bind_child(child_id, &binding, &self.frame, pass);
+        binding.parts.bind_child(child_id, &binding, this, pass);
     }
 
     // Lets go of the children from `len` on. Inlined: a bind nearly always
     // keeps every child.
     #[inline]
-    fn truncate(&mut self, len: usize) {
-        if len < self.list.len() {
-            self.release_from(len);
+    fn truncate_list(this: &Rc<Self>, list: &mut SmallVec<[LayoutChildMeasurable; 2]>, len: usize) {
+        if len < list.len() {
+            Self::release_from(this, list, len);
         }
     }
 
     // Lets go of the children from `len` on: each record this node still
     // holds starts over.
     #[inline(never)]
-    fn release_from(&mut self, len: usize) {
-        for child in &self.list[len..] {
-            if child.record().is_of(&self.frame) {
+    fn release_from(this: &Rc<Self>, list: &mut SmallVec<[LayoutChildMeasurable; 2]>, len: usize) {
+        for child in &list[len..] {
+            if child.record().is_of(this) {
                 child.record().release();
             }
         }
-        self.list.truncate(len);
+        list.truncate(len);
     }
 
     // Puts `parts`, a child's, at `position`: from further on, where the
     // child was, or as a new entry.
     #[inline(never)]
-    fn bind_at(&mut self, position: usize, parts: &Rc<LayoutParts>) {
-        let from = match self.list[position..]
+    fn bind_at(
+        list: &mut SmallVec<[LayoutChildMeasurable; 2]>,
+        position: usize,
+        parts: &Rc<LayoutParts>,
+    ) {
+        let from = match list[position..]
             .iter()
             .position(|child| Rc::ptr_eq(child, parts))
         {
             Some(offset) => position + offset,
             None => {
-                self.list.push(LayoutChildMeasurable::new(Rc::clone(parts)));
-                self.list.len() - 1
+                list.push(LayoutChildMeasurable::new(Rc::clone(parts)));
+                list.len() - 1
             }
         };
-        self.list.swap(position, from);
-    }
-}
-
-// The node's measure policy measures the children in their order. The
-// trait goes by its path: imported, its `get` would answer for the slice's
-// `get` on `self.list` in this file.
-impl cranpose_ui_layout::MeasurableList for LayoutChildren {
-    fn len(&self) -> usize {
-        self.list.len()
-    }
-
-    fn get(&self, index: usize) -> Option<&dyn Measurable> {
-        self.list.get(index).map(|child| child as &dyn Measurable)
+        list.swap(position, from);
     }
 }
 
 // A node that goes lets its children go.
 impl Drop for LayoutChildren {
     fn drop(&mut self) {
-        self.truncate(0);
+        let this: *const Self = self;
+        for child in self.list.get_mut().drain(..) {
+            if child.record().is_of_ptr(this) {
+                child.record().release();
+            }
+        }
     }
 }

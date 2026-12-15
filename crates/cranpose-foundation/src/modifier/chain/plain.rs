@@ -285,6 +285,26 @@ impl fmt::Debug for PlainFns {
 }
 
 impl PlainFns {
+    /// The static table for plain element type `E`.
+    #[inline]
+    pub const fn of<E: PlainElement>() -> &'static Self {
+        &FnsOf::<E>::FNS
+    }
+
+    /// Encodes `element` into its static table and full word buffer.
+    #[inline]
+    pub fn encode<E: PlainElement>(element: &E) -> (&'static Self, [u32; PLAIN_WORDS_MAX]) {
+        let mut words = [0u32; PLAIN_WORDS_MAX];
+        element.to_words(&mut words[..E::WORDS]);
+        (Self::of::<E>(), words)
+    }
+
+    /// The single pipeline stage invalidated on value update, if narrowed.
+    #[inline]
+    pub const fn update_invalidation(&self) -> Option<InvalidationKind> {
+        self.update_invalidation
+    }
+
     /// The type of the element the words hold.
     pub fn element_type(&self) -> TypeId {
         self.element_type

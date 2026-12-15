@@ -579,8 +579,8 @@ impl LayoutBuilderState {
     ) -> bool {
         let placed = {
             let runtime_state = parent.layout_runtime_state().borrow();
-            let Some(record) = runtime_state
-                .child_states()
+            let child_states = runtime_state.child_states();
+            let Some(record) = child_states
                 .iter()
                 .map(|state| state.record())
                 .find(|record| record.child_id() == child)

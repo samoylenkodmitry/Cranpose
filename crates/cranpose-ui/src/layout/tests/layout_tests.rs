@@ -9,7 +9,7 @@ use cranpose_ui_layout::{MeasurePolicy, MeasureResult, MeasureScope, Placement};
 use super::{
     core::{Alignment, Measurable, Measurables},
     layout_child_measurable::LayoutChildMeasurable,
-    layout_child_measure_state::{LayoutChildBinding, LayoutChildFrame},
+    layout_child_measure_state::{LayoutChildBinding, LayoutChildren},
     *,
 };
 use crate::{
@@ -2067,7 +2067,7 @@ fn parent_data_uses_resolved_layout_properties() {
     let context = crate::render_state::require_current_app_context("a layout test");
     let builder =
         LayoutBuilder::new_with_epoch(Rc::new(ConcreteApplierHost::new(applier)), 1, &context);
-    let frame = Rc::new(LayoutChildFrame::new(std::rc::Weak::new()));
+    let children = Rc::new(LayoutChildren::empty());
     let state = builder
         .state
         .applier
@@ -2083,7 +2083,7 @@ fn parent_data_uses_resolved_layout_properties() {
                     dirty: false,
                     descendant_dirty: false,
                 },
-                &frame,
+                &children,
                 &builder.state,
             );
             parts
@@ -2095,7 +2095,9 @@ fn parent_data_uses_resolved_layout_properties() {
         cranpose_ui_layout::ParentData::default(),
         "a child reports no parent data outside its parent's measure"
     );
-    frame.bind(&builder.state, node_id, ChildPass::Measure);
+    children
+        .frame
+        .bind(&builder.state, node_id, ChildPass::Measure);
 
     let parent_data = measurable
         .flex_parent_data()

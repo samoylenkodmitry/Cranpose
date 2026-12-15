@@ -12,7 +12,7 @@ mod snapshot;
 
 use outer_layer::OuterLayer;
 pub use outer_layer::OuterLayerSlice;
-use primary::PrimarySlice;
+use primary::{PrimarySlice, TextSlice};
 pub use snapshot::{ModifierSlicesRef, collect_modifier_slices, collect_slices_from_modifier};
 pub(crate) use snapshot::{SlicesSnapshot, SlicesSource, collect_slices_aside};
 
@@ -21,7 +21,6 @@ use crate::{
     draw::DrawCommand,
     text::{TextLayoutOptions, TextStyle},
     text_field_modifier_node::{TextFieldLayoutHandle, TextPanResolver},
-    text_modifier_node::TextPreparedLayoutHandle,
 };
 
 /// Snapshot of modifier node slices that impact draw and pointer subsystems.
@@ -130,30 +129,6 @@ impl RareSlices {
 
 struct ChainGuard {
     _handle: ModifierChainHandle,
-}
-
-// The text a node shows and the coordinator rect it draws in. A `Text`'s
-// string, style and options live in its prepared layout, read in place on
-// every slice rebuild; a text field's live behind `Rc<FieldText>` so
-// `TextSlice` stays 32 B.
-#[derive(Clone)]
-enum TextSlice {
-    Text {
-        layout: TextPreparedLayoutHandle,
-        coordinator: CoordinatorRect,
-    },
-    Field(Rc<FieldText>),
-}
-
-const _: () = assert!(size_of::<TextSlice>() <= 32, "TextSlice stays at most 32 B");
-
-impl TextSlice {
-    fn coordinator(&self) -> &CoordinatorRect {
-        match self {
-            Self::Text { coordinator, .. } => coordinator,
-            Self::Field(field) => &field.coordinator,
-        }
-    }
 }
 
 /// The text, or a part of it, that a node's slices lend: a `Text`'s is
@@ -659,6 +634,7 @@ impl ModifierNodeSlices {
     pub fn annotated_text(&self) -> Option<SliceTextRef<'_, crate::text::AnnotatedString>> {
         Some(SliceTextRef(match self.primary.text()? {
             TextSlice::Text { layout, .. } => TextBorrow::Layout(layout.annotated_text()),
+            TextSlice::TextInset(inset) => TextBorrow::Layout(inset.layout.annotated_text()),
             TextSlice::Field(field) => TextBorrow::Field(&field.content),
         }))
     }
@@ -674,7 +650,7 @@ impl ModifierNodeSlices {
                 width: node_size.width,
                 height: node_size.height,
             },
-            |text| text.coordinator().rect(node_size),
+            |text| text.rect(node_size),
         )
     }
 
@@ -682,6 +658,7 @@ impl ModifierNodeSlices {
     pub fn text_style(&self) -> Option<SliceTextRef<'_, TextStyle>> {
         Some(SliceTextRef(match self.primary.text()? {
             TextSlice::Text { layout, .. } => TextBorrow::Layout(layout.style()),
+            TextSlice::TextInset(inset) => TextBorrow::Layout(inset.layout.style()),
             TextSlice::Field(field) => TextBorrow::Field(&field.style),
         }))
     }
@@ -692,6 +669,7 @@ impl ModifierNodeSlices {
     pub fn text_layout_options(&self) -> Option<TextLayoutOptions> {
         match self.primary.text()? {
             TextSlice::Text { layout, .. } => Some(layout.options()),
+            TextSlice::TextInset(inset) => Some(inset.layout.options()),
             TextSlice::Field(_) => Some(TextLayoutOptions::default()),
         }
     }
@@ -706,7 +684,7 @@ impl ModifierNodeSlices {
     pub fn text_pan_resolver(&self) -> Option<TextPanResolver> {
         match self.primary.text()? {
             TextSlice::Field(field) => field.pan.clone(),
-            TextSlice::Text { .. } => None,
+            TextSlice::Text { .. } | TextSlice::TextInset(_) => None,
         }
     }
 
@@ -744,6 +722,7 @@ impl ModifierNodeSlices {
     pub fn measured_text_layout(&self) -> Option<Rc<crate::text::PreparedTextLayout>> {
         match self.primary.text()? {
             TextSlice::Text { layout, .. } => layout.measured_layout(),
+            TextSlice::TextInset(inset) => inset.layout.measured_layout(),
             TextSlice::Field(field) => Some(field.layout.measured_layout(&field.style)),
         }
     }

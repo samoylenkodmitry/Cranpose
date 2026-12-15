@@ -4,9 +4,12 @@
 
 use std::{any::TypeId, cell::RefCell, rc::Rc};
 
-use super::super::{
-    AnyModifierElement, DynModifierElement, ElementMaker, ModifierNode, NodeCapabilities, NodeHeld,
-    NodeMaker, PlainElement, PlainFns, PlainValue, Repr,
+use super::{
+    super::{
+        AnyModifierElement, DynModifierElement, ElementMaker, ModifierNode, NodeCapabilities,
+        NodeHeld, NodeMaker, PlainElement, PlainFns, PlainValue, Repr,
+    },
+    PlainEntryWords,
 };
 
 #[derive(Debug)]
@@ -68,11 +71,19 @@ enum Held<'a> {
         fns: &'static PlainFns,
         words: &'a [u32],
     },
+    PlainOwned {
+        fns: &'static PlainFns,
+        words: PlainEntryWords,
+    },
 }
 
 impl<'a> HeldElement<'a> {
     pub(super) fn of_words(fns: &'static PlainFns, words: &'a [u32]) -> Self {
         Self(Held::Plain { fns, words })
+    }
+
+    pub(super) fn of_owned_words(fns: &'static PlainFns, words: PlainEntryWords) -> Self {
+        Self(Held::PlainOwned { fns, words })
     }
 }
 
@@ -94,7 +105,7 @@ impl HeldElement<'_> {
         match self.0 {
             Held::Element(element) => element.element_type(),
             Held::Node { held, .. } => held.element_type(),
-            Held::Plain { fns, .. } => fns.element_type(),
+            Held::Plain { fns, .. } | Held::PlainOwned { fns, .. } => fns.element_type(),
         }
     }
 
@@ -107,7 +118,7 @@ impl HeldElement<'_> {
                 ElementMaker::Plain(value) => value.fns().element_type(),
             },
             Held::Node { held, .. } => held.node_type(),
-            Held::Plain { fns, .. } => fns.element_type(),
+            Held::Plain { fns, .. } | Held::PlainOwned { fns, .. } => fns.element_type(),
         }
     }
 
@@ -116,7 +127,7 @@ impl HeldElement<'_> {
         match self.0 {
             Held::Element(element) => element.capabilities(),
             Held::Node { capabilities, .. } => capabilities,
-            Held::Plain { fns, .. } => fns.capabilities(),
+            Held::Plain { fns, .. } | Held::PlainOwned { fns, .. } => fns.capabilities(),
         }
     }
 
@@ -125,7 +136,7 @@ impl HeldElement<'_> {
     pub fn requires_update(&self) -> bool {
         match self.0 {
             Held::Element(element) => element.requires_update(),
-            Held::Node { .. } | Held::Plain { .. } => false,
+            Held::Node { .. } | Held::Plain { .. } | Held::PlainOwned { .. } => false,
         }
     }
 
@@ -134,7 +145,10 @@ impl HeldElement<'_> {
     /// when equal, and an element equal to it is of its type, so that one
     /// asks for none either.
     pub fn is_kept_by_value(&self) -> bool {
-        matches!(self.0, Held::Node { .. } | Held::Plain { .. })
+        matches!(
+            self.0,
+            Held::Node { .. } | Held::Plain { .. } | Held::PlainOwned { .. }
+        )
     }
 
     /// Whether `element` is this element itself, not only an equal one.
@@ -143,7 +157,7 @@ impl HeldElement<'_> {
             Held::Element(held) => element
                 .shared()
                 .is_some_and(|shared| Rc::ptr_eq(held, shared)),
-            Held::Node { .. } | Held::Plain { .. } => false,
+            Held::Node { .. } | Held::Plain { .. } | Held::PlainOwned { .. } => false,
         }
     }
 
@@ -156,6 +170,9 @@ impl HeldElement<'_> {
         // a third more on the gauntlet.
         match (self.0, element.repr()) {
             (Held::Plain { fns, words }, Repr::Plain(value)) => value.equals_plain(fns, words),
+            (Held::PlainOwned { fns, words }, Repr::Plain(value)) => {
+                value.equals_plain(fns, words.as_slice())
+            }
             (Held::Element(held), Repr::Shared(shared)) => {
                 Rc::ptr_eq(held, shared.element())
                     || (!held.requires_update()
@@ -172,6 +189,7 @@ impl HeldElement<'_> {
             Held::Element(held) => held.equals_element(element),
             Held::Node { node, .. } => element.equals_node(&*node.borrow()),
             Held::Plain { fns, words } => element.equals_plain(fns, words),
+            Held::PlainOwned { fns, words } => element.equals_plain(fns, words.as_slice()),
         }
     }
 
@@ -180,6 +198,7 @@ impl HeldElement<'_> {
     pub fn plain<E: PlainElement>(&self) -> Option<E> {
         match self.0 {
             Held::Plain { fns, words } => fns.read(words),
+            Held::PlainOwned { fns, words } => fns.read(words.as_slice()),
             Held::Element(_) | Held::Node { .. } => None,
         }
     }
@@ -190,6 +209,7 @@ impl HeldElement<'_> {
             Held::Element(element) => element.hash_code(),
             Held::Node { held, node, .. } => held.hash_code(&*node.borrow()),
             Held::Plain { fns, words } => fns.hash_code(words),
+            Held::PlainOwned { fns, words } => fns.hash_code(words.as_slice()),
         }
     }
 
@@ -199,6 +219,7 @@ impl HeldElement<'_> {
             Held::Element(element) => DynModifierElement::of_shared(Rc::clone(element)),
             Held::Node { held, node, .. } => held.element(&*node.borrow()),
             Held::Plain { fns, words } => fns.element(words),
+            Held::PlainOwned { fns, words } => fns.element(words.as_slice()),
         }
     }
 }
