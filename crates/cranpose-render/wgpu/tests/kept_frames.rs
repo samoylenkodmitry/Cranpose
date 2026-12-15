@@ -74,3 +74,56 @@ fn a_replaced_scene_draws_itself_and_not_the_frame_kept_for_the_one_before() {
         "the blue page draws itself, not the red frame kept before it"
     );
 }
+
+#[test]
+fn shows_scene_advances_kept_pixels_and_settles_warmup() {
+    use std::fs;
+
+    let _lock = support::gpu_test_lock();
+    let files = crate::pipeline_cache_lifecycle::CacheFiles::new();
+    let cache = files.select("kept-shows-scene.bin");
+    let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+    let device = renderer.try_device().expect("device").clone();
+    let (width, height) = (96, 16);
+    let (texture, view) = support::swapchain_target(&device, width, height);
+    let page = support::page_graph(
+        width,
+        height,
+        crate::offscreen_shader_layers::distinct_offscreen_shader_cells(1, 16),
+    );
+    renderer.scene_mut().describe(&page);
+    support::draw_settled(&mut renderer, |r| {
+        r.render_swapchain_image_for_tests(&texture, &view, 0, 2, false)
+    })
+    .expect("draw shader page to swapchain");
+    let stats = renderer.last_frame_stats().expect("frame stats");
+    assert_eq!(
+        (stats.placeholder_draws, stats.effect_applies),
+        (0, 1),
+        "single shader cell fills in Frame 1 with no deferred fill: {stats:?}"
+    );
+    assert!(
+        renderer.needs_frame_warmup(),
+        "kept pixels awaits a follow-up frame after drawing fresh shader outputs"
+    );
+
+    for _ in 0..16 {
+        if !renderer.needs_frame_warmup() {
+            break;
+        }
+        assert!(
+            renderer.shows_scene(width, height),
+            "unchanged shader scene stays shown while kept-pixel readbacks advance"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        !renderer.needs_frame_warmup(),
+        "kept-pixel warmup must settle across unchanged shows_scene frames"
+    );
+    drop(renderer);
+    assert!(
+        fs::metadata(cache.with_extension("pixels")).is_ok_and(|meta| meta.len() > 0),
+        "unchanged shows_scene ticks must persist kept shader outputs to disk"
+    );
+}

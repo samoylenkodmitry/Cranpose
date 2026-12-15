@@ -597,3 +597,135 @@ fn browser_effect_cards_match_reference_after_delayed_compile_and_cache_reuse() 
         &ref_clamp,
     );
 }
+
+#[test]
+fn a_final_frame_clears_a_superseded_placeholder_landing_so_shows_scene_settles() {
+    let _lock = support::gpu_test_lock();
+    let mut renderer =
+        LockedRenderer::beside_locked_compiling_in_background().expect("GPU required");
+    let device = renderer.try_device().expect("device").clone();
+    let (texture, view) = support::swapchain_target(&device, WIDTH, HEIGHT);
+    let plain = support::page_graph(
+        WIDTH,
+        HEIGHT,
+        vec![support::solid_rect(
+            rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
+            Color(0.1, 0.3, 0.5, 1.0),
+        )],
+    );
+    renderer.scene_mut().describe(&plain);
+    support::draw_settled(&mut renderer, |r| {
+        r.render_swapchain_image_for_tests(&texture, &view, 0, 2, false)
+    })
+    .expect("prime swapchain image");
+    support::wait_for_background_compiler_idle();
+
+    let hold = cranpose_render_wgpu::CompileHoldGuard::install();
+    let mut shader = RuntimeShader::new(&format!(
+        "{RUNTIME_SHADER_PRELUDE_WGSL}
+         // superseded placeholder shader {}
+         @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
+             return vec4<f32>(0.0, 0.5, 1.0, 1.0);
+         }}",
+        std::process::id()
+    ));
+    shader.set_placeholder(Some(ShaderPlaceholder {
+        color: Color(1.0, 0.0, 0.0, 1.0),
+        shape: None,
+    }));
+    shader.set_position_independent(true);
+    let unique_shader_pane = RenderNode::Layer(Box::new(shared_test_support::layer_node(
+        rect(0.0, 0.0, 24.0, 16.0),
+        ProjectiveTransform::translation(8.0, 70.0),
+        GraphicsLayer {
+            render_effect: Some(RenderEffect::runtime_shader(shader)),
+            ..GraphicsLayer::default()
+        },
+        Vec::new(),
+    )));
+    let with_shader = support::page_graph(
+        WIDTH,
+        HEIGHT,
+        vec![
+            support::solid_rect(rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32), Color::BLACK),
+            unique_shader_pane,
+        ],
+    );
+    renderer.scene_mut().describe(&with_shader);
+    support::draw_settled(&mut renderer, |r| {
+        r.render_swapchain_image_for_tests(&texture, &view, 0, 2, false)
+    })
+    .expect("draw shader placeholder frame");
+    assert!(
+        renderer.awaits_pipelines(),
+        "placeholder frame waits on the held shader compile"
+    );
+
+    // Next frame replaces the scene with final pixels while the obsolete shader is still compiling.
+    renderer.scene_mut().describe(&plain);
+    support::draw_settled(&mut renderer, |r| {
+        r.render_swapchain_image_for_tests(&texture, &view, 1, 2, false)
+    })
+    .expect("draw superseding final frame");
+    assert!(
+        !renderer.awaits_pipelines(),
+        "final frame does not await pipelines"
+    );
+
+    drop(hold);
+    support::wait_for_background_compiler_idle();
+
+    assert!(
+        renderer.shows_scene(WIDTH, HEIGHT),
+        "surface already shows the final plain scene"
+    );
+    assert!(
+        !renderer.needs_frame_warmup(),
+        "an obsolete compile landing after a superseding final frame must not keep warmup active"
+    );
+}
+
+#[test]
+fn shows_scene_does_not_skip_a_due_deferred_fill() {
+    use std::{
+        num::NonZeroU32,
+        time::{Duration, Instant},
+    };
+
+    let _lock = support::gpu_test_lock();
+    let mut renderer = LockedRenderer::beside_locked().expect("GPU required");
+    let device = renderer.try_device().expect("device").clone();
+    let (width, height) = (96, 16);
+    let (texture, view) = support::swapchain_target(&device, width, height);
+    renderer.set_fresh_fill_limit(Some(cranpose_render_wgpu::FreshFillLimit {
+        fills: NonZeroU32::new(1).expect("one fill"),
+        span: Duration::from_millis(2),
+        idle_bytes: 0,
+    }));
+    let page = support::page_graph(
+        width,
+        height,
+        crate::offscreen_shader_layers::distinct_offscreen_shader_cells(2, 16),
+    );
+    renderer.scene_mut().describe(&page);
+    support::draw_settled(&mut renderer, |r| {
+        r.render_swapchain_image_for_tests(&texture, &view, 0, 2, false)
+    })
+    .expect("draw first throttled frame");
+
+    let deadline = Instant::now() + Duration::from_millis(100);
+    while renderer.frame_warmup_due_in() != Some(Duration::ZERO)
+        && !renderer.needs_frame_warmup()
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        renderer.needs_frame_warmup(),
+        "deferred fill must become due for warmup"
+    );
+    assert!(
+        !renderer.shows_scene(width, height),
+        "a surface with a due deferred fill must render instead of claiming it shows the scene"
+    );
+}

@@ -284,6 +284,9 @@ impl Held {
             landings: Some(self.landings),
         }
     }
+    pub(crate) fn keeps_stand_ins(&self) -> bool {
+        self.stand_in_pixels != StandInPixels::Final || !self.stand_ins.is_none()
+    }
 }
 
 // What the parts of a held frame drawn in place of their pipelines show.

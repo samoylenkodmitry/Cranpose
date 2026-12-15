@@ -877,6 +877,18 @@ impl RendererPipelines {
         }
     }
 
+    pub(super) fn clear_awaited_landing(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(landing) = &self.landing {
+            landing.clear_await();
+        }
+    }
+
+    pub(super) fn deferred_fill_due(&self, warmup_due_in: Option<web_time::Duration>) -> bool {
+        self.stand_ins.deferred.get() == Some(Deferral::NextFrame)
+            || warmup_due_in == Some(web_time::Duration::ZERO)
+    }
+
     /// Whether a frame must follow to replace a placeholder: a pipeline it
     /// waited for landed, or, with nothing to wake the app when one does,
     /// this frame drew one.

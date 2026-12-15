@@ -452,6 +452,16 @@ impl LayerCache {
 
     /// Ends a frame, releasing the rasters no frame has read for
     /// [`IDLE_FRAMES`], down to the idle floor.
+    pub(crate) fn skip_frame(&mut self) {
+        if !self.disk.awaits_frame() {
+            return;
+        }
+        let entries = &self.entries;
+        self.disk
+            .shown_unchanged(|key| entries.peek(key).map(|entry| entry.retained.kept_surface()));
+        self.disk.end_frame();
+    }
+
     pub(crate) fn end_frame(&mut self) {
         self.fills.end_frame();
         self.disk.end_frame();
