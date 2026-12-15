@@ -6,7 +6,7 @@
 // confirms the floating window drives frames and redraws on interaction and resize.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { launchChrome } from "../chrome.mjs";
+import { GPU_FLAGS, launchChrome } from "../chrome.mjs";
 
 const url = process.argv[2];
 const output = process.argv[3];
@@ -204,5 +204,53 @@ try {
     for (const line of cdp.logs.slice(-40)) console.log("     " + line);
 } finally {
     await close();
+}
+if (failure) process.exit(1);
+
+// Verify WebGL2 First Start opens exactly one WebGL2 context on the live canvas
+// (no throwaway probe canvas) and skips IndexedDB before any cache was saved.
+const glRun = await launchChrome(["--window-size=900,760", ...GPU_FLAGS], output);
+try {
+    await glRun.cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `
+            window.__coldStartStats = { glCalls: 0, idbOpens: 0, connected: [] };
+            const origGetContext = HTMLCanvasElement.prototype.getContext;
+            HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+                if (type === "webgl2" || type === "webgl") {
+                    window.__coldStartStats.glCalls += 1;
+                    window.__coldStartStats.connected.push(this.isConnected);
+                }
+                return origGetContext.call(this, type, ...args);
+            };
+            if (window.indexedDB && typeof indexedDB.open === "function") {
+                const origOpen = indexedDB.open.bind(indexedDB);
+                indexedDB.open = function(...args) {
+                    window.__coldStartStats.idbOpens += 1;
+                    return origOpen(...args);
+                };
+            }
+            Object.defineProperty(navigator, "gpu", {
+                configurable: true,
+                value: { requestAdapter: () => Promise.resolve(null) },
+            });
+        `,
+    });
+    await glRun.cdp.send("Page.navigate", { url });
+    await glRun.cdp.until(
+        `document.getElementById("coroflow-canvas")?.getAttribute("data-cranpose-backend") === "gl"`,
+        30_000,
+    );
+    await pause(250);
+    const cold = await glRun.cdp.evaluate("window.__coldStartStats");
+    assert.equal(cold.glCalls, 1, "WebGL2 cold start must create exactly one WebGL2 context");
+    assert.deepEqual(cold.connected, [true], "WebGL2 context must be created on the live canvas, not a probe canvas");
+    assert.equal(cold.idbOpens, 0, "First Start must not open IndexedDB before any cache was saved");
+    console.log("ok   WebGL2 cold start creates one live context and skips IndexedDB on first start");
+} catch (error) {
+    failure = error;
+    console.log("FAIL WebGL2 cold start check: " + error.message);
+    for (const line of glRun.cdp.logs.slice(-40)) console.log("     " + line);
+} finally {
+    await glRun.close();
 }
 if (failure) process.exit(1);

@@ -638,32 +638,86 @@ pub async fn run(
         &request_frame,
     )?;
 
+    let run_frame = install_frame_loop(FrameLoopArgs {
+        document,
+        canvas,
+        app,
+        presenter,
+        reshape,
+        canvas_watch,
+        accessibility,
+        frame_pending,
+        frame_running,
+        frame_timer,
+        render_loop,
+        request_frame,
+        custom_cursor_size: settings.custom_cursor_size,
+        #[cfg(feature = "webview")]
+        platform_env,
+    });
+    // Frame 0 is already composed and laid out by `AppShell::new_with_display_scale`;
+    // draw and present it immediately rather than waiting an extra rAF tick.
+    run_frame();
+
+    Ok(())
+}
+
+struct FrameLoopArgs {
+    document: web_sys::Document,
+    canvas: HtmlCanvasElement,
+    app: Rc<RefCell<AppShell<WebRenderer>>>,
+    presenter: super::backend_host::WebPresenter,
+    reshape: ReshapeFn,
+    canvas_watch: Rc<super::canvas_watch::CanvasWatch>,
+    accessibility: Rc<RefCell<super::accessibility::WebAccessibilityBridge>>,
+    frame_pending: Rc<Cell<bool>>,
+    frame_running: Rc<Cell<bool>>,
+    frame_timer: Rc<WebFrameTimer>,
+    render_loop: RenderLoop,
+    request_frame: Rc<dyn Fn()>,
+    custom_cursor_size: crate::app_launcher::CustomCursorSize,
+    #[cfg(feature = "webview")]
+    platform_env: Rc<crate::platform_env::PlatformEnvironment>,
+}
+
+fn install_frame_loop(args: FrameLoopArgs) -> Rc<dyn Fn()> {
+    let FrameLoopArgs {
+        document,
+        canvas,
+        app,
+        presenter,
+        reshape,
+        canvas_watch,
+        accessibility,
+        frame_pending,
+        frame_running,
+        frame_timer,
+        render_loop,
+        request_frame,
+        custom_cursor_size,
+        #[cfg(feature = "webview")]
+        platform_env,
+    } = args;
     let render_loop_for_deadline = Rc::clone(&render_loop);
     #[cfg(feature = "webview")]
     let request_frame_for_loop = Rc::clone(&request_frame);
-    let document_for_loop = document.clone();
-    let cursors_for_loop = RefCell::new(super::cursor::WebCursors::new(
-        &canvas,
-        settings.custom_cursor_size,
-    ));
-    let canvas_for_cursor = canvas.clone();
-    let reshape_for_loop = Rc::clone(&reshape);
+    let cursors = RefCell::new(super::cursor::WebCursors::new(&canvas, custom_cursor_size));
     #[cfg(feature = "webview")]
-    let mut webviews = super::webview::BrowserViews::default();
+    let webviews = RefCell::new(super::webview::BrowserViews::default());
     #[cfg(feature = "webview")]
     let webview_canvas = canvas.clone();
     let idle_work = super::idle_work::IdleWork::new(&app, &frame_pending, &request_frame);
 
-    *render_loop.borrow_mut() = Some(Closure::wrap(Box::new(move || {
+    let run_frame: Rc<dyn Fn()> = Rc::new(move || {
         let frame_started_at = web_time::Instant::now();
         frame_pending.set(false);
         frame_running.set(true);
         canvas_watch.follow();
         #[cfg(feature = "webview")]
-        webviews.dispatch(&platform_env.native_views);
+        webviews.borrow_mut().dispatch(&platform_env.native_views);
         let update_result = app.borrow_mut().update();
         #[cfg(feature = "webview")]
-        webviews.sync(
+        webviews.borrow_mut().sync(
             &platform_env.native_views,
             &mut app.borrow_mut(),
             &webview_canvas,
@@ -673,18 +727,16 @@ pub async fn run(
         // frame, while the gesture that led to it still counts as one: a
         // floating window only resizes itself in answer to one.
         if let Some(size) = super::host_surface::take_requested_size() {
-            reshape_for_loop(Some(size));
+            reshape(Some(size));
         }
         super::cursor::sync_pointer_icon(
-            &cursors_for_loop,
-            &document_for_loop,
-            &canvas_for_cursor,
+            &cursors,
+            &document,
+            &canvas,
             app.borrow().take_pointer_icon_change(),
         );
         if let Ok(mut app_mut) = app.try_borrow_mut()
-            && let Err(error) = accessibility
-                .borrow_mut()
-                .sync(&document_for_loop, &mut app_mut)
+            && let Err(error) = accessibility.borrow_mut().sync(&document, &mut app_mut)
         {
             log::error!("web accessibility sync failed: {error:?}");
         }
@@ -701,11 +753,15 @@ pub async fn run(
         release_kept_copy_when_idle(&app, schedule);
         frame_driver.also_wake_at(schedule, accessibility.borrow().sync_wake());
         idle_work.queue_after_frame(frame_started_at, schedule);
-    }) as Box<dyn FnMut()>));
+    });
 
-    request_frame();
-
-    Ok(())
+    {
+        let run_frame = Rc::clone(&run_frame);
+        *render_loop.borrow_mut() = Some(Closure::wrap(Box::new(move || {
+            run_frame();
+        }) as Box<dyn FnMut()>));
+    }
+    run_frame
 }
 
 // Once the app holds still, the copy of the frame the renderer may keep for

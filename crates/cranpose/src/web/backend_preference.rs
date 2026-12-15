@@ -29,7 +29,7 @@ pub(super) enum ResolvedWebBackend {
     #[cfg(feature = "renderer-wgpu")]
     WebGpu,
     #[cfg(feature = "renderer-wgpu")]
-    Gl,
+    Gl { webgpu: Option<JsValue> },
     #[cfg(feature = "renderer-pixels")]
     Cpu(CpuFallbackReason),
 }
@@ -39,7 +39,7 @@ impl ResolvedWebBackend {
     pub(super) fn wgpu_backends(&self) -> Option<wgpu::Backends> {
         match self {
             Self::WebGpu => Some(wgpu::Backends::BROWSER_WEBGPU),
-            Self::Gl => Some(wgpu::Backends::GL),
+            Self::Gl { .. } => Some(wgpu::Backends::GL),
             #[cfg(feature = "renderer-pixels")]
             Self::Cpu(_) => None,
         }
@@ -48,7 +48,7 @@ impl ResolvedWebBackend {
     pub(super) fn expected_wgpu_backend(&self) -> Option<wgpu::Backend> {
         match self {
             Self::WebGpu => Some(wgpu::Backend::BrowserWebGpu),
-            Self::Gl => Some(wgpu::Backend::Gl),
+            Self::Gl { .. } => Some(wgpu::Backend::Gl),
             #[cfg(feature = "renderer-pixels")]
             Self::Cpu(_) => None,
         }
@@ -75,10 +75,14 @@ pub(super) fn requested_web_backend(window: &web_sys::Window) -> WebBackendPrefe
 }
 
 #[wasm_bindgen(inline_js = r#"
-export function probeWebGl2() {
+export function preloadedWebGl2() {
     const pre = globalThis.__cranposeGpuProbe;
-    if (pre && typeof pre.webgl2 === "string") {
-        return pre.webgl2;
+    return pre && typeof pre.webgl2 === "string" ? pre.webgl2 : undefined;
+}
+export function probeWebGl2() {
+    const pre = preloadedWebGl2();
+    if (typeof pre === "string") {
+        return pre;
     }
     try {
         const c = document.createElement("canvas");
@@ -103,6 +107,10 @@ export function probeWebGl2() {
 }
 "#)]
 extern "C" {
+    #[cfg(feature = "renderer-wgpu")]
+    #[wasm_bindgen(js_name = preloadedWebGl2)]
+    fn preloaded_webgl2() -> JsValue;
+
     #[wasm_bindgen(js_name = probeWebGl2)]
     pub(super) fn raw_probe_webgl2() -> JsValue;
 }
@@ -189,26 +197,8 @@ extern "C" {
 // backend is available. Explicit `?backend=webgpu` / `?backend=gl` requests
 // report their failure rather than silently switching away from the requested
 // GPU backend.
-pub(super) async fn resolve_web_backend(
-    canvas: &web_sys::HtmlCanvasElement,
-    preference: WebBackendPreference,
-) -> Result<ResolvedWebBackend, JsValue> {
-    #[cfg(feature = "renderer-pixels")]
-    if preference == WebBackendPreference::Cpu {
-        return Ok(ResolvedWebBackend::Cpu(CpuFallbackReason::Requested));
-    }
-
-    let mut webgl2: Option<JsValue> = None;
-    if preference == WebBackendPreference::Gl {
-        let gl = raw_probe_webgl2();
-        #[cfg(feature = "renderer-wgpu")]
-        if gl == "ok" {
-            return Ok(ResolvedWebBackend::Gl);
-        }
-        webgl2 = Some(gl);
-    }
-
-    let webgpu = if preference == WebBackendPreference::Auto && webgpu_pipeline_fallback_active() {
+pub(super) async fn probe_webgpu_status(preference: WebBackendPreference) -> JsValue {
+    if preference == WebBackendPreference::Auto && webgpu_pipeline_fallback_active() {
         JsValue::from_str("pipeline-failed")
     } else {
         #[cfg(feature = "renderer-wgpu")]
@@ -218,7 +208,35 @@ pub(super) async fn resolve_web_backend(
         wasm_bindgen_futures::JsFuture::from(promise)
             .await
             .unwrap_or_else(|error| error)
-    };
+    }
+}
+
+pub(super) async fn resolve_web_backend(
+    canvas: &web_sys::HtmlCanvasElement,
+    preference: WebBackendPreference,
+) -> Result<ResolvedWebBackend, JsValue> {
+    #[cfg(feature = "renderer-pixels")]
+    if preference == WebBackendPreference::Cpu {
+        return Ok(ResolvedWebBackend::Cpu(CpuFallbackReason::Requested));
+    }
+
+    #[cfg(feature = "renderer-wgpu")]
+    let preloaded_gl = preloaded_webgl2().as_string().map(JsValue::from);
+
+    let mut webgl2: Option<JsValue> = None;
+    if preference == WebBackendPreference::Gl {
+        #[cfg(feature = "renderer-wgpu")]
+        match preloaded_gl {
+            Some(ref gl) if gl != "ok" => webgl2 = Some(gl.clone()),
+            _ => return Ok(ResolvedWebBackend::Gl { webgpu: None }),
+        }
+        #[cfg(not(feature = "renderer-wgpu"))]
+        {
+            webgl2 = Some(raw_probe_webgl2());
+        }
+    }
+
+    let webgpu = probe_webgpu_status(preference).await;
 
     #[cfg(feature = "renderer-wgpu")]
     if preference != WebBackendPreference::Gl
@@ -228,11 +246,19 @@ pub(super) async fn resolve_web_backend(
         return Ok(ResolvedWebBackend::WebGpu);
     }
 
-    let webgl2 = webgl2.unwrap_or_else(raw_probe_webgl2);
     #[cfg(feature = "renderer-wgpu")]
-    if preference == WebBackendPreference::Auto && webgl2 == "ok" {
-        return Ok(ResolvedWebBackend::Gl);
+    if preference == WebBackendPreference::Auto {
+        match preloaded_gl {
+            Some(ref gl) if gl != "ok" => webgl2 = Some(gl.clone()),
+            _ => {
+                return Ok(ResolvedWebBackend::Gl {
+                    webgpu: Some(webgpu),
+                });
+            }
+        }
     }
+
+    let webgl2 = webgl2.unwrap_or_else(raw_probe_webgl2);
 
     #[cfg(feature = "renderer-pixels")]
     if preference == WebBackendPreference::Auto {

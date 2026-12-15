@@ -45,7 +45,7 @@ desktop = ["cranpose/desktop", "cranpose/embedded-default-font"]
 android = ["cranpose/android", "cranpose/release-log-info"]
 # The gauntlet in a browser: `wasm-pack build --target web --no-default-features
 # --features web,renderer-wgpu`. The faces are embedded, as a page has no files.
-web = ["cranpose/web", "dep:wasm-bindgen", "dep:wasm-logger"]
+web = ["cranpose/web-shell", "cranpose/release-log-info", "dep:wasm-bindgen", "dep:wasm-logger"]
 # The chat beside the patchwork, which the desktop app draws: its spinner
 # needs SVG and its animated picture a GIF decoder. A crate that shows the
 # screens elsewhere leaves it out, so neither reaches its build.
