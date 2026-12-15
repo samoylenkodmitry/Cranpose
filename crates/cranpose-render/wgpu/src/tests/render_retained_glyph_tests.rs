@@ -55,6 +55,8 @@ fn test_renderer() -> (std::sync::MutexGuard<'static, ()>, GpuRenderer) {
         #[cfg(not(target_arch = "wasm32"))]
         startup_workers: crate::gpu_target::StartupWorkers::StartNow,
         device_errors,
+        #[cfg(not(target_arch = "wasm32"))]
+        shared_images: None,
     });
     renderer.text.glyph_atlas.prepare();
     (lock, renderer)

@@ -172,8 +172,11 @@ impl ArenaTables {
             capacities
         };
         let recent = &self.recent;
+        let upload = self.upload;
         let taken = self.pool.take(device, |free| {
-            free.retain(|generation| generation.holds(wanted) && !oversized(generation, recent));
+            free.retain(|generation| {
+                generation.holds(wanted) && !oversized(generation, recent, upload)
+            });
             free.pop()
         });
         match taken {
@@ -291,14 +294,16 @@ impl ArenaTables {
             // A storage binding grows to the largest table a frame placed;
             // far above recent frames it goes back, and grows again on
             // demand, so new generations open at what frames now place.
-            if far_above(self.bindings[table], recent, first[table]) {
+            if far_above(self.bindings[table], recent, first[table], self.upload) {
                 self.bindings[table] = first[table];
             }
         }
         if std::mem::take(&mut self.sealed) {
+            let recent = &self.recent;
+            let upload = self.upload;
             self.pool.recycle_frame(
                 self.generations.drain(..),
-                |_| true,
+                |generation| !oversized(generation, recent, upload),
                 MAX_POOLED_GENERATIONS,
                 &mut self.requests,
             );
@@ -307,7 +312,7 @@ impl ArenaTables {
         let last_oversized = self
             .generations
             .last()
-            .is_some_and(|generation| oversized(generation, &self.recent));
+            .is_some_and(|generation| oversized(generation, &self.recent, self.upload));
         let kept = usize::from(!last_oversized && !self.generations.is_empty());
         let cut = self.generations.len() - kept;
         self.generations.drain(..cut);
@@ -345,16 +350,30 @@ fn bytes(size: u64) -> usize {
 // Whether `generation` holds more than four times what `recent` frames
 // placed in one of its tables, past the size a table opens at.
 #[inline(never)]
-fn oversized(generation: &ArenaGeneration, recent: &[RecentPeak; BUFFER_COUNT]) -> bool {
+fn oversized(
+    generation: &ArenaGeneration,
+    recent: &[RecentPeak; BUFFER_COUNT],
+    upload: UploadMode,
+) -> bool {
     (0..BUFFER_COUNT).any(|table| {
         let least = (INITIAL_ARENA_CAPACITIES[table] * ELEMENT_SIZES[table])
             .max(bytes(crate::frame_graph::MIN_UPLOAD_BUFFER_BYTES));
-        far_above(generation.capacities[table], &recent[table], least as u64)
+        far_above(
+            generation.capacities[table],
+            &recent[table],
+            least as u64,
+            upload,
+        )
     })
 }
 
-// Whether `size` lies above four times what `recent` frames placed, and four
+// Whether `size` lies above the shrink factor times what `recent` frames placed
+// (2x for mapped multi-buffered arenas, 4x for copied arenas), and that factor
 // times `least`.
-fn far_above(size: u64, recent: &RecentPeak, least: u64) -> bool {
-    size > 4 * recent.value().max(least)
+fn far_above(size: u64, recent: &RecentPeak, least: u64, upload: UploadMode) -> bool {
+    let factor = match upload {
+        UploadMode::Copied => 4,
+        UploadMode::Mapped => 2,
+    };
+    size > factor * recent.value().max(least)
 }

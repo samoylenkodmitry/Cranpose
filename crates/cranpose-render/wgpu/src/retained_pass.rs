@@ -7,7 +7,8 @@ use std::{ops::Range, rc::Rc};
 
 pub(crate) use catalog::{
     RetainedCatalog, RetainedCatalogEntry, RetainedCatalogUpdate, RetainedChunkKey,
-    RetainedChunkRef, RetainedKeyBuilder, RetainedSpan, ShownChunks, ShownRecorded, ShownReset,
+    RetainedChunkMeta, RetainedChunkRef, RetainedKeyBuilder, RetainedSpan, ShownChunks,
+    ShownRecorded, ShownReset,
 };
 use cranpose_core::collections::map::{Entry, HashMap};
 use cranpose_ui_graphics::{BrushRecord, GradientStopRecord, ShapeRecordBody, ShapeRecordCurve};
@@ -308,6 +309,7 @@ impl RetainedPassCache {
             .map(|(&key, chunk)| RetainedCatalogEntry {
                 key,
                 has_occluders: chunk.has_occluders,
+                depth_span: chunk.depth_span,
             })
             .collect();
         Some(RetainedCatalogUpdate { entries })

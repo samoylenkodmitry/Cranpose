@@ -303,11 +303,11 @@ pub(crate) enum RunStage {
 }
 
 /// The depth buffer of a pass that lays opaque interiors down first.
-pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth16Unorm;
 
 /// Depth steps one draw apart in a pass's order, as the shaders'
 /// `DEPTH_STEP`.
-const PASS_DEPTH_STEP: f32 = 1.0 / 1_048_576.0;
+const PASS_DEPTH_STEP: f32 = 1.0 / 65_535.0;
 
 /// The depth of the draw at `index` in its pass's order, as the shaders'
 /// `record_depth` and `batch_depth` place it: later draws nearer.

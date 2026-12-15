@@ -4,7 +4,7 @@
 // memory up front. `MemoryUsage` doubles each new block up to 64 MB of device
 // memory and 32 MB of host memory. Host blocks are half of this value, the
 // allocator's 4 MB floor.
-const DEVICE_MEMORY_BLOCK_BYTES: u64 = 8 * 1024 * 1024;
+const DEVICE_MEMORY_BLOCK_BYTES: u64 = 4 * 1024 * 1024;
 
 pub(crate) fn mobile_memory_hints() -> wgpu::MemoryHints {
     wgpu::MemoryHints::Manual {
