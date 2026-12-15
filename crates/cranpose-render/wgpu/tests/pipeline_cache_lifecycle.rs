@@ -30,14 +30,14 @@ use crate::{
 const CACHE_FILE: &str = "CRANPOSE_PIPELINE_CACHE_FILE";
 const CACHE_ENABLED: &str = "CRANPOSE_PIPELINE_DISK_CACHE";
 
-struct CacheFiles {
+pub(crate) struct CacheFiles {
     root: PathBuf,
     previous_file: Option<OsString>,
     previous_enabled: Option<OsString>,
 }
 
 impl CacheFiles {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("system clock follows the Unix epoch")
@@ -58,7 +58,7 @@ impl CacheFiles {
         files
     }
 
-    fn select(&self, name: &str) -> PathBuf {
+    pub(crate) fn select(&self, name: &str) -> PathBuf {
         let path = self.root.join(name);
         set_debug_toggle_os(CACHE_FILE, Some(path.as_os_str()));
         path

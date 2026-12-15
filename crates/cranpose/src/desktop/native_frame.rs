@@ -286,3 +286,46 @@ impl App {
         }
     }
 }
+
+#[cfg(feature = "robot")]
+pub(super) fn native_idle_wait_summary(
+    app: &mut AppShell<WgpuRenderer>,
+    native_windows: &cranpose_core::collections::map::HashMap<
+        winit::window::WindowId,
+        NativeWindowSurface,
+    >,
+) -> String {
+    use std::fmt::Write as _;
+
+    use cranpose_render_common::Renderer as _;
+
+    let mut summary = String::new();
+    for native in native_windows.values() {
+        let Some(mut surface) = native_surface(app, native) else {
+            continue;
+        };
+        let waiting = native.robot.target.is_some()
+            || surface.needs_redraw()
+            || surface.frame_owed()
+            || native.surface_dirty;
+        if !waiting {
+            continue;
+        }
+        let (width, height) = surface.buffer_size();
+        let shows_scene = surface.renderer().shows_scene(width, height);
+        let _ = write!(
+            summary,
+            "; native({:?} gen={} target={:?} redraw={} owed={} dirty={} awaits_pipelines={} warmup={} shows_scene={})",
+            native.options.title,
+            native.robot.generation,
+            native.robot.target,
+            surface.needs_redraw(),
+            surface.frame_owed(),
+            native.surface_dirty,
+            surface.renderer().awaits_pipelines(),
+            surface.renderer().needs_frame_warmup(),
+            shows_scene,
+        );
+    }
+    summary
+}

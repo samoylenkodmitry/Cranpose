@@ -942,28 +942,20 @@ impl RobotTurn<'_> {
         self.controller
             .observe_idle_present_block(present_is_sole_blocker, timeout_check_at);
         if let Some(timeout) = self.controller.idle_wait_timeout(timeout_check_at) {
-            let iterations = self.controller.idle_iterations;
-            let target_generation = self.controller.waiting_for_present_generation;
+            let message = self.idle_timeout_message(timeout, pending, has_active_animations);
             self.finish_idle_wait();
-            let message = self.idle_timeout_message(
-                timeout,
-                iterations,
-                target_generation,
-                pending,
-                has_active_animations,
-            );
             let _ = self.controller.tx.send(RobotResponse::Error(message));
         }
     }
 
     fn idle_timeout_message(
-        &self,
+        &mut self,
         timeout: IdleWaitTimeout,
-        iterations: u32,
-        target_generation: Option<u64>,
         pending: RobotIdlePending,
         has_active_animations: bool,
     ) -> String {
+        let iterations = self.controller.idle_iterations;
+        let target_generation = self.controller.waiting_for_present_generation;
         let needs_update = pending.needs_update;
         let waiting_for_present = pending.waiting_for_present;
         match timeout {
@@ -971,13 +963,19 @@ impl RobotTurn<'_> {
                 "wait_for_idle: timed out after {ROBOT_IDLE_TIMEOUT:?} ({iterations} iterations); needs_update={needs_update}, needs_redraw={}, has_animations={has_active_animations}, waiting_for_present={waiting_for_present}",
                 self.app.needs_redraw(),
             ),
-            IdleWaitTimeout::SurfaceNotPresenting => format!(
-                "wait_for_idle: the window surface refused {} consecutive frames over {:?} and never reached generation {target_generation:?} (currently {}); composition had already settled, so this is the compositor and not the application -- the window is occluded, off-screen, or on a display that is not compositing; needs_update={needs_update}, needs_redraw={}, has_animations={has_active_animations}, waiting_for_present={waiting_for_present}",
-                self.unpresentable_frames,
-                ROBOT_IDLE_PRESENT_TIMEOUT,
-                self.presented_frame_generation,
-                self.app.needs_redraw(),
-            ),
+            IdleWaitTimeout::SurfaceNotPresenting => {
+                let native = crate::desktop::event_loop::native_frame::native_idle_wait_summary(
+                    self.app,
+                    self.native_windows,
+                );
+                format!(
+                    "wait_for_idle: the window surface refused {} consecutive frames over {:?} and never reached generation {target_generation:?} (currently {}); composition had already settled, so this is the compositor and not the application -- the window is occluded, off-screen, or on a display that is not compositing; needs_update={needs_update}, needs_redraw={}, has_animations={has_active_animations}, waiting_for_present={waiting_for_present}{native}",
+                    self.unpresentable_frames,
+                    ROBOT_IDLE_PRESENT_TIMEOUT,
+                    self.presented_frame_generation,
+                    self.app.needs_redraw(),
+                )
+            }
             IdleWaitTimeout::HostStarved => format!(
                 "wait_for_idle: host starvation -- only {iterations} iterations ran in {:?} (need {ROBOT_IDLE_MIN_ITERATIONS} to trust the elapsed budget); the process was not scheduled enough to tell whether the application is converging, not an application defect; needs_update={needs_update}, needs_redraw={}, has_animations={has_active_animations}, waiting_for_present={waiting_for_present}",
                 ROBOT_IDLE_STARVATION_CEILING,

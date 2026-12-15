@@ -176,6 +176,10 @@ impl SwapchainHistory {
             && damages.is_unchanged(self.presented.as_ref(), frame, scratch)
     }
 
+    pub(crate) fn presented_keeps_stand_ins(&self) -> bool {
+        self.presented.as_ref().is_some_and(Held::keeps_stand_ins)
+    }
+
     /// What `frame` changes against the frame presented last.
     pub(crate) fn presented_damage(
         &self,

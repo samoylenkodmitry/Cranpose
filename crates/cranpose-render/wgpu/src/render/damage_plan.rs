@@ -622,17 +622,39 @@ impl GpuRenderer {
         let setting = self
             .text
             .frame_setting(packet.clear_color(), packet.debug_toggles);
-        let landings = self.pipelines.landings();
+        let deferred_due = self.pipelines.deferred_fill_due(self.warmup_due_in());
+        let landings = self
+            .pipelines
+            .landings()
+            .saturating_add(u64::from(deferred_due));
         let (shown, displaced) = self.damage.shows(packet, viewport, setting, landings);
-        if shown {
+        if shown && !deferred_due {
             self.history.skip_frame();
-            // Reclaim completed submissions while the surface stays idle.
-            crate::apple_pool::drain_after(|| drop(self.device.poll(wgpu::PollType::Poll)));
+            // Reclaim completed submissions while the surface stays idle, and
+            // advance kept-pixel readbacks for outputs still shown on screen.
+            crate::apple_pool::drain_after(|| {
+                self.layer_cache.skip_frame();
+                drop(self.device.poll(wgpu::PollType::Poll));
+            });
             self.trim_idle_uploads(submit);
             ShowsResult::Shown(displaced)
         } else {
             ShowsResult::Changed(displaced)
         }
+    }
+
+    fn presented_keeps_stand_ins(&self) -> bool {
+        self.composition_target
+            .as_ref()
+            .and_then(|target| target.kept.as_ref())
+            .is_some_and(Held::keeps_stand_ins)
+            || self.damage.swapchain.presented_keeps_stand_ins()
+            || self
+                .damage
+                .cleared
+                .kept
+                .as_ref()
+                .is_some_and(Held::keeps_stand_ins)
     }
 
     // `packet` as a frame of `viewport` that counts `landings`.
@@ -661,7 +683,17 @@ impl GpuRenderer {
         submitted: Option<bool>,
         stand_ins_at_start: crate::frame::StandInMark,
     ) -> Option<HeldWindow> {
-        let plan = plan?;
+        let drew_interim = self.stand_in_mark() != stand_ins_at_start;
+        let Some(plan) = plan else {
+            if submitted == Some(true)
+                && !drew_interim
+                && !self.pipelines.drew_placeholder.get()
+                && !self.presented_keeps_stand_ins()
+            {
+                self.pipelines.clear_awaited_landing();
+            }
+            return None;
+        };
         if plan.keeps_stand_ins() {
             self.pipelines.await_landing_over_stand_ins();
         }
@@ -669,7 +701,6 @@ impl GpuRenderer {
             Some(submitted) => submitted || plan.repaint == Repaint::Nothing,
             None => false,
         };
-        let drew_interim = self.stand_in_mark() != stand_ins_at_start;
         let stand_ins = if self.frame_stats.drew_stand_in() || drew_interim {
             FrameStandIns::Drew
         } else {
@@ -684,6 +715,9 @@ impl GpuRenderer {
         } else {
             StandInPixels::Final
         };
+        if drawn && pixels == StandInPixels::Final && !self.pipelines.drew_placeholder.get() {
+            self.pipelines.clear_awaited_landing();
+        }
         let held = drawn.then(|| {
             plan.held_with(stand_ins, &mut self.damage.pool)
                 .with_stand_in_pixels(pixels)

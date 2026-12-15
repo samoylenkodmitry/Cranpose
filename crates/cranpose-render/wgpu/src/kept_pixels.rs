@@ -169,6 +169,27 @@ fn collect_shown_requests(
     }
 }
 
+fn collect_unchanged_requests(
+    last: &FrameOutputs,
+    has_key: impl Fn(u64) -> bool,
+    sink: &mut ShownSink<'_>,
+    kept: impl Fn(&LayerRasterCacheKey) -> Option<KeptSurface>,
+) {
+    for key in &last.outputs {
+        let Some(surface) = kept(key) else {
+            continue;
+        };
+        let hashed = disk_key(key);
+        sink.used.insert(hashed);
+        if !has_key(hashed) && sink.pending.insert(hashed) {
+            sink.requested.push(Requested {
+                key: hashed,
+                surface,
+            });
+        }
+    }
+}
+
 fn submit_read_backs(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -282,6 +303,13 @@ impl KeptPixels {
         kept: impl Fn(&LayerRasterCacheKey) -> Option<KeptSurface>,
     ) {
         self.memory.shown(key, surface, kept);
+    }
+
+    pub(crate) fn shown_unchanged(
+        &mut self,
+        kept: impl Fn(&LayerRasterCacheKey) -> Option<KeptSurface>,
+    ) {
+        self.memory.shown_unchanged(kept);
     }
 
     pub(crate) fn forget_unsubmitted(&mut self) {
@@ -467,6 +495,32 @@ impl KeptPixels {
             |k| file.index.contains_key(&k),
             &mut sink,
             (key, surface),
+            kept,
+        );
+    }
+
+    // Marks every output drawn by the previous frame as still shown on an
+    // unchanged skipped frame so readbacks run without redrawing the surface.
+    pub(crate) fn shown_unchanged(
+        &mut self,
+        kept: impl Fn(&LayerRasterCacheKey) -> Option<KeptSurface>,
+    ) {
+        let Some(file) = self.file.as_mut() else {
+            return;
+        };
+        if file.last_drawn.outputs.is_empty() {
+            return;
+        }
+        file.sync_published();
+        let mut sink = ShownSink {
+            used: &mut file.used,
+            pending: &mut file.pending_write,
+            requested: &mut file.requested,
+        };
+        collect_unchanged_requests(
+            &file.last_drawn,
+            |k| file.index.contains_key(&k),
+            &mut sink,
             kept,
         );
     }

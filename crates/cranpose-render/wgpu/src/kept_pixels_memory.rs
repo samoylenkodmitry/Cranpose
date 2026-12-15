@@ -6,8 +6,8 @@ use cranpose_core::collections::map::{HashMap, HashSet};
 use cranpose_render_common::raster_cache::LayerRasterCacheKey;
 
 use super::{
-    FrameOutputs, KeptSurface, Reading, Requested, ShownSink, collect_shown_requests, format_key,
-    pixel_bytes, row_bytes, submit_read_backs,
+    FrameOutputs, KeptSurface, Reading, Requested, ShownSink, collect_shown_requests,
+    collect_unchanged_requests, format_key, pixel_bytes, row_bytes, submit_read_backs,
 };
 use crate::{
     frame_graph::{FrameCommandStats, texture_copies::ReadBackStatus, upload_texture},
@@ -145,6 +145,26 @@ impl KeptMemory {
             |k| self.entries.contains_key(&k),
             &mut sink,
             (key, surface),
+            kept,
+        );
+    }
+
+    pub(super) fn shown_unchanged(
+        &mut self,
+        kept: impl Fn(&LayerRasterCacheKey) -> Option<KeptSurface>,
+    ) {
+        if self.last_drawn.outputs.is_empty() {
+            return;
+        }
+        let mut sink = ShownSink {
+            used: &mut self.used,
+            pending: &mut self.pending_write,
+            requested: &mut self.requested,
+        };
+        collect_unchanged_requests(
+            &self.last_drawn,
+            |k| self.entries.contains_key(&k),
+            &mut sink,
             kept,
         );
     }

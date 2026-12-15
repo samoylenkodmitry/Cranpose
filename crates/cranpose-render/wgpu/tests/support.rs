@@ -660,6 +660,23 @@ pub(crate) fn draw_settled(
 }
 
 // Draws the scene into `texture` as a caller of `WgpuRenderer::render` does.
+pub(crate) fn swapchain_target(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    render_target(
+        device,
+        width,
+        height,
+        wgpu::TextureFormat::Bgra8Unorm,
+        wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::TEXTURE_BINDING,
+    )
+}
+
 pub(crate) fn render_drawn(
     renderer: &mut WgpuRenderer,
     texture: &wgpu::Texture,

@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{
     Arc, OnceLock,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicU8, AtomicU64, Ordering},
 };
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
@@ -71,55 +71,87 @@ impl Drop for FinishInFlight<'_> {
     }
 }
 
-/// Tells a renderer that drew a placeholder when a pipeline lands, so it
-/// draws again with the pipeline instead of the placeholder.
+#[cfg(not(target_arch = "wasm32"))]
+const LANDING_IDLE: u8 = 0;
+#[cfg(not(target_arch = "wasm32"))]
+const LANDING_AWAITING: u8 = 1;
+#[cfg(not(target_arch = "wasm32"))]
+const LANDING_LANDED: u8 = 2;
+
+// Tells a renderer that drew a placeholder when a pipeline lands, so it
+// draws again with the pipeline instead of the placeholder.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(crate) struct Landing {
     queued: AtomicU64,
     built: AtomicU64,
-    awaited: AtomicBool,
-    landed: AtomicBool,
+    // Single-atomic state machine (IDLE -> AWAITING -> LANDED -> IDLE) so
+    // clearing an await cannot race with a concurrent completion setting landed.
+    state: AtomicU8,
     wake: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Landing {
-    /// The pipelines the background threads have built.
+    // The pipelines the background threads have built.
     pub(crate) fn built(&self) -> u64 {
         self.built.load(Ordering::Acquire)
     }
 
-    /// Whether a queued pipeline has not been built yet.
+    // Whether a queued pipeline has not been built yet.
     pub(crate) fn in_flight(&self) -> bool {
         self.queued.load(Ordering::Acquire) != self.built()
     }
 
-    /// Waits for the next pipeline to land: a frame drew a placeholder.
-    /// One built since `since`, a count of [`Self::built`] the frame read
-    /// when it started, has landed already.
+    // Waits for the next pipeline to land: a frame drew a placeholder.
+    // One built since `since`, a count of `Self::built` the frame read
+    // when it started, has landed already.
     pub(crate) fn await_since(&self, since: u64) {
-        self.awaited.store(true, Ordering::Release);
-        if self.built() != since && self.awaited.swap(false, Ordering::AcqRel) {
-            self.landed.store(true, Ordering::Release);
+        // SeqCst pairs with `complete_without_wake` across `built` and `state`.
+        let _ = self.state.compare_exchange(
+            LANDING_IDLE,
+            LANDING_AWAITING,
+            Ordering::SeqCst,
+            Ordering::Acquire,
+        );
+        if self.built.load(Ordering::SeqCst) != since {
+            let _ = self.state.compare_exchange(
+                LANDING_AWAITING,
+                LANDING_LANDED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
         }
     }
 
-    /// Whether a pipeline landed since a frame drew a placeholder; reading
-    /// it clears it.
-    pub(crate) fn take_landed(&self) -> bool {
-        self.landed.swap(false, Ordering::AcqRel)
+    // Drops any stale await or landed mark once a drawn frame replaces all
+    // stand-ins with final pixels.
+    pub(crate) fn clear_await(&self) {
+        self.state.store(LANDING_IDLE, Ordering::Release);
     }
 
-    /// Calls `wake` when an awaited pipeline lands, from the thread that
-    /// built it. Only the first call installs.
+    // Whether a pipeline landed since a frame drew a placeholder; reading
+    // it clears it.
+    pub(crate) fn take_landed(&self) -> bool {
+        self.state
+            .compare_exchange(
+                LANDING_LANDED,
+                LANDING_IDLE,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    // Calls `wake` when an awaited pipeline lands, from the thread that
+    // built it. Only the first call installs.
     pub(crate) fn wake_with(&self, wake: Box<dyn Fn() + Send + Sync>) {
         let _ = self.wake.set(wake);
     }
 
-    /// Whether a pipeline landed since a frame drew a placeholder.
+    // Whether a pipeline landed since a frame drew a placeholder.
     pub(crate) fn landed(&self) -> bool {
-        self.landed.load(Ordering::Acquire)
+        self.state.load(Ordering::Acquire) == LANDING_LANDED
     }
 
     pub(crate) fn has_wake(&self) -> bool {
@@ -141,12 +173,15 @@ impl Landing {
     }
 
     fn complete_without_wake(&self, count: u64) -> bool {
-        self.built.fetch_add(count, Ordering::AcqRel);
-        if self.awaited.swap(false, Ordering::AcqRel) {
-            self.landed.store(true, Ordering::Release);
-            return true;
-        }
-        false
+        self.built.fetch_add(count, Ordering::SeqCst);
+        self.state
+            .compare_exchange(
+                LANDING_AWAITING,
+                LANDING_LANDED,
+                Ordering::SeqCst,
+                Ordering::Acquire,
+            )
+            .is_ok()
     }
 
     fn complete(&self, count: u64) {
