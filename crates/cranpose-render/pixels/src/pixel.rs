@@ -80,6 +80,9 @@ pub(crate) trait Pixel: GlyphPixel {
     // Paints every pixel of `pixels` with `value`.
     fn fill(pixels: &mut [Self], value: Self);
 
+    // Copies one row of opaque RGBA8 pixels straight into `pixels`.
+    fn copy_opaque_rgba_row(pixels: &mut [Self], src: &[[u8; 4]]);
+
     // Paints `pixels` with the four pixels of `pattern` over and over from
     // the first.
     fn fill_pattern(pixels: &mut [Self], pattern: [Self; 4]);
@@ -136,6 +139,10 @@ impl Pixel for [u8; 4] {
             Ok(words) => fill_words(words, u32::from_ne_bytes(value)),
             Err(_) => pixels.fill(value),
         }
+    }
+
+    fn copy_opaque_rgba_row(pixels: &mut [Self], src: &[[u8; 4]]) {
+        pixels.copy_from_slice(src);
     }
 
     fn fill_pattern(pixels: &mut [Self], pattern: [Self; 4]) {
@@ -285,6 +292,12 @@ impl<P: Pixel565> Pixel for P {
 
     fn fill(pixels: &mut [Self], value: Self) {
         fill_565(bytemuck::cast_slice_mut(pixels), bytemuck::cast(value));
+    }
+
+    fn copy_opaque_rgba_row(pixels: &mut [Self], src: &[[u8; 4]]) {
+        for (dst, &rgba) in pixels.iter_mut().zip(src) {
+            *dst = Self::from_rgb(rgba);
+        }
     }
 
     fn fill_pattern(pixels: &mut [Self], pattern: [Self; 4]) {
