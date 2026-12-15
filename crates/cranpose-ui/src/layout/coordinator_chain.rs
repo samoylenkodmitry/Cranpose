@@ -562,19 +562,23 @@ impl CoordinatorChain {
         // The layout modifiers of the chain in order, with their entries,
         // which a rebuild reads again: a chain holds a few.
         let mut layouts: SmallVec<[(usize, Found<'_>); 8]> = SmallVec::new();
-        chain.for_each_forward_matching(NodeCapabilities::LAYOUT, |node_ref| {
-            let Some(index) = node_ref.entry_index() else {
-                return;
-            };
-            if let Some(found) = Found::at(chain, index, &node_ref) {
-                layouts.push((index, found));
-            }
-            if let Some(offset) = node_ref.plain::<OffsetElement>() {
-                let delta = offset.placed(at);
-                inputs.offset.x += delta.x;
-                inputs.offset.y += delta.y;
-            }
-        });
+        if let Some(packed) = crate::modifier::packed_chain::packed_of_chain(chain) {
+            collect_packed_layouts(packed, at, &mut layouts, &mut inputs.offset);
+        } else {
+            chain.for_each_forward_matching(NodeCapabilities::LAYOUT, |node_ref| {
+                let Some(index) = node_ref.entry_index() else {
+                    return;
+                };
+                if let Some(found) = Found::at(chain, index, &node_ref) {
+                    layouts.push((index, found));
+                }
+                if let Some(offset) = node_ref.plain::<OffsetElement>() {
+                    let delta = offset.placed(at);
+                    inputs.offset.x += delta.x;
+                    inputs.offset.y += delta.y;
+                }
+            });
+        }
 
         let mut trailing = 0_u16;
         while matches!(layouts.last(), Some((_, Found::PassThrough))) {
@@ -801,4 +805,36 @@ impl CoordinatorChain {
                 .then(|| placed(Point::default(), self.state.inner_size.get())),
         }
     }
+}
+
+fn collect_packed_layouts(
+    packed: crate::modifier::packed::Packed,
+    at: PrepareAt,
+    layouts: &mut SmallVec<[(usize, Found<'_>); 8]>,
+    offset_total: &mut Point,
+) {
+    packed.for_each_op(|index, op| {
+        let kind = match &op {
+            crate::modifier::packed::PackedOp::Padding(_) => DirectLayoutKind::Padding,
+            crate::modifier::packed::PackedOp::Fill(_) => DirectLayoutKind::Fill,
+            crate::modifier::packed::PackedOp::Size(_) => DirectLayoutKind::Size,
+            crate::modifier::packed::PackedOp::Offset(offset) => {
+                let delta = offset.placed(at);
+                offset_total.x += delta.x;
+                offset_total.y += delta.y;
+                DirectLayoutKind::Offset
+            }
+            crate::modifier::packed::PackedOp::FractionalOffset(_) => {
+                DirectLayoutKind::FractionalOffset
+            }
+            crate::modifier::packed::PackedOp::Intrinsic(_) => DirectLayoutKind::Unsupported,
+            _ => return,
+        };
+        let (fns, words) = op.encode_plain();
+        let found = match fns.layout() {
+            Some(layout) => Found::Plain(layout, kind, words),
+            None => Found::PassThrough,
+        };
+        layouts.push((index, found));
+    });
 }

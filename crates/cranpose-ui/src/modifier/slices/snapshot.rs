@@ -3,7 +3,7 @@
 
 use std::{
     any::{Any, TypeId},
-    cell::Cell,
+    cell::{Cell, RefCell},
     ops::Deref,
     rc::Rc,
 };
@@ -29,7 +29,7 @@ use crate::{
         WindowRectReporterNode, clickable::ClickLook,
     },
     text_field_modifier_node::TextFieldModifierNode,
-    text_modifier_node::TextModifierNode,
+    text_modifier_node::{TextModifierNode, TextPreparedLayoutHandle},
     widgets::nodes::LayoutParts,
 };
 
@@ -276,6 +276,60 @@ impl SlicesSnapshot {
     }
 }
 
+fn collect_packed_modifier_slices(
+    packed: crate::modifier::packed::Packed,
+    slices: &mut ModifierNodeSlices,
+    parts: Option<&Rc<LayoutParts>>,
+    density: f32,
+    has_layout: bool,
+) {
+    let mut backgrounds = Backgrounds::default();
+    let mut layers = LayerTrack::default();
+    let mut padding = EdgeInsets::default();
+    let mut layout_ordinal = 0_usize;
+
+    packed.for_each_op(|modifier_index, op| {
+        let site = PlainSite {
+            parts,
+            ordinal: layout_ordinal,
+            padding,
+            displaceable: has_layout,
+            modifier_index,
+        };
+        match op {
+            crate::modifier::packed::PackedOp::Background(color) => {
+                backgrounds.push(color, site.coordinator(), slices);
+                layers.note_draw();
+            }
+            crate::modifier::packed::PackedOp::Corner(shape) => {
+                backgrounds.shape(shape);
+                slices.set_corner_shape(backgrounds.last_shape);
+            }
+            crate::modifier::packed::PackedOp::ClipToBounds => {
+                backgrounds.take_clip_to_bounds(site, slices, &mut layers);
+            }
+            crate::modifier::packed::PackedOp::Padding(element) => {
+                padding += crate::modifier_nodes::device_padding(element.padding(), density);
+                layout_ordinal += 1;
+            }
+            crate::modifier::packed::PackedOp::Size(_)
+            | crate::modifier::packed::PackedOp::Offset(_)
+            | crate::modifier::packed::PackedOp::FractionalOffset(_)
+            | crate::modifier::packed::PackedOp::Fill(_)
+            | crate::modifier::packed::PackedOp::Intrinsic(_) => {
+                layout_ordinal += 1;
+            }
+            crate::modifier::packed::PackedOp::Weight(_)
+            | crate::modifier::packed::PackedOp::Alignment(_) => {}
+        }
+    });
+    if !backgrounds.slots.is_empty() {
+        slices.primary.reserve_draws_exact(backgrounds.slots.len());
+        backgrounds.insert_into(slices);
+    }
+    slices.primary.shrink_draws();
+}
+
 fn collect_modifier_slices_into(
     chain: &ModifierNodeChain,
     slices: &mut ModifierNodeSlices,
@@ -301,6 +355,11 @@ fn collect_modifier_slices_into(
     // draw belongs to, which is the next layout node's (or a layout node's
     // own) or, past the last one, the node's content.
     let mut layout_ordinal = 0_usize;
+
+    if let Some(packed) = crate::modifier::packed_chain::packed_of_chain(chain) {
+        collect_packed_modifier_slices(packed, slices, parts, density, has_layout);
+        return;
+    }
 
     for (modifier_index, node_ref) in chain.head_to_tail().enumerate() {
         let node_caps = node_ref.kind_set();
@@ -341,7 +400,14 @@ fn collect_modifier_slices_into(
             // `InPlaceReach::of` names the layout elements whose values no
             // slice reads; a slice that reads one here takes it off that list.
             if has_layout && node_caps.intersects(NodeCapabilities::LAYOUT) {
-                collect_layout_node(any, parts, (layout_ordinal, padding), slices);
+                let node_rc = (node_ref.delegate_depth() == 0)
+                    .then(|| {
+                        node_ref
+                            .entry_index()
+                            .and_then(|idx| chain.get_node_rc(idx))
+                    })
+                    .flatten();
+                collect_layout_node(any, node_rc, parts, (layout_ordinal, padding), slices);
                 layout_ordinal += 1;
             }
         });
@@ -382,16 +448,19 @@ fn collect_pointer_input(node: &dyn ModifierNode, any: &dyn Any, slices: &mut Mo
 
 fn collect_layout_node(
     any: &dyn Any,
+    node_rc: Option<&Rc<RefCell<dyn ModifierNode>>>,
     parts: Option<&Rc<LayoutParts>>,
     (layout_ordinal, padding): (usize, EdgeInsets),
     slices: &mut ModifierNodeSlices,
 ) {
     let kind = Any::type_id(any);
-    if let Some(text_node) = as_kind::<TextModifierNode>(any, kind) {
-        slices.primary.set_text(TextSlice::Text {
-            layout: text_node.prepared_layout_handle(),
-            coordinator: CoordinatorRect::new(parts, layout_ordinal, padding),
-        });
+    if kind == TypeId::of::<TextModifierNode>() {
+        if let Some(node_rc) = node_rc {
+            slices.primary.set_text(TextSlice::text(
+                TextPreparedLayoutHandle::from_node(Rc::clone(node_rc)),
+                CoordinatorRect::new(parts, layout_ordinal, padding),
+            ));
+        }
     } else if let Some(motion_context_node) = as_kind::<MotionContextAnimatedNode>(any, kind) {
         let rare = slices.rare_mut();
         rare.motion_context_animated |= motion_context_node.is_active();
@@ -543,6 +612,7 @@ impl Backgrounds {
         layers: &mut LayerTrack,
     ) -> Option<EdgeInsets> {
         let (fns, words) = node_ref.plain_words()?;
+        let words = words.as_slice();
         if let Some(background) = fns.read::<BackgroundElement>(words) {
             self.push(background.color(), site.coordinator(), slices);
             layers.note_draw();

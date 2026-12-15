@@ -134,6 +134,14 @@ impl Modifier {
         }
     }
 
+    #[inline]
+    pub(crate) fn as_packed(&self) -> Option<Packed> {
+        match self.kind {
+            ModifierKind::Packed(packed) => Some(packed),
+            _ => None,
+        }
+    }
+
     /// This modifier followed by `next`.
     ///
     /// It takes `self`: a modifier built link by link owns its elements

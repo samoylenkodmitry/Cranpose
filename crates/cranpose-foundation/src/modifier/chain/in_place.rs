@@ -1,10 +1,10 @@
 use std::cell::RefCell;
 
 use super::{
-    AnyModifierElement, DynModifierElement, ElementMaker, EntryElement, ModifierNodeChain,
-    ModifierNodeContext, ModifierNodeElement, ModifierNodeEntry, NodeCapabilities, NodeHeld,
-    NodeMaker, TypedModifierElement, modifier_element, new_entry, new_node_entry,
-    request_auto_invalidations, request_update_auto_invalidations,
+    AnyModifierElement, DynModifierElement, ElementMaker, EntryElement, InvalidationKind,
+    ModifierNodeChain, ModifierNodeContext, ModifierNodeElement, ModifierNodeEntry,
+    NodeCapabilities, NodeHeld, NodeMaker, TypedModifierElement, modifier_element, new_entry,
+    new_node_entry,
 };
 
 // Buffers the reconciliation of a chain reuses, held per thread rather than
@@ -185,6 +185,9 @@ where
         build_entries(chain, elements, tail, context);
         return None;
     }
+    if chain.entries.is_packed() {
+        chain.entries.materialize_packed();
+    }
     let has_tail = tail.is_some();
     let mut scratch = ReconcileScratch::take();
     if let Some(fail_idx) = chain.reconcile(elements, tail, context, &mut scratch) {
@@ -304,4 +307,48 @@ pub(super) fn update_from_slice_with_tail<E: ModifierNodeElement>(
             context,
         );
     }
+}
+
+pub(super) fn request_update_auto_invalidations(
+    element: &dyn AnyModifierElement,
+    context: &mut dyn ModifierNodeContext,
+    capabilities: NodeCapabilities,
+) {
+    if let Some(kind) = element.update_invalidation_kind() {
+        let capabilities = NodeCapabilities::for_invalidation(kind);
+        context.push_active_capabilities(capabilities);
+        context.invalidate(kind);
+        context.pop_active_capabilities();
+    } else if element.auto_invalidates_on_update() {
+        request_auto_invalidations(context, capabilities);
+    }
+}
+
+pub(super) fn request_auto_invalidations(
+    context: &mut dyn ModifierNodeContext,
+    capabilities: NodeCapabilities,
+) {
+    if capabilities.is_empty() {
+        return;
+    }
+
+    context.push_active_capabilities(capabilities);
+
+    if capabilities.contains(NodeCapabilities::LAYOUT) {
+        context.invalidate(InvalidationKind::Layout);
+    }
+    if capabilities.contains(NodeCapabilities::DRAW) {
+        context.invalidate(InvalidationKind::Draw);
+    }
+    if capabilities.contains(NodeCapabilities::POINTER_INPUT) {
+        context.invalidate(InvalidationKind::PointerInput);
+    }
+    if capabilities.contains(NodeCapabilities::SEMANTICS) {
+        context.invalidate(InvalidationKind::Semantics);
+    }
+    if capabilities.contains(NodeCapabilities::FOCUS) {
+        context.invalidate(InvalidationKind::Focus);
+    }
+
+    context.pop_active_capabilities();
 }

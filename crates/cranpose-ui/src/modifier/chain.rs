@@ -20,6 +20,8 @@ use super::{
     local::ModifierLocalManager,
     modifier_debug_enabled,
     offset::OffsetPxNode,
+    packed::Packed,
+    packed_chain::{PACKED_CHAIN_CODEC, match_packed_for_set, packed_of_chain},
 };
 mod shared_parent_data;
 pub(crate) use shared_parent_data::SharedParentData;
@@ -334,6 +336,75 @@ impl ModifierChainHandle {
         modifier_local_invalidations
     }
 
+    #[inline]
+    pub(crate) fn packed(&self) -> Option<Packed> {
+        packed_of_chain(&self.chain)
+    }
+
+    #[inline]
+    pub(crate) fn match_packed_for_set(&self, packed: Packed) -> Option<element_match::SetMatch> {
+        let current = self.packed()?;
+        Some(match_packed_for_set(current, packed))
+    }
+
+    pub(crate) fn update_packed_in_place(
+        &mut self,
+        packed: Packed,
+        update: InPlaceUpdate,
+        context: &mut BasicModifierNodeContext,
+    ) -> bool {
+        if self
+            .chain
+            .capabilities()
+            .contains(NodeCapabilities::MODIFIER_LOCALS)
+            || self.packed().is_none()
+        {
+            return false;
+        }
+        self.chain
+            .update_from_packed(&PACKED_CHAIN_CODEC, packed.to_chain_words(), context);
+        #[cfg(feature = "inspection")]
+        {
+            self.inspector = None;
+        }
+        if update.reach != InPlaceReach::Node {
+            self.changed_in_place
+                .set(self.changed_in_place.get() | update.elements);
+        }
+        if update.reach == InPlaceReach::Resolved {
+            self.resolve_fills();
+        }
+        true
+    }
+
+    pub(crate) fn update_packed(
+        &mut self,
+        modifier: &Modifier,
+        packed: Packed,
+        resolver: &mut ModifierLocalAncestorResolver<'_>,
+        context: &mut BasicModifierNodeContext,
+    ) -> ModifierInvalidations {
+        self.revision = PackedU64::new(next_revision());
+        self.chain
+            .update_from_packed(&PACKED_CHAIN_CODEC, packed.to_chain_words(), context);
+        #[cfg(feature = "inspection")]
+        {
+            self.inspector = None;
+        }
+        let modifier_local_invalidations = self.sync_modifier_locals(resolver);
+        if !context.invalidations().is_empty() {
+            self.resolve();
+        }
+        let should_log =
+            self.rare.as_deref().is_some_and(|rare| rare.debug_logging) || modifier_debug_enabled();
+        if should_log {
+            let snapshot = self.inspector_snapshot(modifier);
+            crate::debug::log_modifier_chain(self.chain(), &snapshot);
+            crate::debug::emit_modifier_chain_trace(&snapshot);
+        }
+        modifier_local_invalidations
+    }
+
     /// Reconciles the chain with `modifier`, its nodes asking `context` for
     /// what they invalidate. Returns the invalidations of its modifier locals.
     pub(crate) fn update_with_resolver(
@@ -342,6 +413,9 @@ impl ModifierChainHandle {
         resolver: &mut ModifierLocalAncestorResolver<'_>,
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
+        if let Some(packed) = modifier.as_packed() {
+            return self.update_packed(modifier, packed, resolver, context);
+        }
         modifier.with_elements(|elements| {
             self.update_with_resolver_and_tail(modifier, elements, None, resolver, context)
         })
@@ -409,6 +483,11 @@ impl ModifierChainHandle {
 
     // Whether the chain holds `modifier`'s elements, as `rule` compares them.
     pub(crate) fn holds(&self, modifier: &Modifier, rule: ElementMatch) -> bool {
+        if let (Some(current), Some(incoming)) = (self.packed(), modifier.as_packed())
+            && current.same_encoding(&incoming)
+        {
+            return true;
+        }
         element_match::elements_match(self.chain.held_elements(), modifier, rule)
     }
 
@@ -441,6 +520,13 @@ impl ModifierChainHandle {
     // updated from. It carries the modifier's inspector metadata only where
     // inspection is built in.
     pub(crate) fn modifier(&self) -> Modifier {
+        #[cfg(feature = "inspection")]
+        let has_inspector = self.inspector.is_some();
+        #[cfg(not(feature = "inspection"))]
+        let has_inspector = false;
+        if !has_inspector && let Some(packed) = self.packed() {
+            return Modifier::from_const_packed(packed);
+        }
         // Pushed one by one: a list collected from an iterator brings in a
         // copy of the list's extension code.
         let mut elements = smallvec::SmallVec::new();
@@ -570,7 +656,7 @@ impl ModifierChainHandle {
         };
         self.chain
             .for_each_forward_matching(kind, |node_ref| match node_ref.plain_words() {
-                Some((fns, words)) => resolution.take_plain(fns, words),
+                Some((fns, words)) => resolution.take_plain(fns, &words),
                 None => {
                     node_ref.with_node(|node| resolution.take(node.as_any()));
                 }
