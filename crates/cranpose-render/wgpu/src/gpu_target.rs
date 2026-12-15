@@ -59,6 +59,8 @@ pub(crate) struct GpuRendererInit {
     pub(crate) pipeline_compilation: crate::pipeline_compiler::PipelineCompilation,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) startup_workers: StartupWorkers,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) shared_images: Option<crate::render::SharedImageTextures>,
     pub(crate) device_errors: Arc<crate::device_error_sentry::DeviceErrorSentry>,
 }
 
@@ -111,6 +113,8 @@ impl GpuTarget {
             } else {
                 StartupWorkers::StartNow
             },
+            #[cfg(not(target_arch = "wasm32"))]
+            shared_images: None,
         }
     }
 }

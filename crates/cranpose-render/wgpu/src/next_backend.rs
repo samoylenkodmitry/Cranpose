@@ -169,7 +169,14 @@ impl WgpuRenderer {
         observer: Option<Box<dyn PresentObserver>>,
     ) -> Result<(), WgpuRendererError> {
         let epoch = self.renderer_epoch.wrapping_add(1);
-        let handle = self.spawn_present_thread(target, epoch, waker, (clock, observer))?;
+        let shared_images = match &self.backend {
+            PresentBackend::Sync(sync) if Arc::ptr_eq(&sync.renderer.device, &target.device) => {
+                sync.renderer.shared_images()
+            }
+            _ => None,
+        };
+        let handle =
+            self.spawn_present_thread(target, epoch, shared_images, waker, (clock, observer))?;
         self.next = Next::Thread {
             handle,
             epoch,

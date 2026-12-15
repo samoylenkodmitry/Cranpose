@@ -108,14 +108,14 @@ impl Landing {
     // when it started, has landed already.
     pub(crate) fn await_since(&self, since: u64) {
         // SeqCst pairs with `complete_without_wake` across `built` and `state`.
-        let _ = self.state.compare_exchange(
+        let _armed = self.state.compare_exchange(
             LANDING_IDLE,
             LANDING_AWAITING,
             Ordering::SeqCst,
             Ordering::Acquire,
         );
         if self.built.load(Ordering::SeqCst) != since {
-            let _ = self.state.compare_exchange(
+            let _landed = self.state.compare_exchange(
                 LANDING_AWAITING,
                 LANDING_LANDED,
                 Ordering::AcqRel,

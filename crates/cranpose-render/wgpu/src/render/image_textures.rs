@@ -12,6 +12,12 @@ const MAX_EXTERNAL_TEXTURE_BINDINGS: usize = 8;
 // The renderer's uploaded image textures, each keyed by its image id and
 // held to a byte budget, and the bindings of the external textures draws
 // sample in place.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct SharedImageTextures {
+    pub(super) bind_group_layout: wgpu::BindGroupLayout,
+    pub(super) entries: Vec<(u64, CachedImageTexture)>,
+}
+
 pub(crate) struct ImageTextures {
     cache: BoundedLruCache<u64, CachedImageTexture>,
     bytes: usize,
@@ -62,6 +68,34 @@ impl ImageTextures {
 
     pub(super) fn capacity(&self) -> usize {
         self.cache.cap().get()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn snapshot(
+        &self,
+        bind_group_layout: &wgpu::BindGroupLayout,
+    ) -> Option<SharedImageTextures> {
+        if self.cache.is_empty() {
+            return None;
+        }
+        let entries = self
+            .cache
+            .iter()
+            .map(|(&id, cached)| (id, cached.clone()))
+            .collect();
+        Some(SharedImageTextures {
+            bind_group_layout: bind_group_layout.clone(),
+            entries,
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn from_shared(entries: Vec<(u64, CachedImageTexture)>) -> Self {
+        let mut textures = Self::new();
+        for (id, cached) in entries.into_iter().rev() {
+            textures.insert(id, cached);
+        }
+        textures
     }
 
     /// The binding a draw of `image` sampled by `sampling` takes, uploading
@@ -154,4 +188,44 @@ impl ImageTextures {
         self.insert_external(key, bind_groups);
         Ok(binding)
     }
+}
+
+pub(super) fn create_image_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Image Texture Bind Group Layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    multisampled: false,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    })
+}
+
+pub(super) fn init_image_resources(
+    init: &mut crate::gpu_target::GpuRendererInit,
+) -> (wgpu::BindGroupLayout, ImageTextures) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(shared) = init.shared_images.take() {
+        return (
+            shared.bind_group_layout,
+            ImageTextures::from_shared(shared.entries),
+        );
+    }
+    (
+        create_image_bind_group_layout(&init.target.device),
+        ImageTextures::new(),
+    )
 }

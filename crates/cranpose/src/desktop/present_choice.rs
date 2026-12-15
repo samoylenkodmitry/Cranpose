@@ -31,23 +31,37 @@ enum Policy {
     Fixed(PresentMode),
 }
 
-// The window takes the thread when its work runs past this share of the
-// display interval, and leaves it under the lower share: between the two
-// it stays where it is.
-const TAKE_THREAD_AT: f64 = 1.1;
-const LEAVE_THREAD_AT: f64 = 0.8;
-// How long a mode stays before the window weighs a change, so a switch's
-// own first frames, a short burst of work and work that sits at either
-// share decide nothing.
-const MIN_DWELL: Duration = Duration::from_secs(2);
+// The window takes the thread when its CPU work fills almost the whole display
+// interval (leaving too little room for acquire and present inline), and leaves
+// it under the lower share: between the two it stays where it is.
+const TAKE_THREAD_AT: f64 = 0.95;
+const LEAVE_THREAD_AT: f64 = 0.75;
+// How long a newly opened window watches steady frames past Frame 0 before
+// taking the present thread, so heavy launches switch quickly while slow
+// startup frames and sparse updates stay inline.
+const LAUNCH_TAKE_DWELL: Duration = Duration::from_millis(200);
+const MIN_LAUNCH_FRAMES: u32 = 8;
+// How long a mode stays after a move or a cancelled move before weighing
+// another change, so a switch's own first frames and work near either share
+// decide nothing.
+const SWITCH_DWELL: Duration = Duration::from_secs(2);
+// Cap each frame's share of the display interval fed into the running mean so
+// one startup or upload spike cannot dominate dozens of light frames.
+const MAX_SAMPLE_SHARE: f64 = 2.0;
 // The weight of a frame in the running mean of the work.
 const WORK_WEIGHT: f64 = 1.0 / 16.0;
+
+#[derive(Clone, Copy)]
+enum Dwell {
+    Launch { since: Option<Instant> },
+    Settled { since: Instant },
+}
 
 pub(super) struct PresentChoice {
     policy: Policy,
     work_ms: f64,
     frames: u32,
-    since: Instant,
+    dwell: Dwell,
 }
 
 impl PresentChoice {
@@ -66,7 +80,7 @@ impl PresentChoice {
             policy,
             work_ms: 0.0,
             frames: 0,
-            since: Instant::now(),
+            dwell: Dwell::Launch { since: None },
         }
     }
 
@@ -93,19 +107,34 @@ impl PresentChoice {
         interval: Duration,
         heading: PresentMode,
     ) -> Option<PresentMode> {
-        let work_ms = work.as_secs_f64() * 1000.0;
-        self.work_ms = if self.frames == 0 {
-            work_ms
-        } else {
-            self.work_ms + (work_ms - self.work_ms) * WORK_WEIGHT
-        };
-        self.frames = self.frames.saturating_add(1);
-        if matches!(self.policy, Policy::Fixed(_))
-            || now.saturating_duration_since(self.since) < MIN_DWELL
-        {
+        if matches!(self.policy, Policy::Fixed(_)) {
+            return None;
+        }
+        // Frame 0 carries first-launch composition, shader and atlas setup;
+        // anchor the launch clock here and exclude it from steady work.
+        if matches!(self.dwell, Dwell::Launch { since: None }) {
+            self.dwell = Dwell::Launch { since: Some(now) };
             return None;
         }
         let interval_ms = interval.as_secs_f64() * 1000.0;
+        let sample_ms = (work.as_secs_f64() * 1000.0).min(interval_ms * MAX_SAMPLE_SHARE);
+        self.work_ms = if self.frames == 0 {
+            sample_ms
+        } else {
+            self.work_ms + (sample_ms - self.work_ms) * WORK_WEIGHT
+        };
+        self.frames = self.frames.saturating_add(1);
+        let settled = match self.dwell {
+            Dwell::Launch { since: Some(since) } => {
+                self.frames >= MIN_LAUNCH_FRAMES
+                    && now.saturating_duration_since(since) >= LAUNCH_TAKE_DWELL
+            }
+            Dwell::Launch { since: None } => false,
+            Dwell::Settled { since } => now.saturating_duration_since(since) >= SWITCH_DWELL,
+        };
+        if !settled {
+            return None;
+        }
         let next = match heading {
             PresentMode::Inline if self.work_ms > interval_ms * TAKE_THREAD_AT => {
                 PresentMode::Thread
@@ -126,7 +155,7 @@ impl PresentChoice {
     // a move was dropped.
     pub(super) fn restart(&mut self, now: Instant) {
         self.frames = 0;
-        self.since = now;
+        self.dwell = Dwell::Settled { since: now };
     }
 }
 

@@ -19,59 +19,83 @@ fn measured() -> Option<PresentChoice> {
 // take `work_ms`.
 fn decide(work_ms: f64, heading: PresentMode) -> Option<Option<PresentMode>> {
     let mut choice = measured()?;
-    Some(choice.note((ms(work_ms), Instant::now() + SETTLED), INTERVAL, heading))
+    let start = Instant::now();
+    choice.restart(start);
+    Some(choice.note((ms(work_ms), start + SETTLED), INTERVAL, heading))
 }
 
 #[test]
 fn the_window_takes_the_thread_only_past_the_take_share() {
-    let Some(at_share) = decide(11.0, PresentMode::Inline) else {
+    let Some(at_share) = decide(9.5, PresentMode::Inline) else {
         return;
     };
-    assert_eq!(at_share, None, "work at 1.1 intervals stays inline");
+    assert_eq!(at_share, None, "work at 0.95 intervals stays inline");
     assert_eq!(
-        decide(11.2, PresentMode::Inline),
-        Some(Some(PresentMode::Thread))
+        decide(9.7, PresentMode::Inline),
+        Some(Some(PresentMode::Thread)),
+        "work past 0.95 intervals takes the thread"
     );
-    assert_eq!(decide(9.5, PresentMode::Inline), Some(None));
+    assert_eq!(
+        decide(8.5, PresentMode::Inline),
+        Some(None),
+        "work inside the deadband stays inline"
+    );
 }
 
 // Frames on the thread, or on their way to a thread being prepared, go back
 // to the loop: a move whose work fell is dropped.
 #[test]
 fn the_window_leaves_the_thread_only_under_the_leave_share() {
-    let Some(at_share) = decide(8.0, PresentMode::Thread) else {
+    let Some(at_share) = decide(7.5, PresentMode::Thread) else {
         return;
     };
-    assert_eq!(at_share, None, "work at 0.8 intervals stays on the thread");
+    assert_eq!(at_share, None, "work at 0.75 intervals stays on the thread");
     assert_eq!(
-        decide(7.8, PresentMode::Thread),
-        Some(Some(PresentMode::Inline))
+        decide(7.3, PresentMode::Thread),
+        Some(Some(PresentMode::Inline)),
+        "work under 0.75 intervals leaves the thread"
     );
-    assert_eq!(decide(9.5, PresentMode::Thread), Some(None));
+    assert_eq!(
+        decide(8.5, PresentMode::Thread),
+        Some(None),
+        "work inside the deadband stays on the thread"
+    );
 }
 
 #[test]
-fn no_change_comes_before_the_dwell_after_launch_or_a_restart() {
+fn heavy_launch_takes_the_thread_after_the_launch_dwell_and_keeps_switch_dwell() {
     let Some(mut choice) = measured() else {
         return;
     };
     let start = Instant::now();
-    let heavy = ms(30.0);
+    let heavy = ms(15.0);
     assert_eq!(
-        choice.note((heavy, start + ms(1_500.0)), INTERVAL, PresentMode::Inline),
+        choice.note((heavy, start), INTERVAL, PresentMode::Inline),
         None,
-        "a launch decides nothing for two seconds"
+        "frame 0 sets the launch clock and does not switch"
     );
+    for frame in 1..=7 {
+        assert_eq!(
+            choice.note(
+                (heavy, start + ms(frame as f64 * 20.0)),
+                INTERVAL,
+                PresentMode::Inline,
+            ),
+            None,
+            "launch decides nothing before the launch dwell and frame floor (frame {frame})"
+        );
+    }
     assert_eq!(
-        choice.note((heavy, start + ms(2_500.0)), INTERVAL, PresentMode::Inline),
-        Some(PresentMode::Thread)
+        choice.note((heavy, start + ms(220.0)), INTERVAL, PresentMode::Inline),
+        Some(PresentMode::Thread),
+        "sustained heavy frames at launch take the thread once the launch dwell elapses"
     );
     choice.restart(start + SETTLED);
     assert_eq!(
         choice.note(
             (heavy, start + SETTLED + ms(1_900.0)),
             INTERVAL,
-            PresentMode::Inline
+            PresentMode::Inline,
         ),
         None,
         "a restart decides nothing for two seconds"
@@ -80,9 +104,66 @@ fn no_change_comes_before_the_dwell_after_launch_or_a_restart() {
         choice.note(
             (heavy, start + SETTLED + ms(2_100.0)),
             INTERVAL,
-            PresentMode::Inline
+            PresentMode::Inline,
         ),
-        Some(PresentMode::Thread)
+        Some(PresentMode::Thread),
+        "a restart allows a move once the two-second dwell elapses"
+    );
+}
+
+#[test]
+fn slow_startup_frames_followed_by_light_frames_stay_inline() {
+    let Some(mut choice) = measured() else {
+        return;
+    };
+    let start = Instant::now();
+    let display = ms(5.0);
+    assert_eq!(
+        choice.note((ms(400.0), start), display, PresentMode::Inline),
+        None,
+        "frame 0 launch spike does not switch"
+    );
+    assert_eq!(
+        choice.note((ms(25.0), start + ms(25.0)), display, PresentMode::Inline),
+        None,
+        "frame 1 upload spike does not switch"
+    );
+    for frame in 2..=50 {
+        let now = start + ms(25.0 + (frame - 1) as f64 * 5.0);
+        assert_eq!(
+            choice.note((ms(2.5), now), display, PresentMode::Inline),
+            None,
+            "light steady frames after a heavy launch stay inline (frame {frame})"
+        );
+    }
+}
+
+#[test]
+fn sparse_heavy_frames_at_launch_wait_for_the_frame_floor() {
+    let Some(mut choice) = measured() else {
+        return;
+    };
+    let start = Instant::now();
+    assert_eq!(
+        choice.note((ms(30.0), start), INTERVAL, PresentMode::Inline),
+        None,
+        "frame 0 sets the launch clock"
+    );
+    for frame in 1..=7 {
+        assert_eq!(
+            choice.note(
+                (ms(30.0), start + ms(frame as f64 * 100.0)),
+                INTERVAL,
+                PresentMode::Inline,
+            ),
+            None,
+            "fewer than 8 steady frames never switch even past the launch dwell (frame {frame})"
+        );
+    }
+    assert_eq!(
+        choice.note((ms(30.0), start + ms(800.0)), INTERVAL, PresentMode::Inline),
+        Some(PresentMode::Thread),
+        "the eighth steady heavy frame past the launch dwell takes the thread"
     );
 }
 
@@ -90,9 +171,14 @@ fn no_change_comes_before_the_dwell_after_launch_or_a_restart() {
 fn a_headless_window_never_moves() {
     let mut choice = PresentChoice::new(FrameDriver::Headless);
     let now = Instant::now() + SETTLED;
-    assert_eq!(choice.start(), PresentMode::Inline);
+    assert_eq!(
+        choice.start(),
+        PresentMode::Inline,
+        "headless starts inline"
+    );
     assert_eq!(
         choice.note((ms(50.0), now), INTERVAL, PresentMode::Inline),
-        None
+        None,
+        "headless never moves"
     );
 }

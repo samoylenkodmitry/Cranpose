@@ -295,11 +295,13 @@ pub(super) fn native_idle_wait_summary(
         NativeWindowSurface,
     >,
 ) -> String {
-    use std::fmt::Write as _;
-
     use cranpose_render_common::Renderer as _;
 
     let mut summary = String::new();
+    #[expect(
+        clippy::iter_over_hash_type,
+        reason = "diagnostic summary of open native windows; iteration order does not affect idle check"
+    )]
     for native in native_windows.values() {
         let Some(mut surface) = native_surface(app, native) else {
             continue;
@@ -313,8 +315,7 @@ pub(super) fn native_idle_wait_summary(
         }
         let (width, height) = surface.buffer_size();
         let shows_scene = surface.renderer().shows_scene(width, height);
-        let _ = write!(
-            summary,
+        summary.push_str(&format!(
             "; native({:?} gen={} target={:?} redraw={} owed={} dirty={} awaits_pipelines={} warmup={} shows_scene={})",
             native.options.title,
             native.robot.generation,
@@ -325,7 +326,7 @@ pub(super) fn native_idle_wait_summary(
             surface.renderer().awaits_pipelines(),
             surface.renderer().needs_frame_warmup(),
             shows_scene,
-        );
+        ));
     }
     summary
 }
