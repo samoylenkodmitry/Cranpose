@@ -66,39 +66,52 @@ fn run_after_first_present() {
 // frames a cache miss still asks for, and how many frames it printed.
 #[derive(Default)]
 pub(super) struct FrameHistory {
-    last: Option<FrameStatsSnapshot>,
+    last: Box<FrameStats>,
+    has_last: bool,
+    last_pipelines_created: u64,
+    extra_commands: Option<FrameCommandStats>,
     warmup_frames: u8,
     count: u64,
 }
 
 impl FrameHistory {
     // Keeps the frame's stats, and logs and prints them as asked.
-    pub(super) fn close(&mut self, stats: &FrameStats, device: &wgpu::Device) {
-        let snapshot = stats.snapshot();
+    pub(super) fn close(&mut self, stats: &mut Box<FrameStats>, device: &wgpu::Device) {
         if crate::frame_graph::frame_graph_pass_telemetry_threshold_ms().is_some() {
-            log::warn!(
-                "[wgpu-render-stage:frame-stats] layer_hit={} layer_miss={} miss_px={} \
-                 offscreen_acq={} offscreen_new={} isolated={} draws={}",
-                snapshot.layer_cache_hits,
-                snapshot.layer_cache_misses,
-                snapshot.layer_cache_miss_pixels,
-                snapshot.offscreen_acquires,
-                snapshot.offscreen_news,
-                snapshot.isolated_layer_renders,
-                snapshot.draw_calls,
-            );
+            log_frame_stats_telemetry(stats);
         }
-        self.last = Some(snapshot);
         if self.warmup_frames > 0 {
             self.warmup_frames -= 1;
-        } else if needs_warmup_frame(&snapshot) {
+        } else if needs_warmup_frame(stats) {
             self.warmup_frames = CACHE_MISS_WARMUP_FRAMES;
         }
-        let gpu_stats_on = gpu_stats_enabled();
-        stats.maybe_print_snapshot(snapshot, &mut self.count, gpu_stats_on);
-        if gpu_stats_on && self.count.is_multiple_of(60) {
+        let pipelines_created = crate::render::pipelines_created();
+        if gpu_stats_enabled() {
+            self.print_gpu_stats(stats, pipelines_created, device);
+        }
+        std::mem::swap(&mut self.last, stats);
+        self.has_last = true;
+        self.last_pipelines_created = pipelines_created;
+        self.extra_commands = None;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn print_gpu_stats(
+        &mut self,
+        stats: &FrameStats,
+        pipelines_created: u64,
+        device: &wgpu::Device,
+    ) {
+        let snapshot = stats.snapshot_with_pipelines(pipelines_created);
+        stats.maybe_print_snapshot(&snapshot, &mut self.count, true);
+        if self.count.is_multiple_of(60) {
             gpu_stats::print_gpu_memory_report(device, self.count);
         }
+    }
+
+    pub(super) fn last_stats(&self) -> &FrameStats {
+        &self.last
     }
 
     // A frame the surface already showed takes the warm-up frame it was owed.
@@ -107,7 +120,15 @@ impl FrameHistory {
     }
 
     pub(super) fn last(&self) -> Option<FrameStatsSnapshot> {
-        self.last
+        self.has_last.then(|| {
+            let snapshot = self
+                .last
+                .snapshot_with_pipelines(self.last_pipelines_created);
+            match self.extra_commands {
+                Some(extra) => snapshot.with_command_stats_added(extra),
+                None => snapshot,
+            }
+        })
     }
 
     // Whether a cache the last frames missed still asks for a frame.
@@ -117,15 +138,34 @@ impl FrameHistory {
 
     // Adds the commands of a copy made after the frame closed.
     pub(super) fn add_command_stats(&mut self, stats: FrameCommandStats) {
-        self.last = self
-            .last
-            .map(|snapshot| snapshot.with_command_stats_added(stats));
+        if self.has_last {
+            match &mut self.extra_commands {
+                Some(existing) => *existing += stats,
+                None => self.extra_commands = Some(stats),
+            }
+        }
     }
 }
 
-fn needs_warmup_frame(snapshot: &FrameStatsSnapshot) -> bool {
-    snapshot.layer_cache_misses > 0
-        || snapshot.shadow_shape_cache_misses > 0
-        || snapshot.text_image_cache_misses > 0
-        || snapshot.text_glyph_atlas_misses > 0
+#[cold]
+#[inline(never)]
+fn log_frame_stats_telemetry(stats: &FrameStats) {
+    log::warn!(
+        "[wgpu-render-stage:frame-stats] layer_hit={} layer_miss={} miss_px={} \
+         offscreen_acq={} offscreen_new={} isolated={} draws={}",
+        stats.layer_cache_hits.get(),
+        stats.layer_cache_misses.get(),
+        stats.layer_cache_miss_pixels.get(),
+        stats.offscreen_acquires.get(),
+        stats.offscreen_news.get(),
+        stats.isolated_layer_renders.get(),
+        stats.draw_calls.get(),
+    );
+}
+
+fn needs_warmup_frame(stats: &FrameStats) -> bool {
+    stats.layer_cache_misses.get() > 0
+        || stats.shadow_shape_cache_misses.get() > 0
+        || stats.text_image_cache_misses.get() > 0
+        || stats.text_glyph_atlas_misses.get() > 0
 }

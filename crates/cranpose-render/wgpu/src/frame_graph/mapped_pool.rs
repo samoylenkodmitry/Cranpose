@@ -21,8 +21,16 @@ struct MapProgress {
 pub(crate) struct MapRequests(Vec<(wgpu::Buffer, Arc<MapProgress>)>);
 
 impl MapRequests {
+    #[inline]
     pub(crate) fn recall(&mut self) {
-        for (buffer, progress) in self.0.drain(..) {
+        if self.0.is_empty() {
+            return;
+        }
+        self.recall_pending();
+    }
+
+    fn recall_pending(&mut self) {
+        while let Some((buffer, progress)) = self.0.pop() {
             buffer.map_async(wgpu::MapMode::Write, .., move |result| match result {
                 Ok(()) => {
                     progress.remaining.fetch_sub(1, Ordering::Release);
@@ -182,6 +190,9 @@ impl<T: MappedBuffers> MappedPool<T> {
     // far behind the frames, and a frame now would make another item. Polls
     // the device once without waiting before it says so.
     fn behind(&mut self, device: &wgpu::Device, limit: usize) -> bool {
+        if !self.free.is_empty() || self.mapping.len() < limit {
+            return false;
+        }
         self.collect();
         if !self.free.is_empty() || self.mapping.len() < limit {
             return false;
@@ -198,7 +209,14 @@ impl<T: MappedBuffers> MappedPool<T> {
         self.collect();
     }
 
+    #[inline]
     fn collect(&mut self) {
+        if !self.mapping.is_empty() {
+            self.collect_pending();
+        }
+    }
+
+    fn collect_pending(&mut self) {
         let mut index = 0;
         while index < self.mapping.len() {
             let progress = &self.mapping[index].1;
@@ -301,14 +319,18 @@ pub(crate) fn recycle_ring(
     chunks: &mut MappedPool<UploadGeneration>,
     requests: &mut MapRequests,
 ) {
-    chunks.recycle_frame(
-        generations
-            .drain(..)
-            .inspect(|generation| generation.buffer.unmap()),
-        |generation| ring_outlives_frame(generation.capacity, keep, super::UploadMode::Mapped),
-        MAX_POOLED_GENERATIONS,
-        requests,
-    );
+    if generations.is_empty() {
+        chunks.trim_idle(MAX_POOLED_GENERATIONS);
+        return;
+    }
+    chunks.collect();
+    while let Some(generation) = generations.pop() {
+        generation.buffer.unmap();
+        if ring_outlives_frame(generation.capacity, keep, super::UploadMode::Mapped) {
+            chunks.recycle(generation, requests);
+        }
+    }
+    chunks.trim_excess(MAX_POOLED_GENERATIONS);
 }
 
 #[expect(
@@ -337,6 +359,70 @@ impl super::FrameUploadAllocators {
             .sum();
         u32::try_from(count).unwrap_or(u32::MAX)
     }
+}
+
+pub(super) fn finish_upload_ring(ring: &mut super::UploadRing) {
+    if ring.generations.is_empty() {
+        if let Some(chunks) = &mut ring.chunks {
+            chunks.trim_idle(MAX_POOLED_GENERATIONS);
+        }
+        if !ring.staging.is_empty() {
+            ring.staging.clear();
+        }
+        ring.written = super::FrameCommandStats::default();
+        return;
+    }
+    let staged = ring
+        .generations
+        .iter()
+        .map(|generation| generation.cursor)
+        .sum();
+    match &mut ring.chunks {
+        Some(chunks) => {
+            if staged > 0 {
+                ring.recent.reach(staged);
+                ring.recent.end_frame();
+                ring.last_total = staged;
+                ring.frame_need =
+                    super::align_u64_to(staged + staged / 4, super::MIN_UPLOAD_BUFFER_BYTES);
+            }
+            recycle_ring(
+                &mut ring.generations,
+                ring.recent.value(),
+                chunks,
+                &mut ring.requests,
+            );
+        }
+        None => {
+            if ring.generations.len() > 1 {
+                let keep = ring.generations.len() - 1;
+                ring.generations.drain(..keep);
+            }
+            if let Some(last) = ring.generations.last()
+                && !ring_outlives_frame(last.capacity, staged, super::UploadMode::Copied)
+            {
+                ring.generations.clear();
+            }
+        }
+    }
+    reset_upload_ring(ring);
+}
+
+pub(super) fn reset_upload_ring(ring: &mut super::UploadRing) {
+    if !ring.generations.is_empty() {
+        if ring.generations.len() > 1 {
+            let keep = ring.generations.len() - 1;
+            ring.generations.drain(..keep);
+        }
+        for generation in &mut ring.generations {
+            generation.cursor = 0;
+            generation.staged_at = 0;
+        }
+    }
+    if !ring.staging.is_empty() {
+        ring.staging.clear();
+    }
+    ring.written = super::FrameCommandStats::default();
 }
 
 pub(super) fn trim_idle_rings(rings: &mut Option<[super::UploadRing; 3]>) {

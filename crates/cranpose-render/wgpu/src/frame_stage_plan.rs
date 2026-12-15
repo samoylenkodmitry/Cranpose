@@ -553,7 +553,7 @@ impl StagePlanScratch {
                 origin: [dx, dy],
             });
         }
-        super::ensure_sorted_by_key(&mut pass.pending, super::composite_z);
+        super::ensure_sorted_by_key(pass.pending, super::composite_z);
         capture.clear();
         let fixes_up = capture.prepare(
             pass,
@@ -767,8 +767,8 @@ impl CaptureScratch {
             let fixup = push_pending_draw_ops(
                 pass.layer.draw_ops(),
                 (pass.drawn_z, region.z),
-                &pass.excluded,
-                &pass.deferred,
+                pass.excluded,
+                pass.deferred,
                 &mut self.segments.ops,
             );
             let own = pass.window().cut(region.rect).map(|own| {
@@ -784,8 +784,8 @@ impl CaptureScratch {
                     own_segment_spec(layer_index, fixup, own_end, offset, scissor, pass.scale);
                 let seg = spec.resolve(
                     pass.layer,
-                    &pass.deferred,
-                    &pass.pending,
+                    pass.deferred,
+                    pass.pending,
                     &self.segments.ops,
                     &[],
                 );

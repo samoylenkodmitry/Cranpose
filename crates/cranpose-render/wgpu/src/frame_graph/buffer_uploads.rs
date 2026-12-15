@@ -7,6 +7,8 @@ pub(crate) struct BufferUploads {
     before_passes: Option<wgpu::CommandEncoder>,
     frame_bytes: u64,
     retained_workload: u64,
+    belt_unfinished: bool,
+    belt_unrecalled: bool,
     #[cfg(any(target_arch = "wasm32", test))]
     queued: QueuedWrites,
 }
@@ -149,6 +151,10 @@ impl BufferUploads {
             piece_offset += size.get();
             written += size.get();
         }
+        if written > 0 {
+            self.belt_unfinished = true;
+            self.belt_unrecalled = true;
+        }
         self.frame_bytes += written;
         written
     }
@@ -180,14 +186,20 @@ impl BufferUploads {
     }
 
     pub(crate) fn finish(&mut self) {
-        if let Some(belt) = &mut self.belt {
-            belt.finish();
+        if self.belt_unfinished {
+            self.belt_unfinished = false;
+            if let Some(belt) = &mut self.belt {
+                belt.finish();
+            }
         }
     }
 
     pub(crate) fn recall(&mut self) {
-        if let Some(belt) = &mut self.belt {
-            belt.recall();
+        if self.belt_unrecalled {
+            self.belt_unrecalled = false;
+            if let Some(belt) = &mut self.belt {
+                belt.recall();
+            }
         }
     }
 

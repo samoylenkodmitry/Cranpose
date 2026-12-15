@@ -243,6 +243,9 @@ impl ArenaTables {
         device: &wgpu::Device,
         recorder: &mut impl FrameCommandRecorder,
     ) -> FrameCommandStats {
+        if self.generations.is_empty() {
+            return std::mem::take(&mut self.written);
+        }
         if self.upload == UploadMode::Mapped {
             for generation in &self.generations {
                 for buffer in &generation.buffers {
@@ -250,14 +253,12 @@ impl ArenaTables {
                 }
             }
             self.sealed = true;
-            if !self.generations.is_empty() {
-                self.last_totals = std::array::from_fn(|table| {
-                    self.generations
-                        .iter()
-                        .map(|generation| generation.cursors[table])
-                        .sum()
-                });
-            }
+            self.last_totals = std::array::from_fn(|table| {
+                self.generations
+                    .iter()
+                    .map(|generation| generation.cursors[table])
+                    .sum()
+            });
             return std::mem::take(&mut self.written);
         }
         let mut stats = FrameCommandStats::default();
@@ -283,18 +284,27 @@ impl ArenaTables {
     pub(super) fn reset(&mut self) {
         self.written = FrameCommandStats::default();
         let first = first_bindings(self.mode);
+        let placed = match self.generations.as_slice() {
+            [] => [0; BUFFER_COUNT],
+            [only] => only.cursors,
+            many => std::array::from_fn(|table| {
+                many.iter()
+                    .map(|generation| generation.cursors[table])
+                    .sum()
+            }),
+        };
         for (table, recent) in self.recent.iter_mut().enumerate() {
-            let placed: u64 = self
-                .generations
-                .iter()
-                .map(|generation| generation.cursors[table])
-                .sum();
-            recent.reach(placed);
+            let bytes = placed[table];
+            if bytes > 0 {
+                recent.reach(bytes);
+            }
             recent.end_frame();
             // A storage binding grows to the largest table a frame placed;
             // far above recent frames it goes back, and grows again on
             // demand, so new generations open at what frames now place.
-            if far_above(self.bindings[table], recent, first[table], self.upload) {
+            if self.bindings[table] > first[table]
+                && far_above(self.bindings[table], recent, first[table], self.upload)
+            {
                 self.bindings[table] = first[table];
             }
         }
@@ -302,20 +312,25 @@ impl ArenaTables {
             let recent = &self.recent;
             let upload = self.upload;
             self.pool.recycle_frame(
-                self.generations.drain(..),
+                std::iter::from_fn(|| self.generations.pop()),
                 |generation| !oversized(generation, recent, upload),
                 MAX_POOLED_GENERATIONS,
                 &mut self.requests,
             );
             return;
         }
+        if self.generations.is_empty() {
+            return;
+        }
         let last_oversized = self
             .generations
             .last()
             .is_some_and(|generation| oversized(generation, &self.recent, self.upload));
-        let kept = usize::from(!last_oversized && !self.generations.is_empty());
+        let kept = usize::from(!last_oversized);
         let cut = self.generations.len() - kept;
-        self.generations.drain(..cut);
+        if cut > 0 {
+            self.generations.drain(..cut);
+        }
         for generation in &mut self.generations {
             generation.clear();
         }
@@ -355,15 +370,15 @@ fn oversized(
     recent: &[RecentPeak; BUFFER_COUNT],
     upload: UploadMode,
 ) -> bool {
+    let factor = match upload {
+        UploadMode::Copied => 4,
+        UploadMode::Mapped => 2,
+    };
     (0..BUFFER_COUNT).any(|table| {
-        let least = (INITIAL_ARENA_CAPACITIES[table] * ELEMENT_SIZES[table])
-            .max(bytes(crate::frame_graph::MIN_UPLOAD_BUFFER_BYTES));
-        far_above(
-            generation.capacities[table],
-            &recent[table],
-            least as u64,
-            upload,
-        )
+        let least = ((INITIAL_ARENA_CAPACITIES[table] * ELEMENT_SIZES[table])
+            .max(bytes(crate::frame_graph::MIN_UPLOAD_BUFFER_BYTES))) as u64;
+        let cap = generation.capacities[table];
+        cap > factor * least && cap > factor * recent[table].value()
     })
 }
 

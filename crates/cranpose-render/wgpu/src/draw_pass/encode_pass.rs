@@ -618,7 +618,7 @@ impl GpuRenderer {
             }
             Batch::Instant(slot, draw) => {
                 let texture = slot.map(|slot| slot.bind_group(segments)).transpose()?;
-                let context = (&self.viewport_uniforms, &self.frame_stats);
+                let context = (&self.viewport_uniforms, self.frame_stats.as_ref());
                 let laid = buffers.instant.as_ref();
                 return self
                     .pipelines

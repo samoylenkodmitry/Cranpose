@@ -358,10 +358,10 @@ fn oversized_frame_buffers_reclaim_after_startup_spike() {
     let device = renderer.try_device().expect("device").clone();
     let (texture, view) = support::swapchain_target(&device, 256, 256);
 
-    let spike_nodes: Vec<_> = (0..4_000)
+    let spike_nodes: Vec<_> = (0..16_000)
         .map(|i| {
-            let x = ((i % 64) * 4) as f32;
-            let y = ((i / 64) * 4) as f32;
+            let x = ((i % 128) * 2) as f32;
+            let y = ((i / 128) * 2) as f32;
             support::solid_rect(
                 Rect {
                     x,
@@ -384,21 +384,21 @@ fn oversized_frame_buffers_reclaim_after_startup_spike() {
         .generate_allocator_report()
         .map(|report| report.total_allocated_bytes);
 
-    let small = support::page_graph(
-        256,
-        256,
-        vec![support::solid_rect(
-            Rect {
-                x: 0.0,
-                y: 0.0,
-                width: 16.0,
-                height: 16.0,
-            },
-            Color(0.2, 0.5, 0.8, 1.0),
-        )],
-    );
-    renderer.scene_mut().describe(&small);
     for frame in 1..=130u32 {
+        let small = support::page_graph(
+            256,
+            256,
+            vec![support::solid_rect(
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 16.0,
+                    height: 16.0,
+                },
+                Color(0.2 + (frame % 2) as f32 * 0.05, 0.5, 0.8, 1.0),
+            )],
+        );
+        renderer.scene_mut().describe(&small);
         support::draw_settled(&mut renderer, |r| {
             r.render_swapchain_image_for_tests(&texture, &view, frame % 2, 2, false)
         })
@@ -413,7 +413,7 @@ fn oversized_frame_buffers_reclaim_after_startup_spike() {
     if let (Some(spike_bytes), Some(steady_bytes)) = (after_spike, after_steady) {
         assert!(
             steady_bytes < spike_bytes,
-            "steady frames after a startup spike must reclaim oversized GPU buffers              (spike={spike_bytes} steady={steady_bytes})"
+            "steady frames after a startup spike must reclaim oversized GPU buffers (spike={spike_bytes} steady={steady_bytes})"
         );
     }
 }

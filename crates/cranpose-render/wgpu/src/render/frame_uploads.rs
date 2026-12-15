@@ -1,13 +1,11 @@
 use std::rc::Rc;
 
-use web_time::Instant;
-
 #[cfg(target_arch = "wasm32")]
 use super::frame_submit::SubmitScopeGuard;
 use super::{
     FrameOutput, FrameSubmit, GpuRenderer, ImageTextures, OutputMode, OutputStep,
-    RendererPipelines, damage_plan::FrameDamagePlan, should_log_wgpu_render_stage,
-    text_resources::TextResources,
+    RendererPipelines, damage_plan::FrameDamagePlan, text_resources::TextResources, timed_stage_ms,
+    timed_stage_start,
 };
 use crate::{
     frame::{FrameExecutor, Repaint, StandInMark},
@@ -390,7 +388,7 @@ impl GpuRenderer {
         page: &Rc<OffscreenTarget>,
         target: &GraphTarget<'_>,
     ) -> Result<FrameGraphSubmit, String> {
-        let graph_start = Instant::now();
+        let graph_start = timed_stage_start();
         let validation = if submit.validates_asynchronously() {
             WasmValidation::Async
         } else {
@@ -420,9 +418,8 @@ impl GpuRenderer {
             };
             (encode_outcome, finish)
         };
-        let after_execute = Instant::now();
-        if let Some(total_ms) = should_log_wgpu_render_stage(graph_start, after_execute) {
-            log::warn!("[wgpu-render-stage:graph] total_ms={total_ms:.2}",);
+        if let Some(total_ms) = timed_stage_ms(graph_start) {
+            log::warn!("[wgpu-render-stage:graph] total_ms={total_ms:.2}");
         }
         let (execution, watched_slot, kind) = match (encode_outcome, finish) {
             (Err(FrameEncodeError::Failed(msg)), _) => {
@@ -484,7 +481,7 @@ impl GpuRenderer {
         page: &Rc<OffscreenTarget>,
         target: &GraphTarget<'_>,
     ) -> Result<FrameGraphSubmit, String> {
-        let graph_start = Instant::now();
+        let graph_start = timed_stage_start();
         let mut encode_outcome = Ok(());
         let execution = submit.execute_single_recorded_pass(
             Some("Renderer Frame Graph"),
@@ -502,9 +499,8 @@ impl GpuRenderer {
                 }
             },
         );
-        let after_execute = Instant::now();
         self.recall_frame_uploads();
-        if let Some(total_ms) = should_log_wgpu_render_stage(graph_start, after_execute) {
+        if let Some(total_ms) = timed_stage_ms(graph_start) {
             log::warn!("[wgpu-render-stage:graph] total_ms={total_ms:.2}");
         }
         match (encode_outcome, execution) {

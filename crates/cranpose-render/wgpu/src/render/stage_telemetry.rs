@@ -36,3 +36,16 @@ pub(crate) fn should_log_wgpu_render_stage(start: Instant, end: Instant) -> Opti
     let total_ms = instant_ms(start, end);
     (total_ms >= threshold_ms).then_some(total_ms)
 }
+
+pub(super) fn log_render_stage(render_start: Option<Instant>, after_graph: Option<Instant>) {
+    if let (Some(render_start), Some(after_graph)) = (render_start, after_graph) {
+        let after_stats = Instant::now();
+        if let Some(total_ms) = should_log_wgpu_render_stage(render_start, after_stats) {
+            log::warn!(
+                "[wgpu-render-stage:render] total_ms={total_ms:.2} graph_ms={:.2} cleanup_stats_ms={:.2}",
+                instant_ms(render_start, after_graph),
+                instant_ms(after_graph, after_stats),
+            );
+        }
+    }
+}

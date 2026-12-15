@@ -24,13 +24,20 @@ pub(super) struct LayerFlushScratch {
     pub(super) in_place_batch: Vec<usize>,
 }
 
+#[inline]
+fn clear_if_non_empty<T>(items: &mut Vec<T>) {
+    if !items.is_empty() {
+        items.clear();
+    }
+}
+
 impl LayerFlushScratch {
     pub(super) fn clear(&mut self) {
-        self.release_composites.clear();
-        self.release_drain.clear();
-        self.release_ops.clear();
-        self.merged_ops.clear();
-        self.in_place_batch.clear();
+        clear_if_non_empty(&mut self.release_composites);
+        clear_if_non_empty(&mut self.release_drain);
+        clear_if_non_empty(&mut self.release_ops);
+        clear_if_non_empty(&mut self.merged_ops);
+        clear_if_non_empty(&mut self.in_place_batch);
     }
 }
 
@@ -50,15 +57,15 @@ pub(super) struct LayerPassScratch {
 
 impl LayerPassScratch {
     pub(super) fn clear(&mut self) {
-        self.drawn.clear();
-        self.pending.clear();
-        self.deferred.clear();
-        self.blockers.clear();
-        self.excluded.clear();
-        self.resolved.clear();
-        self.in_place.clear();
-        self.meshes.clear();
-        self.events.clear();
+        clear_if_non_empty(&mut self.drawn);
+        clear_if_non_empty(&mut self.pending);
+        clear_if_non_empty(&mut self.deferred);
+        clear_if_non_empty(&mut self.blockers);
+        clear_if_non_empty(&mut self.excluded);
+        clear_if_non_empty(&mut self.resolved);
+        clear_if_non_empty(&mut self.in_place);
+        clear_if_non_empty(&mut self.meshes);
+        clear_if_non_empty(&mut self.events);
         self.flush.clear();
     }
 }
@@ -154,6 +161,41 @@ fn ops_below_into<'scene>(
     FlushedOps::Merged
 }
 
+fn drain_in_place_below(pass: &mut LayerPass<'_>, z: usize, out: &mut Vec<usize>) {
+    if pass.in_place.is_empty() {
+        return;
+    }
+    let in_place_end = pass
+        .in_place
+        .partition_point(|&index| pass.layer.children()[index].z_index < z);
+    if in_place_end > 0 {
+        out.extend(pass.in_place.drain(..in_place_end));
+    }
+}
+
+fn release_unblocked_composites(
+    pass: &mut LayerPass<'_>,
+    end: usize,
+    out: &mut Vec<ResolvedComposite>,
+) {
+    if end > 0 {
+        if end == pass.pending.len() {
+            std::mem::swap(out, pass.pending);
+            out.retain(|composite| composite_coverage(composite).is_some());
+        } else {
+            out.extend(
+                pass.pending
+                    .drain(..end)
+                    .filter(|composite| composite_coverage(composite).is_some()),
+            );
+        }
+        ensure_sorted_by_key(out, composite_z);
+    }
+    if !pass.deferred.is_empty() {
+        ensure_sorted_by_key(pass.deferred, draw_op_z);
+    }
+}
+
 pub(super) fn prepare_flush<'scene>(
     pass: &mut LayerPass<'scene>,
     z: usize,
@@ -164,33 +206,19 @@ pub(super) fn prepare_flush<'scene>(
         pass.layer.draw_ops(),
         pass.drawn_z,
         z,
-        &pass.excluded,
-        &mut pass.deferred,
+        pass.excluded,
+        pass.deferred,
         &mut scratch.merged_ops,
     );
-    ensure_sorted_by_key(&mut pass.pending, composite_z);
-    let end = pass.pending.partition_point(|c| c.z_index < z);
-    let in_place_end = pass
-        .in_place
-        .partition_point(|&index| pass.layer.children()[index].z_index < z);
-    scratch
-        .in_place_batch
-        .extend(pass.in_place.drain(..in_place_end));
+    let end = if pass.pending.is_empty() {
+        0
+    } else {
+        ensure_sorted_by_key(pass.pending, composite_z);
+        pass.pending.partition_point(|c| c.z_index < z)
+    };
+    drain_in_place_below(pass, z, &mut scratch.in_place_batch);
     if pass.blockers.is_empty() {
-        if end == pass.pending.len() {
-            std::mem::swap(&mut scratch.release_composites, &mut pass.pending);
-            scratch
-                .release_composites
-                .retain(|composite| composite_coverage(composite).is_some());
-        } else {
-            scratch.release_composites.extend(
-                pass.pending
-                    .drain(..end)
-                    .filter(|composite| composite_coverage(composite).is_some()),
-            );
-        }
-        ensure_sorted_by_key(&mut scratch.release_composites, composite_z);
-        ensure_sorted_by_key(&mut pass.deferred, draw_op_z);
+        release_unblocked_composites(pass, end, &mut scratch.release_composites);
         return ops_src;
     }
     scratch.release_drain.extend(pass.pending.drain(..end));
@@ -216,9 +244,9 @@ pub(super) fn prepare_flush<'scene>(
                     composite,
                     pass.page.offset,
                     blocker_count,
-                    &mut pass.blockers,
+                    pass.blockers,
                     &mut scratch.release_composites,
-                    &mut pass.pending,
+                    pass.pending,
                 );
             }
         } else if let Some(op) = ops.next() {
@@ -226,14 +254,14 @@ pub(super) fn prepare_flush<'scene>(
                 op,
                 scene,
                 scale,
-                &mut pass.blockers,
-                &mut pass.deferred,
+                pass.blockers,
+                pass.deferred,
                 &mut scratch.release_ops,
             );
         }
     }
     pass.blockers.truncate(blocker_count);
-    ensure_sorted_by_key(&mut pass.deferred, draw_op_z);
+    ensure_sorted_by_key(pass.deferred, draw_op_z);
     FlushedOps::Released
 }
 
@@ -272,52 +300,52 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 }
 
 pub(super) fn open_layer_pass<'a>(
-    scratch: &mut LayerPassScratch,
-    layer: SceneView<'a>,
-    page: Page,
-    scale: f32,
-    beneath: &'a Beneath<'a>,
-    load_op: wgpu::LoadOp<wgpu::Color>,
-    blur_batch: &'a mut surface_sources::BlurBatchScratch,
-) -> LayerPass<'a> {
-    LayerPass {
-        layer,
-        page,
-        scale,
-        beneath,
-        drawn: std::mem::take(&mut scratch.drawn),
-        pending: std::mem::take(&mut scratch.pending),
-        deferred: std::mem::take(&mut scratch.deferred),
-        blockers: std::mem::take(&mut scratch.blockers),
-        excluded: std::mem::take(&mut scratch.excluded),
-        start_z: 0,
-        drawn_z: 0,
-        load_op: Some(load_op),
-        segments: 0,
-        resolved: std::mem::take(&mut scratch.resolved),
-        in_place_allowed: !layer.contains_backdrop() && layer.effect_layers().is_empty(),
-        blur_batch,
-        in_place: std::mem::take(&mut scratch.in_place),
-        meshes: std::mem::take(&mut scratch.meshes),
-        flush: std::mem::take(&mut scratch.flush),
-    }
-}
-
-pub(super) fn close_layer_pass(
-    scratch: &mut LayerPassScratch,
-    pass: LayerPass<'_>,
-    events: Vec<(usize, Event)>,
-) {
-    scratch.drawn = pass.drawn;
-    scratch.pending = pass.pending;
-    scratch.deferred = pass.deferred;
-    scratch.blockers = pass.blockers;
-    scratch.excluded = pass.excluded;
-    scratch.resolved = pass.resolved;
-    scratch.in_place = pass.in_place;
-    scratch.meshes = pass.meshes;
-    scratch.events = events;
-    scratch.flush = pass.flush;
+    scratch: &'a mut LayerPassScratch,
+    (layer, page, scale, beneath, load_op, blur_batch): (
+        SceneView<'a>,
+        Page,
+        f32,
+        &'a Beneath<'a>,
+        wgpu::LoadOp<wgpu::Color>,
+        &'a mut surface_sources::BlurBatchScratch,
+    ),
+) -> (LayerPass<'a>, &'a mut Vec<(usize, Event)>) {
+    let LayerPassScratch {
+        drawn,
+        pending,
+        deferred,
+        blockers,
+        excluded,
+        resolved,
+        in_place,
+        meshes,
+        events,
+        flush,
+    } = scratch;
+    (
+        LayerPass {
+            layer,
+            page,
+            scale,
+            beneath,
+            drawn,
+            pending,
+            deferred,
+            blockers,
+            excluded,
+            start_z: 0,
+            drawn_z: 0,
+            load_op: Some(load_op),
+            segments: 0,
+            resolved,
+            in_place_allowed: !layer.contains_backdrop() && layer.effect_layers().is_empty(),
+            blur_batch,
+            in_place,
+            meshes,
+            flush: Some(flush),
+        },
+        events,
+    )
 }
 
 pub(super) fn page_only_segments<'a>(

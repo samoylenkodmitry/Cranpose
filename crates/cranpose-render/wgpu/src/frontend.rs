@@ -23,7 +23,7 @@ use crate::{
         CancelReason, FramePacket, MAX_FRAMES_IN_FLIGHT, PresentOutcome, RenderReturns,
     },
     idle_pool::FrameScratch,
-    render::{frame_clear_color, instant_ms, should_log_wgpu_render_stage},
+    render::{frame_clear_color, instant_ms, should_log_wgpu_render_stage, timed_stage_start},
     retained_pass::RetainedCatalog,
     scene::Scene,
     scenes::{FrameScenes, LayerIndex},
@@ -250,7 +250,7 @@ impl RendererFrontend {
         surface_epoch: u64,
         purpose: PacketFor,
     ) -> Option<FramePacket> {
-        let build_start = Instant::now();
+        let build_start = timed_stage_start();
         let window = purpose == PacketFor::Window;
         let debug_toggles = cranpose_core::debug_toggles::debug_toggle_generation();
         if window {
@@ -285,7 +285,7 @@ impl RendererFrontend {
             &mut scenes,
         );
         self.damage_pool.give_damage(overlay_damage);
-        let after_root_collect = Instant::now();
+        let after_root_collect = build_start.map(|_| Instant::now());
         self.frame_sequence = self.frame_sequence.wrapping_add(1);
         let scene_update = self.scene.store().version();
         let draws = PacketDraws {
@@ -329,12 +329,14 @@ impl RendererFrontend {
             culled_landings: culled.as_ref().and(self.landings),
             culled,
         };
-        let after_build = Instant::now();
-        if let Some(total_ms) = should_log_wgpu_render_stage(build_start, after_build) {
-            log::warn!(
-                "[wgpu-render-stage:frontend-collect] total_ms={total_ms:.2} collect_ms={:.2}",
-                instant_ms(build_start, after_root_collect),
-            );
+        if let (Some(build_start), Some(after_root_collect)) = (build_start, after_root_collect) {
+            let after_build = Instant::now();
+            if let Some(total_ms) = should_log_wgpu_render_stage(build_start, after_build) {
+                log::warn!(
+                    "[wgpu-render-stage:frontend-collect] total_ms={total_ms:.2} collect_ms={:.2}",
+                    instant_ms(build_start, after_root_collect),
+                );
+            }
         }
         Some(packet)
     }

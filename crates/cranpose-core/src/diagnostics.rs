@@ -36,6 +36,7 @@ impl Diagnostic {
     }
 
     /// Reads the switch's value through `read`; `None` while it is unset.
+    #[inline]
     pub fn with<R>(&self, read: impl FnOnce(Option<&str>) -> R) -> R {
         #[cfg(feature = "diagnostics")]
         {
@@ -48,27 +49,32 @@ impl Diagnostic {
     }
 
     /// Whether the switch holds any value.
+    #[inline]
     pub fn is_set(&self) -> bool {
         self.with(|value| value.is_some())
     }
 
     /// Whether the switch is on: `1`, `true` or `yes`.
+    #[inline]
     pub fn flag(&self) -> bool {
         self.with(|value| matches!(value, Some("1" | "true" | "yes")))
     }
 
     /// Whether the switch holds exactly `expected`.
+    #[inline]
     pub fn equals(&self, expected: &str) -> bool {
         self.with(|value| value == Some(expected))
     }
 
     /// The switch parsed as `T`, when set and well formed.
+    #[inline]
     pub fn parse<T: FromStr>(&self) -> Option<T> {
         self.with(|value| value.and_then(|value| value.trim().parse().ok()))
     }
 
     /// The switch as a threshold in milliseconds: a finite number from zero
     /// up. Zero reports every frame.
+    #[inline]
     pub fn threshold_ms(&self) -> Option<f64> {
         self.parse::<f64>()
             .filter(|threshold| threshold.is_finite() && *threshold >= 0.0)

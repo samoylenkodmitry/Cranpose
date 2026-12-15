@@ -1,6 +1,6 @@
 use super::{
     FrameTextureDescriptor, MIN_UPLOAD_BUFFER_BYTES, UploadPlacement, WgpuFrameGraph,
-    WgpuFrameGraphExecutor, build_pass_schedule, place_upload, ring_outlives_frame,
+    WgpuFrameGraphExecutor, build_pass_schedule, mapped_pool::ring_outlives_frame, place_upload,
 };
 use crate::{idle_pool::IDLE_FRAMES, offscreen::OffscreenTarget};
 

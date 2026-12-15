@@ -541,7 +541,7 @@ pub(crate) struct GpuRenderer {
     pub(crate) gates: admission_gate::AdmissionGates,
     transparent_sources: transparent_sources::TransparentSources,
     pub(crate) shadow_surfaces: ShadowSurfaces,
-    pub(crate) frame_stats: gpu_stats::FrameStats,
+    pub(crate) frame_stats: Box<gpu_stats::FrameStats>,
     history: FrameHistory,
     // Whether the pipeline cache file holds the last launch's first screen.
     #[cfg(not(target_arch = "wasm32"))]
@@ -750,7 +750,7 @@ impl GpuRenderer {
             gates: admission_gate::AdmissionGates::default(),
             transparent_sources: transparent_sources::TransparentSources::default(),
             shadow_surfaces: ShadowSurfaces::new(),
-            frame_stats: gpu_stats::FrameStats::default(),
+            frame_stats: Box::default(),
             history: FrameHistory::default(),
             #[cfg(not(target_arch = "wasm32"))]
             first_screen_recorded: records.shapes.iter().any(|shape| shape.first_screen),
@@ -1081,7 +1081,7 @@ impl GpuRenderer {
             }
         };
         returns.frame_id = packet.frame_id;
-        let render_start = Instant::now();
+        let render_start = timed_stage_start();
         #[cfg(not(target_arch = "wasm32"))]
         let start_exit = crate::thread_state::FrameStartExit::enter(returns);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1128,7 +1128,7 @@ impl GpuRenderer {
         if let Some(composition) = frame_root.into_composition() {
             self.composition_target = Some(composition);
         }
-        let after_graph = Instant::now();
+        let after_graph = render_start.map(|_| Instant::now());
         if self.effect_renderer.take_skipped_draw() {
             self.pipelines.note_skipped_composite(&self.frame_stats);
         }
@@ -1137,14 +1137,7 @@ impl GpuRenderer {
             self.finish_render_outcome(outcome, plan, scope, stand_ins_at_start, submit, returns);
         submit.executor.reset_upload_allocators();
         self.close_frame_stats(submit);
-        let after_stats = Instant::now();
-        if let Some(total_ms) = should_log_wgpu_render_stage(render_start, after_stats) {
-            log::warn!(
-                "[wgpu-render-stage:render] total_ms={total_ms:.2} graph_ms={:.2} cleanup_stats_ms={:.2}",
-                instant_ms(render_start, after_graph),
-                instant_ms(after_graph, after_stats),
-            );
-        }
+        stage_telemetry::log_render_stage(render_start, after_graph);
         result
     }
 
@@ -1198,9 +1191,9 @@ impl GpuRenderer {
     // Takes the frame's stats, logs and prints them as asked, and resets
     // them for the next frame.
     fn close_frame_stats(&mut self, submit: &FrameSubmit) {
-        self.history.close(&self.frame_stats, &self.device);
+        self.history.close(&mut self.frame_stats, &self.device);
         submit.end_pass_timing_frame();
-        self.frame_stats.reset();
+        self.frame_stats.reset_carrying(self.history.last_stats());
     }
 
     /// Returns a packet unrendered, handing its scene back for recycling.
@@ -1464,7 +1457,7 @@ impl GpuRenderer {
         );
         window_draws(draws, start, window);
         let run_draws = &draws[start..];
-        let upload_start = stage_telemetry::timed_stage_start();
+        let upload_start = timed_stage_start();
         let (upload, fill, tables) = self.run_store.upload_stored(
             &self.device,
             recorder,
@@ -1473,7 +1466,7 @@ impl GpuRenderer {
             window,
             run_draws,
         );
-        if let Some(total_ms) = stage_telemetry::timed_stage_ms(upload_start) {
+        if let Some(total_ms) = timed_stage_ms(upload_start) {
             log::warn!(
                 "[wgpu-render-stage:run-upload] total_ms={total_ms:.2} bytes={} records={}",
                 upload.upload_bytes,
@@ -2044,7 +2037,9 @@ pub(crate) use glyph_draws::{
 pub(crate) use pipeline_builds::mark_thread_off_frame;
 pub(crate) use pipeline_builds::{build_pipeline_logged, create_render_pipeline_logged};
 pub use pipeline_builds::{pipelines_created, pipelines_created_off_frame};
-pub(crate) use stage_telemetry::{instant_ms, should_log_wgpu_render_stage};
+pub(crate) use stage_telemetry::{
+    instant_ms, should_log_wgpu_render_stage, timed_stage_ms, timed_stage_start,
+};
 pub(crate) use text_resources::TextResources;
 pub(crate) mod admission_gate;
 pub(crate) mod frame_txn;
