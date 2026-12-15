@@ -9,9 +9,9 @@
 # A metric fails when it rises past budget + spread. Lower the budget in the
 # commit that earns the cut.
 # mode          metric     budget   spread
-uncached        bin       55250.9     22.2
-uncached        crw       19039.8     38.8
-cached-layer    bin       44344.6     35.9
-cached-layer    crw       20498.6     21.1
+uncached        bin       54545.9     46.0
+uncached        crw       18527.8     38.8
+cached-layer    bin       44005.0     35.9
+cached-layer    crw       20169.7     21.1
 retained-chunk  bin       37839.3    249.6
 retained-chunk  crw       15420.0     21.4
