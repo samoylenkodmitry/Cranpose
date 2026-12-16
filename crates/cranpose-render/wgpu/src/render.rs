@@ -522,7 +522,7 @@ pub(crate) struct GpuRenderer {
     pub(crate) run_store: RunStore,
     pub(crate) retained_chunks: crate::retained_pass::RetainedPassCache,
     pub(crate) retained_miss: bool,
-    images: ImageTextures,
+    pub(crate) images: ImageTextures,
     /// How run tables and retained glyph runs reach the GPU, and whether
     /// kept layer surfaces stay in their atlas: see [`UploadMode::copy_free`].
     pub(crate) copy_free: UploadMode,
@@ -585,7 +585,7 @@ impl GpuRenderer {
         let display_format = init.target.surface_format;
         let composition_format = crate::offscreen::composition_format(display_format);
         let surface_atlases = crate::frame::SurfaceAtlases::new(&init, composition_format);
-        let (image_bind_group_layout, images) = init_image_resources(&mut init);
+        let (image_bind_group_layout, images) = image_textures::init_image_resources(&mut init);
         let (device, queue) = (init.target.device, init.target.queue);
         let adapter_backend = init.target.adapter_backend;
         let copy_free = UploadMode::copy_free(&device, adapter_backend);
@@ -2065,9 +2065,9 @@ mod image_draws;
 pub(crate) use draw_space::{ArenaPlacement, DrawSpace, clipped_bounds};
 use draw_space::{draw_rect_is_visible_in_viewport, expand_rect, snapped_quad_bounds};
 mod image_textures;
+pub(crate) use image_textures::ImageTextures;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use image_textures::SharedImageTextures;
-use image_textures::{ImageTextures, init_image_resources};
 mod text_glyph_cache;
 mod text_item_cache;
 mod text_resources;

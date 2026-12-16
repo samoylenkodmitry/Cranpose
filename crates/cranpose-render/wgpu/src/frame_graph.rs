@@ -14,7 +14,6 @@ pub(crate) use mapped_pool::{
     mapped_open_capacity, take_largest_fitting,
 };
 use pass_timing::{GpuPassTimingReport, PassTimer};
-use texture_copies::encode_texture_region_copy;
 pub(crate) use texture_copies::{TextureCopyStats, TextureRegionCopy, copy_compatible};
 pub(crate) use transient_pool::TransientTexturePool;
 use web_time::Instant;
@@ -970,7 +969,7 @@ impl FrameCommandRecorder for PassContext<'_> {
     }
 
     fn copy_texture_region(&mut self, copy: TextureRegionCopy<'_>) {
-        encode_texture_region_copy(self.encoder, copy);
+        texture_copies::encode_texture_region_copy(self.encoder, copy);
         self.tally.copies.note(copy.size);
     }
 
@@ -1180,7 +1179,7 @@ impl FrameCommandRecorder for WgpuFrameEncoder<'_> {
     }
 
     fn copy_texture_region(&mut self, copy: TextureRegionCopy<'_>) {
-        encode_texture_region_copy(&mut self.encoder, copy);
+        texture_copies::encode_texture_region_copy(&mut self.encoder, copy);
         self.copies.note(copy.size);
     }
 
@@ -1993,6 +1992,7 @@ impl FrameUploadAllocators {
     }
 
     pub(crate) fn trim_idle(&mut self) {
+        self.buffers.trim_idle();
         mapped_pool::trim_idle_rings(&mut self.rings);
     }
 

@@ -32,6 +32,7 @@ fn uniform_binding_covers_the_entire_placement_chunk() {
         },
         UploadMode::Copied,
         256,
+        wgpu::Limits::downlevel_webgl2_defaults().max_storage_buffer_binding_size,
     );
     assert_eq!(
         tables.bindings[PLACEMENT_BUFFER],

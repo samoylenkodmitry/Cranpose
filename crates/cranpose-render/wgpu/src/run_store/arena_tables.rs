@@ -19,6 +19,7 @@ pub(crate) struct ArenaTables {
     mode: RunBufferMode,
     upload: UploadMode,
     alignment: u64,
+    max_storage_binding: u64,
     pub(super) bindings: [u64; BUFFER_COUNT],
     pub(super) generations: Vec<ArenaGeneration>,
     pub(super) chunks: Vec<ArenaChunk>,
@@ -69,11 +70,17 @@ const UNIFORM_CHUNKS: [usize; BUFFER_COUNT] = [
 ];
 
 impl ArenaTables {
-    pub(super) fn new(mode: RunBufferMode, upload: UploadMode, alignment: u64) -> Self {
+    pub(super) fn new(
+        mode: RunBufferMode,
+        upload: UploadMode,
+        alignment: u64,
+        max_storage_binding: u64,
+    ) -> Self {
         Self {
             mode,
             upload,
             alignment,
+            max_storage_binding,
             bindings: first_bindings(mode),
             generations: Vec::new(),
             chunks: Vec::new(),
@@ -94,7 +101,16 @@ impl ArenaTables {
     ) -> ArenaChunk {
         if self.mode.storage {
             for index in BRUSH_BUFFER..BUFFER_COUNT {
-                self.bindings[index] = self.bindings[index].max(tables[index].len() as u64);
+                let needed = tables[index].len() as u64;
+                if needed > self.bindings[index] {
+                    // Grow with headroom so streaming increments do not spawn a
+                    // fresh ArenaGeneration on every few frames.
+                    let grown = needed
+                        .next_power_of_two()
+                        .min(self.max_storage_binding)
+                        .max(needed);
+                    self.bindings[index] = grown;
+                }
             }
         }
         let current = self.generations.last();
@@ -305,7 +321,11 @@ impl ArenaTables {
             if self.bindings[table] > first[table]
                 && far_above(self.bindings[table], recent, first[table], self.upload)
             {
-                self.bindings[table] = first[table];
+                let floor = recent.value().max(first[table]);
+                self.bindings[table] = floor
+                    .next_power_of_two()
+                    .min(self.max_storage_binding)
+                    .max(floor);
             }
         }
         if std::mem::take(&mut self.sealed) {

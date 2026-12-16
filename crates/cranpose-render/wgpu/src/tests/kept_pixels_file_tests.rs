@@ -23,7 +23,7 @@ fn drawn(key: u64, launch: u32) -> Drawn {
 // Writes what `launch` draws in `bursts`, each after the one before it
 // paused, after the launch used the earlier outputs `used`.
 fn run_launch(path: &Path, launch: u32, used: &[u64], bursts: &[&[u64]]) {
-    let writer = Writer::spawn_with_limit(path.to_path_buf(), launch, TEST_LIMIT)
+    let mut writer = Writer::spawn_with_limit(path.to_path_buf(), launch, TEST_LIMIT)
         .expect("the writer thread");
     let used: HashSet<u64> = used.iter().copied().collect();
     for (at, keys) in bursts.iter().enumerate() {
@@ -82,7 +82,8 @@ fn writer_publishes_readable_offsets_for_replaced_and_appended_batches() {
     std::fs::create_dir_all(&dir).expect("the test output folder");
     let path = dir.join(format!("{}_publish.pixels", std::process::id()));
     drop(std::fs::remove_file(&path));
-    let writer = Writer::spawn_with_limit(path.clone(), 1, TEST_LIMIT).expect("the writer thread");
+    let mut writer =
+        Writer::spawn_with_limit(path.clone(), 1, TEST_LIMIT).expect("the writer thread");
     let mut used = HashSet::default();
     used.insert(11);
     assert!(writer.send(vec![drawn(11, 1)], used.clone()));
@@ -148,7 +149,7 @@ fn streaming_replace_preserves_multi_chunk_entries_and_flush_timeout_succeeds() 
     };
     let expected = make_pattern(7).bytes;
     {
-        let writer =
+        let mut writer =
             Writer::spawn_with_limit(path.clone(), 1, TEST_LIMIT).expect("the writer thread");
         let mut used = HashSet::default();
         used.insert(7);
@@ -156,7 +157,7 @@ fn streaming_replace_preserves_multi_chunk_entries_and_flush_timeout_succeeds() 
         assert!(writer.flush_timeout(Duration::from_secs(5)));
     }
     {
-        let writer =
+        let mut writer =
             Writer::spawn_with_limit(path.clone(), 2, TEST_LIMIT).expect("the writer thread");
         let mut used = HashSet::default();
         used.insert(7);

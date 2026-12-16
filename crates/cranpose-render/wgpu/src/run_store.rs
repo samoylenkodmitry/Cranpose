@@ -185,12 +185,21 @@ impl MappedBuffers for TableVersion {
     }
 }
 
+#[derive(Clone, Copy)]
+enum CapacityGrowth {
+    Exact,
+    Headroom,
+}
+
 impl TableVersion {
-    /// Tables for `needed` elements, mapped from the start in the mapped
-    /// mode; an empty brush or stop table binds the empty stand-in.
-    fn new(context: &StoreContext<'_>, needed: [usize; STORED_TABLES]) -> Self {
-        let capacities =
-            std::array::from_fn(|index| stored_capacity(needed[index], context.upload));
+    // Tables for `needed` elements, mapped from the start in the mapped
+    // mode; an empty brush or stop table binds the empty stand-in.
+    fn new(
+        context: &StoreContext<'_>,
+        needed: [usize; STORED_TABLES],
+        growth: CapacityGrowth,
+    ) -> Self {
+        let capacities = std::array::from_fn(|index| stored_capacity(needed[index], growth));
         let mut offsets = [0; STORED_TABLES];
         let mut end = 0;
         for index in 0..STORED_TABLES {
@@ -402,18 +411,14 @@ fn stored_needs(tables: &RecordTables) -> [usize; STORED_TABLES] {
     ]
 }
 
-/// The elements a stored run's table takes for `needed`, in whole groups
-/// of 16. A run of 70 records took 256 at the start and the next power of
-/// two after: 341 runs held 20 MB of tables on the desktop gauntlet. A
-/// copied run takes a quarter more, so a run that grows a little keeps the
-/// buffer its changes are copied into. A mapped run writes each change into
-/// another version, so room to grow would only let a spare serve once more:
-/// the desktop gauntlet's 680 versions at tier 16 held 2.1 MB of it while
-/// no run grew.
-fn stored_capacity(needed: usize, upload: UploadMode) -> usize {
-    match upload {
-        UploadMode::Copied => (needed + needed / 4).next_multiple_of(16),
-        UploadMode::Mapped => needed.next_multiple_of(16),
+// The elements a stored run's table takes for `needed`, in whole groups of 16.
+// Initial allocations and mapped versions fit exact demand so static runs hold
+// no unused quarter-capacity padding; copied runs that actually grow take 25%
+// headroom so small increments keep their buffer.
+fn stored_capacity(needed: usize, growth: CapacityGrowth) -> usize {
+    match growth {
+        CapacityGrowth::Exact => needed.next_multiple_of(16),
+        CapacityGrowth::Headroom => (needed + needed / 4).next_multiple_of(16),
     }
 }
 
@@ -510,7 +515,7 @@ impl StoredRun {
             let writes = if self.tables.holds(needed) {
                 Writes::Changed
             } else {
-                self.tables = TableVersion::new(context, needed);
+                self.tables = TableVersion::new(context, needed, CapacityGrowth::Headroom);
                 Writes::Whole
             };
             return write_version(context, recorder, &mut self.tables, update, writes, fill);
@@ -525,7 +530,7 @@ impl StoredRun {
                 if self.spares.len() >= MAX_SPARE_VERSIONS {
                     self.spares.drop_oldest_mapping();
                 }
-                TableVersion::new(context, needed)
+                TableVersion::new(context, needed, CapacityGrowth::Exact)
             }
         };
         let writes = match version.held {
@@ -775,7 +780,12 @@ impl RunStore {
             layout,
             stored: HashMap::default(),
             empty_tables: EmptyRunTables::new(device, mode, upload),
-            arena: ArenaTables::new(mode, upload, alignment),
+            arena: ArenaTables::new(
+                mode,
+                upload,
+                alignment,
+                limits.max_storage_buffer_binding_size,
+            ),
             staging: ArenaStaging::default(),
             fill_stats: false,
             scratch_stops: Vec::new(),
@@ -1018,7 +1028,8 @@ impl RunStore {
                     painted_stops: scratch_stops,
                     stops_changed: true,
                 };
-                let mut version = TableVersion::new(&context, stored_needs(tables));
+                let mut version =
+                    TableVersion::new(&context, stored_needs(tables), CapacityGrowth::Exact);
                 let stats = write_version(
                     &context,
                     recorder,
@@ -1103,19 +1114,6 @@ impl RunStore {
         chunk: usize,
         run: &RunDraw,
         window: std::ops::Range<u32>,
-        at: (f32, SegmentTransform, [f32; 2], u32),
-        key_for: impl FnMut(&RecordSegment) -> crate::render::ShapePipelineKey,
-        pipelines: &mut crate::shape_pipelines::PipelineDemand,
-    ) -> u32 {
-        self.append_arena_inner::<false>(chunk, run, window, at, key_for, pipelines)
-    }
-
-    #[inline]
-    pub(super) fn append_arena_inner<const FOLD: bool>(
-        &mut self,
-        chunk: usize,
-        run: &RunDraw,
-        window: std::ops::Range<u32>,
         (root_scale, turn, shift, skip): (f32, SegmentTransform, [f32; 2], u32),
         mut key_for: impl FnMut(&RecordSegment) -> crate::render::ShapePipelineKey,
         pipelines: &mut crate::shape_pipelines::PipelineDemand,
@@ -1130,8 +1128,8 @@ impl RunStore {
             "only the open chunk appends"
         );
         let (staging, tables) = (&mut self.staging, run.tables());
-        let (placement_index, folded) =
-            staging.prepare_placement::<FOLD>(run, (root_scale, turn, shift, skip));
+        let (placement_index, folded_offset) =
+            staging.prepare_placement(run, (root_scale, turn, shift, skip));
         let (record_limit, mut taken, mut skipped) = (mode.arena_records(), 0u32, 0u32);
         for segment in run.segment_records() {
             if skipped + segment.count <= from {
@@ -1154,8 +1152,8 @@ impl RunStore {
             let records_start = staging.bodies.len() as u32;
             let segment_start = taken;
             let mut stopped = false;
-            if folded {
-                let target = (run.placement.offset, root_scale, segment.band_class);
+            if let Some(fold_offset) = folded_offset {
+                let target = (fold_offset, root_scale, segment.band_class);
                 let opts = (mode.storage, fill_tracking, placement_index);
                 staging.extend_folded(tables, slice_start..slice_end, target, opts);
                 taken += available;
@@ -1201,7 +1199,7 @@ impl RunStore {
                     records_start..staging.record_count(),
                     segment,
                 );
-                staging.push_draw::<FOLD>(&drawn, placement_index, fill_tracking);
+                staging.push_draw(&drawn, placement_index, fill_tracking);
                 pipelines.add(key);
             }
             if stopped || available < segment.count - skip_in_segment {

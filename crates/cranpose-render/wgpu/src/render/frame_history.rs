@@ -9,6 +9,8 @@ use crate::{
 };
 
 const CACHE_MISS_WARMUP_FRAMES: u8 = 1;
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_DRAIN_SKIPS: u8 = 8;
 
 static PRESENTED_FRAMES: AtomicU64 = AtomicU64::new(0);
 
@@ -71,6 +73,8 @@ pub(super) struct FrameHistory {
     last_pipelines_created: u64,
     extra_commands: Option<FrameCommandStats>,
     warmup_frames: u8,
+    #[cfg(not(target_arch = "wasm32"))]
+    drain_skips: u8,
     count: u64,
 }
 
@@ -79,6 +83,10 @@ impl FrameHistory {
     pub(super) fn close(&mut self, stats: &mut Box<FrameStats>, device: &wgpu::Device) {
         if crate::frame_graph::frame_graph_pass_telemetry_threshold_ms().is_some() {
             log_frame_stats_telemetry(stats);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.drain_skips = 0;
         }
         if self.warmup_frames > 0 {
             self.warmup_frames -= 1;
@@ -117,6 +125,20 @@ impl FrameHistory {
     // A frame the surface already showed takes the warm-up frame it was owed.
     pub(super) fn skip_frame(&mut self) {
         self.warmup_frames = self.warmup_frames.saturating_sub(1);
+    }
+
+    // Keeps polling on idle frames until submitted staging uploads retire.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn keep_draining(&mut self) {
+        if self.warmup_frames == 0 && self.drain_skips < MAX_DRAIN_SKIPS {
+            self.warmup_frames = 1;
+            self.drain_skips += 1;
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn finish_draining(&mut self) {
+        self.drain_skips = 0;
     }
 
     pub(super) fn last(&self) -> Option<FrameStatsSnapshot> {

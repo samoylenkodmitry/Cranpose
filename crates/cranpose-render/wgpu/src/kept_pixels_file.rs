@@ -58,6 +58,10 @@ const COPY_CHUNK_BYTES: usize = 64 * 1024;
 const QUIET: Duration = Duration::from_millis(350);
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_BATCH_WAIT: Duration = Duration::from_millis(700);
+// Exit the background writer thread after it sits quiet post-flush so idle apps
+// release its OS stack and thread-local allocator magazine; later writes respawn it.
+#[cfg(not(target_arch = "wasm32"))]
+const IDLE_EXIT: Duration = Duration::from_secs(1);
 
 // Only one writer reads and writes a file at a time.
 #[cfg(not(target_arch = "wasm32"))]
@@ -110,9 +114,14 @@ pub(crate) enum Published {
 // The thread that writes what a launch draws into its file.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct Writer {
+    path: PathBuf,
+    launch: u32,
+    most_bytes: u64,
+    total: Option<u64>,
     messages: Option<mpsc::Sender<Message>>,
+    publish_tx: mpsc::Sender<Published>,
     published: mpsc::Receiver<Published>,
-    thread: Option<JoinHandle<()>>,
+    thread: Option<JoinHandle<Option<u64>>>,
 }
 
 // The file's key: its layout, the framework's shaders and this crate's
@@ -284,32 +293,97 @@ impl Writer {
     }
 
     fn spawn_with_limit(path: PathBuf, launch: u32, most_bytes: u64) -> Option<Self> {
-        let (messages, received) = mpsc::channel();
         let (publish_tx, published) = mpsc::channel();
+        let mut writer = Self {
+            path,
+            launch,
+            most_bytes,
+            total: None,
+            messages: None,
+            publish_tx,
+            published,
+            thread: None,
+        };
+        writer.spawn_thread().then_some(writer)
+    }
+
+    fn spawn_thread(&mut self) -> bool {
+        let (messages, received) = mpsc::channel();
+        let path = self.path.clone();
+        let launch = self.launch;
+        let most_bytes = self.most_bytes;
+        let initial_total = self.total;
+        let publish_tx = self.publish_tx.clone();
         let thread = std::thread::Builder::new()
             .name("kept-pixels".into())
-            .spawn(move || run(&path, launch, most_bytes, &received, &publish_tx));
+            .spawn(move || {
+                run(
+                    &path,
+                    launch,
+                    most_bytes,
+                    initial_total,
+                    &received,
+                    &publish_tx,
+                )
+            });
         match thread {
-            Ok(thread) => Some(Self {
-                messages: Some(messages),
-                published,
-                thread: Some(thread),
-            }),
+            Ok(thread) => {
+                self.messages = Some(messages);
+                self.thread = Some(thread);
+                true
+            }
             Err(error) => {
                 log::warn!("[kept-pixels] writer: {error}");
-                None
+                false
+            }
+        }
+    }
+
+    // Reaps the background thread instantaneously once it has exited after idle.
+    pub(crate) fn reap_finished(&mut self) {
+        if self.thread.as_ref().is_some_and(JoinHandle::is_finished) {
+            self.messages = None;
+            if let Some(thread) = self.thread.take() {
+                match thread.join() {
+                    Ok(total) => self.total = total,
+                    Err(_) => log::warn!("[kept-pixels] the writer panicked"),
+                }
             }
         }
     }
 
     // Hands `drawn` to the file, with every key the launch `used` so far.
-    pub(crate) fn send(&self, drawn: Vec<Drawn>, used: HashSet<u64>) -> bool {
-        if let Some(messages) = &self.messages {
-            if messages.send(Message::Batch { drawn, used }).is_ok() {
-                return true;
-            }
-            log::warn!("[kept-pixels] the writer stopped");
+    pub(crate) fn send(&mut self, drawn: Vec<Drawn>, used: HashSet<u64>) -> bool {
+        self.reap_finished();
+        if self.messages.is_none() && !self.spawn_thread() {
+            return false;
         }
+        let mut msg = Message::Batch { drawn, used };
+        if let Some(messages) = &self.messages {
+            match messages.send(msg) {
+                Ok(()) => return true,
+                Err(mpsc::SendError(returned)) => {
+                    msg = returned;
+                }
+            }
+        }
+        // Thread raced with `IDLE_EXIT`; reap it and respawn once.
+        self.messages = None;
+        if let Some(thread) = self.thread.take() {
+            match thread.join() {
+                Ok(total) => self.total = total,
+                Err(_) => log::warn!("[kept-pixels] the writer panicked"),
+            }
+        }
+        if !self.spawn_thread() {
+            return false;
+        }
+        if let Some(messages) = &self.messages
+            && messages.send(msg).is_ok()
+        {
+            return true;
+        }
+        log::warn!("[kept-pixels] the writer stopped");
         false
     }
 
@@ -407,17 +481,18 @@ fn run(
     path: &Path,
     launch: u32,
     most_bytes: u64,
+    initial_total: Option<u64>,
     messages: &mpsc::Receiver<Message>,
     publish: &mpsc::Sender<Published>,
-) {
+) -> Option<u64> {
     // the bytes of pixels in the file, once this launch replaced it
-    let mut total = None;
+    let mut total = initial_total;
     let mut drawn: Vec<Drawn> = Vec::new();
     let mut used = HashSet::default();
     let mut flushes: Vec<mpsc::Sender<()>> = Vec::new();
     loop {
         if drawn.is_empty() {
-            match messages.recv() {
+            match messages.recv_timeout(IDLE_EXIT) {
                 Ok(Message::Batch {
                     drawn: batch,
                     used: batch_used,
@@ -429,7 +504,7 @@ fn run(
                     let _sent = ack.send(());
                     continue;
                 }
-                Err(_) => return,
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return total,
             }
         }
         let deadline = Instant::now() + MAX_BATCH_WAIT;
@@ -460,7 +535,7 @@ fn run(
             let _sent = ack.send(());
         }
         if closed {
-            return;
+            return total;
         }
     }
 }

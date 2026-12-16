@@ -8,6 +8,9 @@ use super::{
 
 const MAX_IMAGE_TEXTURE_CACHE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_EXTERNAL_TEXTURE_BINDINGS: usize = 8;
+// Long enough to keep looping animations (such as 32-frame GIFs) hot while
+// promptly reclaiming one-shot dynamic text/image textures.
+const IMAGE_TEXTURE_IDLE_FRAMES: u64 = 45;
 
 // The renderer's uploaded image textures, each keyed by its image id and
 // held to a byte budget, and the bindings of the external textures draws
@@ -21,6 +24,7 @@ pub(crate) struct SharedImageTextures {
 pub(crate) struct ImageTextures {
     cache: BoundedLruCache<u64, CachedImageTexture>,
     bytes: usize,
+    frame: u64,
     external: BoundedLruCache<u64, ImageBindGroups>,
 }
 
@@ -29,24 +33,56 @@ impl ImageTextures {
         Self {
             cache: BoundedLruCache::with_capacity_at_least_one(MAX_TEXTURE_CACHE_ITEMS),
             bytes: 0,
+            frame: 0,
             external: BoundedLruCache::with_capacity_at_least_one(MAX_EXTERNAL_TEXTURE_BINDINGS),
         }
     }
 
     fn get(&mut self, id: u64) -> Option<&CachedImageTexture> {
-        self.cache.get(&id)
+        let frame = self.frame;
+        let entry = self.cache.get_mut(&id)?;
+        entry.last_used_frame = frame;
+        Some(entry)
     }
 
     // Keeps `texture` for image `id`, then evicts the least recently drawn
     // textures while the cache holds more than its byte budget and more than
     // one texture.
-    fn insert(&mut self, id: u64, texture: CachedImageTexture) {
+    fn insert(&mut self, id: u64, mut texture: CachedImageTexture) {
+        texture.last_used_frame = self.frame;
         let bytes = texture.bytes;
         if let Some(replaced) = self.cache.put(id, texture) {
             self.bytes = self.bytes.saturating_sub(replaced.bytes);
         }
         self.bytes += bytes;
         while self.bytes > MAX_IMAGE_TEXTURE_CACHE_BYTES && self.cache.len() > 1 {
+            let Some((_, evicted)) = self.cache.pop_lru() else {
+                break;
+            };
+            self.bytes = self.bytes.saturating_sub(evicted.bytes);
+        }
+    }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes as u64
+    }
+
+    pub(crate) fn end_frame(&mut self) {
+        self.frame = self.frame.saturating_add(1);
+        while let Some((_, oldest)) = self.cache.peek_lru() {
+            if self.frame.saturating_sub(oldest.last_used_frame) <= IMAGE_TEXTURE_IDLE_FRAMES {
+                break;
+            }
+            let Some((_, evicted)) = self.cache.pop_lru() else {
+                break;
+            };
+            self.bytes = self.bytes.saturating_sub(evicted.bytes);
+        }
+    }
+
+    pub(crate) fn trim_to_bytes(&mut self, max_bytes: u64) {
+        let limit = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+        while self.bytes > limit && !self.cache.is_empty() {
             let Some((_, evicted)) = self.cache.pop_lru() else {
                 break;
             };
@@ -164,6 +200,7 @@ impl ImageTextures {
             _texture: texture,
             _view: view,
             bytes,
+            last_used_frame: self.frame,
         };
         let binding = cached.bind_groups.binding(sampling);
         self.insert(image.id(), cached);
