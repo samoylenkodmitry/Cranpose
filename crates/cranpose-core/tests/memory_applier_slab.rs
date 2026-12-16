@@ -131,7 +131,7 @@ fn typed_slab_lend_and_panic_restore() {
     assert_eq!(sibling.as_deref(), Some("node-300"));
 
     let unwound = catch_unwind(AssertUnwindSafe(|| {
-        let _ = applier.with_lent_typed::<SlabTestNode, ()>(ids[10], |node, _| {
+        let _: Option<()> = applier.with_lent_typed::<SlabTestNode, ()>(ids[10], |node, _| {
             node.label.push_str("-unwound");
             panic!("unwind while lent");
         });
