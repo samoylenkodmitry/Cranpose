@@ -304,7 +304,12 @@ fn placed_outline(extents: &GlyphExtents<f32>, glyph: PositionedGlyph, scale: f3
 // a renderer asks for it and kept with the lines that place them. Derived
 // from them, so two compare equal.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct OutlineBox(OnceLock<Option<Rect>>);
+pub(crate) struct OutlineBox(OnceLock<Option<Box<Rect>>>);
+
+const _: () = assert!(
+    size_of::<OutlineBox>() <= 16,
+    "OutlineBox stays at most 16 B"
+);
 
 impl PartialEq for OutlineBox {
     fn eq(&self, _: &Self) -> bool {
@@ -316,7 +321,10 @@ impl OutlineBox {
     // The box around the outlines of the glyphs of `body`, the body this
     // box sits in, as `outlines_of` finds it.
     pub(crate) fn of(&self, body: &LayoutBody) -> Option<Rect> {
-        *self.0.get_or_init(|| outlines_of(body))
+        self.0
+            .get_or_init(|| outlines_of(body).map(Box::new))
+            .as_deref()
+            .copied()
     }
 
     // Forgets the box, for lines placed anew.

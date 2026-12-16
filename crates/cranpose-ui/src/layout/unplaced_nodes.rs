@@ -10,7 +10,7 @@ use crate::render_state::AppContext;
 // nodes it cleared, so only those are read. Out of line: a pass rarely
 // unplaces nodes.
 #[inline(never)]
-pub(super) fn record_unplaced_nodes(applier: &mut MemoryApplier, pass: u64, context: &AppContext) {
+pub(super) fn record_unplaced_nodes(applier: &mut MemoryApplier, pass: u32, context: &AppContext) {
     let placement = context.placement_pass();
     let mut cleared = placement.take_cleared();
     cleared.retain(|&node| {

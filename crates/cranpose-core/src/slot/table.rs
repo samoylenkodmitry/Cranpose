@@ -126,20 +126,12 @@ impl SlotTable {
     }
 
     pub(crate) fn take_effect_drops(&mut self) -> Vec<DeferredDrop> {
-        let mut drops = Vec::new();
-        self.payloads.for_each_mut(|payload| {
-            if let Some(fresh) = payload.payload_type.fresh {
-                let old = std::mem::replace(&mut payload.value, fresh());
-                drops.push(DeferredDrop::payload(old));
-            }
-        });
-        drops
+        self.payloads.take_effect_drops()
     }
 
     pub(crate) fn take_all_drops(&mut self) -> Vec<DeferredDrop> {
-        let mut drops = Vec::with_capacity(self.payloads.len());
-        self.payloads
-            .drain_rev(|payload| drops.push(payload.into_deferred_drop()));
+        let mut drops = Vec::new();
+        self.payloads.drain_rev_drops(|drop| drops.push(drop));
         self.groups.clear();
         self.stale_group_indexes = metadata::StaleGroupIndexes::default();
         self.nodes.clear();

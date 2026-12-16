@@ -742,12 +742,12 @@ fn record_subcompose_child_slot(
     measured: &MeasuredNode,
 ) {
     let record = parts.record();
-    let current = record.subcompose_slot.get();
+    let current = record.subcompose_slot();
     let assigned = measured_children
         .borrow_mut()
         .record(current, child_id, measured);
     if assigned != current {
-        record.subcompose_slot.set(assigned);
+        record.set_subcompose_slot(assigned);
     }
 }
 

@@ -89,7 +89,7 @@ impl LiveLayoutNode<'_> {
     }
 
     pub(super) fn subcompose_slot(&self) -> Option<SubcomposeSlot> {
-        self.parts().record().subcompose_slot.get()
+        self.parts().record().subcompose_slot()
     }
 
     pub(super) fn parent_data(&self) -> crate::modifier::SharedParentData {

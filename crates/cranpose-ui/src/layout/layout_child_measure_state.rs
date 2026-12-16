@@ -219,13 +219,16 @@ pub(super) struct LayoutChildBinding<'a> {
     pub(super) descendant_dirty: bool,
 }
 
-// Bit flags packed into `LayoutChildMeasureState::flags`.
-const FLAG_LAYOUT_NODE: u8 = 1 << 0;
-const FLAG_FORCE_REMEASURE: u8 = 1 << 1;
-const FLAG_READ_INTRINSICS: u8 = 1 << 2;
-const FLAG_MEASURED_THIS_PASS: u8 = 1 << 3;
-const FLAG_HAS_IN_PARENT: u8 = 1 << 4;
-const FLAG_COUNTED_Z_INDEX: u8 = 1 << 5;
+// Bit flags packed into the upper byte of `LayoutChildMeasureState::slot_and_flags`.
+const SLOT_MASK: u32 = SubcomposeSlot::MAX_RAW;
+const FLAGS_SHIFT: u32 = 24;
+const FLAG_LAYOUT_NODE: u32 = 1 << FLAGS_SHIFT;
+const FLAG_FORCE_REMEASURE: u32 = 1 << (FLAGS_SHIFT + 1);
+const FLAG_READ_INTRINSICS: u32 = 1 << (FLAGS_SHIFT + 2);
+const FLAG_MEASURED_THIS_PASS: u32 = 1 << (FLAGS_SHIFT + 3);
+const FLAG_HAS_IN_PARENT: u32 = 1 << (FLAGS_SHIFT + 4);
+const FLAG_COUNTED_Z_INDEX: u32 = 1 << (FLAGS_SHIFT + 5);
+const FLAG_HAS_MEASURED_CONSTRAINTS: u32 = 1 << (FLAGS_SHIFT + 6);
 
 // A parent's record of one child. It sits in the child's parts, as a node
 // has one parent: the parent lists the parts of its children, and reads
@@ -243,19 +246,19 @@ pub(crate) struct LayoutChildMeasureState {
     revision: Cell<u32>,
     pub(super) cache_epoch: Cell<PackedU64>,
     pub(super) parent_data: Cell<SharedParentData>,
-    // The constraints the parent's last measure gave the child.
-    pub(super) measured_constraints: Cell<Option<Constraints>>,
+    // The constraints the parent's last measure gave the child (valid when
+    // `FLAG_HAS_MEASURED_CONSTRAINTS` is set).
+    measured_constraints: Cell<Constraints>,
     // Where the parent's last measure placed the child (valid when
     // `FLAG_HAS_IN_PARENT` is set).
     in_parent_offset: Cell<Point>,
-    // Slot inside a subcompose parent's measured-child scratch vector.
-    pub(super) subcompose_slot: Cell<Option<SubcomposeSlot>>,
-    flags: Cell<u8>,
+    // Low 24 bits: `Option<SubcomposeSlot>` (0 = None); high 8 bits: `FLAG_*`.
+    slot_and_flags: Cell<u32>,
 }
 
 const _: () = assert!(
-    size_of::<LayoutChildMeasureState>() <= 72,
-    "LayoutChildMeasureState stays at most 72 B"
+    size_of::<LayoutChildMeasureState>() <= 64,
+    "LayoutChildMeasureState stays at most 64 B"
 );
 
 impl Default for LayoutChildMeasureState {
@@ -266,10 +269,9 @@ impl Default for LayoutChildMeasureState {
             revision: Cell::new(0),
             cache_epoch: Cell::default(),
             parent_data: Cell::default(),
-            measured_constraints: Cell::new(None),
+            measured_constraints: Cell::new(Constraints::tight(0.0, 0.0)),
             in_parent_offset: Cell::new(Point::default()),
-            subcompose_slot: Cell::new(None),
-            flags: Cell::new(FLAG_FORCE_REMEASURE),
+            slot_and_flags: Cell::new(FLAG_FORCE_REMEASURE),
         }
     }
 }
@@ -285,14 +287,27 @@ pub(super) fn read_cell<T: Default, R>(cell: &Cell<T>, read: impl FnOnce(&T) -> 
 
 impl LayoutChildMeasureState {
     #[inline]
-    fn flag(&self, bit: u8) -> bool {
-        (self.flags.get() & bit) != 0
+    fn flag(&self, bit: u32) -> bool {
+        (self.slot_and_flags.get() & bit) != 0
     }
 
     #[inline]
-    fn set_flag(&self, bit: u8, value: bool) {
-        let bits = self.flags.get();
-        self.flags.set(if value { bits | bit } else { bits & !bit });
+    fn set_flag(&self, bit: u32, value: bool) {
+        let bits = self.slot_and_flags.get();
+        self.slot_and_flags
+            .set(if value { bits | bit } else { bits & !bit });
+    }
+
+    #[inline]
+    pub(super) fn subcompose_slot(&self) -> Option<SubcomposeSlot> {
+        SubcomposeSlot::from_packed(self.slot_and_flags.get() & SLOT_MASK)
+    }
+
+    #[inline]
+    pub(super) fn set_subcompose_slot(&self, slot: Option<SubcomposeSlot>) {
+        let flags = self.slot_and_flags.get() & !SLOT_MASK;
+        let raw = slot.map_or(0, SubcomposeSlot::packed);
+        self.slot_and_flags.set(flags | raw);
     }
 
     #[inline]
@@ -346,6 +361,22 @@ impl LayoutChildMeasureState {
     }
 
     #[inline]
+    pub(super) fn measured_constraints(&self) -> Option<Constraints> {
+        self.flag(FLAG_HAS_MEASURED_CONSTRAINTS)
+            .then(|| self.measured_constraints.get())
+    }
+
+    #[inline]
+    pub(super) fn set_measured_constraints(&self, constraints: Option<Constraints>) {
+        match constraints {
+            Some(constraints) => {
+                self.measured_constraints.set(constraints);
+                self.set_flag(FLAG_HAS_MEASURED_CONSTRAINTS, true);
+            }
+            None => self.set_flag(FLAG_HAS_MEASURED_CONSTRAINTS, false),
+        }
+    }
+
     pub(super) fn set_in_parent_offset(&self, offset: Option<Point>) {
         match offset {
             Some(offset) => {
@@ -439,10 +470,9 @@ impl LayoutChildMeasureState {
     fn release(&self) {
         self.note_z_index(false);
         self.frame.take();
-        self.measured_constraints.set(None);
-        self.subcompose_slot.set(None);
-        self.flags
-            .set((self.flags.get() & FLAG_LAYOUT_NODE) | FLAG_FORCE_REMEASURE);
+        self.set_measured_constraints(None);
+        self.slot_and_flags
+            .set((self.slot_and_flags.get() & FLAG_LAYOUT_NODE) | FLAG_FORCE_REMEASURE);
     }
 
     // Takes the record from its parent, as its node leaves the tree, and
@@ -472,7 +502,7 @@ impl LayoutChildMeasureState {
         self.set_force_remeasure(stale || descendant_dirty);
         if measures {
             self.set_measured_this_pass(false);
-            self.measured_constraints.set(None);
+            self.set_measured_constraints(None);
             self.set_read_intrinsics(false);
         }
     }
@@ -622,7 +652,7 @@ impl LayoutParts {
         let record = self.record();
         let measures = record.measures();
         if measures {
-            record.measured_constraints.set(Some(constraints));
+            record.set_measured_constraints(Some(constraints));
         }
         let cache = self.cache();
         cache.activate(record.cache_epoch.get().get());

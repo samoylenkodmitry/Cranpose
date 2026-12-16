@@ -31,8 +31,8 @@ pub(crate) struct LayoutParts {
 // Past 344 B, the block an `Rc` of the parts takes moves to the C library
 // allocator's next size, which a scroll that makes nodes pays for.
 const _: () = assert!(
-    size_of::<LayoutParts>() <= 344,
-    "LayoutParts stays at most 344 B"
+    size_of::<LayoutParts>() <= 288,
+    "LayoutParts stays at most 288 B"
 );
 
 impl LayoutParts {

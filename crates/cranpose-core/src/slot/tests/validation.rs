@@ -311,7 +311,7 @@ fn validate_reports_payload_count_mismatch_structurally() {
             payload_type: crate::slot::PayloadType::of::<i32>(),
             source: crate::slot::BRANCH_PATH_ROOT,
             kind: PayloadKind::Internal,
-            value: Box::new(0_i32),
+            value: crate::slot::PayloadValue::boxed(Box::new(0_i32)),
         },
     );
     table.payload_anchors.set_active(extra_anchor, owner, 1);

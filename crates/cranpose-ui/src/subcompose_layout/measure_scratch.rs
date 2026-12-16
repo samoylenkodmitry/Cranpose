@@ -13,9 +13,24 @@ use crate::{layout::MeasuredNode, modifier::Size};
 pub(crate) struct SubcomposeSlot(NonZeroU32);
 
 impl SubcomposeSlot {
+    pub(crate) const MAX_RAW: u32 = (1 << 24) - 1;
+
     fn from_index(index: usize) -> Option<Self> {
         let one_based = u32::try_from(index.checked_add(1)?).ok()?;
-        NonZeroU32::new(one_based).map(Self)
+        (one_based <= Self::MAX_RAW)
+            .then(|| NonZeroU32::new(one_based).map(Self))
+            .flatten()
+    }
+
+    #[inline]
+    pub(crate) fn from_packed(raw: u32) -> Option<Self> {
+        debug_assert!(raw <= Self::MAX_RAW, "subcompose slot must fit in 24 bits");
+        NonZeroU32::new(raw).map(Self)
+    }
+
+    #[inline]
+    pub(crate) fn packed(self) -> u32 {
+        self.0.get()
     }
 
     fn index(self) -> usize {

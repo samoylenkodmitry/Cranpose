@@ -563,27 +563,31 @@ fn assert_active_payload_value(table: &SlotTable, slot: ValueSlotId, expected: &
     }
 }
 
-fn assert_payload_record_value(record: &PayloadRecord, expected: &ModelPayloadValue) {
+fn assert_table_payload(t: &SlotTable, r: &PayloadRecord, expected: &ModelPayloadValue) {
+    assert_payload_record_value(Some(&t.payloads), r, expected);
+}
+
+fn assert_payload_record_value(
+    store: Option<&crate::slot::payload_store::PayloadStore>,
+    record: &PayloadRecord,
+    expected: &ModelPayloadValue,
+) {
     match expected {
         ModelPayloadValue::I32(value) => {
             assert_eq!(record.payload_type.type_id, TypeId::of::<i32>());
-            assert_eq!(
-                *record
-                    .value
-                    .downcast_ref::<i32>()
-                    .expect("model payload must be i32"),
-                *value
-            );
+            let actual = match store {
+                Some(store) => store.record_value_ref::<i32>(record),
+                None => record.value.expect_boxed_ref().downcast_ref::<i32>(),
+            };
+            assert_eq!(*actual.expect("model payload must be i32"), *value);
         }
         ModelPayloadValue::U32(value) => {
             assert_eq!(record.payload_type.type_id, TypeId::of::<u32>());
-            assert_eq!(
-                *record
-                    .value
-                    .downcast_ref::<u32>()
-                    .expect("model payload must be u32"),
-                *value
-            );
+            let actual = match store {
+                Some(store) => store.record_value_ref::<u32>(record),
+                None => record.value.expect_boxed_ref().downcast_ref::<u32>(),
+            };
+            assert_eq!(*actual.expect("model payload must be u32"), *value);
         }
     }
 }
@@ -683,7 +687,7 @@ fn assert_model_matches_slot_table(
             expected_payload.slot,
             &expected_payload.value,
         );
-        assert_payload_record_value(payload, &expected_payload.value);
+        assert_table_payload(&harness.table, payload, &expected_payload.value);
         assert_eq!(
             harness
                 .table
@@ -776,7 +780,7 @@ fn assert_model_matches_slot_table(
             Some(PayloadAnchorLifecycle::Detached),
             "retained payload anchor must stay detached for key {key}"
         );
-        assert_payload_record_value(payload, &expected_payload.value);
+        assert_payload_record_value(None, payload, &expected_payload.value);
         assert_eq!(
             detached_group_nodes(subtree, 0)
                 .first()

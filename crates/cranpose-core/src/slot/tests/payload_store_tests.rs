@@ -7,7 +7,7 @@ fn payload(id: usize) -> PayloadRecord {
         payload_type: PayloadType::of::<usize>(),
         source: crate::slot::BRANCH_PATH_ROOT,
         kind: PayloadKind::Remember,
-        value: Box::new(id),
+        value: PayloadValue::boxed(Box::new(id)),
     }
 }
 

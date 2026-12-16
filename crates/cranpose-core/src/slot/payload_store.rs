@@ -1,8 +1,15 @@
+#[cfg(test)]
+use std::any::Any;
 use std::ops::Range;
 
 #[cfg(any(test, debug_assertions))]
 use super::SlotInvariantError;
-use super::{PayloadRecord, checked_usize_to_u32, segments::SegmentItems};
+use super::{
+    DeferredDrop, PayloadAnchor, PayloadRecord, PayloadSlabs, PayloadType, PayloadValue,
+    checked_usize_to_u32, segments::SegmentItems,
+};
+#[cfg(test)]
+use super::{PayloadInit, PayloadKind};
 use crate::collections::growth_slack::GrowthSlack;
 
 const ORDER_ENTRY_BYTES: usize = size_of::<u32>();
@@ -12,6 +19,7 @@ pub(in crate::slot) struct PayloadStore {
     order: Vec<u32>,
     slots: Vec<Option<PayloadRecord>>,
     free: Vec<u32>,
+    slabs: PayloadSlabs,
     #[cfg(any(test, feature = "leak-debug"))]
     shift_bytes: usize,
 }
@@ -46,6 +54,7 @@ impl PayloadStore {
         self.range(0..self.order.len())
     }
 
+    #[cfg(test)]
     pub(in crate::slot) fn for_each_mut(&mut self, mut visit: impl FnMut(&mut PayloadRecord)) {
         for &slot in &self.order {
             if let Some(Some(payload)) = self.slots.get_mut(slot as usize) {
@@ -54,9 +63,111 @@ impl PayloadStore {
         }
     }
 
+    pub(in crate::slot) fn slabs_mut(&mut self) -> &mut PayloadSlabs {
+        &mut self.slabs
+    }
+
+    #[cfg(test)]
+    pub(in crate::slot) fn record_value_ref<'a, T: 'static>(
+        &'a self,
+        record: &'a PayloadRecord,
+    ) -> Option<&'a T> {
+        match &record.value {
+            PayloadValue::Boxed(value) => value.downcast_ref::<T>(),
+            PayloadValue::Slab(slot) => self.slabs.get::<T>(*slot),
+        }
+    }
+
+    #[inline]
+    pub(in crate::slot) fn value_at<T: 'static>(
+        &self,
+        index: usize,
+    ) -> Option<Result<&T, (PayloadAnchor, &'static PayloadType)>> {
+        let record = self.get(index)?;
+        let resolved = match &record.value {
+            PayloadValue::Boxed(value) => value.downcast_ref::<T>(),
+            PayloadValue::Slab(slot) => self.slabs.get::<T>(*slot),
+        };
+        Some(resolved.ok_or((record.anchor, record.payload_type)))
+    }
+
+    #[inline]
+    pub(in crate::slot) fn value_at_mut<T: 'static>(
+        &mut self,
+        index: usize,
+    ) -> Option<Result<&mut T, (PayloadAnchor, &'static PayloadType)>> {
+        let slot = *self.order.get(index)?;
+        let record = self.slots.get_mut(slot as usize)?.as_mut()?;
+        let anchor = record.anchor;
+        let payload_type = record.payload_type;
+        let resolved = match &mut record.value {
+            PayloadValue::Boxed(value) => value.downcast_mut::<T>(),
+            PayloadValue::Slab(slab_slot) => self.slabs.slot_mut::<T>(*slab_slot),
+        };
+        Some(resolved.ok_or((anchor, payload_type)))
+    }
+
+    #[cfg(test)]
+    pub(in crate::slot) fn replace_record_value(
+        &mut self,
+        index: usize,
+        kind: PayloadKind,
+        init: &mut PayloadInit<'_>,
+    ) -> Box<dyn Any> {
+        let slot = *self
+            .order
+            .get(index)
+            .expect("test payload index should resolve");
+        let new_value = init.make_value(&mut self.slabs);
+        let record = self.slots[slot as usize]
+            .as_mut()
+            .expect("test payload slot should be occupied");
+        let old_value = std::mem::replace(&mut record.value, new_value);
+        record.payload_type = init.payload_type();
+        record.source = init.source();
+        record.kind = kind;
+        match old_value {
+            PayloadValue::Boxed(value) => value,
+            PayloadValue::Slab(slab_slot) => self
+                .slabs
+                .take_boxed(slab_slot)
+                .expect("replaced payload slab slot must exist"),
+        }
+    }
+
+    pub(in crate::slot) fn take_effect_drops(&mut self) -> Vec<DeferredDrop> {
+        let mut drops = Vec::new();
+        let Self {
+            order,
+            slots,
+            slabs,
+            ..
+        } = self;
+        for &slot in order.iter() {
+            if let Some(Some(payload)) = slots.get_mut(slot as usize)
+                && let Some(fresh) = payload.payload_type.fresh
+            {
+                let old = std::mem::replace(&mut payload.value, PayloadValue::Boxed(fresh()));
+                let boxed = match old {
+                    PayloadValue::Boxed(value) => Some(value),
+                    PayloadValue::Slab(slab_slot) => slabs.take_boxed(slab_slot),
+                };
+                if let Some(value) = boxed {
+                    drops.push(DeferredDrop::payload(value));
+                }
+            }
+        }
+        drops
+    }
+
+    #[cfg(test)]
     pub(in crate::slot) fn drain_rev(&mut self, sink: impl FnMut(PayloadRecord)) {
         let Self {
-            order, slots, free, ..
+            order,
+            slots,
+            free,
+            slabs,
+            ..
         } = self;
         order
             .drain(..)
@@ -65,6 +176,33 @@ impl PayloadStore {
             .for_each(sink);
         slots.clear();
         free.clear();
+        slabs.clear();
+    }
+
+    pub(in crate::slot) fn drain_rev_drops(&mut self, mut sink: impl FnMut(DeferredDrop)) {
+        let Self {
+            order,
+            slots,
+            free,
+            slabs,
+            ..
+        } = self;
+        for slot in order.drain(..).rev() {
+            let Some(payload) = slots.get_mut(slot as usize).and_then(Option::take) else {
+                continue;
+            };
+            match payload.value {
+                PayloadValue::Boxed(value) => sink(DeferredDrop::payload(value)),
+                PayloadValue::Slab(slab_slot) => {
+                    if let Some(value) = slabs.take_deferred_drop_boxed(slab_slot) {
+                        sink(DeferredDrop::payload(value));
+                    }
+                }
+            }
+        }
+        slots.clear();
+        free.clear();
+        slabs.clear();
     }
 
     pub(in crate::slot) fn split_off_order_into(&mut self, index: usize, out: &mut Vec<u32>) {
@@ -100,6 +238,7 @@ impl PayloadStore {
         self.order.shrink_to_fit();
         self.slots.shrink_to_fit();
         self.free.shrink_to_fit();
+        self.slabs.compact();
     }
 
     pub(in crate::slot) fn capacity(&self) -> usize {
@@ -109,6 +248,7 @@ impl PayloadStore {
     pub(in crate::slot) fn heap_bytes(&self) -> usize {
         (self.order.capacity() + self.free.capacity()) * ORDER_ENTRY_BYTES
             + self.slots.capacity() * size_of::<Option<PayloadRecord>>()
+            + self.slabs.heap_bytes()
     }
 
     #[cfg(any(test, feature = "leak-debug"))]
@@ -148,12 +288,21 @@ impl PayloadStore {
     fn vacate(
         slots: &mut [Option<PayloadRecord>],
         free: &mut Vec<u32>,
+        slabs: &mut PayloadSlabs,
         slot: u32,
     ) -> Option<PayloadRecord> {
-        let Some(payload) = slots.get_mut(slot as usize).and_then(Option::take) else {
+        let Some(mut payload) = slots.get_mut(slot as usize).and_then(Option::take) else {
             log::error!("payload store ignored removal of vacant slot {slot}");
             return None;
         };
+        if let PayloadValue::Slab(slab_slot) = payload.value {
+            if let Some(boxed) = slabs.take_boxed(slab_slot) {
+                payload.value = PayloadValue::Boxed(boxed);
+            } else {
+                log::error!("payload store missing slab slot during vacate");
+                payload.value = PayloadValue::Boxed(Box::new(()));
+            }
+        }
         free.push(slot);
         Some(payload)
     }
@@ -246,11 +395,15 @@ impl SegmentItems for PayloadStore {
     fn remove_items(&mut self, range: Range<usize>) -> Vec<PayloadRecord> {
         self.note_shift(self.order.len().saturating_sub(range.end));
         let Self {
-            order, slots, free, ..
+            order,
+            slots,
+            free,
+            slabs,
+            ..
         } = self;
         order
             .drain(range)
-            .filter_map(|slot| Self::vacate(slots, free, slot))
+            .filter_map(|slot| Self::vacate(slots, free, slabs, slot))
             .collect()
     }
 

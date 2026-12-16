@@ -60,6 +60,7 @@ pub mod shaper;
 /// The stretches of a paragraph that shape alike.
 pub mod shaping_span;
 mod simple_glyf;
+mod small_one;
 /// Text styles: `SpanStyle`, `ParagraphStyle` and `TextStyle`.
 pub mod style;
 /// The bold and the italic a layout's glyphs ask of faces that lack them.

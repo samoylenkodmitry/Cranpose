@@ -1,6 +1,7 @@
 use super::{
     GroupPayloadRange, GroupRange, GroupRecord, PayloadAnchor, PayloadKind, PayloadRange,
-    PayloadRecord, PayloadType, SlotTable, SlotWriteSessionState, ValueSlotId,
+    PayloadRecord, PayloadSlabs, PayloadType, PayloadValue, SlotTable, SlotWriteSessionState,
+    ValueSlotId,
     segments::{
         PayloadSegment, SegmentItems, extract_subtree_segment, group_segment_len,
         group_segment_len_checked, group_segment_range_checked, group_segment_start,
@@ -19,13 +20,13 @@ pub(in crate::slot) struct PayloadLocationRefresh {
 pub(crate) struct PayloadInit<'a> {
     payload_type: &'static PayloadType,
     source: crate::Key,
-    make: &'a mut dyn FnMut() -> Box<dyn std::any::Any>,
+    make: &'a mut dyn FnMut(&mut PayloadSlabs) -> PayloadValue,
 }
 
 impl<'a> PayloadInit<'a> {
     pub(crate) fn new<T: 'static>(
         source: crate::Key,
-        make: &'a mut dyn FnMut() -> Box<dyn std::any::Any>,
+        make: &'a mut dyn FnMut(&mut PayloadSlabs) -> PayloadValue,
     ) -> Self {
         Self {
             payload_type: PayloadType::of::<T>(),
@@ -36,13 +37,23 @@ impl<'a> PayloadInit<'a> {
 
     pub(in crate::slot) fn new_effect<T: Default + 'static>(
         source: crate::Key,
-        make: &'a mut dyn FnMut() -> Box<dyn std::any::Any>,
+        make: &'a mut dyn FnMut(&mut PayloadSlabs) -> PayloadValue,
     ) -> Self {
         Self {
             payload_type: PayloadType::effect::<T>(),
             source,
             make,
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::slot) fn payload_type(&self) -> &'static PayloadType {
+        self.payload_type
+    }
+
+    #[cfg(test)]
+    pub(in crate::slot) fn source(&self) -> crate::Key {
+        self.source
     }
 
     pub(in crate::slot) fn matches(&self, payload: &PayloadRecord) -> bool {
@@ -55,21 +66,21 @@ impl<'a> PayloadInit<'a> {
         }
     }
 
-    fn make_value(&mut self) -> Box<dyn std::any::Any> {
-        (self.make)()
+    pub(in crate::slot) fn make_value(&mut self, slabs: &mut PayloadSlabs) -> PayloadValue {
+        (self.make)(slabs)
     }
 }
 
-// The boxed value of a payload, made once from `init`.
+// Stores a payload value in the table's typed slab, made once from `init`.
 pub(crate) fn payload_make<T: 'static>(
     init: impl FnOnce() -> T,
-) -> impl FnMut() -> Box<dyn std::any::Any> {
+) -> impl FnMut(&mut PayloadSlabs) -> PayloadValue {
     let mut init = Some(init);
-    move || {
+    move |slabs| {
         let Some(init) = init.take() else {
             payload_init_reused();
         };
-        Box::new(init())
+        slabs.insert_with(init)
     }
 }
 
@@ -77,19 +88,6 @@ pub(crate) fn payload_make<T: 'static>(
 #[inline(never)]
 fn payload_init_reused() -> ! {
     panic!("payload init must run at most once")
-}
-
-#[cfg(test)]
-fn replace_payload_record(
-    record: &mut PayloadRecord,
-    kind: PayloadKind,
-    init: &mut PayloadInit<'_>,
-) -> Box<dyn std::any::Any> {
-    let old_value = std::mem::replace(&mut record.value, init.make_value());
-    record.payload_type = init.payload_type;
-    record.source = init.source;
-    record.kind = kind;
-    old_value
 }
 
 impl SlotTable {
@@ -321,6 +319,7 @@ impl SlotTable {
             );
             return None;
         };
+        let value = init.make_value(self.payloads.slabs_mut());
         self.insert_group_payload(
             owner_index,
             insert_index,
@@ -329,7 +328,7 @@ impl SlotTable {
                 payload_type: init.payload_type,
                 source: init.source,
                 kind,
-                value: init.make_value(),
+                value,
             },
         );
         if refresh_index {
@@ -352,9 +351,7 @@ impl SlotTable {
         let owner_index = self
             .active_group_index(owner)
             .expect("test payload owner should resolve");
-        let mut value = Some(value);
-        let mut make =
-            move || -> Box<dyn std::any::Any> { Box::new(value.take().expect("value once")) };
+        let mut make = payload_make(|| value);
         let mut init = PayloadInit::new::<T>(source, &mut make);
         self.insert_value_payload_internal(owner, owner_index, insert_index, kind, &mut init, true)
             .unwrap_or(PayloadAnchor::INVALID)
@@ -369,14 +366,12 @@ impl SlotTable {
         value: T,
     ) -> Box<dyn std::any::Any> {
         let source = super::BRANCH_PATH_ROOT;
-        let mut value = Some(value);
-        let mut make =
-            move || -> Box<dyn std::any::Any> { Box::new(value.take().expect("value once")) };
+        let mut make = payload_make(|| value);
         let mut init = PayloadInit::new::<T>(source, &mut make);
-        let record = self
-            .group_payload_record_at_mut(group_index, payload_index)
+        let index = self
+            .group_payload_absolute_index(group_index, payload_index)
             .expect("test payload index should resolve");
-        replace_payload_record(record, kind, &mut init)
+        self.payloads.replace_record_value(index, kind, &mut init)
     }
 
     pub(super) fn use_value_payload_at_cursor(

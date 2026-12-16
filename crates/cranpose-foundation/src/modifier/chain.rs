@@ -120,11 +120,19 @@ pub struct ModifierNodeChain {
         reason = "one word in every chain, where a vector takes three"
     )]
     delegated_order: Option<Box<Vec<(NodePath, NodeCapabilities, NodeCapabilities)>>>,
-    /// Whether the chain's nodes are attached. A node that joins an attached
-    /// chain attaches as it joins; one that joins a detached chain waits for
-    /// [`Self::attach_nodes`].
+    // Whether the chain's nodes are attached. A node that joins an attached
+    // chain attaches as it joins; one that joins a detached chain waits for
+    // `Self::attach_nodes`.
     attached: bool,
+    // Packed into the tail padding next to `attached` so `ModifierChainHandle`
+    // does not pay an extra word for it.
+    layout_direction: cranpose_ui_layout::LayoutDirection,
 }
+
+const _: () = assert!(
+    size_of::<ModifierNodeChain>() <= 64,
+    "ModifierNodeChain stays at most 64 B"
+);
 
 impl Default for ModifierNodeChain {
     fn default() -> Self {
@@ -325,7 +333,25 @@ impl ModifierNodeChain {
             aggregated_capabilities: NodeCapabilities::empty(),
             delegated_order: None,
             attached: false,
+            layout_direction: cranpose_ui_layout::LayoutDirection::Ltr,
         }
+    }
+
+    /// The layout direction associated with this chain.
+    #[inline]
+    pub fn layout_direction(&self) -> cranpose_ui_layout::LayoutDirection {
+        self.layout_direction
+    }
+
+    /// Updates the layout direction associated with this chain and reports
+    /// whether it changed.
+    #[inline]
+    pub fn set_layout_direction(&mut self, direction: cranpose_ui_layout::LayoutDirection) -> bool {
+        if self.layout_direction == direction {
+            return false;
+        }
+        self.layout_direction = direction;
+        true
     }
 
     /// Detaches all nodes in the chain.

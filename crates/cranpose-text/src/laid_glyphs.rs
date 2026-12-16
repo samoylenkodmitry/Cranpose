@@ -6,24 +6,16 @@ use crate::{
     shaped_glyphs::{BreakBefore, GlyphOffset, ShapedGlyph, ShapedGlyphs},
 };
 
-// The glyphs of a layout, with where the first draw from the pen when any
-// draws off it, as `ShapedGlyphs` holds them; the copies of a layout and a
-// relayout that adds no glyphs share them.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct LaidGlyphs {
-    glyphs: Glyphs,
-    offsets: Option<Arc<[GlyphOffset]>>,
-}
-
-impl PartialEq for LaidGlyphs {
-    fn eq(&self, other: &Self) -> bool {
-        self.all() == other.all() && self.offsets == other.offsets
-    }
-}
-
 // Inline capacity for short runs (short labels or numbers) so they stay
 // inside `Arc<LayoutBody>` with no second `Arc<[PackedGlyph]>` allocation.
 const INLINE_GLYPHS: usize = 6;
+
+// A layout's glyphs when at least one glyph draws off its pen.
+#[derive(Clone, Debug)]
+pub(crate) struct OffsetGlyphs {
+    glyphs: Glyphs,
+    offsets: Arc<[GlyphOffset]>,
+}
 
 // A layout's glyphs: in eight bytes each when every one fits them, as the
 // glyphs of all but the widest fonts do.
@@ -42,12 +34,52 @@ enum Glyphs {
     Full(Arc<[ShapedGlyph]>),
 }
 
-impl Default for Glyphs {
+impl Glyphs {
+    fn all(&self) -> RunGlyphs<'_> {
+        match self {
+            Self::Inline { glyphs, len } => RunGlyphs::Packed(&glyphs[..usize::from(*len)]),
+            Self::Packed { room, len } => RunGlyphs::Packed(&room[..widen(*len)]),
+            Self::Full(glyphs) => RunGlyphs::Full(glyphs),
+        }
+    }
+}
+
+// The glyphs of a layout, with where the first draw from the pen when any
+// draws off it, as `ShapedGlyphs` holds them; the copies of a layout and a
+// relayout that adds no glyphs share them.
+#[derive(Clone, Debug)]
+pub(crate) enum LaidGlyphs {
+    Inline {
+        glyphs: [PackedGlyph; INLINE_GLYPHS],
+        len: u8,
+    },
+    // The first `len` glyphs of `room`, which holds more when the layout
+    // took the room of more glyphs, as a counter's number one digit shorter.
+    Packed {
+        room: Arc<[PackedGlyph]>,
+        len: u32,
+    },
+    Full(Arc<[ShapedGlyph]>),
+    WithOffsets(Arc<OffsetGlyphs>),
+}
+
+const _: () = assert!(
+    size_of::<LaidGlyphs>() <= 56,
+    "LaidGlyphs stays at most 56 B"
+);
+
+impl Default for LaidGlyphs {
     fn default() -> Self {
         Self::Inline {
             glyphs: [PackedGlyph::ZERO; INLINE_GLYPHS],
             len: 0,
         }
+    }
+}
+
+impl PartialEq for LaidGlyphs {
+    fn eq(&self, other: &Self) -> bool {
+        self.all() == other.all() && self.offsets_slice() == other.offsets_slice()
     }
 }
 
@@ -178,6 +210,17 @@ impl LaidGlyphs {
     // One pass packs the glyphs and checks them: glyphs too wide for eight
     // bytes, which few fonts have, leave the packed room for storage of
     // their own.
+    fn from_glyphs(glyphs: Glyphs, offsets: Option<Arc<[GlyphOffset]>>) -> Self {
+        if let Some(offsets) = offsets {
+            return Self::WithOffsets(Arc::new(OffsetGlyphs { glyphs, offsets }));
+        }
+        match glyphs {
+            Glyphs::Inline { glyphs, len } => Self::Inline { glyphs, len },
+            Glyphs::Packed { room, len } => Self::Packed { room, len },
+            Glyphs::Full(glyphs) => Self::Full(glyphs),
+        }
+    }
+
     pub(crate) fn new(shaped: &ShapedGlyphs) -> Self {
         let offsets = shaped.offsets();
         let offsets = offsets
@@ -185,7 +228,7 @@ impl LaidGlyphs {
             .any(|offset| *offset != GlyphOffset::default())
             .then(|| Arc::from(offsets));
         if let Some(glyphs) = Self::try_inline(shaped) {
-            return Self { glyphs, offsets };
+            return Self::from_glyphs(glyphs, offsets);
         }
         let mut fits = true;
         // Collected from an iterator of known length, in one allocation.
@@ -200,7 +243,7 @@ impl LaidGlyphs {
             Ok(len) if fits => Glyphs::Packed { room, len },
             _ => Glyphs::Full(Arc::from(&shaped[..])),
         };
-        Self { glyphs, offsets }
+        Self::from_glyphs(glyphs, offsets)
     }
 
     // Keeps `shaped` in the room of `spare` when nothing else holds that,
@@ -212,12 +255,9 @@ impl LaidGlyphs {
             .iter()
             .all(|offset| *offset == GlyphOffset::default());
         if zero_offsets && let Some(glyphs) = Self::try_inline(shaped) {
-            return Self {
-                glyphs,
-                offsets: None,
-            };
+            return Self::from_glyphs(glyphs, None);
         }
-        if let Glyphs::Packed { mut room, .. } = spare.glyphs
+        if let Self::Packed { mut room, .. } = spare
             && takes_room(room.len(), shaped.len())
             && let Ok(len) = u32::try_from(shaped.len())
             && zero_offsets
@@ -232,10 +272,7 @@ impl LaidGlyphs {
                 *slot = PackedGlyph::pack(glyph);
             }
             if fits {
-                return Self {
-                    glyphs: Glyphs::Packed { room, len },
-                    offsets: None,
-                };
+                return Self::Packed { room, len };
             }
         }
         Self::new(shaped)
@@ -251,22 +288,30 @@ impl LaidGlyphs {
     }
 
     fn all(&self) -> RunGlyphs<'_> {
-        match &self.glyphs {
-            Glyphs::Inline { glyphs, len } => RunGlyphs::Packed(&glyphs[..usize::from(*len)]),
-            Glyphs::Packed { room, len } => RunGlyphs::Packed(&room[..widen(*len)]),
-            Glyphs::Full(glyphs) => RunGlyphs::Full(glyphs),
+        match self {
+            Self::Inline { glyphs, len } => RunGlyphs::Packed(&glyphs[..usize::from(*len)]),
+            Self::Packed { room, len } => RunGlyphs::Packed(&room[..widen(*len)]),
+            Self::Full(glyphs) => RunGlyphs::Full(glyphs),
+            Self::WithOffsets(offset_glyphs) => offset_glyphs.glyphs.all(),
+        }
+    }
+
+    fn offsets_slice(&self) -> Option<&[GlyphOffset]> {
+        match self {
+            Self::WithOffsets(offset_glyphs) => Some(&offset_glyphs.offsets),
+            Self::Inline { .. } | Self::Packed { .. } | Self::Full(_) => None,
         }
     }
 
     // Whether a glyph draws off its pen.
     pub(crate) fn has_offsets(&self) -> bool {
-        self.offsets.is_some()
+        matches!(self, Self::WithOffsets(_))
     }
 
     // Where the first glyphs of `range` draw from the pen, when any glyph
     // draws off it; the glyphs past them draw at the pen.
     pub(crate) fn offsets(&self, range: Range<usize>) -> Option<&[GlyphOffset]> {
-        self.offsets.as_deref().map(|offsets| {
+        self.offsets_slice().map(|offsets| {
             let len = offsets.len();
             &offsets[range.start.min(len)..range.end.min(len)]
         })

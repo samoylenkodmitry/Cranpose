@@ -1,3 +1,4 @@
+mod compact_measured;
 mod layout_cells;
 mod layout_dirt;
 mod layout_invalidation_diag;

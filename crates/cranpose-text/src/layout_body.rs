@@ -1,63 +1,181 @@
-use smallvec::SmallVec;
-
 use crate::{
     bidi_level::BidiLevel,
     glyph_ink::{InkReach, OutlineBox},
     index_range::widen,
     laid_glyphs::{LaidGlyphs, RunGlyphs},
     paragraph::TextAlign,
+    small_one::{SmallOne, SmallOneWord},
     synthesized_style::SynthesizedStyle,
     text_layout::{GlyphRun, LayoutLine, LineRun, WidthRange},
     typeface::Typeface,
 };
 
+const FLAG_DID_OVERFLOW_HEIGHT: u8 = 1 << 0;
+const FLAG_RTL: u8 = 1 << 1;
+const FLAG_OFF_INDENT: u8 = 1 << 2;
+const FLAG_FOLLOWS_MAX: u8 = 1 << 3;
+const FLAG_HAS_HOLD: u8 = 1 << 4;
+const FLAG_HAS_SYNTHESIZED_BOLD: u8 = 1 << 5;
+const FLAG_SYNTHESIZED_ITALIC: u8 = 1 << 6;
+
 // What a layout holds at every width it is aligned at.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LayoutBody {
     // Most text is one line in one run of one typeface, which these hold
     // without allocating.
-    pub(crate) faces: SmallVec<[Typeface; 1]>,
+    pub(crate) faces: SmallOneWord<Typeface>,
     // Shared with the bodies copied to place the lines anew.
     pub(crate) glyphs: LaidGlyphs,
-    pub(crate) runs: SmallVec<[LineRun; 1]>,
-    pub(crate) lines: SmallVec<[LayoutLine; 1]>,
+    pub(crate) runs: SmallOne<LineRun>,
+    pub(crate) lines: SmallOne<LayoutLine>,
     // The widest line with its indent.
     pub(crate) widest: f32,
     pub(crate) height: f32,
     // The first line's height before the paragraph's edges trim it: the
     // distance from its baseline down to the next line's.
     pub(crate) advance: f32,
-    pub(crate) did_overflow_height: bool,
-    // Whether a line runs right to left.
-    pub(crate) rtl: bool,
-    // Whether a line sits off its indent or stretches: new lines sit at
-    // their indents, unstretched, until `align_lines` places them.
-    pub(crate) off_indent: bool,
-    // The widths at which the text breaks into the same lines; `None` when
-    // only its own width is known to.
-    pub(crate) hold: Option<WidthRange>,
+    // The widths at which the text breaks into the same lines; valid when
+    // `FLAG_HAS_HOLD` is set.
+    hold: WidthRange,
     // What the width the lines wrap at follows: the max intrinsic width
-    // rounded up to whole device pixels, and whether the widest the
-    // paragraph may be counts, which it does when lines wrap or an ellipsis
-    // cuts them.
+    // rounded up to whole device pixels.
     pub(crate) content_width: f32,
-    pub(crate) follows_max: bool,
     // The widest line rounded up to whole device pixels: the width of a
     // paragraph whose lines wrap.
     pub(crate) line_width: f32,
     // How many glyphs, from the first, shaping placed: an ellipsis's and a
     // hyphen's follow them.
     pub(crate) shaped: u32,
+    // Size of the largest glyphs whose face lacks bold; valid when
+    // `FLAG_HAS_SYNTHESIZED_BOLD` is set.
+    synthesized_bold: f32,
     // Whether a glyph may put ink past its advance or its typeface's lines,
     // as the layouter found it.
     pub(crate) ink_reach: InkReach,
-    // The bold and the italic the glyphs ask of faces that lack them.
-    pub(crate) synthesized: SynthesizedStyle,
+    // Packed `FLAG_*` bits.
+    flags: u8,
     // The box around the glyphs' outlines in the lines' places.
     pub(crate) outline_box: OutlineBox,
 }
 
+const _: () = assert!(
+    size_of::<LayoutBody>() <= 240,
+    "LayoutBody stays at most 240 B"
+);
+
+impl Default for LayoutBody {
+    fn default() -> Self {
+        Self {
+            faces: SmallOneWord::Empty,
+            glyphs: LaidGlyphs::default(),
+            runs: SmallOne::Empty,
+            lines: SmallOne::Empty,
+            widest: 0.0,
+            height: 0.0,
+            advance: 0.0,
+            hold: WidthRange::ALL,
+            content_width: 0.0,
+            line_width: 0.0,
+            shaped: 0,
+            synthesized_bold: 0.0,
+            ink_reach: InkReach::default(),
+            flags: 0,
+            outline_box: OutlineBox::default(),
+        }
+    }
+}
+
 impl LayoutBody {
+    #[inline]
+    fn flag(&self, bit: u8) -> bool {
+        (self.flags & bit) != 0
+    }
+
+    #[inline]
+    fn set_flag(&mut self, bit: u8, value: bool) {
+        if value {
+            self.flags |= bit;
+        } else {
+            self.flags &= !bit;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn did_overflow_height(&self) -> bool {
+        self.flag(FLAG_DID_OVERFLOW_HEIGHT)
+    }
+
+    #[inline]
+    pub(crate) fn set_did_overflow_height(&mut self, value: bool) {
+        self.set_flag(FLAG_DID_OVERFLOW_HEIGHT, value);
+    }
+
+    #[inline]
+    pub(crate) fn or_rtl(&mut self, rtl: bool) {
+        if rtl {
+            self.flags |= FLAG_RTL;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn follows_max(&self) -> bool {
+        self.flag(FLAG_FOLLOWS_MAX)
+    }
+
+    #[inline]
+    pub(crate) fn set_follows_max(&mut self, value: bool) {
+        self.set_flag(FLAG_FOLLOWS_MAX, value);
+    }
+
+    #[inline]
+    pub(crate) fn hold(&self) -> Option<WidthRange> {
+        self.flag(FLAG_HAS_HOLD).then_some(self.hold)
+    }
+
+    #[inline]
+    pub(crate) fn hold_mut(&mut self) -> Option<&mut WidthRange> {
+        self.flag(FLAG_HAS_HOLD).then_some(&mut self.hold)
+    }
+
+    #[inline]
+    pub(crate) fn set_hold(&mut self, hold: Option<WidthRange>) {
+        match hold {
+            Some(range) => {
+                self.hold = range;
+                self.flags |= FLAG_HAS_HOLD;
+            }
+            None => {
+                self.hold = WidthRange::ALL;
+                self.flags &= !FLAG_HAS_HOLD;
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn synthesized(&self) -> SynthesizedStyle {
+        SynthesizedStyle {
+            bold_size: self
+                .flag(FLAG_HAS_SYNTHESIZED_BOLD)
+                .then_some(self.synthesized_bold),
+            italic: self.flag(FLAG_SYNTHESIZED_ITALIC),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_synthesized(&mut self, style: SynthesizedStyle) {
+        match style.bold_size {
+            Some(size) => {
+                self.synthesized_bold = size;
+                self.flags |= FLAG_HAS_SYNTHESIZED_BOLD;
+            }
+            None => {
+                self.synthesized_bold = 0.0;
+                self.flags &= !FLAG_HAS_SYNTHESIZED_BOLD;
+            }
+        }
+        self.set_flag(FLAG_SYNTHESIZED_ITALIC, style.italic);
+    }
+
     // The glyph runs of `line`, left to right.
     pub(crate) fn glyph_runs(&self, line: usize) -> impl Iterator<Item = GlyphRun<'_>> + '_ {
         let line = &self.lines[line];
@@ -77,7 +195,7 @@ impl LayoutBody {
     // The width the lines wrap at between `min_width` and `max_width`, as
     // Compose's `finalMaxWidth` gives it.
     pub(crate) fn wrap_width(&self, min_width: f32, max_width: f32) -> f32 {
-        let max_width = if self.follows_max {
+        let max_width = if self.follows_max() {
             max_width
         } else {
             f32::INFINITY
@@ -140,14 +258,12 @@ impl LayoutBody {
         self.widest = 0.0;
         self.height = 0.0;
         self.advance = 0.0;
-        self.did_overflow_height = false;
-        self.rtl = false;
-        self.off_indent = false;
-        self.hold = None;
+        self.hold = WidthRange::ALL;
         self.content_width = 0.0;
-        self.follows_max = false;
         self.line_width = 0.0;
         self.shaped = 0;
+        self.synthesized_bold = 0.0;
+        self.flags = 0;
     }
 
     // Gives back the room of the faces, lines and runs past four times their
@@ -164,15 +280,15 @@ impl LayoutBody {
     // Out of line: only a text of several lines, runs or faces needs it.
     #[inline(never)]
     fn give_back_spilled_room(&mut self) {
-        give_back_room(&mut self.faces);
-        give_back_room(&mut self.runs);
-        give_back_room(&mut self.lines);
+        self.faces.give_back_room();
+        self.runs.give_back_room();
+        self.lines.give_back_room();
     }
 
     // Whether `align` places every line at its indent whatever the width:
     // the start and the left do, of lines that run left to right.
     pub(crate) fn keeps_lines_at_indent(&self, align: TextAlign) -> bool {
-        !self.rtl
+        !self.flag(FLAG_RTL)
             && matches!(
                 align,
                 TextAlign::Start | TextAlign::Left | TextAlign::Unspecified
@@ -184,7 +300,7 @@ impl LayoutBody {
     // the free width changes.
     pub(crate) fn lines_move(&self, width: f32, align: TextAlign) -> bool {
         if self.keeps_lines_at_indent(align) {
-            return self.off_indent;
+            return self.flag(FLAG_OFF_INDENT);
         }
         align == TextAlign::Justify
             || self.lines.iter().any(|line| {
@@ -198,7 +314,7 @@ impl LayoutBody {
     // glyphs.
     pub(crate) fn align_lines(&mut self, width: f32, align: TextAlign) -> bool {
         let mut moved = false;
-        self.off_indent = false;
+        self.set_flag(FLAG_OFF_INDENT, false);
         for index in 0..self.lines.len() {
             let before = (self.lines[index].left, self.lines[index].stretch);
             self.unjustify(index);
@@ -219,7 +335,9 @@ impl LayoutBody {
             };
             moved |= line.left.to_bits() != before.0.to_bits()
                 || line.stretch.to_bits() != before.1.to_bits();
-            self.off_indent |= line.stretch != 0.0 || line.left.to_bits() != line.indent.to_bits();
+            if line.stretch != 0.0 || line.left.to_bits() != line.indent.to_bits() {
+                self.flags |= FLAG_OFF_INDENT;
+            }
         }
         moved
     }
@@ -301,19 +419,4 @@ fn align_fraction(align: TextAlign, level: BidiLevel) -> f32 {
         TextAlign::Start | TextAlign::Justify | TextAlign::Unspecified => start,
         TextAlign::End => 1.0 - start,
     }
-}
-
-// Gives back the room of `items` past four times its length.
-fn give_back_room<A: smallvec::Array>(items: &mut SmallVec<A>) {
-    if items.capacity() > 4 * items.len() {
-        fit(items);
-    }
-}
-
-// Out of line, as a refill rarely gives room back: `grow` to the length
-// moves the items into room of that length, inline when they fit there.
-#[cold]
-#[inline(never)]
-fn fit<A: smallvec::Array>(items: &mut SmallVec<A>) {
-    items.grow(items.len());
 }

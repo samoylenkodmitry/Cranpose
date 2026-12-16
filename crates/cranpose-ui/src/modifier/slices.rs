@@ -14,7 +14,7 @@ use outer_layer::OuterLayer;
 pub use outer_layer::OuterLayerSlice;
 use primary::{PrimarySlice, TextSlice};
 pub use snapshot::{ModifierSlicesRef, collect_modifier_slices, collect_slices_from_modifier};
-pub(crate) use snapshot::{SlicesSnapshot, SlicesSource, collect_slices_aside};
+pub(crate) use snapshot::{SlicesSnapshot, SlicesSource, SlicesStorage, collect_slices_aside};
 
 use super::{ModifierChainHandle, Point, coordinator_rect::CoordinatorRect};
 use crate::{

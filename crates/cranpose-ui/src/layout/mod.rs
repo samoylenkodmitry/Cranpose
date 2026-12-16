@@ -1571,7 +1571,7 @@ impl LayoutBuilderState {
             let parent_data_changed = view.parent_data.as_ref().is_some_and(|data| {
                 state.reads_parent_data_change(&*runtime_state.measure_policy, data)
             });
-            match state.measured_constraints.get() {
+            match state.measured_constraints() {
                 Some(constraints) if !state.read_intrinsics() && !parent_data_changed => {
                     ChildChange::Changed(ChangedChild {
                         constraints,
@@ -1633,11 +1633,11 @@ impl LayoutBuilderState {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct MeasuredNode {
-    size: Size,
-    offset: Point,
-    content_offset: Point,
-    alignment_lines: AlignmentLines,
-    window_root: bool,
+    pub(crate) size: Size,
+    pub(crate) offset: Point,
+    pub(crate) content_offset: Point,
+    pub(crate) alignment_lines: AlignmentLines,
+    pub(crate) window_root: bool,
 }
 
 impl MeasuredNode {

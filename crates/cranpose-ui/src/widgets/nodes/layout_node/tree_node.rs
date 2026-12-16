@@ -121,7 +121,7 @@ impl Node for LayoutNode {
     }
 
     fn is_virtual(&self) -> bool {
-        self.is_virtual
+        self.flag(super::FLAG_IS_VIRTUAL)
     }
 
     fn descendant_needs_measure(&self) -> bool {
@@ -129,12 +129,12 @@ impl Node for LayoutNode {
     }
 
     fn mark_needs_semantics(&self) {
-        self.needs_semantics.set(true);
+        self.set_flag(super::FLAG_NEEDS_SEMANTICS, true);
         self.forget_semantics_reach();
     }
 
     fn mark_descendant_needs_semantics(&self) {
-        self.descendant_needs_semantics.set(true);
+        self.set_flag(super::FLAG_DESCENDANT_NEEDS_SEMANTICS, true);
     }
 
     fn needs_semantics(&self) -> bool {
@@ -163,19 +163,13 @@ impl Node for LayoutNode {
             parts,
             children,
             density: _,
-            is_virtual: _,
-            needs_semantics,
-            descendant_needs_semantics,
-            needs_redraw,
-            needs_pointer_pass,
-            needs_focus_sync,
-            debug_modifiers,
+            flags,
+            semantics_reach,
+            owner_context_id,
             id,
             parent,
             folded_parent,
-            modifier_slices_snapshot,
-            semantics_reach,
-            owner_context_id,
+            modifier_slices,
             modifier_chain,
             #[cfg(feature = "inspection")]
                 source_trace: _,
@@ -190,23 +184,18 @@ impl Node for LayoutNode {
             children.clear();
         }
         *modifier_chain = ModifierChainHandle::detached(LayoutEnvironment::default().direction);
-        *modifier_slices_snapshot = crate::modifier::SlicesSnapshot::default();
+        *modifier_slices = crate::modifier::SlicesStorage::default();
         parent.set(None);
         folded_parent.set(None);
         semantics_reach.set(None);
-        needs_semantics.set(false);
-        descendant_needs_semantics.set(false);
-        needs_redraw.set(false);
-        needs_pointer_pass.set(false);
-        needs_focus_sync.set(false);
-        debug_modifiers.set(false);
+        flags.set((flags.get() & super::FLAG_IS_VIRTUAL) | super::FLAG_SLICES_STALE);
     }
 
     fn rehouse_for_recycle(&self) -> Option<Box<dyn Node>> {
         // The box comes first, so the shell is made in it.
         Some(Box::write(
             Box::new_uninit(),
-            Self::new_recycled_shell(self.is_virtual),
+            Self::new_recycled_shell(self.flag(super::FLAG_IS_VIRTUAL)),
         ))
     }
 
@@ -216,7 +205,10 @@ impl Node for LayoutNode {
         // IME composition, and its caches and registry entry stay true for
         // it. Only its child list, which a spike of children may have grown,
         // is cut to size. The shell left behind has no id to unregister.
-        let mut node = std::mem::replace(self, Self::new_recycled_shell(self.is_virtual));
+        let mut node = std::mem::replace(
+            self,
+            Self::new_recycled_shell(self.flag(super::FLAG_IS_VIRTUAL)),
+        );
         node.children.shrink_to_fit();
         Some(Box::new(node))
     }
