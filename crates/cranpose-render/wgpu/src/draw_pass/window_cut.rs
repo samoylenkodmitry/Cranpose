@@ -79,7 +79,7 @@ impl WindowCut {
             for chunk in segment.ops.chunks(CHUNK_OPS) {
                 let mut union = EMPTY_BOX;
                 for op in chunk {
-                    let item = op_draw_bounds(segment.scene, op, segment.scale)
+                    let item = op_draw_bounds(segment.scene, *op, segment.scale)
                         .map_or(EMPTY_BOX, rect_box);
                     union = [
                         union[0].min(item[0]),
@@ -97,7 +97,7 @@ impl WindowCut {
             segment
                 .ops
                 .iter()
-                .map(|op| op_draw_bounds(segment.scene, op, segment.scale)),
+                .map(|op| op_draw_bounds(segment.scene, *op, segment.scale)),
         );
     }
 

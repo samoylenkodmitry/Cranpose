@@ -344,7 +344,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let readiness = if renderer.depth_gate.stayed_closed() {
             FirstOpReadiness::WaitingPipelines
         } else {
-            first_op_ready(renderer, first, run, self.depth, &mut self.clip_scissor)
+            first_op_ready(renderer, *first, run, self.depth, &mut self.clip_scissor)
         };
         if readiness != FirstOpReadiness::Ready {
             return self.prepare_unready_span(
@@ -364,7 +364,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         for (offset, op) in span_ops.iter().enumerate() {
             let mut items = OpItems::of(
                 run.segment.scene,
-                op,
+                *op,
                 None,
                 (viewport_rect, run.segment.scale, Texts::Drawn),
             );

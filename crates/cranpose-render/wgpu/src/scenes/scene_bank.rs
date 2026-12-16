@@ -17,8 +17,9 @@ use crate::{
     collect::ChildLayer,
     retained_pass::{RetainedChunkRef, RetainedSpan},
     scene::{
-        BackdropLayer, DrawOp, DrawOpKind, EffectLayer, ImageDraw, Placement, RRectShadowDraw,
-        RunDraw, ShadowDraw, TextDraw,
+        BackdropLayer, DRAW_OP_TAG_IMAGE, DRAW_OP_TAG_RETAINED_CHUNK, DRAW_OP_TAG_RRECT_SHADOW,
+        DRAW_OP_TAG_RUN, DRAW_OP_TAG_SHADOW, DRAW_OP_TAG_TEXT, DrawOp, EffectLayer, ImageDraw,
+        Placement, RRectShadowDraw, RunDraw, ShadowDraw, TextDraw,
     },
 };
 
@@ -70,12 +71,28 @@ pub(crate) struct SceneBank {
 // names it by. It holds for one frame's scenes, so it neither compares nor
 // hashes: no key that outlives the frame can take it.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct DrawIndex(pub(super) usize);
+pub(crate) struct DrawIndex(u32);
 
 impl DrawIndex {
+    #[inline]
+    pub(crate) const fn from_raw(raw: u32) -> Self {
+        Self(raw)
+    }
+
     #[cfg(test)]
-    pub(crate) const fn at(index: usize) -> Self {
-        Self(index)
+    #[inline]
+    pub(crate) const fn raw(self) -> u32 {
+        self.0
+    }
+
+    #[inline]
+    pub(super) const fn index(self) -> usize {
+        self.0 as usize
+    }
+
+    #[cfg(test)]
+    pub(crate) fn at(index: usize) -> Self {
+        Self(u32::try_from(index).expect("test draw index fits in u32"))
     }
 }
 
@@ -157,20 +174,12 @@ impl SceneBank {
     // Pushes `draw` onto the list `list` picks, and a draw op of `kind` at
     // the next z that draws it.
     #[inline]
-    fn push_drawn<T>(
-        &mut self,
-        draw: T,
-        list: impl FnOnce(&mut Self) -> &mut Vec<T>,
-        kind: impl FnOnce(DrawIndex) -> DrawOpKind,
-    ) {
+    fn push_drawn<T>(&mut self, draw: T, list: impl FnOnce(&mut Self) -> &mut Vec<T>, tag: u32) {
         let z_index = self.take_z();
         let draws = list(self);
-        let index = DrawIndex(draws.len());
+        let index = draws.len();
         draws.push(draw);
-        self.draw_ops.push(DrawOp {
-            z_index,
-            kind: kind(index),
-        });
+        self.draw_ops.push(DrawOp::from_parts(z_index, tag, index));
     }
 
     // Where the draws that take a snap anchor stand.
@@ -274,7 +283,7 @@ impl SceneBank {
     }
 
     fn push_run_unflushed(&mut self, run: RunDraw) {
-        self.push_drawn(run, |bank| &mut bank.runs, DrawOpKind::Run);
+        self.push_drawn(run, |bank| &mut bank.runs, DRAW_OP_TAG_RUN);
     }
 
     pub(crate) fn push_image(&mut self, draw: ImageDraw) {
@@ -283,12 +292,12 @@ impl SceneBank {
             alpha: draw.alpha.clamp(0.0, 1.0),
             ..draw
         };
-        self.push_drawn(draw, |bank| &mut bank.images, DrawOpKind::Image);
+        self.push_drawn(draw, |bank| &mut bank.images, DRAW_OP_TAG_IMAGE);
     }
 
     pub(crate) fn push_text(&mut self, draw: TextDraw) {
         self.flush_loose();
-        self.push_drawn(draw, |bank| &mut bank.texts, DrawOpKind::Text);
+        self.push_drawn(draw, |bank| &mut bank.texts, DRAW_OP_TAG_TEXT);
     }
 
     pub(crate) fn take_shadow_recorder(&mut self) -> Arc<ShapeRecorder> {
@@ -303,7 +312,7 @@ impl SceneBank {
             }
         }
         draw.z_index = self.next_z;
-        self.push_drawn(draw, |bank| &mut bank.shadow_draws, DrawOpKind::Shadow);
+        self.push_drawn(draw, |bank| &mut bank.shadow_draws, DRAW_OP_TAG_SHADOW);
     }
 
     pub(crate) fn push_rrect_shadow(&mut self, draw: RRectShadowDraw) {
@@ -311,7 +320,7 @@ impl SceneBank {
         self.push_drawn(
             draw,
             |bank| &mut bank.rrect_shadows,
-            DrawOpKind::RRectShadow,
+            DRAW_OP_TAG_RRECT_SHADOW,
         );
     }
 
@@ -325,7 +334,7 @@ impl SceneBank {
         self.push_drawn(
             chunk,
             |bank| &mut bank.retained_chunks,
-            DrawOpKind::RetainedChunk,
+            DRAW_OP_TAG_RETAINED_CHUNK,
         );
     }
 

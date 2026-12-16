@@ -43,7 +43,7 @@ impl Last {
         viewport: &ViewportUniformParams,
     ) -> Option<TargetRect> {
         // Most runs have no clip, and return before the call.
-        placement.clip?;
+        placement.clip()?;
         kept_scissor(&mut self.arena, placement, root_scale, viewport)
     }
 
@@ -99,7 +99,7 @@ impl Key {
         if !viewport.transform.is_identity() {
             return None;
         }
-        let clip = placement.clip?;
+        let clip = placement.clip()?;
         Some(Self {
             clip: [
                 clip.x.to_bits(),
@@ -110,7 +110,7 @@ impl Key {
             root_scale: root_scale.to_bits(),
             offset: [viewport.offset[0].to_bits(), viewport.offset[1].to_bits()],
             extent: (viewport.width, viewport.height),
-            snapped: placement.snap_anchor.is_some(),
+            snapped: placement.has_snap_anchor(),
         })
     }
 }

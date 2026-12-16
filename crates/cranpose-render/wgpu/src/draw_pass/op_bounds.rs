@@ -12,8 +12,8 @@ use crate::{
 /// snapped bounds within its clip, an unblurred shadow by the union of its
 /// parts. A blurred shadow draws nothing itself (it resolves to a
 /// composite).
-pub(crate) fn op_draw_bounds(scene: SceneView<'_>, op: &DrawOp, root_scale: f32) -> Option<Rect> {
-    match op.kind {
+pub(crate) fn op_draw_bounds(scene: SceneView<'_>, op: DrawOp, root_scale: f32) -> Option<Rect> {
+    match op.kind() {
         DrawOpKind::Run(index) => run_draw_bounds(scene.run(index), root_scale),
         DrawOpKind::Image(index) => image_draw_bounds(scene.image(index), root_scale),
         DrawOpKind::Text(index) => text_draw_bounds(scene.text(index), root_scale),
@@ -41,14 +41,14 @@ pub(crate) fn op_draw_bounds(scene: SceneView<'_>, op: &DrawOp, root_scale: f32)
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(crate) fn run_draw_bounds(run: &RunDraw, root_scale: f32) -> Option<Rect> {
-    clipped_bounds(run_snapped_bounds(run, root_scale), run.placement.clip)
+    clipped_bounds(run_snapped_bounds(run, root_scale), run.placement.clip())
 }
 
 // The logical rect `run`'s records draw into, snapped, before its clip.
 pub(super) fn run_snapped_bounds(run: &RunDraw, root_scale: f32) -> Rect {
     let snap_delta = run
         .placement
-        .snap_anchor
+        .snap_anchor()
         .map_or_default(|anchor| snap_delta_for_anchor(anchor, root_scale));
     run.bounds.translate(snap_delta.x, snap_delta.y)
 }
@@ -65,7 +65,7 @@ fn shadow_caster_bounds(shadow: &crate::scene::ShadowDraw, root_scale: f32) -> O
 /// Whether `op` draws any pixel inside `viewport_rect`.
 pub(crate) fn op_is_visible_in_rect(
     scene: SceneView<'_>,
-    op: &DrawOp,
+    op: DrawOp,
     viewport_rect: Rect,
     root_scale: f32,
 ) -> bool {

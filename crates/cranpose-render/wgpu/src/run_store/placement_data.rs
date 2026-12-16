@@ -92,7 +92,7 @@ impl PlacementData {
         shift: [f32; 2],
     ) -> Self {
         let snap_delta = placement
-            .snap_anchor
+            .snap_anchor()
             .map_or_default(|anchor| snap_delta_for_anchor(anchor, root_scale));
         let mut flags = placement.data_flags();
         let clip = match placement.tested_device_clip(root_scale) {
@@ -103,13 +103,13 @@ impl PlacementData {
             None => [0.0; 4],
         };
         let dither_origin = placement
-            .snap_anchor
+            .snap_anchor()
             .map_or_default(|anchor| snapped_anchor_device_origin(anchor, root_scale));
         if !turn.is_identity() {
             flags |= PLACEMENT_TURNED;
         }
         let (transform, translation, _) = turn.uniform_parts();
-        let (color_matrix, color_offset) = match &placement.color_filter {
+        let (color_matrix, color_offset) = match placement.color_filter() {
             Some(filter) => {
                 flags |= PLACEMENT_FILTERED;
                 let m = filter.as_matrix();
@@ -138,9 +138,9 @@ impl PlacementData {
             flags,
             clip,
             dither_origin: [dither_origin.x + shift[0], dither_origin.y + shift[1]],
-            alpha: placement.alpha,
+            alpha: placement.alpha(),
             clip_radius: placement
-                .rounding
+                .rounding()
                 .filter(|_| placement.clip_rounded())
                 .map_or(0.0, |rounding| rounding.radius * root_scale),
             color_matrix,

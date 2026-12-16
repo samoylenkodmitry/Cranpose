@@ -82,15 +82,129 @@ pub(crate) enum ShownArea {
     Unknown,
 }
 
+const SHOWN_KIND_HIDDEN: u8 = 0;
+const SHOWN_KIND_DRAWN: u8 = 1;
+const SHOWN_KIND_COMPOSITE: u8 = 2;
+const SHOWN_KIND_UNKNOWN: u8 = 3;
+const SHOWN_KIND_MASK: u8 = 3;
+const SHOWN_HAS_ORIGIN: u8 = 1 << 4;
+const SHOWN_OWN_EQUALS_AREA: u8 = 1 << 5;
+
+#[inline]
+fn encode_shown_area(area: ShownArea) -> (u8, Rect) {
+    match area {
+        ShownArea::Hidden => (SHOWN_KIND_HIDDEN, Rect::default()),
+        ShownArea::Drawn(rect) => (SHOWN_KIND_DRAWN, rect),
+        ShownArea::Composite(rect) => (SHOWN_KIND_COMPOSITE, rect),
+        ShownArea::Unknown => (SHOWN_KIND_UNKNOWN, Rect::default()),
+    }
+}
+
+#[inline]
+fn decode_shown_area(kind: u8, rect: Rect) -> ShownArea {
+    match kind {
+        SHOWN_KIND_HIDDEN => ShownArea::Hidden,
+        SHOWN_KIND_DRAWN => ShownArea::Drawn(rect),
+        SHOWN_KIND_COMPOSITE => ShownArea::Composite(rect),
+        _ => ShownArea::Unknown,
+    }
+}
+
 // A record, how a walk drew it, and where it drew its own draws.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ShownRecord {
     pub(crate) record: RecordRef,
-    pub(crate) area: ShownArea,
-    pub(crate) own: ShownArea,
-    // Where the origin of the record's space lies in the walk root's, when
-    // the walk drew the record in place and only moved its space there.
-    pub(crate) origin: Option<Point>,
+    area_rect: Rect,
+    own_rect: Rect,
+    origin: Point,
+    flags: u8,
+}
+
+const _: () = assert!(
+    size_of::<ShownRecord>() <= 52,
+    "ShownRecord stays at most 52 B"
+);
+
+impl ShownRecord {
+    #[inline]
+    pub(crate) fn hidden(record: RecordRef) -> Self {
+        Self {
+            record,
+            area_rect: Rect::default(),
+            own_rect: Rect::default(),
+            origin: Point::default(),
+            flags: SHOWN_OWN_EQUALS_AREA,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn same_area(record: RecordRef, area: ShownArea, origin: Option<Point>) -> Self {
+        let (kind, rect) = encode_shown_area(area);
+        let mut flags = kind | (kind << 2) | SHOWN_OWN_EQUALS_AREA;
+        let origin_point = match origin {
+            Some(point) => {
+                flags |= SHOWN_HAS_ORIGIN;
+                point
+            }
+            None => Point::default(),
+        };
+        Self {
+            record,
+            area_rect: rect,
+            own_rect: rect,
+            origin: origin_point,
+            flags,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn new(
+        record: RecordRef,
+        area: ShownArea,
+        own: ShownArea,
+        origin: Option<Point>,
+    ) -> Self {
+        let (area_kind, area_rect) = encode_shown_area(area);
+        let (own_kind, own_rect) = encode_shown_area(own);
+        let mut flags = area_kind | (own_kind << 2);
+        if area == own {
+            flags |= SHOWN_OWN_EQUALS_AREA;
+        }
+        let origin_point = match origin {
+            Some(point) => {
+                flags |= SHOWN_HAS_ORIGIN;
+                point
+            }
+            None => Point::default(),
+        };
+        Self {
+            record,
+            area_rect,
+            own_rect,
+            origin: origin_point,
+            flags,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn area(self) -> ShownArea {
+        decode_shown_area(self.flags & SHOWN_KIND_MASK, self.area_rect)
+    }
+
+    #[inline]
+    pub(crate) fn own(self) -> ShownArea {
+        decode_shown_area((self.flags >> 2) & SHOWN_KIND_MASK, self.own_rect)
+    }
+
+    #[inline]
+    pub(crate) fn own_equals_area(self) -> bool {
+        (self.flags & SHOWN_OWN_EQUALS_AREA) != 0
+    }
+
+    #[inline]
+    pub(crate) fn origin(self) -> Option<Point> {
+        ((self.flags & SHOWN_HAS_ORIGIN) != 0).then_some(self.origin)
+    }
 }
 
 // The cull `layer`'s subtree walks under, from `cull`, its parent's;
@@ -123,12 +237,8 @@ pub(super) fn record_hidden(
     out: &mut SceneWriter<'_>,
 ) {
     if context.settings.shown.is_some() && !context.settings.in_space {
-        out.shown().push(ShownRecord {
-            record: layer.store().record_ref(layer.id()),
-            area: ShownArea::Hidden,
-            own: ShownArea::Hidden,
-            origin: None,
-        });
+        out.shown()
+            .push(ShownRecord::hidden(layer.store().record_ref(layer.id())));
     }
 }
 
@@ -193,39 +303,34 @@ fn record_drawn_area(
         ))
         .within(context.visual_clip);
     let area = shown_area(space.place(reach), composite);
-    let (own, origin) = if composite {
-        (area, None)
-    } else {
-        let placement = layer.placement();
-        // A leaf without a graphics layer draws nothing beside its own
-        // draws, where its reach lies: its own area is its area.
-        let own = if leaf && !layer.flags().contains(RecordFlags::HAS_GRAPHICS_LAYER) {
-            area
-        } else {
-            let own = layer
-                .own_reach()
-                .mapped(|rect| {
-                    placement
-                        .bounds_for_rect(rect)
-                        .translate(offset.x, offset.y)
-                })
-                .within(context.visual_clip);
-            shown_area(space.place(own), false)
-        };
-        let origin = placement.as_translation().map(|origin| {
-            Point::new(
-                origin.x + offset.x + space.origin.x,
-                origin.y + offset.y + space.origin.y,
-            )
-        });
-        (own, origin)
-    };
-    shown.push(ShownRecord {
-        record: layer.store().record_ref(layer.id()),
-        area,
-        own,
-        origin,
+    let record = layer.store().record_ref(layer.id());
+    if composite {
+        shown.push(ShownRecord::same_area(record, area, None));
+        return;
+    }
+    let placement = layer.placement();
+    let origin = placement.as_translation().map(|origin| {
+        Point::new(
+            origin.x + offset.x + space.origin.x,
+            origin.y + offset.y + space.origin.y,
+        )
     });
+    // A leaf without a graphics layer draws nothing beside its own
+    // draws, where its reach lies: its own area is its area.
+    if leaf && !layer.flags().contains(RecordFlags::HAS_GRAPHICS_LAYER) {
+        shown.push(ShownRecord::same_area(record, area, origin));
+    } else {
+        let own = layer
+            .own_reach()
+            .mapped(|rect| {
+                placement
+                    .bounds_for_rect(rect)
+                    .translate(offset.x, offset.y)
+            })
+            .within(context.visual_clip);
+        let own = shown_area(space.place(own), false);
+        shown.push(ShownRecord::new(record, area, own, origin));
+    }
 }
 
 fn shown_area(reach: Reach, composite: bool) -> ShownArea {

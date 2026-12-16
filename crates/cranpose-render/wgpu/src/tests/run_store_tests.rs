@@ -325,19 +325,20 @@ fn a_draw_holds_occluders_once_any_record_it_takes_does() {
 
 #[test]
 fn a_placement_folds_its_snap_delta_clip_and_filter_into_the_uniform() {
-    let placement = Placement {
-        offset: Point::new(10.25, 20.0),
-        snap_anchor: Some(crate::scene::SnapAnchor::rigid(Point::new(0.3, 0.0))),
-        clip: Some(Rect {
+    let placement = Placement::at(
+        Point::new(10.25, 20.0),
+        Some(crate::scene::SnapAnchor::rigid(Point::new(0.3, 0.0))),
+        Some(Rect {
             x: 1.0,
             y: 2.0,
             width: 3.0,
             height: 4.0,
         }),
-        rounding: None,
-        alpha: 0.5,
-        color_filter: Some(Arc::new(ColorFilter::modulate(Color(0.5, 0.25, 1.0, 1.0)))),
-    };
+    )
+    .with_alpha(0.5)
+    .with_color_filter(Some(Arc::new(ColorFilter::modulate(Color(
+        0.5, 0.25, 1.0, 1.0,
+    )))));
     let data = PlacementData::of(&placement, 2.0, SegmentTransform::IDENTITY, [0.0; 2]);
     assert_eq!(
         data.flags,
@@ -577,13 +578,13 @@ fn stored_gradient_run(records: usize, marked: usize, alpha: f32) -> RunDraw {
         });
     }
     let mut placement = Placement::at(Point::default(), None, None);
-    placement.alpha = alpha;
+    placement.set_alpha(alpha);
     let mut run = RunDraw::whole(Arc::new(recorder), placement).expect("recorded run");
-    run.command = Some(DrawCommandId {
+    run.set_command(Some(DrawCommandId {
         node_id: NodeId(7),
         command_index: 0,
         placement: cranpose_ui_graphics::DrawPlacement::Behind,
-    });
+    }));
     run
 }
 
@@ -649,13 +650,8 @@ fn a_stored_run_rewritten_within_a_frame_leaves_each_read_its_own_tables() {
     for upload in upload_modes(&device) {
         let mut store = storage_store(&device, upload);
         let opaque = stored_gradient_run(80, 0, 1.0);
-        let faded = RunDraw {
-            placement: Placement {
-                alpha: 0.25,
-                ..opaque.placement.clone()
-            },
-            ..opaque.clone()
-        };
+        let mut faded = opaque.clone();
+        faded.placement = opaque.placement.clone().with_alpha(0.25);
         upload_frame(&device, &queue, &mut store, &[&opaque]);
         let (readbacks, submission) = upload_frame(&device, &queue, &mut store, &[&opaque, &faded]);
         let first =

@@ -44,7 +44,7 @@ use crate::{
         GpuRenderer,
         admission_gate::{AdmissionGate, NodeGate},
     },
-    scene::{BackdropLayer, DrawOp, DrawOpKind, EffectLayer, LayerRoundedClip},
+    scene::{BackdropLayer, DrawOp, DrawOpKind, EffectLayer, LayerRoundedClip, draw_op_z},
     scenes::SceneView,
     scissor::scissor_in_target,
 };
@@ -523,10 +523,6 @@ fn ensure_sorted_by_key<T, K: Ord>(values: &mut [T], key: impl Fn(&T) -> K) {
     if !values.is_sorted_by_key(&key) {
         cranpose_ui_graphics::shared_sort::sort_by(values, |a, b| key(a).cmp(&key(b)));
     }
-}
-
-fn draw_op_z(op: &DrawOp) -> usize {
-    op.z_index
 }
 
 fn composite_z(composite: &ResolvedComposite) -> usize {
@@ -1711,7 +1707,7 @@ fn flush_parts<'s>(
     for &index in in_place {
         let child = &layer.children()[index];
         let op_end = ops
-            .partition_point(|op| op.z_index < child.z_index)
+            .partition_point(|op| op.z_index() < child.z_index)
             .max(op_start);
         let composite_end = composites
             .partition_point(|composite| composite.z_index < child.z_index)
@@ -1797,7 +1793,7 @@ fn push_in_place<'s>(
     let mut start = 0;
     for grandchild in scene.children() {
         let end = ops
-            .partition_point(|op| op.z_index < grandchild.z_index)
+            .partition_point(|op| op.z_index() < grandchild.z_index)
             .max(start);
         push_ops(parts, &ops[start..end]);
         complete &= push_in_place(
@@ -3752,8 +3748,8 @@ fn filtered_ops_in_range<'a>(
     if z_end <= z_start {
         return Cow::Borrowed(&[]);
     }
-    let start = ops.partition_point(|op| op.z_index < z_start);
-    let end = ops.partition_point(|op| op.z_index < z_end);
+    let start = ops.partition_point(|op| op.z_index() < z_start);
+    let end = ops.partition_point(|op| op.z_index() < z_end);
     let range = &ops[start..end];
     if excluded.is_empty() {
         return Cow::Borrowed(range);
@@ -3764,7 +3760,7 @@ fn filtered_ops_in_range<'a>(
             .filter(|op| {
                 !excluded
                     .iter()
-                    .any(|(from, to)| op.z_index >= *from && op.z_index < *to)
+                    .any(|(from, to)| op.z_index() >= *from && op.z_index() < *to)
             })
             .copied()
             .collect(),
@@ -3780,7 +3776,7 @@ fn pending_draw_ops<'a>(
     deferred: &'a [DrawOp],
 ) -> Cow<'a, [DrawOp]> {
     let ops = filtered_ops_in_range(scene_ops, drawn_z, z, excluded);
-    let deferred_end = deferred.partition_point(|op| op.z_index < z);
+    let deferred_end = deferred.partition_point(|op| op.z_index() < z);
     if deferred_end == 0 {
         return ops;
     }
@@ -3840,10 +3836,10 @@ fn clipped(rect: Rect, clip: Option<Rect>) -> Option<Rect> {
 pub(crate) fn scene_bounds(layer: SceneView<'_>, scale: f32) -> Option<Rect> {
     let mut bounds = None;
     for op in layer.draw_ops() {
-        let rect = match op.kind {
+        let rect = match op.kind() {
             DrawOpKind::Run(index) => {
                 let run = layer.run(index);
-                clipped(run.bounds, run.placement.clip)
+                clipped(run.bounds, run.placement.clip())
             }
             DrawOpKind::Image(index) => {
                 let image = layer.image(index);
@@ -3851,7 +3847,7 @@ pub(crate) fn scene_bounds(layer: SceneView<'_>, scale: f32) -> Option<Rect> {
             }
             DrawOpKind::Text(index) => {
                 let text = layer.text(index);
-                clipped(text.rect, text.clip)
+                clipped(text.rect, text.clip())
             }
             DrawOpKind::RRectShadow(index) => {
                 crate::rrect_shadow::rrect_shadow_bounds(layer.rrect_shadow(index), scale)

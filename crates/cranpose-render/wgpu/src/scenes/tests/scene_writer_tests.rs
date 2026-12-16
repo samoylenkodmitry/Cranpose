@@ -52,7 +52,7 @@ fn loose_primitives_under_one_placement_share_a_run_and_close_before_anything_el
     assert_eq!(
         view.draw_ops()
             .iter()
-            .map(|op| op.z_index)
+            .map(|op| op.z_index())
             .collect::<Vec<_>>(),
         [0, 1, 2]
     );
@@ -83,7 +83,7 @@ fn a_run_pushed_after_loose_primitives_draws_above_them() {
 fn drawn_run_xs(view: SceneView<'_>) -> Vec<f32> {
     view.draw_ops()
         .iter()
-        .map(|op| match op.kind {
+        .map(|op| match op.kind() {
             DrawOpKind::Run(index) => view.run(index).bounds.x,
             other => panic!("only runs were pushed, not {other:?}"),
         })

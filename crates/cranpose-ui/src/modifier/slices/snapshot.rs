@@ -116,9 +116,12 @@ impl SlicesStorage {
             density,
         } = *source;
         let parts = Some(parts);
-        if !chain.capabilities().intersects(
+        let caps = chain.capabilities();
+        let has_slice_work = caps.intersects(
             NodeCapabilities::POINTER_INPUT | NodeCapabilities::DRAW | NodeCapabilities::LAYOUT,
-        ) {
+        ) && (caps.intersects(NodeCapabilities::DRAW)
+            || crate::modifier::packed_chain::packed_of_chain(chain).is_none());
+        if !has_slice_work {
             match self {
                 Self::Inline(slices) => slices.clear(),
                 Self::Shared(shared) => {
@@ -133,11 +136,7 @@ impl SlicesStorage {
         }
         match self {
             Self::Inline(slices) => {
-                if chain
-                    .capabilities()
-                    .intersects(NodeCapabilities::POINTER_INPUT)
-                    && slices.is_empty()
-                {
+                if caps.intersects(NodeCapabilities::POINTER_INPUT) && slices.is_empty() {
                     let mut shared = Rc::new(ModifierNodeSlices::default());
                     if let Some(target) = Rc::get_mut(&mut shared) {
                         collect_modifier_slices_into(chain, target, parts, density);
@@ -301,46 +300,47 @@ fn collect_packed_modifier_slices(
     let mut padding = EdgeInsets::default();
     let mut layout_ordinal = 0_usize;
 
-    packed.for_each_op(|modifier_index, op| {
-        let site = PlainSite {
-            parts,
-            ordinal: layout_ordinal,
-            padding,
-            displaceable: has_layout,
-            modifier_index,
-        };
-        match op {
-            crate::modifier::packed::PackedOp::Background(color) => {
-                backgrounds.push(color, site.coordinator(), slices);
-                layers.note_draw();
-            }
-            crate::modifier::packed::PackedOp::Corner(shape) => {
-                backgrounds.shape(shape);
-                slices.set_corner_shape(backgrounds.last_shape);
-            }
-            crate::modifier::packed::PackedOp::ClipToBounds => {
-                backgrounds.take_clip_to_bounds(site, slices, &mut layers);
-            }
-            crate::modifier::packed::PackedOp::Padding(element) => {
-                padding += crate::modifier_nodes::device_padding(element.padding(), density);
-                layout_ordinal += 1;
-            }
-            crate::modifier::packed::PackedOp::Size(_)
-            | crate::modifier::packed::PackedOp::Offset(_)
-            | crate::modifier::packed::PackedOp::FractionalOffset(_)
-            | crate::modifier::packed::PackedOp::Fill(_)
-            | crate::modifier::packed::PackedOp::Intrinsic(_) => {
-                layout_ordinal += 1;
-            }
-            crate::modifier::packed::PackedOp::Weight(_)
-            | crate::modifier::packed::PackedOp::Alignment(_) => {}
+    packed.for_each_slice_op(|modifier_index, op| match op {
+        crate::modifier::packed::PackedSliceOp::Background(color) => {
+            let site = PlainSite {
+                parts,
+                ordinal: layout_ordinal,
+                padding,
+                displaceable: has_layout,
+                modifier_index,
+            };
+            backgrounds.push(color, site.coordinator(), slices);
+            layers.note_draw();
+        }
+        crate::modifier::packed::PackedSliceOp::Corner(shape) => {
+            backgrounds.shape(shape);
+            slices.set_corner_shape(backgrounds.last_shape);
+        }
+        crate::modifier::packed::PackedSliceOp::ClipToBounds => {
+            let site = PlainSite {
+                parts,
+                ordinal: layout_ordinal,
+                padding,
+                displaceable: has_layout,
+                modifier_index,
+            };
+            backgrounds.take_clip_to_bounds(site, slices, &mut layers);
+        }
+        crate::modifier::packed::PackedSliceOp::Padding(insets) => {
+            padding += crate::modifier_nodes::device_padding(insets, density);
+            layout_ordinal += 1;
+        }
+        crate::modifier::packed::PackedSliceOp::OtherLayout => {
+            layout_ordinal += 1;
         }
     });
     if !backgrounds.slots.is_empty() {
         slices.primary.reserve_draws_exact(backgrounds.slots.len());
         backgrounds.insert_into(slices);
+        slices.primary.shrink_draws();
+    } else if !slices.draw_commands().is_empty() {
+        slices.primary.shrink_draws();
     }
-    slices.primary.shrink_draws();
 }
 
 fn collect_modifier_slices_into(
@@ -360,6 +360,13 @@ fn collect_modifier_slices_into(
         return;
     }
 
+    if let Some(packed) = crate::modifier::packed_chain::packed_of_chain(chain) {
+        if has_draw {
+            collect_packed_modifier_slices(packed, slices, parts, density, has_layout);
+        }
+        return;
+    }
+
     let mut backgrounds = Backgrounds::default();
     let mut indication: Option<IndicationSite> = None;
     let mut layers = LayerTrack::default();
@@ -368,11 +375,6 @@ fn collect_modifier_slices_into(
     // draw belongs to, which is the next layout node's (or a layout node's
     // own) or, past the last one, the node's content.
     let mut layout_ordinal = 0_usize;
-
-    if let Some(packed) = crate::modifier::packed_chain::packed_of_chain(chain) {
-        collect_packed_modifier_slices(packed, slices, parts, density, has_layout);
-        return;
-    }
 
     for (modifier_index, node_ref) in chain.head_to_tail().enumerate() {
         let node_caps = node_ref.kind_set();

@@ -151,7 +151,7 @@ fn hash_text_draw_for_cache<H: Hasher>(
     text_scale: f32,
     state: &mut H,
 ) {
-    text_draw.text.render_hash().hash(state);
+    text_draw.text_render_hash().hash(state);
     text_draw.layout.id().hash(state);
     text_draw.style_hash.hash(state);
     text_draw.hash_glyph_paint(state);
@@ -165,7 +165,7 @@ pub(crate) fn hash_text_gradient_phase_for_cache<H: Hasher>(
     raster_rect: Rect,
     state: &mut H,
 ) {
-    if text_draw.text.gradient() {
+    if text_draw.has_gradient() {
         for coordinate in [raster_rect.x, raster_rect.y] {
             let phase = if coordinate >= 0.0 {
                 coordinate.rem_euclid(4.0)
@@ -183,7 +183,7 @@ pub(crate) fn text_logical_geometry_for_draw(
     text_draw: &TextDraw,
     root_scale: f32,
 ) -> Option<(Rect, f32)> {
-    if text_draw.text.is_empty()
+    if text_draw.is_empty()
         || text_draw.rect.width <= 0.0
         || text_draw.rect.height <= 0.0
         || !root_scale.is_finite()
@@ -192,13 +192,13 @@ pub(crate) fn text_logical_geometry_for_draw(
         return None;
     }
 
-    let text_scale = text_draw.scale * root_scale;
+    let text_scale = text_draw.scale() * root_scale;
     if !text_scale.is_finite() || text_scale <= 0.0 {
         return None;
     }
 
     let snap_delta = text_draw
-        .snap_anchor
+        .snap_anchor()
         .map_or_default(|anchor| snap_delta_for_anchor(anchor, root_scale));
     let logical_rect = text_draw.rect.translate(snap_delta.x, snap_delta.y);
     Some((logical_rect, text_scale))
@@ -219,15 +219,15 @@ fn text_raster_geometry_at(
     (logical_rect, text_scale): (Rect, f32),
     root_scale: f32,
 ) -> (Rect, Rect, Option<Rect>, f32, bool) {
-    let static_text_motion = text_draw.text.static_motion();
-    let clip = text_draw.clip;
+    let static_text_motion = text_draw.static_motion();
+    let clip = text_draw.clip();
     let mut raster_rect = Rect {
         x: logical_rect.x * root_scale,
         y: logical_rect.y * root_scale,
         width: logical_rect.width * root_scale,
         height: logical_rect.height * root_scale,
     };
-    if text_draw.snap_anchor.is_some() {
+    if text_draw.snap_anchor().is_some() {
         raster_rect.x = canonicalize_device_coordinate(raster_rect.x);
         raster_rect.y = canonicalize_device_coordinate(raster_rect.y);
     }
@@ -253,7 +253,7 @@ pub(crate) fn text_draw_bounds(text: &TextDraw, root_scale: f32) -> Option<Rect>
 
 // Where `text`, laid in `logical_rect`, draws its glyphs within its clip.
 fn text_reach_bounds(text: &TextDraw, logical_rect: Rect) -> Option<Rect> {
-    clipped_bounds(text.glyph_reach(logical_rect, text.scale), text.clip)
+    clipped_bounds(text.glyph_reach(logical_rect, text.scale()), text.clip())
 }
 
 pub(crate) fn image_draw_bounds(image: &ImageDraw, root_scale: f32) -> Option<Rect> {

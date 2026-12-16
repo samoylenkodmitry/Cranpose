@@ -612,7 +612,7 @@ impl CoordinatorChain {
             self.state.set_flag(CHAIN_HAS_OFFSET_BIT, false);
             return inputs;
         }
-        if !self.nodes.takes_all(&layouts, at) {
+        if self.nodes.is_empty() || !self.nodes.takes_all(&layouts, at) {
             self.nodes.rebuild(&layouts, at);
         }
         self.state

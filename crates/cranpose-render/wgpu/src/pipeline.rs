@@ -25,7 +25,7 @@ use cranpose_ui_graphics::{
 use crate::{
     scene::{
         ClipRounding, ContentContext, DrawnText, EffectLayer, ImageDraw, Placement, ShadowDraw,
-        ShadowOwner, SnapAnchor, TextDraw,
+        ShadowOwner, SnapAnchor, TextDraw, TextDrawInit,
     },
     scenes::SceneBank,
 };
@@ -521,7 +521,7 @@ impl TextStyleDrawSink for SceneBank {
     }
 
     fn push_shadow_text(&mut self, draw: TextDraw, blur_radius: f32) {
-        let clip = draw.clip;
+        let clip = draw.clip();
         self.push_shadow_draw(ShadowDraw {
             owner: Some(ShadowOwner::Text(draw.node_id)),
             shapes: None,
@@ -654,7 +654,7 @@ fn emit_text_style_draws<S: TextStyleDrawSink>(
         let shadow_style_hash = shadow_text_style.render_hash();
         let shadow_text = Arc::clone(text_for_gpu_mask(Arc::clone(render_text)).render_string());
         sink.push_shadow_text(
-            TextDraw {
+            TextDraw::new(TextDrawInit {
                 node_id,
                 rect: apply_layer_to_rect(shadow_rect, rect, content_layer),
                 snap_anchor: None,
@@ -667,7 +667,7 @@ fn emit_text_style_draws<S: TextStyleDrawSink>(
                 font_size,
                 scale: text_scale,
                 clip: text_clip,
-            },
+            }),
             blur_radius,
         );
     }
@@ -731,7 +731,7 @@ fn emit_text_glyph_draws<S: TextStyleDrawSink>(
         return;
     }
 
-    sink.push_text(TextDraw {
+    sink.push_text(TextDraw::new(TextDrawInit {
         node_id: node.node_id,
         rect: text_rect,
         snap_anchor: None,
@@ -744,7 +744,7 @@ fn emit_text_glyph_draws<S: TextStyleDrawSink>(
         font_size: node.font_size,
         scale: text_scale,
         clip: text_clip,
-    });
+    }));
 }
 
 // Where a text node draws: the bounds and transform of its layer, its box
@@ -765,21 +765,15 @@ pub(crate) fn push_text_style_draws(
 ) {
     let paint = node.paint();
     if paint.plain {
-        scene.push_text(TextDraw {
-            node_id: node.node_id,
-            rect: apply_layer_to_rect(placement.text_rect, placement.bounds, placement.layer),
-            // A plain text pushes its glyphs and nothing else.
-            snap_anchor: placement.snap_anchor,
-            text: DrawnText::plain(Arc::clone(&node.render_text), paint),
-            layout: node.layout.clone(),
-            color: paint.color.srgb_8bit(),
-            layer_paint: LayerPaint::of(placement.layer),
-            text_style: Arc::clone(&node.text_style),
-            style_hash: paint.style_hash,
-            font_size: node.font_size,
-            scale: layer_uniform_scale(placement.layer),
-            clip: placement.clip,
-        });
+        scene.push_text(TextDraw::plain_srgb8(
+            node,
+            paint,
+            apply_layer_to_rect(placement.text_rect, placement.bounds, placement.layer),
+            placement.snap_anchor,
+            placement.clip,
+            placement.layer,
+            layer_uniform_scale(placement.layer),
+        ));
         return;
     }
     let mark = crate::collect::snap_mark(scene, placement.snap_anchor);
@@ -948,7 +942,7 @@ pub(crate) fn push_draw_primitive(
 
         fn push_text(&mut self, params: TextDrawParams) {
             let render_text = shared_plain_render_string(params.text.text());
-            self.scene.push_text(TextDraw {
+            self.scene.push_text(TextDraw::new(TextDrawInit {
                 node_id: DRAW_PRIMITIVE_TEXT_NODE_ID,
                 rect: params.rect,
                 snap_anchor: None,
@@ -961,7 +955,7 @@ pub(crate) fn push_draw_primitive(
                 font_size: params.font_size,
                 scale: params.scale,
                 clip: params.clip,
-            });
+            }));
         }
     }
 

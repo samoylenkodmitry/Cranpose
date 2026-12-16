@@ -100,6 +100,7 @@ impl LinearArrangement {
     /// Compose's `placeLeftOrTop` and its `placeCenter`, `placeSpace*` and
     /// `placeRightOrBottom` kin: each child `gap` after the one before, the
     /// first at `start`, every position rounded to a device pixel.
+    #[inline]
     fn fill_positions(
         density: f32,
         start_px: f32,
@@ -108,10 +109,13 @@ impl LinearArrangement {
         out_positions: &mut [f32],
     ) {
         debug_assert_eq!(sizes.len(), out_positions.len());
+        let last = sizes.len().saturating_sub(1);
         let mut cursor_px = start_px;
-        for (&size, position) in sizes.iter().zip(out_positions.iter_mut()) {
+        for (i, (&size, position)) in sizes.iter().zip(out_positions.iter_mut()).enumerate() {
             *position = from_px(whole::floor(cursor_px + 0.5), density);
-            cursor_px += to_whole_px(size, density) + gap_px;
+            if i < last {
+                cursor_px += to_whole_px(size, density) + gap_px;
+            }
         }
     }
 
@@ -126,15 +130,31 @@ impl LinearArrangement {
         out_positions: &mut [f32],
         bias: Option<f32>,
     ) {
+        let last = sizes.len().saturating_sub(1);
         let mut occupied_px = 0.0_f32;
         let mut last_end_px = 0.0_f32;
-        for (&size, position) in sizes.iter().zip(out_positions.iter_mut()) {
+        if bias.is_none() {
+            for (i, (&size, position)) in sizes.iter().zip(out_positions.iter_mut()).enumerate() {
+                let size_px = to_whole_px(size, density);
+                let pos_px = occupied_px.min(total_px - size_px);
+                *position = from_px(pos_px, density);
+                if i < last {
+                    let end_px = pos_px + size_px;
+                    let space_after = spacing_px.min(total_px - end_px);
+                    occupied_px = end_px + space_after;
+                }
+            }
+            return;
+        }
+        for (i, (&size, position)) in sizes.iter().zip(out_positions.iter_mut()).enumerate() {
             let size_px = to_whole_px(size, density);
             let pos_px = occupied_px.min(total_px - size_px);
             *position = pos_px;
             last_end_px = pos_px + size_px;
-            let space_after = spacing_px.min(total_px - last_end_px);
-            occupied_px = last_end_px + space_after;
+            if i < last {
+                let space_after = spacing_px.min(total_px - last_end_px);
+                occupied_px = last_end_px + space_after;
+            }
         }
         let shift_px = match bias {
             Some(bias) if last_end_px < total_px => {
@@ -148,7 +168,6 @@ impl LinearArrangement {
     }
 
     fn arrange_continuous(&self, total_size: f32, sizes: &[f32], out_positions: &mut [f32]) {
-        let remaining = total_size - sizes.iter().sum::<f32>();
         let count = sizes.len() as f32;
         let fill = |start: f32, gap: f32, out: &mut [f32]| {
             let mut cursor = start;
@@ -157,17 +176,18 @@ impl LinearArrangement {
                 cursor += size + gap;
             }
         };
+        let remaining = || total_size - sizes.iter().sum::<f32>();
         match *self {
             Self::Start => fill(0.0, 0.0, out_positions),
-            Self::End => fill(remaining, 0.0, out_positions),
-            Self::Center => fill(remaining / 2.0, 0.0, out_positions),
-            Self::SpaceBetween => fill(0.0, remaining / (count - 1.0).max(1.0), out_positions),
+            Self::End => fill(remaining(), 0.0, out_positions),
+            Self::Center => fill(remaining() / 2.0, 0.0, out_positions),
+            Self::SpaceBetween => fill(0.0, remaining() / (count - 1.0).max(1.0), out_positions),
             Self::SpaceAround => {
-                let gap = remaining / count;
+                let gap = remaining() / count;
                 fill(gap / 2.0, gap, out_positions);
             }
             Self::SpaceEvenly => {
-                let gap = remaining / (count + 1.0);
+                let gap = remaining() / (count + 1.0);
                 fill(gap, gap, out_positions);
             }
             Self::SpacedBy(spacing) | Self::SpacedByAligned { spacing, .. } => {
@@ -205,34 +225,16 @@ impl Arrangement for LinearArrangement {
             return;
         }
 
-        let total_px = to_whole_px(total_size, density);
-        let consumed_px: f32 = sizes.iter().map(|&size| to_whole_px(size, density)).sum();
-        let remaining_px = total_px - consumed_px;
-        let count = sizes.len() as f32;
-
         match *self {
             Self::Start => {
-                Self::fill_positions(density, 0.0, 0.0, sizes, out_positions);
-            }
-            Self::End => {
-                Self::fill_positions(density, remaining_px, 0.0, sizes, out_positions);
-            }
-            Self::Center => {
-                Self::fill_positions(density, remaining_px * 0.5, 0.0, sizes, out_positions);
-            }
-            Self::SpaceBetween => {
-                let gap_px = remaining_px / (count - 1.0).max(1.0);
-                Self::fill_positions(density, 0.0, gap_px, sizes, out_positions);
-            }
-            Self::SpaceAround => {
-                let gap_px = remaining_px / count;
-                Self::fill_positions(density, gap_px * 0.5, gap_px, sizes, out_positions);
-            }
-            Self::SpaceEvenly => {
-                let gap_px = remaining_px / (count + 1.0);
-                Self::fill_positions(density, gap_px, gap_px, sizes, out_positions);
+                if sizes.len() == 1 {
+                    out_positions[0] = 0.0;
+                } else {
+                    Self::fill_positions(density, 0.0, 0.0, sizes, out_positions);
+                }
             }
             Self::SpacedBy(spacing) => {
+                let total_px = to_whole_px(total_size, density);
                 let spacing_px = to_whole_px(spacing.max(0.0), density);
                 Self::spaced_positions_px(
                     density,
@@ -244,6 +246,7 @@ impl Arrangement for LinearArrangement {
                 );
             }
             Self::SpacedByAligned { spacing, bias } => {
+                let total_px = to_whole_px(total_size, density);
                 let spacing_px = to_whole_px(spacing.max(0.0), density);
                 Self::spaced_positions_px(
                     density,
@@ -253,6 +256,45 @@ impl Arrangement for LinearArrangement {
                     out_positions,
                     Some(bias),
                 );
+            }
+            Self::End
+            | Self::Center
+            | Self::SpaceBetween
+            | Self::SpaceAround
+            | Self::SpaceEvenly => {
+                let total_px = to_whole_px(total_size, density);
+                let consumed_px: f32 = sizes.iter().map(|&size| to_whole_px(size, density)).sum();
+                let remaining_px = total_px - consumed_px;
+                let count = sizes.len() as f32;
+                match *self {
+                    Self::End => {
+                        Self::fill_positions(density, remaining_px, 0.0, sizes, out_positions);
+                    }
+                    Self::Center => {
+                        Self::fill_positions(
+                            density,
+                            remaining_px * 0.5,
+                            0.0,
+                            sizes,
+                            out_positions,
+                        );
+                    }
+                    Self::SpaceBetween => {
+                        let gap_px = remaining_px / (count - 1.0).max(1.0);
+                        Self::fill_positions(density, 0.0, gap_px, sizes, out_positions);
+                    }
+                    Self::SpaceAround => {
+                        let gap_px = remaining_px / count;
+                        Self::fill_positions(density, gap_px * 0.5, gap_px, sizes, out_positions);
+                    }
+                    Self::SpaceEvenly => {
+                        let gap_px = remaining_px / (count + 1.0);
+                        Self::fill_positions(density, gap_px, gap_px, sizes, out_positions);
+                    }
+                    Self::Start | Self::SpacedBy(_) | Self::SpacedByAligned { .. } => {
+                        unreachable!()
+                    }
+                }
             }
         }
     }

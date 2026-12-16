@@ -199,6 +199,36 @@ impl CachedMeasurement {
         }
     }
 
+    #[inline]
+    pub(super) fn valid_size_and_hold(&self) -> Option<(Constraints, Size, Size, &CompactHold)> {
+        match self {
+            Self::ValidPlain {
+                constraints,
+                size,
+                hold,
+                ..
+            }
+            | Self::ValidBaselines {
+                constraints,
+                size,
+                hold,
+                ..
+            } => Some((*constraints, *size, *size, hold)),
+            Self::ValidFull {
+                constraints,
+                measured,
+                hold,
+                ..
+            } => Some((
+                *constraints,
+                measured.size(),
+                measured.size_for_parent(),
+                hold,
+            )),
+            Self::Empty { .. } | Self::Retired { .. } => None,
+        }
+    }
+
     pub(super) fn valid(&self) -> Option<(Constraints, MeasuredNode, &CompactHold)> {
         match self {
             Self::ValidPlain {

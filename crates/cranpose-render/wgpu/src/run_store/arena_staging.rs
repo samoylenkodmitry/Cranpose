@@ -195,12 +195,7 @@ impl ArenaStaging {
     ) -> (u32, Option<cranpose_ui_graphics::Point>) {
         if super::retained::can_fold_plain_run(run, turn, shift) {
             let p = &run.placement;
-            if p.snap_anchor.is_none()
-                && p.clip.is_none()
-                && p.alpha.to_bits() == 1.0f32.to_bits()
-                && p.color_filter.is_none()
-                && p.data_flags() == 0
-            {
+            if p.is_plain_unclipped() {
                 let idx = self.plain_zero_placement(root_scale, skip);
                 return (idx, Some(p.offset));
             }

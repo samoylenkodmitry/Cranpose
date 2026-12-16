@@ -27,14 +27,14 @@ pub(super) fn locate_span_in_segment(
         .scene
         .draw_ops()
         .get(span.op_end.saturating_sub(1))?;
-    let (z_start, z_end) = (first_op.z_index, last_op.z_index);
+    let (z_start, z_end) = (first_op.z_index(), last_op.z_index());
     let ops = segment.ops;
-    let start = op_cursor + ops[op_cursor..].partition_point(|op| op.z_index < z_start);
-    if start >= ops.len() || ops[start].z_index != z_start {
+    let start = op_cursor + ops[op_cursor..].partition_point(|op| op.z_index() < z_start);
+    if start >= ops.len() || ops[start].z_index() != z_start {
         return None;
     }
     let end = start + (span.op_end - span.op_start);
-    if end > ops.len() || ops[end - 1].z_index != z_end {
+    if end > ops.len() || ops[end - 1].z_index() != z_end {
         return None;
     }
     if start == 0 && segment.first_run_window.is_some() {
@@ -117,12 +117,12 @@ fn first_run_ready(
 // so unready spans fall back to the plain arena without splitting batches.
 pub(super) fn first_op_ready(
     renderer: &GpuRenderer,
-    first: &DrawOp,
+    first: DrawOp,
     run: &SegmentRun<'_, '_>,
     depth: PassDepth,
     clip_scissor: &mut clip_scissor::Last,
 ) -> FirstOpReadiness {
-    match first.kind {
+    match first.kind() {
         DrawOpKind::Run(index) => first_run_ready(
             renderer,
             run.segment.scene.run(index),
@@ -131,8 +131,8 @@ pub(super) fn first_op_ready(
             clip_scissor,
         ),
         DrawOpKind::Text(index) => {
-            let text = &run.segment.scene.text(index).text;
-            if !text.static_motion() || text.gradient() {
+            let text = run.segment.scene.text(index);
+            if !text.static_motion() || text.has_gradient() {
                 return FirstOpReadiness::Ineligible;
             }
             if !renderer.retained_defers_pipelines()

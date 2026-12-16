@@ -218,13 +218,13 @@ pub(super) fn log_text_atlas_fallback(text_draw: &TextDraw) {
     if !text_atlas_fallback_diag_enabled() {
         return;
     }
-    let preview: String = text_draw.text.string().text().chars().take(96).collect();
+    let preview: String = text_draw.string().text().chars().take(96).collect();
     log::warn!(
         "[text-atlas-fallback] node={:?} spans={} links={} text_len={} preview={:?} span_style={:?} paragraph_style={:?}",
         text_draw.node_id,
-        text_draw.text.string().span_styles().len(),
-        text_draw.text.string().links().len(),
-        text_draw.text.string().text().len(),
+        text_draw.string().span_styles().len(),
+        text_draw.string().links().len(),
+        text_draw.string().text().len(),
         preview,
         text_draw.text_style.span_style,
         text_draw.text_style.paragraph_style,
@@ -459,14 +459,14 @@ pub(super) fn text_draw_scissor(
     root_scale: f32,
     viewport: ViewportUniformParams,
 ) -> Option<TargetRect> {
-    let reach = text_draw.glyph_reach(raster_rect, text_draw.scale * root_scale);
+    let reach = text_draw.glyph_reach(raster_rect, text_draw.scale() * root_scale);
     let draw_rect = Rect {
         x: reach.x / root_scale,
         y: reach.y / root_scale,
         width: reach.width / root_scale,
         height: reach.height / root_scale,
     };
-    scissor_rect_for_layer(draw_rect, text_draw.clip, root_scale, viewport)
+    scissor_rect_for_layer(draw_rect, text_draw.clip(), root_scale, viewport)
 }
 
 // Emits a cached shared text run at its current placement, skipping run-key
@@ -498,10 +498,10 @@ pub(super) fn emit_cached_text_run(
         min: [raw_bounds[0], raw_bounds[1]],
         max: [raw_bounds[2], raw_bounds[3]],
     };
-    let cut = glyph_cut_edges(text_draw.clip, scissor, viewport, root_scale);
+    let cut = glyph_cut_edges(text_draw.clip(), scissor, viewport, root_scale);
     let bounds = run_bounds.at(origin);
     let delta = [origin[0] - base_origin[0], origin[1] - base_origin[1]];
-    if (delta[0] != 0.0 || delta[1] != 0.0) && text_draw.text.gradient() {
+    if (delta[0] != 0.0 || delta[1] != 0.0) && text_draw.has_gradient() {
         return CachedEmit::Fallback;
     }
     let turned = !viewport.transform.is_identity();
@@ -512,7 +512,7 @@ pub(super) fn emit_cached_text_run(
                 && bounds[2] <= edges[2]
                 && bounds[3] <= edges[3]
         })
-        && run_bounds.within_viewport(raster_rect, text_draw.clip, viewport, root_scale)
+        && run_bounds.within_viewport(raster_rect, text_draw.clip(), viewport, root_scale)
     {
         emit_cached_whole_plain(
             (item_cache, slot),
@@ -560,7 +560,7 @@ pub(super) fn emit_clipped_or_turned_from_slot(
         emit_cached_clipped_plain(
             item_cache.run_instances(slot),
             delta,
-            (run_bounds, raster_rect, text_draw.clip, cut),
+            (run_bounds, raster_rect, text_draw.clip(), cut),
             (viewport, root_scale),
             &mut glyph_instances.plain,
             &mut extent,
@@ -569,7 +569,7 @@ pub(super) fn emit_clipped_or_turned_from_slot(
         emit_cached_turned(
             item_cache.run_instances(slot),
             delta,
-            (run_bounds, raster_rect, text_draw.clip, cut),
+            (run_bounds, raster_rect, text_draw.clip(), cut),
             (viewport, root_scale),
             &mut glyph_instances.turned,
         );
@@ -774,9 +774,9 @@ pub(super) fn text_image_raster_rect(
     clip: Option<Rect>,
     root_scale: f32,
 ) -> Rect {
-    let raster_rect = text_draw.glyph_reach(raster_rect, text_draw.scale * root_scale);
+    let raster_rect = text_draw.glyph_reach(raster_rect, text_draw.scale() * root_scale);
     match clip {
-        Some(clip) if text_draw.text.static_motion() => {
+        Some(clip) if text_draw.static_motion() => {
             let device_clip = Rect {
                 x: (clip.x * root_scale).floor(),
                 y: (clip.y * root_scale).floor(),

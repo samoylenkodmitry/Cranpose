@@ -4,14 +4,7 @@ use super::*;
 use crate::geometry::SegmentTransform;
 
 fn placement(clip: Option<Rect>) -> Placement {
-    Placement {
-        offset: Point::new(0.0, 0.0),
-        snap_anchor: None,
-        clip,
-        rounding: None,
-        alpha: 1.0,
-        color_filter: None,
-    }
+    Placement::at(Point::new(0.0, 0.0), None, clip)
 }
 
 fn viewport(offset: [f32; 2], transform: SegmentTransform) -> ViewportUniformParams {
@@ -189,9 +182,10 @@ fn a_kept_scissor_serves_only_a_run_with_every_input_the_same() {
             width: 7.6,
             height: 5.2,
         }));
-        placement.snap_anchor = run
-            .snapped
-            .then(|| crate::scene::SnapAnchor::rigid(Point::new(0.0, 0.0)));
+        placement.set_snap_anchor(
+            run.snapped
+                .then(|| crate::scene::SnapAnchor::rigid(Point::new(0.0, 0.0))),
+        );
         let viewport = ViewportUniformParams {
             width: run.extent.0,
             height: run.extent.1,

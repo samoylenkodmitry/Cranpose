@@ -125,8 +125,8 @@ fn shape_brush<'a>(
     Some((brush, stops, explicit))
 }
 
-fn candidate<'a>(scene: SceneView<'a>, op: &DrawOp) -> Option<Candidate<'a>> {
-    let DrawOpKind::Run(index) = op.kind else {
+fn candidate(scene: SceneView<'_>, op: DrawOp) -> Option<Candidate<'_>> {
+    let DrawOpKind::Run(index) = op.kind() else {
         return None;
     };
     let run = scene.run(index);
@@ -230,7 +230,7 @@ fn absorb_prefix_layers<H: Hasher>(
     hasher: &mut H,
 ) -> (u32, bool) {
     let tables = run.tables();
-    let canonicalize = run.placement.snap_anchor.is_some();
+    let canonicalize = run.placement.has_snap_anchor();
     let offset = Point {
         x: run.placement.offset.x + snap.x,
         y: run.placement.offset.y + snap.y,
@@ -295,7 +295,7 @@ fn prefix_hash(
     ] {
         hash_f32_for_cache(value, &mut hasher);
     }
-    match placement.clip {
+    match placement.clip() {
         Some(clip) => {
             1u8.hash(&mut hasher);
             hash_rect(clip, &mut hasher);
@@ -334,16 +334,16 @@ fn prefix_hash(
 fn placed_edges(candidate: &Candidate<'_>, scale: f32) -> Option<(Edges, Point)> {
     let placement = &candidate.run.placement;
     let snap = placement
-        .snap_anchor
+        .snap_anchor()
         .map_or_default(|anchor| snap_delta_for_anchor(anchor, scale));
-    let canonicalize = placement.snap_anchor.is_some();
+    let canonicalize = placement.has_snap_anchor();
     let offset = Point {
         x: placement.offset.x + snap.x,
         y: placement.offset.y + snap.y,
     };
     let edges = device_edges(candidate.record.rect, offset, scale, canonicalize).whole()?;
     if placement
-        .clip
+        .clip()
         .is_some_and(|clip| !clip_contains(clip, &edges, scale, canonicalize))
     {
         return None;
@@ -363,7 +363,7 @@ pub(crate) struct PageFill {
 /// of the page, which a tiled GPU does for free.
 pub(crate) fn page_fill_color(context: &PrefixContext<'_>, ops: &[DrawOp]) -> Option<PageFill> {
     let op = ops.first()?;
-    let candidate = candidate(context.scene, op)?;
+    let candidate = candidate(context.scene, *op)?;
     if candidate.brush.is_some() || !is_opaque(&candidate) {
         return None;
     }
@@ -396,7 +396,7 @@ pub(crate) fn page_fill_color(context: &PrefixContext<'_>, ops: &[DrawOp]) -> Op
     covers.then_some(PageFill {
         clear: wgpu::Color { r, g, b, a },
         snapped_if_changed: changed.then_some(snapped),
-        z_index: op.z_index,
+        z_index: op.z_index(),
     })
 }
 
@@ -414,7 +414,7 @@ fn is_single_solid_opaque(candidate: &Candidate<'_>) -> bool {
 
 pub(crate) fn capture_solid_rect(
     scene: SceneView<'_>,
-    op: &DrawOp,
+    op: DrawOp,
     capture: Rect,
     scale: f32,
 ) -> Option<([f32; 4], Rect, Option<Rect>)> {
@@ -424,13 +424,13 @@ pub(crate) fn capture_solid_rect(
     }
     let placement = &candidate.run.placement;
     let snap = placement
-        .snap_anchor
+        .snap_anchor()
         .map_or_default(|anchor| snap_delta_for_anchor(anchor, scale));
     let painted = device_edges(
         candidate.record.rect,
         Point::new(placement.offset.x + snap.x, placement.offset.y + snap.y),
         scale,
-        placement.snap_anchor.is_some(),
+        placement.has_snap_anchor(),
     )
     .rect()
     .intersect(capture)?;
@@ -462,7 +462,7 @@ pub(crate) fn solid_surface_fill(
         return None;
     }
     let op = content.draw_ops().first()?;
-    let candidate = candidate(content, op)?;
+    let candidate = candidate(content, *op)?;
     if !is_single_solid_opaque(&candidate) || !candidate.record.color.iter().all(|c| c.is_finite())
     {
         return None;
@@ -475,7 +475,7 @@ pub(crate) fn solid_surface_fill(
     covers.then(|| candidate.record.color.map(unorm8_byte))
 }
 
-fn opaque_solid_rect(scene: SceneView<'_>, op: &DrawOp, scale: f32) -> Option<Edges> {
+fn opaque_solid_rect(scene: SceneView<'_>, op: DrawOp, scale: f32) -> Option<Edges> {
     let candidate = candidate(scene, op)?;
     if candidate.brush.is_some() || !is_opaque(&candidate) {
         return None;
@@ -492,12 +492,12 @@ pub(crate) fn opaque_solid_rects(
     rects: &mut Vec<(usize, DeviceRect)>,
 ) {
     for op in scene.draw_ops() {
-        if op.z_index > min_z
-            && let Some(edges) = opaque_solid_rect(scene, op, scale)
+        if op.z_index() > min_z
+            && let Some(edges) = opaque_solid_rect(scene, *op, scale)
         {
             let rect = edges.rect();
             rects.push((
-                op.z_index,
+                op.z_index(),
                 DeviceRect {
                     x: rect.x,
                     y: rect.y,
@@ -520,7 +520,7 @@ pub(crate) fn opaque_cover_z(scene: SceneView<'_>, cover: Rect, scale: f32) -> u
         .iter()
         .rev()
         .find_map(|op| {
-            let edges = opaque_solid_rect(scene, op, scale)?;
+            let edges = opaque_solid_rect(scene, *op, scale)?;
             let covers = edges.left <= cover.x
                 && edges.top <= cover.y
                 && edges.right >= cover.x + cover.width
@@ -530,15 +530,15 @@ pub(crate) fn opaque_cover_z(scene: SceneView<'_>, cover: Rect, scale: f32) -> u
             }
             let split = effects
                 .iter()
-                .any(|effect| effect.z_start < op.z_index && effect.z_end > op.z_index);
-            (!split).then_some(op.z_index)
+                .any(|effect| effect.z_start < op.z_index() && effect.z_end > op.z_index());
+            (!split).then_some(op.z_index())
         })
         .unwrap_or(0)
 }
 
 pub(crate) fn opaque_prefix(context: &PrefixContext<'_>, ops: &[DrawOp]) -> Option<OpaquePrefix> {
     let op = ops.first()?;
-    let candidate = candidate(context.scene, op)?;
+    let candidate = candidate(context.scene, *op)?;
     // A solid fill draws for less than copying it back from a cached texture
     // costs, and the cache would hold a page-sized texture for it: on a
     // Pixel 9 Pro caching the benchmarks' solid backgrounds cost 13 to 27 MB
@@ -549,7 +549,7 @@ pub(crate) fn opaque_prefix(context: &PrefixContext<'_>, ops: &[DrawOp]) -> Opti
     }
     // The prefix's admission gate follows its draw command from frame to
     // frame.
-    let command = candidate.run.command?;
+    let command = candidate.run.command()?;
     let scale = context.scale;
     let (raw_edges, snap) = placed_edges(&candidate, scale)?;
     let edges = clamp_to_page(raw_edges, context)?;
@@ -573,7 +573,7 @@ pub(crate) fn opaque_prefix(context: &PrefixContext<'_>, ops: &[DrawOp]) -> Opti
             RasterScale::from_scale(scale),
         ),
         command,
-        z_index: op.z_index,
+        z_index: op.z_index(),
         device_rect: (edges.left, edges.top, width, height),
         records,
     })

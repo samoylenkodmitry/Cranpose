@@ -286,7 +286,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                 let viewport_rect = segment_viewport_rect(self.target, &segment);
                 let mut items = OpItems::of(
                     segment.scene,
-                    op,
+                    *op,
                     window,
                     (
                         viewport_rect,
@@ -641,7 +641,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             && Some(scissor) != self.chunk_clip
             && draw
                 .placement
-                .clip
+                .clip()
                 .is_some_and(|clip| clip_holds(expand_rect(clip, 2.0 / scale), draw.bounds))
             && unclipped_reach(draw, run_snapped_bounds(draw, scale), run)
                 .is_some_and(|reach| target_rect_within(reach, scissor))

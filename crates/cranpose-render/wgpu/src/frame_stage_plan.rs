@@ -890,7 +890,7 @@ fn own_segment_spec(
 }
 
 pub(super) fn push_z_ordered_ops(ops: &[DrawOp], scratch: &mut Vec<DrawOp>) -> OpsSpan {
-    let end = ops.partition_point(|op| op.z_index < usize::MAX);
+    let end = ops.partition_point(|op| op.z_index() < usize::MAX);
     let range = &ops[..end];
     if range.is_empty() {
         return OpsSpan::Empty;
@@ -915,11 +915,11 @@ pub(super) fn push_pending_draw_ops(
         (0, 0)
     } else {
         (
-            scene_ops.partition_point(|op| op.z_index < drawn_z),
-            scene_ops.partition_point(|op| op.z_index < z),
+            scene_ops.partition_point(|op| op.z_index() < drawn_z),
+            scene_ops.partition_point(|op| op.z_index() < z),
         )
     };
-    let deferred_end = deferred.partition_point(|op| op.z_index < z);
+    let deferred_end = deferred.partition_point(|op| op.z_index() < z);
     if base_start == base_end {
         return if deferred_end == 0 {
             OpsSpan::Empty
@@ -941,7 +941,7 @@ pub(super) fn push_pending_draw_ops(
                 .filter(|op| {
                     !excluded
                         .iter()
-                        .any(|(from, to)| op.z_index >= *from && op.z_index < *to)
+                        .any(|(from, to)| op.z_index() >= *from && op.z_index() < *to)
                 }),
         );
     }

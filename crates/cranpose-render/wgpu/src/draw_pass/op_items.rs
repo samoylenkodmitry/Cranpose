@@ -49,7 +49,7 @@ pub(super) fn merge_items<'a>(
             if let Some(item) = pending.next() {
                 return Some(item);
             }
-            let next_z = ops.peek().map(|(_, op)| op.z_index);
+            let next_z = ops.peek().map(|(_, op)| op.z_index());
             if composites
                 .peek()
                 .is_some_and(|composite| next_z.is_none_or(|z| composite.z_index <= z))
@@ -62,7 +62,7 @@ pub(super) fn merge_items<'a>(
             }
             let (op_index, op) = ops.next()?;
             let window = (op_index == 0).then(|| first_run_window.clone()).flatten();
-            pending = OpItems::of(scene, op, window, (viewport_rect, root_scale, texts));
+            pending = OpItems::of(scene, *op, window, (viewport_rect, root_scale, texts));
         }
     })
 }
@@ -97,7 +97,7 @@ impl<'a> OpItems<'a> {
     /// See [`op_item`].
     pub(super) fn of(
         scene: SceneView<'a>,
-        op: &DrawOp,
+        op: DrawOp,
         window: Option<FirstRun>,
         (viewport_rect, root_scale, texts): (Rect, f32, Texts),
     ) -> Self {
@@ -134,13 +134,13 @@ impl<'a> Iterator for OpItems<'a> {
 /// `window`; texts are left out when `texts` skips them. A text's and a run's
 /// visibility tests work out their geometry and bounds, which their draws
 /// take on.
-fn op_item<'a>(
-    scene: SceneView<'a>,
-    op: &DrawOp,
+fn op_item(
+    scene: SceneView<'_>,
+    op: DrawOp,
     window: Option<FirstRun>,
     (viewport_rect, root_scale, texts): (Rect, f32, Texts),
-) -> OpItem<'a> {
-    let item = match op.kind {
+) -> OpItem<'_> {
+    let item = match op.kind() {
         DrawOpKind::Text(index) => {
             let text = scene.text(index);
             text_draw_geometry_in_rect(text, viewport_rect, root_scale)

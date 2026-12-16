@@ -160,7 +160,7 @@ impl WholeBudget {
             return false;
         }
         for op in layer.draw_ops() {
-            let extra = match op.kind {
+            let extra = match op.kind() {
                 DrawOpKind::Run(index) => {
                     (layer.run(index).record_count() as usize).saturating_sub(1)
                 }
@@ -175,7 +175,7 @@ impl WholeBudget {
                     return false;
                 }
             }
-            if let Some(rect) = op_draw_bounds(layer, op, self.scale) {
+            if let Some(rect) = op_draw_bounds(layer, *op, self.scale) {
                 self.covered += self.area(rect);
                 if self.covered >= self.area_limit {
                     return false;

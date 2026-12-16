@@ -107,7 +107,7 @@ pub(crate) fn hash_capture_ops<H: Hasher>(
         height: window.height,
     };
     for op in ops {
-        if let Some((color, rect, clip)) = capture_solid_rect(scene, op, capture, scale) {
+        if let Some((color, rect, clip)) = capture_solid_rect(scene, *op, capture, scale) {
             4u8.hash(state);
             for channel in color {
                 channel.to_bits().hash(state);
@@ -120,14 +120,14 @@ pub(crate) fn hash_capture_ops<H: Hasher>(
             );
             continue;
         }
-        match op.kind {
+        match op.kind() {
             DrawOpKind::Run(index) => {
                 let run = scene.run(index);
                 if window.touches_logical(run.bounds, OP_MARGIN, scale) {
                     0u8.hash(state);
                     hash_run_item_with_clip(
                         run,
-                        window.clipped_logical(run.placement.clip, scale),
+                        window.clipped_logical(run.placement.clip(), scale),
                         window.x,
                         window.y,
                         scale,
@@ -279,12 +279,12 @@ fn hash_text<H: Hasher>(text: &TextDraw, window: CaptureWindow, scale: f32, stat
     .is_some_and(|rect| window.touches_logical(rect, 0.0, scale));
     visible.hash(state);
     hash_text_gradient_phase_for_cache(text, raster_rect, state);
-    text.text.render_hash().hash(state);
+    text.text_render_hash().hash(state);
     text.hash_glyph_paint(state);
     text.style_hash.hash(state);
     text.layout.id().hash(state);
     hash_f32_for_cache(text.font_size, state);
-    if static_text_motion && text.text.string().text().contains('\n') {
+    if static_text_motion && text.string().text().contains('\n') {
         hash_optional_rect(window.clipped_logical(clip, scale), origin, scale, state);
     } else {
         let draw_rect = Rect {
@@ -417,7 +417,7 @@ fn hash_shadow_casters_with_mode<H: Hasher>(
     state: &mut H,
 ) {
     for run in shadow.shapes.iter().chain(&shadow.post_blur_cutouts) {
-        let clip = run.placement.clip.filter(|clip| {
+        let clip = run.placement.clip().filter(|clip| {
             let [x, y, width, height] = run.placement.device_rect(*clip, scale);
             x > window.x
                 || y > window.y
@@ -435,7 +435,7 @@ fn hash_shadow<H: Hasher>(shadow: &ShadowDraw, window: CaptureWindow, scale: f32
     let anchor = shadow
         .shapes
         .as_ref()
-        .and_then(|run| run.placement.snap_anchor);
+        .and_then(|run| run.placement.snap_anchor());
     hash_shadow_casters_with_mode(
         shadow,
         window,
@@ -670,7 +670,7 @@ fn hash_placement_clips<H: Hasher>(
     root_scale: f32,
     state: &mut H,
 ) {
-    let rounding = placement.rounding;
+    let rounding = placement.rounding();
     for (rect, radius) in [
         (clip, 0.0),
         (
@@ -721,16 +721,16 @@ fn hash_run_item_with_mode<H: Hasher>(
     state: &mut H,
 ) {
     let tables = run.tables();
-    match run.print {
+    match run.print() {
         Some(print) => print.hash(state),
         None => (tables.fingerprint(), run.segments.start, run.segments.end).hash(state),
     }
     let placement = &run.placement;
     let snap = placement
-        .snap_anchor
+        .snap_anchor()
         .map_or_default(|anchor| snap_delta_for_anchor(anchor, root_scale));
     let offset = Point::new(placement.offset.x + snap.x, placement.offset.y + snap.y);
-    let canonicalize = placement.snap_anchor.is_some();
+    let canonicalize = placement.has_snap_anchor();
     let mode = if canonicalize {
         PlacementHash::Anchored
     } else {
@@ -777,13 +777,13 @@ fn hash_run_item_with_mode<H: Hasher>(
         .any(|segment| segment.gradient || segment.vertex_gradient)
     {
         let dither = placement
-            .snap_anchor
+            .snap_anchor()
             .map_or_default(|anchor| snapped_anchor_device_origin(anchor, root_scale));
         hash_f32_for_cache(dither.x - origin_x, state);
         hash_f32_for_cache(dither.y - origin_y, state);
     }
-    hash_f32_for_cache(placement.alpha, state);
-    match &placement.color_filter {
+    hash_f32_for_cache(placement.alpha(), state);
+    match &placement.color_filter() {
         Some(filter) => {
             1u8.hash(state);
             filter.render_hash().hash(state);

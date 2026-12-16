@@ -498,6 +498,11 @@ const _: () = assert!(
 );
 
 impl CoordinatorNodes {
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
     pub(super) fn clear(&mut self) {
         match self {
             Self::Empty => {}
@@ -791,7 +796,7 @@ pub(super) fn collect_packed_layouts(
     layouts: &mut SmallVec<[(usize, Found<'_>); 8]>,
     offset_total: &mut Point,
 ) {
-    packed.for_each_op(|index, op| {
+    packed.for_each_layout_op(|index, op| {
         let kind = match &op {
             crate::modifier::packed::PackedOp::Padding(_) => DirectLayoutKind::Padding,
             crate::modifier::packed::PackedOp::Fill(_) => DirectLayoutKind::Fill,

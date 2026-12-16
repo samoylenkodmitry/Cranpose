@@ -14,10 +14,9 @@ pub(super) struct PaintKey {
 impl PaintKey {
     pub(super) fn of(placement: &Placement) -> Self {
         Self {
-            alpha_bits: placement.alpha.to_bits(),
+            alpha_bits: placement.alpha().to_bits(),
             filter: placement
-                .color_filter
-                .as_deref()
+                .color_filter()
                 .map(|filter| filter.as_matrix().map(f32::to_bits)),
         }
     }
@@ -29,11 +28,11 @@ pub(super) fn painted_stops(
     out: &mut Vec<GradientStopRecord>,
 ) {
     out.clear();
-    let filter = placement.color_filter.as_deref();
+    let filter = placement.color_filter().map(std::sync::Arc::as_ref);
     out.extend(stops.iter().map(|stop| {
         let color = apply_paint_to_color(
             Color(stop.color[0], stop.color[1], stop.color[2], stop.color[3]),
-            placement.alpha,
+            placement.alpha(),
             filter,
         );
         GradientStopRecord {

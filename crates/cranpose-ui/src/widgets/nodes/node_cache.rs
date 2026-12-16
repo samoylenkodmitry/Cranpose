@@ -311,7 +311,14 @@ impl CompactHold {
         constraints: Constraints,
         measured: MeasuredNode,
     ) -> Option<ConstraintsHold> {
-        let size = measured.size();
+        self.unpack_for_size(constraints, measured.size())
+    }
+
+    pub(super) fn unpack_for_size(
+        &self,
+        constraints: Constraints,
+        size: crate::modifier::Size,
+    ) -> Option<ConstraintsHold> {
         match *self {
             Self::None => None,
             Self::Compact {
@@ -725,11 +732,11 @@ impl NodeCache {
 
     // The measurement the cache holds, with the other constraints it holds
     // for.
-    pub(crate) fn held_with_hold(&self) -> Option<(MeasuredNode, ConstraintsHold)> {
+    pub(crate) fn held_size_and_hold(&self) -> Option<(crate::modifier::Size, ConstraintsHold)> {
         let state = self.cache.borrow();
-        let (constraints, measured, hold) = state.measurement.valid()?;
-        let hold = hold.unpack(constraints, measured)?;
-        Some((measured, hold))
+        let (constraints, size, size_for_parent, hold) = state.measurement.valid_size_and_hold()?;
+        let hold = hold.unpack_for_size(constraints, size)?;
+        Some((size_for_parent, hold))
     }
 
     // Stores `measured` for `constraints`. When the cache holds the same

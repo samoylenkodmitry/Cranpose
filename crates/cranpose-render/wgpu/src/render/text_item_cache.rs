@@ -88,17 +88,17 @@ struct ContentKey {
 impl ContentKey {
     fn of(text_draw: &TextDraw, root_scale: f32, has_paint: bool) -> Self {
         Self {
-            text_hash: text_draw.text.render_hash(),
+            text_hash: text_draw.text_render_hash(),
             style_hash: text_draw.style_hash,
             layout_id: text_draw.layout.id(),
             font_size: text_draw.font_size.to_bits(),
-            scale: text_draw.scale.to_bits(),
+            scale: text_draw.scale().to_bits(),
             root_scale: root_scale.to_bits(),
             color: [
-                text_draw.color.r().to_bits(),
-                text_draw.color.g().to_bits(),
-                text_draw.color.b().to_bits(),
-                text_draw.color.a().to_bits(),
+                text_draw.color().r().to_bits(),
+                text_draw.color().g().to_bits(),
+                text_draw.color().b().to_bits(),
+                text_draw.color().a().to_bits(),
             ],
             has_paint,
         }
@@ -112,28 +112,28 @@ impl ContentKey {
         paint_slot: u32,
         paints: &[LayerPaint],
     ) -> bool {
-        if self.text_hash != text_draw.text.render_hash()
+        if self.text_hash != text_draw.text_render_hash()
             || self.layout_id != text_draw.layout.id()
             || self.style_hash != text_draw.style_hash
             || self.font_size != text_draw.font_size.to_bits()
-            || self.scale != text_draw.scale.to_bits()
+            || self.scale != text_draw.scale().to_bits()
             || self.root_scale != root_scale.to_bits()
             || self.color
                 != [
-                    text_draw.color.r().to_bits(),
-                    text_draw.color.g().to_bits(),
-                    text_draw.color.b().to_bits(),
-                    text_draw.color.a().to_bits(),
+                    text_draw.color().r().to_bits(),
+                    text_draw.color().g().to_bits(),
+                    text_draw.color().b().to_bits(),
+                    text_draw.color().a().to_bits(),
                 ]
         {
             return false;
         }
         if !self.has_paint {
-            text_draw.layer_paint == LayerPaint::NONE
+            *text_draw.layer_paint() == LayerPaint::NONE
         } else {
             paints
                 .get(paint_slot as usize)
-                .is_some_and(|paint| *paint == text_draw.layer_paint)
+                .is_some_and(|paint| paint == text_draw.layer_paint())
         }
     }
 }
@@ -160,8 +160,8 @@ impl ExactKey {
 
     #[inline]
     fn of(text_draw: &TextDraw, logical: Rect, viewport: ViewportUniformParams) -> Self {
-        let mut flags = u8::from(text_draw.snap_anchor.is_some()) * FLAG_SNAPPED;
-        let clip = match text_draw.clip {
+        let mut flags = u8::from(text_draw.has_snap_anchor()) * FLAG_SNAPPED;
+        let clip = match text_draw.clip() {
             Some(clip) => {
                 flags |= FLAG_HAS_CLIP;
                 [
@@ -203,11 +203,11 @@ impl ExactKey {
             return false;
         }
         let snapped = (self.flags & FLAG_SNAPPED) != 0;
-        if snapped != text_draw.snap_anchor.is_some() {
+        if snapped != text_draw.has_snap_anchor() {
             return false;
         }
         let has_clip = (self.flags & FLAG_HAS_CLIP) != 0;
-        match text_draw.clip {
+        match text_draw.clip() {
             Some(clip) => {
                 has_clip
                     && self.clip
@@ -686,7 +686,7 @@ impl TextItemCache {
             )
         });
         let (paint_slot, has_paint) = self.store_paint(
-            &item.text_draw.layer_paint,
+            item.text_draw.layer_paint(),
             existing.map_or(NO_PAINT, |slot| self.entries[slot.0 as usize].paint_slot),
         );
         let content = ContentKey::of(item.text_draw, item.root_scale, has_paint);

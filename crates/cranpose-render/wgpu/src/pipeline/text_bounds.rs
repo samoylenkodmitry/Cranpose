@@ -50,7 +50,7 @@ impl TextStyleDrawSink for TextBoundsCollector {
     }
 
     fn push_shadow_text(&mut self, draw: TextDraw, blur_radius: f32) {
-        let shadow_bounds = expand_blurred_rect(draw.rect, blur_radius, draw.scale, draw.clip);
+        let shadow_bounds = expand_blurred_rect(draw.rect, blur_radius, draw.scale(), draw.clip());
         if let Some(shadow_bounds) = shadow_bounds {
             self.bounds = union_rect(self.bounds, shadow_bounds);
         }

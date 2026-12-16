@@ -555,11 +555,11 @@ fn shapes_of_a_rounded_layer_drawn_in_place_take_its_radius_and_nothing_else_doe
     let radii: Vec<Option<f32>> = scene
         .runs()
         .iter()
-        .map(|run| run.placement.rounding.map(|rounding| rounding.radius))
+        .map(|run| run.placement.rounding().map(|rounding| rounding.radius))
         .collect();
     assert_eq!(radii, vec![Some(20.0), None]);
     assert_eq!(
-        scene.runs()[0].placement.clip,
+        scene.runs()[0].placement.clip(),
         Some(rect(0.0, 0.0, 200.0, 100.0))
     );
 }
