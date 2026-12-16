@@ -43,7 +43,7 @@ deep-moves = []
 screens-in-turn = []
 
 [dependencies]
-cranpose = { path = "../../crates/cranpose", default-features = false, features = ["framebuffer"] }
+cranpose = { path = "../../crates/cranpose", default-features = false, features = ["framebuffer", "release-log-info"] }
 cranpose-animation = { path = "../../crates/cranpose-animation" }
 cranpose-core = { path = "../../crates/cranpose-core" }
 cranpose-platform-esp-idf = { path = "../../crates/cranpose-platform/esp-idf" }
@@ -74,20 +74,74 @@ cranpose-tiny-skia = { path = "../../forks/tiny-skia/tiny-skia" }
 # fetches 5.5% fewer instructions with 10% fewer instruction cache misses,
 # and the image has 160 KB less code and 57 KB less read-only data.
 # esp-idf-sys builds ESP-IDF's C code at -O2 to match.
+# Keep the per-frame crates at -O2 (their hottest functions live in IRAM)
+# while compiling std, cold setup/text/shaping crates and transitive deps
+# for size so the firmware stays small without slowing down frame work.
 [profile.release]
-opt-level = 2
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
 
-# HarfRust and read-fonts run when a word is shaped or a glyph drawn for the
-# first time, not every frame. Built for size they take 150 KB less code,
-# which with std built without its backtrace keeps the classic ESP32's code
-# inside the 3.2 MB its cache maps from flash, 119 KB to spare (2026-10-29).
-[profile.release.package.harfrust]
-opt-level = "s"
+[profile.release.package.esp32-demo]
+opt-level = 2
+[profile.release.package.cranpose-platform-esp-idf]
+opt-level = 2
+[profile.release.package.cranpose-render-pixels]
+opt-level = 2
+[profile.release.package.cranpose-render-common]
+opt-level = 2
+[profile.release.package.cranpose-core]
+opt-level = 2
+[profile.release.package.cranpose-ui]
+opt-level = 2
+[profile.release.package.cranpose-ui-layout]
+opt-level = 2
+[profile.release.package.cranpose-animation]
+opt-level = 2
 
+# Cold one-shot shaping, font, Unicode, stroked-glyph and ESP-IDF init crates.
+[profile.release.package.cranpose-text]
+opt-level = "z"
+[profile.release.package.cranpose-services]
+opt-level = "z"
+[profile.release.package.cranpose-app-shell]
+opt-level = "z"
+[profile.release.package.cranpose]
+opt-level = "z"
+[profile.release.package.harfrust]
+opt-level = "z"
 [profile.release.package.read-fonts]
-opt-level = "s"
+opt-level = "z"
+[profile.release.package.icu_properties]
+opt-level = "z"
+[profile.release.package.icu_segmenter]
+opt-level = "z"
+[profile.release.package.icu_collections]
+opt-level = "z"
+[profile.release.package.icu_normalizer]
+opt-level = "z"
+[profile.release.package.icu_locale_core]
+opt-level = "z"
+[profile.release.package.yoke]
+opt-level = "z"
+[profile.release.package.zerovec]
+opt-level = "z"
+[profile.release.package.zerotrie]
+opt-level = "z"
+[profile.release.package.unicode-bidi]
+opt-level = "z"
+[profile.release.package.unicode-segmentation]
+opt-level = "z"
+[profile.release.package.cranpose-tiny-skia]
+opt-level = "z"
+[profile.release.package.tiny-skia-path]
+opt-level = "z"
+[profile.release.package.esp-idf-svc]
+opt-level = "z"
+[profile.release.package.esp-idf-hal]
+opt-level = "z"
+[profile.release.package.esp-idf-sys]
+opt-level = "z"
 
 [profile.dev]
 debug = true

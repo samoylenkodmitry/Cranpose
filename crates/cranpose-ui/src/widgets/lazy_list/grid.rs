@@ -21,9 +21,10 @@ use cranpose_ui_layout::{Axis, LinearArrangement, MeasureScope as _};
 
 use super::{
     LazyColumnNode, LazyColumnSpec, LazyFrame, LazyListContentHandle, LazyListItemMeasureInputs,
-    LazyListItems, LazyListMeasureContext, LazyRowNode, LazyRowSpec, PaddingValues,
-    RootMeasurements, SubcomposeMeasureScopeImpl, beyond_composition, focused_lazy_item,
-    pin_sticky_header, place_focused_lazy_item, request_beyond_items, root_measurements,
+    LazyListItems, LazyListMeasureContext, LazyRowNode, LazyRowSpec, LazyViewportPlan,
+    PaddingValues, RootMeasurements, SubcomposeMeasureScopeImpl, beyond_composition,
+    focused_lazy_item, pin_sticky_header, place_focused_lazy_item, request_beyond_items,
+    root_measurements,
 };
 use crate::{composable, modifier::Modifier};
 
@@ -258,13 +259,16 @@ impl LazyGridState {
         self.list
     }
 
-    /// The layout a grid of `cells` with `spacing` between them measures with.
-    fn layout(&self, cells: GridCells, spacing: f32) -> Option<CellLayout> {
-        Some(CellLayout::Grid(GridLayout {
-            cells,
-            spacing,
-            lines: Rc::clone(&self.lines),
-        }))
+    fn plan(&self, cells: GridCells, spacing: f32) -> LazyViewportPlan {
+        LazyViewportPlan {
+            grid: Some(CellLayout::Grid(GridLayout {
+                cells,
+                spacing,
+                lines: Rc::clone(&self.lines),
+            })),
+            measure_viewport: measure_grid_viewport_entry,
+            wrap_scroll_modifier: Some(grid_semantics),
+        }
     }
 }
 
@@ -777,7 +781,19 @@ impl LazyItemSource for LazyGridLines<'_, '_, '_> {
 
 /// Measures the lines of a grid's viewport and holds its sticky header, and
 /// returns them with the number of lines.
-pub(super) fn measure_grid_viewport(
+fn measure_grid_viewport_entry(
+    scope: &mut SubcomposeMeasureScopeImpl<'_>,
+    content: &Rc<LazyListIntervalContent>,
+    context: &LazyListMeasureContext<'_>,
+    frame: &LazyFrame,
+) -> (LazyListMeasureResult, usize) {
+    let Some(CellLayout::Grid(grid)) = &context.config.grid else {
+        unreachable!("grid plan always carries a GridLayout");
+    };
+    measure_grid_viewport(scope, content, context, frame, grid)
+}
+
+fn measure_grid_viewport(
     scope: &mut SubcomposeMeasureScopeImpl<'_>,
     content: &Rc<LazyListIntervalContent>,
     context: &LazyListMeasureContext<'_>,
@@ -911,12 +927,12 @@ where
         beyond_bounds_item_count: spec.beyond_bounds_item_count,
         reverse_layout: spec.reverse_layout,
     };
-    let grid = state.layout(spec.columns, spec.horizontal_spacing);
+    let plan = state.plan(spec.columns, spec.horizontal_spacing);
     LazyColumnNode(
         modifier,
         state.list,
         column,
-        grid,
+        plan,
         LazyListContentHandle::build(content),
     )
 }
@@ -940,12 +956,12 @@ where
         beyond_bounds_item_count: spec.beyond_bounds_item_count,
         reverse_layout: spec.reverse_layout,
     };
-    let grid = state.layout(spec.rows, spec.vertical_spacing);
+    let plan = state.plan(spec.rows, spec.vertical_spacing);
     LazyRowNode(
         modifier,
         state.list,
         row,
-        grid,
+        plan,
         LazyListContentHandle::build(content),
     )
 }

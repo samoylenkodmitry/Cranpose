@@ -723,8 +723,12 @@ pub fn font_bytes(file: &str) -> Result<Vec<u8>, String> {
 pub fn font_path(file: &str) -> PathBuf {
     let folder = if cfg!(target_os = "android") {
         PathBuf::from("/system/fonts")
+    } else if let Some(dir) = std::env::var_os("PERF_FONTS") {
+        PathBuf::from(dir)
+    } else if std::path::Path::new("fonts").is_dir() {
+        PathBuf::from("fonts")
     } else {
-        std::env::var_os("PERF_FONTS").map_or_else(|| PathBuf::from("fonts"), PathBuf::from)
+        PathBuf::from("../fonts")
     };
     folder.join(file)
 }

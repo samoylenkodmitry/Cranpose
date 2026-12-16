@@ -15,13 +15,57 @@ pub(crate) struct WebWgslEntry {
 }
 
 fn compact_wgsl(source: &str) -> String {
+    let is_delim = |b: u8| {
+        matches!(
+            b,
+            b',' | b';' | b':' | b'{' | b'}' | b'(' | b')' | b'=' | b'&' | b'|' | b'!'
+        )
+    };
+    let is_op = |b: u8| {
+        matches!(
+            b,
+            b'+' | b'-' | b'*' | b'/' | b'=' | b'<' | b'>' | b'!' | b'&' | b'|'
+        )
+    };
     let mut out = String::with_capacity(source.len());
-    for line in source.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
+    for line in source
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        if line.starts_with("override ") {
+            out.push_str(line);
+            out.push('\n');
             continue;
         }
-        out.push_str(trimmed);
+        let bytes = line.as_bytes();
+        let mut idx = 0;
+        let mut prev = 0u8;
+        while idx < bytes.len() {
+            let b = bytes[idx];
+            if b == b' ' {
+                let next = bytes.get(idx + 1).copied().unwrap_or(0);
+                if (is_delim(prev) || is_delim(next)) && !(is_op(prev) && is_op(next)) {
+                    idx += 1;
+                    continue;
+                }
+                if !matches!(prev, b'+' | b'-' | b'*' | b'/')
+                    && matches!(next, b'+' | b'-' | b'*' | b'/')
+                    && bytes.get(idx + 2) == Some(&b' ')
+                    && let Some(&after) = bytes.get(idx + 3)
+                    && !matches!(after, b'+' | b'-' | b'*' | b'/')
+                {
+                    out.push(char::from(next));
+                    out.push(char::from(after));
+                    prev = after;
+                    idx += 4;
+                    continue;
+                }
+            }
+            out.push(char::from(b));
+            prev = b;
+            idx += 1;
+        }
         out.push('\n');
     }
     out
@@ -30,7 +74,7 @@ fn compact_wgsl(source: &str) -> String {
 fn emit_one_wgsl(shader: &AnalyzedShader, cache_dir: &Path) -> Result<WebWgslEntry, String> {
     let key = fnv1a_bytes(
         format!(
-            "wgsl1:{:016x}:{:016x}",
+            "wgsl2:{:016x}:{:016x}",
             shader.source_hash, shader.overrides_hash
         )
         .as_bytes(),

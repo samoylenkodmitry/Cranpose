@@ -207,8 +207,8 @@ pub(crate) fn recycle_commands(commands: CommandQueue) {
 /// The values one provider supplies, over the frames of the providers around
 /// it.
 pub(crate) struct LocalFrame {
-    values: SmallVec<[(LocalKey, Rc<dyn Any>); 2]>,
-    parent: LocalStackSnapshot,
+    pub(crate) values: SmallVec<[(LocalKey, Rc<dyn Any>); 2]>,
+    pub(crate) parent: LocalStackSnapshot,
 }
 
 /// The entry the innermost provider in `stack` supplies for `key`.
@@ -1345,11 +1345,20 @@ impl Composer {
     /// when `changed`: every group it opens runs its body, as under the
     /// provider of a changed static local.
     pub fn with_locals_changed<R>(&self, changed: bool, f: impl FnOnce(&Self) -> R) -> R {
+        let outer = self.push_locals_changed(changed);
+        let result = f(self);
+        self.restore_locals_changed(outer);
+        result
+    }
+
+    pub(crate) fn push_locals_changed(&self, changed: bool) -> bool {
         let outer = self.core.locals_changed.get();
         self.core.locals_changed.set(outer || changed);
-        let result = f(self);
+        outer
+    }
+
+    pub(crate) fn restore_locals_changed(&self, outer: bool) {
         self.core.locals_changed.set(outer);
-        result
     }
 
     /// Subcomposes content using an isolated SlotsHost without resetting it.
@@ -1456,26 +1465,7 @@ impl Composer {
         f: impl FnOnce(&Self) -> R,
     ) -> R {
         let provided: SmallVec<[ProvidedValue; 2]> = provided.into_iter().collect();
-        if provided.is_empty() {
-            return f(self);
-        }
-        let mut values = SmallVec::<[(LocalKey, Rc<dyn Any>); 2]>::new();
-        let mut static_changed = false;
-        for value in provided.into_iter().rev() {
-            if values.iter().any(|(key, _)| key == value.key()) {
-                continue;
-            }
-            let (key, entry, changed) = value.into_entry(self, site);
-            static_changed |= changed;
-            values.push((key, entry));
-        }
-        let parent = self.current_local_stack();
-        *self.local_stack() = Some(Rc::new(LocalFrame {
-            values,
-            parent: parent.clone(),
-        }));
-        let result = self.with_locals_changed(static_changed, f);
-        *self.local_stack() = parent;
-        result
+        let _guard = crate::composition_locals::LocalScopeGuard::enter(self, provided, site);
+        f(self)
     }
 }

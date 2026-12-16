@@ -566,6 +566,56 @@ pub fn staticCompositionLocalWithComputedDefaultOf<T: Clone + PartialEq + 'stati
 /// a shared pointer and never a copy of them.
 pub(crate) type LocalStackSnapshot = Option<Rc<composer::LocalFrame>>;
 
+pub(crate) struct LocalScopeGuard<'a> {
+    composer: &'a Composer,
+    parent: LocalStackSnapshot,
+    outer_changed: bool,
+}
+
+impl<'a> LocalScopeGuard<'a> {
+    // Out of line so every `CompositionLocalProvider` callsite shares one
+    // copy of frame construction, dedup and static-change tracking.
+    #[inline(never)]
+    pub(crate) fn enter(
+        composer: &'a Composer,
+        provided: smallvec::SmallVec<[ProvidedValue; 2]>,
+        site: Key,
+    ) -> Option<Self> {
+        if provided.is_empty() {
+            return None;
+        }
+        let mut values = smallvec::SmallVec::<[(LocalKey, Rc<dyn Any>); 2]>::new();
+        let mut static_changed = false;
+        for value in provided.into_iter().rev() {
+            if values.iter().any(|(key, _)| key == value.key()) {
+                continue;
+            }
+            let (key, entry, changed) = value.into_entry(composer, site);
+            static_changed |= changed;
+            values.push((key, entry));
+        }
+        let parent = composer.current_local_stack();
+        *composer.local_stack() = Some(Rc::new(composer::LocalFrame {
+            values,
+            parent: parent.clone(),
+        }));
+        let outer_changed = composer.push_locals_changed(static_changed);
+        Some(Self {
+            composer,
+            parent,
+            outer_changed,
+        })
+    }
+}
+
+impl Drop for LocalScopeGuard<'_> {
+    #[inline(never)]
+    fn drop(&mut self) {
+        self.composer.restore_locals_changed(self.outer_changed);
+        *self.composer.local_stack() = self.parent.take();
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct LocalKey(Rc<()>);
 

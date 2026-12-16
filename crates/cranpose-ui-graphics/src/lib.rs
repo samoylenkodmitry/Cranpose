@@ -24,16 +24,11 @@ macro_rules! framework_wgsl {
     };
 }
 
-/// A runtime shader's source: the prelude every runtime shader starts from,
-/// followed by the named framework WGSL files.
-// Backed by a named static byte array so ThinLTO references across codegen
-// units share one `.rodata` symbol instead of duplicating string literals.
-macro_rules! runtime_shader_wgsl {
+// Backed by a named static byte array so cross-crate and ThinLTO references
+// share one `.rodata` symbol instead of duplicating string literals.
+macro_rules! static_framework_wgsl {
     ($($name:literal),+ $(,)?) => {{
-        const TEXT: &str = concat!(
-            framework_wgsl!("runtime_shader_prelude.wgsl"),
-            $(framework_wgsl!($name)),+
-        );
+        const TEXT: &str = concat!($(framework_wgsl!($name)),+);
         static BYTES: [u8; TEXT.len()] = {
             let mut out = [0u8; TEXT.len()];
             out.copy_from_slice(TEXT.as_bytes());
@@ -44,6 +39,14 @@ macro_rules! runtime_shader_wgsl {
             Err(_) => unreachable!(),
         }
     }};
+}
+
+/// A runtime shader's source: the prelude every runtime shader starts from,
+/// followed by the named framework WGSL files.
+macro_rules! runtime_shader_wgsl {
+    ($($name:literal),+ $(,)?) => {
+        static_framework_wgsl!("runtime_shader_prelude.wgsl", $($name),+)
+    };
 }
 
 pub mod alpha_mask;

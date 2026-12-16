@@ -13,7 +13,7 @@ publish = false
 # branches a first visit compiled: on a Mate 20 X the gauntlet's first frame
 # came 110-170 ms sooner without them.
 [package.metadata.wasm-pack.profile.release]
-wasm-opt = ["-O3", "-ocimfs=100", "--mvp-features", "--enable-bulk-memory", "--enable-multivalue", "--enable-mutable-globals", "--enable-nontrapping-float-to-int", "--enable-reference-types", "--enable-sign-ext"]
+wasm-opt = ["-Os", "-ocimfs=100", "--mvp-features", "--enable-bulk-memory", "--enable-multivalue", "--enable-mutable-globals", "--enable-nontrapping-float-to-int", "--enable-reference-types", "--enable-sign-ext"]
 
 [lib]
 name = "perf_compare"
@@ -41,7 +41,7 @@ entry = []
 renderer-wgpu = ["cranpose/renderer-wgpu"]
 # The embedded face is what the desktop app draws in when `PERF_FONTS` names
 # no Roboto files.
-desktop = ["cranpose/desktop", "cranpose/embedded-default-font"]
+desktop = ["cranpose/desktop", "cranpose/release-log-info"]
 android = ["cranpose/android", "cranpose/release-log-info"]
 # The gauntlet in a browser: `wasm-pack build --target web --no-default-features
 # --features web,renderer-wgpu`. The faces are embedded, as a page has no files.
@@ -88,6 +88,8 @@ cranpose-wgpu = { path = "../../../forks/wgpu/wgpu" }
 cranpose-naga = { path = "../../../forks/wgpu/naga" }
 cranpose-tiny-skia = { path = "../../../forks/tiny-skia/tiny-skia" }
 
+# Keep the app and per-frame hot crates at -O3, compile remaining dependencies
+# at "s", and push strictly off-frame shell/shaping/shader-compiler crates to "z".
 [profile.release]
 opt-level = 3
 lto = "fat"
@@ -96,9 +98,103 @@ panic = "abort"
 strip = true
 debug = 0
 
-# Crates that run off the frame path: the shader translator at pipeline
-# creation and the error reporting only a failure reaches.
-[profile.release.package.cranpose-naga]
+[profile.release.package."*"]
 opt-level = "s"
+
+[profile.release.package.perf-data]
+opt-level = 3
+[profile.release.package.cranpose-core]
+opt-level = 3
+[profile.release.package.cranpose-ui]
+opt-level = 3
+[profile.release.package.cranpose-ui-layout]
+opt-level = 3
+[profile.release.package.cranpose-ui-graphics]
+opt-level = 3
+[profile.release.package.cranpose-animation]
+opt-level = 3
+[profile.release.package.cranpose-render-common]
+opt-level = 3
+[profile.release.package.cranpose-render-wgpu]
+opt-level = 3
+[profile.release.package.cranpose-render-pixels]
+opt-level = 3
+[profile.release.package.cranpose-runtime-std]
+opt-level = 3
+[profile.release.package.hashbrown]
+opt-level = 3
+[profile.release.package.smallvec]
+opt-level = 3
+
+# Strictly off-frame crates: shader translation, font shaping/parsing, D-Bus,
+# accessibility bridges, windowing protocol glue, SVG/GIF decode, diagnostics.
+[profile.release.package.cranpose-naga]
+opt-level = "z"
 [profile.release.package.codespan-reporting]
+opt-level = "z"
+[profile.release.package.harfrust]
+opt-level = "z"
+[profile.release.package.read-fonts]
+opt-level = "z"
+[profile.release.package.zbus]
+opt-level = "z"
+[profile.release.package.zvariant]
+opt-level = "z"
+[profile.release.package.accesskit_unix]
+opt-level = "z"
+[profile.release.package.accesskit_consumer]
+opt-level = "z"
+[profile.release.package.accesskit_atspi_common]
+opt-level = "z"
+[profile.release.package.atspi]
+opt-level = "z"
+[profile.release.package.atspi-common]
+opt-level = "z"
+[profile.release.package.atspi-proxies]
+opt-level = "z"
+[profile.release.package.wayland-client]
+opt-level = "z"
+[profile.release.package.wayland-backend]
+opt-level = "z"
+[profile.release.package.wayland-protocols]
+opt-level = "z"
+[profile.release.package.wayland-protocols-plasma]
+opt-level = "z"
+[profile.release.package.winit-wayland]
+opt-level = "z"
+[profile.release.package.winit-x11]
+opt-level = "z"
+[profile.release.package.smithay-client-toolkit]
+opt-level = "z"
+[profile.release.package.sctk-adwaita]
+opt-level = "z"
+[profile.release.package.x11rb]
+opt-level = "z"
+[profile.release.package.x11rb-protocol]
+opt-level = "z"
+[profile.release.package.x11-dl]
+opt-level = "z"
+[profile.release.package.ttf-parser]
+opt-level = "z"
+[profile.release.package.owned_ttf_parser]
+opt-level = "z"
+[profile.release.package.ab_glyph]
+opt-level = "z"
+[profile.release.package.arboard]
+opt-level = "z"
+[profile.release.package.cranpose-tiny-skia]
+opt-level = "z"
+[profile.release.package.tiny-skia-path]
+opt-level = "z"
+[profile.release.package.gif]
+opt-level = "z"
+[profile.release.package.serde_json]
+opt-level = "z"
+[profile.release.package.icu_properties]
+opt-level = "z"
+[profile.release.package.icu_segmenter]
+opt-level = "z"
+[profile.release.package.icu_collections]
+opt-level = "z"
+[profile.release.package.yoke]
 opt-level = "z"

@@ -16,8 +16,8 @@ use cranpose_ui_layout::{LinearArrangement, MeasureScope as _, round_to_px};
 
 use super::{
     LazyColumnNode, LazyColumnSpec, LazyFrame, LazyListContentHandle, LazyListItemMeasureInputs,
-    LazyListItems, LazyListMeasureContext, LazyRowNode, LazyRowSpec, PaddingValues,
-    SubcomposeMeasureScopeImpl, beyond_composition, focused_lazy_item,
+    LazyListItems, LazyListMeasureContext, LazyRowNode, LazyRowSpec, LazyViewportPlan,
+    PaddingValues, SubcomposeMeasureScopeImpl, beyond_composition, focused_lazy_item,
     grid::{CellLayout, CellSizes, GridCells, line_span_scope},
     request_beyond_items,
 };
@@ -191,13 +191,17 @@ impl LazyStaggeredGridState {
 
     // The layout a grid of `cells` with `spacing` between its lanes and
     // `cross_padding_sum` of combined cross-axis content padding measures with.
-    fn layout(&self, cells: GridCells, spacing: f32, cross_padding_sum: f32) -> Option<CellLayout> {
-        Some(CellLayout::Staggered(StaggeredLayout {
-            cells,
-            spacing,
-            cross_padding_sum,
-            lanes: Rc::clone(&self.lanes),
-        }))
+    fn plan(&self, cells: GridCells, spacing: f32, cross_padding_sum: f32) -> LazyViewportPlan {
+        LazyViewportPlan {
+            grid: Some(CellLayout::Staggered(StaggeredLayout {
+                cells,
+                spacing,
+                cross_padding_sum,
+                lanes: Rc::clone(&self.lanes),
+            })),
+            measure_viewport: measure_staggered_viewport_entry,
+            wrap_scroll_modifier: None,
+        }
     }
 }
 
@@ -277,7 +281,19 @@ impl LazyStaggeredItemSource for StaggeredItems<'_, '_, '_> {
 
 /// Measures the items of a staggered grid's viewport, and returns them with
 /// the number of items.
-pub(super) fn measure_staggered_viewport(
+fn measure_staggered_viewport_entry(
+    scope: &mut SubcomposeMeasureScopeImpl<'_>,
+    content: &Rc<LazyListIntervalContent>,
+    context: &LazyListMeasureContext<'_>,
+    frame: &LazyFrame,
+) -> (LazyListMeasureResult, usize) {
+    let Some(CellLayout::Staggered(layout)) = &context.config.grid else {
+        unreachable!("staggered plan always carries a StaggeredLayout");
+    };
+    measure_staggered_viewport(scope, content, context, frame, layout)
+}
+
+fn measure_staggered_viewport(
     scope: &mut SubcomposeMeasureScopeImpl<'_>,
     content: &LazyListIntervalContent,
     context: &LazyListMeasureContext<'_>,
@@ -370,12 +386,12 @@ where
         reverse_layout: spec.reverse_layout,
     };
     let cross_padding_sum = spec.content_padding.start.max(0.0) + spec.content_padding.end.max(0.0);
-    let layout = state.layout(spec.columns, spec.horizontal_spacing, cross_padding_sum);
+    let plan = state.plan(spec.columns, spec.horizontal_spacing, cross_padding_sum);
     LazyColumnNode(
         modifier,
         state.list,
         column,
-        layout,
+        plan,
         LazyListContentHandle::build(content),
     )
 }
@@ -400,12 +416,12 @@ where
     };
     let cross_padding_sum =
         spec.content_padding.top.max(0.0) + spec.content_padding.bottom.max(0.0);
-    let layout = state.layout(spec.rows, spec.vertical_spacing, cross_padding_sum);
+    let plan = state.plan(spec.rows, spec.vertical_spacing, cross_padding_sum);
     LazyRowNode(
         modifier,
         state.list,
         row,
-        layout,
+        plan,
         LazyListContentHandle::build(content),
     )
 }
