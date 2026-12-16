@@ -299,3 +299,137 @@ fn runs_recorded_anew_every_frame_share_a_draw_until_they_settle() {
         );
     }
 }
+
+fn folded_plain_runs_scene() -> LayerNode {
+    use cranpose_render_common::graph::{DrawRunNode, LayerProperties, PrimitivePhase, RenderNode};
+    use cranpose_ui_graphics::{
+        DrawPrimitive, GraphicsLayer, ProjectiveTransform, Rect, Size, Stroke,
+    };
+
+    let make_rect = |rect: Rect, color: Color, stroke: Option<Stroke>| {
+        RenderNode::DrawRun(DrawRunNode::new(
+            PrimitivePhase::BeforeChildren,
+            vec![DrawPrimitive::Rect {
+                rect,
+                brush: Brush::solid(color),
+                stroke,
+            }],
+        ))
+    };
+    let rect = |x, y, width, height| Rect {
+        x,
+        y,
+        width,
+        height,
+    };
+    let child_a = LayerNode {
+        size: Size::new(30.0, 20.0),
+        transform_to_parent: ProjectiveTransform::translation(4.0, 4.0),
+        children: vec![make_rect(rect(2.0, 2.0, 20.0, 14.0), RED, None)],
+        ..Default::default()
+    };
+    let child_b = LayerNode {
+        size: Size::new(40.0, 20.0),
+        transform_to_parent: ProjectiveTransform::translation(40.0, 4.0),
+        children: vec![make_rect(rect(0.0, 0.0, 40.0, 20.0), GREEN, None)],
+        ..Default::default()
+    };
+    let child_alpha = LayerNode {
+        size: Size::new(30.0, 15.0),
+        transform_to_parent: ProjectiveTransform::translation(4.0, 28.0),
+        graphics_layer: LayerProperties::from(GraphicsLayer {
+            alpha: 0.5,
+            ..Default::default()
+        }),
+        children: vec![make_rect(
+            rect(0.0, 0.0, 30.0, 15.0),
+            Color(0.0, 0.0, 1.0, 1.0),
+            None,
+        )],
+        ..Default::default()
+    };
+    let child_stroke = LayerNode {
+        size: Size::new(24.0, 20.0),
+        transform_to_parent: ProjectiveTransform::translation(36.0, 28.0),
+        children: vec![make_rect(
+            rect(0.0, 0.0, 20.0, 16.0),
+            RED,
+            Some(Stroke::new(4.0)),
+        )],
+        ..Default::default()
+    };
+    let clip_box = LayerNode {
+        size: Size::new(60.0, 55.0),
+        transform_to_parent: ProjectiveTransform::translation(10.0, 10.0),
+        translated_content_context: true,
+        translated_content_offset: Point::new(0.0, 0.0),
+        clip_to_bounds: true,
+        children: vec![
+            RenderNode::Layer(Box::new(child_a)),
+            RenderNode::Layer(Box::new(child_b)),
+            RenderNode::Layer(Box::new(child_alpha)),
+            RenderNode::Layer(Box::new(child_stroke)),
+        ],
+        ..Default::default()
+    };
+    LayerNode {
+        size: Size::new(WIDTH as f32, HEIGHT as f32),
+        children: vec![
+            make_rect(
+                rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
+                Color::WHITE,
+                None,
+            ),
+            RenderNode::Layer(Box::new(clip_box)),
+        ],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn clipped_snapped_and_stroked_plain_runs_fold_offsets_with_exact_pixels() {
+    let mut renderer = match support::headless_renderer() {
+        Ok(renderer) => renderer,
+        Err(err) => {
+            eprintln!("skipping clipped plain-fill folding check: {err}");
+            return;
+        }
+    };
+    let root = folded_plain_runs_scene();
+    let pixels = support::present_and_read(&mut renderer, WIDTH, HEIGHT, &root);
+    drop(renderer);
+    let rgb = |x: usize, y: usize| {
+        let at = (y * WIDTH as usize + x) * 4;
+        [pixels[at + 2], pixels[at + 1], pixels[at]]
+    };
+    assert!(
+        is_red(rgb(25, 22)),
+        "offset fill with non-zero local rect must draw red at (25, 22): {:?}",
+        rgb(25, 22)
+    );
+    assert!(
+        is_green(rgb(60, 22)),
+        "clipped fill must draw green inside clip at (60, 22): {:?}",
+        rgb(60, 22)
+    );
+    assert_eq!(
+        rgb(75, 22),
+        [255, 255, 255],
+        "second fill must stay clipped outside x=70"
+    );
+    let blended = rgb(25, 45);
+    assert!(
+        blended[2] > 200 && blended[0] > 90 && blended[0] < 210 && blended[0] == blended[1],
+        "half-alpha blue fill over white must blend at (25, 45): {blended:?}"
+    );
+    assert!(
+        is_red(rgb(56, 38)),
+        "folded stroked top edge must draw red at (56, 38): {:?}",
+        rgb(56, 38)
+    );
+    assert_eq!(
+        rgb(56, 46),
+        [255, 255, 255],
+        "folded stroked rect interior must stay white at (56, 46)"
+    );
+}

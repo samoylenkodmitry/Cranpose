@@ -339,6 +339,7 @@ pub(super) struct CachedImageTexture {
     pub(super) _texture: wgpu::Texture,
     pub(super) _view: wgpu::TextureView,
     pub(super) bytes: usize,
+    pub(super) last_used_frame: u64,
 }
 
 #[derive(Clone)]

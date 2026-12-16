@@ -1,5 +1,6 @@
 const STAGING_CHUNK_BYTES: u64 = 256 * 1024;
 const SHRINK_FACTOR: u64 = 4;
+const BURST_WINDOW_FRAMES: u32 = 30;
 
 #[derive(Default)]
 pub(crate) struct BufferUploads {
@@ -7,6 +8,8 @@ pub(crate) struct BufferUploads {
     before_passes: Option<wgpu::CommandEncoder>,
     frame_bytes: u64,
     retained_workload: u64,
+    window_peak: u64,
+    window_frames: u32,
     belt_unfinished: bool,
     belt_unrecalled: bool,
     #[cfg(any(target_arch = "wasm32", test))]
@@ -212,13 +215,37 @@ impl BufferUploads {
         }
         self.finish();
         self.recall();
+        self.window_peak = self.window_peak.max(self.frame_bytes);
+        self.window_frames = self.window_frames.saturating_add(1);
         if self.frame_bytes.saturating_mul(SHRINK_FACTOR) < self.retained_workload {
             self.belt = None;
             self.retained_workload = self.frame_bytes;
+            self.window_peak = 0;
+            self.window_frames = 0;
+        } else if self.window_frames >= BURST_WINDOW_FRAMES {
+            if self.retained_workload > STAGING_CHUNK_BYTES * 2
+                && self.window_peak.saturating_mul(2) < self.retained_workload
+            {
+                self.belt = None;
+                self.retained_workload = self.window_peak;
+            } else {
+                self.retained_workload = self.retained_workload.max(self.window_peak);
+            }
+            self.window_peak = 0;
+            self.window_frames = 0;
         } else {
             self.retained_workload = self.retained_workload.max(self.frame_bytes);
         }
         self.frame_bytes = 0;
+    }
+
+    pub(crate) fn trim_idle(&mut self) {
+        if !self.belt_unfinished && !self.belt_unrecalled {
+            self.belt = None;
+            self.retained_workload = 0;
+            self.window_peak = 0;
+            self.window_frames = 0;
+        }
     }
 }
 

@@ -163,10 +163,9 @@ impl ArenaStaging {
     }
 
     // Adds a draw of the records just laid under `placement`, then cuts what
-    // they hide of the fills laid before them. Monomorphized by `FOLD` so the
-    // hot non-retained path keeps a single caller and stays inlined.
+    // they hide of the fills laid before them.
     #[inline]
-    pub(super) fn push_draw<const FOLD: bool>(
+    pub(super) fn push_draw(
         &mut self,
         segment: &DrawnSegment,
         placement: u32,
@@ -205,14 +204,32 @@ impl ArenaStaging {
     }
 
     #[inline]
-    pub(super) fn prepare_placement<const FOLD: bool>(
+    pub(super) fn prepare_placement(
         &mut self,
         run: &crate::scene::RunDraw,
         (root_scale, turn, shift, skip): (f32, crate::geometry::SegmentTransform, [f32; 2], u32),
-    ) -> (u32, bool) {
-        let folded = FOLD && super::retained::can_fold_plain_run(run, turn, shift);
-        if folded {
-            return (self.plain_zero_placement(root_scale, skip), true);
+    ) -> (u32, Option<cranpose_ui_graphics::Point>) {
+        if super::retained::can_fold_plain_run(run, turn, shift) {
+            let p = &run.placement;
+            if p.snap_anchor.is_none()
+                && p.clip.is_none()
+                && p.alpha.to_bits() == 1.0f32.to_bits()
+                && p.color_filter.is_none()
+                && p.data_flags() == 0
+            {
+                let idx = self.plain_zero_placement(root_scale, skip);
+                return (idx, Some(p.offset));
+            }
+            let mut candidate = PlacementData::of(p, root_scale, turn, shift).with_depth_skip(skip);
+            let fold_offset = cranpose_ui_graphics::Point {
+                x: candidate.offset[0],
+                y: candidate.offset[1],
+            };
+            candidate.offset = [0.0, 0.0];
+            // Solid non-gradient records never sample `dither_origin`.
+            candidate.dither_origin = [0.0, 0.0];
+            let idx = self.dedup_folded_placement(candidate);
+            return (idx, Some(fold_offset));
         }
         let idx = self.placements.len() as u32;
         let placement = PlacementData::of(&run.placement, root_scale, turn, shift);
@@ -222,7 +239,7 @@ impl ArenaStaging {
             self.brush_map.clear();
             self.brush_map.resize(brushes.len(), u32::MAX);
         }
-        (idx, false)
+        (idx, None)
     }
 
     #[inline]
@@ -245,7 +262,7 @@ impl ArenaStaging {
             .extend_from_slice(&tables.shapes.curves()[range]);
     }
 
-    #[cold]
+    #[inline]
     pub(super) fn extend_folded(
         &mut self,
         tables: &RecordTables,
@@ -259,7 +276,12 @@ impl ArenaStaging {
                 tables.shapes.bodies()[range.clone()]
                     .iter()
                     .map(|&body| ShapeRecordBody {
-                        rect: [ox, oy, body.rect[2], body.rect[3]],
+                        rect: [
+                            body.rect[0] + ox,
+                            body.rect[1] + oy,
+                            body.rect[2],
+                            body.rect[3],
+                        ],
                         placement: placement_index,
                         ..body
                     }),
@@ -331,6 +353,18 @@ impl ArenaStaging {
         self.placements
             .push(PlacementData::plain_zero(root_scale, skip));
         self.plain_placement = Some((scale_bits, skip, idx));
+        idx
+    }
+
+    fn dedup_folded_placement(&mut self, candidate: PlacementData) -> u32 {
+        let candidate_bytes = bytemuck::bytes_of(&candidate);
+        for (i, existing) in self.placements.iter().enumerate().rev().take(8) {
+            if bytemuck::bytes_of(existing) == candidate_bytes {
+                return u32::try_from(i).expect("placement index fits u32");
+            }
+        }
+        let idx = u32::try_from(self.placements.len()).expect("placement index fits u32");
+        self.placements.push(candidate);
         idx
     }
 }

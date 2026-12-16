@@ -131,3 +131,86 @@ fn shows_scene_advances_kept_pixels_and_settles_warmup() {
         "unchanged shows_scene ticks must persist kept shader outputs to disk"
     );
 }
+
+#[test]
+fn bounded_multi_surface_kept_pixels_persist_and_reuse_on_relaunch() {
+    let _lock = support::gpu_test_lock();
+    let files = crate::pipeline_cache_lifecycle::CacheFiles::new();
+    let _cache = files.select("kept-multi-surface.bin");
+    let (width, height) = (128, 32);
+    let cells = crate::offscreen_shader_layers::distinct_offscreen_shader_cells(8, 16);
+    let page = support::page_graph(width, height, cells);
+
+    let first_pixels = {
+        let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+        let device = renderer.try_device().expect("device").clone();
+        let queue = renderer.try_queue_for_tests().expect("queue").clone();
+        let (texture, view) = support::swapchain_target(&device, width, height);
+        renderer.scene_mut().describe(&page);
+        let mut final_drawn = false;
+        for _ in 0..64 {
+            support::draw_settled(&mut renderer, |r| {
+                r.render_swapchain_image_for_tests(&texture, &view, 0, 2, false)
+            })
+            .expect("draw 8 shader cells to swapchain");
+            if renderer
+                .last_frame_stats()
+                .is_some_and(|s| s.placeholder_draws == 0)
+            {
+                final_drawn = true;
+                break;
+            }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "wait for deferred shader fill pacing between frames"
+            )]
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(final_drawn, "all 8 shader cells must finish filling");
+        let pixels = support::read_texture(&device, &queue, &texture);
+        for _ in 0..64 {
+            if !renderer.needs_frame_warmup() {
+                break;
+            }
+            assert!(
+                renderer.shows_scene(width, height),
+                "unchanged 8-cell shader page stays shown while bounded readbacks advance"
+            );
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "poll bounded background readback batches in integration test"
+            )]
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let settled = !renderer.needs_frame_warmup();
+        drop(renderer);
+        assert!(
+            settled,
+            "bounded multi-surface kept-pixel readbacks must settle"
+        );
+        pixels
+    };
+
+    let (stats, second_pixels) = {
+        let mut relaunched = support::LockedRenderer::beside_locked().expect("GPU required");
+        let device = relaunched.try_device().expect("device").clone();
+        let queue = relaunched.try_queue_for_tests().expect("queue").clone();
+        let (texture, view) = support::swapchain_target(&device, width, height);
+        relaunched.scene_mut().describe(&page);
+        support::draw_settled(&mut relaunched, |r| {
+            r.render_swapchain_image_for_tests(&texture, &view, 0, 2, false)
+        })
+        .expect("relaunch draw from persisted kept pixels");
+        let stats = relaunched.last_frame_stats().expect("relaunch frame stats");
+        drop(relaunched);
+        (stats, support::read_texture(&device, &queue, &texture))
+    };
+    assert_eq!(
+        stats.effect_applies, 0,
+        "all 8 persisted shader cells must reuse kept pixels on relaunch: {stats:?}"
+    );
+    assert_eq!(
+        first_pixels, second_pixels,
+        "relaunch pixels loaded from kept-pixels cache must match initial render"
+    );
+}

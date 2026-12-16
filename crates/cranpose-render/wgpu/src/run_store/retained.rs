@@ -3,7 +3,7 @@
 // demotion into ordinary frame-arena chunks on span rejection.
 
 use cranpose_ui_graphics::{
-    BrushRecord, FRAGMENT_KIND_FILL, GradientStopRecord, RecordLane, RecordSegment,
+    BrushRecord, FRAGMENT_KIND_FILL, FRAGMENT_KIND_STROKE, GradientStopRecord, RecordLane,
     ShapeRecordBody, ShapeRecordCurve,
 };
 
@@ -30,31 +30,15 @@ pub(crate) struct StagedArenaSubchunk {
     arcs: bool,
 }
 
-// Monomorphizes `append_arena_inner::<true>` strictly for cold retained-span
-// compilation so the hot `append_arena` (`::<false>`) keeps a single caller and
-// zero plain-fold branching.
-#[cold]
-#[inline(never)]
-pub(crate) fn append_retained_arena(
-    store: &mut RunStore,
-    chunk: usize,
-    run: &RunDraw,
-    window: std::ops::Range<u32>,
-    at: (f32, SegmentTransform, [f32; 2], u32),
-    key_for: impl FnMut(&RecordSegment) -> crate::render::ShapePipelineKey,
-    pipelines: &mut crate::shape_pipelines::PipelineDemand,
-) -> u32 {
-    store.append_arena_inner::<true>(chunk, run, window, at, key_for, pipelines)
-}
+const FOLDABLE_KINDS: u8 = (1u8 << FRAGMENT_KIND_FILL) | (1u8 << FRAGMENT_KIND_STROKE);
 
-#[cold]
+// Whether `run`'s translation (including any rigid scroll snap delta) can fold
+// directly into each record's `rect[0..2]` so solid fills and unbanded strokes
+// with matching clip/paint share one zero-offset `PlacementData` instead of
+// uploading 160 B per run.
+#[inline]
 pub(super) fn can_fold_plain_run(run: &RunDraw, turn: SegmentTransform, shift: [f32; 2]) -> bool {
-    let placement = &run.placement;
     if run.records == 0
-        || placement.clip.is_some()
-        || placement.alpha.to_bits() != 1.0f32.to_bits()
-        || placement.color_filter.is_some()
-        || placement.snap_anchor.is_some()
         || !turn.is_identity()
         || ((shift[0].to_bits() | shift[1].to_bits()) & 0x7fff_ffff) != 0
     {
@@ -66,16 +50,12 @@ pub(super) fn can_fold_plain_run(run: &RunDraw, turn: SegmentTransform, shift: [
     !segments.is_empty()
         && segments.iter().all(|segment| {
             segment.lane == RecordLane::Shapes
-                && segment.kinds == (1u8 << FRAGMENT_KIND_FILL)
+                && (segment.kinds & !FOLDABLE_KINDS) == 0
                 && !segment.gradient
                 && segment.brushes <= 1
                 && bodies[segment.start as usize..(segment.start + segment.count) as usize]
                     .iter()
-                    .all(|body| {
-                        body.brush == 0
-                            && ((body.rect[0].to_bits() | body.rect[1].to_bits()) & 0x7fff_ffff)
-                                == 0
-                    })
+                    .all(|body| body.brush == 0 && !body.is_banded() && !body.is_vertex_gradient())
         })
 }
 

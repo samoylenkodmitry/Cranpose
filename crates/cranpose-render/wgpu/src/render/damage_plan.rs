@@ -609,6 +609,7 @@ impl GpuRenderer {
         self.viewport_uniforms.uploads.trim_idle();
         self.run_store.arena.trim_idle();
         self.text.glyph_run_arena.trim_idle();
+        self.layer_cache.trim_idle_disk();
     }
 
     pub(crate) fn shows(
@@ -630,10 +631,18 @@ impl GpuRenderer {
             self.history.skip_frame();
             // Reclaim completed submissions while the surface stays idle, and
             // advance kept-pixel readbacks for outputs still shown on screen.
-            crate::apple_pool::drain_after(|| {
+            let poll_status = crate::apple_pool::drain_after(|| {
                 self.layer_cache.skip_frame();
-                drop(self.device.poll(wgpu::PollType::Poll));
+                self.device.poll(wgpu::PollType::Poll)
             });
+            #[cfg(not(target_arch = "wasm32"))]
+            if matches!(poll_status, Ok(wgpu::PollStatus::Poll)) {
+                self.history.keep_draining();
+            } else {
+                self.history.finish_draining();
+            }
+            #[cfg(target_arch = "wasm32")]
+            let _ = poll_status;
             self.trim_idle_uploads(submit);
             ShowsResult::Shown(displaced)
         } else {

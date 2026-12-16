@@ -174,7 +174,17 @@ impl KeptMemory {
     }
 
     pub(super) fn awaits_frame(&self) -> bool {
-        !self.last_drawn.outputs.is_empty() || !self.reading.is_empty()
+        !self.last_drawn.outputs.is_empty()
+            || !self.requested.is_empty()
+            || !self.reading.is_empty()
+    }
+
+    pub(super) fn trim_idle(&mut self) {
+        if !self.awaits_frame() {
+            self.gpu = None;
+            self.requested = Vec::new();
+            self.reading = Vec::new();
+        }
     }
 
     pub(super) fn end_frame(&mut self) {

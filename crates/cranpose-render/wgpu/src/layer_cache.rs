@@ -462,6 +462,10 @@ impl LayerCache {
         self.disk.end_frame();
     }
 
+    pub(crate) fn trim_idle_disk(&mut self) {
+        self.disk.trim_idle();
+    }
+
     pub(crate) fn end_frame(&mut self) {
         self.fills.end_frame();
         self.disk.end_frame();

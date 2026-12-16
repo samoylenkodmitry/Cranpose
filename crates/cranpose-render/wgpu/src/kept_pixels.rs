@@ -190,6 +190,11 @@ fn collect_unchanged_requests(
     }
 }
 
+// Caps concurrent MAP_READ staging buffers so multi-surface shader screens
+// (such as 64-layer launches) do not spike GPU/unified memory during readback.
+const MAX_IN_FLIGHT_READ_BACKS: usize = 4;
+const MAX_IN_FLIGHT_READ_BACK_BYTES: u64 = 1024 * 1024;
+
 fn submit_read_backs(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -198,16 +203,38 @@ fn submit_read_backs(
     pending_write: &mut HashSet<u64>,
     reading: &mut Vec<Reading>,
 ) {
-    let copies: Vec<(KeptSurface, Reading)> = requested
-        .drain(..)
-        .filter_map(|Requested { key, surface }| {
-            let Some(read) = Reading::new(device, key, &surface, launch) else {
-                pending_write.remove(&key);
-                return None;
-            };
-            Some((surface, read))
-        })
-        .collect();
+    let mut in_flight_count = reading.len();
+    let mut in_flight_bytes: u64 = reading
+        .iter()
+        .map(|entry| u64::from(entry.row) * u64::from(entry.head.height))
+        .sum();
+    let mut copies: Vec<(KeptSurface, Reading)> = Vec::new();
+    let mut deferred: Vec<Requested> = Vec::new();
+    for item in requested.drain(..) {
+        if !deferred.is_empty() {
+            deferred.push(item);
+            continue;
+        }
+        let format = item.surface.target.texture().format();
+        let bytes = pixel_bytes(format, item.surface.size[0], item.surface.size[1]);
+        let over_cap = in_flight_count >= MAX_IN_FLIGHT_READ_BACKS
+            || (in_flight_count > 0
+                && in_flight_bytes.saturating_add(bytes) > MAX_IN_FLIGHT_READ_BACK_BYTES);
+        if over_cap {
+            deferred.push(item);
+            continue;
+        }
+        let Requested { key, surface } = item;
+        let Some(read) = Reading::new(device, key, &surface, launch) else {
+            pending_write.remove(&key);
+            continue;
+        };
+        in_flight_count += 1;
+        in_flight_bytes =
+            in_flight_bytes.saturating_add(u64::from(read.row) * u64::from(read.head.height));
+        copies.push((surface, read));
+    }
+    *requested = deferred;
     if copies.is_empty() {
         return;
     }
@@ -322,6 +349,10 @@ impl KeptPixels {
 
     pub(crate) fn end_frame(&mut self) {
         self.memory.end_frame();
+    }
+
+    pub(crate) fn trim_idle(&mut self) {
+        self.memory.trim_idle();
     }
 }
 
@@ -533,12 +564,38 @@ impl KeptPixels {
         }
     }
 
-    // Whether outputs wait for a later frame: one that shows them again, or
-    // one that collects their copies.
+    // Whether outputs wait for a later frame: one that shows them again, one
+    // that submits deferred readbacks, or one that collects their copies.
     pub(crate) fn awaits_frame(&self) -> bool {
-        self.file
-            .as_ref()
-            .is_some_and(|file| !file.last_drawn.outputs.is_empty() || !file.reading.is_empty())
+        self.file.as_ref().is_some_and(|file| {
+            !file.last_drawn.outputs.is_empty()
+                || !file.requested.is_empty()
+                || !file.reading.is_empty()
+        })
+    }
+
+    // Reclaims published writer state and tears down the idle background writer
+    // thread and scratch buffers once all queued outputs are persisted.
+    pub(crate) fn trim_idle(&mut self) {
+        let Some(file) = self.file.as_mut() else {
+            return;
+        };
+        file.sync_published();
+        if let Some(writer) = file.writer.as_mut() {
+            writer.reap_finished();
+        }
+        if file.last_drawn.outputs.is_empty()
+            && file.requested.is_empty()
+            && file.reading.is_empty()
+        {
+            file.gpu = None;
+            file.upload = Vec::new();
+            file.requested = Vec::new();
+            file.reading = Vec::new();
+            if file.in_writer.is_empty() && file.pending_write.is_empty() {
+                file.writer = None;
+            }
+        }
     }
 
     // Ends a frame: copies the outputs it drew to buffers the CPU reads, and
@@ -622,7 +679,7 @@ impl KeptFile {
             self.writer = Writer::spawn(self.path.clone(), self.launch);
         }
         let keys: Vec<u64> = drawn.iter().map(|entry| entry.head.key).collect();
-        if let Some(writer) = &self.writer
+        if let Some(writer) = self.writer.as_mut()
             && writer.send(drawn, self.used.clone())
         {
             self.in_writer.extend(keys);

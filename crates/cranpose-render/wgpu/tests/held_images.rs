@@ -267,3 +267,73 @@ fn an_image_of_another_blend_mode_draws_after_the_held_image_below_it() {
         assert_eq!(pixel(&frame, 75, 30), [255; 4], "the page beside them");
     }
 }
+
+#[test]
+fn idle_image_texture_evicts_and_reuploads_with_exact_pixels() {
+    const SIZE: u32 = 64;
+    let img = solid_image([32, 196, 64, 255]);
+    let with_image = support::layer_node(
+        None,
+        SIZE as f32,
+        SIZE as f32,
+        vec![RenderNode::DrawRun(DrawRunNode::new(
+            PrimitivePhase::BeforeChildren,
+            vec![
+                DrawPrimitive::Rect {
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: SIZE as f32,
+                        height: SIZE as f32,
+                    },
+                    brush: Brush::solid(Color::WHITE),
+                    stroke: None,
+                },
+                DrawPrimitive::Image {
+                    rect: Rect {
+                        x: 8.0,
+                        y: 8.0,
+                        width: 48.0,
+                        height: 48.0,
+                    },
+                    image: img,
+                    alpha: 1.0,
+                    color_filter: None,
+                    sampling: ImageSampling::Nearest,
+                    src_rect: None,
+                },
+            ],
+        ))],
+    );
+    let plain_white = support::layer_node(
+        None,
+        SIZE as f32,
+        SIZE as f32,
+        vec![RenderNode::DrawRun(DrawRunNode::new(
+            PrimitivePhase::BeforeChildren,
+            vec![DrawPrimitive::Rect {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: SIZE as f32,
+                    height: SIZE as f32,
+                },
+                brush: Brush::solid(Color::WHITE),
+                stroke: None,
+            }],
+        ))],
+    );
+    let Ok(mut renderer) = support::headless_renderer() else {
+        return;
+    };
+    let first = support::capture_graph(&mut renderer, &with_image, SIZE, SIZE);
+    assert_eq!(pixel(&first, 32, 32), [32, 196, 64, 255]);
+    for _ in 0..50 {
+        support::capture_graph(&mut renderer, &plain_white, SIZE, SIZE);
+    }
+    let after = support::capture_graph(&mut renderer, &with_image, SIZE, SIZE);
+    assert_eq!(
+        first.pixels, after.pixels,
+        "image redrawn after idle texture eviction must produce identical pixels"
+    );
+}

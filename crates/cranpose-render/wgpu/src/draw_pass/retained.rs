@@ -623,8 +623,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 None => self.open_chunk(renderer, 0),
             };
             let depth_skip = self.depth_seq - self.chunk_base;
-            let taken = crate::run_store::retained::append_retained_arena(
-                &mut renderer.run_store,
+            let taken = renderer.run_store.append_arena(
                 open,
                 draw,
                 from..total,

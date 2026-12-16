@@ -24,6 +24,20 @@ pub struct ShapeRecordBody {
     pub arc_geometry: [f32; 4],
 }
 
+impl ShapeRecordBody {
+    /// Whether the shape is drawn as a curved band whose centre lies in `arc_geometry`.
+    #[inline]
+    pub fn is_banded(&self) -> bool {
+        self.flags & crate::record::ARC_BANDED_BIT != 0
+    }
+
+    /// Whether the fill carries a two-stop vertex gradient in its curve payload.
+    #[inline]
+    pub fn is_vertex_gradient(&self) -> bool {
+        self.flags & crate::record::VERTEX_GRADIENT_BIT != 0
+    }
+}
+
 /// Corner radii and arc-angle properties, in instance-buffer layout.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
