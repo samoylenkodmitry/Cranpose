@@ -234,6 +234,9 @@ pub trait Node: Any {
         None
     }
 
+    /// Shrinks excess container capacity kept inside this node during live compaction.
+    fn shrink_for_live_compaction(&mut self) {}
+
     /// Returns the node-owned heap retained beyond the node's own box allocation.
     fn debug_heap_bytes(&self) -> usize {
         0

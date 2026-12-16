@@ -118,4 +118,10 @@ pub trait Applier: Any {
 
     /// Drops any recyclable shells that should not survive beyond the current apply pass.
     fn clear_recycled_nodes(&mut self) {}
+
+    /// Returns this applier as a [`MemoryApplier`](crate::MemoryApplier) when it is one.
+    #[doc(hidden)]
+    fn as_memory_applier_mut(&mut self) -> Option<&mut crate::MemoryApplier> {
+        None
+    }
 }

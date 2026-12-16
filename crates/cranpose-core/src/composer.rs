@@ -12,9 +12,9 @@ use crate::{
     Applier, ApplierGuard, ApplierHost, COMMAND_FLUSH_THRESHOLD, Command, CommandQueue,
     CompositionLocal, ComputedLocalEntry, DirtyBubble, Key, LocalKey, LocalStackSnapshot,
     LocalStateEntry, MutableState, Node, NodeError, NodeId, ProvidedValue, RecomposeOptions,
-    RecomposeScope, RecomposeScopeInner, RecycledNode, RuntimeHandle, ScopeId, SlotId,
-    SlotPassOutcome, SlotTable, SlotsHost, SnapshotStateList, SnapshotStateMap,
-    StaticCompositionLocal, SubcomposeState, composer_context, runtime,
+    RecomposeScope, RecomposeScopeInner, RuntimeHandle, ScopeId, SlotId, SlotPassOutcome,
+    SlotTable, SlotsHost, SnapshotStateList, SnapshotStateMap, StaticCompositionLocal,
+    SubcomposeState, composer_context, runtime,
     slot::{FinishGroupResult, GroupStartKind, RootNodeIds},
 };
 
@@ -624,11 +624,6 @@ impl Drop for ScopedBranchGroupGuard {
 #[inline(never)]
 fn close_scoped_branch_group(group: ScopedBranchGroup) {
     group.folds.close(group.token);
-}
-
-pub(crate) enum EmittedNode {
-    Fresh(Box<dyn Node>),
-    Recycled(RecycledNode),
 }
 
 impl Composer {

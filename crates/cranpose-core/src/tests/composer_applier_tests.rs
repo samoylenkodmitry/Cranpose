@@ -1051,11 +1051,11 @@ fn recyclable_emit_discards_mismatched_recycled_shell() {
         .entry(key)
         .or_default()
         .warm
-        .push_back(RecycledNode::from_shell(
+        .push_back(PooledNode::from_recycled(RecycledNode::from_shell(
             NodeId(0),
             Box::new(WrongNode),
             RecycleOrigin::Warm,
-        ));
+        )));
 
     let (composer, slots_host, applier_host) =
         setup_composer(&mut slots, &mut applier, handle, None);
@@ -1122,14 +1122,14 @@ fn recyclable_emit_creates_fresh_id_when_recycled_stable_id_is_live() {
         .entry(key)
         .or_default()
         .warm
-        .push_back(RecycledNode::from_shell(
+        .push_back(PooledNode::from_recycled(RecycledNode::from_shell(
             live_id,
             Box::new(DesiredNode {
                 from_recycled_shell: true,
                 reset_calls: 0,
             }),
             RecycleOrigin::Warm,
-        ));
+        )));
 
     let (composer, slots_host, applier_host) =
         setup_composer(&mut slots, &mut applier, handle, None);

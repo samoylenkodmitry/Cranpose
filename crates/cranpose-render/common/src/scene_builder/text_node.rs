@@ -1,6 +1,6 @@
 use std::{rc::Rc, sync::Arc};
 
-use cranpose_core::{MemoryApplier, NodeId, RecordId, collections::map::HashMap};
+use cranpose_core::{MemoryApplier, NodeId, RecordId};
 use cranpose_ui::{
     ModifierNodeSlices, PreparedTextLayout, Rect, Size, TextOverflow, TextPanResolver,
 };
@@ -8,13 +8,10 @@ use cranpose_ui::{
 use super::{
     SnapshotNodeData, TranslateAncestorContext, TranslateGeometry, TranslatedContainer, Wrapping,
     modifier_slices_have_origin_sinks, read_node_data,
-    translate_layer::{
-        apply_translated_container_state, translate_layer_from_data, translated_write,
-    },
+    translate_layer::{apply_translated_container_state, translated_write},
     translated_container,
 };
 use crate::{
-    NodeUpdate,
     graph::TextPrimitiveNode,
     scene_store::{Item, ItemKind, OwnDrawsStamp, RecordKind, SceneStore},
     text_paint::TextPaintCache,
@@ -46,30 +43,6 @@ impl TextNodeParts {
 // Brings `container`, a layer no wrapper holds, to its node's layout in
 // `data`: a label that drew its text alone takes its text and place where
 // it is, any other layer the full update.
-pub(super) fn translate_unwrapped(
-    applier: &mut MemoryApplier,
-    store: &mut SceneStore,
-    container: RecordId,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
-    ancestors: TranslateAncestorContext<'_>,
-    data: &SnapshotNodeData<'_>,
-) -> bool {
-    if draws_text_alone(store, container)
-        && let Some(done) = translate_leaf_text(store, container, data, ancestors)
-    {
-        return done;
-    }
-    translate_layer_from_data(
-        applier,
-        store,
-        container,
-        dirty_nodes,
-        ancestors,
-        data,
-        Wrapping::Bare,
-    )
-}
-
 // Brings `container`, the layer of a leaf that drew its node's text and
 // nothing else, to the node's layout in `data`, as a label a resize moves:
 // writes the text into the text the layer drew and places the layer,

@@ -220,4 +220,8 @@ impl Node for LayoutNode {
         node.children.shrink_to_fit();
         Some(Box::new(node))
     }
+
+    fn shrink_for_live_compaction(&mut self) {
+        self.children.shrink_to_fit();
+    }
 }

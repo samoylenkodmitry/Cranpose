@@ -4,9 +4,9 @@ use smallvec::SmallVec;
 
 use crate::{
     Applier, CHILD_LIST_INLINE, ChildList, Command, CommandQueue, Composer, DirtyBubble,
-    EmittedNode, MutableState, Node, NodeError, NodeId, OwnedMutableState, ParentAttachMode,
-    ParentFrame, RecyclableShell, debug_scope_label, join_made_children,
-    recompose::RecomposeChildCursor, slot::NodeSlotUpdate,
+    MutableState, Node, NodeError, NodeId, OwnedMutableState, ParentAttachMode, ParentFrame,
+    RecyclableShell, debug_scope_label, join_made_children, recompose::RecomposeChildCursor,
+    slot::NodeSlotUpdate,
 };
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
@@ -50,17 +50,16 @@ impl Composer {
         state.with(OwnedMutableState::handle)
     }
 
-    /// The current scope's id and debug label, for a trace line.
     fn trace_scope(&self) -> (usize, Option<&'static str>) {
         self.peek_recompose_scope().map_or((0, None), |scope| {
             (scope.id(), debug_scope_label(scope.id()))
         })
     }
 
-    fn emit_node_box<N: Node + 'static>(
+    fn emit_node_with<N: Node + 'static>(
         &self,
         source: crate::Key,
-        make_node: impl FnOnce(&mut dyn Applier) -> EmittedNode,
+        insert_node: impl FnOnce(&mut dyn Applier) -> NodeId,
     ) -> NodeId {
         let adopted = {
             let mut skip = 0;
@@ -87,7 +86,7 @@ impl Composer {
         };
 
         let Some(found) = adopted else {
-            return self.emit_new_node::<N>(source, make_node);
+            return self.emit_new_node::<N>(source, insert_node);
         };
         let id = found.id;
         if log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace) {
@@ -144,26 +143,11 @@ impl Composer {
     fn emit_new_node<N: Node + 'static>(
         &self,
         source: crate::Key,
-        make_node: impl FnOnce(&mut dyn Applier) -> EmittedNode,
+        insert_node: impl FnOnce(&mut dyn Applier) -> NodeId,
     ) -> NodeId {
         let (id, generation) = {
             let mut applier = self.borrow_applier();
-            let emitted = make_node(&mut *applier);
-            let id = match emitted {
-                EmittedNode::Fresh(node) => applier.create(node),
-                EmittedNode::Recycled(recycled) => {
-                    let (stable_id, node, origin) = recycled.into_parts();
-                    let insertion = applier.insert_recycled_node_or_create(stable_id, node);
-                    if let Some(error) = insertion.fallback_error.as_ref() {
-                        log::warn!(
-                            target: "cranpose::compose::emit",
-                            "discarding stale recycled stable id #{stable_id}: {error}",
-                        );
-                    }
-                    applier.set_recycled_node_origin(insertion.id, origin);
-                    insertion.id
-                }
-            };
+            let id = insert_node(&mut *applier);
             let generation = applier.node_generation(id);
             (id, generation)
         };
@@ -251,7 +235,12 @@ impl Composer {
     #[track_caller]
     pub fn emit_node<N: Node + 'static>(&self, init: impl FnOnce() -> N) -> NodeId {
         let source = crate::caller_location_key();
-        self.emit_node_box::<N>(source, |_| EmittedNode::Fresh(Box::new(init())))
+        self.emit_node_with::<N>(source, |applier| {
+            if let Some(memory) = applier.as_memory_applier_mut() {
+                return memory.create_typed(init);
+            }
+            applier.create(Box::new(init()))
+        })
     }
 
     /// Emits a node of type `N` as `emit_node` does, reusing a pooled node when one exists. With
@@ -264,12 +253,24 @@ impl Composer {
         reset: impl FnOnce(&mut N, RecyclableShell),
     ) -> NodeId {
         let source = crate::caller_location_key();
-        self.emit_node_box::<N>(source, |applier| {
+        self.emit_node_with::<N>(source, |applier| {
+            if let Some(memory) = applier.as_memory_applier_mut() {
+                return memory.emit_recyclable_typed(init, reset);
+            }
             let key = TypeId::of::<N>();
             if let Some(mut recycled) = applier.take_recycled_node(key) {
                 if let Some(typed) = recycled.node_mut().as_any_mut().downcast_mut::<N>() {
                     reset(typed, RecyclableShell::Pooled);
-                    return EmittedNode::Recycled(recycled);
+                    let (stable_id, node, origin) = recycled.into_parts();
+                    let insertion = applier.insert_recycled_node_or_create(stable_id, node);
+                    if let Some(error) = insertion.fallback_error.as_ref() {
+                        log::warn!(
+                            target: "cranpose::compose::emit",
+                            "discarding stale recycled stable id #{stable_id}: {error}",
+                        );
+                    }
+                    applier.set_recycled_node_origin(insertion.id, origin);
+                    return insertion.id;
                 }
                 log::warn!(
                     target: "cranpose::compose::emit",
@@ -282,7 +283,7 @@ impl Composer {
             let mut node = Box::write(Box::new_uninit(), init());
             applier.record_fresh_recyclable_creation(key);
             reset(&mut node, RecyclableShell::Fresh);
-            EmittedNode::Fresh(node)
+            applier.create(node)
         })
     }
 
@@ -562,8 +563,6 @@ impl Composer {
         std::mem::take(&mut *self.commands_mut())
     }
 
-    /// Lends the queued commands to `f` where they are, without moving the
-    /// queue.
     pub(crate) fn with_commands<R>(&self, f: impl FnOnce(&mut CommandQueue) -> R) -> R {
         f(&mut self.commands_mut())
     }

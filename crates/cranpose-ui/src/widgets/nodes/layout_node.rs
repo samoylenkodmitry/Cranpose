@@ -114,10 +114,11 @@ impl LayoutNode {
         )
     }
 
-    // A node that waits in a recycle pool for the node that takes its place
-    // whole. It holds no parts of its own and no chain: the shells of a
-    // thread share one clean, empty block of parts.
-    fn new_recycled_shell(is_virtual: bool) -> Self {
+    // Fetches the shared empty parts and default density in one out-of-line
+    // TLS hop so `new_recycled_shell` stays small enough to inline straight
+    // into a slab slot with no intermediate stack copy.
+    #[inline(never)]
+    fn default_shell_handles() -> (Rc<LayoutParts>, Rc<crate::density::Density>) {
         let parts = crate::thread_state::with(|state| {
             Rc::clone(state.shell_parts.get_or_init(|| {
                 let parts = Rc::new(LayoutParts::empty());
@@ -125,13 +126,29 @@ impl LayoutNode {
                 parts
             }))
         });
-        let shell = Self::without_modifier(parts, is_virtual, LayoutEnvironment::default());
+        let density = crate::density::shared_density(LayoutEnvironment::default().density);
+        (parts, density)
+    }
+
+    // A node that waits in a recycle pool for the node that takes its place
+    // whole. It holds no parts of its own and no chain: the shells of a
+    // thread share one clean, empty block of parts.
+    #[inline]
+    fn new_recycled_shell(is_virtual: bool) -> Self {
+        let (parts, density) = Self::default_shell_handles();
+        let shell = Self::without_modifier(
+            parts,
+            density,
+            is_virtual,
+            LayoutEnvironment::default().direction,
+        );
         shell.needs_semantics.set(false);
         shell.needs_redraw.set(false);
         shell
     }
 
     // A shell for an emit that finds none pooled to fill.
+    #[inline]
     pub(crate) fn bare_shell() -> Self {
         Self::new_recycled_shell(false)
     }
@@ -207,22 +224,25 @@ impl LayoutNode {
         environment: LayoutEnvironment,
     ) -> Self {
         let parts = Rc::new(LayoutParts::new(LayoutRuntimeState::new(measure_policy)));
-        let mut node = Self::without_modifier(parts, is_virtual, environment);
+        let density = crate::density::shared_density(environment.density);
+        let mut node = Self::without_modifier(parts, density, is_virtual, environment.direction);
         node.sync_modifier_chain(&modifier, None, None);
         node
     }
 
     // A node with `parts` whose chain no modifier has reached yet.
+    #[inline]
     fn without_modifier(
         parts: Rc<LayoutParts>,
+        density: Rc<crate::density::Density>,
         is_virtual: bool,
-        environment: LayoutEnvironment,
+        direction: cranpose_ui_layout::LayoutDirection,
     ) -> Self {
         Self {
             #[cfg(feature = "inspection")]
             source_trace: cranpose_core::source_trace::current_source_trace(),
-            modifier_chain: ModifierChainHandle::detached(environment.direction),
-            density: crate::density::shared_density(environment.density),
+            modifier_chain: ModifierChainHandle::detached(direction),
+            density,
             children: SmallVec::new(),
             needs_semantics: Cell::new(true),
             descendant_needs_semantics: Cell::new(false),

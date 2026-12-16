@@ -12,9 +12,10 @@ use smallvec::SmallVec;
 use super::{
     DrawPass, DrawTarget, GroupPaint, Inherited, Level, NodeCommands, NodeDraws, OwnDraws,
     SlicesView, SnapshotNodeData, TranslateAncestorContext, TranslateGeometry, append_draw_nodes,
-    draw_nodes, layer_node_capacity, lend_placed_node_data, note_space_change,
+    direct_layer::write_node_layer_by_id,
+    draw_nodes, layer_node_capacity, note_space_change,
     owned_leaf::{ChildSink, LeafOwnership, lower_child_into},
-    shaped_graphics_layer, shaped_outer_graphics_layer, text_item,
+    read_placed_node_data, shaped_graphics_layer, shaped_outer_graphics_layer, text_item,
 };
 use crate::{
     graph::{CachePolicy, HitTestNode, IsolationReasons, PrimitivePhase, ProjectiveTransform},
@@ -106,7 +107,12 @@ fn node_layer_head<'a>(
 
 // Starts writing `record` for `kind`, before its items: the records
 // written beneath it are placed against `content_offset`.
-fn begin_record(store: &mut SceneStore, record: RecordId, kind: HeadKind, content_offset: Point) {
+pub(super) fn begin_record(
+    store: &mut SceneStore,
+    record: RecordId,
+    kind: HeadKind,
+    content_offset: Point,
+) {
     let (record_kind, node) = kind.record();
     store.set_kind(record, record_kind, Some(node));
     store.set_content_offset(record, content_offset);
@@ -195,7 +201,7 @@ fn placed_transform(
 // draws behind its content and its text, then, after its children, the
 // draws over it.
 pub(super) struct NodeContent<'a> {
-    draws: NodeDraws<'a>,
+    pub(super) draws: NodeDraws<'a>,
     slices: &'a ModifierNodeSlices,
 }
 
@@ -400,22 +406,32 @@ pub(super) fn lower_root_into(
     store: &mut SceneStore,
     node_id: NodeId,
 ) -> bool {
-    lend_placed_node_data(applier, node_id, Level::Root, |data, applier| {
-        // Each placed node takes a record. Under the main window's root lie
-        // all the nodes of the applier but those of other windows: room for
-        // all of them spares the record arrays every doubling. Another
-        // window's root holds a part of the nodes, so its arrays grow as
-        // they go. The lent root counts apart.
-        if !data.window_root {
-            let nodes = applier.len() + 1;
-            // Simple leaves share their parent record instead of allocating
-            // rows of their own, while node lookup still holds every node.
-            store.reserve_records(nodes.div_ceil(2), nodes);
-        }
-        let root = root_record(store, node_id);
-        write_node_layer(applier, store, node_id, &data, LowerContext::ROOT, root);
-    })
-    .is_some()
+    let Some(window_root) =
+        read_placed_node_data(applier, node_id, Level::Root, |data| data.window_root)
+    else {
+        return false;
+    };
+    // Each placed node takes a record. Under the main window's root lie
+    // all the nodes of the applier but those of other windows: room for
+    // all of them spares the record arrays every doubling. Another
+    // window's root holds a part of the nodes, so its arrays grow as
+    // they go.
+    if !window_root {
+        let nodes = applier.len();
+        // Simple leaves share their parent record instead of allocating
+        // rows of their own, while node lookup still holds every node.
+        store.reserve_records(nodes.div_ceil(2), nodes);
+    }
+    let root = root_record(store, node_id);
+    write_node_layer_by_id(
+        applier,
+        store,
+        node_id,
+        Level::Root,
+        LowerContext::ROOT,
+        root,
+    );
+    true
 }
 
 pub(super) fn root_record(store: &mut SceneStore, node_id: NodeId) -> RecordId {
@@ -459,11 +475,35 @@ pub(super) fn slices_hit_something(slices: &ModifierNodeSlices) -> bool {
 // geometry and hands `write` the head and the context its children lower
 // with. The node's graphics layer stays in a slot here, which the head
 // lends: a head returned by value would move the layer with it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GeometryPublish {
+    Publish,
+    Skip,
+}
+
 pub(super) fn with_node_layer<R>(
     node_id: NodeId,
     slices: &SlicesView<'_>,
     layout_state: &LayoutState,
     context: LowerContext,
+    write: impl FnOnce(&LayerHead<'_>, LowerContext) -> R,
+) -> R {
+    with_node_layer_mode(
+        node_id,
+        slices,
+        layout_state,
+        context,
+        GeometryPublish::Publish,
+        write,
+    )
+}
+
+pub(super) fn with_node_layer_mode<R>(
+    node_id: NodeId,
+    slices: &SlicesView<'_>,
+    layout_state: &LayoutState,
+    context: LowerContext,
+    publish: GeometryPublish,
     write: impl FnOnce(&LayerHead<'_>, LowerContext) -> R,
 ) -> R {
     let size = layout_state.size();
@@ -478,7 +518,9 @@ pub(super) fn with_node_layer<R>(
         local_bounds,
         context.parent_abs.as_ref(),
     );
-    geometry.publish(slices, size);
+    if publish == GeometryPublish::Publish {
+        geometry.publish(slices, size);
+    }
     let content_offset = layout_state.content_offset();
     let head = node_layer_head(
         node_id,

@@ -114,6 +114,10 @@
 # The lowered steady, start, effect, shadow, dashboard and movable rows
 # come from three runs on samarch-1 on main a0bb8fd38; spreads keep the
 # larger of the historical and 3-run spreads.
+# The lowered wall-t20-start, patchwork-t17, gauntlet-t12, movable-lazy,
+# movable-heavy, movable-context-menu and movable-flip budgets come from
+# typed chunked node slabs in MemoryApplier, zero-lend scene lowering/translation,
+# and direct in-place bare-shell initialization on samarch-1.
 # row             metric                    budget     spread   (3 runs)
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
@@ -121,36 +125,36 @@ wall-t20         live                         0.00       0.00
 wall-t20         copied                        116          0
 wall-t20         realloc_bytes                  68          0
 wall-t20         peak_malloc                  3.00       0.00
-wall-t20-start   malloc                       5.67       0.01
+wall-t20-start   malloc                       3.48       0.01
 wall-t20-start   realloc                      0.02       0.00
-wall-t20-start   live                         5.67       0.01
-wall-t20-start   copied                         48          0
-wall-t20-start   realloc_bytes                 656          0
-wall-t20-start   group:node                   2.00       0.00
-wall-t20-start   group:parent-lists           0.80       0.00
+wall-t20-start   live                         3.48       0.01
+wall-t20-start   copied                         26          0
+wall-t20-start   realloc_bytes                 628          0
+wall-t20-start   group:node                   1.01       0.00
+wall-t20-start   group:parent-lists           0.40       0.00
 wall-t20-start   group:policies               0.00       0.00
-wall-t20-start   group:modifiers              1.40       0.00
+wall-t20-start   group:modifiers              0.60       0.00
 wall-t20-start   group:text                   0.84       0.01
 wall-t20-start   group:app                    0.40       0.00
 wall-t20-start   group:other                  0.25       0.00
-patchwork-t17    malloc                    8281.37       3.58
+patchwork-t17    malloc                    8230.00       3.58
 patchwork-t17    realloc                     17.70       0.29
 patchwork-t17    live                       206.17       6.27
 patchwork-t17    copied                     618689      28084
 patchwork-t17    realloc_bytes                8960       6256
-patchwork-t17    peak_malloc              18445.00      58.00
+patchwork-t17    peak_malloc              15250.00      58.00
 gauntlet-t16     malloc                    1362.62       0.55
 gauntlet-t16     realloc                     13.60       0.03
 gauntlet-t16     live                         2.77       0.67
 gauntlet-t16     copied                     433090        374
 gauntlet-t16     realloc_bytes               33267          8
 gauntlet-t16     peak_malloc               6513.00       0.00
-gauntlet-t12     malloc                     570.52       1.65
+gauntlet-t12     malloc                     567.50       1.65
 gauntlet-t12     realloc                      3.98       0.05
 gauntlet-t12     live                        78.05       3.95
 gauntlet-t12     copied                     171184        253
 gauntlet-t12     realloc_bytes                4360          5
-gauntlet-t12     peak_malloc               2857.00       5.00
+gauntlet-t12     peak_malloc               2645.00       5.00
 feed             malloc                     242.40       0.00
 feed             realloc                      2.05       0.00
 feed             live                         8.95       0.00
@@ -276,22 +280,22 @@ dashboard        realloc                      0.30       0.20
 dashboard        live                         0.00       0.00
 dashboard        copied                      19164          0
 dashboard        realloc_bytes                 334          1
-movable-lazy     malloc                      61.80       0.00
+movable-lazy     malloc                      58.75       0.00
 movable-lazy     realloc                      2.13       0.00
-movable-lazy     live                         0.87       0.00
+movable-lazy     live                         0.82       0.00
 movable-lazy     copied                      23444          0
 movable-lazy     realloc_bytes                 290          0
-movable-heavy    malloc                    2295.05       2.00
+movable-heavy    malloc                    2008.00       2.00
 movable-heavy    realloc                    138.00       0.00
 movable-heavy    live                         0.00       0.00
 movable-heavy    copied                    1003098       1387
 movable-heavy    realloc_bytes               23520          0
-movable-context-menu malloc                     141.12       0.00
+movable-context-menu malloc                     140.10       0.00
 movable-context-menu realloc                  2.18       0.00
-movable-context-menu live                         2.12       0.00
+movable-context-menu live                         2.10       0.00
 movable-context-menu copied                      23365          0
 movable-context-menu realloc_bytes             474          0
-movable-flip     malloc                       4.00       0.00
+movable-flip     malloc                       3.00       0.00
 movable-flip     realloc                      0.00       0.00
 movable-flip     live                         0.00       0.00
 movable-flip     copied                       1065          0

@@ -9,8 +9,8 @@ use cranpose_core::{MemoryApplier, NodeId, RecordId, collections::map::HashMap};
 use cranpose_ui::Rect;
 
 use super::{
-    KeptChild, LowerContext, TranslateAncestorContext, child_identity, forget_dirty_node,
-    move_kept_child,
+    KeptChild, LowerContext, TranslateAncestorContext, TranslateGeometry, child_identity,
+    forget_dirty_node, move_kept_child,
     owned_leaf::{
         ChildSink, LeafOwnership, OwnedLeafUpdate, can_demote_leaf, lower_child_into,
         move_kept_owned_leaf, retext_kept_owned_leaf, update_owned_leaf_slot,
@@ -234,18 +234,41 @@ fn move_kept_children_in_place(
     owned_moved
 }
 
+pub(super) struct PreparedMixedBranch {
+    pub(super) ownership: LeafOwnership,
+    pub(super) old_range: Range<usize>,
+    pub(super) before_own: OwnDrawsStamp,
+    pub(super) size: cranpose_ui::Size,
+    pub(super) geometry: TranslateGeometry,
+}
+
+pub(super) enum ReconciledMixedBranch {
+    KeptInOrder {
+        old_range: Range<usize>,
+        owned_mutated: bool,
+    },
+    Rebuilt {
+        parts: ItemParts,
+        list: Vec<Item>,
+        new_owned: Vec<OwnedLeaf>,
+        owned_mutated: bool,
+    },
+}
+
+// Phase 1 (read-only borrow of `applier`): validates children, populates
+// `scratch`, and writes the container's translated header state.
 #[inline(never)]
-pub(super) fn translate_mixed_branch(
-    applier: &mut MemoryApplier,
+pub(super) fn prepare_mixed_branch(
+    applier: &MemoryApplier,
     store: &mut SceneStore,
     (container, ownership): (RecordId, LeafOwnership),
     before_own: OwnDrawsStamp,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
     scratch: &mut TranslateScratch,
     inputs: TranslateInputs<'_, '_>,
-) -> bool {
+) -> Option<PreparedMixedBranch> {
     let old_range = children_item_range(store, container);
-    if translated_children_mixed(
+    translated_children_mixed(
         applier,
         store,
         container,
@@ -253,13 +276,8 @@ pub(super) fn translate_mixed_branch(
         dirty_nodes,
         inputs.fresh_children,
         scratch,
-    )
-    .is_none()
-    {
-        return false;
-    }
+    )?;
     let geometry = translated_geometry_for(store, container, scratch, inputs);
-    let children = geometry.children_context(store.layer(container), inputs.ancestors);
     store.set_content_offset(container, geometry.content_offset);
     apply_translated_container_state(
         store,
@@ -269,12 +287,36 @@ pub(super) fn translate_mixed_branch(
         inputs.ancestors.inherited.parent_content_offset,
         &geometry,
     );
+    Some(PreparedMixedBranch {
+        ownership,
+        old_range,
+        before_own,
+        size: inputs.layout_state.size(),
+        geometry,
+    })
+}
+
+// Phase 2 (`&mut MemoryApplier`, parent not borrowed): reconciles or lowers
+// child records and owned leaves.
+#[inline(never)]
+pub(super) fn reconcile_mixed_branch(
+    applier: &mut MemoryApplier,
+    store: &mut SceneStore,
+    container: RecordId,
+    prepared: &PreparedMixedBranch,
+    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+    scratch: &mut TranslateScratch,
+    ancestors: TranslateAncestorContext<'_>,
+) -> ReconciledMixedBranch {
+    let children = prepared
+        .geometry
+        .children_context(store.layer(container), ancestors);
     let mut owned_mutated = false;
-    if children_kept_in_order(applier, store, ownership, scratch) {
+    if children_kept_in_order(applier, store, prepared.ownership, scratch) {
         let (all_ok, updated) = try_update_kept_owned_in_place(
             applier,
             store,
-            (container, ownership),
+            (container, prepared.ownership),
             dirty_nodes,
             scratch,
         );
@@ -288,52 +330,80 @@ pub(super) fn translate_mixed_branch(
                 dirty_nodes,
                 scratch,
             );
-            let done = finish_kept_children_layer(
-                store,
-                container,
-                old_range,
-                (
-                    inputs.modifier_slices,
-                    inputs.layout_state.size(),
-                    before_own,
-                ),
-            );
-            if done && owned_mutated {
-                store.note_content_change(container);
-            }
-            return done;
+            return ReconciledMixedBranch::KeptInOrder {
+                old_range: prepared.old_range.clone(),
+                owned_mutated,
+            };
         }
     }
-    let mut parts = ItemParts::of_range(store, container, old_range);
+    let mut parts = ItemParts::of_range(store, container, prepared.old_range.clone());
     let mut list = store.lists.take();
     let mut new_owned = store.lists.take_leaves();
     owned_mutated |= reconcile_mixed_children(
         applier,
         store,
-        (container, ownership),
+        (container, prepared.ownership),
         (&mut parts, &mut list, &mut new_owned),
         dirty_nodes,
         scratch,
         children,
     );
-    let owned_changed = finish_translated_layer(
-        store,
-        container,
-        (
-            inputs.modifier_slices,
-            inputs.layout_state.size(),
-            before_own,
-        ),
-        (parts, list, new_owned, &scratch.leaving_owned_nodes),
-    );
-    if owned_changed || owned_mutated {
-        store.note_content_change(container);
+    ReconciledMixedBranch::Rebuilt {
+        parts,
+        list,
+        new_owned,
+        owned_mutated,
     }
-    true
+}
+
+// Phase 3 (read-only borrow of parent's slices): writes own draws and commits
+// the translated record to `store`.
+pub(super) fn finish_mixed_branch(
+    store: &mut SceneStore,
+    container: RecordId,
+    modifier_slices: &super::SlicesView<'_>,
+    prepared: &PreparedMixedBranch,
+    reconciled: ReconciledMixedBranch,
+    leaving_owned_nodes: &[NodeId],
+) -> bool {
+    match reconciled {
+        ReconciledMixedBranch::KeptInOrder {
+            old_range,
+            owned_mutated,
+        } => {
+            let done = finish_kept_children_layer(
+                store,
+                container,
+                old_range,
+                (modifier_slices, prepared.size, prepared.before_own),
+            );
+            if done && owned_mutated {
+                store.note_content_change(container);
+            }
+            done
+        }
+        ReconciledMixedBranch::Rebuilt {
+            parts,
+            list,
+            new_owned,
+            owned_mutated,
+        } => {
+            let owned_changed = finish_translated_layer(
+                store,
+                container,
+                (modifier_slices, prepared.size, prepared.before_own),
+                (parts, list, new_owned, leaving_owned_nodes),
+            );
+            if owned_changed || owned_mutated {
+                store.note_content_change(container);
+            }
+            true
+        }
+    }
 }
 
 fn translated_children_mixed(
-    applier: &mut MemoryApplier,
+    applier: &MemoryApplier,
     store: &SceneStore,
     container: RecordId,
     children_range: Range<usize>,

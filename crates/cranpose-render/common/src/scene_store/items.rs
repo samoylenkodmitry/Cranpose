@@ -280,6 +280,7 @@ impl<T: Copy> SpanPool<T> {
 pub(crate) struct ItemLists {
     lists: Vec<Vec<Item>>,
     leaves: Vec<Vec<super::OwnedLeaf>>,
+    children: Vec<Vec<cranpose_core::NodeId>>,
 }
 
 impl ItemLists {
@@ -291,6 +292,10 @@ impl ItemLists {
         self.leaves.pop().unwrap_or_default()
     }
 
+    pub(crate) fn take_children(&mut self) -> Vec<cranpose_core::NodeId> {
+        self.children.pop().unwrap_or_default()
+    }
+
     // Gives back the room of the kept scratch lists past what the largest
     // record needs.
     pub(super) fn shrink_to(&mut self, max_items: usize, max_leaves: usize) {
@@ -299,6 +304,9 @@ impl ItemLists {
         }
         for list in &mut self.leaves {
             list.shrink_to(max_leaves);
+        }
+        for list in &mut self.children {
+            list.shrink_to(max_items);
         }
     }
 
@@ -316,6 +324,13 @@ impl ItemLists {
         }
     }
 
+    pub(crate) fn give_children(&mut self, mut list: Vec<cranpose_core::NodeId>) {
+        list.clear();
+        if list.capacity() > 0 {
+            self.children.push(list);
+        }
+    }
+
     pub(super) fn heap_bytes(&self) -> usize {
         self.lists.capacity() * size_of::<Vec<Item>>()
             + self
@@ -328,6 +343,12 @@ impl ItemLists {
                 .leaves
                 .iter()
                 .map(|list| list.capacity() * size_of::<super::OwnedLeaf>())
+                .sum::<usize>()
+            + self.children.capacity() * size_of::<Vec<cranpose_core::NodeId>>()
+            + self
+                .children
+                .iter()
+                .map(|list| list.capacity() * size_of::<cranpose_core::NodeId>())
                 .sum::<usize>()
     }
 }
