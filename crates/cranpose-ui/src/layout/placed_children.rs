@@ -60,16 +60,20 @@ impl PlacedChildren {
         match self {
             Self::Layout(parts) => Ok(Self::listed(parts, index)),
             Self::Subcompose(node_id) => {
-                let child = applier
+                let found = applier
                     .with_node::<SubcomposeLayoutNode, _>(*node_id, |node| {
-                        node.with_active_children(|children| children.get(index).copied())
+                        let child =
+                            node.with_active_children(|children| children.get(index).copied())?;
+                        Some((child, node.layout_parts().layout_state().content_offset()))
                     })
                     .ok()
                     .flatten();
-                let Some(child) = child else {
+                let Some((child, parent_content_offset)) = found else {
                     return Ok(None);
                 };
-                let kept = read_live_layout_node(applier, child, |node| node.in_parent())?;
+                let kept = read_live_layout_node(applier, child, |node| {
+                    node.in_parent(parent_content_offset)
+                })?;
                 Ok(Some((child, Some(kept.flatten().unwrap_or_default()))))
             }
             Self::Leaf => Ok(None),
@@ -88,14 +92,19 @@ impl PlacedChildren {
     }
 
     fn listed(parts: &LayoutParts, index: usize) -> Option<(NodeId, Option<Point>)> {
+        let parent_content_offset = parts.layout_state().content_offset();
         parts
             .runtime_state()
             .borrow()
             .child_states()
             .get(index)
             .map(|child| {
-                let record = child.record();
-                (record.child_id(), record.in_parent_offset())
+                let child_parts: &LayoutParts = child;
+                let record = child_parts.record();
+                (
+                    record.child_id(),
+                    record.in_parent_offset_from(parent_content_offset, child_parts),
+                )
             })
     }
 

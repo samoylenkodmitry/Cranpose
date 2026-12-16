@@ -1,3 +1,4 @@
+mod cached_measurement;
 mod compact_measured;
 mod layout_cells;
 mod layout_dirt;

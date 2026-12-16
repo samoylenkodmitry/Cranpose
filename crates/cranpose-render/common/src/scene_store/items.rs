@@ -95,17 +95,60 @@ enum SpanAlloc {
     Append { target: Span, cap: usize },
 }
 
+#[derive(Clone, Copy)]
+enum SizeClasses {
+    PowerOfTwo,
+    WithThree,
+}
+
+impl SizeClasses {
+    #[inline]
+    const fn for_type<T>() -> Self {
+        if size_of::<T>() > 16 {
+            Self::WithThree
+        } else {
+            Self::PowerOfTwo
+        }
+    }
+
+    #[inline]
+    fn class_of(self, len: u32) -> usize {
+        match self {
+            Self::PowerOfTwo => len.next_power_of_two().trailing_zeros() as usize,
+            Self::WithThree => match len {
+                0 | 1 => 0,
+                2 => 1,
+                3 => 2,
+                _ => len.next_power_of_two().trailing_zeros() as usize + 1,
+            },
+        }
+    }
+
+    #[inline]
+    const fn cap_of(self, class: usize) -> usize {
+        match self {
+            Self::PowerOfTwo => 1usize << class,
+            Self::WithThree => match class {
+                0 => 1,
+                1 => 2,
+                2 => 3,
+                _ => 1usize << (class - 1),
+            },
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct SpanFreeList {
     free: Vec<Vec<u32>>,
 }
 
 impl SpanFreeList {
-    fn free_span(&mut self, span: Span) {
+    fn free_span(&mut self, span: Span, classes: SizeClasses) {
         if span.len == 0 {
             return;
         }
-        let class = class_of(span.len);
+        let class = classes.class_of(span.len);
         if self.free.len() <= class {
             self.free.resize_with(class + 1, Vec::new);
         }
@@ -113,35 +156,41 @@ impl SpanFreeList {
     }
 
     #[inline(never)]
-    fn prepare(&mut self, span: Span, new_len: usize, pool_len: usize) -> SpanAlloc {
+    fn prepare(
+        &mut self,
+        span: Span,
+        new_len: usize,
+        pool_len: usize,
+        classes: SizeClasses,
+    ) -> SpanAlloc {
         if new_len == 0 {
-            self.free_span(span);
+            self.free_span(span, classes);
             return SpanAlloc::Empty;
         }
         let len = u32::try_from(new_len).expect("a record holds fewer than 2^32 entries");
-        if span.len > 0 && class_of(span.len) == class_of(len) {
+        if span.len > 0 && classes.class_of(span.len) == classes.class_of(len) {
             return SpanAlloc::Copy(Span {
                 start: span.start,
                 len,
             });
         }
-        self.free_span(span);
-        let class = class_of(len);
+        self.free_span(span, classes);
+        let class = classes.class_of(len);
         if let Some(start) = self.free.get_mut(class).and_then(Vec::pop) {
             return SpanAlloc::Copy(Span { start, len });
         }
         let start = u32::try_from(pool_len).expect("fewer than 2^32 items");
         SpanAlloc::Append {
             target: Span { start, len },
-            cap: 1usize << class,
+            cap: classes.cap_of(class),
         }
     }
 
-    fn free_slots(&self) -> usize {
+    fn free_slots(&self, classes: SizeClasses) -> usize {
         self.free
             .iter()
             .enumerate()
-            .map(|(class, starts)| starts.len() << class)
+            .map(|(class, starts)| starts.len() * classes.cap_of(class))
             .sum()
     }
 
@@ -177,9 +226,8 @@ impl<T> Default for SpanPool<T> {
     }
 }
 
-fn class_of(len: u32) -> usize {
-    len.next_power_of_two().trailing_zeros() as usize
-}
+const LARGE_SPAN_POOL_GROWTH_THRESHOLD: usize = 32 * 1024;
+const LARGE_SPAN_POOL_GROWTH_DIVISOR: usize = 4;
 
 impl<T: Copy> SpanPool<T> {
     pub(crate) fn span(&self, span: Span) -> &[T] {
@@ -211,19 +259,29 @@ impl<T: Copy> SpanPool<T> {
             Self::write_into(&mut self.items[span.range()], items);
             return span;
         }
-        match self.free.prepare(span, items.len(), self.items.len()) {
+        match self.free.prepare(
+            span,
+            items.len(),
+            self.items.len(),
+            SizeClasses::for_type::<T>(),
+        ) {
             SpanAlloc::Empty => Span::default(),
             SpanAlloc::Copy(target) => {
                 Self::write_into(&mut self.items[target.range()], items);
                 target
             }
             SpanAlloc::Append { target, cap } => {
+                self.reserve_append(cap);
                 match items {
                     [only] => self.items.push(*only),
                     [first, second] => {
-                        self.items.reserve(2);
                         self.items.push(*first);
                         self.items.push(*second);
+                    }
+                    [first, second, third] if cap == 3 => {
+                        self.items.push(*first);
+                        self.items.push(*second);
+                        self.items.push(*third);
                     }
                     _ => {
                         self.items.extend_from_slice(items);
@@ -235,8 +293,25 @@ impl<T: Copy> SpanPool<T> {
         }
     }
 
+    #[inline]
+    fn reserve_append(&mut self, additional: usize) {
+        let needed = self.items.len().saturating_add(additional);
+        if needed <= self.items.capacity() {
+            return;
+        }
+        let current = self.items.capacity();
+        if current >= LARGE_SPAN_POOL_GROWTH_THRESHOLD {
+            let next_cap = current
+                .saturating_add(current / LARGE_SPAN_POOL_GROWTH_DIVISOR)
+                .max(needed);
+            self.items.reserve_exact(next_cap - self.items.len());
+        } else {
+            self.items.reserve(additional);
+        }
+    }
+
     pub(crate) fn free_span(&mut self, span: Span) {
-        self.free.free_span(span);
+        self.free.free_span(span, SizeClasses::for_type::<T>());
     }
 
     pub(crate) fn heap_bytes(&self) -> usize {
@@ -259,7 +334,7 @@ impl<T: Copy> SpanPool<T> {
     // its size class, so the room of the free spans goes. `spans` names
     // every span the pool holds.
     pub(super) fn pack<'a>(&mut self, spans: impl Iterator<Item = &'a mut Span>) {
-        let free = self.free.free_slots();
+        let free = self.free.free_slots(SizeClasses::for_type::<T>());
         if 2 * free <= self.items.len() {
             return;
         }

@@ -1,6 +1,12 @@
 // Compact inline representation of two direct plain layout modifiers
-// (`Size`, `Padding`, `Fill`), fitting inside `CoordinatorNodes` (32 B)
-// without a heap `Vec<CoordinatorNode>`.
+// (`Size`, `Padding`, `Fill`), fitting inside `CoordinatorNodes` (24 B)
+// without a heap allocation.
+//
+// Two storage encodings share the 8-byte `values: [u32; 2]` payload:
+// - Exact mode (up to 2 total `f32` values across both halves, with `fill(1.0)`
+//   requiring 0 floats): stores exact `f32` bits with zero precision limits.
+// - Q16 mode (3 or 4 values across both halves, e.g. `size(w, h) + padding(p)`):
+//   packs up to 4 values as `u16` q16/q15 inside the same 8 bytes.
 
 use std::cell::Cell;
 
@@ -8,7 +14,10 @@ use cranpose_foundation::{PLAIN_WORDS_MAX, PlainLayoutFns, PrepareAt};
 
 use super::{CoordinatorNode, DirectLayoutKind, Found, Source};
 use crate::{
-    modifier::{Point, Size},
+    modifier::{
+        Point, Size,
+        coordinator_rect::{decode_inset_q16, encode_inset_q16},
+    },
     modifier_nodes::{FillElement, PaddingElement, SizeElement},
 };
 
@@ -20,6 +29,8 @@ const SIZE_BOUNDS_MASK: u32 = 0b1111;
 
 const KIND_MASK: u8 = 0b0000_0111;
 const FLAG_SHIFT: u8 = 3;
+const FLAG_MASK: u8 = 0b0001_1000;
+const MODE_Q16_BIT: u8 = 1 << 7;
 
 const KIND_FIXED_SIZE: u8 = 0;
 const KIND_FIXED_WIDTH: u8 = 1;
@@ -27,6 +38,48 @@ const KIND_FIXED_HEIGHT: u8 = 2;
 const KIND_UNIFORM_PADDING: u8 = 3;
 const KIND_SYMMETRIC_PADDING: u8 = 4;
 const KIND_FILL: u8 = 5;
+const KIND_FILL_FULL: u8 = 6;
+
+const FILL_FRACTION_SCALE: f32 = 32_768.0;
+
+#[inline]
+fn encode_fraction_q15(bits: u32) -> Option<u16> {
+    if bits == 0 {
+        return Some(0);
+    }
+    if bits == 1.0_f32.to_bits() {
+        return Some(32_768);
+    }
+    if bits >> 31 != 0 {
+        return None;
+    }
+    let exp = (bits >> 23) & 0xff;
+    // Exact multiples of 2^-15 in [2^-15, 1.0) have biased exponent 112..=126.
+    if !(112..=126).contains(&exp) {
+        return None;
+    }
+    let sig = (bits & 0x7f_ffff) | 0x80_0000;
+    let shift = 135 - exp;
+    if sig & ((1_u32 << shift) - 1) != 0 {
+        return None;
+    }
+    u16::try_from(sig >> shift).ok()
+}
+
+#[inline]
+fn decode_fraction_q15(raw: u16) -> u32 {
+    (f32::from(raw) / FILL_FRACTION_SCALE).to_bits()
+}
+
+#[inline]
+fn encode_dim_q16(bits: u32) -> Option<u16> {
+    encode_inset_q16(f32::from_bits(bits))
+}
+
+#[inline]
+fn decode_dim_q16(raw: u16) -> u32 {
+    decode_inset_q16(raw).to_bits()
+}
 
 #[derive(Clone, Copy)]
 struct PackedHalf {
@@ -118,10 +171,25 @@ impl PackedHalf {
             return None;
         }
         let dir_bits = u8::try_from(dir).ok()?;
+        if fraction == 1.0_f32.to_bits() {
+            return Some(Self {
+                meta: KIND_FILL_FULL | (dir_bits << FLAG_SHIFT),
+                words: [0, 0],
+            });
+        }
         Some(Self {
             meta: KIND_FILL | (dir_bits << FLAG_SHIFT),
             words: [fraction, 0],
         })
+    }
+
+    #[inline]
+    fn float_count(self) -> usize {
+        match self.meta & KIND_MASK {
+            KIND_FILL_FULL => 0,
+            KIND_FIXED_WIDTH | KIND_FIXED_HEIGHT | KIND_UNIFORM_PADDING | KIND_FILL => 1,
+            _ => 2,
+        }
     }
 
     #[inline]
@@ -133,9 +201,37 @@ impl PackedHalf {
         }
     }
 
+    fn encode_q16(self) -> Option<u32> {
+        let (lo, hi) = match self.meta & KIND_MASK {
+            KIND_FILL_FULL => (0, 0),
+            KIND_FILL => (encode_fraction_q15(self.words[0])?, 0),
+            KIND_FIXED_WIDTH | KIND_FIXED_HEIGHT | KIND_UNIFORM_PADDING => {
+                (encode_dim_q16(self.words[0])?, 0)
+            }
+            _ => (
+                encode_dim_q16(self.words[0])?,
+                encode_dim_q16(self.words[1])?,
+            ),
+        };
+        Some(u32::from(lo) | (u32::from(hi) << 16))
+    }
+
+    #[inline]
+    fn decode_q16(meta: u8, packed: u32) -> Self {
+        let lo = (packed & 0xFFFF) as u16;
+        let hi = (packed >> 16) as u16;
+        let words = match meta & KIND_MASK {
+            KIND_FILL_FULL => [0, 0],
+            KIND_FILL => [decode_fraction_q15(lo), 0],
+            KIND_FIXED_WIDTH | KIND_FIXED_HEIGHT | KIND_UNIFORM_PADDING => [decode_dim_q16(lo), 0],
+            _ => [decode_dim_q16(lo), decode_dim_q16(hi)],
+        };
+        Self { meta, words }
+    }
+
     #[inline]
     fn unpack_words(self) -> (DirectLayoutKind, [u32; PLAIN_WORDS_MAX]) {
-        let flag = u32::from(self.meta >> FLAG_SHIFT);
+        let flag = u32::from((self.meta & FLAG_MASK) >> FLAG_SHIFT);
         match self.meta & KIND_MASK {
             KIND_FIXED_SIZE => {
                 let [w, h] = self.words;
@@ -170,6 +266,10 @@ impl PackedHalf {
                 let [h, v] = self.words;
                 (DirectLayoutKind::Padding, [h, v, h, v, flag & 1])
             }
+            KIND_FILL_FULL => (
+                DirectLayoutKind::Fill,
+                [flag & 3, 1.0_f32.to_bits(), 0, 0, 0],
+            ),
             _ => (DirectLayoutKind::Fill, [flag & 3, self.words[0], 0, 0, 0]),
         }
     }
@@ -194,17 +294,37 @@ pub(in crate::layout) struct DirectPair {
     // Outermost coordinator (slot 0) measures to the node's own outer size,
     // so only the inner coordinator (slot 1) stores a separate measured size.
     inner_measured_size: Cell<Size>,
-    values: [u32; 4],
+    values: [u32; 2],
     indices: [u8; 2],
+    // Bit 7 of `meta[0]` selects q16 packed mode (`[u16; 2]` per half);
+    // clear selects exact 2-float mode shared sequentially across both halves.
     meta: [u8; 2],
 }
 
 const _: () = assert!(
-    size_of::<DirectPair>() <= 28,
-    "DirectPair stays at most 28 B"
+    size_of::<DirectPair>() <= 20,
+    "DirectPair stays at most 20 B"
 );
 
 impl DirectPair {
+    fn encode_halves(half0: PackedHalf, half1: PackedHalf) -> Option<([u32; 2], [u8; 2])> {
+        let c0 = half0.float_count();
+        let c1 = half1.float_count();
+        if c0 + c1 <= 2 {
+            let mut values = [0u32; 2];
+            for (i, &w) in half0.words[..c0].iter().enumerate() {
+                values[i] = w;
+            }
+            for (i, &w) in half1.words[..c1].iter().enumerate() {
+                values[c0 + i] = w;
+            }
+            return Some((values, [half0.meta, half1.meta]));
+        }
+        let p0 = half0.encode_q16()?;
+        let p1 = half1.encode_q16()?;
+        Some(([p0, p1], [half0.meta | MODE_Q16_BIT, half1.meta]))
+    }
+
     pub(in crate::layout) fn try_from_layouts(
         first: (usize, &Found<'_>),
         second: (usize, &Found<'_>),
@@ -214,26 +334,40 @@ impl DirectPair {
         let index1 = u8::try_from(second.0).ok()?;
         let half0 = pack_found(first.1, at)?;
         let half1 = pack_found(second.1, at)?;
+        let (values, meta) = Self::encode_halves(half0, half1)?;
         Some(Self {
             inner_measured_size: Cell::new(Size::default()),
-            values: [
-                half0.words[0],
-                half0.words[1],
-                half1.words[0],
-                half1.words[1],
-            ],
+            values,
             indices: [index0, index1],
-            meta: [half0.meta, half1.meta],
+            meta,
         })
     }
 
     #[inline]
     fn half(&self, slot: usize) -> PackedHalf {
-        let base = slot * 2;
-        PackedHalf {
-            meta: self.meta[slot],
-            words: [self.values[base], self.values[base + 1]],
+        let meta = self.meta[slot] & !MODE_Q16_BIT;
+        if (self.meta[0] & MODE_Q16_BIT) != 0 {
+            return PackedHalf::decode_q16(meta, self.values[slot]);
         }
+        let offset = if slot == 0 {
+            0
+        } else {
+            PackedHalf {
+                meta: self.meta[0] & !MODE_Q16_BIT,
+                words: [0, 0],
+            }
+            .float_count()
+        };
+        let count = PackedHalf {
+            meta,
+            words: [0, 0],
+        }
+        .float_count();
+        let mut words = [0u32; 2];
+        for (i, slot_word) in words[..count].iter_mut().enumerate() {
+            *slot_word = self.values[offset + i];
+        }
+        PackedHalf { meta, words }
     }
 
     #[inline]
@@ -285,13 +419,11 @@ impl DirectPair {
         if half0.kind() != self.half(0).kind() || half1.kind() != self.half(1).kind() {
             return false;
         }
-        self.meta = [half0.meta, half1.meta];
-        self.values = [
-            half0.words[0],
-            half0.words[1],
-            half1.words[0],
-            half1.words[1],
-        ];
+        let Some((values, meta)) = Self::encode_halves(half0, half1) else {
+            return false;
+        };
+        self.meta = meta;
+        self.values = values;
         true
     }
 
@@ -303,7 +435,9 @@ impl DirectPair {
         changed: u64,
         at: PrepareAt,
     ) -> bool {
-        for slot in 0..2 {
+        let mut halves = [self.half(0), self.half(1)];
+        let mut any_changed = false;
+        for (slot, half) in halves.iter_mut().enumerate() {
             let index = u32::from(self.indices[slot]);
             if !changed.checked_shr(index).is_some_and(|rest| rest & 1 == 1) {
                 continue;
@@ -312,15 +446,20 @@ impl DirectPair {
             else {
                 return false;
             };
-            let kind = self.half(slot).kind();
+            let kind = half.kind();
             let prepared = layout.prepare(&found, at);
             let Some(packed) = PackedHalf::try_pack(kind, &prepared) else {
                 return false;
             };
-            self.meta[slot] = packed.meta;
-            let base = slot * 2;
-            self.values[base] = packed.words[0];
-            self.values[base + 1] = packed.words[1];
+            *half = packed;
+            any_changed = true;
+        }
+        if any_changed {
+            let Some((values, meta)) = Self::encode_halves(halves[0], halves[1]) else {
+                return false;
+            };
+            self.values = values;
+            self.meta = meta;
         }
         true
     }

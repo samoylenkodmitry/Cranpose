@@ -187,7 +187,7 @@ impl Node for LayoutNode {
         *modifier_slices = crate::modifier::SlicesStorage::default();
         parent.set(None);
         folded_parent.set(None);
-        semantics_reach.set(None);
+        semantics_reach.set(super::PackedSemanticsReach::NONE);
         flags.set((flags.get() & super::FLAG_IS_VIRTUAL) | super::FLAG_SLICES_STALE);
     }
 

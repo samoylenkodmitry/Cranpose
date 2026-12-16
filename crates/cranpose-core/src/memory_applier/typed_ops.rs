@@ -150,7 +150,6 @@ impl MemoryApplier {
             );
             self.state.slots[id] = slot;
             self.state.physical_stable_ids[id] = Self::pack_stable_id(stable_id);
-            self.state.physical_warm_recycled_origins[id] = RecycleOrigin::Cold;
             id
         } else {
             self.ensure_dense_node_storage_capacity();
@@ -159,9 +158,6 @@ impl MemoryApplier {
             self.state
                 .physical_stable_ids
                 .push(Self::pack_stable_id(stable_id));
-            self.state
-                .physical_warm_recycled_origins
-                .push(RecycleOrigin::Cold);
             id
         };
         self.state.live_count += 1;
@@ -199,10 +195,10 @@ impl MemoryApplier {
             return fresh_id;
         }
 
+        let slot = slot.with_origin(origin);
         let physical_id = if let Some(Reverse(free_physical_id)) = self.state.free_ids.pop() {
             self.state.slots[free_physical_id] = slot;
             self.state.physical_stable_ids[free_physical_id] = Self::pack_stable_id(preferred_id);
-            self.state.physical_warm_recycled_origins[free_physical_id] = origin;
             free_physical_id
         } else {
             self.ensure_dense_node_storage_capacity();
@@ -211,7 +207,6 @@ impl MemoryApplier {
             self.state
                 .physical_stable_ids
                 .push(Self::pack_stable_id(preferred_id));
-            self.state.physical_warm_recycled_origins.push(origin);
             physical_id
         };
         self.state.live_count += 1;

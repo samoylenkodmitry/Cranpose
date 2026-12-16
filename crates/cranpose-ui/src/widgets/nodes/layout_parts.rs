@@ -32,8 +32,8 @@ pub(crate) struct LayoutParts {
 // Past 344 B, the block an `Rc` of the parts takes moves to the C library
 // allocator's next size, which a scroll that makes nodes pays for.
 const _: () = assert!(
-    size_of::<LayoutParts>() <= 232,
-    "LayoutParts stays at most 232 B"
+    size_of::<LayoutParts>() <= 200,
+    "LayoutParts stays at most 200 B"
 );
 
 impl LayoutParts {
@@ -144,9 +144,11 @@ impl LayoutParts {
     // `node_size`, as `CoordinatorRect` names it; `None` before layout placed
     // it.
     pub(crate) fn placed_coordinator_rect(&self, ordinal: usize, node_size: Size) -> Option<Rect> {
-        self.runtime_state
-            .borrow()
-            .placed_coordinator_rect(ordinal, node_size)
+        self.runtime_state.borrow().placed_coordinator_rect(
+            ordinal,
+            node_size,
+            self.layout_state.content_offset(),
+        )
     }
 }
 

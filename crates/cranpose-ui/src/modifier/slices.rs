@@ -23,22 +23,24 @@ use crate::{
     text_field_modifier_node::{TextFieldLayoutHandle, TextPanResolver},
 };
 
+#[derive(Clone, Default)]
+struct ExtraSlices {
+    layer: Option<LayerSlices>,
+    rare: RareSlices,
+}
+
 /// Snapshot of modifier node slices that impact draw and pointer subsystems.
 #[derive(Clone, Default)]
 pub struct ModifierNodeSlices {
     primary: PrimarySlice,
-    // What the chain's clips and graphics layers give, boxed: few nodes
-    // carry either.
-    layer: Option<Box<LayerSlices>>,
-    // Boxed for the same reason: inline they took 150 bytes of every
-    // node's slices, and on the gauntlet's 5,600 nodes none sets them but the
-    // 44 animated layers' resolvers.
-    rare: Option<Box<RareSlices>>,
+    // Clips, graphics layers, pointer input, window geometry sinks and live
+    // resolvers share one boxed cold payload: most nodes carry none of them.
+    extra: Option<Box<ExtraSlices>>,
 }
 
 const _: () = assert!(
-    size_of::<ModifierNodeSlices>() <= 64,
-    "ModifierNodeSlices stays at most 64 B"
+    size_of::<ModifierNodeSlices>() <= 56,
+    "ModifierNodeSlices stays at most 56 B"
 );
 
 // What a chain's clips and graphics layers give: made at the chain's
@@ -317,7 +319,7 @@ impl ModifierNodeSlices {
     /// layer or inside one of [`outer_layers`](Self::outer_layers).
     #[inline]
     pub fn outer_draw_command_count(&self) -> usize {
-        self.layer.as_ref().map_or(0, |layer| layer.draw_boundary)
+        self.layer().map_or(0, |layer| layer.draw_boundary)
     }
 
     /// How many clip or graphics layers precede the node's innermost layer.
@@ -398,8 +400,13 @@ impl ModifierNodeSlices {
         })
     }
 
+    #[inline]
+    fn layer(&self) -> Option<&LayerSlices> {
+        self.extra.as_deref().and_then(|extra| extra.layer.as_ref())
+    }
+
     fn layer_depth(&self) -> usize {
-        if self.layer.is_some() {
+        if self.layer().is_some() {
             self.outer_layer_count() + 1
         } else {
             0
@@ -407,14 +414,14 @@ impl ModifierNodeSlices {
     }
 
     fn split_layer(&mut self) {
-        let Some(current) = self.layer.take() else {
+        let Some(extra) = self.extra.as_deref_mut() else {
             return;
         };
-        let resolver = self
-            .rare
-            .as_deref_mut()
-            .and_then(|rare| rare.graphics_layer_resolver.take());
-        self.rare_mut().outer_layers.push(OuterLayer {
+        let Some(current) = extra.layer.take() else {
+            return;
+        };
+        let resolver = extra.rare.graphics_layer_resolver.take();
+        extra.rare.outer_layers.push(OuterLayer {
             draw_boundary: current.draw_boundary,
             clip_to_bounds: current.clip_to_bounds,
             coordinator: current.coordinator,
@@ -431,14 +438,15 @@ impl ModifierNodeSlices {
         command: DrawCommand,
     ) {
         self.primary.insert_draw(insert_index, command);
-        let outer_count = self.outer_layer_count();
-        if let Some(rare) = self.rare.as_deref_mut() {
-            for outer in &mut rare.outer_layers[layer_depth.min(outer_count)..] {
-                outer.draw_boundary += 1;
-            }
+        let Some(extra) = self.extra.as_deref_mut() else {
+            return;
+        };
+        let outer_count = extra.rare.outer_layers.len();
+        for outer in &mut extra.rare.outer_layers[layer_depth.min(outer_count)..] {
+            outer.draw_boundary += 1;
         }
         if layer_depth <= outer_count
-            && let Some(layer) = self.layer.as_deref_mut()
+            && let Some(layer) = extra.layer.as_mut()
         {
             layer.draw_boundary += 1;
         }
@@ -448,25 +456,24 @@ impl ModifierNodeSlices {
     // the draw commands so far precede.
     fn layer_mut(&mut self) -> &mut LayerSlices {
         let draw_boundary = self.primary.draw_len();
-        self.layer.get_or_insert_with(|| {
-            Box::new(LayerSlices {
-                draw_boundary,
-                clip_to_bounds: false,
-                coordinator: None,
-                graphics_layer: None,
-                corner_shape: None,
-            })
+        let extra = self.extra.get_or_insert_with(Box::default);
+        extra.layer.get_or_insert_with(|| LayerSlices {
+            draw_boundary,
+            clip_to_bounds: false,
+            coordinator: None,
+            graphics_layer: None,
+            corner_shape: None,
         })
     }
 
-    /// The boxed fields when the chain set any; see [`RareSlices`].
+    // The boxed rare fields when the chain set any; see `RareSlices`.
     #[inline]
     fn rare(&self) -> Option<&RareSlices> {
-        self.rare.as_deref()
+        self.extra.as_deref().map(|extra| &extra.rare)
     }
 
     fn rare_mut(&mut self) -> &mut RareSlices {
-        self.rare.get_or_insert_with(Box::default)
+        &mut self.extra.get_or_insert_with(Box::default).rare
     }
 
     /// Returns the node's pointer input handlers in chain order.
@@ -532,9 +539,7 @@ impl ModifierNodeSlices {
     /// Returns whether the node clips its content to its bounds.
     #[inline]
     pub fn clip_to_bounds(&self) -> bool {
-        self.layer
-            .as_ref()
-            .is_some_and(|layer| layer.clip_to_bounds)
+        self.layer().is_some_and(|layer| layer.clip_to_bounds)
     }
 
     /// The bounds of the node's layer in a node of `node_size`, where its
@@ -544,8 +549,7 @@ impl ModifierNodeSlices {
     /// layer. The node's own rect when it has neither.
     #[inline]
     pub fn layer_bounds(&self, node_size: Size) -> Rect {
-        self.layer
-            .as_ref()
+        self.layer()
             .and_then(|layer| layer.coordinator.as_ref())
             .map_or_else(|| Rect::from_size(node_size), |layer| layer.rect(node_size))
     }
@@ -734,8 +738,7 @@ impl ModifierNodeSlices {
         {
             Some(Cow::Owned(resolve()))
         } else {
-            self.layer
-                .as_ref()
+            self.layer()
                 .and_then(|layer| layer.graphics_layer.as_deref())
                 .map(Cow::Borrowed)
         }
@@ -789,8 +792,7 @@ impl ModifierNodeSlices {
     /// chain's last corner shape. `None` when the chain does not clip to
     /// its bounds or sets no corner shape.
     pub fn clip_shape(&self) -> Option<RoundedCornerShape> {
-        self.layer
-            .as_deref()
+        self.layer()
             .filter(|layer| layer.clip_to_bounds)
             .and_then(|layer| layer.corner_shape)
     }
@@ -798,7 +800,11 @@ impl ModifierNodeSlices {
     // Takes `shape`, the chain's last corner shape, for the clip of the
     // chain's layer; a chain with no clip or layer reads none.
     fn set_corner_shape(&mut self, shape: Option<RoundedCornerShape>) {
-        if let Some(layer) = self.layer.as_deref_mut() {
+        if let Some(layer) = self
+            .extra
+            .as_deref_mut()
+            .and_then(|extra| extra.layer.as_mut())
+        {
             layer.corner_shape = shape;
         }
     }
@@ -820,8 +826,7 @@ impl ModifierNodeSlices {
 
     // Whether the chain holds a fixed graphics layer.
     fn held_graphics_layer(&self) -> bool {
-        self.layer
-            .as_ref()
+        self.layer()
             .is_some_and(|layer| layer.graphics_layer.is_some())
     }
 
@@ -831,8 +836,7 @@ impl ModifierNodeSlices {
         resolver: Option<Rc<dyn Fn() -> GraphicsLayer>>,
     ) {
         let existing_snapshot = self
-            .layer
-            .as_ref()
+            .layer()
             .and_then(|layer| layer.graphics_layer.as_deref().cloned());
         let next_snapshot = existing_snapshot.as_ref().map_or_else(
             || layer.clone(),
@@ -900,16 +904,18 @@ impl ModifierNodeSlices {
     // rare part.
     fn is_empty(&self) -> bool {
         self.primary.is_empty()
-            && self.layer.is_none()
-            && self.rare.as_deref().is_none_or(RareSlices::is_empty)
+            && self
+                .extra
+                .as_deref()
+                .is_none_or(|extra| extra.layer.is_none() && extra.rare.is_empty())
     }
 
     /// Resets the slice collection for reuse, retaining vector capacity.
     pub fn clear(&mut self) {
         self.primary.clear();
-        self.layer = None;
-        if let Some(rare) = self.rare.as_deref_mut() {
-            rare.clear();
+        if let Some(extra) = self.extra.as_deref_mut() {
+            extra.layer = None;
+            extra.rare.clear();
         }
     }
 }
@@ -939,10 +945,7 @@ impl fmt::Debug for ModifierNodeSlices {
             .field("text_layout_options", &self.text_layout_options())
             .field(
                 "graphics_layer",
-                &self
-                    .layer
-                    .as_ref()
-                    .and_then(|layer| layer.graphics_layer.as_ref()),
+                &self.layer().and_then(|layer| layer.graphics_layer.as_ref()),
             )
             .field(
                 "graphics_layer_resolver",
