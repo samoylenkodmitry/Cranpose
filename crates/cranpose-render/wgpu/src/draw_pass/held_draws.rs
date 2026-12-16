@@ -213,6 +213,10 @@ pub(super) enum GlyphLane {
 #[derive(Default)]
 pub(crate) struct HeldDraws {
     cmds: Option<std::ops::Range<usize>>,
+    // Whether any retained glyph run entered the front lane since the last
+    // `take`: while none has, adjacent shared commands coalesce in place
+    // without widening overlap bounds after an earlier retained run.
+    has_retained_front: bool,
     /// The held image commands and the viewport they draw under.
     images: Option<(std::ops::Range<usize>, ViewportUniformParams)>,
     /// How many draws are held.
@@ -227,7 +231,7 @@ pub(crate) struct HeldDraws {
 }
 
 impl HeldDraws {
-    /// Holds the glyph commands at `cmds`, which touch `bounds`.
+    // Holds the glyph commands at `cmds`, which touch `bounds`.
     pub(super) fn hold(
         &mut self,
         cmds: std::ops::Range<usize>,
@@ -241,6 +245,30 @@ impl HeldDraws {
         for rect in bounds {
             self.front.mark(rect);
             self.held += 1;
+        }
+    }
+
+    // Holds `cmds` in `glyph_cmds`, marking each command's exact bounds in the
+    // front lane and coalescing adjacent compatible shared commands while no
+    // retained run precedes them.
+    pub(super) fn hold_glyphs(
+        &mut self,
+        glyph_cmds: &mut Vec<GlyphDrawCmd>,
+        cmds: std::ops::Range<usize>,
+    ) {
+        let added_retained = glyph_cmds[cmds.clone()]
+            .iter()
+            .any(GlyphDrawCmd::is_retained);
+        let start = self.cmds.as_ref().map_or(cmds.start, |held| held.start);
+        self.hold(
+            cmds.clone(),
+            glyph_cmds[cmds.clone()].iter().map(GlyphDrawCmd::bounds),
+        );
+        if added_retained {
+            self.has_retained_front = true;
+        } else if !self.has_retained_front && cmds.end == glyph_cmds.len() {
+            GlyphDrawCmd::coalesce_shared_tail(glyph_cmds, start, cmds.start);
+            self.cmds = Some(start..glyph_cmds.len());
         }
     }
 
@@ -348,6 +376,7 @@ impl HeldDraws {
     pub(super) fn take(&mut self) -> HeldCmds {
         let behind = self.has_behind();
         self.held = 0;
+        self.has_retained_front = false;
         self.image_bounds.clear();
         self.front.clear();
         self.shapes.clear();

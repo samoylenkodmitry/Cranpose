@@ -446,6 +446,17 @@ impl SceneBank {
         self.children.trim_growth_slack();
     }
 
+    // Total text draws collected across this bank and every deeper bank.
+    pub(super) fn total_texts(&self) -> usize {
+        let mut total = 0;
+        let mut bank = Some(self);
+        while let Some(at) = bank {
+            total += at.texts.len();
+            bank = at.deeper.as_deref();
+        }
+        total
+    }
+
     // The bytes of room the lists of this bank and of every deeper bank
     // keep, with the banks themselves.
     pub(super) fn heap_bytes(&self) -> usize {

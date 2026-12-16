@@ -1499,8 +1499,8 @@ impl GpuRenderer {
         }
     }
 
-    pub(crate) fn open_arena(&mut self, expected_runs: usize) -> usize {
-        self.run_store.open_arena(expected_runs)
+    pub(crate) fn open_arena(&mut self) -> usize {
+        self.run_store.open_arena()
     }
 
     /// The records the open arena chunk holds so far.

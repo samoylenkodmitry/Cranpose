@@ -1,7 +1,10 @@
 //! The alpha and color filter that a layer drawn in place lays over the
 //! colors of its content.
 
-use std::hash::{Hash, Hasher};
+use std::{
+    hash::{Hash, Hasher},
+    sync::Arc,
+};
 
 use cranpose_ui::Brush;
 use cranpose_ui_graphics::{Color, ColorFilter, GraphicsLayer, RenderHash};
@@ -17,8 +20,13 @@ use crate::style_shared::apply_paint_to_color;
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerPaint {
     alpha: f32,
-    color_filter: Option<ColorFilter>,
+    color_filter: Option<Arc<ColorFilter>>,
 }
+
+const _: () = assert!(
+    size_of::<LayerPaint>() <= 16,
+    "LayerPaint stays at most 16 B"
+);
 
 impl LayerPaint {
     /// The paint that leaves every color as it is.
@@ -31,7 +39,10 @@ impl LayerPaint {
     pub fn of(layer: &GraphicsLayer) -> Self {
         Self {
             alpha: layer.alpha,
-            color_filter: layer.color_filter.clone(),
+            color_filter: layer
+                .color_filter
+                .as_ref()
+                .map(|filter| Arc::new(filter.clone())),
         }
     }
 
@@ -45,7 +56,7 @@ impl LayerPaint {
     // is.
     pub(crate) fn color(&self, color: Color) -> Color {
         if self.paints() {
-            apply_paint_to_color(color, self.alpha, self.color_filter.as_ref())
+            apply_paint_to_color(color, self.alpha, self.color_filter.as_deref())
         } else {
             color
         }
@@ -66,7 +77,7 @@ impl Hash for LayerPaint {
         state.write_u32(self.alpha.to_bits());
         state.write_u64(
             self.color_filter
-                .as_ref()
+                .as_deref()
                 .map_or(0, RenderHash::render_hash),
         );
     }

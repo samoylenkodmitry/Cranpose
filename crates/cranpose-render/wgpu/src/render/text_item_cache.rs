@@ -21,6 +21,12 @@ const NO_PAINT: u32 = u32::MAX;
 const MIN_ENTRY_TRIM: usize = 512;
 const MIN_PLAIN_TRIM: usize = 8192;
 const MIN_EXACT_TRIM: usize = 2048;
+// Bound per-item glyph quad caching so oversized full-screen sweeps (such as
+// 100k+ static text walls on Frame 0) do not bloat CPU RAM with quads that
+// overflow the cache or get evicted on partial-damage frames, while keeping
+// active dynamic screens (up to patchwork T17 / gauntlet T16) fully cached.
+pub(crate) const MAX_TEXT_ITEM_CACHE_ENTRIES: usize = 32_768;
+const MAX_TEXT_ITEM_CACHE_INSTANCES: usize = 196_608;
 // Frames an entry may go undrawn and still serve its text. Longer than the
 // glyph runs' span, which frees their quads: the entries' storage follows
 // the busiest recent frames whatever the span, and texts that come back on
@@ -333,9 +339,16 @@ pub(crate) struct TextItemCache {
     plain_peak: RecentPeak,
     exact_plain_peak: RecentPeak,
     exact_turned_peak: RecentPeak,
+    // Set when the current frame exceeds `MAX_TEXT_ITEM_CACHE_ENTRIES` so a
+    // single full-screen burst does not populate and thrash the cache.
+    suppress_stores: bool,
 }
 
 impl TextItemCache {
+    pub(crate) fn set_frame_text_count(&mut self, total_texts: usize) {
+        self.suppress_stores = total_texts > MAX_TEXT_ITEM_CACHE_ENTRIES;
+    }
+
     pub(crate) fn paint_slots(&self) -> u32 {
         u32::try_from(self.paints.len()).unwrap_or(u32::MAX)
     }
@@ -554,9 +567,18 @@ impl TextItemCache {
         draw: ExactPlainDraw,
         instances: &[GlyphInstance],
     ) {
+        if self.suppress_stores {
+            return;
+        }
         let Some(entry) = self.entries.get_mut(slot as usize) else {
             return;
         };
+        if instances.len() > entry.exact_plain.cap as usize
+            && self.exact_plain.len().saturating_add(instances.len())
+                > MAX_TEXT_ITEM_CACHE_INSTANCES
+        {
+            return;
+        }
         let old_len = entry.exact_plain.len;
         if entry
             .exact_plain
@@ -636,6 +658,9 @@ impl TextItemCache {
         exact: Option<ExactDraw>,
         write: impl FnOnce(WriteTarget<'_>),
     ) -> Option<u32> {
+        if self.suppress_stores {
+            return None;
+        }
         if item.base_origin[0].abs() >= MAX_EXACT_ORIGIN
             || item.base_origin[1].abs() >= MAX_EXACT_ORIGIN
         {
@@ -679,6 +704,11 @@ impl TextItemCache {
                     write,
                 )
                 .then_some(slot.0);
+        }
+        if self.entries.len() >= MAX_TEXT_ITEM_CACHE_ENTRIES
+            || self.plain.len().saturating_add(len) > MAX_TEXT_ITEM_CACHE_INSTANCES
+        {
+            return None;
         }
         let entry_index = u32::try_from(self.entries.len()).ok()?;
         let run_start = u32::try_from(self.plain.len()).ok()?;
@@ -770,6 +800,9 @@ impl TextItemCache {
             let len = run_len as usize;
             write(WriteTarget::Overwrite(&mut self.plain[start..start + len]));
         } else {
+            if self.plain.len().saturating_add(run_len as usize) > MAX_TEXT_ITEM_CACHE_INSTANCES {
+                return false;
+            }
             let Ok(run_start) = u32::try_from(self.plain.len()) else {
                 return false;
             };
