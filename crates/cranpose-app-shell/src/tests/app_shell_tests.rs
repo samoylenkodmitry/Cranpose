@@ -1561,9 +1561,11 @@ pub(super) fn painted_rects(root: LayerRef<'_>) -> PaintedRects {
                 LayerEntry::Item(item) => visit_item(item, transform),
                 LayerEntry::OwnedLeaf(leaf) => {
                     let origin = leaf.origin();
+                    let content_offset = layer.content_offset();
                     let leaf_transform =
                         cranpose_render_common::graph::ProjectiveTransform::translation(
-                            origin.x, origin.y,
+                            origin.x + content_offset.x,
+                            origin.y + content_offset.y,
                         )
                         .then(transform);
                     for item in layer.items_in(leaf.item_range()) {
