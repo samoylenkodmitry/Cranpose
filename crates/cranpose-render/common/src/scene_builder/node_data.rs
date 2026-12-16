@@ -56,6 +56,35 @@ pub(super) fn placed_child_geometry(
     }
 }
 
+pub(super) fn read_node_data_with_applier<R>(
+    applier: &mut MemoryApplier,
+    node_id: NodeId,
+    read: impl FnOnce(SnapshotNodeData<'_>, &MemoryApplier) -> R,
+) -> Option<R> {
+    let node = ReadNode::in_applier(applier, node_id)?;
+    if node.slices_stale() {
+        return read_collected_with_applier(applier, node_id, read);
+    }
+    erased_node_data(node, &*applier, read)
+}
+
+#[cold]
+#[inline(never)]
+fn read_collected_with_applier<R>(
+    applier: &mut MemoryApplier,
+    node_id: NodeId,
+    read: impl FnOnce(SnapshotNodeData<'_>, &MemoryApplier) -> R,
+) -> Option<R> {
+    if let Some(node) = applier.typed_mut::<LayoutNode>(node_id) {
+        node.update_modifier_slices();
+    } else {
+        let node = applier.typed_mut::<SubcomposeLayoutNode>(node_id)?;
+        node.update_modifier_slices();
+    }
+    let node = ReadNode::in_applier(applier, node_id)?;
+    erased_node_data(node, &*applier, read)
+}
+
 pub(super) fn read_node_data<R>(
     applier: &mut MemoryApplier,
     node_id: NodeId,
@@ -86,15 +115,14 @@ fn read_node_data_erased(
     let _: Option<()> = read_fresh_node_data(applier, node_id, read);
 }
 
-// `read_node_data` of the node, read through a lend when its slices went
-// stale.
+// `read_node_data` of the node, updating its slices in place when stale.
 #[inline]
 fn read_fresh_node_data<R>(
     applier: &mut MemoryApplier,
     node_id: NodeId,
     read: impl FnOnce(SnapshotNodeData<'_>) -> R,
 ) -> Option<R> {
-    let node = ReadNode::of(applier.get_ref(node_id).ok()?)?;
+    let node = ReadNode::in_applier(applier, node_id)?;
     if node.slices_stale() {
         return read_collected(applier, node_id, read);
     }
@@ -102,7 +130,7 @@ fn read_fresh_node_data<R>(
 }
 
 // `read_node_data` of a node whose slices went stale since they were
-// collected: the lend collects them in the node it takes.
+// collected: updates them in place without lending the node out of `applier`.
 #[cold]
 #[inline(never)]
 fn read_collected<R>(
@@ -110,7 +138,14 @@ fn read_collected<R>(
     node_id: NodeId,
     read: impl FnOnce(SnapshotNodeData<'_>) -> R,
 ) -> Option<R> {
-    lend_node_data(applier, node_id, |data, _| read(data))
+    if let Some(node) = applier.typed_mut::<LayoutNode>(node_id) {
+        node.update_modifier_slices();
+    } else {
+        let node = applier.typed_mut::<SubcomposeLayoutNode>(node_id)?;
+        node.update_modifier_slices();
+    }
+    let node = ReadNode::in_applier(applier, node_id)?;
+    erased_node_data(node, &*applier, |data, _| read(data))
 }
 
 // A node the scene builder reads, by its kind.
@@ -121,6 +156,16 @@ enum ReadNode<'a> {
 }
 
 impl<'a> ReadNode<'a> {
+    #[inline]
+    fn in_applier(applier: &'a MemoryApplier, node_id: NodeId) -> Option<Self> {
+        if let Some(node) = applier.typed_ref::<LayoutNode>(node_id) {
+            return Some(Self::Layout(node));
+        }
+        applier
+            .typed_ref::<SubcomposeLayoutNode>(node_id)
+            .map(Self::Subcompose)
+    }
+
     #[inline]
     fn of(node: &'a dyn Any) -> Option<Self> {
         if let Some(node) = node.downcast_ref::<LayoutNode>() {
@@ -161,6 +206,22 @@ pub(super) fn lend_node_data<R>(
     node_id: NodeId,
     read: impl FnOnce(SnapshotNodeData<'_>, &mut MemoryApplier) -> R,
 ) -> Option<R> {
+    if applier.typed_ref::<LayoutNode>(node_id).is_some() {
+        return applier
+            .with_lent_typed::<LayoutNode, _>(node_id, |node, applier| {
+                node.update_modifier_slices();
+                erased_node_data(ReadNode::Layout(node), applier, read)
+            })
+            .flatten();
+    }
+    if applier.typed_ref::<SubcomposeLayoutNode>(node_id).is_some() {
+        return applier
+            .with_lent_typed::<SubcomposeLayoutNode, _>(node_id, |node, applier| {
+                node.update_modifier_slices();
+                erased_node_data(ReadNode::Subcompose(node), applier, read)
+            })
+            .flatten();
+    }
     let mut lent = applier.lend(node_id)?;
     let (node, applier) = lent.parts();
     let node = ReadNode::of_mut(node.as_any_mut())?;

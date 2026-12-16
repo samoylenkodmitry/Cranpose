@@ -38,10 +38,12 @@ mod layer_shape;
 use layer_shape::{shaped_graphics_layer, shaped_outer_graphics_layer};
 mod node_data;
 use node_data::{
-    PlacedGeometry, lend_node_data, lend_placed_node_data, placed_child_geometry, read_node_data,
-    read_placed_node_data,
+    PlacedGeometry, lend_placed_node_data, placed_child_geometry, read_node_data,
+    read_node_data_with_applier, read_placed_node_data,
 };
+mod direct_layer;
 mod node_layer;
+use direct_layer::write_node_layer_by_id;
 use node_layer::{
     AbsOrigin, LowerContext, WrapperLevel, WrapperPlacement, assign_layer, assign_wrapper_head,
     clear_wrapper_draws, hit_test_from_slices, layer_and_node_bounds, layer_identity,
@@ -53,7 +55,6 @@ mod owned_leaf;
 mod parent_origin;
 use parent_origin::ParentOrigin;
 mod text_node;
-use text_node::translate_unwrapped;
 mod translate_geometry;
 use translate_geometry::{KeptChild, TranslateGeometry, move_kept_child, translate_retained_child};
 mod translate_layer;

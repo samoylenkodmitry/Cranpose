@@ -74,7 +74,7 @@ impl NodeMarks {
     /// Unmarks every node, with room for every node `applier` holds now.
     pub fn reset(&mut self, applier: &MemoryApplier) {
         self.marked.clear(&mut self.dense);
-        let nodes = applier.state.nodes.len();
+        let nodes = applier.state.slots.len();
         if self.dense.len() < nodes {
             self.dense.resize(nodes, 0);
         }

@@ -10,9 +10,9 @@ use super::{
     Level, LowerContext, OwnDraws, SnapshotNodeData,
     draw_recording::{background_item, text_item},
     inline_leaf::{lowers_inline, write_leaf_child},
-    lend_placed_node_data, read_placed_node_data,
+    read_placed_node_data,
     text_node::{TextNodeParts, refresh_text_node},
-    write_node_layer,
+    write_node_layer_by_id,
 };
 #[cfg(feature = "window-damage")]
 use crate::graph::{CONTAINED_DRAW_SLACK, inflate_rect, rect_within};
@@ -185,6 +185,12 @@ pub(super) struct ChildSink<'a> {
 // Lowers the placed child `node_id` directly into `out` as a parent-owned leaf
 // when `out` is `Some` and eligible, otherwise inserts a child record (and
 // pushes `Item::child(record)` into `out.list` when `out` is `Some`).
+enum ChildLowering {
+    Owned,
+    Leaf(RecordId),
+    Layer,
+}
+
 pub(super) fn lower_child_into(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
@@ -193,7 +199,7 @@ pub(super) fn lower_child_into(
     context: LowerContext,
     mut out: Option<ChildSink<'_>>,
 ) -> Option<Item> {
-    lend_placed_node_data(applier, node_id, Level::Child, |data, applier| {
+    let outcome = read_placed_node_data(applier, node_id, Level::Child, |data| {
         if let Some(sink) = &mut out
             && can_own_in_parent(&data, node_id, ownership)
             && fits_owned_slot(&data, sink.list.len())
@@ -210,32 +216,37 @@ pub(super) fn lower_child_into(
                 sink.owned.reserve(sink.remaining);
             }
             sink.owned.push(leaf);
-            return None;
+            return ChildLowering::Owned;
         }
-        let record = if lowers_inline(&data) {
+        if lowers_inline(&data) {
             let record = store.insert(RecordSeed {
                 kind: RecordKind::Leaf,
                 node: Some(node_id),
                 parent: Some(parent),
             });
             write_leaf_child(store, (record, node_id), &data, context);
-            record
-        } else {
+            return ChildLowering::Leaf(record);
+        }
+        ChildLowering::Layer
+    })?;
+    let record = match outcome {
+        ChildLowering::Owned => return None,
+        ChildLowering::Leaf(record) => record,
+        ChildLowering::Layer => {
             let record = store.insert(RecordSeed {
                 kind: RecordKind::Layer,
                 node: Some(node_id),
                 parent: Some(parent),
             });
-            write_node_layer(applier, store, node_id, &data, context, record);
+            write_node_layer_by_id(applier, store, node_id, Level::Child, context, record);
             record
-        };
-        let item = Item::child(record);
-        if let Some(sink) = out {
-            sink.list.push(item);
         }
-        Some(item)
-    })
-    .flatten()
+    };
+    let item = Item::child(record);
+    if let Some(sink) = out {
+        sink.list.push(item);
+    }
+    Some(item)
 }
 
 // Outcome of attempting an in-place update of an owned leaf slot.

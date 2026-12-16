@@ -57,14 +57,6 @@ impl RecycledNode {
         self.stable_id
     }
 
-    pub(crate) fn origin(&self) -> RecycleOrigin {
-        self.origin
-    }
-
-    pub(crate) fn set_origin(&mut self, origin: RecycleOrigin) {
-        self.origin = origin;
-    }
-
     /// Returns the pooled node, so that it can be reset before reuse.
     pub fn node_mut(&mut self) -> &mut dyn Node {
         self.node.as_mut()

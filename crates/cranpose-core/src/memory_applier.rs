@@ -3,8 +3,8 @@ use std::{any::TypeId, cmp::Reverse, collections::BinaryHeap};
 use smallvec::SmallVec;
 
 use crate::{
-    Applier, Node, NodeError, NodeId, NodeMarks, RecycleOrigin, RecyclePool, RecycledNode,
-    RuntimeHandle, bubble_passes,
+    Applier, Node, NodeError, NodeId, NodeMarks, PooledNode, RecycleOrigin, RecyclePool,
+    RecycledNode, RuntimeHandle, bubble_passes,
     collections::map::{HashMap, HashSet},
     layout_dirt_roots,
     node_marks::MarkPlace,
@@ -12,22 +12,28 @@ use crate::{
 };
 
 mod applier_impl;
+mod debug_stats;
 mod lent_node;
+mod node_slab;
+mod typed_ops;
 
+pub use debug_stats::MemoryApplierDebugStats;
 pub use lent_node::LentNode;
+use lent_node::TypedRestore;
+pub(crate) use node_slab::{DenseSlot, NodeSlabs, PooledShell};
 
 /// The stock [`Applier`]: it keeps nodes in memory under ids that stay stable for the life of the
 /// node.
 #[derive(Default)]
 pub struct MemoryApplier {
-    /// Behind one allocation, so lending the applier to a layout pass moves a
-    /// pointer.
     pub(crate) state: Box<MemoryApplierState>,
 }
 
 #[derive(Default)]
 pub(crate) struct MemoryApplierState {
-    pub(crate) nodes: Vec<Option<Box<dyn Node>>>,
+    pub(crate) slots: Vec<DenseSlot>,
+    pub(crate) slabs: NodeSlabs,
+    pub(crate) live_count: usize,
     pub(crate) physical_stable_ids: Vec<u32>,
     pub(crate) physical_warm_recycled_origins: Vec<RecycleOrigin>,
     pub(crate) stable_index: stable_index::StableIndex,
@@ -70,54 +76,6 @@ struct RemovalFrame {
     next_child: usize,
 }
 
-/// Sizes of a [`MemoryApplier`]'s tables, for leak and memory checks. A `_len` field counts entries
-/// and a `_cap` field the capacity reserved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct MemoryApplierDebugStats {
-    /// The id that the next created node gets.
-    pub next_stable_id: NodeId,
-    /// Live nodes.
-    pub nodes_len: usize,
-    /// Slots in the dense node table, both live and free.
-    pub nodes_cap: usize,
-    /// Entries in the table that gives each slot its stable id.
-    pub physical_stable_ids_len: usize,
-    /// Capacity reserved for the stable ids of table slots.
-    pub physical_stable_ids_cap: usize,
-    /// Live entries in the index from stable ids to table slots.
-    pub stable_to_physical_len: usize,
-    /// Capacity reserved for the index from stable ids to table slots.
-    pub stable_to_physical_cap: usize,
-    /// Stable ids that carry a generation counter.
-    pub stable_generations_len: usize,
-    /// Capacity reserved for the generation counters of stable ids.
-    pub stable_generations_cap: usize,
-    /// Dense table slots free for reuse.
-    pub free_ids_len: usize,
-    /// Capacity reserved for the free slot ids.
-    pub free_ids_cap: usize,
-    /// Nodes stored under ids too high for the dense table.
-    pub high_id_nodes_len: usize,
-    /// Capacity reserved for the high-id nodes.
-    pub high_id_nodes_cap: usize,
-    /// Generation counters kept for high-id nodes.
-    pub high_id_generations_len: usize,
-    /// Capacity reserved for the generations of high-id nodes.
-    pub high_id_generations_cap: usize,
-    /// Node types that have recycled nodes pooled.
-    pub recycled_type_count: usize,
-    /// Capacity reserved for the pools of recycled nodes.
-    pub recycled_type_cap: usize,
-    /// Pooled recycled nodes of all types.
-    pub recycled_node_count: usize,
-    /// Capacity reserved for the pooled recycled nodes.
-    pub recycled_node_capacity: usize,
-    /// Nodes recycled through the warm path, both live and pooled.
-    pub warm_recycled_node_id_count: usize,
-    /// Capacity reserved for the warm recycled nodes.
-    pub warm_recycled_node_id_capacity: usize,
-}
-
 impl MemoryApplier {
     const EAGER_COMPACT_NODE_LEN: usize = 1_024;
     pub(crate) const HIGH_ID_THRESHOLD: NodeId = NodeId(1_000_000_000);
@@ -150,11 +108,11 @@ impl MemoryApplier {
     fn ensure_dense_node_storage_capacity(&mut self) {
         let len = self
             .state
-            .nodes
+            .slots
             .len()
             .max(self.state.physical_stable_ids.len())
             .max(self.state.physical_warm_recycled_origins.len());
-        if len < self.state.nodes.capacity()
+        if len < self.state.slots.capacity()
             && len < self.state.physical_stable_ids.capacity()
             && len < self.state.physical_warm_recycled_origins.capacity()
         {
@@ -162,10 +120,10 @@ impl MemoryApplier {
         }
 
         let target = Self::next_dense_node_target_len(len);
-        if self.state.nodes.capacity() < target {
+        if self.state.slots.capacity() < target {
             self.state
-                .nodes
-                .reserve_exact(target.saturating_sub(self.state.nodes.len()));
+                .slots
+                .reserve_exact(target.saturating_sub(self.state.slots.len()));
         }
         if self.state.physical_stable_ids.capacity() < target {
             self.state
@@ -369,8 +327,27 @@ impl MemoryApplier {
         id: NodeId,
         f: impl FnOnce(&mut N) -> R,
     ) -> Result<R, NodeError> {
+        if let Some(physical_id) = self.resolve_node_index(id) {
+            let slot = *self
+                .state
+                .slots
+                .get(physical_id)
+                .ok_or(NodeError::Missing { id })?;
+            if slot.is_empty() {
+                return Err(NodeError::Missing { id });
+            }
+            let typed =
+                self.state
+                    .slabs
+                    .typed_mut::<N>(slot)
+                    .ok_or_else(|| NodeError::TypeMismatch {
+                        id,
+                        expected: std::any::type_name::<N>(),
+                    })?;
+            return Ok(f(typed));
+        }
         let typed = self
-            .get_mut(id)?
+            .high_id_node_mut(id)?
             .as_any_mut()
             .downcast_mut::<N>()
             .ok_or_else(|| NodeError::TypeMismatch {
@@ -382,17 +359,17 @@ impl MemoryApplier {
 
     /// Returns the number of live nodes.
     pub fn len(&self) -> usize {
-        self.state.nodes.iter().filter(|n| n.is_some()).count()
+        self.state.live_count
     }
 
     /// Returns the number of slots in the dense node table, both live and free.
     pub fn capacity(&self) -> usize {
-        self.state.nodes.len()
+        self.state.slots.len()
     }
 
     /// Returns the number of free slots in the dense node table.
     pub fn tombstone_count(&self) -> usize {
-        self.state.nodes.iter().filter(|n| n.is_none()).count()
+        self.state.slots.len().saturating_sub(self.state.live_count)
     }
 
     /// Returns the number of freed table slots that new nodes can reuse.
@@ -410,8 +387,9 @@ impl MemoryApplier {
         reason = "each pool ends its frame on its own, so the order of the pools does not matter"
     )]
     pub fn end_recycle_frame(&mut self) {
-        for pool in self.state.recycle_pools.values_mut() {
-            pool.end_frame();
+        let state = &mut *self.state;
+        for pool in state.recycle_pools.values_mut() {
+            pool.end_frame(&mut state.slabs);
         }
     }
 
@@ -422,8 +400,9 @@ impl MemoryApplier {
         reason = "each pool lets its nodes go on its own, so the order of the pools does not matter"
     )]
     pub fn trim_recycled_nodes(&mut self) {
-        for pool in self.state.recycle_pools.values_mut() {
-            pool.rest();
+        let state = &mut *self.state;
+        for pool in state.recycle_pools.values_mut() {
+            pool.rest(&mut state.slabs);
         }
         self.prune_stable_generations();
     }
@@ -444,34 +423,7 @@ impl MemoryApplier {
 
     /// Returns the sizes of the applier's tables, for leak and memory checks.
     pub fn debug_stats(&self) -> MemoryApplierDebugStats {
-        MemoryApplierDebugStats {
-            next_stable_id: self.state.next_stable_id,
-            nodes_len: self.len(),
-            nodes_cap: self.state.nodes.len(),
-            physical_stable_ids_len: self.state.physical_stable_ids.len(),
-            physical_stable_ids_cap: self.state.physical_stable_ids.capacity(),
-            stable_to_physical_len: self.state.stable_index.live(),
-            stable_to_physical_cap: self.state.stable_index.capacity(),
-            stable_generations_len: self.state.stable_index.occupied(),
-            stable_generations_cap: self.state.stable_index.capacity(),
-            free_ids_len: self.state.free_ids.len(),
-            free_ids_cap: self.state.free_ids.capacity(),
-            high_id_nodes_len: self.high_id_nodes().count(),
-            high_id_nodes_cap: self.state.high_ids.capacity(),
-            high_id_generations_len: self.state.high_ids.len(),
-            high_id_generations_cap: self.state.high_ids.capacity(),
-            recycled_type_count: self
-                .state
-                .recycle_pools
-                .values()
-                .filter(|pool| pool.len() > 0)
-                .count(),
-            recycled_type_cap: self.state.recycle_pools.capacity(),
-            recycled_node_count: self.total_recycled_node_count(),
-            recycled_node_capacity: self.total_recycled_node_capacity(),
-            warm_recycled_node_id_count: self.total_warm_recycled_node_id_count(),
-            warm_recycled_node_id_capacity: self.total_warm_recycled_node_id_capacity(),
-        }
+        MemoryApplierDebugStats::from_applier(self)
     }
 
     /// Returns `true` if the applier holds no live nodes.
@@ -481,8 +433,11 @@ impl MemoryApplier {
 
     /// Calls `visit` with every live node, dense and high-id alike.
     pub fn for_each_node_mut(&mut self, mut visit: impl FnMut(&mut dyn Node)) {
-        for node in self.state.nodes.iter_mut().flatten() {
-            visit(node.as_mut());
+        let state = &mut *self.state;
+        for &slot in &state.slots {
+            if let Some(node) = state.slabs.node_mut(slot) {
+                visit(node);
+            }
         }
         for node in self
             .state
@@ -498,10 +453,9 @@ impl MemoryApplier {
     pub fn debug_live_node_heap_bytes(&self) -> usize {
         let dense_nodes = self
             .state
-            .nodes
+            .slots
             .iter()
-            .flatten()
-            .map(|node| size_of_val(&**node) + node.debug_heap_bytes())
+            .map(|&slot| self.state.slabs.slot_heap_bytes(slot))
             .sum::<usize>();
         let high_id_nodes = self
             .high_id_nodes()
@@ -516,7 +470,7 @@ impl MemoryApplier {
             .recycle_pools
             .values()
             .flat_map(RecyclePool::nodes)
-            .map(|node| size_of_val(&*node.node) + node.node.debug_heap_bytes())
+            .map(|pooled| self.state.slabs.pooled_shell_heap_bytes(&pooled.shell))
             .sum::<usize>()
     }
 
@@ -594,8 +548,8 @@ impl MemoryApplier {
         self.state
             .physical_warm_recycled_origins
             .iter()
-            .zip(self.state.nodes.iter())
-            .filter(|(origin, node)| **origin == RecycleOrigin::Warm && node.is_some())
+            .zip(self.state.slots.iter())
+            .filter(|(origin, slot)| **origin == RecycleOrigin::Warm && slot.is_live())
             .count()
             + self
                 .state
@@ -623,9 +577,10 @@ impl MemoryApplier {
         recycled: RecycledNode,
     ) {
         self.remember_recycle_pool_limit(key, recycle_pool_limit);
-        let pool = self.state.recycle_pools.entry(key).or_default();
+        let state = &mut *self.state;
+        let pool = state.recycle_pools.entry(key).or_default();
         pool.remember_prototype(recycled.node.as_ref());
-        pool.push(recycled);
+        pool.push(PooledNode::from_recycled(recycled), &mut state.slabs);
     }
 
     // The shell is made only when the pool keeps it: a pool with no room,
@@ -640,15 +595,19 @@ impl MemoryApplier {
         };
 
         self.remember_recycle_pool_limit(key, recycle_pool_limit);
-        let stable_id = self.state.next_stable_id;
-        self.state.next_stable_id = self.state.next_stable_id.next();
-        let pool = self.state.recycle_pools.entry(key).or_default();
+        let state = &mut *self.state;
+        let stable_id = state.next_stable_id;
+        state.next_stable_id = state.next_stable_id.next();
+        let pool = state.recycle_pools.entry(key).or_default();
         pool.remember_prototype(shell.as_ref());
-        pool.push_warm(RecycledNode::from_shell(
-            stable_id,
-            shell,
-            RecycleOrigin::Warm,
-        ));
+        pool.push_warm(
+            PooledNode::from_recycled(RecycledNode::from_shell(
+                stable_id,
+                shell,
+                RecycleOrigin::Warm,
+            )),
+            &mut state.slabs,
+        );
     }
 
     fn prune_stable_generations(&mut self) {
@@ -662,7 +621,7 @@ impl MemoryApplier {
             .recycle_pools
             .values()
             .flat_map(RecyclePool::nodes)
-            .map(RecycledNode::stable_id)
+            .map(PooledNode::stable_id)
             .collect();
         self.state
             .stable_index
@@ -744,15 +703,16 @@ impl MemoryApplier {
         }
 
         let is_virtual = node.is_virtual();
+        let slot = self.state.slabs.insert_boxed(node);
         let physical_id = if let Some(Reverse(free_physical_id)) = self.state.free_ids.pop() {
-            self.state.nodes[free_physical_id] = Some(node);
+            self.state.slots[free_physical_id] = slot;
             self.state.physical_stable_ids[free_physical_id] = Self::pack_stable_id(stable_id);
             self.state.physical_warm_recycled_origins[free_physical_id] = RecycleOrigin::Cold;
             free_physical_id
         } else {
             self.ensure_dense_node_storage_capacity();
-            let physical_id = self.state.nodes.len();
-            self.state.nodes.push(Some(node));
+            let physical_id = self.state.slots.len();
+            self.state.slots.push(slot);
             self.state
                 .physical_stable_ids
                 .push(Self::pack_stable_id(stable_id));
@@ -762,6 +722,7 @@ impl MemoryApplier {
             physical_id
         };
 
+        self.state.live_count += 1;
         self.state.next_stable_id = self.state.next_stable_id.max(stable_id.next());
         self.state.physical_stable_ids[physical_id] = Self::pack_stable_id(stable_id);
         self.state.stable_index.set_slot(stable_id, physical_id);
@@ -770,19 +731,24 @@ impl MemoryApplier {
         }
     }
 
+    #[inline]
+    pub(super) fn dense_slot(&self, id: NodeId) -> Option<DenseSlot> {
+        let physical_id = self.resolve_node_index(id)?;
+        self.state.slots.get(physical_id).copied()
+    }
+
     /// Borrows a live node without requiring exclusive access to the tree.
     /// Returns [`NodeError::Missing`] when `id` does not name a live node.
     #[inline]
     pub fn get_ref(&self, id: NodeId) -> Result<&dyn Node, NodeError> {
-        match self.resolve_node_index(id) {
-            Some(physical_id) => self
+        if let Some(slot) = self.dense_slot(id) {
+            return self
                 .state
-                .nodes
-                .get(physical_id)
-                .and_then(Option::as_deref)
-                .ok_or(NodeError::Missing { id }),
-            None => self.high_id_node(id),
+                .slabs
+                .node_ref(slot)
+                .ok_or(NodeError::Missing { id });
         }
+        self.high_id_node(id)
     }
 
     // The parent of the node at `place`, `None` for a root or a node that
@@ -790,7 +756,10 @@ impl MemoryApplier {
     #[inline]
     pub(crate) fn parent_at(&self, place: MarkPlace) -> Option<NodeId> {
         match place {
-            MarkPlace::Dense(slot) => self.state.nodes.get(slot)?.as_deref()?.parent(),
+            MarkPlace::Dense(physical_id) => {
+                let slot = *self.state.slots.get(physical_id)?;
+                self.state.slabs.node_ref(slot)?.parent()
+            }
             MarkPlace::Elsewhere(id) => self.high_id_node(id).ok()?.parent(),
         }
     }
@@ -848,20 +817,42 @@ impl MemoryApplier {
         let physical_id = self
             .resolve_node_index(node_id)
             .ok_or(NodeError::Missing { id: node_id })?;
-        if let Some(node) = self.state.nodes[physical_id].take()
-            && let Some(key) = node.recycle_key()
-        {
-            let recycle_pool_limit = node.recycle_pool_limit();
-            let origin = self
-                .state
-                .physical_warm_recycled_origins
-                .get_mut(physical_id)
-                .map_or_default(std::mem::take);
-            self.push_recycled_node(
-                key,
-                recycle_pool_limit,
-                RecycledNode::new(node_id, node, origin),
-            );
+        let slot = std::mem::replace(&mut self.state.slots[physical_id], DenseSlot::EMPTY);
+        if slot.is_live() {
+            self.state.live_count -= 1;
+            let recycle_meta = self.state.slabs.node_ref(slot).and_then(|node| {
+                node.recycle_key()
+                    .map(|key| (key, node.recycle_pool_limit()))
+            });
+            if let Some((key, recycle_pool_limit)) = recycle_meta {
+                if let Some(node) = self.state.slabs.node_mut(slot) {
+                    node.prepare_for_recycle();
+                }
+                let origin = self
+                    .state
+                    .physical_warm_recycled_origins
+                    .get_mut(physical_id)
+                    .map_or_default(std::mem::take);
+                self.remember_recycle_pool_limit(key, recycle_pool_limit);
+                let state = &mut *self.state;
+                let pool = state.recycle_pools.entry(key).or_default();
+                if let Some(node) = state.slabs.node_ref(slot) {
+                    pool.remember_prototype(node);
+                }
+                if let Some(shell) = state.slabs.remove_into_pooled_shell(slot) {
+                    let pooled = match shell {
+                        PooledShell::Boxed(node) => PooledNode::from_recycled(
+                            RecycledNode::from_shell(node_id, node, origin),
+                        ),
+                        PooledShell::Slab { slab, index } => {
+                            PooledNode::from_slab(node_id, slab, index, origin)
+                        }
+                    };
+                    pool.push(pooled, &mut state.slabs);
+                }
+            } else {
+                self.state.slabs.free_slot(slot);
+            }
         }
         self.state.physical_stable_ids[physical_id] = Self::INVALID_STABLE_ID;
         self.state.stable_index.release(node_id);

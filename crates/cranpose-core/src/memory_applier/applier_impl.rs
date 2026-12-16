@@ -1,9 +1,14 @@
-use std::{any::TypeId, cmp::Reverse, collections::BinaryHeap};
+use std::{any::TypeId, collections::BinaryHeap};
 
-use super::MemoryApplier;
+use super::{DenseSlot, MemoryApplier, typed_ops::NodeVirtuality};
 use crate::{Applier, Node, NodeError, NodeId, RecycleOrigin, RecycledNode, RecycledNodeInsertion};
 
 impl Applier for MemoryApplier {
+    #[inline]
+    fn as_memory_applier_mut(&mut self) -> Option<&mut MemoryApplier> {
+        Some(self)
+    }
+
     fn record_structural_change(&mut self, parent_id: NodeId) {
         if self.state.structural_change_parents.last() != Some(&parent_id) {
             self.state.structural_change_parents.push(parent_id);
@@ -18,32 +23,9 @@ impl Applier for MemoryApplier {
             return stable_id;
         }
 
-        let is_virtual = node.is_virtual();
-        let physical_id = if let Some(Reverse(id)) = self.state.free_ids.pop() {
-            debug_assert!(
-                self.state.nodes[id].is_none(),
-                "freelist entry {id} is not None"
-            );
-            self.state.nodes[id] = Some(node);
-            self.state.physical_stable_ids[id] = Self::pack_stable_id(stable_id);
-            self.state.physical_warm_recycled_origins[id] = RecycleOrigin::Cold;
-            id
-        } else {
-            self.ensure_dense_node_storage_capacity();
-            let id = self.state.nodes.len();
-            self.state.nodes.push(Some(node));
-            self.state
-                .physical_stable_ids
-                .push(Self::pack_stable_id(stable_id));
-            self.state
-                .physical_warm_recycled_origins
-                .push(RecycleOrigin::Cold);
-            id
-        };
-        self.state.stable_index.insert_fresh(stable_id, physical_id);
-        if is_virtual {
-            self.state.stable_index.mark_virtual(stable_id);
-        }
+        let virtuality = NodeVirtuality::of(&*node);
+        let slot = self.state.slabs.insert_boxed(node);
+        self.attach_fresh_dense_slot(stable_id, slot, virtuality);
         stable_id
     }
 
@@ -60,15 +42,14 @@ impl Applier for MemoryApplier {
 
     #[inline]
     fn get_mut(&mut self, id: NodeId) -> Result<&mut dyn Node, NodeError> {
-        match self.resolve_node_index(id) {
-            Some(physical_id) => self
+        if let Some(slot) = self.dense_slot(id) {
+            return self
                 .state
-                .nodes
-                .get_mut(physical_id)
-                .and_then(Option::as_deref_mut)
-                .ok_or(NodeError::Missing { id }),
-            None => self.high_id_node_mut(id),
+                .slabs
+                .node_mut(slot)
+                .ok_or(NodeError::Missing { id });
         }
+        self.high_id_node_mut(id)
     }
 
     fn remove(&mut self, id: NodeId) -> Result<(), NodeError> {
@@ -102,7 +83,6 @@ impl Applier for MemoryApplier {
             .is_some_and(|index| self.state.bubble_passes.note(index, flags))
     }
 
-    /// One lookup of the node's slot serves the pass note and the node.
     fn bubble_node(&mut self, id: NodeId, flags: u8, note: bool) -> Option<&mut dyn Node> {
         let Some(index) = self.resolve_node_index(id) else {
             return self
@@ -114,7 +94,8 @@ impl Applier for MemoryApplier {
         if note && self.state.bubble_passes.note(index, flags) {
             return None;
         }
-        self.state.nodes.get_mut(index)?.as_deref_mut()
+        let slot = *self.state.slots.get(index)?;
+        self.state.slabs.node_mut(slot)
     }
 
     fn get_ref(&self, id: NodeId) -> Result<&dyn Node, NodeError> {
@@ -139,30 +120,23 @@ impl Applier for MemoryApplier {
     }
 
     fn compact(&mut self) {
-        let live_count = self
-            .state
-            .nodes
-            .iter()
-            .filter(|slot| slot.is_some())
-            .count();
-        let tombstone_count = self.state.nodes.len().saturating_sub(live_count);
+        let live_count = self.state.live_count;
+        let tombstone_count = self.state.slots.len().saturating_sub(live_count);
         if tombstone_count == 0 {
             return;
         }
-        if self.state.nodes.len() > Self::EAGER_COMPACT_NODE_LEN && tombstone_count < live_count {
+        if self.state.slots.len() > Self::EAGER_COMPACT_NODE_LEN && tombstone_count < live_count {
             return;
         }
         let rehouse_live_nodes = tombstone_count >= live_count;
-        let mut packed_nodes = Vec::with_capacity(live_count);
+        let mut packed_slots = Vec::with_capacity(live_count);
         let mut packed_physical_stable_ids = Vec::with_capacity(live_count);
         let mut packed_warm_recycled_origins = Vec::with_capacity(live_count);
 
-        for physical_id in 0..self.state.nodes.len() {
-            let Some(mut node) = self.state.nodes[physical_id].take() else {
+        for physical_id in 0..self.state.slots.len() {
+            let slot = std::mem::replace(&mut self.state.slots[physical_id], DenseSlot::EMPTY);
+            if slot.is_empty() {
                 continue;
-            };
-            if rehouse_live_nodes && let Some(rehoused) = node.rehouse_for_live_compaction() {
-                node = rehoused;
             }
             let stable_id = std::mem::replace(
                 &mut self.state.physical_stable_ids[physical_id],
@@ -174,16 +148,22 @@ impl Applier for MemoryApplier {
                 "live physical slot must have a stable id",
             );
             let stable_id = Self::unpack_stable_id(stable_id);
-            packed_nodes.push(Some(node));
+            packed_slots.push(slot);
             packed_physical_stable_ids.push(Self::pack_stable_id(stable_id));
             packed_warm_recycled_origins
                 .push(self.state.physical_warm_recycled_origins[physical_id]);
             self.state
                 .stable_index
-                .set_slot(stable_id, packed_nodes.len() - 1);
+                .set_slot(stable_id, packed_slots.len() - 1);
         }
 
-        self.state.nodes = packed_nodes;
+        if rehouse_live_nodes {
+            self.state
+                .slabs
+                .compact_all_slabs(&mut packed_slots, &mut self.state.recycle_pools);
+        }
+
+        self.state.slots = packed_slots;
         self.state.physical_stable_ids = packed_physical_stable_ids;
         self.state.physical_warm_recycled_origins = packed_warm_recycled_origins;
         self.state.free_ids = BinaryHeap::new();
@@ -196,7 +176,10 @@ impl Applier for MemoryApplier {
     }
 
     fn take_recycled_node(&mut self, key: TypeId) -> Option<RecycledNode> {
-        self.state.recycle_pools.get_mut(&key)?.take()
+        let pooled = self.state.recycle_pools.get_mut(&key)?.take()?;
+        let (stable_id, shell, origin) = pooled.into_parts();
+        let node = self.state.slabs.pooled_shell_into_boxed(shell)?;
+        Some(RecycledNode::from_shell(stable_id, node, origin))
     }
 
     fn set_recycled_node_origin(&mut self, id: NodeId, origin: RecycleOrigin) {
@@ -222,9 +205,9 @@ impl Applier for MemoryApplier {
     }
 
     fn clear_recycled_nodes(&mut self) {
-        let next_stable_id = &mut self.state.next_stable_id;
-        for pool in self.state.recycle_pools.values_mut() {
-            pool.end_pass(next_stable_id);
+        let state = &mut *self.state;
+        for pool in state.recycle_pools.values_mut() {
+            pool.end_pass(&mut state.next_stable_id, &mut state.slabs);
         }
         self.prune_stable_generations();
         self.compact();

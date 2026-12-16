@@ -126,7 +126,7 @@ pub(crate) use recompose_scope::{BodyRun, RecomposeScopeInner, ScopeRead};
 pub use recompose_scope::{RecomposeOptions, RecomposeScope, RecomposeScopeRegistryDebugStats};
 mod recycle_pool;
 mod recycled_node;
-use recycle_pool::RecyclePool;
+use recycle_pool::{PooledNode, RecyclePool};
 pub use recycled_node::{RecyclableShell, RecycleOrigin, RecycledNode, RecycledNodeInsertion};
 mod retention;
 /// The runtime in which a composition runs: state cells, UI tasks, frame callbacks and the queue of
@@ -190,7 +190,7 @@ pub use composer::{
     CapturedCompositionContext, ComposableGroup, Composer, ParameterChange, ScopedBranchGroupGuard,
     ValueSlotHandle,
 };
-pub(crate) use composer::{ComposerCore, EmittedNode, ParentAttachMode, ParentFrame};
+pub(crate) use composer::{ComposerCore, ParentAttachMode, ParentFrame};
 #[cfg(any(test, feature = "leak-debug"))]
 pub use composition::CompositionPassDebugStats;
 pub use composition::{Composition, LayoutBudget, ROOT_RENDER_REPLAY_LIMIT};

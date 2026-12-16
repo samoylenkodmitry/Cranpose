@@ -1,0 +1,197 @@
+use std::{
+    any::TypeId,
+    cell::Cell,
+    panic::{AssertUnwindSafe, catch_unwind},
+    rc::Rc,
+};
+
+use cranpose_core::{
+    Applier, Composition, Key, MemoryApplier, Node, NodeId, RecyclableShell, with_current_composer,
+};
+
+#[derive(Default)]
+struct SlabTestNode {
+    label: String,
+    children: Vec<NodeId>,
+    reused: u32,
+    shrunk: u32,
+}
+
+impl Node for SlabTestNode {
+    fn insert_child(&mut self, child: NodeId) -> bool {
+        self.children.push(child);
+        true
+    }
+
+    fn remove_child(&mut self, child: NodeId) -> bool {
+        if let Some(pos) = self.children.iter().position(|&id| id == child) {
+            self.children.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn collect_children_into(&self, out: &mut smallvec::SmallVec<[NodeId; 8]>) {
+        out.extend_from_slice(&self.children);
+    }
+
+    fn recycle_key(&self) -> Option<TypeId> {
+        Some(TypeId::of::<Self>())
+    }
+
+    fn recycle_pool_limit(&self) -> Option<usize> {
+        Some(64)
+    }
+
+    fn prepare_for_recycle(&mut self) {
+        self.label.clear();
+        self.children.clear();
+    }
+
+    fn shrink_for_live_compaction(&mut self) {
+        self.label.shrink_to_fit();
+        self.shrunk += 1;
+    }
+}
+
+fn emit_test_node(label: &str, reused_counter: &Cell<u32>) -> NodeId {
+    with_current_composer(|composer| {
+        let id = composer.emit_recyclable_node(SlabTestNode::default, |node, shell| {
+            if shell == RecyclableShell::Pooled {
+                node.reused += 1;
+                reused_counter.set(reused_counter.get() + 1);
+            }
+            node.label.clear();
+            node.label.push_str(label);
+        });
+        composer.compose_no_children(id, false);
+        id
+    })
+}
+
+fn compose_children(
+    composition: &mut Composition<MemoryApplier>,
+    count: usize,
+    reused_hits: &Rc<Cell<u32>>,
+) -> Vec<NodeId> {
+    let emitted = Rc::new(std::cell::RefCell::new(Vec::<NodeId>::new()));
+    let reused_hits = Rc::clone(reused_hits);
+    let emitted_out = Rc::clone(&emitted);
+    composition
+        .render(Key(1u64), move || {
+            let mut ids = Vec::with_capacity(count);
+            let root = with_current_composer(|composer| {
+                composer.emit_node(|| SlabTestNode {
+                    label: "root".to_string(),
+                    ..Default::default()
+                })
+            });
+            with_current_composer(|composer| {
+                composer.push_parent(root);
+                for i in 0..count {
+                    composer.with_group(Key(i as u64), |_| {
+                        ids.push(emit_test_node(&format!("node-{i}"), &reused_hits));
+                    });
+                }
+                composer.pop_parent();
+            });
+            *emitted_out.borrow_mut() = ids;
+        })
+        .expect("compose children");
+    emitted.take()
+}
+
+#[test]
+fn typed_slab_lend_and_panic_restore() {
+    let mut composition = Composition::new(MemoryApplier::new());
+    let reused_hits = Rc::new(Cell::new(0u32));
+    let ids = compose_children(&mut composition, 320, &reused_hits);
+    assert_eq!(ids.len(), 320);
+
+    let mut applier = composition.applier_mut();
+    assert_eq!(
+        applier
+            .typed_ref::<SlabTestNode>(ids[300])
+            .map(|n| n.label.as_str()),
+        Some("node-300")
+    );
+
+    if let Some(node) = applier.typed_mut::<SlabTestNode>(ids[10]) {
+        node.label.push_str("-edited");
+    }
+    let sibling = applier
+        .with_lent_typed::<SlabTestNode, _>(ids[10], |node, rest| {
+            assert_eq!(node.label, "node-10-edited");
+            assert!(rest.typed_ref::<SlabTestNode>(ids[10]).is_none());
+            rest.typed_ref::<SlabTestNode>(ids[300])
+                .map(|n| n.label.clone())
+        })
+        .expect("lent slab node");
+    assert_eq!(sibling.as_deref(), Some("node-300"));
+
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        let _ = applier.with_lent_typed::<SlabTestNode, ()>(ids[10], |node, _| {
+            node.label.push_str("-unwound");
+            panic!("unwind while lent");
+        });
+    }));
+    assert!(unwound.is_err());
+    assert_eq!(
+        applier
+            .typed_ref::<SlabTestNode>(ids[10])
+            .map(|n| n.label.as_str()),
+        Some("node-10-edited-unwound")
+    );
+
+    {
+        let mut held = applier.lend(ids[11]).expect("boxed lend on slab node");
+        let (node, rest) = held.parts();
+        assert!(rest.get_ref(ids[11]).is_err());
+        let typed = node
+            .as_any_mut()
+            .downcast_mut::<SlabTestNode>()
+            .expect("downcast slab node");
+        typed.label.push_str("-boxed");
+    }
+    assert_eq!(
+        applier
+            .typed_ref::<SlabTestNode>(ids[11])
+            .map(|n| n.label.as_str()),
+        Some("node-11-boxed")
+    );
+}
+
+#[test]
+fn typed_slab_recycle_and_compact() {
+    let mut composition = Composition::new(MemoryApplier::new());
+    let reused_hits = Rc::new(Cell::new(0u32));
+    let first_ids = compose_children(&mut composition, 320, &reused_hits);
+    assert_eq!(first_ids.len(), 320);
+    assert_eq!(reused_hits.get(), 0);
+
+    // Shrink to 16 children: empties chunks and populates the slab recycle pool.
+    let shrunk_ids = compose_children(&mut composition, 16, &reused_hits);
+    {
+        let mut applier = composition.applier_mut();
+        assert_eq!(applier.len(), 17);
+        assert!(applier.debug_recycled_node_count() > 0);
+        applier.compact();
+        assert_eq!(applier.len(), 17);
+        let live = applier
+            .typed_ref::<SlabTestNode>(shrunk_ids[0])
+            .expect("live node survives compaction");
+        assert_eq!(live.shrunk, 1);
+    }
+
+    // Grow back to 48 children: pooled slab shells survive compaction and reuse in place.
+    let regrown_ids = compose_children(&mut composition, 48, &reused_hits);
+    assert_eq!(reused_hits.get(), 32);
+    let applier = composition.applier_mut();
+    assert_eq!(applier.len(), 49);
+    let regrown = applier
+        .typed_ref::<SlabTestNode>(regrown_ids[47])
+        .expect("regrown node present");
+    assert_eq!(regrown.label, "node-47");
+    assert_eq!(regrown.reused, 1);
+}
