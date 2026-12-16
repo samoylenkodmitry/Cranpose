@@ -5,70 +5,54 @@
 
 /// Batched shape shader. The uniform array lengths in the source are the
 /// wasm/downlevel defaults; native pipelines rewrite them per device class.
-pub static SHAPE_WGSL: &str = framework_wgsl!("shape.wgsl");
+pub static SHAPE_WGSL: &str = static_framework_wgsl!("shape.wgsl");
 /// The arc trig fill's compute stage, appended to the storage tables' shape
 /// shader on a device with one.
-pub static ARC_TRIG_FILL_WGSL: &str = framework_wgsl!("arc_trig_fill.wgsl");
+pub static ARC_TRIG_FILL_WGSL: &str = static_framework_wgsl!("arc_trig_fill.wgsl");
 /// The image shader, with the rounded-rect distance its rounded clip takes.
-pub static IMAGE_WGSL: &str = concat!(
-    framework_wgsl!("sdf_rounded_rect_fn.wgsl"),
-    framework_wgsl!("image.wgsl"),
-);
+pub static IMAGE_WGSL: &str = static_framework_wgsl!("sdf_rounded_rect_fn.wgsl", "image.wgsl");
 /// Draws text glyphs from the glyph atlas texture.
-pub static GLYPH_ATLAS_WGSL: &str = framework_wgsl!("glyph_atlas.wgsl");
+pub static GLYPH_ATLAS_WGSL: &str = static_framework_wgsl!("glyph_atlas.wgsl");
 /// Elevation shadows drawn straight into a pass: Skia's round rect shadow
 /// at each pixel.
-pub static RRECT_SHADOW_WGSL: &str = framework_wgsl!("rrect_shadow.wgsl");
+pub static RRECT_SHADOW_WGSL: &str = static_framework_wgsl!("rrect_shadow.wgsl");
 
 /// Fullscreen-triangle vertex stage shared by the post-process shaders.
-pub static FULLSCREEN_QUAD_VS_WGSL: &str = framework_wgsl!("fullscreen_quad_vs.wgsl");
+pub static FULLSCREEN_QUAD_VS_WGSL: &str = static_framework_wgsl!("fullscreen_quad_vs.wgsl");
 
 /// One separable blur pass. Its uniform table holds `BLUR_TAP_PAIRS` pairs.
-pub static BLUR_WGSL: &str = concat!(
-    framework_wgsl!("fullscreen_quad_vs.wgsl"),
-    framework_wgsl!("blur_fs.wgsl"),
-);
+pub static BLUR_WGSL: &str = static_framework_wgsl!("fullscreen_quad_vs.wgsl", "blur_fs.wgsl");
 /// Fast fragment path for the unrefracted flat face inside a liquid-glass rect.
-pub static LIQUID_GLASS_INTERIOR_WGSL: &str = concat!(
-    framework_wgsl!("runtime_shader_prelude.wgsl"),
-    framework_wgsl!("liquid_glass_interior.wgsl"),
-);
+pub static LIQUID_GLASS_INTERIOR_WGSL: &str = runtime_shader_wgsl!("liquid_glass_interior.wgsl");
 /// Shifts a layer by an offset in physical pixels, leaving the vacated area transparent.
-pub static OFFSET_WGSL: &str = concat!(
-    framework_wgsl!("fullscreen_quad_vs.wgsl"),
-    framework_wgsl!("offset_fs.wgsl"),
-);
+pub static OFFSET_WGSL: &str = static_framework_wgsl!("fullscreen_quad_vs.wgsl", "offset_fs.wgsl");
 /// Composites a layer, with the rounded-rect distance of its clip and the
 /// box-filtered sampling of a scaled source.
-pub static BLIT_WGSL: &str = concat!(
-    framework_wgsl!("fullscreen_quad_vs.wgsl"),
-    framework_wgsl!("sdf_rounded_rect_fn.wgsl"),
-    framework_wgsl!("blit_fs.wgsl"),
-    framework_wgsl!("composite_sample_fn.wgsl"),
-    framework_wgsl!("blit_fs_main.wgsl"),
+pub static BLIT_WGSL: &str = static_framework_wgsl!(
+    "fullscreen_quad_vs.wgsl",
+    "sdf_rounded_rect_fn.wgsl",
+    "blit_fs.wgsl",
+    "composite_sample_fn.wgsl",
+    "blit_fs_main.wgsl"
 );
 /// Composites a layer under a projective (perspective) transform.
-pub static PROJECTIVE_BLIT_WGSL: &str = concat!(
-    framework_wgsl!("projective_blit_fs.wgsl"),
-    framework_wgsl!("composite_sample_fn.wgsl"),
-    framework_wgsl!("projective_blit_main.wgsl"),
+pub static PROJECTIVE_BLIT_WGSL: &str = static_framework_wgsl!(
+    "projective_blit_fs.wgsl",
+    "composite_sample_fn.wgsl",
+    "projective_blit_main.wgsl"
 );
 /// Rounds a frame to 8-bit color for an output that stores more.
-pub static OUTPUT_CONVERSION_WGSL: &str = framework_wgsl!("output_conversion.wgsl");
+pub static OUTPUT_CONVERSION_WGSL: &str = static_framework_wgsl!("output_conversion.wgsl");
 /// Draws a composable's surface on a mesh in a 3D scene, depth tested.
-pub static MESH_SURFACE_WGSL: &str = concat!(
-    framework_wgsl!("mesh_common.wgsl"),
-    framework_wgsl!("mesh_surface.wgsl")
-);
+pub static MESH_SURFACE_WGSL: &str =
+    static_framework_wgsl!("mesh_common.wgsl", "mesh_surface.wgsl");
 /// The framework's part of a volume's shader, which the app's `volume`
 /// function follows: see [`crate::space::Volume`].
-pub static MESH_VOLUME_PRELUDE_WGSL: &str = framework_wgsl!("mesh_volume.wgsl");
+pub static MESH_VOLUME_PRELUDE_WGSL: &str = static_framework_wgsl!("mesh_volume.wgsl");
 /// The framework's part of a shaded surface's shader, which the app's
 /// `shade` function follows: see [`crate::space::Shaded`].
-pub static MESH_SHADED_PRELUDE_WGSL: &str = concat!(
-    framework_wgsl!("mesh_common.wgsl"),
-    framework_wgsl!("mesh_shaded.wgsl")
-);
+pub static MESH_SHADED_PRELUDE_WGSL: &str =
+    static_framework_wgsl!("mesh_common.wgsl", "mesh_shaded.wgsl");
 
 /// Each module the renderer builds pipelines from, by name: the shaders a
 /// WebGL page gets as GLSL templates written at build time.

@@ -128,16 +128,12 @@ pub fn create_app() -> AppLauncher<AppFonts> {
     launcher().with_fonts(roboto_faces())
 }
 
-/// Runs the app in a desktop window, in the Roboto files every desktop app
-/// loads, or without them in the embedded face.
+/// Runs the app in a desktop window in the Roboto files every desktop app loads.
 #[cfg(all(not(target_os = "android"), feature = "desktop"))]
 pub fn run_desktop() -> Result<(), cranpose::LaunchError> {
-    let faces = roboto_faces();
-    if faces.is_empty() {
-        launcher().try_run(PerfCompareWindow)
-    } else {
-        launcher().with_fonts(faces).try_run(PerfCompareWindow)
-    }
+    launcher()
+        .with_fonts(roboto_faces())
+        .try_run(PerfCompareWindow)
 }
 
 /// The desktop window's title: `PERF_TITLE` when a harness set it, else

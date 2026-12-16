@@ -1,10 +1,9 @@
 use std::borrow::Cow;
 
 use cranpose_ui_graphics::framework_shaders as wgsl;
+pub(crate) use wgsl::SHAPE_WGSL as SHADER;
 
 use crate::shared_shader::ShaderCode;
-
-pub(crate) const SHADER: &str = wgsl::SHAPE_WGSL;
 
 // A built-in module's code, with its GLSL templates where the build script
 // wrote them and its static WGSL hash for build-time precompiled lookup.

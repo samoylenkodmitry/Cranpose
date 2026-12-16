@@ -525,6 +525,28 @@ struct LazyListMeasureContext<'a> {
     overscroll: &'a OverscrollEffect,
 }
 
+type ViewportMeasureFn = fn(
+    &mut SubcomposeMeasureScopeImpl<'_>,
+    &Rc<LazyListIntervalContent>,
+    &LazyListMeasureContext<'_>,
+    &LazyFrame,
+) -> (LazyListMeasureResult, usize);
+
+type ScrollModifierWrapFn = fn(Modifier, Option<&grid::CellLayout>, Axis) -> Modifier;
+
+#[derive(Clone)]
+struct LazyViewportPlan {
+    grid: Option<grid::CellLayout>,
+    measure_viewport: ViewportMeasureFn,
+    wrap_scroll_modifier: Option<ScrollModifierWrapFn>,
+}
+
+impl PartialEq for LazyViewportPlan {
+    fn eq(&self, other: &Self) -> bool {
+        self.grid == other.grid
+    }
+}
+
 // What a list's measure policies read: its state, configuration, content,
 // measured items and overscroll.
 struct LazyListPolicyInputs {
@@ -534,6 +556,7 @@ struct LazyListPolicyInputs {
     content: Rc<RefCell<LazyListContentHandle>>,
     measured_item_cache: Rc<RefCell<LazyMeasuredItemCache>>,
     overscroll: OverscrollEffect,
+    measure_viewport: ViewportMeasureFn,
 }
 
 impl LazyListPolicyInputs {
@@ -552,6 +575,7 @@ impl LazyListPolicyInputs {
                         inputs.axis,
                         content.content(),
                         inputs.context(&config),
+                        inputs.measure_viewport,
                     )
                 },
             ),
@@ -581,12 +605,25 @@ impl LazyListPolicyInputs {
     }
 }
 
+fn measure_linear_viewport(
+    scope: &mut SubcomposeMeasureScopeImpl<'_>,
+    content: &Rc<LazyListIntervalContent>,
+    context: &LazyListMeasureContext<'_>,
+    frame: &LazyFrame,
+) -> (LazyListMeasureResult, usize) {
+    (
+        measure_list_viewport(scope, content, context, frame),
+        content.item_count(),
+    )
+}
+
 fn measure_lazy_list_internal(
     scope: &mut SubcomposeMeasureScopeImpl<'_>,
     constraints: Constraints,
     axis: Axis,
     content: &Rc<LazyListIntervalContent>,
     context: LazyListMeasureContext<'_>,
+    measure_viewport: ViewportMeasureFn,
 ) -> MeasureResult {
     let frame = LazyFrame::new(constraints, axis, context.config);
     let retained_reusable_slots = match crate::current_memory_headroom() {
@@ -594,18 +631,7 @@ fn measure_lazy_list_internal(
         MemoryHeadroom::Tight => TIGHT_RETAINED_REUSABLE_SLOTS,
     };
     scope.set_reusable_pool_limits(retained_reusable_slots, retained_reusable_slots);
-    let (result, count) = match &context.config.grid {
-        Some(grid::CellLayout::Grid(grid)) => {
-            grid::measure_grid_viewport(scope, content, &context, &frame, grid)
-        }
-        Some(grid::CellLayout::Staggered(layout)) => {
-            staggered::measure_staggered_viewport(scope, content, &context, &frame, layout)
-        }
-        None => (
-            measure_list_viewport(scope, content, &context, &frame),
-            content.item_count(),
-        ),
-    };
+    let (result, count) = measure_viewport(scope, content, &context, &frame);
     let placed = place_lazy_list(scope, constraints, &result, count, &context, &frame);
     end_lazy_cache_pass(result, context.measured_item_cache);
     placed
@@ -1052,27 +1078,120 @@ fn lazy_list_state_only_recomposition(state: &LazyListState) -> bool {
 /// Internal implementation for LazyColumn that takes pre-built content.
 ///
 /// Users should prefer the DSL-based [`LazyColumn`] function instead.
-fn LazyColumnImpl(
+type AxisScrollFn =
+    fn(Modifier, LazyListState, bool, (f32, f32), crate::scroll::ScrollMotionContext) -> Modifier;
+
+struct LazyNodeSetup {
+    axis: Axis,
+    node_key: &'static str,
+    reverse_scrolling: bool,
+    config: LazyListLayoutConfig,
+    main_padding: (f32, f32),
+    composed_density: crate::density::Density,
+    direction: LayoutDirection,
+    apply_scroll: AxisScrollFn,
+    measure_viewport: ViewportMeasureFn,
+    wrap_scroll_modifier: Option<ScrollModifierWrapFn>,
+}
+
+fn emit_lazy_list_node(
     modifier: Modifier,
     state: LazyListState,
-    spec: LazyColumnSpec,
-    grid: Option<grid::CellLayout>,
     content: LazyListContentHandle,
+    setup: LazyNodeSetup,
 ) -> NodeId {
-    use std::cell::RefCell;
-
     let content_cell =
         cranpose_core::remember(|| Rc::new(RefCell::new(LazyListContentHandle::empty())))
             .with(Clone::clone);
-
     let refresh_content = !lazy_list_state_only_recomposition(&state);
     if refresh_content {
         *content_cell.borrow_mut() = content;
     }
     let caller_modifier_changed = super::layout::caller_modifier_changed(&modifier);
+    let semantics_grid = setup.config.grid.clone();
+    let config_cell =
+        cranpose_core::remember(|| Rc::new(RefCell::new(setup.config.clone()))).with(Clone::clone);
+    let config_changed = {
+        let mut current = config_cell.borrow_mut();
+        let changed = *current != setup.config;
+        if changed {
+            *current = setup.config;
+        }
+        changed
+    };
+    let measured_item_cache =
+        cranpose_core::remember(|| Rc::new(RefCell::new(LazyMeasuredItemCache::default())))
+            .with(Clone::clone);
+    let list_state_id = lazy_list_state_identity(&state);
+    let motion_context = scroll_motion_context_for_key(ScrollMotionContextKey::LazyList {
+        state_identity: list_state_id,
+        axis: setup.axis,
+        reverse_scrolling: setup.reverse_scrolling,
+    });
+    let overscroll = motion_context.overscroll();
+    let inputs = LazyListPolicyInputs {
+        state,
+        axis: setup.axis,
+        config: config_cell,
+        content: content_cell,
+        measured_item_cache: Rc::clone(&measured_item_cache),
+        overscroll: overscroll.clone(),
+        measure_viewport: setup.measure_viewport,
+    };
+    let (policy, retained_policy) = cranpose_core::remember(move || inputs.policies())
+        .with(|(policy, retained)| (Rc::clone(policy), Rc::clone(retained)));
+    let base_scroll = (setup.apply_scroll)(
+        modifier,
+        state,
+        setup.reverse_scrolling,
+        setup.main_padding,
+        motion_context,
+    );
+    let scroll_modifier = match setup.wrap_scroll_modifier {
+        Some(wrap) => wrap(base_scroll, semantics_grid.as_ref(), setup.axis),
+        None => base_scroll,
+    };
+    let node_id = cranpose_core::with_current_composer(|composer| {
+        composer.with_key(&(list_state_id, setup.node_key), |composer| {
+            composer.emit_node({
+                let scroll_modifier = scroll_modifier.clone();
+                let policy = Rc::clone(&policy);
+                move || SubcomposeLayoutNode::with_content_type_policy(scroll_modifier, policy)
+            })
+        })
+    });
+    let captured_context =
+        cranpose_core::with_current_composer(cranpose_core::Composer::capture_composition_context);
+    if let Err(err) = cranpose_core::with_node_mut(node_id, |node: &mut SubcomposeLayoutNode| {
+        let inputs_changed =
+            refresh_content || config_changed || !node.modifier().structural_eq(&scroll_modifier);
+        if inputs_changed || caller_modifier_changed {
+            node.set_modifier(scroll_modifier.clone());
+        }
+        node.set_measure_policy(Rc::clone(&policy));
+        node.set_retained_measure_policy(Rc::clone(&retained_policy));
+        node.set_captured_context(captured_context);
+        node.set_density(setup.composed_density);
+        node.set_layout_direction(setup.direction);
+        if inputs_changed {
+            measured_item_cache.borrow_mut().clear();
+            node.invalidate_subcomposition();
+        }
+    }) {
+        debug_assert!(false, "failed to update {} node: {err}", setup.node_key);
+    }
+    bind_layout_invalidation_callback(state, overscroll, list_state_id, node_id);
+    node_id
+}
 
-    let composed_density = crate::density::density();
-    let direction = crate::layout_direction();
+fn LazyColumnImpl(
+    modifier: Modifier,
+    state: LazyListState,
+    spec: LazyColumnSpec,
+    plan: LazyViewportPlan,
+    content: LazyListContentHandle,
+) -> NodeId {
+    let (composed_density, direction) = (crate::density::density(), crate::layout_direction());
     let padding = resolve_content_padding(
         spec.content_padding,
         Axis::Vertical,
@@ -1080,7 +1199,6 @@ fn LazyColumnImpl(
         direction,
         composed_density.density(),
     );
-    let semantics_grid = grid.clone();
     let config = LazyListLayoutConfig {
         measure: LazyListMeasureConfig {
             axis: Axis::Vertical,
@@ -1096,107 +1214,37 @@ fn LazyColumnImpl(
             horizontal_arrangement: None,
         },
         cross_padding: padding.cross,
-        grid,
+        grid: plan.grid,
     };
-    let config_cell =
-        cranpose_core::remember(|| Rc::new(RefCell::new(config.clone()))).with(Clone::clone);
-    let config_changed = {
-        let mut current = config_cell.borrow_mut();
-        let changed = *current != config;
-        if changed {
-            *current = config;
-        }
-        changed
-    };
-    let measured_item_cache =
-        cranpose_core::remember(|| Rc::new(RefCell::new(LazyMeasuredItemCache::default())))
-            .with(Clone::clone);
-    let motion_context = scroll_motion_context_for_key(ScrollMotionContextKey::LazyList {
-        state_identity: lazy_list_state_identity(&state),
-        axis: Axis::Vertical,
-        reverse_scrolling: spec.reverse_layout,
-    });
-    let overscroll = motion_context.overscroll();
-
-    let inputs = LazyListPolicyInputs {
+    emit_lazy_list_node(
+        modifier,
         state,
-        axis: Axis::Vertical,
-        config: config_cell,
-        content: content_cell,
-        measured_item_cache: Rc::clone(&measured_item_cache),
-        overscroll: overscroll.clone(),
-    };
-    let (policy, retained_policy) = cranpose_core::remember(move || inputs.policies())
-        .with(|(policy, retained)| (Rc::clone(policy), Rc::clone(retained)));
-    let list_state_id = lazy_list_state_identity(&state);
-
-    let scroll_modifier = grid::grid_semantics(
-        modifier.clip_to_bounds().lazy_vertical_scroll_with_context(
-            state,
-            spec.reverse_layout,
-            padding.main,
-            motion_context,
-        ),
-        semantics_grid.as_ref(),
-        Axis::Vertical,
-    );
-
-    let node_id = cranpose_core::with_current_composer(|composer| {
-        composer.with_key(&(list_state_id, "LazyColumnNode"), |composer| {
-            composer.emit_node({
-                let scroll_modifier = scroll_modifier.clone();
-                let policy = Rc::clone(&policy);
-                move || SubcomposeLayoutNode::with_content_type_policy(scroll_modifier, policy)
-            })
-        })
-    });
-    let captured_context =
-        cranpose_core::with_current_composer(cranpose_core::Composer::capture_composition_context);
-    if let Err(err) = cranpose_core::with_node_mut(node_id, |node: &mut SubcomposeLayoutNode| {
-        let inputs_changed =
-            refresh_content || config_changed || !node.modifier().structural_eq(&scroll_modifier);
-        if inputs_changed || caller_modifier_changed {
-            node.set_modifier(scroll_modifier.clone());
-        }
-        node.set_measure_policy(Rc::clone(&policy));
-        node.set_retained_measure_policy(Rc::clone(&retained_policy));
-        node.set_captured_context(captured_context);
-        node.set_density(composed_density);
-        node.set_layout_direction(direction);
-        if inputs_changed {
-            measured_item_cache.borrow_mut().clear();
-            node.invalidate_subcomposition();
-        }
-    }) {
-        debug_assert!(false, "failed to update LazyColumn node: {err}");
-    }
-    bind_layout_invalidation_callback(state, overscroll, list_state_id, node_id);
-
-    node_id
+        content,
+        LazyNodeSetup {
+            axis: Axis::Vertical,
+            node_key: "LazyColumnNode",
+            reverse_scrolling: spec.reverse_layout,
+            config,
+            main_padding: padding.main,
+            composed_density,
+            direction,
+            apply_scroll: |m, s, rev, pad, ctx| {
+                m.clip_to_bounds()
+                    .lazy_vertical_scroll_with_context(s, rev, pad, ctx)
+            },
+            measure_viewport: plan.measure_viewport,
+            wrap_scroll_modifier: plan.wrap_scroll_modifier,
+        },
+    )
 }
 
-/// Internal implementation for LazyRow that takes pre-built content.
-///
-/// Users should prefer the DSL-based [`LazyRow`] function instead.
 fn LazyRowImpl(
     modifier: Modifier,
     state: LazyListState,
     spec: LazyRowSpec,
-    grid: Option<grid::CellLayout>,
+    plan: LazyViewportPlan,
     content: LazyListContentHandle,
 ) -> NodeId {
-    use std::cell::RefCell;
-
-    let content_cell =
-        cranpose_core::remember(|| Rc::new(RefCell::new(LazyListContentHandle::empty())))
-            .with(Clone::clone);
-
-    let refresh_content = !lazy_list_state_only_recomposition(&state);
-    if refresh_content {
-        *content_cell.borrow_mut() = content;
-    }
-    let caller_modifier_changed = super::layout::caller_modifier_changed(&modifier);
-
     let composed_density = crate::density::density();
     let direction = crate::layout_direction();
     let is_rtl = direction.is_rtl();
@@ -1208,7 +1256,6 @@ fn LazyRowImpl(
         direction,
         composed_density.density(),
     );
-    let semantics_grid = grid.clone();
     let config = LazyListLayoutConfig {
         measure: LazyListMeasureConfig {
             axis: Axis::Horizontal,
@@ -1224,85 +1271,28 @@ fn LazyRowImpl(
             horizontal_arrangement: Some(spec.horizontal_arrangement),
         },
         cross_padding: padding.cross,
-        grid,
+        grid: plan.grid,
     };
-    let config_cell =
-        cranpose_core::remember(|| Rc::new(RefCell::new(config.clone()))).with(Clone::clone);
-    let config_changed = {
-        let mut current = config_cell.borrow_mut();
-        let changed = *current != config;
-        if changed {
-            *current = config;
-        }
-        changed
-    };
-    let measured_item_cache =
-        cranpose_core::remember(|| Rc::new(RefCell::new(LazyMeasuredItemCache::default())))
-            .with(Clone::clone);
-    let motion_context = scroll_motion_context_for_key(ScrollMotionContextKey::LazyList {
-        state_identity: lazy_list_state_identity(&state),
-        axis: Axis::Horizontal,
-        reverse_scrolling,
-    });
-    let overscroll = motion_context.overscroll();
-
-    let inputs = LazyListPolicyInputs {
+    emit_lazy_list_node(
+        modifier,
         state,
-        axis: Axis::Horizontal,
-        config: config_cell,
-        content: content_cell,
-        measured_item_cache: Rc::clone(&measured_item_cache),
-        overscroll: overscroll.clone(),
-    };
-    let (policy, retained_policy) = cranpose_core::remember(move || inputs.policies())
-        .with(|(policy, retained)| (Rc::clone(policy), Rc::clone(retained)));
-    let list_state_id = lazy_list_state_identity(&state);
-
-    let scroll_modifier = grid::grid_semantics(
-        modifier
-            .clip_to_bounds()
-            .lazy_horizontal_scroll_with_context(
-                state,
-                reverse_scrolling,
-                padding.main,
-                motion_context,
-            ),
-        semantics_grid.as_ref(),
-        Axis::Horizontal,
-    );
-
-    let node_id = cranpose_core::with_current_composer(|composer| {
-        composer.with_key(&(list_state_id, "LazyRowNode"), |composer| {
-            composer.emit_node({
-                let scroll_modifier = scroll_modifier.clone();
-                let policy = Rc::clone(&policy);
-                move || SubcomposeLayoutNode::with_content_type_policy(scroll_modifier, policy)
-            })
-        })
-    });
-    let captured_context =
-        cranpose_core::with_current_composer(cranpose_core::Composer::capture_composition_context);
-    if let Err(err) = cranpose_core::with_node_mut(node_id, |node: &mut SubcomposeLayoutNode| {
-        let inputs_changed =
-            refresh_content || config_changed || !node.modifier().structural_eq(&scroll_modifier);
-        if inputs_changed || caller_modifier_changed {
-            node.set_modifier(scroll_modifier.clone());
-        }
-        node.set_measure_policy(Rc::clone(&policy));
-        node.set_retained_measure_policy(Rc::clone(&retained_policy));
-        node.set_captured_context(captured_context);
-        node.set_density(composed_density);
-        node.set_layout_direction(direction);
-        if inputs_changed {
-            measured_item_cache.borrow_mut().clear();
-            node.invalidate_subcomposition();
-        }
-    }) {
-        debug_assert!(false, "failed to update LazyRow node: {err}");
-    }
-    bind_layout_invalidation_callback(state, overscroll, list_state_id, node_id);
-
-    node_id
+        content,
+        LazyNodeSetup {
+            axis: Axis::Horizontal,
+            node_key: "LazyRowNode",
+            reverse_scrolling,
+            config,
+            main_padding: padding.main,
+            composed_density,
+            direction,
+            apply_scroll: |m, s, rev, pad, ctx| {
+                m.clip_to_bounds()
+                    .lazy_horizontal_scroll_with_context(s, rev, pad, ctx)
+            },
+            measure_viewport: plan.measure_viewport,
+            wrap_scroll_modifier: plan.wrap_scroll_modifier,
+        },
+    )
 }
 
 #[composable]
@@ -1310,7 +1300,7 @@ fn LazyColumnNode(
     modifier: Modifier,
     state: LazyListState,
     spec: LazyColumnSpec,
-    grid: Option<grid::CellLayout>,
+    plan: LazyViewportPlan,
     content: LazyListContentHandle,
 ) -> NodeId {
     cranpose_core::debug_label_current_scope("LazyColumnNode");
@@ -1345,7 +1335,7 @@ fn LazyColumnNode(
         cranpose_core::CompositionLocalProvider(
             [crate::bring_into_view::local_bring_into_view_responder().provides(Some(responder))],
             move || {
-                *node_slot = Some(LazyColumnImpl(modifier, state, spec, grid, content));
+                *node_slot = Some(LazyColumnImpl(modifier, state, spec, plan, content));
             },
         );
     }
@@ -1357,11 +1347,11 @@ fn LazyRowNode(
     modifier: Modifier,
     state: LazyListState,
     spec: LazyRowSpec,
-    grid: Option<grid::CellLayout>,
+    plan: LazyViewportPlan,
     content: LazyListContentHandle,
 ) -> NodeId {
     cranpose_core::debug_label_current_scope("LazyRowNode");
-    LazyRowImpl(modifier, state, spec, grid, content)
+    LazyRowImpl(modifier, state, spec, plan, content)
 }
 
 /// Composes and measures the rows needed for a vertical viewport. The content
@@ -1406,7 +1396,11 @@ where
         modifier,
         state,
         spec,
-        None,
+        LazyViewportPlan {
+            grid: None,
+            measure_viewport: measure_linear_viewport,
+            wrap_scroll_modifier: None,
+        },
         LazyListContentHandle::build(content),
     )
 }
@@ -1441,7 +1435,11 @@ where
         modifier,
         state,
         spec,
-        None,
+        LazyViewportPlan {
+            grid: None,
+            measure_viewport: measure_linear_viewport,
+            wrap_scroll_modifier: None,
+        },
         LazyListContentHandle::build(content),
     )
 }
