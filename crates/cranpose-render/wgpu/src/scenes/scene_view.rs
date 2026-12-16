@@ -134,37 +134,37 @@ impl<'a> SceneView<'a> {
     // The run a draw op of the layer names.
     #[inline]
     pub(crate) fn run(self, index: DrawIndex) -> &'a RunDraw {
-        &self.bank.runs[index.0]
+        &self.bank.runs[index.index()]
     }
 
     // The image a draw op of the layer names.
     #[inline]
     pub(crate) fn image(self, index: DrawIndex) -> &'a ImageDraw {
-        &self.bank.images[index.0]
+        &self.bank.images[index.index()]
     }
 
     // The text a draw op of the layer names.
     #[inline]
     pub(crate) fn text(self, index: DrawIndex) -> &'a TextDraw {
-        &self.bank.texts[index.0]
+        &self.bank.texts[index.index()]
     }
 
     // The shadow a draw op of the layer names.
     #[inline]
     pub(crate) fn shadow_draw(self, index: DrawIndex) -> &'a ShadowDraw {
-        &self.bank.shadow_draws[index.0]
+        &self.bank.shadow_draws[index.index()]
     }
 
     // The rounded-rect shadow a draw op of the layer names.
     #[inline]
     pub(crate) fn rrect_shadow(self, index: DrawIndex) -> &'a RRectShadowDraw {
-        &self.bank.rrect_shadows[index.0]
+        &self.bank.rrect_shadows[index.index()]
     }
 
     // The retained chunk a draw op of the layer names.
     #[inline]
     pub(crate) fn retained_chunk(self, index: DrawIndex) -> &'a RetainedChunkRef {
-        &self.bank.retained_chunks[index.0]
+        &self.bank.retained_chunks[index.index()]
     }
 
     // Whether a backdrop in the layer or in a child's content reads what

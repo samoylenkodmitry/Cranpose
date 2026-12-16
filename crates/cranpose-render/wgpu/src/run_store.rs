@@ -948,7 +948,7 @@ impl RunStore {
         STORES_RUNS
             && self.mode.storage
             && run.record_count() >= STORE_RUN_MIN_RECORDS
-            && run.command.is_some_and(|command| {
+            && run.command().is_some_and(|command| {
                 self.stored
                     .get(&command)
                     .is_none_or(|stored| !stored.seen.volatile(self.frame))
@@ -959,7 +959,7 @@ impl RunStore {
     // stored under its command: the run goes back to its tables once a frame
     // leaves its recording as it was.
     fn note_arena_run(&mut self, run: &RunDraw) {
-        if let Some(command) = run.command
+        if let Some(command) = run.command()
             && let Some(stored) = self.stored.get_mut(&command)
         {
             stored.seen.note_arena(run, self.frame);
@@ -976,7 +976,7 @@ impl RunStore {
         window: &std::ops::Range<u32>,
         draws: &[RunDrawCall],
     ) -> (FrameCommandStats, Option<ShapeFill>, StoredTables) {
-        let command = run.command.expect("a stored run has a command");
+        let command = run.command().expect("a stored run has a command");
         let paint = PaintKey::of(&run.placement);
         let frame = self.frame;
         let fill_stats = self.fill_stats;

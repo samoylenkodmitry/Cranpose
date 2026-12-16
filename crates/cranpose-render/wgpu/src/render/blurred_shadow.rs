@@ -31,7 +31,7 @@ fn shadow_anchor(shadow: &ShadowDraw) -> Option<crate::scene::SnapAnchor> {
     shadow
         .shapes
         .as_ref()
-        .and_then(|run| run.placement.snap_anchor)
+        .and_then(|run| run.placement.snap_anchor())
 }
 
 fn shadow_coverage_for_surface(

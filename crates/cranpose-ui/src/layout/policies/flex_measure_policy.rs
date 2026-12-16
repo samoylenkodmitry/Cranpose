@@ -272,13 +272,19 @@ impl FlexMeasurePolicy {
         children: &mut [FlexChild],
         (max_main, max_cross): (f32, f32),
         spacing: f32,
-    ) -> (f32, f32) {
+    ) -> (f32, f32, f32, bool) {
         let main_axis_bounded = max_main.is_finite();
         let mut fixed_space = 0.0_f32;
+        let mut total_main = 0.0_f32;
         let mut max_cross_size = 0.0_f32;
+        let mut has_baseline = false;
+        let check_baseline = self.axis == Axis::Horizontal;
         for (child, measurable) in children.iter_mut().zip(measurables) {
             if child.data.has_weight() {
                 continue;
+            }
+            if check_baseline && child.data.row_baseline {
+                has_baseline = true;
             }
             let available_main = if main_axis_bounded {
                 (max_main - fixed_space).max(0.0)
@@ -294,11 +300,12 @@ impl FlexMeasurePolicy {
                 spacing
             };
             fixed_space += main_size + spacing_after;
+            total_main += main_size;
             max_cross_size =
                 max_cross_size.max(self.get_cross_axis_size(placeable.width(), placeable.height()));
             child.placeable = Some(placeable);
         }
-        (fixed_space, max_cross_size)
+        (fixed_space, total_main, max_cross_size, has_baseline)
     }
 
     /// Compose's intrinsic size along the main axis: the sizes `main_size`
@@ -438,6 +445,113 @@ impl FlexMeasurePolicy {
             }
         }
         (main, before, after)
+    }
+
+    #[inline]
+    fn push_placement(
+        &self,
+        placeable: &cranpose_ui_layout::Placeable,
+        data: &ParentData,
+        (main_pos, container_cross, before_baseline, container_width): (f32, f32, f32, f32),
+        placements: &mut Vec<Placement>,
+    ) {
+        let cross_pos = self.cross_axis_position(placeable, data, container_cross, before_baseline);
+        let (x, y) = match self.axis {
+            Axis::Horizontal => (main_pos, cross_pos),
+            Axis::Vertical => (cross_pos, main_pos),
+        };
+        let x = self
+            .layout_direction
+            .place_x(x, container_width, placeable.width());
+        placements.push(Placement::new(placeable.node_id(), x, y, 0.0));
+    }
+
+    fn place_children(
+        &self,
+        arrangement: LinearArrangement,
+        (container_main, container_cross, before_baseline): (f32, f32, f32),
+        lists: &mut FlexLists,
+        placements: &mut Vec<Placement>,
+    ) {
+        let FlexLists {
+            children,
+            main_sizes,
+            main_positions,
+        } = lists;
+        let container_width = match self.axis {
+            Axis::Horizontal => container_main,
+            Axis::Vertical => container_cross,
+        };
+        let density = self.density;
+        let unit_density = density.to_bits() == 1.0_f32.to_bits();
+        let to_px = |v: f32| {
+            if unit_density {
+                whole::floor(v + 0.5)
+            } else {
+                whole::floor(v * density + 0.5)
+            }
+        };
+        let from_px = |px: f32| if unit_density { px } else { px / density };
+
+        placements.reserve(children.len());
+        if density > 0.0 && density.is_finite() {
+            match arrangement {
+                LinearArrangement::Start => {
+                    let mut cursor_px = 0.0_f32;
+                    for (placeable, data) in measured(children) {
+                        let main_pos = from_px(whole::floor(cursor_px + 0.5));
+                        cursor_px +=
+                            to_px(self.get_main_axis_size(placeable.width(), placeable.height()));
+                        self.push_placement(
+                            placeable,
+                            data,
+                            (main_pos, container_cross, before_baseline, container_width),
+                            placements,
+                        );
+                    }
+                    return;
+                }
+                LinearArrangement::SpacedBy(spacing_dp) => {
+                    let total_px = to_px(container_main);
+                    let spacing_px = to_px(spacing_dp.max(0.0));
+                    let mut occupied_px = 0.0_f32;
+                    for (placeable, data) in measured(children) {
+                        let size_px =
+                            to_px(self.get_main_axis_size(placeable.width(), placeable.height()));
+                        let pos_px = occupied_px.min(total_px - size_px);
+                        let end_px = pos_px + size_px;
+                        occupied_px = end_px + spacing_px.min(total_px - end_px);
+                        self.push_placement(
+                            placeable,
+                            data,
+                            (
+                                from_px(pos_px),
+                                container_cross,
+                                before_baseline,
+                                container_width,
+                            ),
+                            placements,
+                        );
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        main_sizes.extend(
+            measured(children).map(|(p, _)| self.get_main_axis_size(p.width(), p.height())),
+        );
+        main_positions.resize(main_sizes.len(), 0.0);
+        arrangement.arrange(density, container_main, main_sizes, main_positions);
+        for ((placeable, data), &main_pos) in measured(children).zip(main_positions.iter()) {
+            self.push_placement(
+                placeable,
+                data,
+                (main_pos, container_cross, before_baseline, container_width),
+                placements,
+            );
+        }
     }
 
     fn cross_axis_position(
@@ -580,8 +694,12 @@ impl SpareFlexLists {
 
     fn give(mut lists: FlexLists) {
         lists.children.clear();
-        lists.main_sizes.clear();
-        lists.main_positions.clear();
+        if !lists.main_sizes.is_empty() {
+            lists.main_sizes.clear();
+        }
+        if !lists.main_positions.is_empty() {
+            lists.main_positions.clear();
+        }
         thread_state::with(|state| state.spare_flex_lists.0.borrow_mut().keep(lists));
     }
 }
@@ -621,12 +739,6 @@ impl MeasurePolicy for FlexMeasurePolicy {
         if measurables.is_empty() {
             return empty_layout_hold(constraints, size);
         }
-        if measurables
-            .iter()
-            .any(|measurable| measurable.parent_data().has_weight())
-        {
-            return None;
-        }
         let (_, max_main, _, _) = self.get_axis_constraints(constraints);
         let spacing = self.get_spacing();
         let mut main = BoundRange::ANY;
@@ -635,6 +747,9 @@ impl MeasurePolicy for FlexMeasurePolicy {
         let mut total_main = 0.0_f32;
         let mut cross_size = 0.0_f32;
         for measurable in measurables {
+            if measurable.parent_data().has_weight() {
+                return None;
+            }
             let (child, hold) = measurable.measured_hold()?;
             let (main_hold, cross_hold) = match self.axis {
                 Axis::Horizontal => (hold.width, hold.height),
@@ -697,16 +812,20 @@ impl MeasurePolicy for FlexMeasurePolicy {
         let spacing = self.get_spacing();
 
         let mut lists = SpareFlexLists::take();
-        let FlexLists {
-            children,
-            main_sizes,
-            main_positions,
-        } = &mut lists;
-        children.extend(measurables.iter().map(|child| FlexChild {
-            data: child.parent_data(),
-            placeable: None,
-        }));
-        let (fixed_space, mut max_cross_size) =
+        let children = &mut lists.children;
+        let mut has_weighted = false;
+        children.reserve(measurables.len());
+        for child in measurables {
+            let data = child.parent_data();
+            if data.has_weight() {
+                has_weighted = true;
+            }
+            children.push(FlexChild {
+                data,
+                placeable: None,
+            });
+        }
+        let (fixed_space, fixed_main, mut max_cross_size, has_baseline) =
             self.measure_fixed_children(measurables, children, (max_main, max_cross), spacing);
 
         let num_children = measurables.len();
@@ -716,24 +835,25 @@ impl MeasurePolicy for FlexMeasurePolicy {
             0.0
         };
 
-        max_cross_size = max_cross_size.max(self.measure_weighted_children(
-            measurables,
-            children,
-            (max_main, max_cross),
-            (fixed_space, spacing),
-        ));
+        if has_weighted {
+            max_cross_size = max_cross_size.max(self.measure_weighted_children(
+                measurables,
+                children,
+                (max_main, max_cross),
+                (fixed_space, spacing),
+            ));
+        }
 
-        let (total_main, before_baseline, after_baseline) = self.measured_extents(children);
+        let (total_main, before_baseline, after_baseline) = if has_weighted || has_baseline {
+            self.measured_extents(children)
+        } else {
+            (fixed_main, 0.0, 0.0)
+        };
         let total_main = total_main + total_spacing;
         max_cross_size = max_cross_size.max(before_baseline + after_baseline);
 
         let container_main = total_main.clamp(min_main, max_main);
         let container_cross = max_cross_size.clamp(min_cross, max_cross);
-
-        main_sizes.extend(
-            measured(children).map(|(p, _)| self.get_main_axis_size(p.width(), p.height())),
-        );
-        main_positions.resize(main_sizes.len(), 0.0);
 
         let arrangement = if total_main > container_main && !self.main_axis_arrangement.is_spaced()
         {
@@ -741,25 +861,12 @@ impl MeasurePolicy for FlexMeasurePolicy {
         } else {
             self.main_axis_arrangement
         };
-        arrangement.arrange(self.density, container_main, main_sizes, main_positions);
-
-        placements.reserve(children.len());
-        for ((placeable, data), &main_pos) in measured(children).zip(main_positions.iter()) {
-            let cross_pos =
-                self.cross_axis_position(placeable, data, container_cross, before_baseline);
-
-            let (x, y) = match self.axis {
-                Axis::Horizontal => (main_pos, cross_pos),
-                Axis::Vertical => (cross_pos, main_pos),
-            };
-            let width = match self.axis {
-                Axis::Horizontal => container_main,
-                Axis::Vertical => container_cross,
-            };
-            let x = self.layout_direction.place_x(x, width, placeable.width());
-
-            placements.push(Placement::new(placeable.node_id(), x, y, 0.0));
-        }
+        self.place_children(
+            arrangement,
+            (container_main, container_cross, before_baseline),
+            &mut lists,
+            placements,
+        );
         SpareFlexLists::give(lists);
 
         let (width, height) = match self.axis {

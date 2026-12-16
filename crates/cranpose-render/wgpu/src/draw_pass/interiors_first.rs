@@ -41,7 +41,7 @@ fn pass_fits_depth(segments: PassSegments<'_>) -> bool {
             return false;
         }
         for (op_index, op) in segment.ops.iter().enumerate() {
-            let step = match op.kind {
+            let step = match op.kind() {
                 DrawOpKind::RetainedChunk(index) => {
                     segment.scene.retained_chunk(index).depth_span as usize
                 }
@@ -80,7 +80,7 @@ fn segment_has_occluders(segment: &PassSegment<'_>) -> bool {
     if !segment.scene.retained_chunks().is_empty()
         && segment.ops.iter().any(|op| {
             matches!(
-                op.kind,
+                op.kind(),
                 DrawOpKind::RetainedChunk(index)
                     if segment.scene.retained_chunk(index).has_occluders
             )
@@ -92,7 +92,7 @@ fn segment_has_occluders(segment: &PassSegment<'_>) -> bool {
         .ops
         .iter()
         .enumerate()
-        .any(|(op_index, op)| match op.kind {
+        .any(|(op_index, op)| match op.kind() {
             DrawOpKind::Run(index) => {
                 let window = FirstRun::drawn_range(
                     (op_index == 0)

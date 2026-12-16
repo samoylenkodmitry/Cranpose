@@ -93,8 +93,7 @@ impl Measurable for LayoutChildMeasurable {
         if !self.parts.record().measured_this_pass() {
             return None;
         }
-        let (held, hold) = self.parts.cache().held_with_hold()?;
-        Some((held.size_for_parent(), hold))
+        self.parts.cache().held_size_and_hold()
     }
 
     fn measure(&self, constraints: Constraints) -> Placeable {

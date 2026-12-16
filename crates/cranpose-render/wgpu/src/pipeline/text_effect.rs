@@ -5,7 +5,7 @@ use cranpose_ui::{TextStyle, text::TextDrawStyle};
 use cranpose_ui_graphics::{BlendMode, Color, Rect, RenderEffect};
 
 use super::{TextStyleDrawSink, expand_text_effect_rect};
-use crate::scene::{DrawnText, EffectLayer, TextDraw};
+use crate::scene::{DrawnText, EffectLayer, TextDraw, TextDrawInit};
 
 // `style` with its glyphs filled in `color` and unpainted otherwise: the mask
 // a text's effect paints through.
@@ -29,7 +29,7 @@ pub(super) fn push_text_effect<S: TextStyleDrawSink>(
     (effect, effect_rect): (RenderEffect, Rect),
 ) {
     let z_start = sink.current_z();
-    sink.push_text(TextDraw {
+    sink.push_text(TextDraw::new(TextDrawInit {
         node_id: node.node_id,
         rect: text_rect,
         snap_anchor: None,
@@ -46,7 +46,7 @@ pub(super) fn push_text_effect<S: TextStyleDrawSink>(
         font_size: node.font_size,
         scale: text_scale,
         clip: clip.map(|clip| expand_text_effect_rect(clip, effect.input_padding())),
-    });
+    }));
     let z_end = sink.current_z();
     sink.push_effect_layer(EffectLayer {
         rect: effect_rect,

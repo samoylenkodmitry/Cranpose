@@ -3,7 +3,11 @@ use cranpose_ui::text::TextMotion;
 use cranpose_ui_graphics::{Color, Point};
 
 use super::*;
-use crate::{geometry::SegmentTransform, render::glyph_draws::glyph_clip_edges, scene::DrawnText};
+use crate::{
+    geometry::SegmentTransform,
+    render::glyph_draws::glyph_clip_edges,
+    scene::{DrawnText, TextDrawInit},
+};
 
 #[test]
 fn text_bounds_preserve_logical_snapping_clipping_and_invalid_scale_rejection() {
@@ -23,7 +27,7 @@ fn text_bounds_preserve_logical_snapping_clipping_and_invalid_scale_rejection() 
     });
     // The rect is as wide as the text's lines reach, so its bounds are the
     // rect's.
-    let mut draw = TextDraw {
+    let mut draw = TextDraw::new(TextDrawInit {
         node_id: NodeId(1),
         rect: Rect {
             x: 10.25,
@@ -45,7 +49,7 @@ fn text_bounds_preserve_logical_snapping_clipping_and_invalid_scale_rejection() 
         font_size: 14.0,
         scale: 1.0,
         clip: None,
-    };
+    });
     let snapped = Rect {
         x: 10.5,
         y: 21.0,
@@ -61,30 +65,31 @@ fn text_bounds_preserve_logical_snapping_clipping_and_invalid_scale_rejection() 
         Arc::make_mut(&mut draw.text_style)
             .paragraph_style
             .text_motion = Some(motion);
-        draw.clip = None;
+        draw.set_clip(None);
         assert_eq!(text_draw_bounds(&draw, 2.0), Some(snapped));
-        draw.clip = Some(clipped);
+        draw.set_clip(Some(clipped));
         assert_eq!(text_draw_bounds(&draw, 2.0), Some(clipped));
-        draw.clip = Some(Rect {
+        draw.set_clip(Some(Rect {
             x: 100.0,
             ..clipped
-        });
+        }));
         assert_eq!(text_draw_bounds(&draw, 2.0), None);
     }
-    draw.clip = None;
-    draw.snap_anchor = None;
+    draw.set_clip(None);
+    draw.set_snap_anchor(None);
     assert_eq!(text_draw_bounds(&draw, 2.0), Some(draw.rect));
     for invalid in [0.0, -1.0, f32::NAN, f32::INFINITY] {
         assert_eq!(text_draw_bounds(&draw, invalid), None);
-        draw.scale = invalid;
+        draw.set_scale(invalid);
         assert_eq!(text_draw_bounds(&draw, 2.0), None);
-        draw.scale = 1.0;
+        draw.set_scale(1.0);
     }
-    draw.text = DrawnText::of(
+    let empty = DrawnText::of(
         cranpose_ui::text::shared_plain_render_string(""),
         &draw.text_style,
         Default::default(),
     );
+    draw.set_text(empty);
     assert_eq!(text_draw_bounds(&draw, 2.0), None);
 }
 

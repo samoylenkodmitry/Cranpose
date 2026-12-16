@@ -138,7 +138,8 @@ pub(super) fn refresh(store: &mut SceneStore, id: RecordId) {
     }
     let span = store.tree[index].items;
     let content_offset = store.content_offset(id);
-    let shift_owned = content_offset != Point::default() && !store.owned_leaves(id).is_empty();
+    let has_owned = !store.owned_leaves(id).is_empty();
+    let shift_owned = content_offset != Point::default() && has_owned;
     let own_valid = !shift_owned && store.tree[index].reach_state.own_valid();
     let has_marks = !shift_owned
         && store.tree[index]
@@ -158,13 +159,17 @@ pub(super) fn refresh(store: &mut SceneStore, id: RecordId) {
             refresh(store, child);
             children = children.union(child_reach(LayerRef::new(store, child)));
         } else if scan_own_items && let Some(reach) = own_draw_reach(ItemRef::of(store, item)) {
-            let reach = placed_owned_reach(
-                store.owned_leaves(id),
-                &mut leaf_cursor,
-                position,
-                content_offset,
-                reach,
-            );
+            let reach = if has_owned {
+                placed_owned_reach(
+                    store.owned_leaves(id),
+                    &mut leaf_cursor,
+                    position,
+                    content_offset,
+                    reach,
+                )
+            } else {
+                reach
+            };
             own = own.union(reach);
         }
     }
@@ -203,7 +208,11 @@ pub(super) fn own_items_reach(layer: LayerRef<'_>) -> Reach {
     let mut own = Reach::Empty;
     for (pos, item) in layer.items().enumerate() {
         if let Some(reach) = own_draw_reach(item) {
-            let reach = placed_owned_reach(owned, &mut leaf_cursor, pos, content_offset, reach);
+            let reach = if owned.is_empty() {
+                reach
+            } else {
+                placed_owned_reach(owned, &mut leaf_cursor, pos, content_offset, reach)
+            };
             own = own.union(reach);
         }
     }

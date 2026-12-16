@@ -205,7 +205,7 @@ pub(crate) fn assign_snap_anchor_since(scene: &mut SceneBank, mark: Option<SnapM
         image.snap_anchor = Some(anchor);
     }
     for text in since.texts {
-        text.snap_anchor = Some(anchor);
+        text.set_snap_anchor(Some(anchor));
     }
     anchor_shadows(since.shadow_draws, anchor);
     for shadow in since.rrect_shadows {
@@ -237,10 +237,10 @@ fn anchor_shadows(shadows: &mut [ShadowDraw], anchor: SnapAnchor) {
             .iter_mut()
             .chain(&mut shadow.post_blur_cutouts)
         {
-            run.placement.snap_anchor = Some(anchor);
+            run.placement.set_snap_anchor(Some(anchor));
         }
         for text in &mut shadow.texts {
-            text.snap_anchor = Some(anchor);
+            text.set_snap_anchor(Some(anchor));
         }
     }
 }

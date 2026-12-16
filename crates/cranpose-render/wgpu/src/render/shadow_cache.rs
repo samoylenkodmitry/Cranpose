@@ -433,7 +433,7 @@ pub(crate) fn shadow_draw_bounds(shadow: &ShadowDraw) -> Option<Rect> {
             shadow
                 .texts
                 .iter()
-                .map(|text| text.glyph_reach(text.rect, text.scale)),
+                .map(|text| text.glyph_reach(text.rect, text.scale())),
         )
         .reduce(|a, b| a.union(b))
 }
@@ -479,9 +479,11 @@ pub(super) fn shadow_scene(
         // rendering the shadow into its offscreen target never collides with
         // the label's `text_item_cache` slot.
         source_text.node_id = NodeId(usize::MAX);
-        source_text.clip = source_text
-            .clip
-            .map(|clip| expand_rect(clip, input_margin, input_margin));
+        source_text.set_clip(
+            source_text
+                .clip()
+                .map(|clip| expand_rect(clip, input_margin, input_margin)),
+        );
         bank.push_text(source_text);
     }
     scene.close()
@@ -547,7 +549,7 @@ fn inner_shadow_composite_mask(
     Some(RoundedCompositeMask {
         rect: mask_rect(anchored_device_rect(
             rect,
-            run.placement.snap_anchor,
+            run.placement.snap_anchor(),
             root_scale,
         )),
         radii,

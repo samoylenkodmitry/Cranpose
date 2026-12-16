@@ -110,9 +110,9 @@ fn shape_reach(
         return scissor_rect_for_rect(wide, scale, viewport);
     }
     let placement = &draw.placement;
-    let snapped = placement.snap_anchor.is_some();
+    let snapped = placement.has_snap_anchor();
     let delta = placement
-        .snap_anchor
+        .snap_anchor()
         .map_or_default(|anchor| snap_delta_for_anchor(anchor, scale));
     let shapes = draw.bounds;
     let logical = [
@@ -154,7 +154,7 @@ fn shape_reach(
         return Some((0, 0, viewport.width, viewport.height));
     }
     if clipping == Clipping::Clipped
-        && let Some(clip) = draw.placement.clip
+        && let Some(clip) = draw.placement.clip()
     {
         let cut = [
             clip.x * scale,

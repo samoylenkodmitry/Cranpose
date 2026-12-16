@@ -666,7 +666,7 @@ fn push_label(scene: &mut SceneBank, x: f32, color: Color, clip: Option<Rect>) {
         .layout
         .clone()
     });
-    scene.push_text(TextDraw {
+    scene.push_text(TextDraw::new(crate::scene::TextDrawInit {
         node_id: NodeId(1),
         rect: Rect {
             x,
@@ -688,7 +688,7 @@ fn push_label(scene: &mut SceneBank, x: f32, color: Color, clip: Option<Rect>) {
         font_size: 18.0,
         scale: 1.0,
         clip,
-    });
+    }));
 }
 
 /// Draws `scene` into a 128×32 target; the target's pixels and the draws
@@ -1078,10 +1078,9 @@ fn clipped_run(columns: std::ops::Range<f32>, color: Color) -> RunDraw {
         width: columns.end - columns.start,
         height: 32.0,
     };
-    RunDraw {
-        placement: crate::scene::Placement::at(Point::default(), None, Some(clip)),
-        ..run
-    }
+    let mut run = run;
+    run.placement = crate::scene::Placement::at(Point::default(), None, Some(clip));
+    run
 }
 
 #[test]

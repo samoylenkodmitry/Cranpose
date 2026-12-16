@@ -329,11 +329,11 @@ fn push_text_style_draws_emits_background_shadow_and_main_text() {
         "shadow text expected"
     );
     assert_eq!(
-        scene.shadow_draws()[0].texts[0].color,
+        scene.shadow_draws()[0].texts[0].color(),
         Color(0.0, 0.0, 0.0, 0.95).srgb_8bit()
     );
     assert_eq!(
-        scene.texts()[0].color,
+        scene.texts()[0].color(),
         Color(0.9, 0.95, 1.0, 1.0).srgb_8bit()
     );
     assert!(scene.shadow_draws()[0].texts[0].rect.x > scene.texts()[0].rect.x);
@@ -1195,7 +1195,7 @@ fn push_text_style_draws_span_gradient_without_paint_override_uses_gpu_shader_ma
         1,
         "span gradient without paint overrides should use gpu effect path"
     );
-    let mask_text = scene.texts()[0].text.string();
+    let mask_text = scene.texts()[0].string();
     assert!(
         mask_text
             .span_styles()
@@ -1221,8 +1221,7 @@ fn each_has_span(
     check: impl Fn(&cranpose_ui::text::SpanStyle) -> bool,
 ) -> bool {
     texts.iter().all(|draw| {
-        draw.text
-            .string()
+        draw.string()
             .span_styles()
             .iter()
             .any(|span| check(&span.item))
@@ -1299,7 +1298,7 @@ fn push_text_style_draws_span_gradient_with_paint_override_uses_gpu_shader_mask_
     assert!(
         texts
             .iter()
-            .all(|draw| draw.color == Color(1.0, 1.0, 1.0, 0.0)),
+            .all(|draw| draw.color() == Color(1.0, 1.0, 1.0, 0.0)),
         "per-material mask draws should default to transparent non-target glyphs"
     );
     assert!(
@@ -1321,7 +1320,6 @@ fn push_text_style_draws_span_gradient_with_paint_override_uses_gpu_shader_mask_
     );
     assert!(
         texts.iter().all(|draw| draw
-            .text
             .string()
             .span_styles()
             .iter()
@@ -1394,7 +1392,6 @@ fn push_text_style_draws_adjacent_span_color_overrides_use_direct_path() {
     );
     assert!(
         scene.texts()[0]
-            .text
             .string()
             .span_styles()
             .iter()
@@ -1450,7 +1447,6 @@ fn push_text_style_draws_span_color_override_uses_direct_per_glyph_color() {
     );
     assert!(
         scene.texts()[0]
-            .text
             .string()
             .span_styles()
             .iter()
@@ -1569,7 +1565,6 @@ fn push_text_style_draws_wrap_newline_gap_color_spans_use_direct_path() {
         "solid color spans use software text raster colors, no GPU shader needed"
     );
     let red_ranges: Vec<_> = scene.texts()[0]
-        .text
         .string()
         .span_styles()
         .iter()
@@ -1643,7 +1638,6 @@ fn push_text_style_draws_mixed_bidi_wrapped_color_spans_use_direct_path() {
     );
     assert!(
         scene.texts()[0]
-            .text
             .string()
             .span_styles()
             .iter()
@@ -1915,15 +1909,15 @@ fn a_text_draw_primitive_joins_the_scene_text_list_the_text_nodes_use() {
         "text must not be lowered into a shape or a rasterized image"
     );
     let text = &scene.texts()[0];
-    assert_eq!(text.text.string().text(), "SCORE");
+    assert_eq!(text.string().text(), "SCORE");
     assert_eq!(text.rect.x, 14.0);
     assert_eq!(text.rect.y, 25.0);
-    assert_eq!(text.color, Color::WHITE);
+    assert_eq!(text.color(), Color::WHITE);
     assert!(
         scene
             .draw_ops()
             .iter()
-            .any(|op| matches!(op.kind, crate::scene::DrawOpKind::Text(_))),
+            .any(|op| matches!(op.kind(), crate::scene::DrawOpKind::Text(_))),
         "the run must be ordered with the rest of the layer's draws"
     );
 }
@@ -1979,8 +1973,8 @@ fn text_draw_primitives_keep_their_z_order_against_the_shapes_around_them() {
         scene
             .draw_ops()
             .iter()
-            .find(|op| kind(&op.kind))
-            .map(|op| op.z_index)
+            .find(|op| kind(&op.kind()))
+            .map(|op| op.z_index())
             .expect("op present")
     };
     assert!(

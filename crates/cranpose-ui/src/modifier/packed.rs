@@ -3,7 +3,7 @@
 // Opcodes and packed word offsets stay private to this module; callers build and read
 // packed chains through the typed [`Plain`] enum.
 
-use cranpose_foundation::{DynModifierElement, PlainElement, plain_element};
+use cranpose_foundation::{DynModifierElement, NodeCapabilities, PlainElement, plain_element};
 use cranpose_ui_layout::IntrinsicSize;
 
 use super::{Color, EdgeInsets, RoundedCornerShape, elements::ModifierElements};
@@ -65,6 +65,25 @@ const TAG_TABLE: [Option<Tag>; 16] = [
     None,
     None,
     None,
+];
+
+const TAG_CAPABILITIES: [NodeCapabilities; 16] = [
+    NodeCapabilities::empty(),
+    BackgroundElement::CAPABILITIES,
+    CornerShapeElement::CAPABILITIES,
+    SizeElement::CAPABILITIES,
+    WeightElement::CAPABILITIES,
+    OffsetElement::CAPABILITIES,
+    FractionalOffsetElement::CAPABILITIES,
+    AlignmentElement::CAPABILITIES,
+    FillElement::CAPABILITIES,
+    FillElement::CAPABILITIES,
+    IntrinsicSizeElement::CAPABILITIES,
+    PaddingElement::CAPABILITIES,
+    ClipToBoundsElement::CAPABILITIES,
+    NodeCapabilities::empty(),
+    NodeCapabilities::empty(),
+    NodeCapabilities::empty(),
 ];
 
 #[derive(Clone, Copy)]
@@ -476,6 +495,14 @@ const fn encode_padding(spec: PaddingSpec, out: &mut [u32; 5]) -> (u32, usize) {
     }
 }
 
+pub(crate) enum PackedSliceOp {
+    Background(Color),
+    Corner(RoundedCornerShape),
+    ClipToBounds,
+    Padding(EdgeInsets),
+    OtherLayout,
+}
+
 #[derive(Clone)]
 pub(crate) enum PackedOp {
     Background(Color),
@@ -740,7 +767,7 @@ impl Packed {
     }
 
     #[inline]
-    fn for_each_raw(&self, mut f: impl FnMut(usize, Tag, u8, &[u32; 5])) {
+    fn for_each_tag_slice(&self, mut f: impl FnMut(usize, Tag, u8, &[u32])) {
         let mut ops_bits = self.meta();
         let mut word_offset = 0;
         let mut index = 0;
@@ -756,15 +783,101 @@ impl Packed {
                 break;
             };
             word_offset += count;
-            let buf = Self::load_words(words);
-            f(index, tag, sub, &buf);
+            f(index, tag, sub, words);
             index += 1;
         }
     }
 
     #[inline]
+    fn for_each_raw(&self, mut f: impl FnMut(usize, Tag, u8, &[u32; 5])) {
+        self.for_each_tag_slice(|index, tag, sub, words| {
+            let buf = Self::load_words(words);
+            f(index, tag, sub, &buf);
+        });
+    }
+
+    #[inline]
+    pub(crate) const fn capabilities_of_meta(meta: u32) -> NodeCapabilities {
+        TAG_CAPABILITIES[((meta & OP_MASK) >> SUB_BITS) as usize]
+            .union(TAG_CAPABILITIES[(((meta >> OP_BITS) & OP_MASK) >> SUB_BITS) as usize])
+            .union(TAG_CAPABILITIES[(((meta >> (2 * OP_BITS)) & OP_MASK) >> SUB_BITS) as usize])
+            .union(TAG_CAPABILITIES[(((meta >> (3 * OP_BITS)) & OP_MASK) >> SUB_BITS) as usize])
+    }
+
+    const OP_SHIFTS: [u32; MAX_OPS] = [0, OP_BITS, 2 * OP_BITS, 3 * OP_BITS];
+
+    #[inline]
+    pub(crate) const fn entry_capabilities_of_meta(meta: u32, index: usize) -> NodeCapabilities {
+        if index >= MAX_OPS {
+            return NodeCapabilities::empty();
+        }
+        let code = (meta >> Self::OP_SHIFTS[index]) & OP_MASK;
+        TAG_CAPABILITIES[(code >> SUB_BITS) as usize]
+    }
+
+    #[inline]
+    pub(crate) const fn aggregate_from_meta(meta: u32, index: usize) -> NodeCapabilities {
+        if index >= MAX_OPS {
+            return NodeCapabilities::empty();
+        }
+        Self::capabilities_of_meta(meta >> Self::OP_SHIFTS[index])
+    }
+
+    #[inline]
     pub(crate) fn for_each_op(&self, mut f: impl FnMut(usize, PackedOp)) {
         self.for_each_raw(|index, tag, sub, buf| f(index, decode_op(tag, sub, buf)));
+    }
+
+    #[inline]
+    pub(crate) fn for_each_slice_op(&self, mut f: impl FnMut(usize, PackedSliceOp)) {
+        self.for_each_tag_slice(|index, tag, sub, words| match tag {
+            Tag::Background => {
+                let buf = Self::load_words(words);
+                f(
+                    index,
+                    PackedSliceOp::Background(decode_background_element(sub, &buf).color()),
+                );
+            }
+            Tag::Corner => {
+                let buf = Self::load_words(words);
+                f(
+                    index,
+                    PackedSliceOp::Corner(decode_corner_element(sub, &buf).shape()),
+                );
+            }
+            Tag::ClipToBounds => f(index, PackedSliceOp::ClipToBounds),
+            Tag::Padding => {
+                let buf = Self::load_words(words);
+                f(
+                    index,
+                    PackedSliceOp::Padding(decode_padding_element(sub, &buf).padding()),
+                );
+            }
+            Tag::Size
+            | Tag::Offset
+            | Tag::FractionalOffset
+            | Tag::FillFull
+            | Tag::FillFraction
+            | Tag::Intrinsic => f(index, PackedSliceOp::OtherLayout),
+            Tag::Weight | Tag::Alignment => {}
+        });
+    }
+
+    #[inline]
+    pub(crate) fn for_each_layout_op(&self, mut f: impl FnMut(usize, PackedOp)) {
+        self.for_each_tag_slice(|index, tag, sub, words| match tag {
+            Tag::Background | Tag::Corner | Tag::Weight | Tag::Alignment | Tag::ClipToBounds => {}
+            Tag::Size
+            | Tag::Offset
+            | Tag::FractionalOffset
+            | Tag::FillFull
+            | Tag::FillFraction
+            | Tag::Intrinsic
+            | Tag::Padding => {
+                let buf = Self::load_words(words);
+                f(index, decode_op(tag, sub, &buf));
+            }
+        });
     }
 
     #[inline]
@@ -782,13 +895,24 @@ impl Packed {
 
     #[inline]
     pub(crate) fn op_at(&self, target: usize) -> Option<PackedOp> {
-        let mut found = None;
-        self.for_each_raw(|index, tag, sub, buf| {
+        let mut ops_bits = self.meta();
+        let mut word_offset = 0;
+        let mut index = 0;
+        while ops_bits != 0 {
+            let code = (ops_bits & OP_MASK) as usize;
+            ops_bits >>= OP_BITS;
+            let tag = TAG_TABLE[code >> SUB_BITS]?;
+            let count = WORD_LEN[code] as usize;
+            let words = self.words.get(word_offset..word_offset + count)?;
             if index == target {
-                found = Some(decode_op(tag, sub, buf));
+                let sub = u8::try_from(code & usize::from(SUB_MASK)).unwrap_or(0);
+                let buf = Self::load_words(words);
+                return Some(decode_op(tag, sub, &buf));
             }
-        });
-        found
+            word_offset += count;
+            index += 1;
+        }
+        None
     }
 
     #[inline(never)]

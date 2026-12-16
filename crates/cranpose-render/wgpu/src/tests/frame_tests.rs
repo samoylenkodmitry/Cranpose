@@ -319,7 +319,7 @@ fn described(parts: &[FlushPart<'_>]) -> Vec<Part> {
                 scissor,
                 ..
             } => Part::InPlace(
-                ops.iter().map(|op| op.z_index).collect(),
+                ops.iter().map(|op| op.z_index()).collect(),
                 transform.uniform_parts().1,
                 *scissor,
             ),
@@ -573,17 +573,14 @@ fn a_rotated_child_has_no_axis_aligned_rounded_mask() {
 }
 
 fn op(z_index: usize) -> DrawOp {
-    DrawOp {
-        z_index,
-        kind: DrawOpKind::Run(crate::scenes::DrawIndex::at(0)),
-    }
+    DrawOp::new(z_index, DrawOpKind::Run(crate::scenes::DrawIndex::at(0)))
 }
 
 #[test]
 fn pending_draw_ops_keep_deferred_content_and_respect_capture_depth() {
     let scene = [op(1), op(3), op(5), op(7)];
     let deferred = [op(0), op(2), op(4), op(6)];
-    let depths = |ops: &[DrawOp]| ops.iter().map(|op| op.z_index).collect::<Vec<_>>();
+    let depths = |ops: &[DrawOp]| ops.iter().map(|op| op.z_index()).collect::<Vec<_>>();
     let only_deferred = pending_draw_ops(&scene, 7, 6, &[], &deferred);
     assert_eq!(depths(&only_deferred), [0, 2, 4]);
     assert!(matches!(only_deferred, Cow::Borrowed(_)));
@@ -610,7 +607,7 @@ fn an_inverted_op_range_is_empty_even_when_an_op_sits_at_its_end() {
     assert_eq!(
         filtered_ops_in_range(&ops, 3, 4, &[])
             .iter()
-            .map(|op| op.z_index)
+            .map(|op| op.z_index())
             .collect::<Vec<_>>(),
         [3, 3]
     );

@@ -168,14 +168,14 @@ pub(super) fn record_shown(rows: &mut Vec<Shown>, shown: &[ShownRecord], grid: P
         if row >= rows.len() {
             rows.resize(row + 1, Shown::default());
         }
-        let area = Area::of(shown.area, grid);
+        let area = Area::of(shown.area(), grid);
         // Most records draw all they draw themselves: a leaf, and a
         // record drawn through its own surface.
-        let own = if shown.own == shown.area {
+        let own = if shown.own_equals_area() {
             area
         } else {
-            Area::of(shown.own, grid)
+            Area::of(shown.own(), grid)
         };
-        rows[row] = Shown::new(shown.record.generation, area, own, shown.origin);
+        rows[row] = Shown::new(shown.record.generation, area, own, shown.origin());
     }
 }

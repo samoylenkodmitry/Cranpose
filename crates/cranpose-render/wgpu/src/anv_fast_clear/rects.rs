@@ -197,7 +197,7 @@ fn collect_segment(segment: &PassSegment<'_>, seg_clip: Rect4, collector: &mut R
         }
         let take_op = match (segment.ops.get(oi), segment.composites.get(ci)) {
             // `draw_pass/op_items.rs` draws composites before ops on equal `z_index`.
-            (Some(op), Some(comp)) => op.z_index < comp.z_index,
+            (Some(op), Some(comp)) => op.z_index() < comp.z_index,
             (Some(_), None) => true,
             (None, Some(_)) => false,
             (None, None) => break,
@@ -206,7 +206,7 @@ fn collect_segment(segment: &PassSegment<'_>, seg_clip: Rect4, collector: &mut R
             let op = &segment.ops[oi];
             let op_index = oi;
             oi += 1;
-            match op.kind {
+            match op.kind() {
                 DrawOpKind::Run(index) => {
                     let first_window = (op_index == 0)
                         .then(|| segment.first_run_window.clone())
@@ -214,14 +214,14 @@ fn collect_segment(segment: &PassSegment<'_>, seg_clip: Rect4, collector: &mut R
                     inspect_run(
                         segment,
                         segment.scene.run(index),
-                        op,
+                        *op,
                         first_window,
                         seg_clip,
                         collector,
                     );
                 }
                 _ => {
-                    if let Some(logical) = op_draw_bounds(segment.scene, op, segment.scale) {
+                    if let Some(logical) = op_draw_bounds(segment.scene, *op, segment.scale) {
                         let raw = logical_to_target(logical, segment.scale, segment.offset);
                         if let Some(clipped) = raw.intersect(seg_clip) {
                             collector.record_blended(clipped);
@@ -299,16 +299,16 @@ impl<'a> RunContext<'a> {
     fn new(segment: &PassSegment<'_>, run: &'a RunDraw, seg_clip: Rect4) -> Self {
         let scale = segment.scale;
         let offset = segment.offset;
-        let canonicalize = run.placement.snap_anchor.is_some();
+        let canonicalize = run.placement.has_snap_anchor();
         let snap = run
             .placement
-            .snap_anchor
+            .snap_anchor()
             .map_or_default(|anchor| snap_delta_for_anchor(anchor, scale));
         let run_offset = Point {
             x: run.placement.offset.x + snap.x,
             y: run.placement.offset.y + snap.y,
         };
-        let run_clip = run.placement.clip.map(|clip| {
+        let run_clip = run.placement.clip().map(|clip| {
             let r = device_rect(clip, scale, canonicalize);
             Rect4 {
                 x0: r.x - offset[0],
@@ -479,7 +479,7 @@ fn record_rect_fringes(
 
 fn record_op_fallback(
     segment: &PassSegment<'_>,
-    op: &crate::scene::DrawOp,
+    op: crate::scene::DrawOp,
     seg_clip: Rect4,
     recorded: &mut bool,
     collector: &mut RectCollector,
@@ -499,7 +499,7 @@ fn record_op_fallback(
 fn inspect_run(
     segment: &PassSegment<'_>,
     run: &RunDraw,
-    op: &crate::scene::DrawOp,
+    op: crate::scene::DrawOp,
     first_window: Option<FirstRun>,
     seg_clip: Rect4,
     collector: &mut RectCollector,

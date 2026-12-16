@@ -562,7 +562,7 @@ impl TextResources {
         glyph_cmds: &mut Vec<GlyphDrawCmd>,
         upload: &mut FrameUploads<'_>,
     ) -> bool {
-        if !text_draw.text.static_motion() {
+        if !text_draw.static_motion() {
             return false;
         }
         self.item_cache.sync_atlas(self.glyph_atlas.generation());
@@ -632,7 +632,7 @@ impl TextResources {
         glyph_cmds: &mut Vec<GlyphDrawCmd>,
         upload: &mut FrameUploads<'_>,
     ) -> bool {
-        if !text_and_logical.0.text.static_motion() || text_and_logical.0.text.gradient() {
+        if !text_and_logical.0.static_motion() || text_and_logical.0.has_gradient() {
             return false;
         }
         self.item_cache.sync_atlas(self.glyph_atlas.generation());
@@ -714,7 +714,7 @@ impl TextResources {
         };
         // A retained run's quads are uploaded whole: under a turn only the
         // shared path cuts them to a clip.
-        let clip_needs_cut = !viewport.transform.is_identity() && draw.text_draw.clip.is_some();
+        let clip_needs_cut = !viewport.transform.is_identity() && draw.text_draw.clip().is_some();
         let (cached_glyphs, cached_entries, store_entries, bounds) = match draw.run {
             TextGlyphRunLookup::Cached {
                 glyphs,
@@ -815,7 +815,7 @@ impl TextResources {
         (viewport, root_scale): (ViewportUniformParams, f32),
         out: GlyphEmitOut<'_>,
     ) {
-        let cut = glyph_cut_edges(text_draw.clip, scissor, viewport, root_scale);
+        let cut = glyph_cut_edges(text_draw.clip(), scissor, viewport, root_scale);
         let origin = [raster_rect.x, raster_rect.y];
         let bounds = quads.bounds.at(origin);
         let whole_uncut = viewport.transform.is_identity()
@@ -827,7 +827,7 @@ impl TextResources {
             })
             && quads
                 .bounds
-                .within_viewport(raster_rect, text_draw.clip, viewport, root_scale);
+                .within_viewport(raster_rect, text_draw.clip(), viewport, root_scale);
         // Retained spans compile their glyphs directly into an immutable GPU
         // buffer and never look up `item_cache` on replay; skip populating it
         // during compilation so large static walls do not duplicate every
@@ -875,7 +875,7 @@ impl TextResources {
         let (kind, extent) = Self::append_text_glyph_quad_run(
             raster_rect,
             quads,
-            (text_draw.clip, cut, whole_uncut),
+            (text_draw.clip(), cut, whole_uncut),
             DrawSpace {
                 viewport,
                 scale: root_scale,

@@ -115,8 +115,8 @@ fn release_op(
     deferred: &mut Vec<DrawOp>,
     now_ops: &mut Vec<DrawOp>,
 ) {
-    let blocked = op_draw_bounds(scene, &op, scale).is_some_and(|bounds| {
-        blocked_coverage(holes, op.z_index, DeviceRect::from_logical(bounds, scale))
+    let blocked = op_draw_bounds(scene, op, scale).is_some_and(|bounds| {
+        blocked_coverage(holes, op.z_index(), DeviceRect::from_logical(bounds, scale))
     });
     if blocked {
         deferred.push(op);
@@ -136,11 +136,11 @@ fn ops_below_into<'scene>(
     let range = if drawn_z >= z || scene_ops.is_empty() {
         &scene_ops[0..0]
     } else {
-        let start = scene_ops.partition_point(|op| op.z_index < drawn_z);
-        let end = scene_ops.partition_point(|op| op.z_index < z);
+        let start = scene_ops.partition_point(|op| op.z_index() < drawn_z);
+        let end = scene_ops.partition_point(|op| op.z_index() < z);
         &scene_ops[start..end]
     };
-    let deferred_end = deferred.partition_point(|op| op.z_index < z);
+    let deferred_end = deferred.partition_point(|op| op.z_index() < z);
     if excluded.is_empty() && deferred_end == 0 {
         return FlushedOps::Borrowed(range);
     }
@@ -151,7 +151,7 @@ fn ops_below_into<'scene>(
         merged.extend(range.iter().copied().filter(|op| {
             !excluded
                 .iter()
-                .any(|(from, to)| op.z_index >= *from && op.z_index < *to)
+                .any(|(from, to)| op.z_index() >= *from && op.z_index() < *to)
         }));
     }
     if deferred_end > 0 {
@@ -236,7 +236,7 @@ pub(super) fn prepare_flush<'scene>(
             (None, None) => break,
             (Some(_), None) => true,
             (None, Some(_)) => false,
-            (Some(composite), Some(op)) => composite.z_index <= op.z_index,
+            (Some(composite), Some(op)) => composite.z_index <= op.z_index(),
         };
         if take_composite {
             if let Some(composite) = composites.next() {

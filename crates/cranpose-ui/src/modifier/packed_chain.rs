@@ -41,27 +41,15 @@ fn packed_len(words: &[u32; PACKED_CHAIN_WORDS]) -> usize {
 }
 
 fn packed_capabilities(words: &[u32; PACKED_CHAIN_WORDS]) -> NodeCapabilities {
-    let packed = Packed::from_chain_words(*words);
-    let mut caps = NodeCapabilities::empty();
-    packed.for_each_op(|_, op| caps |= op.capabilities());
-    caps
+    Packed::capabilities_of_meta(words[7])
 }
 
 fn packed_entry_capabilities(words: &[u32; PACKED_CHAIN_WORDS], index: usize) -> NodeCapabilities {
-    Packed::from_chain_words(*words)
-        .op_at(index)
-        .map_or(NodeCapabilities::empty(), |op| op.capabilities())
+    Packed::entry_capabilities_of_meta(words[7], index)
 }
 
 fn packed_aggregate_from(words: &[u32; PACKED_CHAIN_WORDS], index: usize) -> NodeCapabilities {
-    let packed = Packed::from_chain_words(*words);
-    let mut caps = NodeCapabilities::empty();
-    packed.for_each_op(|i, op| {
-        if i >= index {
-            caps |= op.capabilities();
-        }
-    });
-    caps
+    Packed::aggregate_from_meta(words[7], index)
 }
 
 fn packed_plain_entry(

@@ -270,7 +270,10 @@ fn content_draws_in_place(content: SceneView<'_>) -> bool {
         && content.runs().iter().all(run_draws_alike)
         && content.shadow_draws().iter().all(|shadow| {
             !shadow.requires_surface()
-                && shadow.texts.iter().all(|text| whole(text.rect, text.clip))
+                && shadow
+                    .texts
+                    .iter()
+                    .all(|text| whole(text.rect, text.clip()))
         })
         && content
             .rrect_shadows()

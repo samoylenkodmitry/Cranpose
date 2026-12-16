@@ -254,7 +254,7 @@ impl SegmentClip {
     pub(crate) fn of(placement: &crate::scene::Placement, scissored: bool) -> Self {
         if placement.clip_rounded() {
             Self::Rounded
-        } else if placement.clip.is_some() && !scissored {
+        } else if placement.clip().is_some() && !scissored {
             Self::Tested
         } else {
             Self::Untested
@@ -662,7 +662,7 @@ impl ShapePipelineKey {
                 (
                     turns == ShapeTurns::None,
                     turns == ShapeTurns::None
-                        && placement.snap_anchor.is_some()
+                        && placement.snap_anchor().is_some()
                         && snap == ViewportSnap::Whole,
                 ),
             ),
