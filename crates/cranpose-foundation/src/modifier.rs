@@ -49,6 +49,31 @@ pub trait ModifierNodeContext {
     /// Requests that a particular pipeline stage be invalidated.
     fn invalidate(&mut self, _kind: InvalidationKind) {}
 
+    /// Requests every pipeline stage invalidation implied by `capabilities` as
+    /// one batch.
+    fn invalidate_capabilities(&mut self, capabilities: NodeCapabilities) {
+        if capabilities.is_empty() {
+            return;
+        }
+        self.push_active_capabilities(capabilities);
+        if capabilities.contains(NodeCapabilities::LAYOUT) {
+            self.invalidate(InvalidationKind::Layout);
+        }
+        if capabilities.contains(NodeCapabilities::DRAW) {
+            self.invalidate(InvalidationKind::Draw);
+        }
+        if capabilities.contains(NodeCapabilities::POINTER_INPUT) {
+            self.invalidate(InvalidationKind::PointerInput);
+        }
+        if capabilities.contains(NodeCapabilities::SEMANTICS) {
+            self.invalidate(InvalidationKind::Semantics);
+        }
+        if capabilities.contains(NodeCapabilities::FOCUS) {
+            self.invalidate(InvalidationKind::Focus);
+        }
+        self.pop_active_capabilities();
+    }
+
     /// Requests that the node's `update` method run again outside of a
     /// regular composition pass.
     fn request_update(&mut self) {}
@@ -74,121 +99,8 @@ pub trait ModifierNodeContext {
     }
 }
 
-/// Lightweight [`ModifierNodeContext`] implementation that records
-/// invalidation requests and update signals.
-///
-/// The context intentionally avoids leaking runtime details so the core
-/// crate can evolve independently from higher level UI crates. It simply
-/// stores the sequence of requested invalidation kinds and whether an
-/// explicit update was requested. Callers can inspect or drain this state
-/// after driving a [`ModifierNodeChain`] reconciliation pass.
-#[derive(Default, Debug, Clone)]
-pub struct BasicModifierNodeContext {
-    invalidations: ModifierInvalidations,
-    update_requested: bool,
-    /// The capabilities of the nodes interacting with the context, the
-    /// innermost last; nesting stays shallow, so the stack lives inline.
-    active_capabilities: smallvec::SmallVec<[NodeCapabilities; 4]>,
-    node_id: Option<cranpose_core::NodeId>,
-}
-
-impl BasicModifierNodeContext {
-    /// Creates a new empty context.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// A context for the modifier nodes of node `node_id`, holding
-    /// `invalidations` an earlier operation left for this one to report.
-    pub fn for_node(
-        node_id: Option<cranpose_core::NodeId>,
-        invalidations: ModifierInvalidations,
-    ) -> Self {
-        Self {
-            invalidations,
-            node_id,
-            ..Self::default()
-        }
-    }
-
-    /// Returns the ordered list of invalidation kinds that were requested
-    /// since the last call to `clear_invalidations`. Duplicate requests for
-    /// the same kind are coalesced.
-    pub fn invalidations(&self) -> &[ModifierInvalidation] {
-        &self.invalidations
-    }
-
-    /// Removes all currently recorded invalidation kinds.
-    pub fn clear_invalidations(&mut self) {
-        self.invalidations.clear();
-    }
-
-    /// Drains the recorded invalidations and returns them to the caller.
-    pub fn take_invalidations(&mut self) -> ModifierInvalidations {
-        std::mem::take(&mut self.invalidations)
-    }
-
-    /// Returns whether an update was requested since the last call to
-    /// `take_update_requested`.
-    pub fn update_requested(&self) -> bool {
-        self.update_requested
-    }
-
-    /// Returns whether an update was requested and clears the flag.
-    pub fn take_update_requested(&mut self) -> bool {
-        std::mem::take(&mut self.update_requested)
-    }
-
-    /// Sets the node ID associated with this context.
-    pub fn set_node_id(&mut self, id: Option<cranpose_core::NodeId>) {
-        self.node_id = id;
-    }
-
-    fn push_invalidation(&mut self, kind: InvalidationKind) {
-        let mut capabilities = self.current_capabilities();
-        capabilities.insert(NodeCapabilities::for_invalidation(kind));
-        if let Some(existing) = self
-            .invalidations
-            .iter_mut()
-            .find(|entry| entry.kind() == kind)
-        {
-            let updated = existing.capabilities() | capabilities;
-            *existing = ModifierInvalidation::new(kind, updated);
-        } else {
-            self.invalidations
-                .push(ModifierInvalidation::new(kind, capabilities));
-        }
-    }
-
-    fn current_capabilities(&self) -> NodeCapabilities {
-        self.active_capabilities
-            .last()
-            .copied()
-            .unwrap_or_else(NodeCapabilities::empty)
-    }
-}
-
-impl ModifierNodeContext for BasicModifierNodeContext {
-    fn invalidate(&mut self, kind: InvalidationKind) {
-        self.push_invalidation(kind);
-    }
-
-    fn request_update(&mut self) {
-        self.update_requested = true;
-    }
-
-    fn push_active_capabilities(&mut self, capabilities: NodeCapabilities) {
-        self.active_capabilities.push(capabilities);
-    }
-
-    fn pop_active_capabilities(&mut self) {
-        self.active_capabilities.pop();
-    }
-
-    fn node_id(&self) -> Option<cranpose_core::NodeId> {
-        self.node_id
-    }
-}
+mod context;
+pub use context::BasicModifierNodeContext;
 
 const MAX_DELEGATE_DEPTH: usize = 3;
 

@@ -1,10 +1,9 @@
 use std::cell::RefCell;
 
 use super::{
-    AnyModifierElement, DynModifierElement, ElementMaker, EntryElement, InvalidationKind,
-    ModifierNodeChain, ModifierNodeContext, ModifierNodeElement, ModifierNodeEntry,
-    NodeCapabilities, NodeHeld, NodeMaker, TypedModifierElement, modifier_element, new_entry,
-    new_node_entry,
+    AnyModifierElement, DynModifierElement, ElementMaker, EntryElement, ModifierNodeChain,
+    ModifierNodeContext, ModifierNodeElement, ModifierNodeEntry, NodeCapabilities, NodeHeld,
+    NodeMaker, TypedModifierElement, modifier_element, new_entry, new_node_entry,
 };
 
 // Buffers the reconciliation of a chain reuses, held per thread rather than
@@ -315,12 +314,9 @@ pub(super) fn request_update_auto_invalidations(
     capabilities: NodeCapabilities,
 ) {
     if let Some(kind) = element.update_invalidation_kind() {
-        let capabilities = NodeCapabilities::for_invalidation(kind);
-        context.push_active_capabilities(capabilities);
-        context.invalidate(kind);
-        context.pop_active_capabilities();
+        context.invalidate_capabilities(NodeCapabilities::for_invalidation(kind));
     } else if element.auto_invalidates_on_update() {
-        request_auto_invalidations(context, capabilities);
+        context.invalidate_capabilities(capabilities);
     }
 }
 
@@ -328,27 +324,5 @@ pub(super) fn request_auto_invalidations(
     context: &mut dyn ModifierNodeContext,
     capabilities: NodeCapabilities,
 ) {
-    if capabilities.is_empty() {
-        return;
-    }
-
-    context.push_active_capabilities(capabilities);
-
-    if capabilities.contains(NodeCapabilities::LAYOUT) {
-        context.invalidate(InvalidationKind::Layout);
-    }
-    if capabilities.contains(NodeCapabilities::DRAW) {
-        context.invalidate(InvalidationKind::Draw);
-    }
-    if capabilities.contains(NodeCapabilities::POINTER_INPUT) {
-        context.invalidate(InvalidationKind::PointerInput);
-    }
-    if capabilities.contains(NodeCapabilities::SEMANTICS) {
-        context.invalidate(InvalidationKind::Semantics);
-    }
-    if capabilities.contains(NodeCapabilities::FOCUS) {
-        context.invalidate(InvalidationKind::Focus);
-    }
-
-    context.pop_active_capabilities();
+    context.invalidate_capabilities(capabilities);
 }

@@ -667,6 +667,11 @@ impl NodeCache {
         self.cache.borrow().measurement.held()
     }
 
+    #[inline]
+    pub(crate) fn held_alignment_lines(&self) -> Option<cranpose_ui_layout::AlignmentLines> {
+        self.cache.borrow().measurement.held_alignment_lines()
+    }
+
     // Lets go of the measurement the cache holds, for a measure of the node
     // that replaces it.
     pub(crate) fn clear_measurement(&self) {

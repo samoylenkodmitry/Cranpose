@@ -223,6 +223,7 @@ const FLAG_MEASURED_THIS_PASS: u32 = 1 << (FLAGS_SHIFT + 3);
 const FLAG_HAS_IN_PARENT: u32 = 1 << (FLAGS_SHIFT + 4);
 const FLAG_COUNTED_Z_INDEX: u32 = 1 << (FLAGS_SHIFT + 5);
 const FLAG_HAS_MEASURED_CONSTRAINTS: u32 = 1 << (FLAGS_SHIFT + 6);
+const FLAG_HAS_PARENT_DATA: u32 = 1 << (FLAGS_SHIFT + 7);
 
 // A parent's record of one child. It sits in the child's parts, as a node
 // has one parent: the parent lists the parts of its children, and reads
@@ -307,6 +308,11 @@ impl LayoutChildMeasureState {
     #[inline]
     pub(super) fn is_layout_node(&self) -> bool {
         self.flag(FLAG_LAYOUT_NODE)
+    }
+
+    #[inline]
+    pub(super) fn has_parent_data(&self) -> bool {
+        self.flag(FLAG_HAS_PARENT_DATA)
     }
 
     #[inline]
@@ -535,6 +541,7 @@ impl LayoutParts {
         record.revision.set(cache.revision());
         record.note_z_index(self.layout_state().z_index() != 0.0);
         record.set_flag(FLAG_LAYOUT_NODE, binding.layout_node);
+        record.set_flag(FLAG_HAS_PARENT_DATA, binding.parent_data.is_some());
         record.parent_data.set(binding.parent_data.clone());
     }
 
@@ -669,7 +676,6 @@ impl LayoutParts {
         match self.perform_measure(constraints) {
             Ok(measured) => {
                 record.set_force_remeasure(false);
-                cache.store_measurement(constraints, measured);
                 Some(measured)
             }
             Err(err) => {
@@ -798,6 +804,9 @@ pub(super) fn inherited_alignment_lines(
     placements: &[Placement],
     placement_indices: &mut Vec<usize>,
 ) -> AlignmentLines {
+    if child_states.is_empty() {
+        return AlignmentLines::default();
+    }
     index_placements(child_states, placements, placement_indices);
     let mut lines = AlignmentLines::default();
     for (index, child) in child_states.iter().enumerate() {
@@ -805,14 +814,10 @@ pub(super) fn inherited_alignment_lines(
         if !record.measured_this_pass() {
             continue;
         }
-        let placement =
-            placement_for_child(placements, placement_indices, index, record.child_id());
-        if let Some(measured) = child.cache().held_measurement() {
-            lines.merge(
-                measured
-                    .alignment_lines_for_parent()
-                    .translated(placement_position(placement).y),
-            );
+        if let Some(child_lines) = child.cache().held_alignment_lines() {
+            let placement =
+                placement_for_child(placements, placement_indices, index, record.child_id());
+            lines.merge(child_lines.translated(placement_position(placement).y));
         }
     }
     lines

@@ -7,7 +7,7 @@ use crate::collections::growth_slack::GrowthSlack;
 
 mod insert_run;
 mod metadata;
-mod mutation;
+pub(in crate::slot) mod mutation;
 mod values;
 
 pub(crate) use insert_run::ParkedTailStorage;

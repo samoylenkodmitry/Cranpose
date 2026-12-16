@@ -26,7 +26,9 @@ pub use display_scale::{
     MAX_FONT_SCALE, MIN_FONT_SCALE, current_density, current_font_scale, current_font_scale_curve,
     scale_sp, set_density, set_font_scale, set_font_scale_curve,
 };
-pub(crate) use display_scale::{current_host_density, text_layout_stamp};
+pub(crate) use display_scale::{
+    current_host_density, text_layout_stamp, with_text_service_and_host_density,
+};
 use draw_observation::new_draw_observer;
 pub(crate) use draw_observation::{
     DrawObservationScope, clear_draw_observations_for_node, observe_draw_reads,
@@ -610,14 +612,12 @@ pub(crate) fn enter_app_context_by_id<R>(id: AppContextId, f: impl FnOnce() -> R
 
 pub(crate) fn current_app_context() -> Option<Rc<AppContext>> {
     crate::thread_state::try_with(|state| {
-        let mut stack = state.app_context_stack.borrow_mut();
-        loop {
-            let context = stack.last()?;
-            if let Some(context) = context.upgrade() {
-                return Some(context);
-            }
-            stack.pop();
+        if let Some(last) = state.app_context_stack.borrow().last()
+            && let Some(context) = last.upgrade()
+        {
+            return Some(context);
         }
+        display_scale::prune_app_context_stack(state)
     })
     .flatten()
 }

@@ -241,6 +241,17 @@ impl CachedMeasurement {
         }
     }
 
+    #[inline]
+    pub(super) fn held_alignment_lines(&self) -> Option<AlignmentLines> {
+        match self {
+            Self::ValidBaselines {
+                alignment_lines, ..
+            } => Some(*alignment_lines),
+            Self::ValidFull { measured, .. } => Some(measured.alignment_lines_for_parent()),
+            Self::ValidPlain { .. } | Self::Empty { .. } | Self::Retired { .. } => None,
+        }
+    }
+
     pub(super) fn valid_constraints(&self) -> Option<Constraints> {
         match *self {
             Self::ValidPlain { constraints, .. }

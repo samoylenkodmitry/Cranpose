@@ -67,6 +67,7 @@ impl Vacant for RegisteredParent {
 pub(crate) struct LayoutNodeRegistryState {
     parents: RefCell<IdPages<RegisteredParent, 64, 32>>,
     locals: RefCell<HashMap<NodeId, ModifierLocalsHandle>>,
+    has_locals: std::cell::Cell<bool>,
 }
 
 impl LayoutNodeRegistryState {
@@ -74,6 +75,7 @@ impl LayoutNodeRegistryState {
         Self {
             parents: RefCell::default(),
             locals: RefCell::default(),
+            has_locals: std::cell::Cell::new(false),
         }
     }
 
@@ -81,18 +83,23 @@ impl LayoutNodeRegistryState {
         self.parents
             .borrow_mut()
             .update(id.0, |slot| *slot = RegisteredParent::of(node.parent()));
-        self.keep_locals(
-            id,
-            node.modifier_child_capabilities(),
-            node.modifier_locals_handle(),
-        );
+        let capabilities = node.modifier_child_capabilities();
+        if self.has_locals.get() || capabilities.contains(NodeCapabilities::MODIFIER_LOCALS) {
+            self.keep_locals(id, capabilities, node.modifier_locals_handle());
+        }
     }
 
     fn unregister(&self, id: NodeId) {
         self.parents
             .borrow_mut()
             .update(id.0, |slot| *slot = RegisteredParent::UNREGISTERED);
-        self.locals.borrow_mut().remove(&id);
+        if self.has_locals.get() {
+            let mut kept = self.locals.borrow_mut();
+            kept.remove(&id);
+            if kept.is_empty() {
+                self.has_locals.set(false);
+            }
+        }
     }
 
     // Keeps the modifier locals of node `id` while its chain holds some.
@@ -107,13 +114,16 @@ impl LayoutNodeRegistryState {
         match held {
             Some(locals) => {
                 self.locals.borrow_mut().insert(id, locals);
+                self.has_locals.set(true);
             }
-            None => {
+            None if self.has_locals.get() => {
                 let mut kept = self.locals.borrow_mut();
-                if !kept.is_empty() {
-                    kept.remove(&id);
+                kept.remove(&id);
+                if kept.is_empty() {
+                    self.has_locals.set(false);
                 }
             }
+            None => {}
         }
     }
 
@@ -150,7 +160,7 @@ impl LayoutNodeRegistryState {
         start: Option<NodeId>,
         token: &ModifierLocalToken,
     ) -> Option<ResolvedModifierLocal> {
-        if self.locals.borrow().is_empty() {
+        if !self.has_locals.get() {
             return None;
         }
         let mut current = start;

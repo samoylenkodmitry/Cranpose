@@ -117,6 +117,11 @@ impl SlotTable {
     // Notes a record about to enter the table: the records after an open
     // run's subtree leave once its inserts reach `PARK_AFTER_INSERTS`.
     #[inline]
+    pub(in crate::slot) fn has_insert_run(&self) -> bool {
+        self.insert_run.is_some()
+    }
+
+    #[inline]
     pub(in crate::slot) fn note_run_insert(&mut self) {
         if self.insert_run.is_some() {
             self.count_run_insert();

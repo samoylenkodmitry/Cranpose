@@ -20,6 +20,93 @@ struct StartedGroup {
 }
 
 impl SlotTable {
+    // Applies any deferred strict-ancestor group/node span updates held on
+    // open frames so every ancestor `GroupRecord` matches the live table.
+    #[inline]
+    pub(in crate::slot) fn flush_pending_ancestor_spans(
+        &mut self,
+        state: &mut SlotWriteSessionState,
+    ) {
+        if state.has_pending_ancestor_spans {
+            self.flush_pending_ancestor_spans_slow(state);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn flush_pending_ancestor_spans_slow(&mut self, state: &mut SlotWriteSessionState) {
+        let mut carry_groups: u32 = 0;
+        let mut carry_nodes: u32 = 0;
+        for depth in (0..state.group_stack.len()).rev() {
+            let (anchor, index, pending_groups, pending_nodes) = {
+                let frame = &mut state.group_stack[depth];
+                let pg = std::mem::take(&mut frame.pending_ancestor_groups);
+                let pn = std::mem::take(&mut frame.pending_ancestor_nodes);
+                (frame.group_anchor, frame.group_index, pg, pn)
+            };
+            if (carry_groups | carry_nodes) != 0 {
+                if let Some(group_index) = self.open_group_index(anchor, index) {
+                    self.add_group_span_deltas(group_index, carry_groups, carry_nodes);
+                } else {
+                    self.adjust_ancestor_group_spans(
+                        anchor,
+                        i64::from(carry_groups),
+                        i64::from(carry_nodes),
+                    );
+                }
+            }
+            carry_groups = carry_groups.saturating_add(pending_groups);
+            carry_nodes = carry_nodes.saturating_add(pending_nodes);
+        }
+        if (carry_groups | carry_nodes) != 0
+            && !state.group_stack.is_empty()
+            && let Some(root_index) = self.open_group_index(
+                state.group_stack[0].group_anchor,
+                state.group_stack[0].group_index,
+            )
+        {
+            let above_root = self.groups[root_index].parent_anchor;
+            self.adjust_ancestor_group_spans(
+                above_root,
+                i64::from(carry_groups),
+                i64::from(carry_nodes),
+            );
+        }
+        state.has_pending_ancestor_spans = false;
+    }
+
+    #[inline]
+    pub(in crate::slot) fn add_group_span_deltas(
+        &mut self,
+        group_index: usize,
+        groups_delta: u32,
+        nodes_delta: u32,
+    ) {
+        let group = &mut self.groups[group_index];
+        if groups_delta != 0 {
+            group.subtree_len = super::super::checked_u32_delta(
+                group.subtree_len,
+                super::super::CheckedU32Delta::from_i64(
+                    i64::from(groups_delta),
+                    "active group subtree span",
+                ),
+                1,
+                "active group subtree span",
+            );
+        }
+        if nodes_delta != 0 {
+            group.subtree_node_count = super::super::checked_u32_delta(
+                group.subtree_node_count,
+                super::super::CheckedU32Delta::from_i64(
+                    i64::from(nodes_delta),
+                    "active group subtree node count",
+                ),
+                0,
+                "active group subtree node count",
+            );
+        }
+    }
+
     fn open_group_frame(
         &mut self,
         state: &mut SlotWriteSessionState,
@@ -93,6 +180,7 @@ impl SlotWriteSession<'_> {
                 "slot writer discarded stale group frame before beginning a child for anchor {group_anchor:?}"
             );
             // A frame closed without its body's finish may root the insert run.
+            self.table.flush_pending_ancestor_spans(self.state);
             self.table.settle_insert_run();
             if self.state.pop_group_frame().is_none() {
                 return;
@@ -120,6 +208,7 @@ impl SlotWriteSession<'_> {
     ) -> Option<GroupStart<ActiveGroupId>> {
         let parent_anchor = self.state.current_parent_anchor();
         let insert_index = self.state.current_child_cursor();
+        self.table.flush_pending_ancestor_spans(self.state);
         let cursor = ChildCursor::new(parent_anchor, insert_index);
         match self
             .table
@@ -164,6 +253,7 @@ impl SlotWriteSession<'_> {
             return started;
         }
 
+        self.table.flush_pending_ancestor_spans(self.state);
         self.table.settle_insert_run();
         while self.state.pop_group_frame().is_some() {}
         let root_insert_index = self.table.group_count();
@@ -249,6 +339,7 @@ impl SlotWriteSession<'_> {
                 kind: GroupStartKind::Reused,
             },
             ActiveChildResolution::MoveLaterSibling { root } => {
+                self.table.flush_pending_ancestor_spans(self.state);
                 self.table
                     .move_later_sibling_subtree_to_cursor(root, cursor);
                 StartedGroup {
@@ -256,10 +347,31 @@ impl SlotWriteSession<'_> {
                     kind: GroupStartKind::Moved,
                 }
             }
-            ActiveChildResolution::InsertNew => StartedGroup {
-                anchor: self.table.insert_new_group(cursor, key),
-                kind: GroupStartKind::Inserted,
-            },
+            ActiveChildResolution::InsertNew => {
+                let ancestor_spans = if !self.table.has_insert_run()
+                    && self
+                        .state
+                        .group_stack
+                        .last()
+                        .is_some_and(|frame| frame.group_anchor == cursor.parent())
+                {
+                    super::super::table::mutation::AncestorSpans::DeferToFrame
+                } else {
+                    super::super::table::mutation::AncestorSpans::UpdateNow
+                };
+                let (anchor, deferred) =
+                    self.table
+                        .insert_new_group_inner(cursor, key, ancestor_spans);
+                if deferred && let Some(parent) = self.state.group_stack.last_mut() {
+                    parent.pending_ancestor_groups =
+                        parent.pending_ancestor_groups.saturating_add(1);
+                    self.state.has_pending_ancestor_spans = true;
+                }
+                StartedGroup {
+                    anchor,
+                    kind: GroupStartKind::Inserted,
+                }
+            }
         }
     }
 
@@ -271,6 +383,7 @@ impl SlotWriteSession<'_> {
         #[cfg(any(test, debug_assertions))]
         self.state
             .debug_assert_no_pending_payload_location_refreshes("begin_recompose_at_scope");
+        self.table.flush_pending_ancestor_spans(self.state);
         self.table.join_all_late_nodes(self.state);
         let group = self.table.active_group_for_scope(scope)?;
         let anchor = self.table.try_active_group_anchor(group)?;
@@ -346,6 +459,7 @@ impl SlotWriteSession<'_> {
     // the top one, unless one is open.
     #[inline(never)]
     fn root_insert_run(&mut self, index: usize) {
+        self.table.flush_pending_ancestor_spans(self.state);
         if self.table.open_insert_run(index)
             && let Some(frame) = self.state.group_stack.last_mut()
         {
@@ -413,7 +527,9 @@ impl SlotWriteSession<'_> {
                     .is_some_and(GroupFrame::roots_insert_run)),
             "the body's finish ends the insert run its group roots"
         );
-        let Some((group_anchor, opened_index)) = self.state.pop_group_frame() else {
+        let Some((group_anchor, opened_index, pending_groups, pending_nodes)) =
+            self.state.pop_group_frame()
+        else {
             log::error!("slot writer end_group called with an empty group stack");
             return;
         };
@@ -421,6 +537,39 @@ impl SlotWriteSession<'_> {
             log::error!("slot writer end_group ignored stale group frame anchor {group_anchor:?}");
             return;
         };
+        if (pending_groups | pending_nodes) != 0 {
+            if let Some(parent) = self.state.group_stack.last_mut() {
+                if let Some(parent_index) = self
+                    .table
+                    .open_group_index(parent.group_anchor, parent.group_index)
+                {
+                    self.table
+                        .add_group_span_deltas(parent_index, pending_groups, pending_nodes);
+                    parent.pending_ancestor_groups = parent
+                        .pending_ancestor_groups
+                        .saturating_add(pending_groups);
+                    parent.pending_ancestor_nodes =
+                        parent.pending_ancestor_nodes.saturating_add(pending_nodes);
+                } else {
+                    let parent_anchor = self.table.groups[group_index].parent_anchor;
+                    self.table.adjust_ancestor_group_spans(
+                        parent_anchor,
+                        i64::from(pending_groups),
+                        i64::from(pending_nodes),
+                    );
+                }
+            } else {
+                let parent_anchor = self.table.groups[group_index].parent_anchor;
+                self.table.adjust_ancestor_group_spans(
+                    parent_anchor,
+                    i64::from(pending_groups),
+                    i64::from(pending_nodes),
+                );
+                self.state.has_pending_ancestor_spans = false;
+            }
+        } else if self.state.group_stack.is_empty() {
+            self.state.has_pending_ancestor_spans = false;
+        }
         let subtree_end = self.group_subtree_end(group_index, "group end cursor advance");
         self.state.advance_parent_after_child(subtree_end);
     }
@@ -459,10 +608,17 @@ impl SlotWriteSession<'_> {
                 .is_some_and(GroupFrame::roots_insert_run),
             "a group skips only once it composed, so it never roots an insert run"
         );
-        let Some((group_anchor, opened_index)) = self.state.pop_group_frame() else {
+        let Some((group_anchor, opened_index, pending_groups, pending_nodes)) =
+            self.state.pop_group_frame()
+        else {
             log::error!("slot writer skip_and_end_group called with an empty group stack");
             return;
         };
+        debug_assert_eq!(
+            pending_groups | pending_nodes,
+            0,
+            "a skipped group inserts neither child groups nor nodes"
+        );
         let Some(group_index) = self.table.open_group_index(group_anchor, opened_index) else {
             log::error!(
                 "slot writer skip_and_end_group ignored stale group frame anchor {group_anchor:?}"

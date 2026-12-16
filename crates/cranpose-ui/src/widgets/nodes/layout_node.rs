@@ -115,15 +115,21 @@ impl LayoutNode {
     // into a slab slot with no intermediate stack copy.
     #[inline(never)]
     fn default_shell_handles() -> (Rc<LayoutParts>, Rc<crate::density::Density>) {
-        let parts = crate::thread_state::with(|state| {
-            Rc::clone(state.shell_parts.get_or_init(|| {
+        crate::thread_state::with(|state| {
+            let parts = Rc::clone(state.shell_parts.get_or_init(|| {
                 let parts = Rc::new(LayoutParts::empty());
                 parts.cache().set_dirt(LayoutDirt::CLEAN);
                 parts
-            }))
-        });
-        let density = crate::density::shared_density(LayoutEnvironment::default().density);
-        (parts, density)
+            }));
+            let density = {
+                let held = state.node_densities.borrow();
+                held[1].as_ref().or(held[0].as_ref()).map(Rc::clone)
+            }
+            .unwrap_or_else(|| {
+                crate::density::shared_density(LayoutEnvironment::default().density)
+            });
+            (parts, density)
+        })
     }
 
     // A node that waits in a recycle pool for the node that takes its place
@@ -204,7 +210,9 @@ impl LayoutNode {
         if let Err(measure_policy) = measure_policy {
             *parts = Rc::new(LayoutParts::new(LayoutRuntimeState::new(measure_policy)));
         }
-        *density = crate::density::shared_density(environment.density);
+        if **density != environment.density {
+            *density = crate::density::shared_density(environment.density);
+        }
         flags.set(FLAG_NEEDS_SEMANTICS | FLAG_NEEDS_REDRAW | FLAG_SLICES_STALE);
         modifier_chain.set_layout_direction(environment.direction);
         #[cfg(feature = "inspection")]
@@ -222,7 +230,7 @@ impl LayoutNode {
         let parts = Rc::new(LayoutParts::new(LayoutRuntimeState::new(measure_policy)));
         let density = crate::density::shared_density(environment.density);
         let mut node = Self::without_modifier(parts, density, is_virtual, environment.direction);
-        node.sync_modifier_chain(&modifier, None, None);
+        node.sync_modifier_chain(&modifier, None, None, ModifierApply::Set);
         node
     }
 
@@ -619,11 +627,9 @@ impl LayoutNode {
         let owner_context_id = register_layout_node(id, self);
         self.owner_context_id.set(Some(owner_context_id));
 
-        let mut context = self.modifier_chain.context(Some(id));
-        self.modifier_chain.move_to_node(previous, &mut context);
         // The slices carry the node's id; they are collected again.
         self.set_flag(FLAG_SLICES_STALE, true);
-        context.take_invalidations()
+        self.modifier_chain.move_to_node_on_mount(previous, id)
     }
 
     /// Get this node's ID.
@@ -890,7 +896,7 @@ impl Clone for LayoutNode {
             modifier_slices: crate::modifier::SlicesStorage::default(),
             parts: Rc::clone(&self.parts),
         };
-        node.sync_modifier_chain(&self.modifier(), None, None);
+        node.sync_modifier_chain(&self.modifier(), None, None, ModifierApply::Set);
         node
     }
 }

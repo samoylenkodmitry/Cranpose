@@ -421,15 +421,23 @@ impl<T: Clone + 'static> StaticCompositionLocal<T> {
         &self,
         stack: &LocalStackSnapshot,
     ) -> Result<T, StaticDeferred<T>> {
-        let mut last = self.last_read.borrow_mut();
-        if let Some(read) = &*last
+        if stack.is_none() {
+            return Err(StaticDeferred::Default);
+        }
+        if let Some(read) = &*self.last_read.borrow()
             && is_top_frame(&read.frame, stack)
             && let Some(provided) = read.found.upgrade()
         {
             return provided.read();
         }
+        self.cache_provided_under(stack)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn cache_provided_under(&self, stack: &LocalStackSnapshot) -> Result<T, StaticDeferred<T>> {
         let provided = self.find(stack);
-        *last = Some(StaticRead {
+        *self.last_read.borrow_mut() = Some(StaticRead {
             frame: stack.as_ref().map(Rc::downgrade),
             found: provided.downgrade(),
         });

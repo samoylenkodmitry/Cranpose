@@ -97,18 +97,35 @@ impl SlotTable {
             group_index,
             owner,
             checked_usize_to_u32(count, NodeSegment::NAME),
+            super::table::mutation::AncestorSpans::UpdateNow,
         );
     }
 
     // Counts `count` records just put at the end of the segment of the group
     // at `group_index`, whose anchor is `owner`, in that segment, in the
-    // starts of the segments after it and in the spans of the group and its
-    // ancestors.
-    fn count_appended_group_nodes(&mut self, group_index: usize, owner: AnchorId, count: u32) {
+    // starts of the segments after it and in the spans of the group (and its
+    // ancestors according to `ancestor_spans`).
+    fn count_appended_group_nodes(
+        &mut self,
+        group_index: usize,
+        owner: AnchorId,
+        count: u32,
+        ancestor_spans: super::table::mutation::AncestorSpans,
+    ) {
         let count = i64::from(count);
         add_group_segment_len::<NodeSegment>(&mut self.groups, group_index, count);
         shift_group_segment_starts_from::<NodeSegment>(&mut self.groups, group_index + 1, count);
-        self.adjust_ancestor_group_spans(owner, 0, count);
+        if ancestor_spans == super::table::mutation::AncestorSpans::DeferToFrame {
+            let group = &mut self.groups[group_index];
+            group.subtree_node_count = super::checked_u32_delta(
+                group.subtree_node_count,
+                super::CheckedU32Delta::from_i64(count, "active group subtree node count"),
+                0,
+                "active group subtree node count",
+            );
+        } else {
+            self.adjust_ancestor_group_spans(owner, 0, count);
+        }
     }
 
     fn remove_node_range(&mut self, node_range: GroupNodeRange) -> Vec<NodeRecord> {
@@ -218,28 +235,32 @@ impl SlotTable {
             node_index,
             NodeRecord::active(owner, id, parent_id, generation, source, 0),
             &mut Vec::new(),
+            super::table::mutation::AncestorSpans::UpdateNow,
         )
+        .0
     }
 
     // Records `record` at `node_index` of its owner's group, which sits at
     // `group_index`. A record past the group's last one, while many records
     // of other groups follow the group's segment, waits in `late` for the
     // group's body to finish, and so does each record after it: the node
-    // cursor then stands past the group's records.
+    // cursor then stands past the group's records. Returns `true` when
+    // `ancestor_spans` deferred a `+1` node span to the open frame.
     pub(super) fn record_node_at(
         &mut self,
         group_index: usize,
         node_index: usize,
         record: NodeRecord,
         late: &mut Vec<NodeRecord>,
-    ) -> NodeSlotUpdate {
+        ancestor_spans: super::table::mutation::AncestorSpans,
+    ) -> (NodeSlotUpdate, bool) {
         let node_len = self.group_node_len_checked_at(group_index, "node cursor");
         let (id, generation) = (record.id, record.generation);
         if node_index < node_len {
             let existing = *self.group_node_record_at(group_index, node_index);
             if existing.id == id {
                 *self.group_node_record_at_mut(group_index, node_index) = record;
-                return if existing.generation == generation {
+                let update = if existing.generation == generation {
                     NodeSlotUpdate::Reused { id, generation }
                 } else {
                     NodeSlotUpdate::Replaced {
@@ -249,25 +270,41 @@ impl SlotTable {
                         new_generation: generation,
                     }
                 };
+                return (update, false);
             }
         } else {
             let end = self.group_node_start_at(group_index) + node_len;
-            match self.nodes.len().checked_sub(end) {
+            let deferred = match self.nodes.len().checked_sub(end) {
                 Some(past) if node_index == node_len && past <= LATE_PAST_RECORDS => {
                     let owner = record.owner;
                     self.note_run_insert();
                     self.record_segment_range_update_from(group_index);
                     self.nodes.insert(end, record);
-                    self.count_appended_group_nodes(group_index, owner, 1);
+                    self.count_appended_group_nodes(group_index, owner, 1, ancestor_spans);
+                    ancestor_spans == super::table::mutation::AncestorSpans::DeferToFrame
                 }
-                _ => late.push(record),
-            }
-            return NodeSlotUpdate::Inserted { id, generation };
+                _ => {
+                    late.push(record);
+                    false
+                }
+            };
+            return (NodeSlotUpdate::Inserted { id, generation }, deferred);
         }
         let owner = record.owner;
         self.insert_group_node(group_index, node_index, record);
-        self.adjust_ancestor_group_spans(owner, 0, 1);
-        NodeSlotUpdate::Inserted { id, generation }
+        if ancestor_spans == super::table::mutation::AncestorSpans::DeferToFrame {
+            let group = &mut self.groups[group_index];
+            group.subtree_node_count = super::checked_u32_delta(
+                group.subtree_node_count,
+                super::CheckedU32Delta::from_i64(1, "active group subtree node count"),
+                0,
+                "active group subtree node count",
+            );
+            (NodeSlotUpdate::Inserted { id, generation }, true)
+        } else {
+            self.adjust_ancestor_group_spans(owner, 0, 1);
+            (NodeSlotUpdate::Inserted { id, generation }, false)
+        }
     }
 
     pub(super) fn find_node_record_by_source_at(

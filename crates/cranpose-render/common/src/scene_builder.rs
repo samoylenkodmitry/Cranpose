@@ -43,7 +43,6 @@ use node_data::{
 };
 mod direct_layer;
 mod node_layer;
-use direct_layer::write_node_layer_by_id;
 use node_layer::{
     AbsOrigin, LowerContext, WrapperLevel, WrapperPlacement, assign_layer, assign_wrapper_head,
     clear_wrapper_draws, hit_test_from_slices, layer_and_node_bounds, layer_identity,

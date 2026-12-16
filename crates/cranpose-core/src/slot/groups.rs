@@ -124,16 +124,6 @@ impl SlotTable {
         self.groups[group_index].anchor
     }
 
-    #[cfg(any(test, debug_assertions))]
-    pub(in crate::slot) fn group_parent_anchor_at_index(
-        &self,
-        group_index: usize,
-    ) -> Option<AnchorId> {
-        self.groups
-            .get(group_index)
-            .map(|group| group.parent_anchor)
-    }
-
     #[inline(always)]
     pub(in crate::slot) fn group_scope_at_index(
         &self,
@@ -157,7 +147,7 @@ impl SlotTable {
         group.subtree_len as usize
     }
 
-    #[cfg(any(test, debug_assertions))]
+    #[cfg(test)]
     #[inline(always)]
     pub(in crate::slot) fn group_subtree_end_at_index(&self, group_index: usize) -> usize {
         group_index + self.group_subtree_len_at_index(group_index)

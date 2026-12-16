@@ -1,6 +1,6 @@
 mod finalize;
 mod finish;
-mod frames;
+pub(in crate::slot) mod frames;
 mod group;
 mod key_state;
 mod keys;

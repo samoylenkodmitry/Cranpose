@@ -130,15 +130,42 @@ pub(crate) fn current_host_density() -> Option<(f32, crate::font_scale::FontScal
     })
 }
 
-/// What a prepared text layout is valid for: the text service's generation
-/// and the display density + font scale curve's fingerprint, read in one app
-/// context access.
+#[cold]
+#[inline(never)]
+pub(super) fn prune_app_context_stack(
+    state: &crate::thread_state::UiThreadState,
+) -> Option<Rc<AppContext>> {
+    let mut stack = state.app_context_stack.borrow_mut();
+    while let Some(context) = stack.last() {
+        if let Some(context) = context.upgrade() {
+            return Some(context);
+        }
+        stack.pop();
+    }
+    None
+}
+
+// What a prepared text layout is valid for: the text service's generation
+// and the display density + font scale curve's fingerprint, read in one app
+// context access.
 pub(crate) fn text_layout_stamp() -> (u64, u32) {
     let context = require_current_app_context("text layout stamp access");
     (
         context.text.generation(),
         context.state.text_scale_fingerprint.get(),
     )
+}
+
+pub(crate) fn with_text_service_and_host_density<R>(
+    f: impl FnOnce(&crate::text::measure::TextService, (f32, crate::font_scale::FontScaleCurve)) -> R,
+) -> R {
+    let context = require_current_app_context("text service access");
+    context.text.pay_owed_pass();
+    let density = (
+        f32::from_bits(context.state.density_bits.get()),
+        context.state.font_scale.get(),
+    );
+    f(&context.text, density)
 }
 
 /// A size in scale-independent pixels, in dp, through the running app's curve.

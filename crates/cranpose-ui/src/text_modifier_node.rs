@@ -7,9 +7,9 @@ use std::{
 
 use cranpose_core::PackedU64;
 use cranpose_foundation::{
-    Constraints, DelegatableNode, DrawModifierNode, InvalidationKind, LayoutModifierNode,
-    Measurable, ModifierNode, ModifierNodeContext, ModifierNodeElement, NodeCapabilities,
-    NodeHandle, NodeState, SemanticsConfiguration, SemanticsNode, Size, WeakNodeHandle,
+    Constraints, DelegatableNode, DrawModifierNode, LayoutModifierNode, Measurable, ModifierNode,
+    ModifierNodeContext, ModifierNodeElement, NodeCapabilities, NodeHandle, NodeState,
+    SemanticsConfiguration, SemanticsNode, Size, WeakNodeHandle,
 };
 
 use crate::{
@@ -449,9 +449,9 @@ impl DelegatableNode for TextModifierNode {
 
 impl ModifierNode for TextModifierNode {
     fn on_attach(&mut self, context: &mut dyn ModifierNodeContext) {
-        context.invalidate(InvalidationKind::Layout);
-        context.invalidate(InvalidationKind::Draw);
-        context.invalidate(InvalidationKind::Semantics);
+        context.invalidate_capabilities(
+            NodeCapabilities::LAYOUT | NodeCapabilities::DRAW | NodeCapabilities::SEMANTICS,
+        );
     }
 
     fn as_draw_node(&self) -> Option<&dyn DrawModifierNode> {

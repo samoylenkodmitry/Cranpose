@@ -63,12 +63,19 @@ impl SlotTable {
     }
 
     pub(crate) fn validate(&self) -> Result<(), SlotInvariantError> {
+        self.validate_with_groups(&self.groups)
+    }
+
+    pub(super) fn validate_with_groups(
+        &self,
+        groups: &[super::GroupRecord],
+    ) -> Result<(), SlotInvariantError> {
         self.payloads.validate_integrity()?;
         let mut checks = ActiveSlotTreeChecks::new(self);
         validate_slot_tree(
             SlotTreeView {
                 tree: SlotTreeContext::Active,
-                groups: &self.groups,
+                groups,
                 payloads: &self.payloads,
                 nodes: &self.nodes,
             },
