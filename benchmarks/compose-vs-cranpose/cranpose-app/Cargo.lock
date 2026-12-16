@@ -956,6 +956,7 @@ dependencies = [
  "read-fonts",
  "smallvec",
  "thiserror 2.0.21",
+ "tinystr",
  "unicode-bidi",
 ]
 

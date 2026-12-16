@@ -742,6 +742,11 @@ impl NodeCache {
     // children's sizes.
     pub(crate) fn store_measurement(&self, constraints: Constraints, measured: MeasuredNode) {
         let mut cache = self.cache.borrow_mut();
+        if matches!(&*cache, CachedMeasurement::Empty { .. }) {
+            self.set_flag(IGNORES_CHILD_SIZES_BIT, false);
+            *cache = CachedMeasurement::pack_valid(constraints, measured, CompactHold::None, None);
+            return;
+        }
         if cache.rekey_valid(constraints, Some(measured)) {
             return;
         }
@@ -770,6 +775,16 @@ impl NodeCache {
         ignores_child_sizes: bool,
     ) {
         let mut cache = self.cache.borrow_mut();
+        if matches!(&*cache, CachedMeasurement::Empty { .. }) {
+            self.set_flag(IGNORES_CHILD_SIZES_BIT, ignores_child_sizes);
+            *cache = CachedMeasurement::pack_valid(
+                constraints,
+                measured,
+                CompactHold::pack(hold, constraints, measured, None),
+                None,
+            );
+            return;
+        }
         let (_, hold_box, measured_box) = cache.take_boxes();
         self.set_flag(IGNORES_CHILD_SIZES_BIT, ignores_child_sizes);
         *cache.inner_mut() = CachedMeasurement::pack_valid(

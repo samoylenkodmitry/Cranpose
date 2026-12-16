@@ -11,6 +11,7 @@ pub(crate) mod recent_values;
 mod returning_texts;
 pub(crate) mod shared_plain_text;
 mod shared_text;
+mod short_plain_interner;
 #[cfg(any(test, feature = "test-helpers"))]
 mod test_fonts;
 mod text_key;

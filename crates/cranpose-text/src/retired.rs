@@ -88,9 +88,10 @@ impl Retired<Arc<RenderString>> {
         let Some(content) = text.into_plain_content() else {
             return;
         };
-        if content
-            .plain_capacity()
-            .is_some_and(|capacity| capacity <= LONGEST)
+        if Arc::strong_count(&content) <= 2
+            && content
+                .plain_capacity()
+                .is_some_and(|capacity| capacity <= LONGEST)
         {
             self.retire(content);
         }

@@ -130,6 +130,11 @@ impl SizeElement {
         self.fixes(MIN_HEIGHT, MAX_HEIGHT, FIXED_HEIGHT)
     }
 
+    #[inline]
+    pub(crate) fn fixes_both_axes(&self) -> bool {
+        self.enforce_incoming() && self.fixes_width() && self.fixes_height()
+    }
+
     // Whether no bound of the axis whose slots are `min` and `max` is set.
     fn frees(&self, min: usize, max: usize) -> bool {
         self.flags & ((1 << min) | (1 << max)) == 0

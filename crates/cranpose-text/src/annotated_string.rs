@@ -188,20 +188,21 @@ impl RenderString {
     // annotations; `None` otherwise.
     pub(crate) fn plain_capacity(&self) -> Option<usize> {
         match &self.body {
+            RenderBody::Inline(_) => Some(0),
             RenderBody::Plain(text) => Some(text.capacity()),
             RenderBody::Styled(_) => None,
         }
     }
 
-    // Makes a plain string hold `text`, reusing inline or existing heap room.
+    // Makes a plain string hold `text`, reusing existing heap room when present.
     pub(crate) fn refill_plain(&mut self, text: &str) {
         match &mut self.body {
             RenderBody::Plain(buf) => {
                 buf.clear();
                 buf.push_str(text);
             }
-            RenderBody::Styled(_) => {
-                self.body = RenderBody::Plain(text.to_owned());
+            RenderBody::Inline(_) | RenderBody::Styled(_) => {
+                self.body = RenderBody::from_str_plain(text);
             }
         }
         self.hash = render_hash_impl(text, &[], &[]);

@@ -190,10 +190,15 @@ impl LayoutNode {
         };
         self.modifier_chain
             .set_debug_logging(self.flag(super::FLAG_DEBUG_MODIFIERS));
-        let mut context = self.modifier_chain.context(self.id.get());
+        let is_unattached_fill = matches!(mode, ModifierApply::Fill) && self.id.get().is_none();
+        let mut context = if is_unattached_fill {
+            self.modifier_chain.fill_context(None)
+        } else {
+            self.modifier_chain.context(self.id.get())
+        };
         let (in_place, modifier_local_invalidations) =
             reconcile(&mut self.modifier_chain, &mut resolver, &mut context);
-        if matches!(mode, ModifierApply::Fill) && self.id.get().is_none() {
+        if is_unattached_fill {
             let curr_caps = self.modifier_capabilities();
             if curr_caps.contains(NodeCapabilities::WINDOW_ROOT) {
                 self.note_semantics_layout_change();

@@ -58,8 +58,8 @@ pub(crate) enum SlicesStorage {
 }
 
 const _: () = assert!(
-    size_of::<SlicesStorage>() <= 56,
-    "SlicesStorage stays at most 56 B"
+    size_of::<SlicesStorage>() <= 40,
+    "SlicesStorage stays at most 40 B"
 );
 
 impl Default for SlicesStorage {
@@ -334,7 +334,19 @@ fn collect_packed_modifier_slices(
             layout_ordinal += 1;
         }
     });
-    if !backgrounds.slots.is_empty() {
+    if backgrounds.slots.len() == 1
+        && slices.primary.draw_len() == 0
+        && slices.layer_depth() == 0
+        && let Some(slot) = backgrounds.slots.pop()
+    {
+        slices
+            .primary
+            .push_draw(DrawCommand::Background(crate::BackgroundDraw::new(
+                slot.color,
+                slot.corner_shape,
+                slot.coordinator,
+            )));
+    } else if !backgrounds.slots.is_empty() {
         slices.primary.reserve_draws_exact(backgrounds.slots.len());
         backgrounds.insert_into(slices);
         slices.primary.shrink_draws();
@@ -364,6 +376,9 @@ fn collect_modifier_slices_into(
         if has_draw {
             collect_packed_modifier_slices(packed, slices, parts, density, has_layout);
         }
+        return;
+    }
+    if try_collect_single_text_slice(chain, caps, parts, slices) {
         return;
     }
 
@@ -438,6 +453,33 @@ fn collect_modifier_slices_into(
     // many commands on rebuild so they fit without growing. Skip a 4 -> 3
     // shrink on spilled vectors so 3-draw nodes do not realloc on every build.
     slices.primary.shrink_draws();
+}
+
+fn try_collect_single_text_slice(
+    chain: &ModifierNodeChain,
+    caps: NodeCapabilities,
+    parts: Option<&Rc<LayoutParts>>,
+    slices: &mut ModifierNodeSlices,
+) -> bool {
+    if caps.contains(NodeCapabilities::POINTER_INPUT)
+        || !caps.contains(NodeCapabilities::DRAW | NodeCapabilities::LAYOUT)
+    {
+        return false;
+    }
+    chain
+        .with_single_node(|node| {
+            let Some(text_node) = node.as_any().downcast_ref::<TextModifierNode>() else {
+                return false;
+            };
+            if let Some(handle) = text_node.layout_handle() {
+                slices.primary.set_text(TextSlice::text(
+                    handle,
+                    CoordinatorRect::new(parts, 0, EdgeInsets::default()),
+                ));
+            }
+            true
+        })
+        .unwrap_or(false)
 }
 
 #[cold]

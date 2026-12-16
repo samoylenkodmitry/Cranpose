@@ -67,6 +67,12 @@ impl TextSource {
 // text shows it: what `format!` and `to_string` leave past a short number.
 const SPARE_ROOM_KEPT: usize = 8;
 
+#[derive(Clone, Copy)]
+enum PlainTextMode {
+    Initial,
+    Updated,
+}
+
 /// A fixed text as a widget was given it, which the widget compares with the
 /// text its node shows without making a copy, and gives the node when the
 /// node shows another.
@@ -126,23 +132,36 @@ impl StaticText {
     // up when the app context keeps one. An owned string keeps its room for
     // as long as the text shows it, so a room with more than
     // `SPARE_ROOM_KEPT` bytes past the text gives the rest back first.
-    fn into_annotated(self) -> crate::text::AnnotatedString {
+    fn into_annotated_with(self, mode: PlainTextMode) -> crate::text::AnnotatedString {
         let context = crate::render_state::current_app_context();
         match self {
             Self::Owned(mut text) => {
                 if text.capacity() - text.len() > SPARE_ROOM_KEPT {
                     text.shrink_to_fit();
                 }
-                match context {
-                    Some(context) => context.text.plain_string(text),
-                    None => crate::text::AnnotatedString::new(text),
+                match (context, mode) {
+                    (Some(context), PlainTextMode::Initial) => {
+                        context.text.plain_string_initial(text)
+                    }
+                    (Some(context), PlainTextMode::Updated) => context.text.plain_string(text),
+                    (None, _) => crate::text::AnnotatedString::new(text),
                 }
             }
-            Self::Borrowed(text) => {
-                context.map_or_else(|| text.into(), |context| context.text.plain_text(text))
-            }
+            Self::Borrowed(text) => match (context, mode) {
+                (Some(context), PlainTextMode::Initial) => context.text.plain_text_initial(text),
+                (Some(context), PlainTextMode::Updated) => context.text.plain_text(text),
+                (None, _) => text.into(),
+            },
             Self::Annotated(text) => text,
         }
+    }
+
+    fn into_annotated(self) -> crate::text::AnnotatedString {
+        self.into_annotated_with(PlainTextMode::Updated)
+    }
+
+    fn into_annotated_initial(self) -> crate::text::AnnotatedString {
+        self.into_annotated_with(PlainTextMode::Initial)
     }
 }
 
@@ -309,7 +328,7 @@ impl TextNodeModifier {
     #[inline(never)]
     fn take_element(&mut self) -> TextModifierElement {
         TextModifierElement::with_shared_style(
-            std::mem::take(&mut self.text).into_annotated(),
+            std::mem::take(&mut self.text).into_annotated_initial(),
             Arc::clone(&self.style),
             self.options,
             self.density,

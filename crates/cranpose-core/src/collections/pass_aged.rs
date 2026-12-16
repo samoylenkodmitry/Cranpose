@@ -41,7 +41,7 @@ pub struct PassAgedCache<K, V> {
     // The entries this pass asked for again.
     again: Order,
     // The keys that left `once` for room, so one that comes back is known.
-    left: RecentHashes,
+    left: RecentHashes<4>,
     cap: NonZeroUsize,
     pass: u64,
 }
@@ -57,7 +57,7 @@ where
             slots: LinkedSlots::new(),
             once: Order::default(),
             again: Order::default(),
-            left: RecentHashes::new(cap.get()),
+            left: RecentHashes::new(cap.get().saturating_mul(4)),
             cap,
             pass: 0,
         }
