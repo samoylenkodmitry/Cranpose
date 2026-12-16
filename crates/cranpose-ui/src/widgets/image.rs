@@ -560,14 +560,14 @@ pub fn rememberSvg(bytes: &'static [u8]) -> Result<SvgPainter, SvgPainterError> 
     })
 }
 
-/// Measure policy for Image that preserves aspect ratio when constraints
-/// force the image smaller than its intrinsic size.
-///
-/// Unlike [`LeafMeasurePolicy`] which clamps width and height independently,
-/// this scales both dimensions by the same factor so the image is never
-/// distorted by layout constraints.
+// Measure policy for Image that preserves aspect ratio when constraints
+// force the image smaller than its intrinsic size.
+//
+// Unlike [`LeafMeasurePolicy`] which clamps width and height independently,
+// this scales both dimensions by the same factor so the image is never
+// distorted by layout constraints.
 #[derive(Clone, Debug, PartialEq)]
-struct ImageMeasurePolicy {
+pub(crate) struct ImageMeasurePolicy {
     intrinsic_size: Size,
 }
 

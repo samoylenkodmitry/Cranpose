@@ -6,7 +6,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use cranpose_core::{MemoryApplier, Node, NodeError, NodeId, NodeIdCell, PackedU64};
+use cranpose_core::{MemoryApplier, Node, NodeError, NodeId, NodeIdCell};
 use cranpose_ui_graphics::shared_sort::sort_positions;
 use cranpose_ui_layout::{AlignmentLines, Constraints, MeasurePolicy, Placement};
 use smallvec::SmallVec;
@@ -111,9 +111,6 @@ impl LayoutBuilderState {
 
 pub(super) struct LayoutChildFrame {
     pub(super) builder: Cell<Option<Rc<LayoutBuilderState>>>,
-    // The first error a child recorded in the pass, boxed: most passes
-    // record none.
-    pub(super) error: Cell<Option<Box<NodeError>>>,
     pass: Cell<ChildPass>,
     // The node whose children the frame binds, which places them.
     parent: NodeIdCell,
@@ -126,8 +123,8 @@ pub(super) struct LayoutChildFrame {
 }
 
 const _: () = assert!(
-    size_of::<LayoutChildFrame>() <= 40,
-    "LayoutChildFrame stays at most 40 B"
+    size_of::<LayoutChildFrame>() <= 32,
+    "LayoutChildFrame stays at most 32 B"
 );
 
 // What a node binds its children for.
@@ -146,7 +143,6 @@ impl LayoutChildFrame {
     pub(super) fn new(parent_parts: Weak<LayoutParts>) -> Self {
         Self {
             builder: Cell::new(None),
-            error: Cell::new(None),
             pass: Cell::new(ChildPass::default()),
             parent: NodeIdCell::new(None),
             placed_with_z_index: Cell::new(0),
@@ -155,7 +151,6 @@ impl LayoutChildFrame {
     }
 
     pub(super) fn bind(&self, builder: &Rc<LayoutBuilderState>, parent: NodeId, pass: ChildPass) {
-        self.error.take();
         self.builder.set(Some(Rc::clone(builder)));
         self.pass.set(pass);
         self.parent.set(Some(parent));
@@ -192,18 +187,17 @@ impl LayoutChildFrame {
     // node with the same parts.
     fn start_over(&self) {
         self.unbind();
-        self.error.take();
         self.pass.set(ChildPass::default());
         self.parent.set(None);
         self.placed_with_z_index.set(0);
     }
 
     fn record_error(&self, err: NodeError) {
-        if !read_cell(&self.builder, Option::is_some) {
-            return;
-        }
-        let first = self.error.take();
-        self.error.set(first.or_else(|| Some(Box::new(err))));
+        read_cell(&self.builder, |builder| {
+            if let Some(builder) = builder.as_ref() {
+                builder.child_error.record(err);
+            }
+        });
     }
 }
 
@@ -244,7 +238,7 @@ pub(crate) struct LayoutChildMeasureState {
     frame: Cell<Option<Weak<LayoutChildren>>>,
     // The revision of the child's cache when the record last read the child.
     revision: Cell<u32>,
-    pub(super) cache_epoch: Cell<PackedU64>,
+    pub(super) cache_epoch: Cell<u32>,
     pub(super) parent_data: Cell<SharedParentData>,
     // The constraints the parent's last measure gave the child (valid when
     // `FLAG_HAS_MEASURED_CONSTRAINTS` is set).
@@ -257,8 +251,8 @@ pub(crate) struct LayoutChildMeasureState {
 }
 
 const _: () = assert!(
-    size_of::<LayoutChildMeasureState>() <= 64,
-    "LayoutChildMeasureState stays at most 64 B"
+    size_of::<LayoutChildMeasureState>() <= 56,
+    "LayoutChildMeasureState stays at most 56 B"
 );
 
 impl Default for LayoutChildMeasureState {
@@ -482,7 +476,7 @@ impl LayoutChildMeasureState {
         self.node_id.set(None);
         self.set_flag(FLAG_LAYOUT_NODE, false);
         self.revision.set(0);
-        self.cache_epoch.set(PackedU64::default());
+        self.cache_epoch.set(0);
         self.parent_data.take();
     }
 
@@ -495,10 +489,13 @@ impl LayoutChildMeasureState {
         pass: &LayoutBuilderState,
     ) {
         let child_epoch = cache.epoch();
-        let stale = dirty || child_epoch < pass.cache_floor;
+        let stale = dirty
+            || (pass.cache_floor != 0
+                && (child_epoch == 0
+                    || child_epoch.wrapping_sub(pass.cache_floor) >= (1u32 << 31)));
         let cache_epoch = if stale { pass.cache_epoch } else { child_epoch };
         cache.activate(cache_epoch);
-        self.cache_epoch.set(PackedU64::new(cache_epoch));
+        self.cache_epoch.set(cache_epoch);
         self.set_force_remeasure(stale || descendant_dirty);
         if measures {
             self.set_measured_this_pass(false);
@@ -655,7 +652,7 @@ impl LayoutParts {
             record.set_measured_constraints(Some(constraints));
         }
         let cache = self.cache();
-        cache.activate(record.cache_epoch.get().get());
+        cache.activate(record.cache_epoch.get());
         if !record.force_remeasure()
             && let Some(cached) = cache.get_measurement(constraints)
         {
@@ -748,14 +745,6 @@ impl LayoutRuntimeState {
             }
             unique
         })
-    }
-
-    // The first error a child recorded in the pass, taken.
-    pub(super) fn take_child_error(&self) -> Option<NodeError> {
-        self.children
-            .as_ref()
-            .and_then(|children| children.frame.error.take())
-            .map(|err| *err)
     }
 
     // Places the children the last measure measured and notes in each
@@ -880,8 +869,8 @@ pub(super) struct LayoutChildren {
 }
 
 const _: () = assert!(
-    size_of::<LayoutChildren>() <= 72,
-    "LayoutChildren stays at most 72 B"
+    size_of::<LayoutChildren>() <= 64,
+    "LayoutChildren stays at most 64 B"
 );
 
 impl LayoutChildren {

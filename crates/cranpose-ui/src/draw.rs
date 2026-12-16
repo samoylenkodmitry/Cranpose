@@ -25,6 +25,11 @@ pub enum DrawCommand {
     Background(BackgroundDraw),
 }
 
+const _: () = assert!(
+    size_of::<DrawCommand>() <= 24,
+    "DrawCommand stays at most 24 B"
+);
+
 impl DrawCommand {
     /// Records the command's drawing into `scope`: the whole command, its
     /// content marker included.

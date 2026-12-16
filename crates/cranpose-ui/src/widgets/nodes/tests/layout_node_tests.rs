@@ -604,7 +604,7 @@ fn a_filled_shell_of_a_virtual_node_is_a_plain_node() {
     shell.prepare_for_recycle();
     assert!(shell.is_virtual(), "a shell keeps the kind of its node");
     shell.fill(
-        Rc::new(TestMeasurePolicy),
+        crate::widgets::held_policy::StoredMeasurePolicy::from_rc(Rc::new(TestMeasurePolicy)),
         LayoutEnvironment::default(),
         RecyclableShell::Pooled,
     );

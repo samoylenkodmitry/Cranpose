@@ -591,7 +591,7 @@ impl LayoutBuilderState {
                 return false;
             }
             if let Some(data) = parent_data
-                && record.reads_parent_data_change(&*runtime_state.measure_policy, data)
+                && record.reads_parent_data_change(runtime_state.measure_policy(), data)
             {
                 return false;
             }

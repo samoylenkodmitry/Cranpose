@@ -5,12 +5,13 @@ use std::{cell::RefCell, rc::Rc};
 
 use cranpose_core::NodeId;
 use cranpose_ui_graphics::{Rect, Size};
-use cranpose_ui_layout::{MeasurePolicy, Placement};
+use cranpose_ui_layout::Placement;
 
 use super::{ChildPlacement, LayoutCells, NodeCache};
 use crate::{
     layout::{LayoutChildMeasureState, LayoutRuntimeState},
     render_state::AppContext,
+    widgets::held_policy::StoredMeasurePolicy,
 };
 
 // What layout reaches of a node without the applier, and what its parent's
@@ -31,8 +32,8 @@ pub(crate) struct LayoutParts {
 // Past 344 B, the block an `Rc` of the parts takes moves to the C library
 // allocator's next size, which a scroll that makes nodes pays for.
 const _: () = assert!(
-    size_of::<LayoutParts>() <= 288,
-    "LayoutParts stays at most 288 B"
+    size_of::<LayoutParts>() <= 248,
+    "LayoutParts stays at most 248 B"
 );
 
 impl LayoutParts {
@@ -48,9 +49,7 @@ impl LayoutParts {
     // Parts with the empty measure policy, whose runtime state stays empty:
     // a subcompose node measures its children through a policy of its own.
     pub(crate) fn empty() -> Self {
-        Self::new(LayoutRuntimeState::new(
-            super::layout_node::empty_measure_policy(),
-        ))
+        Self::new(LayoutRuntimeState::new(StoredMeasurePolicy::empty()))
     }
 
     // Lets go of what the node held, as it leaves the tree for the recycle
@@ -71,8 +70,8 @@ impl LayoutParts {
     #[inline]
     pub(crate) fn refill(
         parts: &Rc<Self>,
-        policy: Rc<dyn MeasurePolicy>,
-    ) -> Result<(), Rc<dyn MeasurePolicy>> {
+        policy: StoredMeasurePolicy,
+    ) -> Result<(), StoredMeasurePolicy> {
         // Another holder of the parts may be in a borrow of them: the count
         // of holders comes before the borrow.
         if Rc::strong_count(parts) != 1 {
@@ -84,8 +83,8 @@ impl LayoutParts {
     #[inline(never)]
     fn refill_held(
         parts: &Rc<Self>,
-        policy: Rc<dyn MeasurePolicy>,
-    ) -> Result<(), Rc<dyn MeasurePolicy>> {
+        policy: StoredMeasurePolicy,
+    ) -> Result<(), StoredMeasurePolicy> {
         let mut runtime_state = parts.runtime_state.borrow_mut();
         if Rc::weak_count(parts) != runtime_state.own_parts_handles() {
             return Err(policy);

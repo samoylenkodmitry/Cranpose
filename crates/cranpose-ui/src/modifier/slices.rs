@@ -37,8 +37,8 @@ pub struct ModifierNodeSlices {
 }
 
 const _: () = assert!(
-    size_of::<ModifierNodeSlices>() <= 80,
-    "ModifierNodeSlices stays at most 80 B"
+    size_of::<ModifierNodeSlices>() <= 64,
+    "ModifierNodeSlices stays at most 64 B"
 );
 
 // What a chain's clips and graphics layers give: made at the chain's
@@ -633,8 +633,8 @@ impl ModifierNodeSlices {
     /// Returns the text the node shows with its span styles, or `None` when the node shows no text.
     pub fn annotated_text(&self) -> Option<SliceTextRef<'_, crate::text::AnnotatedString>> {
         Some(SliceTextRef(match self.primary.text()? {
-            TextSlice::Text { layout, .. } => TextBorrow::Layout(layout.annotated_text()),
             TextSlice::Field(field) => TextBorrow::Field(&field.content),
+            text => TextBorrow::Layout(text.text_layout()?.annotated_text()),
         }))
     }
 
@@ -656,8 +656,8 @@ impl ModifierNodeSlices {
     /// Returns the style of the text the node shows, or `None` when the node shows no text.
     pub fn text_style(&self) -> Option<SliceTextRef<'_, TextStyle>> {
         Some(SliceTextRef(match self.primary.text()? {
-            TextSlice::Text { layout, .. } => TextBorrow::Layout(layout.style()),
             TextSlice::Field(field) => TextBorrow::Field(&field.style),
+            text => TextBorrow::Layout(text.text_layout()?.style()),
         }))
     }
 
@@ -666,8 +666,8 @@ impl ModifierNodeSlices {
     #[inline]
     pub fn text_layout_options(&self) -> Option<TextLayoutOptions> {
         match self.primary.text()? {
-            TextSlice::Text { layout, .. } => Some(layout.options()),
             TextSlice::Field(_) => Some(TextLayoutOptions::default()),
+            text => Some(text.text_layout()?.options()),
         }
     }
 
@@ -681,7 +681,7 @@ impl ModifierNodeSlices {
     pub fn text_pan_resolver(&self) -> Option<TextPanResolver> {
         match self.primary.text()? {
             TextSlice::Field(field) => field.pan.clone(),
-            TextSlice::Text { .. } => None,
+            TextSlice::Text { .. } | TextSlice::InsetText(_) => None,
         }
     }
 
@@ -718,8 +718,8 @@ impl ModifierNodeSlices {
     #[inline]
     pub fn measured_text_layout(&self) -> Option<Rc<crate::text::PreparedTextLayout>> {
         match self.primary.text()? {
-            TextSlice::Text { layout, .. } => layout.measured_layout(),
             TextSlice::Field(field) => Some(field.layout.measured_layout(&field.style)),
+            text => text.text_layout()?.measured_layout(),
         }
     }
 

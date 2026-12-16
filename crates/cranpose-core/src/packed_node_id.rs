@@ -1,24 +1,31 @@
-//! A node id or none in one word.
+//! An optional [`NodeId`] kept in four bytes, using [`u32::MAX`] for `None`.
 
 use crate::NodeId;
 
-/// A node id or none in one word, where `Option<NodeId>` takes two: no node
-/// takes the id `usize::MAX`, as ids index the applier's nodes, and the
-/// value keeps it for none.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PackedNodeId(NodeId);
+/// An `Option<NodeId>` in four bytes (`u32::MAX` stands for `None`).
+///
+/// [`crate::MemoryApplier`] enforces that every live node id fits in `u32`
+/// below `u32::MAX`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PackedNodeId(u32);
+
+const _: () = assert!(size_of::<PackedNodeId>() == 4, "PackedNodeId stays 4 B");
 
 // The id that stands for none.
-const NONE: NodeId = NodeId(usize::MAX);
+const NONE: u32 = u32::MAX;
 
 impl PackedNodeId {
     /// No node.
     pub const NONE: Self = Self(NONE);
 
-    /// `id` in one word.
+    /// `id` in four bytes.
     pub const fn new(id: Option<NodeId>) -> Self {
         match id {
-            Some(id) => Self(id),
+            Some(id) => {
+                assert!(id.0 < NONE as usize, "node id exceeds 32-bit packed range");
+                let bytes = id.0.to_le_bytes();
+                Self(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+            }
             None => Self(NONE),
         }
     }
@@ -28,13 +35,14 @@ impl PackedNodeId {
     pub fn get(self) -> Option<NodeId> {
         // With `then_some`, LLVM compiles the composer's group opening five
         // instructions longer a group.
-        Some(self.0).filter(|&id| id != NONE)
+        Some(self.0)
+            .filter(|&id| id != NONE)
+            .map(|id| NodeId(id as usize))
     }
 }
 
 impl From<Option<NodeId>> for PackedNodeId {
     fn from(id: Option<NodeId>) -> Self {
-        debug_assert_ne!(id, Some(NONE), "no node takes the none id");
         Self::new(id)
     }
 }
