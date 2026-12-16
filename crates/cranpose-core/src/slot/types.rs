@@ -212,7 +212,7 @@ pub(super) struct PayloadRecord {
 pub(crate) struct PayloadType {
     pub(super) type_id: TypeId,
     pub(super) type_name: fn() -> &'static str,
-    pub(super) fresh: Option<fn() -> Box<dyn Any>>,
+    pub(super) fresh: Option<fn() -> std::rc::Rc<dyn Any>>,
 }
 
 struct PlainPayloadType<T>(PhantomData<T>);
@@ -235,8 +235,8 @@ impl<T: Default + 'static> EffectPayloadType<T> {
     };
 }
 
-fn fresh_effect_value<T: Default + 'static>() -> Box<dyn Any> {
-    Box::new(crate::Owned::new(T::default()))
+fn fresh_effect_value<T: Default + 'static>() -> std::rc::Rc<dyn Any> {
+    crate::Owned::new(T::default()).into_any_rc()
 }
 
 // Types compare by their id and show their name: the name is read only

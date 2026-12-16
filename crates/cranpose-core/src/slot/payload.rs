@@ -71,8 +71,22 @@ impl<'a> PayloadInit<'a> {
     }
 }
 
-// Stores a payload value in the table's typed slab, made once from `init`.
+// Boxes a payload value made once from `init`.
 pub(crate) fn payload_make<T: 'static>(
+    init: impl FnOnce() -> T,
+) -> impl FnMut(&mut PayloadSlabs) -> PayloadValue {
+    let mut init = Some(init);
+    move |_slabs| {
+        let Some(init) = init.take() else {
+            payload_init_reused();
+        };
+        PayloadValue::boxed(Box::new(init()))
+    }
+}
+
+// Stores an `Owned<T>` payload directly as `Rc<dyn Any>` in the non-generic
+// owned pool, avoiding an outer `Box<Owned<T>>` allocation.
+pub(crate) fn payload_make_owned<T: 'static>(
     init: impl FnOnce() -> T,
 ) -> impl FnMut(&mut PayloadSlabs) -> PayloadValue {
     let mut init = Some(init);
@@ -80,7 +94,7 @@ pub(crate) fn payload_make<T: 'static>(
         let Some(init) = init.take() else {
             payload_init_reused();
         };
-        slabs.insert_with(init)
+        slabs.insert_owned(crate::Owned::collecting(init).into_any_rc())
     }
 }
 

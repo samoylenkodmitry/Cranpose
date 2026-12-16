@@ -352,9 +352,8 @@ fn take_all_drops_reserves_only_payload_count() {
     let mut table = composed_group_with_value_and_node_table(Key(23));
     let drops = table.take_all_drops();
 
-    // `!needs_drop` slab payloads release in place without boxing a deferred drop.
-    assert_eq!(drops.len(), 0);
-    assert_eq!(drops.capacity(), 0);
+    assert_eq!(drops.len(), 1);
+    assert_eq!(drops.capacity(), 1);
     assert!(table.groups.is_empty());
     assert_eq!(table.payloads.len(), 0);
     assert!(table.nodes.is_empty());

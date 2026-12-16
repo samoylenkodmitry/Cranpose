@@ -1,6 +1,8 @@
+#[cfg(test)]
+use super::super::payload_make;
 use super::super::{
     GroupKeySeed, PayloadAnchor, PayloadInit, PayloadKind, PayloadSlabs, PayloadValue,
-    SlotWriteSession, ValueSlotId, payload_make,
+    SlotWriteSession, ValueSlotId, payload_make_owned,
 };
 use crate::{Key, Owned};
 
@@ -48,7 +50,7 @@ impl SlotWriteSession<'_> {
         init: &mut PayloadInit<'_>,
     ) -> Owned<T> {
         let (slot, record_index) = self.active_value_slot(kind, init);
-        self.table.value_at::<Owned<T>>(slot, record_index).clone()
+        self.table.owned_at::<T>(slot, record_index)
     }
 
     // The lookup of every remember and value read: a copy for each value type
@@ -204,10 +206,10 @@ impl SlotWriteSession<'_> {
 
     pub(crate) fn remember_effect<T: Default + 'static>(&mut self, source: Key) -> Owned<T> {
         let mut made = false;
-        let mut make = move |_slabs: &mut PayloadSlabs| -> PayloadValue {
+        let mut make = move |slabs: &mut PayloadSlabs| -> PayloadValue {
             assert!(!made, "payload init must run at most once");
             made = true;
-            PayloadValue::boxed(Box::new(Owned::new(T::default())))
+            slabs.insert_owned(Owned::new(T::default()).into_any_rc())
         };
         let mut init = PayloadInit::new_effect::<T>(source, &mut make);
         self.remember_value(PayloadKind::Effect, &mut init)
@@ -219,7 +221,7 @@ impl SlotWriteSession<'_> {
         source: Key,
         init: impl FnOnce() -> T,
     ) -> Owned<T> {
-        let mut make = payload_make(|| Owned::collecting(init));
+        let mut make = payload_make_owned(init);
         self.remember_value(kind, &mut PayloadInit::new::<Owned<T>>(source, &mut make))
     }
 }
