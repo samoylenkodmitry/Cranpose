@@ -99,14 +99,15 @@ impl LayoutBuilderState {
             } else {
                 runtime_state.coordinator_chain.measured_hold(
                     density,
-                    runtime_state.measure_policy.as_ref(),
+                    runtime_state.measure_policy(),
                     children,
                     trace,
+                    size,
                 )
             },
             ignores_child_sizes: !chain.window_root
                 && runtime_state.coordinator_chain.ignores_child_sizes(
-                    runtime_state.measure_policy.as_ref(),
+                    runtime_state.measure_policy(),
                     children,
                     trace,
                 ),
@@ -219,7 +220,7 @@ fn measure_through_general_chain(
     trace: &std::cell::RefCell<ChainMeasureTrace>,
 ) -> (Size, Point, cranpose_ui_layout::AlignmentLines, u8) {
     let frame = CoordinatorFrame::new(
-        &runtime_state.measure_policy,
+        runtime_state.measure_policy(),
         scope,
         children,
         child_states,
@@ -259,7 +260,7 @@ fn measure_through_direct_chain(
             .enter_direct(constraints, density, trace);
     let measurement =
         runtime_state
-            .measure_policy
+            .measure_policy()
             .measure_into(scope, children, inner_constraints, placements);
     let inner_lines = inherited_alignment_lines(child_states, placements, placement_indices)
         .with_overrides(measurement.alignment_lines);
@@ -283,7 +284,7 @@ fn measure_without_modifier_chain(
 ) -> ModifierChainMeasurement {
     let measurement =
         runtime_state
-            .measure_policy
+            .measure_policy()
             .measure_into(scope, children, constraints, placements);
     ModifierChainMeasurement {
         size: measurement.size,
@@ -296,12 +297,12 @@ fn measure_without_modifier_chain(
             None
         } else {
             runtime_state
-                .measure_policy
+                .measure_policy()
                 .measure_hold(children, constraints, measurement.size)
         },
         ignores_child_sizes: !chain.window_root
             && runtime_state
-                .measure_policy
+                .measure_policy()
                 .ignores_child_sizes(children, constraints),
         invalidations: 0,
     }

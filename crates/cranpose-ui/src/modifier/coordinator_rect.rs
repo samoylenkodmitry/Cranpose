@@ -59,8 +59,9 @@ const _: () = assert!(
     "CoordinatorRect stays at most 24 B"
 );
 
-// Compact 16-byte form of `CoordinatorRect` for zero or uniform fallback
-// padding, allowing `BackgroundDraw` to fit uniform rounded rects in 32 B.
+// Compact 16-byte form of `CoordinatorRect` for zero, uniform, or exact
+// quarter/sixteenth-dp symmetric fallback padding, keeping `BackgroundDraw`
+// and `TextSlice` at 24 B without heap boxing common padded elements.
 #[derive(Clone)]
 pub(crate) enum CompactCoordinatorRect {
     Node,
@@ -73,6 +74,33 @@ pub(crate) enum CompactCoordinatorRect {
         ordinal: u16,
         inset: f32,
     },
+    PlacedSymmetric {
+        parts: Weak<LayoutParts>,
+        ordinal: u8,
+        horizontal_q16: u16,
+        vertical_q16: u16,
+    },
+}
+
+fn encode_inset_q16(value: f32) -> Option<u16> {
+    let bits = value.to_bits();
+    if bits == 0 {
+        return Some(0);
+    }
+    if bits >> 31 != 0 {
+        return None;
+    }
+    let exp = (bits >> 23) & 0xff;
+    // Exact multiples of 2^-4 (0.0625) in [2^-4, 4095.9375] have biased exponent 123..=138.
+    if !(123..=138).contains(&exp) {
+        return None;
+    }
+    let sig = (bits & 0x7f_ffff) | 0x80_0000;
+    let shift = 146 - exp;
+    if sig & ((1_u32 << shift) - 1) != 0 {
+        return None;
+    }
+    u16::try_from(sig >> shift).ok()
 }
 
 const _: () = assert!(
@@ -86,6 +114,7 @@ impl CompactCoordinatorRect {
             Self::Node => None,
             Self::Placed { parts, ordinal } => Some((parts, *ordinal)),
             Self::PlacedUniform { parts, ordinal, .. } => Some((parts, u32::from(*ordinal))),
+            Self::PlacedSymmetric { parts, ordinal, .. } => Some((parts, u32::from(*ordinal))),
         }
     }
 
@@ -93,6 +122,14 @@ impl CompactCoordinatorRect {
         match self {
             Self::Node | Self::Placed { .. } => EdgeInsets::default(),
             Self::PlacedUniform { inset, .. } => EdgeInsets::uniform(*inset),
+            Self::PlacedSymmetric {
+                horizontal_q16,
+                vertical_q16,
+                ..
+            } => EdgeInsets::symmetric(
+                f32::from(*horizontal_q16) * 0.0625,
+                f32::from(*vertical_q16) * 0.0625,
+            ),
         }
     }
 
@@ -153,11 +190,32 @@ impl CoordinatorRect {
                 left,
                 right,
                 vertical,
-            } if left.to_bits() == right.to_bits() && left.to_bits() == vertical.to_bits() => {
-                Ok(CompactCoordinatorRect::PlacedUniform {
+            } if left.to_bits() == right.to_bits() => {
+                if left.to_bits() == vertical.to_bits() {
+                    return Ok(CompactCoordinatorRect::PlacedUniform {
+                        parts,
+                        ordinal,
+                        inset: left,
+                    });
+                }
+                if let (Ok(ordinal), Some(horizontal_q16), Some(vertical_q16)) = (
+                    u8::try_from(ordinal),
+                    encode_inset_q16(left),
+                    encode_inset_q16(vertical),
+                ) {
+                    return Ok(CompactCoordinatorRect::PlacedSymmetric {
+                        parts,
+                        ordinal,
+                        horizontal_q16,
+                        vertical_q16,
+                    });
+                }
+                Err(Self::PlacedHorizontal {
                     parts,
                     ordinal,
-                    inset: left,
+                    left,
+                    right,
+                    vertical,
                 })
             }
             other => Err(other),

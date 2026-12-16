@@ -327,7 +327,7 @@ fn a_node_collected_again_with_more_and_fewer_draws_draws_each_of_them() {
     let _app_context = crate::render_state::app_context_test_scope();
     let mut node = crate::widgets::nodes::LayoutNode::new(
         Modifier::empty().background(Color::RED),
-        crate::widgets::nodes::layout_node::empty_measure_policy(),
+        Rc::new(crate::layout::policies::EmptyMeasurePolicy),
     );
     assert_eq!(
         background_colors(&node.modifier_slices_snapshot()),

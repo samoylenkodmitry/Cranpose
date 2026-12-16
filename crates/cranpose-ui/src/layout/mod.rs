@@ -883,7 +883,7 @@ struct LayoutBuilder<'a> {
 impl<'a> LayoutBuilder<'a> {
     fn new_with_epoch(
         applier: Rc<ConcreteApplierHost<MemoryApplier>>,
-        epoch: u64,
+        epoch: u32,
         context: &'a Rc<AppContext>,
     ) -> Self {
         Self {
@@ -913,8 +913,9 @@ impl Drop for LayoutBuilder<'_> {
 struct LayoutBuilderState {
     applier: Rc<ConcreteApplierHost<MemoryApplier>>,
     runtime_handle: RefCell<Option<RuntimeHandle>>,
-    cache_epoch: u64,
-    cache_floor: u64,
+    cache_epoch: u32,
+    cache_floor: u32,
+    child_error: layout_runtime_state::ChildErrorSlot,
     frame_arena: RefCell<FrameLayoutArena>,
     /// The context the pass lays out in, which takes the nodes whose
     /// geometry it changed.
@@ -922,16 +923,6 @@ struct LayoutBuilderState {
     /// The threshold of the measure telemetry, read once a pass: `None`
     /// while the telemetry is off.
     measure_telemetry_ms: Option<f64>,
-}
-
-struct LayoutRuntimeFrameBindingCleanup<'a> {
-    state: &'a RefCell<LayoutRuntimeState>,
-}
-
-impl Drop for LayoutRuntimeFrameBindingCleanup<'_> {
-    fn drop(&mut self) {
-        self.state.borrow().unbind_children();
-    }
 }
 
 enum LayoutNodeVisit<'a> {
@@ -1019,7 +1010,7 @@ struct LayoutNodeMeasure<'a> {
 impl LayoutBuilderState {
     fn new_with_epoch(
         applier: Rc<ConcreteApplierHost<MemoryApplier>>,
-        epoch: u64,
+        epoch: u32,
         context: Rc<AppContext>,
     ) -> Self {
         let runtime_handle = applier.borrow_typed().runtime_handle();
@@ -1029,6 +1020,7 @@ impl LayoutBuilderState {
             runtime_handle: RefCell::new(runtime_handle),
             cache_epoch: epoch,
             cache_floor: context.layout_cache_floor(),
+            child_error: layout_runtime_state::ChildErrorSlot::default(),
             frame_arena: RefCell::new(context.take_layout_frame_arena()),
             context,
             measure_telemetry_ms: layout_measure_telemetry_threshold_ms(),
@@ -1294,9 +1286,7 @@ impl LayoutBuilderState {
             mut pools,
         } = measure;
 
-        let _frame_binding_cleanup = LayoutRuntimeFrameBindingCleanup {
-            state: parts.runtime_state(),
-        };
+        let _frame_binding_cleanup = self.child_error.enter(parts.runtime_state());
         self.bind_layout_children(
             &mut applier,
             (node_id, &parts),
@@ -1315,7 +1305,7 @@ impl LayoutBuilderState {
             &mut pools.placement_indices,
         );
 
-        if let Some(err) = runtime_state.take_child_error() {
+        if let Some(err) = self.child_error.take() {
             for child in runtime_state.child_states().iter() {
                 child.record().set_measured_this_pass(false);
             }
@@ -1383,9 +1373,7 @@ impl LayoutBuilderState {
             Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => return Ok(None),
             Err(err) => return Err(err),
         };
-        let _frame_binding_cleanup = LayoutRuntimeFrameBindingCleanup {
-            state: parts.runtime_state(),
-        };
+        let _frame_binding_cleanup = self.child_error.enter(parts.runtime_state());
         self.bind_layout_children(
             &mut applier,
             (node_id, &parts),
@@ -1401,7 +1389,7 @@ impl LayoutBuilderState {
         let value = if chain.uses_chain {
             let scope = crate::density::DensityMeasureScope::new(chain.density);
             let frame = CoordinatorFrame::new(
-                &runtime_state.measure_policy,
+                runtime_state.measure_policy(),
                 &scope,
                 children,
                 &child_states,
@@ -1410,9 +1398,9 @@ impl LayoutBuilderState {
             );
             runtime_state.coordinator_chain.intrinsic(&frame, kind)
         } else {
-            policy_intrinsic(runtime_state.measure_policy.as_ref(), children, kind)
+            policy_intrinsic(runtime_state.measure_policy(), children, kind)
         };
-        match runtime_state.take_child_error() {
+        match self.child_error.take() {
             Some(err) => Err(err),
             None => Ok(Some(value)),
         }
@@ -1569,7 +1557,7 @@ impl LayoutBuilderState {
         let state = state.record();
         self.child_change(child_id, |view| {
             let parent_data_changed = view.parent_data.as_ref().is_some_and(|data| {
-                state.reads_parent_data_change(&*runtime_state.measure_policy, data)
+                state.reads_parent_data_change(runtime_state.measure_policy(), data)
             });
             match state.measured_constraints() {
                 Some(constraints) if !state.read_intrinsics() && !parent_data_changed => {

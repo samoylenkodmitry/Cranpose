@@ -80,19 +80,9 @@ pub struct LayoutNode {
 
 #[cfg(not(feature = "inspection"))]
 const _: () = assert!(
-    size_of::<LayoutNode>() <= 240,
-    "LayoutNode stays at most 240 B"
+    size_of::<LayoutNode>() <= 216,
+    "LayoutNode stays at most 216 B"
 );
-
-pub(crate) fn empty_measure_policy() -> Rc<dyn MeasurePolicy> {
-    crate::thread_state::with(|state| {
-        Rc::clone(
-            state
-                .empty_measure_policy
-                .get_or_init(|| Rc::new(crate::layout::policies::EmptyMeasurePolicy)),
-        )
-    })
-}
 
 #[expect(
     clippy::multiple_inherent_impl,
@@ -103,7 +93,7 @@ impl LayoutNode {
     pub fn new(modifier: Modifier, measure_policy: Rc<dyn MeasurePolicy>) -> Self {
         Self::new_with_virtual(
             modifier,
-            measure_policy,
+            crate::widgets::held_policy::StoredMeasurePolicy::from_rc(measure_policy),
             false,
             LayoutEnvironment::default(),
         )
@@ -114,7 +104,7 @@ impl LayoutNode {
     pub fn new_virtual() -> Self {
         Self::new_with_virtual(
             Modifier::empty(),
-            empty_measure_policy(),
+            crate::widgets::held_policy::StoredMeasurePolicy::empty(),
             true,
             LayoutEnvironment::default(),
         )
@@ -178,7 +168,7 @@ impl LayoutNode {
     // when nothing else holds them; a fresh shell shares the thread's.
     pub(crate) fn fill(
         &mut self,
-        measure_policy: Rc<dyn MeasurePolicy>,
+        measure_policy: crate::widgets::held_policy::StoredMeasurePolicy,
         environment: LayoutEnvironment,
         shell: RecyclableShell,
     ) {
@@ -225,7 +215,7 @@ impl LayoutNode {
 
     fn new_with_virtual(
         modifier: Modifier,
-        measure_policy: Rc<dyn MeasurePolicy>,
+        measure_policy: crate::widgets::held_policy::StoredMeasurePolicy,
         is_virtual: bool,
         environment: LayoutEnvironment,
     ) -> Self {
@@ -457,6 +447,15 @@ impl LayoutNode {
     /// Replaces the measure policy and schedules a measure. Does nothing if `policy` is the same
     /// `Rc` as the current one.
     pub fn set_measure_policy(&mut self, policy: Rc<dyn MeasurePolicy>) {
+        self.set_stored_measure_policy(crate::widgets::held_policy::StoredMeasurePolicy::from_rc(
+            policy,
+        ));
+    }
+
+    pub(crate) fn set_stored_measure_policy(
+        &mut self,
+        policy: crate::widgets::held_policy::StoredMeasurePolicy,
+    ) {
         if self
             .parts
             .runtime_state()

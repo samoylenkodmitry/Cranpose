@@ -15,6 +15,33 @@ use super::{
 };
 use crate::text_layout_result::TextLayoutResult;
 
+const OVERFLOW_CLIP: u8 = 0;
+const OVERFLOW_ELLIPSIS: u8 = 1;
+const OVERFLOW_VISIBLE: u8 = 2;
+const OVERFLOW_START_ELLIPSIS: u8 = 3;
+const OVERFLOW_MIDDLE_ELLIPSIS: u8 = 4;
+const OVERFLOW_CUSTOM: u8 = 5;
+
+fn pack_overflow(
+    overflow: TextOverflow,
+    max_height: f32,
+) -> (u8, Option<Box<(TextOverflow, f32)>>) {
+    if max_height.to_bits() == f32::INFINITY.to_bits() {
+        let kind = match overflow {
+            TextOverflow::Clip => Some(OVERFLOW_CLIP),
+            TextOverflow::Ellipsis => Some(OVERFLOW_ELLIPSIS),
+            TextOverflow::Visible => Some(OVERFLOW_VISIBLE),
+            TextOverflow::StartEllipsis => Some(OVERFLOW_START_ELLIPSIS),
+            TextOverflow::MiddleEllipsis => Some(OVERFLOW_MIDDLE_ELLIPSIS),
+            TextOverflow::ScaleDown { .. } => None,
+        };
+        if let Some(kind) = kind {
+            return (kind, None);
+        }
+    }
+    (OVERFLOW_CUSTOM, Some(Box::new((overflow, max_height))))
+}
+
 /// A text laid out between two widths: its glyphs and lines, which every
 /// query, measurement and renderer reads, and the size it measures.
 #[derive(Clone, Debug)]
@@ -30,20 +57,20 @@ pub struct PreparedTextLayout {
     // The widest the text could be, and the fewest lines its height covers,
     // which its metrics follow from with its layout.
     max_width: f32,
-    min_lines: u32,
-    // The height a text that scales down was fitted in; no limit for any
-    // other.
-    max_height: f32,
-    overflow: TextOverflow,
-    visual_style_hash: Cell<PackedU64>,
+    min_lines: u16,
+    overflow_kind: u8,
     has_visual_style_hash: Cell<bool>,
+    // `None` for the common unbounded non-scaling overflows; only `ScaleDown`
+    // or finite `max_height` allocates here.
+    custom_overflow: Option<Box<(TextOverflow, f32)>>,
+    visual_style_hash: Cell<PackedU64>,
     // Made on first draw-scope read. Boxed so an absent handle fits in one word.
     layout_handle: OnceCell<Box<TextLayoutHandle>>,
 }
 
 const _: () = assert!(
-    size_of::<PreparedTextLayout>() <= 96,
-    "PreparedTextLayout stays at most 96 B"
+    size_of::<PreparedTextLayout>() <= 88,
+    "PreparedTextLayout stays at most 88 B"
 );
 
 impl PreparedTextLayout {
@@ -56,11 +83,12 @@ impl PreparedTextLayout {
         frame: TextFrame,
     ) -> Self {
         let options = frame.options.normalized();
+        let (overflow_kind, custom_overflow) = pack_overflow(options.overflow, frame.max_height);
         Self {
             max_width: frame.max_width,
-            min_lines: u32::try_from(options.min_lines).unwrap_or(u32::MAX),
-            max_height: frame.max_height,
-            overflow: options.overflow,
+            min_lines: u16::try_from(options.min_lines).unwrap_or(u16::MAX),
+            overflow_kind,
+            custom_overflow,
             text: Arc::clone(text.render_string()),
             visual_style: style,
             layout,
@@ -79,10 +107,11 @@ impl PreparedTextLayout {
         frame: TextFrame,
     ) {
         let options = frame.options.normalized();
+        let (overflow_kind, custom_overflow) = pack_overflow(options.overflow, frame.max_height);
         self.max_width = frame.max_width;
-        self.max_height = frame.max_height;
-        self.min_lines = u32::try_from(options.min_lines).unwrap_or(u32::MAX);
-        self.overflow = options.overflow;
+        self.min_lines = u16::try_from(options.min_lines).unwrap_or(u16::MAX);
+        self.overflow_kind = overflow_kind;
+        self.custom_overflow = custom_overflow;
         self.text = Arc::clone(text.render_string());
         self.visual_style = style;
         self.has_visual_style_hash.set(false);
@@ -103,7 +132,17 @@ impl PreparedTextLayout {
     /// The overflow handling this layout was prepared with.
     #[inline]
     pub fn overflow(&self) -> TextOverflow {
-        self.overflow
+        match self.overflow_kind {
+            OVERFLOW_CLIP => TextOverflow::Clip,
+            OVERFLOW_ELLIPSIS => TextOverflow::Ellipsis,
+            OVERFLOW_VISIBLE => TextOverflow::Visible,
+            OVERFLOW_START_ELLIPSIS => TextOverflow::StartEllipsis,
+            OVERFLOW_MIDDLE_ELLIPSIS => TextOverflow::MiddleEllipsis,
+            _ => self
+                .custom_overflow
+                .as_deref()
+                .map_or(TextOverflow::Clip, |custom| custom.0),
+        }
     }
 
     /// The paragraph's width, within the widths it was laid out between, and
@@ -118,7 +157,11 @@ impl PreparedTextLayout {
     // Whether the layout was fitted in `max_height`, which a text that
     // scales down depends on.
     pub(crate) fn fitted_in(&self, max_height: f32) -> bool {
-        self.max_height.to_bits() == max_height.to_bits()
+        let fitted = self
+            .custom_overflow
+            .as_deref()
+            .map_or(f32::INFINITY, |custom| custom.1);
+        fitted.to_bits() == max_height.to_bits()
     }
 
     // Whether the layout breaks into the same lines in `frame`: between its
@@ -151,9 +194,7 @@ impl PreparedTextLayout {
             width: size.width,
             height: size.height,
             line_height: layout.line_advance(),
-            line_count: layout
-                .line_count()
-                .max(usize::try_from(self.min_lines).unwrap_or(usize::MAX)),
+            line_count: layout.line_count().max(usize::from(self.min_lines)),
         }
     }
 
@@ -213,8 +254,8 @@ impl PreparedTextLayout {
             layout: self.layout.clone(),
             max_width: self.max_width,
             min_lines: self.min_lines,
-            max_height: self.max_height,
-            overflow: self.overflow,
+            overflow_kind: self.overflow_kind,
+            custom_overflow: self.custom_overflow.clone(),
             visual_style_hash: Cell::new(self.visual_style_hash.get()),
             has_visual_style_hash: Cell::new(self.has_visual_style_hash.get()),
             layout_handle: OnceCell::new(),

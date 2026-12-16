@@ -17,11 +17,11 @@ struct GeneralBackground {
 
 #[derive(Clone)]
 enum BackgroundFill {
-    SrgbRect {
-        color: [u8; 4],
-        coordinator: CoordinatorRect,
-    },
-    SrgbUniformRounded {
+    // `radius` is non-NaN for uniform rounded corners and `f32::NAN` for a
+    // plain rect. Keeping a single `CompactCoordinatorRect` variant lets
+    // rustc reuse its tag niches across `BackgroundFill`, `DrawCommand`,
+    // `PrimarySlice` and `SlicesStorage`.
+    Srgb {
         color: [u8; 4],
         radius: f32,
         coordinator: CompactCoordinatorRect,
@@ -32,7 +32,8 @@ enum BackgroundFill {
 fn uniform_radius(shape: RoundedCornerShape) -> Option<f32> {
     let radii = shape.radii();
     let bits = radii.top_left.to_bits();
-    (radii.top_right.to_bits() == bits
+    (!radii.top_left.is_nan()
+        && radii.top_right.to_bits() == bits
         && radii.bottom_right.to_bits() == bits
         && radii.bottom_left.to_bits() == bits)
         .then_some(radii.top_left)
@@ -47,8 +48,8 @@ pub struct BackgroundDraw {
 }
 
 const _: () = assert!(
-    size_of::<BackgroundDraw>() <= 32,
-    "BackgroundDraw stays at most 32 B"
+    size_of::<BackgroundDraw>() <= 24,
+    "BackgroundDraw stays at most 24 B"
 );
 
 impl BackgroundDraw {
@@ -58,12 +59,23 @@ impl BackgroundDraw {
         coordinator: CoordinatorRect,
     ) -> Self {
         let fill = match (PackedColor::from_color(color), shape) {
-            (PackedColor::Srgb8(color), None) => BackgroundFill::SrgbRect { color, coordinator },
+            (PackedColor::Srgb8(packed_color), None) => match coordinator.try_into_compact() {
+                Ok(compact) => BackgroundFill::Srgb {
+                    color: packed_color,
+                    radius: f32::NAN,
+                    coordinator: compact,
+                },
+                Err(coordinator) => BackgroundFill::General(Box::new(GeneralBackground {
+                    color,
+                    shape: None,
+                    coordinator,
+                })),
+            },
             (PackedColor::Srgb8(packed_color), Some(shape))
                 if let Some(radius) = uniform_radius(shape) =>
             {
                 match coordinator.try_into_compact() {
-                    Ok(compact) => BackgroundFill::SrgbUniformRounded {
+                    Ok(compact) => BackgroundFill::Srgb {
                         color: packed_color,
                         radius,
                         coordinator: compact,
@@ -87,8 +99,7 @@ impl BackgroundDraw {
     /// The color the background fills with.
     pub fn color(&self) -> Color {
         match &self.fill {
-            BackgroundFill::SrgbRect { color, .. }
-            | BackgroundFill::SrgbUniformRounded { color, .. } => {
+            BackgroundFill::Srgb { color, .. } => {
                 Color::from_rgba_u8(color[0], color[1], color[2], color[3])
             }
             BackgroundFill::General(general) => general.color,
@@ -97,9 +108,8 @@ impl BackgroundDraw {
 
     fn shape(&self) -> Option<RoundedCornerShape> {
         match &self.fill {
-            BackgroundFill::SrgbRect { .. } => None,
-            BackgroundFill::SrgbUniformRounded { radius, .. } => {
-                Some(RoundedCornerShape::uniform(*radius))
+            BackgroundFill::Srgb { radius, .. } => {
+                (!radius.is_nan()).then(|| RoundedCornerShape::uniform(*radius))
             }
             BackgroundFill::General(general) => general.shape,
         }
@@ -109,15 +119,15 @@ impl BackgroundDraw {
     /// its corners when a corner shape rounds it.
     pub fn shape_in(&self, size: Size) -> (Rect, Option<CornerRadii>) {
         match &self.fill {
-            BackgroundFill::SrgbRect { coordinator, .. } => (coordinator.rect(size), None),
-            BackgroundFill::SrgbUniformRounded {
+            BackgroundFill::Srgb {
                 radius,
                 coordinator,
                 ..
             } => {
                 let rect = coordinator.rect(size);
-                let shape = RoundedCornerShape::uniform(*radius);
-                (rect, Some(shape.resolve(rect.width, rect.height)))
+                let radii = (!radius.is_nan())
+                    .then(|| RoundedCornerShape::uniform(*radius).resolve(rect.width, rect.height));
+                (rect, radii)
             }
             BackgroundFill::General(general) => {
                 let rect = general.coordinator.rect(size);
@@ -165,29 +175,16 @@ impl BackgroundDraw {
         }
         match (&self.fill, &other.fill) {
             (
-                BackgroundFill::SrgbRect { coordinator: a, .. },
-                BackgroundFill::SrgbRect { coordinator: b, .. },
-            ) => a.same_as(b),
-            (
-                BackgroundFill::SrgbUniformRounded { coordinator: a, .. },
-                BackgroundFill::SrgbUniformRounded { coordinator: b, .. },
+                BackgroundFill::Srgb { coordinator: a, .. },
+                BackgroundFill::Srgb { coordinator: b, .. },
             ) => a.same_as(b),
             (BackgroundFill::General(a), BackgroundFill::General(b)) => {
                 a.coordinator.same_as(&b.coordinator)
             }
-            (
-                BackgroundFill::SrgbUniformRounded { coordinator: a, .. },
-                BackgroundFill::General(b),
-            )
-            | (
-                BackgroundFill::General(b),
-                BackgroundFill::SrgbUniformRounded { coordinator: a, .. },
-            ) => a.same_as_full(&b.coordinator),
-            (BackgroundFill::SrgbRect { coordinator: a, .. }, BackgroundFill::General(b))
-            | (BackgroundFill::General(b), BackgroundFill::SrgbRect { coordinator: a, .. }) => {
-                a.same_as(&b.coordinator)
+            (BackgroundFill::Srgb { coordinator: a, .. }, BackgroundFill::General(b))
+            | (BackgroundFill::General(b), BackgroundFill::Srgb { coordinator: a, .. }) => {
+                a.same_as_full(&b.coordinator)
             }
-            _ => false,
         }
     }
 }

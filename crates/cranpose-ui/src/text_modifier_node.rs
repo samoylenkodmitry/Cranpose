@@ -11,7 +11,6 @@ use cranpose_foundation::{
     Measurable, ModifierNode, ModifierNodeContext, ModifierNodeElement, NodeCapabilities,
     NodeHandle, NodeState, SemanticsConfiguration, SemanticsNode, Size, WeakNodeHandle,
 };
-use smallvec::SmallVec;
 
 use crate::{
     density::Density,
@@ -33,67 +32,19 @@ use crate::{
 #[derive(Debug)]
 pub struct TextModifierNode {
     layout: TextPreparedLayoutOwner,
-    density: Density,
+    density: Rc<Density>,
     state: NodeState,
     self_handle: WeakNodeHandle<Self>,
 }
 
-const PREPARED_LAYOUT_CACHE_CAPACITY: usize = 4;
+const _: () = assert!(
+    size_of::<TextModifierNode>() <= 128,
+    "TextModifierNode stays at most 128 B"
+);
 
-// The widths a text lays out between, and the height a text that scales
-// down fits in: no limit for any other text.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct TextBounds {
-    widths: (f32, f32),
-    max_height: f32,
-}
-
-impl TextBounds {
-    // Between `widths`, with no height limit, as an intrinsic size asks.
-    fn between(widths: (f32, f32)) -> Self {
-        Self {
-            widths,
-            max_height: f32::INFINITY,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-struct TextPreparedLayoutCacheEntry {
-    min_width: f32,
-    // The max widths at which the text laid out from `min_width` gives
-    // `layout` again.
-    max_widths: cranpose_ui_layout::BoundRange,
-    text_generation: PackedU64,
-    font_scale_fingerprint: u32,
-    layout: Rc<crate::text::PreparedTextLayout>,
-}
-
-impl TextPreparedLayoutCacheEntry {
-    fn new(
-        min_width: f32,
-        (text_generation, font_scale_fingerprint): (u64, u32),
-        layout: Rc<crate::text::PreparedTextLayout>,
-    ) -> Self {
-        Self {
-            min_width,
-            max_widths: layout.max_widths_kept(min_width),
-            text_generation: PackedU64::new(text_generation),
-            font_scale_fingerprint,
-            layout,
-        }
-    }
-
-    // Whether the layout stands for the text laid out in `bounds` as it is:
-    // its lines and size the same.
-    fn keeps(&self, bounds: TextBounds, stamp: (u64, u32)) -> bool {
-        let (min_width, max_width) = bounds.widths;
-        self.min_width.to_bits() == min_width.to_bits()
-            && (self.text_generation.get(), self.font_scale_fingerprint) == stamp
-            && self.max_widths.contains(max_width)
-            && self.layout.fitted_in(bounds.max_height)
-    }
-}
+#[path = "text_modifier_node/cache.rs"]
+mod cache;
+use cache::{TextBounds, TextLayoutCache, TextPreparedLayoutCacheEntry};
 
 // A text node's text and its prepared layouts, stored inline on
 // `TextModifierNode` so the node and its slices share the modifier chain's
@@ -103,7 +54,7 @@ impl TextPreparedLayoutCacheEntry {
 #[derive(Debug)]
 struct TextPreparedLayoutOwner {
     source: TextLayoutSource,
-    cache: RefCell<SmallVec<[TextPreparedLayoutCacheEntry; 1]>>,
+    cache: RefCell<TextLayoutCache>,
     measured_bounds: Cell<TextBounds>,
     has_measured_bounds: Cell<bool>,
     // Whether the text changed in place since a hold was last asked of it:
@@ -113,8 +64,8 @@ struct TextPreparedLayoutOwner {
 }
 
 const _: () = assert!(
-    size_of::<TextPreparedLayoutOwner>() <= 112,
-    "TextPreparedLayoutOwner stays at most 112 B"
+    size_of::<TextPreparedLayoutOwner>() <= 104,
+    "TextPreparedLayoutOwner stays at most 104 B"
 );
 
 // What a text is laid out from. Inlining the layout options puts `min_lines`,
@@ -211,7 +162,7 @@ impl TextPreparedLayoutOwner {
                 soft_wrap,
                 admission: CacheAdmission::First,
             },
-            cache: RefCell::new(SmallVec::new()),
+            cache: RefCell::new(TextLayoutCache::Empty),
             measured_bounds: Cell::new(TextBounds::between((0.0, 0.0))),
             has_measured_bounds: Cell::new(false),
             changed: Cell::new(false),
@@ -256,8 +207,7 @@ impl TextPreparedLayoutOwner {
         source.admission = CacheAdmission::Changed;
         let cache = self.cache.get_mut();
         let retired = crate::render_state::current_app_context().map(|context| {
-            let layouts = cache.drain(..).map(|entry| entry.layout);
-            context.text.retire(replaced, layouts);
+            cache.retire_into(replaced, &context);
         });
         if retired.is_none() {
             cache.clear();
@@ -277,44 +227,14 @@ impl TextPreparedLayoutOwner {
         let stamp = crate::render_state::text_layout_stamp();
         {
             let cache = self.cache.borrow();
-            if cache
-                .first()
-                .is_some_and(|latest| latest.keeps(bounds, stamp))
-            {
-                return Ref::map(cache, |cache| &cache[0].layout);
+            if cache.latest_keeps(bounds, stamp) {
+                return Ref::map(cache, TextLayoutCache::latest_layout);
             }
         }
-        if !self.bring_kept(bounds, stamp) {
+        if !self.cache.borrow_mut().bring_kept(bounds, stamp) {
             self.prepare(bounds, stamp);
         }
-        Ref::map(self.cache.borrow(), |cache| &cache[0].layout)
-    }
-
-    // Puts first a cached layout that takes `bounds`: the latest one, which
-    // nothing else holds, realigned in place where it breaks into the same
-    // lines there, as a width that animates asks for each frame, or one the
-    // cache keeps. False when none does.
-    fn bring_kept(&self, bounds: TextBounds, stamp: (u64, u32)) -> bool {
-        let widths = bounds.widths;
-        let mut cache = self.cache.borrow_mut();
-        let Some(latest) = cache.first_mut() else {
-            return false;
-        };
-        // Its style, equal to the source's, gives the alignment.
-        if (latest.text_generation.get(), latest.font_scale_fingerprint) == stamp
-            && latest.layout.fitted_in(bounds.max_height)
-            && let Some(prepared) = Rc::get_mut(&mut latest.layout)
-            && prepared.try_realign(widths, prepared.visual_style.paragraph_style.text_align)
-        {
-            latest.min_width = widths.0;
-            latest.max_widths = prepared.max_widths_kept(widths.0);
-            return true;
-        }
-        let Some(index) = cache.iter().position(|entry| entry.keeps(bounds, stamp)) else {
-            return false;
-        };
-        cache[..=index].rotate_right(1);
-        true
+        Ref::map(self.cache.borrow(), TextLayoutCache::latest_layout)
     }
 
     // Prepares a layout in `bounds` that no cached one keeps, which the
@@ -327,18 +247,12 @@ impl TextPreparedLayoutOwner {
         let align = self.source.style.paragraph_style.text_align;
         // A layout at new widths takes the allocation of the one the full
         // cache lets go, as a width that animates asks for one every frame.
-        let spare = (cache.len() >= PREPARED_LAYOUT_CACHE_CAPACITY)
-            .then(|| cache.pop())
-            .flatten()
-            .map(|entry| entry.layout);
+        let spare = cache.pop_if_full();
         // The cache holds layouts of this source only: the latest one, on
         // the fonts of now, takes the widths when it breaks into the same
         // lines there, as a width animates, or gives its glyphs to the new
         // one.
-        let latest = cache
-            .first()
-            .filter(|entry| (entry.text_generation.get(), entry.font_scale_fingerprint) == stamp)
-            .map(|entry| &entry.layout);
+        let latest = cache.latest_for_stamp(stamp);
         let prepared = match latest.filter(|latest| latest.holds(frame)) {
             Some(latest) => latest.at_widths(widths, align, spare),
             None => {
@@ -355,20 +269,14 @@ impl TextPreparedLayoutOwner {
             prepared.set_visual_style_hash(self.source.style_hash);
         }
 
-        cache.insert(
-            0,
-            TextPreparedLayoutCacheEntry::new(widths.0, stamp, prepared),
-        );
-        cache.truncate(PREPARED_LAYOUT_CACHE_CAPACITY);
+        cache.push_front(TextPreparedLayoutCacheEntry::new(widths.0, stamp, prepared));
     }
 
     // The size of the layout the cache holds for `bounds` and the max widths
     // that keep it; `None` when the cache holds none.
     fn cached_widths(&self, bounds: TextBounds) -> Option<(Size, cranpose_ui_layout::BoundRange)> {
         let stamp = crate::render_state::text_layout_stamp();
-        let cache = self.cache.borrow();
-        let entry = cache.iter().find(|entry| entry.keeps(bounds, stamp))?;
-        Some((entry.layout.size(), entry.max_widths))
+        self.cache.borrow().find_kept(bounds, stamp)
     }
 
     // The widest word of the text: see `crate::text::measure::min_intrinsic_text_width`.
@@ -435,7 +343,7 @@ impl TextModifierNode {
         text.is(&source.text)
             && (Arc::ptr_eq(&source.style, style) || *source.style == **style)
             && source.same_options(options)
-            && self.density == density
+            && *self.density == density
     }
 
     // Shows `text` in `style` with `options` on `density`'s grid in place
@@ -447,7 +355,9 @@ impl TextModifierNode {
         options: TextLayoutOptions,
         density: Density,
     ) {
-        self.density = density;
+        if *self.density != density {
+            self.density = crate::density::shared_density(density);
+        }
         self.layout.update(text, style, options);
     }
 
@@ -470,7 +380,7 @@ impl TextModifierNode {
     ) -> Self {
         Self {
             layout: TextPreparedLayoutOwner::new(text, style, options),
-            density,
+            density: crate::density::shared_density(density),
             state: NodeState::new(),
             self_handle,
         }
@@ -812,7 +722,7 @@ impl ModifierNodeElement for TextModifierElement {
             text: source.text.clone(),
             style: Arc::clone(&source.style),
             options: source.options(),
-            density: node.density,
+            density: *node.density,
         }
     });
 
@@ -843,7 +753,7 @@ impl ModifierNodeElement for TextModifierElement {
 
     fn equals_node(&self, node: &TextModifierNode) -> bool {
         let source = &node.layout.source;
-        self.shows(&source.text, &source.style, source.options(), node.density)
+        self.shows(&source.text, &source.style, source.options(), *node.density)
     }
 
     fn capabilities(&self) -> NodeCapabilities {

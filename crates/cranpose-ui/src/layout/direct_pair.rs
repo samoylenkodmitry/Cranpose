@@ -1,5 +1,5 @@
 // Compact inline representation of two direct plain layout modifiers
-// (`Size`, `Padding`, `Fill`), fitting inside `CoordinatorNodes` (40 B)
+// (`Size`, `Padding`, `Fill`), fitting inside `CoordinatorNodes` (32 B)
 // without a heap `Vec<CoordinatorNode>`.
 
 use std::cell::Cell;
@@ -191,15 +191,17 @@ impl PackedHalf {
 }
 
 pub(in crate::layout) struct DirectPair {
-    measured_size: [Cell<Size>; 2],
+    // Outermost coordinator (slot 0) measures to the node's own outer size,
+    // so only the inner coordinator (slot 1) stores a separate measured size.
+    inner_measured_size: Cell<Size>,
     values: [u32; 4],
     indices: [u8; 2],
     meta: [u8; 2],
 }
 
 const _: () = assert!(
-    size_of::<DirectPair>() <= 36,
-    "DirectPair stays at most 36 B"
+    size_of::<DirectPair>() <= 28,
+    "DirectPair stays at most 28 B"
 );
 
 impl DirectPair {
@@ -213,7 +215,7 @@ impl DirectPair {
         let half0 = pack_found(first.1, at)?;
         let half1 = pack_found(second.1, at)?;
         Some(Self {
-            measured_size: [Cell::new(Size::default()), Cell::new(Size::default())],
+            inner_measured_size: Cell::new(Size::default()),
             values: [
                 half0.words[0],
                 half0.words[1],
@@ -248,8 +250,8 @@ impl DirectPair {
     }
 
     #[inline]
-    pub(in crate::layout) fn measured_size(&self, slot: usize) -> &Cell<Size> {
-        &self.measured_size[slot]
+    pub(in crate::layout) fn inner_measured_size(&self) -> &Cell<Size> {
+        &self.inner_measured_size
     }
 
     // Accumulated offset of coordinator `slot`: inner coordinator's offset is
@@ -331,15 +333,16 @@ impl DirectPair {
                 kind,
                 words,
             });
-            node.measured_size.set(self.measured_size[slot].get());
+            if slot == 1 {
+                node.measured_size.set(self.inner_measured_size.get());
+            }
             node.accumulated_offset.set(self.accumulated_offset(slot));
             node
         })
     }
 
     pub(in crate::layout) fn sync_measured_from(&self, nodes: &[CoordinatorNode; 2]) {
-        self.measured_size[0].set(nodes[0].measured_size.get());
-        self.measured_size[1].set(nodes[1].measured_size.get());
+        self.inner_measured_size.set(nodes[1].measured_size.get());
     }
 
     pub(in crate::layout) fn layout_fns(kind: DirectLayoutKind) -> &'static PlainLayoutFns {

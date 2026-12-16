@@ -5,7 +5,6 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-use cranpose_core::PackedU64;
 use cranpose_ui_layout::{AxisHold, BoundRange, Constraints, ConstraintsHold};
 
 use super::layout_dirt::{DescendantDirt, LayoutDirt};
@@ -14,7 +13,7 @@ use crate::layout::MeasuredNode;
 // One axis `min` bound encoded relative to incoming `min` constraint and `size`.
 #[derive(Clone, Copy)]
 #[repr(u8)]
-enum CompactMin {
+pub(super) enum CompactMin {
     UpToSize = 0,
     ExactSize = 1,
     ExactConstraintMin = 2,
@@ -197,7 +196,7 @@ impl CompactAxisSpec {
 // Compact encoding of `Option<ConstraintsHold>` relative to `constraints` and
 // `measured.size`. Common axis holds fit inline in 16 B with zero allocation.
 #[derive(Default)]
-enum CompactHold {
+pub(super) enum CompactHold {
     #[default]
     None,
     Compact {
@@ -234,7 +233,7 @@ const _: () = assert!(
 );
 
 impl CompactHold {
-    fn pack(
+    pub(super) fn pack(
         hold: Option<ConstraintsHold>,
         constraints: Constraints,
         measured: MeasuredNode,
@@ -300,14 +299,18 @@ impl CompactHold {
         Self::General(slot)
     }
 
-    fn take_box(&mut self) -> Option<Box<ConstraintsHold>> {
+    pub(super) fn take_box(&mut self) -> Option<Box<ConstraintsHold>> {
         match std::mem::take(self) {
             Self::General(slot) => Some(slot),
             _ => None,
         }
     }
 
-    fn unpack(&self, constraints: Constraints, measured: MeasuredNode) -> Option<ConstraintsHold> {
+    pub(super) fn unpack(
+        &self,
+        constraints: Constraints,
+        measured: MeasuredNode,
+    ) -> Option<ConstraintsHold> {
         let size = measured.size();
         match *self {
             Self::None => None,
@@ -392,56 +395,7 @@ impl CompactHold {
     }
 }
 
-use super::compact_measured::CompactMeasured;
-
-struct MeasurementCacheEntry {
-    constraints: Constraints,
-    measured: CompactMeasured,
-    // The other incoming constraints the measurement holds for.
-    hold: CompactHold,
-}
-
-const _: () = assert!(
-    size_of::<MeasurementCacheEntry>() <= 56,
-    "MeasurementCacheEntry stays at most 56 B"
-);
-
-enum CachedMeasurement {
-    Empty {
-        hold_box: Option<Box<ConstraintsHold>>,
-        measured_box: Option<Box<MeasuredNode>>,
-    },
-    Valid(MeasurementCacheEntry),
-    // The measurement the cache last let go of. It is never served for a
-    // measure; it still says how the node last measured and preserves any
-    // boxed hold allocation for the next measure.
-    Retired {
-        measured: CompactMeasured,
-        hold_box: Option<Box<ConstraintsHold>>,
-    },
-}
-
-impl Default for CachedMeasurement {
-    fn default() -> Self {
-        Self::Empty {
-            hold_box: None,
-            measured_box: None,
-        }
-    }
-}
-
-impl CachedMeasurement {
-    fn take_boxes(&mut self) -> (Option<Box<ConstraintsHold>>, Option<Box<MeasuredNode>>) {
-        match std::mem::take(self) {
-            Self::Empty {
-                hold_box,
-                measured_box,
-            } => (hold_box, measured_box),
-            Self::Valid(mut entry) => (entry.hold.take_box(), entry.measured.take_box()),
-            Self::Retired { measured, hold_box } => (hold_box, measured.take_box()),
-        }
-    }
-}
+use super::compact_measured::CachedMeasurement;
 
 /// Selects which intrinsic size of a node to query, together with the size on the other axis.
 #[derive(Clone, Copy, Debug)]
@@ -493,7 +447,6 @@ impl Hash for IntrinsicKind {
 
 #[derive(Default)]
 struct NodeCacheState {
-    epoch: PackedU64,
     measurement: CachedMeasurement,
     // The intrinsic sizes a parent read, `None` until one reads any: most
     // nodes never answer one.
@@ -505,8 +458,8 @@ struct NodeCacheState {
 }
 
 const _: () = assert!(
-    size_of::<NodeCacheState>() <= 72,
-    "NodeCacheState stays at most 72 B"
+    size_of::<NodeCacheState>() <= 64,
+    "NodeCacheState stays at most 64 B"
 );
 
 impl NodeCacheState {
@@ -517,30 +470,7 @@ impl NodeCacheState {
     }
 
     fn retire_measurement(&mut self) {
-        if matches!(self.measurement, CachedMeasurement::Valid(_)) {
-            let CachedMeasurement::Valid(mut entry) = std::mem::take(&mut self.measurement) else {
-                return;
-            };
-            let hold_box = entry.hold.take_box();
-            self.measurement = CachedMeasurement::Retired {
-                measured: entry.measured,
-                hold_box,
-            };
-        }
-    }
-
-    fn valid(&self) -> Option<&MeasurementCacheEntry> {
-        match &self.measurement {
-            CachedMeasurement::Valid(entry) => Some(entry),
-            CachedMeasurement::Empty { .. } | CachedMeasurement::Retired { .. } => None,
-        }
-    }
-
-    fn valid_mut(&mut self) -> Option<&mut MeasurementCacheEntry> {
-        match &mut self.measurement {
-            CachedMeasurement::Valid(entry) => Some(entry),
-            CachedMeasurement::Empty { .. } | CachedMeasurement::Retired { .. } => None,
-        }
+        self.measurement.retire();
     }
 }
 
@@ -567,7 +497,7 @@ pub(crate) struct NodeCache {
     revision: Cell<u32>,
 }
 
-const _: () = assert!(size_of::<NodeCache>() <= 88, "NodeCache stays at most 88 B");
+const _: () = assert!(size_of::<NodeCache>() <= 80, "NodeCache stays at most 80 B");
 
 impl Default for NodeCache {
     fn default() -> Self {
@@ -694,7 +624,7 @@ impl NodeCache {
         let mut state = self.cache.borrow_mut();
         state.retire_measurement();
         state.clear_intrinsics();
-        state.epoch = PackedU64::default();
+        state.measurement.set_epoch(0);
     }
 
     // Makes the cache that of a node not measured yet; the intrinsic sizes
@@ -703,14 +633,9 @@ impl NodeCache {
         {
             let mut state = self.cache.borrow_mut();
             state.clear_intrinsics();
-            let NodeCacheState {
-                epoch,
-                measurement,
-                intrinsics: _,
-            } = &mut *state;
-            *epoch = PackedU64::default();
-            let (hold_box, measured_box) = measurement.take_boxes();
-            *measurement = CachedMeasurement::Empty {
+            let (_, hold_box, measured_box) = state.measurement.take_boxes();
+            state.measurement = CachedMeasurement::Empty {
+                epoch: 0,
                 hold_box,
                 measured_box,
             };
@@ -726,24 +651,20 @@ impl NodeCache {
         self.revision.set(self.revision.get().wrapping_add(1));
     }
 
-    pub(crate) fn activate(&self, epoch: u64) {
+    pub(crate) fn activate(&self, epoch: u32) {
         let mut state = self.cache.borrow_mut();
-        if state.epoch.get() != epoch {
+        if state.measurement.epoch() != epoch {
             state.retire_measurement();
             state.clear_intrinsics();
             self.set_flag(INTRINSICS_READ_BIT, false);
-            state.epoch = PackedU64::new(epoch);
+            state.measurement.set_epoch(epoch);
         }
     }
 
     // The node's last measurement, whatever constraints it was made under:
     // the one the cache holds, or else the one it last let go of.
     pub(crate) fn held_measurement(&self) -> Option<MeasuredNode> {
-        match &self.cache.borrow().measurement {
-            CachedMeasurement::Valid(entry) => Some(entry.measured.unpack()),
-            CachedMeasurement::Retired { measured, .. } => Some(measured.unpack()),
-            CachedMeasurement::Empty { .. } => None,
-        }
+        self.cache.borrow().measurement.held()
     }
 
     // Lets go of the measurement the cache holds, for a measure of the node
@@ -751,22 +672,22 @@ impl NodeCache {
     pub(crate) fn clear_measurement(&self) {
         self.set_flag(IGNORES_CHILD_SIZES_BIT, false);
         let mut state = self.cache.borrow_mut();
-        let (hold_box, measured_box) = state.measurement.take_boxes();
+        let (epoch, hold_box, measured_box) = state.measurement.take_boxes();
         state.measurement = CachedMeasurement::Empty {
+            epoch,
             hold_box,
             measured_box,
         };
     }
 
-    /// Drops the intrinsic sizes, which depend on every node below: one of
-    /// them changed. A parent's earlier read still counts for
-    /// [`Self::has_intrinsics`].
+    // Drops the intrinsic sizes, which depend on every node below: one of
+    // them changed. A parent's earlier read still counts for `has_intrinsics`.
     pub(crate) fn forget_intrinsics(&self) {
         self.cache.borrow_mut().clear_intrinsics();
     }
 
-    pub(crate) fn epoch(&self) -> u64 {
-        self.cache.borrow().epoch.get()
+    pub(crate) fn epoch(&self) -> u32 {
+        self.cache.borrow().measurement.epoch()
     }
 
     // The measurement the cache holds for `constraints`: one made under
@@ -774,12 +695,10 @@ impl NodeCache {
     // node and everything below it are clean.
     pub(crate) fn get_measurement(&self, constraints: Constraints) -> Option<MeasuredNode> {
         let state = self.cache.borrow();
-        let entry = state.valid()?;
-        let measured = entry.measured.unpack();
-        if entry.constraints == constraints
-            || entry
-                .hold
-                .unpack(entry.constraints, measured)
+        let (cached_constraints, measured, hold) = state.measurement.valid()?;
+        if cached_constraints == constraints
+            || hold
+                .unpack(cached_constraints, measured)
                 .is_some_and(|hold| hold.contains(constraints))
         {
             Some(measured)
@@ -790,7 +709,7 @@ impl NodeCache {
 
     // The constraints of the measurement the cache holds.
     pub(crate) fn measured_constraints(&self) -> Option<Constraints> {
-        self.cache.borrow().valid().map(|entry| entry.constraints)
+        self.cache.borrow().measurement.valid_constraints()
     }
 
     // Whether a parent read intrinsic sizes from this cache.
@@ -803,9 +722,8 @@ impl NodeCache {
     // for.
     pub(crate) fn held_with_hold(&self) -> Option<(MeasuredNode, ConstraintsHold)> {
         let state = self.cache.borrow();
-        let entry = state.valid()?;
-        let measured = entry.measured.unpack();
-        let hold = entry.hold.unpack(entry.constraints, measured)?;
+        let (constraints, measured, hold) = state.measurement.valid()?;
+        let hold = hold.unpack(constraints, measured)?;
         Some((measured, hold))
     }
 
@@ -814,37 +732,40 @@ impl NodeCache {
     // children's sizes.
     pub(crate) fn store_measurement(&self, constraints: Constraints, measured: MeasuredNode) {
         let mut state = self.cache.borrow_mut();
-        if let Some(entry) = state.valid_mut()
-            && entry.measured.unpack() == measured
+        if let Some((cached_constraints, cached_measured, cached_hold)) =
+            state.measurement.valid_mut()
+            && cached_measured == measured
         {
-            if entry.constraints != constraints {
-                let hold = entry.hold.unpack(entry.constraints, measured);
-                let reuse = entry.hold.take_box();
-                entry.constraints = constraints;
-                entry.hold = CompactHold::pack(hold, constraints, measured, reuse);
+            if *cached_constraints != constraints {
+                let hold = cached_hold.unpack(*cached_constraints, measured);
+                let reuse = cached_hold.take_box();
+                *cached_constraints = constraints;
+                *cached_hold = CompactHold::pack(hold, constraints, measured, reuse);
             }
             return;
         }
-        let (_, measured_box) = state.measurement.take_boxes();
+        let (epoch, _, measured_box) = state.measurement.take_boxes();
         self.set_flag(IGNORES_CHILD_SIZES_BIT, false);
-        state.measurement = CachedMeasurement::Valid(MeasurementCacheEntry {
+        state.measurement = CachedMeasurement::pack_valid(
+            epoch,
             constraints,
-            measured: CompactMeasured::pack(measured, measured_box),
-            hold: CompactHold::None,
-        });
+            measured,
+            CompactHold::None,
+            measured_box,
+        );
     }
 
     // Keeps the measurement the cache holds, with its hold, for
     // `constraints`: a walk over its children found it the same.
     pub(crate) fn store_kept_measurement(&self, constraints: Constraints) {
-        if let Some(entry) = self.cache.borrow_mut().valid_mut()
-            && entry.constraints != constraints
+        let mut state = self.cache.borrow_mut();
+        if let Some((cached_constraints, measured, cached_hold)) = state.measurement.valid_mut()
+            && *cached_constraints != constraints
         {
-            let measured = entry.measured.unpack();
-            let hold = entry.hold.unpack(entry.constraints, measured);
-            let reuse = entry.hold.take_box();
-            entry.constraints = constraints;
-            entry.hold = CompactHold::pack(hold, constraints, measured, reuse);
+            let hold = cached_hold.unpack(*cached_constraints, measured);
+            let reuse = cached_hold.take_box();
+            *cached_constraints = constraints;
+            *cached_hold = CompactHold::pack(hold, constraints, measured, reuse);
         }
     }
 
@@ -858,13 +779,15 @@ impl NodeCache {
         ignores_child_sizes: bool,
     ) {
         let mut state = self.cache.borrow_mut();
-        let (hold_box, measured_box) = state.measurement.take_boxes();
+        let (epoch, hold_box, measured_box) = state.measurement.take_boxes();
         self.set_flag(IGNORES_CHILD_SIZES_BIT, ignores_child_sizes);
-        state.measurement = CachedMeasurement::Valid(MeasurementCacheEntry {
+        state.measurement = CachedMeasurement::pack_valid(
+            epoch,
             constraints,
-            measured: CompactMeasured::pack(measured, measured_box),
-            hold: CompactHold::pack(hold, constraints, measured, hold_box),
-        });
+            measured,
+            CompactHold::pack(hold, constraints, measured, hold_box),
+            measured_box,
+        );
     }
 
     // Stores `measured`, a measurement the cache has, for `constraints`
@@ -885,10 +808,10 @@ impl NodeCache {
         read: impl FnOnce(&MeasuredNode, bool) -> R,
     ) -> Option<R> {
         let state = self.cache.borrow();
-        state.valid().map(|entry| {
-            let measured = entry.measured.unpack();
-            read(&measured, self.flag(IGNORES_CHILD_SIZES_BIT))
-        })
+        state
+            .measurement
+            .valid()
+            .map(|(_, measured, _)| read(&measured, self.flag(IGNORES_CHILD_SIZES_BIT)))
     }
 
     // Whether the measurement the cache holds ignores its children's sizes.

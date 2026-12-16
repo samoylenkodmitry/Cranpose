@@ -10,7 +10,11 @@ use cranpose_foundation::NodeCapabilities;
 use cranpose_ui_graphics::Size;
 use cranpose_ui_layout::{MeasurePolicy, Placement};
 
-use super::{held_policy::held_policy, nodes::LayoutNode, scopes::BoxWithConstraintsScopeImpl};
+use super::{
+    held_policy::{StoredMeasurePolicy, held_policy},
+    nodes::LayoutNode,
+    scopes::BoxWithConstraintsScopeImpl,
+};
 use crate::{
     composable,
     modifier::Modifier,
@@ -152,13 +156,13 @@ pub(crate) fn compose_empty_layout(
 // `emit_layout_node` takes the rest, compiled once for every policy type.
 trait PolicyUpdate {
     // The policy as a node holds it.
-    fn held(&self) -> Rc<dyn MeasurePolicy>;
+    fn held(&self) -> StoredMeasurePolicy;
     // Gives `node` the policy, unless the one it holds equals it.
     fn update(&self, node: &mut LayoutNode);
 }
 
 impl<P: MeasurePolicy + Clone + PartialEq> PolicyUpdate for P {
-    fn held(&self) -> Rc<dyn MeasurePolicy> {
+    fn held(&self) -> StoredMeasurePolicy {
         held_policy(self)
     }
 
@@ -169,7 +173,7 @@ impl<P: MeasurePolicy + Clone + PartialEq> PolicyUpdate for P {
             current.downcast_ref::<P>() == Some(self)
         };
         if !held {
-            node.set_measure_policy(held_policy(self));
+            node.set_stored_measure_policy(held_policy(self));
         }
     }
 }

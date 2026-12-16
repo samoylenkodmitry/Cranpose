@@ -73,8 +73,8 @@ pub struct AppContext {
     /// The host the next layout pass lends its applier to; `None` while a
     /// pass has it.
     layout_host: RefCell<Option<crate::layout::LayoutHost>>,
-    layout_cache_epoch: Cell<u64>,
-    layout_cache_floor: Cell<u64>,
+    layout_cache_epoch: Cell<u32>,
+    layout_cache_floor: Cell<u32>,
     last_fling_velocity_bits: Cell<u32>,
     scroll_motion_contexts: crate::scroll::ScrollMotionContextStore,
     lazy_prefetch: crate::lazy_prefetch::LazyPrefetchState,
@@ -256,7 +256,7 @@ impl AppContext {
     }
 
     fn invalidate_layout_caches(&self) {
-        let floor = self.layout_cache_epoch.get() + 1;
+        let floor = self.layout_cache_epoch.get().wrapping_add(1).max(1);
         self.layout_cache_epoch.set(floor);
         self.layout_cache_floor.set(floor);
     }
@@ -293,17 +293,17 @@ impl AppContext {
         *self.layout_host.borrow_mut() = Some(host);
     }
 
-    pub(crate) fn next_layout_cache_epoch(&self) -> u64 {
+    pub(crate) fn next_layout_cache_epoch(&self) -> u32 {
         let epoch = self.layout_cache_epoch.get();
-        self.layout_cache_epoch.set(epoch + 1);
+        self.layout_cache_epoch.set(epoch.wrapping_add(1).max(1));
         epoch
     }
 
-    pub(crate) fn layout_cache_floor(&self) -> u64 {
+    pub(crate) fn layout_cache_floor(&self) -> u32 {
         self.layout_cache_floor.get()
     }
 
-    pub(crate) fn current_layout_cache_epoch(&self) -> u64 {
+    pub(crate) fn current_layout_cache_epoch(&self) -> u32 {
         self.layout_cache_epoch.get()
     }
 

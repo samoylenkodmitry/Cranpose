@@ -6,18 +6,90 @@ use std::{any::Any, cell::RefCell, rc::Rc};
 use cranpose_ui_layout::MeasurePolicy;
 
 use crate::{
-    layout::policies::{BoxMeasurePolicy, EmptyMeasurePolicy, FlexMeasurePolicy},
+    layout::policies::{
+        BoxMeasurePolicy, EmptyMeasurePolicy, FlexMeasurePolicy, FlowMeasurePolicy,
+        LeafMeasurePolicy,
+    },
     text::recent_values::RecentValues,
+    widgets::image::ImageMeasurePolicy,
 };
 
 // How many recent policies of one kind [`held_policy`] keeps to share.
 const SHARED_POLICIES: usize = 8;
 
+static EMPTY_MEASURE_POLICY: EmptyMeasurePolicy = EmptyMeasurePolicy;
+
+pub(crate) enum PolicySlot {
+    Box(BoxMeasurePolicy),
+    Flex(FlexMeasurePolicy),
+    Flow(FlowMeasurePolicy),
+    Leaf(LeafMeasurePolicy),
+    Image(ImageMeasurePolicy),
+    Custom(Rc<dyn MeasurePolicy>),
+}
+
+// A node's measure policy in one word (`Option<Rc<PolicySlot>>`): `None` is
+// `EmptyMeasurePolicy` with no allocation or refcount traffic, built-in flex
+// and box policies share an interned `Rc<PolicySlot>`, and custom policies
+// wrap `Rc<dyn MeasurePolicy>`.
+#[derive(Clone, Default)]
+pub(crate) struct StoredMeasurePolicy(Option<Rc<PolicySlot>>);
+
+const _: () = assert!(
+    size_of::<StoredMeasurePolicy>() == size_of::<usize>(),
+    "StoredMeasurePolicy stays one word"
+);
+
+impl StoredMeasurePolicy {
+    #[inline]
+    pub(crate) const fn empty() -> Self {
+        Self(None)
+    }
+
+    #[inline]
+    pub(crate) fn as_dyn(&self) -> &dyn MeasurePolicy {
+        match &self.0 {
+            None => &EMPTY_MEASURE_POLICY,
+            Some(slot) => match &**slot {
+                PolicySlot::Box(policy) => policy,
+                PolicySlot::Flex(policy) => policy,
+                PolicySlot::Flow(policy) => policy,
+                PolicySlot::Leaf(policy) => policy,
+                PolicySlot::Image(policy) => policy,
+                PolicySlot::Custom(policy) => &**policy,
+            },
+        }
+    }
+
+    pub(crate) fn from_rc(policy: Rc<dyn MeasurePolicy>) -> Self {
+        try_shared_policy(&*policy)
+            .unwrap_or_else(|| Self(Some(Rc::new(PolicySlot::Custom(policy)))))
+    }
+
+    #[inline]
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                Rc::ptr_eq(a, b)
+                    || matches!(
+                        (&**a, &**b),
+                        (PolicySlot::Custom(ca), PolicySlot::Custom(cb)) if Rc::ptr_eq(ca, cb)
+                    )
+            }
+            _ => false,
+        }
+    }
+}
+
 // The policies of rows, columns and boxes recently made on a thread, which
 // later nodes with an equal one share.
 pub(crate) struct RecentPolicies {
-    flex: RefCell<RecentValues<Rc<FlexMeasurePolicy>, SHARED_POLICIES>>,
-    boxes: RefCell<RecentValues<Rc<BoxMeasurePolicy>, SHARED_POLICIES>>,
+    flex: RefCell<RecentValues<Rc<PolicySlot>, SHARED_POLICIES>>,
+    boxes: RefCell<RecentValues<Rc<PolicySlot>, SHARED_POLICIES>>,
+    flow: RefCell<RecentValues<Rc<PolicySlot>, SHARED_POLICIES>>,
+    leaf: RefCell<RecentValues<Rc<PolicySlot>, SHARED_POLICIES>>,
+    image: RefCell<RecentValues<Rc<PolicySlot>, SHARED_POLICIES>>,
 }
 
 impl RecentPolicies {
@@ -25,52 +97,116 @@ impl RecentPolicies {
         Self {
             flex: RefCell::new(RecentValues::new()),
             boxes: RefCell::new(RecentValues::new()),
+            flow: RefCell::new(RecentValues::new()),
+            leaf: RefCell::new(RecentValues::new()),
+            image: RefCell::new(RecentValues::new()),
         }
     }
 }
 
-// `policy` as a node holds it. Every leaf shares the thread's one empty
+// `policy` as a node holds it. Every leaf uses the zero-cost `None` empty
 // policy. A row's, a column's or a box's policy, plain values all, is
 // shared with the nodes recently made with an equal one: a screen of rows
 // and boxes in a few arrangements keeps a few policies, not one a node. Any
 // other policy, which may hold what its node's caller gave it, gets an
 // allocation of its own and goes with its nodes.
-pub(crate) fn held_policy<P: MeasurePolicy + Clone>(policy: &P) -> Rc<dyn MeasurePolicy> {
-    let any: &dyn Any = policy;
+#[inline]
+fn try_shared_policy(any: &dyn Any) -> Option<StoredMeasurePolicy> {
     if any.is::<EmptyMeasurePolicy>() {
-        return crate::widgets::nodes::layout_node::empty_measure_policy();
+        return Some(StoredMeasurePolicy::empty());
     }
     if let Some(flex) = any.downcast_ref::<FlexMeasurePolicy>() {
-        return shared_flex(flex);
+        return Some(shared_flex(flex));
     }
     if let Some(boxed) = any.downcast_ref::<BoxMeasurePolicy>() {
-        return shared_box(boxed);
+        return Some(shared_box(boxed));
     }
-    Rc::new(policy.clone())
+    if let Some(flow) = any.downcast_ref::<FlowMeasurePolicy>() {
+        return Some(shared_flow(flow));
+    }
+    if let Some(leaf) = any.downcast_ref::<LeafMeasurePolicy>() {
+        return Some(shared_leaf(leaf));
+    }
+    if let Some(image) = any.downcast_ref::<ImageMeasurePolicy>() {
+        return Some(shared_image(image));
+    }
+    None
+}
+
+pub(crate) fn held_policy<P: MeasurePolicy + Clone>(policy: &P) -> StoredMeasurePolicy {
+    try_shared_policy(policy).unwrap_or_else(|| {
+        StoredMeasurePolicy(Some(Rc::new(PolicySlot::Custom(Rc::new(policy.clone())))))
+    })
 }
 
 // Each crate that composes a row, a column or a box instantiates
 // `held_policy` for its policy. These two read the thread's state in this
 // crate alone: read from `held_policy`, the state's initializer took a copy
 // in each such crate, 5 KB of code on an ESP32.
-#[inline(never)]
-fn shared_flex(policy: &FlexMeasurePolicy) -> Rc<dyn MeasurePolicy> {
-    crate::thread_state::with(|state| shared(&state.recent_policies.flex, policy))
-}
-
-#[inline(never)]
-fn shared_box(policy: &BoxMeasurePolicy) -> Rc<dyn MeasurePolicy> {
-    crate::thread_state::with(|state| shared(&state.recent_policies.boxes, policy))
-}
-
-// The kept policy equal to `policy`, or a new one kept first.
-fn shared<T: MeasurePolicy + Clone + PartialEq>(
-    recent: &RefCell<RecentValues<Rc<T>, SHARED_POLICIES>>,
-    policy: &T,
-) -> Rc<dyn MeasurePolicy> {
+fn share_recent(
+    recent: &RefCell<RecentValues<Rc<PolicySlot>, SHARED_POLICIES>>,
+    matches: impl Fn(&PolicySlot) -> bool,
+    make: impl FnOnce() -> PolicySlot,
+) -> StoredMeasurePolicy {
     let mut recent = recent.borrow_mut();
-    if let Some(kept) = recent.find(|kept| **kept == *policy) {
-        return Rc::clone(kept) as Rc<dyn MeasurePolicy>;
+    if let Some(kept) = recent.find(|kept| matches(kept)) {
+        return StoredMeasurePolicy(Some(Rc::clone(kept)));
     }
-    Rc::clone(recent.keep(Rc::new(policy.clone()))) as Rc<dyn MeasurePolicy>
+    let slot = Rc::new(make());
+    StoredMeasurePolicy(Some(Rc::clone(recent.keep(slot))))
+}
+
+#[inline(never)]
+fn shared_flex(policy: &FlexMeasurePolicy) -> StoredMeasurePolicy {
+    crate::thread_state::with(|state| {
+        share_recent(
+            &state.recent_policies.flex,
+            |slot| matches!(slot, PolicySlot::Flex(f) if f == policy),
+            || PolicySlot::Flex(policy.clone()),
+        )
+    })
+}
+
+#[inline(never)]
+fn shared_box(policy: &BoxMeasurePolicy) -> StoredMeasurePolicy {
+    crate::thread_state::with(|state| {
+        share_recent(
+            &state.recent_policies.boxes,
+            |slot| matches!(slot, PolicySlot::Box(b) if b == policy),
+            || PolicySlot::Box(policy.clone()),
+        )
+    })
+}
+
+#[inline(never)]
+fn shared_flow(policy: &FlowMeasurePolicy) -> StoredMeasurePolicy {
+    crate::thread_state::with(|state| {
+        share_recent(
+            &state.recent_policies.flow,
+            |slot| matches!(slot, PolicySlot::Flow(f) if f == policy),
+            || PolicySlot::Flow(policy.clone()),
+        )
+    })
+}
+
+#[inline(never)]
+fn shared_leaf(policy: &LeafMeasurePolicy) -> StoredMeasurePolicy {
+    crate::thread_state::with(|state| {
+        share_recent(
+            &state.recent_policies.leaf,
+            |slot| matches!(slot, PolicySlot::Leaf(l) if l == policy),
+            || PolicySlot::Leaf(policy.clone()),
+        )
+    })
+}
+
+#[inline(never)]
+fn shared_image(policy: &ImageMeasurePolicy) -> StoredMeasurePolicy {
+    crate::thread_state::with(|state| {
+        share_recent(
+            &state.recent_policies.image,
+            |slot| matches!(slot, PolicySlot::Image(i) if i == policy),
+            || PolicySlot::Image(policy.clone()),
+        )
+    })
 }

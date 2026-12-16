@@ -12,18 +12,18 @@ use super::{
 };
 use crate::{
     modifier::{Rect as GeometryRect, Size, WindowPopupLayer},
-    widgets::nodes::LayoutNode,
+    widgets::{held_policy::StoredMeasurePolicy, nodes::LayoutNode},
 };
 
 pub(crate) struct LayoutRuntimeState {
     // `None` until the node first binds a child: most nodes are leaves.
     pub(super) children: Option<Rc<LayoutChildren>>,
     pub(super) coordinator_chain: CoordinatorChain,
-    pub(super) measure_policy: Rc<dyn MeasurePolicy>,
+    pub(super) measure_policy: StoredMeasurePolicy,
 }
 
 impl LayoutRuntimeState {
-    pub(crate) fn new(measure_policy: Rc<dyn MeasurePolicy>) -> Self {
+    pub(crate) fn new(measure_policy: StoredMeasurePolicy) -> Self {
         Self {
             children: None,
             coordinator_chain: CoordinatorChain::default(),
@@ -37,7 +37,7 @@ impl LayoutRuntimeState {
     pub(crate) fn release_for_recycle(&mut self) {
         self.release_children();
         self.coordinator_chain = CoordinatorChain::default();
-        self.measure_policy = crate::widgets::nodes::layout_node::empty_measure_policy();
+        self.measure_policy = StoredMeasurePolicy::empty();
     }
 
     // Makes the state, which `release_for_recycle` let go of, the state of a
@@ -45,8 +45,8 @@ impl LayoutRuntimeState {
     // record still holds the children's frame.
     pub(crate) fn refill(
         &mut self,
-        policy: Rc<dyn MeasurePolicy>,
-    ) -> Result<(), Rc<dyn MeasurePolicy>> {
+        policy: StoredMeasurePolicy,
+    ) -> Result<(), StoredMeasurePolicy> {
         if !self.restart_child_frame() {
             return Err(policy);
         }
@@ -88,13 +88,14 @@ impl LayoutRuntimeState {
         }
     }
 
+    #[inline]
     pub(crate) fn measure_policy(&self) -> &dyn MeasurePolicy {
-        &*self.measure_policy
+        self.measure_policy.as_dyn()
     }
 
     // Gives the node `policy`; false when it holds that one already.
-    pub(crate) fn replace_measure_policy(&mut self, policy: Rc<dyn MeasurePolicy>) -> bool {
-        let replaced = !Rc::ptr_eq(&self.measure_policy, &policy);
+    pub(crate) fn replace_measure_policy(&mut self, policy: StoredMeasurePolicy) -> bool {
+        let replaced = !self.measure_policy.same_as(&policy);
         self.measure_policy = policy;
         replaced
     }
@@ -176,4 +177,45 @@ pub(super) fn popup_layer_in(children: &[LayoutChildMeasurable]) -> Option<&Layo
         })
     });
     is_layer.then_some(last)
+}
+
+#[derive(Default)]
+pub(super) struct ChildErrorSlot(std::cell::Cell<Option<Box<cranpose_core::NodeError>>>);
+
+impl ChildErrorSlot {
+    pub(super) fn record(&self, err: cranpose_core::NodeError) {
+        let first = self.0.take();
+        self.0.set(first.or_else(|| Some(Box::new(err))));
+    }
+
+    pub(super) fn take(&self) -> Option<cranpose_core::NodeError> {
+        self.0.take().map(|err| *err)
+    }
+
+    pub(super) fn enter<'a>(
+        &'a self,
+        state: &'a std::cell::RefCell<LayoutRuntimeState>,
+    ) -> LayoutRuntimeFrameBindingCleanup<'a> {
+        LayoutRuntimeFrameBindingCleanup {
+            slot: self,
+            state,
+            saved_error: self.0.take(),
+        }
+    }
+}
+
+pub(super) struct LayoutRuntimeFrameBindingCleanup<'a> {
+    slot: &'a ChildErrorSlot,
+    state: &'a std::cell::RefCell<LayoutRuntimeState>,
+    saved_error: Option<Box<cranpose_core::NodeError>>,
+}
+
+impl Drop for LayoutRuntimeFrameBindingCleanup<'_> {
+    fn drop(&mut self) {
+        self.state.borrow().unbind_children();
+        if let Some(saved) = self.saved_error.take() {
+            let current = self.slot.0.take();
+            self.slot.0.set(Some(saved).or(current));
+        }
+    }
 }

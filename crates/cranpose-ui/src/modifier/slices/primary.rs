@@ -8,7 +8,10 @@ use smallvec::SmallVec;
 use super::FieldText;
 use crate::{
     draw::DrawCommand,
-    modifier::{Rect, Size, coordinator_rect::CoordinatorRect},
+    modifier::{
+        Rect, Size,
+        coordinator_rect::{CompactCoordinatorRect, CoordinatorRect},
+    },
     text_modifier_node::TextPreparedLayoutHandle,
 };
 
@@ -32,8 +35,8 @@ pub(super) enum PrimarySlice {
 }
 
 const _: () = assert!(
-    size_of::<PrimarySlice>() <= 64,
-    "PrimarySlice stays at most 64 B"
+    size_of::<PrimarySlice>() <= 48,
+    "PrimarySlice stays at most 48 B"
 );
 
 impl PrimarySlice {
@@ -254,32 +257,54 @@ impl PrimarySlice {
     }
 }
 
-// The text a node shows and the coordinator rect it draws in. A `Text`'s
-// string, style and options live on its `TextModifierNode`, shared through a
-// thin 8 B handle alongside the 24 B `CoordinatorRect` so even symmetric and
-// single-axis asymmetric padding fit inline in 32 B with no extra allocation.
+#[derive(Clone)]
+pub(super) struct InsetTextSlice {
+    pub(super) layout: TextPreparedLayoutHandle,
+    pub(super) coordinator: CoordinatorRect,
+}
+
+// The text a node shows and the coordinator rect it draws in. Common zero and
+// uniform padding fit inline in 24 B via `CompactCoordinatorRect`, allowing
+// `PrimarySlice::DrawAndText` to fit in 48 B.
 #[derive(Clone)]
 pub(super) enum TextSlice {
     Text {
         layout: TextPreparedLayoutHandle,
-        coordinator: CoordinatorRect,
+        coordinator: CompactCoordinatorRect,
     },
+    InsetText(Box<InsetTextSlice>),
     Field(Rc<FieldText>),
 }
 
-const _: () = assert!(size_of::<TextSlice>() <= 32, "TextSlice stays at most 32 B");
+const _: () = assert!(size_of::<TextSlice>() <= 24, "TextSlice stays at most 24 B");
 
 impl TextSlice {
     pub(super) fn text(layout: TextPreparedLayoutHandle, coordinator: CoordinatorRect) -> Self {
-        Self::Text {
-            layout,
-            coordinator,
+        match coordinator.try_into_compact() {
+            Ok(coordinator) => Self::Text {
+                layout,
+                coordinator,
+            },
+            Err(coordinator) => Self::InsetText(Box::new(InsetTextSlice {
+                layout,
+                coordinator,
+            })),
+        }
+    }
+
+    #[inline]
+    pub(super) fn text_layout(&self) -> Option<&TextPreparedLayoutHandle> {
+        match self {
+            Self::Text { layout, .. } => Some(layout),
+            Self::InsetText(inset) => Some(&inset.layout),
+            Self::Field(_) => None,
         }
     }
 
     pub(super) fn rect(&self, node_size: Size) -> Rect {
         match self {
             Self::Text { coordinator, .. } => coordinator.rect(node_size),
+            Self::InsetText(inset) => inset.coordinator.rect(node_size),
             Self::Field(field) => field.coordinator.rect(node_size),
         }
     }
