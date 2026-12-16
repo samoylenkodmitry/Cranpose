@@ -237,10 +237,10 @@ impl SlotTreeChecks for ActiveSlotTreeChecks<'_> {
         payload_index: usize,
         payload: &PayloadRecord,
     ) -> Result<(), SlotInvariantError> {
-        if !self.payload_anchors.insert(payload.anchor) {
+        if !self.payload_anchors.insert(payload.anchor()) {
             return Err(SlotInvariantError::DuplicatePayloadAnchor {
                 tree: SlotTreeContext::Active,
-                payload_anchor: payload.anchor,
+                payload_anchor: payload.anchor(),
             });
         }
         payloads::validate_active_payload_anchor(self.table, group, payload_index, payload)

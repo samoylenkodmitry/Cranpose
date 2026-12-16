@@ -24,13 +24,13 @@ fn one_payload_table() -> (SlotTable, AnchorId, PayloadAnchor) {
     });
     table.payloads.insert_item(
         table.payloads.len(),
-        PayloadRecord {
-            anchor: payload_anchor,
-            payload_type: PayloadType::of::<i32>(),
-            source: crate::slot::BRANCH_PATH_ROOT,
-            kind: PayloadKind::Internal,
-            value: crate::slot::PayloadValue::boxed(Box::new(0_i32)),
-        },
+        PayloadRecord::new(
+            payload_anchor,
+            PayloadType::of::<i32>(),
+            crate::slot::BRANCH_PATH_ROOT,
+            PayloadKind::Internal,
+            crate::slot::PayloadValue::boxed(Box::new(0_i32)),
+        ),
     );
     table.anchors.set_active(owner, 0);
     table.payload_anchors.set_active(payload_anchor, owner, 0);

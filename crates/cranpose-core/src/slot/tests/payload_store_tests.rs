@@ -2,19 +2,19 @@ use super::*;
 use crate::slot::{PayloadAnchor, PayloadKind, PayloadType};
 
 fn payload(id: usize) -> PayloadRecord {
-    PayloadRecord {
-        anchor: PayloadAnchor::new(id, 1),
-        payload_type: PayloadType::of::<usize>(),
-        source: crate::slot::BRANCH_PATH_ROOT,
-        kind: PayloadKind::Remember,
-        value: PayloadValue::boxed(Box::new(id)),
-    }
+    PayloadRecord::new(
+        PayloadAnchor::new(id, 1),
+        PayloadType::of::<usize>(),
+        crate::slot::BRANCH_PATH_ROOT,
+        PayloadKind::Remember,
+        PayloadValue::boxed(Box::new(id)),
+    )
 }
 
 fn ids(payloads: impl IntoIterator<Item = impl std::borrow::Borrow<PayloadRecord>>) -> Vec<usize> {
     payloads
         .into_iter()
-        .map(|payload| payload.borrow().anchor.id())
+        .map(|payload| payload.borrow().anchor().id())
         .collect()
 }
 
@@ -34,15 +34,15 @@ fn insert_keeps_table_order_and_reads_by_index() {
     assert_eq!(store.len(), 4);
     assert_eq!(store.item_count(), 4);
     assert_eq!(ids(store.iter()), [9, 0, 1, 2]);
-    assert_eq!(store.get(0).map(|payload| payload.anchor.id()), Some(9));
-    assert_eq!(store.item(3).map(|payload| payload.anchor.id()), Some(2));
+    assert_eq!(store.get(0).map(|payload| payload.anchor().id()), Some(9));
+    assert_eq!(store.item(3).map(|payload| payload.anchor().id()), Some(2));
     assert!(store.get(4).is_none());
 
     if let Some(payload) = store.get_mut(1) {
-        payload.kind = PayloadKind::Effect;
+        payload.set_kind(PayloadKind::Effect);
     }
     assert_eq!(
-        store.get(1).map(|payload| payload.kind),
+        store.get(1).map(PayloadRecord::kind),
         Some(PayloadKind::Effect)
     );
     assert!(store.get_mut(4).is_none());
@@ -116,15 +116,15 @@ fn for_each_mut_visits_in_table_order() {
     let mut visited = Vec::new();
 
     store.for_each_mut(|payload| {
-        visited.push(payload.anchor.id());
-        payload.kind = PayloadKind::Internal;
+        visited.push(payload.anchor().id());
+        payload.set_kind(PayloadKind::Internal);
     });
 
     assert_eq!(visited, [2, 0, 1]);
     assert!(
         store
             .iter()
-            .all(|payload| payload.kind == PayloadKind::Internal)
+            .all(|payload| payload.kind() == PayloadKind::Internal)
     );
 }
 
@@ -134,7 +134,7 @@ fn drain_rev_yields_reverse_table_order_and_empties_the_store() {
     drop(store.remove_items(1..2));
     let mut drained = Vec::new();
 
-    store.drain_rev(|payload| drained.push(payload.anchor.id()));
+    store.drain_rev(|payload| drained.push(payload.anchor().id()));
 
     assert_eq!(drained, [3, 2, 0]);
     assert_eq!(store.len(), 0);
@@ -167,7 +167,7 @@ fn heap_bytes_counts_order_slots_and_free_list() {
     assert_eq!(
         store.heap_bytes(),
         (store.order.capacity() + store.free.capacity()) * size_of::<u32>()
-            + store.slots.capacity() * size_of::<Option<PayloadRecord>>()
+            + store.slots.heap_bytes()
     );
 }
 
@@ -282,7 +282,7 @@ fn vec_and_store_segment_items_agree() {
     assert_eq!(vec_ids, ids(store.iter()));
     assert_eq!(vec.item_count(), store.item_count());
     assert_eq!(
-        vec.item(2).map(|payload| payload.anchor.id()),
-        store.item(2).map(|payload| payload.anchor.id())
+        vec.item(2).map(|payload| payload.anchor().id()),
+        store.item(2).map(|payload| payload.anchor().id())
     );
 }

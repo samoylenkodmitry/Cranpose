@@ -239,7 +239,7 @@ impl SlotTable {
         payload_index: usize,
     ) -> PayloadAnchor {
         self.group_payload_record_at(group_index, payload_index)
-            .map_or(PayloadAnchor::INVALID, |payload| payload.anchor)
+            .map_or(PayloadAnchor::INVALID, PayloadRecord::anchor)
     }
 
     fn find_matching_payload_from(
@@ -310,8 +310,8 @@ impl SlotTable {
         if !init.matches(payload) {
             return None;
         }
-        payload.kind = kind;
-        Some((payload.anchor, record_index))
+        payload.set_kind(kind);
+        Some((payload.anchor(), record_index))
     }
 
     pub(in crate::slot) fn total_payload_count(&self) -> usize {
@@ -337,13 +337,7 @@ impl SlotTable {
         self.insert_group_payload(
             owner_index,
             insert_index,
-            PayloadRecord {
-                anchor,
-                payload_type: init.payload_type,
-                source: init.source,
-                kind,
-                value,
-            },
+            PayloadRecord::new(anchor, init.payload_type, init.source, kind, value),
         );
         if refresh_index {
             self.refresh_group_payload_anchor_locations(owner, insert_index);
@@ -493,7 +487,7 @@ impl SlotTable {
             );
             return;
         };
-        let payload_anchor = payload_record.anchor;
+        let payload_anchor = payload_record.anchor();
         self.payload_anchors
             .set_active(payload_anchor, owner, index);
     }
@@ -525,7 +519,7 @@ impl SlotTable {
             .enumerate()
         {
             self.payload_anchors
-                .set_active(payload.anchor, owner, start + offset);
+                .set_active(payload.anchor(), owner, start + offset);
         }
         self.diagnostics
             .record_payload_location_refresh(payload_span);
@@ -565,7 +559,7 @@ impl SlotTable {
             payload_span += range.len();
             for (index, payload) in self.payloads.range(range.as_range()).enumerate() {
                 self.payload_anchors
-                    .set_active(payload.anchor, owner, index);
+                    .set_active(payload.anchor(), owner, index);
             }
         }
         self.diagnostics
@@ -701,13 +695,15 @@ impl SlotTable {
         let max_payload_anchor = self
             .payloads
             .iter()
-            .map(|payload| payload.anchor.id())
+            .map(|payload| payload.anchor().id())
             .chain(
                 retention
                     .as_ref()
                     .into_iter()
                     .flat_map(|retention| retention.subtrees())
-                    .flat_map(|subtree| subtree.payloads.iter().map(|payload| payload.anchor.id())),
+                    .flat_map(|subtree| {
+                        subtree.payloads.iter().map(|payload| payload.anchor().id())
+                    }),
             )
             .max()
             .unwrap_or(0);

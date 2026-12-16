@@ -631,7 +631,7 @@ fn retention_validate_rejects_active_retained_payload_anchor() {
         .payloads
         .first()
         .expect("detached subtree must contain a payload");
-    let retained_payload_anchor = payload.anchor;
+    let retained_payload_anchor = payload.anchor();
     let retained_payload_owner = detached.groups[0].anchor;
     let retain_key = RetainKey {
         parent_scope: None,
@@ -667,7 +667,7 @@ fn retention_validate_rejects_non_detached_retained_payload_anchor() {
         .payloads
         .first()
         .expect("detached subtree must contain a payload")
-        .anchor;
+        .anchor();
     let retain_key = RetainKey {
         parent_scope: None,
         key: detached.root_key(),

@@ -27,14 +27,14 @@ impl SlotTreeChecks for DetachedSlotTreeChecks {
         _payload_index: usize,
         payload: &PayloadRecord,
     ) -> Result<(), SlotInvariantError> {
-        if self.payload_anchors.insert(payload.anchor) {
+        if self.payload_anchors.insert(payload.anchor()) {
             return Ok(());
         }
         Err(SlotInvariantError::DuplicatePayloadAnchor {
             tree: SlotTreeContext::Detached {
                 root_key: self.root_key,
             },
-            payload_anchor: payload.anchor,
+            payload_anchor: payload.anchor(),
         })
     }
 }

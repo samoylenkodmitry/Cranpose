@@ -53,13 +53,13 @@ pub(super) fn validate_active_payload_anchor(
     payload: &PayloadRecord,
 ) -> Result<(), SlotInvariantError> {
     let expected_location = (group.anchor, payload_index);
-    let actual = table.payload_anchors.active_location(payload.anchor);
+    let actual = table.payload_anchors.active_location(payload.anchor());
     if actual == Some(expected_location) {
         return Ok(());
     }
 
     Err(SlotInvariantError::PayloadAnchorRegistryMismatch {
-        payload_anchor: payload.anchor,
+        payload_anchor: payload.anchor(),
         expected: expected_location,
         actual,
     })
@@ -98,7 +98,7 @@ pub(super) fn validate_payload_anchor_registry(
         };
         let actual = table
             .group_payload_record_at(group_index, payload_index)
-            .map(|payload| payload.anchor);
+            .map(PayloadRecord::anchor);
         if actual != Some(payload_anchor) {
             return Err(SlotInvariantError::PayloadAnchorRegistryTargetMismatch {
                 payload_anchor,

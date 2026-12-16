@@ -416,7 +416,7 @@ impl GlyphInstances {
     // Sets the text just appended aside, from `from` on, while the pass draws
     // what is held: that appends the commands held behind after it.
     pub(crate) fn park(&mut self, cmds: &mut Vec<GlyphDrawCmd>, from: (usize, usize)) {
-        let _ = self.parked.take(&mut self.plain, cmds, from);
+        self.parked.take(&mut self.plain, cmds, from);
     }
 
     // Appends the text set aside to the lists again, after what the pass

@@ -151,13 +151,13 @@ fn payload_anchor_disposal_keeps_dense_storage_for_hot_path_reuse() {
         table
             .payload_anchors
             .set_active(anchor, owner, value as usize);
-        payloads.push(PayloadRecord {
+        payloads.push(PayloadRecord::new(
             anchor,
-            payload_type: crate::slot::PayloadType::of::<i32>(),
-            source: crate::slot::BRANCH_PATH_ROOT,
-            kind: crate::slot::PayloadKind::Internal,
-            value: crate::slot::PayloadValue::boxed(Box::new(value)),
-        });
+            crate::slot::PayloadType::of::<i32>(),
+            crate::slot::BRANCH_PATH_ROOT,
+            crate::slot::PayloadKind::Internal,
+            crate::slot::PayloadValue::boxed(Box::new(value)),
+        ));
     }
 
     let dense_capacity_before = table.payload_anchors.storage.dense_capacity();

@@ -80,8 +80,8 @@ pub struct LayoutNode {
 
 #[cfg(not(feature = "inspection"))]
 const _: () = assert!(
-    size_of::<LayoutNode>() <= 248,
-    "LayoutNode stays at most 248 B"
+    size_of::<LayoutNode>() <= 240,
+    "LayoutNode stays at most 240 B"
 );
 
 pub(crate) fn empty_measure_policy() -> Rc<dyn MeasurePolicy> {

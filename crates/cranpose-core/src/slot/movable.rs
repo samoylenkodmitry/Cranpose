@@ -116,7 +116,7 @@ impl SlotTable {
             let Some(anchor) = self.payload_anchors.try_allocate() else {
                 return false;
             };
-            payloads.insert(payload.anchor, anchor);
+            payloads.insert(payload.anchor(), anchor);
         }
         let owner = |old: AnchorId| groups.get(&old).copied().unwrap_or(AnchorId::INVALID);
         for group in &mut subtree.groups {
@@ -129,10 +129,11 @@ impl SlotTable {
             }
         }
         for payload in &mut subtree.payloads {
-            payload.anchor = payloads
-                .get(&payload.anchor)
+            let next = payloads
+                .get(&payload.anchor())
                 .copied()
                 .unwrap_or(PayloadAnchor::INVALID);
+            payload.set_anchor(next);
         }
         for node in &mut subtree.nodes {
             node.owner = owner(node.owner);

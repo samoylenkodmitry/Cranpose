@@ -153,7 +153,7 @@ impl SlotTable {
                     line: format!(
                         "Payload(owner={:?}, kind={}, type={})",
                         group.anchor,
-                        payload.kind.label(),
+                        payload.kind().label(),
                         (payload.payload_type.type_name)()
                     ),
                 });

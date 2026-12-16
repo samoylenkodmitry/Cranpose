@@ -1,6 +1,9 @@
 use std::{ops::Range, rc::Rc, sync::Arc};
 
-use crate::{ParagraphStyle, SpanStyle};
+use crate::{
+    ParagraphStyle, SpanStyle,
+    render_body::{RenderBody, RenderExtras, StyledRenderString, render_hash_impl},
+};
 
 /// Mirrors Jetpack Compose's `LinkAnnotation` sealed class.
 ///
@@ -103,35 +106,26 @@ pub enum LinkKey {
 /// caches by [`RenderString::render_hash`] every frame.
 #[derive(Debug, Clone)]
 pub struct RenderString {
-    text: String,
-    // Span styles, paragraph styles, string annotations and links, which
-    // plain text lacks.
-    extras: Option<Box<RenderExtras>>,
+    body: RenderBody,
     hash: u64,
 }
 
 const _: () = assert!(
-    size_of::<RenderString>() <= 40,
-    "RenderString stays at most 40 B"
+    size_of::<RenderString>() <= 32,
+    "RenderString stays at most 32 B"
 );
-
-#[derive(Debug, Clone, Default, PartialEq)]
-struct RenderExtras {
-    span_styles: Box<[RangeStyle<SpanStyle>]>,
-    paragraph_styles: Box<[RangeStyle<ParagraphStyle>]>,
-    string_annotations: Box<[RangeStyle<StringAnnotation>]>,
-    links: Box<[RangeStyle<LinkKey>]>,
-}
 
 impl Default for RenderString {
     fn default() -> Self {
-        Self::plain(String::new())
+        Self::plain_str("")
     }
 }
 
 impl PartialEq for RenderString {
     fn eq(&self, other: &Self) -> bool {
-        self.hash == other.hash && self.text == other.text && self.extras == other.extras
+        self.hash == other.hash
+            && self.text() == other.text()
+            && self.body.extras() == other.body.extras()
     }
 }
 
@@ -152,27 +146,40 @@ impl RenderString {
         links: Vec<RangeStyle<LinkKey>>,
     ) -> Self {
         let hash = render_hash_impl(&text, &span_styles, &paragraph_styles);
-        let extras = (!span_styles.is_empty()
+        let has_extras = !span_styles.is_empty()
             || !paragraph_styles.is_empty()
             || !string_annotations.is_empty()
-            || !links.is_empty())
-        .then(|| {
-            Box::new(RenderExtras {
-                span_styles: span_styles.into_boxed_slice(),
-                paragraph_styles: paragraph_styles.into_boxed_slice(),
-                string_annotations: string_annotations.into_boxed_slice(),
-                links: links.into_boxed_slice(),
-            })
-        });
-        Self { text, extras, hash }
+            || !links.is_empty();
+        let body = if has_extras {
+            RenderBody::Styled(Box::new(StyledRenderString {
+                text,
+                extras: RenderExtras {
+                    span_styles: span_styles.into_boxed_slice(),
+                    paragraph_styles: paragraph_styles.into_boxed_slice(),
+                    string_annotations: string_annotations.into_boxed_slice(),
+                    links: links.into_boxed_slice(),
+                },
+            }))
+        } else {
+            RenderBody::from_owned_plain(text)
+        };
+        Self { body, hash }
     }
 
     // `text` with no styles, annotations or links.
     pub(crate) fn plain(text: String) -> Self {
         let hash = render_hash_impl(&text, &[], &[]);
         Self {
-            text,
-            extras: None,
+            body: RenderBody::from_owned_plain(text),
+            hash,
+        }
+    }
+
+    // Borrowed `text` with no styles, annotations or links, kept inline when short.
+    pub(crate) fn plain_str(text: &str) -> Self {
+        let hash = render_hash_impl(text, &[], &[]);
+        Self {
+            body: RenderBody::from_str_plain(text),
             hash,
         }
     }
@@ -180,67 +187,76 @@ impl RenderString {
     // The bytes the string's text has room for, when it has no styles or
     // annotations; `None` otherwise.
     pub(crate) fn plain_capacity(&self) -> Option<usize> {
-        self.extras.is_none().then_some(self.text.capacity())
+        match &self.body {
+            RenderBody::Plain(text) => Some(text.capacity()),
+            RenderBody::Styled(_) => None,
+        }
     }
 
-    // Makes a plain string hold `text`, in the room its text has.
+    // Makes a plain string hold `text`, reusing inline or existing heap room.
     pub(crate) fn refill_plain(&mut self, text: &str) {
-        self.text.clear();
-        self.text.push_str(text);
-        self.hash = render_hash_impl(&self.text, &[], &[]);
+        match &mut self.body {
+            RenderBody::Plain(buf) => {
+                buf.clear();
+                buf.push_str(text);
+            }
+            RenderBody::Styled(_) => {
+                self.body = RenderBody::Plain(text.to_owned());
+            }
+        }
+        self.hash = render_hash_impl(text, &[], &[]);
     }
 
-    // Makes a plain string hold `text` in `text`'s own room.
+    // Makes a plain string hold `text`, keeping short text inline or moving `text`'s room.
     pub(crate) fn replace_plain(&mut self, text: String) {
         self.hash = render_hash_impl(&text, &[], &[]);
-        self.text = text;
+        self.body = RenderBody::from_owned_plain(text);
     }
 
     /// The characters.
+    #[inline]
     pub fn text(&self) -> &str {
-        &self.text
+        self.body.as_str()
     }
 
     /// Character styles with the byte ranges they cover.
     pub fn span_styles(&self) -> &[RangeStyle<SpanStyle>] {
-        self.extras
-            .as_deref()
-            .map_or(&[], |extras| &extras.span_styles)
+        self.body.extras().map_or(&[], |extras| &extras.span_styles)
     }
 
     /// Paragraph styles with the byte ranges they cover.
     pub fn paragraph_styles(&self) -> &[RangeStyle<ParagraphStyle>] {
-        self.extras
-            .as_deref()
+        self.body
+            .extras()
             .map_or(&[], |extras| &extras.paragraph_styles)
     }
 
     /// Tag and value annotations with the byte ranges they cover.
     pub fn string_annotations(&self) -> &[RangeStyle<StringAnnotation>] {
-        self.extras
-            .as_deref()
+        self.body
+            .extras()
             .map_or(&[], |extras| &extras.string_annotations)
     }
 
     /// Link ranges by identity (tag/url): enough to hash and to key caches,
     /// never enough to invoke a link.
     pub fn links(&self) -> &[RangeStyle<LinkKey>] {
-        self.extras.as_deref().map_or(&[], |extras| &extras.links)
+        self.body.extras().map_or(&[], |extras| &extras.links)
     }
 
     /// Length of the text in bytes.
     pub fn len(&self) -> usize {
-        self.text.len()
+        self.text().len()
     }
 
     /// Returns true when the text is empty.
     pub fn is_empty(&self) -> bool {
-        self.text.is_empty()
+        self.text().is_empty()
     }
 
     /// Returns a sorted list of unique byte indices where styles change.
     pub fn span_boundaries(&self) -> SpanBoundaries {
-        span_boundaries_impl(&self.text, self.span_styles())
+        span_boundaries_impl(self.text(), self.span_styles())
     }
 
     /// Hash of the text and of the span and paragraph styles, as renderers
@@ -253,14 +269,19 @@ impl RenderString {
     /// text and any styles that overlap with the new range, with indices
     /// adjusted.
     pub fn subsequence(&self, range: Range<usize>) -> Self {
-        let start = range.start.min(self.text.len());
-        let end = range.end.max(start).min(self.text.len());
+        let text = self.text();
+        let start = range.start.min(text.len());
+        let end = range.end.max(start).min(text.len());
         if start == end {
             return Self::default();
         }
+        let slice = &text[start..end];
+        if self.body.extras().is_none() {
+            return Self::plain_str(slice);
+        }
 
         Self::from_parts(
-            self.text[start..end].to_string(),
+            slice.to_string(),
             clip_range_styles(self.span_styles(), start, end),
             clip_range_styles(self.paragraph_styles(), start, end),
             clip_range_styles(self.string_annotations(), start, end),
@@ -326,37 +347,13 @@ fn span_boundaries_impl(text: &str, span_styles: &[RangeStyle<SpanStyle>]) -> Sp
     boundaries
 }
 
-fn render_hash_impl(
-    text: &str,
-    span_styles: &[RangeStyle<SpanStyle>],
-    paragraph_styles: &[RangeStyle<ParagraphStyle>],
-) -> u64 {
-    use std::hash::{Hash, Hasher};
-
-    let mut hasher = cranpose_ui_graphics::FxHasher::default();
-    text.hash(&mut hasher);
-    span_styles.len().hash(&mut hasher);
-    for span in span_styles {
-        span.range.start.hash(&mut hasher);
-        span.range.end.hash(&mut hasher);
-        span.item.render_hash().hash(&mut hasher);
-    }
-    paragraph_styles.len().hash(&mut hasher);
-    for paragraph in paragraph_styles {
-        paragraph.range.start.hash(&mut hasher);
-        paragraph.range.end.hash(&mut hasher);
-        paragraph.item.render_hash().hash(&mut hasher);
-    }
-    hasher.finish()
-}
-
 // What a clickable link calls when it is clicked.
 type LinkHandler = Rc<dyn Fn()>;
 
 // The content every empty string shares, so an empty string allocates
 // nothing.
 static EMPTY: std::sync::LazyLock<Arc<RenderString>> =
-    std::sync::LazyLock::new(|| Arc::new(RenderString::plain(String::new())));
+    std::sync::LazyLock::new(|| Arc::new(RenderString::plain_str("")));
 
 /// The basic data structure of text with multiple styles: Compose's
 /// `AnnotatedString`. Its content, the text, styles, annotations and link
@@ -453,15 +450,28 @@ impl AnnotatedString {
         Builder::new()
     }
 
+    // Creates a plain string from borrowed `text` without allocating a `String` when short.
+    fn from_str_plain(text: &str) -> Self {
+        if text.is_empty() {
+            return Self::default();
+        }
+        Self {
+            content: Arc::new(RenderString::plain_str(text)),
+            handlers: None,
+        }
+    }
+
     /// The characters.
     pub fn text(&self) -> &str {
-        &self.content.text
+        self.content.text()
     }
 
     /// Whether this is `text` with no styles, annotations or links: the
     /// string [`AnnotatedString::new`] makes of `text`.
     pub fn is_plain(&self, text: &str) -> bool {
-        self.handlers.is_none() && self.content.extras.is_none() && self.content.text == text
+        self.handlers.is_none()
+            && self.content.body.extras().is_none()
+            && self.content.text() == text
     }
 
     /// Character styles with the byte ranges they cover.
@@ -491,12 +501,12 @@ impl AnnotatedString {
 
     /// Length of the text in bytes.
     pub fn len(&self) -> usize {
-        self.content.text.len()
+        self.content.len()
     }
 
     /// Returns true when the text is empty.
     pub fn is_empty(&self) -> bool {
-        self.content.text.is_empty()
+        self.content.is_empty()
     }
 
     /// Returns a sorted list of unique byte indices where styles change.
@@ -534,14 +544,17 @@ impl AnnotatedString {
     /// This string with `map` applied to each of its span styles: the same
     /// text, ranges, annotations and links.
     pub fn map_span_styles(&self, mut map: impl FnMut(&mut SpanStyle)) -> Self {
+        if self.content.span_styles().is_empty() {
+            return self.clone();
+        }
         let mut content = RenderString::clone(&self.content);
-        if let Some(extras) = content.extras.as_deref_mut() {
-            for span in &mut extras.span_styles {
+        if let RenderBody::Styled(styled) = &mut content.body {
+            for span in &mut styled.extras.span_styles {
                 map(&mut span.item);
             }
         }
         content.hash = render_hash_impl(
-            &content.text,
+            content.text(),
             content.span_styles(),
             content.paragraph_styles(),
         );
@@ -628,19 +641,19 @@ impl From<Arc<RenderString>> for AnnotatedString {
 
 impl From<&str> for AnnotatedString {
     fn from(text: &str) -> Self {
-        Self::new(text.to_owned())
+        Self::from_str_plain(text)
     }
 }
 
 impl From<&String> for AnnotatedString {
     fn from(text: &String) -> Self {
-        Self::new(text.clone())
+        Self::from_str_plain(text)
     }
 }
 
 impl From<&mut String> for AnnotatedString {
     fn from(text: &mut String) -> Self {
-        Self::new(text.clone())
+        Self::from_str_plain(text)
     }
 }
 

@@ -48,6 +48,7 @@ mod paragraph_measures;
 mod plain_chars;
 mod plain_glyphs;
 mod plain_kerning;
+mod render_body;
 /// What texts gave up, kept for the texts that change next.
 pub mod retired;
 /// Writing systems and the script runs of text.

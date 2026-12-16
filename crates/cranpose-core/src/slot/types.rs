@@ -132,6 +132,9 @@ impl PayloadAnchor {
         generation: 0,
     };
 
+    // High 3 bits of the packed generation word inside `PayloadRecord` hold `PayloadKind`.
+    pub(super) const MAX_GENERATION: u32 = (1 << PAYLOAD_KIND_SHIFT) - 1;
+
     pub(crate) fn new(id: usize, generation: u32) -> Self {
         Self {
             id: checked_usize_to_u32(id, "payload anchor id"),
@@ -201,13 +204,22 @@ pub(crate) enum NodeSlotUpdate {
     },
 }
 
+const PAYLOAD_KIND_SHIFT: u32 = 29;
+const PAYLOAD_GENERATION_MASK: u32 = (1 << PAYLOAD_KIND_SHIFT) - 1;
+
 pub(super) struct PayloadRecord {
-    pub(super) anchor: PayloadAnchor,
+    anchor_id: u32,
+    // Low 29 bits store the anchor generation; high 3 bits store `PayloadKind`.
+    anchor_gen_and_kind: u32,
     pub(super) payload_type: &'static PayloadType,
     pub(super) source: Key,
-    pub(super) kind: PayloadKind,
     pub(super) value: super::PayloadValue,
 }
+
+const _: () = assert!(
+    size_of::<Option<PayloadRecord>>() <= 40,
+    "Option<PayloadRecord> stays at most 40 B"
+);
 
 pub(crate) struct PayloadType {
     pub(super) type_id: TypeId,
@@ -282,6 +294,26 @@ impl PayloadKind {
             Self::Return => "return",
             Self::Effect => "effect",
             Self::Internal => "internal",
+        }
+    }
+
+    const fn to_bits(self) -> u32 {
+        match self {
+            Self::Remember => 0,
+            Self::Param => 1,
+            Self::Return => 2,
+            Self::Effect => 3,
+            Self::Internal => 4,
+        }
+    }
+
+    const fn from_bits(bits: u32) -> Self {
+        match bits {
+            0 => Self::Remember,
+            1 => Self::Param,
+            2 => Self::Return,
+            3 => Self::Effect,
+            _ => Self::Internal,
         }
     }
 }
@@ -414,7 +446,7 @@ impl DetachedSubtree {
     }
 
     pub(crate) fn payload_anchors(&self) -> impl Iterator<Item = PayloadAnchor> + '_ {
-        self.payloads.iter().map(|payload| payload.anchor)
+        self.payloads.iter().map(PayloadRecord::anchor)
     }
 
     pub(crate) fn collect_root_nodes_into(&self, root_nodes: &mut Vec<NodeId>) {
@@ -545,6 +577,57 @@ impl FinishGroupResult {
 }
 
 impl PayloadRecord {
+    pub(super) fn new(
+        anchor: PayloadAnchor,
+        payload_type: &'static PayloadType,
+        source: Key,
+        kind: PayloadKind,
+        value: super::PayloadValue,
+    ) -> Self {
+        debug_assert!(
+            anchor.generation <= PayloadAnchor::MAX_GENERATION,
+            "payload anchor generation exceeds 29-bit packed range"
+        );
+        Self {
+            anchor_id: anchor.id,
+            anchor_gen_and_kind: (anchor.generation & PAYLOAD_GENERATION_MASK)
+                | (kind.to_bits() << PAYLOAD_KIND_SHIFT),
+            payload_type,
+            source,
+            value,
+        }
+    }
+
+    #[inline]
+    pub(super) fn anchor(&self) -> PayloadAnchor {
+        PayloadAnchor {
+            id: self.anchor_id,
+            generation: self.anchor_gen_and_kind & PAYLOAD_GENERATION_MASK,
+        }
+    }
+
+    #[inline]
+    pub(super) fn set_anchor(&mut self, anchor: PayloadAnchor) {
+        debug_assert!(
+            anchor.generation <= PayloadAnchor::MAX_GENERATION,
+            "payload anchor generation exceeds 29-bit packed range"
+        );
+        self.anchor_id = anchor.id;
+        self.anchor_gen_and_kind = (self.anchor_gen_and_kind & !PAYLOAD_GENERATION_MASK)
+            | (anchor.generation & PAYLOAD_GENERATION_MASK);
+    }
+
+    #[inline]
+    pub(super) fn kind(&self) -> PayloadKind {
+        PayloadKind::from_bits(self.anchor_gen_and_kind >> PAYLOAD_KIND_SHIFT)
+    }
+
+    #[inline]
+    pub(super) fn set_kind(&mut self, kind: PayloadKind) {
+        self.anchor_gen_and_kind = (self.anchor_gen_and_kind & PAYLOAD_GENERATION_MASK)
+            | (kind.to_bits() << PAYLOAD_KIND_SHIFT);
+    }
+
     pub(crate) fn into_deferred_drop(self) -> DeferredDrop {
         DeferredDrop::payload(self.value.into_boxed())
     }
