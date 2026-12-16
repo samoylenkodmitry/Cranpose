@@ -247,12 +247,30 @@ impl ClearBackground {
     }
 }
 
+// Fixed-point 20-bit reciprocals of 255 / alpha; matches ((c * 255 + alpha / 2) / alpha).min(255)
+// bit-for-bit across every (alpha, channel) pair in 1..255 x 0..=255 without runtime division.
+const UNPREMUL_RECIP: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut a = 1u32;
+    while a < 255 {
+        table[a as usize] = (255u32 << 20).div_ceil(a);
+        a += 1;
+    }
+    table
+};
+
 pub(crate) fn unpremultiply_rgba(pixels: &mut [[u8; 4]]) {
     for pixel in pixels {
-        let alpha = u32::from(pixel[3]);
+        let alpha = pixel[3];
         if alpha > 0 && alpha < 255 {
+            let recip = UNPREMUL_RECIP[usize::from(alpha)];
             for channel in &mut pixel[..3] {
-                *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+                let c = *channel;
+                *channel = if c >= alpha {
+                    255
+                } else {
+                    ((u32::from(c) * recip + (1 << 19)) >> 20).to_le_bytes()[0]
+                };
             }
         }
     }
