@@ -239,8 +239,9 @@ impl<N: Node + 'static> TypedSlab<N> {
                 self.active_chunk = None;
             }
             self.empty_chunks.push(chunk_index);
-            let start = (chunk_index * SLAB_CHUNK_LEN) as u32;
-            let end = start + SLAB_CHUNK_LEN as u32;
+            let chunk_len = u32::try_from(SLAB_CHUNK_LEN).expect("slab chunk length fits u32");
+            let start = u32::try_from(chunk_index).expect("slab chunk index fits u32") * chunk_len;
+            let end = start + chunk_len;
             self.free_slots.retain(|&slot| slot < start || slot >= end);
         } else {
             self.free_slots.push(index);
@@ -282,7 +283,7 @@ impl<N: Node + 'static> TypedSlab<N> {
                 *slot = DenseSlot::slab(slab_id, new_index);
             }
         }
-        for pool in pools.values_mut() {
+        if let Some(pool) = pools.get_mut(&TypeId::of::<N>()) {
             pool.remap_slab_slots(slab_id, |old_index| {
                 moved(old_index, CompactionSlot::Pooled)
             });
@@ -342,7 +343,7 @@ impl<N: Node + 'static> ErasedNodeSlab for TypedSlab<N> {
     }
 
     fn remove_and_drop(&mut self, index: u32) {
-        let _ = self.remove_slot(index);
+        drop(self.remove_slot(index));
     }
 
     fn remove_into_boxed(&mut self, index: u32) -> Option<Box<dyn Node>> {
@@ -427,7 +428,10 @@ impl NodeSlabs {
 
     pub(crate) fn insert_boxed(&mut self, node: Box<dyn Node>) -> DenseSlot {
         if let Some(index) = self.boxed_free.pop() {
-            debug_assert!(self.boxed[index as usize].is_none());
+            debug_assert!(
+                self.boxed[index as usize].is_none(),
+                "free boxed slot must be empty"
+            );
             self.boxed[index as usize] = Some(node);
             return DenseSlot::boxed(index);
         }
@@ -548,8 +552,9 @@ impl NodeSlabs {
     }
 
     pub(crate) fn free_pooled_shell(&mut self, shell: PooledShell) {
-        if let PooledShell::Slab { slab, index } = shell {
-            self.free_slot(DenseSlot::slab(slab, index));
+        match shell {
+            PooledShell::Boxed(node) => drop(node),
+            PooledShell::Slab { slab, index } => self.free_slot(DenseSlot::slab(slab, index)),
         }
     }
 

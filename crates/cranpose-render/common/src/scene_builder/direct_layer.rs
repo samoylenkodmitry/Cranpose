@@ -253,7 +253,7 @@ fn finish_direct_layer(
     (list, owned): (&mut Vec<Item>, &[OwnedLeaf]),
     finish: DirectFinish,
 ) {
-    let _ = read_placed_node_data(applier, node_id, level, |data| {
+    let _: Option<()> = read_placed_node_data(applier, node_id, level, |data| {
         let SnapshotNodeData {
             layout_state,
             modifier_slices: slices,
