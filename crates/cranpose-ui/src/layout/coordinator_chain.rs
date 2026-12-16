@@ -645,6 +645,21 @@ impl CoordinatorChain {
         trace: &ChainMeasureTrace,
         outer_size: Size,
     ) -> Option<cranpose_ui_layout::ConstraintsHold> {
+        if let Some(words) = self.nodes.outer_direct_size_words() {
+            let size_el = SizeElement::from_words(&words);
+            if size_el.fixes_both_axes() {
+                return cranpose_foundation::PlainLayout::measure_hold(
+                    &size_el,
+                    density,
+                    trace.node(0),
+                    outer_size,
+                    cranpose_ui_layout::WrappedHold {
+                        size: outer_size,
+                        hold: None,
+                    },
+                );
+            }
+        }
         let inner_size = self.state.inner_size.get();
         let mut wrapped = cranpose_ui_layout::WrappedHold {
             size: inner_size,

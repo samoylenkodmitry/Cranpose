@@ -90,6 +90,11 @@ pub(crate) struct UiThreadState {
     pub(crate) node_densities: RefCell<[Option<Rc<crate::density::Density>>; 2]>,
     pub(crate) draw_text_measurer: OnceCell<Rc<dyn DrawTextMeasurer>>,
     pub(crate) spare_flex_lists: SpareFlexLists,
+    #[expect(
+        clippy::vec_box,
+        reason = "recycles heap-allocated Box<MultiSlice> buffers for PooledMultiSlice"
+    )]
+    pub(crate) spare_multi_slices: RefCell<Vec<Box<crate::modifier::MultiSlice>>>,
     pub(crate) kept_modifiers: KeptModifiers,
 }
 
@@ -115,6 +120,7 @@ impl UiThreadState {
             node_densities: RefCell::new([None, None]),
             draw_text_measurer: OnceCell::new(),
             spare_flex_lists: SpareFlexLists::new(),
+            spare_multi_slices: RefCell::new(Vec::new()),
             kept_modifiers: RefCell::new(Vec::new()),
         }
     }

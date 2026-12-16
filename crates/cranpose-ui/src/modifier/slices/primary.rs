@@ -1,7 +1,12 @@
-// Inline storage for the common single-draw, text, and draw+text cases of
-// `ModifierNodeSlices`. Spills to a boxed struct only for several draws.
+// Inline storage for the common single-draw and text cases of
+// `ModifierNodeSlices`. Spills to a recycled boxed struct for draw+text or
+// multiple draws so `PrimarySlice` stays 32 B and scrolling chips reuse
+// allocations across frames.
 
-use std::rc::Rc;
+use std::{
+    ops::{Deref, DerefMut},
+    rc::Rc,
+};
 
 use smallvec::SmallVec;
 
@@ -13,12 +18,76 @@ use crate::{
         coordinator_rect::{CompactCoordinatorRect, CoordinatorRect},
     },
     text_modifier_node::TextPreparedLayoutHandle,
+    thread_state,
 };
 
+const SPARE_MULTI_SLICES: usize = 64;
+
 #[derive(Clone, Default)]
-pub(super) struct MultiSlice {
+pub(crate) struct MultiSlice {
     draw_commands: SmallVec<[DrawCommand; 2]>,
     text: Option<TextSlice>,
+}
+
+// A `Box<MultiSlice>` returned to the thread's spare list on drop so
+// transient draw+text nodes (e.g. scrolling chips) reuse their allocation.
+pub(super) struct PooledMultiSlice(Option<Box<MultiSlice>>);
+
+impl PooledMultiSlice {
+    fn take() -> Self {
+        let boxed = thread_state::with(|state| state.spare_multi_slices.borrow_mut().pop())
+            .unwrap_or_default();
+        Self(Some(boxed))
+    }
+}
+
+impl Clone for PooledMultiSlice {
+    fn clone(&self) -> Self {
+        let mut copy = Self::take();
+        copy.draw_commands.clone_from(&self.draw_commands);
+        copy.text.clone_from(&self.text);
+        copy
+    }
+}
+
+impl Deref for PooledMultiSlice {
+    type Target = MultiSlice;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.0
+            .as_deref()
+            .expect("PooledMultiSlice is populated until Drop")
+    }
+}
+
+impl DerefMut for PooledMultiSlice {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0
+            .as_deref_mut()
+            .expect("PooledMultiSlice is populated until Drop")
+    }
+}
+
+impl Drop for PooledMultiSlice {
+    fn drop(&mut self) {
+        let Some(mut boxed) = self.0.take() else {
+            return;
+        };
+        boxed.draw_commands.clear();
+        boxed.text = None;
+        if boxed.draw_commands.spilled() {
+            boxed.draw_commands.shrink_to_fit();
+        }
+        let _: Option<()> = thread_state::try_with(|state| {
+            if let Ok(mut spares) = state.spare_multi_slices.try_borrow_mut()
+                && spares.len() < SPARE_MULTI_SLICES
+            {
+                spares.push(boxed);
+            }
+        });
+    }
 }
 
 #[derive(Clone, Default)]
@@ -27,16 +96,12 @@ pub(super) enum PrimarySlice {
     Empty,
     OneDraw(DrawCommand),
     Text(TextSlice),
-    DrawAndText {
-        draw: DrawCommand,
-        text: TextSlice,
-    },
-    Many(Box<MultiSlice>),
+    Many(PooledMultiSlice),
 }
 
 const _: () = assert!(
-    size_of::<PrimarySlice>() <= 48,
-    "PrimarySlice stays at most 48 B"
+    size_of::<PrimarySlice>() <= 32,
+    "PrimarySlice stays at most 32 B"
 );
 
 impl PrimarySlice {
@@ -44,9 +109,7 @@ impl PrimarySlice {
     pub(super) fn draw_commands(&self) -> &[DrawCommand] {
         match self {
             Self::Empty | Self::Text(_) => &[],
-            Self::OneDraw(command) | Self::DrawAndText { draw: command, .. } => {
-                std::slice::from_ref(command)
-            }
+            Self::OneDraw(command) => std::slice::from_ref(command),
             Self::Many(multi) => &multi.draw_commands,
         }
     }
@@ -55,7 +118,7 @@ impl PrimarySlice {
     pub(super) fn draw_len(&self) -> usize {
         match self {
             Self::Empty | Self::Text(_) => 0,
-            Self::OneDraw(_) | Self::DrawAndText { .. } => 1,
+            Self::OneDraw(_) => 1,
             Self::Many(multi) => multi.draw_commands.len(),
         }
     }
@@ -63,14 +126,14 @@ impl PrimarySlice {
     pub(super) fn draw_capacity(&self) -> usize {
         match self {
             Self::Empty | Self::Text(_) => 0,
-            Self::OneDraw(_) | Self::DrawAndText { .. } => 1,
+            Self::OneDraw(_) => 1,
             Self::Many(multi) => multi.draw_commands.capacity(),
         }
     }
 
     pub(super) fn draw_heap_capacity(&self) -> usize {
         match self {
-            Self::Empty | Self::Text(_) | Self::OneDraw(_) | Self::DrawAndText { .. } => 0,
+            Self::Empty | Self::Text(_) | Self::OneDraw(_) => 0,
             Self::Many(multi) => {
                 if multi.draw_commands.spilled() {
                     multi.draw_commands.capacity()
@@ -85,7 +148,7 @@ impl PrimarySlice {
     pub(super) fn text(&self) -> Option<&TextSlice> {
         match self {
             Self::Empty | Self::OneDraw(_) => None,
-            Self::Text(text) | Self::DrawAndText { text, .. } => Some(text),
+            Self::Text(text) => Some(text),
             Self::Many(multi) => multi.text.as_ref(),
         }
     }
@@ -93,7 +156,7 @@ impl PrimarySlice {
     pub(super) fn is_empty(&self) -> bool {
         match self {
             Self::Empty => true,
-            Self::OneDraw(_) | Self::Text(_) | Self::DrawAndText { .. } => false,
+            Self::OneDraw(_) | Self::Text(_) => false,
             Self::Many(multi) => multi.draw_commands.is_empty() && multi.text.is_none(),
         }
     }
@@ -101,7 +164,7 @@ impl PrimarySlice {
     pub(super) fn clear(&mut self) {
         match self {
             Self::Empty => {}
-            Self::OneDraw(_) | Self::Text(_) | Self::DrawAndText { .. } => *self = Self::Empty,
+            Self::OneDraw(_) | Self::Text(_) => *self = Self::Empty,
             Self::Many(multi) => {
                 multi.draw_commands.clear();
                 multi.text = None;
@@ -113,7 +176,7 @@ impl PrimarySlice {
         if let Self::Many(multi) = self {
             return multi;
         }
-        let mut multi = MultiSlice::default();
+        let mut multi = PooledMultiSlice::take();
         match std::mem::take(self) {
             Self::Empty => {
                 if min_draw_cap > 0 {
@@ -130,14 +193,9 @@ impl PrimarySlice {
                 }
                 multi.text = Some(text);
             }
-            Self::DrawAndText { draw, text } => {
-                multi.draw_commands.reserve_exact(min_draw_cap.max(1));
-                multi.draw_commands.push(draw);
-                multi.text = Some(text);
-            }
             Self::Many(_) => unreachable!(),
         }
-        *self = Self::Many(Box::new(multi));
+        *self = Self::Many(multi);
         match self {
             Self::Many(multi) => multi,
             _ => unreachable!(),
@@ -148,12 +206,8 @@ impl PrimarySlice {
         match self {
             Self::Empty | Self::Text(_) => *self = Self::Text(text),
             Self::OneDraw(_) => {
-                let Self::OneDraw(draw) = std::mem::take(self) else {
-                    unreachable!();
-                };
-                *self = Self::DrawAndText { draw, text };
+                self.promote_many(1).text = Some(text);
             }
-            Self::DrawAndText { text: slot, .. } => *slot = text,
             Self::Many(multi) => {
                 multi.text = Some(text);
             }
@@ -165,7 +219,7 @@ impl PrimarySlice {
             return;
         }
         match self {
-            Self::Empty | Self::Text(_) if additional == 1 => {}
+            Self::Empty if additional == 1 => {}
             Self::Many(multi) => {
                 let target = multi.draw_commands.len().saturating_add(additional);
                 if target > 1 {
@@ -183,15 +237,9 @@ impl PrimarySlice {
         match self {
             Self::Empty => *self = Self::OneDraw(command),
             Self::Text(_) => {
-                let Self::Text(text) = std::mem::take(self) else {
-                    unreachable!();
-                };
-                *self = Self::DrawAndText {
-                    draw: command,
-                    text,
-                };
+                self.promote_many(1).draw_commands.push(command);
             }
-            Self::OneDraw(_) | Self::DrawAndText { .. } => {
+            Self::OneDraw(_) => {
                 self.promote_many(2).draw_commands.push(command);
             }
             Self::Many(multi) => {
@@ -201,7 +249,7 @@ impl PrimarySlice {
     }
 
     pub(super) fn insert_draw(&mut self, index: usize, command: DrawCommand) {
-        if matches!(self, Self::Empty | Self::Text(_)) {
+        if matches!(self, Self::Empty) {
             self.push_draw(command);
             return;
         }
@@ -244,11 +292,6 @@ impl PrimarySlice {
                     *self = Self::OneDraw(command);
                 }
             }
-            (1, true) => {
-                if let (Some(draw), Some(text)) = (multi.draw_commands.pop(), multi.text.take()) {
-                    *self = Self::DrawAndText { draw, text };
-                }
-            }
             (len, _) if multi.draw_commands.capacity() > len + 1 => {
                 multi.draw_commands.shrink_to_fit();
             }
@@ -265,7 +308,7 @@ pub(super) struct InsetTextSlice {
 
 // The text a node shows and the coordinator rect it draws in. Common zero and
 // uniform padding fit inline in 24 B via `CompactCoordinatorRect`, allowing
-// `PrimarySlice::DrawAndText` to fit in 48 B.
+// `PrimarySlice` to stay at 32 B.
 #[derive(Clone)]
 pub(super) enum TextSlice {
     Text {

@@ -616,6 +616,22 @@ impl CoordinatorNodes {
     }
 
     #[inline]
+    pub(super) fn outer_direct_size_words(&self) -> Option<[u32; PLAIN_WORDS_MAX]> {
+        match self {
+            Self::OneDirect {
+                kind: DirectLayoutKind::Size,
+                words,
+                ..
+            } => Some(*words),
+            Self::TwoDirect(pair) => {
+                let (kind, words) = pair.unpack(0);
+                (kind == DirectLayoutKind::Size).then_some(words)
+            }
+            _ => None,
+        }
+    }
+
+    #[inline]
     pub(super) fn is_empty(&self) -> bool {
         matches!(self, Self::Empty)
     }

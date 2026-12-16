@@ -121,8 +121,8 @@ pub struct LayoutNode {
 
 #[cfg(not(feature = "inspection"))]
 const _: () = assert!(
-    size_of::<LayoutNode>() <= 184,
-    "LayoutNode stays at most 184 B"
+    size_of::<LayoutNode>() <= 168,
+    "LayoutNode stays at most 168 B"
 );
 
 #[expect(

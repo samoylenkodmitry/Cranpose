@@ -647,6 +647,16 @@ impl ModifierNodeChain {
         self.entries.is_empty()
     }
 
+    /// Visits the sole modifier node when the chain consists of a single
+    /// `OneNode` entry, returning `None` otherwise.
+    #[inline]
+    pub fn with_single_node<R>(&self, f: impl FnOnce(&dyn ModifierNode) -> R) -> Option<R> {
+        match &self.entries {
+            ChainEntries::OneNode { node, .. } => Some(f(&*node.borrow())),
+            _ => None,
+        }
+    }
+
     /// The elements of the chain's nodes, one for each in chain order: those
     /// the chain was last updated from, or equal ones it kept, or the nodes
     /// that hold every value of them.

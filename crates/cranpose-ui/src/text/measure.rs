@@ -19,6 +19,7 @@ use super::{
     layout_cache::{CacheAdmission, Cached, LayoutCache, Miss},
     layout_input::{ParagraphSpans, TextUnits},
     layout_options::{TextLayoutOptions, TextOverflow},
+    short_plain_interner::{SHORT_PLAIN_MAX_BYTES, ShortPlainInterner},
     style::TextStyle,
     text_key::TextKey,
 };
@@ -183,6 +184,9 @@ pub(crate) struct TextService {
     // in its lines' storage.
     retired: RefCell<Retired<Rc<PreparedTextLayout>>>,
     retired_strings: RefCell<Retired<Arc<RenderString>>>,
+    // Short plain strings seen during initial node creation, shared across
+    // repeated sibling texts without pinning steady-state dynamic updates.
+    plain_strings: RefCell<ShortPlainInterner>,
 }
 
 impl TextService {
@@ -198,6 +202,7 @@ impl TextService {
             )),
             retired: RefCell::new(Retired::new(RETIRED_LAYOUTS)),
             retired_strings: RefCell::new(Retired::new(RETIRED_STRINGS)),
+            plain_strings: RefCell::new(ShortPlainInterner::new()),
         }
     }
 
@@ -325,6 +330,24 @@ impl TextService {
     // when no retired one is free.
     pub(crate) fn plain_string(&self, text: String) -> AnnotatedString {
         self.retired_strings.borrow_mut().plain_owned(text)
+    }
+
+    // Shares short plain strings across initial text nodes that show equal text.
+    pub(crate) fn plain_text_initial(&self, text: &str) -> AnnotatedString {
+        self.plain_strings
+            .borrow_mut()
+            .intern(text, || self.plain_text(text))
+    }
+
+    pub(crate) fn plain_string_initial(&self, text: String) -> AnnotatedString {
+        if !text.is_empty()
+            && text.len() <= SHORT_PLAIN_MAX_BYTES
+            && text.is_ascii()
+            && !text.as_bytes().contains(&0)
+        {
+            return self.plain_text_initial(&text);
+        }
+        self.plain_string(text)
     }
 
     // `source` laid out in the allocation of a retired layout nothing holds
@@ -559,6 +582,7 @@ impl TextService {
         self.intrinsics.borrow_mut().begin_pass(idle_passes, drop);
         self.retired.borrow_mut().begin_pass(idle_passes);
         self.retired_strings.borrow_mut().begin_pass(idle_passes);
+        self.plain_strings.borrow_mut().begin_pass();
         self.layouter.borrow_mut().begin_pass(headroom);
     }
 
@@ -568,6 +592,7 @@ impl TextService {
     pub(crate) fn trim(&self) {
         self.retired.borrow_mut().clear();
         self.retired_strings.borrow_mut().clear();
+        self.plain_strings.borrow_mut().clear();
         self.layouts.borrow_mut().rest();
         let mut layouter = self.layouter.borrow_mut();
         layouter.set_memory_headroom(crate::current_memory_headroom());

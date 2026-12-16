@@ -12,6 +12,7 @@ mod snapshot;
 
 use outer_layer::OuterLayer;
 pub use outer_layer::OuterLayerSlice;
+pub(crate) use primary::MultiSlice;
 use primary::{PrimarySlice, TextSlice};
 pub use snapshot::{ModifierSlicesRef, collect_modifier_slices, collect_slices_from_modifier};
 pub(crate) use snapshot::{SlicesSnapshot, SlicesSource, SlicesStorage, collect_slices_aside};
@@ -39,8 +40,8 @@ pub struct ModifierNodeSlices {
 }
 
 const _: () = assert!(
-    size_of::<ModifierNodeSlices>() <= 56,
-    "ModifierNodeSlices stays at most 56 B"
+    size_of::<ModifierNodeSlices>() <= 40,
+    "ModifierNodeSlices stays at most 40 B"
 );
 
 // What a chain's clips and graphics layers give: made at the chain's

@@ -247,6 +247,13 @@ impl ModifierChainHandle {
         BasicModifierNodeContext::for_node(node_id, pending)
     }
 
+    pub(crate) fn fill_context(&mut self, node_id: Option<NodeId>) -> BasicModifierNodeContext {
+        if self.rare.is_none() {
+            return BasicModifierNodeContext::for_fill(node_id);
+        }
+        self.context(node_id)
+    }
+
     // Keeps what `context` holds for the chain's next operation.
     fn keep_for_next(&mut self, mut context: BasicModifierNodeContext) {
         let invalidations = context.take_invalidations();
@@ -329,7 +336,7 @@ impl ModifierChainHandle {
         }
         let modifier_local_invalidations = self.sync_modifier_locals(resolver);
 
-        if !context.invalidations().is_empty() {
+        if context.has_invalidations() {
             self.resolve();
         }
 
@@ -399,7 +406,7 @@ impl ModifierChainHandle {
             self.inspector = None;
         }
         let modifier_local_invalidations = self.sync_modifier_locals(resolver);
-        if !context.invalidations().is_empty() {
+        if context.has_invalidations() {
             self.resolve();
         }
         let should_log =
