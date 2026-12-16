@@ -3,15 +3,19 @@
 
 use std::cell::{Cell, RefCell};
 
-use cranpose_core::{NodeId, PackedU64, collections::growth_slack::GrowthSlack};
+use cranpose_core::{NodeId, collections::growth_slack::GrowthSlack};
 
 use crate::modifier::{Point, Size};
 
 /// The running layout pass and how many placed nodes it has cleared and not
 /// placed again yet: the nodes it unplaces, unless their parents place them
 /// before it ends. Ids start past 0, the pass a node no pass cleared names.
+pub(super) const PLACEMENT_PASS_MASK: u32 = (1 << 30) - 1;
+pub(super) const STATE_PLACED_BIT: u32 = 1 << 31;
+pub(super) const STATE_Z_INDEX_PLACER_BIT: u32 = 1 << 30;
+
 pub(crate) struct PlacementPass {
-    id: Cell<u64>,
+    id: Cell<u32>,
     unplaced: Cell<usize>,
     // The placed nodes the pass cleared, placed again or not: its end looks
     // for the unplaced among them, and not through the whole tree.
@@ -33,7 +37,8 @@ impl PlacementPass {
 
     /// Starts the placement bookkeeping of a layout pass.
     pub(crate) fn begin(&self) {
-        self.id.set(self.id.get() + 1);
+        let next = self.id.get().wrapping_add(1) & PLACEMENT_PASS_MASK;
+        self.id.set(if next == 0 { 1 } else { next });
         self.unplaced.set(0);
         self.cleared.borrow_mut().clear();
     }
@@ -68,13 +73,13 @@ impl PlacementPass {
     }
 
     /// The running pass, when it has left a node unplaced that it found placed.
-    pub(crate) fn with_unplaced_nodes(&self) -> Option<u64> {
+    pub(crate) fn with_unplaced_nodes(&self) -> Option<u32> {
         (self.unplaced.get() > 0).then(|| self.id.get())
     }
 
     // Counts placed node `node_id`, which the running pass cleared, and
     // returns the pass.
-    pub(super) fn clear(&self, node_id: Option<NodeId>) -> u64 {
+    pub(super) fn clear(&self, node_id: Option<NodeId>) -> u32 {
         self.unplaced.set(self.unplaced.get() + 1);
         if let Some(node_id) = node_id {
             self.cleared.borrow_mut().push(node_id);
@@ -84,7 +89,7 @@ impl PlacementPass {
 
     /// Whether a node cleared in pass `cleared_in` was cleared by the running
     /// pass, which then counts it placed again.
-    pub(super) fn restore(&self, cleared_in: u64) -> bool {
+    pub(super) fn restore(&self, cleared_in: u32) -> bool {
         let restored = cleared_in == self.id.get();
         if restored {
             self.unplaced.set(self.unplaced.get().saturating_sub(1));
@@ -98,13 +103,10 @@ impl PlacementPass {
 pub struct LayoutState {
     pub(super) size: Size,
     pub(super) position: Point,
-    pub(super) is_placed: bool,
-    // The layout pass that cleared the placed flag while the node was placed.
-    pub(super) cleared_in_pass: PackedU64,
     pub(super) content_offset: Point,
     pub(super) z_index: f32,
-    // Whether the node's last placement gave a child a z index other than 0.
-    pub(super) places_children_with_z_index: bool,
+    // Bit 31: placed, bit 30: places_children_with_z_index, bits 0..30: cleared_in_pass.
+    pub(super) state: u32,
 }
 
 // Where a parent placed a child: its position in the parent, and the z
@@ -148,7 +150,7 @@ impl LayoutState {
 
     /// Returns whether layout has placed the node.
     pub fn is_placed(&self) -> bool {
-        self.is_placed
+        (self.state & STATE_PLACED_BIT) != 0
     }
 
     /// The z index the node's parent last placed it with. It adds to the
@@ -160,12 +162,12 @@ impl LayoutState {
     /// Whether the node's last placement gave one of its children a z index
     /// other than 0: the scene then orders the children by z index.
     pub fn places_children_with_z_index(&self) -> bool {
-        self.places_children_with_z_index
+        (self.state & STATE_Z_INDEX_PLACER_BIT) != 0
     }
 
     // Whether `pass` found this node placed and left it unplaced.
-    pub(crate) fn unplaced_in(&self, pass: u64) -> bool {
-        !self.is_placed && self.cleared_in_pass.get() == pass
+    pub(crate) fn unplaced_in(&self, pass: u32) -> bool {
+        !self.is_placed() && (self.state & PLACEMENT_PASS_MASK) == pass
     }
 }
 

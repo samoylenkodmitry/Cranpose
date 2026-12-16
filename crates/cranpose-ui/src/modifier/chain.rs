@@ -56,7 +56,6 @@ struct RareChainState {
 
 pub struct ModifierChainHandle {
     chain: ModifierNodeChain,
-    layout_direction: crate::LayoutDirection,
     // Pending invalidations, modifier locals and per-handle debug logging:
     // boxed together because almost all chains use none of them.
     rare: Option<Box<RareChainState>>,
@@ -79,6 +78,12 @@ pub struct ModifierChainHandle {
     #[cfg(feature = "inspection")]
     inspector: Option<Rc<Vec<super::InspectorMetadata>>>,
 }
+
+#[cfg(not(feature = "inspection"))]
+const _: () = assert!(
+    size_of::<ModifierChainHandle>() <= 96,
+    "ModifierChainHandle stays at most 96 B"
+);
 
 // The inspector metadata `modifier` carries.
 #[cfg(feature = "inspection")]
@@ -146,10 +151,10 @@ impl ModifierChainHandle {
         Self::default()
     }
 
-    fn with_chain(chain: ModifierNodeChain, layout_direction: crate::LayoutDirection) -> Self {
+    fn with_chain(mut chain: ModifierNodeChain, layout_direction: crate::LayoutDirection) -> Self {
+        chain.set_layout_direction(layout_direction);
         Self {
             chain,
-            layout_direction,
             rare: None,
             parent_data: SharedParentData::default(),
             revision: PackedU64::new(next_revision()),
@@ -166,14 +171,12 @@ impl ModifierChainHandle {
     }
 
     pub(crate) fn for_layout_direction(layout_direction: crate::LayoutDirection) -> Self {
-        Self {
-            layout_direction,
-            ..Self::default()
-        }
+        Self::with_chain(ModifierNodeChain::new(), layout_direction)
     }
 
+    #[inline]
     pub(crate) fn layout_direction(&self) -> crate::LayoutDirection {
-        self.layout_direction
+        self.chain.layout_direction()
     }
 
     /// The chain's current revision; see the field.
@@ -188,10 +191,9 @@ impl ModifierChainHandle {
     }
 
     pub(crate) fn set_layout_direction(&mut self, direction: crate::LayoutDirection) -> bool {
-        if self.layout_direction == direction {
+        if !self.chain.set_layout_direction(direction) {
             return false;
         }
-        self.layout_direction = direction;
         self.revision = PackedU64::new(next_revision());
         self.update_offset_direction();
         self.resolve();
@@ -199,7 +201,7 @@ impl ModifierChainHandle {
     }
 
     fn update_offset_direction(&mut self) {
-        let direction = self.layout_direction;
+        let direction = self.chain.layout_direction();
         self.chain.visit_nodes_mut(|node, capabilities| {
             if capabilities.contains(NodeCapabilities::DRAW)
                 && let Some(offset) = node.as_any_mut().downcast_mut::<OffsetPxNode>()
@@ -317,7 +319,7 @@ impl ModifierChainHandle {
         {
             self.inspector = inspector_of(modifier);
         }
-        if self.layout_direction.is_rtl() {
+        if self.chain.layout_direction().is_rtl() {
             self.update_offset_direction();
         }
         let modifier_local_invalidations = self.sync_modifier_locals(resolver);
@@ -651,7 +653,7 @@ impl ModifierChainHandle {
     // One walk over the chain's nodes of `kind`, from the outermost in.
     fn resolution(&self, kind: NodeCapabilities) -> Resolution {
         let mut resolution = Resolution {
-            direction: self.layout_direction,
+            direction: self.chain.layout_direction(),
             ..Resolution::default()
         };
         self.chain

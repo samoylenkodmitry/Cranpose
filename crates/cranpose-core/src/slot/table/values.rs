@@ -187,65 +187,26 @@ impl SlotTable {
     }
 
     #[cfg(test)]
-    fn try_value_record(
-        &self,
-        slot: ValueSlotId,
-        record: Option<usize>,
-    ) -> Result<&PayloadRecord, ValueSlotError> {
-        let index = match self.recorded_index(slot, record) {
-            Some(index) => index,
-            None => self.checked_value_slot(slot)?.0.absolute_payload_index,
-        };
-        self.payloads
-            .get(index)
-            .ok_or_else(|| ValueSlotError::InactiveAnchor {
-                anchor: slot.anchor(),
-            })
-    }
-
-    // The lookup of every value type's read: a per-type copy holds only the
-    // downcast. The check of `record` inlines; the lookup by anchor does not.
-    #[inline]
-    fn value_record(&self, slot: ValueSlotId, record: Option<usize>) -> &PayloadRecord {
-        let index = self
-            .recorded_index(slot, record)
-            .unwrap_or_else(|| self.anchored_value_record_index(slot));
-        match self.payloads.get(index) {
-            Some(payload) => payload,
-            None => fail_inactive_anchor(slot),
-        }
-    }
-
-    #[inline]
-    pub(in crate::slot) fn value_record_mut(
-        &mut self,
-        slot: ValueSlotId,
-        record: Option<usize>,
-    ) -> &mut PayloadRecord {
-        let index = self
-            .recorded_index(slot, record)
-            .unwrap_or_else(|| self.anchored_value_record_index(slot));
-        match self.payloads.get_mut(index) {
-            Some(payload) => payload,
-            None => fail_inactive_anchor(slot),
-        }
-    }
-
-    #[cfg(test)]
     pub(crate) fn try_value_at<T: 'static>(
         &self,
         slot: ValueSlotId,
         record: Option<usize>,
     ) -> Result<&T, ValueSlotError> {
-        let payload = self.try_value_record(slot, record)?;
-        payload
-            .value
-            .downcast_ref()
-            .ok_or_else(|| ValueSlotError::TypeMismatch {
-                anchor: payload.anchor,
+        let index = match self.recorded_index(slot, record) {
+            Some(index) => index,
+            None => self.checked_value_slot(slot)?.0.absolute_payload_index,
+        };
+        match self.payloads.value_at::<T>(index) {
+            Some(Ok(value)) => Ok(value),
+            Some(Err((anchor, actual))) => Err(ValueSlotError::TypeMismatch {
+                anchor,
                 expected: std::any::type_name::<T>(),
-                actual: payload.payload_type,
-            })
+                actual,
+            }),
+            None => Err(ValueSlotError::InactiveAnchor {
+                anchor: slot.anchor(),
+            }),
+        }
     }
 
     #[cfg(test)]
@@ -255,16 +216,36 @@ impl SlotTable {
 
     /// The slot's value, read from `record` when the slot's payload record
     /// sits there.
+    #[inline]
     pub(crate) fn value_at<T: 'static>(&self, slot: ValueSlotId, record: Option<usize>) -> &T {
-        self.value_record(slot, record).value()
+        let index = self
+            .recorded_index(slot, record)
+            .unwrap_or_else(|| self.anchored_value_record_index(slot));
+        match self.payloads.value_at::<T>(index) {
+            Some(Ok(value)) => value,
+            Some(Err((anchor, payload_type))) => {
+                fail_type_mismatch(&anchor, &payload_type, std::any::type_name::<T>())
+            }
+            None => fail_inactive_anchor(slot),
+        }
     }
 
+    #[inline]
     pub(crate) fn value_at_mut<T: 'static>(
         &mut self,
         slot: ValueSlotId,
         record: Option<usize>,
     ) -> &mut T {
-        self.value_record_mut(slot, record).value_mut()
+        let index = self
+            .recorded_index(slot, record)
+            .unwrap_or_else(|| self.anchored_value_record_index(slot));
+        match self.payloads.value_at_mut::<T>(index) {
+            Some(Ok(value)) => value,
+            Some(Err((anchor, payload_type))) => {
+                fail_type_mismatch(&anchor, &payload_type, std::any::type_name::<T>())
+            }
+            None => fail_inactive_anchor(slot),
+        }
     }
 
     #[cfg(test)]
@@ -283,30 +264,6 @@ impl SlotTable {
     pub(crate) fn write_value<T: 'static>(&mut self, slot: ValueSlotId, value: T) {
         self.try_write_value(slot, value)
             .unwrap_or_else(|error| error.fail());
-    }
-}
-
-impl PayloadRecord {
-    pub(in crate::slot) fn value<T: 'static>(&self) -> &T {
-        match self.value.downcast_ref() {
-            Some(value) => value,
-            None => {
-                fail_type_mismatch(&self.anchor, &self.payload_type, std::any::type_name::<T>())
-            }
-        }
-    }
-
-    pub(in crate::slot) fn value_mut<T: 'static>(&mut self) -> &mut T {
-        let Self {
-            anchor,
-            payload_type,
-            value,
-            ..
-        } = self;
-        match value.downcast_mut() {
-            Some(value) => value,
-            None => fail_type_mismatch(anchor, payload_type, std::any::type_name::<T>()),
-        }
     }
 }
 

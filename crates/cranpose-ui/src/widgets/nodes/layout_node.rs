@@ -34,6 +34,15 @@ use crate::{
     },
 };
 
+const FLAG_IS_VIRTUAL: u8 = 1 << 0;
+const FLAG_NEEDS_SEMANTICS: u8 = 1 << 1;
+const FLAG_DESCENDANT_NEEDS_SEMANTICS: u8 = 1 << 2;
+const FLAG_NEEDS_REDRAW: u8 = 1 << 3;
+const FLAG_NEEDS_POINTER_PASS: u8 = 1 << 4;
+const FLAG_NEEDS_FOCUS_SYNC: u8 = 1 << 5;
+const FLAG_DEBUG_MODIFIERS: u8 = 1 << 6;
+const FLAG_SLICES_STALE: u8 = 1 << 7;
+
 /// A node of the layout tree.
 ///
 /// Its fields keep the order they are declared in: what a layout pass reads
@@ -46,30 +55,21 @@ pub struct LayoutNode {
     // The actual children of this node (folded view - includes virtual nodes as-is)
     pub(crate) children: SmallVec<[NodeId; 2]>,
 
-    /// Where the chain's layout modifiers put their content, written by
-    /// layout and read by the draws and text the slices collect.
+    // Where the chain's layout modifiers put their content, written by
+    // layout and read by the draws and text the slices collect.
     density: Rc<crate::density::Density>,
-    is_virtual: bool,
-    needs_semantics: Cell<bool>,
-    /// The semantics tree has to read this node again, though its own
-    /// semantics are unchanged: a node below it changed, or its placement
-    /// or children did.
-    descendant_needs_semantics: Cell<bool>,
-    needs_redraw: Cell<bool>,
-    needs_pointer_pass: Cell<bool>,
-    needs_focus_sync: Cell<bool>,
-    debug_modifiers: Cell<bool>,
+    // Packed `FLAG_*` bits: virtual kind, dirty flags, debug flag, and slices staleness.
+    flags: Cell<u8>,
+    // The chain's modal and hidden flags, read by the modal count and the
+    // modal walk: dropped whenever the chain syncs or semantics are
+    // invalidated, the two ways its semantics change.
+    semantics_reach: Cell<Option<cranpose_foundation::SemanticsReach>>,
+    owner_context_id: Cell<Option<crate::render_state::AppContextId>>,
 
     id: NodeIdCell,
     parent: NodeIdCell,
     folded_parent: NodeIdCell,
-    modifier_slices_snapshot: crate::modifier::SlicesSnapshot,
-
-    /// The chain's modal and hidden flags, read by the modal count and the
-    /// modal walk: dropped whenever the chain syncs or semantics are
-    /// invalidated, the two ways its semantics change.
-    semantics_reach: Cell<Option<cranpose_foundation::SemanticsReach>>,
-    owner_context_id: Cell<Option<crate::render_state::AppContextId>>,
+    modifier_slices: crate::modifier::SlicesStorage,
     // The node's modifier nodes, with the elements of the modifier last set:
     // the node keeps no modifier of its own.
     modifier_chain: ModifierChainHandle,
@@ -77,6 +77,12 @@ pub struct LayoutNode {
     #[cfg(feature = "inspection")]
     pub source_trace: Rc<[cranpose_core::source_trace::SourceLocation]>,
 }
+
+#[cfg(not(feature = "inspection"))]
+const _: () = assert!(
+    size_of::<LayoutNode>() <= 248,
+    "LayoutNode stays at most 248 B"
+);
 
 pub(crate) fn empty_measure_policy() -> Rc<dyn MeasurePolicy> {
     crate::thread_state::with(|state| {
@@ -134,6 +140,17 @@ impl LayoutNode {
     // whole. It holds no parts of its own and no chain: the shells of a
     // thread share one clean, empty block of parts.
     #[inline]
+    fn flag(&self, bit: u8) -> bool {
+        (self.flags.get() & bit) != 0
+    }
+
+    #[inline]
+    fn set_flag(&self, bit: u8, value: bool) {
+        let bits = self.flags.get();
+        self.flags.set(if value { bits | bit } else { bits & !bit });
+    }
+
+    #[inline]
     fn new_recycled_shell(is_virtual: bool) -> Self {
         let (parts, density) = Self::default_shell_handles();
         let shell = Self::without_modifier(
@@ -142,8 +159,9 @@ impl LayoutNode {
             is_virtual,
             LayoutEnvironment::default().direction,
         );
-        shell.needs_semantics.set(false);
-        shell.needs_redraw.set(false);
+        shell
+            .flags
+            .set(FLAG_SLICES_STALE | if is_virtual { FLAG_IS_VIRTUAL } else { 0 });
         shell
     }
 
@@ -168,19 +186,13 @@ impl LayoutNode {
             parts,
             children,
             density,
-            is_virtual,
-            needs_semantics,
-            descendant_needs_semantics,
-            needs_redraw,
-            needs_pointer_pass,
-            needs_focus_sync,
-            debug_modifiers,
+            flags,
+            semantics_reach,
+            owner_context_id,
             id,
             parent,
             folded_parent,
-            modifier_slices_snapshot,
-            semantics_reach,
-            owner_context_id,
+            modifier_slices: _,
             modifier_chain,
             #[cfg(feature = "inspection")]
             source_trace,
@@ -192,11 +204,7 @@ impl LayoutNode {
                 && folded_parent.get().is_none()
                 && owner_context_id.get().is_none()
                 && semantics_reach.get().is_none()
-                && !descendant_needs_semantics.get()
-                && !needs_pointer_pass.get()
-                && !needs_focus_sync.get()
-                && !debug_modifiers.get()
-                && modifier_slices_snapshot.is_stale(),
+                && (flags.get() & !FLAG_IS_VIRTUAL) == FLAG_SLICES_STALE,
             "only a shell fills"
         );
         let measure_policy = match shell {
@@ -207,9 +215,7 @@ impl LayoutNode {
             *parts = Rc::new(LayoutParts::new(LayoutRuntimeState::new(measure_policy)));
         }
         *density = crate::density::shared_density(environment.density);
-        *is_virtual = false;
-        needs_semantics.set(true);
-        needs_redraw.set(true);
+        flags.set(FLAG_NEEDS_SEMANTICS | FLAG_NEEDS_REDRAW | FLAG_SLICES_STALE);
         modifier_chain.set_layout_direction(environment.direction);
         #[cfg(feature = "inspection")]
         {
@@ -238,25 +244,23 @@ impl LayoutNode {
         is_virtual: bool,
         direction: cranpose_ui_layout::LayoutDirection,
     ) -> Self {
+        let initial_flags = FLAG_NEEDS_SEMANTICS
+            | FLAG_NEEDS_REDRAW
+            | FLAG_SLICES_STALE
+            | if is_virtual { FLAG_IS_VIRTUAL } else { 0 };
         Self {
             #[cfg(feature = "inspection")]
             source_trace: cranpose_core::source_trace::current_source_trace(),
             modifier_chain: ModifierChainHandle::detached(direction),
             density,
             children: SmallVec::new(),
-            needs_semantics: Cell::new(true),
-            descendant_needs_semantics: Cell::new(false),
+            flags: Cell::new(initial_flags),
             semantics_reach: Cell::new(None),
-            needs_redraw: Cell::new(true),
-            needs_pointer_pass: Cell::new(false),
-            needs_focus_sync: Cell::new(false),
             parent: NodeIdCell::new(None),
             folded_parent: NodeIdCell::new(None),
             id: NodeIdCell::new(None),
             owner_context_id: Cell::new(None),
-            debug_modifiers: Cell::new(false),
-            is_virtual,
-            modifier_slices_snapshot: crate::modifier::SlicesSnapshot::default(),
+            modifier_slices: crate::modifier::SlicesStorage::default(),
             parts,
         }
     }
@@ -275,12 +279,15 @@ impl LayoutNode {
     /// collection. A scene calls it, so that reads find current slices.
     #[inline]
     pub fn update_modifier_slices(&mut self) {
-        self.modifier_slices_snapshot
-            .update(|| crate::modifier::SlicesSource {
+        if self.flag(FLAG_SLICES_STALE) {
+            let source = crate::modifier::SlicesSource {
                 chain: self.modifier_chain.chain(),
                 parts: &self.parts,
                 density: self.density.density(),
-            });
+            };
+            self.modifier_slices.collect(&source);
+            self.set_flag(FLAG_SLICES_STALE, false);
+        }
     }
 
     fn slices_source(&self) -> crate::modifier::SlicesSource<'_> {
@@ -294,12 +301,12 @@ impl LayoutNode {
     /// Whether the node's modifier chain changed after its modifier slices were last
     /// collected.
     pub fn modifier_slices_stale(&self) -> bool {
-        self.modifier_slices_snapshot.is_stale()
+        self.flag(FLAG_SLICES_STALE)
     }
 
     #[inline]
     pub(crate) fn mark_modifier_slices_dirty(&self) {
-        self.modifier_slices_snapshot.mark_stale();
+        self.set_flag(FLAG_SLICES_STALE, true);
     }
 
     #[cfg(test)]
@@ -476,7 +483,7 @@ impl LayoutNode {
 
     /// Mark this node as needing redraw without forcing measure/layout.
     pub fn mark_needs_redraw(&self) {
-        self.needs_redraw.set(true);
+        self.set_flag(FLAG_NEEDS_REDRAW, true);
         if let Some(id) = self.id.get() {
             crate::schedule_draw_repass(id);
         }
@@ -495,39 +502,41 @@ impl LayoutNode {
 
     /// Mark this node as needing semantics recomputation.
     pub fn mark_needs_semantics(&self) {
-        self.needs_semantics.set(true);
+        self.set_flag(FLAG_NEEDS_SEMANTICS, true);
         self.forget_semantics_reach();
     }
 
     pub(crate) fn clear_needs_semantics(&self) {
-        self.needs_semantics.set(false);
-        self.descendant_needs_semantics.set(false);
+        self.flags
+            .set(self.flags.get() & !(FLAG_NEEDS_SEMANTICS | FLAG_DESCENDANT_NEEDS_SEMANTICS));
     }
 
     /// Returns true when this node's semantics or a descendant's need to be
     /// recomputed.
     pub fn needs_semantics(&self) -> bool {
-        self.needs_semantics.get() || self.descendant_needs_semantics.get()
+        (self.flags.get() & (FLAG_NEEDS_SEMANTICS | FLAG_DESCENDANT_NEEDS_SEMANTICS)) != 0
     }
 
     /// Whether this node's own semantics changed since the tree last read
     /// them, as opposed to only a descendant's.
     pub(crate) fn semantics_changed(&self) -> bool {
-        self.needs_semantics.get()
+        self.flag(FLAG_NEEDS_SEMANTICS)
     }
 
     /// Returns true when this node requested a redraw since the last render pass.
     pub fn needs_redraw(&self) -> bool {
-        self.needs_redraw.get()
+        self.flag(FLAG_NEEDS_REDRAW)
     }
 
     /// Clears the pending redraw flag once the node has been drawn.
     pub fn clear_needs_redraw(&self) {
-        self.needs_redraw.set(false);
+        self.set_flag(FLAG_NEEDS_REDRAW, false);
     }
 
     fn request_semantics_update(&self) {
-        let already_dirty = self.needs_semantics.replace(true);
+        let bits = self.flags.get();
+        let already_dirty = (bits & FLAG_NEEDS_SEMANTICS) != 0;
+        self.flags.set(bits | FLAG_NEEDS_SEMANTICS);
         if already_dirty {
             return;
         }
@@ -549,32 +558,32 @@ impl LayoutNode {
 
     /// Marks this node as needing a fresh pointer-input pass.
     pub fn mark_needs_pointer_pass(&self) {
-        self.needs_pointer_pass.set(true);
+        self.set_flag(FLAG_NEEDS_POINTER_PASS, true);
     }
 
     /// Returns true when pointer-input state needs to be recomputed.
     pub fn needs_pointer_pass(&self) -> bool {
-        self.needs_pointer_pass.get()
+        self.flag(FLAG_NEEDS_POINTER_PASS)
     }
 
     /// Clears the pointer-input dirty flag after hosts service it.
     pub fn clear_needs_pointer_pass(&self) {
-        self.needs_pointer_pass.set(false);
+        self.set_flag(FLAG_NEEDS_POINTER_PASS, false);
     }
 
     /// Marks this node as needing a focus synchronization.
     pub fn mark_needs_focus_sync(&self) {
-        self.needs_focus_sync.set(true);
+        self.set_flag(FLAG_NEEDS_FOCUS_SYNC, true);
     }
 
     /// Returns true when focus state needs to be synchronized.
     pub fn needs_focus_sync(&self) -> bool {
-        self.needs_focus_sync.get()
+        self.flag(FLAG_NEEDS_FOCUS_SYNC)
     }
 
     /// Clears the focus dirty flag after the focus manager processes it.
     pub fn clear_needs_focus_sync(&self) {
-        self.needs_focus_sync.set(false);
+        self.set_flag(FLAG_NEEDS_FOCUS_SYNC, false);
     }
 
     /// Set this node's ID (called by applier after creation).
@@ -614,7 +623,7 @@ impl LayoutNode {
         let mut context = self.modifier_chain.context(Some(id));
         self.modifier_chain.move_to_node(previous, &mut context);
         // The slices carry the node's id; they are collected again.
-        self.modifier_slices_snapshot.mark_stale();
+        self.set_flag(FLAG_SLICES_STALE, true);
         context.take_invalidations()
     }
 
@@ -688,13 +697,13 @@ impl LayoutNode {
 
     /// Turns debug logging of the modifier chain on or off.
     pub fn set_debug_modifiers(&mut self, enabled: bool) {
-        self.debug_modifiers.set(enabled);
+        self.set_flag(FLAG_DEBUG_MODIFIERS, enabled);
         self.modifier_chain.set_debug_logging(enabled);
     }
 
     /// Returns whether debug logging of the modifier chain is on.
     pub fn debug_modifiers_enabled(&self) -> bool {
-        self.debug_modifiers.get()
+        self.flag(FLAG_DEBUG_MODIFIERS)
     }
 
     /// The node's modifier locals, or `None` while its modifiers have never
@@ -751,20 +760,20 @@ impl LayoutNode {
     /// chain changed and before the next scene collects them, it collects them for
     /// this read alone.
     pub fn modifier_slices(&self) -> crate::modifier::ModifierSlicesRef<'_> {
-        if self.modifier_slices_snapshot.is_stale() {
+        if self.flag(FLAG_SLICES_STALE) {
             return crate::modifier::ModifierSlicesRef::aside(&self.slices_source());
         }
-        self.modifier_slices_snapshot.borrow()
+        self.modifier_slices.borrow()
     }
 
     /// Returns the draw commands, pointer input handlers, text and graphics layer data collected
     /// from the modifier nodes. After its chain changed and before the next scene
     /// collects them, it collects them for this read alone.
     pub fn modifier_slices_snapshot(&mut self) -> Rc<ModifierNodeSlices> {
-        if self.modifier_slices_snapshot.is_stale() {
+        if self.flag(FLAG_SLICES_STALE) {
             return crate::modifier::collect_slices_aside(&self.slices_source());
         }
-        self.modifier_slices_snapshot.get()
+        self.modifier_slices.get()
     }
 
     /// Returns a clone of the current layout state.
@@ -873,19 +882,13 @@ impl Clone for LayoutNode {
             ),
             density: Rc::clone(&self.density),
             children: self.children.clone(),
-            needs_semantics: Cell::new(self.needs_semantics.get()),
-            descendant_needs_semantics: Cell::new(self.descendant_needs_semantics.get()),
+            flags: Cell::new(self.flags.get() | FLAG_SLICES_STALE),
             semantics_reach: Cell::new(None),
-            needs_redraw: Cell::new(self.needs_redraw.get()),
-            needs_pointer_pass: Cell::new(self.needs_pointer_pass.get()),
-            needs_focus_sync: Cell::new(self.needs_focus_sync.get()),
             parent: NodeIdCell::new(self.parent.get()),
             folded_parent: NodeIdCell::new(self.folded_parent.get()),
             id: NodeIdCell::new(None),
             owner_context_id: Cell::new(None),
-            debug_modifiers: Cell::new(self.debug_modifiers.get()),
-            is_virtual: self.is_virtual,
-            modifier_slices_snapshot: crate::modifier::SlicesSnapshot::default(),
+            modifier_slices: crate::modifier::SlicesStorage::default(),
             parts: Rc::clone(&self.parts),
         };
         node.sync_modifier_chain(&self.modifier(), None, None);

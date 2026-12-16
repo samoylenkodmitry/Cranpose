@@ -156,7 +156,7 @@ fn payload_anchor_disposal_keeps_dense_storage_for_hot_path_reuse() {
             payload_type: crate::slot::PayloadType::of::<i32>(),
             source: crate::slot::BRANCH_PATH_ROOT,
             kind: crate::slot::PayloadKind::Internal,
-            value: Box::new(value),
+            value: crate::slot::PayloadValue::boxed(Box::new(value)),
         });
     }
 

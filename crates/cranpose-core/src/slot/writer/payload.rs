@@ -1,6 +1,6 @@
 use super::super::{
-    GroupKeySeed, PayloadAnchor, PayloadInit, PayloadKind, PayloadRecord, SlotWriteSession,
-    ValueSlotId, payload_make,
+    GroupKeySeed, PayloadAnchor, PayloadInit, PayloadKind, PayloadSlabs, PayloadValue,
+    SlotWriteSession, ValueSlotId, payload_make,
 };
 use crate::{Key, Owned};
 
@@ -33,8 +33,12 @@ impl SlotWriteSession<'_> {
         kind: PayloadKind,
         init: &mut PayloadInit<'_>,
     ) -> (ValueSlotId, Option<usize>, &mut T) {
-        let (slot, record_index, payload) = self.value_record_with_kind_dyn(kind, init);
-        (slot, record_index, payload.value_mut())
+        let (slot, record_index) = self.active_value_slot(kind, init);
+        (
+            slot,
+            record_index,
+            self.table.value_at_mut(slot, record_index),
+        )
     }
 
     // The remembered value that `init` names.
@@ -43,18 +47,18 @@ impl SlotWriteSession<'_> {
         kind: PayloadKind,
         init: &mut PayloadInit<'_>,
     ) -> Owned<T> {
-        let (_, _, payload) = self.value_record_with_kind_dyn(kind, init);
-        payload.value_mut::<Owned<T>>().clone()
+        let (slot, record_index) = self.active_value_slot(kind, init);
+        self.table.value_at::<Owned<T>>(slot, record_index).clone()
     }
 
     // The lookup of every remember and value read: a copy for each value type
-    // holds only the downcast.
+    // holds only the typed slab/downcast read.
     #[inline]
-    fn value_record_with_kind_dyn(
+    fn active_value_slot(
         &mut self,
         kind: PayloadKind,
         init: &mut PayloadInit<'_>,
-    ) -> (ValueSlotId, Option<usize>, &mut PayloadRecord) {
+    ) -> (ValueSlotId, Option<usize>) {
         let (slot, record_index) = self.value_slot_with_kind_dyn(kind, init);
         #[cfg(any(test, debug_assertions))]
         debug_assert!(
@@ -63,11 +67,7 @@ impl SlotWriteSession<'_> {
                 .is_some(),
             "a value slot read must name an active payload anchor"
         );
-        (
-            slot,
-            record_index,
-            self.table.value_record_mut(slot, record_index),
-        )
+        (slot, record_index)
     }
 
     /// The value slot at the cursor, and the index of its payload record
@@ -204,10 +204,10 @@ impl SlotWriteSession<'_> {
 
     pub(crate) fn remember_effect<T: Default + 'static>(&mut self, source: Key) -> Owned<T> {
         let mut made = false;
-        let mut make = move || -> Box<dyn std::any::Any> {
+        let mut make = move |_slabs: &mut PayloadSlabs| -> PayloadValue {
             assert!(!made, "payload init must run at most once");
             made = true;
-            Box::new(Owned::new(T::default()))
+            PayloadValue::boxed(Box::new(Owned::new(T::default())))
         };
         let mut init = PayloadInit::new_effect::<T>(source, &mut make);
         self.remember_value(PayloadKind::Effect, &mut init)

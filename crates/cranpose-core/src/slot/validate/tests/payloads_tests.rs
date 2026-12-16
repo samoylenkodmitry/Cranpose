@@ -29,7 +29,7 @@ fn one_payload_table() -> (SlotTable, AnchorId, PayloadAnchor) {
             payload_type: PayloadType::of::<i32>(),
             source: crate::slot::BRANCH_PATH_ROOT,
             kind: PayloadKind::Internal,
-            value: Box::new(0_i32),
+            value: crate::slot::PayloadValue::boxed(Box::new(0_i32)),
         },
     );
     table.anchors.set_active(owner, 0);

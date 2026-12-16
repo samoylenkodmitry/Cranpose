@@ -206,7 +206,7 @@ pub(super) struct PayloadRecord {
     pub(super) payload_type: &'static PayloadType,
     pub(super) source: Key,
     pub(super) kind: PayloadKind,
-    pub(super) value: Box<dyn Any>,
+    pub(super) value: super::PayloadValue,
 }
 
 pub(crate) struct PayloadType {
@@ -546,7 +546,7 @@ impl FinishGroupResult {
 
 impl PayloadRecord {
     pub(crate) fn into_deferred_drop(self) -> DeferredDrop {
-        DeferredDrop::payload(self.value)
+        DeferredDrop::payload(self.value.into_boxed())
     }
 }
 

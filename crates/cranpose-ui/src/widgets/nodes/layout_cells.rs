@@ -3,9 +3,12 @@
 
 use std::cell::Cell;
 
-use cranpose_core::{NodeId, PackedU64};
+use cranpose_core::NodeId;
 
-use super::layout_state::{ChildPlacement, LayoutState, count_z_index_placer};
+use super::layout_state::{
+    ChildPlacement, LayoutState, PLACEMENT_PASS_MASK, STATE_PLACED_BIT, STATE_Z_INDEX_PLACER_BIT,
+    count_z_index_placer,
+};
 use crate::{
     modifier::{Point, Size},
     render_state::AppContext,
@@ -16,14 +19,16 @@ use crate::{
 pub(crate) struct LayoutCells {
     size: Cell<Size>,
     position: Cell<Point>,
-    is_placed: Cell<bool>,
-    // The layout pass that cleared the placed flag while the node was placed.
-    cleared_in_pass: Cell<PackedU64>,
     content_offset: Cell<Point>,
     z_index: Cell<f32>,
-    // Whether the node's last placement gave a child a z index other than 0.
-    places_children_with_z_index: Cell<bool>,
+    // Bit 31: placed, bit 30: places_children_with_z_index, bits 0..30: cleared_in_pass.
+    state: Cell<u32>,
 }
+
+const _: () = assert!(
+    size_of::<LayoutCells>() <= 32,
+    "LayoutCells stays at most 32 B"
+);
 
 impl LayoutCells {
     // The state as a reader outside layout sees it.
@@ -31,11 +36,9 @@ impl LayoutCells {
         LayoutState {
             size: self.size.get(),
             position: self.position.get(),
-            is_placed: self.is_placed.get(),
-            cleared_in_pass: self.cleared_in_pass.get(),
             content_offset: self.content_offset.get(),
             z_index: self.z_index.get(),
-            places_children_with_z_index: self.places_children_with_z_index.get(),
+            state: self.state.get(),
         }
     }
 
@@ -48,7 +51,7 @@ impl LayoutCells {
     }
 
     pub(crate) fn is_placed(&self) -> bool {
-        self.is_placed.get()
+        (self.state.get() & STATE_PLACED_BIT) != 0
     }
 
     pub(crate) fn z_index(&self) -> f32 {
@@ -56,7 +59,7 @@ impl LayoutCells {
     }
 
     pub(crate) fn places_children_with_z_index(&self) -> bool {
-        self.places_children_with_z_index.get()
+        (self.state.get() & STATE_Z_INDEX_PLACER_BIT) != 0
     }
 
     // Writes the content offset of node `node_id`, reporting an actual
@@ -89,7 +92,15 @@ impl LayoutCells {
     }
 
     pub(crate) fn set_places_children_with_z_index(&self, places: bool) {
-        if self.places_children_with_z_index.replace(places) != places {
+        let current = self.state.get();
+        let was = (current & STATE_Z_INDEX_PLACER_BIT) != 0;
+        if was != places {
+            let next = if places {
+                current | STATE_Z_INDEX_PLACER_BIT
+            } else {
+                current & !STATE_Z_INDEX_PLACER_BIT
+            };
+            self.state.set(next);
             count_z_index_placer(places);
         }
     }
@@ -99,19 +110,16 @@ impl LayoutCells {
         let Self {
             size,
             position,
-            is_placed,
-            cleared_in_pass,
             content_offset,
             z_index,
-            places_children_with_z_index: _,
+            state: _,
         } = self;
         size.take();
         position.take();
-        is_placed.take();
-        cleared_in_pass.take();
         content_offset.take();
         z_index.take();
         self.set_places_children_with_z_index(false);
+        self.state.set(0);
     }
 
     // Places node `node_id` where `at` says, with its z index.
@@ -150,13 +158,14 @@ impl LayoutCells {
         placer: Option<NodeId>,
         context: &AppContext,
     ) {
-        let was_placed = self.is_placed.get();
+        let current = self.state.get();
+        let was_placed = (current & STATE_PLACED_BIT) != 0;
         // A node the running pass cleared while it was placed changes
         // nothing the scene draws by being placed again.
         let newly_placed = !was_placed
             && !context
                 .placement_pass()
-                .restore(self.cleared_in_pass.get().get());
+                .restore(current & PLACEMENT_PASS_MASK);
         let moved = self.position.replace(position) != position;
         if let Some(id) = node_id {
             if newly_placed {
@@ -166,7 +175,7 @@ impl LayoutCells {
             }
         }
         if moved || !was_placed {
-            self.is_placed.set(true);
+            self.state.set(current | STATE_PLACED_BIT);
             self.note_semantics_change(node_id);
         }
     }
@@ -176,11 +185,13 @@ impl LayoutCells {
     // node unplaced, and the pass names it to the scene phase if it ends
     // that way.
     pub(crate) fn clear_placed(&self, node_id: Option<NodeId>, context: &AppContext) {
-        if !self.is_placed.replace(false) {
+        let current = self.state.get();
+        if (current & STATE_PLACED_BIT) == 0 {
             return;
         }
-        self.cleared_in_pass
-            .set(PackedU64::new(context.placement_pass().clear(node_id)));
+        let pass = context.placement_pass().clear(node_id);
+        self.state
+            .set((current & STATE_Z_INDEX_PLACER_BIT) | (pass & PLACEMENT_PASS_MASK));
         self.note_semantics_change(node_id);
     }
 

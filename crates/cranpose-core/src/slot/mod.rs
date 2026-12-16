@@ -12,6 +12,7 @@ mod movable;
 mod nodes;
 mod payload;
 mod payload_anchors;
+mod payload_slab;
 mod payload_store;
 mod ranges;
 mod root_before;
@@ -50,6 +51,7 @@ pub(crate) use payload::{PayloadInit, payload_make};
 #[cfg(any(test, debug_assertions))]
 pub(crate) use payload_anchors::PayloadAnchorLifecycle;
 pub(crate) use payload_anchors::PayloadAnchorRegistry;
+pub(crate) use payload_slab::{PayloadSlabs, PayloadValue};
 pub(in crate::slot) use ranges::{
     DirectChildRange, GroupNodeRange, GroupPayloadRange, GroupRange, NodeRange, PayloadRange,
     SubtreeRange,

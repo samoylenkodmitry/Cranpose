@@ -423,8 +423,10 @@ impl TextLayout {
             self.body = Arc::default();
         }
         let body = Arc::make_mut(&mut self.body);
-        (self.wrap, (body.ink_reach, body.synthesized)) = fill(body);
-        self.synthesizes = body.synthesized != SynthesizedStyle::default();
+        let synthesized;
+        (self.wrap, (body.ink_reach, synthesized)) = fill(body);
+        body.set_synthesized(synthesized);
+        self.synthesizes = synthesized != SynthesizedStyle::default();
         self.width = body.width_between(widths.0, widths.1);
         self.did_overflow_width = body.widest > self.width || self.width > widths.1;
         self.glyph_reach = glyph_reach(body, body.ink_reach);
@@ -463,7 +465,7 @@ impl TextLayout {
     // the comparisons of a fresh layout change, and a layout without one
     // stands only for the width it wraps at.
     fn holds_wrap(&self, wrap: f32) -> bool {
-        match self.body.hold {
+        match self.body.hold() {
             Some(hold) => hold.min <= wrap && wrap < hold.max,
             None => wrap.to_bits() == self.wrap.to_bits(),
         }
@@ -486,12 +488,12 @@ impl TextLayout {
     /// wraps at, and moves with it.
     pub fn max_widths_kept(&self, min_width: f32) -> (f32, f32) {
         let body = &self.body;
-        if !body.follows_max {
+        if !body.follows_max() {
             (f32::NEG_INFINITY, f32::INFINITY)
         } else if self.width >= body.content_width.max(min_width) {
             (self.width, f32::INFINITY)
         } else if let Some(hold) = body
-            .hold
+            .hold()
             .filter(|_| body.line_width.max(min_width) <= self.wrap)
         {
             let low = hold.min.max(self.width);
@@ -594,7 +596,7 @@ impl TextLayout {
     /// a renderer synthesizes and which spread their ink.
     pub fn synthesized_style(&self) -> SynthesizedStyle {
         if self.synthesizes {
-            self.body.synthesized
+            self.body.synthesized()
         } else {
             SynthesizedStyle::default()
         }
@@ -623,7 +625,7 @@ impl TextLayout {
     /// Whether the text had more lines than the line limit: Compose's
     /// `didOverflowHeight` of a layout the line limit cut.
     pub fn did_overflow_height(&self) -> bool {
-        self.body.did_overflow_height
+        self.body.did_overflow_height()
     }
 
     /// Whether the paragraph is wider than the widest it was laid out at, or

@@ -125,9 +125,9 @@ wall-t20         live                         0.00       0.00
 wall-t20         copied                        116          0
 wall-t20         realloc_bytes                  68          0
 wall-t20         peak_malloc                  3.00       0.00
-wall-t20-start   malloc                       3.48       0.01
+wall-t20-start   malloc                       3.09       0.01
 wall-t20-start   realloc                      0.02       0.00
-wall-t20-start   live                         3.48       0.01
+wall-t20-start   live                         3.09       0.01
 wall-t20-start   copied                         26          0
 wall-t20-start   realloc_bytes                 628          0
 wall-t20-start   group:node                   1.01       0.00
@@ -142,7 +142,7 @@ patchwork-t17    realloc                     17.70       0.29
 patchwork-t17    live                       206.17       6.27
 patchwork-t17    copied                     618689      28084
 patchwork-t17    realloc_bytes                8960       6256
-patchwork-t17    peak_malloc              15250.00      58.00
+patchwork-t17    peak_malloc              14000.00      58.00
 gauntlet-t16     malloc                    1362.62       0.55
 gauntlet-t16     realloc                     13.60       0.03
 gauntlet-t16     live                         2.77       0.67
@@ -154,7 +154,7 @@ gauntlet-t12     realloc                      3.98       0.05
 gauntlet-t12     live                        78.05       3.95
 gauntlet-t12     copied                     171184        253
 gauntlet-t12     realloc_bytes                4360          5
-gauntlet-t12     peak_malloc               2645.00       5.00
+gauntlet-t12     peak_malloc               2580.00       5.00
 feed             malloc                     242.40       0.00
 feed             realloc                      2.05       0.00
 feed             live                         8.95       0.00

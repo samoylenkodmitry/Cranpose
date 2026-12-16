@@ -193,7 +193,7 @@ impl SoleOwnedMovables {
         }
         self.collected = true;
         for payload in payloads {
-            if let Some(id) = sole_owned_movable_id(&*payload.value)
+            if let Some(id) = sole_owned_movable_id(payload.value.expect_boxed_ref())
                 && let Err(index) = self.lookup(id)
             {
                 self.entries.insert(index, (id, false));
@@ -284,10 +284,11 @@ impl DetachedSubtree {
         }
         if owned.any_kept() {
             for payload in &self.payloads {
-                if let Some(id) = sole_owned_movable_id(&*payload.value)
+                let boxed = payload.value.expect_boxed_ref();
+                if let Some(id) = sole_owned_movable_id(boxed)
                     && owned.was_kept(id)
                 {
-                    disarm_remembered_movable(&*payload.value);
+                    disarm_remembered_movable(boxed);
                 }
             }
         }

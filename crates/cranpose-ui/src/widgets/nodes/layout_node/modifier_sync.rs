@@ -185,7 +185,7 @@ impl LayoutNode {
             resolve_modifier_local_from_parent_chain(start_parent, token)
         };
         self.modifier_chain
-            .set_debug_logging(self.debug_modifiers.get());
+            .set_debug_logging(self.flag(super::FLAG_DEBUG_MODIFIERS));
         let mut context = self.modifier_chain.context(self.id.get());
         let (in_place, modifier_local_invalidations) =
             reconcile(&mut self.modifier_chain, &mut resolver, &mut context);
@@ -247,7 +247,7 @@ impl LayoutNode {
         prev_caps: NodeCapabilities,
         in_place: bool,
     ) {
-        let keep_slices = in_place && !self.modifier_slices_snapshot.is_stale();
+        let keep_slices = in_place && !self.flag(super::FLAG_SLICES_STALE);
         if !keep_slices {
             self.mark_modifier_slices_dirty();
         }
