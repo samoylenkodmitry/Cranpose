@@ -249,12 +249,12 @@ fn validate_reports_duplicate_payload_anchor_structurally() {
         .table
         .group_payload_record_at(0, 0)
         .expect("test payload should resolve")
-        .anchor;
+        .anchor();
     harness
         .table
         .group_payload_record_at_mut(0, 1)
         .expect("test payload should resolve")
-        .anchor = duplicate_anchor;
+        .set_anchor(duplicate_anchor);
 
     assert_eq!(
         harness.table.validate(),
@@ -306,13 +306,13 @@ fn validate_reports_payload_count_mismatch_structurally() {
 
     table.payloads.insert_item(
         table.payloads.len(),
-        PayloadRecord {
-            anchor: extra_anchor,
-            payload_type: crate::slot::PayloadType::of::<i32>(),
-            source: crate::slot::BRANCH_PATH_ROOT,
-            kind: PayloadKind::Internal,
-            value: crate::slot::PayloadValue::boxed(Box::new(0_i32)),
-        },
+        PayloadRecord::new(
+            extra_anchor,
+            crate::slot::PayloadType::of::<i32>(),
+            crate::slot::BRANCH_PATH_ROOT,
+            PayloadKind::Internal,
+            crate::slot::PayloadValue::boxed(Box::new(0_i32)),
+        ),
     );
     table.payload_anchors.set_active(extra_anchor, owner, 1);
 
@@ -332,7 +332,7 @@ fn validate_reports_payload_anchor_registry_mismatch_structurally() {
     let stale_payload_anchor = table
         .group_payload_record_at(0, 0)
         .expect("test payload should resolve")
-        .anchor;
+        .anchor();
     let mismatched_payload_anchor = PayloadAnchor::new(
         stale_payload_anchor.id() + 1,
         stale_payload_anchor.generation(),
@@ -340,7 +340,7 @@ fn validate_reports_payload_anchor_registry_mismatch_structurally() {
     table
         .group_payload_record_at_mut(0, 0)
         .expect("test payload should resolve")
-        .anchor = mismatched_payload_anchor;
+        .set_anchor(mismatched_payload_anchor);
 
     assert_eq!(
         table.validate(),
@@ -360,7 +360,7 @@ fn validate_reports_payload_anchor_registry_stale_owner_structurally() {
     let payload_anchor = table
         .group_payload_record_at(0, 0)
         .expect("test payload should resolve")
-        .anchor;
+        .anchor();
 
     table.groups[0].anchor = new_anchor;
     table.anchors.mark_detached(old_anchor);
@@ -400,7 +400,7 @@ fn compact_storage_preserves_removed_payload_anchor_registry_integrity() {
     let payload_anchor = table
         .group_payload_record_at(0, 0)
         .expect("test payload should resolve")
-        .anchor;
+        .anchor();
 
     let payload_range = table.group_payload_subrange_at(0, 0, 1);
     let removed = table.remove_payload_range(owner, payload_range);
@@ -551,7 +551,7 @@ fn compact_anchor_registry_storage_preserves_active_cross_references() {
         .table
         .group_payload_record_at(1, 0)
         .expect("test payload should resolve")
-        .anchor;
+        .anchor();
     assert_eq!(
         harness.table.payload_anchor_active_location(child_payload),
         Some((child_anchor, 0))
@@ -923,7 +923,7 @@ fn compact_payload_storage_preserves_retained_payload_uniqueness() {
         key: detached.root_key(),
     };
     let restore_key = detached.root_key();
-    let retained_payload_anchor = detached.payloads[0].anchor;
+    let retained_payload_anchor = detached.payloads[0].anchor();
     let mut retention = RetentionManager::default();
     retention.insert(retain_key, detached);
 
@@ -954,7 +954,7 @@ fn compact_payload_storage_preserves_retained_payload_uniqueness() {
         .table
         .payloads
         .iter()
-        .map(|payload| payload.anchor)
+        .map(PayloadRecord::anchor)
         .collect::<HashSet<_>>()
         .len();
     assert_eq!(payload_anchor_count, harness.table.payloads.len());

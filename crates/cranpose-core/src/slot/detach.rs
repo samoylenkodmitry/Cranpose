@@ -76,10 +76,10 @@ impl SlotTable {
             }
         }
         for payload in &subtree.payloads {
-            if !self.payload_anchors.is_detached(payload.anchor) {
+            if !self.payload_anchors.is_detached(payload.anchor()) {
                 log::error!(
                     "slot table rejected detached subtree restore because payload anchor {:?} is not detached",
-                    payload.anchor
+                    payload.anchor()
                 );
                 return false;
             }

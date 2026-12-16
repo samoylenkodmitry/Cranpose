@@ -6,7 +6,7 @@ use std::ops::Range;
 use super::SlotInvariantError;
 use super::{
     DeferredDrop, DetachedOwned, PayloadRecord, PayloadSlabs, PayloadValue, checked_usize_to_u32,
-    segments::SegmentItems,
+    chunked_slots::ChunkedSlots, segments::SegmentItems,
 };
 #[cfg(test)]
 use super::{PayloadAnchor, PayloadInit, PayloadKind, PayloadType};
@@ -17,7 +17,7 @@ const ORDER_ENTRY_BYTES: usize = size_of::<u32>();
 #[derive(Default)]
 pub(in crate::slot) struct PayloadStore {
     order: Vec<u32>,
-    slots: Vec<Option<PayloadRecord>>,
+    slots: ChunkedSlots<PayloadRecord>,
     free: Vec<u32>,
     slabs: PayloadSlabs,
     #[cfg(any(test, feature = "leak-debug"))]
@@ -31,12 +31,12 @@ impl PayloadStore {
 
     pub(in crate::slot) fn get(&self, index: usize) -> Option<&PayloadRecord> {
         let slot = *self.order.get(index)?;
-        self.slots.get(slot as usize)?.as_ref()
+        self.slots.slot(slot as usize)?.as_ref()
     }
 
     pub(in crate::slot) fn get_mut(&mut self, index: usize) -> Option<&mut PayloadRecord> {
         let slot = *self.order.get(index)?;
-        self.slots.get_mut(slot as usize)?.as_mut()
+        self.slots.slot_mut(slot as usize)?.as_mut()
     }
 
     pub(in crate::slot) fn range(
@@ -47,7 +47,7 @@ impl PayloadStore {
             .get(range)
             .unwrap_or_default()
             .iter()
-            .filter_map(|&slot| self.slots.get(slot as usize)?.as_ref())
+            .filter_map(|&slot| self.slots.slot(slot as usize)?.as_ref())
     }
 
     pub(in crate::slot) fn iter(&self) -> impl Iterator<Item = &PayloadRecord> + '_ {
@@ -57,7 +57,7 @@ impl PayloadStore {
     #[cfg(test)]
     pub(in crate::slot) fn for_each_mut(&mut self, mut visit: impl FnMut(&mut PayloadRecord)) {
         for &slot in &self.order {
-            if let Some(Some(payload)) = self.slots.get_mut(slot as usize) {
+            if let Some(Some(payload)) = self.slots.slot_mut(slot as usize) {
                 visit(payload);
             }
         }
@@ -103,7 +103,7 @@ impl PayloadStore {
             PayloadValue::Boxed(value) => value.downcast_ref::<T>(),
             PayloadValue::Owned(_) => None,
         };
-        Some(resolved.ok_or((record.anchor, record.payload_type)))
+        Some(resolved.ok_or_else(|| (record.anchor(), record.payload_type)))
     }
 
     #[cfg(test)]
@@ -124,7 +124,7 @@ impl PayloadStore {
         let old_value = std::mem::replace(&mut record.value, new_value);
         record.payload_type = init.payload_type();
         record.source = init.source();
-        record.kind = kind;
+        record.set_kind(kind);
         match old_value {
             PayloadValue::Boxed(value) => value,
             PayloadValue::Owned(slot) => self
@@ -143,7 +143,7 @@ impl PayloadStore {
             ..
         } = self;
         for &slot in order.iter() {
-            if let Some(Some(payload)) = slots.get_mut(slot as usize)
+            if let Some(Some(payload)) = slots.slot_mut(slot as usize)
                 && let Some(fresh) = payload.payload_type.fresh
             {
                 let replacement = slabs.insert_owned(fresh());
@@ -174,7 +174,7 @@ impl PayloadStore {
             .drain(..)
             .rev()
             .filter_map(|slot| {
-                let mut payload = slots.get_mut(slot as usize)?.take()?;
+                let mut payload = slots.slot_mut(slot as usize)?.take()?;
                 if let PayloadValue::Owned(owned_slot) = payload.value
                     && let Some(boxed) = slabs.take_detached(owned_slot)
                 {
@@ -197,7 +197,7 @@ impl PayloadStore {
             ..
         } = self;
         for slot in order.drain(..).rev() {
-            let Some(payload) = slots.get_mut(slot as usize).and_then(Option::take) else {
+            let Some(payload) = slots.slot_mut(slot as usize).and_then(Option::take) else {
                 continue;
             };
             match payload.value {
@@ -230,15 +230,14 @@ impl PayloadStore {
 
     pub(in crate::slot) fn compact(&mut self) {
         if !self.free.is_empty() {
-            let mut dense = Vec::with_capacity(self.order.len());
+            let mut dense = ChunkedSlots::with_exact_capacity(self.order.len());
             let Self { order, slots, .. } = self;
             order.retain_mut(|slot| {
-                let Some(payload) = slots.get_mut(*slot as usize).and_then(Option::take) else {
+                let Some(payload) = slots.slot_mut(*slot as usize).and_then(Option::take) else {
                     log::error!("payload store dropped vacant slot {slot} during compaction");
                     return false;
                 };
-                *slot = checked_usize_to_u32(dense.len(), "payload slot");
-                dense.push(Some(payload));
+                *slot = checked_usize_to_u32(dense.push(Some(payload)), "payload slot");
                 true
             });
             self.slots = dense;
@@ -261,7 +260,7 @@ impl PayloadStore {
 
     pub(in crate::slot) fn heap_bytes(&self) -> usize {
         (self.order.capacity() + self.free.capacity()) * ORDER_ENTRY_BYTES
-            + self.slots.capacity() * size_of::<Option<PayloadRecord>>()
+            + self.slots.heap_bytes()
             + self.slabs.heap_bytes()
     }
 
@@ -281,12 +280,12 @@ impl PayloadStore {
     fn note_shift(&mut self, _entries: usize) {}
 
     fn occupy(
-        slots: &mut Vec<Option<PayloadRecord>>,
+        slots: &mut ChunkedSlots<PayloadRecord>,
         free: &mut Vec<u32>,
         payload: PayloadRecord,
     ) -> u32 {
         while let Some(slot) = free.pop() {
-            match slots.get_mut(slot as usize) {
+            match slots.slot_mut(slot as usize) {
                 Some(entry @ None) => {
                     *entry = Some(payload);
                     return slot;
@@ -294,18 +293,16 @@ impl PayloadStore {
                 _ => log::error!("payload store skipped unusable free slot {slot}"),
             }
         }
-        let slot = checked_usize_to_u32(slots.len(), "payload slot");
-        slots.push(Some(payload));
-        slot
+        checked_usize_to_u32(slots.push(Some(payload)), "payload slot")
     }
 
     fn vacate(
-        slots: &mut [Option<PayloadRecord>],
+        slots: &mut ChunkedSlots<PayloadRecord>,
         free: &mut Vec<u32>,
         slabs: &mut PayloadSlabs,
         slot: u32,
     ) -> Option<PayloadRecord> {
-        let Some(mut payload) = slots.get_mut(slot as usize).and_then(Option::take) else {
+        let Some(mut payload) = slots.slot_mut(slot as usize).and_then(Option::take) else {
             log::error!("payload store ignored removal of vacant slot {slot}");
             return None;
         };
@@ -328,7 +325,7 @@ impl PayloadStore {
         let mut claimed = vec![false; self.slots.len()];
         for (index, &slot) in self.order.iter().enumerate() {
             let slot = slot as usize;
-            let Some(Some(_)) = self.slots.get(slot) else {
+            let Some(Some(_)) = self.slots.slot(slot) else {
                 return Err(Self::mismatch(
                     "payload order entry must name an occupied slot",
                     index,
@@ -345,7 +342,7 @@ impl PayloadStore {
         }
         for (index, &slot) in self.free.iter().enumerate() {
             let slot = slot as usize;
-            let Some(None) = self.slots.get(slot) else {
+            let Some(None) = self.slots.slot(slot) else {
                 return Err(Self::mismatch(
                     "free payload slot must be vacant",
                     index,

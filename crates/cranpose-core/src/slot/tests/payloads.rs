@@ -72,7 +72,7 @@ fn payload_records_store_semantic_payload_kinds() {
     let payload_kinds = harness
         .table
         .group_payload_records_at(0)
-        .map(|payload| payload.kind)
+        .map(PayloadRecord::kind)
         .collect::<Vec<_>>();
 
     assert_eq!(
@@ -519,7 +519,7 @@ fn payload_kind_updates_when_same_type_slot_changes_semantics() {
             .table
             .group_payload_record_at(0, 0)
             .expect("test payload should resolve")
-            .kind,
+            .kind(),
         PayloadKind::Param
     );
 
@@ -544,7 +544,7 @@ fn payload_kind_updates_when_same_type_slot_changes_semantics() {
             .table
             .group_payload_record_at(0, 0)
             .expect("test payload should resolve")
-            .kind,
+            .kind(),
         PayloadKind::Return
     );
     assert_eq!(*harness.table.read_value::<i32>(second_slot), 7);

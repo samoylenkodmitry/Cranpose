@@ -151,7 +151,7 @@ impl SlotHarness {
 impl From<&PayloadRecord> for PayloadIdentity {
     fn from(record: &PayloadRecord) -> Self {
         Self {
-            anchor: record.anchor,
+            anchor: record.anchor(),
         }
     }
 }

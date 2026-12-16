@@ -1,6 +1,7 @@
 mod anchors;
 mod branch_folds;
 mod checked;
+mod chunked_slots;
 mod debug;
 mod dense_id_map;
 mod detach;

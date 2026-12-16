@@ -665,20 +665,20 @@ fn assert_model_matches_slot_table(
             .group_payload_records_at(group.index)
             .next()
             .expect("model child payload must exist");
-        let expected_payload = expected.payload();
+        let (expected_payload, anchor) = (expected.payload(), payload.anchor());
         assert_eq!(
-            payload.anchor,
+            anchor,
             expected_payload.slot.anchor(),
             "active payload anchor must match the reference model for key {key}"
         );
-        model.assert_payload_anchor_not_retired(payload.anchor);
+        model.assert_payload_anchor_not_retired(anchor);
         assert_eq!(
-            harness.table.payload_anchor_lifecycle(payload.anchor),
+            harness.table.payload_anchor_lifecycle(anchor),
             Some(PayloadAnchorLifecycle::Active),
             "active payload anchor must stay active for key {key}"
         );
         assert_eq!(
-            harness.table.payload_anchor_active_location(payload.anchor),
+            harness.table.payload_anchor_active_location(anchor),
             Some((group.anchor, 0)),
             "active payload anchor must resolve to the current owner and payload index for key {key}"
         );
@@ -770,13 +770,13 @@ fn assert_model_matches_slot_table(
             .expect("retained subtree payload must exist");
         let expected_payload = expected.payload();
         assert_eq!(
-            payload.anchor,
+            payload.anchor(),
             expected_payload.slot.anchor(),
             "retained payload anchor must match the reference model for key {key}"
         );
-        model.assert_payload_anchor_not_retired(payload.anchor);
+        model.assert_payload_anchor_not_retired(payload.anchor());
         assert_eq!(
-            harness.table.payload_anchor_lifecycle(payload.anchor),
+            harness.table.payload_anchor_lifecycle(payload.anchor()),
             Some(PayloadAnchorLifecycle::Detached),
             "retained payload anchor must stay detached for key {key}"
         );
@@ -817,7 +817,7 @@ fn dispose_model_subtree(
     let payload_anchors = subtree
         .payloads
         .iter()
-        .map(|payload| payload.anchor)
+        .map(PayloadRecord::anchor)
         .collect::<Vec<_>>();
     model.retire_group_anchors(group_anchors);
     model.retire_payload_anchors(payload_anchors);

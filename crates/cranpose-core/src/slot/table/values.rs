@@ -146,10 +146,10 @@ impl SlotTable {
                 payload_count: self.payloads.len(),
             });
         };
-        if record.anchor != slot.anchor() {
+        if record.anchor() != slot.anchor() {
             return Err(ValueSlotError::AnchorMismatch {
                 expected: slot.anchor(),
-                actual: record.anchor,
+                actual: record.anchor(),
             });
         }
         Ok((
@@ -172,7 +172,7 @@ impl SlotTable {
                 && self
                     .payloads
                     .get(index)
-                    .is_some_and(|payload| payload.anchor == slot.anchor())
+                    .is_some_and(|payload| payload.anchor() == slot.anchor())
         })
     }
 
@@ -248,7 +248,7 @@ impl SlotTable {
             return owned;
         }
         fail_type_mismatch(
-            &payload.anchor,
+            &payload.anchor(),
             &payload.payload_type,
             std::any::type_name::<crate::Owned<T>>(),
         )
@@ -263,7 +263,7 @@ impl SlotTable {
             return typed;
         }
         fail_type_mismatch(
-            &payload.anchor,
+            &payload.anchor(),
             &payload.payload_type,
             std::any::type_name::<T>(),
         )
@@ -276,13 +276,14 @@ impl SlotTable {
         record: Option<usize>,
     ) -> &mut T {
         let payload = self.value_record_mut(slot, record);
+        let payload_anchor = payload.anchor();
         if let super::super::PayloadValue::Boxed(value) = &mut payload.value
             && let Some(typed) = value.downcast_mut::<T>()
         {
             return typed;
         }
         fail_type_mismatch(
-            &payload.anchor,
+            &payload_anchor,
             &payload.payload_type,
             std::any::type_name::<T>(),
         )
@@ -295,7 +296,7 @@ impl SlotTable {
         value: T,
     ) -> Result<(), ValueSlotError> {
         let (checked, record) = self.checked_value_slot(slot)?;
-        let kind = record.kind;
+        let kind = record.kind();
         drop(self.replace_payload_value(checked.group_index, checked.payload_index, kind, value));
         Ok(())
     }

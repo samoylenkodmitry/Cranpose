@@ -1,7 +1,11 @@
 //! The chain of modifier nodes a layout node holds, and its reconciliation
 //! with the node's modifier.
 
-use std::{any::TypeId, cell::RefCell, rc::Rc};
+use std::{
+    any::TypeId,
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 // Compact inline chain storage lives in `packed`.
 use super::{
@@ -13,6 +17,7 @@ use super::{
 mod entry;
 mod entry_element;
 mod in_place;
+mod node_tree;
 mod packed;
 mod plain;
 use entry::ModifierNodeEntry;
@@ -21,6 +26,9 @@ pub use entry_element::HeldElement;
 use in_place::{
     InPlace, ReconcileScratch, request_auto_invalidations, request_update_auto_invalidations,
     update_entry_in_place,
+};
+use node_tree::{
+    attach_node_tree, detach_node_tree, nth_delegate, nth_delegate_mut, reset_node_tree,
 };
 use packed::ChainEntries;
 pub use packed::{
@@ -32,74 +40,6 @@ pub use plain::{
     PLAIN_WORDS_MAX, PlainElement, PlainFns, PlainIntrinsic, PlainLayout, PlainLayoutFns,
     PlainValue, PrepareAt, plain_element,
 };
-
-fn visit_node_tree_mut(
-    node: &mut dyn ModifierNode,
-    visitor: &mut dyn FnMut(&mut dyn ModifierNode),
-) {
-    visitor(node);
-    node.for_each_delegate_mut(&mut |child| visit_node_tree_mut(child, visitor));
-}
-
-fn nth_delegate(node: &dyn ModifierNode, target: usize) -> Option<&dyn ModifierNode> {
-    let mut current = 0usize;
-    let mut result: Option<&dyn ModifierNode> = None;
-    node.for_each_delegate(&mut |child| {
-        if result.is_none() && current == target {
-            result = Some(child);
-        }
-        current += 1;
-    });
-    result
-}
-
-fn nth_delegate_mut(node: &mut dyn ModifierNode, target: usize) -> Option<&mut dyn ModifierNode> {
-    let mut current = 0usize;
-    let mut result: Option<&mut dyn ModifierNode> = None;
-    node.for_each_delegate_mut(&mut |child| {
-        if result.is_none() && current == target {
-            result = Some(child);
-        }
-        current += 1;
-    });
-    result
-}
-
-fn with_node_context<F, R>(
-    node: &mut dyn ModifierNode,
-    context: &mut dyn ModifierNodeContext,
-    f: F,
-) -> R
-where
-    F: FnOnce(&mut dyn ModifierNode, &mut dyn ModifierNodeContext) -> R,
-{
-    context.push_active_capabilities(node.node_state().capabilities());
-    let result = f(node, context);
-    context.pop_active_capabilities();
-    result
-}
-
-fn attach_node_tree(node: &mut dyn ModifierNode, context: &mut dyn ModifierNodeContext) {
-    visit_node_tree_mut(node, &mut |n| {
-        if !n.node_state().is_attached() {
-            n.node_state().set_attached(true);
-            with_node_context(n, context, |node, ctx| node.on_attach(ctx));
-        }
-    });
-}
-
-fn reset_node_tree(node: &mut dyn ModifierNode) {
-    visit_node_tree_mut(node, &mut |n| n.on_reset());
-}
-
-fn detach_node_tree(node: &mut dyn ModifierNode) {
-    visit_node_tree_mut(node, &mut |n| {
-        if n.node_state().is_attached() {
-            n.on_detach();
-            n.node_state().set_attached(false);
-        }
-    });
-}
 
 /// Chain of modifier nodes attached to a layout node.
 ///
@@ -127,6 +67,10 @@ pub struct ModifierNodeChain {
     // Packed into the tail padding next to `attached` so `ModifierChainHandle`
     // does not pay an extra word for it.
     layout_direction: cranpose_ui_layout::LayoutDirection,
+    // Packed into the remaining 2 bytes of tail padding: bitmask of entries
+    // updated in place since coordinators last synced (chains > 16 entries
+    // bump `ModifierChainHandle::revision` instead).
+    changed_in_place: Cell<u16>,
 }
 
 const _: () = assert!(
@@ -334,6 +278,7 @@ impl ModifierNodeChain {
             delegated_order: None,
             attached: false,
             layout_direction: cranpose_ui_layout::LayoutDirection::Ltr,
+            changed_in_place: Cell::new(0),
         }
     }
 
@@ -352,6 +297,20 @@ impl ModifierNodeChain {
         }
         self.layout_direction = direction;
         true
+    }
+
+    /// Marks the modifier entries in `mask` as updated in place since
+    /// coordinators last synced.
+    #[inline]
+    pub fn mark_changed_in_place(&self, mask: u16) {
+        self.changed_in_place
+            .set(self.changed_in_place.get() | mask);
+    }
+
+    /// Returns and clears the bitmask of modifier entries updated in place.
+    #[inline]
+    pub fn take_changed_in_place(&self) -> u16 {
+        self.changed_in_place.take()
     }
 
     /// Detaches all nodes in the chain.

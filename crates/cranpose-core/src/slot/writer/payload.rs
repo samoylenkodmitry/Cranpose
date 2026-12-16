@@ -96,8 +96,8 @@ impl SlotWriteSession<'_> {
             if let Some(payload) = self.table.payloads.get_mut(record_index)
                 && init.matches(payload)
             {
-                payload.kind = kind;
-                let anchor = payload.anchor;
+                payload.set_kind(kind);
+                let anchor = payload.anchor();
                 frame.advance_payload_cursor();
                 return (
                     ValueSlotId::new_for_table(anchor, storage_id),

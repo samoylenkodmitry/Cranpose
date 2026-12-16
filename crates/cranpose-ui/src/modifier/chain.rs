@@ -1,6 +1,6 @@
 use std::{
     any::{Any, TypeId, type_name_of_val},
-    cell::{Cell, RefCell},
+    cell::RefCell,
     rc::Rc,
 };
 
@@ -68,11 +68,6 @@ pub struct ModifierChainHandle {
     // attachment: a reader that keeps what it derived from a chain knows
     // when to derive it again, also after its node takes a new chain.
     revision: PackedU64,
-    // The entries whose values layout reads and an update in place changed
-    // since the node's coordinators last took them, one bit an entry: such
-    // an update leaves the revision as it is, and a coordinator keeps a
-    // copy of a plain element's value.
-    changed_in_place: Cell<u64>,
     // The inspector metadata of the modifier last set, which the layout
     // tree's inspection reads.
     #[cfg(feature = "inspection")]
@@ -81,8 +76,8 @@ pub struct ModifierChainHandle {
 
 #[cfg(not(feature = "inspection"))]
 const _: () = assert!(
-    size_of::<ModifierChainHandle>() <= 96,
-    "ModifierChainHandle stays at most 96 B"
+    size_of::<ModifierChainHandle>() <= 88,
+    "ModifierChainHandle stays at most 88 B"
 );
 
 // The inspector metadata `modifier` carries.
@@ -158,7 +153,6 @@ impl ModifierChainHandle {
             rare: None,
             parent_data: SharedParentData::default(),
             revision: PackedU64::new(next_revision()),
-            changed_in_place: Cell::new(0),
             #[cfg(feature = "inspection")]
             inspector: None,
         }
@@ -185,15 +179,26 @@ impl ModifierChainHandle {
     }
 
     // The entries an update in place changed since the last call, one bit
-    // an entry; see the field.
+    // an entry (stored in `ModifierNodeChain`'s 16-bit tail mask; wider
+    // chains bump `self.revision` instead).
     pub(crate) fn take_changed_in_place(&self) -> u64 {
-        self.changed_in_place.take()
+        u64::from(self.chain.take_changed_in_place())
+    }
+
+    fn note_changed_in_place(&mut self, elements: u64) {
+        if let Ok(bits) = u16::try_from(elements) {
+            self.chain.mark_changed_in_place(bits);
+        } else {
+            self.chain.take_changed_in_place();
+            self.revision = PackedU64::new(next_revision());
+        }
     }
 
     pub(crate) fn set_layout_direction(&mut self, direction: crate::LayoutDirection) -> bool {
         if !self.chain.set_layout_direction(direction) {
             return false;
         }
+        self.chain.take_changed_in_place();
         self.revision = PackedU64::new(next_revision());
         self.update_offset_direction();
         self.resolve();
@@ -282,8 +287,7 @@ impl ModifierChainHandle {
             self.inspector = inspector_of(modifier);
         }
         if updated && update.reach != InPlaceReach::Node {
-            self.changed_in_place
-                .set(self.changed_in_place.get() | update.elements);
+            self.note_changed_in_place(update.elements);
         }
         if updated && update.reach == InPlaceReach::Resolved {
             self.resolve_fills();
@@ -308,6 +312,7 @@ impl ModifierChainHandle {
         resolver: &mut ModifierLocalAncestorResolver<'_>,
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
+        self.chain.take_changed_in_place();
         self.revision = PackedU64::new(next_revision());
         if let Some(text) = text_tail.and_then(Option::take) {
             self.chain
@@ -370,8 +375,7 @@ impl ModifierChainHandle {
             self.inspector = None;
         }
         if update.reach != InPlaceReach::Node {
-            self.changed_in_place
-                .set(self.changed_in_place.get() | update.elements);
+            self.note_changed_in_place(update.elements);
         }
         if update.reach == InPlaceReach::Resolved {
             self.resolve_fills();
@@ -386,6 +390,7 @@ impl ModifierChainHandle {
         resolver: &mut ModifierLocalAncestorResolver<'_>,
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
+        self.chain.take_changed_in_place();
         self.revision = PackedU64::new(next_revision());
         self.chain
             .update_from_packed(&PACKED_CHAIN_CODEC, packed.to_chain_words(), context);

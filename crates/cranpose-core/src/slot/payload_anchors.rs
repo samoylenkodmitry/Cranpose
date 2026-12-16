@@ -314,7 +314,11 @@ impl PayloadAnchorRegistry {
         if slot.generation != anchor.generation() {
             return false;
         }
-        let Some(next_generation) = anchor.generation().checked_add(1) else {
+        let Some(next_generation) = anchor
+            .generation()
+            .checked_add(1)
+            .filter(|&next| next <= PayloadAnchor::MAX_GENERATION)
+        else {
             log::error!(
                 "slot table cannot invalidate payload anchor {anchor:?}: generation counter overflow"
             );
@@ -501,14 +505,14 @@ impl SlotTable {
 
     pub(super) fn mark_payload_anchors_detached(&mut self, payloads: &[PayloadRecord]) {
         for payload in payloads {
-            self.payload_anchors.mark_detached(payload.anchor);
+            self.payload_anchors.mark_detached(payload.anchor());
         }
     }
 
     pub(super) fn invalidate_payload_anchors(&mut self, payloads: &[PayloadRecord]) {
         let mut removed = false;
         for payload in payloads {
-            removed |= self.payload_anchors.invalidate(payload.anchor);
+            removed |= self.payload_anchors.invalidate(payload.anchor());
         }
         if removed {
             self.payload_anchors.maybe_shrink();
