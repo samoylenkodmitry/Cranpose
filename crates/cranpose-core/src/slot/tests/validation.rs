@@ -605,7 +605,7 @@ fn compact_anchor_registry_storage_preserves_retained_group_anchors() {
 
     let mut retained = None;
     for subtree in detached_children {
-        if subtree.root_key().explicit_key == Some(Key(RETAINED_EXPLICIT_KEY)) {
+        if subtree.root_key().explicit_key() == Some(Key(RETAINED_EXPLICIT_KEY)) {
             retained = Some(subtree);
         } else {
             harness.table.invalidate_detached_subtree_anchors(&subtree);
@@ -814,7 +814,7 @@ fn compact_payload_storage_preserves_retained_value_slots() {
 
     let mut retained = None;
     for subtree in detached_children {
-        if subtree.root_key().explicit_key == Some(Key(RETAINED_EXPLICIT_KEY)) {
+        if subtree.root_key().explicit_key() == Some(Key(RETAINED_EXPLICIT_KEY)) {
             retained = Some(subtree);
         } else {
             harness.table.invalidate_detached_subtree_anchors(&subtree);
@@ -1053,7 +1053,7 @@ fn disposed_identities_reuse_only_after_generation_bump() {
 
     let mut retained = None;
     for subtree in detached_children {
-        match subtree.root_key().explicit_key {
+        match subtree.root_key().explicit_key() {
             Some(Key(RETAINED_KEY)) => retained = Some(subtree),
             Some(Key(DISPOSED_KEY)) => {
                 harness.table.invalidate_detached_subtree_anchors(&subtree);
@@ -1178,7 +1178,7 @@ fn disposed_identities_reuse_only_after_generation_bump() {
 #[test]
 fn validate_reports_node_owner_mismatch_structurally() {
     let mut table = composed_group_with_value_and_node_table(Key(479));
-    let node_id = table.group_node_record_at(0, 0).id;
+    let node_id = table.group_node_record_at(0, 0).id();
     table.group_node_record_at_mut(0, 0).owner = AnchorId::INVALID;
 
     assert_eq!(
@@ -1195,16 +1195,15 @@ fn validate_reports_node_owner_mismatch_structurally() {
 #[test]
 fn validate_reports_duplicate_node_id_structurally() {
     let mut table = composed_group_with_value_and_node_table(Key(480));
-    let node = table.group_node_record_at(0, 0).id;
-    table.nodes.push(NodeRecord {
-        owner: table.groups[0].anchor,
-        id: node,
-        parent_id: crate::PackedNodeId::NONE,
-        generation: 2,
-        source: crate::slot::BRANCH_PATH_ROOT,
-        lifecycle: NodeLifecycle::Active,
-        child_groups_before: 0,
-    });
+    let node = table.group_node_record_at(0, 0).id();
+    table.nodes.push(NodeRecord::active(
+        table.groups[0].anchor,
+        node,
+        None,
+        2,
+        crate::slot::BRANCH_PATH_ROOT,
+        0,
+    ));
     table.groups[0].node_len = 2;
     table.groups[0].subtree_node_count = 2;
 
@@ -1220,8 +1219,10 @@ fn validate_reports_duplicate_node_id_structurally() {
 #[test]
 fn validate_reports_node_lifecycle_mismatch_structurally() {
     let mut table = composed_group_with_value_and_node_table(Key(484));
-    let node_id = table.group_node_record_at(0, 0).id;
-    table.group_node_record_at_mut(0, 0).lifecycle = NodeLifecycle::RetainedDetached;
+    let node_id = table.group_node_record_at(0, 0).id();
+    table
+        .group_node_record_at_mut(0, 0)
+        .set_lifecycle(NodeLifecycle::RetainedDetached);
 
     assert_eq!(
         table.validate(),
@@ -1269,15 +1270,14 @@ fn validate_reports_node_out_of_range_structurally() {
 #[test]
 fn validate_reports_node_count_mismatch_structurally() {
     let mut table = composed_group_with_value_and_node_table(Key(487));
-    table.nodes.push(NodeRecord {
-        owner: table.groups[0].anchor,
-        id: NodeId(999),
-        parent_id: crate::PackedNodeId::NONE,
-        generation: 1,
-        source: crate::slot::BRANCH_PATH_ROOT,
-        lifecycle: NodeLifecycle::Active,
-        child_groups_before: 0,
-    });
+    table.nodes.push(NodeRecord::active(
+        table.groups[0].anchor,
+        NodeId(999),
+        None,
+        1,
+        crate::slot::BRANCH_PATH_ROOT,
+        0,
+    ));
 
     assert_eq!(
         table.validate(),

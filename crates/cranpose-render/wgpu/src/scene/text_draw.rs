@@ -154,7 +154,7 @@ pub(crate) struct TextDraw {
     flags: u8,
 }
 
-const _: () = assert!(size_of::<TextDraw>() <= 144, "TextDraw stays at most 144 B");
+const _: () = assert!(size_of::<TextDraw>() <= 128, "TextDraw stays at most 128 B");
 
 #[inline]
 fn srgb8_bytes(color: Color) -> Option<[u8; 4]> {

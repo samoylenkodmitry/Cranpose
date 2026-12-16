@@ -180,11 +180,13 @@ fn hash_items<H: Hasher>(
     state: &mut H,
 ) {
     layer.item_count().hash(state);
+    let content_offset = layer.content_offset();
     for entry in layer.entries() {
         let item = match entry {
             super::LayerEntry::OwnedLeaf(leaf) => {
+                let origin = leaf.origin();
                 hash_leaf_header(
-                    leaf.origin(),
+                    Point::new(origin.x + content_offset.x, origin.y + content_offset.y),
                     translated_offset,
                     leaf.node_rect(),
                     matches!(motion, MotionHash::Included).then(|| layer.motion_context_animated()),

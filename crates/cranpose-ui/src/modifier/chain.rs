@@ -76,8 +76,8 @@ pub struct ModifierChainHandle {
 
 #[cfg(not(feature = "inspection"))]
 const _: () = assert!(
-    size_of::<ModifierChainHandle>() <= 88,
-    "ModifierChainHandle stays at most 88 B"
+    size_of::<ModifierChainHandle>() <= 72,
+    "ModifierChainHandle stays at most 72 B"
 );
 
 // The inspector metadata `modifier` carries.

@@ -77,11 +77,8 @@ fn hash_matches_for_equal_elements() {
 fn a_measured_node_exposes_the_layout_it_measured() {
     let (measured, prepared) = in_app(|| {
         let node = text_node("reuse", TextStyle::default(), TextLayoutOptions::default());
-        let (measured, _) = node
-            .layout
-            .measure_layout(TextBounds::between((0.0, 120.0)));
+        let (measured, _) = node.measure_layout(TextBounds::between((0.0, 120.0)));
         let prepared = node
-            .layout
             .measured_layout()
             .expect("measured node exposes its layout");
         (
@@ -110,9 +107,8 @@ fn a_text_laid_out_after_new_fonts_takes_their_glyphs() {
     // The glyphs of each line of the layout the node measured at `widths`,
     // and where they draw.
     fn glyphs(node: &TextModifierNode, widths: (f32, f32)) -> Vec<Vec<(u32, u32)>> {
-        node.layout.measure_layout(TextBounds::between(widths));
+        node.measure_layout(TextBounds::between(widths));
         let prepared = node
-            .layout
             .measured_layout()
             .expect("a measured node has a layout");
         (0..prepared.layout.line_count())
@@ -204,14 +200,12 @@ fn lines_at(
         widths
             .iter()
             .map(|width| {
-                node.layout
-                    .measure_layout(TextBounds::between((0.0, *width)));
-                let measured = node.layout.measured_layout().expect("a measured layout");
+                node.measure_layout(TextBounds::between((0.0, *width)));
+                let measured = node.measured_layout().expect("a measured layout");
                 let fresh = in_app(move || {
                     let node = text_node(text, TextStyle::default(), options);
-                    node.layout
-                        .measure_layout(TextBounds::between((0.0, *width)));
-                    lines(&node.layout.measured_layout().expect("a measured layout"))
+                    node.measure_layout(TextBounds::between((0.0, *width)));
+                    lines(&node.measured_layout().expect("a measured layout"))
                 });
                 (lines(&measured), fresh)
             })
@@ -276,9 +270,8 @@ fn an_update_to_an_equal_style_keeps_the_layout_and_a_new_style_lays_out_again()
         let first = element(TextStyle::default());
         let mut node = first.create();
         let layout = |node: &TextModifierNode| {
-            node.layout
-                .measure_layout(TextBounds::between((0.0, 200.0)));
-            node.layout.measured_layout().expect("a measured layout")
+            node.measure_layout(TextBounds::between((0.0, 200.0)));
+            node.measured_layout().expect("a measured layout")
         };
         let before = layout(&node);
         let same = element(TextStyle::default());
@@ -320,11 +313,7 @@ fn a_text_changed_in_place_gives_no_hold_until_it_measures_unchanged() {
         let mut node = element("12.50").create();
         let constraints = Constraints::loose(200.0, f32::INFINITY);
         let holds = |node: &TextModifierNode| {
-            let size = node.pixel_size(
-                node.layout
-                    .measure_layout(TextBounds::between((0.0, 200.0)))
-                    .0,
-            );
+            let size = node.pixel_size(node.measure_layout(TextBounds::between((0.0, 200.0))).0);
             let wrapped = cranpose_ui_layout::WrappedHold { size, hold: None };
             node.measure_hold(1.0, constraints, size, wrapped).is_some()
         };
@@ -353,10 +342,7 @@ fn scaling_down() -> TextLayoutOptions {
 
 fn height_at(node: &TextModifierNode, max_height: f32) -> f32 {
     let constraints = Constraints::loose(100.0, max_height);
-    node.layout
-        .measure_layout(node.bounds(constraints))
-        .0
-        .height
+    node.measure_layout(node.bounds(constraints)).0.height
 }
 
 #[test]
@@ -381,7 +367,7 @@ fn a_text_that_scales_down_gives_no_hold_for_another_max_height() {
     let holds = in_app(|| {
         let node = text_node(LONG_WORDS, sized(20.0), scaling_down());
         let short = Constraints::loose(100.0, 30.0);
-        let size = node.pixel_size(node.layout.measure_layout(node.bounds(short)).0);
+        let size = node.pixel_size(node.measure_layout(node.bounds(short)).0);
         let wrapped = cranpose_ui_layout::WrappedHold { size, hold: None };
         let same = node.measure_hold(1.0, short, size, wrapped).is_some();
         let taller = Constraints::loose(100.0, 60.0);

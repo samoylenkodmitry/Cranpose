@@ -69,8 +69,8 @@ pub struct PreparedTextLayout {
 }
 
 const _: () = assert!(
-    size_of::<PreparedTextLayout>() <= 88,
-    "PreparedTextLayout stays at most 88 B"
+    size_of::<PreparedTextLayout>() <= 72,
+    "PreparedTextLayout stays at most 72 B"
 );
 
 impl PreparedTextLayout {

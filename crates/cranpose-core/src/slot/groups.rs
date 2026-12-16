@@ -18,6 +18,11 @@ pub(super) struct GroupRecord {
     pub(super) scope: Option<RecomposeScope>,
 }
 
+const _: () = assert!(
+    size_of::<GroupRecord>() <= 80,
+    "GroupRecord stays at most 80 B"
+);
+
 #[derive(Clone, Copy)]
 pub(in crate::slot) struct GroupSiblingRecord {
     pub(in crate::slot) key: GroupKey,

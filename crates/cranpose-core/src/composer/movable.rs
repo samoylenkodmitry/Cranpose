@@ -236,7 +236,7 @@ impl Composer {
                 placeholder_for: None,
             };
         }
-        let id = key.explicit_key.unwrap_or_default();
+        let id = key.explicit_key().unwrap_or_default();
         let placeholder = host.with_write_session(|slots| {
             slots.reserve_group_key(crate::slot::GroupKeySeed::movable_placeholder(id))
         });

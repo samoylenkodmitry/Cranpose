@@ -111,28 +111,6 @@ impl<T, M: SpillVec<T>> SmallOne<T, M> {
     }
 
     #[inline]
-    pub(crate) fn reserve_exact(&mut self, additional: usize) {
-        match self {
-            Self::Empty if additional <= 1 => {}
-            Self::One(_) if additional == 0 => {}
-            Self::Empty => *self = Self::Many(M::from_vec(Vec::with_capacity(additional))),
-            Self::One(_) => self.spill_reserved(additional),
-            Self::Many(items) => items.as_vec_mut().reserve_exact(additional),
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn spill_reserved(&mut self, additional: usize) {
-        let Self::One(first) = std::mem::replace(self, Self::Empty) else {
-            return;
-        };
-        let mut items = Vec::with_capacity(1usize.saturating_add(additional));
-        items.push(first);
-        *self = Self::Many(M::from_vec(items));
-    }
-
-    #[inline]
     pub(crate) fn spilled(&self) -> bool {
         matches!(self, Self::Many(_))
     }

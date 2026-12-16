@@ -694,7 +694,7 @@ fn assert_model_matches_slot_table(
                 .group_node_records_at(group.index)
                 .first()
                 .expect("model child node must exist")
-                .id,
+                .id(),
             expected.node_id(),
             "node identity must match the reference model for key {key}"
         );
@@ -738,7 +738,7 @@ fn assert_model_matches_slot_table(
             .groups
             .first()
             .expect("retained subtree must contain a root group");
-        assert_eq!(root_group.key.explicit_key, Some(key));
+        assert_eq!(root_group.key.explicit_key(), Some(key));
         assert_eq!(
             root_group.anchor, expected.anchor,
             "retained group anchor must match the reference model for key {key}"
@@ -785,7 +785,7 @@ fn assert_model_matches_slot_table(
             detached_group_nodes(subtree, 0)
                 .first()
                 .expect("retained subtree node must exist")
-                .id,
+                .id(),
             expected.node_id(),
             "retained node identity must match the reference model for key {key}"
         );
@@ -1036,7 +1036,7 @@ fn apply_model_operation(
             for subtree in detached_children {
                 let key = subtree
                     .root_key()
-                    .explicit_key
+                    .explicit_key()
                     .expect("generated model test uses explicit child keys");
                 let expected_child = previous_active
                     .get(&key)
@@ -1083,7 +1083,7 @@ fn apply_model_operation(
             });
             harness.finish_pass();
             assert_eq!(
-                harness.table.groups[group_index].key.explicit_key,
+                harness.table.groups[group_index].key.explicit_key(),
                 Some(key),
                 "recompose must target the expected keyed child",
             );

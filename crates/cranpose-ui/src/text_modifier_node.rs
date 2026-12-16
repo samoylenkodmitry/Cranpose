@@ -20,6 +20,44 @@ use crate::{
     },
 };
 
+// `source_flags` bits: bit 0 is `soft_wrap`, bits 1..=2 encode `CacheAdmission`.
+const SOURCE_FLAG_SOFT_WRAP: u8 = 1 << 0;
+const SOURCE_FLAG_ADMISSION_SHIFT: u8 = 1;
+const SOURCE_FLAG_ADMISSION_MASK: u8 = 0b11 << SOURCE_FLAG_ADMISSION_SHIFT;
+
+// `runtime_flags` bits: bit 0 is `has_measured_bounds`, bit 1 is `changed`.
+const RUNTIME_FLAG_HAS_MEASURED_BOUNDS: u8 = 1 << 0;
+const RUNTIME_FLAG_CHANGED: u8 = 1 << 1;
+
+#[inline]
+const fn encode_source_flags(soft_wrap: bool, admission: CacheAdmission) -> u8 {
+    let admission_bits = match admission {
+        CacheAdmission::First => 0,
+        CacheAdmission::Changed => 1,
+        CacheAdmission::Drawn => 2,
+    };
+    (soft_wrap as u8) | (admission_bits << SOURCE_FLAG_ADMISSION_SHIFT)
+}
+
+#[inline]
+const fn decode_admission(flags: u8) -> CacheAdmission {
+    match (flags & SOURCE_FLAG_ADMISSION_MASK) >> SOURCE_FLAG_ADMISSION_SHIFT {
+        0 => CacheAdmission::First,
+        1 => CacheAdmission::Changed,
+        _ => CacheAdmission::Drawn,
+    }
+}
+
+#[inline]
+fn pack_text_options(options: TextLayoutOptions) -> (crate::text::TextOverflow, u32, u16, bool) {
+    (
+        options.overflow,
+        u32::try_from(options.max_lines).unwrap_or(u32::MAX),
+        u16::try_from(options.min_lines).unwrap_or(u16::MAX),
+        options.soft_wrap,
+    )
+}
+
 /// Node that stores text content and handles measurement, drawing, and semantics.
 ///
 /// This node implements three capabilities:
@@ -31,102 +69,28 @@ use crate::{
 /// `compose/foundation/foundation/src/commonMain/kotlin/androidx/compose/foundation/text/modifiers/TextStringSimpleNode.kt`
 #[derive(Debug)]
 pub struct TextModifierNode {
-    layout: TextPreparedLayoutOwner,
+    text: AnnotatedString,
+    style: Arc<TextStyle>,
+    cache: RefCell<TextLayoutCache>,
     density: Rc<Density>,
-    state: NodeState,
     self_handle: WeakNodeHandle<Self>,
+    measured_bounds: Cell<TextBounds>,
+    overflow: crate::text::TextOverflow,
+    max_lines: u32,
+    state: NodeState,
+    min_lines: u16,
+    source_flags: u8,
+    runtime_flags: Cell<u8>,
 }
 
 const _: () = assert!(
-    size_of::<TextModifierNode>() <= 128,
-    "TextModifierNode stays at most 128 B"
+    size_of::<TextModifierNode>() <= 112,
+    "TextModifierNode stays at most 112 B"
 );
 
 #[path = "text_modifier_node/cache.rs"]
 mod cache;
 use cache::{TextBounds, TextLayoutCache, TextPreparedLayoutCacheEntry};
-
-// A text node's text and its prepared layouts, stored inline on
-// `TextModifierNode` so the node and its slices share the modifier chain's
-// single `Rc<RefCell<dyn ModifierNode>>` allocation. `source` mutates only
-// under `&mut self` (in `show`/`update`), while `cache` holds interior
-// mutability for `&self` layout and draw reads.
-#[derive(Debug)]
-struct TextPreparedLayoutOwner {
-    source: TextLayoutSource,
-    cache: RefCell<TextLayoutCache>,
-    measured_bounds: Cell<TextBounds>,
-    has_measured_bounds: Cell<bool>,
-    // Whether the text changed in place since a hold was last asked of it:
-    // a text that changes as a ticker's does measures again each frame,
-    // which no hold spares, so it gives none.
-    changed: Cell<bool>,
-}
-
-const _: () = assert!(
-    size_of::<TextPreparedLayoutOwner>() <= 104,
-    "TextPreparedLayoutOwner stays at most 104 B"
-);
-
-// What a text is laid out from. Inlining the layout options puts `min_lines`,
-// `soft_wrap` and `admission` in one 4-byte slot with no padding.
-#[derive(Debug)]
-struct TextLayoutSource {
-    text: AnnotatedString,
-    style: Arc<TextStyle>,
-    style_hash: PackedU64,
-    overflow: crate::text::TextOverflow,
-    max_lines: u32,
-    min_lines: u16,
-    soft_wrap: bool,
-    // How the text service's shared cache keeps the layouts: those of a
-    // text changed in place, as a ticker's is every frame, once it comes
-    // back.
-    admission: CacheAdmission,
-}
-
-impl TextLayoutSource {
-    fn pack_options(options: TextLayoutOptions) -> (crate::text::TextOverflow, u32, u16, bool) {
-        (
-            options.overflow,
-            u32::try_from(options.max_lines).unwrap_or(u32::MAX),
-            u16::try_from(options.min_lines).unwrap_or(u16::MAX),
-            options.soft_wrap,
-        )
-    }
-
-    fn same_options(&self, options: TextLayoutOptions) -> bool {
-        let (overflow, max_lines, min_lines, soft_wrap) = Self::pack_options(options);
-        self.overflow == overflow
-            && self.max_lines == max_lines
-            && self.min_lines == min_lines
-            && self.soft_wrap == soft_wrap
-    }
-
-    fn options(&self) -> TextLayoutOptions {
-        TextLayoutOptions {
-            overflow: self.overflow,
-            soft_wrap: self.soft_wrap,
-            max_lines: if self.max_lines == u32::MAX {
-                usize::MAX
-            } else {
-                self.max_lines as usize
-            },
-            min_lines: usize::from(self.min_lines),
-        }
-    }
-
-    // The frame the text is laid out in within `bounds`.
-    fn frame(&self, bounds: TextBounds) -> crate::text::measure::TextFrame {
-        let (min_width, max_width) = bounds.widths;
-        crate::text::measure::TextFrame {
-            min_width,
-            max_width,
-            max_height: bounds.max_height,
-            options: self.options(),
-        }
-    }
-}
 
 #[derive(Clone)]
 pub(crate) struct TextPreparedLayoutHandle {
@@ -146,65 +110,114 @@ impl std::fmt::Debug for TextPreparedLayoutHandle {
     }
 }
 
-impl TextPreparedLayoutOwner {
-    fn new(text: AnnotatedString, style: Arc<TextStyle>, options: TextLayoutOptions) -> Self {
-        let style_hash = PackedU64::new(style_render_hash(&style));
-        let (overflow, max_lines, min_lines, soft_wrap) =
-            TextLayoutSource::pack_options(options.normalized());
-        Self {
-            source: TextLayoutSource {
-                text,
-                style,
-                style_hash,
-                overflow,
-                max_lines,
-                min_lines,
-                soft_wrap,
-                admission: CacheAdmission::First,
-            },
-            cache: RefCell::new(TextLayoutCache::Empty),
-            measured_bounds: Cell::new(TextBounds::between((0.0, 0.0))),
-            has_measured_bounds: Cell::new(false),
-            changed: Cell::new(false),
+impl TextPreparedLayoutHandle {
+    pub(crate) fn from_handle(node: NodeHandle<TextModifierNode>) -> Self {
+        Self { node }
+    }
+
+    #[inline]
+    fn borrow_node(&self) -> Ref<'_, TextModifierNode> {
+        self.node.borrow()
+    }
+
+    pub(crate) fn annotated_text(&self) -> Ref<'_, AnnotatedString> {
+        Ref::map(self.borrow_node(), |node| &node.text)
+    }
+
+    pub(crate) fn style(&self) -> Ref<'_, TextStyle> {
+        Ref::map(self.borrow_node(), |node| &*node.style)
+    }
+
+    pub(crate) fn options(&self) -> TextLayoutOptions {
+        self.borrow_node().options()
+    }
+
+    pub(crate) fn measured_layout(&self) -> Option<Rc<crate::text::PreparedTextLayout>> {
+        self.borrow_node().measured_layout()
+    }
+}
+
+impl TextModifierNode {
+    #[inline]
+    fn soft_wrap(&self) -> bool {
+        (self.source_flags & SOURCE_FLAG_SOFT_WRAP) != 0
+    }
+
+    #[inline]
+    fn admission(&self) -> CacheAdmission {
+        decode_admission(self.source_flags)
+    }
+
+    #[inline]
+    fn has_measured_bounds(&self) -> bool {
+        (self.runtime_flags.get() & RUNTIME_FLAG_HAS_MEASURED_BOUNDS) != 0
+    }
+
+    #[inline]
+    fn set_runtime_flag(&self, bit: u8) {
+        self.runtime_flags.set(self.runtime_flags.get() | bit);
+    }
+
+    #[inline]
+    fn take_changed(&self) -> bool {
+        let flags = self.runtime_flags.get();
+        if (flags & RUNTIME_FLAG_CHANGED) == 0 {
+            return false;
+        }
+        self.runtime_flags.set(flags & !RUNTIME_FLAG_CHANGED);
+        true
+    }
+
+    fn same_options(&self, options: TextLayoutOptions) -> bool {
+        let (overflow, max_lines, min_lines, soft_wrap) = pack_text_options(options);
+        self.overflow == overflow
+            && self.max_lines == max_lines
+            && self.min_lines == min_lines
+            && self.soft_wrap() == soft_wrap
+    }
+
+    // The frame the text is laid out in within `bounds`.
+    fn frame(&self, bounds: TextBounds) -> crate::text::measure::TextFrame {
+        let (min_width, max_width) = bounds.widths;
+        crate::text::measure::TextFrame {
+            min_width,
+            max_width,
+            max_height: bounds.max_height,
+            options: self.options(),
         }
     }
 
     // Lays the text out from `text`, `style` and normalized `options` from
-    // now on, dropping the layouts prepared from the old ones. The source
+    // now on, dropping the layouts prepared from the old ones. The node
     // takes the element's style even when it equals the current one, so
-    // the element, the source and the layouts prepared next share one
+    // the element, the node and the layouts prepared next share one
     // copy; the old one leaves with the layouts that hold it.
-    fn update(
+    fn update_source(
         &mut self,
         text: AnnotatedString,
         style: &Arc<TextStyle>,
         options: TextLayoutOptions,
     ) {
-        let (overflow, max_lines, min_lines, soft_wrap) = TextLayoutSource::pack_options(options);
-        let source = &mut self.source;
-        let shared_style = Arc::ptr_eq(&source.style, style);
-        let same_style = shared_style || *source.style == **style;
-        if source.text == text
+        let (overflow, max_lines, min_lines, soft_wrap) = pack_text_options(options);
+        let shared_style = Arc::ptr_eq(&self.style, style);
+        let same_style = shared_style || *self.style == **style;
+        if self.text == text
             && same_style
-            && source.overflow == overflow
-            && source.max_lines == max_lines
-            && source.min_lines == min_lines
-            && source.soft_wrap == soft_wrap
+            && self.overflow == overflow
+            && self.max_lines == max_lines
+            && self.min_lines == min_lines
+            && self.soft_wrap() == soft_wrap
         {
             return;
         }
-        if !same_style {
-            source.style_hash = PackedU64::new(style_render_hash(style));
-        }
         if !shared_style {
-            source.style = Arc::clone(style);
+            self.style = Arc::clone(style);
         }
-        let replaced = std::mem::replace(&mut source.text, text);
-        source.overflow = overflow;
-        source.max_lines = max_lines;
-        source.min_lines = min_lines;
-        source.soft_wrap = soft_wrap;
-        source.admission = CacheAdmission::Changed;
+        let replaced = std::mem::replace(&mut self.text, text);
+        self.overflow = overflow;
+        self.max_lines = max_lines;
+        self.min_lines = min_lines;
+        self.source_flags = encode_source_flags(soft_wrap, CacheAdmission::Changed);
         let cache = self.cache.get_mut();
         let retired = crate::render_state::current_app_context().map(|context| {
             cache.retire_into(replaced, &context);
@@ -212,11 +225,7 @@ impl TextPreparedLayoutOwner {
         if retired.is_none() {
             cache.clear();
         }
-        self.changed.set(true);
-    }
-
-    fn options(&self) -> TextLayoutOptions {
-        self.source.options()
+        self.set_runtime_flag(RUNTIME_FLAG_CHANGED);
     }
 
     // The layout in `bounds`, which the cache holds first: the latest one
@@ -242,9 +251,9 @@ impl TextPreparedLayoutOwner {
     #[inline(never)]
     fn prepare(&self, bounds: TextBounds, stamp: (u64, u32)) {
         let mut cache = self.cache.borrow_mut();
-        let frame = self.source.frame(bounds);
+        let frame = self.frame(bounds);
         let widths = bounds.widths;
-        let align = self.source.style.paragraph_style.text_align;
+        let align = self.style.paragraph_style.text_align;
         // A layout at new widths takes the allocation of the one the full
         // cache lets go, as a width that animates asks for one every frame.
         let spare = cache.pop_if_full();
@@ -256,18 +265,21 @@ impl TextPreparedLayoutOwner {
         let prepared = match latest.filter(|latest| latest.holds(frame)) {
             Some(latest) => latest.at_widths(widths, align, spare),
             None => {
+                let style_hash = style_render_hash(&self.style);
                 let text = crate::text::measure::SharedText {
-                    text: &self.source.text,
-                    style: &self.source.style,
-                    style_hash: self.source.style_hash.get(),
+                    text: &self.text,
+                    style: &self.style,
+                    style_hash,
                 };
                 let shaped = latest.map(|latest| &latest.layout);
-                crate::text::measure::prepare_shared(&text, frame, self.source.admission, shaped)
+                let prepared =
+                    crate::text::measure::prepare_shared(&text, frame, self.admission(), shaped);
+                if Arc::ptr_eq(&prepared.visual_style, &self.style) {
+                    prepared.set_visual_style_hash(PackedU64::new(style_hash));
+                }
+                prepared
             }
         };
-        if Arc::ptr_eq(&prepared.visual_style, &self.source.style) {
-            prepared.set_visual_style_hash(self.source.style_hash);
-        }
 
         cache.push_front(TextPreparedLayoutCacheEntry::new(widths.0, stamp, prepared));
     }
@@ -280,56 +292,22 @@ impl TextPreparedLayoutOwner {
     }
 
     // The widest word of the text: see `crate::text::measure::min_intrinsic_text_width`.
-    fn min_intrinsic_width(&self) -> f32 {
-        crate::text::measure::min_intrinsic_text_width(&self.source.text, &self.source.style)
-    }
-
-    fn measure_text_content(&self, widths: (f32, f32)) -> Size {
-        self.prepared(TextBounds::between(widths)).size()
+    fn min_intrinsic_text_width(&self) -> f32 {
+        crate::text::measure::min_intrinsic_text_width(&self.text, &self.style)
     }
 
     fn measure_layout(&self, bounds: TextBounds) -> (Size, cranpose_ui_layout::AlignmentLines) {
         self.measured_bounds.set(bounds);
-        self.has_measured_bounds.set(true);
+        self.set_runtime_flag(RUNTIME_FLAG_HAS_MEASURED_BOUNDS);
         let prepared = self.prepared(bounds);
         (prepared.size(), prepared.alignment_lines())
     }
 
     fn measured_layout(&self) -> Option<Rc<crate::text::PreparedTextLayout>> {
-        self.has_measured_bounds
-            .get()
+        self.has_measured_bounds()
             .then(|| Rc::clone(&self.prepared(self.measured_bounds.get())))
     }
-}
 
-impl TextPreparedLayoutHandle {
-    pub(crate) fn from_handle(node: NodeHandle<TextModifierNode>) -> Self {
-        Self { node }
-    }
-
-    #[inline]
-    fn borrow_node(&self) -> Ref<'_, TextModifierNode> {
-        self.node.borrow()
-    }
-
-    pub(crate) fn annotated_text(&self) -> Ref<'_, AnnotatedString> {
-        Ref::map(self.borrow_node(), |node| &node.layout.source.text)
-    }
-
-    pub(crate) fn style(&self) -> Ref<'_, TextStyle> {
-        Ref::map(self.borrow_node(), |node| &*node.layout.source.style)
-    }
-
-    pub(crate) fn options(&self) -> TextLayoutOptions {
-        self.borrow_node().layout.options()
-    }
-
-    pub(crate) fn measured_layout(&self) -> Option<Rc<crate::text::PreparedTextLayout>> {
-        self.borrow_node().layout.measured_layout()
-    }
-}
-
-impl TextModifierNode {
     // Whether the node shows `text` in `style` with `options` on `density`,
     // as a node made from an element of them does.
     pub(crate) fn shows(
@@ -339,10 +317,9 @@ impl TextModifierNode {
         options: TextLayoutOptions,
         density: Density,
     ) -> bool {
-        let source = &self.layout.source;
-        text.is(&source.text)
-            && (Arc::ptr_eq(&source.style, style) || *source.style == **style)
-            && source.same_options(options)
+        text.is(&self.text)
+            && (Arc::ptr_eq(&self.style, style) || *self.style == **style)
+            && self.same_options(options)
             && *self.density == density
     }
 
@@ -358,7 +335,7 @@ impl TextModifierNode {
         if *self.density != density {
             self.density = crate::density::shared_density(density);
         }
-        self.layout.update(text, style, options);
+        self.update_source(text, style, options);
     }
 
     /// A text node sized on `density`'s device pixel grid.
@@ -378,11 +355,20 @@ impl TextModifierNode {
         density: Density,
         self_handle: WeakNodeHandle<Self>,
     ) -> Self {
+        let (overflow, max_lines, min_lines, soft_wrap) = pack_text_options(options.normalized());
         Self {
-            layout: TextPreparedLayoutOwner::new(text, style, options),
+            text,
+            style,
+            cache: RefCell::new(TextLayoutCache::Empty),
             density: crate::density::shared_density(density),
-            state: NodeState::new(),
             self_handle,
+            measured_bounds: Cell::new(TextBounds::between((0.0, 0.0))),
+            overflow,
+            max_lines,
+            state: NodeState::new(),
+            min_lines,
+            source_flags: encode_source_flags(soft_wrap, CacheAdmission::First),
+            runtime_flags: Cell::new(0),
         }
     }
 
@@ -410,7 +396,7 @@ impl TextModifierNode {
         TextBounds {
             widths: (constraints.min_width.max(0.0), constraints.max_width),
             max_height: crate::text::measure::TextFrame::fitted_height(
-                self.layout.options(),
+                self.options(),
                 constraints.max_height,
             ),
         }
@@ -418,26 +404,35 @@ impl TextModifierNode {
 
     /// Returns the plain text of the node.
     pub fn text(&self) -> &str {
-        self.layout.source.text.text()
+        self.text.text()
     }
 
     /// Returns the node's text with its span styles and annotations.
     pub fn annotated_text(&self) -> AnnotatedString {
-        self.layout.source.text.clone()
+        self.text.clone()
     }
 
     /// Returns the style the text lays out with.
     pub fn style(&self) -> &TextStyle {
-        &self.layout.source.style
+        &self.style
     }
 
     /// Returns the layout options: overflow, soft wrap, and minimum and maximum lines.
     pub fn options(&self) -> TextLayoutOptions {
-        self.layout.options()
+        TextLayoutOptions {
+            overflow: self.overflow,
+            soft_wrap: self.soft_wrap(),
+            max_lines: if self.max_lines == u32::MAX {
+                usize::MAX
+            } else {
+                self.max_lines as usize
+            },
+            min_lines: usize::from(self.min_lines),
+        }
     }
 
     fn measure_text_content(&self, widths: (f32, f32)) -> Size {
-        self.layout.measure_text_content(widths)
+        self.prepared(TextBounds::between(widths)).size()
     }
 }
 
@@ -491,11 +486,11 @@ impl LayoutModifierNode for TextModifierNode {
     ) -> Option<cranpose_ui_layout::ConstraintsHold> {
         // A text changed in place since its last hold, as a ticker's is,
         // measures again next frame whatever the hold.
-        if self.layout.changed.take() {
+        if self.take_changed() {
             return None;
         }
         let bounds = self.bounds(constraints);
-        let (text_size, max_widths) = self.layout.cached_widths(bounds)?;
+        let (text_size, max_widths) = self.cached_widths(bounds)?;
         let text_size = self.pixel_size(text_size);
         if size != text_size {
             return None;
@@ -522,7 +517,7 @@ impl LayoutModifierNode for TextModifierNode {
         _measurable: &dyn Measurable,
         constraints: Constraints,
     ) -> cranpose_ui_layout::LayoutModifierMeasureResult {
-        let (text_size, alignment_lines) = self.layout.measure_layout(self.bounds(constraints));
+        let (text_size, alignment_lines) = self.measure_layout(self.bounds(constraints));
         let text_size = self.pixel_size(text_size);
 
         let width = text_size
@@ -542,7 +537,7 @@ impl LayoutModifierNode for TextModifierNode {
         _height: f32,
         _density: f32,
     ) -> f32 {
-        self.density.ceil(self.layout.min_intrinsic_width())
+        self.density.ceil(self.min_intrinsic_text_width())
     }
 
     fn max_intrinsic_width(
@@ -716,14 +711,11 @@ impl Hash for TextModifierElement {
 
 impl ModifierNodeElement for TextModifierElement {
     type Node = TextModifierNode;
-    const FROM_NODE: Option<fn(&TextModifierNode) -> Self> = Some(|node| {
-        let source = &node.layout.source;
-        Self {
-            text: source.text.clone(),
-            style: Arc::clone(&source.style),
-            options: source.options(),
-            density: *node.density,
-        }
+    const FROM_NODE: Option<fn(&TextModifierNode) -> Self> = Some(|node| Self {
+        text: node.text.clone(),
+        style: Arc::clone(&node.style),
+        options: node.options(),
+        density: *node.density,
     });
 
     const NEEDS_SELF_HANDLE: bool = true;
@@ -752,8 +744,7 @@ impl ModifierNodeElement for TextModifierElement {
     }
 
     fn equals_node(&self, node: &TextModifierNode) -> bool {
-        let source = &node.layout.source;
-        self.shows(&source.text, &source.style, source.options(), *node.density)
+        self.shows(&node.text, &node.style, node.options(), *node.density)
     }
 
     fn capabilities(&self) -> NodeCapabilities {

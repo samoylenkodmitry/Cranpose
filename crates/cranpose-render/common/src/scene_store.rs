@@ -64,6 +64,6 @@ pub(crate) use records::{OwnReachState, ReachState, ReachStates};
 pub use records::{RecordFlags, RecordKind};
 use shape_chunks::ShapeChunks;
 pub use shape_chunks::{ShapeRef, ShapeRun};
-pub(crate) use slab::Slab;
+pub(crate) use slab::{ChunkedSlab, Slab};
 pub use store::{RecordSeed, SceneStore, SceneVersion};
 pub(crate) use translated_write::TranslatedWrite;

@@ -241,9 +241,6 @@ pub(crate) struct LayoutChildMeasureState {
     revision: Cell<u32>,
     pub(super) cache_epoch: Cell<u32>,
     pub(super) parent_data: Cell<SharedParentData>,
-    // The constraints the parent's last measure gave the child (valid when
-    // `FLAG_HAS_MEASURED_CONSTRAINTS` is set).
-    measured_constraints: Cell<Constraints>,
     // Where the parent's last measure placed the child (valid when
     // `FLAG_HAS_IN_PARENT` is set).
     in_parent_offset: Cell<Point>,
@@ -252,8 +249,8 @@ pub(crate) struct LayoutChildMeasureState {
 }
 
 const _: () = assert!(
-    size_of::<LayoutChildMeasureState>() <= 56,
-    "LayoutChildMeasureState stays at most 56 B"
+    size_of::<LayoutChildMeasureState>() <= 40,
+    "LayoutChildMeasureState stays at most 40 B"
 );
 
 impl Default for LayoutChildMeasureState {
@@ -264,7 +261,6 @@ impl Default for LayoutChildMeasureState {
             revision: Cell::new(0),
             cache_epoch: Cell::default(),
             parent_data: Cell::default(),
-            measured_constraints: Cell::new(Constraints::tight(0.0, 0.0)),
             in_parent_offset: Cell::new(Point::default()),
             slot_and_flags: Cell::new(FLAG_FORCE_REMEASURE),
         }
@@ -361,20 +357,13 @@ impl LayoutChildMeasureState {
     }
 
     #[inline]
-    pub(super) fn measured_constraints(&self) -> Option<Constraints> {
+    pub(super) fn has_measured_constraints(&self) -> bool {
         self.flag(FLAG_HAS_MEASURED_CONSTRAINTS)
-            .then(|| self.measured_constraints.get())
     }
 
     #[inline]
-    pub(super) fn set_measured_constraints(&self, constraints: Option<Constraints>) {
-        match constraints {
-            Some(constraints) => {
-                self.measured_constraints.set(constraints);
-                self.set_flag(FLAG_HAS_MEASURED_CONSTRAINTS, true);
-            }
-            None => self.set_flag(FLAG_HAS_MEASURED_CONSTRAINTS, false),
-        }
+    pub(super) fn set_has_measured_constraints(&self, value: bool) {
+        self.set_flag(FLAG_HAS_MEASURED_CONSTRAINTS, value);
     }
 
     pub(super) fn set_in_parent_offset(&self, offset: Option<Point>) {
@@ -470,7 +459,7 @@ impl LayoutChildMeasureState {
     fn release(&self) {
         self.note_z_index(false);
         self.frame.take();
-        self.set_measured_constraints(None);
+        self.set_has_measured_constraints(false);
         self.slot_and_flags
             .set((self.slot_and_flags.get() & FLAG_LAYOUT_NODE) | FLAG_FORCE_REMEASURE);
     }
@@ -505,7 +494,7 @@ impl LayoutChildMeasureState {
         self.set_force_remeasure(stale || descendant_dirty);
         if measures {
             self.set_measured_this_pass(false);
-            self.set_measured_constraints(None);
+            self.set_has_measured_constraints(false);
             self.set_read_intrinsics(false);
         }
     }
@@ -652,12 +641,16 @@ impl LayoutParts {
         builder.measure_node(record.child_id(), constraints)
     }
 
+    #[inline]
+    pub(super) fn recorded_measured_constraints(&self) -> Option<Constraints> {
+        self.record()
+            .has_measured_constraints()
+            .then(|| self.cache().last_constraints())
+    }
+
     pub(super) fn measure_cached(&self, constraints: Constraints) -> Option<MeasuredNode> {
         let record = self.record();
         let measures = record.measures();
-        if measures {
-            record.set_measured_constraints(Some(constraints));
-        }
         let cache = self.cache();
         cache.activate(record.cache_epoch.get());
         if !record.force_remeasure()
@@ -666,6 +659,8 @@ impl LayoutParts {
             // A measure clears the placed flag the parent's placement sets
             // again; a child it no longer places then leaves the scene.
             if measures {
+                cache.store_kept_measurement(constraints);
+                record.set_has_measured_constraints(true);
                 self.with_pass_layout_state(|state, context| {
                     state.clear_placed(Some(record.child_id()), context);
                 });
@@ -676,9 +671,18 @@ impl LayoutParts {
         match self.perform_measure(constraints) {
             Ok(measured) => {
                 record.set_force_remeasure(false);
+                if measures {
+                    cache.store_kept_measurement(constraints);
+                    record.set_has_measured_constraints(true);
+                } else {
+                    record.set_has_measured_constraints(false);
+                }
                 Some(measured)
             }
             Err(err) => {
+                if measures {
+                    record.set_has_measured_constraints(false);
+                }
                 record.record_error(err);
                 None
             }

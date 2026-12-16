@@ -62,6 +62,21 @@ impl NodeCapabilities {
         self.0 |= other.0;
     }
 
+    pub(super) const ALL_KNOWN_BITS: u32 = Self::LAYOUT.0
+        | Self::DRAW.0
+        | Self::POINTER_INPUT.0
+        | Self::SEMANTICS.0
+        | Self::MODIFIER_LOCALS.0
+        | Self::FOCUS.0
+        | Self::WINDOW_ROOT.0
+        | Self::KEY_INPUT.0
+        | Self::PARENT_DATA.0;
+
+    #[inline]
+    pub(super) const fn from_raw(bits: u32) -> Self {
+        Self(bits)
+    }
+
     /// Returns the raw bit representation.
     pub const fn bits(self) -> u32 {
         self.0

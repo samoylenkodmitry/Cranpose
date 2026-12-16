@@ -970,7 +970,7 @@ fn recomposition_removes_tail_payloads_and_nodes_together() {
         removed_read.is_err(),
         "tail payload removal must invalidate the removed value slot"
     );
-    assert_eq!(harness.table.group_node_record_at(0, 0).id, FIRST_NODE);
+    assert_eq!(harness.table.group_node_record_at(0, 0).id(), FIRST_NODE);
     assert_eq!(harness.table.validate(), Ok(()));
 }
 

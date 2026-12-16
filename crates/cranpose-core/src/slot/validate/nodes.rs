@@ -26,15 +26,15 @@ pub(super) fn validate_group_nodes(
 
     let mut previous_child_groups_before = 0;
     for node in &view.nodes[node_start..node_end] {
-        if !node_ids.insert(node.id) {
-            return Err(view.duplicate_node_id(node.id));
+        if !node_ids.insert(node.id()) {
+            return Err(view.duplicate_node_id(node.id()));
         }
-        if node.child_groups_before < previous_child_groups_before {
+        if node.child_groups_before() < previous_child_groups_before {
             return Err(view.node_order_mismatch(node, previous_child_groups_before));
         }
-        previous_child_groups_before = node.child_groups_before;
+        previous_child_groups_before = node.child_groups_before();
         if node.owner != group.anchor {
-            return Err(view.node_owner_mismatch(node.id, group.anchor, node.owner));
+            return Err(view.node_owner_mismatch(node.id(), group.anchor, node.owner));
         }
         checks.validate_node(group_index, group, node)?;
     }
@@ -43,13 +43,13 @@ pub(super) fn validate_group_nodes(
 }
 
 pub(super) fn validate_active_node_lifecycle(node: &NodeRecord) -> Result<(), SlotInvariantError> {
-    if node.lifecycle == NodeLifecycle::Active {
+    if node.lifecycle() == NodeLifecycle::Active {
         return Ok(());
     }
 
     Err(SlotInvariantError::NodeLifecycleMismatch {
-        node_id: node.id,
+        node_id: node.id(),
         expected: NodeLifecycle::Active,
-        actual: node.lifecycle,
+        actual: node.lifecycle(),
     })
 }

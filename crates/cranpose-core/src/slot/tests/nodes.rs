@@ -113,7 +113,7 @@ fn node_range_outside_current_group_segment_is_ignored() {
 
     assert!(removed.is_empty());
     assert_eq!(harness.table.total_node_count(), 1);
-    assert_eq!(harness.table.group_node_record_at(0, 0).id, NodeId(42));
+    assert_eq!(harness.table.group_node_record_at(0, 0).id(), NodeId(42));
     assert_eq!(harness.table.validate(), Ok(()));
 }
 
@@ -163,7 +163,7 @@ fn record_node_reports_explicit_insert_and_reuse() {
     });
     harness.finish_pass();
 
-    assert_eq!(harness.table.group_node_record_at(0, 0).id, NodeId(11));
+    assert_eq!(harness.table.group_node_record_at(0, 0).id(), NodeId(11));
     assert_eq!(harness.table.group_node_record_at(0, 0).generation, 1);
 }
 
@@ -219,7 +219,7 @@ fn record_node_inserts_on_id_change_and_trims_the_stale_record() {
     });
     harness.finish_pass();
 
-    assert_eq!(harness.table.group_node_record_at(0, 0).id, NodeId(12));
+    assert_eq!(harness.table.group_node_record_at(0, 0).id(), NodeId(12));
     assert_eq!(harness.table.group_node_record_at(0, 0).generation, 1);
     assert_eq!(harness.table.group_node_len_at(0), 1);
 }
@@ -273,20 +273,19 @@ fn record_node_reports_explicit_generation_replacement() {
     });
     harness.finish_pass();
 
-    assert_eq!(harness.table.group_node_record_at(0, 0).id, NodeId(11));
+    assert_eq!(harness.table.group_node_record_at(0, 0).id(), NodeId(11));
     assert_eq!(harness.table.group_node_record_at(0, 0).generation, 2);
 }
 
 fn node_record(id: NodeId, parent_id: Option<NodeId>) -> NodeRecord {
-    NodeRecord {
-        owner: AnchorId::INVALID,
+    NodeRecord::active(
+        AnchorId::INVALID,
         id,
-        parent_id: crate::PackedNodeId::from(parent_id),
-        generation: 0,
-        source: crate::slot::BRANCH_PATH_ROOT,
-        lifecycle: NodeLifecycle::Active,
-        child_groups_before: 0,
-    }
+        parent_id,
+        0,
+        crate::slot::BRANCH_PATH_ROOT,
+        0,
+    )
 }
 
 #[test]

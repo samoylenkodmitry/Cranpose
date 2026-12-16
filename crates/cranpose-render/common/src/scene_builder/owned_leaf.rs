@@ -38,7 +38,7 @@ pub(super) enum LeafOwnership {
 impl LeafOwnership {
     #[inline]
     pub(super) fn from_head(head: &LayerHead<'_>) -> Self {
-        if !head.translated_content_context && head.content_offset == Point::default() {
+        if !head.translated_content_context {
             Self::Allowed
         } else {
             Self::Disallowed
@@ -47,7 +47,7 @@ impl LeafOwnership {
 
     #[inline]
     pub(super) fn from_layer(layer: LayerRef<'_>) -> Self {
-        if !layer.translated_content_context() && layer.content_offset() == Point::default() {
+        if !layer.translated_content_context() {
             Self::Allowed
         } else {
             Self::Disallowed
@@ -55,11 +55,8 @@ impl LeafOwnership {
     }
 
     #[inline]
-    pub(super) fn from_layout(
-        slices: &cranpose_ui::ModifierNodeSlices,
-        content_offset: Point,
-    ) -> Self {
-        if !slices.translated_content_context() && content_offset == Point::default() {
+    pub(super) fn from_layout(slices: &cranpose_ui::ModifierNodeSlices) -> Self {
+        if !slices.translated_content_context() {
             Self::Allowed
         } else {
             Self::Disallowed

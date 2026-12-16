@@ -195,10 +195,11 @@ pub(crate) fn find_ink_past_lines(
         glyphs_leave: reach == InkReach::Glyphs,
         ink: None,
     };
-    for (index, line) in body.lines.iter().enumerate() {
-        let runs = &body.runs[line.runs.range()];
+    for index in 0..body.lines.len() {
+        let line = body.line(index);
+        let runs = body.line_runs(index);
         for (run, glyph_run) in runs.iter().zip(body.glyph_runs(index)) {
-            past.add_run(body, (line, run), &glyph_run);
+            past.add_run(body, (&line, run), &glyph_run);
         }
     }
     past.ink

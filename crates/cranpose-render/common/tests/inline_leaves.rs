@@ -347,3 +347,55 @@ fn a_label_between_its_own_draws_redraws_as_a_fresh_scene_does() {
         );
     }
 }
+
+#[test]
+fn padded_container_owns_leaves_and_tracks_padding_changes() {
+    let pad_state: std::rc::Rc<Cell<Option<MutableState<f32>>>> = std::rc::Rc::new(Cell::new(None));
+    let slot = std::rc::Rc::clone(&pad_state);
+    let mut composition = run_test_composition(move || {
+        let pad = cranpose_core::rememberMutableStateOf(|| 8.0_f32);
+        slot.set(Some(pad));
+        Column(
+            Modifier::empty().background(FILL).padding(pad.get()),
+            ColumnSpec::default(),
+            move || {
+                Text("header", Modifier::empty(), TextStyle::default());
+                Box(
+                    Modifier::empty()
+                        .size_points(12.0, 12.0)
+                        .background(Color(0.2, 0.7, 0.4, 1.0)),
+                    BoxSpec::default(),
+                    || {},
+                );
+            },
+        );
+    });
+    let root = composition.root().expect("root");
+    let mut graph = initial_graph(&mut composition, root, VIEWPORT);
+    let root_layer = graph.root_layer().expect("root layer");
+    assert_eq!(
+        root_layer.owned_leaves().len(),
+        2,
+        "padded Column should own both simple leaf children directly"
+    );
+    assert_eq!(
+        picture(&graph),
+        picture(&fresh_graph(&mut composition, root))
+    );
+
+    let pad = pad_state.get().expect("pad state");
+    for next_pad in [20.0_f32, 0.0_f32, 12.5_f32] {
+        pad.set(next_pad);
+        update_scene(&mut composition, root, VIEWPORT, &mut graph);
+        assert_eq!(
+            graph.root_layer().expect("root layer").owned_leaves().len(),
+            2,
+            "owned leaves stay owned at pad={next_pad}"
+        );
+        assert_eq!(
+            picture(&graph),
+            picture(&fresh_graph(&mut composition, root)),
+            "scene matches fresh build at pad={next_pad}"
+        );
+    }
+}

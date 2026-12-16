@@ -41,10 +41,12 @@ pub struct TextLayout {
     // load the body.
     synthesizes: bool,
     id: u32,
-    // How far the glyphs reach, as `glyph_reach` gives it. Kept beside the
-    // body, so a renderer reads it in the layout it holds.
-    glyph_reach: Rect,
 }
+
+const _: () = assert!(
+    size_of::<TextLayout>() <= 24,
+    "TextLayout stays at most 24 B"
+);
 
 impl PartialEq for TextLayout {
     fn eq(&self, other: &Self) -> bool {
@@ -68,9 +70,11 @@ fn next_id() -> u32 {
 // How far the visible text of the lines of `body` reaches across, from the
 // left edge of the leftmost to the right edge of the rightmost.
 fn lines_reach(body: &LayoutBody) -> (f32, f32) {
-    body.lines
-        .iter()
-        .map(|line| (line.left, line.right()))
+    (0..body.lines.len())
+        .map(|index| {
+            let line = body.line(index);
+            (line.left, line.right())
+        })
         .reduce(|(left, right), (line_left, line_right)| {
             (left.min(line_left), right.max(line_right))
         })
@@ -117,7 +121,7 @@ impl WidthRange {
 }
 
 // A run of one typeface, size and bidi level inside a line, in visual order.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LineRun {
     pub(crate) text: IndexRange,
     pub(crate) glyphs: IndexRange,
@@ -222,7 +226,7 @@ impl LineRun {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LayoutLine {
     pub(crate) text: IndexRange,
     // The end of the text before the line's trailing whitespace.
@@ -269,7 +273,7 @@ pub struct GlyphRun<'a> {
     pub size: f32,
     pub(crate) glyphs: RunGlyphs<'a>,
     pub(crate) offsets: Option<&'a [GlyphOffset]>,
-    pub(crate) run: &'a LineRun,
+    pub(crate) run: LineRun,
     pub(crate) pen: f32,
     pub(crate) baseline: f32,
 }
@@ -292,7 +296,7 @@ impl GlyphRun<'_> {
     /// Each glyph with the position of its origin in the layout, left to
     /// right.
     pub fn positions(&self) -> impl Iterator<Item = PositionedGlyph> + '_ {
-        let run = self.run;
+        let run = &self.run;
         let baseline = self.baseline - run.baseline_shift;
         let scale = run.scale(self.typeface);
         let mut pen = self.pen;
@@ -331,7 +335,7 @@ impl GlyphRun<'_> {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let run = self.run;
+            let run = &self.run;
             if self.offsets.is_some() || run.spacing != 0.0 || run.word_spacing != 0.0 {
                 self.for_each_positioned_slow(visit);
                 return;
@@ -429,7 +433,7 @@ impl TextLayout {
         self.synthesizes = synthesized != SynthesizedStyle::default();
         self.width = body.width_between(widths.0, widths.1);
         self.did_overflow_width = body.widest > self.width || self.width > widths.1;
-        self.glyph_reach = glyph_reach(body, body.ink_reach);
+        body.glyph_reach = glyph_reach(body, body.ink_reach);
         body.outline_box.forget();
         self.id = next_id();
     }
@@ -552,7 +556,7 @@ impl TextLayout {
         let body = Arc::make_mut(&mut self.body);
         if body.align_lines(self.width, align) {
             // Moved across, the glyphs and the lines' heights stay.
-            self.glyph_reach = glyph_reach(body, body.ink_reach);
+            body.glyph_reach = glyph_reach(body, body.ink_reach);
             body.outline_box.forget();
             self.id = next_id();
         }
@@ -609,7 +613,7 @@ impl TextLayout {
     /// glyphs ink no lower than the box. A renderer joins it with the box it
     /// draws the text in.
     pub fn glyph_reach(&self) -> Rect {
-        self.glyph_reach
+        self.body.glyph_reach
     }
 
     /// The box around the outlines of the glyphs, in pixels from the
@@ -636,57 +640,57 @@ impl TextLayout {
 
     /// Whether `line` shows an ellipsis in place of text.
     pub fn is_line_ellipsized(&self, line: usize) -> bool {
-        self.body.lines[line].ellipsized
+        self.body.line(line).ellipsized
     }
 
     /// The offset where `line` starts. Panics when `line` is out of range, as
     /// Compose throws.
     pub fn line_start(&self, line: usize) -> usize {
-        self.body.lines[line].text.start()
+        self.body.line(line).text.start()
     }
 
     /// The offset where `line` ends, after its line break and trailing
     /// whitespace.
     pub fn line_end(&self, line: usize) -> usize {
-        self.body.lines[line].text.end()
+        self.body.line(line).text.end()
     }
 
     /// The offset where the visible text of `line` ends, before its line
     /// break and trailing whitespace: Compose's `getLineEnd(line, true)`.
     pub fn line_visible_end(&self, line: usize) -> usize {
-        widen(self.body.lines[line].visible_end)
+        widen(self.body.line(line).visible_end)
     }
 
     /// The top of `line`.
     pub fn line_top(&self, line: usize) -> f32 {
-        self.body.lines[line].top
+        self.body.line(line).top
     }
 
     /// The bottom of `line`.
     pub fn line_bottom(&self, line: usize) -> f32 {
-        self.body.lines[line].bottom
+        self.body.line(line).bottom
     }
 
     /// The baseline of `line`.
     pub fn line_baseline(&self, line: usize) -> f32 {
-        self.body.lines[line].baseline
+        self.body.line(line).baseline
     }
 
     /// The left edge of the visible text of `line`.
     pub fn line_left(&self, line: usize) -> f32 {
-        self.body.lines[line].left
+        self.body.line(line).left
     }
 
     /// The right edge of the visible text of `line`.
     pub fn line_right(&self, line: usize) -> f32 {
-        self.body.lines[line].right()
+        self.body.line(line).right()
     }
 
     /// The line that holds `offset`; the last line for the end of the text.
     pub fn line_for_offset(&self, offset: usize) -> usize {
         self.body
             .lines
-            .partition_point(|line| line.text.end() <= offset)
+            .partition_point_lines(self.body.height, |line| line.text.end() <= offset)
             .min(self.body.lines.len() - 1)
     }
 
@@ -694,7 +698,7 @@ impl TextLayout {
     pub fn line_for_vertical_position(&self, y: f32) -> usize {
         self.body
             .lines
-            .partition_point(|line| line.bottom <= y)
+            .partition_point_lines(self.body.height, |line| line.bottom <= y)
             .min(self.body.lines.len() - 1)
     }
 
@@ -702,8 +706,9 @@ impl TextLayout {
     /// runs in different directions the caret has two places, and `direction`
     /// picks one.
     pub fn horizontal_position(&self, offset: usize, direction: CaretDirection) -> f32 {
-        let line = &self.body.lines[self.line_for_offset(offset)];
-        let runs = &self.body.runs[line.runs.range()];
+        let line_index = self.line_for_offset(offset);
+        let line = self.body.line(line_index);
+        let runs = self.body.line_runs(line_index);
         let after = runs
             .iter()
             .find(|run| run.text.start() <= offset && offset < run.text.end());
@@ -732,8 +737,9 @@ impl TextLayout {
 
     /// The offset of the caret nearest to the point `x`, `y`.
     pub fn offset_for_position(&self, x: f32, y: f32) -> usize {
-        let line = &self.body.lines[self.line_for_vertical_position(y)];
-        let runs = &self.body.runs[line.runs.range()];
+        let line_index = self.line_for_vertical_position(y);
+        let line = self.body.line(line_index);
+        let runs = self.body.line_runs(line_index);
         let local = x - line.left;
         let Some(run) = runs
             .iter()
@@ -754,8 +760,10 @@ impl TextLayout {
     /// `getBoundingBox`. A zero-width box at the caret for an offset with no
     /// character, such as the end of the text.
     pub fn bounding_box(&self, offset: usize) -> Rect {
-        let line = &self.body.lines[self.line_for_offset(offset)];
-        let found = self.body.runs[line.runs.range()].iter().find_map(|run| {
+        let line_index = self.line_for_offset(offset);
+        let line = self.body.line(line_index);
+        let runs = self.body.line_runs(line_index);
+        let found = runs.iter().find_map(|run| {
             run.cluster_spans(self.body.run_glyphs(run))
                 .find(|(_, cluster, end)| (cluster.offset..*end).contains(&offset))
                 .map(|(left, cluster, _)| (run.left() + left, cluster.width))
@@ -777,7 +785,7 @@ impl TextLayout {
     /// The caret at `offset` as a zero-width rectangle across its line:
     /// Compose's `getCursorRect`.
     pub fn cursor_rect(&self, offset: usize) -> Rect {
-        let line = &self.body.lines[self.line_for_offset(offset)];
+        let line = self.body.line(self.line_for_offset(offset));
         Rect {
             x: self.horizontal_position(offset, CaretDirection::Primary),
             y: line.top,
@@ -794,12 +802,14 @@ impl TextLayout {
     /// there.
     pub fn selection_rects(&self, start: usize, end: usize, rects: &mut Vec<Rect>) {
         let width = self.width;
-        for line in &self.body.lines {
+        for line_index in 0..self.body.lines.len() {
+            let line = self.body.line(line_index);
             if line.text.end() <= start || line.text.start() >= end {
                 continue;
             }
             let mut open: Option<(f32, f32)> = None;
-            for run in &self.body.runs[line.runs.range()] {
+            let runs = self.body.line_runs(line_index);
+            for run in runs.iter() {
                 for (left, cluster, cluster_end) in run.cluster_spans(self.body.run_glyphs(run)) {
                     let x = run.left() + left;
                     let covered = cluster.offset < end && cluster_end > start;
@@ -807,7 +817,7 @@ impl TextLayout {
                         (true, Some((from, _))) => open = Some((from, x + cluster.width)),
                         (true, None) => open = Some((x, x + cluster.width)),
                         (false, Some(span)) => {
-                            push_span(rects, (line, width), span);
+                            push_span(rects, (&line, width), span);
                             open = None;
                         }
                         (false, None) => {}
@@ -815,7 +825,7 @@ impl TextLayout {
                 }
             }
             if let Some(span) = open {
-                push_span(rects, (line, width), span);
+                push_span(rects, (&line, width), span);
             }
         }
     }

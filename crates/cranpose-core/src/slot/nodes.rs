@@ -255,16 +255,16 @@ impl SlotTable {
         ancestor_spans: super::table::mutation::AncestorSpans,
     ) -> (NodeSlotUpdate, bool) {
         let node_len = self.group_node_len_checked_at(group_index, "node cursor");
-        let (id, generation) = (record.id, record.generation);
+        let (id, generation) = (record.id(), record.generation);
         if node_index < node_len {
             let existing = *self.group_node_record_at(group_index, node_index);
-            if existing.id == id {
+            if existing.id() == id {
                 *self.group_node_record_at_mut(group_index, node_index) = record;
                 let update = if existing.generation == generation {
                     NodeSlotUpdate::Reused { id, generation }
                 } else {
                     NodeSlotUpdate::Replaced {
-                        old_id: existing.id,
+                        old_id: existing.id(),
                         old_generation: existing.generation,
                         new_id: id,
                         new_generation: generation,
@@ -316,7 +316,7 @@ impl SlotTable {
         let records = self.group_node_records_at(group_index);
         (from_index..records.len()).find_map(|index| {
             let record = &records[index];
-            (record.source == source).then_some((index, record.id, record.generation))
+            (record.source == source).then_some((index, record.id(), record.generation))
         })
     }
 
@@ -341,7 +341,7 @@ impl SlotTable {
             return None;
         }
         let node = self.group_node_records_at(group_index).get(node_index)?;
-        Some((node.id, node.generation, node.source))
+        Some((node.id(), node.generation, node.source))
     }
 
     pub(super) fn remove_group_node_range(

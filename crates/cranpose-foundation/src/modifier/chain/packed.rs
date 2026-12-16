@@ -1,15 +1,75 @@
-// Compact inline storage for pure plain-element modifier chains inside
-// `ModifierNodeChain` alongside `Empty`, `One`, and `Many` entries.
+// Compact inline storage for single-entry and pure plain-element modifier
+// chains inside `ModifierNodeChain` (40 B) alongside `Many` and `Delegated`.
 
-use std::{cell::RefCell, ops::Deref, rc::Rc};
+use std::{cell::RefCell, ops::Deref, rc::Rc, sync::OnceLock};
 
 use super::{
-    HeldElement, InvalidationKind, ModifierNode, ModifierNodeEntry, NodeCapabilities, NodePath,
-    PLAIN_WORDS_MAX, PlainFns, PlainLayoutFns,
+    EntryElement, HeldElement, InvalidationKind, ModifierNode, ModifierNodeEntry, NodeCapabilities,
+    NodePath, PLAIN_WORDS_MAX, PlainFns, PlainLayoutFns,
 };
 
 /// Number of `u32` words held inline by a packed plain modifier chain (32 B).
 pub const PACKED_CHAIN_WORDS: usize = 8;
+
+const MAX_PACKED_CODECS: usize = 8;
+
+static PACKED_CODECS: [OnceLock<&'static PackedChainCodec>; MAX_PACKED_CODECS] =
+    [const { OnceLock::new() }; MAX_PACKED_CODECS];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct PackedCodecId(u8);
+
+impl PackedCodecId {
+    #[inline]
+    pub(super) fn register(codec: &'static PackedChainCodec) -> Self {
+        if let Some(first) = PACKED_CODECS[0].get()
+            && std::ptr::eq(*first, codec)
+        {
+            return Self(0);
+        }
+        Self::register_slow(codec)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn register_slow(codec: &'static PackedChainCodec) -> Self {
+        for (index, slot) in PACKED_CODECS.iter().enumerate() {
+            if let Some(existing) = slot.get() {
+                if std::ptr::eq(*existing, codec) {
+                    return Self(u8::try_from(index).expect("codec index fits u8"));
+                }
+                continue;
+            }
+            if slot.set(codec).is_ok()
+                || slot
+                    .get()
+                    .is_some_and(|existing| std::ptr::eq(*existing, codec))
+            {
+                return Self(u8::try_from(index).expect("codec index fits u8"));
+            }
+        }
+        panic!("more than {MAX_PACKED_CODECS} PackedChainCodec instances registered");
+    }
+
+    #[inline]
+    pub(super) fn codec(self) -> &'static PackedChainCodec {
+        let slot = if self.0 == 0 {
+            &PACKED_CODECS[0]
+        } else {
+            &PACKED_CODECS[usize::from(self.0)]
+        };
+        match slot.get() {
+            Some(codec) => codec,
+            None => missing_packed_codec(),
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn missing_packed_codec() -> ! {
+    panic!("registered PackedCodecId resolves to its codec")
+}
 
 /// A plain element's value words: borrowed directly from an unpacked chain
 /// entry with zero copying, or held inline when decoded from a packed chain.
@@ -88,36 +148,49 @@ pub type PackedDiffInvalidationsFn =
 pub struct PackedChainCodec {
     /// Number of plain elements encoded in `words`.
     pub len: fn(&[u32; PACKED_CHAIN_WORDS]) -> usize,
-    /// Union of capabilities of all elements encoded in `words`.
+    /// Union of capabilities of all elements in `words`.
     pub capabilities: fn(&[u32; PACKED_CHAIN_WORDS]) -> NodeCapabilities,
     /// Capabilities of the element at `index`.
     pub entry_capabilities: fn(&[u32; PACKED_CHAIN_WORDS], usize) -> NodeCapabilities,
     /// Union of capabilities from `index` to the tail.
     pub aggregate_from: fn(&[u32; PACKED_CHAIN_WORDS], usize) -> NodeCapabilities,
-    /// Decodes the plain element at `index` into its table and words.
+    /// Decodes the plain element table and words at `index`.
     pub plain_entry: fn(&[u32; PACKED_CHAIN_WORDS], usize) -> Option<PackedPlainEntry>,
-    /// Decodes the plain layout element at `index` into its layout table and
-    /// full `PLAIN_WORDS_MAX` word array (trailing words zeroed).
+    /// Decodes the plain layout table and words at `index`.
     pub plain_layout: fn(&[u32; PACKED_CHAIN_WORDS], usize) -> Option<PackedPlainLayout>,
-    /// Records the invalidations needed when replacing `old` with `new`.
+    /// Emits invalidation kinds for elements that differ between `old` and `new`.
     pub diff_invalidations: PackedDiffInvalidationsFn,
+}
+
+pub(super) struct DelegatedEntries {
+    pub(super) entries: Vec<ModifierNodeEntry>,
+    pub(super) order: Vec<(NodePath, NodeCapabilities, NodeCapabilities)>,
 }
 
 #[derive(Default)]
 pub(super) enum ChainEntries {
     #[default]
     Empty,
-    One(ModifierNodeEntry),
+    OneNode {
+        element: EntryElement,
+        node: Rc<RefCell<dyn ModifierNode>>,
+    },
+    OnePlain {
+        fns: &'static PlainFns,
+        words: [u32; PLAIN_WORDS_MAX],
+    },
     Packed {
-        codec: &'static PackedChainCodec,
         words: [u32; PACKED_CHAIN_WORDS],
+        codec: PackedCodecId,
     },
     Many(Vec<ModifierNodeEntry>),
+    // Boxed together because almost no chains hold delegating modifier nodes.
+    Delegated(Box<DelegatedEntries>),
 }
 
 const _: () = assert!(
-    size_of::<ChainEntries>() <= 48,
-    "ChainEntries stays at most 48 B"
+    size_of::<ChainEntries>() <= 40,
+    "ChainEntries stays at most 40 B"
 );
 
 impl ChainEntries {
@@ -125,9 +198,10 @@ impl ChainEntries {
     pub(super) fn len(&self) -> usize {
         match self {
             Self::Empty => 0,
-            Self::One(_) => 1,
-            Self::Packed { codec, words } => (codec.len)(words),
+            Self::OneNode { .. } | Self::OnePlain { .. } => 1,
+            Self::Packed { codec, words } => (codec.codec().len)(words),
             Self::Many(items) => items.len(),
+            Self::Delegated(delegated) => delegated.entries.len(),
         }
     }
 
@@ -135,7 +209,8 @@ impl ChainEntries {
     pub(super) fn is_empty(&self) -> bool {
         matches!(self, Self::Empty)
             || matches!(self, Self::Many(items) if items.is_empty())
-            || matches!(self, Self::Packed { codec, words } if (codec.len)(words) == 0)
+            || matches!(self, Self::Delegated(delegated) if delegated.entries.is_empty())
+            || matches!(self, Self::Packed { codec, words } if (codec.codec().len)(words) == 0)
     }
 
     #[inline]
@@ -144,39 +219,86 @@ impl ChainEntries {
     }
 
     #[inline]
+    pub(super) fn has_materialized(&self) -> bool {
+        match self {
+            Self::Empty | Self::Packed { .. } => false,
+            Self::OneNode { .. } | Self::OnePlain { .. } => true,
+            Self::Many(items) => !items.is_empty(),
+            Self::Delegated(delegated) => !delegated.entries.is_empty(),
+        }
+    }
+
+    #[inline]
     pub(super) fn packed_words(
         &self,
         expected: &'static PackedChainCodec,
     ) -> Option<&[u32; PACKED_CHAIN_WORDS]> {
         match self {
-            Self::Packed { codec, words } if std::ptr::eq(*codec, expected) => Some(words),
+            Self::Packed { codec, words } if std::ptr::eq(codec.codec(), expected) => Some(words),
             _ => None,
         }
     }
 
     #[inline]
-    pub(super) fn as_entry_slice(&self) -> &[ModifierNodeEntry] {
+    pub(super) fn delegated_order(
+        &self,
+    ) -> Option<&[(NodePath, NodeCapabilities, NodeCapabilities)]> {
         match self {
-            Self::Empty | Self::Packed { .. } => &[],
-            Self::One(entry) => std::slice::from_ref(entry),
-            Self::Many(items) => items.as_slice(),
-        }
-    }
-
-    #[inline]
-    pub(super) fn as_entry_slice_mut(&mut self) -> &mut [ModifierNodeEntry] {
-        match self {
-            Self::Empty | Self::Packed { .. } => &mut [],
-            Self::One(entry) => std::slice::from_mut(entry),
-            Self::Many(items) => items.as_mut_slice(),
+            Self::Delegated(delegated) => Some(delegated.order.as_slice()),
+            _ => None,
         }
     }
 
     #[inline]
     pub(super) fn node_rc(&self, index: usize) -> Option<&Rc<RefCell<dyn ModifierNode>>> {
-        self.as_entry_slice()
-            .get(index)
-            .and_then(ModifierNodeEntry::node)
+        match self {
+            Self::OneNode { node, .. } if index == 0 => Some(node),
+            Self::Many(items) => items.get(index).and_then(ModifierNodeEntry::node),
+            Self::Delegated(delegated) => delegated
+                .entries
+                .get(index)
+                .and_then(ModifierNodeEntry::node),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn for_each_node(&self, mut f: impl FnMut(&Rc<RefCell<dyn ModifierNode>>)) {
+        match self {
+            Self::OneNode { node, .. } => f(node),
+            Self::Many(items) => {
+                for entry in items {
+                    if let Some(node) = entry.node() {
+                        f(node);
+                    }
+                }
+            }
+            Self::Delegated(delegated) => {
+                for entry in &delegated.entries {
+                    if let Some(node) = entry.node() {
+                        f(node);
+                    }
+                }
+            }
+            Self::Empty | Self::OnePlain { .. } | Self::Packed { .. } => {}
+        }
+    }
+
+    #[inline]
+    pub(super) fn any_node(
+        &self,
+        mut f: impl FnMut(&Rc<RefCell<dyn ModifierNode>>) -> bool,
+    ) -> bool {
+        match self {
+            Self::OneNode { node, .. } => f(node),
+            Self::Many(items) => items.iter().filter_map(ModifierNodeEntry::node).any(f),
+            Self::Delegated(delegated) => delegated
+                .entries
+                .iter()
+                .filter_map(ModifierNodeEntry::node)
+                .any(f),
+            Self::Empty | Self::OnePlain { .. } | Self::Packed { .. } => false,
+        }
     }
 
     #[inline]
@@ -185,15 +307,23 @@ impl ChainEntries {
         index: usize,
     ) -> Option<(&'static PlainFns, PlainEntryWords<'_>)> {
         match self {
+            Self::OnePlain { fns, words } if index == 0 => {
+                Some((*fns, PlainEntryWords::borrowed(&words[..fns.words()])))
+            }
             Self::Packed { codec, words } => {
-                let (fns, decoded) = (codec.plain_entry)(words, index)?;
+                let (fns, decoded) = (codec.codec().plain_entry)(words, index)?;
                 Some((fns, PlainEntryWords::new(decoded, fns.words())))
             }
-            _ => self
-                .as_entry_slice()
+            Self::Many(items) => items
                 .get(index)?
                 .plain_words()
                 .map(|(fns, slice)| (fns, PlainEntryWords::borrowed(slice))),
+            Self::Delegated(delegated) => delegated
+                .entries
+                .get(index)?
+                .plain_words()
+                .map(|(fns, slice)| (fns, PlainEntryWords::borrowed(slice))),
+            _ => None,
         }
     }
 
@@ -203,57 +333,150 @@ impl ChainEntries {
         index: usize,
     ) -> Option<(Option<&'static PlainLayoutFns>, [u32; PLAIN_WORDS_MAX])> {
         match self {
-            Self::Packed { codec, words } => (codec.plain_layout)(words, index),
-            _ => self
-                .as_entry_slice()
+            Self::OnePlain { fns, words } if index == 0 => Some((fns.layout(), *words)),
+            Self::Packed { codec, words } => (codec.codec().plain_layout)(words, index),
+            Self::Many(items) => items
                 .get(index)?
                 .plain_layout()
                 .map(|(layout, words)| (layout, *words)),
+            Self::Delegated(delegated) => delegated
+                .entries
+                .get(index)?
+                .plain_layout()
+                .map(|(layout, words)| (layout, *words)),
+            _ => None,
         }
     }
 
     #[inline]
-    pub(super) fn held(&self, index: usize) -> HeldElement<'_> {
+    pub(super) fn held(&self, index: usize, single_caps: NodeCapabilities) -> HeldElement<'_> {
         match self {
+            Self::OneNode { element, node } => {
+                debug_assert_eq!(index, 0, "single-entry chain has only index 0");
+                element.view(node, single_caps)
+            }
+            Self::OnePlain { fns, words } => {
+                debug_assert_eq!(index, 0, "single-entry chain has only index 0");
+                HeldElement::of_words(fns, &words[..fns.words()])
+            }
             Self::Packed { codec, words } => {
-                let (fns, decoded) = (codec.plain_entry)(words, index)
+                let (fns, decoded) = (codec.codec().plain_entry)(words, index)
                     .expect("held element index within packed chain length");
                 HeldElement::of_owned_words(fns, PlainEntryWords::new(decoded, fns.words()))
             }
-            _ => self.as_entry_slice()[index].held(),
+            Self::Many(items) => items[index].held(),
+            Self::Delegated(delegated) => delegated.entries[index].held(),
+            Self::Empty => panic!("held element index {index} out of bounds for empty chain"),
         }
     }
 
     #[inline]
-    pub(super) fn order_at(&self, index: usize) -> (NodePath, NodeCapabilities, NodeCapabilities) {
+    pub(super) fn order_at(
+        &self,
+        index: usize,
+        single_caps: NodeCapabilities,
+    ) -> (NodePath, NodeCapabilities, NodeCapabilities) {
         match self {
-            Self::Packed { codec, words } => (
-                NodePath::root(index),
-                (codec.entry_capabilities)(words, index),
-                (codec.aggregate_from)(words, index),
-            ),
-            _ => {
-                let entry = &self.as_entry_slice()[index];
+            Self::OneNode { .. } => {
+                debug_assert_eq!(index, 0, "single-entry chain has only index 0");
+                (NodePath::root(0), single_caps, single_caps)
+            }
+            Self::OnePlain { fns, .. } => {
+                debug_assert_eq!(index, 0, "single-entry chain has only index 0");
+                let caps = fns.capabilities();
+                (NodePath::root(0), caps, caps)
+            }
+            Self::Packed { codec, words } => {
+                let codec = codec.codec();
+                (
+                    NodePath::root(index),
+                    (codec.entry_capabilities)(words, index),
+                    (codec.aggregate_from)(words, index),
+                )
+            }
+            Self::Many(items) => {
+                let entry = &items[index];
                 (
                     NodePath::root(index),
                     entry.capabilities(),
                     entry.aggregate(),
                 )
             }
+            Self::Delegated(delegated) => delegated.order[index],
+            Self::Empty => panic!("order index {index} out of bounds for empty chain"),
         }
     }
 
     #[inline]
-    pub(super) fn last_capabilities(&self) -> Option<NodeCapabilities> {
+    pub(super) fn last_capabilities(
+        &self,
+        single_caps: NodeCapabilities,
+    ) -> Option<NodeCapabilities> {
         match self {
             Self::Empty => None,
-            Self::One(entry) => Some(entry.capabilities()),
+            Self::OneNode { .. } => Some(single_caps),
+            Self::OnePlain { fns, .. } => Some(fns.capabilities()),
             Self::Packed { codec, words } => {
+                let codec = codec.codec();
                 let len = (codec.len)(words);
                 len.checked_sub(1)
                     .map(|last| (codec.entry_capabilities)(words, last))
             }
             Self::Many(items) => items.last().map(ModifierNodeEntry::capabilities),
+            Self::Delegated(delegated) => delegated
+                .entries
+                .last()
+                .map(ModifierNodeEntry::capabilities),
+        }
+    }
+
+    // Runs `f` on the entry at `index`, reconstructing the temporary
+    // `ModifierNodeEntry` on the stack for single-entry chains.
+    #[inline]
+    pub(super) fn update_at<R>(
+        &mut self,
+        index: usize,
+        single_caps: &mut NodeCapabilities,
+        f: impl FnOnce(&mut ModifierNodeEntry) -> R,
+    ) -> R {
+        match self {
+            Self::Many(items) => f(&mut items[index]),
+            Self::Delegated(delegated) => f(&mut delegated.entries[index]),
+            Self::OneNode { .. } | Self::OnePlain { .. } => {
+                debug_assert_eq!(index, 0, "single-entry chain has only index 0");
+                let mut entry = self.take_single(*single_caps);
+                let result = f(&mut entry);
+                *single_caps = entry.capabilities();
+                *self = Self::from_single(entry);
+                result
+            }
+            Self::Empty | Self::Packed { .. } => {
+                panic!("update_at index {index} on empty or packed chain")
+            }
+        }
+    }
+
+    fn take_single(&mut self, single_caps: NodeCapabilities) -> ModifierNodeEntry {
+        match std::mem::replace(self, Self::Empty) {
+            Self::OneNode { element, node } => ModifierNodeEntry::Node {
+                element,
+                node,
+                capabilities: single_caps,
+                aggregate: single_caps,
+            },
+            Self::OnePlain { fns, words } => ModifierNodeEntry::Plain {
+                fns,
+                words,
+                aggregate: fns.capabilities(),
+            },
+            _ => unreachable!("take_single only called for OneNode or OnePlain"),
+        }
+    }
+
+    fn from_single(entry: ModifierNodeEntry) -> Self {
+        match entry {
+            ModifierNodeEntry::Node { element, node, .. } => Self::OneNode { element, node },
+            ModifierNodeEntry::Plain { fns, words, .. } => Self::OnePlain { fns, words },
         }
     }
 
@@ -265,6 +488,7 @@ impl ChainEntries {
         let Self::Packed { codec, words } = *self else {
             return;
         };
+        let codec = codec.codec();
         let len = (codec.len)(&words);
         if len == 0 {
             *self = Self::Empty;
@@ -273,9 +497,10 @@ impl ChainEntries {
         if len == 1
             && let Some((fns, decoded)) = (codec.plain_entry)(&words, 0)
         {
-            let mut entry = ModifierNodeEntry::from_plain_words(fns, decoded);
-            entry.set_aggregate((codec.aggregate_from)(&words, 0));
-            *self = Self::One(entry);
+            *self = Self::OnePlain {
+                fns,
+                words: decoded,
+            };
             return;
         }
         let mut items = Vec::with_capacity(len);
@@ -289,7 +514,7 @@ impl ChainEntries {
         *self = Self::Many(items);
     }
 
-    pub(super) fn reserve_exact(&mut self, additional: usize) {
+    pub(super) fn reserve_exact(&mut self, additional: usize, single_caps: NodeCapabilities) {
         debug_assert!(
             !self.is_packed(),
             "packed chains materialize before mutation"
@@ -303,50 +528,54 @@ impl ChainEntries {
                     *self = Self::Many(Vec::with_capacity(additional));
                 }
             }
-            Self::One(_) => {
-                let Self::One(first) = std::mem::replace(self, Self::Empty) else {
-                    return;
-                };
+            Self::OneNode { .. } | Self::OnePlain { .. } => {
+                let first = self.take_single(single_caps);
                 let mut items = Vec::with_capacity(1 + additional);
                 items.push(first);
                 *self = Self::Many(items);
             }
             Self::Many(items) => items.reserve_exact(additional),
+            Self::Delegated(delegated) => delegated.entries.reserve_exact(additional),
             Self::Packed { .. } => {}
         }
     }
 
     #[inline]
-    pub(super) fn push(&mut self, value: ModifierNodeEntry) {
+    pub(super) fn push(&mut self, value: ModifierNodeEntry, single_caps: &mut NodeCapabilities) {
         debug_assert!(
             !self.is_packed(),
             "packed chains materialize before mutation"
         );
         match self {
-            Self::Empty => *self = Self::One(value),
+            Self::Empty => {
+                *single_caps = value.capabilities();
+                *self = Self::from_single(value);
+            }
             Self::Many(items) => items.push(value),
-            Self::One(_) => {
-                let Self::One(first) = std::mem::replace(self, Self::Empty) else {
-                    return;
-                };
+            Self::Delegated(delegated) => delegated.entries.push(value),
+            Self::OneNode { .. } | Self::OnePlain { .. } => {
+                let first = self.take_single(*single_caps);
                 *self = Self::Many(vec![first, value]);
             }
             Self::Packed { .. } => {}
         }
     }
 
-    pub(super) fn truncate_with(&mut self, len: usize, mut on_drop: impl FnMut(ModifierNodeEntry)) {
+    pub(super) fn truncate_with(
+        &mut self,
+        len: usize,
+        single_caps: NodeCapabilities,
+        mut on_drop: impl FnMut(ModifierNodeEntry),
+    ) {
         debug_assert!(
             !self.is_packed(),
             "packed chains materialize before mutation"
         );
         match self {
             Self::Empty | Self::Packed { .. } => {}
-            Self::One(_) => {
-                if len == 0
-                    && let Self::One(entry) = std::mem::replace(self, Self::Empty)
-                {
-                    on_drop(entry);
+            Self::OneNode { .. } | Self::OnePlain { .. } => {
+                if len == 0 {
+                    on_drop(self.take_single(single_caps));
                 }
             }
             Self::Many(items) => {
@@ -356,56 +585,150 @@ impl ChainEntries {
                     }
                 }
             }
+            Self::Delegated(delegated) => {
+                if len < delegated.entries.len() {
+                    for entry in delegated.entries.drain(len..) {
+                        on_drop(entry);
+                    }
+                }
+            }
         }
     }
 
-    pub(super) fn split_off_vec(&mut self, at: usize) -> Vec<ModifierNodeEntry> {
+    pub(super) fn split_off_vec(
+        &mut self,
+        at: usize,
+        single_caps: NodeCapabilities,
+    ) -> Vec<ModifierNodeEntry> {
         debug_assert!(
             !self.is_packed(),
             "packed chains materialize before mutation"
         );
         match self {
             Self::Empty | Self::Packed { .. } => Vec::new(),
-            Self::One(_) => {
-                if at == 0
-                    && let Self::One(entry) = std::mem::replace(self, Self::Empty)
-                {
-                    return vec![entry];
+            Self::OneNode { .. } | Self::OnePlain { .. } => {
+                if at == 0 {
+                    return vec![self.take_single(single_caps)];
                 }
                 Vec::new()
             }
             Self::Many(items) => items.split_off(at),
+            Self::Delegated(delegated) => delegated.entries.split_off(at),
+        }
+    }
+
+    // Transitions a `Delegated` chain back into `Many`/`One`/`Empty` when no
+    // node delegates anymore.
+    pub(super) fn clear_delegated_order(&mut self, single_caps: &mut NodeCapabilities) {
+        if !matches!(self, Self::Delegated(_)) {
+            return;
+        }
+        let Self::Delegated(mut delegated) = std::mem::replace(self, Self::Empty) else {
+            return;
+        };
+        match delegated.entries.len() {
+            0 => *self = Self::Empty,
+            1 => {
+                let entry = delegated.entries.pop().expect("len is 1");
+                *single_caps = entry.capabilities();
+                *self = Self::from_single(entry);
+            }
+            _ => *self = Self::Many(delegated.entries),
+        }
+    }
+
+    // Promotes `self` into `Delegated` and returns its entries and cleared
+    // delegate order vector for population.
+    pub(super) fn ensure_delegated(
+        &mut self,
+        single_caps: NodeCapabilities,
+    ) -> (
+        &[ModifierNodeEntry],
+        &mut Vec<(NodePath, NodeCapabilities, NodeCapabilities)>,
+    ) {
+        if !matches!(self, Self::Delegated(_)) {
+            let entries = match std::mem::replace(self, Self::Empty) {
+                Self::Empty | Self::Packed { .. } => Vec::new(),
+                Self::OneNode { element, node } => vec![ModifierNodeEntry::Node {
+                    element,
+                    node,
+                    capabilities: single_caps,
+                    aggregate: single_caps,
+                }],
+                Self::OnePlain { fns, words } => vec![ModifierNodeEntry::Plain {
+                    fns,
+                    words,
+                    aggregate: fns.capabilities(),
+                }],
+                Self::Many(items) => items,
+                Self::Delegated(_) => unreachable!(),
+            };
+            *self = Self::Delegated(Box::new(DelegatedEntries {
+                entries,
+                order: Vec::new(),
+            }));
+        }
+        let Self::Delegated(delegated) = self else {
+            unreachable!()
+        };
+        delegated.order.clear();
+        (&delegated.entries, &mut delegated.order)
+    }
+
+    pub(super) fn link_aggregates(&mut self, single_caps: NodeCapabilities) -> NodeCapabilities {
+        match self {
+            Self::Empty => NodeCapabilities::empty(),
+            Self::OneNode { .. } => single_caps,
+            Self::OnePlain { fns, .. } => fns.capabilities(),
+            Self::Packed { codec, words } => (codec.codec().capabilities)(words),
+            Self::Many(items) => {
+                let mut aggregate = NodeCapabilities::empty();
+                for entry in items.iter_mut().rev() {
+                    aggregate |= entry.capabilities();
+                    entry.set_aggregate(aggregate);
+                }
+                aggregate
+            }
+            Self::Delegated(delegated) => {
+                let mut aggregate = NodeCapabilities::empty();
+                for (_, caps, aggregate_child) in delegated.order.iter_mut().rev() {
+                    aggregate |= *caps;
+                    *aggregate_child = aggregate;
+                }
+                aggregate
+            }
         }
     }
 
     pub(super) fn detach_and_clear(&mut self) {
         match std::mem::take(self) {
-            Self::Empty | Self::Packed { .. } => {}
-            Self::One(entry) => {
-                entry.detach();
-                if let Some(node) = entry.node() {
-                    node.borrow()
-                        .node_state()
-                        .set_capabilities(NodeCapabilities::empty());
-                }
+            Self::Empty | Self::OnePlain { .. } | Self::Packed { .. } => {}
+            Self::OneNode { node, .. } => {
+                super::detach_node_tree(&mut *node.borrow_mut());
+                node.borrow()
+                    .node_state()
+                    .set_capabilities(NodeCapabilities::empty());
             }
-            Self::Many(items) => {
-                for entry in items {
-                    entry.detach();
-                    if let Some(node) = entry.node() {
-                        node.borrow()
-                            .node_state()
-                            .set_capabilities(NodeCapabilities::empty());
-                    }
-                }
-            }
+            Self::Many(items) => detach_vec(items),
+            Self::Delegated(delegated) => detach_vec(delegated.entries),
+        }
+    }
+}
+
+fn detach_vec(items: Vec<ModifierNodeEntry>) {
+    for entry in items {
+        entry.detach();
+        if let Some(node) = entry.node() {
+            node.borrow()
+                .node_state()
+                .set_capabilities(NodeCapabilities::empty());
         }
     }
 }
 
 const _: () = assert!(
-    size_of::<super::ModifierNodeChain>() <= 64,
-    "ModifierNodeChain stays at most 64 B"
+    size_of::<super::ModifierNodeChain>() <= 48,
+    "ModifierNodeChain stays at most 48 B"
 );
 
 pub(super) fn update_from_packed(
@@ -415,17 +738,20 @@ pub(super) fn update_from_packed(
     context: &mut dyn super::ModifierNodeContext,
 ) {
     let new_caps = (codec.capabilities)(&words);
+    let codec_id = PackedCodecId::register(codec);
     match &mut chain.entries {
         ChainEntries::Empty => {
-            chain.entries = ChainEntries::Packed { codec, words };
+            chain.entries = ChainEntries::Packed {
+                words,
+                codec: codec_id,
+            };
             chain.aggregated_capabilities = new_caps;
-            chain.delegated_order = None;
             super::request_auto_invalidations(context, new_caps);
         }
         ChainEntries::Packed {
             codec: old_codec,
             words: old_words,
-        } if std::ptr::eq(*old_codec, codec) => {
+        } if *old_codec == codec_id => {
             if *old_words == words {
                 return;
             }
@@ -442,9 +768,11 @@ pub(super) fn update_from_packed(
         _ => {
             let old_caps = chain.aggregated_capabilities;
             chain.entries.detach_and_clear();
-            chain.entries = ChainEntries::Packed { codec, words };
+            chain.entries = ChainEntries::Packed {
+                words,
+                codec: codec_id,
+            };
             chain.aggregated_capabilities = new_caps;
-            chain.delegated_order = None;
             super::request_auto_invalidations(context, old_caps | new_caps);
         }
     }
