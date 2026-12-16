@@ -328,7 +328,7 @@ impl HeldGlyphs {
         plain: &mut FrameScratch<GlyphInstance>,
         cmds: &mut Vec<GlyphDrawCmd>,
         (quads_from, cmds_from): (usize, usize),
-    ) {
+    ) -> usize {
         let at = self.quads.len();
         let first = self.cmds.len();
         self.quads.extend(plain.drain(quads_from..));
@@ -336,7 +336,7 @@ impl HeldGlyphs {
         for cmd in &mut self.cmds[first..] {
             cmd.move_quads(quads_from, at);
         }
-        GlyphDrawCmd::coalesce_shared_tail(&mut self.cmds, 0, first);
+        first
     }
 
     // Appends what `take` moved here to the pass's lists, in order. Returns
@@ -395,7 +395,8 @@ impl GlyphInstances {
     // Moves the commands and plain quads of the text just appended, which
     // start at `from`, to wait behind the held shapes.
     pub(crate) fn hold_behind(&mut self, cmds: &mut Vec<GlyphDrawCmd>, from: (usize, usize)) {
-        self.behind.take(&mut self.plain, cmds, from);
+        let first = self.behind.take(&mut self.plain, cmds, from);
+        GlyphDrawCmd::coalesce_shared_tail(&mut self.behind.cmds, 0, first);
     }
 
     // Whether texts wait behind the held shapes.
@@ -415,7 +416,7 @@ impl GlyphInstances {
     // Sets the text just appended aside, from `from` on, while the pass draws
     // what is held: that appends the commands held behind after it.
     pub(crate) fn park(&mut self, cmds: &mut Vec<GlyphDrawCmd>, from: (usize, usize)) {
-        self.parked.take(&mut self.plain, cmds, from);
+        let _ = self.parked.take(&mut self.plain, cmds, from);
     }
 
     // Appends the text set aside to the lists again, after what the pass
@@ -707,10 +708,6 @@ impl GlyphDrawCmd {
     // own, and turned quads live in a buffer of their own.
     pub(crate) fn takes_shared_plain(&self) -> bool {
         self.kind() == Some(GlyphKind::Plain)
-    }
-
-    pub(crate) fn is_retained(&self) -> bool {
-        matches!(self.source, GlyphDrawSource::Retained { .. })
     }
 
     // Merges a contiguous shared command of the same atlas, scissor, and quad

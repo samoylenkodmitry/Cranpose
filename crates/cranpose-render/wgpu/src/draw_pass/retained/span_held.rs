@@ -175,7 +175,7 @@ impl FineGridLane {
 #[derive(Default)]
 pub(crate) struct SpanHeldDraws {
     cmds: Option<Range<usize>>,
-    has_retained_front: bool,
+    has_non_plain_front: bool,
     front: FineGridLane,
     shapes: FineGridLane,
     glyphs: FineGridLane,
@@ -189,7 +189,7 @@ pub(super) struct SpanHeldCmds {
 impl SpanHeldDraws {
     pub(super) fn clear(&mut self) {
         self.cmds = None;
-        self.has_retained_front = false;
+        self.has_non_plain_front = false;
         self.front.clear();
         self.shapes.clear();
         self.glyphs.clear();
@@ -197,18 +197,18 @@ impl SpanHeldDraws {
 
     #[inline]
     pub(super) fn hold(&mut self, glyph_cmds: &mut Vec<GlyphDrawCmd>, cmds: Range<usize>) {
-        let mut added_retained = false;
+        let mut added_non_plain = false;
         for cmd in &glyph_cmds[cmds.clone()] {
             self.front.mark(cmd.bounds());
-            added_retained |= cmd.is_retained();
+            added_non_plain |= !cmd.takes_shared_plain();
         }
         let start = match self.cmds.take() {
             Some(held) => held.start,
             None => cmds.start,
         };
-        if added_retained {
-            self.has_retained_front = true;
-        } else if !self.has_retained_front && cmds.end == glyph_cmds.len() {
+        if added_non_plain {
+            self.has_non_plain_front = true;
+        } else if !self.has_non_plain_front && cmds.end == glyph_cmds.len() {
             GlyphDrawCmd::coalesce_shared_tail(glyph_cmds, start, cmds.start);
         }
         self.cmds = Some(start..glyph_cmds.len());
@@ -269,7 +269,7 @@ impl SpanHeldDraws {
 
     pub(super) fn take(&mut self) -> SpanHeldCmds {
         let behind = self.has_behind();
-        self.has_retained_front = false;
+        self.has_non_plain_front = false;
         self.front.clear();
         self.shapes.clear();
         self.glyphs.clear();

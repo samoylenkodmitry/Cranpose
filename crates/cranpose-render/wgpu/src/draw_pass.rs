@@ -421,8 +421,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         let open_base = self.cut_open_chunk(renderer, binding);
         let held = self.held.take();
         let behind = held.behind;
-        let glyph_cmds = &mut scratch.glyph_cmds;
-        self.push_held(renderer, binding, (held, glyph_cmds), open_base);
+        self.push_held(renderer, binding, held, open_base, scratch);
         if behind {
             return self.draw_behind(renderer, binding, scratch);
         }
@@ -476,7 +475,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             let cmds = scratch
                 .glyph_instances
                 .release_behind(&mut scratch.glyph_cmds);
-            self.push_glyphs(renderer, binding, (cmds, &mut scratch.glyph_cmds), base);
+            self.push_glyphs(renderer, binding, cmds, base, scratch);
         }
         base.filter(|_| self.depth.is_on())
     }
@@ -587,7 +586,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         self.close_chunk(renderer, binding);
         let held = self.held.take();
         let behind = held.behind;
-        self.push_held(renderer, binding, (held, &mut scratch.glyph_cmds), None);
+        self.push_held(renderer, binding, held, None, scratch);
         if behind {
             self.draw_behind(renderer, binding, scratch);
             self.close_chunk(renderer, binding);

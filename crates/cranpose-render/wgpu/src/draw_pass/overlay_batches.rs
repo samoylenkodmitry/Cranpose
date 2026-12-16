@@ -1,6 +1,6 @@
 use cranpose_ui_graphics::BlendMode;
 
-use super::{Batch, HeldCmds, PassPrep, SegmentBinding};
+use super::{Batch, HeldCmds, PassPrep, PassScratch, SegmentBinding};
 use crate::{
     frame_graph::FrameCommandRecorder,
     render::{GlyphDrawCmd, GpuRenderer, ViewportUniformParams},
@@ -100,11 +100,12 @@ impl<C: FrameCommandRecorder> PassPrep<'_, '_, C> {
         &mut self,
         renderer: &mut GpuRenderer,
         binding: SegmentBinding,
-        (held, glyph_cmds): (HeldCmds, &mut [GlyphDrawCmd]),
+        held: HeldCmds,
         base: Option<u32>,
+        scratch: &mut PassScratch,
     ) {
         if let Some(cmds) = held.glyphs {
-            self.push_glyphs(renderer, binding, (cmds, glyph_cmds), base);
+            self.push_glyphs(renderer, binding, cmds, base, scratch);
         }
         if let Some((cmds, viewport)) = held.images {
             self.push_images(
@@ -116,14 +117,56 @@ impl<C: FrameCommandRecorder> PassPrep<'_, '_, C> {
         }
     }
 
+    // Groups and coalesces a finished tail range in `scratch.glyph_cmds`,
+    // returning its compacted end index.
+    fn finish_glyph_cmds(cmds: std::ops::Range<usize>, scratch: &mut PassScratch) -> usize {
+        if cmds.end != scratch.glyph_cmds.len() || cmds.len() <= 1 {
+            return cmds.end;
+        }
+        let batch_cmds = &mut scratch.glyph_cmds[cmds.clone()];
+        let shared = crate::render::defer_retained_glyph_runs(batch_cmds, &mut scratch.glyph_moved);
+        crate::render::group_glyph_kinds(&mut batch_cmds[..shared], &mut scratch.glyph_moved);
+        GlyphDrawCmd::coalesce_shared_tail(&mut scratch.glyph_cmds, cmds.start, cmds.start);
+        scratch.glyph_cmds.len()
+    }
+
+    // Groups and coalesces the last glyph batch once later texts cannot join
+    // it, reclaiming redundant `GlyphDrawCmd` entries before more texts append
+    // to `scratch.glyph_cmds`.
+    pub(super) fn finish_tail_glyph_batch(
+        &mut self,
+        binding: SegmentBinding,
+        scratch: &mut PassScratch,
+    ) {
+        if !self.held.is_empty() {
+            return;
+        }
+        let can_join = self.unpainted.known_miss() == Some(true)
+            && self
+                .overlay_glyphs
+                .is_some_and(|last| last.binding == binding.uniform_slot);
+        if can_join {
+            return;
+        }
+        let Some(Batch::Glyphs { cmds, .. }) = self.batches.last_mut() else {
+            return;
+        };
+        if cmds.end != scratch.glyph_cmds.len() || cmds.len() <= 1 {
+            return;
+        }
+        self.overlay_glyphs = None;
+        cmds.end = Self::finish_glyph_cmds(cmds.clone(), scratch);
+    }
+
     /// Pushes glyph commands, joining the last glyph batch when they follow
     /// its commands under the same binding and nothing places them.
     pub(super) fn push_glyphs(
         &mut self,
         renderer: &mut GpuRenderer,
         binding: SegmentBinding,
-        (cmds, glyph_cmds): (std::ops::Range<usize>, &mut [GlyphDrawCmd]),
+        mut cmds: std::ops::Range<usize>,
         base: Option<u32>,
+        scratch: &mut PassScratch,
     ) {
         let joined = self
             .overlay_glyphs
@@ -133,16 +176,24 @@ impl<C: FrameCommandRecorder> PassPrep<'_, '_, C> {
             && last.end == cmds.start
         {
             last.end = cmds.end;
-            place_retained_runs(renderer, &mut glyph_cmds[cmds], joined.place);
+            place_retained_runs(renderer, &mut scratch.glyph_cmds[cmds], joined.place);
             return;
         }
         let place = self.place(base);
         let uniform_slot = slot_at(renderer, binding, binding.bound, place);
-        self.overlay_glyphs = Some(GlyphBatchPlace {
-            binding: binding.uniform_slot,
-            place,
-        });
-        place_retained_runs(renderer, &mut glyph_cmds[cmds.clone()], place);
+        place_retained_runs(renderer, &mut scratch.glyph_cmds[cmds.clone()], place);
+        if base.is_some() {
+            // A placed batch sits after an open chunk's cut paint, so later
+            // glyph batches will not join it: group and coalesce it now before
+            // parked or following texts append to `scratch.glyph_cmds`.
+            self.overlay_glyphs = None;
+            cmds.end = Self::finish_glyph_cmds(cmds.clone(), scratch);
+        } else {
+            self.overlay_glyphs = Some(GlyphBatchPlace {
+                binding: binding.uniform_slot,
+                place,
+            });
+        }
         self.batches.push(Batch::Glyphs {
             cmds,
             uniform_slot,
