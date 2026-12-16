@@ -1068,14 +1068,10 @@ impl RunStore {
         (stats, fill, entry.tables.bound())
     }
 
-    pub(crate) fn reserve_arena_placements(&mut self, runs: usize) {
-        self.staging.reserve_additional_placements(self.mode, runs);
-    }
-    pub(crate) fn open_arena(&mut self, expected_runs: usize) -> usize {
+    pub(crate) fn open_arena(&mut self) -> usize {
         let chunk = self.arena.chunks.len();
         self.arena.chunks.push(ArenaChunk::default());
         self.staging.clear();
-        self.staging.reserve_placements(self.mode, expected_runs);
         chunk
     }
 

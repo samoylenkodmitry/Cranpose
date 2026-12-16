@@ -362,17 +362,6 @@ impl<'s> PassSegments<'s> {
     }
 
     #[inline]
-    pub(super) fn runs_len_at(&self, index: usize) -> usize {
-        match self {
-            Self::Slice(slice) => slice[index].scene.runs().len(),
-            Self::Indexed { root, specs, .. } => match specs[index].scene {
-                Some(layer) => root.resolve(layer).runs().len(),
-                None => 0,
-            },
-        }
-    }
-
-    #[inline]
     pub(crate) fn iter(self) -> impl ExactSizeIterator<Item = PassSegment<'s>> {
         (0..self.len()).map(move |index| self.at(index))
     }

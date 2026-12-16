@@ -620,7 +620,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 // Plain tile fills fold into one placement during span
                 // compilation; avoid pre-reserving `runs.len()` placements
                 // up front.
-                None => self.open_chunk(renderer, 0),
+                None => self.open_chunk(renderer),
             };
             let depth_skip = self.depth_seq - self.chunk_base;
             let taken = renderer.run_store.append_arena(
@@ -697,10 +697,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                         held = scratch.glyph_instances.unpark(&mut scratch.glyph_cmds);
                     }
                 }
-                let cmds = &scratch.glyph_cmds[held.clone()];
-                compiler
-                    .held
-                    .hold(held, cmds.iter().map(crate::render::GlyphDrawCmd::bounds));
+                compiler.held.hold(&mut scratch.glyph_cmds, held);
             }
             return true;
         }

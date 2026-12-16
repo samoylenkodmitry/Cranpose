@@ -109,6 +109,8 @@ impl TextResources {
         if self.glyph_atlas.prepare_for_frame(packet) {
             self.begin_text_glyph_run_frame();
         }
+        self.item_cache
+            .set_frame_text_count(packet.scenes.total_texts());
     }
 
     pub(super) fn begin_text_glyph_run_frame(&mut self) {

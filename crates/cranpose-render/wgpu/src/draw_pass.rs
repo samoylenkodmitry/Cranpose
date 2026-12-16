@@ -274,8 +274,6 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         let binding = self.bind((renderer, scratch), bound, None);
         let turns = crate::render::ShapeTurns::of(SegmentTransform::IDENTITY, self.mixed_turns);
         let ops = members.max_ops();
-        let total_runs: usize = (0..members.len()).map(|i| members.runs_len_at(i)).sum();
-        renderer.run_store.reserve_arena_placements(total_runs);
         for op_index in 0..ops {
             for segment in members.iter() {
                 let Some(op) = segment.ops.get(op_index) else {
@@ -351,8 +349,8 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         }
     }
 
-    fn open_chunk(&mut self, renderer: &mut GpuRenderer, expected_runs: usize) -> usize {
-        let open = renderer.open_arena(expected_runs);
+    fn open_chunk(&mut self, renderer: &mut GpuRenderer) -> usize {
+        let open = renderer.open_arena();
         self.chunk = Some(open);
         self.chunk_start = self.arena_draws.len();
         self.chunk_base = self.depth_seq;
@@ -761,9 +759,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             {
                 self.close_chunk(renderer, run.binding);
             }
-            let open = self
-                .chunk
-                .unwrap_or_else(|| self.open_chunk(renderer, run.segment.scene.runs().len()));
+            let open = self.chunk.unwrap_or_else(|| self.open_chunk(renderer));
             let taken = renderer.append_arena_run(
                 open,
                 draw,

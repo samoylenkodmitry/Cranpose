@@ -117,6 +117,11 @@ impl FrameScenes {
         self.banks.for_each_depth(|_, bank| bank.trim());
     }
 
+    // Total text draws collected across all layer depths for this frame.
+    pub(crate) fn total_texts(&self) -> usize {
+        self.banks.total_texts()
+    }
+
     // The bytes of room the layer table, the list of records shown and the
     // banks keep, with the banks themselves.
     pub(crate) fn heap_bytes(&self) -> usize {

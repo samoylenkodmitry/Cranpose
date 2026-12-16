@@ -6,7 +6,7 @@ use super::{Batch, GlyphLane, Item, PassPrep, PassScratch, SegmentRun};
 use crate::{
     frame_graph::FrameCommandRecorder,
     instant_triangles::InstantDraw,
-    render::{GlyphDrawCmd, GpuRenderer, scissor_rect_for_rect, supported_blend_mode},
+    render::{GpuRenderer, scissor_rect_for_rect, supported_blend_mode},
     rrect_shadow::{ShadowInstance, append_shadow_instances, rrect_shadow_bounds},
     scene::TextDraw,
 };
@@ -256,8 +256,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                         held = scratch.glyph_instances.unpark(&mut scratch.glyph_cmds);
                     }
                 }
-                let cmds = &scratch.glyph_cmds[held.clone()];
-                self.held.hold(held, cmds.iter().map(GlyphDrawCmd::bounds));
+                self.held.hold_glyphs(&mut scratch.glyph_cmds, held);
             }
             return Ok(());
         }

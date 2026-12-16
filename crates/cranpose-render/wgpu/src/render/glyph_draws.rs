@@ -336,6 +336,7 @@ impl HeldGlyphs {
         for cmd in &mut self.cmds[first..] {
             cmd.move_quads(quads_from, at);
         }
+        GlyphDrawCmd::coalesce_shared_tail(&mut self.cmds, 0, first);
     }
 
     // Appends what `take` moved here to the pass's lists, in order. Returns
@@ -706,6 +707,67 @@ impl GlyphDrawCmd {
     // own, and turned quads live in a buffer of their own.
     pub(crate) fn takes_shared_plain(&self) -> bool {
         self.kind() == Some(GlyphKind::Plain)
+    }
+
+    pub(crate) fn is_retained(&self) -> bool {
+        matches!(self.source, GlyphDrawSource::Retained { .. })
+    }
+
+    // Merges a contiguous shared command of the same atlas, scissor, and quad
+    // pipeline into `self`, extending its instance range and unioning bounds.
+    fn try_merge_shared(&mut self, next: &Self) -> bool {
+        let (
+            GlyphDrawSource::Shared {
+                instance_start,
+                instance_count,
+                quads,
+            },
+            GlyphDrawSource::Shared {
+                instance_start: next_start,
+                instance_count: next_count,
+                quads: next_quads,
+            },
+        ) = (&mut self.source, &next.source)
+        else {
+            return false;
+        };
+        if *instance_start + *instance_count != *next_start
+            || *quads != *next_quads
+            || self.scissor != next.scissor
+            || !Rc::ptr_eq(&self.atlas, &next.atlas)
+        {
+            return false;
+        }
+        *instance_count += *next_count;
+        let left = self.bounds.0.min(next.bounds.0);
+        let top = self.bounds.1.min(next.bounds.1);
+        let right = (self.bounds.0 + self.bounds.2).max(next.bounds.0 + next.bounds.2);
+        let bottom = (self.bounds.1 + self.bounds.3).max(next.bounds.1 + next.bounds.3);
+        self.bounds = (left, top, right - left, bottom - top);
+        true
+    }
+
+    // Merges adjacent compatible shared commands appended at `added_start..`
+    // into the preceding slice starting at `merge_floor`.
+    pub(crate) fn coalesce_shared_tail(
+        cmds: &mut Vec<Self>,
+        merge_floor: usize,
+        added_start: usize,
+    ) {
+        let mut write = added_start;
+        for read in added_start..cmds.len() {
+            if write > merge_floor {
+                let (before, rest) = cmds.split_at_mut(read);
+                if before[write - 1].try_merge_shared(&rest[0]) {
+                    continue;
+                }
+            }
+            if write != read {
+                cmds.swap(write, read);
+            }
+            write += 1;
+        }
+        cmds.truncate(write);
     }
 
     // Moves the plain quads the draw reads, which start at or after `from`,
