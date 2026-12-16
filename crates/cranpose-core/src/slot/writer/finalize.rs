@@ -26,6 +26,7 @@ impl SlotWriteSession<'_> {
             }
             self.end_group();
         }
+        self.table.flush_pending_ancestor_spans(self.state);
         self.flush_payload_location_refreshes();
         self.table.flush_stale_group_indexes();
         #[cfg(any(test, debug_assertions))]

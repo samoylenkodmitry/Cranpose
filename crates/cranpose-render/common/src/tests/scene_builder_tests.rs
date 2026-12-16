@@ -15,7 +15,18 @@ use cranpose_ui_graphics::{
     Brush, DrawPlacement, DrawPrimitive, DrawScopeDefault, GraphicsLayer, LayerShape, RenderEffect,
 };
 
-use super::{node_layer::root_record, text_node::TEXT_CLIP_PAD, *};
+use super::{text_node::TEXT_CLIP_PAD, *};
+
+fn root_record(store: &mut SceneStore, node_id: NodeId) -> RecordId {
+    match store.root() {
+        Some(root) => root,
+        None => store.insert(crate::scene_store::RecordSeed {
+            kind: RecordKind::Layer,
+            node: Some(node_id),
+            parent: None,
+        }),
+    }
+}
 use crate::{
     graph::{DrawRunNode, PrimitivePhase, TextPrimitiveNode},
     scene_store::{ItemRef, RecordChanges},

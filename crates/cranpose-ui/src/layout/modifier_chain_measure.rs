@@ -33,6 +33,65 @@ pub(super) struct ModifierChainMeasurement {
     reason = "the chain measure in its file"
 )]
 impl LayoutBuilderState {
+    pub(super) fn run_layout_node_measure(
+        self: &std::rc::Rc<Self>,
+        mut applier: cranpose_core::ApplierGuard<'_, cranpose_core::MemoryApplier>,
+        (node_id, parts): (NodeId, &std::rc::Rc<crate::widgets::nodes::LayoutParts>),
+        chain: ModifierChainInputs,
+        constraints: Constraints,
+        pools: Option<super::VecPools<'_>>,
+    ) -> Result<ModifierChainMeasurement, cranpose_core::NodeError> {
+        let Some(mut pools) = pools else {
+            drop(applier);
+            let runtime_state = parts.runtime_state().borrow();
+            let mut empty_placements = Vec::new();
+            let mut empty_indices = Vec::new();
+            return Ok(self.measure_through_modifier_chain(
+                node_id,
+                &runtime_state,
+                chain,
+                constraints,
+                &mut empty_placements,
+                &mut empty_indices,
+            ));
+        };
+        let _frame_binding_cleanup = self.child_error.enter(parts.runtime_state());
+        self.bind_layout_children(
+            &mut applier,
+            (node_id, parts),
+            &pools.child_ids,
+            super::ChildPass::Measure,
+        )?;
+        drop(applier);
+
+        let runtime_state = parts.runtime_state().borrow();
+        let measurement = self.measure_through_modifier_chain(
+            node_id,
+            &runtime_state,
+            chain,
+            constraints,
+            &mut pools.placements,
+            &mut pools.placement_indices,
+        );
+        if let Some(err) = self.child_error.take() {
+            for child in runtime_state.child_states().iter() {
+                child.record().set_measured_this_pass(false);
+            }
+            if runtime_state.take_moved_coordinators() {
+                parts
+                    .layout_state()
+                    .note_geometry_change(node_id, &self.context);
+            }
+            return Err(err);
+        }
+        runtime_state.place_measured_children(
+            &pools.placements,
+            &pools.placement_indices,
+            measurement.content_offset,
+        );
+        Ok(measurement)
+    }
+
     pub(super) fn measure_through_modifier_chain(
         &self,
         node_id: NodeId,

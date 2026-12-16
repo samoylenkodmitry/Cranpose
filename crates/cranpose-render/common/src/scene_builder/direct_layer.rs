@@ -14,7 +14,7 @@ use super::{
 };
 use crate::scene_store::{Item, OwnedLeaf, SceneStore};
 
-enum LowerChildren {
+pub(super) enum LowerChildren {
     Zero,
     One(NodeId),
     Two([NodeId; 2]),
@@ -67,13 +67,13 @@ impl LowerChildren {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum RecordFreshness {
+pub(super) enum RecordFreshness {
     Fresh,
     Existing,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct DirectFinish {
+pub(super) struct DirectFinish {
     ownership: LeafOwnership,
     over: bool,
     first_draw: usize,
@@ -81,16 +81,16 @@ struct DirectFinish {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum DirectOutcome {
+pub(super) enum DirectOutcome {
     NeedsOuterWrappers,
     Direct(DirectFinish),
 }
 
-struct DirectScratch<'a> {
-    children: &'a mut LowerChildren,
-    child_context: &'a mut LowerContext,
-    list: &'a mut Vec<Item>,
-    owned: &'a mut Vec<OwnedLeaf>,
+pub(super) struct DirectScratch<'a> {
+    pub(super) children: &'a mut LowerChildren,
+    pub(super) child_context: &'a mut LowerContext,
+    pub(super) list: &'a mut Vec<Item>,
+    pub(super) owned: &'a mut Vec<OwnedLeaf>,
 }
 
 // Lowers a container node without lending it out of `applier` in the common
@@ -103,17 +103,12 @@ pub(super) fn write_node_layer_by_id(
     node_id: NodeId,
     level: Level,
     context: LowerContext,
-    target: RecordId,
+    (target, freshness): (RecordId, RecordFreshness),
 ) {
     let mut children = LowerChildren::Zero;
     let mut child_context = context;
     let mut list = Vec::<Item>::new();
     let mut owned = Vec::<OwnedLeaf>::new();
-    let freshness = if store.node(target).is_none() {
-        RecordFreshness::Fresh
-    } else {
-        RecordFreshness::Existing
-    };
 
     let Some(outcome) = read_placed_node_data(applier, node_id, level, |data| {
         let mut scratch = DirectScratch {
@@ -135,6 +130,24 @@ pub(super) fn write_node_layer_by_id(
         return;
     };
 
+    complete_direct_layer(
+        applier,
+        store,
+        (node_id, level, target),
+        (context, child_context),
+        outcome,
+        (children, list, owned),
+    );
+}
+
+pub(super) fn complete_direct_layer(
+    applier: &mut MemoryApplier,
+    store: &mut SceneStore,
+    (node_id, level, target): (NodeId, Level, RecordId),
+    (context, child_context): (LowerContext, LowerContext),
+    outcome: DirectOutcome,
+    (children, mut list, mut owned): (LowerChildren, Vec<Item>, Vec<OwnedLeaf>),
+) {
     let DirectOutcome::Direct(finish) = outcome else {
         children.release(store);
         lend_placed_node_data(applier, node_id, level, |data, applier| {
@@ -178,7 +191,7 @@ pub(super) fn write_node_layer_by_id(
 }
 
 #[inline]
-fn begin_direct_layer(
+pub(super) fn begin_direct_layer(
     store: &mut SceneStore,
     (node_id, target): (NodeId, RecordId),
     context: LowerContext,

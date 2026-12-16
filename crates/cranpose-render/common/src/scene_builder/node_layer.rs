@@ -12,7 +12,7 @@ use smallvec::SmallVec;
 use super::{
     DrawPass, DrawTarget, GroupPaint, Inherited, Level, NodeCommands, NodeDraws, OwnDraws,
     SlicesView, SnapshotNodeData, TranslateAncestorContext, TranslateGeometry, append_draw_nodes,
-    direct_layer::write_node_layer_by_id,
+    direct_layer::{RecordFreshness, write_node_layer_by_id},
     draw_nodes, layer_node_capacity, note_space_change,
     owned_leaf::{ChildSink, LeafOwnership, lower_child_into},
     read_placed_node_data, shaped_graphics_layer, shaped_outer_graphics_layer, text_item,
@@ -422,7 +422,17 @@ pub(super) fn lower_root_into(
         // rows of their own, while node lookup still holds every node.
         store.reserve_records(nodes.div_ceil(2), nodes);
     }
-    let root = root_record(store, node_id);
+    let root = match store.root() {
+        Some(root) => (root, RecordFreshness::Existing),
+        None => (
+            store.insert(RecordSeed {
+                kind: RecordKind::Layer,
+                node: Some(node_id),
+                parent: None,
+            }),
+            RecordFreshness::Fresh,
+        ),
+    };
     write_node_layer_by_id(
         applier,
         store,
@@ -432,17 +442,6 @@ pub(super) fn lower_root_into(
         root,
     );
     true
-}
-
-pub(super) fn root_record(store: &mut SceneStore, node_id: NodeId) -> RecordId {
-    match store.root() {
-        Some(root) => root,
-        None => store.insert(RecordSeed {
-            kind: RecordKind::Layer,
-            node: Some(node_id),
-            parent: None,
-        }),
-    }
 }
 
 pub(super) fn hit_test_from_slices(slices: &SlicesView<'_>) -> Option<HitTestNode> {

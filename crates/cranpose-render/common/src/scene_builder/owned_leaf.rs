@@ -8,11 +8,14 @@ use cranpose_ui::{DrawCommand, Point, Size};
 
 use super::{
     Level, LowerContext, OwnDraws, SnapshotNodeData,
+    direct_layer::{
+        DirectOutcome, DirectScratch, LowerChildren, RecordFreshness, begin_direct_layer,
+        complete_direct_layer,
+    },
     draw_recording::{background_item, text_item},
     inline_leaf::{lowers_inline, write_leaf_child},
     read_placed_node_data,
     text_node::{TextNodeParts, refresh_text_node},
-    write_node_layer_by_id,
 };
 #[cfg(feature = "window-damage")]
 use crate::graph::{CONTAINED_DRAW_SLACK, inflate_rect, rect_within};
@@ -188,7 +191,7 @@ pub(super) struct ChildSink<'a> {
 enum ChildLowering {
     Owned,
     Leaf(RecordId),
-    Layer,
+    Layer(RecordId, DirectOutcome),
 }
 
 pub(super) fn lower_child_into(
@@ -199,6 +202,11 @@ pub(super) fn lower_child_into(
     context: LowerContext,
     mut out: Option<ChildSink<'_>>,
 ) -> Option<Item> {
+    let mut children = LowerChildren::Zero;
+    let mut child_context = context;
+    let mut list = Vec::<Item>::new();
+    let mut owned = Vec::<OwnedLeaf>::new();
+
     let outcome = read_placed_node_data(applier, node_id, Level::Child, |data| {
         if let Some(sink) = &mut out
             && can_own_in_parent(&data, node_id, ownership)
@@ -227,18 +235,39 @@ pub(super) fn lower_child_into(
             write_leaf_child(store, (record, node_id), &data, context);
             return ChildLowering::Leaf(record);
         }
-        ChildLowering::Layer
+        let record = store.insert(RecordSeed {
+            kind: RecordKind::Layer,
+            node: Some(node_id),
+            parent: Some(parent),
+        });
+        let mut scratch = DirectScratch {
+            children: &mut children,
+            child_context: &mut child_context,
+            list: &mut list,
+            owned: &mut owned,
+        };
+        let direct = begin_direct_layer(
+            store,
+            (node_id, record),
+            context,
+            RecordFreshness::Fresh,
+            &data,
+            &mut scratch,
+        );
+        ChildLowering::Layer(record, direct)
     })?;
     let record = match outcome {
         ChildLowering::Owned => return None,
         ChildLowering::Leaf(record) => record,
-        ChildLowering::Layer => {
-            let record = store.insert(RecordSeed {
-                kind: RecordKind::Layer,
-                node: Some(node_id),
-                parent: Some(parent),
-            });
-            write_node_layer_by_id(applier, store, node_id, Level::Child, context, record);
+        ChildLowering::Layer(record, direct) => {
+            complete_direct_layer(
+                applier,
+                store,
+                (node_id, Level::Child, record),
+                (context, child_context),
+                direct,
+                (children, list, owned),
+            );
             record
         }
     };

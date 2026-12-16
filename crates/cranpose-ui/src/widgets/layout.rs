@@ -44,12 +44,23 @@ pub(crate) struct LayoutEnvironment {
 }
 
 impl LayoutEnvironment {
-    /// The density and layout direction in force here.
+    // The density and layout direction in force here, read in one environment
+    // and composer lookup.
     pub(crate) fn current() -> Self {
-        Self {
-            density: crate::density::density(),
-            direction: crate::layout_direction(),
-        }
+        crate::thread_state::with_environment(|locals| {
+            let density = locals.density.get_or_init(|| {
+                cranpose_core::staticCompositionLocalOf(crate::density::Density::from_host)
+            });
+            let direction = locals.direction.get_or_init(|| {
+                cranpose_core::staticCompositionLocalOf(
+                    crate::layout_direction::LayoutDirection::default,
+                )
+            });
+            cranpose_core::with_current_composer(|composer| Self {
+                density: composer.read_static_composition_local(density),
+                direction: composer.read_static_composition_local(direction),
+            })
+        })
     }
 }
 

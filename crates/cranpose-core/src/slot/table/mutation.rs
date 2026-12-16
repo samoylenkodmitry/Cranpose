@@ -7,6 +7,12 @@ use super::{
 };
 use crate::AnchorId;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::slot) enum AncestorSpans {
+    UpdateNow,
+    DeferToFrame,
+}
+
 impl SlotTable {
     fn allocate_group_anchor(&mut self) -> Option<AnchorId> {
         self.anchors.try_allocate()
@@ -41,8 +47,13 @@ impl SlotTable {
         subtree_delta: i64,
         node_delta: i64,
     ) {
-        let subtree_delta = CheckedU32Delta::from_i64(subtree_delta, "active group subtree span");
-        let node_delta = CheckedU32Delta::from_i64(node_delta, "active group subtree node count");
+        if (subtree_delta == 0 && node_delta == 0) || !parent_anchor.is_valid() {
+            return;
+        }
+        let subtree_checked = (subtree_delta != 0)
+            .then(|| CheckedU32Delta::from_i64(subtree_delta, "active group subtree span"));
+        let node_checked = (node_delta != 0)
+            .then(|| CheckedU32Delta::from_i64(node_delta, "active group subtree node count"));
         let mut current = parent_anchor;
         while current.is_valid() {
             let Some(group_index) = self.active_group_index(current) else {
@@ -52,18 +63,18 @@ impl SlotTable {
                 return;
             };
             let group = &mut self.groups[group_index];
-            group.subtree_len = checked_u32_delta(
-                group.subtree_len,
-                subtree_delta,
-                1,
-                "active group subtree span",
-            );
-            group.subtree_node_count = checked_u32_delta(
-                group.subtree_node_count,
-                node_delta,
-                0,
-                "active group subtree node count",
-            );
+            if let Some(delta) = subtree_checked {
+                group.subtree_len =
+                    checked_u32_delta(group.subtree_len, delta, 1, "active group subtree span");
+            }
+            if let Some(delta) = node_checked {
+                group.subtree_node_count = checked_u32_delta(
+                    group.subtree_node_count,
+                    delta,
+                    0,
+                    "active group subtree node count",
+                );
+            }
             current = group.parent_anchor;
         }
     }
@@ -73,38 +84,51 @@ impl SlotTable {
         cursor: ChildCursor,
         key: GroupKey,
     ) -> AnchorId {
+        self.insert_new_group_inner(cursor, key, AncestorSpans::UpdateNow)
+            .0
+    }
+
+    // Inserts a new group, updating strict-ancestor `subtree_len` immediately
+    // or deferring it to the caller's open frame per `ancestor_spans`. Returns
+    // the new anchor and whether the parent frame owes `+1` to its own ancestors.
+    pub(in crate::slot) fn insert_new_group_inner(
+        &mut self,
+        cursor: ChildCursor,
+        key: GroupKey,
+        ancestor_spans: AncestorSpans,
+    ) -> (AnchorId, bool) {
         if !self.child_cursor_boundary_is_valid(cursor) {
             log::error!(
                 "slot table rejected group insertion for invalid child cursor parent={:?} index={}",
                 cursor.parent(),
                 cursor.index()
             );
-            return AnchorId::INVALID;
+            return (AnchorId::INVALID, false);
         }
         let insert_index = cursor.index();
         let parent_anchor = cursor.parent();
-        let depth = if parent_anchor.is_valid() {
+        let (parent_index, depth) = if parent_anchor.is_valid() {
             let Some(parent_index) = self.active_group_index(parent_anchor) else {
                 log::error!(
                     "slot table rejected group insertion for stale parent anchor {parent_anchor:?}"
                 );
-                return AnchorId::INVALID;
+                return (AnchorId::INVALID, false);
             };
             let Some(depth) = self.groups[parent_index].depth.checked_add(1) else {
                 log::error!(
                     "slot table rejected group insertion because parent depth overflowed for {parent_anchor:?}"
                 );
-                return AnchorId::INVALID;
+                return (AnchorId::INVALID, false);
             };
-            depth
+            (Some(parent_index), depth)
         } else {
-            0
+            (None, 0)
         };
         let Some(anchor) = self.allocate_group_anchor() else {
             log::error!(
                 "slot table rejected group insertion because group anchor ids are exhausted"
             );
-            return AnchorId::INVALID;
+            return (AnchorId::INVALID, false);
         };
         let generation = self.allocate_group_generation();
         self.note_run_insert();
@@ -138,8 +162,21 @@ impl SlotTable {
         self.anchors.move_active(anchor, insert_index);
         self.note_group_insert(insert_index);
         self.movables.note_group(key, anchor);
-        self.adjust_ancestor_group_spans(parent_anchor, 1, 0);
-        anchor
+        if ancestor_spans == AncestorSpans::DeferToFrame
+            && let Some(parent_idx) = parent_index
+        {
+            let group = &mut self.groups[parent_idx];
+            group.subtree_len = checked_u32_delta(
+                group.subtree_len,
+                CheckedU32Delta::from_i64(1, "active group subtree span"),
+                1,
+                "active group subtree span",
+            );
+            (anchor, true)
+        } else {
+            self.adjust_ancestor_group_spans(parent_anchor, 1, 0);
+            (anchor, false)
+        }
     }
 
     pub(in crate::slot) fn move_later_sibling_subtree_to_cursor(

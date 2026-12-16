@@ -329,6 +329,19 @@ impl ModifierNodeChain {
         self.attached
     }
 
+    /// Whether the chain holds any modifier node entries (as opposed to being
+    /// empty or holding only packed plain elements).
+    pub fn has_node_entries(&self) -> bool {
+        !self.entries.as_entry_slice().is_empty()
+    }
+
+    /// Marks an empty or pure-packed chain as attached without traversing
+    /// nonexistent node entries.
+    pub fn mark_attached_without_nodes(&mut self) {
+        debug_assert!(!self.has_node_entries(), "chain has node entries to attach");
+        self.attached = true;
+    }
+
     /// Attaches all nodes in the chain.
     pub fn attach_nodes(&mut self, context: &mut dyn ModifierNodeContext) {
         if self.attached {

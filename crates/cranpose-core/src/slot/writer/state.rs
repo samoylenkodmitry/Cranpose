@@ -20,6 +20,7 @@ pub(crate) struct SlotWriteSessionState {
     // all again for each. The records join their group's segment together
     // when its body finishes.
     pub(in crate::slot) late_nodes: Vec<NodeRecord>,
+    pub(in crate::slot) has_pending_ancestor_spans: bool,
     payload_location_refreshes: HashMap<AnchorId, usize>,
     rejected_restore_subtrees: Vec<DetachedSubtree>,
     /// The composer's open branch guards; the pass's root-level groups fold
@@ -53,6 +54,7 @@ impl SlotWriteSessionState {
             root: RootFrame::default(),
             group_stack: GroupFrameStack::default(),
             late_nodes: Vec::new(),
+            has_pending_ancestor_spans: false,
             payload_location_refreshes: HashMap::default(),
             rejected_restore_subtrees: Vec::new(),
             folds,
@@ -88,6 +90,7 @@ impl SlotWriteSessionState {
         self.root.reset(matches!(mode, SlotPassMode::Compose));
         self.group_stack.clear();
         self.late_nodes.clear();
+        self.has_pending_ancestor_spans = false;
         self.payload_location_refreshes.clear();
         if !self.rejected_restore_subtrees.is_empty() {
             log::error!(
@@ -270,12 +273,18 @@ impl SlotWriteSessionState {
         frame.fold_watermark = fold_watermark;
     }
 
-    /// Closes the top frame and returns its group's anchor and index.
-    pub(in crate::slot) fn pop_group_frame(&mut self) -> Option<(AnchorId, usize)> {
+    // Closes the top frame and returns its group's anchor, index, and any
+    // deferred strict-ancestor group/node span deltas.
+    pub(in crate::slot) fn pop_group_frame(&mut self) -> Option<(AnchorId, usize, u32, u32)> {
         let frame = self.group_stack.pop()?;
-        let group = (frame.group_anchor, frame.group_index);
+        let popped = (
+            frame.group_anchor,
+            frame.group_index,
+            frame.pending_ancestor_groups,
+            frame.pending_ancestor_nodes,
+        );
         self.folds.watermark_moved_to(self.fold_watermark());
-        Some(group)
+        Some(popped)
     }
 }
 

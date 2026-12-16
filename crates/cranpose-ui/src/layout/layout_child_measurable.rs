@@ -38,6 +38,9 @@ impl LayoutChildMeasurable {
     // is bound to a pass.
     fn read_parent_data<R>(&self, read: impl FnOnce(&ParentData) -> R) -> Option<R> {
         let record = self.parts.record();
+        if !record.has_parent_data() {
+            return None;
+        }
         record.with_builder(|_| ())?;
         Some(read_cell(&record.parent_data, |data| data.read(read)))
     }

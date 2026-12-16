@@ -439,6 +439,28 @@ impl ModifierChainHandle {
 
     /// Moves the chain from node `previous` to the node `context` is for,
     /// attaching its nodes again for the new id.
+    pub(crate) fn has_pending_invalidations(&self) -> bool {
+        self.rare
+            .as_deref()
+            .is_some_and(|rare| !rare.pending_invalidations.is_empty())
+    }
+
+    pub(crate) fn move_to_node_on_mount(
+        &mut self,
+        previous: Option<NodeId>,
+        id: NodeId,
+    ) -> ModifierInvalidations {
+        if previous.is_none() && !self.chain.has_node_entries() && !self.has_pending_invalidations()
+        {
+            self.revision = PackedU64::new(next_revision());
+            self.chain.mark_attached_without_nodes();
+            return ModifierInvalidations::new();
+        }
+        let mut context = self.context(Some(id));
+        self.move_to_node(previous, &mut context);
+        context.take_invalidations()
+    }
+
     pub(crate) fn move_to_node(
         &mut self,
         previous: Option<NodeId>,

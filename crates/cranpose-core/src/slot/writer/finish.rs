@@ -110,10 +110,7 @@ impl SlotTable {
             | !matches!(body, FrameBody::Runs))
         {
             self.flush_payload_location_refreshes(state);
-            #[cfg(any(test, debug_assertions))]
-            if state.group_stack.len() == 1 {
-                self.debug_assert_valid_after("finish_group_body");
-            }
+            self.debug_assert_root_valid_after_finish(state);
             return None;
         }
         let tail_nodes = leftovers.nodes
@@ -122,6 +119,7 @@ impl SlotTable {
                 .is_some_and(|index| self.join_late_nodes(state, index, node_cursor));
         if matches!(body, FrameBody::RootsInsertRun) {
             // Every record of the run is in: the records after it return.
+            self.flush_pending_ancestor_spans(state);
             self.settle_insert_run();
         }
         let was_skipped = matches!(body, FrameBody::Skipped { .. });
@@ -135,20 +133,19 @@ impl SlotTable {
         if !(tail_nodes | leftovers.children | was_skipped) {
             // Nothing is left for the composer: the body dropped payloads
             // only, or it ended an insert run.
-            #[cfg(any(test, debug_assertions))]
-            if state.group_stack.len() == 1 {
-                self.debug_assert_valid_after("finish_group_body");
-            }
+            self.debug_assert_root_valid_after_finish(state);
             return None;
         }
 
         let mut direct_nodes = Vec::new();
         if tail_nodes {
+            self.flush_pending_ancestor_spans(state);
             let removed = self.remove_group_node_tail_at_cursor(group_anchor, node_cursor);
             direct_nodes.extend(removed.into_iter().map(|node| node.id));
         }
 
         let detached_children = if leftovers.children {
+            self.flush_pending_ancestor_spans(state);
             self.detach_unvisited_children_internal(state)
         } else {
             Vec::new()
@@ -166,12 +163,20 @@ impl SlotTable {
             was_skipped,
         };
 
-        #[cfg(any(test, debug_assertions))]
-        if state.group_stack.len() == 1 {
-            self.debug_assert_valid_after("finish_group_body");
-        }
+        self.debug_assert_root_valid_after_finish(state);
 
         Some(result)
+    }
+
+    #[inline]
+    fn debug_assert_root_valid_after_finish(&mut self, state: &mut SlotWriteSessionState) {
+        #[cfg(any(test, debug_assertions))]
+        if state.group_stack.len() == 1 {
+            self.flush_pending_ancestor_spans(state);
+            self.debug_assert_valid_after("finish_group_body");
+        }
+        #[cfg(not(any(test, debug_assertions)))]
+        let _ = state;
     }
 
     // Removes the payloads the body left past its cursor and queues their

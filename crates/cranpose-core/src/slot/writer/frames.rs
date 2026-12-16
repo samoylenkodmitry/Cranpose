@@ -27,6 +27,8 @@ pub(in crate::slot) struct GroupFrame {
     pub(in crate::slot) body_finished: bool,
     body: FrameBody,
     pub(in crate::slot) fold_watermark: usize,
+    pub(in crate::slot) pending_ancestor_groups: u32,
+    pub(in crate::slot) pending_ancestor_nodes: u32,
 }
 
 // What the frame's body does besides composing the group's content. The
@@ -137,6 +139,8 @@ impl Default for GroupFrame {
             body_finished: false,
             body: FrameBody::Runs,
             fold_watermark: 0,
+            pending_ancestor_groups: 0,
+            pending_ancestor_nodes: 0,
         }
     }
 }
@@ -162,6 +166,8 @@ impl GroupFrame {
         self.body_finished = false;
         self.body = FrameBody::Runs;
         self.fold_watermark = 0;
+        self.pending_ancestor_groups = 0;
+        self.pending_ancestor_nodes = 0;
     }
 
     pub(in crate::slot) fn mark_body_finished(&mut self) -> bool {

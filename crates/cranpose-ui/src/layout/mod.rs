@@ -1000,7 +1000,7 @@ impl ChildView {
 struct LayoutNodeMeasure<'a> {
     parts: Rc<LayoutParts>,
     chain: ModifierChainInputs,
-    pools: VecPools<'a>,
+    pools: Option<VecPools<'a>>,
 }
 
 #[expect(
@@ -1260,7 +1260,7 @@ impl LayoutBuilderState {
         constraints: Constraints,
     ) -> Result<Option<MeasuredNode>, NodeError> {
         let mut keep = true;
-        let (mut applier, measure) = loop {
+        let (applier, measure) = loop {
             let Ok(mut applier) = self.applier.try_borrow_typed() else {
                 return Ok(None);
             };
@@ -1283,44 +1283,11 @@ impl LayoutBuilderState {
         let LayoutNodeMeasure {
             parts,
             chain,
-            mut pools,
+            pools,
         } = measure;
-
-        let _frame_binding_cleanup = self.child_error.enter(parts.runtime_state());
-        self.bind_layout_children(
-            &mut applier,
-            (node_id, &parts),
-            &pools.child_ids,
-            ChildPass::Measure,
-        )?;
-        drop(applier);
-
+        let measurement =
+            self.run_layout_node_measure(applier, (node_id, &parts), chain, constraints, pools)?;
         let runtime_state = parts.runtime_state().borrow();
-        let measurement = self.measure_through_modifier_chain(
-            node_id,
-            &runtime_state,
-            chain,
-            constraints,
-            &mut pools.placements,
-            &mut pools.placement_indices,
-        );
-
-        if let Some(err) = self.child_error.take() {
-            for child in runtime_state.child_states().iter() {
-                child.record().set_measured_this_pass(false);
-            }
-            if runtime_state.take_moved_coordinators() {
-                let layout_state = parts.layout_state();
-                layout_state.note_geometry_change(node_id, &self.context);
-            }
-            return Err(err);
-        }
-
-        runtime_state.place_measured_children(
-            &pools.placements,
-            &pools.placement_indices,
-            measurement.content_offset,
-        );
         let measured = MeasuredNode::new(
             measurement.size,
             measurement.offset,
@@ -1601,6 +1568,7 @@ impl LayoutBuilderState {
         if !Node::layout_dirty(node)
             && let Some(cached) = cache.get_measurement(constraints)
         {
+            cache.store_kept_measurement(constraints);
             node.clear_needs_measure();
             node.clear_needs_layout();
             return LayoutNodeVisit::Cached(cached);
@@ -1608,9 +1576,19 @@ impl LayoutBuilderState {
 
         cache.clear_measurement();
         let parts = Rc::clone(node.layout_parts());
-        let chain = parts.runtime_state().borrow_mut().bind_node(node);
-        let mut pools = VecPools::acquire(&self.frame_arena);
-        pools.child_ids.extend_from_slice(&node.children);
+        let (chain, is_empty_leaf) = {
+            let mut runtime_state = parts.runtime_state().borrow_mut();
+            let chain = runtime_state.bind_node(node);
+            (
+                chain,
+                node.children.is_empty() && runtime_state.child_states().is_empty(),
+            )
+        };
+        let pools = (!is_empty_leaf).then(|| {
+            let mut pools = VecPools::acquire(&self.frame_arena);
+            pools.child_ids.extend_from_slice(&node.children);
+            pools
+        });
         LayoutNodeVisit::Measure(LayoutNodeMeasure {
             parts,
             chain,

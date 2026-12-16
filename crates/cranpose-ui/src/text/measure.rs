@@ -750,11 +750,15 @@ pub(crate) fn prepare_shared(
     admission: CacheAdmission,
     shaped: Option<&TextLayout>,
 ) -> Rc<PreparedTextLayout> {
-    crate::render_state::with_text_service(|service| {
+    crate::render_state::with_text_service_and_host_density(|service, (scale, curve)| {
+        let units = TextUnits {
+            density: Density::with_curve(scale, curve),
+            factor: 1.0,
+        };
         service.prepare(
             LayoutSource::Shared { text, shaped },
             frame,
-            (host_units(), admission),
+            (units, admission),
         )
     })
 }

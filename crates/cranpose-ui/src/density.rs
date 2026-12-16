@@ -157,13 +157,28 @@ impl Default for Density {
 // default density and a composed node the screen's.
 pub(crate) fn shared_density(density: Density) -> std::rc::Rc<Density> {
     crate::thread_state::with(|state| {
-        let mut held = state.node_densities.borrow_mut();
-        if let Some(found) = held.iter().flatten().find(|held| ***held == density) {
-            return std::rc::Rc::clone(found);
+        {
+            let held = state.node_densities.borrow();
+            if let Some(found) = held[1].as_ref().filter(|held| ***held == density) {
+                return std::rc::Rc::clone(found);
+            }
+            if let Some(found) = held[0].as_ref().filter(|held| ***held == density) {
+                return std::rc::Rc::clone(found);
+            }
         }
-        held[0] = held[1].take();
-        std::rc::Rc::clone(held[1].insert(std::rc::Rc::new(density)))
+        cache_shared_density(state, density)
     })
+}
+
+#[cold]
+#[inline(never)]
+fn cache_shared_density(
+    state: &crate::thread_state::UiThreadState,
+    density: Density,
+) -> std::rc::Rc<Density> {
+    let mut held = state.node_densities.borrow_mut();
+    held[0] = held[1].take();
+    std::rc::Rc::clone(held[1].insert(std::rc::Rc::new(density)))
 }
 
 /// The production [`cranpose_ui_layout::MeasureScope`]: a grid captured at

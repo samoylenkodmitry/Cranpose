@@ -35,25 +35,15 @@ pub(super) fn nth_delegate_mut(
     result
 }
 
-fn with_node_context<F, R>(
-    node: &mut dyn ModifierNode,
-    context: &mut dyn ModifierNodeContext,
-    f: F,
-) -> R
-where
-    F: FnOnce(&mut dyn ModifierNode, &mut dyn ModifierNodeContext) -> R,
-{
-    context.push_active_capabilities(node.node_state().capabilities());
-    let result = f(node, context);
-    context.pop_active_capabilities();
-    result
-}
-
 pub(super) fn attach_node_tree(node: &mut dyn ModifierNode, context: &mut dyn ModifierNodeContext) {
     visit_node_tree_mut(node, &mut |n| {
-        if !n.node_state().is_attached() {
-            n.node_state().set_attached(true);
-            with_node_context(n, context, |node, ctx| node.on_attach(ctx));
+        let state = n.node_state();
+        if !state.is_attached() {
+            let capabilities = state.capabilities();
+            state.set_attached(true);
+            context.push_active_capabilities(capabilities);
+            n.on_attach(context);
+            context.pop_active_capabilities();
         }
     });
 }

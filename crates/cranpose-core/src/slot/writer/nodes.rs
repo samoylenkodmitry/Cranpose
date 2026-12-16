@@ -22,6 +22,7 @@ impl SlotTable {
             return false;
         }
         let waiting = waiting.min(state.late_nodes.len());
+        self.flush_pending_ancestor_spans(state);
         self.append_group_nodes(group_index, &mut state.late_nodes, waiting);
         true
     }
@@ -276,7 +277,8 @@ impl SlotWriteSession<'_> {
             return NodeSlotUpdate::Inserted { id, generation };
         };
         let (group_anchor, node_cursor) = (frame.group_anchor, frame.node_cursor);
-        let result = match self.table.open_group_index(group_anchor, frame.group_index) {
+        let (result, deferred) = match self.table.open_group_index(group_anchor, frame.group_index)
+        {
             Some(group_index) => self.table.record_node_at(
                 group_index,
                 node_cursor,
@@ -289,16 +291,21 @@ impl SlotWriteSession<'_> {
                     frame.ended_children,
                 ),
                 &mut self.state.late_nodes,
+                super::super::table::mutation::AncestorSpans::DeferToFrame,
             ),
             None => {
                 log::error!(
                     "slot table ignored node record for stale owner anchor {group_anchor:?}; node id={id}"
                 );
-                NodeSlotUpdate::Inserted { id, generation }
+                (NodeSlotUpdate::Inserted { id, generation }, false)
             }
         };
         if let Some(frame) = self.state.group_stack.last_mut() {
             frame.advance_node_cursor();
+            if deferred {
+                frame.pending_ancestor_nodes = frame.pending_ancestor_nodes.saturating_add(1);
+                self.state.has_pending_ancestor_spans = true;
+            }
         }
         result
     }

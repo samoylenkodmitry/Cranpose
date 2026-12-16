@@ -36,7 +36,7 @@ impl LayoutNode {
                 }
                 let update = matched.in_place;
                 let modifier_changed = update.is_some() || !matched.structural;
-                self.sync_modifier_chain_packed(&modifier, packed, update);
+                self.sync_modifier_chain_packed(&modifier, packed, update, ModifierApply::Set);
                 if modifier_changed {
                     self.parts.cache().clear();
                     self.request_semantics_update();
@@ -67,7 +67,7 @@ impl LayoutNode {
         // or an animated size, keeps the slices the chain gave.
         let update = matched.in_place;
         let modifier_changed = update.is_some() || !matched.structural;
-        self.sync_modifier_chain_elements(modifier, elements, update, None);
+        self.sync_modifier_chain_elements(modifier, elements, update, None, ModifierApply::Set);
         if modifier_changed {
             self.parts.cache().clear();
             self.request_semantics_update();
@@ -83,7 +83,7 @@ impl LayoutNode {
         if matches!(mode, ModifierApply::Set) {
             self.record_source_trace();
         }
-        let non_draw_change = self.sync_modifier_chain(modifier, None, text);
+        let non_draw_change = self.sync_modifier_chain(modifier, None, text, mode);
         if matches!(mode, ModifierApply::Set) && non_draw_change {
             self.parts.cache().clear();
             self.request_semantics_update();
@@ -115,14 +115,15 @@ impl LayoutNode {
         modifier: &Modifier,
         in_place: Option<InPlaceUpdate>,
         text_tail: Option<&mut Option<TextModifierElement>>,
+        mode: ModifierApply,
     ) -> bool {
         if text_tail.is_none()
             && let Some(packed) = modifier.as_packed()
         {
-            return self.sync_modifier_chain_packed(modifier, packed, in_place);
+            return self.sync_modifier_chain_packed(modifier, packed, in_place, mode);
         }
         modifier.with_elements(|elements| {
-            self.sync_modifier_chain_elements(modifier, elements, in_place, text_tail)
+            self.sync_modifier_chain_elements(modifier, elements, in_place, text_tail, mode)
         })
     }
 
@@ -132,8 +133,9 @@ impl LayoutNode {
         modifier: &Modifier,
         packed: crate::modifier::packed::Packed,
         in_place: Option<InPlaceUpdate>,
+        mode: ModifierApply,
     ) -> bool {
-        self.run_chain_sync(|chain, resolver, context| {
+        self.run_chain_sync(mode, |chain, resolver, context| {
             if in_place.is_some_and(|update| chain.update_packed_in_place(packed, update, context))
             {
                 return (true, ModifierInvalidations::new());
@@ -154,8 +156,9 @@ impl LayoutNode {
         elements: &[cranpose_foundation::DynModifierElement],
         in_place: Option<InPlaceUpdate>,
         text_tail: Option<&mut Option<TextModifierElement>>,
+        mode: ModifierApply,
     ) -> bool {
-        self.run_chain_sync(|chain, resolver, context| {
+        self.run_chain_sync(mode, |chain, resolver, context| {
             if in_place.is_some_and(|update| {
                 chain.update_elements_in_place(modifier, elements, update, context)
             }) {
@@ -172,6 +175,7 @@ impl LayoutNode {
 
     fn run_chain_sync(
         &mut self,
+        mode: ModifierApply,
         reconcile: impl FnOnce(
             &mut crate::modifier::ModifierChainHandle,
             &mut crate::modifier::ModifierLocalAncestorResolver<'_>,
@@ -189,6 +193,28 @@ impl LayoutNode {
         let mut context = self.modifier_chain.context(self.id.get());
         let (in_place, modifier_local_invalidations) =
             reconcile(&mut self.modifier_chain, &mut resolver, &mut context);
+        if matches!(mode, ModifierApply::Fill) && self.id.get().is_none() {
+            let curr_caps = self.modifier_capabilities();
+            if curr_caps.contains(NodeCapabilities::WINDOW_ROOT) {
+                self.note_semantics_layout_change();
+            }
+            for invalidation in context.invalidations() {
+                match invalidation.kind() {
+                    InvalidationKind::PointerInput
+                        if curr_caps.contains(NodeCapabilities::POINTER_INPUT) =>
+                    {
+                        self.mark_needs_pointer_pass();
+                        crate::request_pointer_invalidation();
+                    }
+                    InvalidationKind::Focus if curr_caps.contains(NodeCapabilities::FOCUS) => {
+                        self.mark_needs_focus_sync();
+                        crate::request_focus_invalidation();
+                    }
+                    _ => {}
+                }
+            }
+            return true;
+        }
         self.finish_chain_sync(
             prev_caps,
             prev_len,
