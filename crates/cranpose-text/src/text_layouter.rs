@@ -4,6 +4,7 @@ use cranpose_ui_graphics::{MemoryHeadroom, whole};
 
 use crate::{
     bidi_level::{BidiLevel, reorder_visually},
+    body_lines::BuiltLines,
     ellipsis_at::{ELLIPSIS, EllipsisAt, ellipsis_at, take_rest_of_paragraph},
     font_family_resolver::FontFamilyResolver,
     glyph_ink::{InkReach, line_band},
@@ -17,7 +18,7 @@ use crate::{
     line_box::{LastLineBox, LineBoxInputs},
     line_breaker::{
         BreakKind, BrokenLine, LineBalancer, LineBreaker, LineEnd, WrapWidths, Wrapping,
-        break_lines, hard_break, has_hard_break, starts_paragraph, visible_end,
+        break_lines, hard_break, has_hard_break, visible_end,
     },
     line_hold::{end_ellipsis_hold, fitting_hold, wrapped_hold},
     line_runs::{line_extent, place_runs},
@@ -55,6 +56,7 @@ pub struct TextLayouter {
     measures: ParagraphMeasures,
     lines: Vec<BrokenLine>,
     pieces: Vec<Piece>,
+    built: BuiltLines,
     // The glyphs of the text being laid out; a layout takes them once they
     // are all placed.
     glyphs: GlyphScratch,
@@ -372,12 +374,13 @@ impl TextLayouter {
         // Each missing line adds a line's advance, whole pixels, as Compose's
         // `heightInLines` adds the distance between two lines' baselines.
         let grid = input.lengths.grid;
-        layout.height = if layout.lines.len() < options.min_lines {
-            let missing = options.min_lines - layout.lines.len();
+        layout.height = if self.built.lines.len() < options.min_lines {
+            let missing = options.min_lines - self.built.lines.len();
             (bottom.pixels + whole::round(layout.advance * grid) * lines_f32(missing)) / grid
         } else {
             bottom.layout
         };
+        self.built.store_into(&mut layout.lines, layout.height);
         layout.line_width = whole::ceil(layout.widest * grid) / grid;
         // New lines start at their indents, unstretched.
         let align = input.paragraph.text_align;
@@ -602,11 +605,10 @@ impl TextLayouter {
     ) {
         let mut top = LineDepth::default();
         let last = self.lines.len() - 1;
-        layout.lines.reserve_exact(self.lines.len());
-        // A run for each item of a line and one for the space it ends in.
         let end = self.lines[last].text.end;
         let items = self.items.partition_point(|item| item.text.start < end);
-        layout.runs.reserve_exact(items + 2 * last);
+        self.built
+            .reset_and_reserve(self.lines.len(), items + 2 * last);
         for index in 0..=last {
             let range = self.lines[index].text.clone();
             let indent = indent(input, range.start);
@@ -629,10 +631,7 @@ impl TextLayouter {
             (top, reach) = self.push_line(input, resolver, line, edges, layout);
             self.shaper.note_ink_reach(reach);
         }
-        for index in 1..layout.lines.len() {
-            let starts = starts_paragraph(input.text, layout.lines[index].text.start());
-            layout.lines[index - 1].ends_paragraph = starts;
-        }
+        self.built.mark_paragraph_ends(input.text);
         self.finish_lines(input, options, top, layout);
     }
 
@@ -665,6 +664,7 @@ impl TextLayouter {
         width: f32,
         layout: &mut LayoutBody,
     ) {
+        self.built.clear();
         self.pieces.clear();
         self.pieces.push(piece);
         let end = input.text.len();
@@ -690,14 +690,14 @@ impl TextLayouter {
     // Places the pieces just collected for `line` as its runs, adds the line
     // below `edges.top` and returns its bottom and how its ink reaches.
     fn push_line(
-        &self,
+        &mut self,
         input: &LayoutInput<'_>,
         resolver: &FontFamilyResolver,
         line: LineText,
         edges: LineEdges,
         layout: &mut LayoutBody,
     ) -> (LineDepth, InkReach) {
-        let (runs, width) = place_runs(&self.pieces, line.visible, layout);
+        let (runs, width) = place_runs(&self.pieces, line.visible, &mut self.built.runs);
         let extent = line_extent(&self.pieces, input, resolver, layout, line.range.start);
         let asked = input.lengths.line_height.unwrap_or(f32::NAN);
         let (top, grid) = (edges.top, input.lengths.grid);
@@ -717,7 +717,7 @@ impl TextLayouter {
         let bottom = LineDepth::at(top.pixels + line_box.height - trim_top - trim_bottom, grid);
         let level = self.paragraph_level(input, line.range.start);
         layout.or_rtl(level.is_rtl());
-        layout.lines.push(LayoutLine {
+        self.built.lines.push(LayoutLine {
             level,
             text: line.range.into(),
             visible_end: narrow(line.visible),

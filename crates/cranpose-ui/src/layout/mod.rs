@@ -1521,13 +1521,13 @@ impl LayoutBuilderState {
         if !state.cache().dirt().any() {
             return Ok(ChildChange::Unchanged);
         }
-        let state = state.record();
+        let record = state.record();
         self.child_change(child_id, |view| {
             let parent_data_changed = view.parent_data.as_ref().is_some_and(|data| {
-                state.reads_parent_data_change(runtime_state.measure_policy(), data)
+                record.reads_parent_data_change(runtime_state.measure_policy(), data)
             });
-            match state.measured_constraints() {
-                Some(constraints) if !state.read_intrinsics() && !parent_data_changed => {
+            match state.recorded_measured_constraints() {
+                Some(constraints) if !record.read_intrinsics() && !parent_data_changed => {
                     ChildChange::Changed(ChangedChild {
                         constraints,
                         placed: view.placed,

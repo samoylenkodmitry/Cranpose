@@ -50,16 +50,6 @@ pub use plain::{
 pub struct ModifierNodeChain {
     entries: ChainEntries,
     pub(super) aggregated_capabilities: NodeCapabilities,
-    // While a node of the chain delegates: the chain's nodes in order,
-    // delegates after the node that delegates to them, each with its
-    // capabilities and the union of its own and those of every node after
-    // it. `None` otherwise, when the entries are the order and keep the
-    // unions: most chains delegate nowhere, and the list sits out of line.
-    #[expect(
-        clippy::box_collection,
-        reason = "one word in every chain, where a vector takes three"
-    )]
-    delegated_order: Option<Box<Vec<(NodePath, NodeCapabilities, NodeCapabilities)>>>,
     // Whether the chain's nodes are attached. A node that joins an attached
     // chain attaches as it joins; one that joins a detached chain waits for
     // `Self::attach_nodes`.
@@ -74,8 +64,8 @@ pub struct ModifierNodeChain {
 }
 
 const _: () = assert!(
-    size_of::<ModifierNodeChain>() <= 64,
-    "ModifierNodeChain stays at most 64 B"
+    size_of::<ModifierNodeChain>() <= 48,
+    "ModifierNodeChain stays at most 48 B"
 );
 
 impl Default for ModifierNodeChain {
@@ -275,7 +265,6 @@ impl ModifierNodeChain {
         Self {
             entries: ChainEntries::Empty,
             aggregated_capabilities: NodeCapabilities::empty(),
-            delegated_order: None,
             attached: false,
             layout_direction: cranpose_ui_layout::LayoutDirection::Ltr,
             changed_in_place: Cell::new(0),
@@ -319,9 +308,9 @@ impl ModifierNodeChain {
             return;
         }
         self.attached = false;
-        for entry in self.entries.as_entry_slice() {
-            entry.detach();
-        }
+        self.entries.for_each_node(|node| {
+            detach_node_tree(&mut *node.borrow_mut());
+        });
     }
 
     /// Whether the chain's nodes are attached.
@@ -332,7 +321,7 @@ impl ModifierNodeChain {
     /// Whether the chain holds any modifier node entries (as opposed to being
     /// empty or holding only packed plain elements).
     pub fn has_node_entries(&self) -> bool {
-        !self.entries.as_entry_slice().is_empty()
+        self.entries.has_materialized()
     }
 
     /// Marks an empty or pure-packed chain as attached without traversing
@@ -348,14 +337,9 @@ impl ModifierNodeChain {
             return;
         }
         self.attached = true;
-        for node in self
-            .entries
-            .as_entry_slice()
-            .iter()
-            .filter_map(ModifierNodeEntry::node)
-        {
+        self.entries.for_each_node(|node| {
             attach_node_tree(&mut *node.borrow_mut(), context);
-        }
+        });
     }
 
     /// Stores a 32-byte packed pure-plain chain inline with no heap allocation,
@@ -422,28 +406,27 @@ impl ModifierNodeChain {
             self.entries.materialize_packed();
         }
         let mut relink = false;
-        let updated = self
-            .entries
-            .as_entry_slice_mut()
-            .iter_mut()
-            .zip(elements)
-            .enumerate()
-            .filter(|&(index, _)| {
-                u32::try_from(index)
-                    .ok()
-                    .and_then(|bit| changed.checked_shr(bit))
-                    .is_some_and(|rest| rest & 1 == 1)
-            })
-            .map(|(_, pair)| pair)
-            .all(
-                |(entry, element)| match update_entry_in_place(entry, element, context) {
-                    Some(outcome) => {
-                        relink |= outcome == InPlace::Relink;
-                        true
-                    }
-                    None => false,
-                },
-            );
+        let mut updated = true;
+        for (index, element) in elements.enumerate() {
+            let bit_set = u32::try_from(index)
+                .ok()
+                .and_then(|bit| changed.checked_shr(bit))
+                .is_some_and(|rest| rest & 1 == 1);
+            if !bit_set {
+                continue;
+            }
+            match self
+                .entries
+                .update_at(index, &mut self.aggregated_capabilities, |entry| {
+                    update_entry_in_place(entry, element, context)
+                }) {
+                Some(outcome) => relink |= outcome == InPlace::Relink,
+                None => {
+                    updated = false;
+                    break;
+                }
+            }
+        }
         if relink {
             self.sync_chain_links();
         }
@@ -454,7 +437,7 @@ impl ModifierNodeChain {
     /// invalidates, by the node's capabilities, after its caller updated the
     /// node in place and left its capabilities as they were.
     pub fn invalidate_last(&self, context: &mut dyn ModifierNodeContext) {
-        if let Some(capabilities) = self.entries.last_capabilities() {
+        if let Some(capabilities) = self.entries.last_capabilities(self.aggregated_capabilities) {
             request_auto_invalidations(context, capabilities);
         }
     }
@@ -493,11 +476,12 @@ impl ModifierNodeChain {
         for (idx, element) in elements.enumerate() {
             elements_count = idx + 1;
             if fast_path_failed_at.is_none() && idx < old_len {
-                if let Some(outcome) = update_entry_in_place(
-                    &mut self.entries.as_entry_slice_mut()[idx],
-                    element,
-                    context,
-                ) {
+                if let Some(outcome) =
+                    self.entries
+                        .update_at(idx, &mut self.aggregated_capabilities, |entry| {
+                            update_entry_in_place(entry, element, context)
+                        })
+                {
                     relink |= outcome == InPlace::Relink;
                     continue;
                 }
@@ -512,7 +496,10 @@ impl ModifierNodeChain {
             elements_count += 1;
             if fast_path_failed_at.is_none() && idx < old_len {
                 if let Some(outcome) =
-                    tail.update_in_place(&mut self.entries.as_entry_slice_mut()[idx], context)
+                    self.entries
+                        .update_at(idx, &mut self.aggregated_capabilities, |entry| {
+                            tail.update_in_place(entry, context)
+                        })
                 {
                     relink |= outcome == InPlace::Relink;
                 } else {
@@ -526,10 +513,11 @@ impl ModifierNodeChain {
 
         if fast_path_failed_at.is_none() && scratch.elements.is_empty() && !tail_needs_rebuild {
             if elements_count < self.entries.len() {
-                self.entries.truncate_with(elements_count, |entry| {
-                    request_auto_invalidations(context, entry.capabilities());
-                    entry.detach();
-                });
+                self.entries
+                    .truncate_with(elements_count, self.aggregated_capabilities, |entry| {
+                        request_auto_invalidations(context, entry.capabilities());
+                        entry.detach();
+                    });
                 relink = true;
             }
             if relink {
@@ -554,15 +542,20 @@ impl ModifierNodeChain {
         // chain: every element gets an entry of its own, with no query for a
         // match.
         if fail_idx == self.entries.len() {
-            self.entries.reserve_exact(scratch.elements.len());
+            self.entries
+                .reserve_exact(scratch.elements.len(), self.aggregated_capabilities);
             for element in scratch.elements.drain(..) {
-                self.entries
-                    .push(fresh_entry(&element, context, self.attached));
+                self.entries.push(
+                    fresh_entry(&element, context, self.attached),
+                    &mut self.aggregated_capabilities,
+                );
             }
             self.sync_chain_links();
             return;
         }
-        let mut old_entries = self.entries.split_off_vec(fail_idx);
+        let mut old_entries = self
+            .entries
+            .split_off_vec(fail_idx, self.aggregated_capabilities);
         let processed_entries_len = self.entries.len();
         let old_len = old_entries.len();
 
@@ -601,10 +594,11 @@ impl ModifierNodeChain {
         // Exactly: a chain is rebuilt only when its modifiers change, and
         // most hold one to three entries, where growth would make room for
         // four.
-        self.entries.reserve_exact(scratch.final_slots.len());
+        self.entries
+            .reserve_exact(scratch.final_slots.len(), self.aggregated_capabilities);
         for slot in scratch.final_slots.drain(..) {
             if let Some(entry) = slot {
-                self.entries.push(entry);
+                self.entries.push(entry, &mut self.aggregated_capabilities);
             } else {
                 log::error!("modifier reconciliation produced an empty final slot");
             }
@@ -612,7 +606,8 @@ impl ModifierNodeChain {
 
         debug_assert_eq!(
             self.entries.len(),
-            processed_entries_len + new_elements_count
+            processed_entries_len + new_elements_count,
+            "reconciled chain entry count matches processed plus newly added entries"
         );
         self.sync_chain_links();
     }
@@ -631,14 +626,9 @@ impl ModifierNodeChain {
     /// Resets all nodes in the chain. This mirrors the behaviour of
     /// Jetpack Compose's `onReset` callback.
     pub fn reset(&mut self) {
-        for node in self
-            .entries
-            .as_entry_slice()
-            .iter()
-            .filter_map(ModifierNodeEntry::node)
-        {
+        self.entries.for_each_node(|node| {
             reset_node_tree(&mut *node.borrow_mut());
-        }
+        });
     }
 
     /// Detaches every node in the chain and clears internal storage.
@@ -661,7 +651,7 @@ impl ModifierNodeChain {
     /// the chain was last updated from, or equal ones it kept, or the nodes
     /// that hold every value of them.
     pub fn held_elements(&self) -> impl ExactSizeIterator<Item = HeldElement<'_>> {
-        (0..self.entries.len()).map(|index| self.entries.held(index))
+        (0..self.entries.len()).map(|index| self.entries.held(index, self.aggregated_capabilities))
     }
 
     /// Returns the aggregated capability mask for the entire chain.
@@ -871,65 +861,42 @@ impl ModifierNodeChain {
 
     // How many nodes the chain's order holds, delegates included.
     pub(super) fn order_len(&self) -> usize {
-        self.delegated_order
-            .as_deref()
-            .map_or(self.entries.len(), Vec::len)
+        self.entries
+            .delegated_order()
+            .map_or(self.entries.len(), <[_]>::len)
     }
 
     // The node at `index` of the chain's order: its path, its capabilities
     // and the union of capabilities from it to the tail.
+    #[inline]
     pub(super) fn order_at(&self, index: usize) -> (NodePath, NodeCapabilities, NodeCapabilities) {
-        match self.delegated_order.as_deref() {
-            Some(order) => order[index],
-            None => self.entries.order_at(index),
-        }
+        self.entries.order_at(index, self.aggregated_capabilities)
     }
 
     // Orders the nodes again and works out the union of capabilities from
     // each node to the tail.
     fn sync_chain_links(&mut self) {
-        let delegating = self
-            .entries
-            .as_entry_slice()
-            .iter()
-            .filter_map(ModifierNodeEntry::node)
-            .any(|node| delegates(&*node.borrow()));
+        let delegating = self.entries.any_node(|node| delegates(&*node.borrow()));
         if delegating {
             self.order_with_delegates();
         } else {
-            self.delegated_order = None;
+            self.entries
+                .clear_delegated_order(&mut self.aggregated_capabilities);
         }
         self.link_aggregates();
     }
 
     // Works out the union of capabilities from each node to the tail.
     fn link_aggregates(&mut self) {
-        if let ChainEntries::Packed { codec, words } = self.entries {
-            self.aggregated_capabilities = (codec.capabilities)(&words);
-            return;
-        }
-        let mut aggregate = NodeCapabilities::empty();
-        if let Some(order) = self.delegated_order.as_deref_mut() {
-            for (_, caps, aggregate_child) in order.iter_mut().rev() {
-                aggregate |= *caps;
-                *aggregate_child = aggregate;
-            }
-        } else {
-            for entry in self.entries.as_entry_slice_mut().iter_mut().rev() {
-                aggregate |= entry.capabilities();
-                entry.set_aggregate(aggregate);
-            }
-        }
-        self.aggregated_capabilities = aggregate;
+        self.aggregated_capabilities = self.entries.link_aggregates(self.aggregated_capabilities);
     }
 
     // Orders the nodes of a chain of which a node delegates, each delegate
     // after the node that delegates to it.
     fn order_with_delegates(&mut self) {
-        let order = self.delegated_order.get_or_insert_default();
-        order.clear();
+        let (entries, order) = self.entries.ensure_delegated(self.aggregated_capabilities);
         let mut path_buf = [0usize; MAX_DELEGATE_DEPTH];
-        for (index, entry) in self.entries.as_entry_slice().iter().enumerate() {
+        for (index, entry) in entries.iter().enumerate() {
             match entry.node() {
                 Some(node) => {
                     Self::enumerate_link_order(&*node.borrow(), index, &mut path_buf, 0, order);

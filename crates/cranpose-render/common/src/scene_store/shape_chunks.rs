@@ -24,7 +24,10 @@ use std::{collections::VecDeque, num::NonZeroU32, ops::Range, sync::Arc};
 use cranpose_core::SceneUpdate;
 use cranpose_ui_graphics::{DrawPrimitive, Rect, ShapeRecorder};
 
-use super::{Item, ItemKind, SceneStore, slab::Slab};
+use super::{
+    Item, ItemKind, SceneStore,
+    slab::{ChunkedSlab, Slab},
+};
 
 // The most shapes a chunk takes: a chunk that one item still names keeps
 // the room of this many until the item moves.
@@ -277,7 +280,7 @@ impl ShapeChunks {
     #[inline(never)]
     fn record(
         &mut self,
-        runs: &mut Slab<ShapeRun>,
+        runs: &mut ChunkedSlab<ShapeRun>,
         (owner, print): (usize, u64),
         record: &mut dyn FnMut(&mut ShapeRecorder),
     ) -> ShapeRun {
@@ -316,7 +319,7 @@ impl ShapeChunks {
     // A chunk with room that no packet holds: the open one, rid of the
     // shapes no item draws when it holds enough of them, an empty one
     // emptied of its old shapes, or a new one.
-    fn writable_chunk(&mut self, runs: &mut Slab<ShapeRun>) -> ChunkId {
+    fn writable_chunk(&mut self, runs: &mut ChunkedSlab<ShapeRun>) -> ChunkId {
         if let Some(open) = self.open {
             let chunk = &mut self.chunks[open.index()];
             if is_unique(&chunk.recorder) {
@@ -482,7 +485,7 @@ impl ShapeChunks {
     // updates ago into one old chunk, and empties those chunks. Out of
     // line: most updates move nothing.
     #[inline(never)]
-    fn move_sparse_items(&mut self, runs: &mut Slab<ShapeRun>, after: u32) {
+    fn move_sparse_items(&mut self, runs: &mut ChunkedSlab<ShapeRun>, after: u32) {
         // How many of the listed chunks went sparse at least `after` updates
         // ago, the first of the list, and the items and shapes they hold.
         let (due, items, shapes) = self
@@ -551,7 +554,7 @@ impl ShapeChunks {
     // The items of the sparse chunks move first. A packet keeps a chunk it
     // holds until it lets go.
     #[cold]
-    fn trim(&mut self, runs: &mut Slab<ShapeRun>) {
+    fn trim(&mut self, runs: &mut ChunkedSlab<ShapeRun>) {
         self.move_sparse_items(runs, 0);
         for id in self.empty.drain(..).chain(self.spare.drain(..)) {
             self.chunks.remove(id.index());
@@ -614,7 +617,12 @@ impl ShapeChunks {
 // Records the shapes of every item of `chunk` again into `old`, the old
 // chunk at `home`, after the shapes it holds, from the primitives they were
 // recorded from.
-fn move_runs(chunk: &ShapeChunk, runs: &mut Slab<ShapeRun>, home: ChunkId, old: &mut ShapeChunk) {
+fn move_runs(
+    chunk: &ShapeChunk,
+    runs: &mut ChunkedSlab<ShapeRun>,
+    home: ChunkId,
+    old: &mut ShapeChunk,
+) {
     for owner in leading_runs(&chunk.owners).take(chunk.items as usize) {
         let run = &mut runs[owner];
         let recorder = Arc::get_mut(&mut old.recorder).expect("no packet holds a new home");
@@ -635,7 +643,7 @@ fn move_runs(chunk: &ShapeChunk, runs: &mut Slab<ShapeRun>, home: ChunkId, old: 
 fn keep_live_runs(
     recorder: &mut ShapeRecorder,
     owners: &mut Vec<SegmentOwner>,
-    runs: &mut Slab<ShapeRun>,
+    runs: &mut ChunkedSlab<ShapeRun>,
     kept: &mut Vec<u64>,
 ) {
     kept.clear();

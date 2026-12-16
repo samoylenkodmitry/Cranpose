@@ -16,9 +16,9 @@ use crate::{
 pub(crate) fn place_runs(
     pieces: &[Piece],
     visible: usize,
-    layout: &mut LayoutBody,
+    out: &mut Vec<LineRun>,
 ) -> (Range<usize>, f32) {
-    let first = layout.runs.len();
+    let first = out.len();
     let mut x = 0.0;
     let mut visible_left = None;
     let mut width = 0.0;
@@ -27,7 +27,7 @@ pub(crate) fn place_runs(
             visible_left.get_or_insert(x);
             width += piece.width;
         }
-        layout.runs.push(LineRun {
+        out.push(LineRun {
             text: piece.text.clone().into(),
             glyphs: piece.glyphs.clone().into(),
             face: narrow(piece.face),
@@ -43,10 +43,10 @@ pub(crate) fn place_runs(
         });
         x += piece.width;
     }
-    for run in &mut layout.runs[first..] {
+    for run in &mut out[first..] {
         run.x -= visible_left.unwrap_or(0.0);
     }
-    (first..layout.runs.len(), width)
+    (first..out.len(), width)
 }
 
 // The tallest ascent and deepest descent of the typefaces of a line's

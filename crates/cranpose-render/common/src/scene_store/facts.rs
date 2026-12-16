@@ -499,6 +499,7 @@ fn work_out_child_facts(layer: LayerRef<'_>) -> ChildFacts {
 fn items_draw_within(layer: LayerRef<'_>, bounds: Rect) -> bool {
     let items = layer.store.items(layer.id);
     let owned = layer.owned_leaves();
+    let content_offset = layer.content_offset();
     let mut pos = 0usize;
     let mut leaf_cursor = 0usize;
     while pos < items.len() {
@@ -509,7 +510,8 @@ fn items_draw_within(layer: LayerRef<'_>, bounds: Rect) -> bool {
             pos += leaf.item_len();
             let origin = leaf.origin();
             if !(rect_within(
-                inflate_rect(leaf.node_rect(), CONTAINED_DRAW_SLACK).translate(origin.x, origin.y),
+                inflate_rect(leaf.node_rect(), CONTAINED_DRAW_SLACK)
+                    .translate(origin.x + content_offset.x, origin.y + content_offset.y),
                 bounds,
             ) && leaf.draws_within_bounds())
             {

@@ -175,14 +175,16 @@ fn nodes_admit_corners(
             .items()
             .all(|child| node_admits_corners(child, offset, inherited_clip, corners, &check));
     }
+    let content_offset = layer.content_offset();
+    let owned_base = Point::new(offset.x + content_offset.x, offset.y + content_offset.y);
     layer.entries().all(|entry| match entry {
         LayerEntry::Item(child) => {
             node_admits_corners(child, offset, inherited_clip, corners, &check)
         }
         LayerEntry::OwnedLeaf(leaf) => {
-            owned_leaf_stays_clear(leaf, offset, corners) || {
+            owned_leaf_stays_clear(leaf, owned_base, corners) || {
                 let origin = leaf.origin();
-                let leaf_offset = Point::new(offset.x + origin.x, offset.y + origin.y);
+                let leaf_offset = Point::new(owned_base.x + origin.x, owned_base.y + origin.y);
                 let leaf_check = |rect: Rect, primitive_clip: Option<Rect>| -> bool {
                     let rect = rect.translate(leaf_offset.x, leaf_offset.y);
                     let clip = resolve_clip(
@@ -285,11 +287,13 @@ fn nodes_take_corners(layer: LayerRef<'_>, offset: Point, corners: &RoundedClipC
             .items()
             .all(|node| node_takes_corners(node, offset, corners));
     }
+    let content_offset = layer.content_offset();
+    let owned_base = Point::new(offset.x + content_offset.x, offset.y + content_offset.y);
     layer.entries().all(|entry| match entry {
         LayerEntry::OwnedLeaf(leaf) => {
-            owned_leaf_stays_clear(leaf, offset, corners) || {
+            owned_leaf_stays_clear(leaf, owned_base, corners) || {
                 let origin = leaf.origin();
-                let leaf_offset = Point::new(offset.x + origin.x, offset.y + origin.y);
+                let leaf_offset = Point::new(owned_base.x + origin.x, owned_base.y + origin.y);
                 layer
                     .items_in(leaf.item_range())
                     .all(|node| node_takes_corners(node, leaf_offset, corners))

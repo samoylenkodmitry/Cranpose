@@ -12,10 +12,10 @@ use cranpose_ui::{GraphicsLayer, Rect};
 use cranpose_ui_graphics::CommandRecording;
 
 use super::{
-    ChildOrder, Facts, GeoRecord, HashCache, Item, ItemKind, ItemLists, Journal, JournalEntry,
-    JournalRead, LayerProps, LayerRef, NodeRecords, OwnedLeaves, Reach, RecordEvent, RecordEvents,
-    RecordFlags, RecordKind, RecordNode, ShapeChunks, ShapeRun, Slab, Span, SpanPool, TreeRecord,
-    WarmRecord, recordings::Recordings,
+    ChildOrder, ChunkedSlab, Facts, GeoRecord, HashCache, Item, ItemKind, ItemLists, Journal,
+    JournalEntry, JournalRead, LayerProps, LayerRef, NodeRecords, OwnedLeaves, Reach, RecordEvent,
+    RecordEvents, RecordFlags, RecordKind, RecordNode, ShapeChunks, ShapeRun, Slab, Span, SpanPool,
+    TreeRecord, WarmRecord, recordings::Recordings,
 };
 #[cfg(feature = "window-damage")]
 use super::{ReachState, ReachStates, own_marks};
@@ -45,9 +45,9 @@ pub struct SceneStore {
     pub(super) graphics_layers: Slab<GraphicsLayer>,
     pub(super) transforms: Slab<ProjectiveTransform>,
     pub(super) draws: Slab<DrawPrimitiveNode>,
-    pub(super) texts: Slab<TextPrimitiveNode>,
+    pub(super) texts: ChunkedSlab<TextPrimitiveNode>,
     pub(super) runs: Slab<DrawRunNode>,
-    pub(super) shape_runs: Slab<ShapeRun>,
+    pub(super) shape_runs: ChunkedSlab<ShapeRun>,
     pub(super) shape_chunks: ShapeChunks,
     pub(super) hashes: HashCache,
     pub(super) facts: Facts,

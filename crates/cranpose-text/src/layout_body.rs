@@ -1,10 +1,13 @@
+use cranpose_ui_graphics::Rect;
+
 use crate::{
     bidi_level::BidiLevel,
+    body_lines::{BodyLines, RunSlice},
     glyph_ink::{InkReach, OutlineBox},
     index_range::widen,
     laid_glyphs::{LaidGlyphs, RunGlyphs},
     paragraph::TextAlign,
-    small_one::{SmallOne, SmallOneWord},
+    small_one::SmallOneWord,
     synthesized_style::SynthesizedStyle,
     text_layout::{GlyphRun, LayoutLine, LineRun, WidthRange},
     typeface::Typeface,
@@ -19,15 +22,17 @@ const FLAG_HAS_SYNTHESIZED_BOLD: u8 = 1 << 5;
 const FLAG_SYNTHESIZED_ITALIC: u8 = 1 << 6;
 
 // What a layout holds at every width it is aligned at.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct LayoutBody {
     // Most text is one line in one run of one typeface, which these hold
     // without allocating.
     pub(crate) faces: SmallOneWord<Typeface>,
     // Shared with the bodies copied to place the lines anew.
     pub(crate) glyphs: LaidGlyphs,
-    pub(crate) runs: SmallOne<LineRun>,
-    pub(crate) lines: SmallOne<LayoutLine>,
+    pub(crate) lines: BodyLines,
+    // How far the glyphs reach, as `TextLayout::glyph_reach` gives it.
+    // Stored once on the shared body rather than copied into every `TextLayout`.
+    pub(crate) glyph_reach: Rect,
     // The widest line with its indent.
     pub(crate) widest: f32,
     pub(crate) height: f32,
@@ -59,17 +64,37 @@ pub(crate) struct LayoutBody {
 }
 
 const _: () = assert!(
-    size_of::<LayoutBody>() <= 240,
-    "LayoutBody stays at most 240 B"
+    size_of::<LayoutBody>() <= 184,
+    "LayoutBody stays at most 184 B"
 );
+
+impl PartialEq for LayoutBody {
+    fn eq(&self, other: &Self) -> bool {
+        self.faces == other.faces
+            && self.glyphs == other.glyphs
+            && self.glyph_reach == other.glyph_reach
+            && self.widest == other.widest
+            && self.height == other.height
+            && self.advance == other.advance
+            && self.hold == other.hold
+            && self.content_width == other.content_width
+            && self.line_width == other.line_width
+            && self.shaped == other.shaped
+            && self.synthesized_bold == other.synthesized_bold
+            && self.ink_reach == other.ink_reach
+            && self.flags == other.flags
+            && self.outline_box == other.outline_box
+            && self.lines.eq_with_height(&other.lines, self.height)
+    }
+}
 
 impl Default for LayoutBody {
     fn default() -> Self {
         Self {
             faces: SmallOneWord::Empty,
             glyphs: LaidGlyphs::default(),
-            runs: SmallOne::Empty,
-            lines: SmallOne::Empty,
+            lines: BodyLines::Empty,
+            glyph_reach: Rect::default(),
             widest: 0.0,
             height: 0.0,
             advance: 0.0,
@@ -176,20 +201,33 @@ impl LayoutBody {
         self.set_flag(FLAG_SYNTHESIZED_ITALIC, style.italic);
     }
 
+    #[inline]
+    pub(crate) fn line(&self, index: usize) -> LayoutLine {
+        self.lines.line(index, self.height)
+    }
+
+    #[inline]
+    pub(crate) fn line_runs(&self, index: usize) -> RunSlice<'_> {
+        self.lines.line_runs(index)
+    }
+
     // The glyph runs of `line`, left to right.
     pub(crate) fn glyph_runs(&self, line: usize) -> impl Iterator<Item = GlyphRun<'_>> + '_ {
-        let line = &self.lines[line];
-        self.runs[line.runs.range()]
-            .iter()
-            .map(move |run| GlyphRun {
+        let layout_line = self.line(line);
+        let runs = self.line_runs(line);
+        let count = runs.len();
+        (0..count).map(move |index| {
+            let run = runs[index];
+            GlyphRun {
                 typeface: &self.faces[widen(run.face)],
                 size: run.size,
                 glyphs: self.glyphs.run(run.glyphs.range()),
                 offsets: self.glyphs.offsets(run.glyphs.range()),
                 run,
-                pen: line.left + run.left(),
-                baseline: line.baseline,
-            })
+                pen: layout_line.left + run.left(),
+                baseline: layout_line.baseline,
+            }
+        })
     }
 
     // The width the lines wrap at between `min_width` and `max_width`, as
@@ -253,8 +291,8 @@ impl LayoutBody {
     pub(crate) fn clear(&mut self) {
         self.faces.clear();
         self.glyphs = LaidGlyphs::default();
-        self.runs.clear();
         self.lines.clear();
+        self.glyph_reach = Rect::default();
         self.widest = 0.0;
         self.height = 0.0;
         self.advance = 0.0;
@@ -272,7 +310,7 @@ impl LayoutBody {
     // growth left. A body whose parts all sit inline holds no room to give
     // back, so a one-line text pays one test.
     pub(crate) fn give_back_room(&mut self) {
-        if self.faces.spilled() | self.runs.spilled() | self.lines.spilled() {
+        if self.faces.spilled() | self.lines.spilled() {
             self.give_back_spilled_room();
         }
     }
@@ -281,7 +319,6 @@ impl LayoutBody {
     #[inline(never)]
     fn give_back_spilled_room(&mut self) {
         self.faces.give_back_room();
-        self.runs.give_back_room();
         self.lines.give_back_room();
     }
 
@@ -302,39 +339,81 @@ impl LayoutBody {
         if self.keeps_lines_at_indent(align) {
             return self.flag(FLAG_OFF_INDENT);
         }
-        align == TextAlign::Justify
-            || self.lines.iter().any(|line| {
-                line.stretch != 0.0
-                    || line_left(line, width, align).to_bits() != line.left.to_bits()
-            })
+        if align == TextAlign::Justify {
+            return true;
+        }
+        match &self.lines {
+            BodyLines::Empty => false,
+            BodyLines::Single(single) => {
+                let line = single.line(self.height);
+                line_left(&line, width, align).to_bits() != single.left.to_bits()
+            }
+            other => other.lines_slice().is_some_and(|lines| {
+                lines.iter().any(|line| {
+                    line.stretch != 0.0
+                        || line_left(line, width, align).to_bits() != line.left.to_bits()
+                })
+            }),
+        }
     }
 
     // Places each line across `width` as `align` says, stretching justified
     // lines to the width. True when a line moved or stretched, moving its
     // glyphs.
     pub(crate) fn align_lines(&mut self, width: f32, align: TextAlign) -> bool {
-        let mut moved = false;
         self.set_flag(FLAG_OFF_INDENT, false);
-        for index in 0..self.lines.len() {
-            let before = (self.lines[index].left, self.lines[index].stretch);
-            self.unjustify(index);
-            let line = &self.lines[index];
-            let free = width - line.indent - line.width;
-            // Justified text stretches the spaces of each line but the last
-            // of its paragraph, as Android's inter-word justification does.
+        if let BodyLines::Single(single) = &mut self.lines {
+            let line = single.line(self.height);
+            let free = width - line.width;
             let justified = align == TextAlign::Justify
                 && free > 0.0
                 && !line.ellipsized
                 && !line.ends_paragraph;
+            if !justified {
+                let next_left = line_left(&line, width, align);
+                let moved = next_left.to_bits() != single.left.to_bits();
+                single.left = next_left;
+                if next_left.to_bits() != 0 {
+                    self.flags |= FLAG_OFF_INDENT;
+                }
+                return moved;
+            }
+            self.lines.promote_many(self.height);
+        }
+        let mut moved = false;
+        let count = self.lines.len();
+        for index in 0..count {
+            let Some(lines) = self.lines.lines_slice() else {
+                break;
+            };
+            let line = &lines[index];
+            let (before_left, before_stretch) = (line.left, line.stretch);
+            self.unjustify(index);
+            let Some(lines) = self.lines.lines_slice() else {
+                break;
+            };
+            let line = &lines[index];
+            let (free, ellipsized, ends_paragraph) = (
+                width - line.indent - line.width,
+                line.ellipsized,
+                line.ends_paragraph,
+            );
+            // Justified text stretches the spaces of each line but the last
+            // of its paragraph, as Android's inter-word justification does.
+            let justified =
+                align == TextAlign::Justify && free > 0.0 && !ellipsized && !ends_paragraph;
             let stretched = justified && self.justify(index, free);
-            let line = &mut self.lines[index];
+            let Some((lines, _)) = self.lines.slices_mut() else {
+                break;
+            };
+            let line = &mut lines[index];
             line.left = if stretched {
                 0.0
             } else {
                 line_left(line, width, align)
             };
-            moved |= line.left.to_bits() != before.0.to_bits()
-                || line.stretch.to_bits() != before.1.to_bits();
+            moved |= line.left.to_bits() != before_left.to_bits()
+                || line.stretch.to_bits() != before_stretch.to_bits();
             if line.stretch != 0.0 || line.left.to_bits() != line.indent.to_bits() {
                 self.flags |= FLAG_OFF_INDENT;
             }
@@ -344,9 +423,12 @@ impl LayoutBody {
 
     // Takes the stretch of justification off line `index`.
     fn unjustify(&mut self, index: usize) {
-        let line = &mut self.lines[index];
+        let Some((lines, runs)) = self.lines.slices_mut() else {
+            return;
+        };
+        let line = &mut lines[index];
         line.stretch = 0.0;
-        for run in &mut self.runs[line.runs.range()] {
+        for run in &mut runs[line.runs.range()] {
             run.word_spacing = 0.0;
             run.shift = 0.0;
         }
@@ -358,10 +440,12 @@ impl LayoutBody {
         let Self {
             faces,
             lines,
-            runs,
             glyphs,
             ..
         } = self;
+        let Some((lines, runs)) = lines.slices_mut() else {
+            return false;
+        };
         let line = &mut lines[index];
         let runs = &mut runs[line.runs.range()];
         let visible_end = widen(line.visible_end);

@@ -364,7 +364,7 @@ fn perf_large_retained_subtree_restore_preserves_exact_ranges() {
         RESTORED_GROUP_COUNT
     );
     assert_eq!(
-        harness.table.group_node_record_at(child_index, 0).id,
+        harness.table.group_node_record_at(child_index, 0).id(),
         CHILD_NODE
     );
     assert_eq!(*harness.table.read_value::<i32>(child_slot), 77);

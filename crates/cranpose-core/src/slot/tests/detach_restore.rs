@@ -48,15 +48,15 @@ fn immediate_detached_subtree_disposal_propagates_remove_failure() {
             scope: None,
         }],
         payloads: Vec::new(),
-        nodes: vec![NodeRecord {
+        nodes: vec![NodeRecord::with_lifecycle(
             owner,
-            id: NODE_ID,
-            parent_id: crate::PackedNodeId::NONE,
-            generation: 0,
-            source: crate::slot::BRANCH_PATH_ROOT,
-            lifecycle: NodeLifecycle::RetainedDetached,
-            child_groups_before: 0,
-        }],
+            NODE_ID,
+            None,
+            0,
+            crate::slot::BRANCH_PATH_ROOT,
+            NodeLifecycle::RetainedDetached,
+            0,
+        )],
     };
     let mut applier = RemoveFailingApplier;
 
@@ -89,15 +89,15 @@ fn detached_subtree_root_node_metadata_falls_back_to_all_nodes() {
             scope: None,
         }],
         payloads: Vec::new(),
-        nodes: vec![NodeRecord {
+        nodes: vec![NodeRecord::with_lifecycle(
             owner,
-            id: NODE_ID,
-            parent_id: crate::PackedNodeId::new(Some(NODE_ID)),
-            generation: 0,
-            source: crate::slot::BRANCH_PATH_ROOT,
-            lifecycle: NodeLifecycle::RetainedDetached,
-            child_groups_before: 0,
-        }],
+            NODE_ID,
+            Some(NODE_ID),
+            0,
+            crate::slot::BRANCH_PATH_ROOT,
+            NodeLifecycle::RetainedDetached,
+            0,
+        )],
     };
     let root_nodes = subtree.collect_checked_root_nodes("test");
 

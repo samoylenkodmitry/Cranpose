@@ -631,9 +631,8 @@ fn given_constraints(parent: &LayoutNode, child: NodeId) -> Option<Constraints> 
         .borrow()
         .child_states()
         .iter()
-        .map(|state| state.record())
-        .find(|record| record.child_id() == child)
-        .and_then(super::layout_child_measure_state::LayoutChildMeasureState::measured_constraints)
+        .find(|state| state.record().child_id() == child)
+        .and_then(|state| state.recorded_measured_constraints())
 }
 
 // The constraints a node's cache holds, while no parent read its intrinsic

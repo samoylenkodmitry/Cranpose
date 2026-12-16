@@ -55,12 +55,12 @@ impl SlotTable {
         loop {
             while let Some(record) = own
                 .get(next_own)
-                .filter(|record| record.child_groups_before <= children_before)
+                .filter(|record| record.child_groups_before() <= children_before)
             {
-                if record.id == parent {
+                if record.id() == parent {
                     last = Some(RootBefore::Nothing);
                 } else if record.parent_id.get() == Some(parent) {
-                    last = Some(RootBefore::Node(record.id));
+                    last = Some(RootBefore::Node(record.id()));
                 }
                 next_own += 1;
             }

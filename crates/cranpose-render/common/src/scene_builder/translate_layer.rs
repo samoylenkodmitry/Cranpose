@@ -83,7 +83,7 @@ fn prepare_translate_layer(
     } else {
         *layout_state
     };
-    let ownership = LeafOwnership::from_layout(modifier_slices, layout_state.content_offset());
+    let ownership = LeafOwnership::from_layout(modifier_slices);
     if ownership == LeafOwnership::Disallowed && store.layer(container).has_owned_leaves() {
         return None;
     }

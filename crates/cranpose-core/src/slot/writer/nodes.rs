@@ -112,8 +112,8 @@ impl SlotTable {
         // The subtree's first record is a root. The groups above its own
         // group hold no records, so it is the first one emitted unless its
         // group composed a child group before it.
-        let found = if first.child_groups_before == 0 {
-            Some(first.id)
+        let found = if first.child_groups_before() == 0 {
+            Some(first.id())
         } else {
             self.try_for_each_root_in(group_index, first.parent_id.get(), &mut ControlFlow::Break)
                 .break_value()
@@ -182,10 +182,10 @@ impl SlotTable {
             while child_nodes > 0 && child_index < end {
                 while let Some(record) = own
                     .get(next_own)
-                    .filter(|record| record.child_groups_before <= children_before)
+                    .filter(|record| record.child_groups_before() <= children_before)
                 {
                     if record.parent_id.get() == parent {
-                        f(record.id)?;
+                        f(record.id())?;
                     }
                     next_own += 1;
                 }
@@ -211,7 +211,7 @@ impl SlotTable {
         }
         for record in &own[next_own..] {
             if record.parent_id.get() == parent {
-                f(record.id)?;
+                f(record.id())?;
             }
         }
         ControlFlow::Continue(())

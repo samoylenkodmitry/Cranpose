@@ -26,25 +26,34 @@ pub(crate) enum NodeLifecycle {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct GroupKey {
     pub(crate) static_key: Key,
-    pub(crate) explicit_key: Option<Key>,
+    explicit_key: Key,
     pub(crate) ordinal: u32,
+    has_explicit_key: bool,
 }
+
+const _: () = assert!(size_of::<GroupKey>() <= 24, "GroupKey stays at most 24 B");
 
 impl GroupKey {
     pub(crate) fn new(static_key: Key, explicit_key: Option<Key>, ordinal: u32) -> Self {
         Self {
             static_key,
-            explicit_key,
+            explicit_key: explicit_key.unwrap_or(Key(0)),
             ordinal,
+            has_explicit_key: explicit_key.is_some(),
         }
     }
 
+    #[inline]
+    pub(crate) fn explicit_key(self) -> Option<Key> {
+        self.has_explicit_key.then_some(self.explicit_key)
+    }
+
     pub(crate) fn is_movable(self) -> bool {
-        self.static_key == MOVABLE_STATIC_KEY && self.explicit_key.is_some()
+        self.static_key == MOVABLE_STATIC_KEY && self.has_explicit_key
     }
 
     pub(crate) fn movable_id(self) -> Option<Key> {
-        self.is_movable().then_some(self.explicit_key).flatten()
+        self.is_movable().then_some(self.explicit_key)
     }
 }
 
@@ -318,22 +327,55 @@ impl PayloadKind {
     }
 }
 
+const NODE_RECORD_DETACHED_BIT: u32 = 1 << 31;
+const NODE_RECORD_CHILD_GROUPS_MASK: u32 = !NODE_RECORD_DETACHED_BIT;
+
 #[derive(Clone, Copy)]
 pub(super) struct NodeRecord {
     pub(super) owner: AnchorId,
-    pub(super) id: NodeId,
+    pub(super) source: Key,
+    id: u32,
     pub(super) parent_id: PackedNodeId,
     pub(super) generation: u32,
-    pub(super) source: Key,
-    pub(super) lifecycle: NodeLifecycle,
-    /// How many of the owner group's direct child groups the owner composed
-    /// before this node. A group's own records sit ahead of its children's;
-    /// this count places each one among them in the order the group emitted
-    /// it.
-    pub(super) child_groups_before: u32,
+    // Low 31 bits: how many of the owner group's direct child groups were
+    // composed before this node. Bit 31: `NodeLifecycle::RetainedDetached`.
+    child_groups_before_and_lifecycle: u32,
 }
 
+const _: () = assert!(
+    size_of::<NodeRecord>() <= 32,
+    "NodeRecord stays at most 32 B"
+);
+
 impl NodeRecord {
+    pub(super) fn with_lifecycle(
+        owner: AnchorId,
+        id: NodeId,
+        parent_id: Option<NodeId>,
+        generation: u32,
+        source: Key,
+        lifecycle: NodeLifecycle,
+        child_groups_before: u32,
+    ) -> Self {
+        assert!(
+            child_groups_before <= NODE_RECORD_CHILD_GROUPS_MASK,
+            "child_groups_before exceeds 31-bit packed range"
+        );
+        let id = u32::try_from(id.0).expect("node id exceeds 32-bit packed range");
+        let lifecycle_bit = match lifecycle {
+            NodeLifecycle::Active => 0,
+            NodeLifecycle::RetainedDetached => NODE_RECORD_DETACHED_BIT,
+        };
+        Self {
+            owner,
+            source,
+            id,
+            parent_id: PackedNodeId::from(parent_id),
+            generation,
+            child_groups_before_and_lifecycle: child_groups_before | lifecycle_bit,
+        }
+    }
+
     pub(super) fn active(
         owner: AnchorId,
         id: NodeId,
@@ -342,15 +384,43 @@ impl NodeRecord {
         source: Key,
         child_groups_before: u32,
     ) -> Self {
-        Self {
+        Self::with_lifecycle(
             owner,
             id,
-            parent_id: PackedNodeId::from(parent_id),
+            parent_id,
             generation,
             source,
-            lifecycle: NodeLifecycle::Active,
+            NodeLifecycle::Active,
             child_groups_before,
+        )
+    }
+
+    #[inline]
+    pub(super) fn id(self) -> NodeId {
+        NodeId(self.id as usize)
+    }
+
+    #[inline]
+    pub(super) fn lifecycle(self) -> NodeLifecycle {
+        if (self.child_groups_before_and_lifecycle & NODE_RECORD_DETACHED_BIT) != 0 {
+            NodeLifecycle::RetainedDetached
+        } else {
+            NodeLifecycle::Active
         }
+    }
+
+    #[inline]
+    pub(super) fn set_lifecycle(&mut self, lifecycle: NodeLifecycle) {
+        let count = self.child_groups_before_and_lifecycle & NODE_RECORD_CHILD_GROUPS_MASK;
+        self.child_groups_before_and_lifecycle = match lifecycle {
+            NodeLifecycle::Active => count,
+            NodeLifecycle::RetainedDetached => count | NODE_RECORD_DETACHED_BIT,
+        };
+    }
+
+    #[inline]
+    pub(super) fn child_groups_before(self) -> u32 {
+        self.child_groups_before_and_lifecycle & NODE_RECORD_CHILD_GROUPS_MASK
     }
 }
 
@@ -429,12 +499,12 @@ impl DetachedSubtree {
 
     #[cfg(test)]
     pub(crate) fn node_ids_iter(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.nodes.iter().map(|node| node.id)
+        self.nodes.iter().map(|node| node.id())
     }
 
     #[cfg(any(test, debug_assertions))]
     pub(crate) fn node_states(&self) -> impl Iterator<Item = (NodeId, NodeLifecycle)> + '_ {
-        self.nodes.iter().map(|node| (node.id, node.lifecycle))
+        self.nodes.iter().map(|node| (node.id(), node.lifecycle()))
     }
 
     pub(crate) fn node_count(&self) -> usize {
@@ -478,13 +548,13 @@ impl DetachedSubtree {
         context: &'static str,
     ) -> SmallVec<[NodeId; 8]> {
         let mut roots = SmallVec::new();
-        self.for_each_checked_root_record(context, &mut |node| roots.push(node.id));
+        self.for_each_checked_root_record(context, &mut |node| roots.push(node.id()));
         roots
     }
 
     pub(crate) fn append_disposal_roots(&self, roots: &mut Vec<(NodeId, u32)>) {
         self.for_each_checked_root_record("host disposal", &mut |node| {
-            roots.push((node.id, node.generation));
+            roots.push((node.id(), node.generation));
         });
     }
 
@@ -524,7 +594,7 @@ impl DetachedSubtree {
         for node in self
             .nodes
             .iter_mut()
-            .filter(|node| roots.contains(&node.id))
+            .filter(|node| roots.contains(&node.id()))
         {
             node.parent_id = PackedNodeId::from(parent);
         }
@@ -540,13 +610,13 @@ impl DetachedSubtree {
     ) -> Option<(NodeId, NodeLifecycle)> {
         self.nodes
             .iter()
-            .find(|node| node.lifecycle != expected)
-            .map(|node| (node.id, node.lifecycle))
+            .find(|node| node.lifecycle() != expected)
+            .map(|node| (node.id(), node.lifecycle()))
     }
 
     fn set_node_lifecycle(&mut self, lifecycle: NodeLifecycle) {
         for node in &mut self.nodes {
-            node.lifecycle = lifecycle;
+            node.set_lifecycle(lifecycle);
         }
     }
 
@@ -640,16 +710,16 @@ const ROOT_SCAN_LIMIT: usize = 32;
 /// The ids of the records in `nodes` whose parent is not among them, in
 /// order.
 pub(in crate::slot) fn root_node_ids(nodes: &[NodeRecord]) -> impl Iterator<Item = NodeId> + '_ {
-    root_node_records(nodes).map(|node| node.id)
+    root_node_records(nodes).map(|node| node.id())
 }
 
 fn root_node_records(nodes: &[NodeRecord]) -> impl Iterator<Item = &NodeRecord> {
     let hashed: Option<HashSet<NodeId>> =
-        (nodes.len() > ROOT_SCAN_LIMIT).then(|| nodes.iter().map(|node| node.id).collect());
+        (nodes.len() > ROOT_SCAN_LIMIT).then(|| nodes.iter().map(|node| node.id()).collect());
     nodes.iter().filter(move |node| {
         node.parent_id.get().is_none_or(|parent_id| match &hashed {
             Some(ids) => !ids.contains(&parent_id),
-            None => nodes.iter().all(|other| other.id != parent_id),
+            None => nodes.iter().all(|other| other.id() != parent_id),
         })
     })
 }

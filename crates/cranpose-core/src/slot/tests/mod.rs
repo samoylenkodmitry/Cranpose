@@ -439,7 +439,7 @@ fn node_ids_in_current_subtree(session: &SlotWriteSession<'_>) -> Vec<NodeId> {
                 .table
                 .group_node_records_at(index)
                 .iter()
-                .map(|node| node.id),
+                .map(|node| node.id()),
         );
     }
     nodes

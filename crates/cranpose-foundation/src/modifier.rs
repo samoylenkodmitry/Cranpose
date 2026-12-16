@@ -17,6 +17,7 @@ mod chain;
 mod chain_node_ref;
 mod node_capabilities;
 mod node_element;
+mod node_state;
 mod scroll_axis_range;
 mod semantics_configuration;
 
@@ -25,6 +26,7 @@ pub use chain::*;
 pub use chain_node_ref::{ModifierChainIter, ModifierChainNodeRef};
 pub use node_capabilities::NodeCapabilities;
 pub use node_element::{ModifierNodeElement, NodeHandle, WeakNodeHandle};
+pub use node_state::NodeState;
 pub use scroll_axis_range::ScrollAxisRange;
 pub use semantics_configuration::{SemanticsConfiguration, SemanticsSpec};
 
@@ -155,56 +157,6 @@ impl NodePath {
     #[inline]
     fn delegates(&self) -> &[u8] {
         &self.delegate_buf[..self.delegate_len as usize]
-    }
-}
-
-/// Runtime state tracked for every [`ModifierNode`].
-///
-/// This type is part of the internal node system API and should not be directly
-/// constructed or manipulated by external code. Modifier nodes automatically receive
-/// and manage their NodeState through the modifier chain infrastructure.
-#[derive(Debug)]
-pub struct NodeState {
-    capabilities: Cell<NodeCapabilities>,
-    attached: Cell<bool>,
-}
-
-impl Default for NodeState {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl NodeState {
-    /// Creates the state of a node that is not attached to a chain yet and has no capabilities.
-    pub const fn new() -> Self {
-        Self {
-            capabilities: Cell::new(NodeCapabilities::empty()),
-            attached: Cell::new(false),
-        }
-    }
-
-    /// Records the capabilities of the node that owns this state. The chain calls it when it adds
-    /// or updates the node.
-    pub fn set_capabilities(&self, capabilities: NodeCapabilities) {
-        self.capabilities.set(capabilities);
-    }
-
-    /// The capabilities of the node that owns this state.
-    #[inline]
-    pub fn capabilities(&self) -> NodeCapabilities {
-        self.capabilities.get()
-    }
-
-    // The chain marks a node attached before `on_attach` and detached after `on_detach`.
-    pub(crate) fn set_attached(&self, attached: bool) {
-        self.attached.set(attached);
-    }
-
-    /// Whether the node is attached to a chain. It is true after `on_attach` ran and before
-    /// `on_detach` runs.
-    pub fn is_attached(&self) -> bool {
-        self.attached.get()
     }
 }
 

@@ -55,14 +55,14 @@ impl SlotTable {
         }
         if let Some(node) = subtree.nodes.iter().find(|node| {
             !matches!(
-                node.lifecycle,
+                node.lifecycle(),
                 super::NodeLifecycle::Active | super::NodeLifecycle::RetainedDetached
             )
         }) {
             log::error!(
                 "slot table rejected detached subtree restore with invalid node lifecycle for node {}: {:?}",
-                node.id,
-                node.lifecycle
+                node.id(),
+                node.lifecycle()
             );
             return false;
         }

@@ -1,44 +1,254 @@
 // Values of one kind a store keeps by index, the index of a removed one
-// going to the next one put in.
+// going to the next one put in. Small hot slabs keep a flat `Vec` for direct
+// single-lookup indexing, while large per-tile slabs (`ChunkedSlab`) use
+// fixed-size chunks past the first to avoid power-of-two growth slack.
 
 use std::ops::{Index, IndexMut};
 
 use cranpose_core::collections::growth_slack::GrowthSlack;
 
-#[derive(Clone)]
-pub(crate) struct Slab<T> {
-    entries: Vec<Option<T>>,
-    free: Vec<u32>,
+const SLAB_CHUNK_SHIFT: usize = 10;
+const SLAB_CHUNK_LEN: usize = 1 << SLAB_CHUNK_SHIFT;
+const SLAB_CHUNK_MASK: usize = SLAB_CHUNK_LEN - 1;
+
+#[inline]
+const fn chunk_pos(index: usize) -> (usize, usize) {
+    (index >> SLAB_CHUNK_SHIFT, index & SLAB_CHUNK_MASK)
 }
 
-impl<T> Default for Slab<T> {
+pub(crate) trait SlabSlots<T>: Default {
+    fn len(&self) -> usize;
+    fn push(&mut self, value: Option<T>) -> usize;
+    fn entry(&self, index: usize) -> Option<&T>;
+    fn entry_mut(&mut self, index: usize) -> Option<&mut Option<T>>;
+    fn slot_ref(&self, index: usize) -> Option<&T>;
+    fn slot_mut(&mut self, index: usize) -> &mut Option<T>;
+    fn clear(&mut self);
+    fn heap_bytes(&self) -> usize;
+    fn trim_growth_slack(&mut self);
+    fn cut_free_tail(&mut self) -> bool;
+}
+
+#[derive(Clone)]
+pub(crate) struct FlatSlots<T>(Vec<Option<T>>);
+
+impl<T> Default for FlatSlots<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T> SlabSlots<T> for FlatSlots<T> {
+    #[inline]
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[inline]
+    fn push(&mut self, value: Option<T>) -> usize {
+        let index = self.0.len();
+        self.0.push(value);
+        index
+    }
+
+    #[inline]
+    fn entry(&self, index: usize) -> Option<&T> {
+        self.0.get(index)?.as_ref()
+    }
+
+    #[inline]
+    fn entry_mut(&mut self, index: usize) -> Option<&mut Option<T>> {
+        self.0.get_mut(index)
+    }
+
+    #[inline]
+    fn slot_ref(&self, index: usize) -> Option<&T> {
+        self.0[index].as_ref()
+    }
+
+    #[inline]
+    fn slot_mut(&mut self, index: usize) -> &mut Option<T> {
+        &mut self.0[index]
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    fn heap_bytes(&self) -> usize {
+        self.0.capacity() * size_of::<Option<T>>()
+    }
+
+    fn trim_growth_slack(&mut self) {
+        self.0.trim_growth_slack();
+    }
+
+    fn cut_free_tail(&mut self) -> bool {
+        let keep = self
+            .0
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |i| i + 1);
+        if keep == self.0.len() {
+            return false;
+        }
+        // The cut entries are empty: a truncate would drop each of them with
+        // the drop code of the entry type, which every slab would repeat.
+        std::mem::forget(self.0.drain(keep..));
+        true
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ChunkedSlots<T> {
+    chunks: Vec<Vec<Option<T>>>,
+    len: usize,
+}
+
+impl<T> Default for ChunkedSlots<T> {
     fn default() -> Self {
         Self {
-            entries: Vec::new(),
-            free: Vec::new(),
+            chunks: Vec::new(),
+            len: 0,
         }
     }
 }
 
-impl<T> Slab<T> {
+impl<T> SlabSlots<T> for ChunkedSlots<T> {
+    #[inline]
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn push(&mut self, value: Option<T>) -> usize {
+        let index = self.len;
+        if self
+            .chunks
+            .last()
+            .is_none_or(|chunk| chunk.len() == SLAB_CHUNK_LEN)
+        {
+            let chunk = if self.chunks.is_empty() {
+                Vec::new()
+            } else {
+                Vec::with_capacity(SLAB_CHUNK_LEN)
+            };
+            self.chunks.push(chunk);
+        }
+        self.chunks
+            .last_mut()
+            .expect("a chunk was just ensured")
+            .push(value);
+        self.len += 1;
+        index
+    }
+
+    #[inline]
+    fn entry(&self, index: usize) -> Option<&T> {
+        let (chunk, offset) = chunk_pos(index);
+        self.chunks.get(chunk)?.get(offset)?.as_ref()
+    }
+
+    #[inline]
+    fn entry_mut(&mut self, index: usize) -> Option<&mut Option<T>> {
+        let (chunk, offset) = chunk_pos(index);
+        self.chunks.get_mut(chunk)?.get_mut(offset)
+    }
+
+    #[inline]
+    fn slot_ref(&self, index: usize) -> Option<&T> {
+        let (chunk, offset) = chunk_pos(index);
+        self.chunks[chunk][offset].as_ref()
+    }
+
+    #[inline]
+    fn slot_mut(&mut self, index: usize) -> &mut Option<T> {
+        let (chunk, offset) = chunk_pos(index);
+        &mut self.chunks[chunk][offset]
+    }
+
+    fn clear(&mut self) {
+        self.chunks.clear();
+        self.len = 0;
+    }
+
+    fn heap_bytes(&self) -> usize {
+        let chunk_bytes: usize = self
+            .chunks
+            .iter()
+            .map(|chunk| chunk.capacity() * size_of::<Option<T>>())
+            .sum();
+        self.chunks.capacity() * size_of::<Vec<Option<T>>>() + chunk_bytes
+    }
+
+    fn trim_growth_slack(&mut self) {
+        self.chunks.trim_growth_slack();
+        if let Some(last) = self.chunks.last_mut() {
+            last.trim_growth_slack();
+        }
+    }
+
+    fn cut_free_tail(&mut self) -> bool {
+        let mut cut = false;
+        while let Some(last) = self.chunks.last_mut() {
+            match last.iter().rposition(Option::is_some) {
+                Some(pos) => {
+                    let keep = pos + 1;
+                    if keep < last.len() {
+                        let removed = last.len() - keep;
+                        std::mem::forget(last.drain(keep..));
+                        self.len -= removed;
+                        cut = true;
+                    }
+                    break;
+                }
+                None => {
+                    let removed = last.len();
+                    std::mem::forget(last.drain(..));
+                    self.chunks.pop();
+                    self.len -= removed;
+                    cut = true;
+                }
+            }
+        }
+        cut
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Slab<T, S = FlatSlots<T>> {
+    slots: S,
+    free: Vec<u32>,
+    _marker: std::marker::PhantomData<T>,
+}
+
+pub(crate) type ChunkedSlab<T> = Slab<T, ChunkedSlots<T>>;
+
+impl<T, S: SlabSlots<T>> Default for Slab<T, S> {
+    fn default() -> Self {
+        Self {
+            slots: S::default(),
+            free: Vec::new(),
+            _marker: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<T, S: SlabSlots<T>> Slab<T, S> {
     pub(crate) fn insert(&mut self, value: T) -> usize {
         match self.free.pop() {
             Some(index) => {
                 let index = index as usize;
-                self.entries[index] = Some(value);
+                *self.slots.slot_mut(index) = Some(value);
                 index
             }
-            None => {
-                self.entries.push(Some(value));
-                self.entries.len() - 1
-            }
+            None => self.slots.push(Some(value)),
         }
     }
 
     // Drops the entry at `index` where it lies, which a move out would copy
     // first.
     pub(crate) fn remove(&mut self, index: usize) {
-        let Some(entry) = self.entries.get_mut(index) else {
+        let Some(entry) = self.slots.entry_mut(index) else {
             return;
         };
         if entry.is_none() {
@@ -48,9 +258,10 @@ impl<T> Slab<T> {
         self.free
             .push(u32::try_from(index).expect("fewer than 2^32 entries"));
     }
+
     // Takes the entry at `index` out; its index goes to the next one put in.
     pub(crate) fn take(&mut self, index: usize) -> Option<T> {
-        let value = self.entries.get_mut(index)?.take()?;
+        let value = self.slots.entry_mut(index)?.take()?;
         self.free
             .push(u32::try_from(index).expect("fewer than 2^32 entries"));
         Some(value)
@@ -59,12 +270,12 @@ impl<T> Slab<T> {
     // Takes the entry at `index` out while its index stays its own: no
     // other entry takes the index before `put` fills it again.
     pub(crate) fn lend(&mut self, index: usize) -> Option<T> {
-        self.entries.get_mut(index)?.take()
+        self.slots.entry_mut(index)?.take()
     }
 
     // Fills the entry at `index`, which `lend` took out.
     pub(crate) fn put(&mut self, index: usize, value: T) {
-        self.entries[index] = Some(value);
+        *self.slots.slot_mut(index) = Some(value);
     }
 
     // Takes an index for a value that `put` fills later: no other entry
@@ -72,60 +283,61 @@ impl<T> Slab<T> {
     pub(crate) fn reserve(&mut self) -> usize {
         match self.free.pop() {
             Some(index) => index as usize,
-            None => {
-                self.entries.push(None);
-                self.entries.len() - 1
-            }
+            None => self.slots.push(None),
         }
     }
 
     // The entry at `index`, `None` for a free one.
+    #[inline]
     pub(crate) fn slot(&self, index: usize) -> Option<&T> {
-        self.entries.get(index)?.as_ref()
+        self.slots.entry(index)
     }
 
+    #[inline]
     pub(crate) fn slot_mut(&mut self, index: usize) -> Option<&mut T> {
-        self.entries.get_mut(index)?.as_mut()
+        self.slots.entry_mut(index)?.as_mut()
     }
 
     // The slots the slab holds, free ones among them.
     pub(crate) fn slot_count(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub(crate) fn values(&self) -> impl Iterator<Item = &T> {
-        self.entries.iter().flatten()
+        self.slots.len()
     }
 
     pub(crate) fn heap_bytes(&self) -> usize {
-        self.entries.capacity() * size_of::<Option<T>>() + self.free.capacity() * size_of::<u32>()
+        self.slots.heap_bytes() + self.free.capacity() * size_of::<u32>()
     }
 
     // Lets go of every entry, and of the room of the free list, which no
     // removal takes again.
     pub(crate) fn clear(&mut self) {
-        self.entries.clear();
+        self.slots.clear();
         self.free = Vec::new();
     }
 
     pub(crate) fn trim_growth_slack(&mut self) {
-        self.entries.trim_growth_slack();
+        self.slots.trim_growth_slack();
     }
 
     // Cuts the empty entries at the end, so the room they took can go.
     pub(crate) fn cut_free_tail(&mut self) {
-        let len = self
-            .entries
-            .iter()
-            .rposition(Option::is_some)
-            .map_or(0, |last| last + 1);
-        if len < self.entries.len() {
-            // The cut entries are empty: a truncate would drop each of them
-            // with the drop code of the entry type, which every slab would
-            // repeat.
-            std::mem::forget(self.entries.drain(len..));
-            cut_free_list(&mut self.free, len);
+        if self.slots.cut_free_tail() {
+            cut_free_list(&mut self.free, self.slots.len());
         }
+    }
+}
+
+impl<T> Slab<T, FlatSlots<T>> {
+    pub(crate) fn values(&self) -> impl Iterator<Item = &T> {
+        self.slots.0.iter().flatten()
+    }
+}
+
+impl<T> Slab<T, ChunkedSlots<T>> {
+    pub(crate) fn values(&self) -> impl Iterator<Item = &T> {
+        self.slots
+            .chunks
+            .iter()
+            .flat_map(|chunk| chunk.iter().flatten())
     }
 }
 
@@ -137,19 +349,22 @@ fn cut_free_list(free: &mut Vec<u32>, len: usize) {
     free.trim_growth_slack();
 }
 
-impl<T> Index<usize> for Slab<T> {
+impl<T, S: SlabSlots<T>> Index<usize> for Slab<T, S> {
     type Output = T;
 
+    #[inline]
     fn index(&self, index: usize) -> &T {
-        self.entries[index]
-            .as_ref()
+        self.slots
+            .slot_ref(index)
             .expect("a live handle names a present entry")
     }
 }
 
-impl<T> IndexMut<usize> for Slab<T> {
+impl<T, S: SlabSlots<T>> IndexMut<usize> for Slab<T, S> {
+    #[inline]
     fn index_mut(&mut self, index: usize) -> &mut T {
-        self.entries[index]
+        self.slots
+            .slot_mut(index)
             .as_mut()
             .expect("a live handle names a present entry")
     }

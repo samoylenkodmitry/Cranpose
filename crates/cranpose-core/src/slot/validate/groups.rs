@@ -196,8 +196,8 @@ impl SlotTreeView<'_> {
     ) -> SlotInvariantError {
         SlotInvariantError::NodeOrderMismatch {
             tree: self.tree,
-            node_id: node.id,
-            child_groups_before: node.child_groups_before,
+            node_id: node.id(),
+            child_groups_before: node.child_groups_before(),
             previous_child_groups_before,
         }
     }

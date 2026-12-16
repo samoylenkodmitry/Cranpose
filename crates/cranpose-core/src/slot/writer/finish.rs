@@ -141,7 +141,7 @@ impl SlotTable {
         if tail_nodes {
             self.flush_pending_ancestor_spans(state);
             let removed = self.remove_group_node_tail_at_cursor(group_anchor, node_cursor);
-            direct_nodes.extend(removed.into_iter().map(|node| node.id));
+            direct_nodes.extend(removed.into_iter().map(super::super::types::NodeRecord::id));
         }
 
         let detached_children = if leftovers.children {

@@ -82,7 +82,7 @@ pub(crate) enum CompactCoordinatorRect {
     },
 }
 
-fn encode_inset_q16(value: f32) -> Option<u16> {
+pub(crate) fn encode_inset_q16(value: f32) -> Option<u16> {
     let bits = value.to_bits();
     if bits == 0 {
         return Some(0);
@@ -101,6 +101,11 @@ fn encode_inset_q16(value: f32) -> Option<u16> {
         return None;
     }
     u16::try_from(sig >> shift).ok()
+}
+
+#[inline]
+pub(crate) fn decode_inset_q16(encoded: u16) -> f32 {
+    f32::from(encoded) * 0.0625
 }
 
 const _: () = assert!(
@@ -127,8 +132,8 @@ impl CompactCoordinatorRect {
                 vertical_q16,
                 ..
             } => EdgeInsets::symmetric(
-                f32::from(*horizontal_q16) * 0.0625,
-                f32::from(*vertical_q16) * 0.0625,
+                decode_inset_q16(*horizontal_q16),
+                decode_inset_q16(*vertical_q16),
             ),
         }
     }
