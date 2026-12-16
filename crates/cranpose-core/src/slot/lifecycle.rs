@@ -1,18 +1,26 @@
-use std::any::Any;
+use std::{any::Any, rc::Rc};
 
 use super::{DetachedSubtree, SlotLifecycleDebugStats, SlotTable};
 
-pub(crate) struct DeferredDrop {
-    value: Box<dyn Any>,
+pub(crate) enum DeferredDrop {
+    Boxed(Box<dyn Any>),
+    Owned(Rc<dyn Any>),
 }
 
 impl DeferredDrop {
     pub(crate) fn payload(value: Box<dyn Any>) -> Self {
-        Self { value }
+        Self::Boxed(value)
+    }
+
+    pub(crate) fn owned(value: Rc<dyn Any>) -> Self {
+        Self::Owned(value)
     }
 
     pub(crate) fn dispose(self) {
-        drop(self.value);
+        match self {
+            Self::Boxed(value) => drop(value),
+            Self::Owned(value) => drop(value),
+        }
     }
 }
 

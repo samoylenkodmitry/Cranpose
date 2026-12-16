@@ -43,6 +43,13 @@ impl Drop for RememberedMovable {
 // Returns the movable id when `payload` is the sole owner of a remembered
 // movable with no live `MovableContent` handles anywhere outside the slot.
 pub(crate) fn sole_owned_movable_id(payload: &dyn std::any::Any) -> Option<Key> {
+    if let Some(detached) = payload.downcast_ref::<crate::slot::DetachedOwned>() {
+        return crate::Owned::<RememberedMovable>::with_any_rc(
+            &detached.0,
+            |owner, strong, weak| (strong == 1 && weak == 0).then_some(owner.id),
+        )
+        .flatten();
+    }
     let owned = payload.downcast_ref::<crate::Owned<RememberedMovable>>()?;
     (owned.strong_count() == 1 && owned.weak_count() == 0).then(|| owned.with(|owner| owner.id))
 }
@@ -50,6 +57,12 @@ pub(crate) fn sole_owned_movable_id(payload: &dyn std::any::Any) -> Option<Key> 
 // Marks a remembered movable whose content is already being disposed inline
 // with its owning subtree, so dropping the owner performs no redundant lookup.
 pub(crate) fn disarm_remembered_movable(payload: &dyn std::any::Any) {
+    if let Some(detached) = payload.downcast_ref::<crate::slot::DetachedOwned>() {
+        crate::Owned::<RememberedMovable>::with_any_rc(&detached.0, |owner, _, _| {
+            owner.state.set(MovableOwnerState::DisposedWithSubtree);
+        });
+        return;
+    }
     if let Some(owned) = payload.downcast_ref::<crate::Owned<RememberedMovable>>() {
         owned.with(|owner| owner.state.set(MovableOwnerState::DisposedWithSubtree));
     }

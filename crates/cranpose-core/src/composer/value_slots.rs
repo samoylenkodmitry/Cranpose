@@ -3,7 +3,7 @@ use std::marker::PhantomData;
 use super::Composer;
 use crate::{
     Key, Owned,
-    slot::{PayloadInit, PayloadKind, ValueSlotId, payload_make},
+    slot::{PayloadInit, PayloadKind, ValueSlotId, payload_make, payload_make_owned},
 };
 
 /// A typed reference to a value stored in a slot, made by `Composer::use_value_slot`. It is valid
@@ -68,7 +68,7 @@ impl Composer {
 
     #[doc(hidden)]
     pub fn remember_at<T: 'static>(&self, source: Key, init: impl FnOnce() -> T) -> Owned<T> {
-        let mut make = payload_make(|| Owned::collecting(init));
+        let mut make = payload_make_owned(init);
         let mut init = PayloadInit::new::<Owned<T>>(source, &mut make);
         self.with_slot_session_mut(|slots| slots.remember_value(PayloadKind::Remember, &mut init))
     }
@@ -80,7 +80,7 @@ impl Composer {
         init: impl FnOnce() -> T,
     ) -> Owned<T> {
         let source = crate::caller_location_key().scoped(source_salt);
-        let mut make = payload_make(|| Owned::collecting(init));
+        let mut make = payload_make_owned(init);
         let mut init = PayloadInit::new::<Owned<T>>(source, &mut make);
         self.with_slot_session_mut(|slots| slots.remember_value(PayloadKind::Internal, &mut init))
     }

@@ -47,11 +47,11 @@ pub(crate) use lifecycle::{DeferredDrop, SlotLifecycleCoordinator};
 pub(crate) use movable::{
     MOVABLE_PLACEHOLDER_STATIC_KEY, MOVABLE_STATIC_KEY, MovableAttachment, MovableIndex,
 };
-pub(crate) use payload::{PayloadInit, payload_make};
+pub(crate) use payload::{PayloadInit, payload_make, payload_make_owned};
 #[cfg(any(test, debug_assertions))]
 pub(crate) use payload_anchors::PayloadAnchorLifecycle;
 pub(crate) use payload_anchors::PayloadAnchorRegistry;
-pub(crate) use payload_slab::{PayloadSlabs, PayloadValue};
+pub(crate) use payload_slab::{DetachedOwned, PayloadSlabs, PayloadValue};
 pub(in crate::slot) use ranges::{
     DirectChildRange, GroupNodeRange, GroupPayloadRange, GroupRange, NodeRange, PayloadRange,
     SubtreeRange,

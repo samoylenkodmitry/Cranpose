@@ -1,4 +1,5 @@
 use std::{
+    any::Any,
     cell::{Ref, RefCell, RefMut},
     rc::{Rc, Weak},
 };
@@ -15,7 +16,11 @@ pub struct Owned<T> {
 
 struct OwnedInner<T> {
     value: RefCell<T>,
-    _states: Vec<Rc<StateHandleLease>>,
+    #[expect(
+        clippy::box_collection,
+        reason = "keeps OwnedInner 16 B smaller when no states are captured during init"
+    )]
+    _states: Option<Box<Vec<Rc<StateHandleLease>>>>,
 }
 
 impl<T> Clone for Owned<T> {
@@ -42,7 +47,7 @@ impl<T> Owned<T> {
         Self {
             inner: Rc::new(OwnedInner {
                 value: RefCell::new(value),
-                _states: states,
+                _states: (!states.is_empty()).then(|| Box::new(states)),
             }),
         }
     }
@@ -106,5 +111,30 @@ impl<T> WeakOwned<T> {
         let inner = self.inner.upgrade()?;
         let borrow = inner.value.borrow();
         Some(f(&*borrow))
+    }
+}
+
+impl<T: 'static> Owned<T> {
+    pub(crate) fn into_any_rc(self) -> Rc<dyn Any> {
+        self.inner
+    }
+
+    pub(crate) fn from_any_rc(rc: &Rc<dyn Any>) -> Option<Self> {
+        Rc::clone(rc)
+            .downcast::<OwnedInner<T>>()
+            .ok()
+            .map(|inner| Self { inner })
+    }
+
+    pub(crate) fn with_any_rc<R>(
+        rc: &Rc<dyn Any>,
+        f: impl FnOnce(&T, usize, usize) -> R,
+    ) -> Option<R> {
+        let inner = rc.downcast_ref::<OwnedInner<T>>()?;
+        Some(f(
+            &inner.value.borrow(),
+            Rc::strong_count(rc),
+            Rc::weak_count(rc),
+        ))
     }
 }

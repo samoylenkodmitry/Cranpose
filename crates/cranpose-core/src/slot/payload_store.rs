@@ -5,11 +5,11 @@ use std::ops::Range;
 #[cfg(any(test, debug_assertions))]
 use super::SlotInvariantError;
 use super::{
-    DeferredDrop, PayloadAnchor, PayloadRecord, PayloadSlabs, PayloadType, PayloadValue,
-    checked_usize_to_u32, segments::SegmentItems,
+    DeferredDrop, DetachedOwned, PayloadRecord, PayloadSlabs, PayloadValue, checked_usize_to_u32,
+    segments::SegmentItems,
 };
 #[cfg(test)]
-use super::{PayloadInit, PayloadKind};
+use super::{PayloadAnchor, PayloadInit, PayloadKind, PayloadType};
 use crate::collections::growth_slack::GrowthSlack;
 
 const ORDER_ENTRY_BYTES: usize = size_of::<u32>();
@@ -74,10 +74,25 @@ impl PayloadStore {
     ) -> Option<&'a T> {
         match &record.value {
             PayloadValue::Boxed(value) => value.downcast_ref::<T>(),
-            PayloadValue::Slab(slot) => self.slabs.get::<T>(*slot),
+            PayloadValue::Owned(_) => None,
         }
     }
 
+    #[inline]
+    pub(in crate::slot) fn resolve_owned<T: 'static>(
+        &self,
+        record: &PayloadRecord,
+    ) -> Option<crate::Owned<T>> {
+        match &record.value {
+            PayloadValue::Owned(slot) => self
+                .slabs
+                .owned(*slot)
+                .and_then(crate::Owned::<T>::from_any_rc),
+            PayloadValue::Boxed(value) => value.downcast_ref::<crate::Owned<T>>().cloned(),
+        }
+    }
+
+    #[cfg(test)]
     #[inline]
     pub(in crate::slot) fn value_at<T: 'static>(
         &self,
@@ -86,25 +101,9 @@ impl PayloadStore {
         let record = self.get(index)?;
         let resolved = match &record.value {
             PayloadValue::Boxed(value) => value.downcast_ref::<T>(),
-            PayloadValue::Slab(slot) => self.slabs.get::<T>(*slot),
+            PayloadValue::Owned(_) => None,
         };
         Some(resolved.ok_or((record.anchor, record.payload_type)))
-    }
-
-    #[inline]
-    pub(in crate::slot) fn value_at_mut<T: 'static>(
-        &mut self,
-        index: usize,
-    ) -> Option<Result<&mut T, (PayloadAnchor, &'static PayloadType)>> {
-        let slot = *self.order.get(index)?;
-        let record = self.slots.get_mut(slot as usize)?.as_mut()?;
-        let anchor = record.anchor;
-        let payload_type = record.payload_type;
-        let resolved = match &mut record.value {
-            PayloadValue::Boxed(value) => value.downcast_mut::<T>(),
-            PayloadValue::Slab(slab_slot) => self.slabs.slot_mut::<T>(*slab_slot),
-        };
-        Some(resolved.ok_or((anchor, payload_type)))
     }
 
     #[cfg(test)]
@@ -128,10 +127,10 @@ impl PayloadStore {
         record.kind = kind;
         match old_value {
             PayloadValue::Boxed(value) => value,
-            PayloadValue::Slab(slab_slot) => self
+            PayloadValue::Owned(slot) => self
                 .slabs
-                .take_boxed(slab_slot)
-                .expect("replaced payload slab slot must exist"),
+                .take_detached(slot)
+                .expect("replaced owned payload slot must exist"),
         }
     }
 
@@ -147,13 +146,15 @@ impl PayloadStore {
             if let Some(Some(payload)) = slots.get_mut(slot as usize)
                 && let Some(fresh) = payload.payload_type.fresh
             {
-                let old = std::mem::replace(&mut payload.value, PayloadValue::Boxed(fresh()));
-                let boxed = match old {
-                    PayloadValue::Boxed(value) => Some(value),
-                    PayloadValue::Slab(slab_slot) => slabs.take_boxed(slab_slot),
-                };
-                if let Some(value) = boxed {
-                    drops.push(DeferredDrop::payload(value));
+                let replacement = slabs.insert_owned(fresh());
+                let old = std::mem::replace(&mut payload.value, replacement);
+                match old {
+                    PayloadValue::Boxed(value) => drops.push(DeferredDrop::payload(value)),
+                    PayloadValue::Owned(owned_slot) => {
+                        if let Some(rc) = slabs.take_owned(owned_slot) {
+                            drops.push(DeferredDrop::owned(rc));
+                        }
+                    }
                 }
             }
         }
@@ -172,7 +173,15 @@ impl PayloadStore {
         order
             .drain(..)
             .rev()
-            .filter_map(|slot| slots.get_mut(slot as usize)?.take())
+            .filter_map(|slot| {
+                let mut payload = slots.get_mut(slot as usize)?.take()?;
+                if let PayloadValue::Owned(owned_slot) = payload.value
+                    && let Some(boxed) = slabs.take_detached(owned_slot)
+                {
+                    payload.value = PayloadValue::Boxed(boxed);
+                }
+                Some(payload)
+            })
             .for_each(sink);
         slots.clear();
         free.clear();
@@ -193,9 +202,9 @@ impl PayloadStore {
             };
             match payload.value {
                 PayloadValue::Boxed(value) => sink(DeferredDrop::payload(value)),
-                PayloadValue::Slab(slab_slot) => {
-                    if let Some(value) = slabs.take_deferred_drop_boxed(slab_slot) {
-                        sink(DeferredDrop::payload(value));
+                PayloadValue::Owned(owned_slot) => {
+                    if let Some(rc) = slabs.take_owned(owned_slot) {
+                        sink(DeferredDrop::owned(rc));
                     }
                 }
             }
@@ -238,7 +247,12 @@ impl PayloadStore {
         self.order.shrink_to_fit();
         self.slots.shrink_to_fit();
         self.free.shrink_to_fit();
-        self.slabs.compact();
+        let Self { slots, slabs, .. } = self;
+        slabs.compact_with(|remap| {
+            for payload in slots.iter_mut().flatten() {
+                remap(&mut payload.value);
+            }
+        });
     }
 
     pub(in crate::slot) fn capacity(&self) -> usize {
@@ -295,11 +309,11 @@ impl PayloadStore {
             log::error!("payload store ignored removal of vacant slot {slot}");
             return None;
         };
-        if let PayloadValue::Slab(slab_slot) = payload.value {
-            if let Some(boxed) = slabs.take_boxed(slab_slot) {
+        if let PayloadValue::Owned(owned_slot) = payload.value {
+            if let Some(boxed) = slabs.take_detached(owned_slot) {
                 payload.value = PayloadValue::Boxed(boxed);
             } else {
-                log::error!("payload store missing slab slot during vacate");
+                log::error!("payload store missing owned slot during vacate");
                 payload.value = PayloadValue::Boxed(Box::new(()));
             }
         }
@@ -410,13 +424,23 @@ impl SegmentItems for PayloadStore {
     fn insert_items(&mut self, index: usize, payloads: Vec<PayloadRecord>) {
         self.note_shift(self.order.len().saturating_sub(index));
         let Self {
-            order, slots, free, ..
+            order,
+            slots,
+            free,
+            slabs,
+            ..
         } = self;
         order.splice(
             index..index,
-            payloads
-                .into_iter()
-                .map(|payload| Self::occupy(slots, free, payload)),
+            payloads.into_iter().map(|mut payload| {
+                if let PayloadValue::Boxed(boxed) = payload.value {
+                    payload.value = match boxed.downcast::<DetachedOwned>() {
+                        Ok(detached) => slabs.insert_owned(detached.0),
+                        Err(boxed) => PayloadValue::Boxed(boxed),
+                    };
+                }
+                Self::occupy(slots, free, payload)
+            }),
         );
     }
 
