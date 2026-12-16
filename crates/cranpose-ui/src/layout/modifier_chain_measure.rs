@@ -46,14 +46,19 @@ impl LayoutBuilderState {
             let runtime_state = parts.runtime_state().borrow();
             let mut empty_placements = Vec::new();
             let mut empty_indices = Vec::new();
-            return Ok(self.measure_through_modifier_chain(
+            let measurement = self.measure_through_modifier_chain(
                 node_id,
                 &runtime_state,
                 chain,
                 constraints,
                 &mut empty_placements,
                 &mut empty_indices,
-            ));
+            );
+            runtime_state.coordinator_chain.note_one_content_offset(
+                parts.layout_state().content_offset(),
+                measurement.content_offset,
+            );
+            return Ok(measurement);
         };
         let _frame_binding_cleanup = self.child_error.enter(parts.runtime_state());
         self.bind_layout_children(
@@ -73,6 +78,10 @@ impl LayoutBuilderState {
             &mut pools.placements,
             &mut pools.placement_indices,
         );
+        runtime_state.coordinator_chain.note_one_content_offset(
+            parts.layout_state().content_offset(),
+            measurement.content_offset,
+        );
         if let Some(err) = self.child_error.take() {
             for child in runtime_state.child_states().iter() {
                 child.record().set_measured_this_pass(false);
@@ -84,11 +93,7 @@ impl LayoutBuilderState {
             }
             return Err(err);
         }
-        runtime_state.place_measured_children(
-            &pools.placements,
-            &pools.placement_indices,
-            measurement.content_offset,
-        );
+        runtime_state.place_measured_children(&pools.placements, &pools.placement_indices);
         Ok(measurement)
     }
 

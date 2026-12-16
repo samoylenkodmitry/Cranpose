@@ -194,7 +194,7 @@ impl LayoutBuilderState {
                 if let Some(err) = measure_error.borrow_mut().take() {
                     return Err(err);
                 }
-                let (size, accumulated, explicit_lines, moved_coordinators) = {
+                let (size, content_offset, explicit_lines, moved_coordinators) = {
                     let runtime_state = parts.runtime_state().borrow();
                     let (size, accumulated, explicit_lines) =
                         runtime_state.coordinator_chain.exit_direct(
@@ -203,9 +203,17 @@ impl LayoutBuilderState {
                             result.alignment_lines,
                             &mut trace,
                         );
+                    let content_offset = Point {
+                        x: accumulated.x - offset.x,
+                        y: accumulated.y - offset.y,
+                    };
+                    runtime_state.coordinator_chain.note_one_content_offset(
+                        parts.layout_state().content_offset(),
+                        content_offset,
+                    );
                     (
                         size,
-                        accumulated,
+                        content_offset,
                         explicit_lines,
                         runtime_state.take_moved_coordinators(),
                     )
@@ -213,10 +221,7 @@ impl LayoutBuilderState {
                 Ok(SubcomposeChainMeasurement {
                     size,
                     offset,
-                    content_offset: Point {
-                        x: accumulated.x - offset.x,
-                        y: accumulated.y - offset.y,
-                    },
+                    content_offset,
                     explicit_lines,
                     inner_constraints,
                     placements: result.placements,
@@ -258,6 +263,14 @@ impl LayoutBuilderState {
         let (placeable, moved_coordinators) = {
             let runtime_state = parts.runtime_state().borrow();
             let placeable = runtime_state.coordinator_chain.measure(&frame, constraints);
+            let (acc_x, acc_y) = placeable.content_offset();
+            runtime_state.coordinator_chain.note_one_content_offset(
+                parts.layout_state().content_offset(),
+                Point {
+                    x: acc_x - offset.x,
+                    y: acc_y - offset.y,
+                },
+            );
             (placeable, runtime_state.take_moved_coordinators())
         };
         let invalidations = frame.take_invalidations();
@@ -476,7 +489,7 @@ impl LayoutBuilderState {
                 subcompose_placement(content_offset, placement, child);
             let _placed = read_live_layout_node(&mut applier, placement.node_id, |node| {
                 node.place(retained, node_id, &self.context);
-                node.keep_in_parent(policy_position);
+                node.keep_in_parent();
             });
             merge_alignment_lines(&mut alignment_lines, child, policy_position);
         }
@@ -499,7 +512,7 @@ impl LayoutBuilderState {
                 if let Some(applier) = applier.as_mut() {
                     let _placed = read_live_layout_node(applier, placement.node_id, |node| {
                         node.place(retained, target.0, &self.context);
-                        node.keep_in_parent(policy_position);
+                        node.keep_in_parent();
                     });
                 }
                 merge_alignment_lines(alignment_lines, child, policy_position);
@@ -531,7 +544,7 @@ impl LayoutBuilderState {
                 if let Some(applier) = applier.as_mut() {
                     let _placed = read_live_layout_node(applier, placement.node_id, |node| {
                         node.place(retained, node_id, &self.context);
-                        node.keep_in_parent(policy_position);
+                        node.keep_in_parent();
                         if let Some(slots) = measured.as_deref_mut()
                             && slots.has_unplaced()
                             && let Some(slot) = node.subcompose_slot()
@@ -657,7 +670,7 @@ impl LayoutBuilderState {
                 if let Some(applier) = applier.as_deref_mut() {
                     let _placed = read_live_layout_node(applier, placement.node_id, |node| {
                         node.place(retained, target.0, &self.context);
-                        node.keep_in_parent(policy_position);
+                        node.keep_in_parent();
                     });
                 }
                 merge_alignment_lines(alignment_lines, child, policy_position);
@@ -685,7 +698,7 @@ impl LayoutBuilderState {
         if let Ok(mut applier) = self.applier.try_borrow_typed() {
             let _placed = read_live_layout_node(&mut applier, placement.node_id, |node| {
                 node.place(retained, node_id, &self.context);
-                node.keep_in_parent(policy_position);
+                node.keep_in_parent();
             });
         }
         merge_alignment_lines(alignment_lines, &recorded, policy_position);
@@ -730,7 +743,7 @@ fn apply_live_placement(
 ) {
     let (policy_position, retained) = subcompose_placement(content_offset, placement, child);
     node.place(retained, node_id, context);
-    node.keep_in_parent(policy_position);
+    node.keep_in_parent();
     merge_alignment_lines(alignment_lines, child, policy_position);
 }
 

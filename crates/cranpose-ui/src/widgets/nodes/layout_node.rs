@@ -43,6 +43,47 @@ const FLAG_NEEDS_FOCUS_SYNC: u8 = 1 << 5;
 const FLAG_DEBUG_MODIFIERS: u8 = 1 << 6;
 const FLAG_SLICES_STALE: u8 = 1 << 7;
 
+const REACH_PRESENT_BIT: u8 = 1 << 0;
+const REACH_MODAL_BIT: u8 = 1 << 1;
+const REACH_HIDDEN_BIT: u8 = 1 << 2;
+const REACH_LIVE_STATE_BIT: u8 = 1 << 3;
+
+#[derive(Clone, Copy, Default)]
+struct PackedSemanticsReach(u8);
+
+impl PackedSemanticsReach {
+    const NONE: Self = Self(0);
+
+    #[inline]
+    fn from_reach(reach: cranpose_foundation::SemanticsReach) -> Self {
+        let mut bits = REACH_PRESENT_BIT;
+        if reach.is_modal {
+            bits |= REACH_MODAL_BIT;
+        }
+        if reach.hidden {
+            bits |= REACH_HIDDEN_BIT;
+        }
+        if reach.merges_live_state {
+            bits |= REACH_LIVE_STATE_BIT;
+        }
+        Self(bits)
+    }
+
+    #[inline]
+    fn is_none(self) -> bool {
+        self.0 == 0
+    }
+
+    #[inline]
+    fn get(self) -> Option<cranpose_foundation::SemanticsReach> {
+        (self.0 != 0).then_some(cranpose_foundation::SemanticsReach {
+            is_modal: (self.0 & REACH_MODAL_BIT) != 0,
+            hidden: (self.0 & REACH_HIDDEN_BIT) != 0,
+            merges_live_state: (self.0 & REACH_LIVE_STATE_BIT) != 0,
+        })
+    }
+}
+
 /// A node of the layout tree.
 ///
 /// Its fields keep the order they are declared in: what a layout pass reads
@@ -63,7 +104,7 @@ pub struct LayoutNode {
     // The chain's modal and hidden flags, read by the modal count and the
     // modal walk: dropped whenever the chain syncs or semantics are
     // invalidated, the two ways its semantics change.
-    semantics_reach: Cell<Option<cranpose_foundation::SemanticsReach>>,
+    semantics_reach: Cell<PackedSemanticsReach>,
     owner_context_id: Cell<Option<crate::render_state::AppContextId>>,
 
     id: NodeIdCell,
@@ -80,8 +121,8 @@ pub struct LayoutNode {
 
 #[cfg(not(feature = "inspection"))]
 const _: () = assert!(
-    size_of::<LayoutNode>() <= 200,
-    "LayoutNode stays at most 200 B"
+    size_of::<LayoutNode>() <= 184,
+    "LayoutNode stays at most 184 B"
 );
 
 #[expect(
@@ -253,7 +294,7 @@ impl LayoutNode {
             density,
             children: SmallVec::new(),
             flags: Cell::new(initial_flags),
-            semantics_reach: Cell::new(None),
+            semantics_reach: Cell::new(PackedSemanticsReach::NONE),
             parent: NodeIdCell::new(None),
             folded_parent: NodeIdCell::new(None),
             id: NodeIdCell::new(None),
@@ -839,7 +880,7 @@ impl LayoutNode {
 
     /// Drops the cached reach and queues the node for the modal count.
     fn forget_semantics_reach(&self) {
-        self.semantics_reach.set(None);
+        self.semantics_reach.set(PackedSemanticsReach::NONE);
         crate::modal_nodes::reach_changed(self.id.get());
     }
 
@@ -852,11 +893,12 @@ impl LayoutNode {
         {
             return cranpose_foundation::SemanticsReach::default();
         }
-        if let Some(reach) = self.semantics_reach.get() {
+        if let Some(reach) = self.semantics_reach.get().get() {
             return reach;
         }
         let reach = crate::modifier::semantics_reach_of_chain(self.modifier_chain.chain());
-        self.semantics_reach.set(Some(reach));
+        self.semantics_reach
+            .set(PackedSemanticsReach::from_reach(reach));
         reach
     }
 
@@ -888,7 +930,7 @@ impl Clone for LayoutNode {
             density: Rc::clone(&self.density),
             children: self.children.clone(),
             flags: Cell::new(self.flags.get() | FLAG_SLICES_STALE),
-            semantics_reach: Cell::new(None),
+            semantics_reach: Cell::new(PackedSemanticsReach::NONE),
             parent: NodeIdCell::new(self.parent.get()),
             folded_parent: NodeIdCell::new(self.folded_parent.get()),
             id: NodeIdCell::new(None),

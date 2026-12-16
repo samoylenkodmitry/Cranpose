@@ -131,7 +131,6 @@ impl Applier for MemoryApplier {
         let rehouse_live_nodes = tombstone_count >= live_count;
         let mut packed_slots = Vec::with_capacity(live_count);
         let mut packed_physical_stable_ids = Vec::with_capacity(live_count);
-        let mut packed_warm_recycled_origins = Vec::with_capacity(live_count);
 
         for physical_id in 0..self.state.slots.len() {
             let slot = std::mem::replace(&mut self.state.slots[physical_id], DenseSlot::EMPTY);
@@ -150,8 +149,6 @@ impl Applier for MemoryApplier {
             let stable_id = Self::unpack_stable_id(stable_id);
             packed_slots.push(slot);
             packed_physical_stable_ids.push(Self::pack_stable_id(stable_id));
-            packed_warm_recycled_origins
-                .push(self.state.physical_warm_recycled_origins[physical_id]);
             self.state
                 .stable_index
                 .set_slot(stable_id, packed_slots.len() - 1);
@@ -165,7 +162,6 @@ impl Applier for MemoryApplier {
 
         self.state.slots = packed_slots;
         self.state.physical_stable_ids = packed_physical_stable_ids;
-        self.state.physical_warm_recycled_origins = packed_warm_recycled_origins;
         self.state.free_ids = BinaryHeap::new();
         debug_assert_eq!(
             self.state.stable_index.live(),
@@ -184,7 +180,7 @@ impl Applier for MemoryApplier {
 
     fn set_recycled_node_origin(&mut self, id: NodeId, origin: RecycleOrigin) {
         if let Some(physical_id) = self.resolve_node_index(id) {
-            self.state.physical_warm_recycled_origins[physical_id] = origin;
+            self.state.slots[physical_id].set_origin(origin);
         } else if let Some(slot) = self.state.high_ids.get_mut(&id)
             && slot.node.is_some()
         {

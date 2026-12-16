@@ -109,97 +109,10 @@ impl LayoutBuilderState {
     }
 }
 
-pub(super) struct LayoutChildFrame {
-    pub(super) builder: Cell<Option<Rc<LayoutBuilderState>>>,
-    pass: Cell<ChildPass>,
-    // The node whose children the frame binds, which places them.
-    parent: NodeIdCell,
-    // How many of the children have a z index other than 0, as their
-    // records last placed or read it.
-    placed_with_z_index: Cell<u32>,
-    // The parts of the parent, whose layout state notes whether it placed
-    // a child with a z index.
-    parent_parts: Weak<LayoutParts>,
-}
+mod layout_child_frame;
 
-const _: () = assert!(
-    size_of::<LayoutChildFrame>() <= 32,
-    "LayoutChildFrame stays at most 32 B"
-);
-
-// What a node binds its children for.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum ChildPass {
-    // A measure of the node, which records how it read each child, for a
-    // later keep of its measurement.
-    #[default]
-    Measure,
-    // An intrinsic size of the node, which its parent asks: the record of
-    // the node's last measure stays as it was.
-    Intrinsics,
-}
-
-impl LayoutChildFrame {
-    pub(super) fn new(parent_parts: Weak<LayoutParts>) -> Self {
-        Self {
-            builder: Cell::new(None),
-            pass: Cell::new(ChildPass::default()),
-            parent: NodeIdCell::new(None),
-            placed_with_z_index: Cell::new(0),
-            parent_parts,
-        }
-    }
-
-    pub(super) fn bind(&self, builder: &Rc<LayoutBuilderState>, parent: NodeId, pass: ChildPass) {
-        self.builder.set(Some(Rc::clone(builder)));
-        self.pass.set(pass);
-        self.parent.set(Some(parent));
-    }
-
-    // Counts a child whose nonzero z-index state changed from `before` to
-    // `after`. The parent's layout state notes when the count leaves or
-    // reaches 0.
-    fn count_placed_z_index(&self, before: bool, after: bool) {
-        let count = match (before, after) {
-            (false, true) => self.placed_with_z_index.get() + 1,
-            (true, false) => self.placed_with_z_index.get() - 1,
-            _ => return,
-        };
-        self.placed_with_z_index.set(count);
-        if count <= 1
-            && let Some(parent) = self.parent_parts.upgrade()
-        {
-            parent
-                .layout_state()
-                .set_places_children_with_z_index(count > 0);
-        }
-    }
-
-    pub(super) fn measures(&self) -> bool {
-        self.pass.get() == ChildPass::Measure
-    }
-
-    pub(super) fn unbind(&self) {
-        self.builder.take();
-    }
-
-    // Makes the frame, which no child's record holds, the frame of a new
-    // node with the same parts.
-    fn start_over(&self) {
-        self.unbind();
-        self.pass.set(ChildPass::default());
-        self.parent.set(None);
-        self.placed_with_z_index.set(0);
-    }
-
-    fn record_error(&self, err: NodeError) {
-        read_cell(&self.builder, |builder| {
-            if let Some(builder) = builder.as_ref() {
-                builder.child_error.record(err);
-            }
-        });
-    }
-}
+use layout_child_frame::PlacedZIndexChange;
+pub(super) use layout_child_frame::{ChildPass, LayoutChildFrame};
 
 pub(super) struct LayoutChildBinding<'a> {
     pub(super) parts: &'a Rc<LayoutParts>,
@@ -213,17 +126,18 @@ pub(super) struct LayoutChildBinding<'a> {
     pub(super) descendant_dirty: bool,
 }
 
-// Bit flags packed into the upper byte of `LayoutChildMeasureState::slot_and_flags`.
+// Bit flags packed into the upper 9 bits of `LayoutChildMeasureState::slot_and_flags`.
 const SLOT_MASK: u32 = SubcomposeSlot::MAX_RAW;
-const FLAGS_SHIFT: u32 = 24;
-const FLAG_LAYOUT_NODE: u32 = 1 << FLAGS_SHIFT;
-const FLAG_FORCE_REMEASURE: u32 = 1 << (FLAGS_SHIFT + 1);
-const FLAG_READ_INTRINSICS: u32 = 1 << (FLAGS_SHIFT + 2);
-const FLAG_MEASURED_THIS_PASS: u32 = 1 << (FLAGS_SHIFT + 3);
-const FLAG_HAS_IN_PARENT: u32 = 1 << (FLAGS_SHIFT + 4);
-const FLAG_COUNTED_Z_INDEX: u32 = 1 << (FLAGS_SHIFT + 5);
-const FLAG_HAS_MEASURED_CONSTRAINTS: u32 = 1 << (FLAGS_SHIFT + 6);
-const FLAG_HAS_PARENT_DATA: u32 = 1 << (FLAGS_SHIFT + 7);
+const FLAGS_SHIFT: u32 = 23;
+const FLAG_IN_PARENT_ZERO: u32 = 1 << FLAGS_SHIFT;
+const FLAG_LAYOUT_NODE: u32 = 1 << (FLAGS_SHIFT + 1);
+const FLAG_FORCE_REMEASURE: u32 = 1 << (FLAGS_SHIFT + 2);
+const FLAG_READ_INTRINSICS: u32 = 1 << (FLAGS_SHIFT + 3);
+const FLAG_MEASURED_THIS_PASS: u32 = 1 << (FLAGS_SHIFT + 4);
+const FLAG_HAS_IN_PARENT: u32 = 1 << (FLAGS_SHIFT + 5);
+const FLAG_COUNTED_Z_INDEX: u32 = 1 << (FLAGS_SHIFT + 6);
+const FLAG_HAS_MEASURED_CONSTRAINTS: u32 = 1 << (FLAGS_SHIFT + 7);
+const FLAG_HAS_PARENT_DATA: u32 = 1 << (FLAGS_SHIFT + 8);
 
 // A parent's record of one child. It sits in the child's parts, as a node
 // has one parent: the parent lists the parts of its children, and reads
@@ -241,16 +155,13 @@ pub(crate) struct LayoutChildMeasureState {
     revision: Cell<u32>,
     pub(super) cache_epoch: Cell<u32>,
     pub(super) parent_data: Cell<SharedParentData>,
-    // Where the parent's last measure placed the child (valid when
-    // `FLAG_HAS_IN_PARENT` is set).
-    in_parent_offset: Cell<Point>,
-    // Low 24 bits: `Option<SubcomposeSlot>` (0 = None); high 8 bits: `FLAG_*`.
+    // Low 23 bits: `Option<SubcomposeSlot>` (0 = None); high 9 bits: `FLAG_*`.
     slot_and_flags: Cell<u32>,
 }
 
 const _: () = assert!(
-    size_of::<LayoutChildMeasureState>() <= 40,
-    "LayoutChildMeasureState stays at most 40 B"
+    size_of::<LayoutChildMeasureState>() <= 32,
+    "LayoutChildMeasureState stays at most 32 B"
 );
 
 impl Default for LayoutChildMeasureState {
@@ -261,7 +172,6 @@ impl Default for LayoutChildMeasureState {
             revision: Cell::new(0),
             cache_epoch: Cell::default(),
             parent_data: Cell::default(),
-            in_parent_offset: Cell::new(Point::default()),
             slot_and_flags: Cell::new(FLAG_FORCE_REMEASURE),
         }
     }
@@ -351,9 +261,31 @@ impl LayoutChildMeasureState {
     }
 
     #[inline]
-    pub(super) fn in_parent_offset(&self) -> Option<Point> {
+    pub(super) fn has_in_parent(&self) -> bool {
         self.flag(FLAG_HAS_IN_PARENT)
-            .then(|| self.in_parent_offset.get())
+    }
+
+    #[inline]
+    pub(super) fn in_parent_offset_from(
+        &self,
+        parent_offset: Point,
+        parts: &LayoutParts,
+    ) -> Option<Point> {
+        if !self.flag(FLAG_HAS_IN_PARENT) {
+            return None;
+        }
+        if self.flag(FLAG_IN_PARENT_ZERO) {
+            return Some(parent_offset);
+        }
+        let pos = parts.layout_state().position();
+        let off = parts
+            .cache()
+            .held_measurement()
+            .map_or_default(|m| m.offset);
+        Some(Point {
+            x: parent_offset.x + pos.x - off.x,
+            y: parent_offset.y + pos.y - off.y,
+        })
     }
 
     #[inline]
@@ -366,16 +298,17 @@ impl LayoutChildMeasureState {
         self.set_flag(FLAG_HAS_MEASURED_CONSTRAINTS, value);
     }
 
-    pub(super) fn set_in_parent_offset(&self, offset: Option<Point>) {
-        match offset {
-            Some(offset) => {
-                self.in_parent_offset.set(offset);
-                self.set_flag(FLAG_HAS_IN_PARENT, true);
-            }
-            None => {
-                self.set_flag(FLAG_HAS_IN_PARENT, false);
-            }
-        }
+    pub(super) fn mark_in_parent_placed(&self) {
+        self.slot_and_flags
+            .set((self.slot_and_flags.get() | FLAG_HAS_IN_PARENT) & !FLAG_IN_PARENT_ZERO);
+    }
+    pub(super) fn mark_in_parent_origin(&self) {
+        self.slot_and_flags
+            .set(self.slot_and_flags.get() | FLAG_HAS_IN_PARENT | FLAG_IN_PARENT_ZERO);
+    }
+    pub(super) fn clear_in_parent(&self) {
+        self.slot_and_flags
+            .set(self.slot_and_flags.get() & !(FLAG_HAS_IN_PARENT | FLAG_IN_PARENT_ZERO));
     }
 
     // The child the record is of.
@@ -450,7 +383,12 @@ impl LayoutChildMeasureState {
             return;
         }
         self.set_flag(FLAG_COUNTED_Z_INDEX, has_z_index);
-        self.with_frame(|frame| frame.count_placed_z_index(before, has_z_index));
+        let change = if has_z_index {
+            PlacedZIndexChange::Added
+        } else {
+            PlacedZIndexChange::Removed
+        };
+        self.with_frame(|frame| frame.update_placed_z_index(change));
     }
 
     // Takes the record from the parent that holds it: the child leaves
@@ -764,34 +702,31 @@ impl LayoutRuntimeState {
         &self,
         placements: &[Placement],
         placement_indices: &[usize],
-        content_offset: Point,
     ) {
         let child_states = self.child_states();
         for (index, child) in child_states.iter().enumerate() {
             let record = child.record();
             if !record.take_measured_this_pass() {
-                record.set_in_parent_offset(None);
+                record.clear_in_parent();
                 child.unplace();
                 continue;
             }
             let Some(measured) = child.cache().held_measurement() else {
-                record.set_in_parent_offset(None);
+                record.clear_in_parent();
                 continue;
             };
             let child_id = record.child_id();
             let placement = placement_for_child(placements, placement_indices, index, child_id);
-            let base_position = placement_position(placement);
-            let position = Point {
-                x: base_position.x + measured.offset.x,
-                y: base_position.y + measured.offset.y,
-            };
             if let Some(placement) = placement {
+                let position = Point {
+                    x: placement.x + measured.offset.x,
+                    y: placement.y + measured.offset.y,
+                };
                 child.place_at(position, placement.z_index);
+                record.mark_in_parent_placed();
+            } else {
+                record.mark_in_parent_origin();
             }
-            record.set_in_parent_offset(Some(Point {
-                x: content_offset.x + base_position.x,
-                y: content_offset.y + base_position.y,
-            }));
         }
     }
 }
@@ -878,8 +813,8 @@ pub(super) struct LayoutChildren {
 }
 
 const _: () = assert!(
-    size_of::<LayoutChildren>() <= 64,
-    "LayoutChildren stays at most 64 B"
+    size_of::<LayoutChildren>() <= 56,
+    "LayoutChildren stays at most 56 B"
 );
 
 impl LayoutChildren {

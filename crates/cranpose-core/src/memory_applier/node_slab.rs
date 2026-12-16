@@ -3,7 +3,7 @@ use std::{
     mem::size_of,
 };
 
-use crate::{Node, RecyclePool, collections::map::HashMap};
+use crate::{Node, RecycleOrigin, RecyclePool, collections::map::HashMap};
 
 #[cfg(target_pointer_width = "32")]
 const SLAB_CHUNK_LEN: usize = 64;
@@ -18,8 +18,11 @@ const BOXED_SLAB: u16 = u16::MAX - 1;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DenseSlot {
     slab: u16,
+    origin: RecycleOrigin,
     index: u32,
 }
+
+const _: () = assert!(size_of::<DenseSlot>() == 8, "DenseSlot stays 8 B");
 
 impl Default for DenseSlot {
     #[inline]
@@ -31,6 +34,7 @@ impl Default for DenseSlot {
 impl DenseSlot {
     pub(crate) const EMPTY: Self = Self {
         slab: EMPTY_SLAB,
+        origin: RecycleOrigin::Cold,
         index: 0,
     };
 
@@ -38,13 +42,34 @@ impl DenseSlot {
     pub(crate) const fn boxed(index: u32) -> Self {
         Self {
             slab: BOXED_SLAB,
+            origin: RecycleOrigin::Cold,
             index,
         }
     }
 
     #[inline]
     pub(crate) const fn slab(slab: u16, index: u32) -> Self {
-        Self { slab, index }
+        Self {
+            slab,
+            origin: RecycleOrigin::Cold,
+            index,
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn origin(self) -> RecycleOrigin {
+        self.origin
+    }
+
+    #[inline]
+    pub(crate) const fn with_origin(mut self, origin: RecycleOrigin) -> Self {
+        self.origin = origin;
+        self
+    }
+
+    #[inline]
+    pub(crate) fn set_origin(&mut self, origin: RecycleOrigin) {
+        self.origin = origin;
     }
 
     #[inline]
@@ -280,7 +305,7 @@ impl<N: Node + 'static> TypedSlab<N> {
             if slot.slab_id() == Some(slab_id)
                 && let Some(new_index) = moved(slot.index(), CompactionSlot::Live)
             {
-                *slot = DenseSlot::slab(slab_id, new_index);
+                *slot = DenseSlot::slab(slab_id, new_index).with_origin(slot.origin());
             }
         }
         if let Some(pool) = pools.get_mut(&TypeId::of::<N>()) {
@@ -612,7 +637,7 @@ impl NodeSlabs {
                 }
                 let new_index = u32::try_from(new_boxed.len()).expect("boxed slot overflow");
                 new_boxed.push(Some(node));
-                *slot = DenseSlot::boxed(new_index);
+                *slot = DenseSlot::boxed(new_index).with_origin(slot.origin());
             }
         }
         self.boxed = new_boxed;

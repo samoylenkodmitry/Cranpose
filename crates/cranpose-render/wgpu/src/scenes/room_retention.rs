@@ -10,7 +10,7 @@ const ROOM_KEPT: usize = 64 * 1024;
 // list kept while frames go on, which no rest trims, would hold for good the
 // room of the largest frame it ever carried.
 #[derive(Default)]
-pub(super) struct RoomRetention {
+pub(crate) struct RoomRetention {
     roomy_frames: u8,
 }
 
@@ -19,13 +19,22 @@ impl RoomRetention {
     // room: whether the room past their use goes back now, which it does
     // once eight frames in a row used less than a quarter of it and it
     // holds more than `ROOM_KEPT`.
-    pub(super) fn settle(&mut self, (used, kept): (usize, usize)) -> bool {
-        if kept <= ROOM_KEPT || kept <= used.saturating_mul(4) {
+    pub(crate) fn settle(&mut self, usage: (usize, usize)) -> bool {
+        self.settle_floor(usage, ROOMY_FRAMES, ROOM_KEPT)
+    }
+
+    pub(crate) fn settle_floor(
+        &mut self,
+        (used, kept): (usize, usize),
+        frames: u8,
+        floor_bytes: usize,
+    ) -> bool {
+        if kept <= floor_bytes || kept <= used.saturating_mul(4) {
             self.roomy_frames = 0;
             return false;
         }
         self.roomy_frames += 1;
-        if self.roomy_frames < ROOMY_FRAMES {
+        if self.roomy_frames < frames {
             return false;
         }
         self.roomy_frames = 0;
@@ -39,7 +48,7 @@ impl RoomRetention {
 }
 
 // The bytes `list`'s items take, and the bytes of room it keeps.
-pub(super) fn room<T>(list: &Vec<T>) -> (usize, usize) {
+pub(crate) fn room<T>(list: &Vec<T>) -> (usize, usize) {
     let size = size_of::<T>();
     (list.len() * size, list.capacity() * size)
 }

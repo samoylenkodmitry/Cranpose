@@ -533,7 +533,7 @@ impl LayoutBuilderState {
             child.stay_placed(parent, &self.context);
             (
                 changed_itself.then(|| child.parent_data()),
-                child.in_parent().is_some(),
+                child.has_in_parent(),
             )
         })?
         .unwrap_or_default();
@@ -595,7 +595,7 @@ impl LayoutBuilderState {
             {
                 return false;
             }
-            record.in_parent_offset().is_some()
+            record.has_in_parent()
         };
         keeps_measurement(parent.cache(), previous.filter(|_| placed), measured)
     }

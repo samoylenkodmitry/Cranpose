@@ -2,6 +2,7 @@
 use std::cell::Cell;
 use std::{rc::Weak, sync::Arc};
 
+use cranpose_core::collections::growth_slack::GrowthSlack;
 #[cfg(feature = "layer-tree")]
 use cranpose_render_common::graph::{LayerNode, RenderNode};
 use cranpose_render_common::{
@@ -22,11 +23,10 @@ use crate::{
     frame_packet::{
         CancelReason, FramePacket, MAX_FRAMES_IN_FLIGHT, PresentOutcome, RenderReturns,
     },
-    idle_pool::FrameScratch,
     render::{frame_clear_color, instant_ms, should_log_wgpu_render_stage, timed_stage_start},
     retained_pass::RetainedCatalog,
     scene::Scene,
-    scenes::{FrameScenes, LayerIndex},
+    scenes::{FrameScenes, LayerIndex, RoomRetention, room},
     target_state::{Prediction, TargetSetting, TargetState},
     window_packets::{PacketDraws, WindowPackets},
 };
@@ -59,7 +59,8 @@ pub(crate) struct RendererFrontend {
     // How a window walk of the root and one of the overlays drew each
     // record, which their targets read as the walk ends: the lists stay
     // here, as no packet in flight needs them.
-    root_shown: FrameScratch<ShownRecord>,
+    root_shown: Vec<ShownRecord>,
+    root_shown_retention: RoomRetention,
     overlay_shown: Vec<ShownRecord>,
     pub(crate) layer_motion: LayerMotion,
     pub(crate) frame_sequence: u64,
@@ -173,7 +174,8 @@ impl RendererFrontend {
             fps_overlay: None,
             inspector_overlay: None,
             spare_scenes: Vec::with_capacity(MAX_FRAMES_IN_FLIGHT),
-            root_shown: FrameScratch::default(),
+            root_shown: Vec::new(),
+            root_shown_retention: RoomRetention::default(),
             overlay_shown: Vec::new(),
             layer_motion: LayerMotion::default(),
             frame_sequence: 0,
@@ -497,7 +499,22 @@ impl RendererFrontend {
     }
 
     fn trim_root_shown(&mut self) {
-        self.root_shown.end_frame();
+        const ROOT_SHOWN_SETTLE_FRAMES: u8 = 30;
+        const ROOT_SHOWN_FLOOR_BYTES: usize = 128 * 1024;
+        if self.root_shown_retention.settle_floor(
+            room(&self.root_shown),
+            ROOT_SHOWN_SETTLE_FRAMES,
+            ROOT_SHOWN_FLOOR_BYTES,
+        ) {
+            let floor_len = ROOT_SHOWN_FLOOR_BYTES / size_of::<ShownRecord>();
+            let target = self
+                .root_shown
+                .len()
+                .saturating_add(self.root_shown.len() / 4)
+                .max(floor_len);
+            self.root_shown.shrink_to(target);
+        }
+        self.root_shown.clear();
     }
 
     fn walk_root_layer(
@@ -509,7 +526,7 @@ impl RendererFrontend {
     ) -> LayerIndex {
         let store = self.scene.store();
         let root_layer = store.root_layer().expect("the scene has a root");
-        let shown = records.then_some(&mut *self.root_shown);
+        let shown = records.then_some(&mut self.root_shown);
         match cull {
             Some(region) => {
                 let culled = self.target.cull(store, region);
@@ -640,6 +657,7 @@ impl RendererFrontend {
             scenes.trim();
         }
         self.root_shown.clear();
+        self.root_shown.trim_growth_slack();
         self.dev_overlay.trim();
     }
 

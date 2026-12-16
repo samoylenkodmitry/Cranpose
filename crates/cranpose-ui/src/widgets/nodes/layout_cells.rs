@@ -50,6 +50,11 @@ impl LayoutCells {
         self.position.get()
     }
 
+    #[inline]
+    pub(crate) fn content_offset(&self) -> Point {
+        self.content_offset.get()
+    }
+
     pub(crate) fn is_placed(&self) -> bool {
         (self.state.get() & STATE_PLACED_BIT) != 0
     }

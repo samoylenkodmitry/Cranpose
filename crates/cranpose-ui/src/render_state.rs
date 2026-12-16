@@ -106,7 +106,7 @@ pub struct AppContext {
 /// Nonzero, so that an absent one takes no more room than one: every
 /// layout node keeps the id of the context it registered with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct AppContextId(std::num::NonZeroU32);
+pub(crate) struct AppContextId(std::num::NonZeroU16);
 
 impl RenderState {
     fn new_with_density(density: f32) -> Self {
@@ -137,7 +137,7 @@ fn next_app_context_id() -> AppContextId {
     crate::thread_state::cells(|cells| {
         let next = &cells.next_app_context_id;
         let id = next.get();
-        next.set(id.checked_add(1).unwrap_or(std::num::NonZeroU32::MIN));
+        next.set(id.checked_add(1).unwrap_or(std::num::NonZeroU16::MIN));
         AppContextId(id)
     })
 }

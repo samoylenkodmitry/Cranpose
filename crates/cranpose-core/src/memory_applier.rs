@@ -35,7 +35,6 @@ pub(crate) struct MemoryApplierState {
     pub(crate) slabs: NodeSlabs,
     pub(crate) live_count: usize,
     pub(crate) physical_stable_ids: Vec<u32>,
-    pub(crate) physical_warm_recycled_origins: Vec<RecycleOrigin>,
     pub(crate) stable_index: stable_index::StableIndex,
     pub(crate) free_ids: BinaryHeap<Reverse<usize>>,
     pub(crate) high_ids: HashMap<NodeId, HighIdSlot>,
@@ -110,12 +109,8 @@ impl MemoryApplier {
             .state
             .slots
             .len()
-            .max(self.state.physical_stable_ids.len())
-            .max(self.state.physical_warm_recycled_origins.len());
-        if len < self.state.slots.capacity()
-            && len < self.state.physical_stable_ids.capacity()
-            && len < self.state.physical_warm_recycled_origins.capacity()
-        {
+            .max(self.state.physical_stable_ids.len());
+        if len < self.state.slots.capacity() && len < self.state.physical_stable_ids.capacity() {
             return;
         }
 
@@ -129,11 +124,6 @@ impl MemoryApplier {
             self.state
                 .physical_stable_ids
                 .reserve_exact(target.saturating_sub(self.state.physical_stable_ids.len()));
-        }
-        if self.state.physical_warm_recycled_origins.capacity() < target {
-            self.state.physical_warm_recycled_origins.reserve_exact(
-                target.saturating_sub(self.state.physical_warm_recycled_origins.len()),
-            );
         }
     }
 
@@ -546,10 +536,9 @@ impl MemoryApplier {
 
     fn live_warm_recycled_origin_count(&self) -> usize {
         self.state
-            .physical_warm_recycled_origins
+            .slots
             .iter()
-            .zip(self.state.slots.iter())
-            .filter(|(origin, slot)| **origin == RecycleOrigin::Warm && slot.is_live())
+            .filter(|slot| slot.is_live() && slot.origin() == RecycleOrigin::Warm)
             .count()
             + self
                 .state
@@ -567,7 +556,7 @@ impl MemoryApplier {
     }
 
     fn live_warm_recycled_origin_capacity(&self) -> usize {
-        self.state.physical_warm_recycled_origins.capacity() + self.state.high_ids.capacity()
+        self.state.slots.capacity() + self.state.high_ids.capacity()
     }
 
     fn push_recycled_node(
@@ -707,7 +696,6 @@ impl MemoryApplier {
         let physical_id = if let Some(Reverse(free_physical_id)) = self.state.free_ids.pop() {
             self.state.slots[free_physical_id] = slot;
             self.state.physical_stable_ids[free_physical_id] = Self::pack_stable_id(stable_id);
-            self.state.physical_warm_recycled_origins[free_physical_id] = RecycleOrigin::Cold;
             free_physical_id
         } else {
             self.ensure_dense_node_storage_capacity();
@@ -716,9 +704,6 @@ impl MemoryApplier {
             self.state
                 .physical_stable_ids
                 .push(Self::pack_stable_id(stable_id));
-            self.state
-                .physical_warm_recycled_origins
-                .push(RecycleOrigin::Cold);
             physical_id
         };
 
@@ -828,11 +813,7 @@ impl MemoryApplier {
                 if let Some(node) = self.state.slabs.node_mut(slot) {
                     node.prepare_for_recycle();
                 }
-                let origin = self
-                    .state
-                    .physical_warm_recycled_origins
-                    .get_mut(physical_id)
-                    .map_or_default(std::mem::take);
+                let origin = slot.origin();
                 self.remember_recycle_pool_limit(key, recycle_pool_limit);
                 let state = &mut *self.state;
                 let pool = state.recycle_pools.entry(key).or_default();

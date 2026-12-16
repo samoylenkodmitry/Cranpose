@@ -78,14 +78,23 @@ impl LiveLayoutNode<'_> {
         self.parts().layout_state().is_placed()
     }
 
-    // Where the parent's last measure placed the node.
-    pub(super) fn in_parent(&self) -> Option<Point> {
-        self.parts().record().in_parent_offset()
+    // Whether the parent's last measure placed the node.
+    pub(super) fn has_in_parent(&self) -> bool {
+        self.parts().record().has_in_parent()
     }
 
-    // Notes where the parent's measure placed the node.
-    pub(super) fn keep_in_parent(&self, offset: Point) {
-        self.parts().record().set_in_parent_offset(Some(offset));
+    // Where the parent's last measure placed the node, given the parent's
+    // content offset.
+    pub(super) fn in_parent(&self, parent_content_offset: Point) -> Option<Point> {
+        let parts = self.parts();
+        parts
+            .record()
+            .in_parent_offset_from(parent_content_offset, parts)
+    }
+
+    // Notes that the parent's measure placed the node at its retained position.
+    pub(super) fn keep_in_parent(&self) {
+        self.parts().record().mark_in_parent_placed();
     }
 
     pub(super) fn subcompose_slot(&self) -> Option<SubcomposeSlot> {
