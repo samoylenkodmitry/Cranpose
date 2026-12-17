@@ -118,7 +118,7 @@ readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 feed ticker ticke
 # of its own. FORMAT names the rows that this script writes; a new one
 # measures a kept base again.
 readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
-readonly FORMAT=6
+readonly FORMAT=7
 
 self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 
@@ -129,11 +129,20 @@ die() {
 
 # One measurement process: `--job RUN SIDE KIND ROW [BIN FN ARGS...]`, which
 # run_jobs hands to xargs. RUN names the run's directory, SIDE the binaries.
+# The process runs its binary from a fresh directory under $SHARED/exe whose
+# path has the same length on every run: valgrind lays the executable's path
+# out on the client's stack, and a path of another length moves every stack
+# address, and with them the instructions of the copies and hashes that read
+# them. A base's binaries and a head's then count alike for the same code.
 job() {
     local run=$1 side=$2 kind=$3 row=$4
     shift 4
     local out="$dir/runs/$run/$row"
-    local fb="$dir/bin/$side-framebuffer_frame"
+    mkdir -p "$SHARED/exe"
+    exe=$(mktemp -d "$SHARED/exe/XXXXXXXX")
+    trap 'rm -rf "$exe"' EXIT
+    local fb=""
+    case $kind in fb-*) fb=$(fixed_path "$dir/bin/$side-framebuffer_frame") ;; esac
     local warmup=$WARMUP_FRAMES
     case $PERIOD_ROWS in *" $row "*) warmup=$PERIOD_WARMUP_FRAMES ;; esac
     local window=(--warmup="$warmup" --frames="$COUNTED_FRAMES")
@@ -159,7 +168,8 @@ job() {
         return
         ;;
     esac
-    local bin="$dir/bin/$side-$1" fn=$2
+    local bin fn=$2
+    bin=$(fixed_path "$dir/bin/$side-$1")
     shift 2
     case $kind in
     count) "$bin" "${window[@]}" "$@" > "$out.count" 2>&1 ;;
@@ -176,6 +186,17 @@ job() {
         > "$out.$kind" 2>&1 ;;
     *) die "unknown job $kind" ;;
     esac
+}
+
+# Links the side's binary BIN into the job's directory under the name it has
+# on every side, and prints the link.
+fixed_path() {
+    local bin=$1 name
+    name=${bin##*/}
+    name=${name#*-}
+    [ -e "$bin" ] || { echo "$bin"; return; }
+    ln "$bin" "$exe/$name" 2> /dev/null || cp "$bin" "$exe/$name"
+    echo "$exe/$name"
 }
 
 # The job lines of one run of SIDE's binaries into runs/RUN; with a third
