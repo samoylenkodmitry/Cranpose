@@ -38,7 +38,6 @@ impl LowerContext {
     pub(super) const ROOT: Self = Self {
         inherited: Inherited {
             motion_context_animated: false,
-            translated_content_context: false,
             parent_content_offset: Point { x: 0.0, y: 0.0 },
         },
         parent_abs: Some(AbsOrigin::ROOT),
@@ -532,8 +531,6 @@ pub(super) fn with_node_layer_mode<R>(
     let child_context = LowerContext {
         inherited: Inherited {
             motion_context_animated: head.motion_context_animated,
-            translated_content_context: context.inherited.translated_content_context
-                || head.translated_content_context,
             parent_content_offset: content_offset,
         },
         parent_abs: geometry.child_abs().copied(),
