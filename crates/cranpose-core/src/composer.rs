@@ -97,7 +97,7 @@ impl SlotHostPassGuard {
         if self.host.has_active_pass() {
             self.host.abandon_active_pass();
         }
-        match self.core.slot_hosts.borrow_mut().pop() {
+        match self.core.slot_hosts.pop() {
             Some(host) if Rc::ptr_eq(&host, &self.host) => {}
             Some(_) => {
                 log::error!("slot host stack mismatch while closing slot host pass");
@@ -211,7 +211,7 @@ pub(crate) struct ComposerCore {
     /// composers share.
     pub(crate) branch_folds: Rc<crate::slot::BranchFolds>,
     pub(crate) slots: Rc<SlotsHost>,
-    slot_hosts: RefCell<Vec<Rc<SlotsHost>>>,
+    slot_hosts: value_slots::SlotHostStack,
     pub(crate) applier: Rc<dyn ApplierHost>,
     pub(crate) runtime: RuntimeHandle,
     pub(crate) parent_stack: RefCell<Vec<ParentFrame>>,
@@ -331,7 +331,7 @@ impl ComposerCore {
             branch_folds: Rc::clone(&shared_state.branch_folds),
             shared_state,
             slots,
-            slot_hosts: RefCell::new(slot_hosts),
+            slot_hosts: value_slots::SlotHostStack::new(slot_hosts),
             applier,
             runtime,
             parent_stack: RefCell::new(parent_stack),
@@ -358,7 +358,7 @@ impl ComposerCore {
     /// The stacks, emptied, with their storage.
     fn take_stacks(&mut self) -> ComposerStacks {
         let mut stacks = ComposerStacks {
-            slot_hosts: std::mem::take(self.slot_hosts.get_mut()),
+            slot_hosts: self.slot_hosts.take_mut(),
             parent_stack: std::mem::take(self.parent_stack.get_mut()),
             scope_stack: std::mem::take(self.scope_stack.get_mut()),
         };
@@ -405,7 +405,7 @@ impl ComposerCore {
         *slots = parts.slots;
         *applier = parts.applier;
         *runtime = parts.runtime;
-        slot_hosts.get_mut().clear();
+        slot_hosts.clear_mut();
         let parent_stack = parent_stack.get_mut();
         parent_stack.clear();
         push_root_frame(parent_stack, parts.root, parts.initial_parent_frame);
@@ -433,7 +433,7 @@ impl ComposerCore {
     /// Lets go of what the finished pass composed under: its stacks, locals,
     /// owner scope and side effects.
     fn park(&mut self) {
-        self.slot_hosts.get_mut().clear();
+        self.slot_hosts.clear_mut();
         self.parent_stack.get_mut().clear();
         self.scope_stack.get_mut().clear();
         self.subcompose_stack.get_mut().clear();
@@ -729,12 +729,7 @@ impl Composer {
     /// Returns the slot table host that receives this composer's writes: the innermost host set up
     /// for a subcomposition, otherwise the composition's own.
     pub fn active_slots_host(&self) -> Rc<SlotsHost> {
-        self.core
-            .slot_hosts
-            .borrow()
-            .last()
-            .cloned()
-            .unwrap_or_else(|| Rc::clone(&self.core.slots))
+        self.core.slot_hosts.active_cloned(&self.core.slots)
     }
 
     pub(crate) fn try_with_slot_host_pass<R>(
@@ -786,15 +781,7 @@ impl Composer {
         self.core.shared_state.movable_owners.enter_pass_depth();
         let fold_base = self.core.branch_folds.len();
         slots.begin_pass(mode, &self.core.branch_folds);
-        {
-            let mut stack = self.core.slot_hosts.borrow_mut();
-            if let Some(parent) = stack.last()
-                && !Rc::ptr_eq(parent, &slots)
-            {
-                parent.note_nested_host(&slots);
-            }
-            stack.push(Rc::clone(&slots));
-        }
+        self.core.slot_hosts.push(Rc::clone(&slots));
         SlotHostPassGuard {
             core: self.clone_core(),
             host: slots,

@@ -43,10 +43,11 @@ impl Composer {
         &self,
         f: impl FnOnce(&mut crate::slot::SlotWriteSession<'_>) -> R,
     ) -> R {
-        let hosts = self.core.slot_hosts.borrow();
-        let mut inner = hosts.last().unwrap_or(&self.core.slots).borrow_inner_mut();
-        let mut session = inner.write_session();
-        f(&mut session)
+        self.core.slot_hosts.with_active(&self.core.slots, |host| {
+            let mut inner = host.borrow_inner_mut();
+            let mut session = inner.write_session();
+            f(&mut session)
+        })
     }
 
     // The value slot that `init` names, found under one borrow for every
@@ -171,10 +172,11 @@ impl Composer {
         handle: ValueSlotHandle<'pass, T>,
         f: impl FnOnce(&T) -> R,
     ) -> R {
-        let hosts = self.core.slot_hosts.borrow();
-        let table = hosts.last().unwrap_or(&self.core.slots).borrow();
-        let value = table.value_at(handle.slot, handle.record);
-        f(value)
+        self.core.slot_hosts.with_active(&self.core.slots, |host| {
+            let table = host.borrow();
+            let value = table.value_at(handle.slot, handle.record);
+            f(value)
+        })
     }
 
     /// Runs `f` with a mutable reference to the value in the slot that `handle` names.
@@ -183,9 +185,80 @@ impl Composer {
         handle: ValueSlotHandle<'pass, T>,
         f: impl FnOnce(&mut T) -> R,
     ) -> R {
-        let hosts = self.core.slot_hosts.borrow();
-        let mut table = hosts.last().unwrap_or(&self.core.slots).borrow_mut();
-        let value = table.value_at_mut(handle.slot, handle.record);
-        f(value)
+        self.core.slot_hosts.with_active(&self.core.slots, |host| {
+            let mut table = host.borrow_mut();
+            let value = table.value_at_mut(handle.slot, handle.record);
+            f(value)
+        })
+    }
+}
+
+pub(super) struct SlotHostStack {
+    active: std::cell::Cell<bool>,
+    stack: std::cell::RefCell<Vec<std::rc::Rc<crate::SlotsHost>>>,
+}
+
+impl SlotHostStack {
+    pub(super) fn new(stack: Vec<std::rc::Rc<crate::SlotsHost>>) -> Self {
+        let active = !stack.is_empty();
+        Self {
+            active: std::cell::Cell::new(active),
+            stack: std::cell::RefCell::new(stack),
+        }
+    }
+
+    #[inline]
+    pub(super) fn with_active<R>(
+        &self,
+        default: &std::rc::Rc<crate::SlotsHost>,
+        f: impl FnOnce(&crate::SlotsHost) -> R,
+    ) -> R {
+        if !self.active.get() {
+            return f(default);
+        }
+        let hosts = self.stack.borrow();
+        f(hosts.last().unwrap_or(default))
+    }
+
+    pub(super) fn active_cloned(
+        &self,
+        default: &std::rc::Rc<crate::SlotsHost>,
+    ) -> std::rc::Rc<crate::SlotsHost> {
+        if !self.active.get() {
+            return std::rc::Rc::clone(default);
+        }
+        self.stack
+            .borrow()
+            .last()
+            .cloned()
+            .unwrap_or_else(|| std::rc::Rc::clone(default))
+    }
+
+    pub(super) fn push(&self, host: std::rc::Rc<crate::SlotsHost>) {
+        let mut stack = self.stack.borrow_mut();
+        if let Some(parent) = stack.last()
+            && !std::rc::Rc::ptr_eq(parent, &host)
+        {
+            parent.note_nested_host(&host);
+        }
+        stack.push(host);
+        self.active.set(true);
+    }
+
+    pub(super) fn pop(&self) -> Option<std::rc::Rc<crate::SlotsHost>> {
+        let mut stack = self.stack.borrow_mut();
+        let popped = stack.pop();
+        self.active.set(!stack.is_empty());
+        popped
+    }
+
+    pub(super) fn clear_mut(&mut self) {
+        self.stack.get_mut().clear();
+        self.active.set(false);
+    }
+
+    pub(super) fn take_mut(&mut self) -> Vec<std::rc::Rc<crate::SlotsHost>> {
+        self.active.set(false);
+        std::mem::take(self.stack.get_mut())
     }
 }

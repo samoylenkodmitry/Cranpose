@@ -280,6 +280,59 @@ impl SlotTable {
     // group's body to finish, and so does each record after it: the node
     // cursor then stands past the group's records. Returns `true` when
     // `ancestor_spans` deferred a `+1` node span to the open frame.
+    #[inline]
+    fn append_node_past_len(
+        &mut self,
+        (group_index, node_index, node_len): (usize, usize, usize),
+        record: NodeRecord,
+        late: &mut Vec<NodeRecord>,
+        ancestor_spans: super::table::mutation::AncestorSpans,
+    ) -> bool {
+        let end = self.group_node_start_at(group_index) + node_len;
+        if node_index == node_len
+            && end == self.nodes.len()
+            && group_index + 1 == self.groups.len()
+            && ancestor_spans == super::table::mutation::AncestorSpans::DeferToFrame
+        {
+            self.note_run_insert();
+            self.diagnostics.record_segment_range_update(1);
+            self.nodes.push(record);
+            let group = &mut self.groups[group_index];
+            let updated_len = u32::try_from(node_len)
+                .ok()
+                .and_then(|len| len.checked_add(1))
+                .unwrap_or_else(|| {
+                    log::error!("slot table clamped active group node length overflow");
+                    u32::MAX
+                });
+            self.group_side.set_node_len(group, updated_len);
+            group.subtree_node_count =
+                group.subtree_node_count.checked_add(1).unwrap_or_else(|| {
+                    log::error!("slot table clamped active group subtree node count overflow");
+                    u32::MAX
+                });
+            return true;
+        }
+        match self.nodes.len().checked_sub(end) {
+            Some(past) if node_index == node_len && past <= LATE_PAST_RECORDS => {
+                let owner = self.groups[group_index].anchor;
+                self.note_run_insert();
+                self.record_segment_range_update_from(group_index);
+                if past == 0 {
+                    self.nodes.push(record);
+                } else {
+                    self.nodes.insert(end, record);
+                }
+                self.count_appended_group_nodes(group_index, owner, 1, ancestor_spans);
+                ancestor_spans == super::table::mutation::AncestorSpans::DeferToFrame
+            }
+            _ => {
+                late.push(record);
+                false
+            }
+        }
+    }
+
     pub(super) fn record_node_at(
         &mut self,
         group_index: usize,
@@ -325,21 +378,12 @@ impl SlotTable {
                 source,
                 child_groups_before,
             );
-            let end = self.group_node_start_at(group_index) + node_len;
-            let deferred = match self.nodes.len().checked_sub(end) {
-                Some(past) if node_index == node_len && past <= LATE_PAST_RECORDS => {
-                    let owner = self.groups[group_index].anchor;
-                    self.note_run_insert();
-                    self.record_segment_range_update_from(group_index);
-                    self.nodes.insert(end, record);
-                    self.count_appended_group_nodes(group_index, owner, 1, ancestor_spans);
-                    ancestor_spans == super::table::mutation::AncestorSpans::DeferToFrame
-                }
-                _ => {
-                    late.push(record);
-                    false
-                }
-            };
+            let deferred = self.append_node_past_len(
+                (group_index, node_index, node_len),
+                record,
+                late,
+                ancestor_spans,
+            );
             return (NodeSlotUpdate::Inserted { id, generation }, deferred);
         }
         self.group_side.set_node_side(

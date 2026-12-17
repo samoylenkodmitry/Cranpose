@@ -662,7 +662,9 @@ impl LayoutNode {
         self.parent.set(Some(parent));
         self.clear_bubbling_parent_only();
         let invalidations = self.take_node_id(id);
-        self.dispatch_made_node_invalidations(&invalidations);
+        if !invalidations.is_empty() {
+            self.dispatch_made_node_invalidations(&invalidations);
+        }
     }
 
     // Takes `id` as the node's id: the node registers under it and its chain

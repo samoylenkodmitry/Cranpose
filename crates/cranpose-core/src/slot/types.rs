@@ -354,13 +354,23 @@ pub(super) const NODE_SOURCE_ROOT_ID: u16 = 0;
 pub(super) const NODE_SOURCE_SPILL_ID: u16 = u16::MAX;
 const MAX_INTERNED_NODE_SOURCES: usize = (NODE_SOURCE_SPILL_ID - 1) as usize;
 
+const NODE_SOURCE_CACHE_LEN: usize = 32;
+
 #[derive(Default)]
 pub(super) struct NodeSourceInterner {
     keys: Vec<Key>,
     index: crate::collections::map::HashMap<Key, u16>,
+    fast_keys: [Key; NODE_SOURCE_CACHE_LEN],
+    fast_ids: [u16; NODE_SOURCE_CACHE_LEN],
 }
 
 impl NodeSourceInterner {
+    #[inline]
+    fn fast_slot(key: Key) -> usize {
+        let mixed = key.0.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        ((mixed >> 59) as usize) & (NODE_SOURCE_CACHE_LEN - 1)
+    }
+
     #[inline]
     pub(super) fn is_full(&self) -> bool {
         self.keys.len() >= MAX_INTERNED_NODE_SOURCES
@@ -370,6 +380,11 @@ impl NodeSourceInterner {
     pub(super) fn lookup(&self, key: Key) -> Option<u16> {
         if key == BRANCH_PATH_ROOT {
             return Some(NODE_SOURCE_ROOT_ID);
+        }
+        let slot = Self::fast_slot(key);
+        let cached = self.fast_ids[slot];
+        if cached != 0 && self.fast_keys[slot] == key {
+            return Some(cached);
         }
         if self.index.is_empty() {
             return self
@@ -386,13 +401,30 @@ impl NodeSourceInterner {
         if key == BRANCH_PATH_ROOT {
             return NODE_SOURCE_ROOT_ID;
         }
+        let slot = Self::fast_slot(key);
+        let cached = self.fast_ids[slot];
+        if cached != 0 && self.fast_keys[slot] == key {
+            return cached;
+        }
+        self.intern_miss(key, slot)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn intern_miss(&mut self, key: Key, slot: usize) -> u16 {
         if self.index.is_empty() {
             if let Some(pos) = self.keys.iter().position(|&known| known == key) {
-                return u16::try_from(pos + 1).expect("linear interner fits in u16");
+                let id = u16::try_from(pos + 1).expect("linear interner fits in u16");
+                self.fast_keys[slot] = key;
+                self.fast_ids[slot] = id;
+                return id;
             }
             if self.keys.len() < NODE_SOURCE_LINEAR_LIMIT {
                 self.keys.push(key);
-                return u16::try_from(self.keys.len()).expect("linear interner fits in u16");
+                let id = u16::try_from(self.keys.len()).expect("linear interner fits in u16");
+                self.fast_keys[slot] = key;
+                self.fast_ids[slot] = id;
+                return id;
             }
             self.index.reserve(self.keys.len() + 1);
             for (pos, &known) in self.keys.iter().enumerate() {
@@ -403,6 +435,8 @@ impl NodeSourceInterner {
             }
         }
         if let Some(&id) = self.index.get(&key) {
+            self.fast_keys[slot] = key;
+            self.fast_ids[slot] = id;
             return id;
         }
         if self.keys.len() >= MAX_INTERNED_NODE_SOURCES {
@@ -411,6 +445,8 @@ impl NodeSourceInterner {
         self.keys.push(key);
         let id = u16::try_from(self.keys.len()).expect("interned id fits in u16");
         self.index.insert(key, id);
+        self.fast_keys[slot] = key;
+        self.fast_ids[slot] = id;
         id
     }
 
@@ -428,6 +464,7 @@ impl NodeSourceInterner {
     pub(super) fn clear(&mut self) {
         self.keys.clear();
         self.index.clear();
+        self.fast_ids = [0; NODE_SOURCE_CACHE_LEN];
     }
 
     pub(super) fn shrink_to_fit(&mut self) {

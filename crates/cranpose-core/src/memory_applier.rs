@@ -4,7 +4,7 @@ use smallvec::SmallVec;
 
 use crate::{
     Applier, Node, NodeError, NodeId, NodeMarks, PooledNode, RecycleOrigin, RecyclePool,
-    RecycledNode, RuntimeHandle, bubble_passes,
+    RecyclePools, RecycledNode, RuntimeHandle, bubble_passes,
     collections::map::{HashMap, HashSet},
     layout_dirt_roots,
     node_marks::MarkPlace,
@@ -16,11 +16,11 @@ mod debug_stats;
 mod lent_node;
 mod node_slab;
 mod typed_ops;
-
 pub use debug_stats::MemoryApplierDebugStats;
 pub use lent_node::LentNode;
 use lent_node::TypedRestore;
 pub(crate) use node_slab::{DenseSlot, NodeSlabs, PooledShell};
+pub(crate) use typed_ops::EmittedNode;
 
 /// The stock [`Applier`]: it keeps nodes in memory under ids that stay stable for the life of the
 /// node.
@@ -40,7 +40,7 @@ pub(crate) struct MemoryApplierState {
     pub(crate) high_ids: HashMap<NodeId, HighIdSlot>,
     pub(crate) next_stable_id: NodeId,
     pub(crate) layout_runtime: Option<RuntimeHandle>,
-    pub(crate) recycle_pools: HashMap<TypeId, RecyclePool>,
+    pub(crate) recycle_pools: RecyclePools,
     pub(crate) structural_change_parents: Vec<NodeId>,
     pub(crate) bubble_passes: bubble_passes::BubblePasses,
     pub(crate) layout_dirt_roots: layout_dirt_roots::LayoutDirtRoots,
@@ -372,10 +372,6 @@ impl MemoryApplier {
     /// [`IDLE_PASSES`](crate::collections::pass_aged::IDLE_PASSES) frames, and lets the oldest of
     /// the rest go. A pool whose frames ask for no node of its type keeps none. A shell calls it
     /// at the end of each frame.
-    #[expect(
-        clippy::iter_over_hash_type,
-        reason = "each pool ends its frame on its own, so the order of the pools does not matter"
-    )]
     pub fn end_recycle_frame(&mut self) {
         let state = &mut *self.state;
         for pool in state.recycle_pools.values_mut() {
@@ -385,10 +381,6 @@ impl MemoryApplier {
 
     /// Lets every pooled recycled node go, and the room the pools took: the tree rests, and its
     /// next nodes come fresh. A shell calls it when it trims at rest.
-    #[expect(
-        clippy::iter_over_hash_type,
-        reason = "each pool lets its nodes go on its own, so the order of the pools does not matter"
-    )]
     pub fn trim_recycled_nodes(&mut self) {
         let state = &mut *self.state;
         for pool in state.recycle_pools.values_mut() {
@@ -407,7 +399,7 @@ impl MemoryApplier {
         let key = TypeId::of::<N>();
         self.state
             .recycle_pools
-            .get(&key)
+            .find(&key)
             .map_or(0, RecyclePool::len)
     }
 
@@ -521,8 +513,8 @@ impl MemoryApplier {
     fn remember_recycle_pool_limit(&mut self, key: TypeId, recycle_pool_limit: Option<usize>) {
         let pools = &mut self.state.recycle_pools;
         if recycle_pool_limit.is_some() {
-            pools.entry(key).or_default().limit = recycle_pool_limit;
-        } else if let Some(pool) = pools.get_mut(&key) {
+            pools.pool_mut(key).limit = recycle_pool_limit;
+        } else if let Some(pool) = pools.find_mut(&key) {
             pool.limit = None;
         }
     }
@@ -530,7 +522,7 @@ impl MemoryApplier {
     fn warm_recycled_pool_len(&self, key: TypeId) -> usize {
         self.state
             .recycle_pools
-            .get(&key)
+            .find(&key)
             .map_or(0, |pool| pool.warm.len())
     }
 
@@ -567,7 +559,7 @@ impl MemoryApplier {
     ) {
         self.remember_recycle_pool_limit(key, recycle_pool_limit);
         let state = &mut *self.state;
-        let pool = state.recycle_pools.entry(key).or_default();
+        let pool = state.recycle_pools.pool_mut(key);
         pool.remember_prototype(recycled.node.as_ref());
         pool.push(PooledNode::from_recycled(recycled), &mut state.slabs);
     }
@@ -587,7 +579,7 @@ impl MemoryApplier {
         let state = &mut *self.state;
         let stable_id = state.next_stable_id;
         state.next_stable_id = state.next_stable_id.next();
-        let pool = state.recycle_pools.entry(key).or_default();
+        let pool = state.recycle_pools.pool_mut(key);
         pool.remember_prototype(shell.as_ref());
         pool.push_warm(
             PooledNode::from_recycled(RecycledNode::from_shell(
@@ -816,7 +808,7 @@ impl MemoryApplier {
                 let origin = slot.origin();
                 self.remember_recycle_pool_limit(key, recycle_pool_limit);
                 let state = &mut *self.state;
-                let pool = state.recycle_pools.entry(key).or_default();
+                let pool = state.recycle_pools.pool_mut(key);
                 if let Some(node) = state.slabs.node_ref(slot) {
                     pool.remember_prototype(node);
                 }

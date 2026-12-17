@@ -3,7 +3,7 @@ use std::{
     mem::size_of,
 };
 
-use crate::{Node, RecycleOrigin, RecyclePool, collections::map::HashMap};
+use crate::{Node, RecycleOrigin, RecyclePools};
 
 #[cfg(target_pointer_width = "32")]
 const SLAB_CHUNK_LEN: usize = 64;
@@ -278,7 +278,7 @@ impl<N: Node + 'static> TypedSlab<N> {
         &mut self,
         slab_id: u16,
         live_slots: &mut [DenseSlot],
-        pools: &mut HashMap<TypeId, RecyclePool>,
+        pools: &mut RecyclePools,
     ) {
         #[derive(Clone, Copy)]
         enum CompactionSlot {
@@ -308,7 +308,7 @@ impl<N: Node + 'static> TypedSlab<N> {
                 *slot = DenseSlot::slab(slab_id, new_index).with_origin(slot.origin());
             }
         }
-        if let Some(pool) = pools.get_mut(&TypeId::of::<N>()) {
+        if let Some(pool) = pools.find_mut(&TypeId::of::<N>()) {
             pool.remap_slab_slots(slab_id, |old_index| {
                 moved(old_index, CompactionSlot::Pooled)
             });
@@ -331,7 +331,7 @@ pub(crate) trait ErasedNodeSlab {
         &mut self,
         slab_id: u16,
         live_slots: &mut [DenseSlot],
-        pools: &mut HashMap<TypeId, RecyclePool>,
+        pools: &mut RecyclePools,
     );
 }
 
@@ -385,7 +385,7 @@ impl<N: Node + 'static> ErasedNodeSlab for TypedSlab<N> {
         &mut self,
         slab_id: u16,
         live_slots: &mut [DenseSlot],
-        pools: &mut HashMap<TypeId, RecyclePool>,
+        pools: &mut RecyclePools,
     ) {
         self.compact_into_fresh_chunks(slab_id, live_slots, pools);
     }
@@ -621,7 +621,7 @@ impl NodeSlabs {
     pub(crate) fn compact_all_slabs(
         &mut self,
         live_slots: &mut [DenseSlot],
-        pools: &mut HashMap<TypeId, RecyclePool>,
+        pools: &mut RecyclePools,
     ) {
         // Compact boxed entries to drop sparse capacity.
         let mut new_boxed = Vec::new();

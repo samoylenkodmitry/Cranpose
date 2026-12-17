@@ -38,10 +38,7 @@ fn new_selection_registrar_local() -> CompositionLocal<Option<SelectionRegistrar
 // copy of it.
 #[inline(never)]
 pub(crate) fn current_selection_registrar() -> Option<SelectionRegistrar> {
-    crate::environment_locals::current_local(
-        |locals| &locals.selection_registrar,
-        new_selection_registrar_local,
-    )
+    crate::environment_locals::current_optional_local(|locals| &locals.selection_registrar)
 }
 
 /// Lets users select and copy text across the content. A mouse drag selects a

@@ -98,6 +98,18 @@ impl ShapedGlyphs {
         &mut self.glyphs
     }
 
+    // Ensures room for `additional` glyphs drawn at the pen.
+    #[inline]
+    pub(crate) fn reserve_plain(&mut self, additional: usize) {
+        self.glyphs.reserve(additional);
+    }
+
+    // Adds `glyph`, drawn at the pen.
+    #[inline]
+    pub(crate) fn push_plain(&mut self, glyph: ShapedGlyph) {
+        self.glyphs.push(glyph);
+    }
+
     // Adds `glyph`, drawn at `offset` from the pen.
     pub(crate) fn push(&mut self, glyph: ShapedGlyph, offset: GlyphOffset) {
         if offset != GlyphOffset::default() {

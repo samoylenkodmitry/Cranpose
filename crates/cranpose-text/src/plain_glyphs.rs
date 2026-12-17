@@ -27,7 +27,7 @@ use crate::{
         Lookup, LookupSubtable, ScriptLookups, insert_class, insert_covered,
         substitutions_everywhere,
     },
-    shaped_glyphs::{BreakBefore, GlyphOffset, ShapedGlyph, ShapedGlyphs},
+    shaped_glyphs::{BreakBefore, ShapedGlyph, ShapedGlyphs},
     shaper::font_bytes,
     typeface::Typeface,
     word_split::{class_index, moves},
@@ -247,60 +247,91 @@ impl PlainGlyphs {
                     || kerning.starts(font_bytes(font), glyph.into()),
             })
         };
-        let mut previous: Option<PlainChar> = None;
-        for (at, ch) in run.char_indices() {
-            let Some(plain) = chars.char(ch, &read) else {
-                glyphs.truncate(first);
-                return None;
-            };
-            // A glyph that starts no pair kerns with nothing after it.
-            let fit = previous
-                .filter(|before| before.pairs)
-                .map_or(PairFit::Kern(0), |before| {
-                    chars.pair(before, plain, || {
-                        let pair = (u32::from(before.glyph), u32::from(plain.glyph));
-                        if pairs.binary_search(&pair).is_ok() {
-                            PairFit::Joins
-                        } else {
-                            PairFit::Kern(kerning.between(
-                                font_bytes(font),
-                                pair.0.into(),
-                                pair.1.into(),
-                            ))
-                        }
-                    })
-                });
-            // A pair adjustment moves the glyph before; a line break between
-            // the two would undo it.
-            let kern = match fit {
-                PairFit::Joins => {
-                    glyphs.truncate(first);
-                    return None;
-                }
-                PairFit::Kern(kern) => kern,
-            };
-            if kern != 0
-                && let Some(before) = glyphs.glyphs_mut().last_mut()
-            {
-                before.advance += kern;
-            }
-            previous = Some(plain);
-            glyphs.push(
-                ShapedGlyph::new(
-                    glyph_id::GlyphId(u32::from(plain.glyph)),
-                    u32::try_from(range.start + at).unwrap_or(u32::MAX),
-                    i32::from(plain.advance),
-                    if kern == 0 {
-                        BreakBefore::Safe
-                    } else {
-                        BreakBefore::Unsafe
-                    },
-                ),
-                GlyphOffset::default(),
-            );
+        glyphs.reserve_plain(run.len());
+        let ok = if run.is_ascii() {
+            append_plain_chars(
+                chars,
+                &read,
+                (font, pairs, kerning),
+                range.start,
+                run.bytes()
+                    .enumerate()
+                    .map(|(at, byte)| (at, char::from(byte))),
+                glyphs,
+            )
+        } else {
+            append_plain_chars(
+                chars,
+                &read,
+                (font, pairs, kerning),
+                range.start,
+                run.char_indices(),
+                glyphs,
+            )
+        };
+        if !ok {
+            glyphs.truncate(first);
+            return None;
         }
         Some(chars.take_inked())
     }
+}
+
+#[inline]
+fn append_plain_chars(
+    chars: &mut PlainChars,
+    read: &impl Fn(char) -> Option<CharGlyph>,
+    (font, pairs, kerning): (&Font, &[(u32, u32)], &PlainKerning),
+    range_start: usize,
+    iter: impl Iterator<Item = (usize, char)>,
+    glyphs: &mut ShapedGlyphs,
+) -> bool {
+    let mut previous: Option<PlainChar> = None;
+    for (at, ch) in iter {
+        let Some(plain) = chars.char(ch, read) else {
+            return false;
+        };
+        // A glyph that starts no pair kerns with nothing after it.
+        let fit = previous
+            .filter(|before| before.pairs)
+            .map_or(PairFit::Kern(0), |before| {
+                chars.pair(before, plain, || {
+                    let pair = (u32::from(before.glyph), u32::from(plain.glyph));
+                    if pairs.binary_search(&pair).is_ok() {
+                        PairFit::Joins
+                    } else {
+                        PairFit::Kern(kerning.between(
+                            font_bytes(font),
+                            pair.0.into(),
+                            pair.1.into(),
+                        ))
+                    }
+                })
+            });
+        // A pair adjustment moves the glyph before; a line break between
+        // the two would undo it.
+        let kern = match fit {
+            PairFit::Joins => return false,
+            PairFit::Kern(kern) => kern,
+        };
+        if kern != 0
+            && let Some(before) = glyphs.glyphs_mut().last_mut()
+        {
+            before.advance += kern;
+        }
+        previous = Some(plain);
+        glyphs.push_plain(ShapedGlyph::new(
+            glyph_id::GlyphId(u32::from(plain.glyph)),
+            u32::try_from(range_start + at).unwrap_or(u32::MAX),
+            i32::from(plain.advance),
+            if kern == 0 {
+                BreakBefore::Safe
+            } else {
+                BreakBefore::Unsafe
+            },
+        ));
+    }
+    true
 }
 
 // The glyph of `ch` in `font` and its advance, when it is plain: it stands

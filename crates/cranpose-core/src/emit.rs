@@ -5,8 +5,8 @@ use smallvec::SmallVec;
 use crate::{
     Applier, CHILD_LIST_INLINE, ChildList, Command, CommandQueue, Composer, DirtyBubble,
     MutableState, Node, NodeError, NodeId, OwnedMutableState, ParentAttachMode, ParentFrame,
-    RecyclableShell, debug_scope_label, join_made_children, recompose::RecomposeChildCursor,
-    slot::NodeSlotUpdate,
+    RecyclableShell, debug_scope_label, join_made_children, memory_applier::EmittedNode,
+    recompose::RecomposeChildCursor, slot::NodeSlotUpdate,
 };
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
@@ -59,7 +59,7 @@ impl Composer {
     fn emit_node_with<N: Node + 'static>(
         &self,
         source: crate::Key,
-        insert_node: impl FnOnce(&mut dyn Applier) -> NodeId,
+        insert_node: impl FnOnce(&mut dyn Applier, Option<NodeId>) -> EmittedNode,
     ) -> NodeId {
         let adopted = {
             let mut skip = 0;
@@ -139,32 +139,61 @@ impl Composer {
     // Makes the node `make_node` gives and records it at `source`. Out of
     // line: a composition that reuses its nodes never runs it, and the emit
     // of every node stays small.
+    #[inline]
+    fn made_parent_hint(&self) -> Option<NodeId> {
+        let parent_stack = self.core.parent_stack.borrow();
+        parent_stack
+            .last()
+            .filter(|frame| frame.attach_mode == ParentAttachMode::Made)
+            .map(|frame| frame.id)
+    }
+
     #[inline(never)]
     fn emit_new_node<N: Node + 'static>(
         &self,
         source: crate::Key,
-        insert_node: impl FnOnce(&mut dyn Applier) -> NodeId,
+        insert_node: impl FnOnce(&mut dyn Applier, Option<NodeId>) -> EmittedNode,
     ) -> NodeId {
-        let (id, generation) = {
+        let trace_enabled = log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace);
+        let made_parent = (!trace_enabled).then(|| self.made_parent_hint()).flatten();
+        let emitted = {
             let mut applier = self.borrow_applier();
-            let id = insert_node(&mut *applier);
-            let generation = applier.node_generation(id);
-            (id, generation)
+            insert_node(&mut *applier, made_parent)
         };
-        if log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace) {
-            let (scope_id, scope_label) = self.trace_scope();
-            log::trace!(
-                target: "cranpose::compose::emit",
-                "creating node #{} (gen={}) as {} [scope_id={} scope_label={:?}]",
-                id,
-                generation,
-                std::any::type_name::<N>(),
-                scope_id,
-                scope_label,
-            );
-        }
-        self.mount_made_node(id);
-        let parent_id = self.planned_node_parent(id);
+        let (id, generation) = (emitted.id, emitted.generation);
+        let parent_id = if let Some(parent) = emitted.mounted_under {
+            let mut parent_stack = self.parent_stack();
+            let attached = parent_stack
+                .last_mut()
+                .filter(|frame| frame.id == parent && frame.attach_mode == ParentAttachMode::Made)
+                .map(|frame| {
+                    frame.last_made = Some(id);
+                    frame.new_children.push(id);
+                    frame.id
+                });
+            drop(parent_stack);
+            if attached.is_some() {
+                Some(parent)
+            } else {
+                self.mount_made_node(id);
+                self.planned_node_parent(id)
+            }
+        } else {
+            if trace_enabled {
+                let (scope_id, scope_label) = self.trace_scope();
+                log::trace!(
+                    target: "cranpose::compose::emit",
+                    "creating node #{} (gen={}) as {} [scope_id={} scope_label={:?}]",
+                    id,
+                    generation,
+                    std::any::type_name::<N>(),
+                    scope_id,
+                    scope_label,
+                );
+            }
+            self.mount_made_node(id);
+            self.planned_node_parent(id)
+        };
         let recorded = self.with_slot_session_mut(|slots| {
             slots.record_node_with_parent(id, generation, parent_id, source)
         });
@@ -235,11 +264,16 @@ impl Composer {
     #[track_caller]
     pub fn emit_node<N: Node + 'static>(&self, init: impl FnOnce() -> N) -> NodeId {
         let source = crate::caller_location_key();
-        self.emit_node_with::<N>(source, |applier| {
+        self.emit_node_with::<N>(source, |applier, mount_parent| {
             if let Some(memory) = applier.as_memory_applier_mut() {
-                return memory.create_typed(init);
+                return memory.create_typed(init, mount_parent);
             }
-            applier.create(Box::new(init()))
+            let id = applier.create(Box::new(init()));
+            EmittedNode {
+                id,
+                generation: applier.node_generation(id),
+                mounted_under: None,
+            }
         })
     }
 
@@ -253,9 +287,9 @@ impl Composer {
         reset: impl FnOnce(&mut N, RecyclableShell),
     ) -> NodeId {
         let source = crate::caller_location_key();
-        self.emit_node_with::<N>(source, |applier| {
+        self.emit_node_with::<N>(source, |applier, mount_parent| {
             if let Some(memory) = applier.as_memory_applier_mut() {
-                return memory.emit_recyclable_typed(init, reset);
+                return memory.emit_recyclable_typed(init, reset, mount_parent);
             }
             let key = TypeId::of::<N>();
             if let Some(mut recycled) = applier.take_recycled_node(key) {
@@ -270,7 +304,11 @@ impl Composer {
                         );
                     }
                     applier.set_recycled_node_origin(insertion.id, origin);
-                    return insertion.id;
+                    return EmittedNode {
+                        id: insertion.id,
+                        generation: applier.node_generation(insertion.id),
+                        mounted_under: None,
+                    };
                 }
                 log::warn!(
                     target: "cranpose::compose::emit",
@@ -283,7 +321,12 @@ impl Composer {
             let mut node = Box::write(Box::new_uninit(), init());
             applier.record_fresh_recyclable_creation(key);
             reset(&mut node, RecyclableShell::Fresh);
-            applier.create(node)
+            let id = applier.create(node);
+            EmittedNode {
+                id,
+                generation: applier.node_generation(id),
+                mounted_under: None,
+            }
         })
     }
 

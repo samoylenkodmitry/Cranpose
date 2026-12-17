@@ -8,7 +8,10 @@ use cranpose_foundation::{ModifierNodeElement, NodeCapabilities, WeakNodeHandle}
 use super::TextModifierNode;
 use crate::{
     density::Density,
-    text::{AnnotatedString, TextLayoutOptions, TextStyle, recent_values::RecentValues},
+    text::{
+        AnnotatedString, FontWeight, TextLayoutOptions, TextStyle, TextUnit,
+        recent_values::RecentValues,
+    },
 };
 
 /// Element that creates and updates TextModifierNode instances.
@@ -85,8 +88,21 @@ const SHARED_TEXT_STYLES: usize = 16;
 // A text style recently composed, which [`shared_text_style`] shares, and
 // its render hash, which each text node of the style keys its layouts by.
 pub(crate) struct SharedTextStyle {
+    font_size: TextUnit,
+    color: Option<cranpose_ui_graphics::Color>,
+    font_weight: Option<FontWeight>,
     style: Arc<TextStyle>,
     render_hash: u64,
+}
+
+impl SharedTextStyle {
+    #[inline]
+    fn matches(&self, style: &TextStyle) -> bool {
+        self.font_size == style.span_style.font_size
+            && self.color == style.span_style.color
+            && self.font_weight == style.span_style.font_weight
+            && *self.style == *style
+    }
 }
 
 // The text styles recently composed, which [`shared_text_style`] shares.
@@ -101,10 +117,13 @@ pub(crate) type RecentTextStyles = RecentValues<SharedTextStyle, SHARED_TEXT_STY
 pub(crate) fn shared_text_style(style: &TextStyle) -> Arc<TextStyle> {
     crate::thread_state::with(|state| {
         let mut recent = state.recent_text_styles.borrow_mut();
-        if let Some(kept) = recent.find(|kept| *kept.style == *style) {
+        if let Some(kept) = recent.find(|kept| kept.matches(style)) {
             return Arc::clone(&kept.style);
         }
         let kept = recent.keep(SharedTextStyle {
+            font_size: style.span_style.font_size,
+            color: style.span_style.color,
+            font_weight: style.span_style.font_weight,
             style: Arc::new(style.clone()),
             render_hash: style.render_hash(),
         });

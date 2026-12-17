@@ -172,7 +172,7 @@ impl Applier for MemoryApplier {
     }
 
     fn take_recycled_node(&mut self, key: TypeId) -> Option<RecycledNode> {
-        let pooled = self.state.recycle_pools.get_mut(&key)?.take()?;
+        let pooled = self.state.recycle_pools.find_mut(&key)?.take()?;
         let (stable_id, shell, origin) = pooled.into_parts();
         let node = self.state.slabs.pooled_shell_into_boxed(shell)?;
         Some(RecycledNode::from_shell(stable_id, node, origin))
@@ -193,11 +193,7 @@ impl Applier for MemoryApplier {
     }
 
     fn record_fresh_recyclable_creation(&mut self, key: TypeId) {
-        self.state
-            .recycle_pools
-            .entry(key)
-            .or_default()
-            .note_fresh_creation();
+        self.state.recycle_pools.pool_mut(key).note_fresh_creation();
     }
 
     fn clear_recycled_nodes(&mut self) {

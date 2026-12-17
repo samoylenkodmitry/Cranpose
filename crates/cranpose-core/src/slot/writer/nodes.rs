@@ -271,22 +271,23 @@ impl SlotWriteSession<'_> {
         source: crate::Key,
     ) -> NodeSlotUpdate {
         let source = self.state.mix_branch_fold(source);
-        let Some(frame) = self.state.group_stack.last() else {
+        let Some(frame) = self.state.group_stack.last_mut() else {
             log::error!(
                 "slot writer record_node_with_parent called with an empty group stack; id={id}"
             );
             return NodeSlotUpdate::Inserted { id, generation };
         };
-        let (group_anchor, node_cursor) = (frame.group_anchor, frame.node_cursor);
+        let (group_anchor, node_cursor, ended_children) =
+            (frame.group_anchor, frame.node_cursor, frame.ended_children);
         let (result, deferred) = match self.table.open_group_index(group_anchor, frame.group_index)
         {
             Some(group_index) => self.table.record_node_at(
                 group_index,
                 node_cursor,
                 super::super::nodes::NodeRecordWrite {
-                    record: NodeRecord::active(id, parent_id, generation, frame.ended_children),
+                    record: NodeRecord::active(id, parent_id, generation, ended_children),
                     source,
-                    child_groups_before: frame.ended_children,
+                    child_groups_before: ended_children,
                 },
                 &mut self.state.late_nodes,
                 super::super::table::mutation::AncestorSpans::DeferToFrame,
@@ -298,12 +299,10 @@ impl SlotWriteSession<'_> {
                 (NodeSlotUpdate::Inserted { id, generation }, false)
             }
         };
-        if let Some(frame) = self.state.group_stack.last_mut() {
-            frame.advance_node_cursor();
-            if deferred {
-                frame.pending_ancestor_nodes = frame.pending_ancestor_nodes.saturating_add(1);
-                self.state.has_pending_ancestor_spans = true;
-            }
+        frame.advance_node_cursor();
+        if deferred {
+            frame.pending_ancestor_nodes = frame.pending_ancestor_nodes.saturating_add(1);
+            self.state.has_pending_ancestor_spans = true;
         }
         result
     }
@@ -315,7 +314,14 @@ impl SlotWriteSession<'_> {
         source: crate::Key,
         skip_matches: usize,
     ) -> Option<FoundNodeRecord> {
-        let (group_index, cursor) = self.open_node_group()?;
+        let frame = self.state.group_stack.last()?;
+        if frame.old_node_len == 0 {
+            return None;
+        }
+        let group_index = self
+            .table
+            .open_group_index(frame.group_anchor, frame.group_index)?;
+        let cursor = frame.node_cursor;
         if cursor >= self.table.group_node_len_at(group_index) {
             return None;
         }
