@@ -118,7 +118,10 @@ readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 feed ticker ticke
 # of its own. FORMAT names the rows that this script writes; a new one
 # measures a kept base again.
 readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
-readonly FORMAT=8
+readonly FORMAT=9
+# BUILD names how this script builds a base; a kept base of another is
+# built again.
+readonly BUILD=2
 
 self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 
@@ -294,6 +297,10 @@ build() {
     local side=$1 app_target=${2:-} ws_target=${3:-}
     mkdir -p "$dir/bin"
     export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_STRIP=none
+    # The bench app takes the framework as path dependencies, whose `file!()`
+    # names the tree: a base's tree and a head's would hash and copy names of
+    # other lengths for the same code.
+    export RUSTFLAGS="--remap-path-prefix=$src=/src"
     export CARGO_PROFILE_BENCH_DEBUG=line-tables-only CARGO_PROFILE_BENCH_STRIP=none
     build_bin "$side" steady_frames "$app_target" \
         cargo build --release --manifest-path benchmarks/compose-vs-cranpose/cranpose-app/Cargo.toml \
@@ -367,7 +374,7 @@ ensure_base() {
     local tar=$1 sha=$2
     dir=$(base_dir "$sha")
     mkdir -p "$dir"
-    if [ ! -f "$dir/bin/built" ]; then
+    if [ "$(cat "$dir/bin/built" 2> /dev/null)" != "$BUILD" ]; then
         ensure_lock "$tar"
         fatlto "$self" --dir "$dir" --build-base "$tar"
     fi
@@ -431,10 +438,10 @@ job) job "${args[@]}"; exit ;;
 build-base)
     # Under the fat LTO lock; a lane can have built this base while this one
     # waited for it.
-    [ -f "$dir/bin/built" ] && exit 0
+    [ "$(cat "$dir/bin/built" 2> /dev/null)" = "$BUILD" ] && exit 0
     unpack "${args[0]}" "$SHARED/base/tree"
     build base "$SHARED/base/tree/target-app" "$SHARED/base/tree/target-ws"
-    touch "$dir/bin/built"
+    echo "$BUILD" > "$dir/bin/built"
     exit
     ;;
 esac
