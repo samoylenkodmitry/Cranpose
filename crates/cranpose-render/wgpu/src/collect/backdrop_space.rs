@@ -7,10 +7,12 @@ use cranpose_ui_graphics::{
     opaque_resting_liquid_glass,
 };
 
-use super::{ChildExtras, ChildLayer, direct_translation, uniform_scale_translation};
+use super::{
+    ChildExtras, ChildLayer, assign_shadow_anchor, direct_translation, uniform_scale_translation,
+};
 use crate::{
     scene::{BackdropLayer, LayerRoundedClip},
-    scenes::SceneWriter,
+    scenes::{SceneWriter, ShadowMark},
 };
 
 // The effect, backdrop and alpha a child composites with.
@@ -71,10 +73,26 @@ fn is_content_mask(effect: &RenderEffect) -> bool {
     matches!(effect, RenderEffect::Shader { shader } if is_liquid_glass_content_mask(shader))
 }
 
+// Pushes into `parent` `child`, which has a backdrop: in a layer of its own
+// space when its backdrop must read beneath it there, with the shadows
+// pushed since `shadows_before` anchored as it snaps, and its backdrop among
+// `parent`'s backdrops when it composites plainly.
+#[inline(never)]
+pub(super) fn push_backdrop_child(
+    (mut child, mut extras): (ChildLayer, ChildExtras),
+    shadows_before: ShadowMark,
+    parent: &mut SceneWriter<'_>,
+) {
+    wrap_backdrop_in_own_space((&mut child, &mut extras), parent);
+    assign_shadow_anchor(parent.bank(), shadows_before, child.snap_anchor);
+    detach_flat_backdrop((&mut child, &mut extras), parent);
+    parent.push_child(child, extras);
+}
+
 // Wraps `child` in place in a layer of its own space, a layer beneath
 // `parent`, when its backdrop must read beneath it there: the child goes
 // into the wrapper's content.
-pub(super) fn wrap_backdrop_in_own_space(
+fn wrap_backdrop_in_own_space(
     (child, extras): (&mut ChildLayer, &mut ChildExtras),
     parent: &mut SceneWriter<'_>,
 ) {
@@ -124,7 +142,7 @@ pub(super) fn wrap_backdrop_in_own_space(
     child.content = wrapper.close();
 }
 
-pub(super) fn detach_flat_backdrop(
+fn detach_flat_backdrop(
     (child, extras): (&mut ChildLayer, &mut ChildExtras),
     scene: &mut SceneWriter<'_>,
 ) {

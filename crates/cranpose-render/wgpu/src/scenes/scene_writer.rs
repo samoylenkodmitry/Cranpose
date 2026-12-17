@@ -119,7 +119,11 @@ impl<'a> SceneWriter<'a> {
     }
 
     // Pushes `child`, and `extras` when it has any.
-    #[inline]
+    #[expect(
+        clippy::inline_always,
+        reason = "out of line, a child pushed by value was copied twice with memcpy"
+    )]
+    #[inline(always)]
     pub(crate) fn push_child(&mut self, mut child: ChildLayer, extras: ChildExtras) {
         self.has_backdrop |= reads_backdrop(self.layers, &child, Some(&extras));
         if !extras.is_empty() {

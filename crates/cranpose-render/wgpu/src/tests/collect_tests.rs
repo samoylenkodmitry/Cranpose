@@ -287,7 +287,8 @@ fn isolated_layers_snap_their_own_text_and_translating_text_descendants() {
             let store = SceneStore::from_layer(&layer);
             let mut scenes = FrameScenes::default();
             let mut parent = scenes.open_root();
-            let (child, _, _) = isolated_child(
+            let shadows = parent.bank().shadow_mark();
+            isolated_child(
                 store.root_layer().expect("the store holds the layer"),
                 &mut LayerMotion::default(),
                 &WalkContext {
@@ -299,9 +300,10 @@ fn isolated_layers_snap_their_own_text_and_translating_text_descendants() {
                     settings: &walk_settings(),
                     cull: None,
                 },
-                (MeshChildren::new(), None),
+                (MeshChildren::new(), None, shadows),
                 &mut parent,
             );
+            let child = parent.children().last().expect("the child is pushed");
             assert_eq!(child.snap_anchor.is_some(), expected);
         }
     });
