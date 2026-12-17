@@ -1,12 +1,16 @@
 // A layer of a frame's scenes as its readers see it: its part of every
 // list of its bank.
 
+use std::sync::Arc;
+
+use cranpose_ui_graphics::RenderEffect;
+
 use super::{
     LayerIndex,
     scene_bank::{DrawIndex, EMPTY_LAYER, LayerNode, ListMarks, SceneBank},
 };
 use crate::{
-    collect::ChildLayer,
+    collect::{ChildExtras, ChildLayer, MeshChild},
     retained_pass::{RetainedChunkRef, RetainedSpan},
     scene::{
         BackdropLayer, DrawOp, EffectLayer, ImageDraw, RRectShadowDraw, RunDraw, ShadowDraw,
@@ -190,13 +194,50 @@ impl<'a> SceneView<'a> {
 
     // Whether `child`, or its content, reads what lies beneath it.
     pub(crate) fn reads_backdrop(self, child: &ChildLayer) -> bool {
-        reads_backdrop(self.layers, child)
+        reads_backdrop(self.layers, child, self.extras(child))
+    }
+
+    // The effects and meshes of `child`, a child of the layer, when it has
+    // any.
+    #[inline]
+    pub(crate) fn extras(self, child: &ChildLayer) -> Option<&'a ChildExtras> {
+        child
+            .extras
+            .map(|extras| &self.bank.child_extras[extras.index()])
+    }
+
+    #[inline]
+    pub(crate) fn effect(self, child: &ChildLayer) -> Option<&'a RenderEffect> {
+        self.extras(child)?.effect.as_ref()
+    }
+
+    #[inline]
+    pub(crate) fn backdrop(self, child: &ChildLayer) -> Option<&'a RenderEffect> {
+        self.extras(child)?.backdrop.as_ref()
+    }
+
+    // The backdrop through which `child` reads what lies beneath it, and the
+    // alpha it draws that at.
+    #[inline]
+    pub(crate) fn backdrop_read(self, child: &ChildLayer) -> Option<(&'a RenderEffect, f32)> {
+        self.extras(child)?.backdrop_read()
+    }
+
+    // The meshes of `child` when it is a mesh surface in a scene, its owner
+    // first; empty for a flat layer.
+    #[inline]
+    pub(crate) fn mesh(self, child: &ChildLayer) -> &'a [Arc<MeshChild>] {
+        self.extras(child).map_or(&[], |extras| &extras.mesh)
     }
 }
 
-// Whether `child`, or its content among `layers`, reads what lies beneath
-// it.
-pub(super) fn reads_backdrop(layers: &[LayerNode], child: &ChildLayer) -> bool {
-    (child.backdrop.is_some() && child.backdrop_alpha != 0.0)
+// Whether `child`, with `extras`, or its content among `layers`, reads what
+// lies beneath it.
+pub(super) fn reads_backdrop(
+    layers: &[LayerNode],
+    child: &ChildLayer,
+    extras: Option<&ChildExtras>,
+) -> bool {
+    extras.is_some_and(|extras| extras.backdrop_read().is_some())
         || layers[child.content.index()].has_backdrop
 }

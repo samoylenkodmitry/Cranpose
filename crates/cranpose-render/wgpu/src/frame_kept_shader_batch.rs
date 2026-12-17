@@ -207,8 +207,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let FgNodeKind::ShaderOnly(place) = &node.kind else {
             return;
         };
-        let (_, child) = root.child_of(node.layer, node.child_index);
-        let Some(effect) = child.effect.as_ref() else {
+        let (parent, child) = root.child_of(node.layer, node.child_index);
+        let Some(effect) = parent.effect(child) else {
             return;
         };
         let RenderEffect::Shader { shader } = effect else {
@@ -334,9 +334,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 continue;
             }
             let node = &nodes[candidate.node_id];
-            let (_, child) = root.child_of(node.layer, node.child_index);
+            let (parent, child) = root.child_of(node.layer, node.child_index);
             if let FgNodeKind::ShaderOnly(place) = &node.kind
-                && let Some(effect) = child.effect.as_ref()
+                && let Some(effect) = parent.effect(child)
                 && let RenderEffect::Shader { shader } = effect
                 && let Some(composite) = self.kept_shader_output(child, effect, shader, place)
             {
@@ -363,8 +363,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             let FgNodeKind::ShaderOnly(place) = &node.kind else {
                 continue;
             };
-            let (_, child) = root.child_of(node.layer, node.child_index);
-            let Some(RenderEffect::Shader { shader }) = child.effect.as_ref() else {
+            let (parent, child) = root.child_of(node.layer, node.child_index);
+            let Some(RenderEffect::Shader { shader }) = parent.effect(child) else {
                 continue;
             };
             let pixels = u64::from(place.size.0) * u64::from(place.size.1);
@@ -674,11 +674,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         sources.clear();
         sources.extend(members.iter().map(|&(i, _)| {
             let node = &nodes[transient[i]];
-            let (_, child) = root.child_of(node.layer, node.child_index);
+            let (parent, child) = root.child_of(node.layer, node.child_index);
             let FgNodeKind::ShaderOnly(place) = &node.kind else {
                 unreachable!("transient list holds only ShaderOnly nodes");
             };
-            let Some(RenderEffect::Shader { shader }) = child.effect.as_ref() else {
+            let Some(RenderEffect::Shader { shader }) = parent.effect(child) else {
                 unreachable!("ShaderOnly node has a shader effect");
             };
             let input = self.transparent_input(shader);
@@ -691,11 +691,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .zip(sources.iter())
             .filter_map(|(&(i, slot), source)| {
                 let node = &nodes[transient[i]];
-                let (_, child) = root.child_of(node.layer, node.child_index);
+                let (parent, child) = root.child_of(node.layer, node.child_index);
                 let FgNodeKind::ShaderOnly(place) = &node.kind else {
                     return None;
                 };
-                let RenderEffect::Shader { shader } = child.effect.as_ref()? else {
+                let RenderEffect::Shader { shader } = parent.effect(child)? else {
                     return None;
                 };
                 shader_atlas_batch_item(

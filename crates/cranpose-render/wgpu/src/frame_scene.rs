@@ -182,7 +182,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         pass: &mut LayerPass<'_>,
         child: &ChildLayer,
     ) -> Result<(), String> {
-        let Some(owner) = child.mesh.first() else {
+        let Some(extras) = pass.layer.extras(child) else {
+            return Ok(());
+        };
+        let Some(owner) = extras.mesh.first() else {
             return Ok(());
         };
         let page = ScenePage {
@@ -194,7 +197,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return Ok(());
         }
         // A volume shows what its shader finds, with or without content.
-        let volume = child
+        let volume = extras
             .mesh
             .iter()
             .any(|mesh| matches!(mesh.surface.material, Material::Volume(_)));
@@ -211,13 +214,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             )
         };
         let content = layer.content(child);
-        let surface = if draws_nothing(content) && child.mesh.iter().all(shaded) {
+        let surface = if draws_nothing(content) && extras.mesh.iter().all(shaded) {
             self.solid_white_surface()
         } else {
             let shown = DeviceRect::from_logical(owner.scene.rect, pass.scale);
-            let solid = (child.effect.is_none()
-                && child.backdrop.is_none()
-                && child.rounded_clip.is_none()
+            let solid = (extras.effect.is_none()
+                && extras.backdrop.is_none()
+                && child.corner_radii.is_none()
                 && content.children().is_empty()
                 && content.draw_ops().len() == 1)
                 .then(|| {
@@ -240,7 +243,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 surface
             }
         };
-        for mesh in &child.mesh {
+        for mesh in &extras.mesh {
             pass.meshes.push(PendingMesh {
                 z: child.z_index,
                 depth: view_depth(&mesh.scene, &mesh.surface),
@@ -289,8 +292,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return Ok(());
         };
         let same_scene = match event {
-            Event::Child(index) => pass.layer.children()[*index]
-                .mesh
+            Event::Child(index) => pass
+                .layer
+                .mesh(&pass.layer.children()[*index])
                 .first()
                 .is_some_and(|mesh| Arc::ptr_eq(&mesh.scene, &held.mesh.scene)),
             Event::Backdrop(_) | Event::Effect(_) | Event::Shadow(_) => false,

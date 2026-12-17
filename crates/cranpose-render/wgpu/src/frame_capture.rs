@@ -122,7 +122,8 @@ pub(super) fn stage_needs_page_flush(
 }
 
 pub(super) fn child_needs_page_flush(pass: &LayerPass<'_>, child: &ChildLayer, z: usize) -> bool {
-    if pass.page_untouched() || pass.beneath.page.is_some() || child.backdrop.is_some() {
+    if pass.page_untouched() || pass.beneath.page.is_some() || pass.layer.backdrop(child).is_some()
+    {
         return true;
     }
     let frame = ChildFrame::of(child, pass.scale, &pass.window());

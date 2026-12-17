@@ -41,7 +41,7 @@ pub(super) fn foreground_shader_content(
     dest: Option<DeviceRect>,
 ) -> SourceContent {
     if let (Some(input_hash), Some(dest)) = (base.retained_hash(), dest)
-        && child.rounded_clip.is_none()
+        && child.corner_radii.is_none()
         && child.blend_mode == BlendMode::SrcOver
     {
         return SourceContent::baked_backdrop(
@@ -155,7 +155,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         child: &ChildLayer,
         shader: &RuntimeShader,
     ) -> bool {
-        let plain = child.alpha >= 1.0 && child.rounded_clip.is_none();
+        let plain = child.alpha >= 1.0 && child.corner_radii.is_none();
         child.blend_mode == BlendMode::SrcOver
             && (plain || shader.batched_source())
             && self.shader_only_atlas_eligible(shader)
@@ -166,14 +166,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     /// compiles.
     pub(super) fn shader_tail_over_surface(
         &mut self,
-        child: &ChildLayer,
+        (child, effect): (&ChildLayer, &RenderEffect),
         surface: &SurfaceRender,
         snap: Point,
         z: usize,
         scale: f32,
         visible: DeviceRect,
     ) -> Option<Option<ResolvedComposite>> {
-        let effect = child.effect.as_ref()?;
         let RenderEffect::Shader { shader } = effect else {
             return None;
         };
@@ -270,14 +269,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     pub(super) fn try_cached_direct_shader_effect(
         &mut self,
-        child: &ChildLayer,
+        (layer, child): (SceneView<'_>, &ChildLayer),
         plan: &SurfacePlan,
         snap: Point,
         shown: DeviceRect,
         visible: DeviceRect,
         scale: f32,
     ) -> Option<ResolvedComposite> {
-        let effect = child.effect.as_ref()?;
+        let effect = layer.effect(child)?;
         let RenderEffect::Shader { shader } = effect else {
             return None;
         };
@@ -327,12 +326,19 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if let Some(composite) = self.shader_only_child((layer, child), z, scale, frame, visible) {
             return Some(composite);
         }
-        if !matches!(child.effect, Some(RenderEffect::Shader { .. })) {
+        if !matches!(layer.effect(child), Some(RenderEffect::Shader { .. })) {
             return None;
         }
         let plan = SurfacePlan::of((layer, child), scale, frame.grid, shown)?;
-        self.try_cached_direct_shader_effect(child, &plan, frame.snap, shown, visible, scale)
-            .map(Some)
+        self.try_cached_direct_shader_effect(
+            (layer, child),
+            &plan,
+            frame.snap,
+            shown,
+            visible,
+            scale,
+        )
+        .map(Some)
     }
 
     pub(super) fn can_batch_foreground_shader(
@@ -477,7 +483,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 )));
             }
         }
-        Ok(self.shader_tail_over_surface(child, surface, snap, z, scale, shown))
+        Ok(self.shader_tail_over_surface((child, effect), surface, snap, z, scale, shown))
     }
 
     // A child that draws only its shader, composited without a surface of
@@ -493,7 +499,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         frame: &ChildFrame,
         visible: DeviceRect,
     ) -> Option<Option<ResolvedComposite>> {
-        let effect = child.effect.as_ref()?;
+        let effect = layer.effect(child)?;
         let RenderEffect::Shader { shader } = effect else {
             return None;
         };
@@ -742,8 +748,11 @@ pub(super) fn shader_only_place(
     frame: &ChildFrame,
     visible: DeviceRect,
 ) -> Option<ShaderPlace> {
-    let downscaled_offscreen = frame.translation.is_none() && can_project_kept_shader(child);
-    let projected_transient = frame.translation.is_none() && can_project_transient_shader(child);
+    let flat = layer.mesh(child).is_empty();
+    let downscaled_offscreen =
+        frame.translation.is_none() && flat && can_project_kept_shader(child);
+    let projected_transient =
+        frame.translation.is_none() && flat && can_project_transient_shader(child);
     if frame.translation.is_none() && !downscaled_offscreen && !projected_transient {
         return None;
     }
@@ -815,13 +824,12 @@ pub(super) fn shader_only_place(
 
 fn can_project_kept_shader(child: &ChildLayer) -> bool {
     child.cache_policy == CachePolicy::Offscreen
-        && child.mesh.is_empty()
-        && child.rounded_clip.is_none()
+        && child.corner_radii.is_none()
         && axis_aligned_downscale(child.transform)
 }
 
 fn can_project_transient_shader(child: &ChildLayer) -> bool {
-    child.cache_policy != CachePolicy::Offscreen && child.mesh.is_empty()
+    child.cache_policy != CachePolicy::Offscreen
 }
 
 pub(super) fn composite_kept_shader(

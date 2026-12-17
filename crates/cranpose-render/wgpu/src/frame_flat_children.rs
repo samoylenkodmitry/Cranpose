@@ -59,7 +59,7 @@ enum AtlasRetention {
 // Whether `child`, a child of `layer`, renders its content flat.
 pub(crate) fn renders_flat(layer: SceneView<'_>, child: &ChildLayer) -> bool {
     let content = layer.content(child);
-    child.effect.is_none()
+    layer.effect(child).is_none()
         && !layer.reads_backdrop(child)
         && content.children().is_empty()
         && content.backdrop_layers().is_empty()
@@ -82,8 +82,9 @@ pub(super) fn batched_foreground_effect(effect: &RenderEffect) -> Option<Batched
 
 // Whether `child`, a child of `layer`, can read its surface from an atlas.
 pub(crate) fn can_read_atlas_surface(layer: SceneView<'_>, child: &ChildLayer) -> bool {
-    match &child.effect {
+    match layer.effect(child) {
         None => !layer.reads_backdrop(child),
+
         Some(effect) => !layer.reads_backdrop(child) && batched_foreground_effect(effect).is_some(),
     }
 }

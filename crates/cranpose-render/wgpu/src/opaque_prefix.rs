@@ -511,7 +511,11 @@ pub(crate) fn opaque_solid_rects(
 
 // Highest draw op z whose first solid opaque rectangle fills `cover` cleanly.
 pub(crate) fn opaque_cover_z(scene: SceneView<'_>, cover: Rect, scale: f32) -> usize {
-    if scene.children().iter().any(|child| !child.mesh.is_empty()) {
+    if scene
+        .children()
+        .iter()
+        .any(|child| !scene.mesh(child).is_empty())
+    {
         return 0;
     }
     let effects = scene.effect_layers();
