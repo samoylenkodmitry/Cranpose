@@ -961,14 +961,13 @@ impl SceneStore {
         while let Some(record) = current {
             let index = record.index();
             if self.tree[index].subtree_rev == update {
-                if !self.hashes.has_carried(update) {
-                    break;
-                }
+                // Every ancestor of a record that holds the update holds it,
+                // and an entry is carried only on a record that did not hold
+                // it then: no record above this one carries an entry.
                 if self.hashes.invalidate_carried(index, update) {
                     self.note_content_run(index);
                 }
-                current = self.tree[index].parent;
-                continue;
+                break;
             }
             let tree = &mut self.tree[index];
             tree.subtree_rev = update;

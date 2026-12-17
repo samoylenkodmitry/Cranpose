@@ -311,3 +311,127 @@ fn carried_composite_hash_invalidates_when_descendant_changes_in_same_update() {
         "child property change in same update must invalidate carried target_content_hash"
     );
 }
+
+// A root with a runtime shader over a layer whose own layer draws a rect: the
+// store, the root, the middle layer and the bottom layer.
+fn carried_hash_chain() -> (SceneStore, RecordId, RecordId, RecordId) {
+    use cranpose_render_common::{
+        graph::{DrawRunNode, LayerNode, PrimitivePhase, RenderNode},
+        scene_store::ItemRef,
+    };
+    use cranpose_ui_graphics::{Brush, Color, DrawPrimitive, GraphicsLayer, Rect, Size};
+
+    let bottom = LayerNode {
+        node_id: Some(NodeId(3)),
+        size: Size::new(40.0, 40.0),
+        children: vec![RenderNode::DrawRun(DrawRunNode::new(
+            PrimitivePhase::BeforeChildren,
+            vec![DrawPrimitive::Rect {
+                rect: Rect::from_size(Size::new(20.0, 20.0)),
+                brush: Brush::solid(Color(0.2, 0.2, 0.2, 1.0)),
+                stroke: None,
+            }],
+        ))],
+        ..Default::default()
+    };
+    let middle = LayerNode {
+        node_id: Some(NodeId(2)),
+        size: Size::new(100.0, 100.0),
+        children: vec![RenderNode::Layer(Box::new(bottom))],
+        ..Default::default()
+    };
+    let root_node = LayerNode {
+        node_id: Some(NodeId(1)),
+        size: Size::new(200.0, 100.0),
+        graphics_layer: GraphicsLayer {
+            render_effect: Some(carried_hash_shader(0.1)),
+            ..GraphicsLayer::default()
+        }
+        .into(),
+        children: vec![RenderNode::Layer(Box::new(middle))],
+        ..Default::default()
+    };
+    let mut store = SceneStore::new();
+    store.describe(&root_node);
+    let root = store.root().expect("described store has root");
+    let first_layer = |store: &SceneStore, parent: RecordId| {
+        store
+            .layer(parent)
+            .items()
+            .find_map(|item| match item {
+                ItemRef::Layer(child) => Some(child.id()),
+                _ => None,
+            })
+            .expect("a layer under the parent")
+    };
+    let middle = first_layer(&store, root);
+    let bottom = first_layer(&store, middle);
+    (store, root, middle, bottom)
+}
+
+#[test]
+fn carried_composite_hash_invalidates_when_a_deeper_descendant_changes_in_same_update() {
+    use cranpose_render_common::scene_store::{Leaf, RecordFlags};
+    use cranpose_ui_graphics::{Brush, Color, DrawPrimitive, GraphicsLayer, Point, Rect, Size};
+
+    let (mut store, root, middle, bottom) = carried_hash_chain();
+    let redraw_bottom = |store: &mut SceneStore, green: f32| {
+        let draw = store.add_draw(cranpose_render_common::graph::DrawPrimitiveNode {
+            clip: None,
+            primitive: DrawPrimitive::Rect {
+                rect: Rect::from_size(Size::new(20.0, 20.0)),
+                brush: Brush::solid(Color(0.2, green, 0.6, 1.0)),
+                stroke: None,
+            },
+        });
+        store.write_leaf(
+            bottom,
+            Leaf {
+                node: NodeId(3),
+                origin_in_parent: Point::ZERO,
+                content_offset: Point::ZERO,
+                size: Size::new(40.0, 40.0),
+                flags: RecordFlags::default(),
+            },
+            &[draw],
+        );
+    };
+    let root0 = store.layer(root).target_content_hash();
+
+    // The root carries its hash on a uniform change, then a record two
+    // levels below it redraws.
+    store.begin_update();
+    store.set_graphics_layer(
+        root,
+        Some(&GraphicsLayer {
+            render_effect: Some(carried_hash_shader(0.2)),
+            ..GraphicsLayer::default()
+        }),
+    );
+    redraw_bottom(&mut store, 0.8);
+    store.finish_update();
+    let root1 = store.layer(root).target_content_hash();
+    assert_ne!(
+        root1, root0,
+        "a change two levels below a carried root must invalidate its target_content_hash"
+    );
+
+    // The middle layer carries its hash on an alpha change, then the layer
+    // below it redraws.
+    let middle0 = store.layer(middle).target_content_hash();
+    store.begin_update();
+    store.set_graphics_layer(
+        middle,
+        Some(&GraphicsLayer {
+            alpha: 0.5,
+            ..GraphicsLayer::default()
+        }),
+    );
+    redraw_bottom(&mut store, 0.4);
+    store.finish_update();
+    assert_ne!(
+        store.layer(middle).target_content_hash(),
+        middle0,
+        "a change below a carried layer must invalidate its target_content_hash"
+    );
+}
