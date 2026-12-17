@@ -109,9 +109,11 @@ impl Measurable for LayoutChildMeasurable {
             |measured| (measured.size, measured.size_for_parent()),
         );
         let child_id = parts.record().child_id();
-        parts.with_pass_layout_state(|layout_state, context| {
-            layout_state.set_size(Some(child_id), measured_size, context);
-        });
+        if parts.layout_state().size() != measured_size {
+            parts.with_pass_layout_state(|layout_state, context| {
+                layout_state.set_size(Some(child_id), measured_size, context);
+            });
+        }
         let alignment_lines = measured
             .as_ref()
             .map_or_else(AlignmentLines::default, |node| {

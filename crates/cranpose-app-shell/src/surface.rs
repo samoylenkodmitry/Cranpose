@@ -219,7 +219,7 @@ impl<R: Renderer> RootSurface<R> {
     // Takes the dirt of nodes under `root` for a scene that records nothing
     // yet: `root` alone stands for them, as the update that builds the
     // scene records the whole tree under it.
-    fn take_whole_scene_dirt(&mut self, root: NodeId) {
+    pub(crate) fn take_whole_scene_dirt(&mut self, root: NodeId) {
         self.scene_dirty = true;
         if !self.scoped_layout_scene_nodes.contains(&root) {
             self.scoped_layout_scene_nodes.push(root);

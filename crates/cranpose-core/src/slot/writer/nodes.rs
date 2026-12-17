@@ -315,8 +315,11 @@ impl SlotWriteSession<'_> {
         source: crate::Key,
         skip_matches: usize,
     ) -> Option<FoundNodeRecord> {
-        let mixed = self.state.mix_branch_fold(source);
         let (group_index, cursor) = self.open_node_group()?;
+        if cursor >= self.table.group_node_len_at(group_index) {
+            return None;
+        }
+        let mixed = self.state.mix_branch_fold(source);
         let mut from = cursor;
         let mut remaining = skip_matches;
         loop {

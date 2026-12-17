@@ -297,11 +297,15 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().clip_to_bounds()`
     pub fn clip_to_bounds(self) -> Self {
-        self.push_plain_inspected(&packed::Plain::ClipToBounds, || {
-            inspector_metadata("clipToBounds", |info| {
-                info.add_property("clipToBounds", "true");
-            })
-        })
+        if inspector_metadata_enabled() {
+            return self.push_plain_with_metadata(
+                &packed::Plain::ClipToBounds,
+                inspector_metadata("clipToBounds", |info| {
+                    info.add_property("clipToBounds", "true");
+                }),
+            );
+        }
+        self.push_raw_0(packed::Packed::CODE_CLIP_TO_BOUNDS)
     }
 
     /// Provides the value that `value` returns for `key` to later modifiers in this chain and to

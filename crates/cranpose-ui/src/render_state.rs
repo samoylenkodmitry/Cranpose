@@ -34,7 +34,7 @@ pub(crate) use draw_observation::{
     DrawObservationScope, clear_draw_observations_for_node, observe_draw_reads,
 };
 pub use draw_observation::{request_current_draw_redraw, retire_draw_observations};
-pub use geometry_scene_nodes::{GeometrySceneNodes, MovedSceneNode};
+pub use geometry_scene_nodes::{GeometrySceneNodes, GeometrySceneNotesGuard, MovedSceneNode};
 use noted_scene_nodes::NotedSceneNodes;
 pub use pointer_claim::{PointerClaim, PointerClaimKind};
 pub(crate) use stale_slices::schedule_modifier_slices_repass;
@@ -47,6 +47,7 @@ struct RenderState {
     modifier_slice_repasses: RefCell<DirtyNodeSet>,
     geometry_scene_nodes: RefCell<NotedSceneNodes<NodeId>>,
     moved_scene_nodes: RefCell<NotedSceneNodes<MovedSceneNode>>,
+    geometry_notes_mode: Cell<u8>,
     /// Nodes whose z index changed: their parents' layers hold the order.
     z_order_changes: RefCell<DirtyNodeSet>,
     render_invalidated: Cell<bool>,
@@ -120,6 +121,7 @@ impl RenderState {
             modifier_slice_repasses: RefCell::new(DirtyNodeSet::new()),
             geometry_scene_nodes: RefCell::new(NotedSceneNodes::new()),
             moved_scene_nodes: RefCell::new(NotedSceneNodes::new()),
+            geometry_notes_mode: Cell::new(0),
             z_order_changes: RefCell::new(DirtyNodeSet::new()),
             render_invalidated: Cell::new(false),
             pointer_invalidated: Cell::new(false),
@@ -446,30 +448,6 @@ impl AppContext {
             .borrow_mut()
             .take_into(&mut output.moved);
         self.placement_pass().take_unplaced(&mut output.unplaced);
-    }
-
-    // Notes that the layout pass changed `node_id`'s geometry, apart from the
-    // ids of the take, which `note_geometry_scene_node` notes once a take.
-    pub(crate) fn record_geometry_scene_node(&self, node_id: NodeId) {
-        self.state.geometry_scene_nodes.borrow_mut().push(node_id);
-    }
-
-    // Notes a geometry change of `node_id`, once a take.
-    pub(crate) fn note_geometry_scene_node(&self, node_id: NodeId) {
-        self.state.geometry_scene_nodes.borrow_mut().note(node_id);
-    }
-
-    /// Notes that the layout pass moved `node_id`, which `placer` placed, and
-    /// changed nothing else of it, so the scene can keep what it drew for the
-    /// node. A take notes a node once.
-    pub(crate) fn record_moved_scene_node(&self, node_id: NodeId, placer: Option<NodeId>) {
-        self.state
-            .moved_scene_nodes
-            .borrow_mut()
-            .note(MovedSceneNode {
-                node: node_id,
-                placer,
-            });
     }
 
     /// The placement bookkeeping of this context's running layout pass.

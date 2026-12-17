@@ -1,9 +1,6 @@
 //! The measurement cache of a layout node and its dirty flags.
 
-use std::{
-    cell::Cell,
-    hash::{Hash, Hasher},
-};
+use std::cell::Cell;
 
 use cranpose_ui_layout::{AxisHold, BoundRange, Constraints, ConstraintsHold};
 
@@ -402,55 +399,7 @@ impl CompactHold {
     }
 }
 
-use super::cached_measurement::CachedMeasurement;
-
-/// Selects which intrinsic size of a node to query, together with the size on the other axis.
-#[derive(Clone, Copy, Debug)]
-pub enum IntrinsicKind {
-    /// Minimum intrinsic width for the given height, in logical pixels.
-    MinWidth(f32),
-    /// Maximum intrinsic width for the given height, in logical pixels.
-    MaxWidth(f32),
-    /// Minimum intrinsic height for the given width, in logical pixels.
-    MinHeight(f32),
-    /// Maximum intrinsic height for the given width, in logical pixels.
-    MaxHeight(f32),
-}
-
-impl IntrinsicKind {
-    fn discriminant(&self) -> u8 {
-        match self {
-            Self::MinWidth(_) => 0,
-            Self::MaxWidth(_) => 1,
-            Self::MinHeight(_) => 2,
-            Self::MaxHeight(_) => 3,
-        }
-    }
-
-    fn value_bits(&self) -> u32 {
-        match self {
-            Self::MinWidth(value)
-            | Self::MaxWidth(value)
-            | Self::MinHeight(value)
-            | Self::MaxHeight(value) => value.to_bits(),
-        }
-    }
-}
-
-impl PartialEq for IntrinsicKind {
-    fn eq(&self, other: &Self) -> bool {
-        self.discriminant() == other.discriminant() && self.value_bits() == other.value_bits()
-    }
-}
-
-impl Eq for IntrinsicKind {}
-
-impl Hash for IntrinsicKind {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.discriminant().hash(state);
-        self.value_bits().hash(state);
-    }
-}
+use super::{cached_measurement::CachedMeasurement, intrinsic_kind::IntrinsicKind};
 
 // What a node's layout shares with its parent's record of the node: the
 // measurement cache and the node's dirty flags, which the parent's keep walk
@@ -461,15 +410,21 @@ const DIRT_DESC_LAYOUT_BIT: u8 = 1 << 2;
 const DIRT_DESC_MEASURE_BIT: u8 = 1 << 3;
 const INTRINSICS_READ_BIT: u8 = 1 << 4;
 const IGNORES_CHILD_SIZES_BIT: u8 = 1 << 5;
+const HAS_MEASUREMENT_BIT: u8 = 1 << 6;
+const PLAIN_EMPTY_BIT: u8 = 1 << 7;
 const DIRT_BITS_MASK: u8 =
     DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT | DIRT_DESC_LAYOUT_BIT | DIRT_DESC_MEASURE_BIT;
 const REVISION_MASK: u32 = (1 << 22) - 1;
+const HAS_NONZERO_OFFSET_BIT: u32 = 1 << 22;
+const HAS_ALIGNMENT_LINES_BIT: u32 = 1 << 23;
 const FLAGS_SHIFT: u32 = 24;
+const NON_FLAGS_MASK: u32 = (1 << FLAGS_SHIFT) - 1;
 
 pub(crate) struct NodeCache {
     cache: Cell<CachedMeasurement>,
-    // Low 24 bits: `revision` (counts clears and drops so a parent's record
-    // detects recycled parts); high 8 bits: `LayoutDirt` + intrinsic/ignore flags.
+    // Bits 0..22: `revision` (counts clears and drops so a parent's record
+    // detects recycled parts); bits 22..24: cached offset/baseline flags;
+    // bits 24..32: `LayoutDirt`, intrinsic/ignore, and cache occupancy flags.
     revision_and_flags: Cell<u32>,
     epoch: Cell<u32>,
 }
@@ -481,7 +436,7 @@ impl Default for NodeCache {
         Self {
             cache: Cell::default(),
             revision_and_flags: Cell::new(
-                u32::from(DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT) << FLAGS_SHIFT,
+                u32::from(DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT | PLAIN_EMPTY_BIT) << FLAGS_SHIFT,
             ),
             epoch: Cell::new(0),
         }
@@ -496,9 +451,44 @@ impl NodeCache {
 
     #[inline]
     fn set_flags_byte(&self, flags: u8) {
-        let rev = self.revision_and_flags.get() & REVISION_MASK;
+        let low = self.revision_and_flags.get() & NON_FLAGS_MASK;
         self.revision_and_flags
-            .set(rev | (u32::from(flags) << FLAGS_SHIFT));
+            .set(low | (u32::from(flags) << FLAGS_SHIFT));
+    }
+
+    #[inline]
+    fn update_bits(&self, clear: u32, set: u32) {
+        self.revision_and_flags
+            .set((self.revision_and_flags.get() & !clear) | set);
+    }
+
+    #[inline]
+    fn apply_stored_bits(&self, measured: &MeasuredNode, ignores_child_sizes: bool) {
+        let clear = HAS_NONZERO_OFFSET_BIT
+            | HAS_ALIGNMENT_LINES_BIT
+            | (u32::from(PLAIN_EMPTY_BIT | IGNORES_CHILD_SIZES_BIT) << FLAGS_SHIFT);
+        let flags = HAS_MEASUREMENT_BIT
+            | if ignores_child_sizes {
+                IGNORES_CHILD_SIZES_BIT
+            } else {
+                0
+            };
+        let offset_bit = if measured.offset.x.to_bits() != 0 || measured.offset.y.to_bits() != 0 {
+            HAS_NONZERO_OFFSET_BIT
+        } else {
+            0
+        };
+        let lines_bit = if measured.alignment_lines.first_baseline().is_some()
+            || measured.alignment_lines.last_baseline().is_some()
+        {
+            HAS_ALIGNMENT_LINES_BIT
+        } else {
+            0
+        };
+        self.update_bits(
+            clear,
+            (u32::from(flags) << FLAGS_SHIFT) | offset_bit | lines_bit,
+        );
     }
 
     #[inline]
@@ -545,41 +535,27 @@ impl NodeCache {
         self.set_flags_byte(bits);
     }
 
-    fn update_dirt(&self, update: impl FnOnce(LayoutDirt) -> LayoutDirt) {
-        self.set_dirt(update(self.dirt()));
-    }
-
-    // Marks the node as needing measure, and so layout.
+    #[inline]
     pub(crate) fn mark_needs_measure(&self) {
-        self.update_dirt(|dirt| LayoutDirt {
-            measure: true,
-            layout: true,
-            ..dirt
-        });
+        self.update_bits(
+            0,
+            u32::from(DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT) << FLAGS_SHIFT,
+        );
     }
 
-    // Marks the node as needing layout, not necessarily measure.
+    #[inline]
     pub(crate) fn mark_needs_layout(&self) {
-        self.update_dirt(|dirt| LayoutDirt {
-            layout: true,
-            ..dirt
-        });
+        self.update_bits(0, u32::from(DIRT_LAYOUT_BIT) << FLAGS_SHIFT);
     }
 
+    #[inline]
     pub(crate) fn clear_needs_measure(&self) {
-        self.update_dirt(|dirt| LayoutDirt {
-            measure: false,
-            ..dirt
-        });
+        self.update_bits(u32::from(DIRT_MEASURE_BIT) << FLAGS_SHIFT, 0);
     }
 
-    // Marks a node below this one as needing layout, and measure when
-    // `measure`, which also drops the intrinsic sizes.
     pub(crate) fn mark_descendant_needs_layout(&self, measure: bool) {
-        self.update_dirt(|dirt| LayoutDirt {
-            descendant: dirt.descendant.marked(measure),
-            ..dirt
-        });
+        let bits = DIRT_DESC_LAYOUT_BIT | if measure { DIRT_DESC_MEASURE_BIT } else { 0 };
+        self.update_bits(0, u32::from(bits) << FLAGS_SHIFT);
         if measure {
             self.forget_intrinsics();
         }
@@ -600,12 +576,15 @@ impl NodeCache {
 
     /// Clears the node's layout flag and its descendants' flags: the pass
     /// laid it out.
+    #[inline]
     pub(crate) fn clear_layout_dirt(&self) {
-        self.set_dirt(LayoutDirt {
-            layout: false,
-            descendant: DescendantDirt::default(),
-            ..self.dirt()
-        });
+        let mask = u32::from(DIRT_LAYOUT_BIT | DIRT_DESC_LAYOUT_BIT | DIRT_DESC_MEASURE_BIT);
+        self.update_bits(mask << FLAGS_SHIFT, 0);
+    }
+
+    #[inline]
+    pub(crate) fn clear_measure_and_layout_dirt(&self) {
+        self.update_bits(u32::from(DIRT_BITS_MASK) << FLAGS_SHIFT, 0);
     }
 
     #[inline]
@@ -628,27 +607,58 @@ impl NodeCache {
         result
     }
 
+    #[inline]
+    fn apply_retired_bits(&self, extra_clear: u8, plain_empty: bool) {
+        let clear = HAS_ALIGNMENT_LINES_BIT
+            | (u32::from(HAS_MEASUREMENT_BIT | extra_clear) << FLAGS_SHIFT)
+            | if plain_empty {
+                HAS_NONZERO_OFFSET_BIT
+            } else {
+                0
+            };
+        let set = if plain_empty {
+            u32::from(PLAIN_EMPTY_BIT) << FLAGS_SHIFT
+        } else {
+            0
+        };
+        self.update_bits(clear, set);
+    }
+
     pub(crate) fn clear(&self, size: crate::modifier::Size) {
         self.advance_revision();
-        self.set_flag(INTRINSICS_READ_BIT | IGNORES_CHILD_SIZES_BIT, false);
         self.epoch.set(0);
-        self.with_cache_mut(|cache| {
+        if self.flag(PLAIN_EMPTY_BIT) {
+            self.set_flag(INTRINSICS_READ_BIT | IGNORES_CHILD_SIZES_BIT, false);
+            return;
+        }
+        let plain_empty = self.with_cache_mut(|cache| {
             cache.retire(size);
             cache.clear_intrinsics();
+            cache.is_unboxed_empty()
         });
+        self.apply_retired_bits(INTRINSICS_READ_BIT | IGNORES_CHILD_SIZES_BIT, plain_empty);
     }
 
     // Makes the cache that of a node not measured yet; the intrinsic sizes
     // keep their room, and the revision counts on.
     pub(crate) fn start_over(&self) {
         self.epoch.set(0);
-        self.with_cache_mut(|cache| {
-            cache.clear_intrinsics();
-            let (_, hold_box, full_box) = cache.take_boxes();
-            *cache.inner_mut() =
-                CachedMeasurement::empty_with(Constraints::tight(0.0, 0.0), hold_box, full_box);
-        });
-        self.set_flags_byte(DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT);
+        let plain_empty = if self.flag(PLAIN_EMPTY_BIT) {
+            true
+        } else {
+            self.with_cache_mut(|cache| {
+                cache.clear_intrinsics();
+                let (_, hold_box, full_box) = cache.take_boxes();
+                *cache.inner_mut() =
+                    CachedMeasurement::empty_with(Constraints::tight(0.0, 0.0), hold_box, full_box);
+                cache.is_unboxed_empty()
+            })
+        };
+        let rev = self.revision_and_flags.get() & REVISION_MASK;
+        let flags =
+            DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT | if plain_empty { PLAIN_EMPTY_BIT } else { 0 };
+        self.revision_and_flags
+            .set(rev | (u32::from(flags) << FLAGS_SHIFT));
     }
 
     #[inline]
@@ -669,6 +679,10 @@ impl NodeCache {
         if self.epoch.get() == epoch {
             return;
         }
+        if self.flag(PLAIN_EMPTY_BIT) {
+            self.epoch.set(epoch);
+            return;
+        }
         self.activate_cold(epoch, size);
     }
 
@@ -676,37 +690,76 @@ impl NodeCache {
     fn activate_cold(&self, epoch: u32, size: crate::modifier::Size) {
         let had_intrinsics = self.flag(INTRINSICS_READ_BIT);
         self.epoch.set(epoch);
-        if had_intrinsics {
-            self.set_flag(INTRINSICS_READ_BIT, false);
-        }
-        self.with_cache_mut(|cache| {
+        let plain_empty = self.with_cache_mut(|cache| {
             cache.retire(size);
             if had_intrinsics {
                 cache.clear_intrinsics();
             }
+            cache.is_unboxed_empty()
         });
+        let extra = if had_intrinsics {
+            INTRINSICS_READ_BIT
+        } else {
+            0
+        };
+        self.apply_retired_bits(extra, plain_empty);
     }
 
     // The node's last measurement, whatever constraints it was made under:
     // the one the cache holds, or else the one it last let go of.
     pub(crate) fn held_measurement(&self, size: crate::modifier::Size) -> Option<MeasuredNode> {
+        if self.flag(PLAIN_EMPTY_BIT) {
+            return None;
+        }
         self.with_cache(|cache| cache.held(size))
     }
 
     #[inline]
+    pub(crate) fn held_offset(&self) -> Option<crate::modifier::Point> {
+        let packed = self.revision_and_flags.get();
+        let flags = (packed >> FLAGS_SHIFT) as u8;
+        if (flags & PLAIN_EMPTY_BIT) != 0 {
+            return None;
+        }
+        if (flags & HAS_MEASUREMENT_BIT) != 0 && (packed & HAS_NONZERO_OFFSET_BIT) == 0 {
+            return Some(crate::modifier::Point::default());
+        }
+        self.with_cache(CachedMeasurement::held_offset)
+    }
+
+    #[inline]
     pub(crate) fn held_alignment_lines(&self) -> Option<cranpose_ui_layout::AlignmentLines> {
+        if (self.revision_and_flags.get() & HAS_ALIGNMENT_LINES_BIT) == 0 {
+            return None;
+        }
         self.with_cache(CachedMeasurement::held_alignment_lines)
+    }
+
+    #[inline]
+    pub(crate) fn has_measurement(&self) -> bool {
+        self.flag(HAS_MEASUREMENT_BIT)
     }
 
     // Lets go of the measurement the cache holds, for a measure of the node
     // that replaces it.
     #[inline]
     pub(crate) fn clear_measurement(&self) {
-        self.set_flag(IGNORES_CHILD_SIZES_BIT, false);
-        self.with_cache_mut(|cache| {
+        if self.flag(PLAIN_EMPTY_BIT) {
+            return;
+        }
+        self.clear_measurement_slow();
+    }
+
+    #[inline(never)]
+    fn clear_measurement_slow(&self) {
+        let plain_empty = self.with_cache_mut(|cache| {
             let (constraints, hold_box, full_box) = cache.take_boxes();
             *cache.inner_mut() = CachedMeasurement::empty_with(constraints, hold_box, full_box);
+            cache.is_unboxed_empty()
         });
+        self.apply_retired_bits(IGNORES_CHILD_SIZES_BIT, plain_empty);
+        self.revision_and_flags
+            .set(self.revision_and_flags.get() & !HAS_NONZERO_OFFSET_BIT);
     }
 
     // Drops the intrinsic sizes, which depend on every node below: one of
@@ -726,16 +779,24 @@ impl NodeCache {
     // The measurement the cache holds for `constraints`: one made under
     // them, or one whose hold contains them. A caller asks only while the
     // node and everything below it are clean.
+    #[inline]
     pub(crate) fn get_measurement(
         &self,
         constraints: Constraints,
         size: crate::modifier::Size,
     ) -> Option<MeasuredNode> {
+        if !self.flag(HAS_MEASUREMENT_BIT) {
+            return None;
+        }
         self.with_cache(|cache| cache.matches_constraints(constraints, size))
     }
 
     // The constraints of the measurement the cache holds.
+    #[inline]
     pub(crate) fn measured_constraints(&self) -> Option<Constraints> {
+        if !self.flag(HAS_MEASUREMENT_BIT) {
+            return None;
+        }
         self.with_cache(CachedMeasurement::valid_constraints)
     }
 
@@ -752,10 +813,14 @@ impl NodeCache {
 
     // The measurement the cache holds, with the other constraints it holds
     // for.
+    #[inline]
     pub(crate) fn held_size_and_hold(
         &self,
         size: crate::modifier::Size,
     ) -> Option<(crate::modifier::Size, ConstraintsHold)> {
+        if !self.flag(HAS_MEASUREMENT_BIT) {
+            return None;
+        }
         self.with_cache(|cache| cache.valid_size_and_hold(size))
     }
 
@@ -768,18 +833,21 @@ impl NodeCache {
         measured: MeasuredNode,
         prev_size: crate::modifier::Size,
     ) {
+        if self.flag(PLAIN_EMPTY_BIT) {
+            let packed =
+                CachedMeasurement::pack_valid(constraints, measured, CompactHold::None, None);
+            // `PLAIN_EMPTY_BIT` guarantees unboxed `Empty` (no heap ownership).
+            std::mem::forget(self.cache.replace(packed));
+            self.apply_stored_bits(&measured, false);
+            return;
+        }
+        let mut rekeyed = false;
         self.with_cache_mut(|cache| {
-            if cache.is_plain_empty() {
-                self.set_flag(IGNORES_CHILD_SIZES_BIT, false);
-                *cache =
-                    CachedMeasurement::pack_valid(constraints, measured, CompactHold::None, None);
-                return;
-            }
             if cache.rekey_valid(constraints, Some(measured), prev_size) {
+                rekeyed = true;
                 return;
             }
             let (_, _, measured_box) = cache.take_boxes();
-            self.set_flag(IGNORES_CHILD_SIZES_BIT, false);
             *cache.inner_mut() = CachedMeasurement::pack_valid(
                 constraints,
                 measured,
@@ -787,6 +855,9 @@ impl NodeCache {
                 measured_box,
             );
         });
+        if !rekeyed {
+            self.apply_stored_bits(&measured, false);
+        }
     }
 
     // Keeps the measurement the cache holds, with its hold, for
@@ -796,11 +867,17 @@ impl NodeCache {
         constraints: Constraints,
         size: crate::modifier::Size,
     ) {
-        self.with_cache_mut(|cache| {
-            if !cache.rekey_valid(constraints, None, size) {
-                cache.set_empty_constraints(constraints);
-            }
+        if self.flag(HAS_MEASUREMENT_BIT) {
+            self.with_cache_mut(|cache| {
+                let _rekeyed = cache.rekey_valid(constraints, None, size);
+            });
+            return;
+        }
+        let plain_empty = self.with_cache_mut(|cache| {
+            cache.set_empty_constraints(constraints);
+            cache.is_unboxed_empty()
         });
+        self.set_flag(PLAIN_EMPTY_BIT, plain_empty);
     }
 
     // Stores `measured` for `constraints` and the other constraints `hold`
@@ -812,19 +889,20 @@ impl NodeCache {
         hold: Option<ConstraintsHold>,
         ignores_child_sizes: bool,
     ) {
+        if self.flag(PLAIN_EMPTY_BIT) {
+            let packed = CachedMeasurement::pack_valid(
+                constraints,
+                measured,
+                CompactHold::pack(hold, constraints, measured, None),
+                None,
+            );
+            // `PLAIN_EMPTY_BIT` guarantees unboxed `Empty` (no heap ownership).
+            std::mem::forget(self.cache.replace(packed));
+            self.apply_stored_bits(&measured, ignores_child_sizes);
+            return;
+        }
         self.with_cache_mut(|cache| {
-            if cache.is_plain_empty() {
-                self.set_flag(IGNORES_CHILD_SIZES_BIT, ignores_child_sizes);
-                *cache = CachedMeasurement::pack_valid(
-                    constraints,
-                    measured,
-                    CompactHold::pack(hold, constraints, measured, None),
-                    None,
-                );
-                return;
-            }
             let (_, hold_box, measured_box) = cache.take_boxes();
-            self.set_flag(IGNORES_CHILD_SIZES_BIT, ignores_child_sizes);
             *cache.inner_mut() = CachedMeasurement::pack_valid(
                 constraints,
                 measured,
@@ -832,6 +910,7 @@ impl NodeCache {
                 measured_box,
             );
         });
+        self.apply_stored_bits(&measured, ignores_child_sizes);
     }
 
     // Stores `measured`, a measurement the cache has, for `constraints`
@@ -852,6 +931,9 @@ impl NodeCache {
         size: crate::modifier::Size,
         read: impl FnOnce(&MeasuredNode, bool) -> R,
     ) -> Option<R> {
+        if !self.flag(HAS_MEASUREMENT_BIT) {
+            return None;
+        }
         let measured = self.with_cache(|cache| cache.valid_measured(size));
         measured.map(|measured| read(&measured, self.flag(IGNORES_CHILD_SIZES_BIT)))
     }
@@ -871,7 +953,10 @@ impl NodeCache {
     }
 
     pub(crate) fn store_intrinsic(&self, kind: IntrinsicKind, value: f32) {
-        self.set_flag(INTRINSICS_READ_BIT, true);
+        self.update_bits(
+            u32::from(PLAIN_EMPTY_BIT) << FLAGS_SHIFT,
+            u32::from(INTRINSICS_READ_BIT) << FLAGS_SHIFT,
+        );
         self.with_cache_mut(|cache| cache.store_intrinsic(kind, value));
     }
 }

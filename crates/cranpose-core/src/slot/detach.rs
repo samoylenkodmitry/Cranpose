@@ -144,11 +144,12 @@ impl SlotTable {
         }
         removed_groups[0].parent_anchor = AnchorId::INVALID;
         let removed_payloads = self.detach_payloads_for_groups(root_index, &mut removed_groups);
-        let removed_nodes = self.detach_nodes_for_groups(root_index, &mut removed_groups);
+        let mut removed_nodes = self.detach_nodes_for_groups(root_index, &mut removed_groups);
         self.clear_group_indexes(&removed_groups);
-        let removed_side = self
+        let mut removed_side = self
             .group_side
             .take_for_groups(&removed_groups, &removed_nodes);
+        removed_side.spill_node_sources(&mut removed_nodes, &self.source_interner);
         if refresh_indexes {
             self.refresh_group_indexes_from(root_index);
         }
@@ -278,6 +279,9 @@ impl SlotTable {
 
         subtree.mark_nodes_active();
         subtree.set_root_nodes_parent(parent_node);
+        subtree
+            .group_side
+            .reintern_node_sources(&mut subtree.nodes, &mut self.source_interner);
         self.group_side.merge_from(subtree.group_side);
         self.restore_payloads_for_groups(insert_index, &mut subtree.groups, subtree.payloads);
         self.restore_nodes_for_groups(insert_index, &mut subtree.groups, subtree.nodes);

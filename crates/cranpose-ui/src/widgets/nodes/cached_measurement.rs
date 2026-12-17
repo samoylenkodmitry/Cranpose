@@ -7,7 +7,8 @@ use super::{
         is_plain_measured, measured_with, pack_compact_constraints, pack_inline_compact_hold,
         single_baseline_of, unpack_compact_constraints,
     },
-    node_cache::{CompactHold, CompactMin, IntrinsicKind},
+    intrinsic_kind::IntrinsicKind,
+    node_cache::{CompactHold, CompactMin},
 };
 use crate::{
     layout::MeasuredNode,
@@ -154,8 +155,15 @@ impl CachedMeasurement {
     }
 
     #[inline]
-    pub(super) fn is_plain_empty(&self) -> bool {
-        matches!(self, Self::Empty { .. })
+    pub(super) fn is_unboxed_empty(&self) -> bool {
+        matches!(
+            self,
+            Self::Empty {
+                hold_box: None,
+                full_box: None,
+                ..
+            }
+        )
     }
 
     #[inline]
@@ -837,6 +845,25 @@ impl CachedMeasurement {
             Self::WithIntrinsics(_) => unreachable!("unwrapped by inner_mut"),
         };
         (constraints, hold_box, full_box)
+    }
+
+    #[inline]
+    pub(super) fn held_offset(&self) -> Option<Point> {
+        match self.inner() {
+            Self::Empty { .. } | Self::EmptyFull(_) => None,
+            Self::ValidFull(full) | Self::RetiredFull(full) => Some(full.measured.offset),
+            Self::Retired { measured, .. } => Some(measured.offset()),
+            Self::ValidZeroOffset { .. }
+            | Self::ValidPadded { .. }
+            | Self::ValidPlain { .. }
+            | Self::ValidSingleBaseline { .. }
+            | Self::ValidBaselines { .. }
+            | Self::ValidBaselinesBoundedWidth { .. }
+            | Self::ValidUniformPaddedBaselines { .. }
+            | Self::ValidPaddedBaselines { .. }
+            | Self::RetiredPlainHeld { .. } => Some(Point::default()),
+            Self::WithIntrinsics(_) => unreachable!("unwrapped by inner"),
+        }
     }
 
     pub(super) fn held(&self, size: Size) -> Option<MeasuredNode> {

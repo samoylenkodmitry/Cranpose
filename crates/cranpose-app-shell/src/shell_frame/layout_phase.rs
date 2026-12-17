@@ -12,7 +12,7 @@ use cranpose_ui::{
 use super::{Composed, FrameStages, LaidOut};
 use crate::{
     AppShell,
-    surface::{RootSurface, route_geometry_scene_nodes},
+    surface::{RootSurface, SceneRecords, route_geometry_scene_nodes},
 };
 
 // Names as reshaped the node each scene draws an unplaced node within: drawn
@@ -132,6 +132,12 @@ where
             return;
         }
 
+        let suppress_geometry = self
+            .surfaces
+            .iter()
+            .all(|surface| surface.scene_records == SceneRecords::Owed);
+        let geometry_guard =
+            suppress_geometry.then(|| self.app.app_context.suppress_geometry_scene_notes());
         let measured = cranpose_ui::measure_layout_with_options(
             &mut applier,
             root,
@@ -141,6 +147,7 @@ where
                 build_layout_tree: false,
             },
         );
+        let suppressed_noted = geometry_guard.map(cranpose_ui::GeometrySceneNotesGuard::finish);
         applier.clear_runtime_handle();
         drop(applier);
         match measured {
@@ -149,6 +156,7 @@ where
                 self.record_layout_scene_nodes(
                     global_layout_invalidation || force_layout_pass,
                     has_scoped_repasses,
+                    suppressed_noted,
                 );
             }
             Err(err) => {
@@ -175,11 +183,17 @@ where
         self.app.force_layout_pass = false;
     }
 
-    fn record_layout_scene_nodes(&mut self, global: bool, has_scoped_repasses: bool) {
+    fn record_layout_scene_nodes(
+        &mut self,
+        global: bool,
+        has_scoped_repasses: bool,
+        suppressed_noted: Option<bool>,
+    ) {
         self.app
             .app_context
             .take_geometry_scene_nodes_into(&mut self.geometry_scene_nodes);
-        self.app.content_moved |= !self.geometry_scene_nodes.is_empty();
+        let noted = suppressed_noted.unwrap_or(false);
+        self.app.content_moved |= noted || !self.geometry_scene_nodes.is_empty();
         if !self.geometry_scene_nodes.unplaced.is_empty() {
             reshape_unplaced_parents(&self.surfaces, &mut self.geometry_scene_nodes);
         }
@@ -187,6 +201,21 @@ where
             for surface in &mut self.surfaces {
                 surface.invalidate_scene_root(surface.root_node(&self.app));
             }
+        }
+        if suppressed_noted.is_some()
+            && self
+                .surfaces
+                .iter()
+                .all(|surface| surface.scene_records == SceneRecords::Owed)
+        {
+            if noted || !self.geometry_scene_nodes.is_empty() || has_scoped_repasses {
+                for surface in &mut self.surfaces {
+                    if let Some(root) = surface.root_node(&self.app) {
+                        surface.take_whole_scene_dirt(root);
+                    }
+                }
+            }
+            return;
         }
         // The scene updates the root of a global pass in place and keeps the
         // layers below it, so the nodes the pass reshaped or moved go to the

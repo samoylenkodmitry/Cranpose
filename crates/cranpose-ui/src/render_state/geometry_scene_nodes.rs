@@ -33,3 +33,103 @@ impl GeometrySceneNodes {
         self.reshaped.is_empty() && self.moved.is_empty() && self.unplaced.is_empty()
     }
 }
+
+pub(super) const GEOMETRY_NOTES_SUPPRESSED_BIT: u8 = 1 << 0;
+pub(super) const GEOMETRY_NOTES_NOTED_BIT: u8 = 1 << 1;
+
+/// Suspends per-node geometry scene note recording while every surface owes a
+/// whole-tree scene build, keeping only a dirty flag for the pass.
+pub struct GeometrySceneNotesGuard<'a> {
+    context: &'a super::AppContext,
+    previous: u8,
+}
+
+impl<'a> GeometrySceneNotesGuard<'a> {
+    pub(super) fn enter(context: &'a super::AppContext) -> Self {
+        let previous = context
+            .state
+            .geometry_notes_mode
+            .replace(GEOMETRY_NOTES_SUPPRESSED_BIT);
+        Self { context, previous }
+    }
+
+    fn restore_mode(&self) -> bool {
+        let mode = self.context.state.geometry_notes_mode.get();
+        let noted = (mode & GEOMETRY_NOTES_NOTED_BIT) != 0;
+        let carry = if noted && (self.previous & GEOMETRY_NOTES_SUPPRESSED_BIT) != 0 {
+            GEOMETRY_NOTES_NOTED_BIT
+        } else {
+            0
+        };
+        self.context
+            .state
+            .geometry_notes_mode
+            .set(self.previous | carry);
+        noted
+    }
+
+    /// Ends suppression and reports whether any node noted a geometry change.
+    pub fn finish(self) -> bool {
+        let noted = self.restore_mode();
+        std::mem::forget(self);
+        noted
+    }
+}
+
+impl Drop for GeometrySceneNotesGuard<'_> {
+    fn drop(&mut self) {
+        let _noted = self.restore_mode();
+    }
+}
+
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "geometry note suppression guard lives beside GeometrySceneNodes"
+)]
+impl super::AppContext {
+    /// Suspends per-node geometry scene note recording for a pass whose
+    /// surfaces all owe a full scene build.
+    pub fn suppress_geometry_scene_notes(&self) -> GeometrySceneNotesGuard<'_> {
+        GeometrySceneNotesGuard::enter(self)
+    }
+
+    #[inline]
+    pub(super) fn note_geometry_if_suppressed(&self) -> bool {
+        let mode = self.state.geometry_notes_mode.get();
+        if (mode & GEOMETRY_NOTES_SUPPRESSED_BIT) == 0 {
+            return false;
+        }
+        if (mode & GEOMETRY_NOTES_NOTED_BIT) == 0 {
+            self.state
+                .geometry_notes_mode
+                .set(mode | GEOMETRY_NOTES_NOTED_BIT);
+        }
+        true
+    }
+
+    pub(crate) fn record_geometry_scene_node(&self, node_id: NodeId) {
+        if !self.note_geometry_if_suppressed() {
+            self.state.geometry_scene_nodes.borrow_mut().push(node_id);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn note_geometry_scene_node(&self, node_id: NodeId) {
+        if !self.note_geometry_if_suppressed() {
+            self.state.geometry_scene_nodes.borrow_mut().note(node_id);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn record_moved_scene_node(&self, node_id: NodeId, placer: Option<NodeId>) {
+        if !self.note_geometry_if_suppressed() {
+            self.state
+                .moved_scene_nodes
+                .borrow_mut()
+                .note(MovedSceneNode {
+                    node: node_id,
+                    placer,
+                });
+        }
+    }
+}

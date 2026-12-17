@@ -156,6 +156,13 @@ impl CompactMeasured {
     }
 
     #[inline]
+    pub(super) fn offset(&self) -> Point {
+        match self {
+            Self::Full(measured) => measured.offset,
+            _ => Point::default(),
+        }
+    }
+
     pub(super) fn unpack(&self, size: Size) -> MeasuredNode {
         match self {
             Self::Plain { content_offset } => {

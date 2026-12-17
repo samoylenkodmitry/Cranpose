@@ -1,6 +1,6 @@
 use super::{
     DimensionConstraint, Modifier, inspector_metadata,
-    packed::{FillAxis, Plain},
+    packed::{FillAxis, Packed, Plain},
 };
 
 impl Modifier {
@@ -12,6 +12,9 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().fill_max_width()`
     pub fn fill_max_width(self) -> Self {
+        if !super::inspector_metadata_enabled() {
+            return self.push_raw_0(Packed::CODE_FILL_WIDTH_FULL);
+        }
         self.fill_max_width_fraction(1.0)
     }
 
@@ -35,6 +38,9 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().fill_max_height()`
     pub fn fill_max_height(self) -> Self {
+        if !super::inspector_metadata_enabled() {
+            return self.push_raw_0(Packed::CODE_FILL_HEIGHT_FULL);
+        }
         self.fill_max_height_fraction(1.0)
     }
 
@@ -58,6 +64,9 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().fill_max_size()`
     pub fn fill_max_size(self) -> Self {
+        if !super::inspector_metadata_enabled() {
+            return self.push_raw_0(Packed::CODE_FILL_SIZE_FULL);
+        }
         self.fill_max_size_fraction(1.0)
     }
 

@@ -2,7 +2,7 @@ use cranpose_ui_layout::IntrinsicSize;
 
 use super::{
     DimensionConstraint, Modifier, Size, inspector_metadata,
-    packed::{IntrinsicSpec, Plain, SizeSpec},
+    packed::{IntrinsicSpec, Packed, Plain, SizeSpec},
 };
 use crate::modifier_nodes::SizeElement;
 
@@ -18,12 +18,16 @@ impl Modifier {
     pub fn size(self, size: Size) -> Self {
         let width = size.width;
         let height = size.height;
-        self.push_plain_inspected(&Plain::Size(SizeSpec::Exact(width, height)), move || {
-            inspector_metadata("size", move |info| {
-                info.add_dimension("width", DimensionConstraint::Points(width));
-                info.add_dimension("height", DimensionConstraint::Points(height));
-            })
-        })
+        if super::inspector_metadata_enabled() {
+            return self.push_plain_with_metadata(
+                &Plain::Size(SizeSpec::Exact(width, height)),
+                inspector_metadata("size", move |info| {
+                    info.add_dimension("width", DimensionConstraint::Points(width));
+                    info.add_dimension("height", DimensionConstraint::Points(height));
+                }),
+            );
+        }
+        self.push_raw_2(Packed::CODE_SIZE_EXACT, width.to_bits(), height.to_bits())
     }
 
     /// Declare the preferred size of the content to be exactly `width`dp by `height`dp.
@@ -44,11 +48,15 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().width(100.0).height(200.0)`
     pub fn width(self, width: f32) -> Self {
-        self.push_plain_inspected(&Plain::Size(SizeSpec::Width(width)), move || {
-            inspector_metadata("width", move |info| {
-                info.add_dimension("width", DimensionConstraint::Points(width));
-            })
-        })
+        if super::inspector_metadata_enabled() {
+            return self.push_plain_with_metadata(
+                &Plain::Size(SizeSpec::Width(width)),
+                inspector_metadata("width", move |info| {
+                    info.add_dimension("width", DimensionConstraint::Points(width));
+                }),
+            );
+        }
+        self.push_raw_1(Packed::CODE_SIZE_WIDTH, width.to_bits())
     }
 
     /// Declare the preferred height of the content to be exactly `height`dp.
@@ -60,11 +68,15 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().width(100.0).height(200.0)`
     pub fn height(self, height: f32) -> Self {
-        self.push_plain_inspected(&Plain::Size(SizeSpec::Height(height)), move || {
-            inspector_metadata("height", move |info| {
-                info.add_dimension("height", DimensionConstraint::Points(height));
-            })
-        })
+        if super::inspector_metadata_enabled() {
+            return self.push_plain_with_metadata(
+                &Plain::Size(SizeSpec::Height(height)),
+                inspector_metadata("height", move |info| {
+                    info.add_dimension("height", DimensionConstraint::Points(height));
+                }),
+            );
+        }
+        self.push_raw_1(Packed::CODE_SIZE_HEIGHT, height.to_bits())
     }
 
     /// Declare the width of the content based on its intrinsic size.

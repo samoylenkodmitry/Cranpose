@@ -1,6 +1,6 @@
 use super::{
     EdgeInsets, InspectorMetadata, Modifier, inspector_metadata,
-    packed::{PaddingSpec, Plain},
+    packed::{Packed, PaddingSpec, Plain},
 };
 
 impl Modifier {
@@ -8,47 +8,46 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().padding(16.0)`
     pub fn padding(self, p: f32) -> Self {
-        self.push_plain_inspected(&Plain::Padding(PaddingSpec::Uniform(p)), move || {
-            padding_metadata(EdgeInsets::uniform(p))
-        })
+        if super::inspector_metadata_enabled() {
+            return self.push_plain_with_metadata(
+                &Plain::Padding(PaddingSpec::Uniform(p)),
+                padding_metadata(EdgeInsets::uniform(p)),
+            );
+        }
+        self.push_raw_1(Packed::CODE_PADDING_UNIFORM, p.to_bits())
     }
 
     /// Add horizontal padding (left and right).
     ///
     /// Example: `Modifier::empty().padding_horizontal(16.0)`
     pub fn padding_horizontal(self, horizontal: f32) -> Self {
-        self.push_plain_inspected(
-            &Plain::Padding(PaddingSpec::Symmetric {
-                horizontal,
-                vertical: 0.0,
-            }),
-            move || padding_metadata(EdgeInsets::horizontal(horizontal)),
-        )
+        self.padding_symmetric(horizontal, 0.0)
     }
 
     /// Add vertical padding (top and bottom).
     ///
     /// Example: `Modifier::empty().padding_vertical(8.0)`
     pub fn padding_vertical(self, vertical: f32) -> Self {
-        self.push_plain_inspected(
-            &Plain::Padding(PaddingSpec::Symmetric {
-                horizontal: 0.0,
-                vertical,
-            }),
-            move || padding_metadata(EdgeInsets::vertical(vertical)),
-        )
+        self.padding_symmetric(0.0, vertical)
     }
 
     /// Add symmetric padding (horizontal and vertical).
     ///
     /// Example: `Modifier::empty().padding_symmetric(16.0, 8.0)`
     pub fn padding_symmetric(self, horizontal: f32, vertical: f32) -> Self {
-        self.push_plain_inspected(
-            &Plain::Padding(PaddingSpec::Symmetric {
-                horizontal,
-                vertical,
-            }),
-            move || padding_metadata(EdgeInsets::symmetric(horizontal, vertical)),
+        if super::inspector_metadata_enabled() {
+            return self.push_plain_with_metadata(
+                &Plain::Padding(PaddingSpec::Symmetric {
+                    horizontal,
+                    vertical,
+                }),
+                padding_metadata(EdgeInsets::symmetric(horizontal, vertical)),
+            );
+        }
+        self.push_raw_2(
+            Packed::CODE_PADDING_SYMMETRIC,
+            horizontal.to_bits(),
+            vertical.to_bits(),
         )
     }
 
