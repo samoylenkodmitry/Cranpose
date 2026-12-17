@@ -1,9 +1,6 @@
 use std::{cell::Cell, hash::BuildHasher};
 
-use foldhash::{
-    SharedSeed,
-    fast::{FoldHasher, SeedableRandomState},
-};
+use foldhash::{SharedSeed, fast::FoldHasher};
 
 /// The step between two seeds of a thread: 2^64 over the golden ratio, odd,
 /// so a thread's seeds stay distinct for 2^64 maps.
@@ -20,7 +17,7 @@ thread_local! {
 /// thread hashes alike on every launch, so its instruction counts repeat.
 /// It is not suited to hashing untrusted input.
 #[derive(Clone, Debug)]
-pub struct SequencedState(SeedableRandomState);
+pub struct SequencedState(u64);
 
 impl Default for SequencedState {
     fn default() -> Self {
@@ -29,10 +26,7 @@ impl Default for SequencedState {
             last.set(seed);
             seed
         });
-        Self(SeedableRandomState::with_seed(
-            seed,
-            SharedSeed::global_fixed(),
-        ))
+        Self(seed)
     }
 }
 
@@ -41,6 +35,6 @@ impl BuildHasher for SequencedState {
 
     #[inline]
     fn build_hasher(&self) -> FoldHasher<'static> {
-        self.0.build_hasher()
+        FoldHasher::with_seed(self.0, SharedSeed::global_fixed())
     }
 }
