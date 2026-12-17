@@ -12,7 +12,10 @@ use cranpose_ui_graphics::{
 };
 
 #[cfg(feature = "window-damage")]
-use super::{ItemRef, LayerRef, OwnReachState, RecordFlags, SceneStore, own_marks};
+use super::{
+    Item, ItemKind, ItemRef, LayerRef, OwnReachState, RecordFlags, RecordKind, SceneStore,
+    own_marks,
+};
 #[cfg(feature = "window-damage")]
 use crate::graph::{DrawPrimitiveNode, DrawRunNode};
 
@@ -36,6 +39,7 @@ impl Reach {
     }
 
     /// Where either draws.
+    #[inline]
     #[must_use]
     pub fn union(self, other: Self) -> Self {
         match (self, other) {
@@ -46,6 +50,7 @@ impl Reach {
     }
 
     /// The part `clip` leaves; `None` cuts nothing.
+    #[inline]
     #[must_use]
     pub fn within(self, clip: Option<Rect>) -> Self {
         let Some(clip) = clip else {
@@ -60,15 +65,17 @@ impl Reach {
 
     /// The reach with its rect mapped by `map`; a rect mapped to a value
     /// that is not finite reads as unknown.
+    #[inline]
     #[must_use]
     pub fn mapped(self, map: impl FnOnce(Rect) -> Rect) -> Self {
         let Self::Finite(rect) = self else {
             return self;
         };
         let mapped = map(rect);
-        if [mapped.x, mapped.y, mapped.width, mapped.height]
-            .iter()
-            .all(|value| value.is_finite())
+        if mapped.x.is_finite()
+            && mapped.y.is_finite()
+            && mapped.width.is_finite()
+            && mapped.height.is_finite()
         {
             Self::Finite(mapped)
         } else {
@@ -131,6 +138,46 @@ fn placed_owned_reach(
 // Works out the reach of `id` when a change left it stale, after that of
 // each of its children a change left stale.
 #[cfg(feature = "window-damage")]
+#[inline]
+fn own_item_reach(store: &SceneStore, item: Item) -> Option<Reach> {
+    match item.kind() {
+        ItemKind::Shape => Some(
+            store
+                .shapes_coverage(item)
+                .map_or(Reach::Empty, Reach::Finite),
+        ),
+        ItemKind::Text => Some(Reach::of(store.text(item).draw_bounds())),
+        ItemKind::Draw => Some(draw_reach(store.draw(item))),
+        ItemKind::Run => Some(run_reach(store.run(item))),
+        ItemKind::Child => None,
+    }
+}
+
+#[cfg(feature = "window-damage")]
+#[inline]
+fn child_reach_in_parent(
+    store: &SceneStore,
+    child: RecordId,
+    parent_content_offset: Point,
+) -> Reach {
+    let idx = child.index();
+    let row = &store.tree[idx];
+    if row.transform.is_none() && !row.flags.contains(RecordFlags::HAS_GRAPHICS_LAYER) {
+        let [px, py] = store.geo[idx].placement;
+        let (ox, oy) = match row.kind {
+            RecordKind::Leaf => (px + parent_content_offset.x, py + parent_content_offset.y),
+            RecordKind::Layer | RecordKind::Wrapper => (
+                px + 0.0 + parent_content_offset.x,
+                py + 0.0 + parent_content_offset.y,
+            ),
+            RecordKind::DrawGroup => (px, py),
+        };
+        return store.reach(idx).mapped(|rect| rect.translate(ox, oy));
+    }
+    child_reach(LayerRef::new(store, child))
+}
+
+#[cfg(feature = "window-damage")]
 pub(super) fn refresh(store: &mut SceneStore, id: RecordId) {
     let index = id.index();
     if !store.tree[index].flags.contains(RecordFlags::REACH_STALE) {
@@ -151,26 +198,31 @@ pub(super) fn refresh(store: &mut SceneStore, id: RecordId) {
         Reach::Empty
     };
     let scan_own_items = !own_valid && !has_marks;
+    let mut has_child = false;
+    {
+        let items = store.items.span(span);
+        let owned = store.owned_leaves(id);
+        let mut leaf_cursor = 0usize;
+        for (position, &item) in items.iter().enumerate() {
+            if item.as_child().is_some() {
+                has_child = true;
+            } else if scan_own_items && let Some(reach) = own_item_reach(store, item) {
+                let reach = if has_owned {
+                    placed_owned_reach(owned, &mut leaf_cursor, position, content_offset, reach)
+                } else {
+                    reach
+                };
+                own = own.union(reach);
+            }
+        }
+    }
     let mut children = Reach::Empty;
-    let mut leaf_cursor = 0usize;
-    for position in 0..span.len() {
-        let item = store.items.span(span)[position];
-        if let Some(child) = item.as_child() {
-            refresh(store, child);
-            children = children.union(child_reach(LayerRef::new(store, child)));
-        } else if scan_own_items && let Some(reach) = own_draw_reach(ItemRef::of(store, item)) {
-            let reach = if has_owned {
-                placed_owned_reach(
-                    store.owned_leaves(id),
-                    &mut leaf_cursor,
-                    position,
-                    content_offset,
-                    reach,
-                )
-            } else {
-                reach
-            };
-            own = own.union(reach);
+    if has_child {
+        for position in 0..span.len() {
+            if let Some(child) = store.items.span(span)[position].as_child() {
+                refresh(store, child);
+                children = children.union(child_reach_in_parent(store, child, content_offset));
+            }
         }
     }
     if !own_valid && has_marks {

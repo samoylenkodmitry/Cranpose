@@ -250,7 +250,13 @@ fn consume_owned_leaves(
     while *leaf_cursor < owned.len() && owned[*leaf_cursor].item_start() == *index {
         let leaf = owned[*leaf_cursor];
         *leaf_cursor += 1;
-        collect_owned_leaf(layer, leaf, (child_context, content, allow_rigid_snap), out);
+        collect_owned_leaf(
+            layer,
+            leaf,
+            (layer.content_offset(), layer.store().items(layer.id())),
+            (child_context, content, allow_rigid_snap),
+            out,
+        );
         *index += leaf.item_len();
     }
 }

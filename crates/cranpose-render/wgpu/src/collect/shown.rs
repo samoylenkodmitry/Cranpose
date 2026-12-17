@@ -6,7 +6,7 @@ use cranpose_core::RecordRef;
 use cranpose_render_common::{
     graph::ProjectiveTransform,
     primitive_emit::resolve_clip,
-    scene_store::{LayerRef, Reach, RecordFlags},
+    scene_store::{LayerRef, Reach},
 };
 use cranpose_ui_graphics::{Point, Rect, RenderEffect};
 
@@ -36,10 +36,14 @@ impl ShownSpace {
 
     // `reach`, in the walk's space, in the root's, within the clips above
     // the walk.
+    #[inline]
     fn place(self, reach: Reach) -> Reach {
-        reach
-            .mapped(|rect| rect.translate(self.origin.x, self.origin.y))
-            .within(self.clip)
+        let reach = if self.origin.x.to_bits() == 0 && self.origin.y.to_bits() == 0 {
+            reach
+        } else {
+            reach.mapped(|rect| rect.translate(self.origin.x, self.origin.y))
+        };
+        reach.within(self.clip)
     }
 }
 
@@ -245,14 +249,25 @@ pub(super) fn record_hidden(
 // How a walk drew a record.
 #[derive(Clone, Copy)]
 pub(super) enum Drawn {
-    // In place, with the shadows it pushed since the mark.
-    InPlace(ShadowMark),
+    // In place, with the shadows it pushed since the mark, and its already-resolved
+    // translated offset in the walk's space when it has no graphics layer.
+    InPlace {
+        shadows: ShadowMark,
+        direct_offset: Option<Point>,
+    },
     // Through a surface of its own whose content the walk keeps no areas
     // of, with the shadows it pushed since the mark.
     Composite(ShadowMark),
-    // In place, as a leaf: a record that holds no records and pushes no
-    // shadow.
-    Leaf,
+    // In place, as a leaf at `offset` in the walk's space: holds no records and
+    // pushes no shadow.
+    LeafAt(Point),
+}
+
+#[derive(Clone, Copy)]
+enum DrawnKind {
+    InPlace(Option<Point>),
+    Composite,
+    LeafAt(Point),
 }
 
 // Records that the walk drew `layer`, placed at the walk's offset, as
@@ -267,43 +282,74 @@ pub(super) fn record_drawn(
     if let Some(space) = context.settings.shown
         && !context.settings.in_space
     {
-        let (composite, shadows) = match drawn {
-            Drawn::InPlace(from) => (false, Some(from)),
-            Drawn::Composite(from) => (true, Some(from)),
-            Drawn::Leaf => (false, None),
+        let (kind, shadows) = match drawn {
+            Drawn::InPlace {
+                shadows,
+                direct_offset,
+            } => (DrawnKind::InPlace(direct_offset), Some(shadows)),
+            Drawn::Composite(from) => (DrawnKind::Composite, Some(from)),
+            Drawn::LeafAt(offset) => (DrawnKind::LeafAt(offset), None),
         };
-        let leaf = matches!(drawn, Drawn::Leaf);
         record_drawn_area(
             layer,
             (context, space),
-            (composite, leaf),
+            kind,
             out.shown_with_shadows(shadows),
         );
     }
 }
 
 // Records into `shown` the areas `layer` takes, with the rounded-rect
-// `shadows` it pushed, drawn through a surface of its own when
-// `composite`.
+// `shadows` it pushed, drawn through a surface of its own when `Composite`.
 #[inline(never)]
 fn record_drawn_area(
     layer: LayerRef<'_>,
     (context, space): (&WalkContext<'_>, ShownSpace),
-    (composite, leaf): (bool, bool),
+    kind: DrawnKind,
     (shown, shadows): (&mut Vec<ShownRecord>, &[RRectShadowDraw]),
 ) {
+    let record = layer.store().record_ref(layer.id());
+    if shadows.is_empty()
+        && let Some((total_origin, same_own)) = match kind {
+            DrawnKind::LeafAt(origin) if !layer.has_graphics_layer() => Some((origin, true)),
+            DrawnKind::InPlace(Some(origin)) => Some((origin, false)),
+            _ => None,
+        }
+    {
+        let place_reach = |reach: Reach| {
+            let clipped = reach
+                .mapped(|rect| rect.translate(total_origin.x, total_origin.y))
+                .within(context.visual_clip);
+            shown_area(space.place(clipped), false)
+        };
+        let area = place_reach(layer.reach());
+        let origin = Some(Point::new(
+            total_origin.x + space.origin.x,
+            total_origin.y + space.origin.y,
+        ));
+        let entry = if same_own {
+            ShownRecord::same_area(record, area, origin)
+        } else {
+            ShownRecord::new(record, area, place_reach(layer.own_reach()), origin)
+        };
+        shown.push(entry);
+        return;
+    }
+    let composite = matches!(kind, DrawnKind::Composite);
+    let leaf = matches!(kind, DrawnKind::LeafAt(_));
     let offset = context.offset;
+    let shadow_reach = if shadows.is_empty() {
+        Reach::Empty
+    } else {
+        pushed_shadows(shadows, context.settings.raster_scale.nominal())
+    };
     let reach = layer
         .extent()
         .reach
         .mapped(|rect| rect.translate(offset.x, offset.y))
-        .union(pushed_shadows(
-            shadows,
-            context.settings.raster_scale.nominal(),
-        ))
+        .union(shadow_reach)
         .within(context.visual_clip);
     let area = shown_area(space.place(reach), composite);
-    let record = layer.store().record_ref(layer.id());
     if composite {
         shown.push(ShownRecord::same_area(record, area, None));
         return;
@@ -317,7 +363,7 @@ fn record_drawn_area(
     });
     // A leaf without a graphics layer draws nothing beside its own
     // draws, where its reach lies: its own area is its area.
-    if leaf && !layer.flags().contains(RecordFlags::HAS_GRAPHICS_LAYER) {
+    if leaf && !layer.has_graphics_layer() {
         shown.push(ShownRecord::same_area(record, area, origin));
     } else {
         let own = layer

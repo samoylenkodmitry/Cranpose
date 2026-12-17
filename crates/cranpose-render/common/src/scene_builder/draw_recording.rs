@@ -418,7 +418,7 @@ impl<'a> GroupedDraws<'a> {
             },
             local_bounds: bounds,
             node_bounds,
-            transform_to_parent,
+            transform_to_parent: Some(transform_to_parent),
             content_offset: Point::default(),
             motion_context_animated: self.motion_context_animated,
             own_motion_context_animated: false,

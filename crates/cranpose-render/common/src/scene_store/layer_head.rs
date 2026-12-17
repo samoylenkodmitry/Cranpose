@@ -34,7 +34,7 @@ pub(crate) struct LayerHead<'a> {
     pub(crate) kind: HeadKind,
     pub(crate) local_bounds: Rect,
     pub(crate) node_bounds: Option<Rect>,
-    pub(crate) transform_to_parent: ProjectiveTransform,
+    pub(crate) transform_to_parent: Option<ProjectiveTransform>,
     pub(crate) content_offset: Point,
     pub(crate) motion_context_animated: bool,
     pub(crate) own_motion_context_animated: bool,
@@ -90,8 +90,7 @@ impl SceneStore {
         content_inputs_changed |= self.set_content_offset(record, content_offset);
         let size = node_bounds.unwrap_or(local_bounds);
         content_inputs_changed |= self.write_size(record, size.width, size.height);
-        let placed_changed =
-            self.set_placement(record, origin_in_parent, Some(transform_to_parent));
+        let placed_changed = self.set_placement(record, origin_in_parent, transform_to_parent);
         let layer_write = self.write_graphics_layer(record, graphics_layer);
         let layer_bounds = node_bounds.map(|_| local_bounds);
         let props = (layer_bounds, translated_content_offset, hit_test);

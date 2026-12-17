@@ -530,8 +530,8 @@ pub fn interior_occludes(body: &ShapeRecordBody, curve: &ShapeRecordCurve) -> bo
     {
         return false;
     }
-    let [_, _, width, height] = body.rect;
-    fill_interior_area(width, height, curve.radii) >= OCCLUDER_MIN_AREA
+    let [_, _, w, h] = body.rect;
+    w * h >= OCCLUDER_MIN_AREA && fill_interior_area(w, h, curve.radii) >= OCCLUDER_MIN_AREA
 }
 
 /// Whether a record whose packed flags are `flags` is an arc that draws

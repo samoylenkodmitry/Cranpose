@@ -106,8 +106,7 @@ fn leaf_bounds(size: Size) -> Rect {
 #[cfg(feature = "window-damage")]
 fn shape_contained(store: &SceneStore, item: Item, size: Size) -> bool {
     store
-        .shapes(item)
-        .coverage()
+        .shapes_coverage(item)
         .is_none_or(|covered| rect_within(covered, leaf_bounds(size)))
 }
 
