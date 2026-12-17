@@ -246,7 +246,7 @@ impl TextLayouter {
             self.lines.clear();
             self.lines.push(BrokenLine::plain(0..text.len()));
         } else {
-            self.wrap_lines(input, options, wrap);
+            self.wrap_lines(input, options, wrap, layout);
         }
         layout.set_did_overflow_height(self.lines.len() > options.max_lines);
         if layout.did_overflow_height() && ellipsis_at(options).is_some() {
@@ -263,6 +263,7 @@ impl TextLayouter {
         input: &LayoutInput<'_>,
         options: &TextLayoutOptions,
         wrap: WrapWidths,
+        _layout: &mut LayoutBody,
     ) {
         let text = input.text;
         let line_break = input.paragraph.line_break;
@@ -270,7 +271,7 @@ impl TextLayouter {
             .opportunities(text, line_break, &mut self.measures.breaks);
         #[cfg(feature = "hyphenation")]
         let breaks =
-            if input.paragraph.hyphens == Hyphens::Auto && self.hyphenate(input, wrap, layout) {
+            if input.paragraph.hyphens == Hyphens::Auto && self.hyphenate(input, wrap, _layout) {
                 &self.hyphenated
             } else {
                 &self.measures.breaks

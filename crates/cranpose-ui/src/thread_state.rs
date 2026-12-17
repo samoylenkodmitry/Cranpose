@@ -87,7 +87,13 @@ pub(crate) struct UiThreadState {
     pub(crate) recent_policies: RecentPolicies,
     // The parts every layout node shell of the thread shares.
     pub(crate) shell_parts: OnceCell<Rc<crate::widgets::nodes::LayoutParts>>,
-    pub(crate) node_densities: RefCell<[Option<Rc<crate::density::Density>>; 2]>,
+    // Interned non-default layout-node densities (`0` is `Density::default()`,
+    // `1..=2` sit in `node_densities_fast`, `3..` in `node_densities_extra`)
+    // and coordinator-chain scale bits (`0` is `1.0_f32`).
+    pub(crate) node_densities_fast: [Cell<Option<crate::density::Density>>; 2],
+    pub(crate) node_densities_extra: RefCell<Vec<crate::density::Density>>,
+    pub(crate) chain_scales_fast: [Cell<u32>; 2],
+    pub(crate) chain_scales_extra: RefCell<Vec<u32>>,
     pub(crate) draw_text_measurer: OnceCell<Rc<dyn DrawTextMeasurer>>,
     pub(crate) spare_flex_lists: SpareFlexLists,
     #[expect(
@@ -120,7 +126,10 @@ impl UiThreadState {
             empty_slices: OnceCell::new(),
             recent_policies: RecentPolicies::new(),
             shell_parts: OnceCell::new(),
-            node_densities: RefCell::new([None, None]),
+            node_densities_fast: [Cell::new(None), Cell::new(None)],
+            node_densities_extra: RefCell::new(Vec::new()),
+            chain_scales_fast: [Cell::new(0), Cell::new(0)],
+            chain_scales_extra: RefCell::new(Vec::new()),
             draw_text_measurer: OnceCell::new(),
             spare_flex_lists: SpareFlexLists::new(),
             spare_multi_slices: RefCell::new(Vec::new()),

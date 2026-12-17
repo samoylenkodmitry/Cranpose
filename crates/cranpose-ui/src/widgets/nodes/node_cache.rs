@@ -474,7 +474,7 @@ pub(crate) struct NodeCache {
     epoch: Cell<u32>,
 }
 
-const _: () = assert!(size_of::<NodeCache>() <= 64, "NodeCache stays at most 64 B");
+const _: () = assert!(size_of::<NodeCache>() <= 56, "NodeCache stays at most 56 B");
 
 impl Default for NodeCache {
     fn default() -> Self {
@@ -624,12 +624,9 @@ impl NodeCache {
         {
             let mut cache = self.cache.borrow_mut();
             cache.clear_intrinsics();
-            let (_, hold_box, measured_box) = cache.take_boxes();
-            *cache.inner_mut() = CachedMeasurement::Empty {
-                constraints: Constraints::tight(0.0, 0.0),
-                hold_box,
-                measured_box,
-            };
+            let (_, hold_box, full_box) = cache.take_boxes();
+            *cache.inner_mut() =
+                CachedMeasurement::empty_with(Constraints::tight(0.0, 0.0), hold_box, full_box);
         }
         self.set_flags_byte(DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT);
     }
@@ -686,12 +683,8 @@ impl NodeCache {
     pub(crate) fn clear_measurement(&self) {
         self.set_flag(IGNORES_CHILD_SIZES_BIT, false);
         let mut cache = self.cache.borrow_mut();
-        let (constraints, hold_box, measured_box) = cache.take_boxes();
-        *cache.inner_mut() = CachedMeasurement::Empty {
-            constraints,
-            hold_box,
-            measured_box,
-        };
+        let (constraints, hold_box, full_box) = cache.take_boxes();
+        *cache.inner_mut() = CachedMeasurement::empty_with(constraints, hold_box, full_box);
     }
 
     // Drops the intrinsic sizes, which depend on every node below: one of
@@ -742,7 +735,7 @@ impl NodeCache {
     // children's sizes.
     pub(crate) fn store_measurement(&self, constraints: Constraints, measured: MeasuredNode) {
         let mut cache = self.cache.borrow_mut();
-        if matches!(&*cache, CachedMeasurement::Empty { .. }) {
+        if cache.is_plain_empty() {
             self.set_flag(IGNORES_CHILD_SIZES_BIT, false);
             *cache = CachedMeasurement::pack_valid(constraints, measured, CompactHold::None, None);
             return;
@@ -775,7 +768,7 @@ impl NodeCache {
         ignores_child_sizes: bool,
     ) {
         let mut cache = self.cache.borrow_mut();
-        if matches!(&*cache, CachedMeasurement::Empty { .. }) {
+        if cache.is_plain_empty() {
             self.set_flag(IGNORES_CHILD_SIZES_BIT, ignores_child_sizes);
             *cache = CachedMeasurement::pack_valid(
                 constraints,

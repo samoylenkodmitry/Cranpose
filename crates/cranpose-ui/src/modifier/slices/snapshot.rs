@@ -58,8 +58,8 @@ pub(crate) enum SlicesStorage {
 }
 
 const _: () = assert!(
-    size_of::<SlicesStorage>() <= 40,
-    "SlicesStorage stays at most 40 B"
+    size_of::<SlicesStorage>() <= 32,
+    "SlicesStorage stays at most 32 B"
 );
 
 impl Default for SlicesStorage {

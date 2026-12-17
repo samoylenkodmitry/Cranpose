@@ -151,34 +151,179 @@ impl Default for Density {
     }
 }
 
-// `density` behind a pointer that every layout node of the same density
-// shares: a node keeps a word where the density takes three. The thread
-// keeps the two densities its nodes took last, as a recycled shell takes the
-// default density and a composed node the screen's.
-pub(crate) fn shared_density(density: Density) -> std::rc::Rc<Density> {
+pub(crate) const DEFAULT_DENSITY_ID: u16 = 0;
+const SCALE_ID_OVERFLOW: u16 = u16::MAX;
+const COMMON_SCALES: [f32; 8] = [1.0, 2.0, 3.0, 1.5, 1.25, 2.625, 2.5, 1.75];
+const COMMON_COUNT: u16 = 8;
+const _: () = assert!(
+    COMMON_SCALES.len() == COMMON_COUNT as usize,
+    "COMMON_COUNT matches COMMON_SCALES"
+);
+const FAST_SLOT_0: u16 = COMMON_COUNT;
+const FAST_SLOT_1: u16 = COMMON_COUNT + 1;
+const EXTRA_BASE: u16 = COMMON_COUNT + 2;
+
+#[inline]
+fn common_scale_id(bits: u32) -> Option<u16> {
+    const B0: u32 = COMMON_SCALES[0].to_bits();
+    const B1: u32 = COMMON_SCALES[1].to_bits();
+    const B2: u32 = COMMON_SCALES[2].to_bits();
+    const B3: u32 = COMMON_SCALES[3].to_bits();
+    const B4: u32 = COMMON_SCALES[4].to_bits();
+    const B5: u32 = COMMON_SCALES[5].to_bits();
+    const B6: u32 = COMMON_SCALES[6].to_bits();
+    const B7: u32 = COMMON_SCALES[7].to_bits();
+    match bits {
+        B0 => Some(0),
+        B1 => Some(1),
+        B2 => Some(2),
+        B3 => Some(3),
+        B4 => Some(4),
+        B5 => Some(5),
+        B6 => Some(6),
+        B7 => Some(7),
+        _ => None,
+    }
+}
+
+// Interns `density` into a `u16` so each `LayoutNode` avoids an `Rc<Density>`.
+// The 8 common linear display scales resolve from a constant table with zero
+// TLS traffic; other scales or non-linear font curves intern per thread.
+#[inline]
+pub(crate) fn intern_density(density: Density) -> u16 {
+    if density.font_scale.is_default()
+        && let Some(id) = common_scale_id(density.density.to_bits())
+    {
+        return id;
+    }
+    intern_other_density(density)
+}
+
+#[inline]
+pub(crate) fn density_by_id(id: u16) -> Density {
+    if let Some(&scale) = COMMON_SCALES.get(usize::from(id)) {
+        return Density {
+            density: scale,
+            font_scale: FontScaleCurve::linear(1.0),
+        };
+    }
+    interned_density_by_id(id)
+}
+
+#[inline(never)]
+fn intern_other_density(density: Density) -> u16 {
     crate::thread_state::with(|state| {
+        for (slot_id, cell) in [FAST_SLOT_0, FAST_SLOT_1]
+            .into_iter()
+            .zip(state.node_densities_fast.iter())
         {
-            let held = state.node_densities.borrow();
-            if let Some(found) = held[1].as_ref().filter(|held| ***held == density) {
-                return std::rc::Rc::clone(found);
-            }
-            if let Some(found) = held[0].as_ref().filter(|held| ***held == density) {
-                return std::rc::Rc::clone(found);
+            match cell.get() {
+                Some(existing) if existing == density => return slot_id,
+                None => {
+                    cell.set(Some(density));
+                    return slot_id;
+                }
+                Some(_) => {}
             }
         }
-        cache_shared_density(state, density)
+        let mut extra = state.node_densities_extra.borrow_mut();
+        if let Some(pos) = extra.iter().position(|existing| *existing == density) {
+            return u16::try_from(pos + usize::from(EXTRA_BASE))
+                .expect("interned density index fits in u16");
+        }
+        let id = u16::try_from(extra.len() + usize::from(EXTRA_BASE))
+            .expect("a UI thread holds fewer than 65,535 distinct densities");
+        extra.push(density);
+        id
     })
 }
 
-#[cold]
 #[inline(never)]
-fn cache_shared_density(
-    state: &crate::thread_state::UiThreadState,
-    density: Density,
-) -> std::rc::Rc<Density> {
-    let mut held = state.node_densities.borrow_mut();
-    held[0] = held[1].take();
-    std::rc::Rc::clone(held[1].insert(std::rc::Rc::new(density)))
+fn interned_density_by_id(id: u16) -> Density {
+    crate::thread_state::with(|state| match id {
+        FAST_SLOT_0 => state.node_densities_fast[0]
+            .get()
+            .expect("density fast slot 0 populated"),
+        FAST_SLOT_1 => state.node_densities_fast[1]
+            .get()
+            .expect("density fast slot 1 populated"),
+        other => state.node_densities_extra.borrow()[usize::from(other - EXTRA_BASE)],
+    })
+}
+
+// Interns a coordinator-chain pixel scale into a `u16`. Common scales need no
+// TLS access; overflows past 65,534 distinct scales return `SCALE_ID_OVERFLOW`,
+// which never matches so `CoordinatorChain` safely re-walks.
+#[inline]
+pub(crate) fn intern_scale(scale: f32) -> u16 {
+    let bits = scale.to_bits();
+    if let Some(id) = common_scale_id(bits) {
+        return id;
+    }
+    intern_other_scale(bits)
+}
+
+#[inline]
+pub(crate) fn scale_matches(id: u16, scale: f32) -> bool {
+    let bits = scale.to_bits();
+    if let Some(&common) = COMMON_SCALES.get(usize::from(id)) {
+        return common.to_bits() == bits;
+    }
+    scale_matches_interned(id, bits)
+}
+
+#[inline(never)]
+fn intern_other_scale(bits: u32) -> u16 {
+    if bits == 0 {
+        return SCALE_ID_OVERFLOW;
+    }
+    crate::thread_state::with(|state| {
+        for (slot_id, cell) in [FAST_SLOT_0, FAST_SLOT_1]
+            .into_iter()
+            .zip(state.chain_scales_fast.iter())
+        {
+            let existing = cell.get();
+            if existing == bits {
+                return slot_id;
+            }
+            if existing == 0 {
+                cell.set(bits);
+                return slot_id;
+            }
+        }
+        let mut extra = state.chain_scales_extra.borrow_mut();
+        if let Some(pos) = extra.iter().position(|existing| *existing == bits) {
+            return u16::try_from(pos + usize::from(EXTRA_BASE))
+                .expect("interned scale index fits in u16");
+        }
+        let Ok(id) = u16::try_from(extra.len() + usize::from(EXTRA_BASE)) else {
+            return SCALE_ID_OVERFLOW;
+        };
+        if id == SCALE_ID_OVERFLOW {
+            return SCALE_ID_OVERFLOW;
+        }
+        extra.push(bits);
+        id
+    })
+}
+
+#[inline(never)]
+fn scale_matches_interned(id: u16, bits: u32) -> bool {
+    if id == SCALE_ID_OVERFLOW {
+        return false;
+    }
+    crate::thread_state::with(|state| match id {
+        FAST_SLOT_0 => state.chain_scales_fast[0].get() == bits,
+        FAST_SLOT_1 => state.chain_scales_fast[1].get() == bits,
+        other => {
+            state
+                .chain_scales_extra
+                .borrow()
+                .get(usize::from(other - EXTRA_BASE))
+                .copied()
+                == Some(bits)
+        }
+    })
 }
 
 /// The production [`cranpose_ui_layout::MeasureScope`]: a grid captured at

@@ -96,20 +96,21 @@ pub struct LayoutNode {
     // The actual children of this node (folded view - includes virtual nodes as-is)
     pub(crate) children: SmallVec<[NodeId; 2]>,
 
-    // Where the chain's layout modifiers put their content, written by
-    // layout and read by the draws and text the slices collect.
-    density: Rc<crate::density::Density>,
     // Packed `FLAG_*` bits: virtual kind, dirty flags, debug flag, and slices staleness.
     flags: Cell<u8>,
     // The chain's modal and hidden flags, read by the modal count and the
     // modal walk: dropped whenever the chain syncs or semantics are
     // invalidated, the two ways its semantics change.
     semantics_reach: Cell<PackedSemanticsReach>,
+    // Interned `Density` id (`0` = `Density::default()`), read by layout and slices.
+    density_id: u16,
     owner_context_id: Cell<Option<crate::render_state::AppContextId>>,
+    // True when `set_parent_for_bubbling` set `parent` on an unattached node
+    // without a direct folded parent (`folded_parent()` returns `None`).
+    bubbling_parent_only: Cell<bool>,
 
     id: NodeIdCell,
     parent: NodeIdCell,
-    folded_parent: NodeIdCell,
     modifier_slices: crate::modifier::SlicesStorage,
     // The node's modifier nodes, with the elements of the modifier last set:
     // the node keeps no modifier of its own.
@@ -121,8 +122,8 @@ pub struct LayoutNode {
 
 #[cfg(not(feature = "inspection"))]
 const _: () = assert!(
-    size_of::<LayoutNode>() <= 160,
-    "LayoutNode stays at most 160 B"
+    size_of::<LayoutNode>() <= 144,
+    "LayoutNode stays at most 144 B"
 );
 
 #[expect(
@@ -151,25 +152,17 @@ impl LayoutNode {
         )
     }
 
-    // Fetches the shared empty parts and default density in one out-of-line
-    // TLS hop so `new_recycled_shell` stays small enough to inline straight
-    // into a slab slot with no intermediate stack copy.
+    // Fetches the shared empty parts in one out-of-line TLS hop so
+    // `new_recycled_shell` stays small enough to inline straight into a slab
+    // slot with no intermediate stack copy.
     #[inline(never)]
-    fn default_shell_handles() -> (Rc<LayoutParts>, Rc<crate::density::Density>) {
+    fn default_shell_parts() -> Rc<LayoutParts> {
         crate::thread_state::with(|state| {
-            let parts = Rc::clone(state.shell_parts.get_or_init(|| {
+            Rc::clone(state.shell_parts.get_or_init(|| {
                 let parts = Rc::new(LayoutParts::empty());
                 parts.cache().set_dirt(LayoutDirt::CLEAN);
                 parts
-            }));
-            let density = {
-                let held = state.node_densities.borrow();
-                held[1].as_ref().or(held[0].as_ref()).map(Rc::clone)
-            }
-            .unwrap_or_else(|| {
-                crate::density::shared_density(LayoutEnvironment::default().density)
-            });
-            (parts, density)
+            }))
         })
     }
 
@@ -189,10 +182,10 @@ impl LayoutNode {
 
     #[inline]
     fn new_recycled_shell(is_virtual: bool) -> Self {
-        let (parts, density) = Self::default_shell_handles();
+        let parts = Self::default_shell_parts();
         let shell = Self::without_modifier(
             parts,
-            density,
+            crate::density::DEFAULT_DENSITY_ID,
             is_virtual,
             LayoutEnvironment::default().direction,
         );
@@ -222,13 +215,13 @@ impl LayoutNode {
         let Self {
             parts,
             children,
-            density,
             flags,
             semantics_reach,
+            density_id,
             owner_context_id,
+            bubbling_parent_only,
             id,
             parent,
-            folded_parent,
             modifier_slices: _,
             modifier_chain,
             #[cfg(feature = "inspection")]
@@ -238,7 +231,7 @@ impl LayoutNode {
             children.is_empty()
                 && id.get().is_none()
                 && parent.get().is_none()
-                && folded_parent.get().is_none()
+                && !bubbling_parent_only.get()
                 && owner_context_id.get().is_none()
                 && semantics_reach.get().is_none()
                 && (flags.get() & !FLAG_IS_VIRTUAL) == FLAG_SLICES_STALE,
@@ -251,9 +244,7 @@ impl LayoutNode {
         if let Err(measure_policy) = measure_policy {
             *parts = Rc::new(LayoutParts::new(LayoutRuntimeState::new(measure_policy)));
         }
-        if **density != environment.density {
-            *density = crate::density::shared_density(environment.density);
-        }
+        *density_id = crate::density::intern_density(environment.density);
         flags.set(FLAG_NEEDS_SEMANTICS | FLAG_NEEDS_REDRAW | FLAG_SLICES_STALE);
         modifier_chain.set_layout_direction(environment.direction);
         #[cfg(feature = "inspection")]
@@ -269,8 +260,8 @@ impl LayoutNode {
         environment: LayoutEnvironment,
     ) -> Self {
         let parts = Rc::new(LayoutParts::new(LayoutRuntimeState::new(measure_policy)));
-        let density = crate::density::shared_density(environment.density);
-        let mut node = Self::without_modifier(parts, density, is_virtual, environment.direction);
+        let density_id = crate::density::intern_density(environment.density);
+        let mut node = Self::without_modifier(parts, density_id, is_virtual, environment.direction);
         node.sync_modifier_chain(&modifier, None, None, ModifierApply::Set);
         node
     }
@@ -279,7 +270,7 @@ impl LayoutNode {
     #[inline]
     fn without_modifier(
         parts: Rc<LayoutParts>,
-        density: Rc<crate::density::Density>,
+        density_id: u16,
         is_virtual: bool,
         direction: cranpose_ui_layout::LayoutDirection,
     ) -> Self {
@@ -291,12 +282,12 @@ impl LayoutNode {
             #[cfg(feature = "inspection")]
             source_trace: cranpose_core::source_trace::current_source_trace(),
             modifier_chain: ModifierChainHandle::detached(direction),
-            density,
+            density_id,
             children: SmallVec::new(),
             flags: Cell::new(initial_flags),
             semantics_reach: Cell::new(PackedSemanticsReach::NONE),
             parent: NodeIdCell::new(None),
-            folded_parent: NodeIdCell::new(None),
+            bubbling_parent_only: Cell::new(false),
             id: NodeIdCell::new(None),
             owner_context_id: Cell::new(None),
             modifier_slices: crate::modifier::SlicesStorage::default(),
@@ -322,7 +313,7 @@ impl LayoutNode {
             let source = crate::modifier::SlicesSource {
                 chain: self.modifier_chain.chain(),
                 parts: &self.parts,
-                density: self.density.density(),
+                density: self.density().density(),
             };
             self.modifier_slices.collect(&source);
             self.set_flag(FLAG_SLICES_STALE, false);
@@ -333,7 +324,7 @@ impl LayoutNode {
         crate::modifier::SlicesSource {
             chain: self.modifier_chain.chain(),
             parts: &self.parts,
-            density: self.density.density(),
+            density: self.density().density(),
         }
     }
 
@@ -470,14 +461,16 @@ impl LayoutNode {
     }
 
     /// The grid this node was composed against.
+    #[inline]
     pub fn density(&self) -> crate::density::Density {
-        *self.density
+        crate::density::density_by_id(self.density_id)
     }
 
     /// Records the grid the composition provided, re-measuring if it moved.
     pub fn set_density(&mut self, density: crate::density::Density) {
-        if *self.density != density {
-            self.density = crate::density::shared_density(density);
+        let next = crate::density::intern_density(density);
+        if self.density_id != next {
+            self.density_id = next;
             self.parts.cache().clear();
             self.mark_modifier_slices_dirty();
             self.mark_needs_measure();
@@ -649,7 +642,7 @@ impl LayoutNode {
     // start, and the node joins the parent's children with no update of it.
     fn mount_under_made_parent(&mut self, parent: NodeId, id: NodeId) {
         self.parent.set(Some(parent));
-        self.folded_parent.set(Some(parent));
+        self.bubbling_parent_only.set(false);
         let invalidations = self.take_node_id(id);
         self.dispatch_made_node_invalidations(&invalidations);
     }
@@ -683,17 +676,17 @@ impl LayoutNode {
     pub fn set_parent(&self, parent: NodeId) {
         // The registry holds the parent the node has; the same one again
         // changes nothing.
-        if self.parent.get() == Some(parent) && self.folded_parent.get() == Some(parent) {
+        if self.parent.get() == Some(parent) && !self.bubbling_parent_only.get() {
             return;
         }
-        self.folded_parent.set(Some(parent));
+        self.bubbling_parent_only.set(false);
         self.parent.set(Some(parent));
         self.refresh_registry_state();
     }
 
     /// Clear this node's parent (called when node is removed from parent).
     pub fn clear_parent(&self) {
-        self.folded_parent.set(None);
+        self.bubbling_parent_only.set(false);
         self.parent.set(None);
         self.refresh_registry_state();
     }
@@ -705,7 +698,11 @@ impl LayoutNode {
 
     /// Get this node's direct parent (may be a virtual node).
     pub fn folded_parent(&self) -> Option<NodeId> {
-        self.folded_parent.get()
+        if self.bubbling_parent_only.get() {
+            None
+        } else {
+            self.parent.get()
+        }
     }
 
     pub(crate) fn cache(&self) -> &NodeCache {
@@ -927,12 +924,12 @@ impl Clone for LayoutNode {
             modifier_chain: ModifierChainHandle::for_layout_direction(
                 self.modifier_chain.layout_direction(),
             ),
-            density: Rc::clone(&self.density),
+            density_id: self.density_id,
             children: self.children.clone(),
             flags: Cell::new(self.flags.get() | FLAG_SLICES_STALE),
             semantics_reach: Cell::new(PackedSemanticsReach::NONE),
             parent: NodeIdCell::new(self.parent.get()),
-            folded_parent: NodeIdCell::new(self.folded_parent.get()),
+            bubbling_parent_only: Cell::new(self.bubbling_parent_only.get()),
             id: NodeIdCell::new(None),
             owner_context_id: Cell::new(None),
             modifier_slices: crate::modifier::SlicesStorage::default(),

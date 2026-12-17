@@ -25,23 +25,31 @@ use crate::{
 };
 
 #[derive(Clone, Default)]
-struct ExtraSlices {
+pub(super) struct ExtraSlices {
     layer: Option<LayerSlices>,
     rare: RareSlices,
+}
+
+impl ExtraSlices {
+    pub(super) fn is_empty(&self) -> bool {
+        self.layer.is_none() && self.rare.is_empty()
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.layer = None;
+        self.rare.clear();
+    }
 }
 
 /// Snapshot of modifier node slices that impact draw and pointer subsystems.
 #[derive(Clone, Default)]
 pub struct ModifierNodeSlices {
     primary: PrimarySlice,
-    // Clips, graphics layers, pointer input, window geometry sinks and live
-    // resolvers share one boxed cold payload: most nodes carry none of them.
-    extra: Option<Box<ExtraSlices>>,
 }
 
 const _: () = assert!(
-    size_of::<ModifierNodeSlices>() <= 40,
-    "ModifierNodeSlices stays at most 40 B"
+    size_of::<ModifierNodeSlices>() <= 32,
+    "ModifierNodeSlices stays at most 32 B"
 );
 
 // What a chain's clips and graphics layers give: made at the chain's
@@ -396,7 +404,7 @@ impl ModifierNodeSlices {
 
     #[inline]
     fn layer(&self) -> Option<&LayerSlices> {
-        self.extra.as_deref().and_then(|extra| extra.layer.as_ref())
+        self.primary.extra().and_then(|extra| extra.layer.as_ref())
     }
 
     fn layer_depth(&self) -> usize {
@@ -408,7 +416,7 @@ impl ModifierNodeSlices {
     }
 
     fn split_layer(&mut self) {
-        let Some(extra) = self.extra.as_deref_mut() else {
+        let Some(extra) = self.primary.extra_if_present_mut() else {
             return;
         };
         let Some(current) = extra.layer.take() else {
@@ -432,7 +440,7 @@ impl ModifierNodeSlices {
         command: DrawCommand,
     ) {
         self.primary.insert_draw(insert_index, command);
-        let Some(extra) = self.extra.as_deref_mut() else {
+        let Some(extra) = self.primary.extra_if_present_mut() else {
             return;
         };
         let outer_count = extra.rare.outer_layers.len();
@@ -450,7 +458,7 @@ impl ModifierNodeSlices {
     // the draw commands so far precede.
     fn layer_mut(&mut self) -> &mut LayerSlices {
         let draw_boundary = self.primary.draw_len();
-        let extra = self.extra.get_or_insert_with(Box::default);
+        let extra = self.primary.extra_mut();
         extra.layer.get_or_insert_with(|| LayerSlices {
             draw_boundary,
             clip_to_bounds: false,
@@ -463,11 +471,11 @@ impl ModifierNodeSlices {
     // The boxed rare fields when the chain set any; see `RareSlices`.
     #[inline]
     fn rare(&self) -> Option<&RareSlices> {
-        self.extra.as_deref().map(|extra| &extra.rare)
+        self.primary.extra().map(|extra| &extra.rare)
     }
 
     fn rare_mut(&mut self) -> &mut RareSlices {
-        &mut self.extra.get_or_insert_with(Box::default).rare
+        &mut self.primary.extra_mut().rare
     }
 
     /// Returns the node's pointer input handlers in chain order.
@@ -804,8 +812,8 @@ impl ModifierNodeSlices {
     // chain's layer; a chain with no clip or layer reads none.
     fn set_corner_shape(&mut self, shape: Option<RoundedCornerShape>) {
         if let Some(layer) = self
-            .extra
-            .as_deref_mut()
+            .primary
+            .extra_if_present_mut()
             .and_then(|extra| extra.layer.as_mut())
         {
             layer.corner_shape = shape;
@@ -907,19 +915,11 @@ impl ModifierNodeSlices {
     // rare part.
     fn is_empty(&self) -> bool {
         self.primary.is_empty()
-            && self
-                .extra
-                .as_deref()
-                .is_none_or(|extra| extra.layer.is_none() && extra.rare.is_empty())
     }
 
     /// Resets the slice collection for reuse, retaining vector capacity.
     pub fn clear(&mut self) {
         self.primary.clear();
-        if let Some(extra) = self.extra.as_deref_mut() {
-            extra.layer = None;
-            extra.rare.clear();
-        }
     }
 }
 

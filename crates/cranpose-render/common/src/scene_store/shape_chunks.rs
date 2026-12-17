@@ -68,18 +68,157 @@ impl ChunkId {
     }
 }
 
+const SHAPE_CHUNK_MASK: u32 = (1 << 24) - 1;
+const SHAPE_COUNT_SHIFT: u32 = 24;
+const SHAPE_OVERFLOW_TAG: u32 = 0xff;
+const SEG_START_MASK: u32 = (1 << 24) - 1;
+const SEG_LEN_SHIFT: u32 = 24;
+const MAX_INLINE_SHAPES: u32 = 254;
+const MAX_INLINE_SEG_LEN: u32 = 255;
+
+#[derive(Clone, Debug)]
+struct OverflowShapeRun {
+    chunk: ChunkId,
+    shapes: u32,
+    segments: Range<u32>,
+}
+
 /// The shapes of one shape item in its chunk.
 #[derive(Clone, Debug)]
 pub struct ShapeRun {
-    chunk: ChunkId,
-    // How many shapes the item draws, and the rect they cover when it
-    // draws any: a collect reads them for every item it draws.
-    shapes: u32,
+    // Inline case (high byte `< 255`): low 24 bits hold `ChunkId` (non-zero,
+    // keeping `Option<ShapeRun>` niche-packed at 32 B) and high 8 bits hold
+    // `shapes`. Overflow case (high byte `== 255`): `span` indexes
+    // `ShapeChunks::overflow`.
+    chunk_and_shapes: NonZeroU32,
+    // Inline case: low 24 bits hold `segments.start`, high 8 bits hold
+    // `segments.len()`. Overflow case: index into `ShapeChunks::overflow`.
+    span: u32,
     coverage: Rect,
-    segments: Range<u32>,
     // A hash of what the shapes draw, which the chunk's other shapes leave
     // alone, from what recorded them.
     print: u64,
+}
+
+const _: () = assert!(size_of::<ShapeRun>() <= 32, "ShapeRun stays at most 32 B");
+const _: () = assert!(
+    size_of::<Option<ShapeRun>>() <= 32,
+    "Option<ShapeRun> stays niche-packed at 32 B"
+);
+
+impl ShapeRun {
+    #[inline]
+    fn try_pack_inline(
+        chunk: ChunkId,
+        shapes: u32,
+        segments: &Range<u32>,
+        coverage: Rect,
+        print: u64,
+    ) -> Option<Self> {
+        let chunk_raw = chunk.0.get();
+        let seg_len = segments.end.saturating_sub(segments.start);
+        if chunk_raw <= SHAPE_CHUNK_MASK
+            && shapes <= MAX_INLINE_SHAPES
+            && segments.start <= SEG_START_MASK
+            && seg_len <= MAX_INLINE_SEG_LEN
+        {
+            let chunk_and_shapes = NonZeroU32::new(chunk_raw | (shapes << SHAPE_COUNT_SHIFT))
+                .expect("inline chunk id is non-zero");
+            let span = segments.start | (seg_len << SEG_LEN_SHIFT);
+            Some(Self {
+                chunk_and_shapes,
+                span,
+                coverage,
+                print,
+            })
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn overflow_slot(&self) -> Option<usize> {
+        ((self.chunk_and_shapes.get() >> SHAPE_COUNT_SHIFT) == SHAPE_OVERFLOW_TAG)
+            .then_some(self.span as usize)
+    }
+
+    #[inline]
+    fn resolve(&self, overflow: &Slab<OverflowShapeRun>) -> (ChunkId, u32, Range<u32>) {
+        if let Some(slot) = self.overflow_slot() {
+            let full = &overflow[slot];
+            return (full.chunk, full.shapes, full.segments.clone());
+        }
+        let raw = self.chunk_and_shapes.get();
+        let chunk =
+            ChunkId(NonZeroU32::new(raw & SHAPE_CHUNK_MASK).expect("inline chunk id is non-zero"));
+        let shapes = raw >> SHAPE_COUNT_SHIFT;
+        let start = self.span & SEG_START_MASK;
+        let len = self.span >> SEG_LEN_SHIFT;
+        (chunk, shapes, start..start + len)
+    }
+
+    fn new_in(
+        overflow: &mut Slab<OverflowShapeRun>,
+        chunk: ChunkId,
+        shapes: u32,
+        segments: Range<u32>,
+        coverage: Rect,
+        print: u64,
+    ) -> Self {
+        if let Some(inline) = Self::try_pack_inline(chunk, shapes, &segments, coverage, print) {
+            return inline;
+        }
+        let slot = overflow.insert(OverflowShapeRun {
+            chunk,
+            shapes,
+            segments,
+        });
+        Self::from_overflow_slot(slot, coverage, print)
+    }
+
+    fn from_overflow_slot(slot: usize, coverage: Rect, print: u64) -> Self {
+        let chunk_and_shapes = NonZeroU32::new(SHAPE_OVERFLOW_TAG << SHAPE_COUNT_SHIFT)
+            .expect("overflow tag is non-zero");
+        let span = u32::try_from(slot).expect("overflow shape run count fits in u32");
+        Self {
+            chunk_and_shapes,
+            span,
+            coverage,
+            print,
+        }
+    }
+
+    fn rebind(
+        &mut self,
+        overflow: &mut Slab<OverflowShapeRun>,
+        chunk: ChunkId,
+        shapes: u32,
+        segments: Range<u32>,
+    ) {
+        if let Some(inline) =
+            Self::try_pack_inline(chunk, shapes, &segments, self.coverage, self.print)
+        {
+            if let Some(old_slot) = self.overflow_slot() {
+                overflow.remove(old_slot);
+            }
+            *self = inline;
+            return;
+        }
+        if let Some(slot) = self.overflow_slot() {
+            overflow[slot] = OverflowShapeRun {
+                chunk,
+                shapes,
+                segments,
+            };
+        } else {
+            let slot = overflow.insert(OverflowShapeRun {
+                chunk,
+                shapes,
+                segments,
+            });
+            *self = Self::from_overflow_slot(slot, self.coverage, self.print);
+        }
+    }
 }
 
 /// A shape item as a reader sees it: shapes recorded into a chunk that
@@ -87,7 +226,11 @@ pub struct ShapeRun {
 #[derive(Clone, Copy)]
 pub struct ShapeRef<'a> {
     recorder: &'a Arc<ShapeRecorder>,
-    run: &'a ShapeRun,
+    coverage: Rect,
+    segments_start: u32,
+    segments_end: u32,
+    shapes: u32,
+    print: u64,
 }
 
 impl<'a> ShapeRef<'a> {
@@ -98,38 +241,41 @@ impl<'a> ShapeRef<'a> {
 
     /// The segments of the chunk the shapes take.
     pub fn segments(self) -> Range<u32> {
-        self.run.segments.clone()
+        self.segments_start..self.segments_end
     }
 
     /// How many shapes the item draws.
     #[inline]
     pub fn shape_count(self) -> u32 {
-        self.run.shapes
+        self.shapes
     }
 
     /// The rect the item's pixels lie within, in its record's space; `None`
     /// for an item that draws nothing.
     #[inline]
     pub fn coverage(self) -> Option<Rect> {
-        (self.run.shapes > 0).then_some(self.run.coverage)
+        (self.shapes > 0).then_some(self.coverage)
     }
 
     /// A hash of what the item draws, which the other items of its chunk
     /// leave alone.
     #[inline]
     pub fn print(self) -> u64 {
-        self.run.print
+        self.print
     }
 
     /// The primitives the item draws, in order.
     pub fn primitives(self) -> impl Iterator<Item = DrawPrimitive> + 'a {
-        self.recorder.shape_primitives_in(&self.run.segments)
+        self.recorder
+            .shape_primitives_in(&(self.segments_start..self.segments_end))
     }
 }
 
 #[derive(Default)]
 pub(super) struct ShapeChunks {
     chunks: Slab<ShapeChunk>,
+    // Rare runs whose chunk, shape count or segment span exceed inline bits.
+    overflow: Slab<OverflowShapeRun>,
     // The chunk that took the last shapes.
     open: Option<ChunkId>,
     // The young chunks no item names, which take shapes again once no
@@ -248,10 +394,10 @@ impl ShapeChunk {
     }
 
     // Notes that the item of `run` went.
-    fn drop_run(&mut self, run: &ShapeRun) {
+    fn drop_run(&mut self, shapes: u32, segments_start: u32) {
         self.items -= 1;
-        self.shapes -= run.shapes;
-        self.owners[run.segments.start as usize].0 &= !LEADS;
+        self.shapes -= shapes;
+        self.owners[segments_start as usize].0 &= !LEADS;
     }
 
     // Forgets every item, for a chunk that takes shapes from its start.
@@ -293,13 +439,8 @@ impl ShapeChunks {
         recorder.end_segment();
         let segments = start..recorder.all_segments().end;
         if segments.is_empty() {
-            return ShapeRun {
-                chunk: self.nothing(),
-                shapes: 0,
-                coverage: Rect::default(),
-                segments: 0..0,
-                print,
-            };
+            let nothing = self.nothing();
+            return ShapeRun::new_in(&mut self.overflow, nothing, 0, 0..0, Rect::default(), print);
         }
         // The item's segments hold the shapes it appended, as each item
         // starts a segment of its own.
@@ -307,13 +448,7 @@ impl ShapeChunks {
             .expect("an item records fewer than 2^32 shapes");
         let coverage = recorder.coverage_from(first_shape).unwrap_or_default();
         entry.take(owner, &segments, shapes);
-        ShapeRun {
-            chunk,
-            shapes,
-            coverage,
-            segments,
-            print,
-        }
+        ShapeRun::new_in(&mut self.overflow, chunk, shapes, segments, coverage, print)
     }
 
     // A chunk with room that no packet holds: the open one, rid of the
@@ -330,7 +465,13 @@ impl ShapeChunks {
                     && dead >= (held / 4).max(MIN_DEAD_SHAPES)
                 {
                     if let Some(recorder) = Arc::get_mut(&mut chunk.recorder) {
-                        keep_live_runs(recorder, &mut chunk.owners, runs, &mut self.kept);
+                        keep_live_runs(
+                            recorder,
+                            &mut chunk.owners,
+                            runs,
+                            &mut self.overflow,
+                            &mut self.kept,
+                        );
                     }
                     return open;
                 }
@@ -418,16 +559,19 @@ impl ShapeChunks {
     // chunk waits for reuse, and past the few kept, it goes. A chunk no
     // longer open that its items draw little of waits to move them.
     fn release(&mut self, run: &ShapeRun) {
+        let (id, shapes, segments) = run.resolve(&self.overflow);
+        if let Some(slot) = run.overflow_slot() {
+            self.overflow.remove(slot);
+        }
         // An item of no shapes takes no room.
-        if run.segments.is_empty() {
+        if segments.is_empty() {
             return;
         }
-        let id = run.chunk;
         let open = self.open == Some(id);
         let entry = &mut self.chunks[id.index()];
-        entry.drop_run(run);
+        entry.drop_run(shapes, segments.start);
         let emptied = entry.items == 0 && open;
-        if (emptied || run.segments.end == entry.recorder.all_segments().end)
+        if (emptied || segments.end == entry.recorder.all_segments().end)
             && let Some(recorder) = Arc::get_mut(&mut entry.recorder)
         {
             if emptied {
@@ -435,8 +579,8 @@ impl ShapeChunks {
                 entry.forget_items();
                 return;
             }
-            recorder.truncate_segments(run.segments.start);
-            entry.owners.truncate(run.segments.start as usize);
+            recorder.truncate_segments(segments.start);
+            entry.owners.truncate(segments.start as usize);
         }
         if entry.items > 0 {
             if entry.shapes < entry.list_below {
@@ -475,8 +619,12 @@ impl ShapeChunks {
     }
 
     // The chunk `id` while it waits in the entry `listed` of the list.
-    fn listed_chunk(&self, id: ChunkId, listed: SceneUpdate) -> Option<&ShapeChunk> {
-        self.chunks
+    fn listed_chunk(
+        chunks: &Slab<ShapeChunk>,
+        id: ChunkId,
+        listed: SceneUpdate,
+    ) -> Option<&ShapeChunk> {
+        chunks
             .slot(id.index())
             .filter(|chunk| chunk.listed == Some(listed))
     }
@@ -492,12 +640,17 @@ impl ShapeChunks {
             .sparse
             .iter()
             .take_while(|&&(_, listed)| self.update.since(listed) >= after)
-            .fold((0, 0, 0), |(due, items, shapes), &(id, listed)| match self
-                .listed_chunk(id, listed)
-            {
-                Some(chunk) => (due + 1, items + chunk.items, shapes + chunk.shapes as usize),
-                None => (due + 1, items, shapes),
-            });
+            .fold(
+                (0, 0, 0),
+                |(due, items, shapes), &(id, listed)| match Self::listed_chunk(
+                    &self.chunks,
+                    id,
+                    listed,
+                ) {
+                    Some(chunk) => (due + 1, items + chunk.items, shapes + chunk.shapes as usize),
+                    None => (due + 1, items, shapes),
+                },
+            );
         let mut home = (items > 0).then(|| {
             let home = self.home(shapes);
             (
@@ -511,11 +664,11 @@ impl ShapeChunks {
             let Some((id, listed)) = self.sparse.pop_front() else {
                 break;
             };
-            let Some(chunk) = self.listed_chunk(id, listed) else {
+            let Some(chunk) = Self::listed_chunk(&self.chunks, id, listed) else {
                 continue;
             };
             if let Some((home, old)) = home.as_mut() {
-                move_runs(chunk, runs, *home, old);
+                move_runs(chunk, runs, &mut self.overflow, *home, old);
             }
             self.chunks[id.index()].forget_items();
             self.keep_empty(id);
@@ -580,7 +733,13 @@ impl ShapeChunks {
             // shapes does.
             let held = recorder.tables().shapes.len();
             if held - chunk.shapes as usize >= (held / 4).max(MIN_DEAD_SHAPES) {
-                keep_live_runs(recorder, &mut chunk.owners, runs, &mut self.kept);
+                keep_live_runs(
+                    recorder,
+                    &mut chunk.owners,
+                    runs,
+                    &mut self.overflow,
+                    &mut self.kept,
+                );
             }
             recorder.trim_growth();
             if !open {
@@ -589,12 +748,15 @@ impl ShapeChunks {
         }
         self.chunks.cut_free_tail();
         self.chunks.trim_growth_slack();
+        self.overflow.cut_free_tail();
+        self.overflow.trim_growth_slack();
         self.kept = Vec::new();
     }
 
     // The heap the chunks hold: their lists and every chunk's recorder.
     fn heap_bytes(&self) -> usize {
         self.chunks.heap_bytes()
+            + self.overflow.heap_bytes()
             + (self.empty.capacity() + self.spare.capacity()) * size_of::<ChunkId>()
             + self.sparse.capacity() * size_of::<(ChunkId, SceneUpdate)>()
             + self.kept.capacity() * size_of::<u64>()
@@ -620,18 +782,20 @@ impl ShapeChunks {
 fn move_runs(
     chunk: &ShapeChunk,
     runs: &mut ChunkedSlab<ShapeRun>,
+    overflow: &mut Slab<OverflowShapeRun>,
     home: ChunkId,
     old: &mut ShapeChunk,
 ) {
     for owner in leading_runs(&chunk.owners).take(chunk.items as usize) {
         let run = &mut runs[owner];
+        let (_, shapes, prev_segments) = run.resolve(overflow);
         let recorder = Arc::get_mut(&mut old.recorder).expect("no packet holds a new home");
         let start = recorder.all_segments().end;
-        recorder.push_shapes_of(&chunk.recorder, &run.segments);
+        recorder.push_shapes_of(&chunk.recorder, &prev_segments);
         recorder.end_segment();
-        run.segments = start..recorder.all_segments().end;
-        run.chunk = home;
-        old.take(owner, &run.segments, run.shapes);
+        let next_segments = start..recorder.all_segments().end;
+        old.take(owner, &next_segments, shapes);
+        run.rebind(overflow, home, shapes, next_segments);
     }
 }
 
@@ -644,12 +808,14 @@ fn keep_live_runs(
     recorder: &mut ShapeRecorder,
     owners: &mut Vec<SegmentOwner>,
     runs: &mut ChunkedSlab<ShapeRun>,
+    overflow: &mut Slab<OverflowShapeRun>,
     kept: &mut Vec<u64>,
 ) {
     kept.clear();
     kept.resize(recorder.all_segments().end.div_ceil(64) as usize, 0);
     for run in leading_runs(owners) {
-        for segment in runs[run].segments.clone() {
+        let (_, _, segments) = runs[run].resolve(overflow);
+        for segment in segments {
             kept[segment as usize / 64] |= 1 << (segment % 64);
         }
     }
@@ -663,8 +829,9 @@ fn keep_live_runs(
             continue;
         }
         let run = &mut runs[owner.run()];
-        let len = run.segments.end - run.segments.start;
-        run.segments = next..next + len;
+        let (chunk, shapes, segments) = run.resolve(overflow);
+        let len = segments.end - segments.start;
+        run.rebind(overflow, chunk, shapes, next..next + len);
         owners[next as usize] = owner;
         owners[(next + 1) as usize..(next + len) as usize].fill(SegmentOwner(owner.0 & !LEADS));
         next += len;
@@ -719,9 +886,14 @@ impl SceneStore {
     #[inline]
     pub fn shapes(&self, item: Item) -> ShapeRef<'_> {
         let run = &self.shape_runs[item.index()];
+        let (chunk, shapes, segments) = run.resolve(&self.shape_chunks.overflow);
         ShapeRef {
-            recorder: self.shape_chunks.recorder(run.chunk),
-            run,
+            recorder: self.shape_chunks.recorder(chunk),
+            coverage: run.coverage,
+            segments_start: segments.start,
+            segments_end: segments.end,
+            shapes,
+            print: run.print,
         }
     }
 

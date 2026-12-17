@@ -87,7 +87,7 @@ impl ShapeRecorder {
     }
 
     // The indexes of the shape records the segments `segments` hold.
-    fn shapes_in(&self, segments: &Range<u32>) -> impl Iterator<Item = usize> + '_ {
+    fn shapes_in<'a>(&'a self, segments: &Range<u32>) -> impl Iterator<Item = usize> + use<'a> {
         self.segments_in(segments)
             .filter(|segment| segment.lane == RecordLane::Shapes)
             .flat_map(RecordSegment::range)
@@ -124,10 +124,10 @@ impl ShapeRecorder {
     }
 
     /// The primitive each shape in `segments` was recorded from, in order.
-    pub fn shape_primitives_in(
-        &self,
+    pub fn shape_primitives_in<'a>(
+        &'a self,
         segments: &Range<u32>,
-    ) -> impl Iterator<Item = DrawPrimitive> + '_ {
+    ) -> impl Iterator<Item = DrawPrimitive> + use<'a> {
         self.shapes_in(segments)
             .map(|index| materialize_shape(self, index))
     }
