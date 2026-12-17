@@ -845,7 +845,7 @@ fn detached_validate_rejects_bad_depth() {
     let (_, mut detached) =
         detached_child_with_grandchild(Key(PARENT_KEY), Key(CHILD_KEY), Key(GRANDCHILD_KEY));
     let root_key = detached.root_key();
-    detached.groups[1].depth = 2;
+    detached.groups[1].set_depth(2);
 
     assert_eq!(
         detached.validate_detached(),
@@ -890,7 +890,7 @@ fn detached_validate_rejects_duplicate_node_id() {
     let root_key = detached.root_key();
     let child_node = child_node.expect("test helper must record a child node");
     detached.nodes.push(detached.nodes[0]);
-    detached.groups[0].node_len = 2;
+    detached.group_side.set_node_len(&mut detached.groups[0], 2);
     detached.groups[0].subtree_node_count = 2;
 
     assert_eq!(

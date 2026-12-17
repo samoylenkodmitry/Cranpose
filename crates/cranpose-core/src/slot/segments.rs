@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use super::{
-    CheckedU32Delta, GroupRecord, checked_u32_delta, checked_usize_to_i64,
+    CheckedU32Delta, GroupRecord, GroupSideData, checked_u32_delta, checked_usize_to_i64,
     ranges::{GroupItemRange, ItemRangeKind, NodeRangeKind, PayloadRangeKind, TypedItemRange},
     shift_u32_values,
 };
@@ -53,8 +53,8 @@ pub(in crate::slot) trait GroupSegment {
 
     fn start(group: &GroupRecord) -> u32;
     fn start_mut(group: &mut GroupRecord) -> &mut u32;
-    fn len(group: &GroupRecord) -> u32;
-    fn len_mut(group: &mut GroupRecord) -> &mut u32;
+    fn len(group: &GroupRecord, side: &GroupSideData) -> u32;
+    fn set_len(group: &mut GroupRecord, side: &mut GroupSideData, len: u32);
 }
 
 pub(in crate::slot) struct PayloadSegment;
@@ -71,12 +71,12 @@ impl GroupSegment for PayloadSegment {
         &mut group.payload_start
     }
 
-    fn len(group: &GroupRecord) -> u32 {
+    fn len(group: &GroupRecord, _side: &GroupSideData) -> u32 {
         group.payload_len
     }
 
-    fn len_mut(group: &mut GroupRecord) -> &mut u32 {
-        &mut group.payload_len
+    fn set_len(group: &mut GroupRecord, _side: &mut GroupSideData, len: u32) {
+        group.payload_len = len;
     }
 }
 
@@ -94,12 +94,12 @@ impl GroupSegment for NodeSegment {
         &mut group.node_start
     }
 
-    fn len(group: &GroupRecord) -> u32 {
-        group.node_len
+    fn len(group: &GroupRecord, side: &GroupSideData) -> u32 {
+        side.node_len(group)
     }
 
-    fn len_mut(group: &mut GroupRecord) -> &mut u32 {
-        &mut group.node_len
+    fn set_len(group: &mut GroupRecord, side: &mut GroupSideData, len: u32) {
+        side.set_node_len(group, len);
     }
 }
 
@@ -112,30 +112,33 @@ pub(in crate::slot) fn group_segment_start<S: GroupSegment>(
 
 pub(in crate::slot) fn group_segment_len<S: GroupSegment>(
     groups: &[GroupRecord],
+    side: &GroupSideData,
     group_index: usize,
 ) -> usize {
-    S::len(&groups[group_index]) as usize
+    S::len(&groups[group_index], side) as usize
 }
 
 pub(in crate::slot) fn group_segment_range_checked<S: GroupSegment>(
     groups: &[GroupRecord],
+    side: &GroupSideData,
     item_count: usize,
     group_index: usize,
 ) -> Option<TypedItemRange<S::RangeKind>> {
     let group = groups.get(group_index)?;
     let start = S::start(group) as usize;
-    let len = S::len(group) as usize;
+    let len = S::len(group, side) as usize;
     let end = start.checked_add(len)?;
     (end <= item_count).then_some(TypedItemRange::new(start, end))
 }
 
 pub(in crate::slot) fn group_segment_len_checked<S: GroupSegment>(
     groups: &[GroupRecord],
+    side: &GroupSideData,
     item_count: usize,
     group_index: usize,
     operation: &'static str,
 ) -> usize {
-    group_segment_range_checked::<S>(groups, item_count, group_index).map_or_else(
+    group_segment_range_checked::<S>(groups, side, item_count, group_index).map_or_else(
         || {
             log::error!(
                 "slot table found the {} segment of group index {group_index} outside its storage during {operation}",
@@ -149,12 +152,13 @@ pub(in crate::slot) fn group_segment_len_checked<S: GroupSegment>(
 
 pub(in crate::slot) fn group_segment_subrange_at<S: GroupSegment>(
     groups: &[GroupRecord],
+    side: &GroupSideData,
     item_count: usize,
     group_index: usize,
     start_offset: usize,
     end_offset: usize,
 ) -> GroupItemRange<S::RangeKind> {
-    let Some(group_range) = group_segment_range_checked::<S>(groups, item_count, group_index)
+    let Some(group_range) = group_segment_range_checked::<S>(groups, side, item_count, group_index)
     else {
         log::error!(
             "slot table produced empty {} segment subrange for corrupt segment at group index {group_index}",
@@ -231,12 +235,12 @@ pub(in crate::slot) fn offset_detached_group_segment_starts<S: GroupSegment>(
 
 pub(in crate::slot) fn subtree_segment_span<S: GroupSegment>(
     groups: &[GroupRecord],
+    side: &GroupSideData,
 ) -> Option<(usize, usize)> {
     let start = S::start(groups.first()?) as usize;
-    let Some(len) = groups
-        .iter()
-        .try_fold(0usize, |len, group| len.checked_add(S::len(group) as usize))
-    else {
+    let Some(len) = groups.iter().try_fold(0usize, |len, group| {
+        len.checked_add(S::len(group, side) as usize)
+    }) else {
         log::error!(
             "slot table ignored {} subtree segment span overflow",
             S::NAME
@@ -248,16 +252,20 @@ pub(in crate::slot) fn subtree_segment_span<S: GroupSegment>(
 
 pub(in crate::slot) fn add_group_segment_len<S: GroupSegment>(
     groups: &mut [GroupRecord],
+    side: &mut GroupSideData,
     group_index: usize,
     delta: i64,
 ) {
-    let len = S::len_mut(&mut groups[group_index]);
+    let group = &mut groups[group_index];
+    let current = S::len(group, side);
     let delta = CheckedU32Delta::from_i64(delta, S::NAME);
-    *len = checked_u32_delta(*len, delta, 0, S::NAME);
+    let updated = checked_u32_delta(current, delta, 0, S::NAME);
+    S::set_len(group, side, updated);
 }
 
 pub(in crate::slot) fn insert_group_segment_item<S: GroupSegment, I: SegmentItems>(
     groups: &mut [GroupRecord],
+    side: &mut GroupSideData,
     items: &mut I,
     group_index: usize,
     item_offset: usize,
@@ -271,7 +279,7 @@ pub(in crate::slot) fn insert_group_segment_item<S: GroupSegment, I: SegmentItem
         return;
     }
     let insert_index = group_segment_start::<S>(groups, group_index);
-    let segment_len = group_segment_len::<S>(groups, group_index);
+    let segment_len = group_segment_len::<S>(groups, side, group_index);
     if item_offset > segment_len {
         log::error!(
             "slot table ignored {} segment item insertion for group index {group_index}: item offset {item_offset} exceeds segment length {segment_len}",
@@ -295,12 +303,13 @@ pub(in crate::slot) fn insert_group_segment_item<S: GroupSegment, I: SegmentItem
         return;
     }
     items.insert_item(insert_index, item);
-    add_group_segment_len::<S>(groups, group_index, 1);
+    add_group_segment_len::<S>(groups, side, group_index, 1);
     shift_group_segment_starts_from::<S>(groups, group_index + 1, 1);
 }
 
 pub(in crate::slot) fn remove_group_segment_range<S: GroupSegment, I: SegmentItems>(
     groups: &mut [GroupRecord],
+    side: &mut GroupSideData,
     items: &mut I,
     item_range: GroupItemRange<S::RangeKind>,
 ) -> Vec<I::Item> {
@@ -311,18 +320,19 @@ pub(in crate::slot) fn remove_group_segment_range<S: GroupSegment, I: SegmentIte
     let range = item_range.as_range();
     let removed_len = checked_usize_to_i64(range.len(), "removed segment length");
     let removed = items.remove_items(range);
-    add_group_segment_len::<S>(groups, group_index, -removed_len);
+    add_group_segment_len::<S>(groups, side, group_index, -removed_len);
     shift_group_segment_starts_from::<S>(groups, group_index + 1, -removed_len);
     removed
 }
 
 pub(in crate::slot) fn extract_subtree_segment<S: GroupSegment, I: SegmentItems>(
     groups: &mut [GroupRecord],
+    side: &GroupSideData,
     items: &mut I,
     removed_group_index: usize,
     removed_groups: &mut [GroupRecord],
 ) -> Vec<I::Item> {
-    let Some((item_start, item_len)) = subtree_segment_span::<S>(removed_groups) else {
+    let Some((item_start, item_len)) = subtree_segment_span::<S>(removed_groups, side) else {
         return Vec::new();
     };
     let item_start_delta = checked_usize_to_i64(item_start, "detached segment start");
@@ -357,6 +367,7 @@ pub(in crate::slot) fn restore_subtree_segment<S: GroupSegment, I: SegmentItems>
 
 pub(in crate::slot) fn move_subtree_segment_to_earlier_group<S: GroupSegment, I: SegmentItems>(
     groups: &mut [GroupRecord],
+    side: &GroupSideData,
     items: &mut I,
     insert_group_index: usize,
     moving_group_index: usize,
@@ -393,7 +404,7 @@ pub(in crate::slot) fn move_subtree_segment_to_earlier_group<S: GroupSegment, I:
     }
 
     let Some((item_start, item_len)) =
-        subtree_segment_span::<S>(&groups[moving_group_index..moving_group_end])
+        subtree_segment_span::<S>(&groups[moving_group_index..moving_group_end], side)
     else {
         return 0;
     };

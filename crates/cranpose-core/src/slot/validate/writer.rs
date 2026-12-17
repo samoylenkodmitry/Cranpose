@@ -170,24 +170,7 @@ impl SlotWriteSessionState {
         if !self.has_pending_ancestor_spans {
             return None;
         }
-        let mut groups: Vec<super::super::GroupRecord> = table
-            .groups
-            .iter()
-            .map(|group| super::super::GroupRecord {
-                key: group.key,
-                parent_anchor: group.parent_anchor,
-                depth: group.depth,
-                subtree_len: group.subtree_len,
-                payload_start: group.payload_start,
-                payload_len: group.payload_len,
-                node_start: group.node_start,
-                node_len: group.node_len,
-                subtree_node_count: group.subtree_node_count,
-                generation: group.generation,
-                anchor: group.anchor,
-                scope: group.scope.clone(),
-            })
-            .collect();
+        let mut groups = table.groups.clone();
         let mut carry_groups: u32 = 0;
         let mut carry_nodes: u32 = 0;
         for depth in (0..self.group_stack.len()).rev() {

@@ -419,7 +419,7 @@ fn detached_group_payloads(subtree: &DetachedSubtree, group_index: usize) -> &[P
 fn detached_group_nodes(subtree: &DetachedSubtree, group_index: usize) -> &[NodeRecord] {
     let group = &subtree.groups[group_index];
     let start = group.node_start as usize;
-    let end = start + group.node_len as usize;
+    let end = start + subtree.group_side.node_len(group) as usize;
     &subtree.nodes[start..end]
 }
 

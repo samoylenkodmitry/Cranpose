@@ -89,7 +89,7 @@ fn first_composition_records_group_value_and_node() {
     assert_eq!(harness.table.total_payload_count(), 1);
     assert_eq!(harness.table.groups[0].payload_len, 1);
     assert_eq!(harness.table.total_node_count(), 1);
-    assert_eq!(harness.table.groups[0].node_len, 1);
+    assert_eq!(harness.table.group_node_len_at(0), 1);
     assert_eq!(harness.table.groups[0].subtree_len, 1);
     assert_eq!(harness.table.groups[0].subtree_node_count, 1);
     let payload = harness

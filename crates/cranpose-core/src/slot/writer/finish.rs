@@ -58,7 +58,7 @@ impl SlotTable {
             payloads: payload_cursor < group.payload_len as usize,
             // A cursor short of the records leaves a tail to drop; one past
             // them counts the records that wait to join the group.
-            nodes: node_cursor != group.node_len as usize,
+            nodes: node_cursor != self.group_side.node_len(group) as usize,
             children: index < next_child_index && next_child_index < children_end,
         }
     }

@@ -153,7 +153,7 @@ impl SlotTable {
     pub(in crate::slot) fn own_node_records(&self, group: &GroupRecord) -> &[NodeRecord] {
         let start = group.node_start as usize;
         start
-            .checked_add(group.node_len as usize)
+            .checked_add(self.group_side.node_len(group) as usize)
             .and_then(|end| self.nodes.get(start..end))
             .unwrap_or_default()
     }
@@ -173,7 +173,9 @@ impl SlotTable {
             return ControlFlow::Continue(());
         };
         let own = self.own_node_records(group);
-        let mut child_nodes = group.subtree_node_count.saturating_sub(group.node_len);
+        let mut child_nodes = group
+            .subtree_node_count
+            .saturating_sub(self.group_side.node_len(group));
         let mut next_own = 0;
         if child_nodes > 0 {
             let end = group_index.saturating_add(group.subtree_len as usize);

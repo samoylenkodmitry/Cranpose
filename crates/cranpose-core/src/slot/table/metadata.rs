@@ -165,6 +165,6 @@ impl SlotTable {
 
     pub(in crate::slot) fn clear_group_indexes(&mut self, groups: &[GroupRecord]) {
         self.anchors.mark_detached_groups(groups);
-        self.movables.forget_groups(groups);
+        self.movables.forget_groups(groups, &self.group_side);
     }
 }

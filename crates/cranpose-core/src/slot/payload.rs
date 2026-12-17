@@ -110,12 +110,13 @@ impl SlotTable {
     }
 
     pub(super) fn group_payload_len_at(&self, group_index: usize) -> usize {
-        group_segment_len::<PayloadSegment>(&self.groups, group_index)
+        group_segment_len::<PayloadSegment>(&self.groups, &self.group_side, group_index)
     }
 
     fn group_payload_range_checked_at(&self, group_index: usize) -> Option<PayloadRange> {
         group_segment_range_checked::<PayloadSegment>(
             &self.groups,
+            &self.group_side,
             self.payloads.len(),
             group_index,
         )
@@ -124,6 +125,7 @@ impl SlotTable {
     fn group_payload_len_checked_at(&self, group_index: usize, operation: &'static str) -> usize {
         group_segment_len_checked::<PayloadSegment>(
             &self.groups,
+            &self.group_side,
             self.payloads.len(),
             group_index,
             operation,
@@ -139,6 +141,7 @@ impl SlotTable {
         GroupPayloadRange::from_range(
             group_segment_subrange_at::<PayloadSegment>(
                 &self.groups,
+                &self.group_side,
                 self.payloads.len(),
                 group_index,
                 start,
@@ -158,6 +161,7 @@ impl SlotTable {
         self.record_segment_range_update_from(group_index);
         insert_group_segment_item::<PayloadSegment, _>(
             &mut self.groups,
+            &mut self.group_side,
             &mut self.payloads,
             group_index,
             payload_index,
@@ -174,6 +178,7 @@ impl SlotTable {
         }
         remove_group_segment_range::<PayloadSegment, _>(
             &mut self.groups,
+            &mut self.group_side,
             &mut self.payloads,
             payload_range.into_inner(),
         )
@@ -190,6 +195,7 @@ impl SlotTable {
         }
         extract_subtree_segment::<PayloadSegment, _>(
             &mut self.groups,
+            &self.group_side,
             &mut self.payloads,
             removed_group_index,
             removed_groups,
@@ -654,6 +660,7 @@ impl SlotTable {
     ) -> usize {
         let moved_payload_count = move_subtree_segment_to_earlier_group::<PayloadSegment, _>(
             &mut self.groups,
+            &self.group_side,
             &mut self.payloads,
             insert_group_index,
             moving_group_index,

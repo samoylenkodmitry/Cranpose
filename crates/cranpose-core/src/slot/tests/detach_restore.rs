@@ -34,19 +34,21 @@ fn immediate_detached_subtree_disposal_propagates_remove_failure() {
     let owner = AnchorId::new(1);
     let subtree = DetachedSubtree {
         groups: vec![GroupRecord {
-            key: GroupKey::new(Key(900), None, 0),
+            static_key: Key(900),
+            ordinal: 0,
             parent_anchor: AnchorId::INVALID,
-            depth: 0,
+            depth_and_flags: GroupRecord::pack_depth(0),
             subtree_len: 1,
             payload_start: 0,
             payload_len: 0,
             node_start: 0,
-            node_len: 1,
+            node_len_inline: 1,
             subtree_node_count: 1,
             generation: 0,
             anchor: owner,
             scope: None,
         }],
+        group_side: crate::slot::GroupSideData::default(),
         payloads: Vec::new(),
         nodes: vec![NodeRecord::with_lifecycle(
             NODE_ID,
@@ -74,19 +76,21 @@ fn detached_subtree_root_node_metadata_falls_back_to_all_nodes() {
     let owner = AnchorId::new(1);
     let subtree = DetachedSubtree {
         groups: vec![GroupRecord {
-            key: GroupKey::new(Key(901), None, 0),
+            static_key: Key(901),
+            ordinal: 0,
             parent_anchor: AnchorId::INVALID,
-            depth: 0,
+            depth_and_flags: GroupRecord::pack_depth(0),
             subtree_len: 1,
             payload_start: 0,
             payload_len: 0,
             node_start: 0,
-            node_len: 1,
+            node_len_inline: 1,
             subtree_node_count: 1,
             generation: 0,
             anchor: owner,
             scope: None,
         }],
+        group_side: crate::slot::GroupSideData::default(),
         payloads: Vec::new(),
         nodes: vec![NodeRecord::with_lifecycle(
             NODE_ID,
@@ -184,9 +188,9 @@ fn detach_restore_preserves_nested_payloads_and_scopes() {
         "detached nested payload anchors must stop resolving while inactive"
     );
     assert_eq!(detached.groups[0].parent_anchor, AnchorId::INVALID);
-    assert_eq!(detached.groups[0].depth, 0);
+    assert_eq!(detached.groups[0].depth(), 0);
     assert_eq!(detached.groups[1].parent_anchor, detached.groups[0].anchor);
-    assert_eq!(detached.groups[1].depth, 1);
+    assert_eq!(detached.groups[1].depth(), 1);
 
     harness.begin_pass(SlotPassMode::Compose);
     let (
@@ -443,8 +447,8 @@ fn middle_subtree_detach_and_retained_restore_preserve_payloads_nodes_and_scopes
         vec![CHILD_B_NODE]
     );
     assert_eq!(scope_labels(detached.scopes()), vec![CHILD_B_SCOPE]);
-    assert_eq!(harness.table.groups[1].key.static_key, Key(CHILD_A_KEY));
-    assert_eq!(harness.table.groups[2].key.static_key, Key(CHILD_C_KEY));
+    assert_eq!(harness.table.groups[1].static_key, Key(CHILD_A_KEY));
+    assert_eq!(harness.table.groups[2].static_key, Key(CHILD_C_KEY));
 
     let retain_key = RetainKey {
         parent_scope: None,
@@ -572,6 +576,7 @@ fn restore_subtree_rejects_empty_detached_subtree_without_mutating_table() {
     let group_count_before = harness.table.groups.len();
     let empty_subtree = DetachedSubtree {
         groups: Vec::new(),
+        group_side: crate::slot::GroupSideData::default(),
         payloads: Vec::new(),
         nodes: Vec::new(),
     };
@@ -596,6 +601,7 @@ fn restore_subtree_rejects_empty_detached_subtree_without_mutating_table() {
 fn empty_detached_subtree_root_scope_id_is_absent() {
     let empty_subtree = DetachedSubtree {
         groups: Vec::new(),
+        group_side: crate::slot::GroupSideData::default(),
         payloads: Vec::new(),
         nodes: Vec::new(),
     };
@@ -671,5 +677,71 @@ fn removing_conditional_child_returns_detached_subtree() {
     assert_eq!(scope_labels(detached.scopes()), vec![CHILD_SCOPE]);
     assert_eq!(detached.group_anchors().count(), 1);
     assert_eq!(detached.groups[0].parent_anchor, AnchorId::INVALID);
-    assert_eq!(detached.groups[0].depth, 0);
+    assert_eq!(detached.groups[0].depth(), 0);
+}
+
+#[test]
+fn group_side_data_preserves_explicit_keys_and_large_node_lens_across_detach_and_adopt() {
+    let mut harness = SlotHarness::new();
+    harness.begin_pass(SlotPassMode::Compose);
+    let child_anchor = harness.session(|session| {
+        begin_unkeyed(session, Key(77_000), None);
+        let child = begin_keyed(session, Key(77_001), Key(99_001), None);
+        session.end_group();
+        session.end_group();
+        child.anchor
+    });
+    harness.finish_pass();
+
+    let child_idx = harness.table.active_group_index(child_anchor).unwrap();
+    harness.table.group_side.set_node_len(
+        &mut harness.table.groups[child_idx],
+        u32::from(u16::MAX) + 5,
+    );
+    assert_eq!(
+        harness.table.group_node_len_at(child_idx),
+        usize::from(u16::MAX) + 5
+    );
+    harness
+        .table
+        .group_side
+        .set_node_len(&mut harness.table.groups[child_idx], 42);
+    assert_eq!(harness.table.group_node_len_at(child_idx), 42);
+    harness
+        .table
+        .group_side
+        .set_node_len(&mut harness.table.groups[child_idx], 0);
+    assert_eq!(harness.table.group_node_len_at(child_idx), 0);
+
+    harness.begin_pass(SlotPassMode::Compose);
+    let mut detached = harness.session(|session| {
+        begin_unkeyed(session, Key(77_000), None);
+        let result = session.finish_group_body();
+        session.end_group();
+        assert_eq!(result.detached_children.len(), 1);
+        result.detached_children.into_iter().next().unwrap()
+    });
+    harness.finish_pass();
+    assert_eq!(detached.root_key().explicit_key(), Some(Key(99_001)));
+
+    let mut target = SlotTable::new();
+    assert!(target.adopt_detached_subtree(&mut detached));
+    assert_eq!(detached.root_key().explicit_key(), Some(Key(99_001)));
+    let adopted_anchor = detached.groups[0].anchor;
+    let restored = target
+        .restore_subtree(
+            ChildCursor::new(AnchorId::INVALID, 0),
+            detached.root_key(),
+            detached,
+            None,
+        )
+        .ok()
+        .expect("adopted keyed subtree restores cleanly");
+    assert_eq!(restored, adopted_anchor);
+    let restored_idx = target.active_group_index(restored).unwrap();
+    assert_eq!(
+        target.group_side.explicit_key(&target.groups[restored_idx]),
+        Some(Key(99_001))
+    );
+    assert_eq!(target.validate(), Ok(()));
 }

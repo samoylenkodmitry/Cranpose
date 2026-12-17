@@ -44,7 +44,7 @@ impl DetachedSubtree {
         let Some(root) = self.groups.first() else {
             return Err(SlotInvariantError::DetachedSubtreeEmpty);
         };
-        let root_key = root.key;
+        let root_key = self.group_side.group_key(root);
 
         anchors::validate_detached_anchor_set(root_key, &self.groups)?;
 
@@ -53,6 +53,7 @@ impl DetachedSubtree {
             SlotTreeView {
                 tree: SlotTreeContext::Detached { root_key },
                 groups: &self.groups,
+                group_side: &self.group_side,
                 payloads: &self.payloads,
                 nodes: &self.nodes,
             },

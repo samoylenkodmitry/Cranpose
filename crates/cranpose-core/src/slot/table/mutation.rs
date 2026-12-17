@@ -114,7 +114,7 @@ impl SlotTable {
                 );
                 return (AnchorId::INVALID, false);
             };
-            let Some(depth) = self.groups[parent_index].depth.checked_add(1) else {
+            let Some(depth) = self.groups[parent_index].checked_next_depth() else {
                 log::error!(
                     "slot table rejected group insertion because parent depth overflowed for {parent_anchor:?}"
                 );
@@ -142,23 +142,25 @@ impl SlotTable {
         } else {
             checked_usize_to_u32(self.nodes.len(), "group node start")
         };
-        self.groups.insert(
-            insert_index,
-            GroupRecord {
-                key,
-                parent_anchor,
-                depth,
-                subtree_len: 1,
-                payload_start,
-                payload_len: 0,
-                node_start,
-                node_len: 0,
-                subtree_node_count: 0,
-                generation,
-                anchor,
-                scope: None,
-            },
-        );
+        let mut record = GroupRecord {
+            static_key: key.static_key,
+            parent_anchor,
+            anchor,
+            scope: None,
+            ordinal: key.ordinal,
+            subtree_len: 1,
+            payload_start,
+            payload_len: 0,
+            node_start,
+            subtree_node_count: 0,
+            generation,
+            depth_and_flags: GroupRecord::pack_depth(depth),
+            node_len_inline: 0,
+        };
+        if key.explicit_key().is_some() {
+            self.group_side.set_group_key(&mut record, key);
+        }
+        self.groups.insert(insert_index, record);
         self.anchors.move_active(anchor, insert_index);
         self.note_group_insert(insert_index);
         self.movables.note_group(key, anchor);

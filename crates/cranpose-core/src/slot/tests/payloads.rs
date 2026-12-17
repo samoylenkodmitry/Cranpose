@@ -116,14 +116,15 @@ fn payload_cleanup_with_stale_owner_anchor_does_not_panic() {
 fn payload_segment_insert_rejects_out_of_range_offset_without_mutating() {
     let owner = AnchorId::new(1);
     let mut groups = vec![GroupRecord {
-        key: GroupKey::new(Key(52_002), None, 0),
+        static_key: Key(52_002),
+        ordinal: 0,
         parent_anchor: AnchorId::INVALID,
-        depth: 0,
+        depth_and_flags: GroupRecord::pack_depth(0),
         subtree_len: 1,
         payload_start: 0,
         payload_len: 1,
         node_start: 0,
-        node_len: 0,
+        node_len_inline: 0,
         subtree_node_count: 0,
         generation: 0,
         anchor: owner,
@@ -131,8 +132,10 @@ fn payload_segment_insert_rejects_out_of_range_offset_without_mutating() {
     }];
     let mut payloads = vec![17_i32];
 
+    let mut side = crate::slot::GroupSideData::default();
     crate::slot::segments::insert_group_segment_item::<crate::slot::segments::PayloadSegment, _>(
         &mut groups,
+        &mut side,
         &mut payloads,
         0,
         usize::MAX,

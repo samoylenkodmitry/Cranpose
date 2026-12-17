@@ -25,16 +25,22 @@ impl SlotTable {
     }
 
     pub(in crate::slot) fn group_node_len_at(&self, group_index: usize) -> usize {
-        group_segment_len::<NodeSegment>(&self.groups, group_index)
+        group_segment_len::<NodeSegment>(&self.groups, &self.group_side, group_index)
     }
 
     fn group_node_range_checked_at(&self, group_index: usize) -> Option<NodeRange> {
-        group_segment_range_checked::<NodeSegment>(&self.groups, self.nodes.len(), group_index)
+        group_segment_range_checked::<NodeSegment>(
+            &self.groups,
+            &self.group_side,
+            self.nodes.len(),
+            group_index,
+        )
     }
 
     fn group_node_len_checked_at(&self, group_index: usize, operation: &'static str) -> usize {
         group_segment_len_checked::<NodeSegment>(
             &self.groups,
+            &self.group_side,
             self.nodes.len(),
             group_index,
             operation,
@@ -50,6 +56,7 @@ impl SlotTable {
         let start = start.min(node_len);
         group_segment_subrange_at::<NodeSegment>(
             &self.groups,
+            &self.group_side,
             self.nodes.len(),
             group_index,
             start,
@@ -62,6 +69,7 @@ impl SlotTable {
         self.record_segment_range_update_from(group_index);
         insert_group_segment_item::<NodeSegment, _>(
             &mut self.groups,
+            &mut self.group_side,
             &mut self.nodes,
             group_index,
             node_index,
@@ -113,7 +121,12 @@ impl SlotTable {
         ancestor_spans: super::table::mutation::AncestorSpans,
     ) {
         let count = i64::from(count);
-        add_group_segment_len::<NodeSegment>(&mut self.groups, group_index, count);
+        add_group_segment_len::<NodeSegment>(
+            &mut self.groups,
+            &mut self.group_side,
+            group_index,
+            count,
+        );
         shift_group_segment_starts_from::<NodeSegment>(&mut self.groups, group_index + 1, count);
         if ancestor_spans == super::table::mutation::AncestorSpans::DeferToFrame {
             let group = &mut self.groups[group_index];
@@ -132,7 +145,12 @@ impl SlotTable {
         if !node_range.is_empty() {
             self.record_segment_range_update_from(node_range.group_index());
         }
-        remove_group_segment_range::<NodeSegment, _>(&mut self.groups, &mut self.nodes, node_range)
+        remove_group_segment_range::<NodeSegment, _>(
+            &mut self.groups,
+            &mut self.group_side,
+            &mut self.nodes,
+            node_range,
+        )
     }
 
     fn extract_node_segment_for_groups(
@@ -140,12 +158,13 @@ impl SlotTable {
         removed_group_index: usize,
         removed_groups: &mut [GroupRecord],
     ) -> Vec<NodeRecord> {
-        if removed_groups.iter().any(|group| group.node_len > 0) {
+        if removed_groups.iter().any(GroupRecord::has_nodes) {
             let active_span = self.groups.len().saturating_sub(removed_group_index);
             self.record_segment_range_update_span(active_span + removed_groups.len());
         }
         extract_subtree_segment::<NodeSegment, _>(
             &mut self.groups,
+            &self.group_side,
             &mut self.nodes,
             removed_group_index,
             removed_groups,
@@ -403,6 +422,7 @@ impl SlotTable {
     ) -> usize {
         let moved_node_count = move_subtree_segment_to_earlier_group::<NodeSegment, _>(
             &mut self.groups,
+            &self.group_side,
             &mut self.nodes,
             insert_group_index,
             moving_group_index,
