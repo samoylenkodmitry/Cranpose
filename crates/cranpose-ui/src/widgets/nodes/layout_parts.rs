@@ -121,6 +121,12 @@ impl LayoutParts {
     }
 
     #[inline]
+    pub(crate) fn reuse_measurement(&self, constraints: Constraints) -> Option<MeasuredNode> {
+        self.cache
+            .reuse_measurement(constraints, self.layout_state.size())
+    }
+
+    #[inline]
     pub(crate) fn held_size_and_hold(&self) -> Option<(Size, ConstraintsHold)> {
         self.cache.held_size_and_hold(self.layout_state.size())
     }

@@ -185,6 +185,65 @@ fn changed_nodes_lay_out_as_a_fresh_composition_does() {
     }
 }
 
+const HELD_TAGS: [&str; 3] = ["outer", "wrapper", "held leaf"];
+
+// A wrapper whose measurement holds while the outer width stays at or above
+// its leaf's width.
+fn held_screen(outer: f32, leaf: f32) {
+    Box(
+        Modifier::empty()
+            .width(outer)
+            .height(100.0)
+            .content_description("outer"),
+        BoxSpec::default(),
+        move || {
+            Box(
+                Modifier::empty().content_description("wrapper"),
+                BoxSpec::default(),
+                move || {
+                    tagged_box(Modifier::empty().width(leaf).height(40.0), "held leaf");
+                },
+            );
+        },
+    );
+}
+
+// The wrapper keeps its measurement when the outer width shrinks but stays
+// above the leaf, and measures again under the narrower width when its leaf
+// grows past it.
+#[test]
+fn a_held_measurement_measures_again_under_the_constraints_it_was_kept_for() {
+    let slot = Rc::new(Cell::new(None));
+    let states = Rc::clone(&slot);
+    let mut composition = cranpose_ui::run_test_composition(move || {
+        let outer = cranpose_core::rememberMutableStateOf(|| 200.0);
+        let leaf = cranpose_core::rememberMutableStateOf(|| 50.0);
+        states.set(Some((outer, leaf)));
+        held_screen(outer.get(), leaf.get());
+    });
+    layout_composition(&mut composition, VIEWPORT);
+    let (outer, leaf) = slot.take().expect("states");
+    for (outer_width, leaf_width) in [
+        (150.0, 50.0),
+        (150.0, 180.0),
+        (100.0, 180.0),
+        (300.0, 180.0),
+    ] {
+        outer.set(outer_width);
+        leaf.set(leaf_width);
+        while composition.process_invalid_scopes().expect("recompose") {}
+        let at = (outer_width, leaf_width);
+        let layout = layout_composition(&mut composition, VIEWPORT);
+        assert_no_layout_left(&mut composition, at);
+        let mut fresh =
+            cranpose_ui::run_test_composition(move || held_screen(outer_width, leaf_width));
+        let fresh = layout_composition(&mut fresh, VIEWPORT);
+        for tag in HELD_TAGS {
+            assert_eq!(rect(&layout, tag), rect(&fresh, tag), "{tag} at {at:?}");
+        }
+    }
+}
+
 const SLOT_VIEWPORT: Size = Size {
     width: 300.0,
     height: 320.0,

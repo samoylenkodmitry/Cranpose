@@ -724,12 +724,15 @@ impl LayoutParts {
         let record = self.record();
         let measures = record.measures();
         if !record.force_remeasure()
-            && let Some(cached) = self.cached_measurement(constraints)
+            && let Some(cached) = if measures {
+                self.reuse_measurement(constraints)
+            } else {
+                self.cached_measurement(constraints)
+            }
         {
             // A measure clears the placed flag the parent's placement sets
             // again; a child it no longer places then leaves the scene.
             if measures {
-                self.store_kept_measurement(constraints);
                 record.set_has_measured_constraints(true);
                 self.with_pass_layout_state(|state, context| {
                     state.clear_placed(Some(record.child_id()), context);

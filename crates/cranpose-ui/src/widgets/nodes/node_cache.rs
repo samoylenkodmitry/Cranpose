@@ -399,7 +399,10 @@ impl CompactHold {
     }
 }
 
-use super::{cached_measurement::CachedMeasurement, intrinsic_kind::IntrinsicKind};
+use super::{
+    cached_measurement::{CachedMeasurement, KeyMatch},
+    intrinsic_kind::IntrinsicKind,
+};
 
 // What a node's layout shares with its parent's record of the node: the
 // measurement cache and the node's dirty flags, which the parent's keep walk
@@ -794,6 +797,24 @@ impl NodeCache {
             return None;
         }
         self.with_cache(|cache| cache.matches_constraints(constraints, size))
+    }
+
+    // The measurement the cache holds for `constraints`, as `get_measurement`
+    // finds it, kept for `constraints` as `store_kept_measurement` keeps it.
+    #[inline]
+    pub(crate) fn reuse_measurement(
+        &self,
+        constraints: Constraints,
+        size: crate::modifier::Size,
+    ) -> Option<MeasuredNode> {
+        if !self.flag(HAS_MEASUREMENT_BIT) {
+            return None;
+        }
+        let (measured, key) = self.with_cache(|cache| cache.match_query(constraints, size))?;
+        if key == KeyMatch::Held {
+            self.with_cache_mut(|cache| cache.move_key(constraints, size));
+        }
+        Some(measured)
     }
 
     // The constraints of the measurement the cache holds.
