@@ -72,7 +72,9 @@ fn window_heap(rows: usize) -> usize {
     let root = composition.root().expect("a root");
     let window: NodeId = with_applier(&mut composition, |applier| {
         applier
-            .with_node::<LayoutNode, _>(root, |column| column.children()[0])
+            .with_node::<LayoutNode, _>(root, |column| {
+                column.children().first().expect("root window child")
+            })
             .expect("the column is a layout node")
     });
     let scene = initial_graph(&mut composition, window, PANE);

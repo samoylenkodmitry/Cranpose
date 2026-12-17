@@ -31,7 +31,9 @@ fn with_measured_child<R>(
     applier.set_runtime_handle(handle);
     measure_layout(&mut applier, root, Size::new(100.0, 100.0)).expect("layout measurement");
     let child: NodeId = applier
-        .with_node::<LayoutNode, _>(root, |node| node.children[0])
+        .with_node::<LayoutNode, _>(root, |node| {
+            node.children.ids().first().expect("root child")
+        })
         .expect("root node");
     let result = applier
         .with_node::<LayoutNode, _>(child, inspect)
@@ -257,5 +259,38 @@ fn a_node_whose_layer_wraps_its_outermost_coordinator_keeps_its_own_rect() {
     assert_eq!(
         child_layer_bounds(Modifier::empty().padding(4.0).background(Color::WHITE)),
         whole
+    );
+}
+
+#[test]
+fn asymmetric_padding_places_inner_layer_bounds_accurately() {
+    assert_eq!(
+        child_layer_bounds(
+            Modifier::empty()
+                .padding_each(10.0, 2.0, 4.0, 8.0)
+                .clip_to_bounds()
+        ),
+        Rect {
+            x: 10.0,
+            y: 2.0,
+            width: 10.0,
+            height: 10.0,
+        },
+        "asymmetric padding preserves exact inner layer rect"
+    );
+    assert_eq!(
+        child_layer_bounds(
+            Modifier::empty()
+                .size_points(40.0, 30.0)
+                .padding_each(6.0, 3.0, 2.0, 5.0)
+                .clip_to_bounds()
+        ),
+        Rect {
+            x: 6.0,
+            y: 3.0,
+            width: 32.0,
+            height: 22.0,
+        },
+        "size + asymmetric padding preserves exact inner layer rect"
     );
 }

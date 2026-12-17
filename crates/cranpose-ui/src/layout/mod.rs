@@ -1,4 +1,5 @@
 mod bottom_up;
+mod chain_state;
 mod coordinator_chain;
 mod coordinator_node;
 /// Re-exports of the alignment, arrangement and measurable types that layout policies use.
@@ -430,7 +431,7 @@ pub fn build_layout_tree_from_applier(
     applier: &mut MemoryApplier,
     root: NodeId,
 ) -> Result<Option<LayoutTree>, NodeError> {
-    let origin = layout_tree_origin(read_layout_node(applier, root, |state, _| state)?);
+    let origin = layout_tree_origin(read_live_layout_node(applier, root, |node| node.state())?);
     let mut child_stack = Vec::new();
     place_layout_box(
         applier,
@@ -479,13 +480,11 @@ fn walk_placed_boxes(
     mut visit: impl FnMut(GeometryRect) -> std::ops::ControlFlow<()>,
 ) -> Result<bool, NodeError> {
     let mut pending: Vec<(NodeId, Point)> = Vec::new();
-    let placed = read_layout_node(applier, root, |state, children| {
+    let placed = read_live_layout_node(applier, root, |node| {
+        let state = node.state();
         if state.is_placed() {
-            pending.extend(
-                children
-                    .iter()
-                    .map(|&child| (child, state.content_offset())),
-            );
+            let offset = state.content_offset();
+            node.for_each_child(|child| pending.push((child, offset)));
         }
     })?;
     if placed.is_none() {
@@ -495,12 +494,13 @@ fn walk_placed_boxes(
         if crate::modifier::is_window_root(applier, node_id) {
             continue;
         }
-        let rect = read_layout_node(applier, node_id, |state, children| {
+        let rect = read_live_layout_node(applier, node_id, |node| {
+            let state = node.state();
             if !state.is_placed() {
                 return None;
             }
             let (rect, content) = semantics_placement(&state, Some(origin));
-            pending.extend(children.iter().map(|&child| (child, content)));
+            node.for_each_child(|child| pending.push((child, content)));
             Some(rect)
         })?
         .flatten();
@@ -544,16 +544,6 @@ fn finish_placement(applier: &mut MemoryApplier, root: NodeId, context: &AppCont
     }
 }
 
-fn read_layout_node<R>(
-    applier: &mut MemoryApplier,
-    node_id: NodeId,
-    mut read: impl FnMut(LayoutState, &[NodeId]) -> R,
-) -> Result<Option<R>, NodeError> {
-    read_live_layout_node(applier, node_id, |node| {
-        node.with_children(|children| read(node.state(), children))
-    })
-}
-
 /// Places `node_id`'s box and its subtree. `child_stack` is shared by the
 /// whole walk: each node pushes its children above its parent's, reads them
 /// from there while its descendants push and pop above them, and pops them
@@ -566,9 +556,10 @@ fn place_layout_box(
     child_stack: &mut Vec<NodeId>,
 ) -> Result<Option<LayoutBox>, NodeError> {
     let first_child = child_stack.len();
-    let Some(state) = read_layout_node(applier, node_id, |state, children| {
+    let Some(state) = read_live_layout_node(applier, node_id, |node| {
+        let state = node.state();
         if state.is_placed() {
-            child_stack.extend_from_slice(children);
+            node.extend_children(child_stack);
         }
         state
     })?
@@ -674,7 +665,7 @@ pub fn top_modal_from_applier(
         if let Some(layout) = node.downcast_mut::<LayoutNode>() {
             let state = layout.layout_state();
             if state.is_placed() && !(child && layout.is_window_root()) {
-                let children = layout.children.iter().copied();
+                let children = layout.children.iter();
                 push_placed(
                     &mut steps,
                     node_id,
@@ -1333,7 +1324,7 @@ impl LayoutBuilderState {
         let bound = applier.with_node::<LayoutNode, _>(node_id, |node| {
             let parts = Rc::clone(node.layout_parts());
             let chain = parts.runtime_state().borrow_mut().bind_node(node);
-            pools.child_ids.extend_from_slice(&node.children);
+            node.children.extend_into(&mut pools.child_ids);
             (parts, chain)
         });
         let (parts, chain) = match bound {
@@ -1586,7 +1577,7 @@ impl LayoutBuilderState {
         };
         let pools = (!is_empty_leaf).then(|| {
             let mut pools = VecPools::acquire(&self.frame_arena);
-            pools.child_ids.extend_from_slice(&node.children);
+            node.children.extend_into(&mut pools.child_ids);
             pools
         });
         LayoutNodeVisit::Measure(LayoutNodeMeasure {

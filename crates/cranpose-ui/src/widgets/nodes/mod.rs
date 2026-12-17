@@ -8,6 +8,7 @@ mod layout_node_registry;
 mod layout_parts;
 mod layout_state;
 mod node_cache;
+mod node_children;
 pub(crate) mod node_pool_limit;
 
 pub(crate) use layout_cells::LayoutCells;
@@ -19,3 +20,5 @@ pub use layout_state::LayoutState;
 pub(crate) use layout_state::{ChildPlacement, PlacementPass};
 pub use node_cache::IntrinsicKind;
 pub(crate) use node_cache::NodeCache;
+pub(crate) use node_children::NodeChildren;
+pub use node_children::{ChildIdIter, ChildIds};

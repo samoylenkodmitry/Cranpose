@@ -609,7 +609,8 @@ pub(super) fn write_node_layer(
                         draws,
                         written,
                         |store, list| {
-                            for (index, &child_id) in children.iter().enumerate() {
+                            let mut index = 0usize;
+                            children.for_each(|child_id| {
                                 lower_child_into(
                                     applier,
                                     store,
@@ -622,7 +623,8 @@ pub(super) fn write_node_layer(
                                         remaining: children.len() - index,
                                     }),
                                 );
-                            }
+                                index += 1;
+                            });
                         },
                     );
                 },

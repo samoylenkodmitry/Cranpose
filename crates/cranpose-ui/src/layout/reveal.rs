@@ -20,7 +20,7 @@ pub fn can_skip_scroll_reveal_from_applier(
         let Some((parent, accepted)) = read_live_layout_node(applier, current, |node| {
             let accepted = node.state().is_placed()
                 && (current == root || !node.is_window_root())
-                && child.is_none_or(|child| node.with_children(|ids| ids.contains(&child)))
+                && child.is_none_or(|child| node.contains_child(child))
                 && (child.is_none()
                     || !node
                         .semantics()

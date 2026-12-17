@@ -19,6 +19,7 @@ use crate::{
 
 pub(super) struct ModifierChainMeasurement {
     pub(super) size: Size,
+    pub(super) inner_size: Option<Size>,
     pub(super) alignment_lines: cranpose_ui_layout::AlignmentLines,
     pub(super) content_offset: Point,
     pub(super) offset: Point,
@@ -44,19 +45,16 @@ impl LayoutBuilderState {
         let Some(mut pools) = pools else {
             drop(applier);
             let runtime_state = parts.runtime_state().borrow();
-            let mut empty_placements = Vec::new();
-            let mut empty_indices = Vec::new();
-            let measurement = self.measure_through_modifier_chain(
-                node_id,
-                &runtime_state,
-                chain,
-                constraints,
-                &mut empty_placements,
-                &mut empty_indices,
+            let (mut empty_placements, mut empty_indices) = (Vec::new(), Vec::new());
+            let (prev_geometry, measurement) = self.measure_chain_from_parts(
+                (node_id, parts, &runtime_state),
+                (chain, constraints),
+                (&mut empty_placements, &mut empty_indices),
             );
-            runtime_state.coordinator_chain.note_one_content_offset(
-                parts.layout_state().content_offset(),
-                measurement.content_offset,
+            runtime_state.coordinator_chain.note_measured_geometry(
+                prev_geometry,
+                (measurement.size, measurement.content_offset),
+                measurement.inner_size,
             );
             return Ok(measurement);
         };
@@ -70,19 +68,17 @@ impl LayoutBuilderState {
         drop(applier);
 
         let runtime_state = parts.runtime_state().borrow();
-        let measurement = self.measure_through_modifier_chain(
-            node_id,
-            &runtime_state,
-            chain,
-            constraints,
-            &mut pools.placements,
-            &mut pools.placement_indices,
-        );
-        runtime_state.coordinator_chain.note_one_content_offset(
-            parts.layout_state().content_offset(),
-            measurement.content_offset,
+        let (prev_geometry, measurement) = self.measure_chain_from_parts(
+            (node_id, parts, &runtime_state),
+            (chain, constraints),
+            (&mut pools.placements, &mut pools.placement_indices),
         );
         if let Some(err) = self.child_error.take() {
+            runtime_state.coordinator_chain.note_measured_geometry(
+                prev_geometry,
+                prev_geometry,
+                measurement.inner_size,
+            );
             for child in runtime_state.child_states().iter() {
                 child.record().set_measured_this_pass(false);
             }
@@ -93,18 +89,46 @@ impl LayoutBuilderState {
             }
             return Err(err);
         }
+        runtime_state.coordinator_chain.note_measured_geometry(
+            prev_geometry,
+            (measurement.size, measurement.content_offset),
+            measurement.inner_size,
+        );
         runtime_state.place_measured_children(parts, &pools.placements, &pools.placement_indices);
         Ok(measurement)
+    }
+
+    fn measure_chain_from_parts(
+        &self,
+        (node_id, parts, runtime_state): (
+            NodeId,
+            &crate::widgets::nodes::LayoutParts,
+            &LayoutRuntimeState,
+        ),
+        (chain, constraints): (ModifierChainInputs, Constraints),
+        buffers: (&mut Vec<Placement>, &mut Vec<usize>),
+    ) -> ((Size, Point), ModifierChainMeasurement) {
+        let state = parts.layout_state();
+        let prev_geometry = (state.size(), state.content_offset());
+        let measurement = self.measure_through_modifier_chain(
+            node_id,
+            runtime_state,
+            prev_geometry,
+            chain,
+            constraints,
+            buffers,
+        );
+        (prev_geometry, measurement)
     }
 
     pub(super) fn measure_through_modifier_chain(
         &self,
         node_id: NodeId,
         runtime_state: &LayoutRuntimeState,
+        prev_geometry: (Size, Point),
         chain: ModifierChainInputs,
         constraints: Constraints,
-        placements: &mut Vec<Placement>,
-        placement_indices: &mut Vec<usize>,
+        (placements, placement_indices): (&mut Vec<Placement>, &mut Vec<usize>),
     ) -> ModifierChainMeasurement {
         let _reading = self.context.measure_reads.reading(node_id);
         let scope = crate::density::DensityMeasureScope::new(chain.density);
@@ -152,6 +176,7 @@ impl LayoutBuilderState {
         let measurement = ModifierChainMeasurement {
             alignment_lines,
             size,
+            inner_size: trace.inner_size,
             content_offset: Point {
                 x: accumulated.x - chain.offset.x,
                 y: accumulated.y - chain.offset.y,
@@ -167,6 +192,7 @@ impl LayoutBuilderState {
                     children,
                     trace,
                     size,
+                    prev_geometry,
                 )
             },
             ignores_child_sizes: !chain.window_root
@@ -352,6 +378,7 @@ fn measure_without_modifier_chain(
             .measure_into(scope, children, constraints, placements);
     ModifierChainMeasurement {
         size: measurement.size,
+        inner_size: None,
         alignment_lines: inherited_alignment_lines(child_states, placements, placement_indices)
             .with_overrides(measurement.alignment_lines),
         content_offset: Point::default(),

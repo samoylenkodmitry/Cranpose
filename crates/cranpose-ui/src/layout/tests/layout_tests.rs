@@ -1508,7 +1508,8 @@ fn layout_reconciles_child_measurables_by_child_identity() -> Result<(), NodeErr
     measure_layout(&mut applier, root_id, Size::new(100.0, 100.0))?;
 
     applier.with_node::<LayoutNode, _>(root_id, |node| {
-        node.children = smallvec::smallvec![second_child, first_child];
+        node.children =
+            crate::widgets::nodes::NodeChildren::from_slice(&[second_child, first_child]);
         node.mark_needs_measure();
     })?;
     measure_layout(&mut applier, root_id, Size::new(100.0, 100.0))?;
@@ -1549,14 +1550,15 @@ fn layout_binds_inserted_children_and_drops_removed_and_missing_ones() -> Result
     applier.remove(missing)?;
 
     let mut root = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
-    root.children = smallvec::smallvec![first, second];
+    root.children = crate::widgets::nodes::NodeChildren::from_slice(&[first, second]);
     let root_id = applier.create(Box::new(root));
 
     let measured = measure_layout(&mut applier, root_id, Size::new(100.0, 200.0))?;
     assert_eq!(measured.root_size().height, 30.0);
 
     applier.with_node::<LayoutNode, _>(root_id, |node| {
-        node.children = smallvec::smallvec![inserted, missing, first];
+        node.children =
+            crate::widgets::nodes::NodeChildren::from_slice(&[inserted, missing, first]);
         node.mark_needs_measure();
     })?;
     let measured = measure_layout(&mut applier, root_id, Size::new(100.0, 200.0))?;
@@ -3464,4 +3466,58 @@ fn placed_z_index_flag_tracks_child_transitions_and_removal() -> Result<(), Node
         );
     }
     Ok(())
+}
+
+#[test]
+fn layout_node_children_preserve_order_across_inline_and_heap_transitions() {
+    let mut node = LayoutNode::new(Modifier::empty(), Rc::new(policies::EmptyMeasurePolicy));
+    assert!(
+        node.children().is_empty(),
+        "new node starts with no children"
+    );
+
+    let ids = [NodeId(1), NodeId(2), NodeId(3), NodeId(4), NodeId(5)];
+    for (idx, &id) in ids.iter().enumerate() {
+        assert!(Node::insert_child(&mut node, id), "insert child {idx}");
+        assert!(
+            !Node::insert_child(&mut node, id),
+            "duplicate insert ignored"
+        );
+        assert_eq!(node.children().to_vec(), ids[..=idx]);
+    }
+
+    Node::move_child(&mut node, 4, 1);
+    assert_eq!(
+        node.children().to_vec(),
+        vec![NodeId(1), NodeId(5), NodeId(2), NodeId(3), NodeId(4)]
+    );
+
+    assert!(Node::remove_child(&mut node, NodeId(5)), "remove middle");
+    assert!(Node::remove_child(&mut node, NodeId(4)), "remove tail");
+    Node::shrink_for_live_compaction(&mut node);
+    assert_eq!(
+        node.children().to_vec(),
+        vec![NodeId(1), NodeId(2), NodeId(3)]
+    );
+
+    Node::move_child(&mut node, 0, 2);
+    assert_eq!(
+        node.children().to_vec(),
+        vec![NodeId(2), NodeId(3), NodeId(1)]
+    );
+
+    assert!(Node::remove_child(&mut node, NodeId(3)), "remove from 3");
+    assert_eq!(node.children().to_vec(), vec![NodeId(2), NodeId(1)]);
+
+    assert!(Node::remove_child(&mut node, NodeId(2)), "remove from 2");
+    assert_eq!(node.children().to_vec(), vec![NodeId(1)]);
+
+    assert!(Node::remove_child(&mut node, NodeId(1)), "remove last");
+    assert!(node.children().is_empty(), "empty after removing all");
+
+    Node::update_children(&mut node, &[NodeId(9), NodeId(7), NodeId(8), NodeId(6)]);
+    assert_eq!(
+        node.children().to_vec(),
+        vec![NodeId(9), NodeId(7), NodeId(8), NodeId(6)]
+    );
 }

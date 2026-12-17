@@ -62,7 +62,6 @@ impl LayoutChildMeasurable {
             record.set_read_intrinsics(true);
         }
         let cache = parts.cache();
-        parts.activate_cache(record.cache_epoch.get());
         if !record.force_remeasure()
             && let Some(value) = cache.get_intrinsic(&kind)
         {

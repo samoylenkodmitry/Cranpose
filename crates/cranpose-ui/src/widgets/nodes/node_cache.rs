@@ -463,7 +463,7 @@ const INTRINSICS_READ_BIT: u8 = 1 << 4;
 const IGNORES_CHILD_SIZES_BIT: u8 = 1 << 5;
 const DIRT_BITS_MASK: u8 =
     DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT | DIRT_DESC_LAYOUT_BIT | DIRT_DESC_MEASURE_BIT;
-const REVISION_MASK: u32 = (1 << 24) - 1;
+const REVISION_MASK: u32 = (1 << 22) - 1;
 const FLAGS_SHIFT: u32 = 24;
 
 pub(crate) struct NodeCache {

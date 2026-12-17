@@ -125,8 +125,8 @@ pub(super) struct LayoutChildBinding<'a> {
 }
 
 // Bit flags packed into the upper 9 bits of `LayoutChildMeasureState::slot_and_flags`.
-const SLOT_MASK: u32 = SubcomposeSlot::MAX_RAW;
-const FLAGS_SHIFT: u32 = 23;
+const REVISION_MASK: u32 = (1 << 22) - 1;
+const FLAGS_SHIFT: u32 = 22;
 const FLAG_IN_PARENT_ZERO: u32 = 1 << FLAGS_SHIFT;
 const FLAG_LAYOUT_NODE: u32 = 1 << (FLAGS_SHIFT + 1);
 const FLAG_FORCE_REMEASURE: u32 = 1 << (FLAGS_SHIFT + 2);
@@ -136,39 +136,39 @@ const FLAG_HAS_IN_PARENT: u32 = 1 << (FLAGS_SHIFT + 5);
 const FLAG_COUNTED_Z_INDEX: u32 = 1 << (FLAGS_SHIFT + 6);
 const FLAG_HAS_MEASURED_CONSTRAINTS: u32 = 1 << (FLAGS_SHIFT + 7);
 const FLAG_HAS_PARENT_DATA: u32 = 1 << (FLAGS_SHIFT + 8);
+const FLAG_HAS_SUBCOMPOSE_SLOT: u32 = 1 << (FLAGS_SHIFT + 9);
 
 // A parent's record of one child. It sits in the child's parts, as a node
 // has one parent: the parent lists the parts of its children, and reads
-// and writes each child's record there. Its shared values sit in `Cell`s,
-// read by take and put back, where a `RefCell`'s borrow flag would take a
-// word of every record.
+// and writes each child's record there.
 pub(crate) struct LayoutChildMeasureState {
     // The child, `None` until a parent binds the record.
     node_id: NodeIdCell,
+    // Low 22 bits: last bound cache revision; high 10 bits: `FLAG_*`.
+    // Rare `SharedParentData` and `SubcomposeSlot` live in `UiThreadState`
+    // gated by `FLAG_HAS_PARENT_DATA` and `FLAG_HAS_SUBCOMPOSE_SLOT`.
+    revision_and_flags: Cell<u32>,
     // The children list and frame of the parent that bound the record last,
-    // held weak so parent and child records form no cycle; `None` once that
-    // parent let the child go.
+    // held weak so parent and child records form no cycle.
     frame: Cell<Option<Weak<LayoutChildren>>>,
-    // The revision of the child's cache when the record last read the child.
-    revision: Cell<u32>,
-    pub(super) cache_epoch: Cell<u32>,
-    // Low 23 bits: `Option<SubcomposeSlot>` (0 = None); high 9 bits: `FLAG_*`.
-    // Non-default `SharedParentData` lives in `UiThreadState::child_parent_data`
-    // only when `FLAG_HAS_PARENT_DATA` is set.
-    slot_and_flags: Cell<u32>,
 }
 
 const _: () = assert!(
-    size_of::<LayoutChildMeasureState>() <= 24,
-    "LayoutChildMeasureState stays at most 24 B"
+    size_of::<LayoutChildMeasureState>() <= 16,
+    "LayoutChildMeasureState stays at most 16 B"
 );
 
 impl Drop for LayoutChildMeasureState {
     fn drop(&mut self) {
-        if self.flag(FLAG_HAS_PARENT_DATA) {
+        let has_pd = self.flag(FLAG_HAS_PARENT_DATA);
+        let has_slot = self.flag(FLAG_HAS_SUBCOMPOSE_SLOT);
+        if has_pd || has_slot {
             let key = self.table_key();
             let _: Option<()> = crate::thread_state::try_with(|state| {
-                if let Ok(mut map) = state.child_parent_data.try_borrow_mut() {
+                if has_pd && let Ok(mut map) = state.child_parent_data.try_borrow_mut() {
+                    map.remove(&key);
+                }
+                if has_slot && let Ok(mut map) = state.child_subcompose_slots.try_borrow_mut() {
                     map.remove(&key);
                 }
             });
@@ -180,10 +180,8 @@ impl Default for LayoutChildMeasureState {
     fn default() -> Self {
         Self {
             node_id: NodeIdCell::new(None),
+            revision_and_flags: Cell::new(FLAG_FORCE_REMEASURE),
             frame: Cell::new(None),
-            revision: Cell::new(0),
-            cache_epoch: Cell::default(),
-            slot_and_flags: Cell::new(FLAG_FORCE_REMEASURE),
         }
     }
 }
@@ -200,26 +198,53 @@ pub(super) fn read_cell<T: Default, R>(cell: &Cell<T>, read: impl FnOnce(&T) -> 
 impl LayoutChildMeasureState {
     #[inline]
     fn flag(&self, bit: u32) -> bool {
-        (self.slot_and_flags.get() & bit) != 0
+        (self.revision_and_flags.get() & bit) != 0
     }
 
     #[inline]
     fn set_flag(&self, bit: u32, value: bool) {
-        let bits = self.slot_and_flags.get();
-        self.slot_and_flags
+        let bits = self.revision_and_flags.get();
+        self.revision_and_flags
             .set(if value { bits | bit } else { bits & !bit });
     }
 
     #[inline]
-    pub(super) fn subcompose_slot(&self) -> Option<SubcomposeSlot> {
-        SubcomposeSlot::from_packed(self.slot_and_flags.get() & SLOT_MASK)
+    fn revision(&self) -> u32 {
+        self.revision_and_flags.get() & REVISION_MASK
     }
 
     #[inline]
+    fn set_revision(&self, revision: u32) {
+        debug_assert!(revision <= REVISION_MASK, "cache revision fits in 22 bits");
+        let flags = self.revision_and_flags.get() & !REVISION_MASK;
+        self.revision_and_flags
+            .set(flags | (revision & REVISION_MASK));
+    }
+
+    #[inline]
+    pub(super) fn subcompose_slot(&self) -> Option<SubcomposeSlot> {
+        self.flag(FLAG_HAS_SUBCOMPOSE_SLOT).then(|| {
+            let key = self.table_key();
+            crate::thread_state::with(|s| s.child_subcompose_slots.borrow().get(&key).copied())
+        })?
+    }
+
     pub(super) fn set_subcompose_slot(&self, slot: Option<SubcomposeSlot>) {
-        let flags = self.slot_and_flags.get() & !SLOT_MASK;
-        let raw = slot.map_or(0, SubcomposeSlot::packed);
-        self.slot_and_flags.set(flags | raw);
+        let Some(slot) = slot else {
+            self.clear_subcompose_slot();
+            return;
+        };
+        let key = self.table_key();
+        crate::thread_state::with(|s| s.child_subcompose_slots.borrow_mut().insert(key, slot));
+        self.set_flag(FLAG_HAS_SUBCOMPOSE_SLOT, true);
+    }
+
+    fn clear_subcompose_slot(&self) {
+        if self.flag(FLAG_HAS_SUBCOMPOSE_SLOT) {
+            let key = self.table_key();
+            crate::thread_state::with(|s| s.child_subcompose_slots.borrow_mut().remove(&key));
+            self.set_flag(FLAG_HAS_SUBCOMPOSE_SLOT, false);
+        }
     }
 
     #[inline]
@@ -307,16 +332,16 @@ impl LayoutChildMeasureState {
     }
 
     pub(super) fn mark_in_parent_placed(&self) {
-        self.slot_and_flags
-            .set((self.slot_and_flags.get() | FLAG_HAS_IN_PARENT) & !FLAG_IN_PARENT_ZERO);
+        self.revision_and_flags
+            .set((self.revision_and_flags.get() | FLAG_HAS_IN_PARENT) & !FLAG_IN_PARENT_ZERO);
     }
     pub(super) fn mark_in_parent_origin(&self) {
-        self.slot_and_flags
-            .set(self.slot_and_flags.get() | FLAG_HAS_IN_PARENT | FLAG_IN_PARENT_ZERO);
+        self.revision_and_flags
+            .set(self.revision_and_flags.get() | FLAG_HAS_IN_PARENT | FLAG_IN_PARENT_ZERO);
     }
     pub(super) fn clear_in_parent(&self) {
-        self.slot_and_flags
-            .set(self.slot_and_flags.get() & !(FLAG_HAS_IN_PARENT | FLAG_IN_PARENT_ZERO));
+        self.revision_and_flags
+            .set(self.revision_and_flags.get() & !(FLAG_HAS_IN_PARENT | FLAG_IN_PARENT_ZERO));
     }
 
     // The child the record is of.
@@ -393,14 +418,11 @@ impl LayoutChildMeasureState {
     fn set_parent_data(&self, data: &SharedParentData) {
         if data.is_some() {
             let key = self.table_key();
-            crate::thread_state::with(|state| {
-                state
-                    .child_parent_data
-                    .borrow_mut()
-                    .insert(key, data.clone());
+            crate::thread_state::with(|s| {
+                s.child_parent_data.borrow_mut().insert(key, data.clone())
             });
             self.set_flag(FLAG_HAS_PARENT_DATA, true);
-        } else if self.flag(FLAG_HAS_PARENT_DATA) {
+        } else {
             self.clear_parent_data();
         }
     }
@@ -408,9 +430,7 @@ impl LayoutChildMeasureState {
     fn clear_parent_data(&self) {
         if self.flag(FLAG_HAS_PARENT_DATA) {
             let key = self.table_key();
-            crate::thread_state::with(|state| {
-                state.child_parent_data.borrow_mut().remove(&key);
-            });
+            crate::thread_state::with(|s| s.child_parent_data.borrow_mut().remove(&key));
             self.set_flag(FLAG_HAS_PARENT_DATA, false);
         }
     }
@@ -465,10 +485,13 @@ impl LayoutChildMeasureState {
     fn release(&self) {
         self.note_z_index(None, false);
         self.clear_parent_data();
+        self.clear_subcompose_slot();
         self.frame.take();
         self.set_has_measured_constraints(false);
-        self.slot_and_flags
-            .set((self.slot_and_flags.get() & FLAG_LAYOUT_NODE) | FLAG_FORCE_REMEASURE);
+        self.revision_and_flags.set(
+            (self.revision_and_flags.get() & (REVISION_MASK | FLAG_LAYOUT_NODE))
+                | FLAG_FORCE_REMEASURE,
+        );
     }
 
     // Takes the record from its parent, as its node leaves the tree, and
@@ -476,9 +499,7 @@ impl LayoutChildMeasureState {
     pub(crate) fn start_over(&self) {
         self.release();
         self.node_id.set(None);
-        self.set_flag(FLAG_LAYOUT_NODE, false);
-        self.revision.set(0);
-        self.cache_epoch.set(0);
+        self.revision_and_flags.set(FLAG_FORCE_REMEASURE);
     }
 
     // `measures` tells whether the pass measures the record's parent.
@@ -496,7 +517,6 @@ impl LayoutChildMeasureState {
                     || child_epoch.wrapping_sub(pass.cache_floor) >= (1u32 << 31)));
         let cache_epoch = if stale { pass.cache_epoch } else { child_epoch };
         parts.activate_cache(cache_epoch);
-        self.cache_epoch.set(cache_epoch);
         self.set_force_remeasure(stale || descendant_dirty);
         if measures {
             self.set_measured_this_pass(false);
@@ -533,7 +553,7 @@ impl LayoutParts {
         let cache = self.cache();
         let dirt = (binding.dirty, binding.descendant_dirty);
         record.bind_cache(self, dirt, children.frame.measures(), pass);
-        record.revision.set(cache.revision());
+        record.set_revision(cache.revision());
         record.note_z_index(parent_parts, self.layout_state().z_index() != 0.0);
         record.set_flag(FLAG_LAYOUT_NODE, binding.layout_node);
         record.set_parent_data(&binding.parent_data);
@@ -548,7 +568,7 @@ impl LayoutParts {
         let record = self.record();
         let cache = self.cache();
         let unchanged = record.is_layout_node()
-            && cache.revision() == record.revision.get()
+            && cache.revision() == record.revision()
             && record.is_of(children);
         if unchanged {
             let dirt = cache.dirt();
@@ -646,7 +666,6 @@ impl LayoutParts {
     pub(super) fn measure_cached(&self, constraints: Constraints) -> Option<MeasuredNode> {
         let record = self.record();
         let measures = record.measures();
-        self.activate_cache(record.cache_epoch.get());
         if !record.force_remeasure()
             && let Some(cached) = self.cached_measurement(constraints)
         {

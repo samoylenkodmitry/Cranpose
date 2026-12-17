@@ -334,7 +334,7 @@ fn changing_frames(
         applier
             .with_node::<LayoutNode, _>(root, |column| {
                 let children = column.children().iter();
-                updates.extend(children.map(|&id| (id, NodeUpdate::Content)));
+                updates.extend(children.map(|id| (id, NodeUpdate::Content)));
             })
             .expect("the column");
         assert!(

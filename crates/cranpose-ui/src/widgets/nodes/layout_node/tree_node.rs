@@ -26,7 +26,7 @@ impl Node for LayoutNode {
     }
 
     fn insert_child(&mut self, child: NodeId) -> bool {
-        if self.children.contains(&child) {
+        if self.children.contains(child) {
             return false;
         }
         self.children.push(child);
@@ -39,7 +39,7 @@ impl Node for LayoutNode {
     fn remove_child(&mut self, child: NodeId) -> bool {
         // A child is listed once, and a child sync removes children from
         // the last: the search from the end finds it at once.
-        let at = self.children.iter().rposition(|&id| id == child);
+        let at = self.children.iter().rposition(|id| id == child);
         let removed = at.map(|at| self.children.remove(at)).is_some();
         if removed {
             self.parts.clear_cache();
@@ -71,17 +71,17 @@ impl Node for LayoutNode {
 
     fn collect_children_into(&self, out: &mut SmallVec<[NodeId; 8]>) {
         out.clear();
-        out.extend_from_slice(&self.children);
+        self.children.extend_into_smallvec(out);
     }
 
     fn for_each_child(&self, f: &mut dyn FnMut(NodeId)) {
-        for &child in &self.children {
+        for child in &self.children {
             f(child);
         }
     }
 
     fn owned_child_index(&self, child: NodeId) -> Option<usize> {
-        self.children.iter().position(|&id| id == child)
+        self.children.iter().position(|id| id == child)
     }
 
     fn on_attached_to_parent(&mut self, parent: NodeId) {
@@ -180,7 +180,7 @@ impl Node for LayoutNode {
         }
         parts.release_for_recycle();
         if children.capacity() > KEPT_CHILD_ROOM {
-            *children = SmallVec::new();
+            *children = crate::widgets::nodes::NodeChildren::Empty;
         } else {
             children.clear();
         }

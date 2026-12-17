@@ -42,10 +42,26 @@ impl LiveLayoutNode<'_> {
         matches!(self, Self::Layout(node) if node.is_window_root())
     }
 
-    pub(super) fn with_children<R>(&self, read: impl FnOnce(&[NodeId]) -> R) -> R {
+    pub(super) fn extend_children(&self, out: &mut Vec<NodeId>) {
         match self {
-            Self::Layout(node) => read(&node.children),
-            Self::Subcompose(node) => node.with_active_children(read),
+            Self::Layout(node) => node.children.extend_into(out),
+            Self::Subcompose(node) => node.with_active_children(|ids| out.extend_from_slice(ids)),
+        }
+    }
+
+    pub(super) fn for_each_child(&self, mut visit: impl FnMut(NodeId)) {
+        match self {
+            Self::Layout(node) => node.children.iter().for_each(visit),
+            Self::Subcompose(node) => {
+                node.with_active_children(|ids| ids.iter().copied().for_each(&mut visit));
+            }
+        }
+    }
+
+    pub(super) fn contains_child(&self, child: NodeId) -> bool {
+        match self {
+            Self::Layout(node) => node.children.contains(child),
+            Self::Subcompose(node) => node.with_active_children(|ids| ids.contains(&child)),
         }
     }
 

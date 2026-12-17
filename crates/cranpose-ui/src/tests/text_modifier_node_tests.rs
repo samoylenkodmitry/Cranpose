@@ -439,3 +439,67 @@ fn measured_layout_survives_intrinsics_source_update_and_large_max_lines() {
         "max_lines > 254 spills cleanly to rare"
     );
 }
+
+#[test]
+fn rare_text_options_preserve_scale_down_and_transitions_across_updates() {
+    let (scale_down_h, after_common_lines, after_rare_again) = in_app(|| {
+        let scale_down_opts = TextLayoutOptions {
+            overflow: crate::text::TextOverflow::ScaleDown {
+                min_font_size_sp: 6.0,
+            },
+            max_lines: 300,
+            min_lines: 1,
+            soft_wrap: true,
+        };
+        let rare_opts = TextLayoutOptions {
+            min_lines: 130,
+            ..scale_down_opts
+        };
+        let mut node = text_node(LONG_WORDS, sized(16.0), scale_down_opts);
+        let bounded = Constraints::loose(80.0, 40.0);
+        let (size, _lines) = node.measure_layout(node.bounds(bounded));
+        let cached = node
+            .measured_layout()
+            .expect("measured layout cached for rare options");
+        assert!(
+            cached.size().height <= 40.0 + 1e-3,
+            "ScaleDown fits within max_height"
+        );
+        assert_eq!(node.options().max_lines, 300, "rare max_lines kept");
+
+        let common_opts = TextLayoutOptions {
+            max_lines: 2,
+            min_lines: 1,
+            ..Default::default()
+        };
+        node.show(
+            AnnotatedString::from("plain short"),
+            &Arc::new(sized(16.0)),
+            common_opts,
+            Density::default(),
+        );
+        let (_s2, _l2) = node.measure_layout(node.bounds(Constraints::loose(200.0, 200.0)));
+        let common_max = node.options().max_lines;
+
+        node.show(
+            AnnotatedString::from("back to rare"),
+            &Arc::new(sized(16.0)),
+            rare_opts,
+            Density::new(1.5, 1.0),
+        );
+        (size.height, common_max, node.options())
+    });
+    assert!(
+        scale_down_h <= 40.0 + 1e-3,
+        "ScaleDown measured height stays within bound"
+    );
+    assert_eq!(after_common_lines, 2, "transition to common options works");
+    assert_eq!(
+        after_rare_again.max_lines, 300,
+        "transition back to rare options preserves max_lines"
+    );
+    assert_eq!(
+        after_rare_again.min_lines, 130,
+        "transition back to rare options preserves min_lines"
+    );
+}

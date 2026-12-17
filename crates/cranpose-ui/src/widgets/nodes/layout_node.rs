@@ -9,7 +9,6 @@ use cranpose_foundation::{
     SemanticsConfiguration,
 };
 use cranpose_ui_layout::MeasurePolicy;
-use smallvec::SmallVec;
 
 use super::layout_invalidation_diag::log_layout_invalidation_dispatch;
 
@@ -25,7 +24,7 @@ use crate::{
     widgets::{
         layout::{LayoutEnvironment, ModifierApply},
         nodes::{
-            ChildPlacement, LayoutDirt, LayoutParts, LayoutState, NodeCache,
+            ChildPlacement, LayoutDirt, LayoutParts, LayoutState, NodeCache, NodeChildren,
             layout_node_registry::{
                 register_layout_node, resolve_modifier_local_from_parent_chain,
                 unregister_layout_node,
@@ -94,7 +93,7 @@ impl PackedSemanticsReach {
 pub struct LayoutNode {
     parts: Rc<LayoutParts>,
     // The actual children of this node (folded view - includes virtual nodes as-is)
-    pub(crate) children: SmallVec<[NodeId; 2]>,
+    pub(crate) children: NodeChildren,
 
     // Packed `FLAG_*` bits: virtual kind, dirty flags, debug flag, and slices staleness.
     flags: Cell<u8>,
@@ -122,8 +121,8 @@ pub struct LayoutNode {
 
 #[cfg(not(feature = "inspection"))]
 const _: () = assert!(
-    size_of::<LayoutNode>() <= 128,
-    "LayoutNode stays at most 128 B"
+    size_of::<LayoutNode>() <= 120,
+    "LayoutNode stays at most 120 B"
 );
 
 #[expect(
@@ -283,7 +282,7 @@ impl LayoutNode {
             source_trace: cranpose_core::source_trace::current_source_trace(),
             modifier_chain: ModifierChainHandle::detached(direction),
             density_id,
-            children: SmallVec::new(),
+            children: NodeChildren::Empty,
             flags: Cell::new(initial_flags),
             semantics_reach: Cell::new(PackedSemanticsReach::NONE),
             parent: NodeIdCell::new(None),
@@ -296,8 +295,8 @@ impl LayoutNode {
     }
 
     /// The node's children, in the order they were inserted, virtual nodes as they are.
-    pub fn children(&self) -> &[NodeId] {
-        &self.children
+    pub fn children(&self) -> super::ChildIds<'_> {
+        self.children.ids()
     }
 
     /// Returns the modifier that was last set on this node.

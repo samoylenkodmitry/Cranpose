@@ -9,7 +9,7 @@ use cranpose_ui_layout::{AlignmentLines, Constraints, Placement};
 
 use super::{
     KeptChildren, LayoutBuilderState, MeasuredNode,
-    coordinator_chain::{ChainState, CoordinatorFrame, SubcomposeCoordinatorLeaf},
+    coordinator_chain::{CoordinatorFrame, SubcomposeCoordinatorLeaf},
     core::Placeable,
     live_layout_node::{LiveLayoutNode, read_live_layout_node},
     placed_children::PlacedChildren,
@@ -88,7 +88,7 @@ struct SubcomposeLeaf<'a> {
 
 impl SubcomposeCoordinatorLeaf for SubcomposeLeaf<'_> {
     #[inline(never)]
-    fn measure_leaf(&self, chain: &ChainState, constraints: Constraints) -> Placeable {
+    fn measure_leaf(&self, constraints: Constraints) -> Placeable {
         match self.builder.subcompose_policy_result(
             self.node_handle,
             self.node_id,
@@ -102,7 +102,6 @@ impl SubcomposeCoordinatorLeaf for SubcomposeLeaf<'_> {
                 }
                 let size = result.size;
                 let lines = result.alignment_lines;
-                chain.record_leaf(size);
                 *self.measured_policy.borrow_mut() = Some((constraints, result));
                 Placeable::value(size.width, size.height, NodeId::default())
                     .with_alignment_lines(lines)
@@ -207,16 +206,14 @@ impl LayoutBuilderState {
                         x: accumulated.x - offset.x,
                         y: accumulated.y - offset.y,
                     };
-                    runtime_state.coordinator_chain.note_one_content_offset(
-                        parts.layout_state().content_offset(),
-                        content_offset,
+                    let state = parts.layout_state();
+                    runtime_state.coordinator_chain.note_measured_geometry(
+                        (state.size(), state.content_offset()),
+                        (size, content_offset),
+                        Some(result.size),
                     );
-                    (
-                        size,
-                        content_offset,
-                        explicit_lines,
-                        runtime_state.take_moved_coordinators(),
-                    )
+                    let moved = runtime_state.take_moved_coordinators();
+                    (size, content_offset, explicit_lines, moved)
                 };
                 Ok(SubcomposeChainMeasurement {
                     size,
@@ -260,41 +257,46 @@ impl LayoutBuilderState {
             composed: std::cell::Cell::new(false),
         };
         let frame = CoordinatorFrame::for_subcompose(density, &leaf);
-        let (placeable, moved_coordinators) = {
+        let placeable = {
             let runtime_state = parts.runtime_state().borrow();
-            let placeable = runtime_state.coordinator_chain.measure(&frame, constraints);
-            let (acc_x, acc_y) = placeable.content_offset();
-            runtime_state.coordinator_chain.note_one_content_offset(
-                parts.layout_state().content_offset(),
-                Point {
-                    x: acc_x - offset.x,
-                    y: acc_y - offset.y,
-                },
-            );
-            (placeable, runtime_state.take_moved_coordinators())
+            runtime_state.coordinator_chain.measure(&frame, constraints)
         };
         let invalidations = frame.take_invalidations();
         if let Some(err) = measure_error.borrow_mut().take() {
             return Err(err);
         }
 
-        let (inner_constraints, placements) = leaf
-            .measured_policy
-            .into_inner()
+        let (content_x, content_y) = placeable.content_offset();
+        let size = Size {
+            width: placeable.width(),
+            height: placeable.height(),
+        };
+        let content_offset = Point {
+            x: content_x - offset.x,
+            y: content_y - offset.y,
+        };
+        let measured_policy = leaf.measured_policy.into_inner();
+        let inner_size = measured_policy.as_ref().map(|(_, result)| result.size);
+        let moved_coordinators = {
+            let runtime_state = parts.runtime_state().borrow();
+            runtime_state.coordinator_chain.note_measured_geometry(
+                (
+                    parts.layout_state().size(),
+                    parts.layout_state().content_offset(),
+                ),
+                (size, content_offset),
+                inner_size,
+            );
+            runtime_state.take_moved_coordinators()
+        };
+        let (inner_constraints, placements) = measured_policy
             .map_or((constraints, Vec::new()), |(inner, result)| {
                 (inner, result.placements)
             });
-        let (content_x, content_y) = placeable.content_offset();
         Ok(SubcomposeChainMeasurement {
-            size: Size {
-                width: placeable.width(),
-                height: placeable.height(),
-            },
+            size,
             offset,
-            content_offset: Point {
-                x: content_x - offset.x,
-                y: content_y - offset.y,
-            },
+            content_offset,
             explicit_lines: placeable.alignment_lines(),
             inner_constraints,
             placements,

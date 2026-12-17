@@ -117,7 +117,7 @@ pub fn warm_prefetched_slices(applier: &mut cranpose_core::MemoryApplier) {
     while let Some(id) = stack.pop() {
         let layout = applier.with_node::<crate::widgets::nodes::LayoutNode, _>(id, |node| {
             node.update_modifier_slices();
-            stack.extend_from_slice(&node.children);
+            node.children.extend_into(&mut stack);
         });
         if layout.is_err() {
             let _ = applier.with_node::<crate::subcompose_layout::SubcomposeLayoutNode, _>(
