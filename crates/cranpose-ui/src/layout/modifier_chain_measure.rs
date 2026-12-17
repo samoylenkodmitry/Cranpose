@@ -50,41 +50,35 @@ impl LayoutBuilderState {
         (node_id, parts): (NodeId, &std::rc::Rc<crate::widgets::nodes::LayoutParts>),
         chain: ModifierChainInputs,
         constraints: Constraints,
-        pools: Option<super::VecPools<'_>>,
+        mut pools: Option<super::VecPools<'_>>,
     ) -> Result<ModifierChainMeasurement, cranpose_core::NodeError> {
-        let Some(mut pools) = pools else {
-            drop(applier);
-            let runtime_state = parts.runtime_state().borrow();
-            let (mut empty_placements, mut empty_indices) = (Vec::new(), Vec::new());
-            let (prev_geometry, mut measurement) = self.measure_chain_from_parts(
-                (node_id, parts, &runtime_state),
-                (chain, constraints),
-                (&mut empty_placements, &mut empty_indices),
-            );
-            runtime_state.coordinator_chain.note_measured_geometry(
-                prev_geometry,
-                (measurement.size, measurement.content_offset),
-                measurement.inner_size,
-            );
-            measurement.moved_coordinators = runtime_state.take_moved_coordinators();
-            return Ok(measurement);
+        let (mut empty_placements, mut empty_indices) = (Vec::new(), Vec::new());
+        let _frame_binding_cleanup = if let Some(pools) = pools.as_ref() {
+            let cleanup = self.child_error.enter(parts.runtime_state());
+            self.bind_layout_children(
+                &mut applier,
+                (node_id, parts),
+                &pools.child_ids,
+                super::ChildPass::Measure,
+            )?;
+            Some(cleanup)
+        } else {
+            None
         };
-        let _frame_binding_cleanup = self.child_error.enter(parts.runtime_state());
-        self.bind_layout_children(
-            &mut applier,
-            (node_id, parts),
-            &pools.child_ids,
-            super::ChildPass::Measure,
-        )?;
         drop(applier);
 
+        let has_children = pools.is_some();
+        let (placements, placement_indices) = match pools.as_mut() {
+            Some(pools) => (&mut pools.placements, &mut pools.placement_indices),
+            None => (&mut empty_placements, &mut empty_indices),
+        };
         let runtime_state = parts.runtime_state().borrow();
         let (prev_geometry, mut measurement) = self.measure_chain_from_parts(
             (node_id, parts, &runtime_state),
             (chain, constraints),
-            (&mut pools.placements, &mut pools.placement_indices),
+            (placements, placement_indices),
         );
-        if let Some(err) = self.child_error.take() {
+        if has_children && let Some(err) = self.child_error.take() {
             runtime_state.coordinator_chain.note_measured_geometry(
                 prev_geometry,
                 prev_geometry,
@@ -106,12 +100,14 @@ impl LayoutBuilderState {
             measurement.inner_size,
         );
         measurement.moved_coordinators = runtime_state.take_moved_coordinators();
-        runtime_state.place_measured_children(
-            (node_id, parts),
-            &self.context,
-            &pools.placements,
-            &pools.placement_indices,
-        );
+        if has_children {
+            runtime_state.place_measured_children(
+                (node_id, parts),
+                &self.context,
+                placements,
+                placement_indices,
+            );
+        }
         Ok(measurement)
     }
 

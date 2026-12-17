@@ -1108,16 +1108,17 @@ impl LayoutBuilderState {
         child_id: NodeId,
         decide: impl FnOnce(ChildView) -> ChildChange,
     ) -> Result<ChildChange, NodeError> {
-        let Ok(mut applier) = self.applier.try_borrow_typed() else {
-            return Ok(ChildChange::Refuse);
+        let view = {
+            let Ok(mut applier) = self.applier.try_borrow_typed() else {
+                return Ok(ChildChange::Refuse);
+            };
+            read_live_layout_node(&mut applier, child_id, |node| ChildView::of(&node))?
         };
-        Ok(
-            match read_live_layout_node(&mut applier, child_id, |node| ChildView::of(&node))? {
-                None => ChildChange::Refuse,
-                Some(None) => ChildChange::Unchanged,
-                Some(Some(view)) => decide(view),
-            },
-        )
+        Ok(match view {
+            None => ChildChange::Refuse,
+            Some(None) => ChildChange::Unchanged,
+            Some(Some(view)) => decide(view),
+        })
     }
 
     /// Marks a child a subcompose node measured again without its policy, so
@@ -1487,35 +1488,29 @@ impl LayoutBuilderState {
         next_state: &mut usize,
         child_id: NodeId,
     ) -> Result<ChildChange, NodeError> {
-        let runtime_state = runtime_state.borrow();
-        let child_states = runtime_state.child_states();
-        let Some((offset, state)) = child_states
-            .get(*next_state..)
-            .unwrap_or_default()
-            .iter()
-            .enumerate()
-            .find(|(_, state)| state.record().child_id() == child_id)
-        else {
-            return Ok(ChildChange::Refuse);
+        let (constraints, parent_data_record) = match runtime_state
+            .borrow()
+            .next_child_change_state(next_state, child_id)
+        {
+            layout_runtime_state::NextChildChange::Missing
+            | layout_runtime_state::NextChildChange::Refuse => return Ok(ChildChange::Refuse),
+            layout_runtime_state::NextChildChange::Clean => return Ok(ChildChange::Unchanged),
+            layout_runtime_state::NextChildChange::Dirty {
+                constraints,
+                parent_data,
+            } => (constraints, parent_data),
         };
-        *next_state += offset + 1;
-        // A clean child's flags sit in the cache of its parts.
-        if !state.cache().dirt().any() {
-            return Ok(ChildChange::Unchanged);
-        }
-        let record = state.record();
         self.child_change(child_id, |view| {
             let parent_data_changed = view.parent_data.as_ref().is_some_and(|data| {
-                record.reads_parent_data_change(runtime_state.measure_policy(), data)
+                parent_data_record.reads_parent_data_change(runtime_state, data)
             });
-            match state.recorded_measured_constraints() {
-                Some(constraints) if !record.read_intrinsics() && !parent_data_changed => {
-                    ChildChange::Changed(ChangedChild {
-                        constraints,
-                        placed: view.placed,
-                    })
-                }
-                _ => ChildChange::Refuse,
+            if parent_data_changed {
+                ChildChange::Refuse
+            } else {
+                ChildChange::Changed(ChangedChild {
+                    constraints,
+                    placed: view.placed,
+                })
             }
         })
     }

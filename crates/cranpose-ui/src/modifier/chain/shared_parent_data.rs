@@ -35,6 +35,11 @@ impl SharedParentData {
         self.0.is_some()
     }
 
+    #[inline]
+    pub(crate) fn as_ref(&self) -> Option<&ParentData> {
+        self.0.as_deref()
+    }
+
     // Whether both share one data, so that it cannot differ.
     pub(crate) fn same(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {

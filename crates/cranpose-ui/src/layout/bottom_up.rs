@@ -577,7 +577,7 @@ impl LayoutBuilderState {
         measured: &MeasuredNode,
         parent_data: Option<&crate::modifier::SharedParentData>,
     ) -> bool {
-        let placed = {
+        let (placed, record_data) = {
             let runtime_state = parent.layout_runtime_state().borrow();
             let child_states = runtime_state.child_states();
             let Some(record) = child_states
@@ -590,13 +590,16 @@ impl LayoutBuilderState {
             if record.read_intrinsics() {
                 return false;
             }
-            if let Some(data) = parent_data
-                && record.reads_parent_data_change(runtime_state.measure_policy(), data)
-            {
-                return false;
-            }
-            record.has_in_parent()
+            (
+                record.has_in_parent(),
+                parent_data.is_some().then(|| record.parent_data_record()),
+            )
         };
+        if let (Some(record_data), Some(data)) = (record_data, parent_data)
+            && record_data.reads_parent_data_change(parent.layout_runtime_state(), data)
+        {
+            return false;
+        }
         keeps_measurement(parent.layout_parts(), previous.filter(|_| placed), measured)
     }
 }

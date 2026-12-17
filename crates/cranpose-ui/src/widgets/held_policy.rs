@@ -148,12 +148,11 @@ fn share_recent(
     matches: impl Fn(&PolicySlot) -> bool,
     make: impl FnOnce() -> PolicySlot,
 ) -> StoredMeasurePolicy {
-    let mut recent = recent.borrow_mut();
-    if let Some(kept) = recent.find(|kept| matches(kept)) {
-        return StoredMeasurePolicy(Some(Rc::clone(kept)));
+    if let Some(kept) = recent.borrow_mut().find(|kept| matches(kept)).cloned() {
+        return StoredMeasurePolicy(Some(kept));
     }
     let slot = Rc::new(make());
-    StoredMeasurePolicy(Some(Rc::clone(recent.keep(slot))))
+    StoredMeasurePolicy(Some(Rc::clone(recent.borrow_mut().keep(slot))))
 }
 
 #[inline(never)]
