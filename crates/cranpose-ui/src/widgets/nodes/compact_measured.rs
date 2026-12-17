@@ -80,10 +80,7 @@ pub(super) fn unpack_compact_constraints(
 
 use crate::{
     layout::MeasuredNode,
-    modifier::{
-        Point, Size,
-        coordinator_rect::decode_inset_q16,
-    },
+    modifier::{Point, Size, coordinator_rect::decode_inset_q16},
 };
 
 #[inline]

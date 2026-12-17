@@ -2,10 +2,10 @@ use cranpose_ui_layout::{AlignmentLines, BoundRange, Constraints, ConstraintsHol
 
 use super::{
     compact_measured::{
-        CompactConstraintsKind, EmptyFullState, FullMeasurement,
-        decode_offset_q16, inline_bounded_width_unpack_for_size, inline_hold_unpack_for_size,
-        measured_with, pack_compact_constraints, pack_inline_compact_hold,
-        single_baseline_of, unpack_compact_constraints,
+        CompactConstraintsKind, EmptyFullState, FullMeasurement, decode_offset_q16,
+        inline_bounded_width_unpack_for_size, inline_hold_unpack_for_size, measured_with,
+        pack_compact_constraints, pack_inline_compact_hold, single_baseline_of,
+        unpack_compact_constraints,
     },
     intrinsic_kind::IntrinsicKind,
     node_cache::{CompactHold, CompactMin},
@@ -216,10 +216,7 @@ impl CachedMeasurement {
             return constraints;
         }
         match inner {
-            Self::Empty { bounds, kind, .. }
-            => {
-                unpack_compact_constraints(*kind, *bounds)
-            }
+            Self::Empty { bounds, kind, .. } => unpack_compact_constraints(*kind, *bounds),
             Self::EmptyFull(empty) => empty.constraints,
             _ => unreachable!("valid variants returned above"),
         }
@@ -408,9 +405,7 @@ impl CachedMeasurement {
                 let constraints = unpack_compact_constraints(*kind, *bounds);
                 Some((size, hold.unpack_for_size(constraints, size)?))
             }
-            Self::Empty { .. }
-            | Self::EmptyFull(_)
-            => None,
+            Self::Empty { .. } | Self::EmptyFull(_) => None,
             other => other.valid_size_and_hold_cold(size),
         }
     }
@@ -514,9 +509,7 @@ impl CachedMeasurement {
                 Point::default(),
                 AlignmentLines::new(Some(*baseline), Some(*baseline)),
             )),
-            Self::Empty { .. }
-            | Self::EmptyFull(_)
-            => None,
+            Self::Empty { .. } | Self::EmptyFull(_) => None,
             other => other.valid_measured_cold(size),
         }
     }
@@ -654,8 +647,7 @@ impl CachedMeasurement {
             | Self::ValidPadded { .. }
             | Self::ValidPlain { .. }
             | Self::Empty { .. }
-            | Self::EmptyFull(_)
-            => None,
+            | Self::EmptyFull(_) => None,
             Self::WithIntrinsics(_) => unreachable!("unwrapped by inner"),
         }
     }
@@ -674,9 +666,7 @@ impl CachedMeasurement {
                 Some(unpack_compact_constraints(*kind, *bounds))
             }
             Self::ValidFull(full) => Some(full.constraints),
-            Self::Empty { .. }
-            | Self::EmptyFull(_)
-            => None,
+            Self::Empty { .. } | Self::EmptyFull(_) => None,
             Self::WithIntrinsics(_) => unreachable!("unwrapped by inner"),
         }
     }
@@ -807,15 +797,12 @@ impl CachedMeasurement {
             Self::ValidZeroOffset { mut hold, .. }
             | Self::ValidPadded { mut hold, .. }
             | Self::ValidSingleBaseline { mut hold, .. } => (hold.take_box(), None),
-            Self::ValidFull(mut full) => {
-                (full.hold.take_box(), Some(full))
-            }
+            Self::ValidFull(mut full) => (full.hold.take_box(), Some(full)),
             Self::ValidPlain { .. }
             | Self::ValidBaselines { .. }
             | Self::ValidBaselinesBoundedWidth { .. }
             | Self::ValidUniformPaddedBaselines { .. }
-            | Self::ValidPaddedBaselines { .. }
- => (None, None),
+            | Self::ValidPaddedBaselines { .. } => (None, None),
             Self::WithIntrinsics(_) => unreachable!("unwrapped by inner_mut"),
         };
         (constraints, hold_box, full_box)
