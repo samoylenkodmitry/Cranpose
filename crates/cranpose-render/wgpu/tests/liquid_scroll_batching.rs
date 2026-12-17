@@ -11,8 +11,8 @@ use cranpose_ui_graphics::{Brush, GraphicsLayer, Rect, RenderEffect};
 mod liquid_scroll_scene;
 
 use liquid_scroll_scene::{
-    GlassUnderlay, KEYBOARD_BUDGET_BYTES, LiquidBackdrop, RowControl, ScrollScene, SnippetsFrame,
-    create_rgba_target, run_scroll_scene,
+    GlassUnderlay, KEYBOARD_BUDGET_BYTES, LiquidBackdrop, ReceiptHomeConfig, RowControl,
+    ScrollScene, SnippetsFrame, create_rgba_target, run_scroll_scene,
 };
 
 use crate::support;
@@ -733,5 +733,67 @@ fn resting_liquid_card_behind_glass_retires_source_without_backdrop_miss() {
     assert!(
         max_delta <= 1,
         "baked foreground shader pixels must match pre-bake shader tail within 1 LSB: max_delta={max_delta}"
+    );
+}
+
+#[test]
+fn receipt_home_scroll_batches_overlays_and_shadowed_cards() {
+    let Ok((_lock, renderer)) =
+        support::headless_renderer_parts_with_display_format(wgpu::TextureFormat::Rgba8Unorm)
+    else {
+        return;
+    };
+    let mut pixels = Vec::new();
+    let sample = run_scroll_scene(
+        renderer,
+        ScrollScene::ReceiptHome(ReceiptHomeConfig {
+            drop_shadow: true,
+            nested_thumb_clip: false,
+            read_first_visible: false,
+            top_blur: true,
+            tab_bar: true,
+        }),
+        6,
+        11,
+        |device, queue, texture| {
+            pixels = support::read_texture(device, queue, texture);
+        },
+    );
+    assert!(
+        sample.median_ms.is_finite() && sample.cpu_median_ms.is_finite(),
+        "receipt home scroll sample must record finite GPU and CPU times"
+    );
+    assert!(
+        !pixels.is_empty(),
+        "receipt home scroll must render pixels to the swapchain"
+    );
+    let stats = &sample.stats;
+    assert!(
+        stats.stages <= 3,
+        "resting LiquidTabBar over top gradient blur must resolve in at most three backdrop stages: {stats:?}"
+    );
+    assert!(
+        stats.blur_passes <= 2,
+        "top gradient blur and tab bar in the same stage must share one blur pass: {stats:?}"
+    );
+    assert!(
+        stats.pass_count <= 7,
+        "receipt home scroll must skip redundant mid-frame full-page flushes: {stats:?}"
+    );
+    assert!(
+        stats.pass_pixels <= 19_500_000,
+        "receipt home scroll pass megapixels must stay near 18.7 MP: {stats:?}"
+    );
+    assert!(
+        stats.copy_count <= 1,
+        "receipt home scroll must use at most one backdrop copy: {stats:?}"
+    );
+    assert_eq!(
+        stats.offscreen_news, 0,
+        "steady receipt home scroll must allocate no new transient offscreen targets: {stats:?}"
+    );
+    assert!(
+        stats.draw_calls <= 54,
+        "shadowed receipt cards must coalesce shape and text draws across cached drop shadows: {stats:?}"
     );
 }

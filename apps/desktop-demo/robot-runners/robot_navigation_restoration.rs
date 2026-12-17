@@ -5,7 +5,7 @@
 use cranpose::Robot;
 use cranpose_foundation::lazy::LazyListScope;
 use cranpose_navigation::{NavController, NavHost, rememberNavController, rememberSaveableLazyListState};
-use cranpose_services::{Saver, rememberSaveable};
+use cranpose_services::{SaveableStorage, Saver, rememberSaveable};
 use cranpose_testing::{find_in_semantics, find_text_exact};
 use cranpose_ui::{
     Button, ButtonSpec, Column, ColumnSpec, Modifier, Text, TextStyle,
@@ -44,7 +44,7 @@ fn click(robot: &Robot, text: &str, step: &str) {
 
 #[cranpose_macros::composable]
 fn Home(nav: NavController<Screen>) {
-    let taps = rememberSaveable("taps", Saver::of_display(), || 0_u32);
+    let taps = rememberSaveable("taps", SaveableStorage::Scope, Saver::of_display(), || 0_u32);
     let list = rememberSaveableLazyListState("list");
     Column(Modifier::empty().fill_max_size(), ColumnSpec::default(), move || {
         Text(format!("taps {}", taps.get()), Modifier::empty(), TextStyle::default());

@@ -546,12 +546,30 @@ impl AtlasPacker {
         atlas.place_in(atlas_index, bounds, (width, height))
     }
 
+    pub(super) fn active_atlases(&self) -> usize {
+        self.active_atlases
+    }
+
     pub(super) fn place(&mut self, width: u32, height: u32) -> Option<AtlasPlacement> {
+        self.place_from(0, width, height)
+    }
+
+    pub(super) fn place_from(
+        &mut self,
+        min_atlas: usize,
+        width: u32,
+        height: u32,
+    ) -> Option<AtlasPlacement> {
         if width > self.limit || height > self.limit {
             return None;
         }
         let bounds = (self.shelf_width.max(width), self.limit);
-        for (atlas_index, atlas) in self.atlases[..self.active_atlases].iter_mut().enumerate() {
+        let start = min_atlas.min(self.active_atlases);
+        for (offset, atlas) in self.atlases[start..self.active_atlases]
+            .iter_mut()
+            .enumerate()
+        {
+            let atlas_index = start + offset;
             if let Some(placement) = atlas.place_in(atlas_index, bounds, (width, height)) {
                 return Some(placement);
             }

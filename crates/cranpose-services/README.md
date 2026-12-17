@@ -158,11 +158,16 @@ the web report `Unsupported`, and their prompts end with `Unavailable`.
 
 ## Saving state
 
-`rememberSaveable(key, saver, initial)` restores once when its composition slot
-is created. Native hosts save the latest values before leaving the foreground;
-the browser host saves when its page loses foreground visibility or focus.
-Changes do not require another frame to be included. Ordinary recomposition does
-not read, serialize or write preferences again.
+`rememberSaveable(key, storage, saver, initial)` restores once when its
+composition slot is created (or when `key`, `storage`, or the enclosing scope's
+namespace changes). `SaveableStorage` picks where the value lives: `Scope`
+inherits the enclosing `SaveableScope`, `InMemory` keeps values only for the
+process lifetime, `Preferences` persists in the active `preferences()` store,
+and `Store(PreferencesRef)` targets an explicit `PreferencesStore`. Native hosts
+save the latest values before leaving the foreground; the browser host saves
+when its page loses foreground visibility or focus. Changes do not require
+another frame to be included. Ordinary recomposition does not read, serialize or
+write preferences again.
 
 Each `rememberSaveable` key lives in the `SaveableScope` where it is composed.
 `ProvideSaveableScope` gives content a child scope, for example one per

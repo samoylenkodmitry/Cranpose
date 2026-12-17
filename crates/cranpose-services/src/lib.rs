@@ -346,8 +346,8 @@ pub use preferences::BrowserPreferences;
 pub use preferences::FilePreferences;
 pub use preferences::{
     MemoryPreferences, PreferencesError, PreferencesRef, PreferencesStore, ProvideSaveableScope,
-    SaveableScope, Saver, clear_platform_preferences, preferences, rememberSaveable,
-    set_platform_preferences,
+    SaveableScope, SaveableStorage, Saver, clear_platform_preferences, preferences,
+    rememberSaveable, set_platform_preferences,
 };
 pub use purchases::{
     Product, PurchaseEvent, Purchases, PurchasesRef, StoreObserver, StorePhase, StoreState,

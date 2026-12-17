@@ -46,8 +46,9 @@ impl Unpainted {
     #[cold]
     #[inline(never)]
     fn keep(&mut self, reach: &mut RunReach<'_, '_, '_>) {
-        let kept =
-            self.reaches.len() < MAX_REACHES && !reach.run.segment.scene.rrect_shadows().is_empty();
+        let kept = self.reaches.len() < MAX_REACHES
+            && (!reach.run.segment.scene.rrect_shadows().is_empty()
+                || !reach.run.segment.composites.is_empty());
         match kept.then(|| reach.get()).flatten() {
             Some(reach) => self.reaches.push(reach),
             None => self.anywhere = true,
