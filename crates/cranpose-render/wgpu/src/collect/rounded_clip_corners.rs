@@ -363,11 +363,10 @@ fn child_takes_corners(child: LayerRef<'_>, offset: Point, corners: &RoundedClip
 }
 
 // Whether everything `inline`, a node drawn in the layer at `offset`, puts
-// down stays clear of the corners: its rect does and it draws within it, or
-// its reach does.
+// down stays clear of the corners: its rect does, and it draws within it.
 fn inline_stays_clear(inline: LayerRef<'_>, offset: Point, corners: &RoundedClipCorners) -> bool {
     let origin = inline.origin();
-    (stays_clear(
+    stays_clear(
         expand_rect(
             inline.node_rect(),
             cranpose_render_common::graph::CONTAINED_DRAW_SLACK,
@@ -375,8 +374,7 @@ fn inline_stays_clear(inline: LayerRef<'_>, offset: Point, corners: &RoundedClip
         .translate(origin.x, origin.y),
         offset,
         corners,
-    ) && inline.draws_within_bounds())
-        || reach_stays_clear(inline, offset, corners)
+    ) && inline.draws_within_bounds()
 }
 
 fn empty_child_support(child: LayerRef<'_>) -> Option<Option<Rect>> {
@@ -396,8 +394,7 @@ fn empty_child_support(child: LayerRef<'_>) -> Option<Option<Rect>> {
 }
 
 fn child_stays_clear(child: LayerRef<'_>, offset: Point, corners: &RoundedClipCorners) -> bool {
-    child.graphics_layer().shadow_elevation <= 0.0
-        && (bounds_stay_clear(child, offset, corners) || reach_stays_clear(child, offset, corners))
+    child.graphics_layer().shadow_elevation <= 0.0 && bounds_stay_clear(child, offset, corners)
 }
 
 // Whether the bounds of `child`, grown by what it may draw past them, stay
@@ -415,9 +412,6 @@ fn bounds_stay_clear(child: LayerRef<'_>, offset: Point, corners: &RoundedClipCo
             )
         });
     }
-    // A child cut to its bounds draws nothing past them but its effects.
-    let cut = child.visual_clip_rect().is_some() && child.backdrop().is_none();
-    let slack = if cut { 0.0 } else { slack };
     let padding = slack + child.effect().map_or(0.0, RenderEffect::output_padding);
     stays_clear(
         child
@@ -509,27 +503,6 @@ fn reach_clear(reach: Reach, clear: impl Fn(Rect) -> bool) -> bool {
         Reach::Finite(rect) => clear(rect),
         Reach::Unknown => false,
     }
-}
-
-// Whether what `child`, a record drawn in the layer at `offset`, reached at
-// the last reach refresh stays clear of the corners: an unknown reach or an
-// elevation shadow says nothing.
-// Out of line: most children stay clear by their bounds and never get here.
-#[inline(never)]
-fn reach_stays_clear(child: LayerRef<'_>, offset: Point, corners: &RoundedClipCorners) -> bool {
-    // A change since the last refresh leaves the reach unknown, and the
-    // extent with it.
-    if matches!(child.reach(), Reach::Unknown) {
-        return false;
-    }
-    let extent = child.extent();
-    extent.caster.is_none()
-        && reach_clear(extent.reach, |rect| {
-            corners.admits(expand_rect(
-                rect.translate(offset.x, offset.y),
-                corners.raster_scale.reach_margin(),
-            ))
-        })
 }
 
 // Whether `clear` takes what `text` draws: its draw bounds, or where they

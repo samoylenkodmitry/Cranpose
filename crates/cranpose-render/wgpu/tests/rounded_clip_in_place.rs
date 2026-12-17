@@ -329,12 +329,13 @@ fn a_rounded_avatar_in_its_cards_corner_keeps_the_card_on_a_surface() {
 }
 
 #[test]
-fn an_avatar_cut_to_its_bounds_keeps_its_card_in_place_up_to_its_antialiased_edge() {
+fn an_avatar_cut_to_its_bounds_near_a_corner_keeps_its_card_on_a_surface() {
     for (root_scale, width, height) in [(1.0, WIDTH, HEIGHT), (1.25, WIDTH * 5 / 4, HEIGHT * 5 / 4)]
     {
-        // At 5 the avatar's edge, grown by a pixel, stays inside the card's
-        // corner arc; at 4 it crosses it.
-        for (at, isolated_in_place) in [(5.0, 0), (4.0, 1)] {
+        // The avatar's bounds, grown by the slack of what a layer may draw
+        // past them, reach the card's corner arc at 5 and at 4: a card drawn
+        // in place redraws all its content each frame, where a surface keeps it.
+        for at in [5.0, 4.0] {
             let label = format!("avatar at {at}, root_scale={root_scale}");
             let Some((frames, isolated)) = both_graphs_with_scale(
                 |offscreen| {
@@ -350,11 +351,7 @@ fn an_avatar_cut_to_its_bounds_keeps_its_card_in_place_up_to_its_antialiased_edg
             ) else {
                 return;
             };
-            assert_eq!(
-                isolated,
-                [isolated_in_place, 1],
-                "{label}: the card in place while its avatar clears the arc, then through a surface"
-            );
+            assert_eq!(isolated, [1, 1], "{label}: the card through a surface");
             support::assert_bytes_within(&label, width, &frames[0], &frames[1], SURFACE_ROUNDING);
         }
     }
@@ -387,11 +384,11 @@ fn card_with_cut_panel(offscreen: bool) -> LayerNode {
 }
 
 #[test]
-fn a_panel_cut_to_its_cards_bounds_drawing_clear_of_the_corners_keeps_the_card_in_place() {
+fn a_panel_cut_to_its_cards_bounds_keeps_the_card_on_a_surface() {
     let Some((frames, isolated)) = both_presented(card_with_cut_panel) else {
         return;
     };
-    assert_eq!(isolated, [0, 1], "in place, then through a surface");
+    assert_eq!(isolated, [1, 1], "through a surface either way");
     let differing =
         support::pixels_differing_beyond(WIDTH, &frames[0], &frames[1], SURFACE_ROUNDING);
     assert!(
