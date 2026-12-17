@@ -273,16 +273,22 @@ build() {
     build_bin "$side" steady_frames "$app_target" \
         cargo build --release --manifest-path benchmarks/compose-vs-cranpose/cranpose-app/Cargo.toml \
         --example steady_frames
+    # A tree whose cranpose-core has a fixed hash seed builds the benches
+    # with it, as the bench app's manifest does, so that their counts repeat.
+    local seed=()
+    if grep -q '^fixed-hash-seed' "$src/crates/cranpose-core/Cargo.toml"; then
+        seed=(--features cranpose-core/fixed-hash-seed)
+    fi
     build_bin "$side" framebuffer_frame "$ws_target" \
         cargo bench -p cranpose --no-default-features --features framebuffer,embedded-default-font \
-        --bench framebuffer_frame --no-run
+        "${seed[@]}" --bench framebuffer_frame --no-run
     if [ -f "$src/crates/cranpose-app-shell/benches/movable_content.rs" ]; then
         build_bin "$side" movable_content "$ws_target" \
-            cargo bench -p cranpose-app-shell --bench movable_content --no-run
+            cargo bench -p cranpose-app-shell "${seed[@]}" --bench movable_content --no-run
     fi
     if [ -f "$src/crates/cranpose-app-shell/benches/subcompose_chain.rs" ]; then
         build_bin "$side" subcompose_chain "$ws_target" \
-            cargo bench -p cranpose-app-shell --bench subcompose_chain --no-run
+            cargo bench -p cranpose-app-shell "${seed[@]}" --bench subcompose_chain --no-run
     fi
 }
 

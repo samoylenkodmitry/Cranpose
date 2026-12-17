@@ -35,7 +35,7 @@ name = "steady_frames"
 required-features = ["renderer-wgpu"]
 
 [features]
-default = ["renderer-wgpu", "desktop", "entry", "chat"]
+default = ["renderer-wgpu", "desktop", "entry", "chat", "fixed-hash-seed"]
 # Exports the Android entry symbol. An app that links this crate as a library turns it off and exports its own.
 entry = []
 renderer-wgpu = ["cranpose/renderer-wgpu"]
@@ -50,6 +50,9 @@ web = ["cranpose/web-shell", "cranpose/release-log-info", "dep:wasm-bindgen", "d
 # needs SVG and its animated picture a GIF decoder. A crate that shows the
 # screens elsewhere leaves it out, so neither reaches its build.
 chat = ["cranpose-ui/svg", "dep:gif"]
+# A fixed hash seed, so that the instruction counts of a run repeat. A crate
+# that shows the screens elsewhere leaves it out and keeps random seeds.
+fixed-hash-seed = ["cranpose-core/fixed-hash-seed"]
 
 [dependencies]
 cranpose = { path = "../../../crates/cranpose", default-features = false }

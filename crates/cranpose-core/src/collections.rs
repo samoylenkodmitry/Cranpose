@@ -14,6 +14,12 @@ pub mod rare;
 pub mod recent_hashes;
 pub mod recent_slots;
 
+#[cfg(all(
+    feature = "fixed-hash-seed",
+    not(feature = "std-hash"),
+    not(target_pointer_width = "32")
+))]
+mod sequenced_state;
 mod word_hash;
 
 pub use word_hash::WordHasher;
@@ -70,22 +76,20 @@ pub mod map {
 }
 
 /// Hash map and set types, backed by a fast non-cryptographic hasher:
-/// foldhash on 64-bit targets.
-#[cfg(all(not(feature = "std-hash"), not(target_pointer_width = "32")))]
+/// foldhash on 64-bit targets and [`WordHasher`](super::WordHasher) on
+/// 32-bit ones, where every map hashes alike, so a new one costs no seed.
+#[cfg(not(feature = "std-hash"))]
 pub mod map {
     pub use std::collections::hash_map::Entry;
 
-    pub use foldhash::{HashMap, HashSet, fast::RandomState};
-}
+    #[cfg(all(not(target_pointer_width = "32"), not(feature = "fixed-hash-seed")))]
+    pub use foldhash::fast::RandomState;
 
-/// Hash map and set types, backed by a fast non-cryptographic hasher:
-/// [`WordHasher`](super::WordHasher) on 32-bit targets. Every map hashes
-/// alike, so a new one costs no seed.
-#[cfg(all(not(feature = "std-hash"), target_pointer_width = "32"))]
-pub mod map {
-    pub use std::collections::hash_map::Entry;
+    #[cfg(all(not(target_pointer_width = "32"), feature = "fixed-hash-seed"))]
+    pub use super::sequenced_state::SequencedState as RandomState;
 
     /// What the maps of this module hash with.
+    #[cfg(target_pointer_width = "32")]
     pub type RandomState = std::hash::BuildHasherDefault<super::WordHasher>;
 
     /// A hash map hashed by [`RandomState`].
