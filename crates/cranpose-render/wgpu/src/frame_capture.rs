@@ -263,27 +263,23 @@ impl CaptureScratch {
             }
             let base_end = self.segments.composites.len();
             let (region_width, region_height) = region.rect.pixel_size();
+            let region_scissor = (
+                region.origin[0] as u32,
+                region.origin[1] as u32,
+                region_width,
+                region_height,
+            );
             self.segments.specs.push(PassSegmentSpec {
                 scene: None,
                 ops: OpsSpan::Empty,
                 composites: CompositesSpan::Scratch(base_start, base_end),
                 offset: region_offset(region),
-                scissor: Some((
-                    region.origin[0] as u32,
-                    region.origin[1] as u32,
-                    region_width,
-                    region_height,
-                )),
+                scissor: Some(region_scissor),
                 first_run_window: None,
                 transform: SegmentTransform::IDENTITY,
                 scale: pass.scale,
             });
-            push_translated_beneath_pending(
-                &mut self.segments,
-                pass,
-                region,
-                (region_width, region_height),
-            );
+            push_translated_beneath_pending(&mut self.segments, pass, region, region_scissor);
             if let Some(own) = own {
                 self.segments.specs.push(own_segment_spec(
                     layer_index,
@@ -302,7 +298,7 @@ fn push_translated_beneath_pending(
     segments: &mut PassSegmentScratch,
     pass: &LayerPass<'_>,
     region: &CaptureRegion,
-    (region_width, region_height): (u32, u32),
+    region_scissor: (u32, u32, u32, u32),
 ) {
     let (
         Some(PageBase {
@@ -337,12 +333,7 @@ fn push_translated_beneath_pending(
             ops: OpsSpan::Empty,
             composites: CompositesSpan::Scratch(pending_start, pending_end),
             offset: [offset[0] + shift[0], offset[1] + shift[1]],
-            scissor: Some((
-                region.origin[0] as u32,
-                region.origin[1] as u32,
-                region_width,
-                region_height,
-            )),
+            scissor: Some(region_scissor),
             first_run_window: None,
             transform: SegmentTransform::IDENTITY,
             scale: pass.scale,

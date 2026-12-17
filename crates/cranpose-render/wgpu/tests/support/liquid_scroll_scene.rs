@@ -355,18 +355,20 @@ fn make_swapchain(
 }
 
 fn sample_thumbnail(index: usize) -> ImageBitmap {
-    let side = 56_u32;
-    let mut rgba = vec![0_u8; (side * side * 4) as usize];
-    for y in 0..side {
-        for x in 0..side {
-            let offset = ((y * side + x) * 4) as usize;
-            rgba[offset] = ((x * 4 + index as u32 * 13) % 256) as u8;
-            rgba[offset + 1] = ((y * 4 + index as u32 * 29) % 256) as u8;
+    let side_u8 = 56_u8;
+    let side = usize::from(side_u8);
+    let mut rgba = vec![0_u8; side * side * 4];
+    let idx = u8::try_from(index % 256).unwrap_or(0);
+    for y in 0..side_u8 {
+        for x in 0..side_u8 {
+            let offset = (usize::from(y) * side + usize::from(x)) * 4;
+            rgba[offset] = x.wrapping_mul(4).wrapping_add(idx.wrapping_mul(13));
+            rgba[offset + 1] = y.wrapping_mul(4).wrapping_add(idx.wrapping_mul(29));
             rgba[offset + 2] = 190;
             rgba[offset + 3] = 255;
         }
     }
-    ImageBitmap::from_rgba8(side, side, rgba).expect("thumbnail bitmap")
+    ImageBitmap::from_rgba8(u32::from(side_u8), u32::from(side_u8), rgba).expect("thumbnail bitmap")
 }
 
 #[composable]
