@@ -491,6 +491,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             let Some(visible) = frame.visible else {
                 continue;
             };
+            let pair = (content, child);
             let node = |shown, kind| FgNode {
                 layer: content_layer,
                 parent: Some(parent_id),
@@ -502,7 +503,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 level: 0,
                 kind,
             };
-            if let Some(place) = self.plan_shader_only((content, child), scale, &frame, visible) {
+            if let Some(place) = self.plan_shader_only(pair, scale, &frame, visible) {
                 sub_children.push(plan_scratch.nodes.len());
                 plan_scratch
                     .nodes
@@ -510,17 +511,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 continue;
             }
             let shown = child_surface_bound(child, frame.snap, scale, target).unwrap_or(visible);
-            let Some(plan) = SurfacePlan::of((content, child), scale, frame.grid, shown) else {
+            let Some(plan) = SurfacePlan::of(pair, scale, frame.grid, shown) else {
                 continue;
             };
-            if let Some(composite) = self.try_cached_direct_shader_effect(
-                (content, child),
-                &plan,
-                frame.snap,
-                shown,
-                visible,
-                scale,
-            ) {
+            if let Some(composite) =
+                self.try_cached_direct_shader_effect(pair, &plan, frame.snap, shown, visible, scale)
+            {
                 let cached_index = plan_scratch.cached_composites.len();
                 plan_scratch.cached_composites.push(Some(composite));
                 sub_children.push(plan_scratch.nodes.len());
@@ -529,8 +525,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     .push(node(shown, FgNodeKind::CachedComposite(cached_index)));
                 continue;
             }
-            let gate = self.nested_admission_gate();
-            match self.source_decision((content, child), &plan, gate) {
+            match self.source_decision(pair, &plan, self.nested_admission_gate()) {
                 SourceDecision::Cached(surface) => {
                     sub_children.push(plan_scratch.nodes.len());
                     plan_scratch
