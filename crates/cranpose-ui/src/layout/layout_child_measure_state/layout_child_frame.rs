@@ -5,11 +5,7 @@ use std::{cell::Cell, rc::Rc};
 use cranpose_core::{NodeError, NodeId, NodeIdCell};
 
 use super::super::LayoutBuilderState;
-use crate::{
-    modifier::Point,
-    thread_state,
-    widgets::nodes::{LayoutCells, LayoutParts},
-};
+use crate::{thread_state, widgets::nodes::LayoutParts};
 
 const FRAME_INTRINSICS_PASS_BIT: u32 = 1 << 31;
 const FRAME_BOUND_BIT: u32 = 1 << 30;
@@ -124,31 +120,6 @@ impl LayoutChildFrame {
                 .builder(key)
                 .map(Rc::clone)
         })
-    }
-
-    // Places a child in the bound pass context without cloning `Rc<LayoutBuilderState>`.
-    #[inline]
-    pub(super) fn place_child(
-        &self,
-        layout_state: &LayoutCells,
-        child_id: NodeId,
-        position: Point,
-    ) {
-        if (self.pass_and_z_index.get() & FRAME_BOUND_BIT) == 0 {
-            return;
-        }
-        let key = self.table_key();
-        thread_state::with(|state| {
-            let builders = state.bound_layout_builders.borrow();
-            if let Some(builder) = builders.builder(key) {
-                layout_state.place(
-                    Some(child_id),
-                    position,
-                    self.parent.get(),
-                    &builder.context,
-                );
-            }
-        });
     }
 
     // Updates the count of placed children with a nonzero z-index.

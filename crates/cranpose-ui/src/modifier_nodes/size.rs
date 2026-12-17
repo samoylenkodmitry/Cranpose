@@ -156,8 +156,48 @@ impl SizeElement {
         self.round_targets(density)
     }
 
+    fn round_fixed_targets(&self, density: f32) -> Constraints {
+        use cranpose_ui_layout::round_to_grid;
+
+        let valid_density = density > 0.0 && density.is_finite();
+        let round_axis = |raw: f32| {
+            let max_v = if valid_density {
+                round_to_grid(raw, density).max(0.0)
+            } else {
+                raw.max(0.0)
+            };
+            let min_v = if max_v.to_bits() == f32::INFINITY.to_bits() {
+                0.0
+            } else {
+                max_v
+            };
+            (min_v, max_v)
+        };
+        let w_raw = self.values[MIN_WIDTH];
+        let h_raw = self.values[MIN_HEIGHT];
+        let (min_width, max_width) = round_axis(w_raw);
+        let (min_height, max_height) = if h_raw.to_bits() == w_raw.to_bits() {
+            (min_width, max_width)
+        } else {
+            round_axis(h_raw)
+        };
+        Constraints {
+            min_width,
+            max_width,
+            min_height,
+            max_height,
+        }
+    }
+
     fn round_targets(&self, density: f32) -> Constraints {
         use cranpose_ui_layout::round_to_px;
+
+        if (self.flags & 0b1111) == 0b1111
+            && self.values[MIN_WIDTH].to_bits() == self.values[MAX_WIDTH].to_bits()
+            && self.values[MIN_HEIGHT].to_bits() == self.values[MAX_HEIGHT].to_bits()
+        {
+            return self.round_fixed_targets(density);
+        }
 
         let max_width_dp = self.max_width();
         let max_width = max_width_dp.map_or(f32::INFINITY, |v| round_to_px(v, density).max(0.0));

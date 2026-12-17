@@ -295,6 +295,12 @@ fn collect_packed_modifier_slices(
     density: f32,
     has_layout: bool,
 ) {
+    if let Some((color, radius, ordinal)) = packed.try_single_srgb_background() {
+        slices.primary.set_single_draw(DrawCommand::Background(
+            crate::BackgroundDraw::from_srgb_placed(color, radius, parts, ordinal),
+        ));
+        return;
+    }
     let mut backgrounds = Backgrounds::default();
     let mut layers = LayerTrack::default();
     let mut padding = EdgeInsets::default();
@@ -394,19 +400,27 @@ fn collect_modifier_slices_into(
     for (modifier_index, node_ref) in chain.head_to_tail().enumerate() {
         let node_caps = node_ref.kind_set();
 
-        // A plain element is a background, a corner shape or a layout
-        // modifier, whose coordinator the draws after it belong past.
-        let site = PlainSite {
-            parts,
-            ordinal: layout_ordinal,
-            padding,
-            displaceable: has_layout,
-            modifier_index,
-        };
-        if let Some(insets) = backgrounds.take_plain(&node_ref, site, density, slices, &mut layers)
-        {
-            padding += insets;
-            layout_ordinal += 1;
+        if let Some((fns, words)) = node_ref.plain_words() {
+            // A plain element is a background, a corner shape, a clip or a
+            // layout modifier, whose coordinator the draws after it belong past.
+            let site = PlainSite {
+                parts,
+                ordinal: layout_ordinal,
+                padding,
+                displaceable: has_layout,
+                modifier_index,
+            };
+            if let Some(insets) = backgrounds.take_plain_words(
+                (fns, words.as_slice(), node_caps),
+                site,
+                density,
+                slices,
+                &mut layers,
+            ) {
+                padding += insets;
+                layout_ordinal += 1;
+            }
+            continue;
         }
 
         node_ref.with_node(|node| {
@@ -472,10 +486,7 @@ fn try_collect_single_text_slice(
                 return false;
             };
             if let Some(handle) = text_node.layout_handle() {
-                slices.primary.set_text(TextSlice::text(
-                    handle,
-                    CoordinatorRect::new(parts, 0, EdgeInsets::default()),
-                ));
+                slices.primary.set_single_text_placed0(handle, parts);
             }
             true
         })
@@ -652,27 +663,26 @@ impl Backgrounds {
     // in the rect of the coordinator at `site`, a corner shape, a clip to
     // that coordinator's bounds, or a layout modifier, whose insets at
     // `density` it returns, zero for all but a padding. `None` for a node.
-    fn take_plain(
+    fn take_plain_words(
         &mut self,
-        node_ref: &cranpose_foundation::ModifierChainNodeRef<'_>,
+        (fns, words, caps): (&cranpose_foundation::PlainFns, &[u32], NodeCapabilities),
         site: PlainSite<'_>,
         density: f32,
         slices: &mut ModifierNodeSlices,
         layers: &mut LayerTrack,
     ) -> Option<EdgeInsets> {
-        let (fns, words) = node_ref.plain_words()?;
-        let words = words.as_slice();
-        if let Some(background) = fns.read::<BackgroundElement>(words) {
-            self.push(background.color(), site.coordinator(), slices);
-            layers.note_draw();
-        } else if let Some(shape) = fns.read::<CornerShapeElement>(words) {
-            self.shape(shape.shape());
-            slices.set_corner_shape(self.last_shape);
-        } else if fns.read::<ClipToBoundsElement>(words).is_some() {
-            self.take_clip_to_bounds(site, slices, layers);
+        if caps.intersects(NodeCapabilities::DRAW) {
+            if let Some(background) = fns.read::<BackgroundElement>(words) {
+                self.push(background.color(), site.coordinator(), slices);
+                layers.note_draw();
+            } else if let Some(shape) = fns.read::<CornerShapeElement>(words) {
+                self.shape(shape.shape());
+                slices.set_corner_shape(self.last_shape);
+            } else if fns.read::<ClipToBoundsElement>(words).is_some() {
+                self.take_clip_to_bounds(site, slices, layers);
+            }
         }
-        fns.capabilities()
-            .contains(NodeCapabilities::LAYOUT)
+        caps.contains(NodeCapabilities::LAYOUT)
             .then(|| match fns.read::<PaddingElement>(words) {
                 Some(element) => crate::modifier_nodes::device_padding(element.padding(), density),
                 None => EdgeInsets::default(),

@@ -639,8 +639,11 @@ impl CoordinatorNodes {
         matches!(self, Self::Empty)
     }
 
+    #[inline]
     pub(super) fn clear(&mut self) {
-        *self = Self::Empty;
+        if !self.is_empty() {
+            *self = Self::Empty;
+        }
     }
 
     pub(super) fn has_offset(&self) -> bool {

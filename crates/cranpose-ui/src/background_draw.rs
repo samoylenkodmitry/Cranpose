@@ -1,11 +1,17 @@
 //! What a background modifier draws, kept as plain data.
 
+use std::rc::Rc;
+
 use cranpose_ui_graphics::{
     BlendMode, CornerRadii, DrawScope, Rect, RoundedCornerShape, ShapeRecorder, Size,
 };
 
-use crate::modifier::{
-    Brush, Color, CoordinatorRect, coordinator_rect::CompactCoordinatorRect, packed::PackedColor,
+use crate::{
+    modifier::{
+        Brush, Color, CoordinatorRect, coordinator_rect::CompactCoordinatorRect,
+        packed::PackedColor,
+    },
+    widgets::nodes::LayoutParts,
 };
 
 #[derive(Clone)]
@@ -53,6 +59,29 @@ const _: () = assert!(
 );
 
 impl BackgroundDraw {
+    #[inline]
+    pub(crate) fn from_srgb_placed(
+        color: [u8; 4],
+        radius: f32,
+        parts: Option<&Rc<LayoutParts>>,
+        ordinal: usize,
+    ) -> Self {
+        let coordinator = match parts {
+            Some(parts) => CompactCoordinatorRect::Placed {
+                parts: Rc::downgrade(parts),
+                ordinal: u32::try_from(ordinal).unwrap_or(u32::MAX),
+            },
+            None => CompactCoordinatorRect::Node,
+        };
+        Self {
+            fill: BackgroundFill::Srgb {
+                color,
+                radius,
+                coordinator,
+            },
+        }
+    }
+
     pub(crate) fn new(
         color: Color,
         shape: Option<RoundedCornerShape>,

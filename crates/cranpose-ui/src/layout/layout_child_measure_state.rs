@@ -7,8 +7,7 @@ use std::{
 };
 
 use cranpose_core::{MemoryApplier, Node, NodeError, NodeId, NodeIdCell};
-use cranpose_ui_graphics::shared_sort::sort_positions;
-use cranpose_ui_layout::{AlignmentLines, Constraints, MeasurePolicy, Placement};
+use cranpose_ui_layout::{Constraints, MeasurePolicy, Placement};
 use smallvec::SmallVec;
 
 use super::{
@@ -108,9 +107,11 @@ impl LayoutBuilderState {
 }
 
 mod layout_child_frame;
+mod placements;
 
 use layout_child_frame::PlacedZIndexChange;
 pub(super) use layout_child_frame::{ChildPass, LayoutChildFrame};
+pub(super) use placements::{index_placements, inherited_alignment_lines, placement_for_child};
 
 pub(super) struct LayoutChildBinding<'a> {
     pub(super) parts: &'a Rc<LayoutParts>,
@@ -124,19 +125,21 @@ pub(super) struct LayoutChildBinding<'a> {
     pub(super) descendant_dirty: bool,
 }
 
-// Bit flags packed into the upper 9 bits of `LayoutChildMeasureState::slot_and_flags`.
-const REVISION_MASK: u32 = (1 << 22) - 1;
-const FLAGS_SHIFT: u32 = 22;
-const FLAG_IN_PARENT_ZERO: u32 = 1 << FLAGS_SHIFT;
-const FLAG_LAYOUT_NODE: u32 = 1 << (FLAGS_SHIFT + 1);
-const FLAG_FORCE_REMEASURE: u32 = 1 << (FLAGS_SHIFT + 2);
-const FLAG_READ_INTRINSICS: u32 = 1 << (FLAGS_SHIFT + 3);
-const FLAG_MEASURED_THIS_PASS: u32 = 1 << (FLAGS_SHIFT + 4);
-const FLAG_HAS_IN_PARENT: u32 = 1 << (FLAGS_SHIFT + 5);
-const FLAG_COUNTED_Z_INDEX: u32 = 1 << (FLAGS_SHIFT + 6);
-const FLAG_HAS_MEASURED_CONSTRAINTS: u32 = 1 << (FLAGS_SHIFT + 7);
-const FLAG_HAS_PARENT_DATA: u32 = 1 << (FLAGS_SHIFT + 8);
-const FLAG_HAS_SUBCOMPOSE_SLOT: u32 = 1 << (FLAGS_SHIFT + 9);
+// Bit flags packed into the upper 12 bits of `LayoutChildMeasureState::revision_and_flags`.
+const REVISION_MASK: u32 = (1 << 20) - 1;
+const FLAGS_SHIFT: u32 = 20;
+const FLAG_PASS_MEASURES: u32 = 1 << FLAGS_SHIFT;
+const FLAG_BOUND_FRAME: u32 = 1 << (FLAGS_SHIFT + 1);
+const FLAG_IN_PARENT_ZERO: u32 = 1 << (FLAGS_SHIFT + 2);
+const FLAG_LAYOUT_NODE: u32 = 1 << (FLAGS_SHIFT + 3);
+const FLAG_FORCE_REMEASURE: u32 = 1 << (FLAGS_SHIFT + 4);
+const FLAG_READ_INTRINSICS: u32 = 1 << (FLAGS_SHIFT + 5);
+const FLAG_MEASURED_THIS_PASS: u32 = 1 << (FLAGS_SHIFT + 6);
+const FLAG_HAS_IN_PARENT: u32 = 1 << (FLAGS_SHIFT + 7);
+const FLAG_COUNTED_Z_INDEX: u32 = 1 << (FLAGS_SHIFT + 8);
+const FLAG_HAS_MEASURED_CONSTRAINTS: u32 = 1 << (FLAGS_SHIFT + 9);
+const FLAG_HAS_PARENT_DATA: u32 = 1 << (FLAGS_SHIFT + 10);
+const FLAG_HAS_SUBCOMPOSE_SLOT: u32 = 1 << (FLAGS_SHIFT + 11);
 
 // A parent's record of one child. It sits in the child's parts, as a node
 // has one parent: the parent lists the parts of its children, and reads
@@ -144,7 +147,7 @@ const FLAG_HAS_SUBCOMPOSE_SLOT: u32 = 1 << (FLAGS_SHIFT + 9);
 pub(crate) struct LayoutChildMeasureState {
     // The child, `None` until a parent binds the record.
     node_id: NodeIdCell,
-    // Low 22 bits: last bound cache revision; high 10 bits: `FLAG_*`.
+    // Low 20 bits: last bound cache revision; high 12 bits: `FLAG_*`.
     // Rare `SharedParentData` and `SubcomposeSlot` live in `UiThreadState`
     // gated by `FLAG_HAS_PARENT_DATA` and `FLAG_HAS_SUBCOMPOSE_SLOT`.
     revision_and_flags: Cell<u32>,
@@ -216,7 +219,7 @@ impl LayoutChildMeasureState {
 
     #[inline]
     fn set_revision(&self, revision: u32) {
-        debug_assert!(revision <= REVISION_MASK, "cache revision fits in 22 bits");
+        debug_assert!(revision <= REVISION_MASK, "cache revision fits in 20 bits");
         let flags = self.revision_and_flags.get() & !REVISION_MASK;
         self.revision_and_flags
             .set(flags | (revision & REVISION_MASK));
@@ -371,8 +374,9 @@ impl LayoutChildMeasureState {
     }
 
     // Whether the pass that binds the record measures its parent.
+    #[inline]
     pub(super) fn measures(&self) -> bool {
-        self.with_frame(LayoutChildFrame::measures).unwrap_or(false)
+        self.flag(FLAG_PASS_MEASURES)
     }
 
     // The builder of the pass the record's parent is bound to.
@@ -441,7 +445,7 @@ impl LayoutChildMeasureState {
         policy: &dyn MeasurePolicy,
         data: &SharedParentData,
     ) -> bool {
-        if !read_cell(&self.frame, Option::is_some) {
+        if !self.flag(FLAG_BOUND_FRAME) {
             return true;
         }
         if !self.flag(FLAG_HAS_PARENT_DATA) {
@@ -488,7 +492,6 @@ impl LayoutChildMeasureState {
         self.clear_parent_data();
         self.clear_subcompose_slot();
         self.frame.take();
-        self.set_has_measured_constraints(false);
         self.revision_and_flags.set(
             (self.revision_and_flags.get() & (REVISION_MASK | FLAG_LAYOUT_NODE))
                 | FLAG_FORCE_REMEASURE,
@@ -503,6 +506,18 @@ impl LayoutChildMeasureState {
         self.revision_and_flags.set(FLAG_FORCE_REMEASURE);
     }
 
+    #[inline]
+    fn activate_child_cache(parts: &LayoutParts, dirty: bool, pass: &LayoutBuilderState) -> bool {
+        let child_epoch = parts.cache().epoch();
+        let stale = dirty
+            || (pass.cache_floor != 0
+                && (child_epoch == 0
+                    || child_epoch.wrapping_sub(pass.cache_floor) >= (1u32 << 31)));
+        let cache_epoch = if stale { pass.cache_epoch } else { child_epoch };
+        parts.activate_cache(cache_epoch);
+        stale
+    }
+
     // `measures` tells whether the pass measures the record's parent.
     fn bind_cache(
         &self,
@@ -511,19 +526,20 @@ impl LayoutChildMeasureState {
         measures: bool,
         pass: &LayoutBuilderState,
     ) {
-        let child_epoch = parts.cache().epoch();
-        let stale = dirty
-            || (pass.cache_floor != 0
-                && (child_epoch == 0
-                    || child_epoch.wrapping_sub(pass.cache_floor) >= (1u32 << 31)));
-        let cache_epoch = if stale { pass.cache_epoch } else { child_epoch };
-        parts.activate_cache(cache_epoch);
-        self.set_force_remeasure(stale || descendant_dirty);
-        if measures {
-            self.set_measured_this_pass(false);
-            self.set_has_measured_constraints(false);
-            self.set_read_intrinsics(false);
+        let stale = Self::activate_child_cache(parts, dirty, pass);
+        let mut bits = self.revision_and_flags.get();
+        if stale || descendant_dirty {
+            bits |= FLAG_FORCE_REMEASURE;
+        } else {
+            bits &= !FLAG_FORCE_REMEASURE;
         }
+        if measures {
+            bits = (bits | FLAG_PASS_MEASURES)
+                & !(FLAG_MEASURED_THIS_PASS | FLAG_HAS_MEASURED_CONSTRAINTS | FLAG_READ_INTRINSICS);
+        } else {
+            bits &= !FLAG_PASS_MEASURES;
+        }
+        self.revision_and_flags.set(bits);
     }
 }
 
@@ -546,14 +562,42 @@ impl LayoutParts {
         pass: &LayoutBuilderState,
     ) {
         let record = self.record();
-        if !record.is_of(children) {
-            record.release();
+        let measures = children.frame.measures();
+        if record.revision_and_flags.get() == FLAG_FORCE_REMEASURE {
+            // Fresh or started-over record: unbound, with no side-table entries.
             record.frame.set(Some(Rc::downgrade(children)));
+            record.node_id.set(Some(child_id));
+            let stale = LayoutChildMeasureState::activate_child_cache(self, binding.dirty, pass);
+            let mut bits = (self.cache().revision() & REVISION_MASK) | FLAG_BOUND_FRAME;
+            if stale || binding.descendant_dirty {
+                bits |= FLAG_FORCE_REMEASURE;
+            }
+            if measures {
+                bits |= FLAG_PASS_MEASURES;
+            }
+            if binding.layout_node {
+                bits |= FLAG_LAYOUT_NODE;
+            }
+            record.revision_and_flags.set(bits);
+            if self.layout_state().z_index() != 0.0 {
+                record.note_z_index(parent_parts, true);
+            }
+            if binding.parent_data.is_some() {
+                record.set_parent_data(&binding.parent_data);
+            }
+            return;
+        }
+        if !record.flag(FLAG_BOUND_FRAME) || !record.is_of(children) {
+            if record.flag(FLAG_BOUND_FRAME) {
+                record.release();
+            }
+            record.frame.set(Some(Rc::downgrade(children)));
+            record.set_flag(FLAG_BOUND_FRAME, true);
         }
         record.node_id.set(Some(child_id));
         let cache = self.cache();
         let dirt = (binding.dirty, binding.descendant_dirty);
-        record.bind_cache(self, dirt, children.frame.measures(), pass);
+        record.bind_cache(self, dirt, measures, pass);
         record.set_revision(cache.revision());
         record.note_z_index(parent_parts, self.layout_state().z_index() != 0.0);
         record.set_flag(FLAG_LAYOUT_NODE, binding.layout_node);
@@ -595,29 +639,30 @@ impl LayoutParts {
     }
 
     // Places the child where its parent's placement says.
-    pub(super) fn place_at(&self, parent_parts: &Rc<Self>, position: Point, z_index: f32) {
-        let record = self.record();
-        self.place_retained(position);
-        if self.layout_state().z_index().to_bits() != z_index.to_bits() {
-            record.note_z_index(Some(parent_parts), z_index != 0.0);
-            self.layout_state()
-                .set_z_index(Some(record.child_id()), z_index);
+    #[inline]
+    pub(super) fn place_at(
+        &self,
+        (parent_id, parent_parts): (NodeId, &Rc<Self>),
+        child_id: NodeId,
+        position: Point,
+        z_index: f32,
+        context: &AppContext,
+    ) {
+        let layout_state = self.layout_state();
+        layout_state.place(Some(child_id), position, Some(parent_id), context);
+        if layout_state.z_index().to_bits() != z_index.to_bits() {
+            self.record()
+                .note_z_index(Some(parent_parts), z_index != 0.0);
+            layout_state.set_z_index(Some(child_id), z_index);
         }
-    }
-
-    pub(super) fn place_retained(&self, position: Point) {
-        let record = self.record();
-        record.with_frame(|frame| {
-            frame.place_child(self.layout_state(), record.child_id(), position);
-        });
     }
 
     // Counts the child unplaced in this pass: its parent's last measure
     // neither measured nor placed it, so the scene drops what it drew.
     #[inline]
-    fn unplace(&self) {
+    fn unplace(&self, context: &AppContext) {
         if self.layout_state().is_placed() {
-            self.unplace_placed();
+            self.unplace_placed(context);
         }
     }
 
@@ -625,12 +670,10 @@ impl LayoutParts {
     // passes, and only the first finds it placed.
     #[cold]
     #[inline(never)]
-    fn unplace_placed(&self) {
+    fn unplace_placed(&self, context: &AppContext) {
         let record = self.record();
-        record.with_builder(|builder| {
-            self.layout_state()
-                .clear_placed(Some(record.child_id()), &builder.context);
-        });
+        self.layout_state()
+            .clear_placed(Some(record.child_id()), context);
     }
 
     // The intrinsic size of a child that is a layout node, from its
@@ -774,7 +817,8 @@ impl LayoutRuntimeState {
     // measure keeps nothing.
     pub(super) fn place_measured_children(
         &self,
-        parent_parts: &Rc<LayoutParts>,
+        parent: (NodeId, &Rc<LayoutParts>),
+        context: &AppContext,
         placements: &[Placement],
         placement_indices: &[usize],
     ) {
@@ -783,7 +827,7 @@ impl LayoutRuntimeState {
             let record = child.record();
             if !record.take_measured_this_pass() {
                 record.clear_in_parent();
-                child.unplace();
+                child.unplace(context);
                 continue;
             }
             let Some(offset) = child.cache().held_offset() else {
@@ -797,85 +841,13 @@ impl LayoutRuntimeState {
                     x: placement.x + offset.x,
                     y: placement.y + offset.y,
                 };
-                child.place_at(parent_parts, position, placement.z_index);
+                child.place_at(parent, child_id, position, placement.z_index, context);
                 record.mark_in_parent_placed();
             } else {
                 record.mark_in_parent_origin();
             }
         }
     }
-}
-
-fn placement_position(placement: Option<&Placement>) -> Point {
-    placement.map_or_default(|placement| Point {
-        x: placement.x,
-        y: placement.y,
-    })
-}
-
-pub(super) fn inherited_alignment_lines(
-    child_states: &[LayoutChildMeasurable],
-    placements: &[Placement],
-    placement_indices: &mut Vec<usize>,
-) -> AlignmentLines {
-    if child_states.is_empty() {
-        return AlignmentLines::default();
-    }
-    index_placements(child_states, placements, placement_indices);
-    let mut lines = AlignmentLines::default();
-    for (index, child) in child_states.iter().enumerate() {
-        let record = child.record();
-        if !record.measured_this_pass() {
-            continue;
-        }
-        if let Some(child_lines) = child.cache().held_alignment_lines() {
-            let placement =
-                placement_for_child(placements, placement_indices, index, record.child_id());
-            lines.merge(child_lines.translated(placement_position(placement).y));
-        }
-    }
-    lines
-}
-
-// Leaves `placement_indices` empty when `placements` follow the children
-// in their order, which `placement_for_child` then reads by position, and
-// otherwise fills it with the placements' positions by child id.
-pub(super) fn index_placements(
-    child_states: &[LayoutChildMeasurable],
-    placements: &[Placement],
-    placement_indices: &mut Vec<usize>,
-) {
-    placement_indices.clear();
-    let in_child_order = placements.len() == child_states.len()
-        && placements
-            .iter()
-            .zip(child_states)
-            .all(|(placement, child)| placement.node_id == child.record().child_id());
-    if !in_child_order {
-        placement_indices.extend(0..placements.len());
-        // The sort every caller shares: a sort of its own for these positions
-        // costs a 32-bit board 9.6 KB of flash.
-        sort_positions(placement_indices, &mut |a, b| {
-            (placements[a].node_id, a).cmp(&(placements[b].node_id, b))
-        });
-    }
-}
-
-pub(super) fn placement_for_child<'a>(
-    placements: &'a [Placement],
-    indices: &[usize],
-    child_index: usize,
-    node_id: NodeId,
-) -> Option<&'a Placement> {
-    let index = if indices.is_empty() {
-        child_index
-    } else {
-        let first = indices.partition_point(|&index| placements[index].node_id < node_id);
-        *indices.get(first)?
-    };
-    placements
-        .get(index)
-        .filter(|placement| placement.node_id == node_id)
 }
 
 // What a node keeps for measuring its children, in their order, alongside
@@ -932,10 +904,9 @@ impl LayoutChildren {
         binding: LayoutChildBinding<'_>,
         pass: &LayoutBuilderState,
     ) {
-        let here = list
-            .get(position)
-            .is_some_and(|child| Rc::ptr_eq(child, binding.parts));
-        if !here {
+        if position == list.len() {
+            list.push(LayoutChildMeasurable::new(Rc::clone(binding.parts)));
+        } else if !Rc::ptr_eq(&list[position], binding.parts) {
             Self::bind_at(list, position, binding.parts);
         }
         binding

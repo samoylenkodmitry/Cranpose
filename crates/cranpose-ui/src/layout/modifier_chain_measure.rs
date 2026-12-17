@@ -27,6 +27,16 @@ pub(super) struct ModifierChainMeasurement {
     pub(super) hold: Option<cranpose_ui_layout::ConstraintsHold>,
     pub(super) ignores_child_sizes: bool,
     pub(super) invalidations: u8,
+    pub(super) moved_coordinators: bool,
+}
+
+impl ModifierChainMeasurement {
+    #[inline]
+    pub(super) fn measured_node(&self) -> super::MeasuredNode {
+        super::MeasuredNode::new(self.size, self.offset, self.content_offset)
+            .with_alignment_lines(self.alignment_lines)
+            .with_window_root(self.window_root)
+    }
 }
 
 #[expect(
@@ -46,7 +56,7 @@ impl LayoutBuilderState {
             drop(applier);
             let runtime_state = parts.runtime_state().borrow();
             let (mut empty_placements, mut empty_indices) = (Vec::new(), Vec::new());
-            let (prev_geometry, measurement) = self.measure_chain_from_parts(
+            let (prev_geometry, mut measurement) = self.measure_chain_from_parts(
                 (node_id, parts, &runtime_state),
                 (chain, constraints),
                 (&mut empty_placements, &mut empty_indices),
@@ -56,6 +66,7 @@ impl LayoutBuilderState {
                 (measurement.size, measurement.content_offset),
                 measurement.inner_size,
             );
+            measurement.moved_coordinators = runtime_state.take_moved_coordinators();
             return Ok(measurement);
         };
         let _frame_binding_cleanup = self.child_error.enter(parts.runtime_state());
@@ -68,7 +79,7 @@ impl LayoutBuilderState {
         drop(applier);
 
         let runtime_state = parts.runtime_state().borrow();
-        let (prev_geometry, measurement) = self.measure_chain_from_parts(
+        let (prev_geometry, mut measurement) = self.measure_chain_from_parts(
             (node_id, parts, &runtime_state),
             (chain, constraints),
             (&mut pools.placements, &mut pools.placement_indices),
@@ -94,7 +105,13 @@ impl LayoutBuilderState {
             (measurement.size, measurement.content_offset),
             measurement.inner_size,
         );
-        runtime_state.place_measured_children(parts, &pools.placements, &pools.placement_indices);
+        measurement.moved_coordinators = runtime_state.take_moved_coordinators();
+        runtime_state.place_measured_children(
+            (node_id, parts),
+            &self.context,
+            &pools.placements,
+            &pools.placement_indices,
+        );
         Ok(measurement)
     }
 
@@ -202,6 +219,7 @@ impl LayoutBuilderState {
                     trace,
                 ),
             invalidations,
+            moved_coordinators: false,
         };
         // A window root measures through its chain: the window root node is
         // a layout modifier.
@@ -396,5 +414,6 @@ fn measure_without_modifier_chain(
                 .measure_policy()
                 .ignores_child_sizes(children, constraints),
         invalidations: 0,
+        moved_coordinators: false,
     }
 }

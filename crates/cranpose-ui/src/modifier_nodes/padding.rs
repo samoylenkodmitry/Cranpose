@@ -209,6 +209,24 @@ impl PlainLayout for PaddingElement {
 // Compose's `roundToPx` puts every padding side.
 pub(crate) fn device_padding(padding: EdgeInsets, density: f32) -> EdgeInsets {
     use cranpose_ui_layout::round_to_px;
+    let l = padding.left.to_bits();
+    let t = padding.top.to_bits();
+    let r = padding.right.to_bits();
+    let b = padding.bottom.to_bits();
+    if l == r && t == b {
+        let h = round_to_px(padding.left, density);
+        let v = if l == t {
+            h
+        } else {
+            round_to_px(padding.top, density)
+        };
+        return EdgeInsets {
+            left: h,
+            top: v,
+            right: h,
+            bottom: v,
+        };
+    }
     EdgeInsets {
         left: round_to_px(padding.left, density),
         top: round_to_px(padding.top, density),

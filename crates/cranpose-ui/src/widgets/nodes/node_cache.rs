@@ -414,7 +414,7 @@ const HAS_MEASUREMENT_BIT: u8 = 1 << 6;
 const PLAIN_EMPTY_BIT: u8 = 1 << 7;
 const DIRT_BITS_MASK: u8 =
     DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT | DIRT_DESC_LAYOUT_BIT | DIRT_DESC_MEASURE_BIT;
-const REVISION_MASK: u32 = (1 << 22) - 1;
+const REVISION_MASK: u32 = (1 << 20) - 1;
 const HAS_NONZERO_OFFSET_BIT: u32 = 1 << 22;
 const HAS_ALIGNMENT_LINES_BIT: u32 = 1 << 23;
 const FLAGS_SHIFT: u32 = 24;
@@ -422,7 +422,7 @@ const NON_FLAGS_MASK: u32 = (1 << FLAGS_SHIFT) - 1;
 
 pub(crate) struct NodeCache {
     cache: Cell<CachedMeasurement>,
-    // Bits 0..22: `revision` (counts clears and drops so a parent's record
+    // Bits 0..20: `revision` (counts clears and drops so a parent's record
     // detects recycled parts); bits 22..24: cached offset/baseline flags;
     // bits 24..32: `LayoutDirt`, intrinsic/ignore, and cache occupancy flags.
     revision_and_flags: Cell<u32>,
@@ -738,6 +738,11 @@ impl NodeCache {
     #[inline]
     pub(crate) fn has_measurement(&self) -> bool {
         self.flag(HAS_MEASUREMENT_BIT)
+    }
+
+    #[inline]
+    pub(crate) fn is_plain_empty(&self) -> bool {
+        self.flag(PLAIN_EMPTY_BIT)
     }
 
     // Lets go of the measurement the cache holds, for a measure of the node
