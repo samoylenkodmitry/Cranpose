@@ -396,6 +396,7 @@ impl PrimarySlice {
         }
     }
 
+    #[inline]
     pub(super) fn clear(&mut self) {
         match self {
             Self::Empty => {}
@@ -441,6 +442,37 @@ impl PrimarySlice {
         match self {
             Self::Many(multi) => multi,
             _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn set_single_text_placed0(
+        &mut self,
+        layout: TextPreparedLayoutHandle,
+        parts: Option<&Rc<LayoutParts>>,
+    ) {
+        if matches!(self, Self::Empty) {
+            *self = match parts {
+                Some(parts) => Self::TextPlaced0 {
+                    layout,
+                    parts: Rc::downgrade(parts),
+                },
+                None => Self::TextNode(layout),
+            };
+            return;
+        }
+        self.set_text(TextSlice::text(
+            layout,
+            CoordinatorRect::new(parts, 0, EdgeInsets::default()),
+        ));
+    }
+
+    #[inline]
+    pub(super) fn set_single_draw(&mut self, command: DrawCommand) {
+        if matches!(self, Self::Empty) {
+            *self = Self::OneDraw(command);
+        } else {
+            self.push_draw(command);
         }
     }
 

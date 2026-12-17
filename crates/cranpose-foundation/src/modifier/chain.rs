@@ -621,6 +621,12 @@ impl ModifierNodeChain {
         }
     }
 
+    /// Returns whether the chain holds a single non-delegating node entry.
+    #[inline]
+    pub fn is_single_node(&self) -> bool {
+        matches!(self.entries, ChainEntries::OneNode { .. })
+    }
+
     /// The elements of the chain's nodes, one for each in chain order: those
     /// the chain was last updated from, or equal ones it kept, or the nodes
     /// that hold every value of them.
@@ -754,6 +760,7 @@ impl ModifierNodeChain {
     /// Returns the shared node at the given index, `None` for a plain
     /// element, which has none. Coordinators compare it with the node they
     /// hold and clone it only to hold a new one.
+    #[inline]
     pub fn get_node_rc(&self, index: usize) -> Option<&Rc<RefCell<dyn ModifierNode>>> {
         self.entries.node_rc(index)
     }

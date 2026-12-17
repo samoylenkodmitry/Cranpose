@@ -918,6 +918,7 @@ impl ModifierNodeSlices {
     }
 
     /// Resets the slice collection for reuse, retaining vector capacity.
+    #[inline]
     pub fn clear(&mut self) {
         self.primary.clear();
     }

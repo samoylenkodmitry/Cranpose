@@ -516,6 +516,24 @@ impl CoordinatorChain {
             self.sync_node_flags();
             return inputs;
         }
+        if self.nodes.is_empty()
+            && chain.is_single_node()
+            && let Some(node) = chain.get_node_rc(0)
+        {
+            if node.borrow().as_layout_node().is_some() {
+                self.nodes = CoordinatorNodes::OneNode {
+                    index: 0,
+                    node: std::rc::Rc::clone(node),
+                };
+                self.state.trailing_pass_through = 0;
+                inputs.uses_chain = true;
+            } else {
+                self.state.trailing_pass_through = 1;
+            }
+            self.state.clear_flag(CHAIN_ALL_DIRECT_BIT);
+            self.state.clear_flag(CHAIN_HAS_OFFSET_BIT);
+            return inputs;
+        }
         // The layout modifiers of the chain in order, with their entries,
         // which a rebuild reads again: a chain holds a few.
         let mut layouts: SmallVec<[(usize, Found<'_>); 8]> = SmallVec::new();

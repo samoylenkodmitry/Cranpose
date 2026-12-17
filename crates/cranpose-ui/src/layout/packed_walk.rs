@@ -41,7 +41,6 @@ pub(in crate::layout) fn try_build_packed_nodes(
         }
         let slot = &mut slots[count];
         slot.0 = index_u16;
-        slot.2 = [0; PLAIN_WORDS_MAX];
         slot.1 = match op {
             PackedOp::Size(el) => {
                 encode_words(&el.prepared(at), &mut slot.2);

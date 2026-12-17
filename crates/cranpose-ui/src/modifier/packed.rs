@@ -7,6 +7,8 @@ use cranpose_foundation::{DynModifierElement, NodeCapabilities, PlainElement, pl
 use cranpose_ui_layout::IntrinsicSize;
 
 use super::{Color, EdgeInsets, RoundedCornerShape, elements::ModifierElements};
+mod slice_fast;
+
 use crate::modifier_nodes::{
     AlignmentElement, BackgroundElement, ClipToBoundsElement, CornerShapeElement, FillElement,
     FractionalOffsetElement, IntrinsicSizeElement, OffsetElement, PaddingElement, SizeElement,
