@@ -118,12 +118,14 @@ readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 feed ticker ticke
 # of its own. FORMAT names the rows that this script writes; a new one
 # measures a kept base again.
 readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
-readonly FORMAT=9
+readonly FORMAT=10
 # BUILD names how this script builds a base; a kept base of another is
 # built again.
-readonly BUILD=2
+readonly BUILD=3
 # Where the builds' debug info and `file!()` place the tree on every side.
 readonly SOURCE_ROOT=/src
+# The one path where every side builds, under the fat LTO lock.
+readonly BUILD_TREE="$SHARED/build/src"
 
 self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 
@@ -282,9 +284,10 @@ build_bin() {
     shift 3
     local json="$dir/build-$side-$name.json" exe
     (
-        cd "$src"
         [ -z "$target" ] || export CARGO_TARGET_DIR="$target"
-        fatlto "$@" --message-format=json-render-diagnostics
+        mkdir -p "$BUILD_TREE"
+        fatlto bash -c 'rsync -rlpc --delete --exclude /target/ "$1/" "$2/" && cd "$2" && shift 2 && exec "$@"' \
+            _ "$src" "$BUILD_TREE" "$@" --message-format=json-render-diagnostics
     ) > "$json"
     exe=$(grep "\"name\":\"$name\"" "$json" |
         grep -o '"executable":"[^"]*"' | tail -1 | cut -d'"' -f4)
@@ -299,10 +302,11 @@ build() {
     local side=$1 app_target=${2:-} ws_target=${3:-}
     mkdir -p "$dir/bin"
     export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_STRIP=none
-    # The bench app takes the framework as path dependencies, whose `file!()`
-    # names the tree: a base's tree and a head's would hash and copy names of
-    # other lengths for the same code.
-    export RUSTFLAGS="--remap-path-prefix=$src=$SOURCE_ROOT"
+    # Every side builds in BUILD_TREE: cargo hashes the absolute path of the
+    # bench app's path dependencies into their crate ids, and so into every
+    # symbol and type id, and `file!()` names it. A base and a head of the
+    # same code then build alike.
+    export RUSTFLAGS="--remap-path-prefix=$BUILD_TREE=$SOURCE_ROOT"
     export CARGO_PROFILE_BENCH_DEBUG=line-tables-only CARGO_PROFILE_BENCH_STRIP=none
     build_bin "$side" steady_frames "$app_target" \
         cargo build --release --manifest-path benchmarks/compose-vs-cranpose/cranpose-app/Cargo.toml \
