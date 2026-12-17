@@ -139,7 +139,7 @@ fn update_dirty_record(
     let pass = ParentPass::of(store, lineage);
     // A dirty record in 3D, or one beneath a record in 3D, changes what lies
     // in 3D.
-    if pass.in_space || store.layer(record).graphics_layer().space.is_some() {
+    if pass.in_space || store.in_space(record) {
         note_space_change();
     }
     if store.kind(record) == RecordKind::Leaf {
@@ -174,30 +174,29 @@ struct Lineage {
     // Where the children of the parent lie, worked out at the first read:
     // only an update that publishes window origins reads it.
     children: ChildrenOrigin,
-    // Whether the parent or a record above it translates its content.
-    translated: bool,
     // Whether the parent or a record above it lies in 3D.
     in_space: bool,
 }
 
 impl Lineage {
     fn of(store: &SceneStore, parent: RecordId) -> Self {
-        let mut lineage = Self {
+        Self {
             children: ChildrenOrigin::of(parent),
-            translated: false,
-            in_space: false,
-        };
-        let mut record = Some(parent);
-        while let Some(current) = record
-            && !(lineage.translated && lineage.in_space)
-        {
-            let layer = store.layer(current);
-            lineage.translated |= layer.translated_content_context();
-            lineage.in_space |= layer.graphics_layer().space.is_some();
-            record = store.parent(current);
+            in_space: store.holds_space() && lies_in_space(store, parent),
         }
-        lineage
     }
+}
+
+// Whether `record` or a record above it lies in 3D.
+fn lies_in_space(store: &SceneStore, record: RecordId) -> bool {
+    let mut next = Some(record);
+    while let Some(current) = next {
+        if store.in_space(current) {
+            return true;
+        }
+        next = store.parent(current);
+    }
+    false
 }
 
 #[derive(Clone, Copy)]
@@ -212,7 +211,6 @@ impl ParentPass {
         Self {
             inherited: Inherited {
                 motion_context_animated: parent.motion_context_animated(),
-                translated_content_context: lineage.translated,
                 parent_content_offset: parent.content_offset(),
             },
             in_space: lineage.in_space,

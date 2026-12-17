@@ -502,7 +502,6 @@ fn climb(applier: &MemoryApplier, node: NodeId, stop: impl Fn(NodeId) -> bool) -
 #[derive(Clone, Copy, Default)]
 struct Inherited {
     motion_context_animated: bool,
-    translated_content_context: bool,
     parent_content_offset: Point,
 }
 

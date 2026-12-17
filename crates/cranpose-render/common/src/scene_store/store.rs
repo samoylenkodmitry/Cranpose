@@ -46,6 +46,8 @@ pub struct SceneStore {
     pub(super) marks: own_marks::Marks,
     pub(super) props: Slab<LayerProps>,
     pub(super) graphics_layers: Slab<GraphicsLayer>,
+    // How many of `graphics_layers` lie in 3D.
+    pub(super) space_layers: u32,
     pub(super) transforms: Slab<ProjectiveTransform>,
     pub(super) draws: Slab<DrawPrimitiveNode>,
     pub(super) texts: ChunkedSlab<TextPrimitiveNode>,
@@ -125,6 +127,7 @@ impl SceneStore {
             marks: own_marks::Marks::default(),
             props: Slab::default(),
             graphics_layers: Slab::default(),
+            space_layers: 0,
             transforms: Slab::default(),
             draws: Slab::default(),
             texts: Slab::default(),
@@ -484,6 +487,7 @@ impl SceneStore {
         self.record_graphics_layers.clear();
         self.props.clear();
         self.graphics_layers.clear();
+        self.space_layers = 0;
         self.transforms.clear();
         self.draws.clear();
         self.texts.clear();

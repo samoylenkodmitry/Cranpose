@@ -97,8 +97,6 @@ impl TranslateGeometry {
         TranslateAncestorContext {
             inherited: Inherited {
                 motion_context_animated: container.motion_context_animated(),
-                translated_content_context: ancestors.inherited.translated_content_context
-                    || container.translated_content_context(),
                 parent_content_offset: self.content_offset,
             },
             parent_abs: self

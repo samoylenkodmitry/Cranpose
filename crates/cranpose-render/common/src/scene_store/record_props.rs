@@ -92,6 +92,7 @@ impl SceneStore {
         if flags.contains(RecordFlags::HAS_GRAPHICS_LAYER)
             && let Some(slot) = self.record_graphics_layers.remove(&key)
         {
+            self.space_layers -= u32::from(self.graphics_layers[slot.index()].space.is_some());
             self.graphics_layers.remove(slot.index());
         }
         self.tree[index].flags = flags.without(
@@ -129,6 +130,22 @@ impl SceneStore {
     pub fn graphics_layer(&self, id: RecordId) -> Option<&GraphicsLayer> {
         self.graphics_layer_id(id.index())
             .map(|slot| &self.graphics_layers[slot.index()])
+    }
+
+    // Whether a graphics layer of the store lies in 3D.
+    #[inline]
+    pub(crate) fn holds_space(&self) -> bool {
+        self.space_layers != 0
+    }
+
+    // Whether the graphics layer of `id` lies in 3D: never while no layer of
+    // the store does, which the store reads without a look at `id`.
+    #[inline]
+    pub(crate) fn in_space(&self, id: RecordId) -> bool {
+        self.holds_space()
+            && self
+                .graphics_layer(id)
+                .is_some_and(|layer| layer.space.is_some())
     }
 
     /// Sets the graphics layer of `id`; `None` reads as the default. A record
@@ -214,6 +231,13 @@ impl SceneStore {
             }
             (None, None) => return GraphicsLayerWrite::Unchanged,
         };
+        if space_changed {
+            if layer.is_some_and(|layer| layer.space.is_some()) {
+                self.space_layers += 1;
+            } else {
+                self.space_layers -= 1;
+            }
+        }
         if let Some(slot) = slot_update {
             let key = Self::record_map_key(index);
             let flags = self.tree[index].flags;
