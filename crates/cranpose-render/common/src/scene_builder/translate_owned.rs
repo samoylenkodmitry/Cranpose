@@ -306,11 +306,8 @@ pub(super) fn reconcile_mixed_branch(
     prepared: &PreparedMixedBranch,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
     scratch: &mut TranslateScratch,
-    ancestors: TranslateAncestorContext<'_>,
 ) -> ReconciledMixedBranch {
-    let children = prepared
-        .geometry
-        .children_context(store.layer(container), ancestors);
+    let children = prepared.geometry.children_context(store.layer(container));
     let mut owned_mutated = false;
     if children_kept_in_order(applier, store, prepared.ownership, scratch) {
         let (all_ok, updated) = try_update_kept_owned_in_place(

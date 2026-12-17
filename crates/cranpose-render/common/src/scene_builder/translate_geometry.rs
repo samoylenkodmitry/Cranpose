@@ -87,12 +87,11 @@ impl TranslateGeometry {
         }
     }
 
-    // What the children of `container`, the layer laid out here beneath
-    // `ancestors`, take from it.
+    // What the children of `container`, the layer laid out here, take from
+    // it.
     pub(super) fn children_context<'a>(
         &'a self,
         container: LayerRef<'_>,
-        ancestors: TranslateAncestorContext<'_>,
     ) -> TranslateAncestorContext<'a> {
         TranslateAncestorContext {
             inherited: Inherited {
