@@ -2,9 +2,9 @@ use cranpose_ui_graphics::Rect;
 
 use crate::{
     bidi_level::BidiLevel,
-    body_lines::{BodyLines, RunSlice},
-    glyph_ink::{InkReach, OutlineBox},
-    index_range::widen,
+    body_lines::{BodyLines, RunSlice, SingleLineContext},
+    glyph_ink::InkReach,
+    index_range::{narrow, widen},
     laid_glyphs::{LaidGlyphs, RunGlyphs},
     paragraph::TextAlign,
     small_one::SmallOneWord,
@@ -17,9 +17,13 @@ const FLAG_DID_OVERFLOW_HEIGHT: u8 = 1 << 0;
 const FLAG_RTL: u8 = 1 << 1;
 const FLAG_OFF_INDENT: u8 = 1 << 2;
 const FLAG_FOLLOWS_MAX: u8 = 1 << 3;
-const FLAG_HAS_HOLD: u8 = 1 << 4;
-const FLAG_HAS_SYNTHESIZED_BOLD: u8 = 1 << 5;
-const FLAG_SYNTHESIZED_ITALIC: u8 = 1 << 6;
+const FLAG_SYNTHESIZED_ITALIC: u8 = 1 << 4;
+const HOLD_SHIFT: u8 = 5;
+const HOLD_MASK: u8 = 0b11 << HOLD_SHIFT;
+const HOLD_NONE: u8 = 0;
+const HOLD_ALL: u8 = 1;
+const HOLD_FROM_WIDEST: u8 = 2;
+const HOLD_EXTRA: u8 = 3;
 
 // What a layout holds at every width it is aligned at.
 #[derive(Clone, Debug)]
@@ -29,43 +33,28 @@ pub(crate) struct LayoutBody {
     pub(crate) faces: SmallOneWord<Typeface>,
     // Shared with the bodies copied to place the lines anew.
     pub(crate) glyphs: LaidGlyphs,
+    // Holds lines/runs and any cold `LayoutBodyExtras` inline in its boxed variants.
     pub(crate) lines: BodyLines,
     // How far the glyphs reach, as `TextLayout::glyph_reach` gives it.
-    // Stored once on the shared body rather than copied into every `TextLayout`.
     pub(crate) glyph_reach: Rect,
     // The widest line with its indent.
     pub(crate) widest: f32,
     pub(crate) height: f32,
-    // The first line's height before the paragraph's edges trim it: the
-    // distance from its baseline down to the next line's.
+    // The first line's height before the paragraph's edges trim it.
     pub(crate) advance: f32,
-    // The widths at which the text breaks into the same lines; valid when
-    // `FLAG_HAS_HOLD` is set.
-    hold: WidthRange,
     // What the width the lines wrap at follows: the max intrinsic width
     // rounded up to whole device pixels.
     pub(crate) content_width: f32,
-    // The widest line rounded up to whole device pixels: the width of a
-    // paragraph whose lines wrap.
-    pub(crate) line_width: f32,
-    // How many glyphs, from the first, shaping placed: an ellipsis's and a
-    // hyphen's follow them.
-    pub(crate) shaped: u32,
-    // Size of the largest glyphs whose face lacks bold; valid when
-    // `FLAG_HAS_SYNTHESIZED_BOLD` is set.
-    synthesized_bold: f32,
     // Whether a glyph may put ink past its advance or its typeface's lines,
     // as the layouter found it.
     pub(crate) ink_reach: InkReach,
-    // Packed `FLAG_*` bits.
+    // Packed `FLAG_*` and 2-bit `HOLD_*` bits.
     flags: u8,
-    // The box around the glyphs' outlines in the lines' places.
-    pub(crate) outline_box: OutlineBox,
 }
 
 const _: () = assert!(
-    size_of::<LayoutBody>() <= 184,
-    "LayoutBody stays at most 184 B"
+    size_of::<LayoutBody>() <= 136,
+    "LayoutBody stays at most 136 B"
 );
 
 impl PartialEq for LayoutBody {
@@ -76,15 +65,16 @@ impl PartialEq for LayoutBody {
             && self.widest == other.widest
             && self.height == other.height
             && self.advance == other.advance
-            && self.hold == other.hold
+            && self.hold() == other.hold()
             && self.content_width == other.content_width
-            && self.line_width == other.line_width
-            && self.shaped == other.shaped
-            && self.synthesized_bold == other.synthesized_bold
+            && self.line_width() == other.line_width()
+            && self.shaped_len() == other.shaped_len()
+            && self.synthesized() == other.synthesized()
             && self.ink_reach == other.ink_reach
-            && self.flags == other.flags
-            && self.outline_box == other.outline_box
-            && self.lines.eq_with_height(&other.lines, self.height)
+            && (self.flags & !HOLD_MASK) == (other.flags & !HOLD_MASK)
+            && self
+                .lines
+                .eq_with_context(&other.lines, self.line_context())
     }
 }
 
@@ -98,14 +88,9 @@ impl Default for LayoutBody {
             widest: 0.0,
             height: 0.0,
             advance: 0.0,
-            hold: WidthRange::ALL,
             content_width: 0.0,
-            line_width: 0.0,
-            shaped: 0,
-            synthesized_bold: 0.0,
             ink_reach: InkReach::default(),
             flags: 0,
-            outline_box: OutlineBox::default(),
         }
     }
 }
@@ -122,6 +107,15 @@ impl LayoutBody {
             self.flags |= bit;
         } else {
             self.flags &= !bit;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn line_context(&self) -> SingleLineContext {
+        SingleLineContext {
+            height: self.height,
+            widest: self.widest,
+            glyph_len: self.glyphs.len(),
         }
     }
 
@@ -154,34 +148,116 @@ impl LayoutBody {
 
     #[inline]
     pub(crate) fn hold(&self) -> Option<WidthRange> {
-        self.flag(FLAG_HAS_HOLD).then_some(self.hold)
+        match (self.flags & HOLD_MASK) >> HOLD_SHIFT {
+            HOLD_NONE => None,
+            HOLD_ALL => Some(WidthRange::ALL),
+            HOLD_FROM_WIDEST => Some(WidthRange {
+                min: self.widest,
+                max: f32::INFINITY,
+            }),
+            _ => self.lines.extras().and_then(|extras| extras.hold),
+        }
     }
 
-    #[inline]
-    pub(crate) fn hold_mut(&mut self) -> Option<&mut WidthRange> {
-        self.flag(FLAG_HAS_HOLD).then_some(&mut self.hold)
-    }
-
-    #[inline]
     pub(crate) fn set_hold(&mut self, hold: Option<WidthRange>) {
+        self.flags &= !HOLD_MASK;
         match hold {
-            Some(range) => {
-                self.hold = range;
-                self.flags |= FLAG_HAS_HOLD;
-            }
             None => {
-                self.hold = WidthRange::ALL;
-                self.flags &= !FLAG_HAS_HOLD;
+                if let Some(extras) = self.lines.extras_mut_if_present() {
+                    extras.hold = None;
+                }
+            }
+            Some(range)
+                if range.min.to_bits() == f32::NEG_INFINITY.to_bits()
+                    && range.max.to_bits() == f32::INFINITY.to_bits() =>
+            {
+                self.flags |= HOLD_ALL << HOLD_SHIFT;
+                if let Some(extras) = self.lines.extras_mut_if_present() {
+                    extras.hold = None;
+                }
+            }
+            Some(range)
+                if range.min.to_bits() == self.widest.to_bits()
+                    && range.max.to_bits() == f32::INFINITY.to_bits() =>
+            {
+                self.flags |= HOLD_FROM_WIDEST << HOLD_SHIFT;
+                if let Some(extras) = self.lines.extras_mut_if_present() {
+                    extras.hold = None;
+                }
+            }
+            Some(range) => {
+                self.flags |= HOLD_EXTRA << HOLD_SHIFT;
+                self.lines.extras_mut().hold = Some(range);
             }
         }
+    }
+
+    #[inline]
+    pub(crate) fn advance(&self) -> f32 {
+        self.advance
+    }
+
+    #[inline]
+    pub(crate) fn line_width(&self) -> f32 {
+        self.lines
+            .extras()
+            .and_then(|extras| extras.line_width)
+            .unwrap_or(self.content_width)
+    }
+
+    #[inline]
+    pub(crate) fn set_line_width(&mut self, line_width: f32) {
+        if line_width.to_bits() == self.content_width.to_bits() {
+            if let Some(extras) = self.lines.extras_mut_if_present() {
+                extras.line_width = None;
+            }
+        } else {
+            self.lines.extras_mut().line_width = Some(line_width);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn shaped_len(&self) -> usize {
+        self.lines
+            .extras()
+            .and_then(|extras| extras.shaped)
+            .map_or_else(|| self.glyphs.len(), widen)
+    }
+
+    #[inline]
+    pub(crate) fn set_shaped(&mut self, shaped: usize) {
+        if shaped == self.glyphs.len() {
+            if let Some(extras) = self.lines.extras_mut_if_present() {
+                extras.shaped = None;
+            }
+        } else {
+            self.lines.extras_mut().shaped = Some(narrow(shaped));
+        }
+    }
+
+    #[inline]
+    pub(crate) fn lines_reach(&self) -> (f32, f32) {
+        if let Some(single) = self.lines.single() {
+            return (single.left, single.left + self.widest);
+        }
+        (0..self.lines.len())
+            .map(|index| {
+                let line = self.line(index);
+                (line.left, line.right())
+            })
+            .reduce(|(left, right), (line_left, line_right)| {
+                (left.min(line_left), right.max(line_right))
+            })
+            .unwrap_or_default()
     }
 
     #[inline]
     pub(crate) fn synthesized(&self) -> SynthesizedStyle {
         SynthesizedStyle {
             bold_size: self
-                .flag(FLAG_HAS_SYNTHESIZED_BOLD)
-                .then_some(self.synthesized_bold),
+                .lines
+                .extras()
+                .and_then(|extras| extras.synthesized_bold),
             italic: self.flag(FLAG_SYNTHESIZED_ITALIC),
         }
     }
@@ -189,13 +265,11 @@ impl LayoutBody {
     #[inline]
     pub(crate) fn set_synthesized(&mut self, style: SynthesizedStyle) {
         match style.bold_size {
-            Some(size) => {
-                self.synthesized_bold = size;
-                self.flags |= FLAG_HAS_SYNTHESIZED_BOLD;
-            }
+            Some(size) => self.lines.extras_mut().synthesized_bold = Some(size),
             None => {
-                self.synthesized_bold = 0.0;
-                self.flags &= !FLAG_HAS_SYNTHESIZED_BOLD;
+                if let Some(extras) = self.lines.extras_mut_if_present() {
+                    extras.synthesized_bold = None;
+                }
             }
         }
         self.set_flag(FLAG_SYNTHESIZED_ITALIC, style.italic);
@@ -203,12 +277,12 @@ impl LayoutBody {
 
     #[inline]
     pub(crate) fn line(&self, index: usize) -> LayoutLine {
-        self.lines.line(index, self.height)
+        self.lines.line(index, self.height, self.widest)
     }
 
     #[inline]
     pub(crate) fn line_runs(&self, index: usize) -> RunSlice<'_> {
-        self.lines.line_runs(index)
+        self.lines.line_runs(index, self.line_context())
     }
 
     // The glyph runs of `line`, left to right.
@@ -248,35 +322,35 @@ impl LayoutBody {
 
     // The width of the paragraph between `min_width` and `max_width`: the
     // width its lines wrap at, save that lines that wrap take the widest of
-    // them, as a label shows its lines and not the room around them.
+    // them when Compose's `width` does.
     pub(crate) fn width_between(&self, min_width: f32, max_width: f32) -> f32 {
         self.width_at(self.wrap_width(min_width, max_width), min_width)
     }
 
-    // The width of the paragraph whose lines wrap at `wrap`, at least
-    // `min_width` wide.
+    // `width_between` for `wrap`, the width its lines wrap at.
     pub(crate) fn width_at(&self, wrap: f32, min_width: f32) -> f32 {
-        if self.content_width <= wrap {
+        if self.lines.len() == 1 {
             wrap
         } else {
-            self.line_width.max(min_width).min(wrap)
+            self.line_width().max(min_width).min(wrap)
         }
     }
 
-    // The glyphs when shaping placed them all, which a relayout that adds
-    // none keeps.
+    // The shaped glyphs, when no ellipsis or hyphen added others after them:
+    // a relayout that adds none either keeps them as they are.
     pub(crate) fn shaped_glyphs(&self) -> Option<&LaidGlyphs> {
-        (self.glyphs.len() == self.shaped as usize).then_some(&self.glyphs)
+        (self.glyphs.len() == self.shaped_len()).then_some(&self.glyphs)
     }
 
-    #[inline]
+    // Copies the shaped glyphs for `range` starting at `from` into `out` and
+    // returns the index after the last one copied.
     pub(crate) fn take_shaped_glyphs(
         &self,
         from: usize,
         range: &std::ops::Range<usize>,
-        out: &mut crate::ShapedGlyphs,
+        out: &mut crate::glyph_scratch::GlyphScratch,
     ) -> usize {
-        self.glyphs.take(from..self.shaped as usize, range, out)
+        self.glyphs.take(from..self.shaped_len(), range, out)
     }
 
     // The glyphs of `run` and their typeface.
@@ -296,11 +370,7 @@ impl LayoutBody {
         self.widest = 0.0;
         self.height = 0.0;
         self.advance = 0.0;
-        self.hold = WidthRange::ALL;
         self.content_width = 0.0;
-        self.line_width = 0.0;
-        self.shaped = 0;
-        self.synthesized_bold = 0.0;
         self.flags = 0;
     }
 
@@ -342,19 +412,13 @@ impl LayoutBody {
         if align == TextAlign::Justify {
             return true;
         }
-        match &self.lines {
-            BodyLines::Empty => false,
-            BodyLines::Single(single) => {
-                let line = single.line(self.height);
-                line_left(&line, width, align).to_bits() != single.left.to_bits()
-            }
-            other => other.lines_slice().is_some_and(|lines| {
-                lines.iter().any(|line| {
-                    line.stretch != 0.0
-                        || line_left(line, width, align).to_bits() != line.left.to_bits()
-                })
-            }),
+        if let Some(single) = self.lines.single() {
+            let line = single.line(self.height, self.widest);
+            return line_left(&line, width, align).to_bits() != single.left.to_bits();
         }
+        self.lines.any_many_line(|line| {
+            line.stretch != 0.0 || line_left(line, width, align).to_bits() != line.left.to_bits()
+        })
     }
 
     // Places each line across `width` as `align` says, stretching justified
@@ -362,8 +426,9 @@ impl LayoutBody {
     // glyphs.
     pub(crate) fn align_lines(&mut self, width: f32, align: TextAlign) -> bool {
         self.set_flag(FLAG_OFF_INDENT, false);
-        if let BodyLines::Single(single) = &mut self.lines {
-            let line = single.line(self.height);
+        let (height, widest) = (self.height, self.widest);
+        if let Some(single) = self.lines.single_mut() {
+            let line = single.line(height, widest);
             let free = width - line.width;
             let justified = align == TextAlign::Justify
                 && free > 0.0
@@ -378,35 +443,29 @@ impl LayoutBody {
                 }
                 return moved;
             }
-            self.lines.promote_many(self.height);
+            let ctx = self.line_context();
+            self.lines.promote_many(ctx);
         }
         let mut moved = false;
         let count = self.lines.len();
         for index in 0..count {
-            let Some(lines) = self.lines.lines_slice() else {
+            let Some((line, runs)) = self.lines.line_and_runs_mut(index) else {
                 break;
             };
-            let line = &lines[index];
             let (before_left, before_stretch) = (line.left, line.stretch);
-            self.unjustify(index);
-            let Some(lines) = self.lines.lines_slice() else {
-                break;
-            };
-            let line = &lines[index];
-            let (free, ellipsized, ends_paragraph) = (
-                width - line.indent - line.width,
-                line.ellipsized,
-                line.ends_paragraph,
-            );
+            line.stretch = 0.0;
+            for run in runs.iter_mut() {
+                run.word_spacing = 0.0;
+                run.shift = 0.0;
+            }
+            let free = width - line.indent - line.width;
             // Justified text stretches the spaces of each line but the last
             // of its paragraph, as Android's inter-word justification does.
-            let justified =
-                align == TextAlign::Justify && free > 0.0 && !ellipsized && !ends_paragraph;
-            let stretched = justified && self.justify(index, free);
-            let Some((lines, _)) = self.lines.slices_mut() else {
-                break;
-            };
-            let line = &mut lines[index];
+            let justified = align == TextAlign::Justify
+                && free > 0.0
+                && !line.ellipsized
+                && !line.ends_paragraph;
+            let stretched = justified && justify_line(line, runs, free, &self.faces, &self.glyphs);
             line.left = if stretched {
                 0.0
             } else {
@@ -420,65 +479,45 @@ impl LayoutBody {
         }
         moved
     }
+}
 
-    // Takes the stretch of justification off line `index`.
-    fn unjustify(&mut self, index: usize) {
-        let Some((lines, runs)) = self.lines.slices_mut() else {
-            return;
-        };
-        let line = &mut lines[index];
-        line.stretch = 0.0;
-        for run in &mut runs[line.runs.range()] {
-            run.word_spacing = 0.0;
-            run.shift = 0.0;
+// Spreads `free` width over the spaces of the visible text of `line`;
+// false when the line has none.
+fn justify_line(
+    line: &mut LayoutLine,
+    runs: &mut [LineRun],
+    free: f32,
+    faces: &[Typeface],
+    glyphs: &LaidGlyphs,
+) -> bool {
+    let visible_end = widen(line.visible_end);
+    let spaces = |run: &LineRun| {
+        if run.text.start() >= visible_end {
+            return 0;
+        }
+        let count = glyphs
+            .run(run.glyphs.range())
+            .iter()
+            .filter(|glyph| Some(glyph.id()) == faces[widen(run.face)].space())
+            .count();
+        u16::try_from(count).unwrap_or(u16::MAX)
+    };
+    let total: u32 = runs.iter().map(|run| u32::from(spaces(run))).sum();
+    if total == 0 {
+        return false;
+    }
+    let per_space = free / f32::from(u16::try_from(total).unwrap_or(u16::MAX));
+    let mut shift = 0.0;
+    for run in runs {
+        run.shift = shift;
+        run.spaces = spaces(run);
+        if run.spaces > 0 {
+            run.word_spacing = per_space;
+            shift += per_space * f32::from(run.spaces);
         }
     }
-
-    // Spreads `free` width over the spaces of the visible text of line
-    // `index`; false when the line has none.
-    fn justify(&mut self, index: usize, free: f32) -> bool {
-        let Self {
-            faces,
-            lines,
-            glyphs,
-            ..
-        } = self;
-        let Some((lines, runs)) = lines.slices_mut() else {
-            return false;
-        };
-        let line = &mut lines[index];
-        let runs = &mut runs[line.runs.range()];
-        let visible_end = widen(line.visible_end);
-        // How many of a run's glyphs are spaces before the line's trailing
-        // whitespace.
-        let spaces = |run: &LineRun| {
-            if run.text.start() >= visible_end {
-                return 0;
-            }
-            let count = glyphs
-                .run(run.glyphs.range())
-                .iter()
-                .filter(|glyph| Some(glyph.id()) == faces[widen(run.face)].space())
-                .count();
-            u16::try_from(count).unwrap_or(u16::MAX)
-        };
-        let total: u32 = runs.iter().map(|run| u32::from(spaces(run))).sum();
-        if total == 0 {
-            return false;
-        }
-        let per_space = free / f32::from(u16::try_from(total).unwrap_or(u16::MAX));
-        let mut shift = 0.0;
-        for run in runs {
-            run.shift = shift;
-            run.spaces = spaces(run);
-            if run.spaces > 0 {
-                run.word_spacing = per_space;
-                shift += per_space * f32::from(run.spaces);
-            }
-        }
-        line.stretch = free;
-        true
-    }
+    line.stretch = free;
+    true
 }
 
 // Where `align` places the left edge of `line` across `width`, unjustified.

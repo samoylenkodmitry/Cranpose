@@ -1,4 +1,9 @@
-use std::collections::hash_map::DefaultHasher;
+use std::{
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+};
+
+use cranpose_foundation::ModifierNodeElement;
 
 use super::*;
 use crate::text::TextUnit;

@@ -1,5 +1,5 @@
 use std::sync::{
-    OnceLock,
+    Arc, Mutex,
     atomic::{AtomicU8, Ordering},
 };
 
@@ -301,37 +301,47 @@ fn placed_outline(extents: &GlyphExtents<f32>, glyph: PositionedGlyph, scale: f3
     })
 }
 
-// The box around the outlines of a layout's glyphs, found the first time
-// a renderer asks for it and kept with the lines that place them. Derived
-// from them, so two compare equal.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct OutlineBox(OnceLock<Option<Box<Rect>>>);
+const OUTLINE_CACHE_SLOTS: usize = 64;
 
-const _: () = assert!(
-    size_of::<OutlineBox>() <= 16,
-    "OutlineBox stays at most 16 B"
-);
-
-impl PartialEq for OutlineBox {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
+#[derive(Clone, Copy, Default)]
+struct OutlineCacheEntry {
+    id: u32,
+    body_ptr: usize,
+    value: Option<Rect>,
 }
 
-impl OutlineBox {
-    // The box around the outlines of the glyphs of `body`, the body this
-    // box sits in, as `outlines_of` finds it.
-    pub(crate) fn of(&self, body: &LayoutBody) -> Option<Rect> {
-        self.0
-            .get_or_init(|| outlines_of(body).map(Box::new))
-            .as_deref()
-            .copied()
-    }
+static OUTLINE_BOX_CACHE: Mutex<[OutlineCacheEntry; OUTLINE_CACHE_SLOTS]> = Mutex::new(
+    [OutlineCacheEntry {
+        id: 0,
+        body_ptr: 0,
+        value: None,
+    }; OUTLINE_CACHE_SLOTS],
+);
 
-    // Forgets the box, for lines placed anew.
-    pub(crate) fn forget(&mut self) {
-        self.0.take();
+// The box around the outlines of the glyphs of `(id, body)`, cached in a
+// fixed-size table so `LayoutBody` pays zero bytes for the rare rounded-corner
+// outline probe without consuming a pthread TLS key.
+pub(crate) fn outline_box_cached(id: u32, body: &Arc<LayoutBody>) -> Option<Rect> {
+    if id == 0 {
+        return None;
     }
+    let body_ptr = Arc::as_ptr(body) as usize;
+    let slot = (id as usize) & (OUTLINE_CACHE_SLOTS - 1);
+    if let Ok(cache) = OUTLINE_BOX_CACHE.lock() {
+        let entry = cache[slot];
+        if entry.id == id && entry.body_ptr == body_ptr {
+            return entry.value;
+        }
+    }
+    let value = outlines_of(body);
+    if let Ok(mut cache) = OUTLINE_BOX_CACHE.lock() {
+        cache[slot] = OutlineCacheEntry {
+            id,
+            body_ptr,
+            value,
+        };
+    }
+    value
 }
 
 // The box around the outlines of the glyphs of `body`, in the places its

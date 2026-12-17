@@ -60,17 +60,14 @@ pub struct TextLayouter {
     // The glyphs of the text being laid out; a layout takes them once they
     // are all placed.
     glyphs: GlyphScratch,
-    // The glyphs of the layout laid out into last, whose storage its text
-    // takes when it fits.
+    // Recycled glyph and face storage kept across layouts.
     spare_glyphs: LaidGlyphs,
-    // The faces intrinsic widths are measured in, which keep their storage
-    // from one text to the next.
     faces: crate::small_one::SmallOneWord<Typeface>,
     line_box: LastLineBox,
+    pending_hold: Option<crate::text_layout::WidthRange>,
+    pending_shaped: usize,
     #[cfg(feature = "hyphenation")]
     hyphenator: Hyphenator,
-    // The break opportunities with the hyphenation points among them, and
-    // a word's points.
     #[cfg(feature = "hyphenation")]
     hyphenated: Vec<BreakOpportunity>,
     #[cfg(feature = "hyphenation")]
@@ -163,7 +160,7 @@ impl TextLayouter {
         layout: &mut LayoutBody,
     ) -> f32 {
         let options = input.options.normalized();
-        layout.shaped = u32::try_from(self.glyphs.len()).unwrap_or(u32::MAX);
+        (self.pending_shaped, self.pending_hold) = (self.glyphs.len(), None);
         layout.glyphs = shaped
             .and_then(|shaped| shaped.body().shaped_glyphs())
             .cloned()
@@ -218,7 +215,7 @@ impl TextLayouter {
             if ellipsis_at(&options).is_some() {
                 hold.narrow(line, f32::INFINITY);
             }
-            layout.set_hold(Some(hold));
+            self.pending_hold = Some(hold);
             self.lay_out_one_line(input, &options, resolver, piece, width, layout);
             return width;
         }
@@ -245,11 +242,11 @@ impl TextLayouter {
     ) {
         let text = input.text;
         if let Some(line) = fits {
-            layout.set_hold(Some(fitting_hold(options, line)));
+            self.pending_hold = Some(fitting_hold(options, line));
             self.lines.clear();
             self.lines.push(BrokenLine::plain(0..text.len()));
         } else {
-            self.wrap_lines(input, options, wrap, layout);
+            self.wrap_lines(input, options, wrap);
         }
         layout.set_did_overflow_height(self.lines.len() > options.max_lines);
         if layout.did_overflow_height() && ellipsis_at(options).is_some() {
@@ -266,7 +263,6 @@ impl TextLayouter {
         input: &LayoutInput<'_>,
         options: &TextLayoutOptions,
         wrap: WrapWidths,
-        layout: &mut LayoutBody,
     ) {
         let text = input.text;
         let line_break = input.paragraph.line_break;
@@ -299,7 +295,7 @@ impl TextLayouter {
                 break_lines(&wrapping, breaks, &mut self.lines);
             }
         }
-        layout.set_hold(wrapped_hold(&self.lines, input, options, &wrapping, breaks));
+        self.pending_hold = wrapped_hold(&self.lines, input, options, &wrapping, breaks);
     }
 
     /// The intrinsic widths of `input`, laid out with the typefaces of
@@ -380,8 +376,11 @@ impl TextLayouter {
         } else {
             bottom.layout
         };
-        self.built.store_into(&mut layout.lines, layout.height);
-        layout.line_width = whole::ceil(layout.widest * grid) / grid;
+        let line_ctx = layout.line_context();
+        self.built.store_into(&mut layout.lines, line_ctx);
+        layout.set_shaped(self.pending_shaped);
+        layout.set_line_width(whole::ceil(layout.widest * grid) / grid);
+        layout.set_hold(self.pending_hold);
         // New lines start at their indents, unstretched.
         let align = input.paragraph.text_align;
         if !layout.keeps_lines_at_indent(align) {
@@ -759,7 +758,7 @@ impl TextLayouter {
         let overflows = fitting > line.width;
         let ellipsis = ellipsis_at(options).filter(|_| last);
         let shown = ellipsis.filter(|_| overflows || (last && layout.did_overflow_height()));
-        if let Some(hold) = layout.hold_mut().filter(|_| ellipsis.is_some()) {
+        if let Some(hold) = self.pending_hold.as_mut().filter(|_| ellipsis.is_some()) {
             if shown.is_none() {
                 hold.narrow(fitting, f32::INFINITY);
             } else if overflows {
@@ -810,14 +809,14 @@ impl TextLayouter {
                     .measures
                     .widths
                     .last_fitting(range.start, visible, edge, line.width);
-                if let Some(hold) = layout.hold_mut() {
+                if let Some(hold) = self.pending_hold.as_mut() {
                     let kept = end_ellipsis_hold(&self.measures.widths, text, line, cut, edge);
                     hold.narrow(kept.min, kept.max);
                 }
                 (visible_end(text, range.start, cut), range.end)
             }
             EllipsisAt::Start => {
-                layout.set_hold(None);
+                self.pending_hold = None;
                 (
                     range.start,
                     self.measures
@@ -828,7 +827,7 @@ impl TextLayouter {
             EllipsisAt::Middle => {
                 // The end takes up to half the room and the start the rest,
                 // as Android cuts a middle ellipsis.
-                layout.set_hold(None);
+                self.pending_hold = None;
                 let tail = self
                     .measures
                     .widths

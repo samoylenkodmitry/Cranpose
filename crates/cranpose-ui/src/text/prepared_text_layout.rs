@@ -22,10 +22,14 @@ const OVERFLOW_START_ELLIPSIS: u8 = 3;
 const OVERFLOW_MIDDLE_ELLIPSIS: u8 = 4;
 const OVERFLOW_CUSTOM: u8 = 5;
 
-fn pack_overflow(
-    overflow: TextOverflow,
-    max_height: f32,
-) -> (u8, Option<Box<(TextOverflow, f32)>>) {
+#[derive(Clone, Debug, Default)]
+struct PreparedTextRare {
+    custom_overflow: Option<(TextOverflow, f32)>,
+    layout_handle: OnceCell<TextLayoutHandle>,
+    visual_style_hash: Cell<Option<PackedU64>>,
+}
+
+fn pack_overflow(overflow: TextOverflow, max_height: f32) -> (u8, OnceCell<Box<PreparedTextRare>>) {
     if max_height.to_bits() == f32::INFINITY.to_bits() {
         let kind = match overflow {
             TextOverflow::Clip => Some(OVERFLOW_CLIP),
@@ -36,10 +40,15 @@ fn pack_overflow(
             TextOverflow::ScaleDown { .. } => None,
         };
         if let Some(kind) = kind {
-            return (kind, None);
+            return (kind, OnceCell::new());
         }
     }
-    (OVERFLOW_CUSTOM, Some(Box::new((overflow, max_height))))
+    let rare = OnceCell::from(Box::new(PreparedTextRare {
+        custom_overflow: Some((overflow, max_height)),
+        layout_handle: OnceCell::new(),
+        visual_style_hash: Cell::new(None),
+    }));
+    (OVERFLOW_CUSTOM, rare)
 }
 
 /// A text laid out between two widths: its glyphs and lines, which every
@@ -54,23 +63,19 @@ pub struct PreparedTextLayout {
     pub visual_style: Arc<TextStyle>,
     /// The lines and glyphs.
     pub layout: TextLayout,
+    // Rare cold state: custom overflow (`ScaleDown` / finite `max_height`) and
+    // draw-scope `TextLayoutHandle`. Unallocated for standard texts.
+    rare: OnceCell<Box<PreparedTextRare>>,
     // The widest the text could be, and the fewest lines its height covers,
     // which its metrics follow from with its layout.
     max_width: f32,
     min_lines: u16,
     overflow_kind: u8,
-    has_visual_style_hash: Cell<bool>,
-    // `None` for the common unbounded non-scaling overflows; only `ScaleDown`
-    // or finite `max_height` allocates here.
-    custom_overflow: Option<Box<(TextOverflow, f32)>>,
-    visual_style_hash: Cell<PackedU64>,
-    // Made on first draw-scope read. Boxed so an absent handle fits in one word.
-    layout_handle: OnceCell<Box<TextLayoutHandle>>,
 }
 
 const _: () = assert!(
-    size_of::<PreparedTextLayout>() <= 72,
-    "PreparedTextLayout stays at most 72 B"
+    size_of::<PreparedTextLayout>() <= 56,
+    "PreparedTextLayout stays at most 56 B"
 );
 
 impl PreparedTextLayout {
@@ -83,18 +88,15 @@ impl PreparedTextLayout {
         frame: TextFrame,
     ) -> Self {
         let options = frame.options.normalized();
-        let (overflow_kind, custom_overflow) = pack_overflow(options.overflow, frame.max_height);
+        let (overflow_kind, rare) = pack_overflow(options.overflow, frame.max_height);
         Self {
             max_width: frame.max_width,
             min_lines: u16::try_from(options.min_lines).unwrap_or(u16::MAX),
             overflow_kind,
-            custom_overflow,
+            rare,
             text: Arc::clone(text.render_string()),
             visual_style: style,
             layout,
-            visual_style_hash: Cell::default(),
-            has_visual_style_hash: Cell::new(false),
-            layout_handle: OnceCell::new(),
         }
     }
 
@@ -107,22 +109,27 @@ impl PreparedTextLayout {
         frame: TextFrame,
     ) {
         let options = frame.options.normalized();
-        let (overflow_kind, custom_overflow) = pack_overflow(options.overflow, frame.max_height);
+        let (overflow_kind, rare) = pack_overflow(options.overflow, frame.max_height);
         self.max_width = frame.max_width;
         self.min_lines = u16::try_from(options.min_lines).unwrap_or(u16::MAX);
         self.overflow_kind = overflow_kind;
-        self.custom_overflow = custom_overflow;
+        self.rare = rare;
         self.text = Arc::clone(text.render_string());
         self.visual_style = style;
-        self.has_visual_style_hash.set(false);
-        self.layout_handle = OnceCell::new();
     }
 
     // Lets go of what a layout keeps of the text it shows, as it waits for
     // another: its draw scope handle, which shares its lines, and its string,
     // which it returns.
     pub(super) fn take_text(&mut self) -> Arc<RenderString> {
-        self.layout_handle = OnceCell::new();
+        if let Some(rare) = self.rare.get_mut() {
+            if rare.custom_overflow.is_none() {
+                self.rare = OnceCell::new();
+            } else {
+                rare.layout_handle = OnceCell::new();
+                rare.visual_style_hash.set(None);
+            }
+        }
         std::mem::replace(
             &mut self.text,
             Arc::clone(AnnotatedString::default().render_string()),
@@ -139,8 +146,9 @@ impl PreparedTextLayout {
             OVERFLOW_START_ELLIPSIS => TextOverflow::StartEllipsis,
             OVERFLOW_MIDDLE_ELLIPSIS => TextOverflow::MiddleEllipsis,
             _ => self
-                .custom_overflow
-                .as_deref()
+                .rare
+                .get()
+                .and_then(|rare| rare.custom_overflow)
                 .map_or(TextOverflow::Clip, |custom| custom.0),
         }
     }
@@ -156,11 +164,16 @@ impl PreparedTextLayout {
 
     // Whether the layout was fitted in `max_height`, which a text that
     // scales down depends on.
+    #[inline]
     pub(crate) fn fitted_in(&self, max_height: f32) -> bool {
-        let fitted = self
-            .custom_overflow
-            .as_deref()
-            .map_or(f32::INFINITY, |custom| custom.1);
+        let fitted = if self.overflow_kind == OVERFLOW_CUSTOM {
+            self.rare
+                .get()
+                .and_then(|rare| rare.custom_overflow)
+                .map_or(f32::INFINITY, |custom| custom.1)
+        } else {
+            f32::INFINITY
+        };
         fitted.to_bits() == max_height.to_bits()
     }
 
@@ -216,16 +229,17 @@ impl PreparedTextLayout {
     // The layout as a draw scope carries it to a renderer, made once for
     // every frame that draws the same text.
     pub(crate) fn layout_handle(&self) -> TextLayoutHandle {
-        self.layout_handle
-            .get_or_init(|| Box::new(TextLayoutHandle::from(Arc::new(self.layout.clone()))))
-            .as_ref()
+        let rare = self
+            .rare
+            .get_or_init(|| Box::new(PreparedTextRare::default()));
+        rare.layout_handle
+            .get_or_init(|| TextLayoutHandle::from(Arc::new(self.layout.clone())))
             .clone()
     }
 
-    // This layout at `widths`, at which it breaks into the same lines: itself when its width there is its own, else a copy whose
-    // lines `align` places across that width. The copy keeps the text as a
-    // renderer draws it and the style's hash, and takes the allocation of
-    // `spare` when nothing else holds it.
+    // This layout at `widths`, at which it breaks into the same lines: itself
+    // when its width there is its own, else a copy whose lines `align` places
+    // across that width.
     pub(crate) fn at_widths(
         self: &Rc<Self>,
         widths: (f32, f32),
@@ -248,17 +262,27 @@ impl PreparedTextLayout {
         align: TextAlign,
         spare: Option<Rc<Self>>,
     ) -> Rc<Self> {
+        let rare = self
+            .rare
+            .get()
+            .and_then(|rare| rare.custom_overflow)
+            .map_or_else(OnceCell::new, |custom| {
+                OnceCell::from(Box::new(PreparedTextRare {
+                    custom_overflow: Some(custom),
+                    layout_handle: OnceCell::new(),
+                    visual_style_hash: Cell::new(
+                        self.rare.get().and_then(|r| r.visual_style_hash.get()),
+                    ),
+                }))
+            });
         let mut aligned = Self {
             text: Arc::clone(&self.text),
             visual_style: Arc::clone(&self.visual_style),
             layout: self.layout.clone(),
+            rare,
             max_width: self.max_width,
             min_lines: self.min_lines,
             overflow_kind: self.overflow_kind,
-            custom_overflow: self.custom_overflow.clone(),
-            visual_style_hash: Cell::new(self.visual_style_hash.get()),
-            has_visual_style_hash: Cell::new(self.has_visual_style_hash.get()),
-            layout_handle: OnceCell::new(),
         };
         aligned.realign(widths, align);
         if let Some(mut spare) = spare
@@ -275,7 +299,9 @@ impl PreparedTextLayout {
     pub(crate) fn realign(&mut self, (min_width, max_width): (f32, f32), align: TextAlign) {
         self.layout.align(min_width, max_width, align);
         self.max_width = max_width;
-        self.layout_handle = OnceCell::new();
+        if let Some(rare) = self.rare.get_mut() {
+            rare.layout_handle = OnceCell::new();
+        }
     }
 
     // `realign` when the layout breaks into the same lines between
@@ -288,7 +314,9 @@ impl PreparedTextLayout {
         let held = self.layout.try_align(min_width, max_width, align);
         if held {
             self.max_width = max_width;
-            self.layout_handle = OnceCell::new();
+            if let Some(rare) = self.rare.get_mut() {
+                rare.layout_handle = OnceCell::new();
+            }
         }
         held
     }
@@ -300,22 +328,19 @@ impl PreparedTextLayout {
         Arc::clone(&self.text)
     }
 
-    pub(crate) fn set_visual_style_hash(&self, hash: PackedU64) {
-        if !self.has_visual_style_hash.get() {
-            self.visual_style_hash.set(hash);
-            self.has_visual_style_hash.set(true);
-        }
-    }
-
-    /// [`TextStyle::render_hash`] of `visual_style`, hashed once for the
-    /// layout, or handed over by the node that knows its style's hash.
+    /// [`TextStyle::render_hash`] of `visual_style`, retrieved from the shared
+    /// recent-style table for shared styles or cached in rare state for custom
+    /// styles (such as `ScaleDown`).
     pub fn visual_style_hash(&self) -> u64 {
-        if self.has_visual_style_hash.get() {
-            return self.visual_style_hash.get().get();
+        if let Some(rare) = self.rare.get()
+            && let Some(hash) = rare.visual_style_hash.get()
+        {
+            return hash.get();
         }
-        let hash = self.visual_style.render_hash();
-        self.visual_style_hash.set(PackedU64::new(hash));
-        self.has_visual_style_hash.set(true);
+        let hash = crate::text_modifier_node::style_render_hash(&self.visual_style);
+        if let Some(rare) = self.rare.get() {
+            rare.visual_style_hash.set(Some(PackedU64::new(hash)));
+        }
         hash
     }
 

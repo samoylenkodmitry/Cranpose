@@ -154,15 +154,29 @@ pub(crate) struct LayoutChildMeasureState {
     // The revision of the child's cache when the record last read the child.
     revision: Cell<u32>,
     pub(super) cache_epoch: Cell<u32>,
-    pub(super) parent_data: Cell<SharedParentData>,
     // Low 23 bits: `Option<SubcomposeSlot>` (0 = None); high 9 bits: `FLAG_*`.
+    // Non-default `SharedParentData` lives in `UiThreadState::child_parent_data`
+    // only when `FLAG_HAS_PARENT_DATA` is set.
     slot_and_flags: Cell<u32>,
 }
 
 const _: () = assert!(
-    size_of::<LayoutChildMeasureState>() <= 32,
-    "LayoutChildMeasureState stays at most 32 B"
+    size_of::<LayoutChildMeasureState>() <= 24,
+    "LayoutChildMeasureState stays at most 24 B"
 );
+
+impl Drop for LayoutChildMeasureState {
+    fn drop(&mut self) {
+        if self.flag(FLAG_HAS_PARENT_DATA) {
+            let key = self.table_key();
+            let _: Option<()> = crate::thread_state::try_with(|state| {
+                if let Ok(mut map) = state.child_parent_data.try_borrow_mut() {
+                    map.remove(&key);
+                }
+            });
+        }
+    }
+}
 
 impl Default for LayoutChildMeasureState {
     fn default() -> Self {
@@ -171,7 +185,6 @@ impl Default for LayoutChildMeasureState {
             frame: Cell::new(None),
             revision: Cell::new(0),
             cache_epoch: Cell::default(),
-            parent_data: Cell::default(),
             slot_and_flags: Cell::new(FLAG_FORCE_REMEASURE),
         }
     }
@@ -360,6 +373,54 @@ impl LayoutChildMeasureState {
 
     // Whether `policy` reads a change from the parent data of the record's
     // last bind to `data`. A record no parent holds reads it as changed.
+    #[inline]
+    fn table_key(&self) -> usize {
+        std::ptr::from_ref(self) as usize
+    }
+
+    #[inline]
+    pub(super) fn with_parent_data<R>(
+        &self,
+        read: impl FnOnce(&cranpose_ui_layout::ParentData) -> R,
+    ) -> R {
+        if !self.flag(FLAG_HAS_PARENT_DATA) {
+            return read(&cranpose_ui_layout::ParentData::default());
+        }
+        let key = self.table_key();
+        crate::thread_state::with(|state| {
+            let map = state.child_parent_data.borrow();
+            match map.get(&key) {
+                Some(shared) => shared.read(read),
+                None => read(&cranpose_ui_layout::ParentData::default()),
+            }
+        })
+    }
+
+    fn set_parent_data(&self, data: &SharedParentData) {
+        if data.is_some() {
+            let key = self.table_key();
+            crate::thread_state::with(|state| {
+                state
+                    .child_parent_data
+                    .borrow_mut()
+                    .insert(key, data.clone());
+            });
+            self.set_flag(FLAG_HAS_PARENT_DATA, true);
+        } else if self.flag(FLAG_HAS_PARENT_DATA) {
+            self.clear_parent_data();
+        }
+    }
+
+    fn clear_parent_data(&self) {
+        if self.flag(FLAG_HAS_PARENT_DATA) {
+            let key = self.table_key();
+            crate::thread_state::with(|state| {
+                state.child_parent_data.borrow_mut().remove(&key);
+            });
+            self.set_flag(FLAG_HAS_PARENT_DATA, false);
+        }
+    }
+
     pub(super) fn reads_parent_data_change(
         &self,
         policy: &dyn MeasurePolicy,
@@ -368,11 +429,24 @@ impl LayoutChildMeasureState {
         if !read_cell(&self.frame, Option::is_some) {
             return true;
         }
-        read_cell(&self.parent_data, |bound| {
-            !bound.same(data)
-                && bound
-                    .read(|bound| data.read(|data| policy.reads_parent_data_change(bound, data)))
-        })
+        if !self.flag(FLAG_HAS_PARENT_DATA) {
+            if !data.is_some() {
+                return false;
+            }
+            let default_data = cranpose_ui_layout::ParentData::default();
+            return data.read(|data| policy.reads_parent_data_change(&default_data, data));
+        }
+        let key = self.table_key();
+        let bound = crate::thread_state::with(|state| {
+            state
+                .child_parent_data
+                .borrow()
+                .get(&key)
+                .cloned()
+                .unwrap_or_default()
+        });
+        !bound.same(data)
+            && bound.read(|bound| data.read(|data| policy.reads_parent_data_change(bound, data)))
     }
 
     // Notes whether the child has a nonzero z index and updates its parent's
@@ -396,6 +470,7 @@ impl LayoutChildMeasureState {
     // starts over.
     fn release(&self) {
         self.note_z_index(false);
+        self.clear_parent_data();
         self.frame.take();
         self.set_has_measured_constraints(false);
         self.slot_and_flags
@@ -410,7 +485,6 @@ impl LayoutChildMeasureState {
         self.set_flag(FLAG_LAYOUT_NODE, false);
         self.revision.set(0);
         self.cache_epoch.set(0);
-        self.parent_data.take();
     }
 
     // `measures` tells whether the pass measures the record's parent.
@@ -468,8 +542,7 @@ impl LayoutParts {
         record.revision.set(cache.revision());
         record.note_z_index(self.layout_state().z_index() != 0.0);
         record.set_flag(FLAG_LAYOUT_NODE, binding.layout_node);
-        record.set_flag(FLAG_HAS_PARENT_DATA, binding.parent_data.is_some());
-        record.parent_data.set(binding.parent_data.clone());
+        record.set_parent_data(&binding.parent_data);
     }
 
     // Binds the record again to the layout node it holds, for the parent

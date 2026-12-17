@@ -278,8 +278,18 @@ impl LaidGlyphs {
         Self::new(shaped)
     }
 
+    #[inline]
     pub(crate) fn len(&self) -> usize {
-        self.all().len()
+        match self {
+            Self::Inline { len, .. } => usize::from(*len),
+            Self::Packed { len, .. } => widen(*len),
+            Self::Full(glyphs) => glyphs.len(),
+            Self::WithOffsets(offset) => match &offset.glyphs {
+                Glyphs::Inline { len, .. } => usize::from(*len),
+                Glyphs::Packed { len, .. } => widen(*len),
+                Glyphs::Full(glyphs) => glyphs.len(),
+            },
+        }
     }
 
     // The glyphs of `range`.
