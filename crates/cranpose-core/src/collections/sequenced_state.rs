@@ -1,14 +1,10 @@
-use std::{cell::Cell, hash::BuildHasher};
+use std::hash::BuildHasher;
 
 use foldhash::{SharedSeed, fast::FoldHasher};
 
 /// The step between two seeds of a thread: 2^64 over the golden ratio, odd,
 /// so a thread's seeds stay distinct for 2^64 maps.
 const SEED_STEP: u64 = 0x9e37_79b9_7f4a_7c15;
-
-thread_local! {
-    static LAST_SEED: Cell<u64> = const { Cell::new(0) };
-}
 
 /// What the framework's maps hash with under the `fixed-hash-seed` feature:
 /// foldhash, seeded by the next step of a sequence that each thread starts
@@ -21,9 +17,9 @@ pub struct SequencedState(u64);
 
 impl Default for SequencedState {
     fn default() -> Self {
-        let seed = LAST_SEED.with(|last| {
-            let seed = last.get().wrapping_add(SEED_STEP);
-            last.set(seed);
+        let seed = crate::thread_state::cells(|cells| {
+            let seed = cells.last_hash_seed.get().wrapping_add(SEED_STEP);
+            cells.last_hash_seed.set(seed);
             seed
         });
         Self(seed)
