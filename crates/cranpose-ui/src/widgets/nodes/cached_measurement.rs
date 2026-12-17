@@ -566,8 +566,9 @@ impl CachedMeasurement {
     }
 
     // Whether the measurement the cache holds serves `query`: made under it,
-    // or made under another key whose hold covers it.
-    #[inline]
+    // or made under another key whose hold covers it. Inline in each lookup:
+    // a call costs a lookup that misses more than the match itself.
+    #[inline(always)]
     fn key_match(&self, query: Constraints, size: Size) -> Option<KeyMatch> {
         match self.inner() {
             Self::ValidZeroOffset { bounds, kind, hold }
