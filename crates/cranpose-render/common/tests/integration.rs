@@ -31,6 +31,7 @@ mod shape_items;
 mod shrunk_scene;
 mod size_updates;
 mod space_frames;
+mod space_updates;
 mod state_text;
 mod surface_hit_restoration;
 mod surface_layer_bounds;

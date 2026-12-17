@@ -180,7 +180,6 @@ fn try_translate_bare_layer(
             &prepared,
             dirty_nodes,
             scratch,
-            ancestors,
         );
         read_node_data(applier, node_id, |data| {
             finish_mixed_branch(
@@ -255,7 +254,6 @@ fn try_translate_wrapped_layer(
             &prep.prepared,
             dirty_nodes,
             scratch,
-            ancestors,
         );
         read_node_data(applier, node_id, |data| {
             if !finish_mixed_branch(
