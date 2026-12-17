@@ -410,6 +410,8 @@ const DIRT_DESC_LAYOUT_BIT: u8 = 1 << 2;
 const DIRT_DESC_MEASURE_BIT: u8 = 1 << 3;
 const INTRINSICS_READ_BIT: u8 = 1 << 4;
 const IGNORES_CHILD_SIZES_BIT: u8 = 1 << 5;
+// Clear while `cache` holds no measurement to serve; a measurement the cache
+// let go of stays there for `held_measurement` alone.
 const HAS_MEASUREMENT_BIT: u8 = 1 << 6;
 const PLAIN_EMPTY_BIT: u8 = 1 << 7;
 const DIRT_BITS_MASK: u8 =
@@ -624,7 +626,7 @@ impl NodeCache {
         self.update_bits(clear, set);
     }
 
-    pub(crate) fn clear(&self, size: crate::modifier::Size) {
+    pub(crate) fn clear(&self) {
         self.advance_revision();
         self.epoch.set(0);
         if self.flag(PLAIN_EMPTY_BIT) {
@@ -632,7 +634,6 @@ impl NodeCache {
             return;
         }
         let plain_empty = self.with_cache_mut(|cache| {
-            cache.retire(size);
             cache.clear_intrinsics();
             cache.is_unboxed_empty()
         });
@@ -675,7 +676,7 @@ impl NodeCache {
     }
 
     #[inline]
-    pub(crate) fn activate(&self, epoch: u32, size: crate::modifier::Size) {
+    pub(crate) fn activate(&self, epoch: u32) {
         if self.epoch.get() == epoch {
             return;
         }
@@ -683,15 +684,14 @@ impl NodeCache {
             self.epoch.set(epoch);
             return;
         }
-        self.activate_cold(epoch, size);
+        self.activate_cold(epoch);
     }
 
     #[inline(never)]
-    fn activate_cold(&self, epoch: u32, size: crate::modifier::Size) {
+    fn activate_cold(&self, epoch: u32) {
         let had_intrinsics = self.flag(INTRINSICS_READ_BIT);
         self.epoch.set(epoch);
         let plain_empty = self.with_cache_mut(|cache| {
-            cache.retire(size);
             if had_intrinsics {
                 cache.clear_intrinsics();
             }
@@ -711,7 +711,7 @@ impl NodeCache {
         if self.flag(PLAIN_EMPTY_BIT) {
             return None;
         }
-        self.with_cache(|cache| cache.held(size))
+        self.with_cache(|cache| cache.valid_measured(size))
     }
 
     #[inline]
@@ -847,8 +847,9 @@ impl NodeCache {
             return;
         }
         let mut rekeyed = false;
+        let valid = self.flag(HAS_MEASUREMENT_BIT);
         self.with_cache_mut(|cache| {
-            if cache.rekey_valid(constraints, Some(measured), prev_size) {
+            if valid && cache.rekey_valid(constraints, Some(measured), prev_size) {
                 rekeyed = true;
                 return;
             }
