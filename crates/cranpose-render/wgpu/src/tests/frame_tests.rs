@@ -233,19 +233,16 @@ fn child_layer(transform: ProjectiveTransform, content: LayerIndex) -> ChildLaye
         local_bounds: CHILD_BOUNDS,
         transform,
         clip: None,
-        rounded_clip: None,
+        corner_radii: None,
         alpha: 1.0,
         blend_mode: BlendMode::SrcOver,
-        effect: None,
-        backdrop: None,
-        backdrop_alpha: 1.0,
         snap_anchor: None,
         surface_scale: 1.0,
         content_hash: 0,
         cache_policy: CachePolicy::None,
         in_place: false,
         content,
-        mesh: crate::collect::MeshChildren::new(),
+        extras: None,
     }
 }
 
@@ -255,10 +252,7 @@ fn rounded_child(
     surface_scale: f32,
 ) -> ChildLayer {
     ChildLayer {
-        rounded_clip: Some(LayerRoundedClip {
-            rect: CHILD_BOUNDS,
-            radii: [20.0; 4],
-        }),
+        corner_radii: Some([20.0; 4]),
         surface_scale,
         ..child_layer(transform, layer_of(scenes, &[], Vec::new()))
     }

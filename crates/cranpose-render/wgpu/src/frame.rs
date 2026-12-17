@@ -2214,7 +2214,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
     ) -> Result<(), String> {
         let layer = pass.layer;
         let child = &layer.children()[index];
-        if !child.mesh.is_empty() {
+        if !layer.mesh(child).is_empty() {
             return self.resolve_mesh_child(pass, child);
         }
         let in_place = match pass.resolved_at(index) {
@@ -2857,10 +2857,8 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
     ) -> Result<Option<ResolvedComposite>, String> {
         let scale = pass.scale;
         let (snap, dest, z) = (frame.snap, frame.dest, child.z_index);
-        if self.renderer.ablation.stages || child.backdrop_alpha == 0.0 {
-            return Ok(None);
-        }
-        let Some(backdrop) = &child.backdrop else {
+        let staged = !self.renderer.ablation.stages;
+        let Some((backdrop, alpha)) = pass.layer.backdrop_read(child).filter(|_| staged) else {
             return Ok(None);
         };
         let Some(visible) = backdrop_written(child, backdrop, snap, scale, &pass.window()) else {
@@ -2879,7 +2877,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             .snap_out();
         let mut item = PendingBackdrop {
             z,
-            alpha: child.backdrop_alpha,
+            alpha,
             node_id: child.node_id,
             key: None,
             capture_rect,
@@ -3390,7 +3388,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         child: &ChildLayer,
     ) -> Result<(), String> {
         let scale = pass.scale;
-        let z = child.z_index;
+        let (z, effect) = (child.z_index, pass.layer.effect(child));
         let frame = ChildFrame::of(child, scale, &pass.window());
         let (snap, grid, dest) = (frame.snap, frame.grid, frame.dest);
         let layer_rect = dest;
@@ -3429,7 +3427,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             return Ok(());
         };
         let (source, waiting) =
-            match self.surface_through_effect(child, &surface, snap, z, scale, shown)? {
+            match self.surface_through_effect((child, effect), &surface, snap, z, scale, shown)? {
                 ThroughEffect::Tail(composite) => {
                     pass.pending.push(composite);
                     return Ok(());
@@ -3463,7 +3461,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                     &self.renderer.device,
                     child.blend_mode,
                     CompositeSampleMode::Nearest,
-                    child.rounded_clip.is_some(),
+                    child.corner_radii.is_some(),
                 );
                 let Some(composite) =
                     projected_child_composite(child, z, source, &surface, snap, scale, shown)
@@ -3482,14 +3480,14 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
     /// compiles, the surface as it is and the effect it waits for.
     fn surface_through_effect<'l>(
         &mut self,
-        child: &'l ChildLayer,
+        (child, effect): (&'l ChildLayer, Option<&'l RenderEffect>),
         surface: &SurfaceRender,
         snap: Point,
         z: usize,
         scale: f32,
         shown: DeviceRect,
     ) -> Result<ThroughEffect<'l>, String> {
-        let Some(effect) = &child.effect else {
+        let Some(effect) = effect else {
             return Ok(ThroughEffect::plain(surface));
         };
         let drawn = match self
@@ -3653,7 +3651,7 @@ fn shader_tail(effect: &RenderEffect) -> Option<(Option<&RenderEffect>, &Arc<Run
 /// as the child is; none under a rotation or a projection, which no
 /// axis-aligned mask matches.
 fn grid_rounded_mask(child: &ChildLayer, snap: Point, scale: f32) -> Option<RoundedCompositeMask> {
-    let clip = child.rounded_clip?;
+    let clip = child.rounded_clip()?;
     let (uniform, _) = uniform_scale_translation(child.transform)?;
     Some(rounded_mask(
         LayerRoundedClip {

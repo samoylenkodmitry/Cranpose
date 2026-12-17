@@ -100,7 +100,7 @@ pub(super) enum FgNodeKind {
 fn is_plain_content_container(layer: SceneView<'_>, child: &ChildLayer) -> bool {
     let content = layer.content(child);
     !layer.reads_backdrop(child)
-        && child.mesh.is_empty()
+        && layer.mesh(child).is_empty()
         && content.backdrop_layers().is_empty()
         && content.effect_layers().is_empty()
         && content.shadow_draws().is_empty()
@@ -138,7 +138,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     // shared surface, kept-shader, and effect atlas passes ahead of their z.
     fn skip_direct_child(pass: &LayerPass<'_>, child: &ChildLayer) -> bool {
         child.z_index < pass.start_z
-            || !child.mesh.is_empty()
+            || !pass.layer.mesh(child).is_empty()
             || composites_nothing(pass.layer, child)
     }
 
@@ -244,9 +244,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             if composites_nothing(content, child) {
                 return true;
             }
-            if let Some(RenderEffect::Shader { shader }) = &child.effect
+            if let Some(RenderEffect::Shader { shader }) = content.effect(child)
                 && draws_nothing(content.content(child))
-                && child.backdrop.is_none()
+                && content.backdrop(child).is_none()
                 && self.shader_only_atlas_eligible(shader)
             {
                 return true;
@@ -273,7 +273,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         plan_scratch: &mut ForegroundPlanScratch,
     ) {
         let layer = pass.layer;
-        if !child.mesh.is_empty() || composites_nothing(layer, child) {
+        if !layer.mesh(child).is_empty() || composites_nothing(layer, child) {
             return;
         }
         let frame = ChildFrame::of(child, scale, target);
@@ -281,7 +281,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return;
         };
         if let Some(place) = self.plan_shader_only((layer, child), scale, &frame, visible) {
-            if self.shader_only_needs_atlas(child, &place) {
+            if self.shader_only_needs_atlas((layer, child), &place) {
                 plan_scratch.nodes.push(FgNode {
                     layer: layer.layer(),
                     parent: None,
@@ -384,7 +384,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         resolved: &mut [Option<Resolved>],
     ) -> bool {
         let Some(composite) = self.try_cached_direct_shader_effect(
-            candidate.child,
+            (candidate.layer, candidate.child),
             plan,
             candidate.frame.snap,
             candidate.shown,
@@ -443,7 +443,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             if self.resolve_cached_shader_candidate(&candidate, &plan, resolved) {
                 return;
             }
-            if let Some(RenderEffect::Shader { shader }) = &candidate.child.effect
+            if let Some(RenderEffect::Shader { shader }) = candidate.layer.effect(candidate.child)
                 && self.shader_only_atlas_eligible(shader)
             {
                 match self.source_decision(
@@ -513,9 +513,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             let Some(plan) = SurfacePlan::of((content, child), scale, frame.grid, shown) else {
                 continue;
             };
-            if let Some(composite) = self
-                .try_cached_direct_shader_effect(child, &plan, frame.snap, shown, visible, scale)
-            {
+            if let Some(composite) = self.try_cached_direct_shader_effect(
+                (content, child),
+                &plan,
+                frame.snap,
+                shown,
+                visible,
+                scale,
+            ) {
                 let cached_index = plan_scratch.cached_composites.len();
                 plan_scratch.cached_composites.push(Some(composite));
                 sub_children.push(plan_scratch.nodes.len());
@@ -580,7 +585,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         frame: &ChildFrame,
         visible: DeviceRect,
     ) -> Option<ShaderPlace> {
-        let effect = child.effect.as_ref()?;
+        let effect = layer.effect(child)?;
         let RenderEffect::Shader { shader } = effect else {
             return None;
         };
@@ -591,13 +596,17 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         shader_only_place((layer, child), effect, shader, z, scale, frame, visible)
     }
 
-    fn shader_only_needs_atlas(&mut self, child: &ChildLayer, place: &ShaderPlace) -> bool {
+    fn shader_only_needs_atlas(
+        &mut self,
+        (layer, child): (SceneView<'_>, &ChildLayer),
+        place: &ShaderPlace,
+    ) -> bool {
         if child.cache_policy == CachePolicy::Offscreen
             || matches!(place.placement, ShaderPlacement::Projected { .. })
         {
             return true;
         }
-        match child.effect.as_ref() {
+        match layer.effect(child) {
             Some(RenderEffect::Shader { shader }) => !self.shader_tail_composites(child, shader),
             _ => false,
         }
@@ -799,9 +808,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         effect_work.clear();
         for (id, surface) in surfaces.drain(..) {
             let node = &nodes[id];
-            let (_, child) = root.child_of(node.layer, node.child_index);
+            let (parent, child) = root.child_of(node.layer, node.child_index);
             node_pixels[id] = surface.pixels.clone();
-            if child.effect.is_some() {
+            if parent.effect(child).is_some() {
                 effect_work.push(EffectWork {
                     node: id,
                     layer: node.layer,
@@ -892,10 +901,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         node: &FgNode,
         surface: SurfaceRender,
     ) -> Result<Option<ResolvedComposite>, String> {
-        let (_, child) = root.child_of(node.layer, node.child_index);
+        let (parent, child) = root.child_of(node.layer, node.child_index);
         let z = child.z_index;
         let (source, waiting) = match self.surface_through_effect(
-            child,
+            (child, parent.effect(child)),
             &surface,
             node.frame.snap,
             z,

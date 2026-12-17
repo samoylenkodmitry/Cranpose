@@ -10,7 +10,11 @@ use super::{
     super::{MAX_RESOLVE_DEPTH, clipped, composites_nothing, occlusion::is_rect_occluded},
     DamageRects, DeviceRect, snap_delta, window_rect,
 };
-use crate::{collect::ChildLayer, opaque_prefix::opaque_solid_rects, scenes::SceneView};
+use crate::{
+    collect::{ChildExtras, ChildLayer},
+    opaque_prefix::opaque_solid_rects,
+    scenes::SceneView,
+};
 
 /// What one backdrop reads and writes, in window pixels.
 #[derive(Clone, Copy)]
@@ -130,7 +134,10 @@ fn layer_occluders(
     scale: f32,
 ) -> (Vec<(usize, DeviceRect)>, SmallVec<[usize; 8]>) {
     let mut occluders = Vec::new();
-    let can_occlude = layer.children().iter().all(|child| child.mesh.is_empty());
+    let can_occlude = layer
+        .children()
+        .iter()
+        .all(|child| layer.mesh(child).is_empty());
     if can_occlude
         && let Some(min_z) = layer
             .backdrop_layers()
@@ -234,7 +241,8 @@ fn child(
     if !parent.reads_backdrop(child) || composites_nothing(parent, child) {
         return true;
     }
-    if !child.mesh.is_empty() {
+    let extras = parent.extras(child);
+    if extras.is_some_and(|extras| !extras.mesh.is_empty()) {
         return false;
     }
     let Some(clip) = child.clip.map_or(Some(place.clip), |clip| {
@@ -252,12 +260,8 @@ fn child(
     if !layer(parent.content(child), &inner, captures) {
         return false;
     }
-    let output = match child
-        .backdrop
-        .as_ref()
-        .filter(|_| child.backdrop_alpha != 0.0)
-    {
-        Some(backdrop) => {
+    let output = match extras.and_then(ChildExtras::backdrop_read) {
+        Some((backdrop, _)) => {
             let output = backdrop.output_padding();
             let written = expand_rect(child.local_bounds, output);
             let reads = logical_capture_rect(backdrop, written, child.local_bounds, inner.scale);
@@ -272,11 +276,10 @@ fn child(
     // An effect spreads a change of what lies inside over all the child
     // writes; what its content draws past its bounds is not known here, so
     // that is all the child may write within its clips.
-    if child.effect.is_some() {
-        let padding = child.effect.as_ref().map_or(0.0, |effect| {
-            effect.input_padding() + effect.output_padding()
-        });
-        let writes = if child.rounded_clip.is_some() {
+    if let Some(effect) = extras.and_then(|extras| extras.effect.as_ref()) {
+        let padding = effect.input_padding() + effect.output_padding();
+
+        let writes = if child.corner_radii.is_some() {
             inner.window(expand_rect(child.local_bounds, padding + output))
         } else {
             Some(inner.clip)

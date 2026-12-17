@@ -42,7 +42,7 @@ impl SurfacePlan {
         // A mesh samples its surface through its texture coordinates, at
         // whatever scale it rastered: past the budget, it rasters at the
         // largest scale that fits, softer, rather than not at all.
-        let surface_scale = match child.mesh.first() {
+        let surface_scale = match layer.mesh(child).first() {
             Some(_) => scale_within_budget(surface_logical, surface_scale),
             None => surface_scale,
         };
@@ -58,7 +58,7 @@ impl SurfacePlan {
         let (surface_rect, grid_dest, device_phase) = match grid_offset {
             Some(offset) => {
                 let whole = child_rect.translated(offset).snap_out();
-                let dest = if content_backdrop && child.effect.is_none() {
+                let dest = if content_backdrop && layer.effect(child).is_none() {
                     let reach = (backdrop_reach(layer.content(child)) * surface_scale).ceil() + 1.0;
                     rendered_surface(whole, shown, reach)
                 } else {
@@ -135,9 +135,8 @@ pub(super) fn backdrop_reach(layer: SceneView<'_>) -> f32 {
         .iter()
         .map(|backdrop| padding(&backdrop.effect));
     let children = layer.children().iter().map(|child| {
-        child
-            .backdrop
-            .as_ref()
+        layer
+            .backdrop(child)
             .map_or(0.0, padding)
             .max(child.surface_scale * backdrop_reach(layer.content(child)))
     });
@@ -151,7 +150,7 @@ pub(super) fn child_surface_rect(
     scale: f32,
 ) -> Option<Rect> {
     let surface_scale = scale * child.surface_scale;
-    let bounds = if child.rounded_clip.is_some() {
+    let bounds = if child.corner_radii.is_some() {
         Some(child.local_bounds)
     } else {
         union_rect(
@@ -159,7 +158,7 @@ pub(super) fn child_surface_rect(
             scene_bounds(layer.content(child), surface_scale),
         )
     }?;
-    let padding = child.effect.as_ref().map_or(0.0, |effect| {
+    let padding = layer.effect(child).map_or(0.0, |effect| {
         effect.input_padding() + effect.output_padding()
     });
     let rect = expand_rect(bounds, padding);

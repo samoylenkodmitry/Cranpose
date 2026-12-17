@@ -19,10 +19,9 @@ pub(crate) fn draws_nothing(content: SceneView<'_>) -> bool {
 pub(crate) fn composites_nothing(layer: SceneView<'_>, child: &ChildLayer) -> bool {
     child.blend_mode == BlendMode::SrcOver
         && (child.alpha == 0.0
-            || (child.mesh.is_empty()
+            || (layer.mesh(child).is_empty()
                 && draws_nothing(layer.content(child))
-                && child
-                    .effect
-                    .as_ref()
+                && layer
+                    .effect(child)
                     .is_none_or(RenderEffect::preserves_transparency)))
 }

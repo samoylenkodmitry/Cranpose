@@ -14,7 +14,7 @@ use super::{
     room_retention::{RoomRetention, room},
 };
 use crate::{
-    collect::ChildLayer,
+    collect::{ChildExtras, ChildLayer},
     retained_pass::{RetainedChunkRef, RetainedSpan},
     scene::{
         BackdropLayer, DRAW_OP_TAG_IMAGE, DRAW_OP_TAG_RETAINED_CHUNK, DRAW_OP_TAG_RRECT_SHADOW,
@@ -53,6 +53,9 @@ pub(crate) struct SceneBank {
     pub(super) effect_layers: Vec<EffectLayer>,
     pub(super) backdrop_layers: Vec<BackdropLayer>,
     pub(super) children: Vec<ChildLayer>,
+    // What the children that have an effect, a backdrop or meshes composite
+    // with, in the order of those children.
+    pub(super) child_extras: Vec<ChildExtras>,
     // The loose primitives of the layer open at this depth.
     pub(super) loose: LooseRun,
     // The z the next draw of the layer open at this depth takes.
@@ -372,10 +375,25 @@ impl SceneBank {
         self.retained_spans.truncate(marks.retained_spans);
         self.effect_layers.truncate(marks.effect_layers);
         self.backdrop_layers.truncate(marks.backdrop_layers);
-        self.children.truncate(marks.children);
+        self.truncate_children(marks.children);
         if let Some(recorder) = self.loose.recorder.take() {
             self.loose_recorders.give_back(recorder, loose_limit);
         }
+    }
+
+    // Drops the children past `len` and their extras: those of the first
+    // child dropped that has any, and after.
+    fn truncate_children(&mut self, len: usize) {
+        if len == 0 {
+            self.child_extras.clear();
+        } else if let Some(first) = self
+            .children
+            .get(len..)
+            .and_then(|dropped| dropped.iter().find_map(|child| child.extras))
+        {
+            self.child_extras.truncate(first.index());
+        }
+        self.children.truncate(len);
     }
 
     // Drops every draw, keeping the lists' room and the pooled recorders,
@@ -453,6 +471,7 @@ impl SceneBank {
         self.effect_layers.trim_growth_slack();
         self.backdrop_layers.trim_growth_slack();
         self.children.trim_growth_slack();
+        self.child_extras.trim_growth_slack();
     }
 
     // Total text draws collected across this bank and every deeper bank.
@@ -495,6 +514,7 @@ impl SceneBank {
             room(&self.effect_layers),
             room(&self.backdrop_layers),
             room(&self.children),
+            room(&self.child_extras),
         ]
         .into_iter()
         .fold((0, 0), |(used, kept), (u, k)| (used + u, kept + k))

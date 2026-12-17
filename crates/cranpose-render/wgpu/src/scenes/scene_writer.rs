@@ -10,7 +10,7 @@ use super::{
 #[cfg(test)]
 use crate::scene::{RunDraw, TextDraw};
 use crate::{
-    collect::{ChildLayer, ShownRecord},
+    collect::{ChildExtras, ChildLayer, ExtrasIndex, ShownRecord},
     retained_pass::RetainedSpan,
     scene::{BackdropLayer, DrawOp, EffectLayer, ImageDraw, RRectShadowDraw, ShadowDraw},
 };
@@ -118,8 +118,14 @@ impl<'a> SceneWriter<'a> {
         self.bank.retained_spans.push(span);
     }
 
-    pub(crate) fn push_child(&mut self, child: ChildLayer) {
-        self.has_backdrop |= reads_backdrop(self.layers, &child);
+    // Pushes `child`, and `extras` when it has any.
+    #[inline]
+    pub(crate) fn push_child(&mut self, mut child: ChildLayer, extras: ChildExtras) {
+        self.has_backdrop |= reads_backdrop(self.layers, &child, Some(&extras));
+        if !extras.is_empty() {
+            child.extras = Some(ExtrasIndex::at(self.bank.child_extras.len()));
+            self.bank.child_extras.push(extras);
+        }
         self.bank.children.push(child);
     }
 

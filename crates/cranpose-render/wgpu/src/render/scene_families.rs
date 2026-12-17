@@ -125,7 +125,7 @@ impl SceneFamilies {
         let in_place_allowed = !layer.contains_backdrop() && layer.effect_layers().is_empty();
         for child in layer.children() {
             // A mesh child draws in the scene's 3D pass.
-            if !child.mesh.is_empty() {
+            if !layer.mesh(child).is_empty() {
                 continue;
             }
             let content = layer.content(child);
@@ -139,8 +139,8 @@ impl SceneFamilies {
             let surface = (SegmentTransform::IDENTITY, scale * child.surface_scale);
             self.add_layer(content, surface, depth + 1);
             // An effect, a backdrop or another blend composites otherwise.
-            if child.effect.is_some()
-                || child.backdrop.is_some()
+            if layer.effect(child).is_some()
+                || layer.backdrop(child).is_some()
                 || child.blend_mode != BlendMode::SrcOver
             {
                 continue;
@@ -148,7 +148,7 @@ impl SceneFamilies {
             let on_grid = uniform_scale_translation(child.transform)
                 .is_some_and(|(uniform, _)| (uniform - child.surface_scale).abs() <= 1e-4);
             if on_grid {
-                let masked = child.rounded_clip.is_some();
+                let masked = child.corner_radii.is_some();
                 self.insert(Family::Composite(LayerComposite::GridBlit { masked }));
             } else if renders_flat(layer, child) {
                 self.insert(Family::Composite(LayerComposite::FlatProjective));

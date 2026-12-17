@@ -84,12 +84,11 @@ fn child_painted_bounds(
 ) -> ChildBounds {
     let snap = child_snap(child, scale);
     let content = layer.content(child);
-    let padding = child
-        .effect
-        .as_ref()
+    let padding = layer
+        .effect(child)
         .map_or(0.0, RenderEffect::output_padding);
-    let local = if let Some(rclip) = child.rounded_clip {
-        union_rect(Some(child.local_bounds), Some(rclip.rect))
+    let local = if child.corner_radii.is_some() {
+        Some(child.local_bounds)
     } else if content.children().is_empty()
         && content.effect_layers().is_empty()
         && content.backdrop_layers().is_empty()
@@ -140,7 +139,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let layer = pass.layer;
         layer_events_into(layer, events);
         events.retain(|(z, _)| *z >= cover_z);
-        if events.is_empty() || layer.children().iter().any(|child| !child.mesh.is_empty()) {
+        if events.is_empty()
+            || layer
+                .children()
+                .iter()
+                .any(|child| !layer.mesh(child).is_empty())
+        {
             return;
         }
         let mut scratch = std::mem::take(&mut self.renderer.stage_side_scratch.occlusion);

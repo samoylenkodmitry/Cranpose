@@ -11,8 +11,7 @@ use cranpose_render_common::{
     space::SeenDoor,
 };
 use cranpose_ui_graphics::{
-    BlendMode, CompositingStrategy, GraphicsLayer, Point, Rect, RenderEffect,
-    opaque_resting_liquid_glass,
+    BlendMode, CompositingStrategy, GraphicsLayer, Point, Rect, opaque_resting_liquid_glass,
     space::{Camera, Light, MeshSurface, Multisample},
 };
 use smallvec::SmallVec;
@@ -29,6 +28,7 @@ use crate::{
 };
 
 mod backdrop_space;
+mod child_extras;
 mod layer_motion;
 mod owned_leaf;
 mod push_content;
@@ -39,6 +39,7 @@ mod rounded_clip_corners;
 mod shown;
 mod space_children;
 use backdrop_space::{detach_flat_backdrop, resting_glass_effects, wrap_backdrop_in_own_space};
+pub(crate) use child_extras::{ChildExtras, ExtrasIndex};
 pub(crate) use layer_motion::LayerMotion;
 use owned_leaf::{collect_inline, collect_owned_leaf};
 use push_content::{assign_shadow_anchor, push_content};
@@ -73,12 +74,10 @@ pub(crate) struct ChildLayer {
     pub(crate) local_bounds: Rect,
     pub(crate) transform: ProjectiveTransform,
     pub(crate) clip: Option<Rect>,
-    pub(crate) rounded_clip: Option<LayerRoundedClip>,
+    // The corner radii of the rounded mask, which rounds `local_bounds`.
+    pub(crate) corner_radii: Option<[f32; 4]>,
     pub(crate) alpha: f32,
     pub(crate) blend_mode: BlendMode,
-    pub(crate) effect: Option<RenderEffect>,
-    pub(crate) backdrop: Option<RenderEffect>,
-    pub(crate) backdrop_alpha: f32,
     pub(crate) snap_anchor: Option<SnapAnchor>,
     pub(crate) surface_scale: f32,
     pub(crate) content_hash: u64,
@@ -86,9 +85,17 @@ pub(crate) struct ChildLayer {
     pub(crate) in_place: bool,
     // The layer of the frame's scenes that holds the child's content.
     pub(crate) content: LayerIndex,
-    // For a mesh surface in a scene: its meshes, its owner first, in the
-    // scene's 3D pass in place of a composite; empty for a flat layer.
-    pub(crate) mesh: MeshChildren,
+    // Its effects and meshes in its bank, when it has any.
+    pub(crate) extras: Option<ExtrasIndex>,
+}
+
+impl ChildLayer {
+    pub(crate) fn rounded_clip(&self) -> Option<LayerRoundedClip> {
+        self.corner_radii.map(|radii| LayerRoundedClip {
+            rect: self.local_bounds,
+            radii,
+        })
+    }
 }
 
 pub(crate) type MeshChildren = SmallVec<[Arc<MeshChild>; 1]>;
@@ -534,7 +541,7 @@ fn isolated_child(
     context: &WalkContext<'_>,
     (mesh, shown): (MeshChildren, Option<ShownSpace>),
     parent: &mut SceneWriter<'_>,
-) -> (ChildLayer, bool) {
+) -> (ChildLayer, ChildExtras, bool) {
     let visit = Visit::of(layer);
     let graphics = visit.graphics;
     let local_layer = local_content_layer_for(graphics);
@@ -611,21 +618,24 @@ fn isolated_child(
         local_bounds: visit.bounds,
         transform,
         clip: context.visual_clip,
-        rounded_clip: rounded_clip_for_layer(layer),
+        corner_radii: rounded_clip_for_layer(layer).map(|clip| clip.radii),
         alpha: effects.alpha,
         blend_mode: graphics.blend_mode,
-        effect: effects.effect,
-        backdrop: effects.backdrop,
-        backdrop_alpha: local_layer.alpha,
         snap_anchor,
         surface_scale,
         content_hash,
         cache_policy,
         in_place,
         content,
+        extras: None,
+    };
+    let extras = ChildExtras {
+        effect: effects.effect,
+        backdrop: effects.backdrop,
+        backdrop_alpha: local_layer.alpha,
         mesh,
     };
-    (child, has_pixel_sensitive_subtree)
+    (child, extras, has_pixel_sensitive_subtree)
 }
 
 fn collect_into(
@@ -944,12 +954,12 @@ fn collect_isolated_child(
         context.settings.light,
     );
     let shown = surface_space(child, transform, context);
-    let (mut isolated, has_pixel_sensitive_subtree) =
+    let (mut isolated, mut extras, has_pixel_sensitive_subtree) =
         isolated_child(child, motion, context, (mesh, shown), out);
-    wrap_backdrop_in_own_space(&mut isolated, out);
+    wrap_backdrop_in_own_space((&mut isolated, &mut extras), out);
     assign_shadow_anchor(out.bank(), shadows_before, isolated.snap_anchor);
-    detach_flat_backdrop(&mut isolated, out);
-    out.push_child(isolated);
+    detach_flat_backdrop((&mut isolated, &mut extras), out);
+    out.push_child(isolated, extras);
     out.bank().advance_z();
     // A surface whose content's walk recorded how it drew each record draws
     // as in place does: a change beneath it changes what it changes there.

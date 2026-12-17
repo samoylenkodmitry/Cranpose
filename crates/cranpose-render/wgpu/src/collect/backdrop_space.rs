@@ -7,7 +7,7 @@ use cranpose_ui_graphics::{
     opaque_resting_liquid_glass,
 };
 
-use super::{ChildLayer, direct_translation, uniform_scale_translation};
+use super::{ChildExtras, ChildLayer, direct_translation, uniform_scale_translation};
 use crate::{
     scene::{BackdropLayer, LayerRoundedClip},
     scenes::SceneWriter,
@@ -74,8 +74,11 @@ fn is_content_mask(effect: &RenderEffect) -> bool {
 // Wraps `child` in place in a layer of its own space, a layer beneath
 // `parent`, when its backdrop must read beneath it there: the child goes
 // into the wrapper's content.
-pub(super) fn wrap_backdrop_in_own_space(child: &mut ChildLayer, parent: &mut SceneWriter<'_>) {
-    if child.backdrop.is_none()
+pub(super) fn wrap_backdrop_in_own_space(
+    (child, extras): (&mut ChildLayer, &mut ChildExtras),
+    parent: &mut SceneWriter<'_>,
+) {
+    if extras.backdrop.is_none()
         || (uniform_scale_translation(child.transform).is_some()
             && child.alpha == 1.0
             && child.blend_mode == BlendMode::SrcOver)
@@ -89,21 +92,24 @@ pub(super) fn wrap_backdrop_in_own_space(child: &mut ChildLayer, parent: &mut Sc
         local_bounds: child.local_bounds,
         transform: child.transform,
         clip: child.clip,
-        rounded_clip: None,
+        corner_radii: None,
         alpha: child.alpha,
         blend_mode: child.blend_mode,
-        effect: None,
-        backdrop: None,
-        backdrop_alpha: 1.0,
         snap_anchor: child.snap_anchor,
         surface_scale: child.surface_scale,
         content_hash: child.content_hash,
         cache_policy: child.cache_policy,
         in_place: false,
         content: child.content,
-        mesh: std::mem::take(&mut child.mesh),
+        extras: None,
+    };
+    let outer_extras = ChildExtras {
+        backdrop_alpha: 1.0,
+        mesh: std::mem::take(&mut extras.mesh),
+        ..ChildExtras::default()
     };
     let mut inner = std::mem::replace(child, outer);
+    let mut inner_extras = std::mem::replace(extras, outer_extras);
     inner.z_index = wrapper.bank().next_z();
     inner.transform = ProjectiveTransform::identity();
     inner.clip = None;
@@ -112,13 +118,16 @@ pub(super) fn wrap_backdrop_in_own_space(child: &mut ChildLayer, parent: &mut Sc
     inner.snap_anchor = None;
     inner.surface_scale = 1.0;
     inner.in_place = false;
-    detach_flat_backdrop(&mut inner, &mut wrapper);
+    detach_flat_backdrop((&mut inner, &mut inner_extras), &mut wrapper);
     wrapper.bank().advance_z();
-    wrapper.push_child(inner);
+    wrapper.push_child(inner, inner_extras);
     child.content = wrapper.close();
 }
 
-pub(super) fn detach_flat_backdrop(child: &mut ChildLayer, scene: &mut SceneWriter<'_>) {
+pub(super) fn detach_flat_backdrop(
+    (child, extras): (&mut ChildLayer, &mut ChildExtras),
+    scene: &mut SceneWriter<'_>,
+) {
     if child.alpha != 1.0
         || child.blend_mode != BlendMode::SrcOver
         || scene.contains_backdrop(child.content)
@@ -128,16 +137,16 @@ pub(super) fn detach_flat_backdrop(child: &mut ChildLayer, scene: &mut SceneWrit
     let Some(offset) = direct_translation(child.transform) else {
         return;
     };
-    let Some(effect) = child.backdrop.take() else {
+    let Some(effect) = extras.backdrop.take() else {
         return;
     };
     scene.push_backdrop_layer(BackdropLayer {
         node_id: child.node_id,
-        alpha: child.backdrop_alpha,
+        alpha: extras.backdrop_alpha,
         rect: child.local_bounds.translate(offset.x, offset.y),
         clip: child.clip,
         reach: None,
-        rounded_clip: child.rounded_clip.map(|clip| LayerRoundedClip {
+        rounded_clip: child.rounded_clip().map(|clip| LayerRoundedClip {
             rect: clip.rect.translate(offset.x, offset.y),
             radii: clip.radii,
         }),

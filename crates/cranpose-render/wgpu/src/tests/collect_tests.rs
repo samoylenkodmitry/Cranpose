@@ -2,7 +2,7 @@ use cranpose_render_common::{
     graph::{DrawRunNode, LayerNode, PrimitiveEntry, PrimitiveNode, PrimitivePhase, RenderNode},
     scene_store::SceneStore,
 };
-use cranpose_ui_graphics::{DrawPrimitive, LayerShape, RoundedCornerShape, Size};
+use cranpose_ui_graphics::{DrawPrimitive, LayerShape, RenderEffect, RoundedCornerShape, Size};
 
 use super::{
     layer_motion::{ANIMATED_RASTER_STEPS_PER_OCTAVE, animated_raster_scale},
@@ -287,7 +287,7 @@ fn isolated_layers_snap_their_own_text_and_translating_text_descendants() {
             let store = SceneStore::from_layer(&layer);
             let mut scenes = FrameScenes::default();
             let mut parent = scenes.open_root();
-            let (child, _) = isolated_child(
+            let (child, _, _) = isolated_child(
                 store.root_layer().expect("the store holds the layer"),
                 &mut LayerMotion::default(),
                 &WalkContext {
@@ -926,7 +926,8 @@ fn a_detached_backdrop_keeps_its_original_capture_reach_and_paint_order() {
     let [child] = root.children() else {
         panic!("one foreground surface");
     };
-    assert!(child.backdrop.is_none());
+    assert!(root.backdrop(child).is_none());
+
     assert_eq!(
         backdrop.reach, None,
         "the attached path reads past the inherited clip"

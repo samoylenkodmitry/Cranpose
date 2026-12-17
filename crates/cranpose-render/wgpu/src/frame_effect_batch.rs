@@ -157,8 +157,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         outcomes.clear();
         outcomes.resize_with(work.len(), || None);
         for (work_index, item) in work.iter().enumerate() {
-            let (_, child) = root.child_of(item.layer, item.child_index);
-            if let Some(effect) = child.effect.as_ref()
+            let (parent, child) = root.child_of(item.layer, item.child_index);
+            if let Some(effect) = parent.effect(child)
                 && let Some(outcome) = self.classify_effect_item(
                     work_index,
                     (root, item),
@@ -217,7 +217,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
         }
         if let Some(tail) = self.shader_tail_over_surface(
-            child,
+            (child, effect),
             surface,
             item.frame.snap,
             child.z_index,
@@ -463,9 +463,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         spec: AtlasRetainSpec<'_>,
         pixels: RetainedPixels,
     ) -> EffectOutcome {
-        let (_, child) = root.child_of(entry.layer, entry.child_index);
-        let effect_hash = child.effect.as_ref().map_or(0, RenderEffect::render_hash);
-        let content = if matches!(child.effect, Some(RenderEffect::Shader { .. })) {
+        let (parent, child) = root.child_of(entry.layer, entry.child_index);
+        let effect = parent.effect(child);
+        let effect_hash = effect.map_or(0, RenderEffect::render_hash);
+        let content = if matches!(effect, Some(RenderEffect::Shader { .. })) {
             foreground_shader_content(
                 child,
                 entry.surface.source.content,
@@ -972,7 +973,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     &self.renderer.device,
                     child.blend_mode,
                     CompositeSampleMode::Nearest,
-                    child.rounded_clip.is_some(),
+                    child.corner_radii.is_some(),
                 );
                 let surface = SurfaceRender {
                     source: source.clone(),

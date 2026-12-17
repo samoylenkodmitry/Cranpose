@@ -4,7 +4,7 @@ use cranpose_ui_graphics::{Brush, Color, CommandRecording, DrawPrimitive, Point,
 
 use super::{FrameScenes, LayerIndex, SceneBank, SceneView};
 use crate::{
-    collect::ChildLayer,
+    collect::{ChildExtras, ChildLayer},
     scene::{Placement, RunDraw},
 };
 
@@ -35,7 +35,7 @@ pub(crate) fn layer_of(
         ));
     }
     for child in children {
-        layer.push_child(child);
+        layer.push_child(child, ChildExtras::default());
     }
     layer.close()
 }
