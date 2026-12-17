@@ -53,7 +53,8 @@ chat = ["cranpose-ui/svg", "dep:gif"]
 
 [dependencies]
 cranpose = { path = "../../../crates/cranpose", default-features = false }
-cranpose-core = { path = "../../../crates/cranpose-core" }
+# A fixed hash seed, so that the instruction counts of a run repeat.
+cranpose-core = { path = "../../../crates/cranpose-core", features = ["fixed-hash-seed"] }
 cranpose-ui = { path = "../../../crates/cranpose-ui" }
 cranpose-foundation = { path = "../../../crates/cranpose-foundation" }
 log = "0.4"

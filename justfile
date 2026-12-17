@@ -945,6 +945,7 @@ test-features: test-watchos test-localization test-features-ui test-features-pla
 
 test-features-ui:
     cargo test --profile ci -p cranpose-core --features std-hash
+    cargo test --profile ci -p cranpose-core --features fixed-hash-seed --test integration fixed_hash_seed
     cargo test --profile ci -p cranpose-core --features internal
     cargo test --profile ci -p cranpose-core --features host-timers --test integration host_timers
     cargo clippy -p cranpose-core --all-targets --features host-timers -- -D warnings
