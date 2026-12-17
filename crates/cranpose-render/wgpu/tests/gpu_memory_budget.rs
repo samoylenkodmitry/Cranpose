@@ -405,6 +405,28 @@ fn oversized_frame_buffers_reclaim_after_startup_spike() {
         .expect("draw small frame");
     }
     let _poll = device.poll(wgpu::PollType::wait_indefinitely());
+    // One settled frame after the GPU drains ensures any oversized mapped
+    // generation whose `map_async` completed during the poll is collected
+    // and pruned before reading the allocator report.
+    let final_small = support::page_graph(
+        256,
+        256,
+        vec![support::solid_rect(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 16.0,
+                height: 16.0,
+            },
+            Color(0.25, 0.5, 0.8, 1.0),
+        )],
+    );
+    renderer.scene_mut().describe(&final_small);
+    support::draw_settled(&mut renderer, |r| {
+        r.render_swapchain_image_for_tests(&texture, &view, 1, 2, false)
+    })
+    .expect("draw final settled frame");
+    let _poll = device.poll(wgpu::PollType::wait_indefinitely());
     let after_steady = device
         .generate_allocator_report()
         .map(|report| report.total_allocated_bytes);

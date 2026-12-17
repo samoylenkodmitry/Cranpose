@@ -86,7 +86,7 @@ pub(crate) fn line_extent(
     pieces
         .iter()
         .fold(FontExtent::new(0.0, 0.0, 0.0), |line, piece| {
-            let face = extent(&layout.faces[piece.face], piece.scale);
+            let face = extent(&layout.faces()[piece.face], piece.scale);
             let shift = piece.baseline_shift;
             FontExtent::new(
                 line.ascent.max(face.ascent + shift.max(0.0)),

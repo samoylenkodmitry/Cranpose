@@ -121,7 +121,7 @@ impl SceneStore {
         let index = id.index();
         let held = self.tree[index].content_rev;
         let update = self.update();
-        if let Some(entry) = self.warm[index].props {
+        if let Some(entry) = self.props_id(index) {
             self.props[entry.index()].translate_run.note(held, update);
         }
     }

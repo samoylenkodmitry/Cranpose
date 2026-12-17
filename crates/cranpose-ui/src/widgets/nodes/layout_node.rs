@@ -46,6 +46,11 @@ const REACH_PRESENT_BIT: u8 = 1 << 0;
 const REACH_MODAL_BIT: u8 = 1 << 1;
 const REACH_HIDDEN_BIT: u8 = 1 << 2;
 const REACH_LIVE_STATE_BIT: u8 = 1 << 3;
+const REACH_MASK: u8 =
+    REACH_PRESENT_BIT | REACH_MODAL_BIT | REACH_HIDDEN_BIT | REACH_LIVE_STATE_BIT;
+// Set when `set_parent_for_bubbling` set `parent` on an unattached node
+// without a direct folded parent (`folded_parent()` returns `None`).
+const BUBBLING_PARENT_ONLY_BIT: u8 = 1 << 4;
 
 #[derive(Clone, Copy, Default)]
 struct PackedSemanticsReach(u8);
@@ -54,8 +59,8 @@ impl PackedSemanticsReach {
     const NONE: Self = Self(0);
 
     #[inline]
-    fn from_reach(reach: cranpose_foundation::SemanticsReach) -> Self {
-        let mut bits = REACH_PRESENT_BIT;
+    fn with_reach(self, reach: cranpose_foundation::SemanticsReach) -> Self {
+        let mut bits = (self.0 & !REACH_MASK) | REACH_PRESENT_BIT;
         if reach.is_modal {
             bits |= REACH_MODAL_BIT;
         }
@@ -69,13 +74,33 @@ impl PackedSemanticsReach {
     }
 
     #[inline]
-    fn is_none(self) -> bool {
+    fn clear_reach(self) -> Self {
+        Self(self.0 & !REACH_MASK)
+    }
+
+    #[inline]
+    fn is_empty(self) -> bool {
         self.0 == 0
     }
 
     #[inline]
+    fn bubbling_parent_only(self) -> bool {
+        (self.0 & BUBBLING_PARENT_ONLY_BIT) != 0
+    }
+
+    #[inline]
+    fn with_bubbling_parent_only(self) -> Self {
+        Self(self.0 | BUBBLING_PARENT_ONLY_BIT)
+    }
+
+    #[inline]
+    fn without_bubbling_parent_only(self) -> Self {
+        Self(self.0 & !BUBBLING_PARENT_ONLY_BIT)
+    }
+
+    #[inline]
     fn get(self) -> Option<cranpose_foundation::SemanticsReach> {
-        (self.0 != 0).then_some(cranpose_foundation::SemanticsReach {
+        ((self.0 & REACH_PRESENT_BIT) != 0).then_some(cranpose_foundation::SemanticsReach {
             is_modal: (self.0 & REACH_MODAL_BIT) != 0,
             hidden: (self.0 & REACH_HIDDEN_BIT) != 0,
             merges_live_state: (self.0 & REACH_LIVE_STATE_BIT) != 0,
@@ -104,9 +129,6 @@ pub struct LayoutNode {
     // Interned `Density` id (`0` = `Density::default()`), read by layout and slices.
     density_id: u16,
     owner_context_id: Cell<Option<crate::render_state::AppContextId>>,
-    // True when `set_parent_for_bubbling` set `parent` on an unattached node
-    // without a direct folded parent (`folded_parent()` returns `None`).
-    bubbling_parent_only: Cell<bool>,
 
     id: NodeIdCell,
     parent: NodeIdCell,
@@ -121,8 +143,8 @@ pub struct LayoutNode {
 
 #[cfg(not(feature = "inspection"))]
 const _: () = assert!(
-    size_of::<LayoutNode>() <= 120,
-    "LayoutNode stays at most 120 B"
+    size_of::<LayoutNode>() <= 112,
+    "LayoutNode stays at most 112 B"
 );
 
 #[expect(
@@ -218,7 +240,6 @@ impl LayoutNode {
             semantics_reach,
             density_id,
             owner_context_id,
-            bubbling_parent_only,
             id,
             parent,
             modifier_slices: _,
@@ -230,9 +251,8 @@ impl LayoutNode {
             children.is_empty()
                 && id.get().is_none()
                 && parent.get().is_none()
-                && !bubbling_parent_only.get()
                 && owner_context_id.get().is_none()
-                && semantics_reach.get().is_none()
+                && semantics_reach.get().is_empty()
                 && (flags.get() & !FLAG_IS_VIRTUAL) == FLAG_SLICES_STALE,
             "only a shell fills"
         );
@@ -286,7 +306,6 @@ impl LayoutNode {
             flags: Cell::new(initial_flags),
             semantics_reach: Cell::new(PackedSemanticsReach::NONE),
             parent: NodeIdCell::new(None),
-            bubbling_parent_only: Cell::new(false),
             id: NodeIdCell::new(None),
             owner_context_id: Cell::new(None),
             modifier_slices: crate::modifier::SlicesStorage::default(),
@@ -641,7 +660,7 @@ impl LayoutNode {
     // start, and the node joins the parent's children with no update of it.
     fn mount_under_made_parent(&mut self, parent: NodeId, id: NodeId) {
         self.parent.set(Some(parent));
-        self.bubbling_parent_only.set(false);
+        self.clear_bubbling_parent_only();
         let invalidations = self.take_node_id(id);
         self.dispatch_made_node_invalidations(&invalidations);
     }
@@ -675,17 +694,17 @@ impl LayoutNode {
     pub fn set_parent(&self, parent: NodeId) {
         // The registry holds the parent the node has; the same one again
         // changes nothing.
-        if self.parent.get() == Some(parent) && !self.bubbling_parent_only.get() {
+        if self.parent.get() == Some(parent) && !self.is_bubbling_parent_only() {
             return;
         }
-        self.bubbling_parent_only.set(false);
+        self.clear_bubbling_parent_only();
         self.parent.set(Some(parent));
         self.refresh_registry_state();
     }
 
     /// Clear this node's parent (called when node is removed from parent).
     pub fn clear_parent(&self) {
-        self.bubbling_parent_only.set(false);
+        self.clear_bubbling_parent_only();
         self.parent.set(None);
         self.refresh_registry_state();
     }
@@ -697,7 +716,7 @@ impl LayoutNode {
 
     /// Get this node's direct parent (may be a virtual node).
     pub fn folded_parent(&self) -> Option<NodeId> {
-        if self.bubbling_parent_only.get() {
+        if self.is_bubbling_parent_only() {
             None
         } else {
             self.parent.get()
@@ -874,9 +893,27 @@ impl LayoutNode {
         crate::modifier::collect_semantics_from_chain(self.modifier_chain.chain())
     }
 
+    #[inline]
+    fn is_bubbling_parent_only(&self) -> bool {
+        self.semantics_reach.get().bubbling_parent_only()
+    }
+
+    #[inline]
+    fn mark_bubbling_parent_only(&self) {
+        self.semantics_reach
+            .set(self.semantics_reach.get().with_bubbling_parent_only());
+    }
+
+    #[inline]
+    fn clear_bubbling_parent_only(&self) {
+        self.semantics_reach
+            .set(self.semantics_reach.get().without_bubbling_parent_only());
+    }
+
     /// Drops the cached reach and queues the node for the modal count.
     fn forget_semantics_reach(&self) {
-        self.semantics_reach.set(PackedSemanticsReach::NONE);
+        self.semantics_reach
+            .set(self.semantics_reach.get().clear_reach());
         crate::modal_nodes::reach_changed(self.id.get());
     }
 
@@ -894,7 +931,7 @@ impl LayoutNode {
         }
         let reach = crate::modifier::semantics_reach_of_chain(self.modifier_chain.chain());
         self.semantics_reach
-            .set(PackedSemanticsReach::from_reach(reach));
+            .set(self.semantics_reach.get().with_reach(reach));
         reach
     }
 
@@ -926,9 +963,8 @@ impl Clone for LayoutNode {
             density_id: self.density_id,
             children: self.children.clone(),
             flags: Cell::new(self.flags.get() | FLAG_SLICES_STALE),
-            semantics_reach: Cell::new(PackedSemanticsReach::NONE),
+            semantics_reach: Cell::new(self.semantics_reach.get().clear_reach()),
             parent: NodeIdCell::new(self.parent.get()),
-            bubbling_parent_only: Cell::new(self.bubbling_parent_only.get()),
             id: NodeIdCell::new(None),
             owner_context_id: Cell::new(None),
             modifier_slices: crate::modifier::SlicesStorage::default(),

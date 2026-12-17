@@ -144,7 +144,7 @@ impl Node for LayoutNode {
     fn set_parent_for_bubbling(&mut self, parent: NodeId) {
         if self.parent.get().is_none() {
             self.parent.set(Some(parent));
-            self.bubbling_parent_only.set(true);
+            self.mark_bubbling_parent_only();
         }
     }
 
@@ -167,7 +167,6 @@ impl Node for LayoutNode {
             semantics_reach,
             density_id: _,
             owner_context_id,
-            bubbling_parent_only,
             id,
             parent,
             modifier_slices,
@@ -187,7 +186,6 @@ impl Node for LayoutNode {
         *modifier_chain = ModifierChainHandle::detached(LayoutEnvironment::default().direction);
         *modifier_slices = crate::modifier::SlicesStorage::default();
         parent.set(None);
-        bubbling_parent_only.set(false);
         semantics_reach.set(super::PackedSemanticsReach::NONE);
         flags.set((flags.get() & super::FLAG_IS_VIRTUAL) | super::FLAG_SLICES_STALE);
     }

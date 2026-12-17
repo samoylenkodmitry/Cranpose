@@ -1,7 +1,7 @@
 // Compact per-record shown state kept by `TargetState`.
 
 use cranpose_render_common::scene_store::Reach;
-use cranpose_ui_graphics::{Point, Rect};
+use cranpose_ui_graphics::{FxHashMap, Point, Rect};
 
 use super::pixel_box::{PixelBox, PixelGrid};
 use crate::collect::{ShownArea, ShownRecord};
@@ -58,7 +58,16 @@ const KIND_UNKNOWN: u8 = 0;
 const KIND_HIDDEN: u8 = 1;
 const KIND_DRAWN: u8 = 2;
 const KIND_COMPOSITE: u8 = 3;
-const HAS_ORIGIN_BIT: u8 = 1 << 4;
+
+const OWN_SHIFT: u8 = 2;
+const OWN_MASK: u8 = 0b111;
+const OWN_UNKNOWN: u8 = 0;
+const OWN_HIDDEN: u8 = 1;
+const OWN_SAME_AS_AREA: u8 = 2;
+const OWN_DRAWN_RARE: u8 = 3;
+const OWN_COMPOSITE_RARE: u8 = 4;
+
+const HAS_ORIGIN_BIT: u8 = 1 << 5;
 
 // What a record's own change takes of the target's areas: the part of the
 // record's own area it covers, and where it lands when it reaches past
@@ -69,17 +78,18 @@ pub(super) struct OwnPart {
     pub(super) past: Option<PixelBox>,
 }
 
-// Tags for area, own area, and origin sit in one byte so `Shown` fits in 32 bytes.
+// Tags for area, own area, and origin sit in one byte so `Shown` fits in 24 bytes.
+// Records whose own area differs from `area` (neither equal nor hidden/unknown)
+// spill their own `PixelBox` to `TargetState::rare_own`.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Shown {
     pub(super) generation: u32,
     origin: Point,
     area: PixelBox,
-    own: PixelBox,
     flags: u8,
 }
 
-const _: () = assert!(size_of::<Shown>() == 32, "Shown stays 32 B");
+const _: () = assert!(size_of::<Shown>() == 24, "Shown stays 24 B");
 
 impl Default for Shown {
     fn default() -> Self {
@@ -87,16 +97,37 @@ impl Default for Shown {
             generation: 0,
             origin: Point { x: 0.0, y: 0.0 },
             area: PixelBox::EMPTY,
-            own: PixelBox::EMPTY,
             flags: 0,
         }
     }
 }
 
 impl Shown {
-    fn new(generation: u32, area: Area, own: Area, origin: Option<Point>) -> Self {
+    fn new(
+        row: usize,
+        generation: u32,
+        area: Area,
+        own: Area,
+        origin: Option<Point>,
+        prev_was_rare: bool,
+        rare_own: &mut FxHashMap<u32, PixelBox>,
+    ) -> Self {
         let (area_kind, area_box) = area.split();
         let (own_kind, own_box) = own.split();
+        let (own_tag, rare_box) = match own_kind {
+            KIND_UNKNOWN => (OWN_UNKNOWN, None),
+            KIND_HIDDEN => (OWN_HIDDEN, None),
+            kind if kind == area_kind && own_box == area_box => (OWN_SAME_AS_AREA, None),
+            KIND_DRAWN => (OWN_DRAWN_RARE, Some(own_box)),
+            _ => (OWN_COMPOSITE_RARE, Some(own_box)),
+        };
+        if let Some(pixels) = rare_box {
+            let key = u32::try_from(row).expect("shown row index fits in u32");
+            rare_own.insert(key, pixels);
+        } else if prev_was_rare {
+            let key = u32::try_from(row).expect("shown row index fits in u32");
+            rare_own.remove(&key);
+        }
         let (origin_point, origin_bit) = match origin {
             Some(point) => (point, HAS_ORIGIN_BIT),
             None => (Point { x: 0.0, y: 0.0 }, 0),
@@ -105,17 +136,36 @@ impl Shown {
             generation,
             origin: origin_point,
             area: area_box,
-            own: own_box,
-            flags: area_kind | (own_kind << 2) | origin_bit,
+            flags: area_kind | (own_tag << OWN_SHIFT) | origin_bit,
         }
+    }
+
+    #[inline]
+    fn is_rare_own(self) -> bool {
+        matches!(
+            (self.flags >> OWN_SHIFT) & OWN_MASK,
+            OWN_DRAWN_RARE | OWN_COMPOSITE_RARE
+        )
     }
 
     pub(super) fn area(self) -> Area {
         Area::join(self.flags & 3, self.area)
     }
 
-    pub(super) fn own(self) -> Area {
-        Area::join((self.flags >> 2) & 3, self.own)
+    pub(super) fn own(self, row: usize, rare_own: &FxHashMap<u32, PixelBox>) -> Area {
+        match (self.flags >> OWN_SHIFT) & OWN_MASK {
+            OWN_HIDDEN => Area::Hidden,
+            OWN_SAME_AS_AREA => self.area(),
+            OWN_DRAWN_RARE => u32::try_from(row)
+                .ok()
+                .and_then(|key| rare_own.get(&key).copied())
+                .map_or(Area::Unknown, Area::Drawn),
+            OWN_COMPOSITE_RARE => u32::try_from(row)
+                .ok()
+                .and_then(|key| rare_own.get(&key).copied())
+                .map_or(Area::Unknown, Area::Composite),
+            _ => Area::Unknown,
+        }
     }
 
     pub(super) fn origin(self) -> Option<Point> {
@@ -136,9 +186,15 @@ impl Shown {
     // The part of the record's own area that `within`, in the record's
     // space, covers, and where `within` lands when it reaches past the own
     // area, as a record whose own draws grow does.
-    pub(super) fn own_part(self, within: Reach, grid: PixelGrid) -> OwnPart {
+    pub(super) fn own_part(
+        self,
+        row: usize,
+        rare_own: &FxHashMap<u32, PixelBox>,
+        within: Reach,
+        grid: PixelGrid,
+    ) -> OwnPart {
         let held = |area| OwnPart { area, past: None };
-        match (self.landing(within, grid), self.own()) {
+        match (self.landing(within, grid), self.own(row, rare_own)) {
             (None, own) => held(own),
             (Some(Area::Drawn(part)), Area::Hidden) => OwnPart {
                 area: Area::Hidden,
@@ -162,12 +218,20 @@ impl Shown {
 // `grid`; the rows grow to take a record. The loop is a function of its own
 // so that its registers do not depend on its caller's.
 #[inline(never)]
-pub(super) fn record_shown(rows: &mut Vec<Shown>, shown: &[ShownRecord], grid: PixelGrid) {
+pub(super) fn record_shown(
+    rows: &mut Vec<Shown>,
+    rare_own: &mut FxHashMap<u32, PixelBox>,
+    shown: &[ShownRecord],
+    grid: PixelGrid,
+) {
     for shown in shown {
         let row = shown.record.id.index();
-        if row >= rows.len() {
+        let prev_was_rare = if row >= rows.len() {
             rows.resize(row + 1, Shown::default());
-        }
+            false
+        } else {
+            rows[row].is_rare_own()
+        };
         let area = Area::of(shown.area(), grid);
         // Most records draw all they draw themselves: a leaf, and a
         // record drawn through its own surface.
@@ -176,6 +240,14 @@ pub(super) fn record_shown(rows: &mut Vec<Shown>, shown: &[ShownRecord], grid: P
         } else {
             Area::of(shown.own(), grid)
         };
-        rows[row] = Shown::new(shown.record.generation, area, own, shown.origin());
+        rows[row] = Shown::new(
+            row,
+            shown.record.generation,
+            area,
+            own,
+            shown.origin(),
+            prev_was_rare,
+            rare_own,
+        );
     }
 }

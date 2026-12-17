@@ -1183,13 +1183,7 @@ fn disposed_identities_reuse_only_after_generation_bump() {
 fn validate_reports_duplicate_node_id_structurally() {
     let mut table = composed_group_with_value_and_node_table(Key(480));
     let node = table.group_node_record_at(0, 0).id();
-    table.nodes.push(NodeRecord::active(
-        node,
-        None,
-        2,
-        crate::slot::BRANCH_PATH_ROOT,
-        0,
-    ));
+    table.nodes.push(NodeRecord::active(node, None, 2, 0));
     table.group_side.set_node_len(&mut table.groups[0], 2);
     table.groups[0].subtree_node_count = 2;
 
@@ -1256,13 +1250,9 @@ fn validate_reports_node_out_of_range_structurally() {
 #[test]
 fn validate_reports_node_count_mismatch_structurally() {
     let mut table = composed_group_with_value_and_node_table(Key(487));
-    table.nodes.push(NodeRecord::active(
-        NodeId(999),
-        None,
-        1,
-        crate::slot::BRANCH_PATH_ROOT,
-        0,
-    ));
+    table
+        .nodes
+        .push(NodeRecord::active(NodeId(999), None, 1, 0));
 
     assert_eq!(
         table.validate(),

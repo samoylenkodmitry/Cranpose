@@ -32,7 +32,7 @@ pub(crate) struct ThreadCells {
     pub(crate) keyboard_focus_visible: Cell<bool>,
     pub(crate) clean_slot_skips: Cell<u64>,
     pub(crate) retained_measures: Cell<u64>,
-    pub(crate) last_modifier_revision: Cell<u64>,
+    pub(crate) last_modifier_revision: Cell<u32>,
     pub(crate) modal_counting_contexts: Cell<usize>,
     /// How many `z_index` modifier nodes are attached on this thread.
     pub(crate) z_index_nodes: Cell<usize>,
@@ -111,6 +111,7 @@ pub(crate) struct UiThreadState {
     pub(crate) bound_layout_builders: RefCell<BoundLayoutBuilders>,
     pub(crate) z_index_parent_parts:
         RefCell<FixedHashMap<usize, Weak<crate::widgets::nodes::LayoutParts>>>,
+    pub(crate) rare_chain_states: RefCell<crate::modifier::RareChainStates>,
 }
 
 impl UiThreadState {
@@ -147,6 +148,7 @@ impl UiThreadState {
             kept_modifiers: RefCell::new(Vec::new()),
             bound_layout_builders: RefCell::new(BoundLayoutBuilders::new()),
             z_index_parent_parts: RefCell::new(fixed_hash_map()),
+            rare_chain_states: RefCell::new(crate::modifier::RareChainStates::new()),
         }
     }
 }

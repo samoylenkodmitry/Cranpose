@@ -33,6 +33,8 @@ pub struct SceneStore {
     pub(super) geo: Vec<GeoRecord>,
     pub(super) warm: Vec<WarmRecord>,
     pub(super) rare_content_offsets: cranpose_ui_graphics::FxHashMap<u32, [f32; 2]>,
+    pub(super) record_props: cranpose_ui_graphics::FxHashMap<u32, super::PropsId>,
+    pub(super) record_graphics_layers: cranpose_ui_graphics::FxHashMap<u32, super::GraphicsLayerId>,
     pub(super) generations: Vec<u32>,
     // The generation a new row starts at: past every one a cleared store
     // or a cut row gave out.
@@ -112,6 +114,8 @@ impl SceneStore {
             geo: Vec::new(),
             warm: Vec::new(),
             rare_content_offsets: Default::default(),
+            record_props: Default::default(),
+            record_graphics_layers: Default::default(),
             generations: Vec::new(),
             generation_floor: 0,
             free_rows: Vec::new(),
@@ -476,6 +480,8 @@ impl SceneStore {
         self.owned_leaves.clear();
         #[cfg(feature = "window-damage")]
         self.marks.clear();
+        self.record_props.clear();
+        self.record_graphics_layers.clear();
         self.props.clear();
         self.graphics_layers.clear();
         self.transforms.clear();
@@ -976,9 +982,7 @@ impl SceneStore {
     #[cfg(feature = "window-damage")]
     #[inline]
     fn note_content_run(&mut self, index: usize) {
-        if self.tree[index].flags.contains(RecordFlags::HAS_PROPS)
-            && let Some(props) = self.warm[index].props
-        {
+        if let Some(props) = self.props_id(index) {
             self.props[props.index()].content_run.note(self.update);
         }
     }

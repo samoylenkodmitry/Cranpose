@@ -421,13 +421,13 @@ impl CoordinatorChain {
         density: crate::density::Density,
         chain: &crate::modifier::ModifierChainHandle,
         at: PrepareAt,
-        revision: u64,
+        revision: u32,
     ) -> Option<ModifierChainInputs> {
         // A walk reads every entry, so it takes the changes too.
         let changed = chain.take_changed_in_place();
         let synced = self.state.synced_inputs()?;
         if synced.revision == REVISION_OVERFLOW
-            || u64::from(synced.revision) != revision
+            || synced.revision != revision
             || !crate::density::scale_matches(synced.scale_id, at.density)
         {
             return None;
@@ -453,7 +453,7 @@ impl CoordinatorChain {
         root: RootKind,
         density: crate::density::Density,
         at: PrepareAt,
-        revision: u64,
+        revision: u32,
     ) -> ModifierChainInputs {
         let inputs = self.walk(chain, root, density, at);
         self.state.set_synced(revision, inputs);

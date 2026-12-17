@@ -292,20 +292,24 @@ impl PackedOffset {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WarmRecord {
     pub(crate) node: Option<RecordNode>,
-    pub(crate) props: Option<PropsId>,
-    pub(crate) graphics_layer: Option<GraphicsLayerId>,
     pub(crate) content_offset: PackedOffset,
     // The marks of the record's own draws as an update last left them.
     #[cfg(feature = "window-damage")]
     pub(crate) own_marks: Span,
 }
 
+#[cfg(feature = "window-damage")]
+const _: () = assert!(
+    size_of::<WarmRecord>() <= 16,
+    "WarmRecord stays at most 16 B"
+);
+#[cfg(not(feature = "window-damage"))]
+const _: () = assert!(size_of::<WarmRecord>() <= 8, "WarmRecord stays at most 8 B");
+
 impl WarmRecord {
     pub(crate) fn new(node: Option<NodeId>) -> Self {
         Self {
             node: node.map(RecordNode::of),
-            props: None,
-            graphics_layer: None,
             content_offset: PackedOffset::ZERO,
             #[cfg(feature = "window-damage")]
             own_marks: Span::default(),

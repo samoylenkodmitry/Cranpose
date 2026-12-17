@@ -327,49 +327,67 @@ impl PayloadKind {
     }
 }
 
-const NODE_RECORD_DETACHED_BIT: u32 = 1 << 31;
-const NODE_RECORD_CHILD_GROUPS_MASK: u32 = !NODE_RECORD_DETACHED_BIT;
+const NODE_RECORD_DETACHED_BIT: u16 = 1 << 15;
+pub(super) const NODE_RECORD_CHILD_GROUPS_SPILL: u16 = !NODE_RECORD_DETACHED_BIT;
 
 #[derive(Clone, Copy)]
 pub(super) struct NodeRecord {
-    pub(super) source: Key,
     id: u32,
     pub(super) parent_id: PackedNodeId,
     pub(super) generation: u32,
-    // Low 31 bits: how many of the owner group's direct child groups were
-    // composed before this node. Bit 31: `NodeLifecycle::RetainedDetached`.
-    child_groups_before_and_lifecycle: u32,
+    // Low 15 bits: direct child groups composed before this node (`0..=32766`
+    // inline; `NODE_RECORD_CHILD_GROUPS_SPILL` spills exact count to
+    // `GroupSideData::large_child_groups`). Bit 15: `NodeLifecycle::RetainedDetached`.
+    child_groups_and_lifecycle: u16,
+    // Thread-interned `Key` id (`0` = `BRANCH_PATH_ROOT`, `u16::MAX` spills to
+    // `GroupSideData::node_sources`).
+    source_id: u16,
 }
 
 const _: () = assert!(
-    size_of::<NodeRecord>() <= 24,
-    "NodeRecord stays at most 24 B"
+    size_of::<NodeRecord>() <= 16,
+    "NodeRecord stays at most 16 B"
 );
+
+#[inline]
+pub(super) fn intern_node_source(source: Key) -> u16 {
+    if source == BRANCH_PATH_ROOT {
+        return crate::thread_state::NODE_SOURCE_ROOT_ID;
+    }
+    crate::thread_state::runtimes(|state| state.node_sources.borrow_mut().intern(source))
+}
+
+#[inline]
+pub(super) fn resolve_interned_node_source(id: u16) -> Key {
+    if id == crate::thread_state::NODE_SOURCE_ROOT_ID {
+        return BRANCH_PATH_ROOT;
+    }
+    crate::thread_state::runtimes(|state| state.node_sources.borrow().resolve(id))
+}
 
 impl NodeRecord {
     pub(super) fn with_lifecycle(
         id: NodeId,
         parent_id: Option<NodeId>,
         generation: u32,
-        source: Key,
         lifecycle: NodeLifecycle,
         child_groups_before: u32,
     ) -> Self {
-        assert!(
-            child_groups_before <= NODE_RECORD_CHILD_GROUPS_MASK,
-            "child_groups_before exceeds 31-bit packed range"
-        );
         let id = u32::try_from(id.0).expect("node id exceeds 32-bit packed range");
+        let inline_groups = u16::try_from(child_groups_before)
+            .ok()
+            .filter(|&count| count < NODE_RECORD_CHILD_GROUPS_SPILL)
+            .unwrap_or(NODE_RECORD_CHILD_GROUPS_SPILL);
         let lifecycle_bit = match lifecycle {
             NodeLifecycle::Active => 0,
             NodeLifecycle::RetainedDetached => NODE_RECORD_DETACHED_BIT,
         };
         Self {
-            source,
             id,
             parent_id: PackedNodeId::from(parent_id),
             generation,
-            child_groups_before_and_lifecycle: child_groups_before | lifecycle_bit,
+            child_groups_and_lifecycle: inline_groups | lifecycle_bit,
+            source_id: crate::thread_state::NODE_SOURCE_ROOT_ID,
         }
     }
 
@@ -377,14 +395,12 @@ impl NodeRecord {
         id: NodeId,
         parent_id: Option<NodeId>,
         generation: u32,
-        source: Key,
         child_groups_before: u32,
     ) -> Self {
         Self::with_lifecycle(
             id,
             parent_id,
             generation,
-            source,
             NodeLifecycle::Active,
             child_groups_before,
         )
@@ -396,8 +412,39 @@ impl NodeRecord {
     }
 
     #[inline]
+    pub(super) fn side_key(self) -> (u32, u32) {
+        (self.id, self.generation)
+    }
+
+    #[inline]
+    pub(super) fn source_id(self) -> u16 {
+        self.source_id
+    }
+
+    #[inline]
+    pub(super) fn set_source_id(&mut self, source_id: u16) {
+        self.source_id = source_id;
+    }
+
+    #[inline]
+    pub(super) fn has_spilled_source(self) -> bool {
+        self.source_id == crate::thread_state::NODE_SOURCE_SPILL_ID
+    }
+
+    #[inline]
+    pub(super) fn has_spilled_child_groups(self) -> bool {
+        (self.child_groups_and_lifecycle & !NODE_RECORD_DETACHED_BIT)
+            == NODE_RECORD_CHILD_GROUPS_SPILL
+    }
+
+    #[inline]
+    pub(super) fn inline_child_groups_before(self) -> u16 {
+        self.child_groups_and_lifecycle & !NODE_RECORD_DETACHED_BIT
+    }
+
+    #[inline]
     pub(super) fn lifecycle(self) -> NodeLifecycle {
-        if (self.child_groups_before_and_lifecycle & NODE_RECORD_DETACHED_BIT) != 0 {
+        if (self.child_groups_and_lifecycle & NODE_RECORD_DETACHED_BIT) != 0 {
             NodeLifecycle::RetainedDetached
         } else {
             NodeLifecycle::Active
@@ -406,16 +453,11 @@ impl NodeRecord {
 
     #[inline]
     pub(super) fn set_lifecycle(&mut self, lifecycle: NodeLifecycle) {
-        let count = self.child_groups_before_and_lifecycle & NODE_RECORD_CHILD_GROUPS_MASK;
-        self.child_groups_before_and_lifecycle = match lifecycle {
-            NodeLifecycle::Active => count,
-            NodeLifecycle::RetainedDetached => count | NODE_RECORD_DETACHED_BIT,
+        let preserved = self.child_groups_and_lifecycle & !NODE_RECORD_DETACHED_BIT;
+        self.child_groups_and_lifecycle = match lifecycle {
+            NodeLifecycle::Active => preserved,
+            NodeLifecycle::RetainedDetached => preserved | NODE_RECORD_DETACHED_BIT,
         };
-    }
-
-    #[inline]
-    pub(super) fn child_groups_before(self) -> u32 {
-        self.child_groups_before_and_lifecycle & NODE_RECORD_CHILD_GROUPS_MASK
     }
 }
 

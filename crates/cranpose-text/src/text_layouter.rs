@@ -122,7 +122,7 @@ impl TextLayouter {
         // would be copied into the layout's storage once laid out.
         let mut layout = TextLayout::default();
         layout.refill((input.min_width, input.max_width), |body| {
-            body.faces = faces;
+            body.set_faces(faces);
             let width = self.fill(input, resolver, shaped, body);
             body.give_back_room();
             (width, self.shaper.take_ink_reach())
@@ -140,8 +140,9 @@ impl TextLayouter {
     ) {
         layout.refill((input.min_width, input.max_width), |body| {
             self.spare_glyphs = std::mem::take(&mut body.glyphs);
-            body.clear();
-            self.shape(input, resolver, None, &mut body.faces);
+            let mut faces = body.clear_for_reuse();
+            self.shape(input, resolver, None, &mut faces);
+            body.set_faces(faces);
             let width = self.fill(input, resolver, None, body);
             body.give_back_room();
             (width, self.shaper.take_ink_reach())
@@ -178,7 +179,7 @@ impl TextLayouter {
         let unbroken = if let Some(piece) = &lone {
             Some(piece.width)
         } else {
-            self.measure_widths(input, &layout.faces);
+            self.measure_widths(input, layout.faces());
             (!has_hard_break(text)).then(|| {
                 self.measures
                     .widths
@@ -220,7 +221,7 @@ impl TextLayouter {
             return width;
         }
         if lone.is_some() {
-            self.measure_widths(input, &layout.faces);
+            self.measure_widths(input, layout.faces());
         }
         self.fill_lines(input, (&options, wrap, width), resolver, fits, layout);
         width
@@ -519,7 +520,7 @@ impl TextLayouter {
             let width = match hyphen_width {
                 Some((known, width)) if known == index => width,
                 _ => {
-                    let face = &layout.faces[item.face];
+                    let face = &layout.faces()[item.face];
                     let shaped = self.glyphs.len();
                     let text = hyphen(face);
                     let item = item.inserted(text, face);
@@ -639,7 +640,7 @@ impl TextLayouter {
     fn lone_piece(&self, input: &LayoutInput<'_>, layout: &LayoutBody) -> Piece {
         let item = &self.items[0];
         let span = &input.spans[item.span];
-        let scale = scale(span, &layout.faces[item.face]);
+        let scale = scale(span, &layout.faces()[item.face]);
         Piece {
             width: spaced_width(&self.glyphs[item.glyphs.clone()], scale, item.spacing),
             text: item.text.clone(),
@@ -733,7 +734,7 @@ impl TextLayouter {
             ends_paragraph: true,
         });
         layout.widest = layout.widest.max(width + line.indent);
-        let band = || line_band(&self.pieces, &layout.faces);
+        let band = || line_band(&self.pieces, layout.faces());
         let height = bottom.layout - top.layout;
         let reach = InkReach::of_line(baseline - top.layout, height, (extent, band));
         (bottom, reach)
@@ -881,7 +882,7 @@ impl TextLayouter {
             width,
             text: 0..0,
             glyphs: start..self.glyphs.len(),
-            face: face_index(&mut layout.faces, typeface),
+            face: layout.face_index(typeface),
             size: style.size,
             scale: scale(style, typeface),
             spacing: 0.0,
@@ -897,7 +898,7 @@ impl TextLayouter {
             return;
         };
         let span = &input.spans[item.span];
-        let face = &layout.faces[item.face];
+        let face = &layout.faces()[item.face];
         let hyphen = hyphen(face);
         let start = self.glyphs.len();
         let width = shape_inserted(
@@ -959,10 +960,10 @@ impl TextLayouter {
                     item,
                     sub.clone(),
                     part.clone(),
-                    &layout.faces,
+                    layout.faces(),
                     all,
                 );
-                let scale = scale(&input.spans[item.span], &layout.faces[item.face]);
+                let scale = scale(&input.spans[item.span], &layout.faces()[item.face]);
                 pieces.push(Piece {
                     width: spaced_width(&all[glyphs.clone()], scale, item.spacing),
                     text: sub,

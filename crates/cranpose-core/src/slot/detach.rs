@@ -146,7 +146,9 @@ impl SlotTable {
         let removed_payloads = self.detach_payloads_for_groups(root_index, &mut removed_groups);
         let removed_nodes = self.detach_nodes_for_groups(root_index, &mut removed_groups);
         self.clear_group_indexes(&removed_groups);
-        let removed_side = self.group_side.take_for_groups(&removed_groups);
+        let removed_side = self
+            .group_side
+            .take_for_groups(&removed_groups, &removed_nodes);
         if refresh_indexes {
             self.refresh_group_indexes_from(root_index);
         }

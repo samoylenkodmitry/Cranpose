@@ -53,10 +53,9 @@ impl SlotTable {
         let mut children_before = 0;
         let mut index = owner + 1;
         loop {
-            while let Some(record) = own
-                .get(next_own)
-                .filter(|record| record.child_groups_before() <= children_before)
-            {
+            while let Some(record) = own.get(next_own).filter(|record| {
+                self.group_side.node_child_groups_before(record) <= children_before
+            }) {
                 if record.id() == parent {
                     last = Some(RootBefore::Nothing);
                 } else if record.parent_id.get() == Some(parent) {

@@ -106,6 +106,10 @@ impl<T: MappedBuffers> MappedPool<T> {
     // batches drain the pool, and drops the sustained free surplus back to
     // `floor` total entries once `IDLE_FRAMES` consecutive frames keep spare
     // buffers above `floor`.
+    pub(crate) fn retain_free(&mut self, mut keep_item: impl FnMut(&T) -> bool) {
+        self.free.retain(|item| keep_item(item));
+    }
+
     pub(crate) fn recycle_frame(
         &mut self,
         items: impl IntoIterator<Item = T>,
@@ -114,6 +118,7 @@ impl<T: MappedBuffers> MappedPool<T> {
         requests: &mut MapRequests,
     ) {
         self.collect();
+        self.free.retain(|item| keep_item(item));
         for item in items {
             if keep_item(&item) {
                 self.recycle(item, requests);
@@ -127,6 +132,19 @@ impl<T: MappedBuffers> MappedPool<T> {
             return;
         }
         self.collect();
+        self.trim_excess(floor);
+    }
+
+    pub(crate) fn trim_idle_retaining(
+        &mut self,
+        floor: usize,
+        mut keep_item: impl FnMut(&T) -> bool,
+    ) {
+        if self.mapping.is_empty() && self.free.is_empty() {
+            return;
+        }
+        self.collect();
+        self.free.retain(|item| keep_item(item));
         self.trim_excess(floor);
     }
 
@@ -319,11 +337,14 @@ pub(crate) fn recycle_ring(
     chunks: &mut MappedPool<UploadGeneration>,
     requests: &mut MapRequests,
 ) {
+    chunks.collect();
+    chunks.retain_free(|generation| {
+        ring_outlives_frame(generation.capacity, keep, super::UploadMode::Mapped)
+    });
     if generations.is_empty() {
-        chunks.trim_idle(MAX_POOLED_GENERATIONS);
+        chunks.trim_excess(MAX_POOLED_GENERATIONS);
         return;
     }
-    chunks.collect();
     while let Some(generation) = generations.pop() {
         generation.buffer.unmap();
         if ring_outlives_frame(generation.capacity, keep, super::UploadMode::Mapped) {
@@ -363,8 +384,12 @@ impl super::FrameUploadAllocators {
 
 pub(super) fn finish_upload_ring(ring: &mut super::UploadRing) {
     if ring.generations.is_empty() {
+        ring.recent.end_frame();
         if let Some(chunks) = &mut ring.chunks {
-            chunks.trim_idle(MAX_POOLED_GENERATIONS);
+            let keep = ring.recent.value();
+            chunks.trim_idle_retaining(MAX_POOLED_GENERATIONS, |generation| {
+                ring_outlives_frame(generation.capacity, keep, super::UploadMode::Mapped)
+            });
         }
         if !ring.staging.is_empty() {
             ring.staging.clear();
@@ -427,8 +452,12 @@ pub(super) fn reset_upload_ring(ring: &mut super::UploadRing) {
 
 pub(super) fn trim_idle_rings(rings: &mut Option<[super::UploadRing; 3]>) {
     for ring in rings.iter_mut().flatten() {
+        ring.recent.end_frame();
         if let Some(chunks) = &mut ring.chunks {
-            chunks.trim_idle(MAX_POOLED_GENERATIONS);
+            let keep = ring.recent.value();
+            chunks.trim_idle_retaining(MAX_POOLED_GENERATIONS, |generation| {
+                ring_outlives_frame(generation.capacity, keep, super::UploadMode::Mapped)
+            });
         }
     }
 }

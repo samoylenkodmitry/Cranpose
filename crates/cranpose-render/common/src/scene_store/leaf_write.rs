@@ -49,7 +49,7 @@ impl SceneStore {
     fn write_leaf_rows(&mut self, id: RecordId, leaf: Leaf) -> LeafRows {
         let index = id.index();
         self.set_kind(id, RecordKind::Leaf, Some(leaf.node));
-        let unpropped = self.warm[index].props.is_some();
+        let unpropped = self.tree[index].flags.contains(RecordFlags::HAS_PROPS);
         if unpropped {
             self.unprop(index);
         }
