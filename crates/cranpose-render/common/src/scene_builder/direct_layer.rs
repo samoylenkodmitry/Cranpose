@@ -27,18 +27,43 @@ pub(super) enum LowerChildren {
 
 impl LowerChildren {
     #[inline]
-    fn from_slice(store: &mut SceneStore, slice: &[NodeId]) -> Self {
-        match *slice {
-            [] => Self::Zero,
-            [a] => Self::One(a),
-            [a, b] => Self::Two([a, b]),
-            [a, b, c] => Self::Three([a, b, c]),
-            [a, b, c, d] => Self::Four([a, b, c, d]),
-            [a, b, c, d, e] => Self::Five([a, b, c, d, e]),
-            [a, b, c, d, e, f] => Self::Six([a, b, c, d, e, f]),
+    fn from_snapshot(store: &mut SceneStore, children: super::SnapshotChildren<'_>) -> Self {
+        match children.len() {
+            0 => Self::Zero,
+            1 => Self::One(children.get(0).unwrap_or_default()),
+            2 => Self::Two([
+                children.get(0).unwrap_or_default(),
+                children.get(1).unwrap_or_default(),
+            ]),
+            3 => Self::Three([
+                children.get(0).unwrap_or_default(),
+                children.get(1).unwrap_or_default(),
+                children.get(2).unwrap_or_default(),
+            ]),
+            4 => Self::Four([
+                children.get(0).unwrap_or_default(),
+                children.get(1).unwrap_or_default(),
+                children.get(2).unwrap_or_default(),
+                children.get(3).unwrap_or_default(),
+            ]),
+            5 => Self::Five([
+                children.get(0).unwrap_or_default(),
+                children.get(1).unwrap_or_default(),
+                children.get(2).unwrap_or_default(),
+                children.get(3).unwrap_or_default(),
+                children.get(4).unwrap_or_default(),
+            ]),
+            6 => Self::Six([
+                children.get(0).unwrap_or_default(),
+                children.get(1).unwrap_or_default(),
+                children.get(2).unwrap_or_default(),
+                children.get(3).unwrap_or_default(),
+                children.get(4).unwrap_or_default(),
+                children.get(5).unwrap_or_default(),
+            ]),
             _ => {
                 let mut vec = store.lists.take_children();
-                vec.extend_from_slice(slice);
+                children.extend_into(&mut vec);
                 Self::Many(vec)
             }
         }
@@ -245,7 +270,7 @@ pub(super) fn begin_direct_layer(
             ));
             let first_draw = scratch.list.len();
             let over = content.write_behind(store, (scratch.list, &mut OwnDraws::none()));
-            *scratch.children = LowerChildren::from_slice(store, node_children);
+            *scratch.children = LowerChildren::from_snapshot(store, *node_children);
             DirectOutcome::Direct(DirectFinish {
                 ownership,
                 over,

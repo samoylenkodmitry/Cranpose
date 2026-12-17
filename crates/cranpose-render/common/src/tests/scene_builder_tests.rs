@@ -72,10 +72,10 @@ fn scene_snapshot_preserves_children_beyond_inline_capacity_in_order() {
     let root = composition.root().expect("root");
     let mut applier = composition.applier_mut();
     let stored_children = applier
-        .with_node::<LayoutNode, _>(root, |node| node.children().as_ptr())
+        .with_node::<LayoutNode, _>(root, |node| node.children().to_vec())
         .expect("root layout node");
     read_node_data(&mut applier, root, |data| {
-        assert_eq!(data.children.as_ptr(), stored_children);
+        assert_eq!(data.children.to_vec(), stored_children);
     })
     .expect("root scene data");
     let graph = built(&mut applier, root).expect("graph");
@@ -146,9 +146,9 @@ fn scene_read_keeps_lazy_children_stable_while_the_handle_changes() {
         .expect("lazy root")
         .handle();
     read_node_data(&mut applier, root, |data| {
-        assert_eq!(data.children, expected);
+        assert_eq!(data.children.to_vec(), expected);
         handle.set_active_children(std::iter::empty());
-        assert_eq!(data.children, expected);
+        assert_eq!(data.children.to_vec(), expected);
     })
     .expect("scene data");
     read_node_data(&mut applier, root, |data| assert!(data.children.is_empty()))
@@ -2882,7 +2882,7 @@ fn lay_out_lazy_column(applier: &mut MemoryApplier, root: NodeId) -> Vec<NodeId>
     };
     let (live, children) = active_children(applier);
     read_node_data(applier, root, |data| {
-        assert_eq!(data.children.as_ptr(), live);
+        assert_eq!(data.children.slice_ptr(), Some(live));
     })
     .expect("lazy column scene data");
     children

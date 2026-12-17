@@ -639,7 +639,7 @@ impl<'a> SemanticsUpdate<'a> {
                     track_live: reach.merges_live_state || slices.has_live_graphics_layer(),
                 })
             },
-            |layout, child_stack| child_stack.extend_from_slice(&layout.children),
+            |layout, child_stack| layout.children.extend_into(child_stack),
         )
     }
 

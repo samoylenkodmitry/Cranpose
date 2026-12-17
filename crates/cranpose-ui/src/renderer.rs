@@ -146,7 +146,7 @@ impl HeadlessRenderer {
             applier.with_node::<LayoutNode, _>(node_id, |node| {
                 let state = node.layout_state();
                 state.is_placed().then(|| {
-                    child_stack.extend_from_slice(&node.children);
+                    node.children.extend_into(child_stack);
                     node.update_modifier_slices();
                     (state, node.modifier_slices_snapshot())
                 })

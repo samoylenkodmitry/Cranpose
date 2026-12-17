@@ -9,6 +9,64 @@ use cranpose_ui_graphics::shared_sort;
 
 use super::{Level, SlicesView, SnapshotNodeData};
 
+#[derive(Clone, Copy)]
+pub(super) enum SnapshotChildren<'a> {
+    Packed(cranpose_ui::widgets::nodes::ChildIds<'a>),
+    Slice(&'a [NodeId]),
+}
+
+impl SnapshotChildren<'_> {
+    #[inline]
+    pub(super) fn len(self) -> usize {
+        match self {
+            Self::Packed(ids) => ids.len(),
+            Self::Slice(ids) => ids.len(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    #[inline]
+    pub(super) fn get(self, index: usize) -> Option<NodeId> {
+        match self {
+            Self::Packed(ids) => ids.get(index),
+            Self::Slice(ids) => ids.get(index).copied(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn for_each(self, mut visit: impl FnMut(NodeId)) {
+        match self {
+            Self::Packed(ids) => ids.iter().for_each(visit),
+            Self::Slice(ids) => ids.iter().copied().for_each(&mut visit),
+        }
+    }
+
+    #[inline]
+    pub(super) fn extend_into(self, out: &mut Vec<NodeId>) {
+        out.reserve(self.len());
+        self.for_each(|id| out.push(id));
+    }
+
+    #[cfg(test)]
+    pub(super) fn to_vec(self) -> Vec<NodeId> {
+        let mut out = Vec::with_capacity(self.len());
+        self.extend_into(&mut out);
+        out
+    }
+
+    #[cfg(test)]
+    pub(super) fn slice_ptr(self) -> Option<*const NodeId> {
+        match self {
+            Self::Slice(ids) => Some(ids.as_ptr()),
+            Self::Packed(_) => None,
+        }
+    }
+}
+
 pub(super) fn read_placed_node_data<R>(
     applier: &mut MemoryApplier,
     node_id: NodeId,
@@ -136,7 +194,7 @@ fn read_fresh_node_data<R>(
             let data = SnapshotNodeData {
                 layout_state: node.layout_state(),
                 modifier_slices: SlicesView::of(&slices),
-                children: node.children(),
+                children: SnapshotChildren::Packed(node.children()),
                 window_root: node.is_window_root(),
             };
             return Some(read(data));
@@ -297,12 +355,13 @@ fn node_data<A: Borrow<MemoryApplier>, R>(
     match node {
         ReadNode::Layout(node) => {
             let places_by_z = || node.with_layout_state(LayoutState::places_children_with_z_index);
-            let z_order = z_ordered_children(applier.borrow(), places_by_z, node.children());
+            let packed = SnapshotChildren::Packed(node.children());
+            let z_order = z_ordered_children(applier.borrow(), places_by_z, packed);
             let slices = node.modifier_slices();
             let data = SnapshotNodeData {
                 layout_state: node.layout_state(),
                 modifier_slices: SlicesView::of(&slices),
-                children: z_order.as_deref().unwrap_or_else(|| node.children()),
+                children: z_order.as_deref().map_or(packed, SnapshotChildren::Slice),
                 window_root: node.is_window_root(),
             };
             Some(read(data, applier))
@@ -312,11 +371,12 @@ fn node_data<A: Borrow<MemoryApplier>, R>(
             let slices = node.modifier_slices();
             node.with_active_children(|children| {
                 let places_by_z = || layout_state.places_children_with_z_index();
-                let z_order = z_ordered_children(applier.borrow(), places_by_z, children);
+                let slice = SnapshotChildren::Slice(children);
+                let z_order = z_ordered_children(applier.borrow(), places_by_z, slice);
                 let data = SnapshotNodeData {
                     layout_state,
                     modifier_slices: SlicesView::of(&slices),
-                    children: z_order.as_deref().unwrap_or(children),
+                    children: SnapshotChildren::Slice(z_order.as_deref().unwrap_or(children)),
                     window_root: false,
                 };
                 Some(read(data, applier))
@@ -329,7 +389,7 @@ fn node_data<A: Borrow<MemoryApplier>, R>(
 fn z_ordered_children(
     applier: &MemoryApplier,
     places_by_z: impl FnOnce() -> bool,
-    children: &[NodeId],
+    children: SnapshotChildren<'_>,
 ) -> Option<Vec<NodeId>> {
     if children.len() < 2 || !cranpose_ui::z_index_in_use() {
         return None;
@@ -341,21 +401,26 @@ fn z_ordered_children(
 }
 
 #[inline(never)]
-fn z_sorted_children(applier: &MemoryApplier, children: &[NodeId]) -> Option<Vec<NodeId>> {
+fn z_sorted_children(
+    applier: &MemoryApplier,
+    children: SnapshotChildren<'_>,
+) -> Option<Vec<NodeId>> {
     let mut previous = f32::NEG_INFINITY;
-    let in_order = children.iter().all(|&child| {
-        let z_index = node_z_index(applier, child);
-        let ordered = z_index >= previous;
-        previous = z_index;
-        ordered
+    let mut in_order = true;
+    children.for_each(|child| {
+        if in_order {
+            let z_index = node_z_index(applier, child);
+            if z_index < previous {
+                in_order = false;
+            }
+            previous = z_index;
+        }
     });
     if in_order {
         return None;
     }
-    let mut ordered: Vec<(f32, NodeId)> = children
-        .iter()
-        .map(|&child| (node_z_index(applier, child), child))
-        .collect();
+    let mut ordered = Vec::with_capacity(children.len());
+    children.for_each(|child| ordered.push((node_z_index(applier, child), child)));
     shared_sort::sort_by(&mut ordered, |a, b| a.0.total_cmp(&b.0));
     Some(ordered.into_iter().map(|(_, child)| child).collect())
 }

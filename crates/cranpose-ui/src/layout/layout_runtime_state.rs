@@ -35,6 +35,7 @@ impl LayoutRuntimeState {
     // children's list and frame keep their room for the node that comes in.
     pub(crate) fn release_for_recycle(&mut self) {
         self.release_children();
+        self.coordinator_chain.clear_rare_inner_size();
         self.coordinator_chain = CoordinatorChain::default();
         self.measure_policy = StoredMeasurePolicy::empty();
     }

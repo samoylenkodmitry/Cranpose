@@ -102,7 +102,7 @@ fn prepare_translate_layer(
     let inputs = TranslateInputs {
         layout_state: &layout_state,
         modifier_slices,
-        fresh_children,
+        fresh_children: *fresh_children,
         ancestors,
     };
     prepare_mixed_branch(
@@ -414,11 +414,11 @@ pub(super) struct PlacedChild {
 
 pub(super) fn collect_placed_fresh(
     applier: &MemoryApplier,
-    fresh_children: &[NodeId],
+    fresh_children: super::SnapshotChildren<'_>,
     placed_fresh: &mut Vec<PlacedChild>,
 ) {
     placed_fresh.clear();
-    for &id in fresh_children {
+    fresh_children.for_each(|id| {
         if let Some(geometry) = placed_child_geometry(applier, id) {
             placed_fresh.push(PlacedChild {
                 id,
@@ -427,7 +427,7 @@ pub(super) fn collect_placed_fresh(
                 kept: KeptChild::Left,
             });
         }
-    }
+    });
 }
 
 pub(super) fn classify_kept_child(
@@ -748,7 +748,7 @@ fn with_translate_scratch<R>(f: impl FnOnce(&mut TranslateScratch) -> R) -> R {
 pub(super) struct TranslateInputs<'a, 's> {
     pub(super) layout_state: &'a LayoutState,
     pub(super) modifier_slices: &'a super::SlicesView<'s>,
-    pub(super) fresh_children: &'a [NodeId],
+    pub(super) fresh_children: super::SnapshotChildren<'a>,
     pub(super) ancestors: TranslateAncestorContext<'a>,
 }
 

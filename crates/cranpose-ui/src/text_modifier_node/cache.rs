@@ -78,8 +78,15 @@ impl TextPreparedLayoutCacheEntry {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct RareTextCache {
+    pub(super) rare: super::RareTextOptions,
+    pub(super) cache: TextLayoutCache,
+}
+
 // Inline 1-entry cache for the dominant `min_width == 0.0` case: 16 B so
-// `RefCell<TextLayoutCache>` fits in 24 B and `TextModifierNode` fits in 64 B.
+// `Cell<TextLayoutCache>` fits in 16 B and `TextModifierNode` fits in 48 B.
+// Rare text options share the same discriminant via `WithRare`.
 #[derive(Debug, Default)]
 pub(super) enum TextLayoutCache {
     #[default]
@@ -90,9 +97,10 @@ pub(super) enum TextLayoutCache {
     },
     #[expect(
         clippy::box_collection,
-        reason = "keeps TextLayoutCache at 16 B so TextModifierNode stays 64 B"
+        reason = "keeps TextLayoutCache at 16 B so TextModifierNode stays 48 B"
     )]
     Many(Box<Vec<TextPreparedLayoutCacheEntry>>),
+    WithRare(Box<RareTextCache>),
 }
 
 const _: () = assert!(
@@ -115,9 +123,70 @@ fn inline_keeps(
 }
 
 impl TextLayoutCache {
+    pub(super) fn from_rare(rare: Option<Box<super::RareTextOptions>>) -> Self {
+        match rare {
+            Some(rare) => Self::WithRare(Box::new(RareTextCache {
+                rare: *rare,
+                cache: Self::Empty,
+            })),
+            None => Self::Empty,
+        }
+    }
+
+    #[inline]
+    fn cache_part(&self) -> &Self {
+        match self {
+            Self::WithRare(boxed) => &boxed.cache,
+            other => other,
+        }
+    }
+
+    #[inline]
+    fn cache_part_mut(&mut self) -> &mut Self {
+        match self {
+            Self::WithRare(boxed) => &mut boxed.cache,
+            other => other,
+        }
+    }
+
+    #[inline]
+    pub(super) fn rare(&self) -> Option<&super::RareTextOptions> {
+        match self {
+            Self::WithRare(boxed) => Some(&boxed.rare),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn rare_mut(&mut self) -> Option<&mut super::RareTextOptions> {
+        match self {
+            Self::WithRare(boxed) => Some(&mut boxed.rare),
+            _ => None,
+        }
+    }
+
+    pub(super) fn replace_rare(&mut self, rare: Option<Box<super::RareTextOptions>>) {
+        match (self, rare) {
+            (Self::WithRare(boxed), Some(next)) => boxed.rare = *next,
+            (slot, Some(next)) => {
+                let inner = std::mem::take(slot);
+                *slot = Self::WithRare(Box::new(RareTextCache {
+                    rare: *next,
+                    cache: inner,
+                }));
+            }
+            (slot @ Self::WithRare(_), None) => {
+                if let Self::WithRare(boxed) = std::mem::take(slot) {
+                    *slot = boxed.cache;
+                }
+            }
+            (_, None) => {}
+        }
+    }
+
     #[inline]
     pub(super) fn inline_zero_min_max_width(&self) -> Option<f32> {
-        match self {
+        match self.cache_part() {
             Self::OneZeroMin { layout, .. } => Some(layout.max_width()),
             _ => None,
         }
@@ -125,17 +194,19 @@ impl TextLayoutCache {
 
     #[inline]
     pub(super) fn latest_layout(&self) -> &Rc<crate::text::PreparedTextLayout> {
-        match self {
+        match self.cache_part() {
             Self::OneZeroMin { layout, .. } => layout,
             Self::Many(entries) => &entries[0].layout,
-            Self::Empty => unreachable!("prepared layout cache populated before read"),
+            Self::Empty | Self::WithRare(_) => {
+                unreachable!("prepared layout cache populated before read")
+            }
         }
     }
 
     #[inline]
     pub(super) fn latest_keeps(&self, bounds: TextBounds, stamp: (u64, u32)) -> bool {
-        match self {
-            Self::Empty => false,
+        match self.cache_part() {
+            Self::Empty | Self::WithRare(_) => false,
             Self::OneZeroMin { stamp_tag, layout } => {
                 inline_keeps(*stamp_tag, layout, bounds, stamp)
             }
@@ -147,8 +218,8 @@ impl TextLayoutCache {
         &self,
         stamp: (u64, u32),
     ) -> Option<&Rc<crate::text::PreparedTextLayout>> {
-        match self {
-            Self::Empty => None,
+        match self.cache_part() {
+            Self::Empty | Self::WithRare(_) => None,
             Self::OneZeroMin { stamp_tag, layout } => {
                 (*stamp_tag == pack_inline_stamp(stamp)).then_some(layout)
             }
@@ -164,8 +235,8 @@ impl TextLayoutCache {
         bounds: TextBounds,
         stamp: (u64, u32),
     ) -> Option<(Size, cranpose_ui_layout::BoundRange)> {
-        match self {
-            Self::Empty => None,
+        match self.cache_part() {
+            Self::Empty | Self::WithRare(_) => None,
             Self::OneZeroMin { stamp_tag, layout } => {
                 let (bound_min, bound_max) = bounds.widths;
                 if bound_min.to_bits() != 0
@@ -188,8 +259,8 @@ impl TextLayoutCache {
 
     pub(super) fn bring_kept(&mut self, bounds: TextBounds, stamp: (u64, u32)) -> bool {
         let widths = bounds.widths;
-        match self {
-            Self::Empty => false,
+        match self.cache_part_mut() {
+            Self::Empty | Self::WithRare(_) => false,
             Self::OneZeroMin { stamp_tag, layout } => {
                 if *stamp_tag == pack_inline_stamp(stamp)
                     && widths.0.to_bits() == 0
@@ -230,15 +301,16 @@ impl TextLayoutCache {
     }
 
     pub(super) fn clear(&mut self) {
-        match self {
-            Self::Empty => {}
-            Self::OneZeroMin { .. } => *self = Self::Empty,
+        let target = self.cache_part_mut();
+        match target {
+            Self::Empty | Self::WithRare(_) => {}
+            Self::OneZeroMin { .. } => *target = Self::Empty,
             Self::Many(entries) => entries.clear(),
         }
     }
 
     pub(super) fn pop_if_full(&mut self) -> Option<Rc<crate::text::PreparedTextLayout>> {
-        match self {
+        match self.cache_part_mut() {
             Self::Many(entries) if entries.len() >= PREPARED_LAYOUT_CACHE_CAPACITY => {
                 entries.pop().map(|entry| entry.layout)
             }
@@ -252,16 +324,17 @@ impl TextLayoutCache {
         stamp: (u64, u32),
         layout: Rc<crate::text::PreparedTextLayout>,
     ) {
-        match std::mem::take(self) {
+        let target = self.cache_part_mut();
+        match std::mem::take(target) {
             Self::Empty if min_width.to_bits() == 0 => {
-                *self = Self::OneZeroMin {
+                *target = Self::OneZeroMin {
                     stamp_tag: pack_inline_stamp(stamp),
                     layout,
                 };
             }
             Self::Empty => {
                 let entry = TextPreparedLayoutCacheEntry::new(min_width, stamp, layout);
-                *self = Self::Many(Box::new(vec![entry]));
+                *target = Self::Many(Box::new(vec![entry]));
             }
             Self::OneZeroMin {
                 stamp_tag: _,
@@ -269,14 +342,15 @@ impl TextLayoutCache {
             } => {
                 let entry = TextPreparedLayoutCacheEntry::new(min_width, stamp, layout);
                 let previous = TextPreparedLayoutCacheEntry::new(0.0, stamp, previous_layout);
-                *self = Self::Many(Box::new(vec![entry, previous]));
+                *target = Self::Many(Box::new(vec![entry, previous]));
             }
             Self::Many(mut entries) => {
                 let entry = TextPreparedLayoutCacheEntry::new(min_width, stamp, layout);
                 entries.insert(0, entry);
                 entries.truncate(PREPARED_LAYOUT_CACHE_CAPACITY);
-                *self = Self::Many(entries);
+                *target = Self::Many(entries);
             }
+            Self::WithRare(_) => unreachable!("nested WithRare in TextLayoutCache"),
         }
     }
 
@@ -285,12 +359,13 @@ impl TextLayoutCache {
         replaced: AnnotatedString,
         context: &crate::render_state::AppContext,
     ) {
-        match self {
-            Self::Empty => {
+        let target = self.cache_part_mut();
+        match target {
+            Self::Empty | Self::WithRare(_) => {
                 context.text.retire(replaced, std::iter::empty());
             }
             Self::OneZeroMin { .. } => {
-                let Self::OneZeroMin { layout, .. } = std::mem::take(self) else {
+                let Self::OneZeroMin { layout, .. } = std::mem::take(target) else {
                     return;
                 };
                 context.text.retire(replaced, std::iter::once(layout));

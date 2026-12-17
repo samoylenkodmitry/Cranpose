@@ -10,6 +10,10 @@ use smallvec::SmallVec;
 
 use super::{
     LayoutNodeContext, ModifierChainInputs,
+    chain_state::{
+        CHAIN_ALL_DIRECT_BIT, CHAIN_HAS_OFFSET_BIT, CHAIN_MOVED_BIT, CHAIN_PLACED_BIT,
+        CHAIN_USES_CHAIN_BIT, ChainState, REVISION_OVERFLOW,
+    },
     coordinator_node::{
         CoordinatorNode, CoordinatorNodes, DirectLayoutKind, DirectPair, Found, LinkNodes,
         LinkSource, collect_packed_layouts,
@@ -62,7 +66,7 @@ fn plain_intrinsic(kind: IntrinsicKind) -> PlainIntrinsic {
 }
 
 pub(super) trait SubcomposeCoordinatorLeaf {
-    fn measure_leaf(&self, chain: &ChainState, constraints: Constraints) -> Placeable;
+    fn measure_leaf(&self, constraints: Constraints) -> Placeable;
 }
 
 enum CoordinatorLeaf<'a> {
@@ -83,6 +87,7 @@ enum CoordinatorLeaf<'a> {
 pub(crate) struct ChainMeasureTrace {
     node_constraints: SmallVec<[Constraints; 4]>,
     inner_constraints: Option<Constraints>,
+    pub(super) inner_size: Option<Size>,
 }
 
 impl ChainMeasureTrace {
@@ -202,9 +207,10 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
                 let mut placements = placements.borrow_mut();
                 let measurement =
                     measure_policy.measure_into(*scope, *measurables, constraints, &mut placements);
-                self.state.record_leaf(measurement.size);
                 if let Some(trace) = self.frame.trace {
-                    trace.borrow_mut().inner_constraints = Some(constraints);
+                    let mut trace = trace.borrow_mut();
+                    trace.inner_constraints = Some(constraints);
+                    trace.inner_size = Some(measurement.size);
                 }
                 Placeable::value(
                     measurement.size.width,
@@ -220,7 +226,7 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
                     .with_overrides(measurement.alignment_lines),
                 )
             }
-            CoordinatorLeaf::Subcompose(leaf) => leaf.measure_leaf(self.state, constraints),
+            CoordinatorLeaf::Subcompose(leaf) => leaf.measure_leaf(constraints),
         }
     }
 
@@ -359,43 +365,11 @@ impl Measurable for CoordinatorLink<'_, '_, '_> {
     }
 }
 
-// What a walk of a chain gave, with the chain revision it read: the inputs
-// but the density, which the node holds, and the density's scale, which
-// put the offsets on the device grid.
-const REVISION_OVERFLOW: u32 = u32::MAX;
-
-#[derive(Clone, Copy)]
-struct SyncedInputs {
-    revision: u32,
-    scale_id: u16,
-    window_root: bool,
-    uses_chain: bool,
-}
-
-impl SyncedInputs {
-    fn inputs(self, density: crate::density::Density, offset: Point) -> ModifierChainInputs {
-        ModifierChainInputs {
-            density,
-            window_root: self.window_root,
-            offset,
-            uses_chain: self.uses_chain,
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RootKind {
     Node,
     Window,
 }
-
-const CHAIN_ALL_DIRECT_BIT: u8 = 1 << 0;
-const CHAIN_PLACED_BIT: u8 = 1 << 1;
-const CHAIN_MOVED_BIT: u8 = 1 << 2;
-const CHAIN_SYNCED_BIT: u8 = 1 << 3;
-const CHAIN_WINDOW_ROOT_BIT: u8 = 1 << 4;
-const CHAIN_USES_CHAIN_BIT: u8 = 1 << 5;
-const CHAIN_HAS_OFFSET_BIT: u8 = 1 << 6;
 
 // A node's coordinators, beside what the chain's last sync and measure
 // left.
@@ -403,72 +377,6 @@ const CHAIN_HAS_OFFSET_BIT: u8 = 1 << 6;
 pub(super) struct CoordinatorChain {
     state: ChainState,
     nodes: CoordinatorNodes,
-}
-
-#[derive(Default)]
-pub(super) struct ChainState {
-    // The chain revision the nodes were last synced at (or `REVISION_OVERFLOW`
-    // past 2^32 - 1 updates, which forces a safe re-walk).
-    revision: u32,
-    // The size the node's own measure policy measured its content at.
-    inner_size: Cell<Size>,
-    // Interned pixel scale (`0` = `1.0_f32`) the offsets were snapped against.
-    scale_id: u16,
-    // Trailing pass-through layout-capable entries share the inner content
-    // coordinator rect, so they need no per-frame coordinator node.
-    trailing_pass_through: u8,
-    flags: Cell<u8>,
-}
-
-const _: () = assert!(
-    size_of::<ChainState>() <= 16,
-    "ChainState stays at most 16 B"
-);
-
-impl ChainState {
-    #[inline]
-    fn synced_inputs(&self) -> Option<SyncedInputs> {
-        self.flag(CHAIN_SYNCED_BIT).then(|| SyncedInputs {
-            revision: self.revision,
-            scale_id: self.scale_id,
-            window_root: self.flag(CHAIN_WINDOW_ROOT_BIT),
-            uses_chain: self.flag(CHAIN_USES_CHAIN_BIT),
-        })
-    }
-
-    fn set_synced(&mut self, revision: u64, inputs: ModifierChainInputs) {
-        self.revision = u32::try_from(revision)
-            .ok()
-            .filter(|&rev| rev != REVISION_OVERFLOW)
-            .unwrap_or(REVISION_OVERFLOW);
-        self.scale_id = crate::density::intern_scale(inputs.density.density());
-        self.set_flag(CHAIN_SYNCED_BIT, true);
-        self.set_flag(CHAIN_WINDOW_ROOT_BIT, inputs.window_root);
-        self.set_flag(CHAIN_USES_CHAIN_BIT, inputs.uses_chain);
-    }
-
-    fn set_flag(&self, bit: u8, value: bool) {
-        let current = self.flags.get();
-        self.flags
-            .set(if value { current | bit } else { current & !bit });
-    }
-
-    fn flag(&self, bit: u8) -> bool {
-        (self.flags.get() & bit) != 0
-    }
-
-    // Sets a size or an offset the coordinators' rects come from, noting a
-    // coordinator that moved: a layer bounded by an inner coordinator
-    // changes when that coordinator does, though the node's size may not.
-    fn place<T: Copy + PartialEq>(&self, cell: &Cell<T>, value: T) {
-        if cell.replace(value) != value {
-            self.set_flag(CHAIN_MOVED_BIT, true);
-        }
-    }
-
-    pub(super) fn record_leaf(&self, size: Size) {
-        self.place(&self.inner_size, size);
-    }
 }
 
 impl CoordinatorChain {
@@ -550,7 +458,7 @@ impl CoordinatorChain {
         let inputs = self.walk(chain, root, density, at);
         self.state.set_synced(revision, inputs);
         // Other modifiers may place other coordinators.
-        self.state.set_flag(CHAIN_MOVED_BIT, true);
+        self.state.enable_flag(CHAIN_MOVED_BIT);
         inputs
     }
 
@@ -568,7 +476,7 @@ impl CoordinatorChain {
         if let Some(prev) = prev_offset
             && self.nodes.offset() != prev
         {
-            self.state.set_flag(CHAIN_MOVED_BIT, true);
+            self.state.enable_flag(CHAIN_MOVED_BIT);
         }
     }
 
@@ -590,8 +498,8 @@ impl CoordinatorChain {
         if !chain_handle.has_layout_nodes() {
             self.nodes.clear();
             self.state.trailing_pass_through = 0;
-            self.state.set_flag(CHAIN_ALL_DIRECT_BIT, false);
-            self.state.set_flag(CHAIN_HAS_OFFSET_BIT, false);
+            self.state.clear_flag(CHAIN_ALL_DIRECT_BIT);
+            self.state.clear_flag(CHAIN_HAS_OFFSET_BIT);
             return inputs;
         }
 
@@ -626,17 +534,23 @@ impl CoordinatorChain {
         inputs.uses_chain = !layouts.is_empty();
         if !inputs.uses_chain {
             self.nodes.clear();
-            self.state.set_flag(CHAIN_ALL_DIRECT_BIT, false);
-            self.state.set_flag(CHAIN_HAS_OFFSET_BIT, false);
+            self.state.clear_flag(CHAIN_ALL_DIRECT_BIT);
+            self.state.clear_flag(CHAIN_HAS_OFFSET_BIT);
             return inputs;
         }
         if self.nodes.is_empty() || !self.nodes.takes_all(&layouts, at) {
             self.nodes.rebuild(&layouts, at);
         }
-        self.state
-            .set_flag(CHAIN_ALL_DIRECT_BIT, self.nodes.all_direct());
-        self.state
-            .set_flag(CHAIN_HAS_OFFSET_BIT, self.nodes.has_offset());
+        if self.nodes.all_direct() {
+            self.state.enable_flag(CHAIN_ALL_DIRECT_BIT);
+        } else {
+            self.state.clear_flag(CHAIN_ALL_DIRECT_BIT);
+        }
+        if self.nodes.has_offset() {
+            self.state.enable_flag(CHAIN_HAS_OFFSET_BIT);
+        } else {
+            self.state.clear_flag(CHAIN_HAS_OFFSET_BIT);
+        }
         inputs
     }
 
@@ -651,6 +565,7 @@ impl CoordinatorChain {
         measurables: Measurables<'_>,
         trace: &ChainMeasureTrace,
         outer_size: Size,
+        prev_geometry: (Size, Point),
     ) -> Option<cranpose_ui_layout::ConstraintsHold> {
         if let Some(words) = self.nodes.outer_direct_size_words() {
             let size_el = SizeElement::from_words(&words);
@@ -667,7 +582,9 @@ impl CoordinatorChain {
                 );
             }
         }
-        let inner_size = self.state.inner_size.get();
+        let inner_size = trace
+            .inner_size
+            .unwrap_or_else(|| self.state.inner_size(prev_geometry.0, prev_geometry.1));
         let mut wrapped = cranpose_ui_layout::WrappedHold {
             size: inner_size,
             hold: trace
@@ -790,8 +707,9 @@ impl CoordinatorChain {
         mut alignment_lines: AlignmentLines,
         trace: &mut ChainMeasureTrace,
     ) -> (Size, Point, AlignmentLines) {
-        let mut moved = self.state.inner_size.replace(size) != size;
+        let mut moved = false;
         trace.inner_constraints = Some(inner_constraints);
+        trace.inner_size = Some(size);
         let mut accumulated = Point::default();
         match &self.nodes {
             CoordinatorNodes::Empty => {}
@@ -839,7 +757,7 @@ impl CoordinatorChain {
             _ => {}
         }
         if moved {
-            self.state.set_flag(CHAIN_MOVED_BIT, true);
+            self.state.enable_flag(CHAIN_MOVED_BIT);
         }
         (size, accumulated, alignment_lines)
     }
@@ -863,13 +781,35 @@ impl CoordinatorChain {
             .with_link(|nodes| CoordinatorLink::new(&self.state, nodes, frame).intrinsic_from(kind))
     }
 
-    // Notes that a measure placed the coordinators, and says whether one of
-    // them moved since the last note.
+    // Notes the outer size, content offset and measured leaf size of a pass,
+    // flagging coordinator movement and spilling asymmetric inner sizes.
     #[inline]
-    pub(super) fn note_one_content_offset(&self, prev: Point, next: Point) {
-        if self.nodes.is_one() && prev != next {
-            self.state.set_flag(CHAIN_MOVED_BIT, true);
+    pub(super) fn note_measured_geometry(
+        &self,
+        prev: (Size, Point),
+        next: (Size, Point),
+        inner_size: Option<Size>,
+    ) {
+        if !self.state.flag(CHAIN_USES_CHAIN_BIT) {
+            return;
         }
+        if self.nodes.is_one() && prev.1 != next.1 {
+            self.state.enable_flag(CHAIN_MOVED_BIT);
+        }
+        let prev_inner = self.state.inner_size(prev.0, prev.1);
+        let next_inner = if let Some(inner) = inner_size {
+            if prev_inner != inner {
+                self.state.enable_flag(CHAIN_MOVED_BIT);
+            }
+            inner
+        } else {
+            prev_inner
+        };
+        self.state.store_inner_size(next.0, next.1, next_inner);
+    }
+
+    pub(super) fn clear_rare_inner_size(&self) {
+        self.state.clear_rare_inner_size();
     }
 
     pub(super) fn take_moved(&self) -> bool {
@@ -906,7 +846,7 @@ impl CoordinatorChain {
         };
         self.nodes.placed_rect(
             ordinal,
-            (node_size, self.state.inner_size.get()),
+            (node_size, self.state.inner_size(node_size, content_offset)),
             trailing,
             (offset, content_offset),
         )

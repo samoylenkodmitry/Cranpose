@@ -408,7 +408,7 @@ fn translated_children_mixed(
     container: RecordId,
     children_range: Range<usize>,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
-    fresh_children: &[NodeId],
+    fresh_children: super::SnapshotChildren<'_>,
     scratch: &mut TranslateScratch,
 ) -> Option<()> {
     let items = store.items(container);
