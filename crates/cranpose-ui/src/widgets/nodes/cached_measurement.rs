@@ -388,6 +388,21 @@ impl CachedMeasurement {
     }
 
     #[inline]
+    fn hold_key_match(
+        constraints: Constraints,
+        size: Size,
+        hold: &CompactHold,
+        query: Constraints,
+    ) -> Option<KeyMatch> {
+        if constraints == query {
+            return Some(KeyMatch::Same);
+        }
+        hold.unpack_for_size(constraints, size)
+            .is_some_and(|hold| hold.contains(query))
+            .then_some(KeyMatch::Held)
+    }
+
+    #[inline]
     pub(super) fn valid_size_and_hold(&self, size: Size) -> Option<(Size, ConstraintsHold)> {
         match self.inner() {
             Self::ValidZeroOffset { bounds, kind, hold }
@@ -551,20 +566,34 @@ impl CachedMeasurement {
     }
 
     // Whether the measurement the cache holds serves `query`: made under it,
-    // or made under another key whose hold covers it. The key compare stays
-    // inline; the hold, read only when the key differs, stays out of line.
+    // or made under another key whose hold covers it.
     #[inline]
     fn key_match(&self, query: Constraints, size: Size) -> Option<KeyMatch> {
-        if self.valid_constraints()? == query {
-            return Some(KeyMatch::Same);
+        match self.inner() {
+            Self::ValidZeroOffset { bounds, kind, hold }
+            | Self::ValidPadded {
+                bounds, kind, hold, ..
+            }
+            | Self::ValidSingleBaseline {
+                bounds, kind, hold, ..
+            } => Self::hold_key_match(
+                unpack_compact_constraints(*kind, *bounds),
+                size,
+                hold,
+                query,
+            ),
+            other => other.key_match_cold(query, size),
         }
-        self.holds_for(query, size).then_some(KeyMatch::Held)
     }
 
     #[inline(never)]
-    fn holds_for(&self, query: Constraints, size: Size) -> bool {
+    fn key_match_cold(&self, query: Constraints, size: Size) -> Option<KeyMatch> {
+        if self.valid_constraints()? == query {
+            return Some(KeyMatch::Same);
+        }
         self.valid_size_and_hold(size)
             .is_some_and(|(_, hold)| hold.contains(query))
+            .then_some(KeyMatch::Held)
     }
 
     #[inline]
