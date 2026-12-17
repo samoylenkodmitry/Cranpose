@@ -101,12 +101,12 @@ impl LayoutParts {
 
     #[inline]
     pub(crate) fn clear_cache(&self) {
-        self.cache.clear(self.layout_state.size());
+        self.cache.clear();
     }
 
     #[inline]
     pub(crate) fn activate_cache(&self, epoch: u32) {
-        self.cache.activate(epoch, self.layout_state.size());
+        self.cache.activate(epoch);
     }
 
     #[inline]
