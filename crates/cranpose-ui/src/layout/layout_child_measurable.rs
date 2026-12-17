@@ -62,7 +62,7 @@ impl LayoutChildMeasurable {
             record.set_read_intrinsics(true);
         }
         let cache = parts.cache();
-        cache.activate(record.cache_epoch.get());
+        parts.activate_cache(record.cache_epoch.get());
         if !record.force_remeasure()
             && let Some(value) = cache.get_intrinsic(&kind)
         {
@@ -90,7 +90,7 @@ impl Measurable for LayoutChildMeasurable {
         if !self.parts.record().measured_this_pass() {
             return None;
         }
-        self.parts.cache().held_size_and_hold()
+        self.parts.held_size_and_hold()
     }
 
     fn measure(&self, constraints: Constraints) -> Placeable {

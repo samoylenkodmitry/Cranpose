@@ -714,3 +714,69 @@ fn a_text_laid_out_again_into_the_same_lines_equals_its_first_layout() {
     );
     assert_ne!(first, wider, "other lines draw otherwise");
 }
+
+#[test]
+fn short_and_long_glyph_runs_preserve_glyph_positions_and_ink_reach_across_reuse() {
+    let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
+    let family = FontFamily::SansSerif;
+    let mut layouter = TextLayouter::default();
+    let long_tail = format!("{} end", "a ".repeat(140));
+    let samples = ["", "A", "123456", "1234567", long_tail.as_str()];
+    let mut reused = TextLayout::default();
+
+    for sample in samples {
+        let spans = [span(0..sample.len(), &family, 400)];
+        for align in [
+            TextAlign::Start,
+            TextAlign::Center,
+            TextAlign::Justify,
+            TextAlign::End,
+        ] {
+            let paragraph = ParagraphStyle {
+                text_align: align,
+                ..ParagraphStyle::default()
+            };
+            let input = LayoutInput {
+                text: sample,
+                spans: &spans,
+                paragraph: &paragraph,
+                lengths: ParagraphLengths::default(),
+                min_width: 0.0,
+                max_width: 240.0,
+                options: TextLayoutOptions::default(),
+            };
+            let fresh = TextLayouter::default().layout(&input, &resolver);
+            layouter.layout_into(&input, &resolver, &mut reused);
+            assert_eq!(
+                reused,
+                fresh,
+                "reused layout matches fresh for len={} align={align:?}",
+                sample.len()
+            );
+            assert_eq!(
+                reused.glyph_reach(),
+                fresh.glyph_reach(),
+                "glyph reach preserved for len={} align={align:?}",
+                sample.len()
+            );
+            let mut reused_glyphs = Vec::new();
+            for line in 0..reused.line_count() {
+                for run in reused.glyph_runs(line) {
+                    run.for_each_position(|glyph| reused_glyphs.push(glyph));
+                }
+            }
+            let mut fresh_glyphs = Vec::new();
+            for line in 0..fresh.line_count() {
+                for run in fresh.glyph_runs(line) {
+                    run.for_each_position(|glyph| fresh_glyphs.push(glyph));
+                }
+            }
+            assert_eq!(
+                reused_glyphs,
+                fresh_glyphs,
+                "glyph clusters and positions match for len={} align={align:?}",
+                sample.len()
+            );
+        }
+    }
+}

@@ -910,7 +910,7 @@ impl Drop for LayoutBuilder<'_> {
     }
 }
 
-struct LayoutBuilderState {
+pub(crate) struct LayoutBuilderState {
     applier: Rc<ConcreteApplierHost<MemoryApplier>>,
     runtime_handle: RefCell<Option<RuntimeHandle>>,
     cache_epoch: u32,
@@ -1057,19 +1057,20 @@ impl LayoutBuilderState {
             };
             let visit = match applier.get_mut(node_id) {
                 Ok(node) => match node.as_any_mut().downcast_mut::<SubcomposeLayoutNode>() {
-                    Some(subcompose) => {
+                    Some(node) => {
                         if keep {
-                            subcompose.clear_placed(&self.context);
+                            node.clear_placed(&self.context);
                         }
                         if keep
-                            && !subcompose.needs_measure()
-                            && !Node::needs_layout(subcompose)
-                            && subcompose.cache().epoch() >= self.cache_floor
-                            && let Some(cached) = subcompose.cache().get_measurement(constraints)
+                            && !node.needs_measure()
+                            && !Node::needs_layout(node)
+                            && node.cache().epoch() >= self.cache_floor
+                            && let Some(cached) =
+                                node.layout_parts().cached_measurement(constraints)
                         {
-                            Visit::Keep(cached, subcompose_measure::KeptUnplaced::of(subcompose))
+                            Visit::Keep(cached, subcompose_measure::KeptUnplaced::of(node))
                         } else {
-                            Visit::Measure(subcompose.begin_measure())
+                            Visit::Measure(node.begin_measure())
                         }
                     }
                     None => return Ok(("fallback", MeasuredNode::default())),
@@ -1223,9 +1224,9 @@ impl LayoutBuilderState {
             &measured_children,
         )?;
 
-        let cache = parts.cache();
-        let layout_state = parts.layout_state();
-        if moved_coordinators && layout_state.size() == size {
+        let (cache, layout_state) = (parts.cache(), parts.layout_state());
+        let prev_size = layout_state.size();
+        if moved_coordinators && prev_size == size {
             layout_state.note_geometry_change(node_id, &self.context);
         }
         layout_state.set_size(Some(node_id), size, &self.context);
@@ -1250,7 +1251,7 @@ impl LayoutBuilderState {
                 .translated(offset.y)
                 .with_overrides(explicit_lines),
         );
-        cache.store_measurement(constraints, measured);
+        cache.store_measurement(constraints, measured, prev_size);
         Ok(measured)
     }
 
@@ -1297,6 +1298,12 @@ impl LayoutBuilderState {
         .with_window_root(measurement.window_root);
 
         // The node's parts hold all its measure writes: no lookup of it.
+        let layout_state = parts.layout_state();
+        if runtime_state.take_moved_coordinators() && layout_state.size() == measurement.size {
+            layout_state.note_geometry_change(node_id, &self.context);
+        }
+        layout_state.set_size(Some(node_id), measurement.size, &self.context);
+        layout_state.set_content_offset(Some(node_id), measurement.content_offset);
         let cache = parts.cache();
         cache.store_held_measurement(
             constraints,
@@ -1304,15 +1311,9 @@ impl LayoutBuilderState {
             measurement.hold,
             measurement.ignores_child_sizes,
         );
-        let layout_state = parts.layout_state();
-        if runtime_state.take_moved_coordinators() && layout_state.size() == measurement.size {
-            layout_state.note_geometry_change(node_id, &self.context);
-        }
         cache.clear_needs_measure();
         cache.clear_layout_dirt();
         self.mark_invalidations(node_id, measurement.invalidations);
-        layout_state.set_size(Some(node_id), measurement.size, &self.context);
-        layout_state.set_content_offset(Some(node_id), measurement.content_offset);
         Ok(Some(measured))
     }
 
@@ -1383,11 +1384,10 @@ impl LayoutBuilderState {
         if node.needs_measure() || node.needs_layout() || node.is_virtual() {
             return None;
         }
-        let cache = node.cache();
-        if cache.epoch() < self.cache_floor {
-            return None;
-        }
-        cache.get_measurement(constraints)
+        let parts = node.layout_parts();
+        (parts.cache().epoch() >= self.cache_floor)
+            .then(|| parts.cached_measurement(constraints))
+            .flatten()
     }
 
     // Measures again the children of `node_id` that changed, at their last
@@ -1426,7 +1426,7 @@ impl LayoutBuilderState {
         if resized {
             cache.store_resized_measurement(constraints, kept);
         } else {
-            cache.store_kept_measurement(constraints);
+            parts.store_kept_measurement(constraints);
         }
         cache.clear_layout_dirt();
         Ok(Some(kept))
@@ -1486,7 +1486,7 @@ impl LayoutBuilderState {
         self.with_applier_result(|applier| {
             Ok(
                 match read_live_layout_node(applier, child_id, |node| {
-                    node.cache().held_measurement().map(|m| ForParent::of(&m))
+                    node.parts().held_measurement().map(|m| ForParent::of(&m))
                 })? {
                     Some(held) => held,
                     None => Some(ForParent::default()),
@@ -1563,18 +1563,18 @@ impl LayoutBuilderState {
                 parts: Rc::clone(node.layout_parts()),
             });
         }
-        let cache = node.cache();
-        cache.activate(self.cache_epoch);
+        let parts = node.layout_parts();
+        parts.activate_cache(self.cache_epoch);
         if !Node::layout_dirty(node)
-            && let Some(cached) = cache.get_measurement(constraints)
+            && let Some(cached) = parts.cached_measurement(constraints)
         {
-            cache.store_kept_measurement(constraints);
+            parts.store_kept_measurement(constraints);
             node.clear_needs_measure();
             node.clear_needs_layout();
             return LayoutNodeVisit::Cached(cached);
         }
 
-        cache.clear_measurement();
+        parts.cache().clear_measurement();
         let parts = Rc::clone(node.layout_parts());
         let (chain, is_empty_leaf) = {
             let mut runtime_state = parts.runtime_state().borrow_mut();

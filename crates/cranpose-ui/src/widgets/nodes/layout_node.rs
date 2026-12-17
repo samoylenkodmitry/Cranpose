@@ -471,7 +471,7 @@ impl LayoutNode {
         let next = crate::density::intern_density(density);
         if self.density_id != next {
             self.density_id = next;
-            self.parts.cache().clear();
+            self.parts.clear_cache();
             self.mark_modifier_slices_dirty();
             self.mark_needs_measure();
         }
@@ -480,7 +480,7 @@ impl LayoutNode {
     /// Updates relative modifier placement for this node's composition scope.
     pub fn set_layout_direction(&mut self, direction: crate::LayoutDirection) {
         if self.modifier_chain.set_layout_direction(direction) {
-            self.parts.cache().clear();
+            self.parts.clear_cache();
             self.mark_modifier_slices_dirty();
             self.mark_needs_measure();
         }
@@ -504,7 +504,7 @@ impl LayoutNode {
             .borrow_mut()
             .replace_measure_policy(policy)
         {
-            self.parts.cache().clear();
+            self.parts.clear_cache();
             self.mark_needs_measure();
             if let Some(id) = self.id.get() {
                 cranpose_core::bubble_measure_dirty_in_composer(id);

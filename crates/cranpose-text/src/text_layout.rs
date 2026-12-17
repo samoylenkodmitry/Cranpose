@@ -327,35 +327,60 @@ impl GlyphRun<'_> {
             }
             let baseline = self.baseline - run.baseline_shift;
             let scale = run.scale(self.typeface);
+            let mut emit = |pen: &mut f32,
+                            current: &mut Option<(u32, f32, f32)>,
+                            id,
+                            advance_units: i32,
+                            cluster: u32| {
+                let step = font_units(advance_units) * scale;
+                let x = match current {
+                    Some((prev, next_x, width)) if *prev == cluster => {
+                        let at = *next_x;
+                        *next_x = at + step;
+                        *width += step;
+                        at
+                    }
+                    slot => {
+                        if let Some((_, _, width)) = *slot {
+                            *pen += width;
+                        }
+                        let at = *pen;
+                        *slot = Some((cluster, at + step, step));
+                        at
+                    }
+                };
+                visit(PositionedGlyph {
+                    id,
+                    x,
+                    y: baseline,
+                    offset: usize::try_from(cluster).unwrap_or(usize::MAX),
+                });
+            };
             match self.glyphs {
+                RunGlyphs::Inline { glyphs, clusters } => {
+                    let mut pen = self.pen;
+                    let mut current = None;
+                    for (glyph, &cluster) in glyphs.iter().zip(clusters.iter()) {
+                        emit(
+                            &mut pen,
+                            &mut current,
+                            glyph.id(),
+                            glyph.advance_units(),
+                            u32::from(cluster),
+                        );
+                    }
+                }
                 RunGlyphs::Packed(glyphs) => {
                     let mut pen = self.pen;
-                    let mut current: Option<(u32, f32, f32)> = None;
+                    let mut current = None;
                     for glyph in glyphs {
-                        let cluster = glyph.cluster();
-                        let step = font_units(glyph.advance_units()) * scale;
-                        let x = match &mut current {
-                            Some((prev, next_x, width)) if *prev == cluster => {
-                                let at = *next_x;
-                                *next_x = at + step;
-                                *width += step;
-                                at
-                            }
-                            slot => {
-                                if let Some((_, _, width)) = *slot {
-                                    pen += width;
-                                }
-                                let at = pen;
-                                *slot = Some((cluster, at + step, step));
-                                at
-                            }
-                        };
-                        visit(PositionedGlyph {
-                            id: glyph.id(),
-                            x,
-                            y: baseline,
-                            offset: usize::try_from(cluster).unwrap_or(usize::MAX),
-                        });
+                        emit(
+                            &mut pen,
+                            &mut current,
+                            glyph.id(),
+                            glyph.advance_units(),
+                            glyph.cluster(),
+                        );
                     }
                 }
                 RunGlyphs::Full(_) => self.for_each_positioned_slow(visit),
@@ -412,13 +437,14 @@ impl TextLayout {
             self.body = Arc::default();
         }
         let body = Arc::make_mut(&mut self.body);
-        let synthesized;
-        (self.wrap, (body.ink_reach, synthesized)) = fill(body);
+        let (ink_reach, synthesized);
+        (self.wrap, (ink_reach, synthesized)) = fill(body);
+        body.set_ink_reach(ink_reach);
         body.set_synthesized(synthesized);
         self.synthesizes = synthesized != SynthesizedStyle::default();
         self.width = body.width_between(widths.0, widths.1);
         self.did_overflow_width = body.widest > self.width || self.width > widths.1;
-        body.glyph_reach = glyph_reach(body, body.ink_reach);
+        body.glyph_reach = glyph_reach(body, ink_reach);
         self.id = next_id();
     }
 
@@ -540,7 +566,7 @@ impl TextLayout {
         let body = Arc::make_mut(&mut self.body);
         if body.align_lines(self.width, align) {
             // Moved across, the glyphs and the lines' heights stay.
-            body.glyph_reach = glyph_reach(body, body.ink_reach);
+            body.glyph_reach = glyph_reach(body, body.ink_reach());
             self.id = next_id();
         }
     }

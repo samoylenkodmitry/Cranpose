@@ -394,7 +394,7 @@ impl LayoutBuilderState {
         };
         self.with_applier_result(|applier| {
             applier.with_node::<SubcomposeLayoutNode, _>(node_id, |node| {
-                node.cache().store_kept_measurement(constraints);
+                node.layout_parts().store_kept_measurement(constraints);
                 node.clear_needs_layout();
             })
         })?;

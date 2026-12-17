@@ -384,6 +384,9 @@ fn any_traced(
     traced: impl Fn(u8) -> bool,
 ) -> bool {
     match glyphs {
+        RunGlyphs::Inline { glyphs, .. } => glyphs
+            .iter()
+            .any(|glyph| traced(inks.state(face, glyph.id()))),
         RunGlyphs::Packed(glyphs) => glyphs
             .iter()
             .any(|glyph| traced(inks.state(face, glyph.id()))),

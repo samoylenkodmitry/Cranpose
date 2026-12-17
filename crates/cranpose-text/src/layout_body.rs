@@ -45,16 +45,11 @@ pub(crate) struct LayoutBody {
     // What the width the lines wrap at follows: the max intrinsic width
     // rounded up to whole device pixels.
     pub(crate) content_width: f32,
-    // Whether a glyph may put ink past its advance or its typeface's lines,
-    // as the layouter found it.
-    pub(crate) ink_reach: InkReach,
-    // Packed `FLAG_*` and 2-bit `HOLD_*` bits.
-    flags: u8,
 }
 
 const _: () = assert!(
-    size_of::<LayoutBody>() <= 136,
-    "LayoutBody stays at most 136 B"
+    size_of::<LayoutBody>() <= 104,
+    "LayoutBody stays at most 104 B"
 );
 
 impl PartialEq for LayoutBody {
@@ -70,8 +65,8 @@ impl PartialEq for LayoutBody {
             && self.line_width() == other.line_width()
             && self.shaped_len() == other.shaped_len()
             && self.synthesized() == other.synthesized()
-            && self.ink_reach == other.ink_reach
-            && (self.flags & !HOLD_MASK) == (other.flags & !HOLD_MASK)
+            && self.ink_reach() == other.ink_reach()
+            && (self.flags() & !HOLD_MASK) == (other.flags() & !HOLD_MASK)
             && self
                 .lines
                 .eq_with_context(&other.lines, self.line_context())
@@ -83,31 +78,61 @@ impl Default for LayoutBody {
         Self {
             faces: SmallOneWord::Empty,
             glyphs: LaidGlyphs::default(),
-            lines: BodyLines::Empty,
+            lines: BodyLines::default(),
             glyph_reach: Rect::default(),
             widest: 0.0,
             height: 0.0,
             advance: 0.0,
             content_width: 0.0,
-            ink_reach: InkReach::default(),
-            flags: 0,
         }
     }
 }
 
 impl LayoutBody {
     #[inline]
+    fn flags(&self) -> u8 {
+        self.lines.meta().to_le_bytes()[0]
+    }
+
+    #[inline]
+    fn set_flags(&mut self, flags: u8) {
+        let [_, reach] = self.lines.meta().to_le_bytes();
+        self.lines.set_meta(u16::from_le_bytes([flags, reach]));
+    }
+
+    #[inline]
+    pub(crate) fn ink_reach(&self) -> InkReach {
+        match self.lines.meta().to_le_bytes()[1] {
+            1 => InkReach::Lines,
+            2 => InkReach::Glyphs,
+            _ => InkReach::Within,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_ink_reach(&mut self, reach: InkReach) {
+        let [flags, _] = self.lines.meta().to_le_bytes();
+        let encoded = match reach {
+            InkReach::Within => 0,
+            InkReach::Lines => 1,
+            InkReach::Glyphs => 2,
+        };
+        self.lines.set_meta(u16::from_le_bytes([flags, encoded]));
+    }
+
+    #[inline]
     fn flag(&self, bit: u8) -> bool {
-        (self.flags & bit) != 0
+        (self.flags() & bit) != 0
     }
 
     #[inline]
     fn set_flag(&mut self, bit: u8, value: bool) {
-        if value {
-            self.flags |= bit;
+        let flags = if value {
+            self.flags() | bit
         } else {
-            self.flags &= !bit;
-        }
+            self.flags() & !bit
+        };
+        self.set_flags(flags);
     }
 
     #[inline]
@@ -132,7 +157,7 @@ impl LayoutBody {
     #[inline]
     pub(crate) fn or_rtl(&mut self, rtl: bool) {
         if rtl {
-            self.flags |= FLAG_RTL;
+            self.set_flag(FLAG_RTL, true);
         }
     }
 
@@ -148,7 +173,7 @@ impl LayoutBody {
 
     #[inline]
     pub(crate) fn hold(&self) -> Option<WidthRange> {
-        match (self.flags & HOLD_MASK) >> HOLD_SHIFT {
+        match (self.flags() & HOLD_MASK) >> HOLD_SHIFT {
             HOLD_NONE => None,
             HOLD_ALL => Some(WidthRange::ALL),
             HOLD_FROM_WIDEST => Some(WidthRange {
@@ -160,7 +185,8 @@ impl LayoutBody {
     }
 
     pub(crate) fn set_hold(&mut self, hold: Option<WidthRange>) {
-        self.flags &= !HOLD_MASK;
+        let base_flags = self.flags() & !HOLD_MASK;
+        self.set_flags(base_flags);
         match hold {
             None => {
                 if let Some(extras) = self.lines.extras_mut_if_present() {
@@ -171,7 +197,7 @@ impl LayoutBody {
                 if range.min.to_bits() == f32::NEG_INFINITY.to_bits()
                     && range.max.to_bits() == f32::INFINITY.to_bits() =>
             {
-                self.flags |= HOLD_ALL << HOLD_SHIFT;
+                self.set_flags(base_flags | (HOLD_ALL << HOLD_SHIFT));
                 if let Some(extras) = self.lines.extras_mut_if_present() {
                     extras.hold = None;
                 }
@@ -180,13 +206,13 @@ impl LayoutBody {
                 if range.min.to_bits() == self.widest.to_bits()
                     && range.max.to_bits() == f32::INFINITY.to_bits() =>
             {
-                self.flags |= HOLD_FROM_WIDEST << HOLD_SHIFT;
+                self.set_flags(base_flags | (HOLD_FROM_WIDEST << HOLD_SHIFT));
                 if let Some(extras) = self.lines.extras_mut_if_present() {
                     extras.hold = None;
                 }
             }
             Some(range) => {
-                self.flags |= HOLD_EXTRA << HOLD_SHIFT;
+                self.set_flags(base_flags | (HOLD_EXTRA << HOLD_SHIFT));
                 self.lines.extras_mut().hold = Some(range);
             }
         }
@@ -371,7 +397,7 @@ impl LayoutBody {
         self.height = 0.0;
         self.advance = 0.0;
         self.content_width = 0.0;
-        self.flags = 0;
+        self.set_flags(0);
     }
 
     // Gives back the room of the faces, lines and runs past four times their
@@ -439,7 +465,7 @@ impl LayoutBody {
                 let moved = next_left.to_bits() != single.left.to_bits();
                 single.left = next_left;
                 if next_left.to_bits() != 0 {
-                    self.flags |= FLAG_OFF_INDENT;
+                    self.set_flag(FLAG_OFF_INDENT, true);
                 }
                 return moved;
             }
@@ -474,7 +500,7 @@ impl LayoutBody {
             moved |= line.left.to_bits() != before_left.to_bits()
                 || line.stretch.to_bits() != before_stretch.to_bits();
             if line.stretch != 0.0 || line.left.to_bits() != line.indent.to_bits() {
-                self.flags |= FLAG_OFF_INDENT;
+                self.set_flag(FLAG_OFF_INDENT, true);
             }
         }
         moved
