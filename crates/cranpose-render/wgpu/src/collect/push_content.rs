@@ -36,13 +36,16 @@ fn push_draw(out: &mut SceneBank, draw: &DrawPrimitiveNode, content: &ContentCon
         ..
     } = *content;
     let mark = snap_mark(out, snap_anchor);
-    let clip = resolve_primitive_clip(
-        draw.clip,
-        layer_bounds,
-        local_layer,
-        visual_clip,
-        PrimitiveClipSpace::Local,
-    );
+    let clip = match draw.clip {
+        None => visual_clip,
+        Some(local_clip) => resolve_primitive_clip(
+            Some(local_clip),
+            layer_bounds,
+            local_layer,
+            visual_clip,
+            PrimitiveClipSpace::Local,
+        ),
+    };
     if clip.is_some_and(|clip| clip.is_empty()) {
         return;
     }
@@ -69,13 +72,16 @@ fn push_text(out: &mut SceneBank, text: &TextPrimitiveNode, content: &ContentCon
         ..
     } = *content;
     let text_rect = text.rect.translate(layer_bounds.x, layer_bounds.y);
-    let text_clip = resolve_primitive_clip(
-        text.clip(),
-        layer_bounds,
-        local_layer,
-        visual_clip,
-        PrimitiveClipSpace::Local,
-    );
+    let text_clip = match text.clip() {
+        None => visual_clip,
+        Some(clip) => resolve_primitive_clip(
+            Some(clip),
+            layer_bounds,
+            local_layer,
+            visual_clip,
+            PrimitiveClipSpace::Local,
+        ),
+    };
     if text_clip.is_some_and(|clip| clip.is_empty()) {
         return;
     }

@@ -329,6 +329,12 @@ impl<'a> LayerRef<'a> {
             .map_or_default(|props| props.translated_content_offset)
     }
 
+    /// Whether the record stores a custom graphics layer.
+    #[inline]
+    pub fn has_graphics_layer(self) -> bool {
+        self.flags().contains(RecordFlags::HAS_GRAPHICS_LAYER)
+    }
+
     /// The graphics layer properties; defaults when none were set.
     #[inline]
     pub fn graphics_layer(self) -> &'a GraphicsLayer {
@@ -673,6 +679,12 @@ impl<'a> LayerRef<'a> {
     #[inline]
     pub fn item_count(self) -> usize {
         self.store.items(self.id).len()
+    }
+
+    /// Resolves a raw `item` belonging to this record's store.
+    #[inline]
+    pub fn resolve_item(self, item: Item) -> ItemRef<'a> {
+        ItemRef::of(self.store, item)
     }
 
     /// The record's item at `index` in draw order, read without the items

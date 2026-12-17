@@ -87,6 +87,9 @@ pub fn layer_for_content(
 /// alpha and no filter, as most do, lends the default layer.
 #[inline]
 pub fn local_content_layer_for(layer: &GraphicsLayer) -> Cow<'static, GraphicsLayer> {
+    if std::ptr::eq(layer, &GraphicsLayer::DEFAULT) {
+        return Cow::Borrowed(&GraphicsLayer::DEFAULT);
+    }
     let alpha = if layer.compositing_strategy != CompositingStrategy::ModulateAlpha
         && layer_requires_isolation(layer)
     {

@@ -71,18 +71,27 @@ fn node_layer_head<'a>(
     let clip_to_bounds = slices.clip_to_bounds();
     let own_motion_context_animated = slices.motion_context_animated();
     let translated_content_context = slices.translated_content_context();
-    let properties = graphics_layer.unwrap_or(&GraphicsLayer::DEFAULT);
-    let isolation = isolation_reasons(properties);
+    let (transform_to_parent, isolation, cache_policy) = match graphics_layer {
+        None => (None, IsolationReasons::default(), CachePolicy::None),
+        Some(properties) => {
+            let isolation = isolation_reasons(properties);
+            (
+                placed_transform(
+                    frame.local_bounds,
+                    frame.placement,
+                    properties,
+                    context.inherited.parent_content_offset,
+                ),
+                isolation,
+                layer_cache_policy(properties, isolation),
+            )
+        }
+    };
     LayerHead {
         kind: HeadKind::Node(node_id),
         local_bounds: frame.local_bounds,
         node_bounds: frame.node_bounds,
-        transform_to_parent: placed_transform(
-            frame.local_bounds,
-            frame.placement,
-            graphics_layer,
-            context.inherited.parent_content_offset,
-        ),
+        transform_to_parent,
         content_offset: frame.content_offset,
         motion_context_animated: context.inherited.motion_context_animated
             || own_motion_context_animated,
@@ -94,7 +103,7 @@ fn node_layer_head<'a>(
             Point::default()
         },
         origin_in_parent: frame.placement,
-        cache_policy: layer_cache_policy(properties, isolation),
+        cache_policy,
         isolation,
         graphics_layer,
         clip_to_bounds,
@@ -151,50 +160,36 @@ pub(super) fn placing_transform(
     graphics_layer: Option<&GraphicsLayer>,
     parent_content_offset: Point,
 ) -> Option<ProjectiveTransform> {
-    let moves_only = graphics_layer.is_none_or(|layer| {
-        !layer_scales_or_rotates(layer)
-            && layer.translation_x.to_bits() == 0
-            && layer.translation_y.to_bits() == 0
-    });
-    (!moves_only).then(|| {
-        placed_transform(
-            local_bounds,
-            placement,
-            graphics_layer,
-            parent_content_offset,
-        )
-    })
+    graphics_layer
+        .and_then(|layer| placed_transform(local_bounds, placement, layer, parent_content_offset))
 }
 
 fn placed_transform(
     local_bounds: Rect,
     placement: Point,
-    graphics_layer: Option<&GraphicsLayer>,
+    graphics_layer: &GraphicsLayer,
     parent_content_offset: Point,
-) -> ProjectiveTransform {
-    // Most layers only move: one translation places them.
-    let graphics_layer = match graphics_layer {
-        Some(layer) if layer_scales_or_rotates(layer) => layer,
-        moved => {
-            let offset = moved.map_or_else(Point::default, |layer| Point {
-                x: layer.translation_x,
-                y: layer.translation_y,
-            });
-            return ProjectiveTransform::translation(
-                placement.x + offset.x + parent_content_offset.x,
-                placement.y + offset.y + parent_content_offset.y,
-            );
+) -> Option<ProjectiveTransform> {
+    if !layer_scales_or_rotates(graphics_layer) {
+        if graphics_layer.translation_x.to_bits() == 0
+            && graphics_layer.translation_y.to_bits() == 0
+        {
+            return None;
         }
-    };
+        return Some(ProjectiveTransform::translation(
+            placement.x + graphics_layer.translation_x + parent_content_offset.x,
+            placement.y + graphics_layer.translation_y + parent_content_offset.y,
+        ));
+    }
     let transform = layer_transform_to_parent(local_bounds, placement, graphics_layer);
-    if parent_content_offset == Point::default() {
+    Some(if parent_content_offset == Point::default() {
         transform
     } else {
         transform.then(ProjectiveTransform::translation(
             parent_content_offset.x,
             parent_content_offset.y,
         ))
-    }
+    })
 }
 
 // A node's own draws and text, as the items of its record are written: the
@@ -762,18 +757,27 @@ pub(super) fn assign_wrapper_head(
         .outer
         .and_then(|outer| shaped_outer_graphics_layer(outer, local_bounds));
     let graphics_layer = shaped.as_deref();
-    let properties = graphics_layer.unwrap_or(&GraphicsLayer::DEFAULT);
-    let isolation = isolation_reasons(properties);
+    let (transform_to_parent, isolation, cache_policy) = match graphics_layer {
+        None => (None, IsolationReasons::default(), CachePolicy::None),
+        Some(properties) => {
+            let isolation = isolation_reasons(properties);
+            (
+                placed_transform(
+                    local_bounds,
+                    place.placement,
+                    properties,
+                    place.parent_content_offset,
+                ),
+                isolation,
+                layer_cache_policy(properties, isolation),
+            )
+        }
+    };
     let head = LayerHead {
         kind: HeadKind::Wrapper(node_id),
         local_bounds,
         node_bounds,
-        transform_to_parent: placed_transform(
-            local_bounds,
-            place.placement,
-            graphics_layer,
-            place.parent_content_offset,
-        ),
+        transform_to_parent,
         content_offset: Point::default(),
         motion_context_animated,
         own_motion_context_animated,
@@ -785,7 +789,7 @@ pub(super) fn assign_wrapper_head(
         hit_test: None,
         has_origin_sinks: false,
         isolation,
-        cache_policy: layer_cache_policy(properties, isolation),
+        cache_policy,
     };
     assign_layer(store, wrapper, &head);
 }

@@ -90,8 +90,13 @@ pub(super) fn collect_space_children(
     for entry in layer.entries() {
         let child = match entry {
             LayerEntry::OwnedLeaf(leaf) => {
-                has_pixel_sensitive_subtree |=
-                    collect_owned_leaf(layer, leaf, (&context, content, allow_rigid_snap), out);
+                has_pixel_sensitive_subtree |= collect_owned_leaf(
+                    layer,
+                    leaf,
+                    (layer.content_offset(), layer.store().items(layer.id())),
+                    (&context, content, allow_rigid_snap),
+                    out,
+                );
                 continue;
             }
             LayerEntry::Item(child) => child,

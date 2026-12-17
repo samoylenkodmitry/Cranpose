@@ -428,7 +428,7 @@ impl ShapeChunks {
         &mut self,
         runs: &mut ChunkedSlab<ShapeRun>,
         (owner, print): (usize, u64),
-        record: &mut dyn FnMut(&mut ShapeRecorder),
+        mut record: impl FnMut(&mut ShapeRecorder),
     ) -> ShapeRun {
         let chunk = self.writable_chunk(runs);
         let entry = &mut self.chunks[chunk.index()];
@@ -880,6 +880,17 @@ impl SceneStore {
     #[inline]
     pub(crate) fn shapes_print(&self, item: Item) -> u64 {
         self.shape_runs[item.index()].print
+    }
+
+    #[cfg(feature = "window-damage")]
+    #[inline]
+    pub(crate) fn shapes_coverage(&self, item: Item) -> Option<Rect> {
+        let run = &self.shape_runs[item.index()];
+        let non_empty = match run.overflow_slot() {
+            Some(slot) => self.shape_chunks.overflow[slot].shapes > 0,
+            None => (run.chunk_and_shapes.get() >> SHAPE_COUNT_SHIFT) != 0,
+        };
+        non_empty.then_some(run.coverage)
     }
 
     /// The shapes of a shape item.
