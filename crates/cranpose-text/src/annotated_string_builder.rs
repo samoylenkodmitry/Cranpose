@@ -16,7 +16,7 @@ pub struct Builder {
     paragraph_styles: Vec<MutableRange<ParagraphStyle>>,
     string_annotations: Vec<MutableRange<StringAnnotation>>,
     link_annotations: Vec<MutableRange<LinkAnnotation>>,
-    style_stack: Vec<StyleStackRecord>,
+    style_stack: smallvec::SmallVec<[StyleStackRecord; 4]>,
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +55,11 @@ impl StyleStackRecord {
         (self.0 & Self::INDEX_MASK) as usize
     }
 }
+
+const _: () = assert!(
+    size_of::<smallvec::SmallVec<[StyleStackRecord; 4]>>() <= 24,
+    "Builder::style_stack stays 24 B so by-value builder methods copy no extra bytes"
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StyleType {
@@ -113,6 +118,9 @@ impl Builder {
 
     /// Appends the given String to this Builder.
     pub fn append(mut self, text: &str) -> Self {
+        if self.text.capacity() == 0 && !text.is_empty() {
+            self.text.reserve(text.len().max(64));
+        }
         self.text.push_str(text);
         self
     }
@@ -186,7 +194,7 @@ impl Builder {
     #[inline]
     fn push_open_range<T>(
         ranges: &mut Vec<MutableRange<T>>,
-        stack: &mut Vec<StyleStackRecord>,
+        stack: &mut smallvec::SmallVec<[StyleStackRecord; 4]>,
         style_type: StyleType,
         start: usize,
         item: T,

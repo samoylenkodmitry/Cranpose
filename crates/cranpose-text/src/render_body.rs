@@ -4,10 +4,10 @@ use crate::{LinkKey, ParagraphStyle, RangeStyle, SpanStyle, StringAnnotation};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct RenderExtras {
-    pub(crate) span_styles: Box<[RangeStyle<SpanStyle>]>,
-    pub(crate) paragraph_styles: Box<[RangeStyle<ParagraphStyle>]>,
-    pub(crate) string_annotations: Box<[RangeStyle<StringAnnotation>]>,
-    pub(crate) links: Box<[RangeStyle<LinkKey>]>,
+    pub(crate) span_styles: Vec<RangeStyle<SpanStyle>>,
+    pub(crate) paragraph_styles: Vec<RangeStyle<ParagraphStyle>>,
+    pub(crate) string_annotations: Vec<RangeStyle<StringAnnotation>>,
+    pub(crate) links: Vec<RangeStyle<LinkKey>>,
 }
 
 #[derive(Debug, Clone)]

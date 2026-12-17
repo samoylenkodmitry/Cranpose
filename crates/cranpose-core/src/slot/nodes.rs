@@ -134,7 +134,7 @@ impl SlotTable {
             group_index,
             count,
         );
-        shift_group_segment_starts_from::<NodeSegment>(&mut self.groups, group_index + 1, count);
+        shift_group_segment_starts_from::<NodeSegment, _>(&mut self.groups, group_index + 1, count);
         if ancestor_spans == super::table::mutation::AncestorSpans::DeferToFrame {
             let group = &mut self.groups[group_index];
             group.subtree_node_count = super::checked_u32_delta(
@@ -164,16 +164,19 @@ impl SlotTable {
         removed
     }
 
-    fn extract_node_segment_for_groups(
+    fn extract_node_segment_for_groups<G: AsRef<GroupRecord> + AsMut<GroupRecord>>(
         &mut self,
         removed_group_index: usize,
-        removed_groups: &mut [GroupRecord],
+        removed_groups: &mut [G],
     ) -> Vec<NodeRecord> {
-        if removed_groups.iter().any(GroupRecord::has_nodes) {
+        if removed_groups
+            .iter()
+            .any(|group| group.as_ref().has_nodes())
+        {
             let active_span = self.groups.len().saturating_sub(removed_group_index);
             self.record_segment_range_update_span(active_span + removed_groups.len());
         }
-        extract_subtree_segment::<NodeSegment, _>(
+        extract_subtree_segment::<NodeSegment, _, _, _>(
             &mut self.groups,
             &self.group_side,
             &mut self.nodes,
@@ -182,17 +185,17 @@ impl SlotTable {
         )
     }
 
-    fn restore_node_segment_for_groups(
+    fn restore_node_segment_for_groups<G: AsMut<GroupRecord>>(
         &mut self,
         insert_group_index: usize,
-        groups: &mut [GroupRecord],
+        groups: &mut [G],
         nodes: Vec<NodeRecord>,
     ) {
         if !nodes.is_empty() {
             let active_span = self.groups.len().saturating_sub(insert_group_index);
             self.record_segment_range_update_span(active_span + groups.len());
         }
-        restore_subtree_segment::<NodeSegment, _>(
+        restore_subtree_segment::<NodeSegment, _, _>(
             &mut self.groups,
             &mut self.nodes,
             insert_group_index,
@@ -509,10 +512,10 @@ impl SlotTable {
         removed
     }
 
-    pub(super) fn detach_nodes_for_groups(
+    pub(super) fn detach_nodes_for_groups<G: AsRef<GroupRecord> + AsMut<GroupRecord>>(
         &mut self,
         removed_group_index: usize,
-        removed_groups: &mut [GroupRecord],
+        removed_groups: &mut [G],
     ) -> Vec<NodeRecord> {
         self.extract_node_segment_for_groups(removed_group_index, removed_groups)
     }
@@ -539,10 +542,10 @@ impl SlotTable {
         moved_node_count
     }
 
-    pub(super) fn restore_nodes_for_groups(
+    pub(super) fn restore_nodes_for_groups<G: AsMut<GroupRecord>>(
         &mut self,
         insert_group_index: usize,
-        groups: &mut [GroupRecord],
+        groups: &mut [G],
         nodes: Vec<NodeRecord>,
     ) {
         self.restore_node_segment_for_groups(insert_group_index, groups, nodes);

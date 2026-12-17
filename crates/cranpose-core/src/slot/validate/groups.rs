@@ -208,14 +208,17 @@ impl SlotTreeChecks for ActiveSlotTreeChecks<'_> {
         if self
             .sibling_keys
             .insert(
-                (group.parent_anchor, self.table.group_side.group_key(group)),
+                (
+                    group.parent_anchor,
+                    self.table.explicit_keys.group_key(group),
+                ),
                 group_index,
             )
             .is_some()
         {
             return Err(SlotInvariantError::DuplicateSiblingKey {
                 parent_anchor: group.parent_anchor,
-                key: self.table.group_side.group_key(group),
+                key: self.table.explicit_keys.group_key(group),
             });
         }
         Ok(())

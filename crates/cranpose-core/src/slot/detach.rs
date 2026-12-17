@@ -1,5 +1,5 @@
 use super::{
-    CheckedU32Delta, ChildCursor, DetachedSubtree, GroupKey, GroupRecord, GroupSideData, SlotTable,
+    CheckedU32Delta, ChildCursor, DetachedSubtree, GroupKey, GroupSideData, SlotTable,
     SlotWriteSessionState, SubtreeRange, checked_u32_delta, checked_usize_to_i64,
 };
 use crate::{AnchorId, Applier, NodeError, NodeId, remove_child_and_cleanup_now};
@@ -11,8 +11,18 @@ impl SlotTable {
         }
     }
 
-    fn detach_range(&mut self, range: SubtreeRange) -> Vec<GroupRecord> {
-        self.groups.drain(range.as_range()).collect::<Vec<_>>()
+    fn detach_range(&mut self, range: SubtreeRange) -> Vec<super::DetachedGroup> {
+        let explicit_keys = &mut self.explicit_keys;
+        let mut out = Vec::with_capacity(range.len());
+        for record in self.groups.drain(range.as_range()) {
+            let explicit = if record.has_explicit_key() {
+                explicit_keys.remove(record.anchor)
+            } else {
+                None
+            };
+            out.push(super::DetachedGroup::new(record, explicit));
+        }
+        out
     }
 
     pub(in crate::slot) fn subtree_restore_ready(
@@ -33,7 +43,7 @@ impl SlotTable {
             log::error!("slot table rejected empty detached subtree restore");
             return false;
         };
-        let root_key = subtree.group_side.group_key(root);
+        let root_key = root.group_key();
         if root_key != key {
             log::error!(
                 "slot table rejected detached subtree restore for root key mismatch: expected {key:?}, actual {root_key:?}"
@@ -103,6 +113,7 @@ impl SlotTable {
         true
     }
 
+    #[inline(never)]
     fn detach_subtree_at_index_internal(
         &mut self,
         root_index: usize,
@@ -117,6 +128,7 @@ impl SlotTable {
             return DetachedSubtree {
                 groups: Vec::new(),
                 group_side: GroupSideData::default(),
+                source_origin: super::types::DetachedNodeSources::None,
                 payloads: Vec::new(),
                 nodes: Vec::new(),
             };
@@ -124,11 +136,12 @@ impl SlotTable {
         let root_subtree_len = removed_group_range.len();
         let root_subtree_node_count = self.groups[root_index].subtree_node_count;
         let mut removed_groups = self.detach_range(removed_group_range);
-        let Some(detached_root_depth) = removed_groups.first().map(GroupRecord::depth) else {
+        let Some(detached_root_depth) = removed_groups.first().map(|group| group.depth()) else {
             log::error!("slot table detached an empty subtree for group index {root_index}");
             return DetachedSubtree {
                 groups: removed_groups,
                 group_side: GroupSideData::default(),
+                source_origin: super::types::DetachedNodeSources::None,
                 payloads: Vec::new(),
                 nodes: Vec::new(),
             };
@@ -144,12 +157,19 @@ impl SlotTable {
         }
         removed_groups[0].parent_anchor = AnchorId::INVALID;
         let removed_payloads = self.detach_payloads_for_groups(root_index, &mut removed_groups);
-        let mut removed_nodes = self.detach_nodes_for_groups(root_index, &mut removed_groups);
+        let removed_nodes = self.detach_nodes_for_groups(root_index, &mut removed_groups);
         self.clear_group_indexes(&removed_groups);
-        let mut removed_side = self
+        let removed_side = self
             .group_side
-            .take_for_groups(&removed_groups, &removed_nodes);
-        removed_side.spill_node_sources(&mut removed_nodes, &self.source_interner);
+            .take_rare_for_groups(&removed_groups, &removed_nodes);
+        let source_origin = if removed_nodes.iter().any(|node| {
+            let id = node.source_id();
+            id != super::types::NODE_SOURCE_ROOT_ID && id != super::types::NODE_SOURCE_SPILL_ID
+        }) {
+            self.source_interner.snapshot()
+        } else {
+            super::types::DetachedNodeSources::None
+        };
         if refresh_indexes {
             self.refresh_group_indexes_from(root_index);
         }
@@ -163,6 +183,7 @@ impl SlotTable {
         let subtree = DetachedSubtree {
             groups: removed_groups,
             group_side: removed_side,
+            source_origin,
             payloads: removed_payloads,
             nodes: removed_nodes,
         };
@@ -226,6 +247,26 @@ impl SlotTable {
         detached[first..].reverse();
     }
 
+    #[cold]
+    #[inline(never)]
+    fn reintern_origin_sources(
+        &mut self,
+        origin: &super::types::DetachedNodeSources,
+        subtree: &mut DetachedSubtree,
+    ) {
+        for node in &mut subtree.nodes {
+            let id = node.source_id();
+            if id != super::types::NODE_SOURCE_ROOT_ID && id != super::types::NODE_SOURCE_SPILL_ID {
+                let source = origin.resolve(id);
+                let next_id = self.source_interner.intern(source);
+                node.set_source_id(next_id);
+                if next_id == super::types::NODE_SOURCE_SPILL_ID {
+                    subtree.group_side.insert_spilled_node_source(node, source);
+                }
+            }
+        }
+    }
+
     pub(in crate::slot) fn restore_subtree(
         &mut self,
         cursor: ChildCursor,
@@ -267,9 +308,7 @@ impl SlotTable {
         };
         let depth_delta = i64::from(target_root_depth) - i64::from(subtree.groups[0].depth());
 
-        subtree
-            .group_side
-            .set_group_key(&mut subtree.groups[0], key);
+        subtree.groups[0].set_group_key(key);
         subtree.groups[0].parent_anchor = parent_anchor;
         let depth_delta = CheckedU32Delta::from_i64(depth_delta, "group depth");
         for group in &mut subtree.groups {
@@ -279,15 +318,28 @@ impl SlotTable {
 
         subtree.mark_nodes_active();
         subtree.set_root_nodes_parent(parent_node);
+        let origin = std::mem::take(&mut subtree.source_origin);
+        if let Some(origin_id) = origin.id()
+            && origin_id != self.source_interner.id()
+        {
+            self.reintern_origin_sources(&origin, &mut subtree);
+        }
         subtree
             .group_side
             .reintern_node_sources(&mut subtree.nodes, &mut self.source_interner);
         self.group_side.merge_from(subtree.group_side);
         self.restore_payloads_for_groups(insert_index, &mut subtree.groups, subtree.payloads);
         self.restore_nodes_for_groups(insert_index, &mut subtree.groups, subtree.nodes);
-        self.movables.note_groups(&subtree.groups, &self.group_side);
-        self.groups
-            .splice(insert_index..insert_index, subtree.groups);
+        self.movables.note_detached_groups(&subtree.groups);
+        for group in &subtree.groups {
+            if let Some(explicit) = group.explicit_key() {
+                self.explicit_keys.insert(group.anchor, explicit);
+            }
+        }
+        self.groups.splice(
+            insert_index..insert_index,
+            subtree.groups.into_iter().map(|group| group.record),
+        );
         self.refresh_group_indexes_from(insert_index);
         self.adjust_ancestor_group_spans(
             parent_anchor,

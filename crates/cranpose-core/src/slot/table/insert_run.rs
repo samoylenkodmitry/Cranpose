@@ -245,8 +245,8 @@ impl SlotTable {
         self.payloads
             .append_order_from(&mut tail.storage.payload_order);
         recycle_parked_tail(tail.storage);
-        shift_group_segment_starts_from::<NodeSegment>(&mut self.groups, base, node_delta);
-        shift_group_segment_starts_from::<PayloadSegment>(&mut self.groups, base, payload_delta);
+        shift_group_segment_starts_from::<NodeSegment, _>(&mut self.groups, base, node_delta);
+        shift_group_segment_starts_from::<PayloadSegment, _>(&mut self.groups, base, payload_delta);
         if write_indexes {
             // Writes the run's stale indexes and the returned groups' ones.
             self.refresh_group_indexes_from(base);

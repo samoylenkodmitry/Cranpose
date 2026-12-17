@@ -72,6 +72,7 @@ impl Drop for ParentDataLoan {
 }
 
 impl ParentDataRecord {
+    #[inline]
     pub(super) fn reads_parent_data_change(
         self,
         runtime_state: &RefCell<LayoutRuntimeState>,
@@ -84,11 +85,30 @@ impl ParentDataRecord {
             if !data.is_some() {
                 return false;
             }
-            let default_data = ParentData::default();
-            return LayoutRuntimeState::with_measure_policy(runtime_state, |policy| {
-                data.read(|data| policy.reads_parent_data_change(&default_data, data))
-            });
+            return Self::reads_default_parent_data_change(runtime_state, data);
         };
+        Self::reads_bound_parent_data_change(key, runtime_state, data)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn reads_default_parent_data_change(
+        runtime_state: &RefCell<LayoutRuntimeState>,
+        data: &SharedParentData,
+    ) -> bool {
+        let default_data = ParentData::default();
+        LayoutRuntimeState::with_measure_policy(runtime_state, |policy| {
+            data.read(|data| policy.reads_parent_data_change(&default_data, data))
+        })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn reads_bound_parent_data_change(
+        key: usize,
+        runtime_state: &RefCell<LayoutRuntimeState>,
+        data: &SharedParentData,
+    ) -> bool {
         let taken = crate::thread_state::with(|state| {
             let mut map = state.child_parent_data.borrow_mut();
             if map
@@ -183,6 +203,7 @@ impl LayoutRuntimeState {
         read(loan.policy.as_dyn())
     }
 
+    #[inline]
     pub(super) fn next_child_change_state(
         &self,
         next_state: &mut usize,

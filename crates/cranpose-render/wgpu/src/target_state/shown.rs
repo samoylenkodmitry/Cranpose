@@ -224,14 +224,20 @@ pub(super) fn record_shown(
     shown: &[ShownRecord],
     grid: PixelGrid,
 ) {
+    let Some(max_row) = shown.iter().map(|entry| entry.record.id.index()).max() else {
+        return;
+    };
+    let needed = max_row + 1;
+    if needed > rows.len() {
+        if rows.capacity() == 0 {
+            rows.reserve_exact(needed);
+        }
+        rows.resize(needed, Shown::default());
+    }
     for shown in shown {
         let row = shown.record.id.index();
-        let prev_was_rare = if row >= rows.len() {
-            rows.resize(row + 1, Shown::default());
-            false
-        } else {
-            rows[row].is_rare_own()
-        };
+        let slot = &mut rows[row];
+        let prev_was_rare = slot.is_rare_own();
         let area = Area::of(shown.area(), grid);
         // Most records draw all they draw themselves: a leaf, and a
         // record drawn through its own surface.
@@ -240,7 +246,7 @@ pub(super) fn record_shown(
         } else {
             Area::of(shown.own(), grid)
         };
-        rows[row] = Shown::new(
+        *slot = Shown::new(
             row,
             shown.record.generation,
             area,

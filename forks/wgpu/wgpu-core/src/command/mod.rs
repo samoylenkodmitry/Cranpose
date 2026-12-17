@@ -154,17 +154,15 @@ pub(crate) enum CommandEncoderStatus {
     ///
     /// This corresponds to WebGPU's "open" state.
     /// See <https://www.w3.org/TR/webgpu/#encoder-state-open>
-    Recording(CommandBufferMutable),
-
-    /// Locked by a render or compute pass.
+    /// Ready to record commands, or locked by an active render/compute pass
+    /// when `locked` is true.
     ///
-    /// This state is entered when a render/compute pass is created,
-    /// and exited when the pass is ended.
-    ///
-    /// As long as the command encoder is locked, any command building operation
-    /// on it will fail and put the encoder into the [`Self::Error`] state. See
-    /// <https://www.w3.org/TR/webgpu/#encoder-state-locked>
-    Locked(CommandBufferMutable),
+    /// Storing the lock bit inline lets pass begin/end toggle the lock in place
+    /// without moving `CommandBufferMutable`.
+    Recording {
+        inner: CommandBufferMutable,
+        locked: bool,
+    },
 
     Consumed,
 
@@ -187,16 +185,16 @@ pub(crate) enum CommandEncoderStatus {
     /// The error that caused the invalidation is stored here, and will
     /// be raised by `CommandEncoder.finish()`.
     Error(EncoderErrorState),
-
-    /// Temporary state used internally by methods on `CommandEncoderStatus`.
-    /// Encoder should never be left in this state.
-    Transitioning,
 }
 
 impl CommandEncoderStatus {
     #[doc(hidden)]
     fn replay(&mut self, commands: Vec<Command<ArcReferences>>) {
-        let Self::Recording(cmd_buf_data) = self else {
+        let Self::Recording {
+            inner: cmd_buf_data,
+            locked: false,
+        } = self
+        else {
             panic!("encoder should be in the recording state");
         };
         cmd_buf_data.commands.extend(commands);
@@ -222,17 +220,25 @@ impl CommandEncoderStatus {
         f: F,
     ) -> Result<(), EncoderStateError> {
         match self {
-            Self::Recording(cmd_buf_data) => {
+            Self::Recording {
+                inner: cmd_buf_data,
+                locked: false,
+            } => {
                 cmd_buf_data.encoder.api.set(EncodingApi::Wgpu);
                 match f() {
-                    Ok(cmd) => cmd_buf_data.commands.push(cmd),
+                    Ok(cmd) => {
+                        if cmd_buf_data.commands.is_empty() {
+                            cmd_buf_data.commands.reserve(8);
+                        }
+                        cmd_buf_data.commands.push(cmd);
+                    }
                     Err(err) => {
                         self.invalidate(err);
                     }
                 }
                 Ok(())
             }
-            Self::Locked(_) => {
+            Self::Recording { locked: true, .. } => {
                 // Invalidate the encoder and do not record anything, but do not
                 // return an immediate validation error.
                 self.invalidate(EncoderStateError::Locked);
@@ -245,7 +251,6 @@ impl CommandEncoderStatus {
             // Encoder is already invalid. Do not record anything, but do not
             // return an immediate validation error.
             Self::Error(_) => Ok(()),
-            Self::Transitioning => unreachable!(),
         }
     }
 
@@ -271,12 +276,15 @@ impl CommandEncoderStatus {
         f: F,
     ) -> Result<(), EncoderStateError> {
         match self {
-            Self::Recording(inner) => {
+            Self::Recording {
+                inner,
+                locked: false,
+            } => {
                 inner.encoder.api.set(api);
                 RecordingGuard { inner: self }.record(f);
                 Ok(())
             }
-            Self::Locked(_) => {
+            Self::Recording { locked: true, .. } => {
                 // Invalidate the encoder and do not record anything, but do not
                 // return an immediate validation error.
                 self.invalidate(EncoderStateError::Locked);
@@ -289,7 +297,6 @@ impl CommandEncoderStatus {
             // Encoder is already invalid. Do not record anything, but do not
             // return an immediate validation error.
             Self::Error(_) => Ok(()),
-            Self::Transitioning => unreachable!(),
         }
     }
 
@@ -305,11 +312,14 @@ impl CommandEncoderStatus {
         f: F,
     ) -> T {
         match self {
-            Self::Recording(inner) => {
+            Self::Recording {
+                inner,
+                locked: false,
+            } => {
                 inner.encoder.api.set(EncodingApi::Raw);
                 RecordingGuard { inner: self }.record_as_hal_mut(f)
             }
-            Self::Locked(_) => {
+            Self::Recording { locked: true, .. } => {
                 self.invalidate(EncoderStateError::Locked);
                 f(None)
             }
@@ -319,76 +329,51 @@ impl CommandEncoderStatus {
             }
             Self::Consumed => f(None),
             Self::Error(_) => f(None),
-            Self::Transitioning => unreachable!(),
         }
     }
 
-    /// Locks the encoder by putting it in the [`Self::Locked`] state.
+    /// Locks the encoder while a render or compute pass is open.
     ///
     /// Render or compute passes call this on start. At the end of the pass,
-    /// they call [`Self::unlock_encoder`] to put the [`CommandBuffer`] back
-    /// into the [`Self::Recording`] state.
+    /// they call [`Self::unlock_encoder`] to reopen the [`CommandBuffer`].
     fn lock_encoder(&mut self) -> Result<(), EncoderStateError> {
-        match mem::replace(self, Self::Transitioning) {
-            Self::Recording(inner) => {
-                *self = Self::Locked(inner);
+        match self {
+            Self::Recording { locked, .. } if !*locked => {
+                *locked = true;
                 Ok(())
             }
-            st @ Self::Finished(_) => {
+            Self::Recording { .. } => Err(self.invalidate(EncoderStateError::Locked)),
+            Self::Finished(_) | Self::Consumed => {
                 // Attempting to open a pass on a finished encoder raises a
                 // validation error but does not invalidate the encoder. This is
                 // related to https://github.com/gpuweb/gpuweb/issues/5207.
-                *self = st;
                 Err(EncoderStateError::Ended)
             }
-            Self::Locked(_) => Err(self.invalidate(EncoderStateError::Locked)),
-            st @ Self::Consumed => {
-                *self = st;
-                Err(EncoderStateError::Ended)
-            }
-            st @ Self::Error(_) => {
-                *self = st;
-                Err(EncoderStateError::Invalid)
-            }
-            Self::Transitioning => unreachable!(),
+            Self::Error(_) => Err(EncoderStateError::Invalid),
         }
     }
 
-    /// Unlocks the encoder and puts it back into the [`Self::Recording`] state.
+    /// Unlocks the encoder so recording can resume.
     ///
     /// This function is the unlocking counterpart to [`Self::lock_encoder`]. It
-    /// is only valid to call this function if the encoder is in the
-    /// [`Self::Locked`] state.
+    /// is only valid to call this function while the encoder is locked.
     ///
-    /// If the encoder is in a state other than [`Self::Locked`] and a
-    /// validation error should be raised immediately, returns it in `Err`,
-    /// otherwise, stores the error in the encoder and returns `Ok(())`.
+    /// If the encoder is in another state and a validation error should be
+    /// raised immediately, returns it in `Err`, otherwise stores the error in
+    /// the encoder and returns `Ok(())`.
     fn unlock_encoder(&mut self) -> Result<(), EncoderStateError> {
-        match mem::replace(self, Self::Transitioning) {
-            Self::Locked(inner) => {
-                *self = Self::Recording(inner);
+        match self {
+            Self::Recording { locked, .. } if *locked => {
+                *locked = false;
                 Ok(())
             }
-            st @ Self::Finished(_) => {
-                *self = st;
-                Err(EncoderStateError::Ended)
-            }
-            Self::Recording(mut inner) => {
-                inner.release_anv_clear_tickets();
-                *self = make_error_state(EncoderStateError::Unlocked);
-                Err(EncoderStateError::Unlocked)
-            }
-            st @ Self::Consumed => {
-                *self = st;
-                Err(EncoderStateError::Ended)
-            }
-            st @ Self::Error(_) => {
+            Self::Recording { .. } => Err(self.invalidate(EncoderStateError::Unlocked)),
+            Self::Finished(_) | Self::Consumed => Err(EncoderStateError::Ended),
+            Self::Error(_) => {
                 // Encoder is already invalid. The error will be reported by
                 // `CommandEncoder.finish`.
-                *self = st;
                 Ok(())
             }
-            Self::Transitioning => unreachable!(),
         }
     }
 
@@ -396,7 +381,10 @@ impl CommandEncoderStatus {
         // Replace our state with `Consumed`, and return either the inner
         // state or an error, to be transferred to the command buffer.
         match mem::replace(self, Self::Consumed) {
-            Self::Recording(inner) => {
+            Self::Recording {
+                inner,
+                locked: false,
+            } => {
                 // Raw encoding leaves the encoder open in `command_encoder_as_hal_mut`.
                 // Otherwise, nothing should have opened it yet.
                 if inner.encoder.api != EncodingApi::Raw {
@@ -404,17 +392,19 @@ impl CommandEncoderStatus {
                 }
                 Self::Finished(inner)
             }
+            Self::Recording {
+                mut inner,
+                locked: true,
+            } => {
+                inner.release_anv_clear_tickets();
+                make_error_state(EncoderStateError::Locked)
+            }
             Self::Consumed => make_error_state(EncoderStateError::Ended),
             Self::Finished(mut inner) => {
                 inner.release_anv_clear_tickets();
                 make_error_state(EncoderStateError::Ended)
             }
-            Self::Locked(mut inner) => {
-                inner.release_anv_clear_tickets();
-                make_error_state(EncoderStateError::Locked)
-            }
             st @ Self::Error(_) => st,
-            Self::Transitioning => unreachable!(),
         }
     }
 
@@ -426,7 +416,7 @@ impl CommandEncoderStatus {
     /// Since we do not track the state of an invalid encoder, it is not
     /// necessary to unlock an encoder that has been invalidated.
     fn release_anv_clear_tickets(&mut self) {
-        if let Self::Recording(data) | Self::Locked(data) | Self::Finished(data) = self {
+        if let Self::Recording { inner: data, .. } | Self::Finished(data) = self {
             data.release_anv_clear_tickets();
         }
     }
@@ -435,7 +425,10 @@ impl CommandEncoderStatus {
         self.release_anv_clear_tickets();
         #[cfg(feature = "trace")]
         let trace_commands = match self {
-            Self::Recording(cmd_buf_data) => Some(
+            Self::Recording {
+                inner: cmd_buf_data,
+                locked: false,
+            } => Some(
                 mem::take(&mut cmd_buf_data.commands)
                     .into_iter()
                     .map(crate::device::trace::IntoTrace::into_trace)
@@ -518,7 +511,10 @@ impl<'a> ops::Deref for RecordingGuard<'a> {
 
     fn deref(&self) -> &Self::Target {
         match &*self.inner {
-            CommandEncoderStatus::Recording(command_buffer_mutable) => command_buffer_mutable,
+            CommandEncoderStatus::Recording {
+                inner: command_buffer_mutable,
+                locked: false,
+            } => command_buffer_mutable,
             _ => unreachable!(),
         }
     }
@@ -527,7 +523,10 @@ impl<'a> ops::Deref for RecordingGuard<'a> {
 impl<'a> ops::DerefMut for RecordingGuard<'a> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         match self.inner {
-            CommandEncoderStatus::Recording(command_buffer_mutable) => command_buffer_mutable,
+            CommandEncoderStatus::Recording {
+                inner: command_buffer_mutable,
+                locked: false,
+            } => command_buffer_mutable,
             _ => unreachable!(),
         }
     }
@@ -972,36 +971,39 @@ impl CommandEncoder {
             label: label.to_string(),
             data: Mutex::new(
                 rank::COMMAND_BUFFER_DATA,
-                CommandEncoderStatus::Recording(CommandBufferMutable {
-                    encoder: InnerCommandEncoder {
-                        raw: ManuallyDrop::new(encoder),
-                        list: Vec::new(),
-                        device: device.clone(),
-                        is_open: false,
-                        api: EncodingApi::Undecided,
-                        label: label.to_string(),
+                CommandEncoderStatus::Recording {
+                    inner: CommandBufferMutable {
+                        encoder: InnerCommandEncoder {
+                            raw: ManuallyDrop::new(encoder),
+                            list: Vec::new(),
+                            device: device.clone(),
+                            is_open: false,
+                            api: EncodingApi::Undecided,
+                            label: label.to_string(),
+                        },
+                        trackers: Tracker::new(
+                            device.ordered_buffer_usages,
+                            device.ordered_texture_usages,
+                        ),
+                        buffer_memory_init_actions: Default::default(),
+                        texture_memory_actions: Default::default(),
+                        as_actions: Default::default(),
+                        temp_resources: Default::default(),
+                        indirect_draw_validation_resources:
+                            crate::indirect_validation::DrawResources::new(device.clone()),
+                        commands: Vec::new(),
+                        query_set_writes: Default::default(),
+                        deferred_query_set_resolves: Default::default(),
+                        submission_claimed: false,
+                        #[cfg(feature = "trace")]
+                        trace_commands: if device.trace.lock().is_some() {
+                            Some(Vec::new())
+                        } else {
+                            None
+                        },
                     },
-                    trackers: Tracker::new(
-                        device.ordered_buffer_usages,
-                        device.ordered_texture_usages,
-                    ),
-                    buffer_memory_init_actions: Default::default(),
-                    texture_memory_actions: Default::default(),
-                    as_actions: Default::default(),
-                    temp_resources: Default::default(),
-                    indirect_draw_validation_resources:
-                        crate::indirect_validation::DrawResources::new(device.clone()),
-                    commands: Vec::new(),
-                    query_set_writes: Default::default(),
-                    deferred_query_set_resolves: Default::default(),
-                    submission_claimed: false,
-                    #[cfg(feature = "trace")]
-                    trace_commands: if device.trace.lock().is_some() {
-                        Some(Vec::new())
-                    } else {
-                        None
-                    },
-                }),
+                    locked: false,
+                },
             ),
         }
     }
@@ -1580,7 +1582,7 @@ impl CommandBuffer {
                 };
                 Err(error)
             }
-            St::Recording(_) | St::Locked(_) | St::Consumed | St::Transitioning => unreachable!(),
+            St::Recording { .. } | St::Consumed => unreachable!(),
         }
     }
 
@@ -2176,6 +2178,7 @@ impl<T, E, F> MapPassErr<Result<T, F>> for Result<T, E>
 where
     E: MapPassErr<F>,
 {
+    #[inline]
     fn map_pass_err(self, scope: PassErrorScope) -> Result<T, F> {
         self.map_err(|err| err.map_pass_err(scope))
     }

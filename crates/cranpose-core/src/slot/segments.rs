@@ -206,8 +206,9 @@ fn segment_insert_index<S: GroupSegment>(
         .map_or(item_count, |group| S::start(group) as usize)
 }
 
-pub(in crate::slot) fn shift_group_segment_starts_from<S: GroupSegment>(
-    groups: &mut [GroupRecord],
+#[inline(never)]
+pub(in crate::slot) fn shift_group_segment_starts_from<S: GroupSegment, G: AsMut<GroupRecord>>(
+    groups: &mut [G],
     start_group_index: usize,
     delta: i64,
 ) {
@@ -216,30 +217,32 @@ pub(in crate::slot) fn shift_group_segment_starts_from<S: GroupSegment>(
     }
     let delta = CheckedU32Delta::from_i64(delta, S::NAME);
     shift_u32_values(
-        groups[start_group_index..].iter_mut().map(S::start_mut),
+        groups[start_group_index..]
+            .iter_mut()
+            .map(|group| S::start_mut(group.as_mut())),
         delta,
         S::NAME,
     );
 }
 
-pub(in crate::slot) fn offset_detached_group_segment_starts<S: GroupSegment>(
-    groups: &mut [GroupRecord],
+#[inline]
+pub(in crate::slot) fn offset_detached_group_segment_starts<
+    S: GroupSegment,
+    G: AsMut<GroupRecord>,
+>(
+    groups: &mut [G],
     delta: i64,
 ) {
-    if delta == 0 {
-        return;
-    }
-    let delta = CheckedU32Delta::from_i64(delta, S::NAME);
-    shift_u32_values(groups.iter_mut().map(S::start_mut), delta, S::NAME);
+    shift_group_segment_starts_from::<S, G>(groups, 0, delta);
 }
 
-pub(in crate::slot) fn subtree_segment_span<S: GroupSegment>(
-    groups: &[GroupRecord],
+pub(in crate::slot) fn subtree_segment_span<S: GroupSegment, G: AsRef<GroupRecord>>(
+    groups: &[G],
     side: &GroupSideData,
 ) -> Option<(usize, usize)> {
-    let start = S::start(groups.first()?) as usize;
+    let start = S::start(groups.first()?.as_ref()) as usize;
     let Some(len) = groups.iter().try_fold(0usize, |len, group| {
-        len.checked_add(S::len(group, side) as usize)
+        len.checked_add(S::len(group.as_ref(), side) as usize)
     }) else {
         log::error!(
             "slot table ignored {} subtree segment span overflow",
@@ -304,7 +307,7 @@ pub(in crate::slot) fn insert_group_segment_item<S: GroupSegment, I: SegmentItem
     }
     items.insert_item(insert_index, item);
     add_group_segment_len::<S>(groups, side, group_index, 1);
-    shift_group_segment_starts_from::<S>(groups, group_index + 1, 1);
+    shift_group_segment_starts_from::<S, _>(groups, group_index + 1, 1);
 }
 
 pub(in crate::slot) fn remove_group_segment_range<S: GroupSegment, I: SegmentItems>(
@@ -321,22 +324,27 @@ pub(in crate::slot) fn remove_group_segment_range<S: GroupSegment, I: SegmentIte
     let removed_len = checked_usize_to_i64(range.len(), "removed segment length");
     let removed = items.remove_items(range);
     add_group_segment_len::<S>(groups, side, group_index, -removed_len);
-    shift_group_segment_starts_from::<S>(groups, group_index + 1, -removed_len);
+    shift_group_segment_starts_from::<S, _>(groups, group_index + 1, -removed_len);
     removed
 }
 
-pub(in crate::slot) fn extract_subtree_segment<S: GroupSegment, I: SegmentItems>(
-    groups: &mut [GroupRecord],
+pub(in crate::slot) fn extract_subtree_segment<
+    S: GroupSegment,
+    I: SegmentItems,
+    G: AsMut<GroupRecord>,
+    R: AsRef<GroupRecord> + AsMut<GroupRecord>,
+>(
+    groups: &mut [G],
     side: &GroupSideData,
     items: &mut I,
     removed_group_index: usize,
-    removed_groups: &mut [GroupRecord],
+    removed_groups: &mut [R],
 ) -> Vec<I::Item> {
-    let Some((item_start, item_len)) = subtree_segment_span::<S>(removed_groups, side) else {
+    let Some((item_start, item_len)) = subtree_segment_span::<S, _>(removed_groups, side) else {
         return Vec::new();
     };
     let item_start_delta = checked_usize_to_i64(item_start, "detached segment start");
-    offset_detached_group_segment_starts::<S>(removed_groups, -item_start_delta);
+    offset_detached_group_segment_starts::<S, _>(removed_groups, -item_start_delta);
     if item_len == 0 {
         return Vec::new();
     }
@@ -344,24 +352,28 @@ pub(in crate::slot) fn extract_subtree_segment<S: GroupSegment, I: SegmentItems>
     let item_range = TypedItemRange::<S::RangeKind>::from_start_len(item_start, item_len);
     let removed = items.remove_items(item_range.as_range());
     let item_len_delta = checked_usize_to_i64(item_len, "removed subtree segment length");
-    shift_group_segment_starts_from::<S>(groups, removed_group_index, -item_len_delta);
+    shift_group_segment_starts_from::<S, _>(groups, removed_group_index, -item_len_delta);
     removed
 }
 
-pub(in crate::slot) fn restore_subtree_segment<S: GroupSegment, I: SegmentItems>(
+pub(in crate::slot) fn restore_subtree_segment<
+    S: GroupSegment,
+    I: SegmentItems,
+    R: AsMut<GroupRecord>,
+>(
     groups: &mut [GroupRecord],
     items: &mut I,
     insert_group_index: usize,
-    restoring_groups: &mut [GroupRecord],
+    restoring_groups: &mut [R],
     restoring_items: Vec<I::Item>,
 ) {
     let item_insert_index =
         segment_insert_index::<S>(groups, items.item_count(), insert_group_index);
     let restoring_len =
         checked_usize_to_i64(restoring_items.item_count(), "restoring segment length");
-    shift_group_segment_starts_from::<S>(groups, insert_group_index, restoring_len);
+    shift_group_segment_starts_from::<S, _>(groups, insert_group_index, restoring_len);
     let item_insert_delta = checked_usize_to_i64(item_insert_index, "restoring segment start");
-    offset_detached_group_segment_starts::<S>(restoring_groups, item_insert_delta);
+    offset_detached_group_segment_starts::<S, _>(restoring_groups, item_insert_delta);
     items.insert_items(item_insert_index, restoring_items);
 }
 
@@ -404,7 +416,7 @@ pub(in crate::slot) fn move_subtree_segment_to_earlier_group<S: GroupSegment, I:
     }
 
     let Some((item_start, item_len)) =
-        subtree_segment_span::<S>(&groups[moving_group_index..moving_group_end], side)
+        subtree_segment_span::<S, _>(&groups[moving_group_index..moving_group_end], side)
     else {
         return 0;
     };
@@ -443,11 +455,11 @@ pub(in crate::slot) fn move_subtree_segment_to_earlier_group<S: GroupSegment, I:
         "moved subtree segment distance",
     );
     let item_len_delta = checked_usize_to_i64(item_len, "moved subtree segment length");
-    offset_detached_group_segment_starts::<S>(
+    offset_detached_group_segment_starts::<S, _>(
         &mut groups[moving_group_index..moving_group_end],
         -moved_start_delta,
     );
-    shift_group_segment_starts_from::<S>(
+    shift_group_segment_starts_from::<S, _>(
         &mut groups[insert_group_index..moving_group_index],
         0,
         item_len_delta,

@@ -12,7 +12,8 @@ use crate::{
 };
 
 static MOVABLE_HOOKS: MovableHooks = MovableHooks {
-    handle_detached_child: ComposerCore::handle_detached_child_movables,
+    split_detached_child_movables: ComposerCore::split_detached_child_movables,
+    handle_detached_movable: ComposerCore::handle_detached_movable_in_host,
     settle_pass: Composer::settle_pass_movables_slow,
     forget_movables: Composer::forget_movables_slow,
     forget_host: MovableOwners::forget_disposed_in_table,
@@ -308,12 +309,12 @@ impl Composer {
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl ComposerCore {
-    pub(super) fn handle_detached_child_movables(
+    pub(super) fn split_detached_child_movables(
         &self,
         slots_host: &SlotsHost,
-        mut subtree: crate::slot::DetachedSubtree,
+        subtree: &mut crate::slot::DetachedSubtree,
         retention_mode: RetentionMode,
-    ) -> Result<Option<crate::slot::DetachedSubtree>, NodeError> {
+    ) -> Result<bool, NodeError> {
         let is_movable_root = subtree
             .root_key_checked()
             .is_some_and(crate::slot::GroupKey::is_movable);
@@ -326,11 +327,7 @@ impl ComposerCore {
         for movable in nested_movables {
             self.handle_detached_movable_in_host(slots_host, movable)?;
         }
-        if is_movable_root {
-            self.handle_detached_movable_in_host(slots_host, subtree)?;
-            return Ok(None);
-        }
-        Ok(Some(subtree))
+        Ok(is_movable_root)
     }
 
     pub(super) fn handle_detached_movable_in_host(

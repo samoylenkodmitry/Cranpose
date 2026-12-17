@@ -44,6 +44,7 @@ pub(crate) struct SlotWriteSession<'a> {
 pub struct SlotTable {
     storage_id: SlotStorageIdentity,
     pub(super) groups: Vec<GroupRecord>,
+    pub(super) explicit_keys: super::ExplicitKeyMap,
     pub(super) group_side: GroupSideData,
     pub(super) source_interner: super::types::NodeSourceInterner,
     pub(super) payloads: PayloadStore,
@@ -63,6 +64,7 @@ impl SlotTable {
         Self {
             storage_id: SlotStorageIdentity::new(),
             groups: Vec::new(),
+            explicit_keys: super::ExplicitKeyMap::default(),
             group_side: GroupSideData::default(),
             source_interner: super::types::NodeSourceInterner::default(),
             payloads: PayloadStore::default(),
@@ -110,6 +112,7 @@ impl SlotTable {
 
     pub(crate) fn compact_storage(&mut self) {
         self.groups.shrink_to_fit();
+        self.explicit_keys.shrink_to_fit();
         self.group_side.shrink_to_fit();
         self.source_interner.shrink_to_fit();
         self.payloads.compact();
@@ -139,6 +142,7 @@ impl SlotTable {
         let mut drops = Vec::with_capacity(self.payloads.len());
         self.payloads.drain_rev_drops(|drop| drops.push(drop));
         self.groups.clear();
+        self.explicit_keys.clear();
         self.group_side.clear();
         self.source_interner.clear();
         self.stale_group_indexes = metadata::StaleGroupIndexes::default();

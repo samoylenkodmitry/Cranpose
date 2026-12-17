@@ -155,10 +155,10 @@ impl RenderString {
             RenderBody::Styled(Box::new(StyledRenderString {
                 text,
                 extras: RenderExtras {
-                    span_styles: span_styles.into_boxed_slice(),
-                    paragraph_styles: paragraph_styles.into_boxed_slice(),
-                    string_annotations: string_annotations.into_boxed_slice(),
-                    links: links.into_boxed_slice(),
+                    span_styles,
+                    paragraph_styles,
+                    string_annotations,
+                    links,
                 },
             }))
         } else {

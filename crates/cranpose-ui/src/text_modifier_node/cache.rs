@@ -84,15 +84,17 @@ pub(super) struct RareTextCache {
     pub(super) cache: TextLayoutCache,
 }
 
-// Inline 1-entry cache for the dominant `min_width == 0.0` case: 16 B so
-// `Cell<TextLayoutCache>` fits in 16 B and `TextModifierNode` fits in 48 B.
-// Rare text options share the same discriminant via `WithRare`.
+// Inline 1-entry cache for the dominant `min_width == 0.0` and tight
+// (`min_width == max_width`) cases: 16 B so `Cell<TextLayoutCache>` fits in
+// 16 B and `TextModifierNode` fits in 48 B. Rare text options share the same
+// discriminant via `WithRare`.
 #[derive(Debug, Default)]
 pub(super) enum TextLayoutCache {
     #[default]
     Empty,
-    OneZeroMin {
+    One {
         stamp_tag: u32,
+        fixed_width: bool,
         layout: Rc<crate::text::PreparedTextLayout>,
     },
     #[expect(
@@ -110,16 +112,17 @@ const _: () = assert!(
 
 #[inline]
 fn inline_keeps(
+    cached_min_width: f32,
     stamp_tag: u32,
     layout: &crate::text::PreparedTextLayout,
     bounds: TextBounds,
     stamp: (u64, u32),
 ) -> bool {
     let (bound_min, bound_max) = bounds.widths;
-    bound_min.to_bits() == 0
+    bound_min.to_bits() == cached_min_width.to_bits()
         && stamp_tag == pack_inline_stamp(stamp)
         && layout.fitted_in(bounds.max_height)
-        && layout.max_widths_kept(0.0).contains(bound_max)
+        && layout.max_widths_kept(cached_min_width).contains(bound_max)
 }
 
 impl TextLayoutCache {
@@ -190,9 +193,16 @@ impl TextLayoutCache {
     }
 
     #[inline]
-    pub(super) fn inline_zero_min_max_width(&self) -> Option<f32> {
+    pub(super) fn inline_measured_widths(&self) -> Option<(f32, f32)> {
         match self.cache_part() {
-            Self::OneZeroMin { layout, .. } => Some(layout.max_width()),
+            Self::One {
+                fixed_width,
+                layout,
+                ..
+            } => {
+                let max = layout.max_width();
+                Some((if *fixed_width { max } else { 0.0 }, max))
+            }
             _ => None,
         }
     }
@@ -200,7 +210,7 @@ impl TextLayoutCache {
     #[inline]
     pub(super) fn latest_layout(&self) -> &Rc<crate::text::PreparedTextLayout> {
         match self.cache_part() {
-            Self::OneZeroMin { layout, .. } => layout,
+            Self::One { layout, .. } => layout,
             Self::Many(entries) => &entries[0].layout,
             Self::Empty | Self::WithRare(_) => {
                 unreachable!("prepared layout cache populated before read")
@@ -212,8 +222,17 @@ impl TextLayoutCache {
     pub(super) fn latest_keeps(&self, bounds: TextBounds, stamp: (u64, u32)) -> bool {
         match self.cache_part() {
             Self::Empty | Self::WithRare(_) => false,
-            Self::OneZeroMin { stamp_tag, layout } => {
-                inline_keeps(*stamp_tag, layout, bounds, stamp)
+            Self::One {
+                stamp_tag,
+                fixed_width,
+                layout,
+            } => {
+                let cached_min = if *fixed_width {
+                    layout.max_width()
+                } else {
+                    0.0
+                };
+                inline_keeps(cached_min, *stamp_tag, layout, bounds, stamp)
             }
             Self::Many(entries) => entries.first().is_some_and(|e| e.keeps(bounds, stamp)),
         }
@@ -225,9 +244,9 @@ impl TextLayoutCache {
     ) -> Option<&Rc<crate::text::PreparedTextLayout>> {
         match self.cache_part() {
             Self::Empty | Self::WithRare(_) => None,
-            Self::OneZeroMin { stamp_tag, layout } => {
-                (*stamp_tag == pack_inline_stamp(stamp)).then_some(layout)
-            }
+            Self::One {
+                stamp_tag, layout, ..
+            } => (*stamp_tag == pack_inline_stamp(stamp)).then_some(layout),
             Self::Many(entries) => entries
                 .first()
                 .filter(|entry| entry.matches_stamp(stamp))
@@ -240,35 +259,57 @@ impl TextLayoutCache {
         bounds: TextBounds,
         stamp: (u64, u32),
     ) -> Option<(Size, cranpose_ui_layout::BoundRange)> {
-        match self.cache_part() {
-            Self::Empty | Self::WithRare(_) => None,
-            Self::OneZeroMin { stamp_tag, layout } => {
-                let (bound_min, bound_max) = bounds.widths;
-                if bound_min.to_bits() != 0
-                    || *stamp_tag != pack_inline_stamp(stamp)
-                    || !layout.fitted_in(bounds.max_height)
-                {
-                    return None;
-                }
-                let max_widths = layout.max_widths_kept(0.0);
-                max_widths
-                    .contains(bound_max)
-                    .then(|| (layout.size(), max_widths))
+        let (cached_min, stamp_tag, layout) = match self.cache_part() {
+            Self::Empty | Self::WithRare(_) => return None,
+            Self::One {
+                stamp_tag,
+                fixed_width,
+                layout,
+            } => (
+                if *fixed_width {
+                    layout.max_width()
+                } else {
+                    0.0
+                },
+                *stamp_tag,
+                layout,
+            ),
+            Self::Many(entries) => {
+                return entries
+                    .iter()
+                    .find(|entry| entry.keeps(bounds, stamp))
+                    .map(|entry| (entry.layout.size(), entry.max_widths));
             }
-            Self::Many(entries) => entries
-                .iter()
-                .find(|entry| entry.keeps(bounds, stamp))
-                .map(|entry| (entry.layout.size(), entry.max_widths)),
+        };
+        let (bound_min, bound_max) = bounds.widths;
+        if bound_min.to_bits() != cached_min.to_bits()
+            || stamp_tag != pack_inline_stamp(stamp)
+            || !layout.fitted_in(bounds.max_height)
+        {
+            return None;
         }
+        let max_widths = layout.max_widths_kept(cached_min);
+        max_widths
+            .contains(bound_max)
+            .then(|| (layout.size(), max_widths))
     }
 
     pub(super) fn bring_kept(&mut self, bounds: TextBounds, stamp: (u64, u32)) -> bool {
         let widths = bounds.widths;
         match self.cache_part_mut() {
             Self::Empty | Self::WithRare(_) => false,
-            Self::OneZeroMin { stamp_tag, layout } => {
-                if *stamp_tag == pack_inline_stamp(stamp)
-                    && widths.0.to_bits() == 0
+            Self::One {
+                stamp_tag,
+                fixed_width,
+                layout,
+            } => {
+                let can_realign = if *fixed_width {
+                    widths.0.to_bits() != 0 && widths.0.to_bits() == widths.1.to_bits()
+                } else {
+                    widths.0.to_bits() == 0
+                };
+                if can_realign
+                    && *stamp_tag == pack_inline_stamp(stamp)
                     && layout.fitted_in(bounds.max_height)
                     && let Some(prepared) = Rc::get_mut(layout)
                     && prepared
@@ -276,7 +317,12 @@ impl TextLayoutCache {
                 {
                     return true;
                 }
-                inline_keeps(*stamp_tag, layout, bounds, stamp)
+                let cached_min = if *fixed_width {
+                    layout.max_width()
+                } else {
+                    0.0
+                };
+                inline_keeps(cached_min, *stamp_tag, layout, bounds, stamp)
             }
             Self::Many(entries) => {
                 let Some(latest) = entries.first_mut() else {
@@ -309,7 +355,7 @@ impl TextLayoutCache {
         let target = self.cache_part_mut();
         match target {
             Self::Empty | Self::WithRare(_) => {}
-            Self::OneZeroMin { .. } => *target = Self::Empty,
+            Self::One { .. } => *target = Self::Empty,
             Self::Many(entries) => entries.clear(),
         }
     }
@@ -331,9 +377,13 @@ impl TextLayoutCache {
     ) {
         let target = self.cache_part_mut();
         match std::mem::take(target) {
-            Self::Empty if min_width.to_bits() == 0 => {
-                *target = Self::OneZeroMin {
+            Self::Empty
+                if min_width.to_bits() == 0
+                    || min_width.to_bits() == layout.max_width().to_bits() =>
+            {
+                *target = Self::One {
                     stamp_tag: pack_inline_stamp(stamp),
+                    fixed_width: min_width.to_bits() != 0,
                     layout,
                 };
             }
@@ -341,12 +391,18 @@ impl TextLayoutCache {
                 let entry = TextPreparedLayoutCacheEntry::new(min_width, stamp, layout);
                 *target = Self::Many(Box::new(vec![entry]));
             }
-            Self::OneZeroMin {
-                stamp_tag: _,
+            Self::One {
+                fixed_width,
                 layout: previous_layout,
+                ..
             } => {
+                let prev_min = if fixed_width {
+                    previous_layout.max_width()
+                } else {
+                    0.0
+                };
                 let entry = TextPreparedLayoutCacheEntry::new(min_width, stamp, layout);
-                let previous = TextPreparedLayoutCacheEntry::new(0.0, stamp, previous_layout);
+                let previous = TextPreparedLayoutCacheEntry::new(prev_min, stamp, previous_layout);
                 *target = Self::Many(Box::new(vec![entry, previous]));
             }
             Self::Many(mut entries) => {
@@ -369,8 +425,8 @@ impl TextLayoutCache {
             Self::Empty | Self::WithRare(_) => {
                 context.text.retire(replaced, std::iter::empty());
             }
-            Self::OneZeroMin { .. } => {
-                let Self::OneZeroMin { layout, .. } = std::mem::take(target) else {
+            Self::One { .. } => {
+                let Self::One { layout, .. } = std::mem::take(target) else {
                     return;
                 };
                 context.text.retire(replaced, std::iter::once(layout));

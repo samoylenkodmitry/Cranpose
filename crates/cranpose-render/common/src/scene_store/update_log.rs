@@ -7,6 +7,9 @@ use cranpose_core::{SceneUpdate, collections::growth_slack::GrowthSlack};
 #[derive(Clone, Debug)]
 pub(super) struct UpdateLog<T> {
     items: Vec<T>,
+    // First index in `items` still referenced by kept updates; advanced on
+    // `forget` and compacted lazily in place once the dead prefix dominates.
+    head: usize,
     // Each kept update, oldest first, with where its items start: `None`
     // for one that logged more items than an update keeps.
     updates: Vec<(SceneUpdate, Option<usize>)>,
@@ -16,6 +19,7 @@ impl<T> Default for UpdateLog<T> {
     fn default() -> Self {
         Self {
             items: Vec::new(),
+            head: 0,
             updates: Vec::new(),
         }
     }
@@ -60,7 +64,7 @@ impl<T> UpdateLog<T> {
     }
 
     // Where the items of the kept update at `index` and those after it
-    // start.
+    // begin, or the end of `items` when none of them kept any.
     fn start(&self, index: usize) -> usize {
         self.updates[index..]
             .iter()
@@ -68,16 +72,45 @@ impl<T> UpdateLog<T> {
             .unwrap_or(self.items.len())
     }
 
-    // Forgets the oldest `gone` updates. The items keep their room: the
-    // updates after fill it again, and the trim at rest gives it back.
+    // Drops the oldest `gone` updates and advances `head` past their items
+    // without shifting live items; compacts in place right here (when `live`
+    // is smallest) once the buffer has amortized capacity and the tail cannot
+    // absorb another cycle of `dropped` items.
     fn forget(&mut self, gone: usize) {
-        let cut = if gone < self.updates.len() {
-            self.start(gone)
-        } else {
-            self.items.len()
-        };
-        self.items.drain(..cut);
+        let old_head = self.head;
+        let cut = self.start(gone);
+        let dropped = cut.saturating_sub(old_head);
         self.updates.drain(..gone);
+        self.head = cut;
+        if self.head == self.items.len() {
+            self.reset_empty_items();
+            return;
+        }
+        let live = self.items.len() - self.head;
+        let tail_room = self.items.capacity() - self.items.len();
+        if (tail_room < dropped && self.items.capacity() >= live.saturating_mul(8))
+            || self.head >= live.saturating_mul(7)
+        {
+            self.compact_head();
+        }
+    }
+
+    fn reset_empty_items(&mut self) {
+        self.items.clear();
+        self.head = 0;
+        for (_, start) in &mut self.updates {
+            if let Some(start) = start {
+                *start = 0;
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn compact_head(&mut self) {
+        let cut = self.head;
+        self.items.drain(..cut);
+        self.head = 0;
         for (_, start) in &mut self.updates {
             if let Some(start) = start {
                 *start -= cut;
@@ -100,10 +133,14 @@ impl<T> UpdateLog<T> {
     }
 
     #[cold]
+    #[inline(never)]
     fn lose_last(&mut self, start: usize) {
         self.items.truncate(start);
         if let Some(last) = self.updates.last_mut() {
             last.1 = None;
+        }
+        if self.head == self.items.len() {
+            self.reset_empty_items();
         }
     }
 
@@ -113,6 +150,7 @@ impl<T> UpdateLog<T> {
 
     pub(super) fn clear(&mut self) {
         self.items.clear();
+        self.head = 0;
         self.updates.clear();
     }
 
@@ -121,6 +159,7 @@ impl<T> UpdateLog<T> {
     // them lost.
     pub(super) fn trim(&mut self) {
         self.items = Vec::new();
+        self.head = 0;
         for (_, start) in &mut self.updates {
             *start = None;
         }

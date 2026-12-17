@@ -24,6 +24,20 @@ impl AnchorId {
         }
     }
 
+    #[inline]
+    pub(crate) fn to_u64(self) -> u64 {
+        u64::from(self.id) | (u64::from(self.generation) << 32)
+    }
+
+    #[inline]
+    pub(crate) const fn from_u64(raw: u64) -> Self {
+        let [b0, b1, b2, b3, b4, b5, b6, b7] = raw.to_le_bytes();
+        Self {
+            id: u32::from_le_bytes([b0, b1, b2, b3]),
+            generation: u32::from_le_bytes([b4, b5, b6, b7]),
+        }
+    }
+
     /// Check if this anchor is valid (non-zero).
     pub fn is_valid(&self) -> bool {
         self.id != 0

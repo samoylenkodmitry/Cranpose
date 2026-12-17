@@ -243,6 +243,8 @@ impl Journal {
     }
 
     // Lists `record` among those the update in progress stamped.
+    #[cold]
+    #[inline(never)]
     pub(super) fn stamp(&mut self, record: RecordRef) {
         self.stamps.push(record, MOST_STAMPS);
     }

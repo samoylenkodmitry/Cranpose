@@ -44,15 +44,20 @@ impl DetachedSubtree {
         let Some(root) = self.groups.first() else {
             return Err(SlotInvariantError::DetachedSubtreeEmpty);
         };
-        let root_key = self.group_side.group_key(root);
+        let root_key = root.group_key();
 
         anchors::validate_detached_anchor_set(root_key, &self.groups)?;
 
+        let records: Vec<GroupRecord> = self
+            .groups
+            .iter()
+            .map(|group| group.record.clone())
+            .collect();
         let mut checks = DetachedSlotTreeChecks::new(root_key);
         validate_slot_tree(
             SlotTreeView {
                 tree: SlotTreeContext::Detached { root_key },
-                groups: &self.groups,
+                groups: &records,
                 group_side: &self.group_side,
                 payloads: &self.payloads,
                 nodes: &self.nodes,

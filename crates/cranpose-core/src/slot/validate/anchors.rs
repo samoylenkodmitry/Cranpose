@@ -61,12 +61,12 @@ pub(super) fn validate_active_group_anchor_entries(
     Ok(())
 }
 
-pub(super) fn validate_detached_anchor_set(
+pub(super) fn validate_detached_anchor_set<G: AsRef<GroupRecord>>(
     root_key: GroupKey,
-    groups: &[GroupRecord],
+    groups: &[G],
 ) -> Result<(), SlotInvariantError> {
     let mut anchor_set: HashSet<AnchorId> = HashSet::default();
-    for anchor in groups.iter().map(|group| group.anchor) {
+    for anchor in groups.iter().map(|group| group.as_ref().anchor) {
         if !anchor_set.insert(anchor) {
             return Err(SlotInvariantError::DetachedDuplicateAnchor { root_key, anchor });
         }

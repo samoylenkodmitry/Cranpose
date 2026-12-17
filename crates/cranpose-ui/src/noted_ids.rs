@@ -5,7 +5,7 @@
 use cranpose_core::NodeId;
 
 // The ids one page holds, a bit each.
-const PAGE_IDS: usize = 2048;
+const PAGE_IDS: usize = 4096;
 const PAGE_WORDS: usize = PAGE_IDS / 64;
 
 // The ids of one range a take noted.
