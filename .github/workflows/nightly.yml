@@ -111,17 +111,17 @@ jobs:
       # Both robot classes run nightly as separate steps so main's cancelled
       # merge runs never leave a day without the full robot suite.
       - name: Run the robot suite's parallel half
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'robot suite (self-hosted Linux)') }}
         # run_robot_test.sh acquires the host lock itself; an outer lock deadlocks.
         shell: bash --noprofile --norc -eo pipefail {0}
         run: just robot-linux-fast
 
       - name: Check the MPRIS player over a session bus
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'robot suite (self-hosted Linux)') }}
         run: just mpris
 
       - name: Check the wgpu fork's Vulkan synchronization
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'robot suite (self-hosted Linux)') }}
         run: just vulkan-sync
 
       - name: Import a headset's GLES swapchain image
@@ -129,7 +129,7 @@ jobs:
         run: just xr-smoke-gles
 
       - name: Check X11 cursors and drawing without DRI3
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'robot suite (self-hosted Linux)') }}
         run: just x11
 
       - name: Run the robot suite's measuring half
@@ -146,7 +146,7 @@ jobs:
   tests-mac:
     name: tests (mac)
     needs: decide
-    if: needs.decide.outputs.run == 'true'
+    if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'tests (mac)')
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
     timeout-minutes: 60
     defaults:
@@ -184,16 +184,16 @@ jobs:
         id: provision
         run: scripts/ci/provision_toolchain.sh
       - name: Run watchOS and framebuffer feature tests
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'feature tests, localization and watchOS (mac)') }}
         run: just test-watchos
       - name: Run localization feature tests
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'feature tests, localization and watchOS (mac)') }}
         run: just test-localization
       - name: Run the deterministic slot-table model check
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'feature tests, localization and watchOS (mac)') }}
         run: just test-property
       - name: Run the slot-table Criterion smoke
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'feature tests, localization and watchOS (mac)') }}
         run: just bench-smoke
       - name: Build many-effect-layers launch bench (macOS)
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
@@ -210,7 +210,7 @@ jobs:
   feature-tests-ui-mac:
     name: feature tests, core and UI (mac)
     needs: decide
-    if: needs.decide.outputs.run == 'true'
+    if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'feature tests, core and UI (mac)')
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
     timeout-minutes: 60
     defaults:
@@ -230,7 +230,7 @@ jobs:
   feature-tests-platform-mac:
     name: feature tests, platform and IDE (mac)
     needs: decide
-    if: needs.decide.outputs.run == 'true'
+    if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'feature tests, platform and IDE (mac)')
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
     timeout-minutes: 60
     defaults:
@@ -255,7 +255,7 @@ jobs:
   clippy-mac:
     name: clippy + docs (mac)
     needs: decide
-    if: needs.decide.outputs.run == 'true'
+    if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'clippy + docs (mac)')
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
     timeout-minutes: 60
     defaults:
@@ -296,7 +296,7 @@ jobs:
   ios-build:
     name: iOS build (macOS)
     needs: decide
-    if: needs.decide.outputs.run == 'true'
+    if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'iOS build (self-hosted)')
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
     timeout-minutes: 60
     defaults:
@@ -365,7 +365,7 @@ jobs:
   android-release:
     name: Android release build (macOS)
     needs: decide
-    if: needs.decide.outputs.run == 'true'
+    if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'Android release build (self-hosted)')
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
     timeout-minutes: 60
     defaults:

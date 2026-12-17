@@ -22,6 +22,9 @@ on:
       run:
         description: "`true` when the board should run tonight"
         value: ${{ jobs.check.outputs.run }}
+      heavy_passed:
+        description: JSON list of the heavy lane's jobs that passed on this commit
+        value: ${{ jobs.check.outputs.heavy_passed }}
 
 permissions:
   contents: read
@@ -34,6 +37,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       run: ${{ steps.check.outputs.run }}
+      heavy_passed: ${{ steps.heavy.outputs.heavy_passed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,3 +59,10 @@ jobs:
             args+=(--force)
           fi
           bash scripts/ci/nightly_should_run.sh "${args[@]}" >> "$GITHUB_OUTPUT"
+      - name: List the heavy lane's jobs that passed this commit
+        id: heavy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: bash scripts/ci/heavy_passed.sh --repo "$REPO" --sha "$SHA" >> "$GITHUB_OUTPUT"
