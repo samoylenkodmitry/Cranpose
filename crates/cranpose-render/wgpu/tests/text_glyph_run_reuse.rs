@@ -383,7 +383,7 @@ fn many_unique_texts_past_direct_admit_stay_cached_by_node_and_admit_repeated_ru
         if let RenderNode::Primitive(entry) = &mut copy
             && let PrimitiveNode::Text(text) = &mut entry.node
         {
-            text.node_id = cranpose_core::NodeId(id);
+            text.set_node_id(cranpose_core::NodeId(id));
             text.rect = cell(id);
         }
         nodes.push(copy);

@@ -57,8 +57,7 @@ impl SceneStore {
         let resized = !same_pair(self.geo[index].size, size);
         self.geo[index].size = size;
         let offset = [leaf.content_offset.x, leaf.content_offset.y];
-        let shifted = !same_pair(self.warm[index].content_offset, offset);
-        self.warm[index].content_offset = offset;
+        let shifted = self.write_content_offset(index, offset);
         let reflagged = self.write_flag_row(index, leaf.flags);
         let moved = self.place_leaf_row(index, leaf.origin_in_parent) || shifted;
         LeafRows {

@@ -70,7 +70,7 @@ fn push_text(out: &mut SceneBank, text: &TextPrimitiveNode, content: &ContentCon
     } = *content;
     let text_rect = text.rect.translate(layer_bounds.x, layer_bounds.y);
     let text_clip = resolve_primitive_clip(
-        text.clip,
+        text.clip(),
         layer_bounds,
         local_layer,
         visual_clip,

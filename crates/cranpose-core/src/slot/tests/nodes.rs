@@ -278,14 +278,7 @@ fn record_node_reports_explicit_generation_replacement() {
 }
 
 fn node_record(id: NodeId, parent_id: Option<NodeId>) -> NodeRecord {
-    NodeRecord::active(
-        AnchorId::INVALID,
-        id,
-        parent_id,
-        0,
-        crate::slot::BRANCH_PATH_ROOT,
-        0,
-    )
+    NodeRecord::active(id, parent_id, 0, crate::slot::BRANCH_PATH_ROOT, 0)
 }
 
 #[test]

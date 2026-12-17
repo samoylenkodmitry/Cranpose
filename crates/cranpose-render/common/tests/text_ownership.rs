@@ -23,7 +23,7 @@ const VIEWPORT: Size = Size::new(240.0, 120.0);
 // the node that shows it.
 fn drawn_text(layer: LayerRef<'_>) -> Option<(NodeId, Arc<RenderString>)> {
     layer.items().find_map(|item| match item {
-        ItemRef::Text(text) => Some((text.node_id, Arc::clone(&text.render_text))),
+        ItemRef::Text(text) => Some((text.node_id(), Arc::clone(&text.render_text))),
         ItemRef::Layer(child) | ItemRef::Leaf(child) => drawn_text(child),
         ItemRef::Run(_) | ItemRef::Draw(_) | ItemRef::Shape(_) => None,
     })

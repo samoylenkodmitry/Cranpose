@@ -1,7 +1,7 @@
 // The fixed-size records of a scene store, one of each per row: what every
 // walk reads, what damage and culling read, and what the scene update reads.
 
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroU32;
 
 use cranpose_core::{NodeId, RecordId, SceneUpdate};
 use cranpose_ui::Rect;
@@ -228,34 +228,109 @@ pub(crate) struct GeoRecord {
     pub(crate) size: [f32; 2],
 }
 
+const OFFSET_SCALE: f32 = 16.0;
+const OFFSET_INV_SCALE: f32 = 1.0 / OFFSET_SCALE;
+
+// Content offset packed as signed Q16 fixed-point (1/16 px, covering
+// [-2047.9375, +2047.9375] exact). `RARE` spills non-Q16 or large offsets
+// into `SceneStore::rare_content_offsets`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PackedOffset([i16; 2]);
+
+impl PackedOffset {
+    pub(crate) const ZERO: Self = Self([0, 0]);
+    pub(crate) const RARE: Self = Self([i16::MIN, i16::MIN]);
+
+    #[inline]
+    fn encode_coord(value: f32) -> Option<i16> {
+        if value.to_bits() == 0 {
+            return Some(0);
+        }
+        if !value.is_finite() || value.to_bits() == (-0.0_f32).to_bits() {
+            return None;
+        }
+        let scaled = value * OFFSET_SCALE;
+        if !(f32::from(i16::MIN + 1)..=f32::from(i16::MAX)).contains(&scaled) {
+            return None;
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "scaled is bounds-checked to i16::MIN + 1..=i16::MAX and round-tripped"
+        )]
+        let q = scaled as i16;
+        ((f32::from(q) * OFFSET_INV_SCALE).to_bits() == value.to_bits()).then_some(q)
+    }
+
+    #[inline]
+    pub(crate) fn try_encode(offset: [f32; 2]) -> Option<Self> {
+        if offset[0].to_bits() == 0 && offset[1].to_bits() == 0 {
+            return Some(Self::ZERO);
+        }
+        Some(Self([
+            Self::encode_coord(offset[0])?,
+            Self::encode_coord(offset[1])?,
+        ]))
+    }
+
+    #[inline]
+    pub(crate) fn is_rare(self) -> bool {
+        self == Self::RARE
+    }
+
+    #[inline]
+    pub(crate) fn decode(self) -> [f32; 2] {
+        if self.0 == [0, 0] {
+            return [0.0, 0.0];
+        }
+        [
+            f32::from(self.0[0]) * OFFSET_INV_SCALE,
+            f32::from(self.0[1]) * OFFSET_INV_SCALE,
+        ]
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WarmRecord {
     pub(crate) node: Option<RecordNode>,
     pub(crate) props: Option<PropsId>,
     pub(crate) graphics_layer: Option<GraphicsLayerId>,
-    pub(crate) content_offset: [f32; 2],
+    pub(crate) content_offset: PackedOffset,
     // The marks of the record's own draws as an update last left them.
     #[cfg(feature = "window-damage")]
     pub(crate) own_marks: Span,
 }
 
-// The node a record draws for, in one word: a `NodeId` has no spare value,
+impl WarmRecord {
+    pub(crate) fn new(node: Option<NodeId>) -> Self {
+        Self {
+            node: node.map(RecordNode::of),
+            props: None,
+            graphics_layer: None,
+            content_offset: PackedOffset::ZERO,
+            #[cfg(feature = "window-damage")]
+            own_marks: Span::default(),
+        }
+    }
+}
+
+// The node a record draws for, in 32 bits: a `NodeId` has no spare value,
 // so the record keeps the id plus one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RecordNode(NonZeroUsize);
+pub(crate) struct RecordNode(NonZeroU32);
 
 impl RecordNode {
     pub(crate) fn of(node: NodeId) -> Self {
         Self(
-            node.0
-                .checked_add(1)
-                .and_then(NonZeroUsize::new)
-                .expect("a record's node id lies below usize::MAX"),
+            u32::try_from(node.0)
+                .ok()
+                .and_then(|id| id.checked_add(1))
+                .and_then(NonZeroU32::new)
+                .expect("a record's node id lies below u32::MAX"),
         )
     }
 
     pub(crate) fn id(self) -> NodeId {
-        NodeId(self.0.get() - 1)
+        NodeId((self.0.get() - 1) as usize)
     }
 }
 
@@ -318,9 +393,15 @@ const _: () = assert!(
     size_of::<GeoRecord>() == 16,
     "a geometry record fills a quarter of a cache line"
 );
+#[cfg(feature = "window-damage")]
 const _: () = assert!(
-    size_of::<WarmRecord>() <= 32,
-    "a warm record fills at most half a cache line"
+    size_of::<WarmRecord>() <= 24,
+    "WarmRecord stays at most 24 B"
+);
+#[cfg(not(feature = "window-damage"))]
+const _: () = assert!(
+    size_of::<WarmRecord>() <= 16,
+    "WarmRecord stays at most 16 B without window-damage"
 );
 
 // Whether two pairs hold the same numbers, bit for bit.

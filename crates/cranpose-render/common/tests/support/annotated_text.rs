@@ -55,17 +55,19 @@ pub(crate) fn text_graph(
         layer_bounds: Some(viewport),
         children: vec![RenderNode::Primitive(PrimitiveEntry {
             phase: PrimitivePhase::AfterChildren,
-            node: PrimitiveNode::Text(Box::new(TextPrimitiveNode {
-                node_id: NodeId(1),
-                rect: text_rect,
-                render_text: prepared.render_text(),
-                layout: prepared.layout.clone(),
-                font_size: style.resolve_font_size(10.0),
-                text_style: Arc::new(style),
-                overflow: cranpose_ui::TextLayoutOptions::default().overflow,
-                clip: Some(viewport),
-                paint: Default::default(),
-            })),
+            node: PrimitiveNode::Text(Box::new(TextPrimitiveNode::new(
+                cranpose_render_common::graph::TextPrimitiveSpec {
+                    node_id: NodeId(1),
+                    rect: text_rect,
+                    render_text: prepared.render_text(),
+                    layout: prepared.layout.clone(),
+                    font_size: style.resolve_font_size(10.0),
+                    text_style: Arc::new(style),
+                    overflow: cranpose_ui::TextLayoutOptions::default().overflow,
+                    clip: Some(viewport),
+                    paint: Default::default(),
+                },
+            ))),
         })],
         ..Default::default()
     }

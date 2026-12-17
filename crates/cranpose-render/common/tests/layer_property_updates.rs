@@ -82,7 +82,7 @@ fn graph_output(
             ItemRef::Draw(draw) => (None, vec![draw.primitive.clone()]),
             ItemRef::Text(text) => {
                 texts.push((
-                    text.node_id,
+                    text.node_id(),
                     transform.bounds_for_rect(text.rect),
                     text.render_text.text().to_owned(),
                 ));

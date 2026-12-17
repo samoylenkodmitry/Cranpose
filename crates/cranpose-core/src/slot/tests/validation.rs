@@ -556,7 +556,8 @@ fn compact_anchor_registry_storage_preserves_active_cross_references() {
         harness.table.payload_anchor_active_location(child_payload),
         Some((child_anchor, 0))
     );
-    assert_eq!(harness.table.group_node_record_at(1, 0).owner, child_anchor);
+    assert_eq!(harness.table.groups[1].anchor, child_anchor);
+    assert_eq!(harness.table.group_node_records_at(1).len(), 1);
     assert_eq!(
         active_scope_anchor(&harness.table, CHILD_SCOPE),
         Some(child_anchor)
@@ -1176,28 +1177,10 @@ fn disposed_identities_reuse_only_after_generation_bump() {
 }
 
 #[test]
-fn validate_reports_node_owner_mismatch_structurally() {
-    let mut table = composed_group_with_value_and_node_table(Key(479));
-    let node_id = table.group_node_record_at(0, 0).id();
-    table.group_node_record_at_mut(0, 0).owner = AnchorId::INVALID;
-
-    assert_eq!(
-        table.validate(),
-        Err(SlotInvariantError::NodeOwnerMismatch {
-            tree: SlotTreeContext::Active,
-            node_id,
-            expected: table.groups[0].anchor,
-            actual: AnchorId::INVALID,
-        })
-    );
-}
-
-#[test]
 fn validate_reports_duplicate_node_id_structurally() {
     let mut table = composed_group_with_value_and_node_table(Key(480));
     let node = table.group_node_record_at(0, 0).id();
     table.nodes.push(NodeRecord::active(
-        table.groups[0].anchor,
         node,
         None,
         2,
@@ -1271,7 +1254,6 @@ fn validate_reports_node_out_of_range_structurally() {
 fn validate_reports_node_count_mismatch_structurally() {
     let mut table = composed_group_with_value_and_node_table(Key(487));
     table.nodes.push(NodeRecord::active(
-        table.groups[0].anchor,
         NodeId(999),
         None,
         1,

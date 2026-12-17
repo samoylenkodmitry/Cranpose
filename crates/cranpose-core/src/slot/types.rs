@@ -332,7 +332,6 @@ const NODE_RECORD_CHILD_GROUPS_MASK: u32 = !NODE_RECORD_DETACHED_BIT;
 
 #[derive(Clone, Copy)]
 pub(super) struct NodeRecord {
-    pub(super) owner: AnchorId,
     pub(super) source: Key,
     id: u32,
     pub(super) parent_id: PackedNodeId,
@@ -343,13 +342,12 @@ pub(super) struct NodeRecord {
 }
 
 const _: () = assert!(
-    size_of::<NodeRecord>() <= 32,
-    "NodeRecord stays at most 32 B"
+    size_of::<NodeRecord>() <= 24,
+    "NodeRecord stays at most 24 B"
 );
 
 impl NodeRecord {
     pub(super) fn with_lifecycle(
-        owner: AnchorId,
         id: NodeId,
         parent_id: Option<NodeId>,
         generation: u32,
@@ -367,7 +365,6 @@ impl NodeRecord {
             NodeLifecycle::RetainedDetached => NODE_RECORD_DETACHED_BIT,
         };
         Self {
-            owner,
             source,
             id,
             parent_id: PackedNodeId::from(parent_id),
@@ -377,7 +374,6 @@ impl NodeRecord {
     }
 
     pub(super) fn active(
-        owner: AnchorId,
         id: NodeId,
         parent_id: Option<NodeId>,
         generation: u32,
@@ -385,7 +381,6 @@ impl NodeRecord {
         child_groups_before: u32,
     ) -> Self {
         Self::with_lifecycle(
-            owner,
             id,
             parent_id,
             generation,

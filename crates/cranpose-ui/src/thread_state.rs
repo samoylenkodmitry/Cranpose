@@ -103,7 +103,7 @@ pub(crate) struct UiThreadState {
     pub(crate) spare_multi_slices: RefCell<Vec<Box<crate::modifier::MultiSlice>>>,
     pub(crate) rare_layout_cells: RefCell<FixedHashMap<usize, (crate::modifier::Point, f32)>>,
     pub(crate) child_parent_data: RefCell<FixedHashMap<usize, crate::modifier::SharedParentData>>,
-    pub(crate) rare_text_measured_min: RefCell<FixedHashMap<usize, f32>>,
+    pub(crate) rare_text_measured_widths: RefCell<FixedHashMap<usize, (f32, f32)>>,
     pub(crate) kept_modifiers: KeptModifiers,
 }
 
@@ -135,7 +135,7 @@ impl UiThreadState {
             spare_multi_slices: RefCell::new(Vec::new()),
             rare_layout_cells: RefCell::new(fixed_hash_map()),
             child_parent_data: RefCell::new(fixed_hash_map()),
-            rare_text_measured_min: RefCell::new(fixed_hash_map()),
+            rare_text_measured_widths: RefCell::new(fixed_hash_map()),
             kept_modifiers: RefCell::new(Vec::new()),
         }
     }

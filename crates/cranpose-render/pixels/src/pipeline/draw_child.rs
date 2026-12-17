@@ -168,7 +168,7 @@ fn render_graph_text(
         height: text.rect.height,
     };
     let text_clip = resolve_primitive_clip(
-        text.clip,
+        text.clip(),
         rect,
         node_layer,
         visual_clip,

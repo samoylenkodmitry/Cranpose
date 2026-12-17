@@ -233,7 +233,7 @@ impl SlotTable {
         self.record_node_at(
             group_index,
             node_index,
-            NodeRecord::active(owner, id, parent_id, generation, source, 0),
+            NodeRecord::active(id, parent_id, generation, source, 0),
             &mut Vec::new(),
             super::table::mutation::AncestorSpans::UpdateNow,
         )
@@ -276,7 +276,7 @@ impl SlotTable {
             let end = self.group_node_start_at(group_index) + node_len;
             let deferred = match self.nodes.len().checked_sub(end) {
                 Some(past) if node_index == node_len && past <= LATE_PAST_RECORDS => {
-                    let owner = record.owner;
+                    let owner = self.groups[group_index].anchor;
                     self.note_run_insert();
                     self.record_segment_range_update_from(group_index);
                     self.nodes.insert(end, record);
@@ -290,7 +290,7 @@ impl SlotTable {
             };
             return (NodeSlotUpdate::Inserted { id, generation }, deferred);
         }
-        let owner = record.owner;
+        let owner = self.groups[group_index].anchor;
         self.insert_group_node(group_index, node_index, record);
         if ancestor_spans == super::table::mutation::AncestorSpans::DeferToFrame {
             let group = &mut self.groups[group_index];

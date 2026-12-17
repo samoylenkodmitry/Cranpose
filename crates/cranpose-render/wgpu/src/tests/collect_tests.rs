@@ -993,17 +993,20 @@ fn a_row_that_may_draw_past_its_bounds_is_collected_offscreen() {
 
 fn text_root(style: cranpose_ui::TextStyle) -> (LayerNode, Arc<cranpose_ui::TextStyle>) {
     let style = Arc::new(style);
-    let text = crate::test_support::with_layout(cranpose_render_common::graph::TextPrimitiveNode {
-        node_id: NodeId(5),
-        rect: rect(0.0, 0.0, 80.0, 20.0),
-        render_text: cranpose_ui::text::shared_plain_render_string("shared"),
-        layout: Default::default(),
-        text_style: Arc::clone(&style),
-        font_size: 14.0,
-        overflow: cranpose_ui::TextLayoutOptions::default().overflow,
-        clip: None,
-        paint: Default::default(),
-    });
+    let text =
+        crate::test_support::with_layout(cranpose_render_common::graph::TextPrimitiveNode::new(
+            cranpose_render_common::graph::TextPrimitiveSpec {
+                node_id: NodeId(5),
+                rect: rect(0.0, 0.0, 80.0, 20.0),
+                render_text: cranpose_ui::text::shared_plain_render_string("shared"),
+                layout: Default::default(),
+                text_style: Arc::clone(&style),
+                font_size: 14.0,
+                overflow: cranpose_ui::TextLayoutOptions::default().overflow,
+                clip: None,
+                paint: Default::default(),
+            },
+        ));
     let root = LayerNode {
         size: Size::new(100.0, 100.0),
         children: vec![RenderNode::Primitive(PrimitiveEntry {

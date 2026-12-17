@@ -381,3 +381,61 @@ fn a_text_that_scales_down_gives_no_hold_for_another_max_height() {
     });
     assert_eq!(holds, (true, false));
 }
+
+#[test]
+fn measured_layout_survives_intrinsics_source_update_and_large_max_lines() {
+    let (before_w, after_intrinsics_w, after_update_w, max_lines_kept) = in_app(|| {
+        let options = TextLayoutOptions {
+            max_lines: 300,
+            ..Default::default()
+        };
+        let mut node = text_node(LONG_WORDS, sized(16.0), options);
+        let narrow = Constraints::loose(80.0, f32::INFINITY);
+        let (_size, _lines) = node.measure_layout(node.bounds(narrow));
+        let before = node
+            .measured_layout()
+            .expect("measured layout available after measure");
+        let before_w = before.max_width();
+
+        // Query intrinsics at unbounded width; the measured width must stay 80.0.
+        drop(node.prepared(TextBounds::between((0.0, f32::INFINITY))));
+        let after_intrinsics = node
+            .measured_layout()
+            .expect("measured layout stays available after intrinsics");
+        let after_intrinsics_w = after_intrinsics.max_width();
+
+        // Update text source and confirm measured bounds survive cache clear.
+        node.show(
+            AnnotatedString::from("updated longer paragraph text that still wraps"),
+            &Arc::new(sized(16.0)),
+            options,
+            Density::new(2.0, 1.0),
+        );
+        let after_update = node
+            .measured_layout()
+            .expect("measured layout re-prepares after source update");
+        let after_update_w = after_update.max_width();
+        (
+            before_w,
+            after_intrinsics_w,
+            after_update_w,
+            node.options().max_lines,
+        )
+    });
+    assert_eq!(
+        before_w, 80.0,
+        "initial measured max_width matches constraints"
+    );
+    assert_eq!(
+        after_intrinsics_w, 80.0,
+        "intrinsics query must not clobber measured max_width"
+    );
+    assert_eq!(
+        after_update_w, 80.0,
+        "source update must preserve measured max_width"
+    );
+    assert_eq!(
+        max_lines_kept, 300,
+        "max_lines > 254 spills cleanly to rare"
+    );
+}

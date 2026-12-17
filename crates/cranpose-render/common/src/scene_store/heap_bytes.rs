@@ -11,6 +11,7 @@ pub(super) fn store_heap_bytes(store: &SceneStore) -> usize {
     let rows = store.tree.capacity() * size_of::<TreeRecord>()
         + store.geo.capacity() * size_of::<GeoRecord>()
         + store.warm.capacity() * size_of::<WarmRecord>()
+        + store.rare_content_offsets.capacity() * (size_of::<u32>() + size_of::<[f32; 2]>())
         + store.generations.capacity() * size_of::<u32>()
         + store.free_rows.capacity() * size_of::<u32>();
     let props = store.props.heap_bytes() + store.graphics_layers.heap_bytes();

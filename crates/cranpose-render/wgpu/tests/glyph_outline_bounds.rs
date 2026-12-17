@@ -24,22 +24,24 @@ fn text_at(text: &str, span: &SpanStyle, origin: Point) -> TextPrimitiveNode {
         font_size: TextUnit::Sp(18.0),
         ..span.clone()
     };
-    support::with_layout(TextPrimitiveNode {
-        node_id: NodeId(89_201),
-        rect: Rect {
-            x: origin.x,
-            y: origin.y,
-            width: 160.0,
-            height: 40.0,
+    support::with_layout(TextPrimitiveNode::new(
+        cranpose_render_common::graph::TextPrimitiveSpec {
+            node_id: NodeId(89_201),
+            rect: Rect {
+                x: origin.x,
+                y: origin.y,
+                width: 160.0,
+                height: 40.0,
+            },
+            render_text: std::sync::Arc::clone(AnnotatedString::from(text).render_string()),
+            text_style: std::sync::Arc::new(TextStyle::from_span_style(style)),
+            font_size: 18.0,
+            overflow: TextLayoutOptions::default().overflow,
+            clip: None,
+            paint: Default::default(),
+            layout: Default::default(),
         },
-        render_text: std::sync::Arc::clone(AnnotatedString::from(text).render_string()),
-        text_style: std::sync::Arc::new(TextStyle::from_span_style(style)),
-        font_size: 18.0,
-        overflow: TextLayoutOptions::default().overflow,
-        clip: None,
-        paint: Default::default(),
-        layout: Default::default(),
-    })
+    ))
 }
 
 #[test]

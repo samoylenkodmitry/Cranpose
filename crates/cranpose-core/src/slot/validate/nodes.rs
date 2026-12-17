@@ -33,9 +33,6 @@ pub(super) fn validate_group_nodes(
             return Err(view.node_order_mismatch(node, previous_child_groups_before));
         }
         previous_child_groups_before = node.child_groups_before();
-        if node.owner != group.anchor {
-            return Err(view.node_owner_mismatch(node.id(), group.anchor, node.owner));
-        }
         checks.validate_node(group_index, group, node)?;
     }
 

@@ -32,6 +32,7 @@ pub struct SceneStore {
     pub(super) tree: Vec<TreeRecord>,
     pub(super) geo: Vec<GeoRecord>,
     pub(super) warm: Vec<WarmRecord>,
+    pub(super) rare_content_offsets: cranpose_ui_graphics::FxHashMap<u32, [f32; 2]>,
     pub(super) generations: Vec<u32>,
     // The generation a new row starts at: past every one a cleared store
     // or a cut row gave out.
@@ -110,6 +111,7 @@ impl SceneStore {
             tree: Vec::new(),
             geo: Vec::new(),
             warm: Vec::new(),
+            rare_content_offsets: Default::default(),
             generations: Vec::new(),
             generation_floor: 0,
             free_rows: Vec::new(),
@@ -461,6 +463,7 @@ impl SceneStore {
         self.tree.clear();
         self.geo.clear();
         self.warm.clear();
+        self.rare_content_offsets.clear();
         // A record made after the clear takes a generation past every one
         // given out before, so no handle taken before names it. The floor
         // already counts the rows an update cut from the end.
@@ -522,14 +525,7 @@ impl SceneStore {
             subtree_rev: update,
             transform: None,
         };
-        let warm = WarmRecord {
-            node: seed.node.map(RecordNode::of),
-            props: None,
-            graphics_layer: None,
-            content_offset: [0.0; 2],
-            #[cfg(feature = "window-damage")]
-            own_marks: Span::default(),
-        };
+        let warm = WarmRecord::new(seed.node);
         let id = match self.free_rows.pop() {
             Some(row) => {
                 let index = row as usize;
@@ -586,6 +582,7 @@ impl SceneStore {
         #[cfg(feature = "window-damage")]
         own_marks::release_record(self, id);
         self.hashes.remove(index);
+        self.drop_rare_content_offset(index);
         self.drop_props(index);
         if let Some(transform) = self.tree[index].transform.take() {
             self.transforms.remove(transform.index());

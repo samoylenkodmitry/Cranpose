@@ -119,12 +119,6 @@ pub(crate) enum SlotInvariantError {
         expected: usize,
         actual: usize,
     },
-    NodeOwnerMismatch {
-        tree: SlotTreeContext,
-        node_id: NodeId,
-        expected: AnchorId,
-        actual: AnchorId,
-    },
     NodeLifecycleMismatch {
         node_id: NodeId,
         expected: NodeLifecycle,

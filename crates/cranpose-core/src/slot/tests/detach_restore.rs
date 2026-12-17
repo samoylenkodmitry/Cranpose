@@ -49,7 +49,6 @@ fn immediate_detached_subtree_disposal_propagates_remove_failure() {
         }],
         payloads: Vec::new(),
         nodes: vec![NodeRecord::with_lifecycle(
-            owner,
             NODE_ID,
             None,
             0,
@@ -90,7 +89,6 @@ fn detached_subtree_root_node_metadata_falls_back_to_all_nodes() {
         }],
         payloads: Vec::new(),
         nodes: vec![NodeRecord::with_lifecycle(
-            owner,
             NODE_ID,
             Some(NODE_ID),
             0,

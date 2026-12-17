@@ -881,30 +881,6 @@ fn detached_validate_rejects_subtree_len_out_of_range() {
 }
 
 #[test]
-fn detached_validate_rejects_node_owner_outside_subtree() {
-    const PARENT_KEY: u64 = 397;
-    const CHILD_KEY: u64 = 398;
-
-    let (harness, mut detached, child_node) =
-        detached_single_child_with_options(Key(PARENT_KEY), Key(CHILD_KEY), None, false, true);
-    let root_key = detached.root_key();
-    let expected_owner = detached.groups[0].anchor;
-    let outside_anchor = harness.table.groups[0].anchor;
-    let child_node = child_node.expect("test helper must record a child node");
-    detached.nodes[0].owner = outside_anchor;
-
-    assert_eq!(
-        detached.validate_detached(),
-        Err(SlotInvariantError::NodeOwnerMismatch {
-            tree: SlotTreeContext::Detached { root_key },
-            node_id: child_node,
-            expected: expected_owner,
-            actual: outside_anchor,
-        })
-    );
-}
-
-#[test]
 fn detached_validate_rejects_duplicate_node_id() {
     const PARENT_KEY: u64 = 399;
     const CHILD_KEY: u64 = 400;

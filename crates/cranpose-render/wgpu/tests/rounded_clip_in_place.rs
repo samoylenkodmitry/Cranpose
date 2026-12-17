@@ -411,17 +411,19 @@ fn label_in(text: &str, size: f32, rect: Rect, clip: Option<Rect>) -> RenderNode
     };
     RenderNode::Primitive(PrimitiveEntry {
         phase: PrimitivePhase::BeforeChildren,
-        node: PrimitiveNode::Text(Box::new(support::with_layout(TextPrimitiveNode {
-            node_id: NodeId(89_101),
-            rect,
-            render_text: std::sync::Arc::clone(AnnotatedString::from(text).render_string()),
-            text_style: std::sync::Arc::new(TextStyle::from_span_style(style)),
-            font_size: size,
-            overflow: TextLayoutOptions::default().overflow,
-            clip,
-            paint: Default::default(),
-            layout: Default::default(),
-        }))),
+        node: PrimitiveNode::Text(Box::new(support::with_layout(TextPrimitiveNode::new(
+            cranpose_render_common::graph::TextPrimitiveSpec {
+                node_id: NodeId(89_101),
+                rect,
+                render_text: std::sync::Arc::clone(AnnotatedString::from(text).render_string()),
+                text_style: std::sync::Arc::new(TextStyle::from_span_style(style)),
+                font_size: size,
+                overflow: TextLayoutOptions::default().overflow,
+                clip,
+                paint: Default::default(),
+                layout: Default::default(),
+            },
+        )))),
     })
 }
 
@@ -1145,22 +1147,24 @@ fn text_shadow_node() -> RenderNode {
     let render_text = std::sync::Arc::clone(annotated.render_string());
     RenderNode::Primitive(PrimitiveEntry {
         phase: PrimitivePhase::BeforeChildren,
-        node: PrimitiveNode::Text(Box::new(support::with_layout(TextPrimitiveNode {
-            node_id: NodeId(89_001),
-            rect: Rect {
-                x: 24.0,
-                y: 14.0,
-                width: 56.0,
-                height: 20.0,
+        node: PrimitiveNode::Text(Box::new(support::with_layout(TextPrimitiveNode::new(
+            cranpose_render_common::graph::TextPrimitiveSpec {
+                node_id: NodeId(89_001),
+                rect: Rect {
+                    x: 24.0,
+                    y: 14.0,
+                    width: 56.0,
+                    height: 20.0,
+                },
+                render_text,
+                text_style: std::sync::Arc::new(TextStyle::from_span_style(style)),
+                font_size: 18.0,
+                overflow: TextLayoutOptions::default().overflow,
+                clip: None,
+                paint: Default::default(),
+                layout: Default::default(),
             },
-            render_text,
-            text_style: std::sync::Arc::new(TextStyle::from_span_style(style)),
-            font_size: 18.0,
-            overflow: TextLayoutOptions::default().overflow,
-            clip: None,
-            paint: Default::default(),
-            layout: Default::default(),
-        }))),
+        )))),
     })
 }
 

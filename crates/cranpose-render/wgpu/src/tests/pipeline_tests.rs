@@ -69,7 +69,7 @@ fn text_node(
     layout_options: TextLayoutOptions,
 ) -> TextPrimitiveNode {
     let prepared = prepare_text_layout_for_test(text, text_style, layout_options, None);
-    TextPrimitiveNode {
+    TextPrimitiveNode::new(cranpose_render_common::graph::TextPrimitiveSpec {
         node_id,
         rect: Rect::EMPTY,
         render_text: prepared.render_text(),
@@ -79,7 +79,7 @@ fn text_node(
         overflow: layout_options.overflow,
         clip: None,
         paint: Default::default(),
-    }
+    })
 }
 
 fn placement(
@@ -1610,18 +1610,17 @@ fn push_text_style_draws_mixed_bidi_wrapped_color_spans_use_direct_path() {
         height: 96.0,
     };
 
+    let mut text = text_node(
+        NodeId(27),
+        &AnnotatedString::from(Arc::clone(&prepared.text)),
+        &style,
+        14.0,
+        options,
+    );
+    text.layout = prepared.layout.clone();
     push_text_style_draws_for_test(
         scene.bank(),
-        &TextPrimitiveNode {
-            layout: prepared.layout.clone(),
-            ..text_node(
-                NodeId(27),
-                &AnnotatedString::from(Arc::clone(&prepared.text)),
-                &style,
-                14.0,
-                options,
-            )
-        },
+        &text,
         placement(rect, rect, &GraphicsLayer::default(), None),
     );
 
