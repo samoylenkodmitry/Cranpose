@@ -2,8 +2,8 @@ use std::hash::BuildHasher;
 
 use foldhash::{SharedSeed, fast::FoldHasher};
 
-/// The step between two seeds of a thread: 2^64 over the golden ratio, odd,
-/// so a thread's seeds stay distinct for 2^64 maps.
+// 2^64 over the golden ratio: odd, so a thread's seeds stay distinct for
+// 2^64 maps.
 const SEED_STEP: u64 = 0x9e37_79b9_7f4a_7c15;
 
 /// What the framework's maps hash with under the `fixed-hash-seed` feature:
