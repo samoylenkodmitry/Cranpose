@@ -118,7 +118,7 @@ readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 feed ticker ticke
 # of its own. FORMAT names the rows that this script writes; a new one
 # measures a kept base again.
 readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
-readonly FORMAT=7
+readonly FORMAT=8
 
 self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 
@@ -130,10 +130,12 @@ die() {
 # One measurement process: `--job RUN SIDE KIND ROW [BIN FN ARGS...]`, which
 # run_jobs hands to xargs. RUN names the run's directory, SIDE the binaries.
 # The process runs its binary from a fresh directory under $SHARED/exe whose
-# path has the same length on every run: valgrind lays the executable's path
-# out on the client's stack, and a path of another length moves every stack
-# address, and with them the instructions of the copies and hashes that read
-# them. A base's binaries and a head's then count alike for the same code.
+# path has the same length on every run, in that directory, with an
+# environment of PATH and HOME alone: the client's stack holds the
+# executable's path and the environment, and strings of another length move
+# every stack address, and with them the instructions of the copies and
+# hashes that read them. A base's binaries and a head's then count alike for
+# the same code.
 job() {
     local run=$1 side=$2 kind=$3 row=$4
     shift 4
@@ -141,6 +143,8 @@ job() {
     mkdir -p "$SHARED/exe"
     exe=$(mktemp -d "$SHARED/exe/XXXXXXXX")
     trap 'rm -rf "$exe"' EXIT
+    cd "$exe"
+    local clean=(env -i "PATH=$PATH" "HOME=$HOME")
     local fb=""
     case $kind in fb-*) fb=$(fixed_path "$dir/bin/$side-framebuffer_frame") ;; esac
     local warmup=$WARMUP_FRAMES
@@ -153,17 +157,17 @@ job() {
     local callgrind=(valgrind --tool=callgrind --callgrind-out-file="$out.$kind.out")
     case $kind in
     fb-instr)
-        SCREEN=dashboard PIXELS=rgb565 FRAMES="$COUNTED_FRAMES" "${callgrind[@]}" \
+        "${clean[@]}" SCREEN=dashboard PIXELS=rgb565 FRAMES="$COUNTED_FRAMES" "${callgrind[@]}" \
             --zero-before='framebuffer_frame::steady_frames*' "$fb" > "$out.$kind" 2>&1
         return
         ;;
     fb-instr-rgba)
-        SCREEN=dashboard FRAMES="$COUNTED_FRAMES" "${callgrind[@]}" \
+        "${clean[@]}" SCREEN=dashboard FRAMES="$COUNTED_FRAMES" "${callgrind[@]}" \
             --zero-before='framebuffer_frame::steady_frames*' "$fb" > "$out.$kind" 2>&1
         return
         ;;
     fb-*)
-        SCREEN=dashboard PIXELS=rgb565 FRAMES="${kind#fb-}" "${dhat[@]}" --mode=copy --trace-malloc=yes "$fb" 2>&1 |
+        "${clean[@]}" SCREEN=dashboard PIXELS=rgb565 FRAMES="${kind#fb-}" "${dhat[@]}" --mode=copy --trace-malloc=yes "$fb" 2>&1 |
             ledger trace > "$out.$kind"
         return
         ;;
@@ -172,17 +176,17 @@ job() {
     bin=$(fixed_path "$dir/bin/$side-$1")
     shift 2
     case $kind in
-    count) "$bin" "${window[@]}" "$@" > "$out.count" 2>&1 ;;
-    copy) "${dhat[@]}" --mode=copy --trace-malloc=yes "$bin" "${window[@]}" "$@" 2>&1 | ledger trace > "$out.$kind" ;;
+    count) "${clean[@]}" "$bin" "${window[@]}" "$@" > "$out.count" 2>&1 ;;
+    copy) "${clean[@]}" "${dhat[@]}" --mode=copy --trace-malloc=yes "$bin" "${window[@]}" "$@" 2>&1 | ledger trace > "$out.$kind" ;;
     # The same run with no counted frames, for the copies whose stack
     # valgrind cut before it reached the counted frames' function.
-    empty) "${dhat[@]}" --mode=copy "$bin" --warmup="$warmup" --frames=0 "$@" > "$out.$kind" 2>&1 ;;
-    heap) "${dhat[@]}" "$bin" "${window[@]}" "$@" > "$out.$kind" 2>&1 ;;
+    empty) "${clean[@]}" "${dhat[@]}" --mode=copy "$bin" --warmup="$warmup" --frames=0 "$@" > "$out.$kind" 2>&1 ;;
+    heap) "${clean[@]}" "${dhat[@]}" "$bin" "${window[@]}" "$@" > "$out.$kind" 2>&1 ;;
     # Instructions from the window's function on, of which the process's
     # exit after it adds a few.
-    instr) "${callgrind[@]}" --zero-before="${fn}*" "$bin" "${window[@]}" "$@" \
+    instr) "${clean[@]}" "${callgrind[@]}" --zero-before="${fn}*" "$bin" "${window[@]}" "$@" \
         > "$out.$kind" 2>&1 ;;
-    instr-start) "${callgrind[@]}" --zero-before='steady_frames::start*' "$bin" --warmup=0 --frames=0 "$@" \
+    instr-start) "${clean[@]}" "${callgrind[@]}" --zero-before='steady_frames::start*' "$bin" --warmup=0 --frames=0 "$@" \
         > "$out.$kind" 2>&1 ;;
     *) die "unknown job $kind" ;;
     esac
