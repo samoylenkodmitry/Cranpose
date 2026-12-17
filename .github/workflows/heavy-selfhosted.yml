@@ -234,10 +234,6 @@ jobs:
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just clippy
 
-      - name: Run clippy in the release profile
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just clippy-release
-
       - name: Run clippy on the optional desktop backends
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just clippy-optional-backends
@@ -261,6 +257,41 @@ jobs:
       - name: Build documentation
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just doc
+
+      - name: Remember that this tree passed
+        if: ${{ success() && steps.memo.outputs.passed != 'true' }}
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
+
+  clippy-release-mac:
+    name: clippy in the release profile (mac)
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
+    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    timeout-minutes: 65
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Skip work this exact tree already passed
+        id: memo
+        if: github.run_attempt == 1
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
+
+      - name: Provision toolchain
+        id: provision
+        if: steps.memo.outputs.passed != 'true'
+        run: scripts/ci/provision_toolchain.sh
+
+      - name: Run clippy in the release profile
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just clippy-release
 
       - name: Remember that this tree passed
         if: ${{ success() && steps.memo.outputs.passed != 'true' }}

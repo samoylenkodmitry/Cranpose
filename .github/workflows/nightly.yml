@@ -271,9 +271,6 @@ jobs:
       - name: Run workspace clippy
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just clippy
-      - name: Run clippy in the release profile
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just clippy-release
       - name: Run clippy on the optional desktop backends
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just clippy-optional-backends
@@ -292,6 +289,26 @@ jobs:
       - name: Build documentation
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just doc
+
+  clippy-release-mac:
+    name: clippy in the release profile (mac)
+    needs: decide
+    if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'clippy in the release profile (mac)')
+    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Provision toolchain
+        id: provision
+        run: scripts/ci/provision_toolchain.sh
+      - name: Run clippy in the release profile
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just clippy-release
 
   ios-build:
     name: iOS build (macOS)
