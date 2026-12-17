@@ -9,7 +9,7 @@ use super::{
     Beneath, BeneathSegment, CaptureRegion, ChildFrame, ChildLayer, DeviceRect, LayerPass, Page,
     PageBase, PagePlacement, PendingBackdrop, SurfacePlan, child_surface_bound, composite_coverage,
     draw_op_z, ensure_sorted_by_key, filtered_ops_in_range, region_offset, shaded_backdrop,
-    stage_plan::{StagePlanScratch, is_target_blended_gradient_blur_candidate},
+    stage_plan::{StagePlanScratch, stage_has_direct_gradient_blur_atlas},
     surface_sources,
 };
 use crate::{
@@ -53,6 +53,31 @@ fn has_unflushed_ops_touching(
         .any(|op| op_touches(op, &mut touches))
 }
 
+fn contains_rect(outer: DeviceRect, inner: DeviceRect) -> bool {
+    inner.x >= outer.x
+        && inner.y >= outer.y
+        && inner.x + inner.width <= outer.x + outer.width
+        && inner.y + inner.height <= outer.y + outer.height
+}
+
+fn has_clipped_pending_shader(
+    pending: &[ResolvedComposite],
+    z: usize,
+    mut clipped_by: impl FnMut(DeviceRect, DeviceRect) -> bool,
+) -> bool {
+    pending.iter().any(|composite| {
+        if composite.z_index >= z || !matches!(composite.kind, ResolvedCompositeKind::Shader { .. })
+        {
+            return false;
+        }
+        let Some(coverage) = composite_coverage(composite) else {
+            return false;
+        };
+        let dest = DeviceRect::from_tuple(composite.dest);
+        clipped_by(coverage, dest)
+    })
+}
+
 pub(super) fn stage_needs_page_flush(
     pass: &LayerPass<'_>,
     items: &[PendingBackdrop<'_>],
@@ -60,11 +85,17 @@ pub(super) fn stage_needs_page_flush(
     stage_end: usize,
 ) -> bool {
     if pass.page_untouched()
-        || items.iter().any(is_target_blended_gradient_blur_candidate)
+        || stage_has_direct_gradient_blur_atlas(items)
         || has_unflushed_ops_touching(pass, stage_end, |rect| {
             items
                 .iter()
                 .any(|item| item.capture_rect.intersect(rect).is_some())
+        })
+        || has_clipped_pending_shader(pass.pending, stage_end, |coverage, dest| {
+            items.iter().any(|item| {
+                item.capture_rect.intersect(coverage).is_some()
+                    && !contains_rect(item.capture_rect, dest)
+            })
         })
     {
         return true;

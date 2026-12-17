@@ -322,6 +322,26 @@ pub(super) fn is_target_blended_gradient_blur_candidate(item: &PendingBackdrop<'
             .all(|spec| matches!(spec, SubstrateSpec::Blur { .. }))
 }
 
+fn item_uses_blur_pass(item: &PendingBackdrop<'_>) -> bool {
+    item.batched.is_some_and(|batched| {
+        batched.blur().is_some()
+            || batched
+                .substrates()
+                .iter()
+                .any(|spec| matches!(spec, SubstrateSpec::Blur { .. }))
+    })
+}
+
+pub(super) fn stage_has_direct_gradient_blur_atlas(items: &[PendingBackdrop<'_>]) -> bool {
+    let has_gradient_blur = items.iter().any(is_target_blended_gradient_blur_candidate);
+    has_gradient_blur
+        && !items.iter().any(|item| {
+            item.batched.is_some()
+                && !is_target_blended_gradient_blur_candidate(item)
+                && item_uses_blur_pass(item)
+        })
+}
+
 #[derive(Default)]
 pub(super) struct StagePlanScratch {
     packer: AtlasPacker,
@@ -376,11 +396,10 @@ impl StagePlanScratch {
             entry.clear();
         }
         substrates.resize_with(items.len(), PlannedSubstrates::new);
-        let has_gradient_blur = items.iter().any(is_target_blended_gradient_blur_candidate);
         let has_other = items
             .iter()
             .any(|item| item.batched.is_some() && !is_target_blended_gradient_blur_candidate(item));
-        if has_gradient_blur && has_other {
+        if stage_has_direct_gradient_blur_atlas(items) && has_other {
             self.pack_primary_group(items, 0, |item| {
                 !is_target_blended_gradient_blur_candidate(item)
             });

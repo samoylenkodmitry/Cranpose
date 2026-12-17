@@ -773,16 +773,20 @@ fn receipt_home_scroll_batches_overlays_and_shadowed_cards() {
         "resting LiquidTabBar over top gradient blur must resolve in at most three backdrop stages: {stats:?}"
     );
     assert!(
-        stats.pass_count <= 6,
+        stats.blur_passes <= 2,
+        "top gradient blur and tab bar in the same stage must share one blur pass: {stats:?}"
+    );
+    assert!(
+        stats.pass_count <= 7,
         "receipt home scroll must skip redundant mid-frame full-page flushes: {stats:?}"
     );
     assert!(
-        stats.pass_pixels <= 14_500_000,
-        "receipt home scroll pass megapixels must stay near 13.4 MP: {stats:?}"
+        stats.pass_pixels <= 19_500_000,
+        "receipt home scroll pass megapixels must stay near 18.7 MP: {stats:?}"
     );
     assert!(
         stats.copy_count <= 1,
-        "top gradient blur must stay direct-page while tab bar uses at most one copy: {stats:?}"
+        "receipt home scroll must use at most one backdrop copy: {stats:?}"
     );
     assert_eq!(
         stats.offscreen_news, 0,
