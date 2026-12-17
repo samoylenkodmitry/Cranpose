@@ -29,10 +29,11 @@ pub(super) fn validate_group_nodes(
         if !node_ids.insert(node.id()) {
             return Err(view.duplicate_node_id(node.id()));
         }
-        if node.child_groups_before() < previous_child_groups_before {
+        let child_groups_before = view.group_side.node_child_groups_before(node);
+        if child_groups_before < previous_child_groups_before {
             return Err(view.node_order_mismatch(node, previous_child_groups_before));
         }
-        previous_child_groups_before = node.child_groups_before();
+        previous_child_groups_before = child_groups_before;
         checks.validate_node(group_index, group, node)?;
     }
 

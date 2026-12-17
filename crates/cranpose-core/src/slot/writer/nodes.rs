@@ -112,7 +112,7 @@ impl SlotTable {
         // The subtree's first record is a root. The groups above its own
         // group hold no records, so it is the first one emitted unless its
         // group composed a child group before it.
-        let found = if first.child_groups_before() == 0 {
+        let found = if self.group_side.node_child_groups_before(first) == 0 {
             Some(first.id())
         } else {
             self.try_for_each_root_in(group_index, first.parent_id.get(), &mut ControlFlow::Break)
@@ -182,10 +182,9 @@ impl SlotTable {
             let mut child_index = group_index + 1;
             let mut children_before = 0;
             while child_nodes > 0 && child_index < end {
-                while let Some(record) = own
-                    .get(next_own)
-                    .filter(|record| record.child_groups_before() <= children_before)
-                {
+                while let Some(record) = own.get(next_own).filter(|record| {
+                    self.group_side.node_child_groups_before(record) <= children_before
+                }) {
                     if record.parent_id.get() == parent {
                         f(record.id())?;
                     }
@@ -284,7 +283,11 @@ impl SlotWriteSession<'_> {
             Some(group_index) => self.table.record_node_at(
                 group_index,
                 node_cursor,
-                NodeRecord::active(id, parent_id, generation, source, frame.ended_children),
+                super::super::nodes::NodeRecordWrite {
+                    record: NodeRecord::active(id, parent_id, generation, frame.ended_children),
+                    source,
+                    child_groups_before: frame.ended_children,
+                },
                 &mut self.state.late_nodes,
                 super::super::table::mutation::AncestorSpans::DeferToFrame,
             ),

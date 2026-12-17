@@ -7,7 +7,7 @@ use crate::{
     index_range::{narrow, widen},
     laid_glyphs::{LaidGlyphs, RunGlyphs},
     paragraph::TextAlign,
-    small_one::SmallOneWord,
+    small_one::{SmallOne, SmallOneWord},
     synthesized_style::SynthesizedStyle,
     text_layout::{GlyphRun, LayoutLine, LineRun, WidthRange},
     typeface::Typeface,
@@ -28,9 +28,9 @@ const HOLD_EXTRA: u8 = 3;
 // What a layout holds at every width it is aligned at.
 #[derive(Clone, Debug)]
 pub(crate) struct LayoutBody {
-    // Most text is one line in one run of one typeface, which these hold
-    // without allocating.
-    pub(crate) faces: SmallOneWord<Typeface>,
+    // Most text uses one typeface, held inline in one word; paragraphs with
+    // two or more typefaces store their face slice in `LayoutBodyExtras::faces`.
+    first_face: Option<Typeface>,
     // Shared with the bodies copied to place the lines anew.
     pub(crate) glyphs: LaidGlyphs,
     // Holds lines/runs and any cold `LayoutBodyExtras` inline in its boxed variants.
@@ -48,13 +48,13 @@ pub(crate) struct LayoutBody {
 }
 
 const _: () = assert!(
-    size_of::<LayoutBody>() <= 104,
-    "LayoutBody stays at most 104 B"
+    size_of::<LayoutBody>() <= 96,
+    "LayoutBody stays at most 96 B"
 );
 
 impl PartialEq for LayoutBody {
     fn eq(&self, other: &Self) -> bool {
-        self.faces == other.faces
+        self.faces() == other.faces()
             && self.glyphs == other.glyphs
             && self.glyph_reach == other.glyph_reach
             && self.widest == other.widest
@@ -76,7 +76,7 @@ impl PartialEq for LayoutBody {
 impl Default for LayoutBody {
     fn default() -> Self {
         Self {
-            faces: SmallOneWord::Empty,
+            first_face: None,
             glyphs: LaidGlyphs::default(),
             lines: BodyLines::default(),
             glyph_reach: Rect::default(),
@@ -319,7 +319,7 @@ impl LayoutBody {
         (0..count).map(move |index| {
             let run = runs[index];
             GlyphRun {
-                typeface: &self.faces[widen(run.face)],
+                typeface: &self.faces()[widen(run.face)],
                 size: run.size,
                 glyphs: self.glyphs.run(run.glyphs.range()),
                 offsets: self.glyphs.offsets(run.glyphs.range()),
@@ -383,13 +383,96 @@ impl LayoutBody {
     pub(crate) fn run_glyphs(&self, run: &LineRun) -> (RunGlyphs<'_>, &Typeface) {
         (
             self.glyphs.run(run.glyphs.range()),
-            &self.faces[widen(run.face)],
+            &self.faces()[widen(run.face)],
         )
+    }
+
+    #[inline]
+    pub(crate) fn faces(&self) -> &[Typeface] {
+        if let Some(face) = self.first_face.as_ref() {
+            std::slice::from_ref(face)
+        } else {
+            self.lines
+                .extras()
+                .map_or(&[], |extras| extras.faces.as_slice())
+        }
+    }
+
+    pub(crate) fn set_faces(&mut self, faces: SmallOneWord<Typeface>) {
+        match faces {
+            SmallOne::Empty => {
+                self.first_face = None;
+                if let Some(extras) = self.lines.extras_mut_if_present() {
+                    extras.faces.clear();
+                }
+            }
+            SmallOne::One(face) => {
+                self.first_face = Some(face);
+                if let Some(extras) = self.lines.extras_mut_if_present() {
+                    extras.faces.clear();
+                }
+            }
+            SmallOne::Many(mut list) => match list.len() {
+                0 => {
+                    self.first_face = None;
+                    if let Some(extras) = self.lines.extras_mut_if_present() {
+                        extras.faces.clear();
+                    }
+                }
+                1 => {
+                    self.first_face = list.pop();
+                    if let Some(extras) = self.lines.extras_mut_if_present() {
+                        extras.faces.clear();
+                    }
+                }
+                _ => {
+                    self.first_face = None;
+                    self.lines.extras_mut().faces = *list;
+                }
+            },
+        }
+    }
+
+    pub(crate) fn face_index(&mut self, face: &Typeface) -> usize {
+        if let Some(index) = self.faces().iter().position(|known| known == face) {
+            return index;
+        }
+        if self.first_face.is_none()
+            && self
+                .lines
+                .extras()
+                .is_none_or(|extras| extras.faces.is_empty())
+        {
+            self.first_face = Some(face.clone());
+            return 0;
+        }
+        if let Some(first) = self.first_face.take() {
+            self.lines.extras_mut().faces = vec![first, face.clone()];
+            return 1;
+        }
+        let list = &mut self.lines.extras_mut().faces;
+        list.push(face.clone());
+        list.len() - 1
+    }
+
+    // Empties the body while returning any spilled face list for reuse.
+    pub(crate) fn clear_for_reuse(&mut self) -> SmallOneWord<Typeface> {
+        let mut faces = self
+            .lines
+            .extras_mut_if_present()
+            .map_or_else(Vec::new, |extras| std::mem::take(&mut extras.faces));
+        self.clear();
+        faces.clear();
+        if faces.capacity() > 0 {
+            SmallOne::Many(Box::new(faces))
+        } else {
+            SmallOne::Empty
+        }
     }
 
     // Empties the body, keeping the storage of all but its shared glyphs.
     pub(crate) fn clear(&mut self) {
-        self.faces.clear();
+        self.first_face = None;
         self.glyphs = LaidGlyphs::default();
         self.lines.clear();
         self.glyph_reach = Rect::default();
@@ -406,7 +489,7 @@ impl LayoutBody {
     // growth left. A body whose parts all sit inline holds no room to give
     // back, so a one-line text pays one test.
     pub(crate) fn give_back_room(&mut self) {
-        if self.faces.spilled() | self.lines.spilled() {
+        if self.lines.spilled() {
             self.give_back_spilled_room();
         }
     }
@@ -414,7 +497,6 @@ impl LayoutBody {
     // Out of line: only a text of several lines, runs or faces needs it.
     #[inline(never)]
     fn give_back_spilled_room(&mut self) {
-        self.faces.give_back_room();
         self.lines.give_back_room();
     }
 
@@ -473,11 +555,14 @@ impl LayoutBody {
             self.lines.promote_many(ctx);
         }
         let mut moved = false;
+        let mut off_indent = false;
         let count = self.lines.len();
+        let first_face = self.first_face.as_ref().map(std::slice::from_ref);
         for index in 0..count {
-            let Some((line, runs)) = self.lines.line_and_runs_mut(index) else {
+            let Some((line, runs, extra_faces)) = self.lines.line_and_runs_mut(index) else {
                 break;
             };
+            let faces = first_face.unwrap_or(extra_faces);
             let (before_left, before_stretch) = (line.left, line.stretch);
             line.stretch = 0.0;
             for run in runs.iter_mut() {
@@ -491,7 +576,7 @@ impl LayoutBody {
                 && free > 0.0
                 && !line.ellipsized
                 && !line.ends_paragraph;
-            let stretched = justified && justify_line(line, runs, free, &self.faces, &self.glyphs);
+            let stretched = justified && justify_line(line, runs, free, faces, &self.glyphs);
             line.left = if stretched {
                 0.0
             } else {
@@ -500,8 +585,11 @@ impl LayoutBody {
             moved |= line.left.to_bits() != before_left.to_bits()
                 || line.stretch.to_bits() != before_stretch.to_bits();
             if line.stretch != 0.0 || line.left.to_bits() != line.indent.to_bits() {
-                self.set_flag(FLAG_OFF_INDENT, true);
+                off_indent = true;
             }
+        }
+        if off_indent {
+            self.set_flag(FLAG_OFF_INDENT, true);
         }
         moved
     }

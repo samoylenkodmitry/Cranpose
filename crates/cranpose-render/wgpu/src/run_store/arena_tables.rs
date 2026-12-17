@@ -340,6 +340,12 @@ impl ArenaTables {
             return;
         }
         if self.generations.is_empty() {
+            let recent = &self.recent;
+            let upload = self.upload;
+            self.pool
+                .trim_idle_retaining(MAX_POOLED_GENERATIONS, |generation| {
+                    !oversized(generation, recent, upload)
+                });
             return;
         }
         let last_oversized = self
@@ -356,7 +362,15 @@ impl ArenaTables {
         }
     }
     pub(crate) fn trim_idle(&mut self) {
-        self.pool.trim_idle(MAX_POOLED_GENERATIONS);
+        for recent in &mut self.recent {
+            recent.end_frame();
+        }
+        let recent = &self.recent;
+        let upload = self.upload;
+        self.pool
+            .trim_idle_retaining(MAX_POOLED_GENERATIONS, |generation| {
+                !oversized(generation, recent, upload)
+            });
     }
 }
 

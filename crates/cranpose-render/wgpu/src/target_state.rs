@@ -16,8 +16,8 @@ use cranpose_render_common::{
     },
     space::scene_of,
 };
-use cranpose_ui_graphics::Rect;
-use pixel_box::{MARK_STAMP_MASK, PixelGrid, PixelRegion, pack_mark, unpack_mark};
+use cranpose_ui_graphics::{FxHashMap, Rect};
+use pixel_box::{MARK_STAMP_MASK, PixelBox, PixelGrid, PixelRegion, pack_mark, unpack_mark};
 use shown::{Area, Shown, area_at, record_shown};
 
 use crate::{
@@ -184,6 +184,8 @@ pub(crate) struct TargetState {
     read: Option<SceneVersion>,
     // By record row, how the target last drew the record.
     shown: Vec<Shown>,
+    // Sparse own-area boxes for records whose own area differs from `area`.
+    rare_own: FxHashMap<u32, PixelBox>,
     setting: Option<TargetSetting>,
     // The frame's damage: from its begin to its end the damage of the old
     // areas, which the end adds the new areas to.
@@ -584,6 +586,7 @@ impl TargetState {
         self.stale = true;
         if self.skipped >= RELEASE_SKIPS {
             self.shown = Vec::new();
+            self.rare_own.clear();
             // The working lists keep their room for the frame that records again.
             self.changed.clear();
             self.path.clear();
@@ -605,7 +608,7 @@ impl TargetState {
             return;
         };
         let grid = PixelGrid::of(setting);
-        record_shown(&mut self.shown, shown, grid);
+        record_shown(&mut self.shown, &mut self.rare_own, shown, grid);
         let spans = root.map_or(&[][..], SceneView::retained_spans);
         if !self.shown_chunks.is_empty() || !spans.is_empty() {
             self.finish_shown_chunks(shown, spans, setting);
@@ -789,7 +792,7 @@ impl TargetState {
         let grid = PixelGrid::of(setting);
         match (moment, scope) {
             (_, Scope::Own(within)) => kept.map_or(Area::Hidden, |shown| {
-                let part = shown.own_part(within, grid);
+                let part = shown.own_part(record.id.index(), &self.rare_own, within, grid);
                 match moment {
                     Moment::Kept => part.area,
                     Moment::Predicted => part.past.map_or(Area::Hidden, Area::Drawn),

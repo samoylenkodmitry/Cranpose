@@ -612,7 +612,9 @@ impl NodeCache {
     fn with_cache<R>(&self, f: impl FnOnce(&CachedMeasurement) -> R) -> R {
         let cache = self.cache.take();
         let result = f(&cache);
-        self.cache.set(cache);
+        // `self.cache` holds default `Empty` (no heap ownership); forgetting it
+        // avoids invoking `drop_in_place::<CachedMeasurement>` on every read.
+        std::mem::forget(self.cache.replace(cache));
         result
     }
 
@@ -620,7 +622,9 @@ impl NodeCache {
     fn with_cache_mut<R>(&self, f: impl FnOnce(&mut CachedMeasurement) -> R) -> R {
         let mut cache = self.cache.take();
         let result = f(&mut cache);
-        self.cache.set(cache);
+        // `self.cache` holds default `Empty` (no heap ownership); forgetting it
+        // avoids invoking `drop_in_place::<CachedMeasurement>` on every update.
+        std::mem::forget(self.cache.replace(cache));
         result
     }
 

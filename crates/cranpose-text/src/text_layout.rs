@@ -602,7 +602,7 @@ impl TextLayout {
 
     /// The typefaces the glyphs come from.
     pub fn typefaces(&self) -> &[Typeface] {
-        &self.body.faces
+        self.body.faces()
     }
 
     /// The bold and the italic the glyphs ask of faces that lack them, which

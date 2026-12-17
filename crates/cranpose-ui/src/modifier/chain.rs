@@ -1,10 +1,11 @@
 use std::{
     any::{Any, TypeId, type_name_of_val},
     cell::RefCell,
+    num::NonZeroU32,
     rc::Rc,
 };
 
-use cranpose_core::{NodeId, PackedU64};
+use cranpose_core::NodeId;
 #[expect(unused_imports, reason = "only some cfgs read it")]
 use cranpose_foundation::InvalidationKind;
 use cranpose_foundation::{
@@ -47,24 +48,20 @@ pub struct ModifierChainInspectorNode {
 
 pub(crate) type ModifierLocalsHandle = Rc<RefCell<ModifierLocalManager>>;
 
-#[derive(Default)]
-struct RareChainState {
-    pending_invalidations: ModifierInvalidations,
-    modifier_locals: Option<ModifierLocalsHandle>,
-    parent_data: SharedParentData,
-    debug_logging: bool,
-}
+use super::rare_chain_state::RareChainState;
 
 pub struct ModifierChainHandle {
     chain: ModifierNodeChain,
-    // Pending invalidations, modifier locals, parent data and per-handle debug
-    // logging: boxed together because almost all chains use none of them.
-    rare: Option<Box<RareChainState>>,
     // A number no other chain on this thread had, taken again on each
     // change to the chain's nodes, their layout direction or their
     // attachment: a reader that keeps what it derived from a chain knows
     // when to derive it again, also after its node takes a new chain.
-    revision: PackedU64,
+    // Saturates at `u32::MAX`, which `ChainState` treats as overflow (never caching).
+    revision: u32,
+    // Slot in `UiThreadState::rare_chain_states` holding pending invalidations,
+    // modifier locals, parent data and per-handle debug logging; `None` for
+    // almost all chains.
+    rare: Option<NonZeroU32>,
     // The inspector metadata of the modifier last set, which the layout
     // tree's inspection reads.
     #[cfg(feature = "inspection")]
@@ -73,9 +70,21 @@ pub struct ModifierChainHandle {
 
 #[cfg(not(feature = "inspection"))]
 const _: () = assert!(
-    size_of::<ModifierChainHandle>() <= 56,
-    "ModifierChainHandle stays at most 56 B"
+    size_of::<ModifierChainHandle>() <= 48,
+    "ModifierChainHandle stays at most 48 B"
 );
+
+impl Drop for ModifierChainHandle {
+    fn drop(&mut self) {
+        if let Some(id) = self.rare.take() {
+            let _: Option<()> = crate::thread_state::try_with(|state| {
+                if let Ok(mut rare_states) = state.rare_chain_states.try_borrow_mut() {
+                    rare_states.free(id);
+                }
+            });
+        }
+    }
+}
 
 // The inspector metadata `modifier` carries.
 #[cfg(feature = "inspection")]
@@ -130,9 +139,9 @@ impl Default for ModifierChainHandle {
     }
 }
 
-fn next_revision() -> u64 {
+fn next_revision() -> u32 {
     crate::thread_state::cells(|cells| {
-        let revision = cells.last_modifier_revision.get() + 1;
+        let revision = cells.last_modifier_revision.get().saturating_add(1);
         cells.last_modifier_revision.set(revision);
         revision
     })
@@ -148,7 +157,7 @@ impl ModifierChainHandle {
         Self {
             chain,
             rare: None,
-            revision: PackedU64::new(next_revision()),
+            revision: next_revision(),
             #[cfg(feature = "inspection")]
             inspector: None,
         }
@@ -170,8 +179,49 @@ impl ModifierChainHandle {
     }
 
     /// The chain's current revision; see the field.
-    pub(crate) fn revision(&self) -> u64 {
-        self.revision.get()
+    pub(crate) fn revision(&self) -> u32 {
+        self.revision
+    }
+
+    #[inline]
+    fn with_rare<R>(&self, default: R, read: impl FnOnce(&RareChainState) -> R) -> R {
+        let Some(id) = self.rare else {
+            return default;
+        };
+        crate::thread_state::with(|state| {
+            let states = state.rare_chain_states.borrow();
+            states.entry(id).map_or(default, read)
+        })
+    }
+
+    #[inline]
+    fn with_rare_mut<R>(&mut self, default: R, edit: impl FnOnce(&mut RareChainState) -> R) -> R {
+        let Some(id) = self.rare else {
+            return default;
+        };
+        crate::thread_state::with(|state| {
+            let mut states = state.rare_chain_states.borrow_mut();
+            states.entry_mut(id).map_or(default, edit)
+        })
+    }
+
+    fn with_rare_or_insert<R>(&mut self, edit: impl FnOnce(&mut RareChainState) -> R) -> R {
+        crate::thread_state::with(|state| {
+            let mut states = state.rare_chain_states.borrow_mut();
+            let id = match self.rare {
+                Some(id) => id,
+                None => {
+                    let id = states.alloc();
+                    self.rare = Some(id);
+                    id
+                }
+            };
+            edit(
+                states
+                    .entry_mut(id)
+                    .expect("allocated rare chain slot exists"),
+            )
+        })
     }
 
     // The entries an update in place changed since the last call, one bit
@@ -186,7 +236,7 @@ impl ModifierChainHandle {
             self.chain.mark_changed_in_place(bits);
         } else {
             self.chain.take_changed_in_place();
-            self.revision = PackedU64::new(next_revision());
+            self.revision = next_revision();
         }
     }
 
@@ -195,7 +245,7 @@ impl ModifierChainHandle {
             return false;
         }
         self.chain.take_changed_in_place();
-        self.revision = PackedU64::new(next_revision());
+        self.revision = next_revision();
         self.update_offset_direction();
         self.resolve();
         true
@@ -236,10 +286,9 @@ impl ModifierChainHandle {
     /// A context for an operation on the chain of node `node_id`, holding
     /// what the chain's nodes asked for since the last one.
     pub(crate) fn context(&mut self, node_id: Option<NodeId>) -> BasicModifierNodeContext {
-        let pending = self
-            .rare
-            .as_deref_mut()
-            .map_or_default(|rare| std::mem::take(&mut rare.pending_invalidations));
+        let pending = self.with_rare_mut(ModifierInvalidations::default(), |rare| {
+            std::mem::take(&mut rare.pending_invalidations)
+        });
         BasicModifierNodeContext::for_node(node_id, pending)
     }
 
@@ -254,7 +303,7 @@ impl ModifierChainHandle {
     fn keep_for_next(&mut self, mut context: BasicModifierNodeContext) {
         let invalidations = context.take_invalidations();
         if !invalidations.is_empty() {
-            self.rare.get_or_insert_default().pending_invalidations = invalidations;
+            self.with_rare_or_insert(|rare| rare.pending_invalidations = invalidations);
         }
     }
 
@@ -316,7 +365,7 @@ impl ModifierChainHandle {
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
         self.chain.take_changed_in_place();
-        self.revision = PackedU64::new(next_revision());
+        self.revision = next_revision();
         if let Some(text) = text_tail.and_then(Option::take) {
             self.chain
                 .update_from_slice_with_tail(elements, text, context);
@@ -337,7 +386,7 @@ impl ModifierChainHandle {
         }
 
         let should_log =
-            self.rare.as_deref().is_some_and(|rare| rare.debug_logging) || modifier_debug_enabled();
+            self.with_rare(false, |rare| rare.debug_logging) || modifier_debug_enabled();
         if should_log {
             let snapshot = self.inspector_snapshot(modifier);
             crate::debug::log_modifier_chain(self.chain(), &snapshot);
@@ -394,7 +443,7 @@ impl ModifierChainHandle {
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
         self.chain.take_changed_in_place();
-        self.revision = PackedU64::new(next_revision());
+        self.revision = next_revision();
         self.chain
             .update_from_packed(&PACKED_CHAIN_CODEC, packed.to_chain_words(), context);
         #[cfg(feature = "inspection")]
@@ -406,7 +455,7 @@ impl ModifierChainHandle {
             self.resolve();
         }
         let should_log =
-            self.rare.as_deref().is_some_and(|rare| rare.debug_logging) || modifier_debug_enabled();
+            self.with_rare(false, |rare| rare.debug_logging) || modifier_debug_enabled();
         if should_log {
             let snapshot = self.inspector_snapshot(modifier);
             crate::debug::log_modifier_chain(self.chain(), &snapshot);
@@ -434,18 +483,16 @@ impl ModifierChainHandle {
     /// Enables or disables per-handle modifier debug logging.
     pub fn set_debug_logging(&mut self, enabled: bool) {
         if enabled {
-            self.rare.get_or_insert_default().debug_logging = true;
-        } else if let Some(rare) = self.rare.as_deref_mut() {
-            rare.debug_logging = false;
+            self.with_rare_or_insert(|rare| rare.debug_logging = true);
+        } else {
+            self.with_rare_mut((), |rare| rare.debug_logging = false);
         }
     }
 
     /// Moves the chain from node `previous` to the node `context` is for,
     /// attaching its nodes again for the new id.
     pub(crate) fn has_pending_invalidations(&self) -> bool {
-        self.rare
-            .as_deref()
-            .is_some_and(|rare| !rare.pending_invalidations.is_empty())
+        self.with_rare(false, |rare| !rare.pending_invalidations.is_empty())
     }
 
     pub(crate) fn move_to_node_on_mount(
@@ -455,7 +502,7 @@ impl ModifierChainHandle {
     ) -> ModifierInvalidations {
         if previous.is_none() && !self.chain.has_node_entries() && !self.has_pending_invalidations()
         {
-            self.revision = PackedU64::new(next_revision());
+            self.revision = next_revision();
             self.chain.mark_attached_without_nodes();
             return ModifierInvalidations::new();
         }
@@ -473,7 +520,7 @@ impl ModifierChainHandle {
         if previous == id {
             return;
         }
-        self.revision = PackedU64::new(next_revision());
+        self.revision = next_revision();
         if id.is_some() {
             self.chain.detach_nodes();
             self.chain.attach_nodes(context);
@@ -496,7 +543,7 @@ impl ModifierChainHandle {
         if self.chain.is_attached() {
             return;
         }
-        self.revision = PackedU64::new(next_revision());
+        self.revision = next_revision();
         let mut context = self.context(node_id);
         self.chain.attach_nodes(&mut context);
         self.keep_for_next(context);
@@ -509,7 +556,7 @@ impl ModifierChainHandle {
 
     /// Returns mutable access to the modifier node chain.
     pub fn chain_mut(&mut self) -> &mut ModifierNodeChain {
-        self.revision = PackedU64::new(next_revision());
+        self.revision = next_revision();
         &mut self.chain
     }
 
@@ -607,27 +654,21 @@ impl ModifierChainHandle {
     /// The outermost node of each kind wins, as Compose folds
     /// `modifyParentData` from the innermost node out.
     pub(crate) fn parent_data(&self) -> SharedParentData {
-        self.rare
-            .as_deref()
-            .map_or_else(SharedParentData::default, |rare| rare.parent_data.clone())
+        self.with_rare(SharedParentData::default(), |rare| rare.parent_data.clone())
     }
 
     fn set_parent_data(&mut self, data: cranpose_ui_layout::ParentData) {
         if data == cranpose_ui_layout::ParentData::default() {
-            if let Some(rare) = self.rare.as_deref_mut() {
-                rare.parent_data = SharedParentData::default();
-            }
+            self.with_rare_mut((), |rare| rare.parent_data = SharedParentData::default());
             return;
         }
-        self.rare.get_or_insert_default().parent_data.set(data);
+        self.with_rare_or_insert(|rare| rare.parent_data.set(data));
     }
 
     /// The chain's modifier locals, or `None` while it has never provided or
     /// read one.
     pub fn modifier_locals_handle(&self) -> Option<ModifierLocalsHandle> {
-        self.rare
-            .as_deref()
-            .and_then(|rare| rare.modifier_locals.clone())
+        self.with_rare(None, |rare| rare.modifier_locals.clone())
     }
 
     // Brings the chain's modifier locals up to date, making their manager
@@ -636,19 +677,17 @@ impl ModifierChainHandle {
         &mut self,
         resolver: &mut ModifierLocalAncestorResolver<'_>,
     ) -> ModifierInvalidations {
-        let has_locals = self
-            .rare
-            .as_deref()
-            .is_some_and(|rare| rare.modifier_locals.is_some());
+        let has_locals = self.with_rare(false, |rare| rare.modifier_locals.is_some());
         if !has_locals && !self.chain.has_capability(NodeCapabilities::MODIFIER_LOCALS) {
             return ModifierInvalidations::new();
         }
-        self.rare
-            .get_or_insert_default()
-            .modifier_locals
-            .get_or_insert_with(ModifierLocalsHandle::default)
-            .borrow_mut()
-            .sync(&self.chain, resolver)
+        let locals = self.with_rare_or_insert(|rare| {
+            Rc::clone(
+                rare.modifier_locals
+                    .get_or_insert_with(ModifierLocalsHandle::default),
+            )
+        });
+        locals.borrow_mut().sync(&self.chain, resolver)
     }
 
     /// The chain's nodes in order, with the inspector record of the element
@@ -747,9 +786,7 @@ impl ModifierChainHandle {
     fn resolve(&mut self) {
         // Most chains hold none: theirs is the default data, kept as none.
         if !self.chain.has_capability(NodeCapabilities::PARENT_DATA) {
-            if let Some(rare) = self.rare.as_deref_mut() {
-                rare.parent_data = SharedParentData::default();
-            }
+            self.with_rare_mut((), |rare| rare.parent_data = SharedParentData::default());
             return;
         }
         let Resolution {

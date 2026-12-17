@@ -109,38 +109,6 @@ impl<T, M: SpillVec<T>> SmallOne<T, M> {
         items.push(second);
         *self = Self::Many(M::from_vec(items));
     }
-
-    #[inline]
-    pub(crate) fn spilled(&self) -> bool {
-        matches!(self, Self::Many(_))
-    }
-
-    pub(crate) fn give_back_room(&mut self) {
-        if let Self::Many(items) = self
-            && items.as_vec().capacity() > 4 * items.as_vec().len()
-        {
-            self.fit();
-        }
-    }
-
-    // Out of line, as a refill rarely gives room back.
-    #[cold]
-    #[inline(never)]
-    fn fit(&mut self) {
-        let Self::Many(items) = self else {
-            return;
-        };
-        let vec = items.as_vec_mut();
-        match vec.len() {
-            0 => *self = Self::Empty,
-            1 => {
-                if let Some(only) = vec.pop() {
-                    *self = Self::One(only);
-                }
-            }
-            _ => vec.shrink_to_fit(),
-        }
-    }
 }
 
 impl<T: Clone, M: SpillVec<T>> Clone for SmallOne<T, M> {

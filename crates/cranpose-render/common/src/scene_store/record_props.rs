@@ -33,15 +33,36 @@ impl GraphicsLayerWrite {
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl SceneStore {
-    /// The properties of `id`, when it has any.
     #[inline]
-    pub fn props(&self, id: RecordId) -> Option<&LayerProps> {
-        let index = id.index();
+    fn record_map_key(index: usize) -> u32 {
+        u32::try_from(index).expect("scene record index fits in u32")
+    }
+
+    #[inline]
+    pub(super) fn props_id(&self, index: usize) -> Option<PropsId> {
         if !self.tree[index].flags.contains(RecordFlags::HAS_PROPS) {
             return None;
         }
-        self.warm[index]
-            .props
+        self.record_props.get(&Self::record_map_key(index)).copied()
+    }
+
+    #[inline]
+    fn graphics_layer_id(&self, index: usize) -> Option<GraphicsLayerId> {
+        if !self.tree[index]
+            .flags
+            .contains(RecordFlags::HAS_GRAPHICS_LAYER)
+        {
+            return None;
+        }
+        self.record_graphics_layers
+            .get(&Self::record_map_key(index))
+            .copied()
+    }
+
+    /// The properties of `id`, when it has any.
+    #[inline]
+    pub fn props(&self, id: RecordId) -> Option<&LayerProps> {
+        self.props_id(id.index())
             .map(|props| &self.props[props.index()])
     }
 
@@ -49,7 +70,9 @@ impl SceneStore {
     // builder, which notes the change itself.
     pub(crate) fn strip_props(&mut self, id: RecordId) {
         let index = id.index();
-        if self.warm[index].props.is_some() || self.warm[index].graphics_layer.is_some() {
+        let flags = self.tree[index].flags;
+        if flags.contains(RecordFlags::HAS_PROPS) || flags.contains(RecordFlags::HAS_GRAPHICS_LAYER)
+        {
             self.drop_props(index);
             super::facts::forget_children(self, index);
             self.stale_with_parent(index);
@@ -59,13 +82,19 @@ impl SceneStore {
     // Removes the properties and the graphics layer of the record at
     // `index`.
     pub(super) fn drop_props(&mut self, index: usize) {
-        if let Some(entry) = self.warm[index].props.take() {
+        let flags = self.tree[index].flags;
+        let key = Self::record_map_key(index);
+        if flags.contains(RecordFlags::HAS_PROPS)
+            && let Some(entry) = self.record_props.remove(&key)
+        {
             self.props.remove(entry.index());
         }
-        if let Some(slot) = self.warm[index].graphics_layer.take() {
+        if flags.contains(RecordFlags::HAS_GRAPHICS_LAYER)
+            && let Some(slot) = self.record_graphics_layers.remove(&key)
+        {
             self.graphics_layers.remove(slot.index());
         }
-        self.tree[index].flags = self.tree[index].flags.without(
+        self.tree[index].flags = flags.without(
             RecordFlags::HAS_PROPS
                 | RecordFlags::HAS_GRAPHICS_LAYER
                 | RecordFlags::HAS_LAYER_BOUNDS,
@@ -75,8 +104,9 @@ impl SceneStore {
     // Sets the flags that tell whether the record at `index` has properties
     // and layer bounds, from them.
     fn sync_props_flags(&mut self, index: usize) {
-        let props = self.warm[index]
-            .props
+        let props = self
+            .record_props
+            .get(&Self::record_map_key(index))
             .map(|entry| &self.props[entry.index()]);
         let bounds = props.is_some_and(|props| props.layer_bounds.is_some());
         let flags = self.tree[index]
@@ -97,15 +127,7 @@ impl SceneStore {
     /// The graphics layer set on `id`, `None` when it reads as the default.
     #[inline]
     pub fn graphics_layer(&self, id: RecordId) -> Option<&GraphicsLayer> {
-        let index = id.index();
-        if !self.tree[index]
-            .flags
-            .contains(RecordFlags::HAS_GRAPHICS_LAYER)
-        {
-            return None;
-        }
-        self.warm[index]
-            .graphics_layer
+        self.graphics_layer_id(id.index())
             .map(|slot| &self.graphics_layers[slot.index()])
     }
 
@@ -158,7 +180,7 @@ impl SceneStore {
         layer: Option<&GraphicsLayer>,
     ) -> GraphicsLayerWrite {
         let index = id.index();
-        let (slot_update, space_changed, stale) = match (self.warm[index].graphics_layer, layer) {
+        let (slot_update, space_changed, stale) = match (self.graphics_layer_id(index), layer) {
             (Some(slot), Some(layer)) => {
                 let current = &mut self.graphics_layers[slot.index()];
                 match current.diff_kind(layer) {
@@ -193,12 +215,17 @@ impl SceneStore {
             (None, None) => return GraphicsLayerWrite::Unchanged,
         };
         if let Some(slot) = slot_update {
-            self.warm[index].graphics_layer = slot;
+            let key = Self::record_map_key(index);
             let flags = self.tree[index].flags;
-            self.tree[index].flags = if slot.is_some() {
-                flags.with(RecordFlags::HAS_GRAPHICS_LAYER)
-            } else {
-                flags.without(RecordFlags::HAS_GRAPHICS_LAYER)
+            self.tree[index].flags = match slot {
+                Some(slot) => {
+                    self.record_graphics_layers.insert(key, slot);
+                    flags.with(RecordFlags::HAS_GRAPHICS_LAYER)
+                }
+                None => {
+                    self.record_graphics_layers.remove(&key);
+                    flags.without(RecordFlags::HAS_GRAPHICS_LAYER)
+                }
             };
         }
         #[cfg(feature = "window-damage")]
@@ -247,7 +274,7 @@ impl SceneStore {
     // itself. Properties left at their defaults go.
     pub(crate) fn edit_props(&mut self, id: RecordId, edit: impl FnOnce(&mut LayerProps)) {
         let index = id.index();
-        let entry = self.warm[index].props;
+        let entry = self.props_id(index);
         let mut fresh = None;
         let props = match entry {
             Some(entry) => &mut self.props[entry.index()],
@@ -267,17 +294,21 @@ impl SceneStore {
         let before = inputs(props);
         edit(props);
         let after = inputs(props);
-        match (entry, props.is_default(), fresh) {
+        let key = Self::record_map_key(index);
+        let presence_changed = match (entry, props.is_default(), fresh) {
             (Some(entry), true, _) => {
                 self.props.remove(entry.index());
-                self.warm[index].props = None;
+                self.record_props.remove(&key);
+                true
             }
             (None, false, Some(props)) => {
-                self.warm[index].props = Some(PropsId::from_index(self.props.insert(props)));
+                self.record_props
+                    .insert(key, PropsId::from_index(self.props.insert(props)));
+                true
             }
-            _ => {}
-        }
-        if self.warm[index].props.is_some() != entry.is_some() {
+            _ => false,
+        };
+        if presence_changed {
             self.sync_props_flags(index);
         }
         // The other flags and the facts follow from the inputs alone.

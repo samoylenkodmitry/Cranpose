@@ -106,11 +106,12 @@ impl ChainState {
         })
     }
 
-    pub(super) fn set_synced(&mut self, revision: u64, inputs: ModifierChainInputs) {
-        self.revision = u32::try_from(revision)
-            .ok()
-            .filter(|&rev| rev != 0 && rev != REVISION_OVERFLOW)
-            .unwrap_or(REVISION_OVERFLOW);
+    pub(super) fn set_synced(&mut self, revision: u32, inputs: ModifierChainInputs) {
+        self.revision = if revision == 0 || revision == REVISION_OVERFLOW {
+            REVISION_OVERFLOW
+        } else {
+            revision
+        };
         self.scale_id = crate::density::intern_scale(inputs.density.density());
         let mut flags = self.flags.get() & !(CHAIN_WINDOW_ROOT_BIT | CHAIN_USES_CHAIN_BIT);
         if inputs.window_root {

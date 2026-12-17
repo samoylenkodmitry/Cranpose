@@ -12,6 +12,8 @@ mod background;
 mod blur;
 mod border;
 mod chain;
+mod rare_chain_state;
+pub(crate) use rare_chain_state::RareChainStates;
 mod clickable;
 mod const_modifier;
 pub(crate) mod coordinator_rect;

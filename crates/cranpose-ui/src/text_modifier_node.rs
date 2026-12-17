@@ -312,7 +312,9 @@ impl TextModifierNode {
     fn with_cache<R>(&self, read: impl FnOnce(&TextLayoutCache) -> R) -> R {
         let cache = self.cache.take();
         let result = read(&cache);
-        self.cache.set(cache);
+        // `self.cache` holds default `Empty` (no heap ownership); forgetting it
+        // avoids invoking `drop_in_place::<TextLayoutCache>` on every read.
+        std::mem::forget(self.cache.replace(cache));
         result
     }
 
@@ -320,7 +322,9 @@ impl TextModifierNode {
     fn with_cache_mut<R>(&self, edit: impl FnOnce(&mut TextLayoutCache) -> R) -> R {
         let mut cache = self.cache.take();
         let result = edit(&mut cache);
-        self.cache.set(cache);
+        // `self.cache` holds default `Empty` (no heap ownership); forgetting it
+        // avoids invoking `drop_in_place::<TextLayoutCache>` on every update.
+        std::mem::forget(self.cache.replace(cache));
         result
     }
 

@@ -316,7 +316,7 @@ impl DetachedSubtree {
             index,
             &mut groups,
         );
-        let group_side = self.group_side.take_for_groups(&groups);
+        let group_side = self.group_side.take_for_groups(&groups, &nodes);
         let root_depth = groups[0].depth();
         for group in &mut groups {
             let shifted = group

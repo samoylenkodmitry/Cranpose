@@ -19,6 +19,13 @@ use crate::{AnchorId, NodeId};
 // than the move it saves.
 const LATE_PAST_RECORDS: usize = 64;
 
+#[derive(Clone, Copy)]
+pub(super) struct NodeRecordWrite {
+    pub(super) record: NodeRecord,
+    pub(super) source: crate::Key,
+    pub(super) child_groups_before: u32,
+}
+
 impl SlotTable {
     pub(in crate::slot) fn group_node_start_at(&self, group_index: usize) -> usize {
         group_segment_start::<NodeSegment>(&self.groups, group_index)
@@ -145,12 +152,16 @@ impl SlotTable {
         if !node_range.is_empty() {
             self.record_segment_range_update_from(node_range.group_index());
         }
-        remove_group_segment_range::<NodeSegment, _>(
+        let removed = remove_group_segment_range::<NodeSegment, _>(
             &mut self.groups,
             &mut self.group_side,
             &mut self.nodes,
             node_range,
-        )
+        );
+        for node in &removed {
+            self.group_side.remove_node_side(node);
+        }
+        removed
     }
 
     fn extract_node_segment_for_groups(
@@ -226,7 +237,7 @@ impl SlotTable {
     }
 
     pub(super) fn node_heap_bytes(&self) -> usize {
-        self.nodes.capacity() * size_of::<NodeRecord>()
+        self.nodes.capacity() * size_of::<NodeRecord>() + self.group_side.node_side_heap_bytes()
     }
 
     pub(super) fn node_debug_capacity(&self) -> usize {
@@ -252,7 +263,11 @@ impl SlotTable {
         self.record_node_at(
             group_index,
             node_index,
-            NodeRecord::active(id, parent_id, generation, source, 0),
+            NodeRecordWrite {
+                record: NodeRecord::active(id, parent_id, generation, 0),
+                source,
+                child_groups_before: 0,
+            },
             &mut Vec::new(),
             super::table::mutation::AncestorSpans::UpdateNow,
         )
@@ -269,15 +284,23 @@ impl SlotTable {
         &mut self,
         group_index: usize,
         node_index: usize,
-        record: NodeRecord,
+        write: NodeRecordWrite,
         late: &mut Vec<NodeRecord>,
         ancestor_spans: super::table::mutation::AncestorSpans,
     ) -> (NodeSlotUpdate, bool) {
+        let NodeRecordWrite {
+            mut record,
+            source,
+            child_groups_before,
+        } = write;
         let node_len = self.group_node_len_checked_at(group_index, "node cursor");
         let (id, generation) = (record.id(), record.generation);
         if node_index < node_len {
             let existing = *self.group_node_record_at(group_index, node_index);
             if existing.id() == id {
+                self.group_side.remove_node_side(&existing);
+                self.group_side
+                    .set_node_side(&mut record, source, child_groups_before);
                 *self.group_node_record_at_mut(group_index, node_index) = record;
                 let update = if existing.generation == generation {
                     NodeSlotUpdate::Reused { id, generation }
@@ -292,6 +315,8 @@ impl SlotTable {
                 return (update, false);
             }
         } else {
+            self.group_side
+                .set_node_side(&mut record, source, child_groups_before);
             let end = self.group_node_start_at(group_index) + node_len;
             let deferred = match self.nodes.len().checked_sub(end) {
                 Some(past) if node_index == node_len && past <= LATE_PAST_RECORDS => {
@@ -309,6 +334,8 @@ impl SlotTable {
             };
             return (NodeSlotUpdate::Inserted { id, generation }, deferred);
         }
+        self.group_side
+            .set_node_side(&mut record, source, child_groups_before);
         let owner = self.groups[group_index].anchor;
         self.insert_group_node(group_index, node_index, record);
         if ancestor_spans == super::table::mutation::AncestorSpans::DeferToFrame {
@@ -333,10 +360,22 @@ impl SlotTable {
         source: crate::Key,
     ) -> Option<(usize, NodeId, u32)> {
         let records = self.group_node_records_at(group_index);
-        (from_index..records.len()).find_map(|index| {
-            let record = &records[index];
-            (record.source == source).then_some((index, record.id(), record.generation))
-        })
+        let target_id = super::types::intern_node_source(source);
+        if target_id != crate::thread_state::NODE_SOURCE_SPILL_ID {
+            (from_index..records.len()).find_map(|index| {
+                let record = &records[index];
+                (record.source_id() == target_id).then_some((index, record.id(), record.generation))
+            })
+        } else {
+            (from_index..records.len()).find_map(|index| {
+                let record = &records[index];
+                (self.group_side.node_source(record) == source).then_some((
+                    index,
+                    record.id(),
+                    record.generation,
+                ))
+            })
+        }
     }
 
     pub(super) fn rotate_node_record_to_cursor_at(
@@ -360,7 +399,11 @@ impl SlotTable {
             return None;
         }
         let node = self.group_node_records_at(group_index).get(node_index)?;
-        Some((node.id(), node.generation, node.source))
+        Some((
+            node.id(),
+            node.generation,
+            self.group_side.node_source(node),
+        ))
     }
 
     pub(super) fn remove_group_node_range(

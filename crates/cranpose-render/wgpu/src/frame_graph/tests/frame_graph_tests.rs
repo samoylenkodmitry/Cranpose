@@ -707,3 +707,91 @@ fn mapped_upload_ring_caps_retained_buffers_after_burst() {
         super::MAX_POOLED_GENERATIONS
     );
 }
+
+#[test]
+fn mapped_upload_ring_reclaims_oversized_idle_generation_in_free_pool() {
+    let (_lock, device, queue) = super::upload_test_device();
+    let mode = super::UploadMode::for_device(&device);
+    if mode != super::UploadMode::Mapped {
+        return;
+    }
+    let layout = dynamic_uniform_layout(&device);
+    let spec = super::UploadAllocatorSpec::uniform("Mapped Ring Uniform", "Mapped Ring BG", 64);
+    let wait_idle = || {
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })
+            .expect("idle device");
+    };
+    let max_ring_capacity = |allocators: &super::FrameUploadAllocators| -> u64 {
+        allocators
+            .rings
+            .iter()
+            .flatten()
+            .flat_map(|ring| {
+                ring.generations.iter().chain(
+                    ring.chunks
+                        .iter()
+                        .flat_map(super::mapped_pool::MappedPool::iter),
+                )
+            })
+            .map(|generation| generation.capacity)
+            .max()
+            .unwrap_or(0)
+    };
+    let mut allocators = super::FrameUploadAllocators {
+        rings: Some(super::frame_rings(&device, mode)),
+        ..Default::default()
+    };
+    let chunk = [7u8; 4096];
+    let small = [7u8; 64];
+
+    // Frame 0 stages 512 KiB so `frame_need` rises well past MIN_UPLOAD_BUFFER_BYTES.
+    for _ in 0..128 {
+        let _upload = allocators.upload_uniform(
+            super::UploadAllocatorId::Viewport,
+            spec,
+            &device,
+            &layout,
+            &chunk,
+        );
+    }
+    let _: super::FrameCommandStats = allocators.encode_pending(&queue);
+    allocators.finish_frame();
+
+    let submit_small = |allocators: &mut super::FrameUploadAllocators| {
+        let _upload = allocators.upload_uniform(
+            super::UploadAllocatorId::Viewport,
+            spec,
+            &device,
+            &layout,
+            &small,
+        );
+        let _: super::FrameCommandStats = allocators.encode_pending(&queue);
+        allocators.finish_frame();
+        allocators.recall();
+        wait_idle();
+    };
+
+    // Frame 1 opens an oversized single generation (G_big > MIN_UPLOAD_BUFFER_BYTES)
+    // while Frame 0's buffers are still unmapped, then shrinks `frame_need` to MIN.
+    submit_small(&mut allocators);
+
+    assert!(
+        max_ring_capacity(&allocators) > MIN_UPLOAD_BUFFER_BYTES,
+        "expected an oversized generation > MIN_UPLOAD_BUFFER_BYTES after startup spike"
+    );
+
+    // Run past IDLE_FRAMES with small steady uploads, plus idle frames.
+    for _ in 0..=IDLE_FRAMES + 5 {
+        submit_small(&mut allocators);
+    }
+
+    assert!(
+        max_ring_capacity(&allocators) <= MIN_UPLOAD_BUFFER_BYTES,
+        "oversized idle generation sitting in free must be reclaimed after recent-peak decay (max_cap={})",
+        max_ring_capacity(&allocators)
+    );
+}
