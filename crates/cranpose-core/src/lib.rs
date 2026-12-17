@@ -126,7 +126,7 @@ pub(crate) use recompose_scope::{BodyRun, RecomposeScopeInner, ScopeRead};
 pub use recompose_scope::{RecomposeOptions, RecomposeScope, RecomposeScopeRegistryDebugStats};
 mod recycle_pool;
 mod recycled_node;
-use recycle_pool::{PooledNode, RecyclePool};
+use recycle_pool::{PooledNode, RecyclePool, RecyclePools};
 pub use recycled_node::{RecyclableShell, RecycleOrigin, RecycledNode, RecycledNodeInsertion};
 mod retention;
 /// The runtime in which a composition runs: state cells, UI tasks, frame callbacks and the queue of

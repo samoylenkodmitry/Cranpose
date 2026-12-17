@@ -70,6 +70,57 @@ impl PooledNode {
 // and drops it first: a ring, so a full list drops one without moving the
 // others.
 #[derive(Default)]
+pub(crate) struct RecyclePools {
+    entries: Vec<(std::any::TypeId, RecyclePool)>,
+}
+
+impl RecyclePools {
+    #[inline]
+    pub(crate) fn find(&self, key: &std::any::TypeId) -> Option<&RecyclePool> {
+        self.entries
+            .iter()
+            .find_map(|(known, pool)| (known == key).then_some(pool))
+    }
+
+    #[inline]
+    pub(crate) fn find_mut(&mut self, key: &std::any::TypeId) -> Option<&mut RecyclePool> {
+        self.entries
+            .iter_mut()
+            .find_map(|(known, pool)| (known == key).then_some(pool))
+    }
+
+    #[inline]
+    pub(crate) fn pool_mut(&mut self, key: std::any::TypeId) -> &mut RecyclePool {
+        if let Some(index) = self.entries.iter().position(|(known, _)| *known == key) {
+            return &mut self.entries[index].1;
+        }
+        self.push_pool(key)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn push_pool(&mut self, key: std::any::TypeId) -> &mut RecyclePool {
+        self.entries.push((key, RecyclePool::default()));
+        &mut self.entries.last_mut().expect("pool just pushed").1
+    }
+
+    #[inline]
+    pub(crate) fn values(&self) -> impl Iterator<Item = &RecyclePool> {
+        self.entries.iter().map(|(_, pool)| pool)
+    }
+
+    #[inline]
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut RecyclePool> {
+        self.entries.iter_mut().map(|(_, pool)| pool)
+    }
+
+    #[inline]
+    pub(crate) fn capacity(&self) -> usize {
+        self.entries.capacity()
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct RecyclePool {
     pub(crate) warm: VecDeque<PooledNode>,
     pub(crate) returning: VecDeque<PooledNode>,

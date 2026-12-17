@@ -76,10 +76,15 @@ impl StableIndex {
         self.entry(id).generation & !VIRTUAL
     }
 
-    /// Puts `id`'s node in dense storage `slot`, keeping its generation.
-    pub(crate) fn set_slot(&mut self, id: NodeId, slot: usize) {
+    /// Puts `id`'s node in dense storage `slot`, keeping its generation and returning it.
+    pub(crate) fn set_slot(&mut self, id: NodeId, slot: usize) -> u32 {
         debug_assert!(slot < NO_SLOT as usize, "dense slot {slot} past the index");
-        self.update(id, |entry| entry.slot = slot as u32);
+        let mut generation = 0;
+        self.update(id, |entry| {
+            entry.slot = slot as u32;
+            generation = entry.generation & !VIRTUAL;
+        });
+        generation
     }
 
     /// Puts a newly made `id`'s node in dense storage `slot`, at generation 0.

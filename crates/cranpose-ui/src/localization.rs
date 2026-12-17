@@ -150,7 +150,8 @@ fn text_locales() -> CompositionLocal<Option<crate::text::LocaleList>> {
 
 pub(crate) fn apply_text_locale(mut style: crate::text::TextStyle) -> crate::text::TextStyle {
     if style.span_style.locale_list.is_none() {
-        style.span_style.locale_list = text_locales().current();
+        style.span_style.locale_list =
+            crate::environment_locals::current_optional_local(|locals| &locals.text_locales);
     }
     style
 }
@@ -176,7 +177,9 @@ pub(crate) fn apply_shared_text_locale(
     if style.span_style.locale_list.is_some() {
         return style;
     }
-    let Some(locales) = text_locales().current() else {
+    let Some(locales) =
+        crate::environment_locals::current_optional_local(|locals| &locals.text_locales)
+    else {
         return style;
     };
     crate::thread_state::with(|state| {

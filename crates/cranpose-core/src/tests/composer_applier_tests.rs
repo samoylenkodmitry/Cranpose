@@ -1048,8 +1048,7 @@ fn recyclable_emit_discards_mismatched_recycled_shell() {
     applier
         .state
         .recycle_pools
-        .entry(key)
-        .or_default()
+        .pool_mut(key)
         .warm
         .push_back(PooledNode::from_recycled(RecycledNode::from_shell(
             NodeId(0),
@@ -1119,8 +1118,7 @@ fn recyclable_emit_creates_fresh_id_when_recycled_stable_id_is_live() {
     applier
         .state
         .recycle_pools
-        .entry(key)
-        .or_default()
+        .pool_mut(key)
         .warm
         .push_back(PooledNode::from_recycled(RecycledNode::from_shell(
             live_id,

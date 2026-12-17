@@ -95,6 +95,7 @@ impl PlainChars {
     // The glyph of `ch` and its advance when `ch` is plain, from its slot,
     // or from `read` of `ch` the first time. A glyph or an advance a slot
     // cannot hold is not plain.
+    #[inline]
     pub(crate) fn char(
         &mut self,
         ch: char,
@@ -165,6 +166,7 @@ impl PlainChars {
 
     // What stands between the glyphs of `first` and `second`, from their
     // cell, or from `read` the first time.
+    #[inline]
     pub(crate) fn pair(
         &mut self,
         first: PlainChar,

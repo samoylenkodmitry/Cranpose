@@ -89,9 +89,19 @@ pub(crate) fn cached_local<T: Clone>(
 // The value in scope of the local that `cell` keeps, read where it is kept:
 // a read through a copy of the local clones and drops its handles, one of
 // them atomic, at each read.
-pub(crate) fn current_local<T: Clone + 'static>(
-    cell: impl FnOnce(&EnvironmentLocals) -> &OnceCell<CompositionLocal<T>>,
-    initialize: impl FnOnce() -> CompositionLocal<T>,
-) -> T {
-    crate::thread_state::with_environment(|locals| cell(locals).get_or_init(initialize).current())
+// The value in scope of an `Option<T>` local whose default is `None`: when the
+// local was never created on this thread, or no provider frame is active on the
+// current composer, no provider can be in scope and the read returns `None`
+// without initializing the cell or walking the local stack.
+#[inline]
+pub(crate) fn current_optional_local<T: Clone + 'static>(
+    cell: impl FnOnce(&EnvironmentLocals) -> &OnceCell<CompositionLocal<Option<T>>>,
+) -> Option<T> {
+    crate::thread_state::with_environment(|locals| {
+        let local = cell(locals).get()?;
+        if matches!(cranpose_core::current_local_stack_stamp(), Some((0, _))) {
+            return None;
+        }
+        local.current()
+    })
 }
