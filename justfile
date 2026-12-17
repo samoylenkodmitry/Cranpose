@@ -163,6 +163,15 @@ check-emscripten:
     scripts/ci/rustup_locked.sh toolchain install nightly-2026-10-03 --profile minimal --component rust-src
     CARGO_TARGET_DIR={{quote(wasm_checks_target)}} RUSTFLAGS="-D warnings" cargo +nightly-2026-10-03 check -Zbuild-std=std,panic_abort --target wasm32-unknown-emscripten -p cranpose --features renderer-wgpu,embedded-default-font
 
+# Type-check the build of CranOS (github.com/samoylenkodmitry/cranos), a
+# bare-metal OS whose GUI and apps run on Cranpose: `target_os = "zkvm"`, one
+# thread, std built from rust-src and the GPU driver behind `wgpu::custom`.
+# scripts/ci/x86_64-cranos.json is a copy of CranOS's target file; the features
+# are the ones CranOS turns on.
+check-cranos:
+    scripts/ci/rustup_locked.sh toolchain install nightly-2026-10-03 --profile minimal --component rust-src
+    CARGO_TARGET_DIR={{quote(wasm_checks_target)}} RUSTFLAGS='-D warnings --cfg getrandom_backend="custom"' cargo +nightly-2026-10-03 check -Zbuild-std=std,panic_abort -Zbuild-std-features=compiler-builtins-mem -Zjson-target-spec --target scripts/ci/x86_64-cranos.json -p cranpose -p desktop-app -p cranpose-audio --no-default-features --features cranpose/renderer-pixels,cranpose/native-windows,cranpose/embedded-default-font,cranpose/host-timers,cranpose/wgpu-custom,desktop-app/renderer-pixels
+
 # Run in Node the core tests whose paths differ under Emscripten: delays the
 # host's drains fire and work launched on the runtime. Installs Emscripten
 # 4.0.20, the version of Godot 4.7's web templates, on first use.
@@ -1824,7 +1833,7 @@ ci: fmt-check typos workflow-lint versions twin-matrix-check check-forks test-fo
 # Needs a Linux box with the X11 stack, an Android SDK and (on macOS) Xcode.
 
 # Every gate, including the platform builds and the robot suite.
-ci-full: ci clippy-ios clippy-android web-backends web-size-budget wasm-feature-floor android watchos robot vulkan-sync test-emscripten
+ci-full: ci clippy-ios clippy-android web-backends web-size-budget wasm-feature-floor android watchos robot vulkan-sync test-emscripten check-cranos
 
 liquid-reference-traces output bundle="io.cranpose.liquid-reference" device="booted":
     python3 apps/liquid-reference/collect-traces.py '{{output}}' --bundle '{{bundle}}' --device '{{device}}'

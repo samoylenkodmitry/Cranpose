@@ -279,12 +279,13 @@ jobs:
           scripts/ci/provision_toolchain.sh
           scripts/ci/rustup_locked.sh target add wasm32-unknown-unknown
 
-      - name: Run wasm clippy and Emscripten checks
+      - name: Run wasm clippy, Emscripten and CranOS checks
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
         run: |
           scripts/ci/side_by_side.sh -- \
             just clippy-wasm -- \
-            just test-emscripten
+            just test-emscripten -- \
+            just check-cranos
 
       - name: Remember that this tree passed
         if: ${{ success() && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}

@@ -14,8 +14,8 @@ Cranpose brings the Jetpack Compose model to Rust. Composable functions describe
 the UI. State changes trigger recomposition. Modifiers control layout, input and
 graphics. Cranpose supplies the platform window and device services.
 
-Use the same Rust UI on Linux, macOS, Windows, Android, Wear OS, iOS, Apple Watch
-and the web.
+Use the same Rust UI on Linux, macOS, Windows, Android, Wear OS, iOS, Apple Watch,
+the web and CranOS, a bare-metal OS.
 Add Cranpose screens to an existing Android Compose or UIKit app, or place native
 controls inside a Cranpose screen.
 
@@ -268,7 +268,11 @@ uses `cranpose/embed` for a Rust UI inside an IDE tool window.
 
 ## Bare metal OS
 
-[cranos](https://github.com/samoylenkodmitry/cranos)
+[CranOS](https://github.com/samoylenkodmitry/cranos) is a bare-metal x86_64 OS.
+Its GUI and its apps run on Cranpose. CranOS builds Cranpose for
+`target_os = "zkvm"` with one thread and supplies its GPU driver through
+`wgpu::custom`, the `wgpu-custom` feature. `just check-cranos` type-checks that
+build.
 
 ## Choose APIs
 
