@@ -276,3 +276,155 @@ fn a_homogeneous_matrix_is_scaled_to_a_last_entry_of_one() {
         "a matrix whose last entry is zero has no such scale and is kept"
     );
 }
+
+#[test]
+fn text_primitive_preserves_clips_overflows_large_node_ids_and_custom_font_sizes() {
+    let rect = Rect {
+        x: 12.0,
+        y: 8.5,
+        width: 40.0,
+        height: 16.0,
+    };
+    let make = |node_id, overflow, clip, font_size| {
+        TextPrimitiveNode::new(TextPrimitiveSpec {
+            node_id,
+            rect,
+            render_text: std::sync::Arc::clone(
+                cranpose_ui::text::AnnotatedString::from("sample").render_string(),
+            ),
+            layout: cranpose_text::TextLayout::default(),
+            text_style: std::sync::Arc::new(TextStyle::default()),
+            font_size,
+            overflow,
+            clip,
+            paint: Default::default(),
+        })
+    };
+
+    let padded_clip = Some(Rect {
+        x: rect.x - 1.0,
+        y: rect.y - 1.0,
+        width: 42.0,
+        height: 18.0,
+    });
+    let aligned_clip = Some(Rect {
+        x: rect.x,
+        y: rect.y,
+        width: 38.25,
+        height: 14.5,
+    });
+    let panned_clip = Some(Rect {
+        x: rect.x + 3.125,
+        y: rect.y - 0.333,
+        width: 5000.25,
+        height: 19.75,
+    });
+    let default_font_size =
+        TextStyle::default().resolve_font_size(cranpose_ui_graphics::DEFAULT_FONT_SIZE);
+
+    let mut node = make(
+        NodeId(42),
+        TextOverflow::Clip,
+        padded_clip,
+        default_font_size,
+    );
+    assert_eq!(node.node_id(), NodeId(42), "inline node id round-trips");
+    assert_eq!(node.clip(), padded_clip, "padded Q16 clip round-trips");
+    assert_eq!(
+        node.overflow(),
+        TextOverflow::Clip,
+        "inline overflow round-trips"
+    );
+    assert_eq!(
+        node.font_size(),
+        default_font_size,
+        "style font size round-trips"
+    );
+
+    node.set_clip(aligned_clip);
+    assert_eq!(node.clip(), aligned_clip, "aligned Q16 clip round-trips");
+    node.set_clip(panned_clip);
+    assert_eq!(
+        node.clip(),
+        panned_clip,
+        "panned/large rare clip round-trips"
+    );
+
+    let large_id = NodeId(usize::MAX - 5);
+    node.set_node_id(large_id);
+    assert_eq!(node.node_id(), large_id, "large node id spills cleanly");
+
+    let scaled = TextOverflow::ScaleDown {
+        min_font_size_sp: 9.5,
+    };
+    node.set_overflow(scaled);
+    assert_eq!(
+        node.overflow(),
+        scaled,
+        "ScaleDown min_font_size_sp round-trips"
+    );
+
+    node.set_clip(None);
+    node.set_overflow(TextOverflow::Clip);
+    node.set_node_id(NodeId(42));
+    assert_eq!(
+        node,
+        make(NodeId(42), TextOverflow::Clip, None, default_font_size),
+        "clearing rare state restores canonical equality"
+    );
+
+    let custom = make(NodeId(7), TextOverflow::Ellipsis, None, 21.5);
+    assert_eq!(
+        custom.font_size(),
+        21.5,
+        "custom font size diverges from style cleanly"
+    );
+    assert_eq!(
+        custom.overflow(),
+        TextOverflow::Ellipsis,
+        "ellipsis overflow preserved"
+    );
+}
+
+#[test]
+fn scene_store_preserves_fractional_and_large_content_offsets() {
+    use cranpose_ui_graphics::Point;
+
+    use crate::scene_store::{RecordKind, RecordSeed};
+
+    let mut store = SceneStore::new();
+    let root = store.insert(RecordSeed {
+        kind: RecordKind::Layer,
+        node: Some(NodeId(1)),
+        parent: None,
+    });
+    let samples = [
+        Point::new(0.0, 0.0),
+        Point::new(4.0, 8.25),
+        Point::new(-12.5, 3.0625),
+        Point::new(1.0 / 3.0, -0.0),
+        Point::new(5000.5, -3000.25),
+        Point::new(0.0, 0.0),
+    ];
+    for sample in samples {
+        store.set_content_offset(root, sample);
+        let got = store.content_offset(root);
+        assert_eq!(
+            (got.x.to_bits(), got.y.to_bits()),
+            (sample.x.to_bits(), sample.y.to_bits()),
+            "content_offset must preserve exact float bits for {sample:?}"
+        );
+    }
+    store.set_content_offset(root, Point::new(1.0 / 3.0, 4096.25));
+    store.remove_subtree(root);
+    let fresh = store.insert(RecordSeed {
+        kind: RecordKind::Layer,
+        node: Some(NodeId(2)),
+        parent: None,
+    });
+    assert_eq!(
+        store.content_offset(fresh),
+        Point::ZERO,
+        "reused row after rare offset removal starts at zero"
+    );
+}

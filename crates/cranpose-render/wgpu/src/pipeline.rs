@@ -598,14 +598,12 @@ fn emit_text_style_draws<S: TextStyleDrawSink>(
         snap_anchor,
     } = placement;
     let TextPrimitiveNode {
-        node_id,
         render_text,
         layout,
         text_style,
-        font_size,
         ..
     } = node;
-    let (node_id, font_size) = (*node_id, *font_size);
+    let (node_id, font_size) = (node.node_id(), node.font_size());
     let text_scale = layer_uniform_scale(content_layer);
     let transformed_text_rect = apply_layer_to_rect(text_rect, rect, content_layer);
     // A box or a line of the text, in layout pixels, filled with `brush`
@@ -732,7 +730,7 @@ fn emit_text_glyph_draws<S: TextStyleDrawSink>(
     }
 
     sink.push_text(TextDraw::new(TextDrawInit {
-        node_id: node.node_id,
+        node_id: node.node_id(),
         rect: text_rect,
         snap_anchor: None,
         text: DrawnText::of(Arc::clone(&node.render_text), style, node.paint().spread),
@@ -741,7 +739,7 @@ fn emit_text_glyph_draws<S: TextStyleDrawSink>(
         layer_paint: fallback.1.clone(),
         text_style: Arc::clone(style),
         style_hash: style.render_hash(),
-        font_size: node.font_size,
+        font_size: node.font_size(),
         scale: text_scale,
         clip: text_clip,
     }));

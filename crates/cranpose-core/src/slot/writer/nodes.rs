@@ -282,14 +282,7 @@ impl SlotWriteSession<'_> {
             Some(group_index) => self.table.record_node_at(
                 group_index,
                 node_cursor,
-                NodeRecord::active(
-                    group_anchor,
-                    id,
-                    parent_id,
-                    generation,
-                    source,
-                    frame.ended_children,
-                ),
+                NodeRecord::active(id, parent_id, generation, source, frame.ended_children),
                 &mut self.state.late_nodes,
                 super::super::table::mutation::AncestorSpans::DeferToFrame,
             ),

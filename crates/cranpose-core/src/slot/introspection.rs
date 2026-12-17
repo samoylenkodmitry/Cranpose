@@ -159,14 +159,14 @@ impl SlotTable {
                 });
             }
         }
-        for (group_index, _) in self.groups.iter().enumerate() {
+        for (group_index, group) in self.groups.iter().enumerate() {
             for (node_index, node) in self.group_node_records_at(group_index).iter().enumerate() {
                 rows.push(SlotDebugEntry {
                     kind: SlotDebugEntryKind::Node,
                     path: format!("group[{group_index}].node[{node_index}]"),
                     line: format!(
                         "Node(owner={:?}, parent={:?}, id={}, gen={}, lifecycle={:?})",
-                        node.owner,
+                        group.anchor,
                         node.parent_id,
                         node.id(),
                         node.generation,

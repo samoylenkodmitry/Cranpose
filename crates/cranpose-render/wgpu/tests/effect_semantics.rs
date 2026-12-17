@@ -1933,29 +1933,17 @@ fn gradient_dstout_alpha_fixture() -> LayerNode {
                 },
                 Color(0.10, 0.55, 0.95, 1.0),
             ),
-            RenderNode::Primitive(PrimitiveEntry {
-                phase: PrimitivePhase::BeforeChildren,
-                node: PrimitiveNode::Text(Box::new(support::with_layout(TextPrimitiveNode {
-                    node_id: NodeId(201),
-                    rect: Rect {
-                        x: 20.0,
-                        y: 36.0,
-                        width: 48.0,
-                        height: 18.0,
-                    },
-                    render_text: cranpose_ui::text::shared_plain_render_string("TOP"),
-                    text_style: std::sync::Arc::new(TextStyle::from_span_style(SpanStyle {
-                        color: Some(Color::WHITE),
-                        font_size: TextUnit::Sp(14.0),
-                        ..Default::default()
-                    })),
-                    font_size: 14.0,
-                    overflow: TextLayoutOptions::default().overflow,
-                    clip: None,
-                    paint: Default::default(),
-                    layout: Default::default(),
-                }))),
-            }),
+            support::text_node(
+                201,
+                "TOP",
+                Rect {
+                    x: 20.0,
+                    y: 36.0,
+                    width: 48.0,
+                    height: 18.0,
+                },
+                14.0,
+            ),
             gradient_dstout_rect(
                 Rect {
                     x: 0.0,
@@ -2801,25 +2789,27 @@ fn translation_only_wrapper_with_plain_text_only_fixture(wrapper_translation: Po
         GraphicsLayer::default(),
         vec![RenderNode::Primitive(PrimitiveEntry {
             phase: PrimitivePhase::BeforeChildren,
-            node: PrimitiveNode::Text(Box::new(support::with_layout(TextPrimitiveNode {
-                node_id: NodeId(99),
-                rect: Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: TRANSLATED_TEXT_LOCAL_SIZE.0 as f32,
-                    height: 20.0,
+            node: PrimitiveNode::Text(Box::new(support::with_layout(TextPrimitiveNode::new(
+                cranpose_render_common::graph::TextPrimitiveSpec {
+                    node_id: NodeId(99),
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: TRANSLATED_TEXT_LOCAL_SIZE.0 as f32,
+                        height: 20.0,
+                    },
+                    render_text: cranpose_ui::text::shared_plain_render_string("Label"),
+                    text_style: std::sync::Arc::new(TextStyle::from_span_style(SpanStyle {
+                        color: Some(Color::WHITE),
+                        ..Default::default()
+                    })),
+                    font_size: 16.0,
+                    overflow: TextLayoutOptions::default().overflow,
+                    clip: None,
+                    paint: Default::default(),
+                    layout: Default::default(),
                 },
-                render_text: cranpose_ui::text::shared_plain_render_string("Label"),
-                text_style: std::sync::Arc::new(TextStyle::from_span_style(SpanStyle {
-                    color: Some(Color::WHITE),
-                    ..Default::default()
-                })),
-                font_size: 16.0,
-                overflow: TextLayoutOptions::default().overflow,
-                clip: None,
-                paint: Default::default(),
-                layout: Default::default(),
-            }))),
+            )))),
         })],
     );
     let wrapper = layer(
@@ -3088,22 +3078,24 @@ fn translation_only_wrapper_with_text_style_fixture(
             ),
             RenderNode::Primitive(PrimitiveEntry {
                 phase: PrimitivePhase::BeforeChildren,
-                node: PrimitiveNode::Text(Box::new(support::with_layout(TextPrimitiveNode {
-                    node_id: NodeId(1),
-                    rect: Rect {
-                        x: 4.0,
-                        y: 2.0,
-                        width: 24.0,
-                        height: 14.0,
+                node: PrimitiveNode::Text(Box::new(support::with_layout(TextPrimitiveNode::new(
+                    cranpose_render_common::graph::TextPrimitiveSpec {
+                        node_id: NodeId(1),
+                        rect: Rect {
+                            x: 4.0,
+                            y: 2.0,
+                            width: 24.0,
+                            height: 14.0,
+                        },
+                        render_text: cranpose_ui::text::shared_plain_render_string("Text"),
+                        text_style: std::sync::Arc::new(text_style),
+                        font_size: 14.0,
+                        overflow: TextLayoutOptions::default().overflow,
+                        clip: None,
+                        paint: Default::default(),
+                        layout: Default::default(),
                     },
-                    render_text: cranpose_ui::text::shared_plain_render_string("Text"),
-                    text_style: std::sync::Arc::new(text_style),
-                    font_size: 14.0,
-                    overflow: TextLayoutOptions::default().overflow,
-                    clip: None,
-                    paint: Default::default(),
-                    layout: Default::default(),
-                }))),
+                )))),
             }),
         ],
     );
@@ -3160,22 +3152,26 @@ fn translation_only_wrapper_with_multispan_showcase_text_fixture(
         GraphicsLayer::default(),
         vec![RenderNode::Primitive(PrimitiveEntry {
             phase: PrimitivePhase::BeforeChildren,
-            node: PrimitiveNode::Text(Box::new(support::with_layout(TextPrimitiveNode {
-                node_id: NodeId(101),
-                rect: Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 320.0,
-                    height: 24.0,
+            node: PrimitiveNode::Text(Box::new(support::with_layout(TextPrimitiveNode::new(
+                cranpose_render_common::graph::TextPrimitiveSpec {
+                    node_id: NodeId(101),
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 320.0,
+                        height: 24.0,
+                    },
+                    render_text: std::sync::Arc::clone(showcase_multispan_text().render_string()),
+                    text_style: std::sync::Arc::new(TextStyle::from_span_style(
+                        SpanStyle::default(),
+                    )),
+                    font_size: 16.0,
+                    overflow: TextLayoutOptions::default().overflow,
+                    clip: None,
+                    paint: Default::default(),
+                    layout: Default::default(),
                 },
-                render_text: std::sync::Arc::clone(showcase_multispan_text().render_string()),
-                text_style: std::sync::Arc::new(TextStyle::from_span_style(SpanStyle::default())),
-                font_size: 16.0,
-                overflow: TextLayoutOptions::default().overflow,
-                clip: None,
-                paint: Default::default(),
-                layout: Default::default(),
-            }))),
+            )))),
         })],
     );
     let wrapper = layer(
@@ -3237,24 +3233,28 @@ fn showcase_card_wrapper(wrapper_translation: Point) -> LayerNode {
             }),
             RenderNode::Primitive(PrimitiveEntry {
                 phase: PrimitivePhase::BeforeChildren,
-                node: PrimitiveNode::Text(Box::new(support::with_layout(TextPrimitiveNode {
-                    node_id: NodeId(102),
-                    rect: Rect {
-                        x: 8.0,
-                        y: 4.0,
-                        width: 304.0,
-                        height: 24.0,
+                node: PrimitiveNode::Text(Box::new(support::with_layout(TextPrimitiveNode::new(
+                    cranpose_render_common::graph::TextPrimitiveSpec {
+                        node_id: NodeId(102),
+                        rect: Rect {
+                            x: 8.0,
+                            y: 4.0,
+                            width: 304.0,
+                            height: 24.0,
+                        },
+                        render_text: std::sync::Arc::clone(
+                            showcase_multispan_text().render_string(),
+                        ),
+                        text_style: std::sync::Arc::new(TextStyle::from_span_style(
+                            SpanStyle::default(),
+                        )),
+                        font_size: 16.0,
+                        overflow: TextLayoutOptions::default().overflow,
+                        clip: None,
+                        paint: Default::default(),
+                        layout: Default::default(),
                     },
-                    render_text: std::sync::Arc::clone(showcase_multispan_text().render_string()),
-                    text_style: std::sync::Arc::new(TextStyle::from_span_style(
-                        SpanStyle::default(),
-                    )),
-                    font_size: 16.0,
-                    overflow: TextLayoutOptions::default().overflow,
-                    clip: None,
-                    paint: Default::default(),
-                    layout: Default::default(),
-                }))),
+                )))),
             }),
         ],
     );
@@ -3305,22 +3305,26 @@ fn translation_only_wrapper_with_padded_multispan_showcase_text_fixture(
         GraphicsLayer::default(),
         vec![RenderNode::Primitive(PrimitiveEntry {
             phase: PrimitivePhase::BeforeChildren,
-            node: PrimitiveNode::Text(Box::new(support::with_layout(TextPrimitiveNode {
-                node_id: NodeId(103),
-                rect: Rect {
-                    x: 8.0,
-                    y: 4.0,
-                    width: 304.0,
-                    height: 24.0,
+            node: PrimitiveNode::Text(Box::new(support::with_layout(TextPrimitiveNode::new(
+                cranpose_render_common::graph::TextPrimitiveSpec {
+                    node_id: NodeId(103),
+                    rect: Rect {
+                        x: 8.0,
+                        y: 4.0,
+                        width: 304.0,
+                        height: 24.0,
+                    },
+                    render_text: std::sync::Arc::clone(showcase_multispan_text().render_string()),
+                    text_style: std::sync::Arc::new(TextStyle::from_span_style(
+                        SpanStyle::default(),
+                    )),
+                    font_size: 16.0,
+                    overflow: TextLayoutOptions::default().overflow,
+                    clip: None,
+                    paint: Default::default(),
+                    layout: Default::default(),
                 },
-                render_text: std::sync::Arc::clone(showcase_multispan_text().render_string()),
-                text_style: std::sync::Arc::new(TextStyle::from_span_style(SpanStyle::default())),
-                font_size: 16.0,
-                overflow: TextLayoutOptions::default().overflow,
-                clip: None,
-                paint: Default::default(),
-                layout: Default::default(),
-            }))),
+            )))),
         })],
     );
     let wrapper = layer(
@@ -3364,32 +3368,34 @@ fn gradient_stroke_text_fixture() -> LayerNode {
         GraphicsLayer::default(),
         vec![RenderNode::Primitive(PrimitiveEntry {
             phase: PrimitivePhase::BeforeChildren,
-            node: PrimitiveNode::Text(Box::new(support::with_layout(TextPrimitiveNode {
-                node_id: NodeId(77),
-                rect: Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 120.0,
-                    height: 28.0,
+            node: PrimitiveNode::Text(Box::new(support::with_layout(TextPrimitiveNode::new(
+                cranpose_render_common::graph::TextPrimitiveSpec {
+                    node_id: NodeId(77),
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 120.0,
+                        height: 28.0,
+                    },
+                    render_text: cranpose_ui::text::shared_plain_render_string("Gradient"),
+                    text_style: std::sync::Arc::new(TextStyle::from_span_style(SpanStyle {
+                        brush: Some(Brush::linear_gradient(vec![
+                            Color(0.42, 0.94, 1.0, 1.0),
+                            Color(0.75, 0.84, 1.0, 1.0),
+                            Color(1.0, 0.76, 0.54, 1.0),
+                        ])),
+                        alpha: Some(0.92),
+                        font_size: TextUnit::Sp(20.0),
+                        draw_style: Some(TextDrawStyle::Stroke { width: 3.8 }),
+                        ..Default::default()
+                    })),
+                    font_size: 20.0,
+                    overflow: TextLayoutOptions::default().overflow,
+                    clip: None,
+                    paint: Default::default(),
+                    layout: Default::default(),
                 },
-                render_text: cranpose_ui::text::shared_plain_render_string("Gradient"),
-                text_style: std::sync::Arc::new(TextStyle::from_span_style(SpanStyle {
-                    brush: Some(Brush::linear_gradient(vec![
-                        Color(0.42, 0.94, 1.0, 1.0),
-                        Color(0.75, 0.84, 1.0, 1.0),
-                        Color(1.0, 0.76, 0.54, 1.0),
-                    ])),
-                    alpha: Some(0.92),
-                    font_size: TextUnit::Sp(20.0),
-                    draw_style: Some(TextDrawStyle::Stroke { width: 3.8 }),
-                    ..Default::default()
-                })),
-                font_size: 20.0,
-                overflow: TextLayoutOptions::default().overflow,
-                clip: None,
-                paint: Default::default(),
-                layout: Default::default(),
-            }))),
+            )))),
         })],
     );
 

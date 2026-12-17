@@ -46,21 +46,23 @@ fn hidden_text_at(rect: Rect, clip: Option<Rect>) -> RenderNode {
     let annotated = AnnotatedString::from("M");
     RenderNode::Primitive(PrimitiveEntry {
         phase: PrimitivePhase::BeforeChildren,
-        node: PrimitiveNode::Text(Box::new(support::with_layout(TextPrimitiveNode {
-            node_id: NodeId(51_001),
-            rect,
-            render_text: std::sync::Arc::clone(annotated.render_string()),
-            text_style: std::sync::Arc::new(TextStyle::from_span_style(SpanStyle {
-                color: Some(Color::BLACK),
-                font_size: TextUnit::Sp(18.0),
-                ..Default::default()
-            })),
-            font_size: 18.0,
-            overflow: TextLayoutOptions::default().overflow,
-            clip,
-            paint: Default::default(),
-            layout: Default::default(),
-        }))),
+        node: PrimitiveNode::Text(Box::new(support::with_layout(TextPrimitiveNode::new(
+            cranpose_render_common::graph::TextPrimitiveSpec {
+                node_id: NodeId(51_001),
+                rect,
+                render_text: std::sync::Arc::clone(annotated.render_string()),
+                text_style: std::sync::Arc::new(TextStyle::from_span_style(SpanStyle {
+                    color: Some(Color::BLACK),
+                    font_size: TextUnit::Sp(18.0),
+                    ..Default::default()
+                })),
+                font_size: 18.0,
+                overflow: TextLayoutOptions::default().overflow,
+                clip,
+                paint: Default::default(),
+                layout: Default::default(),
+            },
+        )))),
     })
 }
 

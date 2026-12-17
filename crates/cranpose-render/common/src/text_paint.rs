@@ -40,9 +40,8 @@ pub struct TextPaint {
     /// How far past their outlines the glyphs put ink: a stroke's outer
     /// half, and the bold or italic a face of the layout synthesizes.
     pub spread: InkSpread,
-    // The font size and the bold and italic the layout synthesizes, which
-    // a paint shared among texts of one style was worked out at.
-    font_size: f32,
+    /// Resolved font size in logical pixels used to compute this paint.
+    pub font_size: f32,
     synthesized: SynthesizedStyle,
 }
 
@@ -188,6 +187,12 @@ impl TextPaintCache {
             Arc::new(TextPaint::of(style, style_hash, spans, text))
         };
         Self(OnceCell::from(paint))
+    }
+
+    /// The cached paint if already populated, without computing it.
+    #[inline]
+    pub fn cached(&self) -> Option<&TextPaint> {
+        self.0.get().map(Arc::as_ref)
     }
 
     /// The cached paint, or the one `compute` returns, which the cache then

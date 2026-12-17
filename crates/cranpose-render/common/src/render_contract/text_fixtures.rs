@@ -198,17 +198,19 @@ fn text_node_with_style(
         cranpose_ui::text::prepare_text_layout(&text, &text_style, Default::default(), None);
     RenderNode::Primitive(PrimitiveEntry {
         phase: PrimitivePhase::BeforeChildren,
-        node: PrimitiveNode::Text(Box::new(TextPrimitiveNode {
-            node_id,
-            rect,
-            render_text: prepared.render_text(),
-            layout: prepared.layout.clone(),
-            text_style: std::sync::Arc::new(text_style),
-            font_size: 14.0,
-            overflow: TextOverflow::Clip,
-            clip,
-            paint: Default::default(),
-        })),
+        node: PrimitiveNode::Text(Box::new(TextPrimitiveNode::new(
+            crate::graph::TextPrimitiveSpec {
+                node_id,
+                rect,
+                render_text: prepared.render_text(),
+                layout: prepared.layout.clone(),
+                text_style: std::sync::Arc::new(text_style),
+                font_size: 14.0,
+                overflow: TextOverflow::Clip,
+                clip,
+                paint: Default::default(),
+            },
+        ))),
     })
 }
 

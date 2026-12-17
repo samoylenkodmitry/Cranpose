@@ -74,24 +74,26 @@ pub fn build_fps_overlay(
                 },
                 clip: None,
             })),
-            PrimitiveNode::Text(Box::new(TextPrimitiveNode {
-                node_id,
-                rect: Rect {
-                    x: padding / 2.0,
-                    y: padding / 4.0,
-                    width: text_width,
-                    height: text_height,
+            PrimitiveNode::Text(Box::new(TextPrimitiveNode::new(
+                crate::graph::TextPrimitiveSpec {
+                    node_id,
+                    rect: Rect {
+                        x: padding / 2.0,
+                        y: padding / 4.0,
+                        width: text_width,
+                        height: text_height,
+                    },
+                    render_text: overlay.render_text(),
+                    layout: overlay.layout.clone(),
+                    text_style: std::sync::Arc::clone(&overlay.visual_style),
+                    font_size: overlay
+                        .visual_style
+                        .resolve_font_size(cranpose_ui_graphics::DEFAULT_FONT_SIZE),
+                    overflow: cranpose_ui::TextOverflow::Clip,
+                    clip: None,
+                    paint: Default::default(),
                 },
-                render_text: overlay.render_text(),
-                layout: overlay.layout.clone(),
-                text_style: std::sync::Arc::clone(&overlay.visual_style),
-                font_size: overlay
-                    .visual_style
-                    .resolve_font_size(cranpose_ui_graphics::DEFAULT_FONT_SIZE),
-                overflow: cranpose_ui::TextOverflow::Clip,
-                clip: None,
-                paint: Default::default(),
-            })),
+            ))),
         ],
     };
     FpsOverlay {

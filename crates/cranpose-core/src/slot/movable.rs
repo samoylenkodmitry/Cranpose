@@ -135,9 +135,6 @@ impl SlotTable {
                 .unwrap_or(PayloadAnchor::INVALID);
             payload.set_anchor(next);
         }
-        for node in &mut subtree.nodes {
-            node.owner = owner(node.owner);
-        }
         true
     }
 }

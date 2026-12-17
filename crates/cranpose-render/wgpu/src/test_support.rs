@@ -59,7 +59,7 @@ pub(crate) fn with_layout(
             &std::sync::Arc::clone(&node.render_text).into(),
             &node.text_style,
             cranpose_ui::TextLayoutOptions {
-                overflow: node.overflow,
+                overflow: node.overflow(),
                 ..cranpose_ui::TextLayoutOptions::default()
             },
             Some(node.rect.width),

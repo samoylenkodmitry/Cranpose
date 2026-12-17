@@ -429,20 +429,22 @@ fn text_layer(node_id: NodeId, x: f32, y: f32, text_value: &str) -> LayerNode {
     };
     let text = PrimitiveEntry {
         phase: PrimitivePhase::BeforeChildren,
-        node: PrimitiveNode::Text(Box::new(support::with_layout(TextPrimitiveNode {
-            node_id,
-            rect: local_bounds,
-            render_text: cranpose_ui::text::shared_plain_render_string(text_value),
-            text_style: std::sync::Arc::new(TextStyle::from_span_style(SpanStyle {
-                color: Some(Color(0.88, 0.90, 0.96, 1.0)),
-                ..Default::default()
-            })),
-            font_size: 14.0,
-            overflow: TextLayoutOptions::default().overflow,
-            clip: None,
-            paint: Default::default(),
-            layout: Default::default(),
-        }))),
+        node: PrimitiveNode::Text(Box::new(support::with_layout(TextPrimitiveNode::new(
+            cranpose_render_common::graph::TextPrimitiveSpec {
+                node_id,
+                rect: local_bounds,
+                render_text: cranpose_ui::text::shared_plain_render_string(text_value),
+                text_style: std::sync::Arc::new(TextStyle::from_span_style(SpanStyle {
+                    color: Some(Color(0.88, 0.90, 0.96, 1.0)),
+                    ..Default::default()
+                })),
+                font_size: 14.0,
+                overflow: TextLayoutOptions::default().overflow,
+                clip: None,
+                paint: Default::default(),
+                layout: Default::default(),
+            },
+        )))),
     };
     support::contract_layer(
         Some(node_id),
@@ -974,12 +976,12 @@ fn clipped_text_graph(y: f32) -> LayerNode {
     else {
         panic!("text primitive")
     };
-    text.clip = Some(Rect {
+    text.set_clip(Some(Rect {
         x: 7.25,
         y: 2.0,
         width: 91.5,
         height: 19.0,
-    });
+    }));
     support::page_graph(320, 140, vec![RenderNode::Layer(Box::new(layer))])
 }
 

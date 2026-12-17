@@ -140,7 +140,7 @@ pub(super) fn text_node_from_parts(parts: &TextNodeParts) -> Option<TextPrimitiv
     let placement = TextPlacement::of(parts, prepared)?;
     let visual_style = &prepared.visual_style;
     let font_size = visual_style.resolve_font_size(cranpose_ui_graphics::DEFAULT_FONT_SIZE);
-    Some(TextPrimitiveNode {
+    Some(TextPrimitiveNode::new(crate::graph::TextPrimitiveSpec {
         node_id: parts.node_id,
         rect: placement.rect,
         render_text: prepared.render_text(),
@@ -155,7 +155,7 @@ pub(super) fn text_node_from_parts(parts: &TextNodeParts) -> Option<TextPrimitiv
             prepared.text.span_styles(),
             (font_size, &prepared.layout),
         ),
-    })
+    }))
 }
 
 // Writes the text of `parts` into `drawn`, the text its node drew before:
@@ -179,8 +179,8 @@ pub(super) fn refresh_text_node(drawn: &mut TextPrimitiveNode, parts: &TextNodeP
         return true;
     }
     drawn.rect = placement.rect;
-    drawn.clip = placement.clip;
-    drawn.overflow = placement.overflow;
+    drawn.set_clip(placement.clip);
+    drawn.set_overflow(placement.overflow);
     drawn.layout = prepared.layout.clone();
     true
 }

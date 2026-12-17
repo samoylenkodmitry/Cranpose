@@ -30,7 +30,7 @@ pub(super) fn push_text_effect<S: TextStyleDrawSink>(
 ) {
     let z_start = sink.current_z();
     sink.push_text(TextDraw::new(TextDrawInit {
-        node_id: node.node_id,
+        node_id: node.node_id(),
         rect: text_rect,
         snap_anchor: None,
         text: DrawnText::of(
@@ -43,7 +43,7 @@ pub(super) fn push_text_effect<S: TextStyleDrawSink>(
         layer_paint: LayerPaint::NONE,
         style_hash: style.render_hash(),
         text_style: style,
-        font_size: node.font_size,
+        font_size: node.font_size(),
         scale: text_scale,
         clip: clip.map(|clip| expand_text_effect_rect(clip, effect.input_padding())),
     }));

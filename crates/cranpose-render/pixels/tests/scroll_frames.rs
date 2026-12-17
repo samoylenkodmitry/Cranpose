@@ -610,22 +610,24 @@ fn fractional_offscreen_draw_and_text_root(
             }),
             RenderNode::Primitive(PrimitiveEntry {
                 phase: PrimitivePhase::BeforeChildren,
-                node: PrimitiveNode::Text(Box::new(TextPrimitiveNode {
-                    node_id: NodeId(3),
-                    rect: Rect {
-                        x: 20.0,
-                        y: 2.0,
-                        width: 56.0,
-                        height: 24.0,
+                node: PrimitiveNode::Text(Box::new(TextPrimitiveNode::new(
+                    cranpose_render_common::graph::TextPrimitiveSpec {
+                        node_id: NodeId(3),
+                        rect: Rect {
+                            x: 20.0,
+                            y: 2.0,
+                            width: 56.0,
+                            height: 24.0,
+                        },
+                        render_text: prepared.render_text(),
+                        layout: prepared.layout.clone(),
+                        text_style: std::sync::Arc::new(text_style),
+                        font_size: 14.0,
+                        overflow: TextOverflow::Clip,
+                        clip: None,
+                        paint: Default::default(),
                     },
-                    render_text: prepared.render_text(),
-                    layout: prepared.layout.clone(),
-                    text_style: std::sync::Arc::new(text_style),
-                    font_size: 14.0,
-                    overflow: TextOverflow::Clip,
-                    clip: None,
-                    paint: Default::default(),
-                })),
+                ))),
             }),
         ],
         ..Default::default()

@@ -35,22 +35,24 @@ fn a_spans_background_draws_in_a_text_of_a_plain_style() {
         font_size: TextUnit::Sp(18.0),
         ..SpanStyle::default()
     };
-    let node = support::with_layout(TextPrimitiveNode {
-        node_id: NodeId(89_301),
-        rect: Rect {
-            x: 10.0,
-            y: 10.0,
-            width: 140.0,
-            height: 40.0,
+    let node = support::with_layout(TextPrimitiveNode::new(
+        cranpose_render_common::graph::TextPrimitiveSpec {
+            node_id: NodeId(89_301),
+            rect: Rect {
+                x: 10.0,
+                y: 10.0,
+                width: 140.0,
+                height: 40.0,
+            },
+            render_text: std::sync::Arc::clone(text.render_string()),
+            text_style: std::sync::Arc::new(TextStyle::from_span_style(style)),
+            font_size: 18.0,
+            overflow: TextLayoutOptions::default().overflow,
+            clip: None,
+            paint: Default::default(),
+            layout: Default::default(),
         },
-        render_text: std::sync::Arc::clone(text.render_string()),
-        text_style: std::sync::Arc::new(TextStyle::from_span_style(style)),
-        font_size: 18.0,
-        overflow: TextLayoutOptions::default().overflow,
-        clip: None,
-        paint: Default::default(),
-        layout: Default::default(),
-    });
+    ));
     let frame = support::capture_text_on_white(
         &mut renderer,
         &node,

@@ -36,7 +36,7 @@ fn push_text_style_draws_for_test(
     clip: Option<Rect>,
 ) {
     let prepared = laid_out(text, text_style, rect.width);
-    let node = TextPrimitiveNode {
+    let node = TextPrimitiveNode::new(cranpose_render_common::graph::TextPrimitiveSpec {
         node_id: NodeId(1),
         rect,
         render_text: prepared.render_text(),
@@ -46,7 +46,7 @@ fn push_text_style_draws_for_test(
         overflow: TextLayoutOptions::default().overflow,
         clip,
         paint: Default::default(),
-    };
+    });
     let placement = TextPlacement {
         bounds: rect,
         text_rect: rect,
@@ -109,24 +109,26 @@ fn snapped_text_leaf_root(animated: bool, translated_content_context: bool) -> L
             }),
             RenderNode::Primitive(PrimitiveEntry {
                 phase: PrimitivePhase::BeforeChildren,
-                node: PrimitiveNode::Text(Box::new(TextPrimitiveNode {
-                    node_id: NodeId(77),
-                    rect: Rect {
-                        x: 6.0,
-                        y: 4.0,
-                        width: 36.0,
-                        height: 16.0,
+                node: PrimitiveNode::Text(Box::new(TextPrimitiveNode::new(
+                    cranpose_render_common::graph::TextPrimitiveSpec {
+                        node_id: NodeId(77),
+                        rect: Rect {
+                            x: 6.0,
+                            y: 4.0,
+                            width: 36.0,
+                            height: 16.0,
+                        },
+                        render_text: cranpose_ui::text::shared_plain_render_string("48 px"),
+                        layout: laid_out("48 px", &TextStyle::default(), 36.0)
+                            .layout
+                            .clone(),
+                        text_style: Default::default(),
+                        font_size: 14.0,
+                        overflow: TextLayoutOptions::default().overflow,
+                        clip: None,
+                        paint: Default::default(),
                     },
-                    render_text: cranpose_ui::text::shared_plain_render_string("48 px"),
-                    layout: laid_out("48 px", &TextStyle::default(), 36.0)
-                        .layout
-                        .clone(),
-                    text_style: Default::default(),
-                    font_size: 14.0,
-                    overflow: TextLayoutOptions::default().overflow,
-                    clip: None,
-                    paint: Default::default(),
-                })),
+                ))),
             }),
         ],
         ..Default::default()

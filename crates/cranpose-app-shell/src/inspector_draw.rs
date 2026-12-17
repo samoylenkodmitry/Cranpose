@@ -91,17 +91,19 @@ impl Canvas {
             Some(rect.width),
         );
         self.primitives
-            .push(PrimitiveNode::Text(Box::new(TextPrimitiveNode {
-                node_id: id,
-                rect,
-                render_text: prepared.render_text(),
-                layout: prepared.layout.clone(),
-                text_style: Arc::clone(&prepared.visual_style),
-                font_size,
-                overflow: TextOverflow::Clip,
-                clip: Some(rect),
-                paint: Default::default(),
-            })));
+            .push(PrimitiveNode::Text(Box::new(TextPrimitiveNode::new(
+                cranpose_render_common::graph::TextPrimitiveSpec {
+                    node_id: id,
+                    rect,
+                    render_text: prepared.render_text(),
+                    layout: prepared.layout.clone(),
+                    text_style: Arc::clone(&prepared.visual_style),
+                    font_size,
+                    overflow: TextOverflow::Clip,
+                    clip: Some(rect),
+                    paint: Default::default(),
+                },
+            ))));
     }
 
     fn button(

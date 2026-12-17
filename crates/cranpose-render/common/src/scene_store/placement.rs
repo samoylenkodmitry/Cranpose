@@ -66,10 +66,58 @@ impl Placement {
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl SceneStore {
+    #[inline]
+    pub(super) fn raw_content_offset(&self, index: usize) -> [f32; 2] {
+        let packed = self.warm[index].content_offset;
+        if packed.is_rare() {
+            let key = u32::try_from(index).expect("fewer than 2^32 records");
+            self.rare_content_offsets
+                .get(&key)
+                .copied()
+                .unwrap_or([0.0, 0.0])
+        } else {
+            packed.decode()
+        }
+    }
+
+    #[inline]
+    pub(super) fn write_content_offset(&mut self, index: usize, offset: [f32; 2]) -> bool {
+        let current = self.raw_content_offset(index);
+        if super::records::same_pair(current, offset) {
+            return false;
+        }
+        self.store_content_offset(index, offset);
+        true
+    }
+
+    #[inline]
+    pub(super) fn store_content_offset(&mut self, index: usize, offset: [f32; 2]) {
+        let was_rare = self.warm[index].content_offset.is_rare();
+        if let Some(packed) = super::records::PackedOffset::try_encode(offset) {
+            self.warm[index].content_offset = packed;
+            if was_rare {
+                let key = u32::try_from(index).expect("fewer than 2^32 records");
+                self.rare_content_offsets.remove(&key);
+            }
+        } else {
+            self.warm[index].content_offset = super::records::PackedOffset::RARE;
+            let key = u32::try_from(index).expect("fewer than 2^32 records");
+            self.rare_content_offsets.insert(key, offset);
+        }
+    }
+
+    #[inline]
+    pub(super) fn drop_rare_content_offset(&mut self, index: usize) {
+        if self.warm[index].content_offset.is_rare() {
+            let key = u32::try_from(index).expect("fewer than 2^32 records");
+            self.rare_content_offsets.remove(&key);
+        }
+    }
+
     /// The offset of the content box of `id` from its origin.
     #[inline]
     pub fn content_offset(&self, id: RecordId) -> Point {
-        let [x, y] = self.warm[id.index()].content_offset;
+        let [x, y] = self.raw_content_offset(id.index());
         Point::new(x, y)
     }
 
@@ -79,13 +127,13 @@ impl SceneStore {
     pub fn set_content_offset(&mut self, id: RecordId, offset: Point) -> bool {
         let index = id.index();
         let offset = [offset.x, offset.y];
-        let changed = !super::records::same_pair(self.warm[index].content_offset, offset);
+        let changed = !super::records::same_pair(self.raw_content_offset(index), offset);
         if changed {
             let has_owned = !self.owned_leaves(id).is_empty();
             if has_owned {
                 self.prepare_own_redraw(id);
             }
-            self.warm[index].content_offset = offset;
+            self.store_content_offset(index, offset);
             if has_owned {
                 self.note_content_change(id);
             }

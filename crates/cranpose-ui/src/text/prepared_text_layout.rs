@@ -136,6 +136,11 @@ impl PreparedTextLayout {
         )
     }
 
+    #[inline]
+    pub(crate) fn max_width(&self) -> f32 {
+        self.max_width
+    }
+
     /// The overflow handling this layout was prepared with.
     #[inline]
     pub fn overflow(&self) -> TextOverflow {

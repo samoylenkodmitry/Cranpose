@@ -168,20 +168,6 @@ impl SlotTreeView<'_> {
         }
     }
 
-    pub(super) fn node_owner_mismatch(
-        &self,
-        node_id: crate::NodeId,
-        expected: AnchorId,
-        actual: AnchorId,
-    ) -> SlotInvariantError {
-        SlotInvariantError::NodeOwnerMismatch {
-            tree: self.tree,
-            node_id,
-            expected,
-            actual,
-        }
-    }
-
     pub(super) fn duplicate_node_id(&self, node_id: crate::NodeId) -> SlotInvariantError {
         SlotInvariantError::DuplicateNodeId {
             tree: self.tree,

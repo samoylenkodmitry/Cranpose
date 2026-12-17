@@ -2548,8 +2548,8 @@ fn paint_body(
     let body_box = find_text_box(layout.root(), WRAPPING_BODY).expect("measured paragraph box");
     let body_id = body_box.node_id;
     let painted_text = |root: LayerRef<'_>| {
-        let painted =
-            find_text_primitive(root, &|text| text.node_id == body_id).expect("painted paragraph");
+        let painted = find_text_primitive(root, &|text| text.node_id() == body_id)
+            .expect("painted paragraph");
         layout_lines(&painted.layout, painted.render_text.text())
     };
     let graph = built(&mut applier, root).expect("render graph");
@@ -3854,7 +3854,8 @@ fn text_node_preserves_rtl_alignment_and_baseline_shift() {
         "RTL start alignment should shift the line within the available width"
     );
     assert_eq!(
-        text.clip, None,
+        text.clip(),
+        None,
         "a text that fits its box draws uncut, its superscript glyphs above the box too"
     );
 }
@@ -3907,7 +3908,7 @@ fn a_text_that_fits_its_box_lays_out_as_wide_and_draws_uncut() {
         text.layout.width(),
         "a text in a node of a fixed width lays out as wide as the node"
     );
-    assert_eq!(text.clip, None, "a text that fits its box draws uncut");
+    assert_eq!(text.clip(), None, "a text that fits its box draws uncut");
 }
 
 // A text whose line overflows its box is cut at the box, with the clip
@@ -3926,7 +3927,7 @@ fn an_overflowing_text_is_cut_at_its_box_with_the_clip_padding() {
         options,
         60.0,
     );
-    let clip = text.clip.expect("an overflowing text is cut");
+    let clip = text.clip().expect("an overflowing text is cut");
 
     assert_eq!(
         clip.width, 62.0,
@@ -3981,7 +3982,7 @@ fn text_field_pan_shifts_glyphs_and_clips_to_field_bounds() {
         unpanned.rect.width
     );
     let clip = panned
-        .clip
+        .clip()
         .expect("panned text field must clip to field bounds");
     assert!(
         clip.x + clip.width <= field_width + TEXT_CLIP_PAD + f32::EPSILON,

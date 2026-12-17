@@ -11,27 +11,31 @@ use cranpose_foundation::{
 };
 
 use crate::{
-    density::Density,
-    font_scale::FontScaleCurve,
+    density::{Density, density_by_id, intern_density},
     text::{
         AnnotatedString, RenderString, TextLayoutOptions, TextStyle, layout_cache::CacheAdmission,
     },
 };
 
-// `flags` bits:
-// - bit 0: `has_nonzero_min_width` (spilled into `UiThreadState::rare_text_measured_min`)
+// `flags` bits (low byte of `density_and_flags`):
+// - bit 0: `measured_widths_in_table` (spilled into `UiThreadState::rare_text_measured_widths`)
 // - bit 1: `has_measured_bounds`
 // - bit 2: `changed`
 // - bits 3..=4: `CacheAdmission`
 // - bits 5..=7: `TextOverflow` kind (0..=5)
-const FLAG_HAS_NONZERO_MIN: u8 = 1 << 0;
+const FLAG_MEASURED_WIDTHS_IN_TABLE: u8 = 1 << 0;
 const FLAG_HAS_MEASURED_BOUNDS: u8 = 1 << 1;
 const FLAG_CHANGED: u8 = 1 << 2;
 const FLAG_ADMISSION_SHIFT: u8 = 3;
 const FLAG_ADMISSION_MASK: u8 = 0b11 << FLAG_ADMISSION_SHIFT;
 const FLAG_OVERFLOW_SHIFT: u8 = 5;
 const FLAG_OVERFLOW_MASK: u8 = 0b111 << FLAG_OVERFLOW_SHIFT;
-const RUNTIME_FLAGS_MASK: u8 = FLAG_HAS_NONZERO_MIN | FLAG_HAS_MEASURED_BOUNDS | FLAG_CHANGED;
+const RUNTIME_FLAGS_MASK: u8 =
+    FLAG_MEASURED_WIDTHS_IN_TABLE | FLAG_HAS_MEASURED_BOUNDS | FLAG_CHANGED;
+
+// High byte of `density_and_flags`: interned `Density` id (`0..=254` inline,
+// `255` stored in `RareTextOptions::rare_density`).
+const DENSITY_ID_RARE: u8 = u8::MAX;
 
 // `min_lines_and_wrap` bits:
 // - bits 0..=6: `min_lines` (`0..=126` inline, `127 = MIN_LINES_RARE`)
@@ -46,8 +50,10 @@ const OVERFLOW_START_ELLIPSIS: u8 = 3;
 const OVERFLOW_MIDDLE_ELLIPSIS: u8 = 4;
 const OVERFLOW_SCALE_DOWN: u8 = 5;
 
-const MAX_LINES_UNBOUNDED: u16 = u16::MAX;
-const MAX_LINES_RARE: u16 = u16::MAX - 1;
+// Normalized `max_lines` is always >= 1, so `0` encodes unbounded (`usize::MAX`),
+// `1..=254` stay inline, and `255` spills to `RareTextOptions::max_lines`.
+const MAX_LINES_UNBOUNDED: u8 = 0;
+const MAX_LINES_RARE: u8 = u8::MAX;
 const MIN_LINES_RARE: u8 = MIN_LINES_MASK;
 
 #[derive(Debug)]
@@ -56,8 +62,26 @@ struct RareTextOptions {
     measured_max_height: Cell<f32>,
     max_lines: u32,
     min_lines: u16,
-    font_scale: FontScaleCurve,
+    rare_density: Density,
     annotated_with_handlers: Option<AnnotatedString>,
+}
+
+struct PackedTextState {
+    content: Arc<RenderString>,
+    density_id: u8,
+    overflow_kind: u8,
+    max_lines: u8,
+    min_lines_and_wrap: u8,
+    rare: Option<Box<RareTextOptions>>,
+}
+
+#[inline]
+fn encode_density_id(density: Density) -> (u8, bool) {
+    let id = intern_density(density);
+    match u8::try_from(id) {
+        Ok(small) if small != DENSITY_ID_RARE => (small, false),
+        _ => (DENSITY_ID_RARE, true),
+    }
 }
 
 #[inline]
@@ -104,7 +128,7 @@ fn box_rare_text_options(
     scale_down_min_sp: f32,
     max_lines: u32,
     min_lines: u16,
-    font_scale: FontScaleCurve,
+    rare_density: Density,
     annotated_with_handlers: Option<AnnotatedString>,
 ) -> Box<RareTextOptions> {
     Box::new(RareTextOptions {
@@ -112,7 +136,7 @@ fn box_rare_text_options(
         measured_max_height: Cell::new(f32::INFINITY),
         max_lines,
         min_lines,
-        font_scale,
+        rare_density,
         annotated_with_handlers,
     })
 }
@@ -122,14 +146,14 @@ fn pack_text_state(
     text: AnnotatedString,
     options: TextLayoutOptions,
     density: Density,
-) -> (Arc<RenderString>, u8, u16, u8, Option<Box<RareTextOptions>>) {
+) -> PackedTextState {
     let (overflow_kind, scale_down) = encode_overflow(options.overflow);
     let max_lines_u32 = u32::try_from(options.max_lines).unwrap_or(u32::MAX);
     let min_lines_u16 = u16::try_from(options.min_lines).unwrap_or(u16::MAX);
     let max_inline = if max_lines_u32 == u32::MAX {
         MAX_LINES_UNBOUNDED
-    } else if max_lines_u32 < u32::from(MAX_LINES_RARE) {
-        u16::try_from(max_lines_u32).unwrap_or(MAX_LINES_RARE)
+    } else if max_lines_u32 > 0 && max_lines_u32 < u32::from(MAX_LINES_RARE) {
+        u8::try_from(max_lines_u32).unwrap_or(MAX_LINES_RARE)
     } else {
         MAX_LINES_RARE
     };
@@ -138,8 +162,7 @@ fn pack_text_state(
     } else {
         MIN_LINES_RARE
     };
-    let font_scale = density.font_scale_curve();
-    let custom_font_scale = !font_scale.is_default();
+    let (density_id, density_is_rare) = encode_density_id(density);
     let has_handlers = text.has_clickable_links();
     let (content, annotated_with_handlers) = if has_handlers {
         (Arc::clone(text.render_string()), Some(text))
@@ -149,24 +172,25 @@ fn pack_text_state(
     let rare = (scale_down.is_some()
         || max_inline == MAX_LINES_RARE
         || min_inline == MIN_LINES_RARE
-        || custom_font_scale
+        || density_is_rare
         || has_handlers)
         .then(|| {
             box_rare_text_options(
                 scale_down.unwrap_or(1.0),
                 max_lines_u32,
                 min_lines_u16,
-                font_scale,
+                density,
                 annotated_with_handlers,
             )
         });
-    (
+    PackedTextState {
         content,
+        density_id,
         overflow_kind,
-        max_inline,
-        encode_min_lines_and_wrap(min_inline, options.soft_wrap),
+        max_lines: max_inline,
+        min_lines_and_wrap: encode_min_lines_and_wrap(min_inline, options.soft_wrap),
         rare,
-    )
+    }
 }
 
 /// Node that stores text content and handles measurement, drawing, and semantics.
@@ -185,25 +209,23 @@ pub struct TextModifierNode {
     cache: RefCell<TextLayoutCache>,
     self_handle: WeakNodeHandle<Self>,
     rare: Option<Box<RareTextOptions>>,
-    density_px: f32,
-    measured_max_width: Cell<f32>,
     state: NodeState,
-    max_lines: u16,
+    density_and_flags: Cell<u16>,
+    max_lines: u8,
     min_lines_and_wrap: u8,
-    flags: Cell<u8>,
 }
 
 const _: () = assert!(
-    size_of::<TextModifierNode>() <= 80,
-    "TextModifierNode stays at most 80 B"
+    size_of::<TextModifierNode>() <= 64,
+    "TextModifierNode stays at most 64 B"
 );
 
 impl Drop for TextModifierNode {
     fn drop(&mut self) {
-        if (self.flags.get() & FLAG_HAS_NONZERO_MIN) != 0 {
+        if (self.flags() & FLAG_MEASURED_WIDTHS_IN_TABLE) != 0 {
             let key = self.table_key();
             let _: Option<()> = crate::thread_state::try_with(|state| {
-                if let Ok(mut map) = state.rare_text_measured_min.try_borrow_mut() {
+                if let Ok(mut map) = state.rare_text_measured_widths.try_borrow_mut() {
                     map.remove(&key);
                 }
             });
@@ -275,11 +297,44 @@ impl TextModifierNode {
     }
 
     #[inline]
+    fn flags(&self) -> u8 {
+        self.density_and_flags.get().to_le_bytes()[0]
+    }
+
+    #[inline]
+    fn set_flags(&self, flags: u8) {
+        let [_, density_id] = self.density_and_flags.get().to_le_bytes();
+        self.density_and_flags
+            .set(u16::from_le_bytes([flags, density_id]));
+    }
+
+    #[inline]
+    fn density_id(&self) -> u8 {
+        self.density_and_flags.get().to_le_bytes()[1]
+    }
+
+    #[inline]
+    fn set_density_id(&self, density_id: u8) {
+        let [flags, _] = self.density_and_flags.get().to_le_bytes();
+        self.density_and_flags
+            .set(u16::from_le_bytes([flags, density_id]));
+    }
+
+    #[inline]
     fn density(&self) -> Density {
-        match self.rare.as_deref() {
-            Some(rare) => Density::with_curve(self.density_px, rare.font_scale),
-            None => Density::new(self.density_px, 1.0),
+        let id = self.density_id();
+        if id == DENSITY_ID_RARE {
+            self.rare
+                .as_deref()
+                .map_or_else(Density::default, |rare| rare.rare_density)
+        } else {
+            density_by_id(u16::from(id))
         }
+    }
+
+    #[inline]
+    fn density_px(&self) -> f32 {
+        self.density().density()
     }
 
     #[inline]
@@ -299,41 +354,75 @@ impl TextModifierNode {
     }
 
     #[inline]
-    fn set_measured_widths(&self, (min_w, max_w): (f32, f32)) {
-        self.measured_max_width.set(max_w);
-        if min_w.to_bits() == 0 {
-            if (self.flags.get() & FLAG_HAS_NONZERO_MIN) != 0 {
-                let key = self.table_key();
-                crate::thread_state::with(|state| {
-                    state.rare_text_measured_min.borrow_mut().remove(&key);
-                });
-                self.flags.set(self.flags.get() & !FLAG_HAS_NONZERO_MIN);
-            }
-        } else {
+    fn store_measured_widths_in_table(&self, widths: (f32, f32)) {
+        let key = self.table_key();
+        crate::thread_state::with(|state| {
+            state
+                .rare_text_measured_widths
+                .borrow_mut()
+                .insert(key, widths);
+        });
+        self.set_flag(FLAG_MEASURED_WIDTHS_IN_TABLE);
+    }
+
+    #[inline]
+    fn clear_measured_widths_table(&self) {
+        if (self.flags() & FLAG_MEASURED_WIDTHS_IN_TABLE) != 0 {
             let key = self.table_key();
             crate::thread_state::with(|state| {
-                state.rare_text_measured_min.borrow_mut().insert(key, min_w);
+                state.rare_text_measured_widths.borrow_mut().remove(&key);
             });
-            self.set_flag(FLAG_HAS_NONZERO_MIN);
+            self.clear_flag(FLAG_MEASURED_WIDTHS_IN_TABLE);
+        }
+    }
+
+    #[inline]
+    fn preserve_inline_measured_widths(&self, cache: &TextLayoutCache) {
+        let flags = self.flags();
+        if (flags & FLAG_HAS_MEASURED_BOUNDS) != 0
+            && (flags & FLAG_MEASURED_WIDTHS_IN_TABLE) == 0
+            && let Some(max_w) = cache.inline_zero_min_max_width()
+        {
+            self.store_measured_widths_in_table((0.0, max_w));
+        }
+    }
+
+    #[inline]
+    fn record_measured_widths(&self, (min_w, max_w): (f32, f32)) {
+        let matches_inline = min_w.to_bits() == 0
+            && self
+                .cache
+                .borrow()
+                .inline_zero_min_max_width()
+                .is_some_and(|cached| cached.to_bits() == max_w.to_bits());
+        if matches_inline {
+            self.clear_measured_widths_table();
+        } else {
+            self.store_measured_widths_in_table((min_w, max_w));
         }
     }
 
     #[inline]
     fn measured_widths(&self) -> (f32, f32) {
-        let min_w = if (self.flags.get() & FLAG_HAS_NONZERO_MIN) != 0 {
+        if (self.flags() & FLAG_MEASURED_WIDTHS_IN_TABLE) != 0 {
             let key = self.table_key();
             crate::thread_state::with(|state| {
                 state
-                    .rare_text_measured_min
+                    .rare_text_measured_widths
                     .borrow()
                     .get(&key)
                     .copied()
-                    .unwrap_or(0.0)
+                    .unwrap_or((0.0, 0.0))
             })
         } else {
-            0.0
-        };
-        (min_w, self.measured_max_width.get())
+            (
+                0.0,
+                self.cache
+                    .borrow()
+                    .inline_zero_min_max_width()
+                    .unwrap_or(0.0),
+            )
+        }
     }
 
     #[inline]
@@ -343,12 +432,12 @@ impl TextModifierNode {
 
     #[inline]
     fn admission(&self) -> CacheAdmission {
-        decode_admission(self.flags.get())
+        decode_admission(self.flags())
     }
 
     #[inline]
     fn overflow(&self) -> crate::text::TextOverflow {
-        match (self.flags.get() & FLAG_OVERFLOW_MASK) >> FLAG_OVERFLOW_SHIFT {
+        match (self.flags() & FLAG_OVERFLOW_MASK) >> FLAG_OVERFLOW_SHIFT {
             OVERFLOW_CLIP => crate::text::TextOverflow::Clip,
             OVERFLOW_ELLIPSIS => crate::text::TextOverflow::Ellipsis,
             OVERFLOW_VISIBLE => crate::text::TextOverflow::Visible,
@@ -389,21 +478,26 @@ impl TextModifierNode {
 
     #[inline]
     fn has_measured_bounds(&self) -> bool {
-        (self.flags.get() & FLAG_HAS_MEASURED_BOUNDS) != 0
+        (self.flags() & FLAG_HAS_MEASURED_BOUNDS) != 0
     }
 
     #[inline]
     fn set_flag(&self, bit: u8) {
-        self.flags.set(self.flags.get() | bit);
+        self.set_flags(self.flags() | bit);
+    }
+
+    #[inline]
+    fn clear_flag(&self, bit: u8) {
+        self.set_flags(self.flags() & !bit);
     }
 
     #[inline]
     fn take_changed(&self) -> bool {
-        let flags = self.flags.get();
+        let flags = self.flags();
         if (flags & FLAG_CHANGED) == 0 {
             return false;
         }
-        self.flags.set(flags & !FLAG_CHANGED);
+        self.set_flags(flags & !FLAG_CHANGED);
         true
     }
 
@@ -443,20 +537,24 @@ impl TextModifierNode {
             }
             return;
         }
-        let (content, overflow_kind, max_lines, min_lines_and_wrap, rare) =
-            pack_text_state(text, normalized, density);
+        let packed = pack_text_state(text, normalized, density);
         if !shared_style {
             self.style = Arc::clone(style);
         }
         let replaced = self.annotated_text();
-        self.text = content;
-        self.density_px = density.density();
-        self.max_lines = max_lines;
-        self.min_lines_and_wrap = min_lines_and_wrap;
-        self.rare = rare;
-        let runtime = (self.flags.get() & RUNTIME_FLAGS_MASK) | FLAG_CHANGED;
-        self.flags
-            .set(runtime | encode_source_bits(CacheAdmission::Changed, overflow_kind));
+        {
+            let cache = self.cache.borrow();
+            self.preserve_inline_measured_widths(&cache);
+        }
+        self.text = packed.content;
+        self.max_lines = packed.max_lines;
+        self.min_lines_and_wrap = packed.min_lines_and_wrap;
+        self.rare = packed.rare;
+        let runtime = (self.flags() & RUNTIME_FLAGS_MASK) | FLAG_CHANGED;
+        let next_flags =
+            runtime | encode_source_bits(CacheAdmission::Changed, packed.overflow_kind);
+        self.density_and_flags
+            .set(u16::from_le_bytes([next_flags, packed.density_id]));
         let cache = self.cache.get_mut();
         let retired = crate::render_state::current_app_context().map(|context| {
             cache.retire_into(replaced, &context);
@@ -467,17 +565,17 @@ impl TextModifierNode {
     }
 
     fn update_density(&mut self, density: Density) {
-        self.density_px = density.density();
-        let font_scale = density.font_scale_curve();
+        let (density_id, is_rare) = encode_density_id(density);
+        self.set_density_id(density_id);
         if let Some(rare) = self.rare.as_deref_mut() {
-            rare.font_scale = font_scale;
-        } else if !font_scale.is_default() {
+            rare.rare_density = density;
+        } else if is_rare {
             self.rare = Some(Box::new(RareTextOptions {
                 scale_down_min_sp: 1.0,
                 measured_max_height: Cell::new(f32::INFINITY),
                 max_lines: u32::try_from(self.max_lines_value()).unwrap_or(u32::MAX),
                 min_lines: u16::try_from(self.min_lines_value()).unwrap_or(u16::MAX),
-                font_scale,
+                rare_density: density,
                 annotated_with_handlers: None,
             }));
         }
@@ -495,7 +593,12 @@ impl TextModifierNode {
                 return Ref::map(cache, TextLayoutCache::latest_layout);
             }
         }
-        if !self.cache.borrow_mut().bring_kept(bounds, stamp) {
+        let kept = {
+            let mut cache = self.cache.borrow_mut();
+            self.preserve_inline_measured_widths(&cache);
+            cache.bring_kept(bounds, stamp)
+        };
+        if !kept {
             self.prepare(bounds, stamp);
         }
         Ref::map(self.cache.borrow(), TextLayoutCache::latest_layout)
@@ -506,6 +609,7 @@ impl TextModifierNode {
     #[inline(never)]
     fn prepare(&self, bounds: TextBounds, stamp: (u64, u32)) {
         let mut cache = self.cache.borrow_mut();
+        self.preserve_inline_measured_widths(&cache);
         let frame = self.frame(bounds);
         let widths = bounds.widths;
         let align = self.style.paragraph_style.text_align;
@@ -549,13 +653,17 @@ impl TextModifierNode {
     }
 
     fn measure_layout(&self, bounds: TextBounds) -> (Size, cranpose_ui_layout::AlignmentLines) {
-        self.set_measured_widths(bounds.widths);
+        self.clear_flag(FLAG_HAS_MEASURED_BOUNDS);
         if let Some(rare) = self.rare.as_deref() {
             rare.measured_max_height.set(bounds.max_height);
         }
+        let result = {
+            let prepared = self.prepared(bounds);
+            (prepared.size(), prepared.alignment_lines())
+        };
+        self.record_measured_widths(bounds.widths);
         self.set_flag(FLAG_HAS_MEASURED_BOUNDS);
-        let prepared = self.prepared(bounds);
-        (prepared.size(), prepared.alignment_lines())
+        result
     }
 
     fn measured_layout(&self) -> Option<Rc<crate::text::PreparedTextLayout>> {
@@ -587,7 +695,6 @@ impl TextModifierNode {
         text.is_shown(&self.text, with_handlers)
             && (Arc::ptr_eq(&self.style, style) || *self.style == **style)
             && self.same_options(options)
-            && self.density_px.to_bits() == density.density().to_bits()
             && self.density() == density
     }
 
@@ -620,20 +727,18 @@ impl TextModifierNode {
         density: Density,
         self_handle: WeakNodeHandle<Self>,
     ) -> Self {
-        let (content, overflow_kind, max_lines, min_lines_and_wrap, rare) =
-            pack_text_state(text, options.normalized(), density);
+        let packed = pack_text_state(text, options.normalized(), density);
+        let initial_flags = encode_source_bits(CacheAdmission::First, packed.overflow_kind);
         Self {
-            text: content,
+            text: packed.content,
             style,
             cache: RefCell::new(TextLayoutCache::Empty),
             self_handle,
-            rare,
-            density_px: density.density(),
-            measured_max_width: Cell::new(0.0),
+            rare: packed.rare,
             state: NodeState::new(),
-            max_lines,
-            min_lines_and_wrap,
-            flags: Cell::new(encode_source_bits(CacheAdmission::First, overflow_kind)),
+            density_and_flags: Cell::new(u16::from_le_bytes([initial_flags, packed.density_id])),
+            max_lines: packed.max_lines,
+            min_lines_and_wrap: packed.min_lines_and_wrap,
         }
     }
 
@@ -649,9 +754,10 @@ impl TextModifierNode {
     /// so whatever follows it starts on the pixel grid.
     #[inline]
     fn pixel_size(&self, size: Size) -> Size {
+        let density_px = self.density_px();
         Size {
-            width: cranpose_ui_layout::ceil_to_grid(size.width, self.density_px),
-            height: cranpose_ui_layout::ceil_to_grid(size.height, self.density_px),
+            width: cranpose_ui_layout::ceil_to_grid(size.width, density_px),
+            height: cranpose_ui_layout::ceil_to_grid(size.height, density_px),
         }
     }
 
@@ -804,7 +910,7 @@ impl LayoutModifierNode for TextModifierNode {
         _height: f32,
         _density: f32,
     ) -> f32 {
-        cranpose_ui_layout::ceil_to_grid(self.min_intrinsic_text_width(), self.density_px)
+        cranpose_ui_layout::ceil_to_grid(self.min_intrinsic_text_width(), self.density_px())
     }
 
     fn max_intrinsic_width(

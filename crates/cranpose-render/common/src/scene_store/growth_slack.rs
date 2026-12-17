@@ -56,6 +56,9 @@ pub(super) fn trim(store: &mut SceneStore) -> bool {
     store.tree.trim_growth_slack();
     store.geo.trim_growth_slack();
     store.warm.trim_growth_slack();
+    if store.rare_content_offsets.is_empty() {
+        store.rare_content_offsets.shrink_to_fit();
+    }
     store.generations.trim_growth_slack();
     store.node_records.trim_growth_slack();
     store.facts.trim_growth_slack();

@@ -107,9 +107,99 @@ pub struct DrawPrimitiveNode {
     pub clip: Option<Rect>,
 }
 
-/// A run of text to draw, with the layout facts that a renderer needs.
+const TEXT_OVERFLOW_SHIFT: u32 = 27;
+const TEXT_CLIP_KIND_SHIFT: u32 = 30;
+const TEXT_NODE_ID_MASK: u32 = (1 << TEXT_OVERFLOW_SHIFT) - 1;
+const TEXT_OVERFLOW_MASK: u32 = 0b111 << TEXT_OVERFLOW_SHIFT;
+const TEXT_CLIP_KIND_MASK: u32 = 0b11 << TEXT_CLIP_KIND_SHIFT;
+const TEXT_NODE_ID_IN_RARE: u32 = TEXT_NODE_ID_MASK;
+
+const TEXT_OVERFLOW_CLIP: u32 = 0;
+const TEXT_OVERFLOW_ELLIPSIS: u32 = 1;
+const TEXT_OVERFLOW_VISIBLE: u32 = 2;
+const TEXT_OVERFLOW_START_ELLIPSIS: u32 = 3;
+const TEXT_OVERFLOW_MIDDLE_ELLIPSIS: u32 = 4;
+const TEXT_OVERFLOW_SCALE_DOWN: u32 = 5;
+
+const TEXT_CLIP_NONE: u32 = 0;
+const TEXT_CLIP_PADDED_WH: u32 = 1;
+const TEXT_CLIP_ALIGNED_WH: u32 = 2;
+const TEXT_CLIP_RARE: u32 = 3;
+
+const TEXT_CLIP_PAD_PX: f32 = 1.0;
+const CLIP_Q16_SCALE: f32 = 16.0;
+const CLIP_Q16_INV_SCALE: f32 = 1.0 / CLIP_Q16_SCALE;
+
 #[derive(Clone, Debug, PartialEq)]
-pub struct TextPrimitiveNode {
+struct TextPrimitiveRare {
+    clip: Option<Rect>,
+    scale_down_min_sp: f32,
+    overflow_node_id: Option<NodeId>,
+    custom_font_size: Option<f32>,
+}
+
+fn encode_overflow(overflow: TextOverflow) -> (u32, f32) {
+    match overflow {
+        TextOverflow::Clip => (TEXT_OVERFLOW_CLIP, 0.0),
+        TextOverflow::Ellipsis => (TEXT_OVERFLOW_ELLIPSIS, 0.0),
+        TextOverflow::Visible => (TEXT_OVERFLOW_VISIBLE, 0.0),
+        TextOverflow::StartEllipsis => (TEXT_OVERFLOW_START_ELLIPSIS, 0.0),
+        TextOverflow::MiddleEllipsis => (TEXT_OVERFLOW_MIDDLE_ELLIPSIS, 0.0),
+        TextOverflow::ScaleDown { min_font_size_sp } => {
+            (TEXT_OVERFLOW_SCALE_DOWN, min_font_size_sp)
+        }
+    }
+}
+
+fn encode_node_id(node_id: NodeId) -> (u32, Option<NodeId>) {
+    match u32::try_from(node_id.0) {
+        Ok(id) if id < TEXT_NODE_ID_IN_RARE => (id, None),
+        _ => (TEXT_NODE_ID_IN_RARE, Some(node_id)),
+    }
+}
+
+#[inline]
+fn encode_u16_q16(value: f32) -> Option<u16> {
+    if value.to_bits() == 0 {
+        return Some(0);
+    }
+    if !value.is_finite() || value < 0.0 || value.to_bits() == (-0.0_f32).to_bits() {
+        return None;
+    }
+    let scaled = value * CLIP_Q16_SCALE;
+    if scaled > f32::from(u16::MAX) {
+        return None;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "scaled is bounds-checked to 0..=u16::MAX and round-tripped"
+    )]
+    let q = scaled as u16;
+    ((f32::from(q) * CLIP_Q16_INV_SCALE).to_bits() == value.to_bits()).then_some(q)
+}
+
+#[inline]
+fn encode_clip(rect: Rect, clip: Option<Rect>) -> (u32, [u16; 2], Option<Rect>) {
+    let Some(clip) = clip else {
+        return (TEXT_CLIP_NONE, [0, 0], None);
+    };
+    if let (Some(w), Some(h)) = (encode_u16_q16(clip.width), encode_u16_q16(clip.height)) {
+        if (rect.x - TEXT_CLIP_PAD_PX).to_bits() == clip.x.to_bits()
+            && (rect.y - TEXT_CLIP_PAD_PX).to_bits() == clip.y.to_bits()
+        {
+            return (TEXT_CLIP_PADDED_WH, [w, h], None);
+        }
+        if rect.x.to_bits() == clip.x.to_bits() && rect.y.to_bits() == clip.y.to_bits() {
+            return (TEXT_CLIP_ALIGNED_WH, [w, h], None);
+        }
+    }
+    (TEXT_CLIP_RARE, [0, 0], Some(clip))
+}
+
+/// Description of a [`TextPrimitiveNode`] to construct.
+#[derive(Clone, Debug)]
+pub struct TextPrimitiveSpec {
     /// Layout node that owns the text.
     pub node_id: NodeId,
     /// Box of the laid-out text in logical pixels, after alignment and panning.
@@ -136,7 +226,228 @@ pub struct TextPrimitiveNode {
     pub paint: TextPaintCache,
 }
 
+/// A run of text to draw, with the layout facts that a renderer needs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextPrimitiveNode {
+    /// The string and its spans, as the renderer's draws carry them across
+    /// threads, shared with the prepared layout it came from so no frame
+    /// converts or copies it.
+    pub render_text: std::sync::Arc<RenderString>,
+    /// The lines and glyphs the text draws, from its top left corner at
+    /// `rect`'s.
+    pub layout: cranpose_text::TextLayout,
+    /// Shared so every frame's draws of this text hand over the same style
+    /// instead of copying it.
+    pub text_style: std::sync::Arc<TextStyle>,
+    /// What a renderer reads of `text_style` and `render_text`'s spans to draw the
+    /// glyphs, so that drawing a plain text does not load the style.
+    pub paint: TextPaintCache,
+    // Rare overflow state (panned/non-Q16 clip, ScaleDown min size, >= 2^27-1
+    // node id, or custom font size diverging from `text_style`): None for all
+    // standard unclipped and non-panning clipped texts.
+    rare: Option<Box<TextPrimitiveRare>>,
+    /// Box of the laid-out text in logical pixels, after alignment and panning.
+    pub rect: Rect,
+    // Inline Q16 width/height for padded or rect-aligned text clips (0 alloc).
+    clip_wh_q16: [u16; 2],
+    // Bits 0..=26: `NodeId` (`TEXT_NODE_ID_IN_RARE` spills to `rare`).
+    // Bits 27..=29: `TEXT_OVERFLOW_*` tag.
+    // Bits 30..=31: `TEXT_CLIP_*` tag.
+    node_id_and_tags: u32,
+}
+
+const _: () = assert!(
+    size_of::<TextPrimitiveNode>() <= 80,
+    "TextPrimitiveNode stays at most 80 B"
+);
+const _: () = assert!(
+    size_of::<Option<TextPrimitiveNode>>() <= 80,
+    "Option<TextPrimitiveNode> stays niche-packed at 80 B"
+);
+
+impl From<TextPrimitiveSpec> for TextPrimitiveNode {
+    fn from(spec: TextPrimitiveSpec) -> Self {
+        Self::new(spec)
+    }
+}
+
 impl TextPrimitiveNode {
+    /// Constructs a text primitive from `spec`.
+    pub fn new(spec: TextPrimitiveSpec) -> Self {
+        let (overflow_tag, scale_down_min_sp) = encode_overflow(spec.overflow);
+        let (packed_node_id, overflow_node_id) = encode_node_id(spec.node_id);
+        let (clip_kind, clip_wh_q16, rare_clip) = encode_clip(spec.rect, spec.clip);
+        let custom_font_size = if spec
+            .paint
+            .cached()
+            .is_some_and(|paint| paint.font_size.to_bits() == spec.font_size.to_bits())
+        {
+            None
+        } else {
+            let style_font_size = spec
+                .text_style
+                .resolve_font_size(cranpose_ui_graphics::DEFAULT_FONT_SIZE);
+            (spec.font_size.to_bits() != style_font_size.to_bits()).then_some(spec.font_size)
+        };
+        let rare = (rare_clip.is_some()
+            || overflow_tag == TEXT_OVERFLOW_SCALE_DOWN
+            || overflow_node_id.is_some()
+            || custom_font_size.is_some())
+        .then(|| {
+            Box::new(TextPrimitiveRare {
+                clip: rare_clip,
+                scale_down_min_sp,
+                overflow_node_id,
+                custom_font_size,
+            })
+        });
+        Self {
+            render_text: spec.render_text,
+            layout: spec.layout,
+            text_style: spec.text_style,
+            paint: spec.paint,
+            rare,
+            rect: spec.rect,
+            clip_wh_q16,
+            node_id_and_tags: packed_node_id
+                | (overflow_tag << TEXT_OVERFLOW_SHIFT)
+                | (clip_kind << TEXT_CLIP_KIND_SHIFT),
+        }
+    }
+
+    /// Layout node that owns the text.
+    #[inline]
+    pub fn node_id(&self) -> NodeId {
+        let raw = self.node_id_and_tags & TEXT_NODE_ID_MASK;
+        if raw == TEXT_NODE_ID_IN_RARE {
+            self.rare
+                .as_deref()
+                .and_then(|rare| rare.overflow_node_id)
+                .unwrap_or(NodeId(raw as usize))
+        } else {
+            NodeId(raw as usize)
+        }
+    }
+
+    /// Resolved font size in logical pixels.
+    #[inline]
+    pub fn font_size(&self) -> f32 {
+        if let Some(paint) = self.paint.cached() {
+            return paint.font_size;
+        }
+        if let Some(custom) = self.rare.as_deref().and_then(|rare| rare.custom_font_size) {
+            return custom;
+        }
+        self.text_style
+            .resolve_font_size(cranpose_ui_graphics::DEFAULT_FONT_SIZE)
+    }
+
+    /// How the text was laid out to handle text that does not fit.
+    #[inline]
+    pub fn overflow(&self) -> TextOverflow {
+        match (self.node_id_and_tags & TEXT_OVERFLOW_MASK) >> TEXT_OVERFLOW_SHIFT {
+            TEXT_OVERFLOW_CLIP => TextOverflow::Clip,
+            TEXT_OVERFLOW_ELLIPSIS => TextOverflow::Ellipsis,
+            TEXT_OVERFLOW_VISIBLE => TextOverflow::Visible,
+            TEXT_OVERFLOW_START_ELLIPSIS => TextOverflow::StartEllipsis,
+            TEXT_OVERFLOW_MIDDLE_ELLIPSIS => TextOverflow::MiddleEllipsis,
+            _ => TextOverflow::ScaleDown {
+                min_font_size_sp: self
+                    .rare
+                    .as_deref()
+                    .map_or(0.0, |rare| rare.scale_down_min_sp),
+            },
+        }
+    }
+
+    /// Rectangle that cuts the glyphs, or `None` when the text is not clipped.
+    #[inline]
+    pub fn clip(&self) -> Option<Rect> {
+        match (self.node_id_and_tags & TEXT_CLIP_KIND_MASK) >> TEXT_CLIP_KIND_SHIFT {
+            TEXT_CLIP_NONE => None,
+            TEXT_CLIP_PADDED_WH => Some(Rect {
+                x: self.rect.x - TEXT_CLIP_PAD_PX,
+                y: self.rect.y - TEXT_CLIP_PAD_PX,
+                width: f32::from(self.clip_wh_q16[0]) * CLIP_Q16_INV_SCALE,
+                height: f32::from(self.clip_wh_q16[1]) * CLIP_Q16_INV_SCALE,
+            }),
+            TEXT_CLIP_ALIGNED_WH => Some(Rect {
+                x: self.rect.x,
+                y: self.rect.y,
+                width: f32::from(self.clip_wh_q16[0]) * CLIP_Q16_INV_SCALE,
+                height: f32::from(self.clip_wh_q16[1]) * CLIP_Q16_INV_SCALE,
+            }),
+            _ => self.rare.as_deref().and_then(|rare| rare.clip),
+        }
+    }
+
+    /// Updates the rectangle that cuts the glyphs.
+    pub fn set_clip(&mut self, clip: Option<Rect>) {
+        let (clip_kind, clip_wh_q16, rare_clip) = encode_clip(self.rect, clip);
+        self.clip_wh_q16 = clip_wh_q16;
+        self.node_id_and_tags =
+            (self.node_id_and_tags & !TEXT_CLIP_KIND_MASK) | (clip_kind << TEXT_CLIP_KIND_SHIFT);
+        if let Some(rare) = self.rare.as_deref_mut() {
+            rare.clip = rare_clip;
+            self.prune_rare_if_empty();
+        } else if rare_clip.is_some() {
+            self.rare = Some(Box::new(TextPrimitiveRare {
+                clip: rare_clip,
+                scale_down_min_sp: 0.0,
+                overflow_node_id: None,
+                custom_font_size: None,
+            }));
+        }
+    }
+
+    /// Updates the layout node id that owns the text primitive.
+    pub fn set_node_id(&mut self, node_id: NodeId) {
+        let (packed_node_id, overflow_node_id) = encode_node_id(node_id);
+        self.node_id_and_tags = (self.node_id_and_tags & !TEXT_NODE_ID_MASK) | packed_node_id;
+        if let Some(rare) = self.rare.as_deref_mut() {
+            rare.overflow_node_id = overflow_node_id;
+            self.prune_rare_if_empty();
+        } else if overflow_node_id.is_some() {
+            self.rare = Some(Box::new(TextPrimitiveRare {
+                clip: None,
+                scale_down_min_sp: 0.0,
+                overflow_node_id,
+                custom_font_size: None,
+            }));
+        }
+    }
+
+    /// Updates the overflow mode recorded on the text primitive.
+    pub fn set_overflow(&mut self, overflow: TextOverflow) {
+        let (overflow_tag, scale_down_min_sp) = encode_overflow(overflow);
+        self.node_id_and_tags =
+            (self.node_id_and_tags & !TEXT_OVERFLOW_MASK) | (overflow_tag << TEXT_OVERFLOW_SHIFT);
+        if let Some(rare) = self.rare.as_deref_mut() {
+            rare.scale_down_min_sp = scale_down_min_sp;
+            self.prune_rare_if_empty();
+        } else if overflow_tag == TEXT_OVERFLOW_SCALE_DOWN {
+            self.rare = Some(Box::new(TextPrimitiveRare {
+                clip: None,
+                scale_down_min_sp,
+                overflow_node_id: None,
+                custom_font_size: None,
+            }));
+        }
+    }
+
+    fn prune_rare_if_empty(&mut self) {
+        let keep = self.rare.as_deref().is_some_and(|rare| {
+            rare.clip.is_some()
+                || ((self.node_id_and_tags & TEXT_OVERFLOW_MASK) >> TEXT_OVERFLOW_SHIFT)
+                    == TEXT_OVERFLOW_SCALE_DOWN
+                || rare.overflow_node_id.is_some()
+                || rare.custom_font_size.is_some()
+        });
+        if !keep {
+            self.rare = None;
+        }
+    }
+
     /// The paint of the node's glyphs.
     pub fn paint(&self) -> &TextPaint {
         self.paint.get_or(|| {
@@ -144,7 +455,7 @@ impl TextPrimitiveNode {
                 &self.text_style,
                 self.text_style.render_hash(),
                 self.render_text.span_styles(),
-                (self.font_size, &self.layout),
+                (self.font_size(), &self.layout),
             )
         })
     }
@@ -155,10 +466,10 @@ impl TextPrimitiveNode {
     /// style can draw beyond both: a visible overflow, a shadow of the style
     /// or a span, or a baseline shift.
     pub fn draw_bounds(&self) -> Option<Rect> {
-        if let Some(clip) = self.clip {
+        if let Some(clip) = self.clip() {
             return Some(clip);
         }
-        if matches!(self.overflow, TextOverflow::Visible) {
+        if matches!(self.overflow(), TextOverflow::Visible) {
             return None;
         }
         // The paint, kept in the node, tells this without loading the style.

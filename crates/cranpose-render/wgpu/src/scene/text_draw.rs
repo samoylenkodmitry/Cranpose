@@ -232,7 +232,7 @@ impl TextDraw {
             }))
         };
         Self {
-            node_id: node.node_id,
+            node_id: node.node_id(),
             string,
             text_hash,
             text_style: Arc::clone(&node.text_style),
@@ -242,7 +242,7 @@ impl TextDraw {
             rect,
             clip_rect,
             snap_origin,
-            font_size: node.font_size,
+            font_size: node.font_size(),
             color_rgba8,
             flags,
         }
