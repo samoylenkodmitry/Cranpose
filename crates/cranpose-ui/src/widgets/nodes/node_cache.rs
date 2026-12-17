@@ -796,6 +796,20 @@ impl NodeCache {
         self.with_cache(|cache| cache.matches_constraints(constraints, size))
     }
 
+    // The measurement the cache holds for `constraints`, as `get_measurement`
+    // finds it, kept for `constraints` as `store_kept_measurement` keeps it.
+    #[inline]
+    pub(crate) fn reuse_measurement(
+        &self,
+        constraints: Constraints,
+        size: crate::modifier::Size,
+    ) -> Option<MeasuredNode> {
+        if !self.flag(HAS_MEASUREMENT_BIT) {
+            return None;
+        }
+        self.with_cache_mut(|cache| cache.reuse(constraints, size))
+    }
+
     // The constraints of the measurement the cache holds.
     #[inline]
     pub(crate) fn measured_constraints(&self) -> Option<Constraints> {

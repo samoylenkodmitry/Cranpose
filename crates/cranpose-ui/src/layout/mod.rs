@@ -1546,9 +1546,8 @@ impl LayoutBuilderState {
             }
             parts.activate_cache(self.cache_epoch);
             if !Node::layout_dirty(node)
-                && let Some(cached) = parts.cached_measurement(constraints)
+                && let Some(cached) = parts.reuse_measurement(constraints)
             {
-                parts.store_kept_measurement(constraints);
                 node.clear_needs_measure();
                 node.clear_needs_layout();
                 return LayoutNodeVisit::Cached(cached);
