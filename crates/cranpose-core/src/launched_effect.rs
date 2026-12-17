@@ -1,6 +1,6 @@
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
 use std::cell::{Cell, RefCell};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
 use std::rc::Rc;
 use std::{
     future::Future,
@@ -41,7 +41,7 @@ pub struct LaunchedEffectScope {
     active: Arc<AtomicBool>,
     runtime: RuntimeHandle,
     coroutines: CoroutineScope,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
     continuations: Rc<RefCell<Vec<u64>>>,
 }
 
@@ -51,7 +51,7 @@ impl LaunchedEffectScope {
             active: Arc::new(AtomicBool::new(true)),
             coroutines: CoroutineScope::new(Some(runtime.clone())),
             runtime,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
             continuations: Rc::default(),
         }
     }
@@ -59,7 +59,7 @@ impl LaunchedEffectScope {
     fn cancel(&self) {
         self.active.store(false, Ordering::SeqCst);
         self.coroutines.close();
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
         {
             let pending = std::mem::take(&mut *self.continuations.borrow_mut());
             for id in pending {
@@ -68,7 +68,7 @@ impl LaunchedEffectScope {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
     fn release_continuation(&self, id: u64) {
         self.continuations.borrow_mut().retain(|entry| *entry != id);
     }
@@ -119,7 +119,7 @@ impl LaunchedEffectScope {
     /// completion there. The `on_ui` continuation runs on the runtime thread.
     /// It may capture `Rc` and `RefCell` state. It does not run once the
     /// effect is cancelled.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
     pub fn launch_background<T, Work, Ui, Fut>(&self, work: Work, on_ui: Ui)
     where
         T: Send + 'static,
@@ -160,10 +160,10 @@ impl LaunchedEffectScope {
 
     /// Runs background work and delivers results to the UI.
     ///
-    /// On the web, `work` runs as a child task of the effect on the runtime
-    /// thread. The `on_ui` continuation runs on the same thread. It does not
-    /// run once the effect is cancelled.
-    #[cfg(target_arch = "wasm32")]
+    /// On the web and single-threaded bare-metal targets (`zkvm`), `work` runs as a
+    /// child task of the effect on the runtime thread. The `on_ui` continuation runs
+    /// on the same thread. It does not run once the effect is cancelled.
+    #[cfg(any(target_arch = "wasm32", target_os = "zkvm"))]
     pub fn launch_background<T, Work, Ui, Fut>(&self, work: Work, on_ui: Ui)
     where
         T: 'static,
