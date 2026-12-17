@@ -25,7 +25,7 @@ pub(super) struct IntrinsicsCacheState {
 // How a held measurement serves a query: made under the query, or made under
 // another key whose hold covers the query.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum KeyMatch {
+pub(super) enum KeyMatch {
     Same,
     Held,
 }
@@ -565,36 +565,75 @@ impl CachedMeasurement {
         }
     }
 
-    // Whether the measurement the cache holds serves `query`: made under it,
-    // or made under another key whose hold covers it. Inline in each lookup:
-    // a call costs a lookup that misses more than the match itself.
-    #[inline(always)]
-    fn key_match(&self, query: Constraints, size: Size) -> Option<KeyMatch> {
+    // The measurement the cache holds for `query`, with how it serves
+    // `query`: made under it, or made under another key whose hold covers it.
+    #[inline]
+    pub(super) fn match_query(
+        &self,
+        query: Constraints,
+        size: Size,
+    ) -> Option<(MeasuredNode, KeyMatch)> {
         match self.inner() {
-            Self::ValidZeroOffset { bounds, kind, hold }
-            | Self::ValidPadded {
-                bounds, kind, hold, ..
+            Self::ValidZeroOffset { bounds, kind, hold } => {
+                let key = Self::hold_key_match(
+                    unpack_compact_constraints(*kind, *bounds),
+                    size,
+                    hold,
+                    query,
+                )?;
+                Some((
+                    measured_with(size, Point::default(), AlignmentLines::default()),
+                    key,
+                ))
             }
-            | Self::ValidSingleBaseline {
-                bounds, kind, hold, ..
-            } => Self::hold_key_match(
-                unpack_compact_constraints(*kind, *bounds),
-                size,
+            Self::ValidPadded {
+                bounds,
+                kind,
+                offset_x_q16,
+                offset_y_q16,
                 hold,
-                query,
-            ),
-            other => other.key_match_cold(query, size),
+            } => {
+                let key = Self::hold_key_match(
+                    unpack_compact_constraints(*kind, *bounds),
+                    size,
+                    hold,
+                    query,
+                )?;
+                let offset = decode_offset_q16(*offset_x_q16, *offset_y_q16);
+                Some((measured_with(size, offset, AlignmentLines::default()), key))
+            }
+            Self::ValidSingleBaseline {
+                bounds,
+                kind,
+                baseline,
+                hold,
+            } => {
+                let key = Self::hold_key_match(
+                    unpack_compact_constraints(*kind, *bounds),
+                    size,
+                    hold,
+                    query,
+                )?;
+                let lines = AlignmentLines::new(Some(*baseline), Some(*baseline));
+                Some((measured_with(size, Point::default(), lines), key))
+            }
+            other => other.match_query_cold(query, size),
         }
     }
 
     #[inline(never)]
-    fn key_match_cold(&self, query: Constraints, size: Size) -> Option<KeyMatch> {
-        if self.valid_constraints()? == query {
-            return Some(KeyMatch::Same);
-        }
-        self.valid_size_and_hold(size)
+    fn match_query_cold(&self, query: Constraints, size: Size) -> Option<(MeasuredNode, KeyMatch)> {
+        let key = if self.valid_constraints()? == query {
+            KeyMatch::Same
+        } else if self
+            .valid_size_and_hold(size)
             .is_some_and(|(_, hold)| hold.contains(query))
-            .then_some(KeyMatch::Held)
+        {
+            KeyMatch::Held
+        } else {
+            return None;
+        };
+        Some((self.valid_measured(size)?, key))
     }
 
     #[inline]
@@ -603,19 +642,18 @@ impl CachedMeasurement {
         query: Constraints,
         size: Size,
     ) -> Option<MeasuredNode> {
-        self.key_match(query, size)?;
-        self.valid_measured(size)
+        self.match_query(query, size).map(|(measured, _)| measured)
     }
 
-    // The measurement the cache holds for `query`, its key moved to `query`.
-    #[inline]
-    pub(super) fn reuse(&mut self, query: Constraints, size: Size) -> Option<MeasuredNode> {
+    // Moves the key of the measurement the cache holds to `next`, a key its
+    // hold covers.
+    pub(super) fn move_key(&mut self, next: Constraints, size: Size) {
         let inner = self.inner_mut();
-        if inner.key_match(query, size)? == KeyMatch::Held && !inner.set_key(query) {
-            let measured = inner.valid_measured(size)?;
-            Self::repack_key(inner, query, measured, size);
+        if !inner.set_key(next)
+            && let Some(measured) = inner.valid_measured(size)
+        {
+            Self::repack_key(inner, next, measured, size);
         }
-        inner.valid_measured(size)
     }
 
     // Moves the key of a valid measurement to `next`, a key its hold covers,
@@ -714,9 +752,9 @@ impl CachedMeasurement {
         if expected.is_some_and(|expected| expected != measured) {
             return false;
         }
-        match inner.key_match(next, size) {
-            Some(KeyMatch::Same) => {}
-            Some(KeyMatch::Held) if inner.set_key(next) => {}
+        match inner.match_query(next, size) {
+            Some((_, KeyMatch::Same)) => {}
+            Some((_, KeyMatch::Held)) if inner.set_key(next) => {}
             _ => Self::repack_key(inner, next, measured, size),
         }
         true
