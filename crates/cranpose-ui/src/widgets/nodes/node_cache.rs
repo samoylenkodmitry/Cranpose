@@ -749,25 +749,14 @@ impl NodeCache {
     }
 
     // Lets go of the measurement the cache holds, for a measure of the node
-    // that replaces it.
+    // that replaces it. It stays there for `held_measurement` alone, as a
+    // retired one does, until the measure's store packs over it.
     #[inline]
     pub(crate) fn clear_measurement(&self) {
         if self.flag(PLAIN_EMPTY_BIT) {
             return;
         }
-        self.clear_measurement_slow();
-    }
-
-    #[inline(never)]
-    fn clear_measurement_slow(&self) {
-        let plain_empty = self.with_cache_mut(|cache| {
-            let (constraints, hold_box, full_box) = cache.take_boxes();
-            *cache.inner_mut() = CachedMeasurement::empty_with(constraints, hold_box, full_box);
-            cache.is_unboxed_empty()
-        });
-        self.apply_retired_bits(IGNORES_CHILD_SIZES_BIT, plain_empty);
-        self.revision_and_flags
-            .set(self.revision_and_flags.get() & !HAS_NONZERO_OFFSET_BIT);
+        self.apply_retired_bits(IGNORES_CHILD_SIZES_BIT, false);
     }
 
     // Drops the intrinsic sizes, which depend on every node below: one of
