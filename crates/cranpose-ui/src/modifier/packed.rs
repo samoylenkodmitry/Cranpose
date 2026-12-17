@@ -971,6 +971,11 @@ impl Packed {
         None
     }
 
+    #[inline]
+    pub(crate) fn try_single_srgb_background(&self) -> Option<([u8; 4], f32, usize)> {
+        slice_fast::try_single_srgb_background(self)
+    }
+
     #[inline(never)]
     pub(super) fn unpack_into(&self, dst: &mut ModifierElements) {
         self.for_each_raw(|_, tag, sub, buf| dst.push(decode_element(tag, sub, buf)));
