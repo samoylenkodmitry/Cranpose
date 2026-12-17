@@ -30,7 +30,7 @@ impl Node for LayoutNode {
             return false;
         }
         self.children.push(child);
-        self.parts.cache().clear();
+        self.parts.clear_cache();
         self.mark_needs_measure();
         self.note_semantics_layout_change();
         true
@@ -42,7 +42,7 @@ impl Node for LayoutNode {
         let at = self.children.iter().rposition(|&id| id == child);
         let removed = at.map(|at| self.children.remove(at)).is_some();
         if removed {
-            self.parts.cache().clear();
+            self.parts.clear_cache();
             self.mark_needs_measure();
             self.note_semantics_layout_change();
         }
@@ -56,7 +56,7 @@ impl Node for LayoutNode {
         let child = self.children.remove(from);
         let target = to.min(self.children.len());
         self.children.insert(target, child);
-        self.parts.cache().clear();
+        self.parts.clear_cache();
         self.mark_needs_measure();
         self.note_semantics_layout_change();
     }
@@ -64,7 +64,7 @@ impl Node for LayoutNode {
     fn update_children(&mut self, children: &[NodeId]) {
         self.children.clear();
         self.children.extend_from_slice(children);
-        self.parts.cache().clear();
+        self.parts.clear_cache();
         self.mark_needs_measure();
         self.note_semantics_layout_change();
     }

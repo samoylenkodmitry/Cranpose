@@ -93,7 +93,7 @@ impl LayoutBuilderState {
             }
             return Err(err);
         }
-        runtime_state.place_measured_children(&pools.placements, &pools.placement_indices);
+        runtime_state.place_measured_children(parts, &pools.placements, &pools.placement_indices);
         Ok(measurement)
     }
 

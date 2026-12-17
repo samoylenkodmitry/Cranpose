@@ -565,7 +565,7 @@ impl TextLayouter {
                 match &mut taken {
                     Some((body, from)) => {
                         *from = body.take_shaped_glyphs(*from, &item.range, glyphs);
-                        shaper.note_ink_reach(body.ink_reach);
+                        shaper.note_ink_reach(body.ink_reach());
                         shaper.note_synthesis(&item, &input.spans[item.span]);
                     }
                     None => {

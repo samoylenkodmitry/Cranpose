@@ -5,11 +5,11 @@ use std::{cell::RefCell, rc::Rc};
 
 use cranpose_core::NodeId;
 use cranpose_ui_graphics::{Rect, Size};
-use cranpose_ui_layout::Placement;
+use cranpose_ui_layout::{Constraints, ConstraintsHold, Placement};
 
 use super::{ChildPlacement, LayoutCells, NodeCache};
 use crate::{
-    layout::{LayoutChildMeasureState, LayoutRuntimeState},
+    layout::{LayoutChildMeasureState, LayoutRuntimeState, MeasuredNode},
     render_state::AppContext,
     widgets::held_policy::StoredMeasurePolicy,
 };
@@ -32,8 +32,8 @@ pub(crate) struct LayoutParts {
 // Past 344 B, the block an `Rc` of the parts takes moves to the C library
 // allocator's next size, which a scroll that makes nodes pays for.
 const _: () = assert!(
-    size_of::<LayoutParts>() <= 168,
-    "LayoutParts stays at most 168 B"
+    size_of::<LayoutParts>() <= 152,
+    "LayoutParts stays at most 152 B"
 );
 
 impl LayoutParts {
@@ -97,6 +97,38 @@ impl LayoutParts {
 
     pub(crate) fn cache(&self) -> &NodeCache {
         &self.cache
+    }
+
+    #[inline]
+    pub(crate) fn clear_cache(&self) {
+        self.cache.clear(self.layout_state.size());
+    }
+
+    #[inline]
+    pub(crate) fn activate_cache(&self, epoch: u32) {
+        self.cache.activate(epoch, self.layout_state.size());
+    }
+
+    #[inline]
+    pub(crate) fn held_measurement(&self) -> Option<MeasuredNode> {
+        self.cache.held_measurement(self.layout_state.size())
+    }
+
+    #[inline]
+    pub(crate) fn cached_measurement(&self, constraints: Constraints) -> Option<MeasuredNode> {
+        self.cache
+            .get_measurement(constraints, self.layout_state.size())
+    }
+
+    #[inline]
+    pub(crate) fn held_size_and_hold(&self) -> Option<(Size, ConstraintsHold)> {
+        self.cache.held_size_and_hold(self.layout_state.size())
+    }
+
+    #[inline]
+    pub(crate) fn store_kept_measurement(&self, constraints: Constraints) {
+        self.cache
+            .store_kept_measurement(constraints, self.layout_state.size());
     }
 
     pub(crate) fn layout_state(&self) -> &LayoutCells {

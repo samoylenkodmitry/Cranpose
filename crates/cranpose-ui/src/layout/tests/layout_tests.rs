@@ -2083,7 +2083,7 @@ fn parent_data_uses_resolved_layout_properties() {
                     dirty: false,
                     descendant_dirty: false,
                 },
-                &children,
+                (&children, None),
                 &builder.state,
             );
             parts
@@ -3374,5 +3374,94 @@ fn semantics_from_the_applier_and_the_layout_tree_hold_the_text() -> Result<(), 
         SemanticsText::from("shared"),
         *text_role(semantics.root()).expect("a text role")
     );
+    Ok(())
+}
+
+#[test]
+fn placed_z_index_flag_tracks_child_transitions_and_removal() -> Result<(), NodeError> {
+    #[derive(Clone, PartialEq)]
+    struct ZPolicy {
+        z_values: Vec<f32>,
+    }
+
+    impl MeasurePolicy for ZPolicy {
+        fn measure(
+            &self,
+            _scope: &dyn MeasureScope,
+            measurables: Measurables<'_>,
+            constraints: Constraints,
+        ) -> MeasureResult {
+            let mut placements = Vec::with_capacity(measurables.len());
+            for (index, measurable) in measurables.iter().enumerate() {
+                let placeable = measurable.measure(constraints);
+                let z = self.z_values.get(index).copied().unwrap_or(0.0);
+                placements.push(Placement::new(placeable.node_id(), 0.0, 0.0, z));
+            }
+            MeasureResult::new(Size::new(100.0, 40.0), placements)
+        }
+
+        fn min_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
+            100.0
+        }
+        fn max_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
+            100.0
+        }
+        fn min_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
+            40.0
+        }
+        fn max_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
+            40.0
+        }
+    }
+
+    let z_state_holder: Rc<RefCell<Option<cranpose_core::MutableState<Vec<f32>>>>> =
+        Rc::new(RefCell::new(None));
+    let holder_for_comp = Rc::clone(&z_state_holder);
+    let mut composition = crate::run_test_composition(move || {
+        let state = cranpose_core::rememberMutableStateOf(|| vec![0.0_f32, 0.0]);
+        *holder_for_comp.borrow_mut() = Some(state);
+        let z_values = state.value();
+        let count = z_values.len();
+        crate::Layout(Modifier::empty(), ZPolicy { z_values }, move || {
+            for _ in 0..count {
+                crate::Box(
+                    Modifier::empty().size_points(10.0, 10.0),
+                    crate::BoxSpec::default(),
+                    || {},
+                );
+            }
+        });
+    });
+
+    let z_state = z_state_holder.borrow().expect("state initialized");
+    let root = composition.root().expect("a root");
+    let cases: [(&[f32], bool); 7] = [
+        (&[0.0, 0.0], false),
+        (&[2.0, 0.0], true),
+        (&[2.0, 3.0], true),
+        (&[0.0, 3.0], true),
+        (&[0.0], false),
+        (&[5.0], true),
+        (&[0.0], false),
+    ];
+
+    for (z_values, expected) in cases {
+        z_state.set(z_values.to_vec());
+        let _recomposed = composition.process_invalid_scopes();
+        let handle = composition.runtime_handle();
+        let mut applier = composition.applier_mut();
+        applier.set_runtime_handle(handle);
+        let _layout = applier.compute_layout(root, Size::new(200.0, 100.0))?;
+        let places_with_z = applier.with_node::<LayoutNode, _>(root, |node| {
+            node.layout_parts()
+                .layout_state()
+                .places_children_with_z_index()
+        })?;
+        applier.clear_runtime_handle();
+        assert_eq!(
+            places_with_z, expected,
+            "places_children_with_z_index for {z_values:?}"
+        );
+    }
     Ok(())
 }

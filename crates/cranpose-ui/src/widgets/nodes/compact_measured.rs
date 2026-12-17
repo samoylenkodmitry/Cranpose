@@ -86,26 +86,22 @@ use crate::{
     },
 };
 
-// Compact encoding of `MeasuredNode` (24 B vs 36 B): containers/boxes, text
-// nodes with baselines, and uniformly padded containers with baselines sit
-// inline with zero allocation; only offset/window-root or asymmetric-padded
-// baseline nodes spill to a reused box.
+// Compact encoding of `MeasuredNode` without duplicating `LayoutCells::size`
+// (16 B vs 36 B): containers/boxes, text nodes with baselines, and uniformly
+// padded containers with baselines sit inline with zero allocation; only
+// offset/window-root or asymmetric-padded baseline nodes spill to a reused box.
 pub(super) enum CompactMeasured {
     Plain {
-        size: Size,
         content_offset: Point,
     },
     Baselines {
-        size: Size,
         alignment_lines: AlignmentLines,
     },
     UniformPaddedBaselines {
-        size: Size,
         alignment_lines: AlignmentLines,
         uniform_offset: f32,
     },
     PaddedBaselines {
-        size: Size,
         alignment_lines: AlignmentLines,
         offset_x_q16: u16,
         offset_y_q16: u16,
@@ -114,8 +110,8 @@ pub(super) enum CompactMeasured {
 }
 
 const _: () = assert!(
-    size_of::<CompactMeasured>() <= 24,
-    "CompactMeasured stays at most 24 B"
+    size_of::<CompactMeasured>() <= 16,
+    "CompactMeasured stays at most 16 B"
 );
 
 impl CompactMeasured {
@@ -128,20 +124,17 @@ impl CompactMeasured {
                 && measured.alignment_lines.last_baseline().is_none()
             {
                 return Self::Plain {
-                    size: measured.size,
                     content_offset: measured.content_offset,
                 };
             }
             if measured.content_offset.x.to_bits() == 0 && measured.content_offset.y.to_bits() == 0
             {
                 return Self::Baselines {
-                    size: measured.size,
                     alignment_lines: measured.alignment_lines,
                 };
             }
             if measured.content_offset.x.to_bits() == measured.content_offset.y.to_bits() {
                 return Self::UniformPaddedBaselines {
-                    size: measured.size,
                     alignment_lines: measured.alignment_lines,
                     uniform_offset: measured.content_offset.x,
                 };
@@ -151,7 +144,6 @@ impl CompactMeasured {
                 encode_inset_q16(measured.content_offset.y),
             ) {
                 return Self::PaddedBaselines {
-                    size: measured.size,
                     alignment_lines: measured.alignment_lines,
                     offset_x_q16,
                     offset_y_q16,
@@ -164,22 +156,19 @@ impl CompactMeasured {
     }
 
     #[inline]
-    pub(super) fn unpack(&self) -> MeasuredNode {
+    pub(super) fn unpack(&self, size: Size) -> MeasuredNode {
         match self {
-            Self::Plain {
-                size,
-                content_offset,
-            } => measured_with(*size, *content_offset, AlignmentLines::default()),
-            Self::Baselines {
-                size,
-                alignment_lines,
-            } => measured_with(*size, Point::default(), *alignment_lines),
+            Self::Plain { content_offset } => {
+                measured_with(size, *content_offset, AlignmentLines::default())
+            }
+            Self::Baselines { alignment_lines } => {
+                measured_with(size, Point::default(), *alignment_lines)
+            }
             Self::UniformPaddedBaselines {
-                size,
                 alignment_lines,
                 uniform_offset,
             } => measured_with(
-                *size,
+                size,
                 Point {
                     x: *uniform_offset,
                     y: *uniform_offset,
@@ -187,12 +176,11 @@ impl CompactMeasured {
                 *alignment_lines,
             ),
             Self::PaddedBaselines {
-                size,
                 alignment_lines,
                 offset_x_q16,
                 offset_y_q16,
             } => measured_with(
-                *size,
+                size,
                 decode_offset_q16(*offset_x_q16, *offset_y_q16),
                 *alignment_lines,
             ),
@@ -231,7 +219,7 @@ use super::node_cache::{CompactHold, CompactMin};
 pub(super) const INLINE_HOLD_NONE: u8 = u8::MAX;
 
 // Cold heap payload for general measurements whose constraints, offset, window
-// root flag or hold cannot fit in the 40 B inline variants. Reused across
+// root flag or hold cannot fit in the 32 B inline variants. Reused across
 // valid -> retired -> valid transitions without reallocating.
 pub(super) struct FullMeasurement {
     pub(super) constraints: Constraints,

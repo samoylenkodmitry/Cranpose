@@ -123,7 +123,7 @@ impl PlacedChildren {
                 continue;
             };
             let held =
-                read_live_layout_node(applier, child, |node| node.cache().held_measurement())
+                read_live_layout_node(applier, child, |node| node.parts().held_measurement())
                     .ok()
                     .flatten()
                     .flatten();

@@ -39,7 +39,7 @@ use super::{
     ForParent, LayoutBuilderState, MeasuredNode,
     live_layout_node::{LiveLayoutNode, read_live_layout_node},
 };
-use crate::widgets::nodes::{LayoutDirt, LayoutNode, NodeCache};
+use crate::widgets::nodes::{LayoutDirt, LayoutNode, LayoutParts, NodeCache};
 
 // The marks the pass cleared, with the node each was on.
 type Cleared = Vec<(NodeId, LayoutDirt)>;
@@ -327,7 +327,7 @@ impl LayoutBuilderState {
                 {
                     return None;
                 }
-                node.cache().get_measurement(constraints)
+                node.layout_parts().cached_measurement(constraints)
             })
             .ok()
             .flatten()
@@ -465,7 +465,7 @@ impl LayoutBuilderState {
 
     fn read_for_parent(&self, node: NodeId) -> Option<ForParent> {
         self.read_node(node, |node| {
-            node.cache().held_measurement().map(|m| ForParent::of(&m))
+            node.parts().held_measurement().map(|m| ForParent::of(&m))
         })
         .flatten()
     }
@@ -547,7 +547,7 @@ impl LayoutBuilderState {
                     // is from an earlier measure.
                     let placed = in_parent
                         && node.with_active_children(|children| children.contains(&child));
-                    keeps_measurement(node.cache(), previous.filter(|_| placed), measured)
+                    keeps_measurement(node.layout_parts(), previous.filter(|_| placed), measured)
                 }
             };
             if !unaffected {
@@ -597,7 +597,7 @@ impl LayoutBuilderState {
             }
             record.has_in_parent()
         };
-        keeps_measurement(parent.cache(), previous.filter(|_| placed), measured)
+        keeps_measurement(parent.layout_parts(), previous.filter(|_| placed), measured)
     }
 }
 
@@ -650,12 +650,13 @@ fn own_constraints(cache: &NodeCache) -> Option<Constraints> {
 // for its own constraints alone, as the other ones its hold names may not
 // take the new size.
 fn keeps_measurement(
-    cache: &NodeCache,
+    parts: &LayoutParts,
     previous: Option<ForParent>,
     measured: &MeasuredNode,
 ) -> bool {
+    let cache = parts.cache();
     let now = ForParent::of(measured);
-    let resized = cache.read_measurement(|_, ignores_child_sizes| {
+    let resized = cache.read_measurement(parts.layout_state().size(), |_, ignores_child_sizes| {
         let previous = previous?;
         if previous.same_as(&now) {
             return Some(false);
@@ -666,7 +667,7 @@ fn keeps_measurement(
         Some(false) => true,
         Some(true) => {
             if let (Some(held), Some(constraints)) =
-                (cache.held_measurement(), cache.measured_constraints())
+                (parts.held_measurement(), cache.measured_constraints())
             {
                 cache.store_resized_measurement(constraints, held);
             }

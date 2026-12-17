@@ -215,30 +215,80 @@ impl Deref for RunSlice<'_> {
 // Inline single-line storage (`Single`), boxed single-line-with-extras
 // (`SingleExtra`), single-box reusable buffer (`Small`) for short wrapped
 // texts (2..=4 lines), and boxed slices (`Large`) for longer paragraphs.
-// Holds `LayoutBodyExtras` inline in every boxed variant; fits in 24 B.
-#[derive(Debug, Default)]
+// Holds `LayoutBodyExtras` inline in every boxed variant plus 2 bytes of
+// `LayoutBody` metadata (`flags` + `InkReach`) in tail padding; fits in 24 B.
+#[derive(Debug)]
 pub(crate) enum BodyLines {
-    #[default]
-    Empty,
-    Single(SingleLineRun),
-    SingleExtra(Box<SingleWithExtras>),
-    Small(Box<SmallManyLines>),
-    Large(Box<LargeLines>),
+    Empty {
+        meta: u16,
+    },
+    Single {
+        meta: u16,
+        single: SingleLineRun,
+    },
+    SingleExtra {
+        meta: u16,
+        extra: Box<SingleWithExtras>,
+    },
+    Small {
+        meta: u16,
+        small: Box<SmallManyLines>,
+    },
+    Large {
+        meta: u16,
+        large: Box<LargeLines>,
+    },
 }
 
 const _: () = assert!(size_of::<BodyLines>() <= 24, "BodyLines stays at most 24 B");
 
+impl Default for BodyLines {
+    #[inline]
+    fn default() -> Self {
+        Self::Empty { meta: 0 }
+    }
+}
+
+macro_rules! body_meta {
+    ($lines:expr) => {
+        match $lines {
+            BodyLines::Empty { meta }
+            | BodyLines::Single { meta, .. }
+            | BodyLines::SingleExtra { meta, .. }
+            | BodyLines::Small { meta, .. }
+            | BodyLines::Large { meta, .. } => meta,
+        }
+    };
+}
+
 impl Clone for BodyLines {
     fn clone(&self) -> Self {
         match self {
-            Self::Empty => Self::Empty,
-            Self::Single(single) => Self::Single(*single),
-            Self::SingleExtra(extra) if extra.extras.is_empty() => {
-                extra.single.map_or(Self::Empty, Self::Single)
+            Self::Empty { meta } => Self::Empty { meta: *meta },
+            Self::Single { meta, single } => Self::Single {
+                meta: *meta,
+                single: *single,
+            },
+            Self::SingleExtra { meta, extra } if extra.extras.is_empty() => {
+                extra
+                    .single
+                    .map_or(Self::Empty { meta: *meta }, |single| Self::Single {
+                        meta: *meta,
+                        single,
+                    })
             }
-            Self::SingleExtra(extra) => Self::SingleExtra(extra.clone()),
-            Self::Small(small) => Self::Small(small.clone()),
-            Self::Large(large) => Self::Large(large.clone()),
+            Self::SingleExtra { meta, extra } => Self::SingleExtra {
+                meta: *meta,
+                extra: extra.clone(),
+            },
+            Self::Small { meta, small } => Self::Small {
+                meta: *meta,
+                small: small.clone(),
+            },
+            Self::Large { meta, large } => Self::Large {
+                meta: *meta,
+                large: large.clone(),
+            },
         }
     }
 }
@@ -253,57 +303,74 @@ fn can_pair_lines_and_runs(lines: &[LayoutLine], runs: &[LineRun]) -> bool {
 
 impl BodyLines {
     #[inline]
+    pub(crate) fn meta(&self) -> u16 {
+        *body_meta!(self)
+    }
+
+    #[inline]
+    pub(crate) fn set_meta(&mut self, meta: u16) {
+        *body_meta!(self) = meta;
+    }
+
+    #[inline]
     pub(crate) fn extras(&self) -> Option<&LayoutBodyExtras> {
         match self {
-            Self::Empty | Self::Single(_) => None,
-            Self::SingleExtra(extra) => Some(&extra.extras),
-            Self::Small(small) => Some(&small.extras),
-            Self::Large(large) => Some(&large.extras),
+            Self::Empty { .. } | Self::Single { .. } => None,
+            Self::SingleExtra { extra, .. } => Some(&extra.extras),
+            Self::Small { small, .. } => Some(&small.extras),
+            Self::Large { large, .. } => Some(&large.extras),
         }
     }
 
     #[inline]
     pub(crate) fn extras_mut_if_present(&mut self) -> Option<&mut LayoutBodyExtras> {
         match self {
-            Self::Empty | Self::Single(_) => None,
-            Self::SingleExtra(extra) => Some(&mut extra.extras),
-            Self::Small(small) => Some(&mut small.extras),
-            Self::Large(large) => Some(&mut large.extras),
+            Self::Empty { .. } | Self::Single { .. } => None,
+            Self::SingleExtra { extra, .. } => Some(&mut extra.extras),
+            Self::Small { small, .. } => Some(&mut small.extras),
+            Self::Large { large, .. } => Some(&mut large.extras),
         }
     }
 
     #[inline]
     pub(crate) fn extras_mut(&mut self) -> &mut LayoutBodyExtras {
         match self {
-            Self::Empty => {
-                *self = Self::SingleExtra(Box::default());
-                let Self::SingleExtra(extra) = self else {
+            Self::Empty { meta } => {
+                let meta = *meta;
+                *self = Self::SingleExtra {
+                    meta,
+                    extra: Box::default(),
+                };
+                let Self::SingleExtra { extra, .. } = self else {
                     unreachable!("just set to SingleExtra");
                 };
                 &mut extra.extras
             }
-            Self::Single(single) => {
-                let single = *single;
-                *self = Self::SingleExtra(Box::new(SingleWithExtras {
-                    single: Some(single),
-                    extras: LayoutBodyExtras::default(),
-                }));
-                let Self::SingleExtra(extra) = self else {
+            Self::Single { meta, single } => {
+                let (meta, single) = (*meta, *single);
+                *self = Self::SingleExtra {
+                    meta,
+                    extra: Box::new(SingleWithExtras {
+                        single: Some(single),
+                        extras: LayoutBodyExtras::default(),
+                    }),
+                };
+                let Self::SingleExtra { extra, .. } = self else {
                     unreachable!("just set to SingleExtra");
                 };
                 &mut extra.extras
             }
-            Self::SingleExtra(extra) => &mut extra.extras,
-            Self::Small(small) => &mut small.extras,
-            Self::Large(large) => &mut large.extras,
+            Self::SingleExtra { extra, .. } => &mut extra.extras,
+            Self::Small { small, .. } => &mut small.extras,
+            Self::Large { large, .. } => &mut large.extras,
         }
     }
 
     #[inline]
     pub(crate) fn single(&self) -> Option<SingleLineRun> {
         match self {
-            Self::Single(single) => Some(*single),
-            Self::SingleExtra(extra) => extra.single,
+            Self::Single { single, .. } => Some(*single),
+            Self::SingleExtra { extra, .. } => extra.single,
             _ => None,
         }
     }
@@ -311,8 +378,8 @@ impl BodyLines {
     #[inline]
     pub(crate) fn single_mut(&mut self) -> Option<&mut SingleLineRun> {
         match self {
-            Self::Single(single) => Some(single),
-            Self::SingleExtra(extra) => extra.single.as_mut(),
+            Self::Single { single, .. } => Some(single),
+            Self::SingleExtra { extra, .. } => extra.single.as_mut(),
             _ => None,
         }
     }
@@ -320,11 +387,11 @@ impl BodyLines {
     #[inline]
     pub(crate) fn len(&self) -> usize {
         match self {
-            Self::Empty => 0,
-            Self::Single(_) => 1,
-            Self::SingleExtra(extra) => usize::from(extra.single.is_some()),
-            Self::Small(small) => small.lines.len(),
-            Self::Large(large) => match &large.storage {
+            Self::Empty { .. } => 0,
+            Self::Single { .. } => 1,
+            Self::SingleExtra { extra, .. } => usize::from(extra.single.is_some()),
+            Self::Small { small, .. } => small.lines.len(),
+            Self::Large { large, .. } => match &large.storage {
                 LargeStorage::Paired(pairs) => pairs.len(),
                 LargeStorage::PairedTwo(pairs) => pairs.len(),
                 LargeStorage::Separate { lines, .. } => lines.len(),
@@ -335,35 +402,35 @@ impl BodyLines {
     #[inline]
     pub(crate) fn line(&self, index: usize, height: f32, widest: f32) -> LayoutLine {
         match self {
-            Self::Single(single) => {
+            Self::Single { single, .. } => {
                 debug_assert_eq!(index, 0, "single-line layout has only index 0");
                 single.line(height, widest)
             }
-            Self::SingleExtra(extra) => {
+            Self::SingleExtra { extra, .. } => {
                 debug_assert_eq!(index, 0, "single-line layout has only index 0");
                 extra
                     .single
                     .expect("line index out of bounds for empty layout")
                     .line(height, widest)
             }
-            Self::Small(small) => small.lines[index],
-            Self::Large(large) => match &large.storage {
+            Self::Small { small, .. } => small.lines[index],
+            Self::Large { large, .. } => match &large.storage {
                 LargeStorage::Paired(pairs) => pairs[index].0,
                 LargeStorage::PairedTwo(pairs) => pairs[index].0,
                 LargeStorage::Separate { lines, .. } => lines[index],
             },
-            Self::Empty => panic!("line index {index} out of bounds for empty layout"),
+            Self::Empty { .. } => panic!("line index {index} out of bounds for empty layout"),
         }
     }
 
     #[inline]
     pub(crate) fn line_runs(&self, index: usize, ctx: SingleLineContext) -> RunSlice<'_> {
         match self {
-            Self::Single(single) => {
+            Self::Single { single, .. } => {
                 debug_assert_eq!(index, 0, "single-line layout has only index 0");
                 RunSlice::One(single.run(ctx))
             }
-            Self::SingleExtra(extra) => {
+            Self::SingleExtra { extra, .. } => {
                 debug_assert_eq!(index, 0, "single-line layout has only index 0");
                 RunSlice::One(
                     extra
@@ -372,11 +439,11 @@ impl BodyLines {
                         .run(ctx),
                 )
             }
-            Self::Small(small) => {
+            Self::Small { small, .. } => {
                 let range = small.lines[index].runs.range();
                 RunSlice::Slice(&small.runs[range])
             }
-            Self::Large(large) => match &large.storage {
+            Self::Large { large, .. } => match &large.storage {
                 LargeStorage::Paired(pairs) => RunSlice::One(pairs[index].1),
                 LargeStorage::PairedTwo(pairs) => {
                     let (line, runs) = &pairs[index];
@@ -387,16 +454,16 @@ impl BodyLines {
                     RunSlice::Slice(&runs[range])
                 }
             },
-            Self::Empty => panic!("line index {index} out of bounds for empty layout"),
+            Self::Empty { .. } => panic!("line index {index} out of bounds for empty layout"),
         }
     }
 
     #[inline]
     pub(crate) fn any_many_line(&self, mut pred: impl FnMut(&LayoutLine) -> bool) -> bool {
         match self {
-            Self::Empty | Self::Single(_) | Self::SingleExtra(_) => false,
-            Self::Small(small) => small.lines.iter().any(pred),
-            Self::Large(large) => match &large.storage {
+            Self::Empty { .. } | Self::Single { .. } | Self::SingleExtra { .. } => false,
+            Self::Small { small, .. } => small.lines.iter().any(pred),
+            Self::Large { large, .. } => match &large.storage {
                 LargeStorage::Paired(pairs) => pairs.iter().any(|(line, _)| pred(line)),
                 LargeStorage::PairedTwo(pairs) => pairs.iter().any(|(line, _)| pred(line)),
                 LargeStorage::Separate { lines, .. } => lines.iter().any(pred),
@@ -410,13 +477,13 @@ impl BodyLines {
         index: usize,
     ) -> Option<(&mut LayoutLine, &mut [LineRun])> {
         match self {
-            Self::Empty | Self::Single(_) | Self::SingleExtra(_) => None,
-            Self::Small(small) => {
+            Self::Empty { .. } | Self::Single { .. } | Self::SingleExtra { .. } => None,
+            Self::Small { small, .. } => {
                 let line = &mut small.lines[index];
                 let range = line.runs.range();
                 Some((line, &mut small.runs[range]))
             }
-            Self::Large(large) => match &mut large.storage {
+            Self::Large { large, .. } => match &mut large.storage {
                 LargeStorage::Paired(pairs) => {
                     let (line, run) = &mut pairs[index];
                     Some((line, std::slice::from_mut(run)))
@@ -443,13 +510,13 @@ impl BodyLines {
         mut pred: impl FnMut(&LayoutLine) -> bool,
     ) -> usize {
         match self {
-            Self::Empty => 0,
-            Self::Single(single) => usize::from(pred(&single.line(height, widest))),
-            Self::SingleExtra(extra) => extra
+            Self::Empty { .. } => 0,
+            Self::Single { single, .. } => usize::from(pred(&single.line(height, widest))),
+            Self::SingleExtra { extra, .. } => extra
                 .single
                 .map_or(0, |single| usize::from(pred(&single.line(height, widest)))),
-            Self::Small(small) => small.lines.partition_point(pred),
-            Self::Large(large) => match &large.storage {
+            Self::Small { small, .. } => small.lines.partition_point(pred),
+            Self::Large { large, .. } => match &large.storage {
                 LargeStorage::Paired(pairs) => pairs.partition_point(|(line, _)| pred(line)),
                 LargeStorage::PairedTwo(pairs) => pairs.partition_point(|(line, _)| pred(line)),
                 LargeStorage::Separate { lines, .. } => lines.partition_point(pred),
@@ -459,13 +526,17 @@ impl BodyLines {
 
     pub(crate) fn clear(&mut self) {
         match self {
-            Self::Small(small) => {
+            Self::Small { small, .. } => {
                 small.lines.clear();
                 small.runs.clear();
                 small.extras = LayoutBodyExtras::default();
             }
-            Self::Empty | Self::Single(_) | Self::SingleExtra(_) | Self::Large(_) => {
-                *self = Self::Empty;
+            Self::Empty { .. }
+            | Self::Single { .. }
+            | Self::SingleExtra { .. }
+            | Self::Large { .. } => {
+                let meta = self.meta();
+                *self = Self::Empty { meta };
             }
         }
     }
@@ -478,7 +549,7 @@ impl BodyLines {
         // Keep an already-allocated `Small` box across recycled `LayoutBody`
         // reuse so alternating 1-line and 2..4-line texts do not free and
         // reallocate it.
-        if let Self::Small(small) = self
+        if let Self::Small { small, .. } = self
             && ((lines.len() <= SMALL_MANY_MAX_LEN && runs.len() <= SMALL_MANY_MAX_LEN)
                 || small.lines.spilled()
                 || small.runs.spilled())
@@ -489,18 +560,22 @@ impl BodyLines {
             small.runs.extend_from_slice(runs);
             return;
         }
+        let meta = self.meta();
         if lines.len() == 1
             && runs.len() == 1
             && let Some(single) = SingleLineRun::try_from_single(lines[0], runs[0], ctx)
         {
-            *self = Self::Single(single);
+            *self = Self::Single { meta, single };
             return;
         }
         if lines.len() <= SMALL_MANY_MAX_LEN && runs.len() <= SMALL_MANY_MAX_LEN {
             let mut small = SmallManyLines::default();
             small.lines.extend_from_slice(lines);
             small.runs.extend_from_slice(runs);
-            *self = Self::Small(Box::new(small));
+            *self = Self::Small {
+                meta,
+                small: Box::new(small),
+            };
             return;
         }
         let storage = if can_pair_lines_and_runs(lines, runs) {
@@ -534,22 +609,25 @@ impl BodyLines {
                 runs: Box::from(runs),
             }
         };
-        *self = Self::Large(Box::new(LargeLines {
-            storage,
-            extras: LayoutBodyExtras::default(),
-        }));
+        *self = Self::Large {
+            meta,
+            large: Box::new(LargeLines {
+                storage,
+                extras: LayoutBodyExtras::default(),
+            }),
+        };
     }
 
     // Promotes `Single`/`SingleExtra` into `Small` when a single line is justified in place.
     pub(crate) fn promote_many(&mut self, ctx: SingleLineContext) {
-        let (single, extras) = match std::mem::take(self) {
-            Self::Single(single) => (single, LayoutBodyExtras::default()),
-            Self::SingleExtra(extra) => {
+        let (meta, single, extras) = match std::mem::take(self) {
+            Self::Single { meta, single } => (meta, single, LayoutBodyExtras::default()),
+            Self::SingleExtra { meta, extra } => {
                 let Some(single) = extra.single else {
-                    *self = Self::SingleExtra(extra);
+                    *self = Self::SingleExtra { meta, extra };
                     return;
                 };
-                (single, extra.extras)
+                (meta, single, extra.extras)
             }
             other => {
                 *self = other;
@@ -562,14 +640,17 @@ impl BodyLines {
         };
         small.lines.push(single.line(ctx.height, ctx.widest));
         small.runs.push(single.run(ctx));
-        *self = Self::Small(Box::new(small));
+        *self = Self::Small {
+            meta,
+            small: Box::new(small),
+        };
     }
 
     #[inline]
     pub(crate) fn spilled(&self) -> bool {
         matches!(
             self,
-            Self::Small(small) if small.lines.spilled() || small.runs.spilled()
+            Self::Small { small, .. } if small.lines.spilled() || small.runs.spilled()
         )
     }
 
@@ -585,7 +666,7 @@ impl BodyLines {
     }
 
     pub(crate) fn give_back_room(&mut self) {
-        let Self::Small(small) = self else {
+        let Self::Small { small, .. } = self else {
             return;
         };
         if small.lines.spilled() && small.lines.capacity() > small.lines.len().saturating_mul(4) {

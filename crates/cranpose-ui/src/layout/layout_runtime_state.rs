@@ -53,10 +53,14 @@ impl LayoutRuntimeState {
         Ok(())
     }
 
-    // How many weak handles of the node's parts the state holds: the
-    // children's frame holds one.
+    // How many weak handles of the node's parts the state holds: a frame with
+    // nonzero-z-index children keeps one in `UiThreadState::z_index_parent_parts`.
     pub(crate) fn own_parts_handles(&self) -> usize {
-        usize::from(self.children.is_some())
+        usize::from(
+            self.children
+                .as_ref()
+                .is_some_and(|children| children.frame.has_z_index_children()),
+        )
     }
 
     pub(super) fn bind_node(&mut self, node: &LayoutNode) -> ModifierChainInputs {
