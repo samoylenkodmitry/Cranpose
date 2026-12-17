@@ -31,17 +31,6 @@ impl LayoutChildMeasurable {
         Self { parts }
     }
 
-    // Runs `read` on the parent data of the record's bind, while the record
-    // is bound to a pass.
-    fn read_parent_data<R>(&self, read: impl FnOnce(&ParentData) -> R) -> Option<R> {
-        let record = self.parts.record();
-        if !record.has_parent_data() {
-            return None;
-        }
-        record.with_builder(|_| ())?;
-        Some(record.with_parent_data(read))
-    }
-
     // How many state reads the pass that binds the child has kept.
     fn reads_seen(&self) -> usize {
         self.parts
@@ -178,14 +167,19 @@ impl Measurable for LayoutChildMeasurable {
     }
 
     fn flex_parent_data(&self) -> Option<FlexParentData> {
-        self.read_parent_data(|data| {
-            data.has_weight()
-                .then(|| FlexParentData::new(data.weight, data.fill))
-        })
-        .flatten()
+        let record = self.parts.record();
+        if !record.has_parent_data() {
+            return None;
+        }
+        record.with_builder(|_| ())?;
+        record.flex_parent_data()
     }
 
     fn parent_data(&self) -> ParentData {
-        self.read_parent_data(ParentData::clone).unwrap_or_default()
+        let record = self.parts.record();
+        if !record.has_parent_data() || record.with_builder(|_| ()).is_none() {
+            return ParentData::default();
+        }
+        record.parent_data()
     }
 }

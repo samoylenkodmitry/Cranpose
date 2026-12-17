@@ -7,7 +7,7 @@ use std::{
 };
 
 use cranpose_core::{MemoryApplier, Node, NodeError, NodeId, NodeIdCell};
-use cranpose_ui_layout::{Constraints, MeasurePolicy, Placement};
+use cranpose_ui_layout::{Constraints, FlexParentData, ParentData, Placement};
 use smallvec::SmallVec;
 
 use super::{
@@ -403,21 +403,62 @@ impl LayoutChildMeasureState {
     }
 
     #[inline]
-    pub(super) fn with_parent_data<R>(
-        &self,
-        read: impl FnOnce(&cranpose_ui_layout::ParentData) -> R,
-    ) -> R {
+    pub(super) fn flex_parent_data(&self) -> Option<FlexParentData> {
         if !self.flag(FLAG_HAS_PARENT_DATA) {
-            return read(&cranpose_ui_layout::ParentData::default());
+            return None;
         }
         let key = self.table_key();
         crate::thread_state::with(|state| {
             let map = state.child_parent_data.borrow();
-            match map.get(&key) {
-                Some(shared) => shared.read(read),
-                None => read(&cranpose_ui_layout::ParentData::default()),
-            }
+            let data = map.get(&key)?.as_ref()?;
+            data.has_weight()
+                .then(|| FlexParentData::new(data.weight, data.fill))
         })
+    }
+
+    #[inline]
+    pub(super) fn parent_data(&self) -> ParentData {
+        if !self.flag(FLAG_HAS_PARENT_DATA) {
+            return ParentData::default();
+        }
+        let key = self.table_key();
+        crate::thread_state::with(|state| {
+            state
+                .child_parent_data
+                .borrow()
+                .get(&key)
+                .and_then(SharedParentData::as_ref)
+                .cloned()
+                .unwrap_or_default()
+        })
+    }
+
+    #[inline]
+    pub(super) fn is_window_popup_layer(&self) -> bool {
+        if !self.flag(FLAG_HAS_PARENT_DATA) {
+            return false;
+        }
+        let key = self.table_key();
+        crate::thread_state::with(|state| {
+            state
+                .child_parent_data
+                .borrow()
+                .get(&key)
+                .and_then(SharedParentData::as_ref)
+                .and_then(|data| data.layout_data.as_deref())
+                .is_some_and(|layout_data| {
+                    let layout_data: &dyn std::any::Any = layout_data;
+                    layout_data.is::<crate::modifier::WindowPopupLayer>()
+                })
+        })
+    }
+
+    #[inline]
+    pub(super) fn parent_data_record(&self) -> super::layout_runtime_state::ParentDataRecord {
+        super::layout_runtime_state::ParentDataRecord {
+            bound_frame: self.flag(FLAG_BOUND_FRAME),
+            bound_key: self.flag(FLAG_HAS_PARENT_DATA).then(|| self.table_key()),
+        }
     }
 
     fn set_parent_data(&self, data: &SharedParentData) {
@@ -438,34 +479,6 @@ impl LayoutChildMeasureState {
             crate::thread_state::with(|s| s.child_parent_data.borrow_mut().remove(&key));
             self.set_flag(FLAG_HAS_PARENT_DATA, false);
         }
-    }
-
-    pub(super) fn reads_parent_data_change(
-        &self,
-        policy: &dyn MeasurePolicy,
-        data: &SharedParentData,
-    ) -> bool {
-        if !self.flag(FLAG_BOUND_FRAME) {
-            return true;
-        }
-        if !self.flag(FLAG_HAS_PARENT_DATA) {
-            if !data.is_some() {
-                return false;
-            }
-            let default_data = cranpose_ui_layout::ParentData::default();
-            return data.read(|data| policy.reads_parent_data_change(&default_data, data));
-        }
-        let key = self.table_key();
-        let bound = crate::thread_state::with(|state| {
-            state
-                .child_parent_data
-                .borrow()
-                .get(&key)
-                .cloned()
-                .unwrap_or_default()
-        });
-        !bound.same(data)
-            && bound.read(|bound| data.read(|data| policy.reads_parent_data_change(bound, data)))
     }
 
     // Notes whether the child has a nonzero z index and updates its parent's

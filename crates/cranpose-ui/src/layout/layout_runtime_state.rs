@@ -1,18 +1,128 @@
 //! What a layout node keeps between its measures: its children's records,
 //! its modifier coordinators and its measure policy.
 
-use std::{any::Any, cell::Ref, ops::Deref, rc::Rc};
+use std::{
+    cell::{Ref, RefCell},
+    ops::Deref,
+    rc::Rc,
+};
 
-use cranpose_ui_layout::{Measurable, Measurables, MeasurePolicy};
+use cranpose_ui_layout::{Constraints, Measurable, Measurables, MeasurePolicy, ParentData};
 
 use super::{
     ModifierChainInputs, SubcomposeChainPlan, coordinator_chain::CoordinatorChain,
     layout_child_measurable::LayoutChildMeasurable, layout_child_measure_state::LayoutChildren,
 };
 use crate::{
-    modifier::{Rect as GeometryRect, Size, WindowPopupLayer},
+    modifier::{Rect as GeometryRect, SharedParentData, Size},
     widgets::{held_policy::StoredMeasurePolicy, nodes::LayoutNode},
 };
+
+#[derive(Clone, Copy)]
+pub(super) struct ParentDataRecord {
+    pub(super) bound_frame: bool,
+    pub(super) bound_key: Option<usize>,
+}
+
+struct PolicyLoan<'a> {
+    state: &'a RefCell<LayoutRuntimeState>,
+    policy: StoredMeasurePolicy,
+}
+
+impl Drop for PolicyLoan<'_> {
+    fn drop(&mut self) {
+        let replaced = {
+            let mut state = self.state.borrow_mut();
+            std::mem::replace(
+                &mut state.measure_policy,
+                std::mem::replace(&mut self.policy, StoredMeasurePolicy::empty()),
+            )
+        };
+        drop(replaced);
+    }
+}
+
+struct ParentDataLoan {
+    key: usize,
+    bound: Option<SharedParentData>,
+}
+
+impl ParentDataLoan {
+    fn new(key: usize, bound: SharedParentData) -> Self {
+        Self {
+            key,
+            bound: Some(bound),
+        }
+    }
+
+    fn data(&self) -> Option<&ParentData> {
+        self.bound.as_ref().and_then(SharedParentData::as_ref)
+    }
+}
+
+impl Drop for ParentDataLoan {
+    fn drop(&mut self) {
+        let replaced = self.bound.take().and_then(|bound| {
+            crate::thread_state::with(|state| {
+                state.child_parent_data.borrow_mut().insert(self.key, bound)
+            })
+        });
+        drop(replaced);
+    }
+}
+
+impl ParentDataRecord {
+    pub(super) fn reads_parent_data_change(
+        self,
+        runtime_state: &RefCell<LayoutRuntimeState>,
+        data: &SharedParentData,
+    ) -> bool {
+        if !self.bound_frame {
+            return true;
+        }
+        let Some(key) = self.bound_key else {
+            if !data.is_some() {
+                return false;
+            }
+            let default_data = ParentData::default();
+            return LayoutRuntimeState::with_measure_policy(runtime_state, |policy| {
+                data.read(|data| policy.reads_parent_data_change(&default_data, data))
+            });
+        };
+        let taken = crate::thread_state::with(|state| {
+            let mut map = state.child_parent_data.borrow_mut();
+            if map
+                .get(&key)
+                .map_or_else(|| !data.is_some(), |bound| bound.same(data))
+            {
+                return Ok(());
+            }
+            Err(map.remove(&key))
+        });
+        let Err(bound) = taken else {
+            return false;
+        };
+        let loan = bound.map(|bound| ParentDataLoan::new(key, bound));
+        let default_data = ParentData::default();
+        let before = loan
+            .as_ref()
+            .and_then(ParentDataLoan::data)
+            .unwrap_or(&default_data);
+        LayoutRuntimeState::with_measure_policy(runtime_state, |policy| {
+            data.read(|after| policy.reads_parent_data_change(before, after))
+        })
+    }
+}
+
+pub(super) enum NextChildChange {
+    Missing,
+    Clean,
+    Refuse,
+    Dirty {
+        constraints: Constraints,
+        parent_data: ParentDataRecord,
+    },
+}
 
 pub(crate) struct LayoutRuntimeState {
     // `None` until the node first binds a child: most nodes are leaves.
@@ -62,6 +172,47 @@ impl LayoutRuntimeState {
                 .as_ref()
                 .is_some_and(|children| children.frame.has_z_index_children()),
         )
+    }
+
+    pub(super) fn with_measure_policy<R>(
+        state: &RefCell<Self>,
+        read: impl FnOnce(&dyn MeasurePolicy) -> R,
+    ) -> R {
+        let policy = std::mem::take(&mut state.borrow_mut().measure_policy);
+        let loan = PolicyLoan { state, policy };
+        read(loan.policy.as_dyn())
+    }
+
+    pub(super) fn next_child_change_state(
+        &self,
+        next_state: &mut usize,
+        child_id: cranpose_core::NodeId,
+    ) -> NextChildChange {
+        let child_states = self.child_states();
+        let Some((offset, state)) = child_states
+            .get(*next_state..)
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+            .find(|(_, state)| state.record().child_id() == child_id)
+        else {
+            return NextChildChange::Missing;
+        };
+        *next_state += offset + 1;
+        if !state.cache().dirt().any() {
+            return NextChildChange::Clean;
+        }
+        let record = state.record();
+        if record.read_intrinsics() {
+            return NextChildChange::Refuse;
+        }
+        let Some(constraints) = state.recorded_measured_constraints() else {
+            return NextChildChange::Refuse;
+        };
+        NextChildChange::Dirty {
+            constraints,
+            parent_data: record.parent_data_record(),
+        }
     }
 
     pub(super) fn bind_node(&mut self, node: &LayoutNode) -> ModifierChainInputs {
@@ -174,15 +325,7 @@ impl<'a> ChildMeasurableList<'a> {
 // the app: callers look for the layer under the runtime state's borrow.
 pub(super) fn popup_layer_in(children: &[LayoutChildMeasurable]) -> Option<&LayoutChildMeasurable> {
     let last = children.last()?;
-    let record = last.record();
-    let is_layer = record.has_parent_data()
-        && record.with_parent_data(|data| {
-            data.layout_data.as_deref().is_some_and(|layout_data| {
-                let layout_data: &dyn Any = layout_data;
-                layout_data.is::<WindowPopupLayer>()
-            })
-        });
-    is_layer.then_some(last)
+    last.record().is_window_popup_layer().then_some(last)
 }
 
 #[derive(Default)]
@@ -200,7 +343,7 @@ impl ChildErrorSlot {
 
     pub(super) fn enter<'a>(
         &'a self,
-        state: &'a std::cell::RefCell<LayoutRuntimeState>,
+        state: &'a RefCell<LayoutRuntimeState>,
     ) -> LayoutRuntimeFrameBindingCleanup<'a> {
         LayoutRuntimeFrameBindingCleanup {
             slot: self,
@@ -212,7 +355,7 @@ impl ChildErrorSlot {
 
 pub(super) struct LayoutRuntimeFrameBindingCleanup<'a> {
     slot: &'a ChildErrorSlot,
-    state: &'a std::cell::RefCell<LayoutRuntimeState>,
+    state: &'a RefCell<LayoutRuntimeState>,
     saved_error: Option<Box<cranpose_core::NodeError>>,
 }
 
