@@ -164,6 +164,40 @@ impl Modifier {
         Self { kind }
     }
 
+    #[inline(never)]
+    pub(super) fn push_raw_words<const N: usize>(mut self, code: u32, words: [u32; N]) -> Self {
+        match &mut self.kind {
+            ModifierKind::Empty => {
+                self.kind = ModifierKind::Packed(Packed::from_small_words(code, words));
+                return self;
+            }
+            ModifierKind::Packed(packed) => {
+                if packed.try_push_small(code, words) {
+                    return self;
+                }
+            }
+            ModifierKind::Shared(_) | ModifierKind::Many(_) => {}
+        }
+        self.then(Self {
+            kind: ModifierKind::Packed(Packed::from_small_words(code, words)),
+        })
+    }
+
+    #[inline]
+    pub(super) fn push_raw_0(self, code: u32) -> Self {
+        self.push_raw_words(code, [])
+    }
+
+    #[inline]
+    pub(super) fn push_raw_1(self, code: u32, w0: u32) -> Self {
+        self.push_raw_words(code, [w0])
+    }
+
+    #[inline]
+    pub(super) fn push_raw_2(self, code: u32, w0: u32, w1: u32) -> Self {
+        self.push_raw_words(code, [w0, w1])
+    }
+
     // Appends one built-in plain element without allocating while the chain fits in `Packed`.
     #[inline(never)]
     pub(super) fn push_plain(mut self, plain: &Plain) -> Self {
@@ -201,7 +235,11 @@ impl Modifier {
 
     #[cold]
     #[inline(never)]
-    fn push_plain_with_metadata(self, plain: &Plain, metadata: InspectorMetadata) -> Self {
+    pub(super) fn push_plain_with_metadata(
+        self,
+        plain: &Plain,
+        metadata: InspectorMetadata,
+    ) -> Self {
         let one = Self {
             kind: ModifierKind::Packed(Packed::single(plain)),
         }

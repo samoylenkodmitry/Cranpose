@@ -1,5 +1,6 @@
 mod cached_measurement;
 mod compact_measured;
+mod intrinsic_kind;
 mod layout_cells;
 mod layout_dirt;
 mod layout_invalidation_diag;
@@ -11,6 +12,7 @@ mod node_cache;
 mod node_children;
 pub(crate) mod node_pool_limit;
 
+pub use intrinsic_kind::IntrinsicKind;
 pub(crate) use layout_cells::LayoutCells;
 pub(crate) use layout_dirt::LayoutDirt;
 pub use layout_node::LayoutNode;
@@ -18,7 +20,6 @@ pub(crate) use layout_node_registry::LayoutNodeRegistryState;
 pub(crate) use layout_parts::LayoutParts;
 pub use layout_state::LayoutState;
 pub(crate) use layout_state::{ChildPlacement, PlacementPass};
-pub use node_cache::IntrinsicKind;
 pub(crate) use node_cache::NodeCache;
 pub(crate) use node_children::NodeChildren;
 pub use node_children::{ChildIdIter, ChildIds};

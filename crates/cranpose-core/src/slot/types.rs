@@ -349,20 +349,91 @@ const _: () = assert!(
     "NodeRecord stays at most 16 B"
 );
 
-#[inline]
-pub(super) fn intern_node_source(source: Key) -> u16 {
-    if source == BRANCH_PATH_ROOT {
-        return crate::thread_state::NODE_SOURCE_ROOT_ID;
-    }
-    crate::thread_state::runtimes(|state| state.node_sources.borrow_mut().intern(source))
+const NODE_SOURCE_LINEAR_LIMIT: usize = 16;
+pub(super) const NODE_SOURCE_ROOT_ID: u16 = 0;
+pub(super) const NODE_SOURCE_SPILL_ID: u16 = u16::MAX;
+const MAX_INTERNED_NODE_SOURCES: usize = (NODE_SOURCE_SPILL_ID - 1) as usize;
+
+#[derive(Default)]
+pub(super) struct NodeSourceInterner {
+    keys: Vec<Key>,
+    index: crate::collections::map::HashMap<Key, u16>,
 }
 
-#[inline]
-pub(super) fn resolve_interned_node_source(id: u16) -> Key {
-    if id == crate::thread_state::NODE_SOURCE_ROOT_ID {
-        return BRANCH_PATH_ROOT;
+impl NodeSourceInterner {
+    #[inline]
+    pub(super) fn is_full(&self) -> bool {
+        self.keys.len() >= MAX_INTERNED_NODE_SOURCES
     }
-    crate::thread_state::runtimes(|state| state.node_sources.borrow().resolve(id))
+
+    #[inline]
+    pub(super) fn lookup(&self, key: Key) -> Option<u16> {
+        if key == BRANCH_PATH_ROOT {
+            return Some(NODE_SOURCE_ROOT_ID);
+        }
+        if self.index.is_empty() {
+            return self
+                .keys
+                .iter()
+                .position(|&known| known == key)
+                .map(|pos| u16::try_from(pos + 1).expect("linear interner fits in u16"));
+        }
+        self.index.get(&key).copied()
+    }
+
+    #[inline]
+    pub(super) fn intern(&mut self, key: Key) -> u16 {
+        if key == BRANCH_PATH_ROOT {
+            return NODE_SOURCE_ROOT_ID;
+        }
+        if self.index.is_empty() {
+            if let Some(pos) = self.keys.iter().position(|&known| known == key) {
+                return u16::try_from(pos + 1).expect("linear interner fits in u16");
+            }
+            if self.keys.len() < NODE_SOURCE_LINEAR_LIMIT {
+                self.keys.push(key);
+                return u16::try_from(self.keys.len()).expect("linear interner fits in u16");
+            }
+            self.index.reserve(self.keys.len() + 1);
+            for (pos, &known) in self.keys.iter().enumerate() {
+                self.index.insert(
+                    known,
+                    u16::try_from(pos + 1).expect("interned id fits in u16"),
+                );
+            }
+        }
+        if let Some(&id) = self.index.get(&key) {
+            return id;
+        }
+        if self.keys.len() >= MAX_INTERNED_NODE_SOURCES {
+            return NODE_SOURCE_SPILL_ID;
+        }
+        self.keys.push(key);
+        let id = u16::try_from(self.keys.len()).expect("interned id fits in u16");
+        self.index.insert(key, id);
+        id
+    }
+
+    #[inline]
+    pub(super) fn resolve(&self, id: u16) -> Key {
+        if id == NODE_SOURCE_ROOT_ID {
+            return BRANCH_PATH_ROOT;
+        }
+        self.keys
+            .get(usize::from(id - 1))
+            .copied()
+            .unwrap_or(BRANCH_PATH_ROOT)
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.keys.clear();
+        self.index.clear();
+    }
+
+    pub(super) fn shrink_to_fit(&mut self) {
+        self.keys.shrink_to_fit();
+        self.index.shrink_to_fit();
+    }
 }
 
 impl NodeRecord {
@@ -387,7 +458,7 @@ impl NodeRecord {
             parent_id: PackedNodeId::from(parent_id),
             generation,
             child_groups_and_lifecycle: inline_groups | lifecycle_bit,
-            source_id: crate::thread_state::NODE_SOURCE_ROOT_ID,
+            source_id: NODE_SOURCE_ROOT_ID,
         }
     }
 
@@ -428,7 +499,7 @@ impl NodeRecord {
 
     #[inline]
     pub(super) fn has_spilled_source(self) -> bool {
-        self.source_id == crate::thread_state::NODE_SOURCE_SPILL_ID
+        self.source_id == NODE_SOURCE_SPILL_ID
     }
 
     #[inline]

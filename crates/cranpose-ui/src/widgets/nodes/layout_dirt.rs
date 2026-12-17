@@ -8,15 +8,6 @@ pub(crate) struct DescendantDirt {
     pub(crate) measure: bool,
 }
 
-impl DescendantDirt {
-    pub(crate) fn marked(self, measure: bool) -> Self {
-        Self {
-            layout: true,
-            measure: self.measure || measure,
-        }
-    }
-}
-
 /// Whether a layout node, or a node below it, needs measure or layout.
 #[derive(Clone, Copy)]
 pub(crate) struct LayoutDirt {

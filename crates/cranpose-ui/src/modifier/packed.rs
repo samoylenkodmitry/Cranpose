@@ -108,7 +108,18 @@ pub(crate) enum PackedColor {
     Full(Color),
 }
 
+const U8_CHANNEL_BITS: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        table[i] = (i as f32 / 255.0).to_bits();
+        i += 1;
+    }
+    table
+};
+
 impl PackedColor {
+    #[inline]
     pub(crate) const fn from_color(color: Color) -> Self {
         let Color(r, g, b, a) = color;
         let (Some(rb), Some(gb), Some(bb), Some(ab)) =
@@ -116,11 +127,10 @@ impl PackedColor {
         else {
             return Self::Full(color);
         };
-        let round_trip = Color::from_rgba_u8(rb, gb, bb, ab);
-        if round_trip.0.to_bits() == r.to_bits()
-            && round_trip.1.to_bits() == g.to_bits()
-            && round_trip.2.to_bits() == b.to_bits()
-            && round_trip.3.to_bits() == a.to_bits()
+        if U8_CHANNEL_BITS[rb as usize] == r.to_bits()
+            && U8_CHANNEL_BITS[gb as usize] == g.to_bits()
+            && U8_CHANNEL_BITS[bb as usize] == b.to_bits()
+            && U8_CHANNEL_BITS[ab as usize] == a.to_bits()
         {
             Self::Srgb8([rb, gb, bb, ab])
         } else {
@@ -661,36 +671,81 @@ impl Packed {
         }
     }
 
+    pub(super) const CODE_BACKGROUND_SRGB8: u32 =
+        Tag::Background.code(BackgroundEncoding::Srgb8 as u8);
+    pub(super) const CODE_CORNER_UNIFORM: u32 = Tag::Corner.code(0);
+    pub(super) const CODE_SIZE_EXACT: u32 = Tag::Size.code(0);
+    pub(super) const CODE_SIZE_WIDTH: u32 = Tag::Size.code(1);
+    pub(super) const CODE_SIZE_HEIGHT: u32 = Tag::Size.code(2);
+    pub(super) const CODE_PADDING_UNIFORM: u32 = Tag::Padding.code(0);
+    pub(super) const CODE_PADDING_SYMMETRIC: u32 = Tag::Padding.code(1);
+    pub(super) const CODE_FILL_WIDTH_FULL: u32 = Tag::FillFull.code(0);
+    pub(super) const CODE_FILL_HEIGHT_FULL: u32 = Tag::FillFull.code(1);
+    pub(super) const CODE_FILL_SIZE_FULL: u32 = Tag::FillFull.code(2);
+    pub(super) const CODE_CLIP_TO_BOUNDS: u32 = Tag::ClipToBounds.code(0);
+
     #[inline]
-    pub(super) const fn from_raw(code: u32, buf: &[u32; 5]) -> Self {
+    pub(super) const fn from_small_words<const N: usize>(code: u32, small: [u32; N]) -> Self {
+        let mut words = [0u32; PACKED_WORDS];
+        let mut i = 0;
+        while i < N && i < PACKED_WORDS {
+            words[i] = small[i];
+            i += 1;
+        }
         let bytes = code.to_le_bytes();
         Self {
-            words: [buf[0], buf[1], buf[2], buf[3], buf[4], 0, 0],
+            words,
             ops: [bytes[0], bytes[1], bytes[2]],
             room: Room::Zero,
         }
     }
 
     #[inline]
-    const fn next_slot(meta: u32) -> Option<u32> {
-        if (meta >> OP_BITS) & OP_MASK == 0 {
-            Some(1)
-        } else if (meta >> (2 * OP_BITS)) & OP_MASK == 0 {
-            Some(2)
-        } else if (meta >> (3 * OP_BITS)) & OP_MASK == 0 {
-            Some(3)
-        } else {
-            None
+    pub(super) const fn from_raw(code: u32, buf: &[u32; 5]) -> Self {
+        Self::from_small_words(code, *buf)
+    }
+
+    #[inline]
+    const fn next_slot_and_words(meta: u32) -> Option<(u32, usize)> {
+        let u0 = WORD_LEN[(meta & OP_MASK) as usize] as usize;
+        let s1 = (meta >> OP_BITS) & OP_MASK;
+        if s1 == 0 {
+            return Some((1, u0));
         }
+        let u1 = u0 + WORD_LEN[s1 as usize] as usize;
+        let s2 = (meta >> (2 * OP_BITS)) & OP_MASK;
+        if s2 == 0 {
+            return Some((2, u1));
+        }
+        let u2 = u1 + WORD_LEN[s2 as usize] as usize;
+        if ((meta >> (3 * OP_BITS)) & OP_MASK) == 0 {
+            return Some((3, u2));
+        }
+        None
+    }
+
+    #[inline]
+    pub(super) fn try_push_small<const N: usize>(&mut self, code: u32, small: [u32; N]) -> bool {
+        let meta = self.meta();
+        let Some((slot, used)) = Self::next_slot_and_words(meta) else {
+            return false;
+        };
+        if used + N > PACKED_WORDS {
+            return false;
+        }
+        for (offset, word) in small.into_iter().enumerate() {
+            self.words[used + offset] = word;
+        }
+        self.set_meta(meta | (code << (slot * OP_BITS)));
+        true
     }
 
     #[inline]
     const fn try_push_raw(&mut self, code: u32, buf: &[u32; 5], count: usize) -> bool {
         let meta = self.meta();
-        let Some(slot) = Self::next_slot(meta) else {
+        let Some((slot, used)) = Self::next_slot_and_words(meta) else {
             return false;
         };
-        let used = self.word_len();
         if used + count > PACKED_WORDS {
             return false;
         }
@@ -705,10 +760,9 @@ impl Packed {
 
     pub(super) fn try_push_encoded(&mut self, code: u32, buf: &[u32; 5], count: usize) -> bool {
         let meta = self.meta();
-        let Some(slot) = Self::next_slot(meta) else {
+        let Some((slot, used)) = Self::next_slot_and_words(meta) else {
             return false;
         };
-        let used = self.word_len();
         if used + count > PACKED_WORDS {
             return false;
         }

@@ -35,3 +35,76 @@ fn a_first_layout_names_each_node_to_the_scene_once() {
     assert!(reshaped.len() > ROWS, "{} reshaped nodes", reshaped.len());
     assert_eq!(once.len(), reshaped.len(), "a node is named twice");
 }
+
+#[test]
+fn suppressed_geometry_notes_skip_per_node_lists_and_restore_recording() {
+    use cranpose_core::{Composition, MemoryApplier, location_key};
+    use cranpose_ui::LayoutEngine;
+
+    let mut composition = Composition::new(MemoryApplier::new());
+    let context =
+        cranpose_ui::AppContext::new_with_density(1.0, Some(composition.runtime_handle()));
+    let _scope = context.enter_scope();
+    composition
+        .render(location_key(file!(), line!(), column!()), || {
+            Column(
+                Modifier::empty().fill_max_width(),
+                ColumnSpec::default(),
+                || {
+                    for _ in 0..32 {
+                        Box(
+                            Modifier::empty().size_points(10.0, 4.0),
+                            BoxSpec::default(),
+                            || {},
+                        );
+                    }
+                },
+            );
+        })
+        .expect("initial render succeeds");
+    let root = composition.root().expect("composition root");
+    let handle = composition.runtime_handle();
+
+    let guard = context.suppress_geometry_scene_notes();
+    {
+        let mut applier = composition.applier_mut();
+        applier.set_runtime_handle(handle.clone());
+        let _layout = applier
+            .compute_layout(
+                root,
+                Size {
+                    width: 100.0,
+                    height: 200.0,
+                },
+            )
+            .expect("initial layout");
+        applier.clear_runtime_handle();
+    }
+    assert!(
+        guard.finish(),
+        "suppressed layout must report geometry dirt"
+    );
+    assert!(
+        cranpose_ui::take_geometry_scene_nodes().is_empty(),
+        "suppressed layout must not populate per-node geometry lists"
+    );
+
+    {
+        let mut applier = composition.applier_mut();
+        applier.set_runtime_handle(handle);
+        let _layout = applier
+            .compute_layout(
+                root,
+                Size {
+                    width: 120.0,
+                    height: 200.0,
+                },
+            )
+            .expect("second layout");
+        applier.clear_runtime_handle();
+    }
+    assert!(
+        !cranpose_ui::take_geometry_scene_nodes().reshaped.is_empty(),
+        "recording must resume once the suppression guard finishes"
+    );
+}

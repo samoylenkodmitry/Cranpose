@@ -8,13 +8,22 @@ use crate::pixels::{from_px, to_whole_px};
 /// `available` (-1 the start, 0 the middle, 1 the end), on a whole device
 /// pixel of `density` as Kotlin's `roundToInt` rounds it, and before the
 /// start when the child is the larger.
+#[inline]
 pub fn bias_offset(bias: f32, available: f32, child: f32, density: f32) -> f32 {
     if density <= 0.0 || !density.is_finite() {
         return (available - child) / 2.0 * (1.0 + bias);
     }
+    if bias.to_bits() == (-1.0_f32).to_bits() && available.is_finite() && child.is_finite() {
+        return 0.0;
+    }
     // Snap both extents to whole device pixels before subtracting so an odd
     // pixel difference halved at a fractional density (such as 1.75) stays an
     // exact `.5` instead of losing a ULP and flooring down.
+    if density.to_bits() == 1.0_f32.to_bits() {
+        let available_px = whole::floor(available + 0.5);
+        let child_px = whole::floor(child + 0.5);
+        return whole::floor((available_px - child_px) * 0.5 * (1.0 + bias) + 0.5);
+    }
     let available_px = to_whole_px(available, density);
     let child_px = to_whole_px(child, density);
     from_px(

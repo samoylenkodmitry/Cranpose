@@ -1223,8 +1223,7 @@ impl LayoutBuilderState {
         layout_state.set_size(Some(node_id), size, &self.context);
         layout_state.set_content_offset(Some(node_id), content_offset);
         parts.note_child_placements(&placements);
-        cache.clear_needs_measure();
-        cache.clear_layout_dirt();
+        cache.clear_measure_and_layout_dirt();
         self.mark_invalidations(node_id, invalidations);
 
         let placed_roots = node_handle.take_placed_roots();
@@ -1302,8 +1301,7 @@ impl LayoutBuilderState {
             measurement.hold,
             measurement.ignores_child_sizes,
         );
-        cache.clear_needs_measure();
-        cache.clear_layout_dirt();
+        cache.clear_measure_and_layout_dirt();
         self.mark_invalidations(node_id, measurement.invalidations);
         Ok(Some(measured))
     }

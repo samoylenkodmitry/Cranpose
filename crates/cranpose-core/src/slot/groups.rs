@@ -204,10 +204,14 @@ impl GroupSideData {
     }
 
     #[inline]
-    pub(in crate::slot) fn node_source(&self, node: &NodeRecord) -> Key {
+    pub(in crate::slot) fn node_source(
+        &self,
+        node: &NodeRecord,
+        interner: &super::types::NodeSourceInterner,
+    ) -> Key {
         let id = node.source_id();
-        if id != crate::thread_state::NODE_SOURCE_SPILL_ID {
-            return super::types::resolve_interned_node_source(id);
+        if id != super::types::NODE_SOURCE_SPILL_ID {
+            return interner.resolve(id);
         }
         self.0
             .as_deref()
@@ -218,19 +222,59 @@ impl GroupSideData {
     #[inline]
     pub(in crate::slot) fn set_node_side(
         &mut self,
+        interner: &mut super::types::NodeSourceInterner,
         node: &mut NodeRecord,
         source: Key,
         child_groups_before: u32,
     ) {
-        let id = super::types::intern_node_source(source);
+        let id = interner.intern(source);
         node.set_source_id(id);
-        if id == crate::thread_state::NODE_SOURCE_SPILL_ID {
+        if id == super::types::NODE_SOURCE_SPILL_ID {
             self.maps_mut().node_sources.insert(node.side_key(), source);
         }
         if node.has_spilled_child_groups() {
             self.maps_mut()
                 .large_child_groups
                 .insert(node.side_key(), child_groups_before);
+        }
+    }
+
+    pub(in crate::slot) fn spill_node_sources(
+        &mut self,
+        nodes: &mut [NodeRecord],
+        interner: &super::types::NodeSourceInterner,
+    ) {
+        for node in nodes {
+            let id = node.source_id();
+            if id != super::types::NODE_SOURCE_ROOT_ID && id != super::types::NODE_SOURCE_SPILL_ID {
+                let source = interner.resolve(id);
+                node.set_source_id(super::types::NODE_SOURCE_SPILL_ID);
+                self.maps_mut().node_sources.insert(node.side_key(), source);
+            }
+        }
+    }
+
+    pub(in crate::slot) fn reintern_node_sources(
+        &mut self,
+        nodes: &mut [NodeRecord],
+        interner: &mut super::types::NodeSourceInterner,
+    ) {
+        let Some(maps) = self.0.as_deref_mut() else {
+            return;
+        };
+        if maps.node_sources.is_empty() {
+            return;
+        }
+        for node in nodes {
+            if node.has_spilled_source()
+                && let Some(&source) = maps.node_sources.get(&node.side_key())
+            {
+                let id = interner.intern(source);
+                if id != super::types::NODE_SOURCE_SPILL_ID {
+                    node.set_source_id(id);
+                    maps.node_sources.remove(&node.side_key());
+                }
+            }
         }
     }
 

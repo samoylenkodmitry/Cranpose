@@ -493,7 +493,12 @@ impl FlexMeasurePolicy {
                 placements.reserve(children.len());
                 let mut cursor_px = 0.0_f32;
                 for (placeable, data) in measured(children) {
-                    let main_pos = from_px(whole::floor(cursor_px + 0.5));
+                    let pos_px = if cursor_px < 8_388_608.0 {
+                        cursor_px
+                    } else {
+                        whole::floor(cursor_px + 0.5)
+                    };
+                    let main_pos = from_px(pos_px);
                     cursor_px +=
                         to_px(self.get_main_axis_size(placeable.width(), placeable.height()));
                     self.push_placement(
@@ -666,6 +671,7 @@ impl FlexMeasurePolicy {
         Some(size.into())
     }
 
+    #[inline]
     fn cross_axis_position(
         &self,
         placeable: &cranpose_ui_layout::Placeable,
@@ -688,6 +694,14 @@ impl FlexMeasurePolicy {
                 .map_or(self.cross_axis_alignment, Into::into),
         };
         let child_cross = self.get_cross_axis_size(placeable.width(), placeable.height());
+        if alignment == CrossAxisAlignment::Start
+            && container_cross.is_finite()
+            && child_cross.is_finite()
+            && self.density > 0.0
+            && self.density.is_finite()
+        {
+            return 0.0;
+        }
         alignment.align(container_cross, child_cross, self.density)
     }
 }

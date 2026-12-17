@@ -146,68 +146,6 @@ impl SnapshotThreadState {
     }
 }
 
-const NODE_SOURCE_LINEAR_LIMIT: usize = 16;
-pub(crate) const NODE_SOURCE_ROOT_ID: u16 = 0;
-pub(crate) const NODE_SOURCE_SPILL_ID: u16 = u16::MAX;
-const MAX_INTERNED_NODE_SOURCES: usize = (NODE_SOURCE_SPILL_ID - 1) as usize;
-
-pub(crate) struct NodeSourceInterner {
-    keys: Vec<Key>,
-    index: FixedHashMap<Key, u16>,
-}
-
-impl NodeSourceInterner {
-    const fn new() -> Self {
-        Self {
-            keys: Vec::new(),
-            index: fixed_hash_map(),
-        }
-    }
-
-    pub(crate) fn intern(&mut self, key: Key) -> u16 {
-        if key == crate::slot::BRANCH_PATH_ROOT {
-            return NODE_SOURCE_ROOT_ID;
-        }
-        if self.index.is_empty() {
-            if let Some(pos) = self.keys.iter().position(|&known| known == key) {
-                return u16::try_from(pos + 1).expect("linear interner fits in u16");
-            }
-            if self.keys.len() < NODE_SOURCE_LINEAR_LIMIT {
-                self.keys.push(key);
-                return u16::try_from(self.keys.len()).expect("linear interner fits in u16");
-            }
-            self.index.reserve(self.keys.len() + 1);
-            for (pos, &known) in self.keys.iter().enumerate() {
-                self.index.insert(
-                    known,
-                    u16::try_from(pos + 1).expect("interned id fits in u16"),
-                );
-            }
-        }
-        if let Some(&id) = self.index.get(&key) {
-            return id;
-        }
-        if self.keys.len() >= MAX_INTERNED_NODE_SOURCES {
-            return NODE_SOURCE_SPILL_ID;
-        }
-        self.keys.push(key);
-        let id = u16::try_from(self.keys.len()).expect("interned id fits in u16");
-        self.index.insert(key, id);
-        id
-    }
-
-    #[inline]
-    pub(crate) fn resolve(&self, id: u16) -> Key {
-        if id == NODE_SOURCE_ROOT_ID {
-            return crate::slot::BRANCH_PATH_ROOT;
-        }
-        self.keys
-            .get(usize::from(id - 1))
-            .copied()
-            .unwrap_or(crate::slot::BRANCH_PATH_ROOT)
-    }
-}
-
 pub(crate) struct RuntimeThreadState {
     pub(crate) next_runtime_id: Cell<u32>,
     pub(crate) active_runtimes: RefCell<Vec<RuntimeHandle>>,
@@ -224,7 +162,6 @@ pub(crate) struct RuntimeThreadState {
     // list as for the root. Up to two spare states chain via `next_spare`.
     pub(crate) spare_write_states: Cell<Option<Box<crate::slot::SlotWriteSessionState>>>,
     pub(crate) spare_parked_tails: Cell<Option<Box<crate::slot::ParkedTailStorage>>>,
-    pub(crate) node_sources: RefCell<NodeSourceInterner>,
     pub(crate) bridges: RefCell<FixedHashMap<u64, Rc<dyn Any>>>,
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     pub(crate) worker_pool: RefCell<crate::worker_pool::Pool>,
@@ -271,7 +208,6 @@ impl RuntimeThreadState {
             spare_composer_stacks: Cell::new(None),
             spare_write_states: Cell::new(None),
             spare_parked_tails: Cell::new(None),
-            node_sources: RefCell::new(NodeSourceInterner::new()),
             bridges: RefCell::new(fixed_hash_map()),
             #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
             worker_pool: RefCell::new(crate::worker_pool::Pool::new()),
@@ -316,7 +252,6 @@ impl RuntimeThreadState {
             spare_composer_stacks,
             spare_write_states,
             spare_parked_tails,
-            node_sources,
             bridges,
             #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
             worker_pool,
@@ -353,7 +288,6 @@ impl RuntimeThreadState {
         spare_composer_stacks.swap(&other.spare_composer_stacks);
         spare_write_states.swap(&other.spare_write_states);
         spare_parked_tails.swap(&other.spare_parked_tails);
-        swap_values(node_sources, &other.node_sources);
         swap_values(bridges, &other.bridges);
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         swap_values(worker_pool, &other.worker_pool);

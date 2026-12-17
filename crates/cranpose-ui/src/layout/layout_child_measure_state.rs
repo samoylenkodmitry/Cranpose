@@ -188,10 +188,11 @@ impl Default for LayoutChildMeasureState {
 
 // Runs `read` on what `cell` holds and puts it back. `read` must not reach
 // the same cell again.
-pub(super) fn read_cell<T: Default, R>(cell: &Cell<T>, read: impl FnOnce(&T) -> R) -> R {
+#[inline]
+pub(super) fn read_cell<T, R>(cell: &Cell<Option<T>>, read: impl FnOnce(&Option<T>) -> R) -> R {
     let value = cell.take();
     let result = read(&value);
-    cell.set(value);
+    std::mem::forget(cell.replace(value));
     result
 }
 
@@ -314,7 +315,7 @@ impl LayoutChildMeasureState {
             return Some(parent_offset);
         }
         let pos = parts.layout_state().position();
-        let off = parts.held_measurement().map_or_default(|m| m.offset);
+        let off = parts.cache().held_offset().unwrap_or_default();
         Some(Point {
             x: parent_offset.x + pos.x - off.x,
             y: parent_offset.y + pos.y - off.y,
@@ -684,12 +685,10 @@ impl LayoutParts {
         match self.perform_measure(constraints) {
             Ok(measured) => {
                 record.set_force_remeasure(false);
-                if measures {
+                if measures && !self.cache().has_measurement() {
                     self.store_kept_measurement(constraints);
-                    record.set_has_measured_constraints(true);
-                } else {
-                    record.set_has_measured_constraints(false);
                 }
+                record.set_has_measured_constraints(measures);
                 Some(measured)
             }
             Err(err) => {
@@ -787,7 +786,7 @@ impl LayoutRuntimeState {
                 child.unplace();
                 continue;
             }
-            let Some(measured) = child.held_measurement() else {
+            let Some(offset) = child.cache().held_offset() else {
                 record.clear_in_parent();
                 continue;
             };
@@ -795,8 +794,8 @@ impl LayoutRuntimeState {
             let placement = placement_for_child(placements, placement_indices, index, child_id);
             if let Some(placement) = placement {
                 let position = Point {
-                    x: placement.x + measured.offset.x,
-                    y: placement.y + measured.offset.y,
+                    x: placement.x + offset.x,
+                    y: placement.y + offset.y,
                 };
                 child.place_at(parent_parts, position, placement.z_index);
                 record.mark_in_parent_placed();
