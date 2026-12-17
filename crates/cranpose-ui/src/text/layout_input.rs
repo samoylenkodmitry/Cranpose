@@ -206,8 +206,10 @@ fn spanned_stretches<'a>(
     units: TextUnits,
 ) -> SmallVec<[Stretch<'a>; 1]> {
     let stretch = |text: Range<usize>, style: ShapingStyle<'a>| Stretch { text, style };
-    let mut stretches: SmallVec<[Stretch<'a>; 1]> = SmallVec::new();
-    for edges in text.span_boundaries().windows(2) {
+    let boundaries = text.span_boundaries();
+    let mut stretches: SmallVec<[Stretch<'a>; 1]> =
+        SmallVec::with_capacity(boundaries.len().saturating_sub(1));
+    for edges in boundaries.windows(2) {
         let range = edges[0]..edges[1];
         let style = text
             .span_styles()

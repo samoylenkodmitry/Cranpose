@@ -1,3 +1,5 @@
+use std::ops::{Deref, DerefMut};
+
 #[cfg(any(test, debug_assertions))]
 use super::AnchorState;
 use super::{
@@ -36,6 +38,104 @@ const _: () = assert!(
     size_of::<GroupRecord>() <= 64,
     "GroupRecord stays at most 64 B"
 );
+
+impl AsRef<Self> for GroupRecord {
+    #[inline]
+    fn as_ref(&self) -> &Self {
+        self
+    }
+}
+
+impl AsMut<Self> for GroupRecord {
+    #[inline]
+    fn as_mut(&mut self) -> &mut Self {
+        self
+    }
+}
+
+// Detached group carrying its optional explicit key inline (`explicit_key` is
+// valid iff `record.has_explicit_key()`), so detaching subtrees with explicit
+// or movable keys never allocates side maps.
+#[derive(Clone)]
+pub(in crate::slot) struct DetachedGroup {
+    pub(super) record: GroupRecord,
+    explicit_key: Key,
+}
+
+impl DetachedGroup {
+    #[inline]
+    pub(super) fn new(record: GroupRecord, explicit_key: Option<Key>) -> Self {
+        Self {
+            record,
+            explicit_key: explicit_key.unwrap_or(Key(0)),
+        }
+    }
+
+    #[inline]
+    pub(super) fn explicit_key(&self) -> Option<Key> {
+        self.record.has_explicit_key().then_some(self.explicit_key)
+    }
+
+    #[inline]
+    pub(super) fn group_key(&self) -> GroupKey {
+        GroupKey::new(
+            self.record.static_key,
+            self.explicit_key(),
+            self.record.ordinal,
+        )
+    }
+
+    #[inline]
+    pub(super) fn movable_id(&self) -> Option<Key> {
+        self.record.is_movable().then_some(self.explicit_key)
+    }
+
+    #[inline]
+    pub(super) fn set_group_key(&mut self, key: GroupKey) {
+        self.record.static_key = key.static_key;
+        self.record.ordinal = key.ordinal;
+        match key.explicit_key() {
+            Some(explicit) => {
+                self.record.mark_explicit_key();
+                self.explicit_key = explicit;
+            }
+            None => {
+                self.record.clear_explicit_key();
+                self.explicit_key = Key(0);
+            }
+        }
+    }
+}
+
+impl Deref for DetachedGroup {
+    type Target = GroupRecord;
+
+    #[inline]
+    fn deref(&self) -> &GroupRecord {
+        &self.record
+    }
+}
+
+impl DerefMut for DetachedGroup {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut GroupRecord {
+        &mut self.record
+    }
+}
+
+impl AsRef<GroupRecord> for DetachedGroup {
+    #[inline]
+    fn as_ref(&self) -> &GroupRecord {
+        &self.record
+    }
+}
+
+impl AsMut<GroupRecord> for DetachedGroup {
+    #[inline]
+    fn as_mut(&mut self) -> &mut GroupRecord {
+        &mut self.record
+    }
+}
 
 impl GroupRecord {
     #[inline]
@@ -90,68 +190,57 @@ impl GroupRecord {
     }
 
     #[inline]
-    pub(in crate::slot) fn matches_key(&self, key: GroupKey, side: &GroupSideData) -> bool {
+    pub(in crate::slot) fn matches_key(
+        &self,
+        key: GroupKey,
+        explicit_keys: &ExplicitKeyMap,
+    ) -> bool {
         if self.static_key != key.static_key || self.ordinal != key.ordinal {
             return false;
         }
         match key.explicit_key() {
             None => !self.has_explicit_key(),
-            Some(explicit) => self.has_explicit_key() && side.explicit_key(self) == Some(explicit),
+            Some(explicit) => {
+                self.has_explicit_key() && explicit_keys.explicit_key(self) == Some(explicit)
+            }
         }
     }
 }
 
-#[derive(Clone, Default)]
-struct GroupSideMaps {
-    explicit_keys: HashMap<AnchorId, Key>,
-    large_node_lens: HashMap<AnchorId, u32>,
-    node_sources: HashMap<(u32, u32), Key>,
-    large_child_groups: HashMap<(u32, u32), u32>,
+#[inline]
+fn pack_pair((a, b): (u32, u32)) -> u64 {
+    u64::from(a) | (u64::from(b) << 32)
 }
 
-impl GroupSideMaps {
-    fn is_empty(&self) -> bool {
-        self.explicit_keys.is_empty()
-            && self.large_node_lens.is_empty()
-            && self.node_sources.is_empty()
-            && self.large_child_groups.is_empty()
-    }
-}
+use super::small_u64_map::SmallU64Map;
 
-// Sparse side storage for groups with explicit keys, >= 65,535 direct nodes,
-// or nodes emitted under a non-root branch path.
-// Boxed lazily so `SlotTable` and `DetachedSubtree` pay only one word when unused.
+// Explicit keys for active groups in a `SlotTable` (detached groups carry
+// their explicit key inline in `DetachedGroup`).
 #[derive(Clone, Default)]
-pub(in crate::slot) struct GroupSideData(Option<Box<GroupSideMaps>>);
+pub(in crate::slot) struct ExplicitKeyMap(SmallU64Map);
 
-impl GroupSideData {
+impl ExplicitKeyMap {
     #[inline]
-    fn maps_mut(&mut self) -> &mut GroupSideMaps {
-        self.0.get_or_insert_with(Default::default)
+    pub(in crate::slot) fn insert(&mut self, anchor: AnchorId, explicit: Key) {
+        self.0.insert(anchor.to_u64(), explicit.0);
+    }
+
+    #[inline]
+    pub(in crate::slot) fn remove(&mut self, anchor: AnchorId) -> Option<Key> {
+        self.0.remove(anchor.to_u64()).map(Key)
     }
 
     #[inline]
     pub(in crate::slot) fn explicit_key(&self, group: &GroupRecord) -> Option<Key> {
-        if group.has_explicit_key() {
-            self.0
-                .as_deref()
-                .and_then(|maps| maps.explicit_keys.get(&group.anchor).copied())
-        } else {
-            None
+        if !group.has_explicit_key() {
+            return None;
         }
+        self.0.get(group.anchor.to_u64()).map(Key)
     }
 
     #[inline]
     pub(in crate::slot) fn group_key(&self, group: &GroupRecord) -> GroupKey {
         GroupKey::new(group.static_key, self.explicit_key(group), group.ordinal)
-    }
-
-    #[inline]
-    pub(in crate::slot) fn movable_id(&self, group: &GroupRecord) -> Option<Key> {
-        group
-            .is_movable()
-            .then(|| self.explicit_key(group))
-            .flatten()
     }
 
     #[inline]
@@ -161,13 +250,11 @@ impl GroupSideData {
         match key.explicit_key() {
             Some(explicit) => {
                 group.mark_explicit_key();
-                self.maps_mut().explicit_keys.insert(group.anchor, explicit);
+                self.insert(group.anchor, explicit);
             }
             None => {
                 if group.has_explicit_key() {
-                    if let Some(maps) = self.0.as_deref_mut() {
-                        maps.explicit_keys.remove(&group.anchor);
-                    }
+                    self.remove(group.anchor);
                     group.clear_explicit_key();
                 }
             }
@@ -175,14 +262,82 @@ impl GroupSideData {
     }
 
     #[inline]
+    pub(in crate::slot) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    #[inline]
+    pub(in crate::slot) fn shrink_to_fit(&mut self) {
+        self.0.shrink_to_fit();
+    }
+}
+
+#[derive(Clone, Default)]
+struct GroupSideMaps {
+    large_node_lens: HashMap<u64, u64>,
+    node_sources: HashMap<u64, u64>,
+    large_child_groups: HashMap<u64, u64>,
+}
+
+impl GroupSideMaps {
+    fn is_empty(&self) -> bool {
+        self.large_node_lens.is_empty()
+            && self.node_sources.is_empty()
+            && self.large_child_groups.is_empty()
+    }
+}
+
+// Sparse side storage for rare overflow metadata (>= 65,535 direct nodes or
+// spilled node branch paths / child-group counts). Boxed lazily so
+// `DetachedSubtree` pays only 8 B when empty.
+#[derive(Clone, Default)]
+pub(in crate::slot) struct GroupSideData(Option<Box<GroupSideMaps>>);
+
+const _: () = assert!(
+    size_of::<GroupSideData>() == size_of::<usize>(),
+    "GroupSideData stays one word so DetachedSubtree stays compact"
+);
+
+impl GroupSideData {
+    #[cold]
+    #[inline(never)]
+    fn maps_mut(&mut self) -> &mut GroupSideMaps {
+        self.0.get_or_insert_with(Default::default)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn node_len_slow(&self, anchor: AnchorId) -> u32 {
+        self.0
+            .as_deref()
+            .and_then(|maps| maps.large_node_lens.get(&anchor.to_u64()).copied())
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or_else(|| u32::from(LARGE_NODE_LEN_SENTINEL))
+    }
+
+    #[inline]
     pub(in crate::slot) fn node_len(&self, group: &GroupRecord) -> u32 {
         if group.node_len_inline < LARGE_NODE_LEN_SENTINEL {
             u32::from(group.node_len_inline)
         } else {
-            self.0
-                .as_deref()
-                .and_then(|maps| maps.large_node_lens.get(&group.anchor).copied())
-                .unwrap_or(LARGE_NODE_LEN_SENTINEL as u32)
+            self.node_len_slow(group.anchor)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn set_node_len_slow(&mut self, anchor: AnchorId, len: Option<u32>) {
+        match len {
+            Some(len) => {
+                self.maps_mut()
+                    .large_node_lens
+                    .insert(anchor.to_u64(), u64::from(len));
+            }
+            None => {
+                if let Some(maps) = self.0.as_deref_mut() {
+                    maps.large_node_lens.remove(&anchor.to_u64());
+                }
+            }
         }
     }
 
@@ -191,16 +346,23 @@ impl GroupSideData {
         if let Ok(inline) = u16::try_from(len)
             && inline < LARGE_NODE_LEN_SENTINEL
         {
-            if group.node_len_inline == LARGE_NODE_LEN_SENTINEL
-                && let Some(maps) = self.0.as_deref_mut()
-            {
-                maps.large_node_lens.remove(&group.anchor);
+            if group.node_len_inline == LARGE_NODE_LEN_SENTINEL {
+                self.set_node_len_slow(group.anchor, None);
             }
             group.node_len_inline = inline;
         } else {
             group.node_len_inline = LARGE_NODE_LEN_SENTINEL;
-            self.maps_mut().large_node_lens.insert(group.anchor, len);
+            self.set_node_len_slow(group.anchor, Some(len));
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn node_source_slow(&self, key: (u32, u32)) -> Key {
+        self.0
+            .as_deref()
+            .and_then(|maps| maps.node_sources.get(&pack_pair(key)).copied())
+            .map_or(BRANCH_PATH_ROOT, Key)
     }
 
     #[inline]
@@ -213,10 +375,25 @@ impl GroupSideData {
         if id != super::types::NODE_SOURCE_SPILL_ID {
             return interner.resolve(id);
         }
-        self.0
-            .as_deref()
-            .and_then(|maps| maps.node_sources.get(&node.side_key()).copied())
-            .unwrap_or(BRANCH_PATH_ROOT)
+        self.node_source_slow(node.side_key())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn set_node_side_slow(
+        &mut self,
+        key: (u32, u32),
+        spilled_source: Option<Key>,
+        spilled_child_groups: Option<u32>,
+    ) {
+        let packed = pack_pair(key);
+        let maps = self.maps_mut();
+        if let Some(source) = spilled_source {
+            maps.node_sources.insert(packed, source.0);
+        }
+        if let Some(count) = spilled_child_groups {
+            maps.large_child_groups.insert(packed, u64::from(count));
+        }
     }
 
     #[inline]
@@ -229,29 +406,21 @@ impl GroupSideData {
     ) {
         let id = interner.intern(source);
         node.set_source_id(id);
-        if id == super::types::NODE_SOURCE_SPILL_ID {
-            self.maps_mut().node_sources.insert(node.side_key(), source);
-        }
-        if node.has_spilled_child_groups() {
-            self.maps_mut()
-                .large_child_groups
-                .insert(node.side_key(), child_groups_before);
+        let spilled_source = (id == super::types::NODE_SOURCE_SPILL_ID).then_some(source);
+        let spilled_child_groups = node
+            .has_spilled_child_groups()
+            .then_some(child_groups_before);
+        if spilled_source.is_some() || spilled_child_groups.is_some() {
+            self.set_node_side_slow(node.side_key(), spilled_source, spilled_child_groups);
         }
     }
 
-    pub(in crate::slot) fn spill_node_sources(
-        &mut self,
-        nodes: &mut [NodeRecord],
-        interner: &super::types::NodeSourceInterner,
-    ) {
-        for node in nodes {
-            let id = node.source_id();
-            if id != super::types::NODE_SOURCE_ROOT_ID && id != super::types::NODE_SOURCE_SPILL_ID {
-                let source = interner.resolve(id);
-                node.set_source_id(super::types::NODE_SOURCE_SPILL_ID);
-                self.maps_mut().node_sources.insert(node.side_key(), source);
-            }
-        }
+    #[cold]
+    #[inline(never)]
+    pub(in crate::slot) fn insert_spilled_node_source(&mut self, node: &NodeRecord, source: Key) {
+        self.maps_mut()
+            .node_sources
+            .insert(pack_pair(node.side_key()), source.0);
     }
 
     pub(in crate::slot) fn reintern_node_sources(
@@ -266,16 +435,27 @@ impl GroupSideData {
             return;
         }
         for node in nodes {
-            if node.has_spilled_source()
-                && let Some(&source) = maps.node_sources.get(&node.side_key())
-            {
-                let id = interner.intern(source);
-                if id != super::types::NODE_SOURCE_SPILL_ID {
-                    node.set_source_id(id);
-                    maps.node_sources.remove(&node.side_key());
+            if node.has_spilled_source() {
+                let packed = pack_pair(node.side_key());
+                if let Some(&source) = maps.node_sources.get(&packed) {
+                    let id = interner.intern(Key(source));
+                    if id != super::types::NODE_SOURCE_SPILL_ID {
+                        node.set_source_id(id);
+                        maps.node_sources.remove(&packed);
+                    }
                 }
             }
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn node_child_groups_before_slow(&self, key: (u32, u32)) -> u32 {
+        self.0
+            .as_deref()
+            .and_then(|maps| maps.large_child_groups.get(&pack_pair(key)).copied())
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or_else(|| u32::from(super::types::NODE_RECORD_CHILD_GROUPS_SPILL))
     }
 
     #[inline]
@@ -284,37 +464,43 @@ impl GroupSideData {
         if inline < super::types::NODE_RECORD_CHILD_GROUPS_SPILL {
             return u32::from(inline);
         }
-        self.0
-            .as_deref()
-            .and_then(|maps| maps.large_child_groups.get(&node.side_key()).copied())
-            .unwrap_or_else(|| u32::from(super::types::NODE_RECORD_CHILD_GROUPS_SPILL))
+        self.node_child_groups_before_slow(node.side_key())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn remove_node_side_slow(&mut self, key: (u32, u32), source: bool, child_groups: bool) {
+        if let Some(maps) = self.0.as_deref_mut() {
+            let packed = pack_pair(key);
+            if source {
+                maps.node_sources.remove(&packed);
+            }
+            if child_groups {
+                maps.large_child_groups.remove(&packed);
+            }
+        }
     }
 
     #[inline]
     pub(in crate::slot) fn remove_node_side(&mut self, node: &NodeRecord) {
-        if !node.has_spilled_source() && !node.has_spilled_child_groups() {
-            return;
-        }
-        if let Some(maps) = self.0.as_deref_mut() {
-            if node.has_spilled_source() {
-                maps.node_sources.remove(&node.side_key());
-            }
-            if node.has_spilled_child_groups() {
-                maps.large_child_groups.remove(&node.side_key());
-            }
+        let source = node.has_spilled_source();
+        let child_groups = node.has_spilled_child_groups();
+        if source || child_groups {
+            self.remove_node_side_slow(node.side_key(), source, child_groups);
         }
     }
 
     pub(in crate::slot) fn node_side_heap_bytes(&self) -> usize {
         self.0.as_deref().map_or(0, |maps| {
-            maps.node_sources.capacity() * (size_of::<(u32, u32)>() + size_of::<Key>())
-                + maps.large_child_groups.capacity() * (size_of::<(u32, u32)>() + size_of::<u32>())
+            (maps.node_sources.capacity() + maps.large_child_groups.capacity())
+                * (size_of::<u64>() + size_of::<u64>())
         })
     }
 
-    pub(in crate::slot) fn take_for_groups(
+    #[inline(never)]
+    pub(in crate::slot) fn take_rare_for_groups<G: AsRef<GroupRecord>>(
         &mut self,
-        groups: &[GroupRecord],
+        groups: &[G],
         nodes: &[NodeRecord],
     ) -> Self {
         let Some(maps) = self.0.as_deref_mut() else {
@@ -324,46 +510,38 @@ impl GroupSideData {
             return Self::default();
         }
         let mut taken = Self::default();
-        if !maps.explicit_keys.is_empty() || !maps.large_node_lens.is_empty() {
+        if !maps.large_node_lens.is_empty() {
             for group in groups {
-                if group.has_explicit_key()
-                    && let Some(explicit) = maps.explicit_keys.remove(&group.anchor)
+                let group = group.as_ref();
+                if group.node_len_inline == LARGE_NODE_LEN_SENTINEL
+                    && let Some(len) = maps.large_node_lens.remove(&group.anchor.to_u64())
                 {
                     taken
                         .maps_mut()
-                        .explicit_keys
-                        .insert(group.anchor, explicit);
-                }
-                if group.node_len_inline == LARGE_NODE_LEN_SENTINEL
-                    && let Some(len) = maps.large_node_lens.remove(&group.anchor)
-                {
-                    taken.maps_mut().large_node_lens.insert(group.anchor, len);
+                        .large_node_lens
+                        .insert(group.anchor.to_u64(), len);
                 }
             }
         }
         if !maps.node_sources.is_empty() || !maps.large_child_groups.is_empty() {
             for node in nodes {
+                let packed = pack_pair(node.side_key());
                 if node.has_spilled_source()
-                    && let Some(source) = maps.node_sources.remove(&node.side_key())
+                    && let Some(source) = maps.node_sources.remove(&packed)
                 {
-                    taken
-                        .maps_mut()
-                        .node_sources
-                        .insert(node.side_key(), source);
+                    taken.maps_mut().node_sources.insert(packed, source);
                 }
                 if node.has_spilled_child_groups()
-                    && let Some(count) = maps.large_child_groups.remove(&node.side_key())
+                    && let Some(count) = maps.large_child_groups.remove(&packed)
                 {
-                    taken
-                        .maps_mut()
-                        .large_child_groups
-                        .insert(node.side_key(), count);
+                    taken.maps_mut().large_child_groups.insert(packed, count);
                 }
             }
         }
         taken
     }
 
+    #[inline(never)]
     pub(in crate::slot) fn merge_from(&mut self, other: Self) {
         let Some(other) = other.0 else {
             return;
@@ -376,9 +554,6 @@ impl GroupSideData {
             return;
         }
         let maps = self.maps_mut();
-        if !other.explicit_keys.is_empty() {
-            maps.explicit_keys.extend(other.explicit_keys);
-        }
         if !other.large_node_lens.is_empty() {
             maps.large_node_lens.extend(other.large_node_lens);
         }
@@ -390,9 +565,10 @@ impl GroupSideData {
         }
     }
 
-    pub(in crate::slot) fn remap_for_groups(
+    #[inline(never)]
+    pub(in crate::slot) fn remap_for_groups<G: AsRef<GroupRecord>>(
         &mut self,
-        groups: &[GroupRecord],
+        groups: &[G],
         map: &HashMap<AnchorId, AnchorId>,
     ) {
         let Some(old) = self.0.take() else {
@@ -402,21 +578,16 @@ impl GroupSideData {
             return;
         }
         let mut next_maps = GroupSideMaps::default();
-        next_maps.explicit_keys.reserve(old.explicit_keys.len());
         next_maps.large_node_lens.reserve(old.large_node_lens.len());
         next_maps.node_sources = old.node_sources;
         next_maps.large_child_groups = old.large_child_groups;
         for group in groups {
+            let group = group.as_ref();
             let next = map.get(&group.anchor).copied().unwrap_or(AnchorId::INVALID);
-            if group.has_explicit_key()
-                && let Some(&key) = old.explicit_keys.get(&group.anchor)
-            {
-                next_maps.explicit_keys.insert(next, key);
-            }
             if group.node_len_inline == LARGE_NODE_LEN_SENTINEL
-                && let Some(&len) = old.large_node_lens.get(&group.anchor)
+                && let Some(&len) = old.large_node_lens.get(&group.anchor.to_u64())
             {
-                next_maps.large_node_lens.insert(next, len);
+                next_maps.large_node_lens.insert(next.to_u64(), len);
             }
         }
         if !next_maps.is_empty() {
@@ -426,7 +597,6 @@ impl GroupSideData {
 
     pub(in crate::slot) fn clear(&mut self) {
         if let Some(maps) = self.0.as_deref_mut() {
-            maps.explicit_keys.clear();
             maps.large_node_lens.clear();
             maps.node_sources.clear();
             maps.large_child_groups.clear();
@@ -441,7 +611,6 @@ impl GroupSideData {
             self.0 = None;
             return;
         }
-        maps.explicit_keys.shrink_to_fit();
         maps.large_node_lens.shrink_to_fit();
         maps.node_sources.shrink_to_fit();
         maps.large_child_groups.shrink_to_fit();
@@ -595,7 +764,7 @@ impl SlotTable {
 
     #[cfg(test)]
     pub(in crate::slot) fn group_explicit_key_at(&self, group_index: usize) -> Option<Key> {
-        self.group_side.explicit_key(&self.groups[group_index])
+        self.explicit_keys.explicit_key(&self.groups[group_index])
     }
 
     #[cfg(test)]
@@ -616,7 +785,7 @@ impl SlotTable {
         self.groups
             .get(group_index)
             .map(|group| GroupSiblingRecord {
-                key: self.group_side.group_key(group),
+                key: self.explicit_keys.group_key(group),
                 parent_anchor: group.parent_anchor,
                 anchor: group.anchor,
             })

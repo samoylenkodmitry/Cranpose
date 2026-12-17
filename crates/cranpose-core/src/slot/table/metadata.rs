@@ -1,4 +1,4 @@
-use super::{super::GroupRecord, SlotTable};
+use super::SlotTable;
 
 /// How many inserts may leave group indexes stale before an insert
 /// rewrites them.
@@ -163,8 +163,8 @@ impl SlotTable {
         }
     }
 
-    pub(in crate::slot) fn clear_group_indexes(&mut self, groups: &[GroupRecord]) {
+    pub(in crate::slot) fn clear_group_indexes(&mut self, groups: &[super::super::DetachedGroup]) {
         self.anchors.mark_detached_groups(groups);
-        self.movables.forget_groups(groups, &self.group_side);
+        self.movables.forget_detached_groups(groups);
     }
 }

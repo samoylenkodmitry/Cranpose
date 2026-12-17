@@ -8,18 +8,21 @@ use std::{
 use super::PendingMovable;
 use crate::{Composer, ComposerCore, Key, NodeError, RetentionMode, SlotTable, SlotsHost};
 
-pub(crate) type DetachedChildMovableHandler =
-    fn(
-        &ComposerCore,
-        &SlotsHost,
-        crate::slot::DetachedSubtree,
-        RetentionMode,
-    ) -> Result<Option<crate::slot::DetachedSubtree>, NodeError>;
+pub(crate) type DetachedChildMovableSplitter = fn(
+    &ComposerCore,
+    &SlotsHost,
+    &mut crate::slot::DetachedSubtree,
+    RetentionMode,
+) -> Result<bool, NodeError>;
+
+pub(crate) type DetachedMovableHandler =
+    fn(&ComposerCore, &SlotsHost, crate::slot::DetachedSubtree) -> Result<(), NodeError>;
 
 // Registered on the first movable-content call so binaries that never use
 // movable content let `--gc-sections` dead-strip the movable-only machinery.
 pub(crate) struct MovableHooks {
-    pub(crate) handle_detached_child: DetachedChildMovableHandler,
+    pub(crate) split_detached_child_movables: DetachedChildMovableSplitter,
+    pub(crate) handle_detached_movable: DetachedMovableHandler,
     pub(crate) settle_pass: fn(&Composer) -> Result<(), NodeError>,
     pub(crate) forget_movables: fn(&Composer, &[Key]) -> Result<(), NodeError>,
     pub(crate) forget_host: fn(&MovableOwners, &SlotTable),

@@ -30,13 +30,16 @@ impl ComposerCore {
             let retention_mode = subtree
                 .root_scope()
                 .map_or_default(RecomposeScope::retention_mode);
-            if let Some(hooks) = hooks {
-                let Some(rest) =
-                    (hooks.handle_detached_child)(self, slots_host, subtree, retention_mode)?
-                else {
-                    continue;
-                };
-                subtree = rest;
+            if let Some(hooks) = hooks
+                && (hooks.split_detached_child_movables)(
+                    self,
+                    slots_host,
+                    &mut subtree,
+                    retention_mode,
+                )?
+            {
+                (hooks.handle_detached_movable)(self, slots_host, subtree)?;
+                continue;
             }
             match retention_mode {
                 RetentionMode::DisposeWhenInactive => {

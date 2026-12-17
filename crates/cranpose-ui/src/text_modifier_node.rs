@@ -250,18 +250,21 @@ impl TextModifierNode {
         let flags = self.flags();
         if (flags & FLAG_HAS_MEASURED_BOUNDS) != 0
             && (flags & FLAG_MEASURED_WIDTHS_IN_TABLE) == 0
-            && let Some(max_w) = cache.inline_zero_min_max_width()
+            && let Some(widths) = cache.inline_measured_widths()
         {
-            self.store_measured_widths_in_table((0.0, max_w));
+            self.store_measured_widths_in_table(widths);
         }
     }
 
     #[inline]
     fn record_measured_widths_in_cache(&self, cache: &TextLayoutCache, (min_w, max_w): (f32, f32)) {
-        let matches_inline = min_w.to_bits() == 0
-            && cache
-                .inline_zero_min_max_width()
-                .is_some_and(|cached| cached.to_bits() == max_w.to_bits());
+        let matches_inline =
+            cache
+                .inline_measured_widths()
+                .is_some_and(|(cached_min, cached_max)| {
+                    cached_min.to_bits() == min_w.to_bits()
+                        && cached_max.to_bits() == max_w.to_bits()
+                });
         if matches_inline {
             self.clear_measured_widths_table();
         } else {
@@ -282,10 +285,7 @@ impl TextModifierNode {
                     .unwrap_or((0.0, 0.0))
             })
         } else {
-            (
-                0.0,
-                self.with_cache(|cache| cache.inline_zero_min_max_width().unwrap_or(0.0)),
-            )
+            self.with_cache(|cache| cache.inline_measured_widths().unwrap_or((0.0, 0.0)))
         }
     }
 

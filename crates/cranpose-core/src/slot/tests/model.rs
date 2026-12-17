@@ -738,7 +738,7 @@ fn assert_model_matches_slot_table(
             .groups
             .first()
             .expect("retained subtree must contain a root group");
-        assert_eq!(subtree.group_side.explicit_key(root_group), Some(key));
+        assert_eq!(root_group.explicit_key(), Some(key));
         assert_eq!(
             root_group.anchor, expected.anchor,
             "retained group anchor must match the reference model for key {key}"

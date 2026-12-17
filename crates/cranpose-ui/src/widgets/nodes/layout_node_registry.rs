@@ -61,11 +61,12 @@ impl Vacant for RegisteredParent {
 }
 
 // The parent of each registered node by node id: ids come from a counter,
-// so the pages hold the nodes of a screen side by side. A page of 64 parents
-// and a directory of 32 pages hold a small screen in half a kilobyte. The
-// modifier locals sit apart, for the few chains that hold any.
+// so the pages hold the nodes of a screen side by side. A page of 256 parents
+// and a directory of 32 pages keep page allocations low on large screens while
+// holding a small screen in 1–2 KiB. The modifier locals sit apart, for the
+// few chains that hold any.
 pub(crate) struct LayoutNodeRegistryState {
-    parents: RefCell<IdPages<RegisteredParent, 64, 32>>,
+    parents: RefCell<IdPages<RegisteredParent, 256, 32>>,
     locals: RefCell<HashMap<NodeId, ModifierLocalsHandle>>,
     has_locals: std::cell::Cell<bool>,
 }

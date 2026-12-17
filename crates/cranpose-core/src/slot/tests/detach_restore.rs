@@ -33,22 +33,26 @@ fn immediate_detached_subtree_disposal_propagates_remove_failure() {
     const NODE_ID: NodeId = NodeId(77);
     let owner = AnchorId::new(1);
     let subtree = DetachedSubtree {
-        groups: vec![GroupRecord {
-            static_key: Key(900),
-            ordinal: 0,
-            parent_anchor: AnchorId::INVALID,
-            depth_and_flags: GroupRecord::pack_depth(0),
-            subtree_len: 1,
-            payload_start: 0,
-            payload_len: 0,
-            node_start: 0,
-            node_len_inline: 1,
-            subtree_node_count: 1,
-            generation: 0,
-            anchor: owner,
-            scope: None,
-        }],
+        groups: vec![crate::slot::DetachedGroup::new(
+            GroupRecord {
+                static_key: Key(900),
+                ordinal: 0,
+                parent_anchor: AnchorId::INVALID,
+                depth_and_flags: GroupRecord::pack_depth(0),
+                subtree_len: 1,
+                payload_start: 0,
+                payload_len: 0,
+                node_start: 0,
+                node_len_inline: 1,
+                subtree_node_count: 1,
+                generation: 0,
+                anchor: owner,
+                scope: None,
+            },
+            None,
+        )],
         group_side: crate::slot::GroupSideData::default(),
+        source_origin: crate::slot::types::DetachedNodeSources::None,
         payloads: Vec::new(),
         nodes: vec![NodeRecord::with_lifecycle(
             NODE_ID,
@@ -74,22 +78,26 @@ fn detached_subtree_root_node_metadata_falls_back_to_all_nodes() {
     const NODE_ID: NodeId = NodeId(88);
     let owner = AnchorId::new(1);
     let subtree = DetachedSubtree {
-        groups: vec![GroupRecord {
-            static_key: Key(901),
-            ordinal: 0,
-            parent_anchor: AnchorId::INVALID,
-            depth_and_flags: GroupRecord::pack_depth(0),
-            subtree_len: 1,
-            payload_start: 0,
-            payload_len: 0,
-            node_start: 0,
-            node_len_inline: 1,
-            subtree_node_count: 1,
-            generation: 0,
-            anchor: owner,
-            scope: None,
-        }],
+        groups: vec![crate::slot::DetachedGroup::new(
+            GroupRecord {
+                static_key: Key(901),
+                ordinal: 0,
+                parent_anchor: AnchorId::INVALID,
+                depth_and_flags: GroupRecord::pack_depth(0),
+                subtree_len: 1,
+                payload_start: 0,
+                payload_len: 0,
+                node_start: 0,
+                node_len_inline: 1,
+                subtree_node_count: 1,
+                generation: 0,
+                anchor: owner,
+                scope: None,
+            },
+            None,
+        )],
         group_side: crate::slot::GroupSideData::default(),
+        source_origin: crate::slot::types::DetachedNodeSources::None,
         payloads: Vec::new(),
         nodes: vec![NodeRecord::with_lifecycle(
             NODE_ID,
@@ -575,6 +583,7 @@ fn restore_subtree_rejects_empty_detached_subtree_without_mutating_table() {
     let empty_subtree = DetachedSubtree {
         groups: Vec::new(),
         group_side: crate::slot::GroupSideData::default(),
+        source_origin: crate::slot::types::DetachedNodeSources::None,
         payloads: Vec::new(),
         nodes: Vec::new(),
     };
@@ -600,6 +609,7 @@ fn empty_detached_subtree_root_scope_id_is_absent() {
     let empty_subtree = DetachedSubtree {
         groups: Vec::new(),
         group_side: crate::slot::GroupSideData::default(),
+        source_origin: crate::slot::types::DetachedNodeSources::None,
         payloads: Vec::new(),
         nodes: Vec::new(),
     };
@@ -738,7 +748,9 @@ fn group_side_data_preserves_explicit_keys_and_large_node_lens_across_detach_and
     assert_eq!(restored, adopted_anchor);
     let restored_idx = target.active_group_index(restored).unwrap();
     assert_eq!(
-        target.group_side.explicit_key(&target.groups[restored_idx]),
+        target
+            .explicit_keys
+            .explicit_key(&target.groups[restored_idx]),
         Some(Key(99_001))
     );
     assert_eq!(target.validate(), Ok(()));

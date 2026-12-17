@@ -240,9 +240,9 @@ impl AnchorRegistry {
         }
     }
 
-    pub(super) fn mark_detached_groups(&mut self, groups: &[GroupRecord]) {
+    pub(super) fn mark_detached_groups<G: AsRef<GroupRecord>>(&mut self, groups: &[G]) {
         for group in groups {
-            self.mark_detached(group.anchor);
+            self.mark_detached(group.as_ref().anchor);
         }
     }
 

@@ -665,7 +665,7 @@ impl VertexState {
     }
 }
 
-struct State<'scope, 'snatch_guard, 'cmd_enc> {
+struct State<'scope, 'snatch_guard, 'cmd_enc, 'info> {
     pipeline_flags: PipelineFlags,
     blend_constant: OptionalState,
     stencil_reference: u32,
@@ -673,7 +673,7 @@ struct State<'scope, 'snatch_guard, 'cmd_enc> {
     index: IndexState,
     vertex: VertexState,
 
-    info: RenderPassInfo,
+    info: &'info RenderPassInfo,
 
     pass: pass::PassState<'scope, 'snatch_guard, 'cmd_enc>,
 
@@ -681,7 +681,7 @@ struct State<'scope, 'snatch_guard, 'cmd_enc> {
     active_pipeline_statistics_query: Option<(Arc<QuerySet>, u32)>,
 }
 
-impl<'scope, 'snatch_guard, 'cmd_enc> State<'scope, 'snatch_guard, 'cmd_enc> {
+impl<'scope, 'snatch_guard, 'cmd_enc, 'info> State<'scope, 'snatch_guard, 'cmd_enc, 'info> {
     fn is_ready(&self, family: DrawCommandFamily) -> Result<(), DrawError> {
         if let Some(pipeline) = self.pipeline.as_ref() {
             self.pass
@@ -747,7 +747,7 @@ impl<'scope, 'snatch_guard, 'cmd_enc> State<'scope, 'snatch_guard, 'cmd_enc> {
     ///
     /// See the compute pass version for an explanation of some ways that
     /// `flush_bindings` differs between the two types of passes.
-    fn flush_bindings(&mut self) -> Result<(), RenderPassErrorInner> {
+    fn flush_bindings(&mut self) -> Result<(), BoxedRenderPassError> {
         flush_bindings_helper(&mut self.pass)?;
         Ok(())
     }
@@ -762,7 +762,7 @@ impl<'scope, 'snatch_guard, 'cmd_enc> State<'scope, 'snatch_guard, 'cmd_enc> {
     }
 
     /// Flush dirty vertex buffer slots to the HAL encoder in preparation for a draw call.
-    fn flush_vertex_buffers(&mut self) -> Result<(), RenderPassErrorInner> {
+    fn flush_vertex_buffers(&mut self) -> Result<(), BoxedRenderPassError> {
         let vertex = &mut self.vertex;
         let raw_encoder: &mut dyn hal::DynCommandEncoder = self.pass.base.raw_encoder;
         let snatch_guard = self.pass.base.snatch_guard;
@@ -1065,12 +1065,47 @@ pub struct RenderPassError {
     pub(super) inner: Box<RenderPassErrorInner>,
 }
 
-impl<E: Into<RenderPassErrorInner>> MapPassErr<RenderPassError> for E {
+struct BoxedRenderPassError(Box<RenderPassErrorInner>);
+
+#[cold]
+#[inline(never)]
+fn box_render_pass_error(inner: RenderPassErrorInner) -> BoxedRenderPassError {
+    BoxedRenderPassError(Box::new(inner))
+}
+
+#[cold]
+#[inline(never)]
+fn make_render_pass_error(scope: PassErrorScope, inner: RenderPassErrorInner) -> RenderPassError {
+    RenderPassError {
+        scope,
+        inner: Box::new(inner),
+    }
+}
+
+impl<E: Into<RenderPassErrorInner>> From<E> for BoxedRenderPassError {
+    #[cold]
+    #[inline(never)]
+    fn from(err: E) -> Self {
+        box_render_pass_error(err.into())
+    }
+}
+
+impl MapPassErr<RenderPassError> for BoxedRenderPassError {
+    #[cold]
+    #[inline(never)]
     fn map_pass_err(self, scope: PassErrorScope) -> RenderPassError {
         RenderPassError {
             scope,
-            inner: Box::new(self.into()),
+            inner: self.0,
         }
+    }
+}
+
+impl<E: Into<RenderPassErrorInner>> MapPassErr<RenderPassError> for E {
+    #[cold]
+    #[inline(never)]
+    fn map_pass_err(self, scope: PassErrorScope) -> RenderPassError {
+        make_render_pass_error(scope, self.into())
     }
 }
 
@@ -1135,6 +1170,7 @@ impl TextureView {
 const MAX_TOTAL_ATTACHMENTS: usize = hal::MAX_COLOR_ATTACHMENTS + hal::MAX_COLOR_ATTACHMENTS + 1;
 type AttachmentDataVec<T> = ArrayVec<T, MAX_TOTAL_ATTACHMENTS>;
 
+#[derive(Default)]
 struct RenderPassInfo {
     context: RenderPassContext,
     /// All render attachments, including depth/stencil
@@ -1232,6 +1268,7 @@ impl RenderPassInfo {
     }
 
     fn start(
+        &mut self,
         device: &Arc<Device>,
         hal_label: Option<&str>,
         color_attachments: &[Option<RenderPassColorAttachment>],
@@ -1249,7 +1286,7 @@ impl RenderPassInfo {
         query_set_writes: &mut QuerySetWrites,
         multiview_mask: Option<NonZeroU32>,
         anv_clear_ticket: &mut Option<NonZeroU32>,
-    ) -> Result<Self, RenderPassErrorInner> {
+    ) -> Result<(), BoxedRenderPassError> {
         profiling::scope!("RenderPassInfo::start");
 
         // We default to false intentionally, even if depth-stencil isn't used at all.
@@ -1258,7 +1295,8 @@ impl RenderPassInfo {
         let mut is_depth_read_only = false;
         let mut is_stencil_read_only = false;
 
-        let mut render_attachments = AttachmentDataVec::<RenderAttachment>::new();
+        self.render_attachments.clear();
+        let render_attachments = &mut self.render_attachments;
         let mut divergent_discarded_depth_stencil_aspect = None;
 
         let mut attachment_location = AttachmentErrorLocation::Color {
@@ -1517,7 +1555,7 @@ impl RenderPassInfo {
             ) {
                 return Err(RenderPassErrorInner::ColorAttachment(
                     ColorAttachmentError::InvalidFormat(color_view.desc.format),
-                ));
+                ).into());
             }
 
             if color_view.desc.dimension == TextureViewDimension::D3 {
@@ -1535,17 +1573,17 @@ impl RenderPassInfo {
                                 given: depth_slice,
                                 limit,
                             },
-                        ));
+                        ).into());
                     }
                 } else {
                     return Err(RenderPassErrorInner::ColorAttachment(
                         ColorAttachmentError::MissingDepthSlice,
-                    ));
+                    ).into());
                 }
             } else if at.depth_slice.is_some() {
                 return Err(RenderPassErrorInner::ColorAttachment(
                     ColorAttachmentError::UnneededDepthSlice,
-                ));
+                ).into());
             }
 
             validation::validate_color_attachment_bytes_per_sample(
@@ -1632,21 +1670,21 @@ impl RenderPassInfo {
                         expected_extent: extent.unwrap_or_default(),
                         actual_location: resolve_location,
                         actual_extent: render_extent,
-                    });
+                    }.into());
                 }
                 if color_view.samples == 1 || resolve_view.samples != 1 {
                     return Err(RenderPassErrorInner::InvalidResolveSampleCounts {
                         location: resolve_location,
                         src: color_view.samples,
                         dst: resolve_view.samples,
-                    });
+                    }.into());
                 }
                 if color_view.desc.format != resolve_view.desc.format {
                     return Err(RenderPassErrorInner::MismatchedResolveTextureFormat {
                         location: resolve_location,
                         src: color_view.desc.format,
                         dst: resolve_view.desc.format,
-                    });
+                    }.into());
                 }
                 if !resolve_view
                     .format_features
@@ -1656,7 +1694,7 @@ impl RenderPassInfo {
                     return Err(RenderPassErrorInner::UnsupportedResolveTargetFormat {
                         location: resolve_location,
                         format: resolve_view.desc.format,
-                    });
+                    }.into());
                 }
                 if resolve_view
                     .desc
@@ -1665,7 +1703,7 @@ impl RenderPassInfo {
                 {
                     return Err(RenderPassErrorInner::InvalidTransientResolveTarget {
                         location: resolve_location,
-                    });
+                    }.into());
                 }
 
                 texture_memory_actions.register_implicit_init(
@@ -1702,7 +1740,7 @@ impl RenderPassInfo {
             let mask_msb = 31 - mask.leading_zeros();
             let detected_mv = detected_multiview.map(NonZeroU32::get).unwrap_or(1);
             if mask_msb >= detected_mv {
-                return Err(RenderPassErrorInner::MultiViewMismatch);
+                return Err(RenderPassErrorInner::MultiViewMismatch.into());
             }
             if mask.get() != (1 << detected_mv) - 1 {
                 device.require_features(wgt::Features::SELECTIVE_MULTIVIEW)?;
@@ -1805,31 +1843,29 @@ impl RenderPassInfo {
             }
         }
 
-        Ok(Self {
-            context,
-            render_attachments,
-            is_depth_read_only,
-            is_stencil_read_only,
-            extent,
-            divergent_discarded_depth_stencil_aspect,
-            multiview_mask,
-        })
+        self.context = context;
+        self.is_depth_read_only = is_depth_read_only;
+        self.is_stencil_read_only = is_stencil_read_only;
+        self.extent = extent;
+        self.divergent_discarded_depth_stencil_aspect = divergent_discarded_depth_stencil_aspect;
+        self.multiview_mask = multiview_mask;
+        Ok(())
     }
 
     fn finish(
-        self,
+        &mut self,
         device: &Device,
         raw: &mut dyn hal::DynCommandEncoder,
         snatch_guard: &SnatchGuard,
         scope: &mut UsageScope<'_>,
         instance_flags: InstanceFlags,
-    ) -> Result<(), RenderPassErrorInner> {
+    ) -> Result<(), BoxedRenderPassError> {
         profiling::scope!("RenderPassInfo::finish");
         unsafe {
             raw.end_render_pass();
         }
 
-        for ra in self.render_attachments {
+        for ra in &self.render_attachments {
             let texture = &ra.texture;
             texture.check_usage(TextureUsages::RENDER_ATTACHMENT)?;
 
@@ -1847,7 +1883,7 @@ impl RenderPassInfo {
         // stencil aspects individually. We can't initialize the entire texture,
         // because the user may genuinely want to preserve the data in the
         // aspect that was not discarded.
-        if let Some((aspect, view)) = self.divergent_discarded_depth_stencil_aspect {
+        if let Some((aspect, view)) = self.divergent_discarded_depth_stencil_aspect.take() {
             let (depth_ops, stencil_ops) = if aspect == wgt::TextureAspect::DepthOnly {
                 (
                     hal::AttachmentOps::LOAD_CLEAR | hal::AttachmentOps::STORE, // clear depth
@@ -2396,7 +2432,8 @@ pub(super) fn encode_render_pass(
         let mut pending_query_resets = QueryResetMap::new();
         let mut pending_discard_init_fixups = SurfacesInDiscardState::new();
 
-        let info = RenderPassInfo::start(
+        let mut info = RenderPassInfo::default();
+        info.start(
             device,
             hal_label(base.label.as_deref(), device.instance_flags),
             &color_attachments,
@@ -2437,7 +2474,7 @@ pub(super) fn encode_render_pass(
             index: IndexState::default(),
             vertex: VertexState::default(),
 
-            info,
+            info: &info,
 
             pass: pass::PassState {
                 base: EncodingState {
@@ -2771,20 +2808,19 @@ pub(super) fn encode_render_pass(
             .map_pass_err(pass_scope))?;
         }
 
-        state
-            .info
-            .finish(
-                device,
-                state.pass.base.raw_encoder,
-                state.pass.base.snatch_guard,
-                &mut state.pass.scope,
-                device.instance_flags,
-            )
-            .map_pass_err(pass_scope)?;
-
-        let trackers = state.pass.scope;
-
+        let mut trackers = state.pass.scope;
         let pending_discard_init_fixups = state.pass.pending_discard_init_fixups;
+        let pass_raw_encoder = state.pass.base.raw_encoder;
+        let pass_snatch_guard = state.pass.base.snatch_guard;
+
+        info.finish(
+            device,
+            pass_raw_encoder,
+            pass_snatch_guard,
+            &mut trackers,
+            device.instance_flags,
+        )
+        .map_pass_err(pass_scope)?;
 
         if !share_encoder {
             parent_state.raw_encoder.close().map_pass_err(pass_scope)?;
@@ -2860,7 +2896,7 @@ fn set_pipeline(
     state: &mut State,
     device: &Arc<Device>,
     pipeline: Arc<RenderPipeline>,
-) -> Result<(), RenderPassErrorInner> {
+) -> Result<(), BoxedRenderPassError> {
     api_log!("RenderPass::set_pipeline {}", pipeline.error_ident());
 
     state.pipeline = Some(pipeline.clone());
@@ -2928,7 +2964,7 @@ fn set_index_buffer(
     index_format: IndexFormat,
     offset: u64,
     size: Option<BufferAddress>,
-) -> Result<(), RenderPassErrorInner> {
+) -> Result<(), BoxedRenderPassError> {
     api_log!("RenderPass::set_index_buffer {}", buffer.error_ident());
 
     state
@@ -2984,7 +3020,7 @@ fn set_vertex_buffer(
     buffer: Option<Arc<Buffer>>,
     offset: u64,
     size: Option<BufferAddress>,
-) -> Result<(), RenderPassErrorInner> {
+) -> Result<(), BoxedRenderPassError> {
     if let Some(ref buffer) = buffer {
         api_log!(
             "RenderPass::set_vertex_buffer {slot} {}",
@@ -3100,7 +3136,7 @@ fn set_viewport(
     rect: Rect<f32>,
     depth_min: f32,
     depth_max: f32,
-) -> Result<(), RenderPassErrorInner> {
+) -> Result<(), BoxedRenderPassError> {
     api_log!("RenderPass::set_viewport {rect:?}");
 
     if rect.w < 0.0
@@ -3152,7 +3188,7 @@ fn set_viewport(
     Ok(())
 }
 
-fn set_scissor(state: &mut State, rect: Rect<u32>) -> Result<(), RenderPassErrorInner> {
+fn set_scissor(state: &mut State, rect: Rect<u32>) -> Result<(), BoxedRenderPassError> {
     api_log!("RenderPass::set_scissor_rect {rect:?}");
 
     if rect.x.saturating_add(rect.w) > state.info.extent.width
@@ -3178,7 +3214,7 @@ fn draw(
     instance_count: u32,
     first_vertex: u32,
     first_instance: u32,
-) -> Result<(), RenderPassErrorInner> {
+) -> Result<(), BoxedRenderPassError> {
     api_log!("RenderPass::draw {vertex_count} {instance_count} {first_vertex} {first_instance}");
 
     state.is_ready(DrawCommandFamily::Draw)?;
@@ -3215,7 +3251,7 @@ fn draw_indexed(
     first_index: u32,
     base_vertex: i32,
     first_instance: u32,
-) -> Result<(), RenderPassErrorInner> {
+) -> Result<(), BoxedRenderPassError> {
     api_log!("RenderPass::draw_indexed {index_count} {instance_count} {first_index} {base_vertex} {first_instance}");
 
     state.is_ready(DrawCommandFamily::DrawIndexed)?;
@@ -3256,7 +3292,7 @@ fn draw_mesh_tasks(
     group_count_x: u32,
     group_count_y: u32,
     group_count_z: u32,
-) -> Result<(), RenderPassErrorInner> {
+) -> Result<(), BoxedRenderPassError> {
     api_log!("RenderPass::draw_mesh_tasks {group_count_x} {group_count_y} {group_count_z}");
 
     state.is_ready(DrawCommandFamily::DrawMeshTasks)?;
@@ -3310,7 +3346,7 @@ fn multi_draw_indirect(
     offset: u64,
     count: u32,
     family: DrawCommandFamily,
-) -> Result<(), RenderPassErrorInner> {
+) -> Result<(), BoxedRenderPassError> {
     api_log!(
         "RenderPass::draw_indirect (family:{family:?}) {} {offset} {count:?}",
         indirect_buffer.error_ident()
@@ -3508,7 +3544,7 @@ fn multi_draw_indirect_count(
     count_buffer_offset: u64,
     max_count: u32,
     family: DrawCommandFamily,
-) -> Result<(), RenderPassErrorInner> {
+) -> Result<(), BoxedRenderPassError> {
     api_log!(
         "RenderPass::multi_draw_indirect_count (family:{family:?}) {} {offset} {} {count_buffer_offset:?} {max_count:?}",
         indirect_buffer.error_ident(),
@@ -3590,7 +3626,7 @@ fn multi_draw_indirect_count(
             begin_count_offset,
             count_bytes: 4,
             count_buffer_size: count_buffer.size,
-        });
+        }.into());
     }
     state.pass.base.buffer_memory_init_actions.extend(
         count_buffer.initialization_status.read().create_action(
@@ -3637,7 +3673,7 @@ fn execute_bundle(
     indirect_draw_validation_batcher: &mut crate::indirect_validation::DrawBatcher,
     device: &Arc<Device>,
     bundle: Arc<RenderBundle>,
-) -> Result<(), RenderPassErrorInner> {
+) -> Result<(), BoxedRenderPassError> {
     api_log!("RenderPass::execute_bundle {}", bundle.error_ident());
 
     let bundle = state.pass.base.tracker.bundles.insert_single(bundle);
@@ -3660,7 +3696,7 @@ fn execute_bundle(
                 pass_stencil: state.info.is_stencil_read_only,
                 bundle_depth: bundle.is_depth_read_only,
                 bundle_stencil: bundle.is_stencil_read_only,
-            },
+            }.into(),
         );
     }
 
@@ -3789,6 +3825,9 @@ impl RenderPass {
 
         pass_try!(base, scope, pipeline.check_valid());
 
+        if base.commands.is_empty() {
+            base.commands.reserve(16);
+        }
         base.commands.push(ArcRenderCommand::SetPipeline(pipeline));
 
         Ok(())
