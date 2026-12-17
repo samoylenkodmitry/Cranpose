@@ -416,7 +416,81 @@ where
     }
 }
 
-/// State restored from preferences on first composition and saved at a flush.
+/// Where [`rememberSaveable`] reads and writes its value.
+#[derive(Clone, Default)]
+pub enum SaveableStorage {
+    /// Inherit the storage of the nearest [`SaveableScope`].
+    #[default]
+    Scope,
+    /// Keep the value in memory only until the scope is forgotten or the
+    /// process ends.
+    InMemory,
+    /// Save the value in the active application [`preferences`] store so it
+    /// survives process restarts.
+    Preferences,
+    /// Save the value in an explicit [`PreferencesStore`].
+    Store(PreferencesRef),
+}
+
+impl SaveableStorage {
+    /// Builds a [`SaveableStorage::Store`] from any [`PreferencesStore`].
+    pub fn store(store: impl PreferencesStore + 'static) -> Self {
+        Self::Store(Arc::new(store))
+    }
+
+    fn resolve(&self, scope: &SaveableScope) -> Option<PreferencesRef> {
+        match self {
+            Self::Scope => scope.preferences_store(),
+            Self::InMemory => None,
+            Self::Preferences => Some(preferences()),
+            Self::Store(store) => Some(Arc::clone(store)),
+        }
+    }
+}
+
+impl From<PreferencesRef> for SaveableStorage {
+    fn from(store: PreferencesRef) -> Self {
+        Self::Store(store)
+    }
+}
+
+impl std::fmt::Debug for SaveableStorage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Scope => f.write_str("SaveableStorage::Scope"),
+            Self::InMemory => f.write_str("SaveableStorage::InMemory"),
+            Self::Preferences => f.write_str("SaveableStorage::Preferences"),
+            Self::Store(store) => f
+                .debug_tuple("SaveableStorage::Store")
+                .field(&Arc::as_ptr(store).cast::<()>())
+                .finish(),
+        }
+    }
+}
+
+impl PartialEq for SaveableStorage {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Scope, Self::Scope)
+            | (Self::InMemory, Self::InMemory)
+            | (Self::Preferences, Self::Preferences) => true,
+            (Self::Store(left), Self::Store(right)) => Arc::ptr_eq(left, right),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for SaveableStorage {}
+
+struct SaveableSlot<T: Clone + 'static> {
+    namespace: Option<Rc<str>>,
+    key: String,
+    storage: SaveableStorage,
+    state: cranpose_core::MutableState<T>,
+    _registration: crate::durable_save::SaveableRegistration,
+}
+
+/// State restored from `storage` on first composition and saved at a flush.
 ///
 /// Native hosts flush when leaving the foreground. Call [`crate::run_durable_saves`]
 /// on the composition thread for an explicit durability boundary. Mutations before
@@ -424,43 +498,98 @@ where
 /// successful flush can lose them. Failed flushes can be retried.
 ///
 /// `key` is a key in the [`SaveableScope`] where this is composed, so a
-/// navigation entry's state stays apart from another's. When the composable
-/// leaves the composition its last value is kept and saved at the next
-/// boundary, and a composable that comes back restores it.
+/// navigation entry's state stays apart from another's. `storage` selects where
+/// that key is stored: [`SaveableStorage::Scope`] follows the enclosing scope,
+/// [`SaveableStorage::InMemory`] keeps values only for the process lifetime,
+/// [`SaveableStorage::Preferences`] persists in [`preferences`], and
+/// [`SaveableStorage::Store`] targets an explicit [`PreferencesStore`]. When
+/// the composable leaves the composition its last value is kept and saved at
+/// the next boundary, and a composable that comes back restores it.
 #[expect(non_snake_case, reason = "names follow Compose's casing")]
 #[track_caller]
 pub fn rememberSaveable<T>(
-    key: &'static str,
+    key: &str,
+    storage: SaveableStorage,
     saver: Saver<T>,
     initial: impl FnOnce() -> T,
 ) -> cranpose_core::MutableState<T>
 where
     T: Clone + 'static,
 {
-    cranpose_core::remember(move || {
-        let scope = SaveableScope::current();
-        let (store, key) = (scope.store(), scope.key(key));
-        let restored = crate::durable_save::saved(store.as_ref(), &key)
+    let scope = SaveableScope::current();
+    let slot = cranpose_core::remember(|| std::cell::RefCell::new(None::<SaveableSlot<T>>));
+    slot.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if let Some(existing) = guard.as_ref()
+            && existing.namespace.as_deref() == scope.namespace()
+            && existing.key == key
+            && existing.storage == storage
+        {
+            return existing.state;
+        }
+        // Drop any previous registration first so its final value retires
+        // under the previous key/store before restoring the replacement.
+        *guard = None;
+        let store = storage.resolve(&scope);
+        let full_key = scope.key(key);
+        let restored = crate::durable_save::saved(store.as_ref(), &full_key)
             .and_then(|stored| saver.restore(&stored))
             .unwrap_or_else(initial);
-        let owner = cranpose_core::mutableStateOfNeverEqual(restored);
-        let state = owner;
-        let registration = crate::durable_save::register_local(store, key, move || {
+        let state = cranpose_core::mutableStateOfNeverEqual(restored);
+        let registration = crate::durable_save::register_local(store, full_key, move || {
             state.try_with(|value| saver.save(value))
         });
-        (owner, registration)
+        *guard = Some(SaveableSlot {
+            namespace: scope.namespace.clone(),
+            key: key.to_owned(),
+            storage,
+            state,
+            _registration: registration,
+        });
+        state
     })
-    .with(|(state, _)| *state)
 }
 
+#[derive(Clone)]
+enum ScopeStorage {
+    Preferences,
+    InMemory,
+    Store(PreferencesRef),
+}
+
+impl std::fmt::Debug for ScopeStorage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Preferences => f.write_str("Preferences"),
+            Self::InMemory => f.write_str("InMemory"),
+            Self::Store(store) => f
+                .debug_tuple("Store")
+                .field(&Arc::as_ptr(store).cast::<()>())
+                .finish(),
+        }
+    }
+}
+
+impl PartialEq for ScopeStorage {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Preferences, Self::Preferences) | (Self::InMemory, Self::InMemory) => true,
+            (Self::Store(left), Self::Store(right)) => Arc::ptr_eq(left, right),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for ScopeStorage {}
+
 /// Where the [`rememberSaveable`] calls in some content keep their values: a
-/// key namespace, and whether the values are saved in [`preferences`] or kept
-/// only in memory. A navigation host gives each back-stack entry its own, so
-/// two visits of one screen keep apart.
+/// key namespace, and which backing store the scope uses ([`preferences`], an
+/// explicit [`PreferencesStore`], or memory only). A navigation host gives each
+/// back-stack entry its own, so two visits of one screen keep apart.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SaveableScope {
     namespace: Option<Rc<str>>,
-    durable: bool,
+    storage: ScopeStorage,
 }
 
 fn local_saveable_scope() -> cranpose_core::CompositionLocal<SaveableScope> {
@@ -469,7 +598,7 @@ fn local_saveable_scope() -> cranpose_core::CompositionLocal<SaveableScope> {
         || {
             cranpose_core::compositionLocalOf(|| SaveableScope {
                 namespace: None,
-                durable: true,
+                storage: ScopeStorage::Preferences,
             })
         },
     )
@@ -487,18 +616,28 @@ impl SaveableScope {
     pub fn child(&self, name: impl std::fmt::Display) -> Self {
         Self {
             namespace: Some(self.key(name).into()),
-            durable: self.durable,
+            storage: self.storage.clone(),
         }
+    }
+
+    /// This scope with its backing storage set to `storage`. Passing
+    /// [`SaveableStorage::Scope`] leaves the scope's storage unchanged.
+    #[must_use]
+    pub fn with_storage(self, storage: SaveableStorage) -> Self {
+        let storage = match storage {
+            SaveableStorage::Scope => self.storage,
+            SaveableStorage::InMemory => ScopeStorage::InMemory,
+            SaveableStorage::Preferences => ScopeStorage::Preferences,
+            SaveableStorage::Store(store) => ScopeStorage::Store(store),
+        };
+        Self { storage, ..self }
     }
 
     /// This scope with its values kept only in memory, until the scope is
     /// forgotten or the process ends.
     #[must_use]
     pub fn in_memory(self) -> Self {
-        Self {
-            durable: false,
-            ..self
-        }
+        self.with_storage(SaveableStorage::InMemory)
     }
 
     /// The prefix of the keys this scope saves under; `None` for the root
@@ -507,15 +646,34 @@ impl SaveableScope {
         self.namespace.as_deref()
     }
 
-    /// Whether this scope saves its values in [`preferences`], rather than
-    /// keeping them in memory.
+    /// The backing storage this scope uses for [`SaveableStorage::Scope`].
+    pub fn storage(&self) -> SaveableStorage {
+        match &self.storage {
+            ScopeStorage::Preferences => SaveableStorage::Preferences,
+            ScopeStorage::InMemory => SaveableStorage::InMemory,
+            ScopeStorage::Store(store) => SaveableStorage::Store(Arc::clone(store)),
+        }
+    }
+
+    /// The durable preferences store backing this scope, or `None` when this
+    /// scope keeps values only in memory.
+    pub fn preferences_store(&self) -> Option<PreferencesRef> {
+        match &self.storage {
+            ScopeStorage::Preferences => Some(preferences()),
+            ScopeStorage::InMemory => None,
+            ScopeStorage::Store(store) => Some(Arc::clone(store)),
+        }
+    }
+
+    /// Whether this scope saves its values in a preferences store, rather than
+    /// keeping them only in memory.
     pub fn is_durable(&self) -> bool {
-        self.durable
+        !matches!(self.storage, ScopeStorage::InMemory)
     }
 
     /// The value last saved under `key` in this scope.
     pub fn restore(&self, key: &str) -> Option<String> {
-        crate::durable_save::saved(self.store().as_ref(), &self.key(key))
+        crate::durable_save::saved(self.preferences_store().as_ref(), &self.key(key))
     }
 
     /// Saves what `read` returns under `key` in this scope at each save
@@ -527,7 +685,7 @@ impl SaveableScope {
         key: &str,
         read: impl Fn() -> Option<String> + 'static,
     ) -> crate::durable_save::SaveableRegistration {
-        crate::durable_save::register_local(self.store(), self.key(key), read)
+        crate::durable_save::register_local(self.preferences_store(), self.key(key), read)
     }
 
     /// Forgets everything saved in this scope: the state of a back-stack
@@ -547,7 +705,7 @@ impl SaveableScope {
             .into_iter()
             .map(|name| format!("{namespace}/{name}/"))
             .collect();
-        crate::durable_save::forget(self.store(), format!("{namespace}/"), keep);
+        crate::durable_save::forget(self.preferences_store(), format!("{namespace}/"), keep);
     }
 
     pub(crate) fn key(&self, key: impl std::fmt::Display) -> String {
@@ -555,10 +713,6 @@ impl SaveableScope {
             Some(namespace) => format!("{namespace}/{key}"),
             None => key.to_string(),
         }
-    }
-
-    fn store(&self) -> Option<PreferencesRef> {
-        self.durable.then(preferences)
     }
 }
 

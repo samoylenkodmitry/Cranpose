@@ -1552,9 +1552,10 @@ fn substrate_size(spec: SubstrateSpec, (width, height): (u32, u32)) -> (u32, u32
 /// the slot of the atlas that receives it when the shader reads the atlas;
 /// a shader after a blur reads its input in the result texture and finds
 /// the substrate there.
+use capture::CaptureScratch;
 use direct_page::{DirectPageSource, stage_composites_into};
 use stage_plan::{
-    AtlasView, CaptureScratch, ResolveStages, StageLayout, StagePlanScratch, atlas_independent,
+    AtlasView, ResolveStages, StageLayout, StagePlanScratch, atlas_independent,
     backdrop_cache_keys_use_pending, expanded_backdrop_rect, hash_beneath, item_cache_signature,
     to_rect,
 };
@@ -2227,7 +2228,9 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         }
         if layer.reads_backdrop(child) {
             self.run_stages(pass, stages)?;
-            self.flush_page(pass, z + 1)?;
+            if capture::child_needs_page_flush(pass, child, z) {
+                self.flush_page(pass, z + 1)?;
+            }
         }
         self.resolve_child(pass, index, child)
     }
@@ -2778,7 +2781,9 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let result = (|| {
             let scale = pass.scale;
             let stage_end = items.iter().map(|item| item.z).max().unwrap_or(0);
-            self.flush_page(pass, stage_end)?;
+            if capture::stage_needs_page_flush(pass, items, plan, stage_end) {
+                self.flush_page(pass, stage_end)?;
+            }
             for (index, item) in items.iter().enumerate() {
                 if plan.layout.placements[index].is_none() {
                     plan.singles[index] =
@@ -3612,7 +3617,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             let parent_rect = pass.window().bounds;
             ensure_sorted_by_key(pass.pending, composite_z);
             let shift = plan.grid_offset.filter(|_| plan.translated);
-            beneath_for_child(
+            capture::beneath_for_child(
                 (pass.layer, &pass.page, pass.scale, pass.beneath.base),
                 (pass.drawn, pass.pending),
                 (child, parent_rect),
@@ -3625,48 +3630,6 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         self.render_planned_surface((layer, child), &plan, retain, &beneath, pass.blur_batch)
             .map(Some)
     }
-}
-
-/// What lies beneath an isolated child that reads its backdrop: the parent's
-/// page, drawn up to the child, re-based into the child's device space when
-/// the child only translates at the parent's scale and projected into it
-/// otherwise; and the parent's content described for the cache key.
-fn beneath_for_child<'a>(
-    (scene, page_ref, scale, base): (SceneView<'a>, &Page, f32, wgpu::LoadOp<wgpu::Color>),
-    (drawn_all, pending_all): (&'a [ResolvedComposite], &'a [ResolvedComposite]),
-    (child, parent_rect): (&ChildLayer, DeviceRect),
-    z: usize,
-    shift: Option<Point>,
-) -> Result<Beneath<'a>, String> {
-    let source = Rc::clone(&page_ref.texture);
-    let origin = page_ref.offset;
-    let placement = match shift {
-        Some(shift) => PagePlacement::Translated {
-            shift: [shift.x, shift.y],
-        },
-        None => surface_sources::projected_placement((parent_rect, origin), child, scale)?,
-    };
-    let page = Some(PageBase {
-        source,
-        origin,
-        placement,
-    });
-    let shift = shift.unwrap_or_default();
-    let drawn = &drawn_all[..drawn_all.partition_point(|composite| composite.z_index <= z)];
-    let pending = &pending_all[..pending_all.partition_point(|composite| composite.z_index <= z)];
-    let source = Some(BeneathSegment {
-        base,
-        scene,
-        z_end: z + 1,
-        drawn,
-        pending,
-        placement: [-shift.x, -shift.y],
-    });
-    Ok(Beneath {
-        base: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-        page,
-        source,
-    })
 }
 
 /// Splits an effect that ends in a runtime shader into the effects before
@@ -3895,6 +3858,9 @@ mod direct_page;
 
 #[path = "frame_shaded_backdrop.rs"]
 mod shaded_backdrop;
+
+#[path = "frame_capture.rs"]
+mod capture;
 
 #[path = "frame_stage_plan.rs"]
 mod stage_plan;

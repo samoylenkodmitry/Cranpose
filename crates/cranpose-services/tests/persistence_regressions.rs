@@ -1,9 +1,14 @@
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::BTreeSet;
 use std::{cell::Cell, sync::Arc, time::Duration};
 
 use cranpose_core::{Composition, MemoryApplier, MutableState, location_key};
+#[cfg(not(target_arch = "wasm32"))]
+use cranpose_services::FilePreferences;
 use cranpose_services::{
-    DurableSaveOutcome, MemoryPreferences, PreferencesError, PreferencesStore, SaveableScope,
-    Saver, rememberSaveable, run_durable_saves, set_platform_preferences,
+    DurableSaveOutcome, MemoryPreferences, PreferencesError, PreferencesRef, PreferencesStore,
+    ProvideSaveableScope, SaveableScope, SaveableStorage, Saver, rememberSaveable,
+    run_durable_saves, set_platform_preferences,
 };
 
 use super::composition_support::serial;
@@ -189,7 +194,12 @@ fn a_failed_or_panicking_callback_does_not_skip_other_saves_or_poison_later_runs
 fn compose(composition: &mut Composition<MemoryApplier>, slot: &Cell<Option<MutableState<u32>>>) {
     composition
         .render(location_key(file!(), line!(), column!()), || {
-            slot.set(Some(rememberSaveable("counter", Saver::of_display(), || 1)));
+            slot.set(Some(rememberSaveable(
+                "counter",
+                SaveableStorage::Scope,
+                Saver::of_display(),
+                || 1,
+            )));
         })
         .expect("compose saved counter");
 }
@@ -228,4 +238,261 @@ fn pause_lifecycle_runs_registered_durable_saves() {
     dispatch_lifecycle_state(LifecycleState::Paused);
     assert_eq!(runs.load(Ordering::SeqCst), 1);
     drop(registration);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn section_set_saver() -> Saver<BTreeSet<String>> {
+    Saver::list(
+        |sections: &BTreeSet<String>| sections.iter().cloned().collect(),
+        |items| Some(items.iter().cloned().collect()),
+    )
+}
+
+#[test]
+fn explicit_storage_overrides_scope_between_in_memory_preferences_and_custom_store() {
+    let _guard = serial();
+    let platform = Arc::new(MemoryPreferences::new());
+    set_platform_preferences(Arc::<MemoryPreferences>::clone(&platform));
+    let custom: PreferencesRef = Arc::new(MemoryPreferences::new());
+    let custom_for_compose = Arc::clone(&custom);
+
+    let in_memory_slot = Cell::new(None);
+    let prefs_slot = Cell::new(None);
+    let custom_slot = Cell::new(None);
+
+    let mut composition = Composition::new(MemoryApplier::new());
+    composition
+        .render(location_key(file!(), line!(), column!()), || {
+            let mem_scope = SaveableScope::current().in_memory();
+            ProvideSaveableScope(mem_scope, || {
+                in_memory_slot.set(Some(rememberSaveable(
+                    "same_key",
+                    SaveableStorage::Scope,
+                    Saver::of_display(),
+                    || 10_u32,
+                )));
+                prefs_slot.set(Some(rememberSaveable(
+                    "same_key",
+                    SaveableStorage::Preferences,
+                    Saver::of_display(),
+                    || 20_u32,
+                )));
+                custom_slot.set(Some(rememberSaveable(
+                    "same_key",
+                    SaveableStorage::Store(Arc::clone(&custom_for_compose)),
+                    Saver::of_display(),
+                    || 30_u32,
+                )));
+            });
+        })
+        .expect("compose explicit storages");
+
+    in_memory_slot.get().expect("in memory").set(11);
+    prefs_slot.get().expect("preferences").set(22);
+    custom_slot.get().expect("custom").set(33);
+
+    assert_eq!(
+        run_durable_saves(Duration::from_secs(5)),
+        DurableSaveOutcome::Completed
+    );
+    assert_eq!(platform.get("same_key").as_deref(), Some("22"));
+    assert_eq!(custom.get("same_key").as_deref(), Some("33"));
+
+    drop(composition);
+
+    let mut replacement = Composition::new(MemoryApplier::new());
+    let restored_in_memory = Cell::new(None);
+    let restored_prefs = Cell::new(None);
+    let restored_custom = Cell::new(None);
+    let custom_for_restore = Arc::clone(&custom);
+    replacement
+        .render(location_key(file!(), line!(), column!()), || {
+            let mem_scope = SaveableScope::current().in_memory();
+            ProvideSaveableScope(mem_scope, || {
+                restored_in_memory.set(Some(rememberSaveable(
+                    "same_key",
+                    SaveableStorage::Scope,
+                    Saver::of_display(),
+                    || 10_u32,
+                )));
+                restored_prefs.set(Some(rememberSaveable(
+                    "same_key",
+                    SaveableStorage::Preferences,
+                    Saver::of_display(),
+                    || 20_u32,
+                )));
+                restored_custom.set(Some(rememberSaveable(
+                    "same_key",
+                    SaveableStorage::Store(Arc::clone(&custom_for_restore)),
+                    Saver::of_display(),
+                    || 30_u32,
+                )));
+            });
+        })
+        .expect("restore explicit storages");
+
+    assert_eq!(restored_in_memory.get().expect("in memory").get(), 11);
+    assert_eq!(restored_prefs.get().expect("preferences").get(), 22);
+    assert_eq!(restored_custom.get().expect("custom").get(), 33);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn file_backed_saveable_storage_restores_collapsed_sections_across_restart() {
+    let _guard = serial();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("ui_sections.prefs");
+
+    {
+        let store: PreferencesRef = Arc::new(FilePreferences::at_path(&path));
+        let slot = Cell::new(None);
+        let mut composition = Composition::new(MemoryApplier::new());
+        composition
+            .render(location_key(file!(), line!(), column!()), || {
+                let state = rememberSaveable(
+                    "library.collapsed_sections",
+                    SaveableStorage::Store(Arc::clone(&store)),
+                    section_set_saver(),
+                    BTreeSet::new,
+                );
+                slot.set(Some(state));
+            })
+            .expect("initial section compose");
+        let state = slot.get().expect("sections state");
+        state.set(BTreeSet::from([
+            "2026-11".to_string(),
+            "2026-10".to_string(),
+        ]));
+        assert_eq!(
+            run_durable_saves(Duration::from_secs(5)),
+            DurableSaveOutcome::Completed
+        );
+    }
+
+    // Open a brand new FilePreferences handle on the same file to simulate an
+    // application restart.
+    let reopened: PreferencesRef = Arc::new(FilePreferences::at_path(&path));
+    let restored_slot = Cell::new(None);
+    let mut restarted = Composition::new(MemoryApplier::new());
+    restarted
+        .render(location_key(file!(), line!(), column!()), || {
+            let state = rememberSaveable(
+                "library.collapsed_sections",
+                SaveableStorage::Store(Arc::clone(&reopened)),
+                section_set_saver(),
+                BTreeSet::new,
+            );
+            restored_slot.set(Some(state));
+        })
+        .expect("restarted section compose");
+
+    assert_eq!(
+        restored_slot.get().expect("restored sections").get(),
+        BTreeSet::from(["2026-10".to_string(), "2026-11".to_string()])
+    );
+}
+
+#[test]
+fn scope_with_storage_and_forget_keep_separate_stores_isolated() {
+    let _guard = serial();
+    let store_a: PreferencesRef = Arc::new(MemoryPreferences::new());
+    let store_b: PreferencesRef = Arc::new(MemoryPreferences::new());
+
+    let scope_a = Cell::new(None);
+    let state_a = Cell::new(None);
+    let state_b = Cell::new(None);
+
+    let mut composition = Composition::new(MemoryApplier::new());
+    composition
+        .render(location_key(file!(), line!(), column!()), || {
+            let a = SaveableScope::current()
+                .child("tab")
+                .with_storage(SaveableStorage::Store(Arc::clone(&store_a)));
+            scope_a.set(Some(a.clone()));
+            ProvideSaveableScope(a, || {
+                state_a.set(Some(rememberSaveable(
+                    "collapsed",
+                    SaveableStorage::Scope,
+                    Saver::of_display(),
+                    || "a0".to_string(),
+                )));
+            });
+            let b = SaveableScope::current()
+                .child("tab")
+                .with_storage(SaveableStorage::Store(Arc::clone(&store_b)));
+            ProvideSaveableScope(b, || {
+                state_b.set(Some(rememberSaveable(
+                    "collapsed",
+                    SaveableStorage::Scope,
+                    Saver::of_display(),
+                    || "b0".to_string(),
+                )));
+            });
+        })
+        .expect("compose isolated scopes");
+
+    state_a.get().expect("state a").set("a1".to_string());
+    state_b.get().expect("state b").set("b1".to_string());
+    assert_eq!(
+        run_durable_saves(Duration::from_secs(5)),
+        DurableSaveOutcome::Completed
+    );
+    assert_eq!(store_a.get("tab/collapsed").as_deref(), Some("a1"));
+    assert_eq!(store_b.get("tab/collapsed").as_deref(), Some("b1"));
+
+    // Forgetting scope A must remove only store A's key and keep store B intact.
+    scope_a.take().expect("scope a").forget();
+    assert_eq!(
+        run_durable_saves(Duration::from_secs(5)),
+        DurableSaveOutcome::Completed
+    );
+    assert_eq!(store_a.get("tab/collapsed"), None);
+    assert_eq!(store_b.get("tab/collapsed").as_deref(), Some("b1"));
+}
+
+#[test]
+fn changing_key_or_storage_retires_previous_state_and_restores_target() {
+    let _guard = serial();
+    let store_a: PreferencesRef = Arc::new(MemoryPreferences::new());
+    let store_b: PreferencesRef = Arc::new(MemoryPreferences::new());
+    store_b.set("k", "99").expect("seed store b");
+
+    let use_b = Cell::new(false);
+    let slot = Cell::new(None);
+    let mut composition = Composition::new(MemoryApplier::new());
+    let render = |composition: &mut Composition<MemoryApplier>, pick_b: bool| {
+        use_b.set(pick_b);
+        let storage = if pick_b {
+            SaveableStorage::Store(Arc::clone(&store_b))
+        } else {
+            SaveableStorage::Store(Arc::clone(&store_a))
+        };
+        composition
+            .render(location_key(file!(), line!(), column!()), || {
+                slot.set(Some(rememberSaveable(
+                    "k",
+                    storage.clone(),
+                    Saver::of_display(),
+                    || 1_u32,
+                )));
+            })
+            .expect("render switched storage");
+    };
+
+    render(&mut composition, false);
+    slot.get().expect("store a state").set(7);
+
+    // Switch storage to store_b: store_a's 7 retires and store_b's 99 restores.
+    render(&mut composition, true);
+    assert_eq!(slot.get().expect("store b state").get(), 99);
+
+    // Switch back to store_a before flushing: retired value 7 is restored.
+    render(&mut composition, false);
+    assert_eq!(slot.get().expect("restored store a state").get(), 7);
+    assert_eq!(
+        run_durable_saves(Duration::from_secs(5)),
+        DurableSaveOutcome::Completed
+    );
+    assert_eq!(store_a.get("k").as_deref(), Some("7"));
+    assert_eq!(store_b.get("k").as_deref(), Some("99"));
 }

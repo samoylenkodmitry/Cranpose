@@ -9,11 +9,11 @@ use cranpose_ui_graphics::RenderEffect;
 use super::{
     AtlasPlacement, BatchedEffect, Beneath, ChildFrame, CompositeSource, DeviceRect, FrameExecutor,
     LayerPass, Resolved, SourceDecision, SurfacePlan, SurfaceRender, batched_effect,
+    capture::push_z_ordered_ops,
     child_surface_bound,
     effect_batch::EffectAtlasStorage,
     kept_shader_batch::{FilledShader, KeptShaderFill, kept_shader_composite},
     pack_sizes_into, square_width,
-    stage_plan::push_z_ordered_ops,
     surface_atlas::AtlasPacker,
     z_ordered_ops,
 };

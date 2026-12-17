@@ -78,7 +78,7 @@ impl SavedStateHandle {
             Some(namespace) => format!("{namespace}/saved_state"),
             None => "saved_state".to_owned(),
         };
-        Self::open(prefix, scope.is_durable().then(preferences))
+        Self::open(prefix, scope.preferences_store())
     }
 
     fn open(prefix: String, store: Option<PreferencesRef>) -> Self {

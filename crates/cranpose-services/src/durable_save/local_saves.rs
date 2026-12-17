@@ -14,14 +14,20 @@ struct LocalSave {
     read: Box<dyn Fn() -> Option<String>>,
 }
 
+type RetiredKey = (Option<usize>, String);
+
+fn store_id(store: Option<&PreferencesRef>) -> Option<usize> {
+    store.map(|store| Arc::as_ptr(store).cast::<()>().addr())
+}
+
 #[derive(Default)]
 pub(crate) struct LocalSaves {
     live: BTreeMap<u64, Rc<LocalSave>>,
     /// The last values of saves whose composables left the composition
-    /// before their store held them, by key. A composable that comes back
-    /// restores what it had. A completed save boundary writes the durable
+    /// before their store held them, by store and key. A composable that comes
+    /// back restores what it had. A completed save boundary writes the durable
     /// ones and forgets them.
-    retired: BTreeMap<String, RetiredSave>,
+    retired: BTreeMap<RetiredKey, RetiredSave>,
     /// Saved keys to remove from their stores at the next save boundary.
     forgotten: Vec<(PreferencesRef, Arc<Forget>)>,
 }
@@ -93,9 +99,10 @@ impl Drop for SaveableRegistration {
                     .as_ref()
                     .is_some_and(|store| store.get(&save.key).as_deref() == Some(value.as_str()));
             if !stored {
+                let retired_key = (store_id(save.store.as_ref()), save.key.clone());
                 state.local_saves.with_mut::<LocalSaves, _>(|saves| {
                     saves.retired.insert(
-                        save.key.clone(),
+                        retired_key,
                         RetiredSave {
                             store: save.store.clone(),
                             value,
@@ -116,9 +123,10 @@ pub(crate) fn register(
 ) -> SaveableRegistration {
     super::arm_durable_saves();
     let id = NEXT_SAVE.next();
+    let retired_key = (store_id(store.as_ref()), key.clone());
     crate::thread_state::with(|state| {
         state.local_saves.with_mut::<LocalSaves, _>(|saves| {
-            saves.retired.remove(&key);
+            saves.retired.remove(&retired_key);
             saves.live.insert(
                 id,
                 Rc::new(LocalSave {
@@ -138,6 +146,7 @@ pub(crate) fn register(
 /// The value saved under `key`: the last value a save left when it left the
 /// composition, else the stored one unless it waits to be removed.
 pub(crate) fn saved(store: Option<&PreferencesRef>, key: &str) -> Option<String> {
+    let retired_key = (store_id(store), key.to_owned());
     let (retired, forgotten) = crate::thread_state::with(|state| {
         state
             .local_saves
@@ -145,7 +154,7 @@ pub(crate) fn saved(store: Option<&PreferencesRef>, key: &str) -> Option<String>
                 (
                     saves
                         .retired
-                        .get(key)
+                        .get(&retired_key)
                         .filter(|retired| same_store(retired.store.as_ref(), store))
                         .map(|retired| retired.value.clone()),
                     store.is_some_and(|store| saves.forgotten(store, key)),
@@ -173,14 +182,19 @@ pub(crate) fn forget(store: Option<PreferencesRef>, prefix: String, keep: Vec<St
     }
     let (stopped, retired): (Vec<_>, _) = crate::thread_state::with(|state| {
         let stopped = state.local_saves.with_mut::<LocalSaves, _>(|saves| {
-            saves.retired.retain(|key, _| !keys.matches(key));
+            saves.retired.retain(|(_, key), retired| {
+                !(same_store(retired.store.as_ref(), store.as_ref()) && keys.matches(key))
+            });
+            let stopped: Vec<_> = saves
+                .live
+                .extract_if(.., |_, save| {
+                    same_store(save.store.as_ref(), store.as_ref()) && keys.matches(&save.key)
+                })
+                .collect();
             if let Some(store) = store {
                 saves.forgotten.push((store, Arc::clone(&keys)));
             }
-            saves
-                .live
-                .extract_if(.., |_, save| keys.matches(&save.key))
-                .collect()
+            stopped
         });
         let retired = state
             .retained
@@ -197,7 +211,7 @@ pub(crate) fn forget(store: Option<PreferencesRef>, prefix: String, keep: Vec<St
 /// What a save boundary took from this thread's saves, so that a completed
 /// boundary forgets what it made obsolete.
 pub(crate) struct Sampled {
-    retired: Vec<(String, String)>,
+    retired: Vec<(RetiredKey, String)>,
     forgotten: usize,
 }
 
@@ -217,9 +231,13 @@ pub(super) fn sample(batch: &mut SaveBatch) -> Sampled {
                     saves
                         .retired
                         .iter()
-                        .filter_map(|(key, retired)| {
+                        .filter_map(|(retired_key, retired)| {
                             let store = retired.store.as_ref()?;
-                            Some((Arc::clone(store), key.clone(), retired.value.clone()))
+                            Some((
+                                Arc::clone(store),
+                                retired_key.clone(),
+                                retired.value.clone(),
+                            ))
                         })
                         .collect::<Vec<_>>(),
                     saves.forgotten.clone(),
@@ -232,9 +250,9 @@ pub(super) fn sample(batch: &mut SaveBatch) -> Sampled {
         batch.forget(&store, keys);
     }
     let mut written = Vec::with_capacity(retired.len());
-    for (store, key, value) in retired {
-        batch.push(&store, key.clone(), value.clone());
-        written.push((key, value));
+    for (store, retired_key, value) in retired {
+        batch.push(&store, retired_key.1.clone(), value.clone());
+        written.push((retired_key, value));
     }
     for save in live {
         if let (Some(store), Some(value)) = (&save.store, (save.read)()) {
@@ -257,13 +275,13 @@ impl Sampled {
                 .with_mut_if_init::<LocalSaves, _>(|saves| {
                     let forgotten = self.forgotten.min(saves.forgotten.len());
                     saves.forgotten.drain(..forgotten);
-                    for (key, value) in self.retired {
+                    for (retired_key, value) in self.retired {
                         if saves
                             .retired
-                            .get(&key)
+                            .get(&retired_key)
                             .is_some_and(|retired| retired.value == value)
                         {
-                            saves.retired.remove(&key);
+                            saves.retired.remove(&retired_key);
                         }
                     }
                 });

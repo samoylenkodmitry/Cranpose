@@ -1,6 +1,6 @@
 use std::iter::Peekable;
 
-use cranpose_ui_graphics::expand_rect;
+use cranpose_ui_graphics::{BlendMode, expand_rect};
 
 use crate::{
     effect_renderer::{
@@ -327,7 +327,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                     continue;
                 }
                 Item::Composite(composite) => {
-                    let held = self.draw_held(renderer, run.binding, scratch);
+                    let held = self.prepare_composite_lane(renderer, composite, run, scratch);
                     self.composite_item(renderer, (composite, held), run, scratch)?;
                 }
                 Item::RetainedChunk(chunk_ref) => {
@@ -776,6 +776,51 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         // The open chunk holds the records a close in the loop left.
         if from > window.start {
             self.unpainted.mark(reach);
+        }
+    }
+
+    fn prepare_composite_lane(
+        &mut self,
+        renderer: &mut GpuRenderer,
+        composite: &ResolvedComposite,
+        run: &SegmentRun<'s, '_>,
+        scratch: &mut PassScratch,
+    ) -> Option<u32> {
+        let ResolvedCompositeKind::Blit { blend_mode, .. } = &composite.kind else {
+            return self.draw_held(renderer, run.binding, scratch);
+        };
+        if supported_blend_mode(*blend_mode) != BlendMode::SrcOver {
+            return self.draw_held(renderer, run.binding, scratch);
+        }
+        let offset = run.segment.offset;
+        let own = composite
+            .scissor
+            .and_then(|s| scissor_in_target(s, self.target_size(), offset));
+        let Some(scissor) = intersect_scissors(own, run.segment.scissor)
+            .filter(|_| composite.scissor.is_none() || own.is_some())
+        else {
+            return self.open_place(renderer).filter(|_| self.depth.is_on());
+        };
+        let dest = dest_in_target(composite.dest, offset);
+        let reach =
+            scissor_in_target(dest, self.target_size(), [0.0, 0.0]).and_then(
+                |rect| match scissor {
+                    Some(scissor) => intersect_target_rects(rect, scissor),
+                    None => Some(rect),
+                },
+            );
+        let Some(reach) = reach else {
+            return self.open_place(renderer).filter(|_| self.depth.is_on());
+        };
+        if self.held.full() || self.held.overlaps(reach) {
+            return self.draw_held(renderer, run.binding, scratch);
+        }
+        self.unpainted.follow_shadow();
+        if self.unpainted.misses(reach) {
+            self.open_place(renderer).filter(|_| self.depth.is_on())
+        } else {
+            self.cut_open_chunk(renderer, run.binding)
+                .filter(|_| self.depth.is_on())
         }
     }
 

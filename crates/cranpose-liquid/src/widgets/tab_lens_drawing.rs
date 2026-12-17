@@ -85,6 +85,9 @@ impl TabLensDrawing {
         let frame = self
             .motion
             .frame(self.lens.cells, || self.lens.resting_lens_x());
+        if layer == 1 && frame.activity <= 0.0 && frame.strain == cranpose_ui::Size::ZERO {
+            return cranpose_ui_graphics::GraphicsLayer::default();
+        }
         std::mem::take(
             &mut self.layers(frame.activity)(
                 cranpose_ui::current_density(),

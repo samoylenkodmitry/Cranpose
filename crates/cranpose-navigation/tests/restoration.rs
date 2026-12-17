@@ -14,8 +14,8 @@ use cranpose_navigation::{
     NavController, NavHost, rememberNavController, rememberSaveableNavController,
 };
 use cranpose_services::{
-    DurableSaveOutcome, MemoryPreferences, PreferencesStore, Saver, rememberSaveable,
-    run_durable_saves, set_platform_preferences,
+    DurableSaveOutcome, MemoryPreferences, PreferencesStore, SaveableStorage, Saver,
+    rememberSaveable, run_durable_saves, set_platform_preferences,
 };
 use support::{Host, Screen};
 
@@ -81,7 +81,7 @@ struct Counts(Rc<RefCell<HashMap<Screen, MutableState<i32>>>>);
 
 impl Counts {
     fn screen(&self, screen: Screen) {
-        let count = rememberSaveable("count", Saver::of_display(), || 0);
+        let count = rememberSaveable("count", SaveableStorage::Scope, Saver::of_display(), || 0);
         self.0.borrow_mut().insert(screen, count);
     }
 
