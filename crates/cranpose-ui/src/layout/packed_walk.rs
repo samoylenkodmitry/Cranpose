@@ -1,0 +1,99 @@
+// Fast-path coordinator construction directly from a `Packed` modifier chain
+// when the chain starts empty (initial layout), bypassing `SmallVec`,
+// `PackedOp::encode_plain`, and indirect `PlainLayoutFns::prepare` dispatch.
+
+use cranpose_foundation::{PLAIN_WORDS_MAX, PlainElement, PlainLayout, PrepareAt};
+
+use super::{CoordinatorNodes, DirectLayoutKind, DirectPair};
+use crate::modifier::{
+    Point,
+    packed::{Packed, PackedOp},
+};
+
+#[inline]
+fn encode_words<E: PlainElement>(element: &E, dst: &mut [u32; PLAIN_WORDS_MAX]) {
+    element.to_words(&mut dst[..E::WORDS]);
+}
+
+pub(in crate::layout) fn try_build_packed_nodes(
+    packed: Packed,
+    at: PrepareAt,
+) -> Option<(CoordinatorNodes, Point)> {
+    let mut slots: [(u16, DirectLayoutKind, [u32; PLAIN_WORDS_MAX]); 2] = [
+        (0, DirectLayoutKind::Unsupported, [0; PLAIN_WORDS_MAX]),
+        (0, DirectLayoutKind::Unsupported, [0; PLAIN_WORDS_MAX]),
+    ];
+    let mut count = 0usize;
+    let mut offset = Point::default();
+    let mut overflowed = false;
+
+    packed.for_each_layout_op(|index, op| {
+        if overflowed {
+            return;
+        }
+        let Ok(index_u16) = u16::try_from(index) else {
+            overflowed = true;
+            return;
+        };
+        if count >= 2 {
+            overflowed = true;
+            return;
+        }
+        let slot = &mut slots[count];
+        slot.0 = index_u16;
+        slot.2 = [0; PLAIN_WORDS_MAX];
+        slot.1 = match op {
+            PackedOp::Size(el) => {
+                encode_words(&el.prepared(at), &mut slot.2);
+                DirectLayoutKind::Size
+            }
+            PackedOp::Padding(el) => {
+                encode_words(&el.prepared(at), &mut slot.2);
+                DirectLayoutKind::Padding
+            }
+            PackedOp::Fill(el) => {
+                encode_words(&el, &mut slot.2);
+                DirectLayoutKind::Fill
+            }
+            PackedOp::Offset(el) => {
+                let delta = el.placed(at);
+                offset.x += delta.x;
+                offset.y += delta.y;
+                encode_words(&el.prepared(at), &mut slot.2);
+                DirectLayoutKind::Offset
+            }
+            PackedOp::FractionalOffset(el) => {
+                encode_words(&el, &mut slot.2);
+                DirectLayoutKind::FractionalOffset
+            }
+            _ => {
+                overflowed = true;
+                return;
+            }
+        };
+        count += 1;
+    });
+
+    if overflowed {
+        return None;
+    }
+
+    let nodes = match count {
+        0 => CoordinatorNodes::Empty,
+        1 => {
+            let (index, kind, words) = slots[0];
+            CoordinatorNodes::OneDirect { index, kind, words }
+        }
+        2 => {
+            let (i0, k0, ref w0) = slots[0];
+            let (i1, k1, ref w1) = slots[1];
+            let pair = DirectPair::try_from_prepared(
+                (usize::from(i0), k0, w0),
+                (usize::from(i1), k1, w1),
+            )?;
+            CoordinatorNodes::TwoDirect(pair)
+        }
+        _ => return None,
+    };
+    Some((nodes, offset))
+}

@@ -283,3 +283,116 @@ fn a_row_a_list_recycles_after_a_new_grid_lands_on_that_grid() {
         "every laid-out node is on the new grid: {grids:?}"
     );
 }
+
+#[composable]
+fn HostDensityScreen(tick: MutableState<u32>, other: cranpose_core::CompositionLocal<u32>) {
+    let _tick = tick.value();
+    Column(Modifier::empty(), ColumnSpec::default(), move || {
+        Box(
+            Modifier::empty().size_points(10.0, 10.0),
+            BoxSpec::default(),
+            || {},
+        );
+        cranpose_core::CompositionLocalProvider([other.provides(1)], || {
+            Box(
+                Modifier::empty().size_points(10.0, 10.0),
+                BoxSpec::default(),
+                || {},
+            );
+        });
+    });
+}
+
+#[test]
+fn host_density_and_font_scale_changes_refresh_layout_environment_across_stacks() {
+    let other_local = cranpose_core::compositionLocalOf(|| 0u32);
+    let ctx_a = AppContext::new_with_density(1.5, None);
+    let ctx_b = AppContext::new_with_density(2.5, None);
+    let mut composition = Composition::new(MemoryApplier::new());
+    let tick = ctx_a.enter(|| MutableState::with_runtime(0u32, composition.runtime_handle()));
+    let key = location_key(file!(), line!(), column!());
+
+    {
+        let other = other_local;
+        ctx_a.enter(|| {
+            composition
+                .render(key, move || HostDensityScreen(tick, other.clone()))
+                .expect("render");
+        });
+    }
+    assert_eq!(frame(&ctx_a, &mut composition), vec![1.5, 1.5, 1.5]);
+
+    // Mutate host density and font scale in place while active.
+    ctx_a.enter(|| {
+        cranpose_ui::set_density(2.25);
+        cranpose_ui::set_font_scale(1.25);
+        tick.set(1);
+    });
+    assert_eq!(frame(&ctx_a, &mut composition), vec![2.25, 2.25, 2.25]);
+    assert_eq!(ctx_a.enter(cranpose_ui::current_density), 2.25);
+    assert_eq!(ctx_a.enter(cranpose_ui::current_font_scale), 1.25);
+
+    // Nested AppContext switch publishes and restores active scale cells.
+    ctx_a.enter(|| {
+        ctx_b.enter(|| {
+            assert_eq!(cranpose_ui::current_density(), 2.5);
+            tick.set(2);
+            let grids = frame(&ctx_b, &mut composition);
+            assert_eq!(grids, vec![2.5, 2.5, 2.5]);
+        });
+        assert_eq!(cranpose_ui::current_density(), 2.25);
+        tick.set(3);
+    });
+    assert_eq!(frame(&ctx_a, &mut composition), vec![2.25, 2.25, 2.25]);
+}
+
+#[test]
+fn computed_static_density_local_reflects_inner_dynamic_local_without_stale_cache() {
+    let scale = cranpose_core::compositionLocalOf(|| 1.0_f32);
+    let context = AppContext::new();
+    let mut composition = Composition::new(MemoryApplier::new());
+    let key = location_key(file!(), line!(), column!());
+
+    let scale_for_compute = scale.clone();
+    let scale_for_ui = scale;
+    context
+        .enter(|| {
+            composition.render(key, move || {
+                let compute_scale = scale_for_compute.clone();
+                let ui_scale = scale_for_ui.clone();
+                cranpose_core::CompositionLocalProvider(
+                    [density::local_density().provides_computed(move |scope| {
+                        Density::new(scope.current_value(&compute_scale), 1.0)
+                    })],
+                    move || {
+                        let s1 = ui_scale.clone();
+                        let s2 = ui_scale;
+                        Column(Modifier::empty(), ColumnSpec::default(), move || {
+                            cranpose_core::CompositionLocalProvider([s1.provides(2.0)], || {
+                                Box(
+                                    Modifier::empty().size_points(8.0, 8.0),
+                                    BoxSpec::default(),
+                                    || {},
+                                );
+                            });
+                            cranpose_core::CompositionLocalProvider([s2.provides(3.0)], || {
+                                Box(
+                                    Modifier::empty().size_points(8.0, 8.0),
+                                    BoxSpec::default(),
+                                    || {},
+                                );
+                            });
+                        });
+                    },
+                );
+            })
+        })
+        .expect("render computed density");
+
+    let grids = frame(&context, &mut composition);
+    assert_eq!(
+        grids,
+        vec![1.0, 2.0, 3.0],
+        "computed static density must track inner dynamic locals without stale caching"
+    );
+}

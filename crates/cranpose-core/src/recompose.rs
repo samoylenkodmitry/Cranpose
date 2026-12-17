@@ -85,9 +85,9 @@ impl Composer {
     fn rerun_derivation(&self, scope: &RecomposeScope) {
         self.scope_stack()
             .push(crate::composer::ScopeFrame::Made(scope.clone()));
-        let saved_locals = std::mem::replace(&mut *self.local_stack(), scope.local_stack());
+        let saved_locals = self.replace_local_stack(scope.local_stack());
         scope.run_recompose(self);
-        *self.local_stack() = saved_locals;
+        let _prev = self.replace_local_stack(saved_locals);
         self.scope_stack().pop();
         scope.mark_recomposed();
     }
@@ -166,7 +166,7 @@ impl Composer {
                 composer: self,
                 scope,
             };
-            let saved_locals = std::mem::replace(&mut *self.local_stack(), scope.local_stack());
+            let saved_locals = self.replace_local_stack(scope.local_stack());
             let callback_ran = scope.run_recompose(self);
             log::trace!(
                 target: "cranpose::compose::recompose",
@@ -184,7 +184,7 @@ impl Composer {
                 }
                 self.skip_current_group();
             }
-            *self.local_stack() = saved_locals;
+            let _prev = self.replace_local_stack(saved_locals);
             drop(guard);
         } else {
             if let Some(ancestor_scope) = scope.callback_promotion_target() {

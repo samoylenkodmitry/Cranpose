@@ -125,33 +125,109 @@ impl<T: Vacant, const PAGE: usize, const DIRECTORY: usize> IdPages<T, PAGE, DIRE
             .map(|page| &mut page.entries[entry])
     }
 
+    #[cold]
+    #[inline(never)]
+    fn allocate_page<'a>(
+        directories: &'a mut Vec<Option<Box<Directory<T, PAGE, DIRECTORY>>>>,
+        pages: &mut usize,
+        spare: &mut Option<Box<Page<T, PAGE>>>,
+        directory_index: usize,
+        page_index: usize,
+    ) -> &'a mut Page<T, PAGE> {
+        if directories.len() <= directory_index {
+            directories.resize_with(directory_index + 1, || None);
+        }
+        let directory = directories[directory_index].get_or_insert_with(Directory::new);
+        if directory.pages[page_index].is_none() {
+            directory.pages[page_index] = Some(spare.take().unwrap_or_else(Page::new));
+            directory.occupied += 1;
+            *pages += 1;
+        }
+        directory.pages[page_index]
+            .as_deref_mut()
+            .expect("page allocated above")
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn release_empty_page(&mut self, directory_index: usize, page_index: usize) {
+        if let Some(directory) = self
+            .directories
+            .get_mut(directory_index)
+            .and_then(Option::as_deref_mut)
+        {
+            free_page(directory, page_index, &mut self.pages, &mut self.spare);
+            if directory.occupied == 0 {
+                self.directories[directory_index] = None;
+            }
+        }
+    }
+
+    #[inline]
+    fn ensure_page_mut<'a>(
+        directories: &'a mut Vec<Option<Box<Directory<T, PAGE, DIRECTORY>>>>,
+        pages: &mut usize,
+        spare: &mut Option<Box<Page<T, PAGE>>>,
+        directory_index: usize,
+        page_index: usize,
+    ) -> &'a mut Page<T, PAGE> {
+        let missing = directories
+            .get(directory_index)
+            .and_then(Option::as_deref)
+            .is_none_or(|directory| directory.pages[page_index].is_none());
+        if missing {
+            return Self::allocate_page(directories, pages, spare, directory_index, page_index);
+        }
+        directories[directory_index]
+            .as_deref_mut()
+            .and_then(|directory| directory.pages[page_index].as_deref_mut())
+            .expect("page checked present above")
+    }
+
+    /// Stores a non-vacant `value` at `id`, allocating its page if it has none.
+    #[inline]
+    pub fn insert_held(&mut self, id: usize, value: T) {
+        debug_assert!(
+            !value.is_vacant(),
+            "insert_held requires a non-vacant value"
+        );
+        let (directory_index, page_index, entry_index) = split::<PAGE, DIRECTORY>(id);
+        let page = Self::ensure_page_mut(
+            &mut self.directories,
+            &mut self.pages,
+            &mut self.spare,
+            directory_index,
+            page_index,
+        );
+        let entry = &mut page.entries[entry_index];
+        let was_vacant = entry.is_vacant();
+        *entry = value;
+        if was_vacant {
+            page.occupied += 1;
+            self.occupied += 1;
+        }
+    }
+
     /// Changes `id`'s entry, allocating its page if it has none and freeing
     /// the page once all of its entries are vacant.
     pub fn update(&mut self, id: usize, change: impl FnOnce(&mut T)) {
         let (directory_index, page_index, entry_index) = split::<PAGE, DIRECTORY>(id);
-        if self.directories.len() <= directory_index {
-            self.directories.resize_with(directory_index + 1, || None);
-        }
-        let directory = self.directories[directory_index].get_or_insert_with(Directory::new);
-        if directory.pages[page_index].is_none() {
-            directory.pages[page_index] = Some(self.spare.take().unwrap_or_else(Page::new));
-            directory.occupied += 1;
-            self.pages += 1;
-        }
-        let Some(page) = directory.pages[page_index].as_deref_mut() else {
-            return;
-        };
+        let page = Self::ensure_page_mut(
+            &mut self.directories,
+            &mut self.pages,
+            &mut self.spare,
+            directory_index,
+            page_index,
+        );
         let entry = &mut page.entries[entry_index];
         let held_before = usize::from(!entry.is_vacant());
         change(entry);
         let held_after = usize::from(!entry.is_vacant());
         page.occupied = page.occupied + held_after - held_before;
+        let page_empty = page.occupied == 0;
         self.occupied = self.occupied + held_after - held_before;
-        if page.occupied == 0 {
-            free_page(directory, page_index, &mut self.pages, &mut self.spare);
-            if directory.occupied == 0 {
-                self.directories[directory_index] = None;
-            }
+        if page_empty {
+            self.release_empty_page(directory_index, page_index);
         }
     }
 

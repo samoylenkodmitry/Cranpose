@@ -11,187 +11,11 @@ use cranpose_foundation::{
 };
 
 use crate::{
-    density::{Density, density_by_id, intern_density},
+    density::{Density, density_by_id},
     text::{
         AnnotatedString, RenderString, TextLayoutOptions, TextStyle, layout_cache::CacheAdmission,
     },
 };
-
-// `flags` bits (low byte of `density_and_flags`):
-// - bit 0: `measured_widths_in_table` (spilled into `UiThreadState::rare_text_measured_widths`)
-// - bit 1: `has_measured_bounds`
-// - bit 2: `changed`
-// - bits 3..=4: `CacheAdmission`
-// - bits 5..=7: `TextOverflow` kind (0..=5)
-const FLAG_MEASURED_WIDTHS_IN_TABLE: u8 = 1 << 0;
-const FLAG_HAS_MEASURED_BOUNDS: u8 = 1 << 1;
-const FLAG_CHANGED: u8 = 1 << 2;
-const FLAG_ADMISSION_SHIFT: u8 = 3;
-const FLAG_ADMISSION_MASK: u8 = 0b11 << FLAG_ADMISSION_SHIFT;
-const FLAG_OVERFLOW_SHIFT: u8 = 5;
-const FLAG_OVERFLOW_MASK: u8 = 0b111 << FLAG_OVERFLOW_SHIFT;
-const RUNTIME_FLAGS_MASK: u8 =
-    FLAG_MEASURED_WIDTHS_IN_TABLE | FLAG_HAS_MEASURED_BOUNDS | FLAG_CHANGED;
-
-// High byte of `density_and_flags`: interned `Density` id (`0..=254` inline,
-// `255` stored in `RareTextOptions::rare_density`).
-const DENSITY_ID_RARE: u8 = u8::MAX;
-
-// `min_lines_and_wrap` bits:
-// - bits 0..=6: `min_lines` (`0..=126` inline, `127 = MIN_LINES_RARE`)
-// - bit 7: `soft_wrap`
-const SOFT_WRAP_BIT: u8 = 1 << 7;
-const MIN_LINES_MASK: u8 = 0x7f;
-
-const OVERFLOW_CLIP: u8 = 0;
-const OVERFLOW_ELLIPSIS: u8 = 1;
-const OVERFLOW_VISIBLE: u8 = 2;
-const OVERFLOW_START_ELLIPSIS: u8 = 3;
-const OVERFLOW_MIDDLE_ELLIPSIS: u8 = 4;
-const OVERFLOW_SCALE_DOWN: u8 = 5;
-
-// Normalized `max_lines` is always >= 1, so `0` encodes unbounded (`usize::MAX`),
-// `1..=254` stay inline, and `255` spills to `RareTextOptions::max_lines`.
-const MAX_LINES_UNBOUNDED: u8 = 0;
-const MAX_LINES_RARE: u8 = u8::MAX;
-const MIN_LINES_RARE: u8 = MIN_LINES_MASK;
-
-#[derive(Debug)]
-struct RareTextOptions {
-    scale_down_min_sp: f32,
-    measured_max_height: Cell<f32>,
-    max_lines: u32,
-    min_lines: u16,
-    rare_density: Density,
-    annotated_with_handlers: Option<AnnotatedString>,
-}
-
-struct PackedTextState {
-    content: Arc<RenderString>,
-    density_id: u8,
-    overflow_kind: u8,
-    max_lines: u8,
-    min_lines_and_wrap: u8,
-    rare: Option<Box<RareTextOptions>>,
-}
-
-#[inline]
-fn encode_density_id(density: Density) -> (u8, bool) {
-    let id = intern_density(density);
-    match u8::try_from(id) {
-        Ok(small) if small != DENSITY_ID_RARE => (small, false),
-        _ => (DENSITY_ID_RARE, true),
-    }
-}
-
-#[inline]
-const fn encode_source_bits(admission: CacheAdmission, overflow_kind: u8) -> u8 {
-    let admission_bits = match admission {
-        CacheAdmission::First => 0,
-        CacheAdmission::Changed => 1,
-        CacheAdmission::Drawn => 2,
-    };
-    (admission_bits << FLAG_ADMISSION_SHIFT) | (overflow_kind << FLAG_OVERFLOW_SHIFT)
-}
-
-#[inline]
-const fn encode_min_lines_and_wrap(min_inline: u8, soft_wrap: bool) -> u8 {
-    (min_inline & MIN_LINES_MASK) | if soft_wrap { SOFT_WRAP_BIT } else { 0 }
-}
-
-#[inline]
-const fn decode_admission(flags: u8) -> CacheAdmission {
-    match (flags & FLAG_ADMISSION_MASK) >> FLAG_ADMISSION_SHIFT {
-        0 => CacheAdmission::First,
-        1 => CacheAdmission::Changed,
-        _ => CacheAdmission::Drawn,
-    }
-}
-
-#[inline]
-fn encode_overflow(overflow: crate::text::TextOverflow) -> (u8, Option<f32>) {
-    match overflow {
-        crate::text::TextOverflow::Clip => (OVERFLOW_CLIP, None),
-        crate::text::TextOverflow::Ellipsis => (OVERFLOW_ELLIPSIS, None),
-        crate::text::TextOverflow::Visible => (OVERFLOW_VISIBLE, None),
-        crate::text::TextOverflow::StartEllipsis => (OVERFLOW_START_ELLIPSIS, None),
-        crate::text::TextOverflow::MiddleEllipsis => (OVERFLOW_MIDDLE_ELLIPSIS, None),
-        crate::text::TextOverflow::ScaleDown { min_font_size_sp } => {
-            (OVERFLOW_SCALE_DOWN, Some(min_font_size_sp))
-        }
-    }
-}
-
-#[cold]
-#[inline(never)]
-fn box_rare_text_options(
-    scale_down_min_sp: f32,
-    max_lines: u32,
-    min_lines: u16,
-    rare_density: Density,
-    annotated_with_handlers: Option<AnnotatedString>,
-) -> Box<RareTextOptions> {
-    Box::new(RareTextOptions {
-        scale_down_min_sp,
-        measured_max_height: Cell::new(f32::INFINITY),
-        max_lines,
-        min_lines,
-        rare_density,
-        annotated_with_handlers,
-    })
-}
-
-#[inline]
-fn pack_text_state(
-    text: AnnotatedString,
-    options: TextLayoutOptions,
-    density: Density,
-) -> PackedTextState {
-    let (overflow_kind, scale_down) = encode_overflow(options.overflow);
-    let max_lines_u32 = u32::try_from(options.max_lines).unwrap_or(u32::MAX);
-    let min_lines_u16 = u16::try_from(options.min_lines).unwrap_or(u16::MAX);
-    let max_inline = if max_lines_u32 == u32::MAX {
-        MAX_LINES_UNBOUNDED
-    } else if max_lines_u32 > 0 && max_lines_u32 < u32::from(MAX_LINES_RARE) {
-        u8::try_from(max_lines_u32).unwrap_or(MAX_LINES_RARE)
-    } else {
-        MAX_LINES_RARE
-    };
-    let min_inline = if min_lines_u16 < u16::from(MIN_LINES_RARE) {
-        u8::try_from(min_lines_u16).unwrap_or(MIN_LINES_RARE)
-    } else {
-        MIN_LINES_RARE
-    };
-    let (density_id, density_is_rare) = encode_density_id(density);
-    let has_handlers = text.has_clickable_links();
-    let (content, annotated_with_handlers) = if has_handlers {
-        (Arc::clone(text.render_string()), Some(text))
-    } else {
-        (text.into_render_string(), None)
-    };
-    let rare = (scale_down.is_some()
-        || max_inline == MAX_LINES_RARE
-        || min_inline == MIN_LINES_RARE
-        || density_is_rare
-        || has_handlers)
-        .then(|| {
-            box_rare_text_options(
-                scale_down.unwrap_or(1.0),
-                max_lines_u32,
-                min_lines_u16,
-                density,
-                annotated_with_handlers,
-            )
-        });
-    PackedTextState {
-        content,
-        density_id,
-        overflow_kind,
-        max_lines: max_inline,
-        min_lines_and_wrap: encode_min_lines_and_wrap(min_inline, options.soft_wrap),
-        rare,
-    }
-}
 
 /// Node that stores text content and handles measurement, drawing, and semantics.
 ///
@@ -249,9 +73,19 @@ impl Drop for TextModifierNode {
 mod cache;
 #[path = "text_modifier_node/element.rs"]
 mod element;
+#[path = "text_modifier_node/packed_state.rs"]
+mod packed_state;
 use cache::{TextBounds, TextLayoutCache};
 pub use element::TextModifierElement;
 pub(crate) use element::{RecentTextStyles, shared_text_style, style_render_hash};
+use packed_state::{
+    DENSITY_ID_RARE, FLAG_CHANGED, FLAG_HAS_MEASURED_BOUNDS, FLAG_MEASURED_WIDTHS_IN_TABLE,
+    FLAG_OVERFLOW_MASK, FLAG_OVERFLOW_SHIFT, MAX_LINES_RARE, MAX_LINES_UNBOUNDED, MIN_LINES_MASK,
+    MIN_LINES_RARE, OVERFLOW_CLIP, OVERFLOW_ELLIPSIS, OVERFLOW_MIDDLE_ELLIPSIS,
+    OVERFLOW_SCALE_DOWN, OVERFLOW_START_ELLIPSIS, OVERFLOW_VISIBLE, RUNTIME_FLAGS_MASK,
+    RareTextOptions, SOFT_WRAP_BIT, decode_admission, encode_density_id, encode_source_bits,
+    pack_text_state,
+};
 
 #[derive(Clone)]
 pub(crate) struct TextPreparedLayoutHandle {
@@ -423,13 +257,11 @@ impl TextModifierNode {
     }
 
     #[inline]
-    fn record_measured_widths(&self, (min_w, max_w): (f32, f32)) {
+    fn record_measured_widths_in_cache(&self, cache: &TextLayoutCache, (min_w, max_w): (f32, f32)) {
         let matches_inline = min_w.to_bits() == 0
-            && self.with_cache(|cache| {
-                cache
-                    .inline_zero_min_max_width()
-                    .is_some_and(|cached| cached.to_bits() == max_w.to_bits())
-            });
+            && cache
+                .inline_zero_min_max_width()
+                .is_some_and(|cached| cached.to_bits() == max_w.to_bits());
         if matches_inline {
             self.clear_measured_widths_table();
         } else {
@@ -468,7 +300,12 @@ impl TextModifierNode {
     }
 
     #[inline]
-    fn overflow(&self) -> crate::text::TextOverflow {
+    fn is_scale_down(&self) -> bool {
+        ((self.flags() & FLAG_OVERFLOW_MASK) >> FLAG_OVERFLOW_SHIFT) == OVERFLOW_SCALE_DOWN
+    }
+
+    #[inline]
+    fn overflow_with_rare(&self, rare: Option<&RareTextOptions>) -> crate::text::TextOverflow {
         match (self.flags() & FLAG_OVERFLOW_MASK) >> FLAG_OVERFLOW_SHIFT {
             OVERFLOW_CLIP => crate::text::TextOverflow::Clip,
             OVERFLOW_ELLIPSIS => crate::text::TextOverflow::Ellipsis,
@@ -476,32 +313,55 @@ impl TextModifierNode {
             OVERFLOW_START_ELLIPSIS => crate::text::TextOverflow::StartEllipsis,
             OVERFLOW_MIDDLE_ELLIPSIS => crate::text::TextOverflow::MiddleEllipsis,
             _ => crate::text::TextOverflow::ScaleDown {
-                min_font_size_sp: self
-                    .with_cache(|cache| cache.rare().map_or(1.0, |rare| rare.scale_down_min_sp)),
+                min_font_size_sp: rare.map_or(1.0, |rare| rare.scale_down_min_sp),
             },
         }
     }
 
     #[inline]
-    fn max_lines_value(&self) -> usize {
+    fn max_lines_with_rare(&self, rare: Option<&RareTextOptions>) -> usize {
         match self.max_lines {
             MAX_LINES_UNBOUNDED => usize::MAX,
-            MAX_LINES_RARE => self.with_cache(|cache| {
-                cache
-                    .rare()
-                    .map_or(usize::MAX, |rare| rare.max_lines as usize)
-            }),
+            MAX_LINES_RARE => rare.map_or(usize::MAX, |rare| rare.max_lines as usize),
             inline => usize::from(inline),
         }
     }
 
     #[inline]
-    fn min_lines_value(&self) -> usize {
+    fn min_lines_with_rare(&self, rare: Option<&RareTextOptions>) -> usize {
         let inline = self.min_lines_and_wrap & MIN_LINES_MASK;
         if inline == MIN_LINES_RARE {
-            self.with_cache(|cache| cache.rare().map_or(1, |rare| usize::from(rare.min_lines)))
+            rare.map_or(1, |rare| usize::from(rare.min_lines))
         } else {
             usize::from(inline)
+        }
+    }
+
+    #[inline]
+    fn options_with_rare(&self, rare: Option<&RareTextOptions>) -> TextLayoutOptions {
+        TextLayoutOptions {
+            overflow: self.overflow_with_rare(rare),
+            soft_wrap: self.soft_wrap(),
+            max_lines: self.max_lines_with_rare(rare),
+            min_lines: self.min_lines_with_rare(rare),
+        }
+    }
+
+    #[inline]
+    fn max_lines_value(&self) -> usize {
+        if self.max_lines == MAX_LINES_RARE {
+            self.with_cache(|cache| self.max_lines_with_rare(cache.rare()))
+        } else {
+            self.max_lines_with_rare(None)
+        }
+    }
+
+    #[inline]
+    fn min_lines_value(&self) -> usize {
+        if (self.min_lines_and_wrap & MIN_LINES_MASK) == MIN_LINES_RARE {
+            self.with_cache(|cache| self.min_lines_with_rare(cache.rare()))
+        } else {
+            self.min_lines_with_rare(None)
         }
     }
 
@@ -535,13 +395,17 @@ impl TextModifierNode {
     }
 
     // The frame the text is laid out in within `bounds`.
-    fn frame(&self, bounds: TextBounds) -> crate::text::measure::TextFrame {
+    fn frame_with_rare(
+        &self,
+        bounds: TextBounds,
+        rare: Option<&RareTextOptions>,
+    ) -> crate::text::measure::TextFrame {
         let (min_width, max_width) = bounds.widths;
         crate::text::measure::TextFrame {
             min_width,
             max_width,
             max_height: bounds.max_height,
-            options: self.options(),
+            options: self.options_with_rare(rare),
         }
     }
 
@@ -634,39 +498,45 @@ impl TextModifierNode {
         bounds: TextBounds,
         stamp: (u64, u32),
     ) -> Rc<crate::text::PreparedTextLayout> {
-        let kept = self.with_cache_mut(|cache| {
-            self.preserve_inline_measured_widths(cache);
-            cache
-                .bring_kept(bounds, stamp)
-                .then(|| Rc::clone(cache.latest_layout()))
-        });
-        if let Some(layout) = kept {
-            return layout;
-        }
-        let frame = self.frame(bounds);
-        let annotated = self.annotated_text();
-        let admission = self.admission();
         self.with_cache_mut(|cache| {
-            let widths = bounds.widths;
-            let align = self.style.paragraph_style.text_align;
-            let spare = cache.pop_if_full();
-            let latest = cache.latest_for_stamp(stamp);
-            let prepared = match latest.filter(|latest| latest.holds(frame)) {
-                Some(latest) => latest.at_widths(widths, align, spare),
-                None => {
-                    let style_hash = style_render_hash(&self.style);
-                    let text = crate::text::measure::SharedText {
-                        text: &annotated,
-                        style: &self.style,
-                        style_hash,
-                    };
-                    let shaped = latest.map(|latest| &latest.layout);
-                    crate::text::measure::prepare_shared(&text, frame, admission, shaped)
-                }
-            };
-            cache.push_front(widths.0, stamp, Rc::clone(&prepared));
-            prepared
+            self.populate_cache(cache, bounds, stamp);
+            Rc::clone(cache.latest_layout())
         })
+    }
+
+    fn populate_cache(&self, cache: &mut TextLayoutCache, bounds: TextBounds, stamp: (u64, u32)) {
+        if !cache.is_empty() {
+            self.preserve_inline_measured_widths(cache);
+            if cache.bring_kept(bounds, stamp) {
+                return;
+            }
+        }
+        let spare = cache.pop_if_full();
+        let rare = cache.rare();
+        let frame = self.frame_with_rare(bounds, rare);
+        let content = rare
+            .and_then(|rare| rare.annotated_with_handlers.as_ref())
+            .map_or(
+                crate::text::measure::SharedTextContent::Render(&self.text),
+                crate::text::measure::SharedTextContent::Annotated,
+            );
+        let admission = self.admission();
+        let widths = bounds.widths;
+        let align = self.style.paragraph_style.text_align;
+        let latest = cache.latest_for_stamp(stamp);
+        let prepared = match latest.filter(|latest| latest.holds(frame)) {
+            Some(latest) => latest.at_widths(widths, align, spare),
+            None => {
+                let text = crate::text::measure::SharedText {
+                    text: content,
+                    style: &self.style,
+                    style_hash: style_render_hash(&self.style),
+                };
+                let shaped = latest.map(|latest| &latest.layout);
+                crate::text::measure::prepare_shared(&text, frame, admission, shaped)
+            }
+        };
+        cache.push_front(widths.0, stamp, prepared);
     }
 
     // The size of the layout the cache holds for `bounds` and the max widths
@@ -684,14 +554,19 @@ impl TextModifierNode {
 
     fn measure_layout(&self, bounds: TextBounds) -> (Size, cranpose_ui_layout::AlignmentLines) {
         self.clear_flag(FLAG_HAS_MEASURED_BOUNDS);
-        self.with_cache(|cache| {
+        let stamp = crate::render_state::text_layout_stamp();
+        let result = self.with_cache_mut(|cache| {
             if let Some(rare) = cache.rare() {
                 rare.measured_max_height.set(bounds.max_height);
             }
+            if !cache.latest_keeps(bounds, stamp) {
+                self.populate_cache(cache, bounds, stamp);
+            }
+            let layout = cache.latest_layout();
+            let result = (layout.size(), layout.alignment_lines());
+            self.record_measured_widths_in_cache(cache, bounds.widths);
+            result
         });
-        let prepared = self.prepared(bounds);
-        let result = (prepared.size(), prepared.alignment_lines());
-        self.record_measured_widths(bounds.widths);
         self.set_flag(FLAG_HAS_MEASURED_BOUNDS);
         result
     }
@@ -797,12 +672,17 @@ impl TextModifierNode {
     // `finalConstraints` read the min and the max width, and a text that
     // scales down fits the max height.
     fn bounds(&self, constraints: Constraints) -> TextBounds {
+        let max_height = if self.is_scale_down()
+            && constraints.max_height.is_finite()
+            && constraints.max_height > 0.0
+        {
+            constraints.max_height
+        } else {
+            f32::INFINITY
+        };
         TextBounds {
             widths: (constraints.min_width.max(0.0), constraints.max_width),
-            max_height: crate::text::measure::TextFrame::fitted_height(
-                self.options(),
-                constraints.max_height,
-            ),
+            max_height,
         }
     }
 
@@ -831,11 +711,13 @@ impl TextModifierNode {
 
     /// Returns the layout options: overflow, soft wrap, and minimum and maximum lines.
     pub fn options(&self) -> TextLayoutOptions {
-        TextLayoutOptions {
-            overflow: self.overflow(),
-            soft_wrap: self.soft_wrap(),
-            max_lines: self.max_lines_value(),
-            min_lines: self.min_lines_value(),
+        if self.is_scale_down()
+            || self.max_lines == MAX_LINES_RARE
+            || (self.min_lines_and_wrap & MIN_LINES_MASK) == MIN_LINES_RARE
+        {
+            self.with_cache(|cache| self.options_with_rare(cache.rare()))
+        } else {
+            self.options_with_rare(None)
         }
     }
 

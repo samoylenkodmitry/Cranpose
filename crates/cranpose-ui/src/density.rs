@@ -39,6 +39,11 @@ pub struct Density {
 }
 
 impl Density {
+    pub(crate) const DEFAULT: Self = Self {
+        density: 1.0,
+        font_scale: FontScaleCurve::linear(1.0),
+    };
+
     /// The grid the host installed on this shell.
     ///
     /// This is the composition local's default, not the way a composable should
@@ -376,6 +381,9 @@ pub fn local_density() -> StaticCompositionLocal<Density> {
 
 /// The device pixel grid in force here.
 pub fn density() -> Density {
+    if matches!(cranpose_core::current_local_stack_stamp(), Some((0, _))) {
+        return Density::from_host();
+    }
     crate::thread_state::with_environment(|locals| {
         locals
             .density

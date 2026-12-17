@@ -12,7 +12,10 @@ use smallvec::SmallVec;
 
 #[path = "direct_pair.rs"]
 mod direct_pair;
+#[path = "packed_walk.rs"]
+mod packed_walk;
 pub(super) use direct_pair::DirectPair;
+pub(super) use packed_walk::try_build_packed_nodes;
 
 use crate::{
     modifier::{Point, Size},

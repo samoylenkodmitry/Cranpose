@@ -16,7 +16,7 @@ use super::{
     },
     coordinator_node::{
         CoordinatorNode, CoordinatorNodes, DirectLayoutKind, DirectPair, Found, LinkNodes,
-        LinkSource, collect_packed_layouts,
+        LinkSource, collect_packed_layouts, try_build_packed_nodes,
     },
     core::{Measurable, Placeable},
     inherited_alignment_lines,
@@ -504,10 +504,22 @@ impl CoordinatorChain {
         }
 
         let chain = chain_handle.chain();
+        let packed = crate::modifier::packed_chain::packed_of_chain(chain);
+        if self.nodes.is_empty()
+            && let Some(packed) = packed
+            && let Some((nodes, offset)) = try_build_packed_nodes(packed, at)
+        {
+            self.nodes = nodes;
+            self.state.trailing_pass_through = 0;
+            inputs.offset = offset;
+            inputs.uses_chain = !self.nodes.is_empty();
+            self.sync_node_flags();
+            return inputs;
+        }
         // The layout modifiers of the chain in order, with their entries,
         // which a rebuild reads again: a chain holds a few.
         let mut layouts: SmallVec<[(usize, Found<'_>); 8]> = SmallVec::new();
-        if let Some(packed) = crate::modifier::packed_chain::packed_of_chain(chain) {
+        if let Some(packed) = packed {
             collect_packed_layouts(packed, at, &mut layouts, &mut inputs.offset);
         } else {
             chain.for_each_forward_matching(NodeCapabilities::LAYOUT, |node_ref| {
@@ -541,6 +553,12 @@ impl CoordinatorChain {
         if self.nodes.is_empty() || !self.nodes.takes_all(&layouts, at) {
             self.nodes.rebuild(&layouts, at);
         }
+        self.sync_node_flags();
+        inputs
+    }
+
+    #[inline]
+    fn sync_node_flags(&mut self) {
         if self.nodes.all_direct() {
             self.state.enable_flag(CHAIN_ALL_DIRECT_BIT);
         } else {
@@ -551,7 +569,6 @@ impl CoordinatorChain {
         } else {
             self.state.clear_flag(CHAIN_HAS_OFFSET_BIT);
         }
-        inputs
     }
 
     // What the last measure through this chain holds for: the policy's own

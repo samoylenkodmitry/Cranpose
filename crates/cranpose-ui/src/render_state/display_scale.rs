@@ -2,7 +2,107 @@ use std::rc::Rc;
 
 use cranpose_core::RuntimeHandle;
 
-use super::{AppContext, current_app_context, require_current_app_context, with_render_state};
+use super::{
+    AppContext, AppContextId, current_app_context, require_current_app_context, with_render_state,
+};
+
+pub(super) fn publish_active_app_context(context: &AppContext) {
+    crate::thread_state::cells(|cells| {
+        cells.active_app_context_id.set(context.id.0.get());
+        cells
+            .active_density_bits
+            .set(context.state.density_bits.get());
+        cells
+            .active_font_scale_curve
+            .set(context.state.font_scale.get());
+        cells
+            .active_text_scale_fingerprint
+            .set(context.state.text_scale_fingerprint.get());
+        cells.active_text_generation.set(context.text.generation());
+        cells
+            .active_host_scale_epoch
+            .set(cells.active_host_scale_epoch.get().wrapping_add(1));
+    });
+}
+
+fn clear_active_app_context_cells() {
+    crate::thread_state::cells(|cells| {
+        cells.active_app_context_id.set(0);
+        cells
+            .active_host_scale_epoch
+            .set(cells.active_host_scale_epoch.get().wrapping_add(1));
+    });
+}
+
+pub(super) fn sync_active_app_context(state: &crate::thread_state::UiThreadState) {
+    let top = {
+        let stack = state.app_context_stack.borrow();
+        stack.last().and_then(std::rc::Weak::upgrade)
+    };
+    let live = top.or_else(|| prune_app_context_stack(state));
+    if let Some(context) = live {
+        publish_active_app_context(&context);
+    } else {
+        clear_active_app_context_cells();
+    }
+}
+
+pub(super) fn push_active_app_context(context: &Rc<AppContext>) {
+    crate::thread_state::with(|state| {
+        state
+            .app_context_stack
+            .borrow_mut()
+            .push(Rc::downgrade(context));
+    });
+    publish_active_app_context(context);
+}
+
+pub(super) fn pop_active_app_context(state: &crate::thread_state::UiThreadState) {
+    state.app_context_stack.borrow_mut().pop();
+    sync_active_app_context(state);
+}
+
+pub(super) fn clear_active_app_context_if(
+    state: &crate::thread_state::UiThreadState,
+    id: AppContextId,
+) {
+    if crate::thread_state::cells(|cells| cells.active_app_context_id.get() == id.0.get()) {
+        sync_active_app_context(state);
+    }
+}
+
+pub(super) fn sync_active_text_generation(context: &AppContext) {
+    crate::thread_state::cells(|cells| {
+        if cells.active_app_context_id.get() == context.id.0.get() {
+            cells.active_text_generation.set(context.text.generation());
+        }
+    });
+}
+
+#[inline]
+pub(super) fn active_app_context_id_fast() -> Option<AppContextId> {
+    crate::thread_state::cells(|cells| {
+        std::num::NonZeroU16::new(cells.active_app_context_id.get()).map(AppContextId)
+    })
+}
+
+pub(super) fn app_context_by_id(id: AppContextId) -> Option<Rc<AppContext>> {
+    if active_app_context_id_fast() == Some(id)
+        && let Some(context) = current_app_context()
+        && context.id == id
+    {
+        return Some(context);
+    }
+    crate::thread_state::try_with(|state| {
+        let contexts = &state.app_contexts;
+        let context = contexts.borrow().get(&id).cloned()?;
+        context.upgrade().or_else(|| {
+            contexts.borrow_mut().remove(&id);
+            None
+        })
+    })
+    .flatten()
+}
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl AppContext {
@@ -75,6 +175,11 @@ pub const MAX_FONT_SCALE: f32 = 3.0;
 
 /// Returns the current density scale factor (logical px per dp).
 pub fn current_density() -> f32 {
+    if let Some(bits) = crate::thread_state::cells(|cells| {
+        (cells.active_app_context_id.get() != 0).then(|| cells.active_density_bits.get())
+    }) {
+        return f32::from_bits(bits);
+    }
     with_render_state(|state| f32::from_bits(state.density_bits.get()))
 }
 
@@ -88,10 +193,16 @@ pub fn set_density(density: f32) {
     with_render_state(|state| {
         let old_bits = state.density_bits.replace(new_bits);
         if old_bits != new_bits {
-            state
-                .text_scale_fingerprint
-                .set(text_scale_fingerprint(new_bits, state.font_scale.get()));
+            let fp = text_scale_fingerprint(new_bits, state.font_scale.get());
+            state.text_scale_fingerprint.set(fp);
             state.layout_invalidated.set(true);
+            crate::thread_state::cells(|cells| {
+                cells.active_density_bits.set(new_bits);
+                cells.active_text_scale_fingerprint.set(fp);
+                cells
+                    .active_host_scale_epoch
+                    .set(cells.active_host_scale_epoch.get().wrapping_add(1));
+            });
         }
     });
 }
@@ -116,12 +227,27 @@ pub fn current_font_scale() -> f32 {
 /// [`crate::font_scale`] — so this, and not [`current_font_scale`], is what a
 /// size in `Sp` is resolved through. The scalar remains the thing to *report*.
 pub fn current_font_scale_curve() -> crate::font_scale::FontScaleCurve {
+    if let Some(curve) = crate::thread_state::cells(|cells| {
+        (cells.active_app_context_id.get() != 0).then(|| cells.active_font_scale_curve.get())
+    }) {
+        return curve;
+    }
     with_render_state(|state| state.font_scale.get())
 }
 
 /// The current app context's density and font scale curve, read through one
 /// lookup of the context, or `None` outside a context.
 pub(crate) fn current_host_density() -> Option<(f32, crate::font_scale::FontScaleCurve)> {
+    if let Some(density) = crate::thread_state::cells(|cells| {
+        (cells.active_app_context_id.get() != 0).then(|| {
+            (
+                f32::from_bits(cells.active_density_bits.get()),
+                cells.active_font_scale_curve.get(),
+            )
+        })
+    }) {
+        return Some(density);
+    }
     current_app_context().map(|context| {
         (
             f32::from_bits(context.state.density_bits.get()),
@@ -148,7 +274,18 @@ pub(super) fn prune_app_context_stack(
 // What a prepared text layout is valid for: the text service's generation
 // and the display density + font scale curve's fingerprint, read in one app
 // context access.
+#[inline]
 pub(crate) fn text_layout_stamp() -> (u64, u32) {
+    if let Some(stamp) = crate::thread_state::cells(|cells| {
+        (cells.active_app_context_id.get() != 0).then(|| {
+            (
+                cells.active_text_generation.get(),
+                cells.active_text_scale_fingerprint.get(),
+            )
+        })
+    }) {
+        return stamp;
+    }
     let context = require_current_app_context("text layout stamp access");
     (
         context.text.generation(),
@@ -210,10 +347,16 @@ pub fn set_font_scale_curve(curve: crate::font_scale::FontScaleCurve) {
         if state.font_scale.get() != curve {
             state.font_scale.set(curve);
             state.font_scale_identity.set(curve.is_identity());
-            state
-                .text_scale_fingerprint
-                .set(text_scale_fingerprint(state.density_bits.get(), curve));
+            let fp = text_scale_fingerprint(state.density_bits.get(), curve);
+            state.text_scale_fingerprint.set(fp);
             state.layout_invalidated.set(true);
+            crate::thread_state::cells(|cells| {
+                cells.active_font_scale_curve.set(curve);
+                cells.active_text_scale_fingerprint.set(fp);
+                cells
+                    .active_host_scale_epoch
+                    .set(cells.active_host_scale_epoch.get().wrapping_add(1));
+            });
         }
     });
 }

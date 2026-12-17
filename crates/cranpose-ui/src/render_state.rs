@@ -12,6 +12,7 @@ pub(crate) type ModifierChainTraceCallback =
     dyn Fn(&[crate::modifier::ModifierChainInspectorNode]) + Send + Sync + 'static;
 mod dirty_node_set;
 mod display_scale;
+use display_scale::app_context_by_id;
 pub(crate) mod draw_observation;
 mod geometry_scene_nodes;
 pub(crate) mod measure_reads;
@@ -149,9 +150,7 @@ pub struct AppContextScope;
 
 impl Drop for AppContextScope {
     fn drop(&mut self) {
-        crate::thread_state::try_with(|state| {
-            state.app_context_stack.borrow_mut().pop();
-        });
+        crate::thread_state::try_with(display_scale::pop_active_app_context);
     }
 }
 
@@ -242,18 +241,14 @@ impl AppContext {
 
     #[doc(hidden)]
     pub fn enter_scope(self: &Rc<Self>) -> AppContextScope {
-        crate::thread_state::with(|state| {
-            state
-                .app_context_stack
-                .borrow_mut()
-                .push(Rc::downgrade(self));
-        });
+        display_scale::push_active_app_context(self);
         AppContextScope
     }
 
     /// Lays this app's text out with `fonts` from now on.
     pub fn set_text_fonts(&self, fonts: cranpose_text::FontFamilyResolver) {
         self.text.set_fonts(fonts);
+        display_scale::sync_active_text_generation(self);
         self.invalidate_layout_caches();
         self.state.layout_invalidated.set(true);
         self.state.render_invalidated.set(true);
@@ -544,21 +539,9 @@ impl Drop for AppContext {
         let id = self.id;
         crate::thread_state::try_with(|state| {
             state.app_contexts.borrow_mut().remove(&id);
+            display_scale::clear_active_app_context_if(state, id);
         });
     }
-}
-
-fn app_context_by_id(id: AppContextId) -> Option<Rc<AppContext>> {
-    crate::thread_state::try_with(|state| {
-        let contexts = &state.app_contexts;
-        let context = contexts.borrow().get(&id).cloned()?;
-        let Some(context) = context.upgrade() else {
-            contexts.borrow_mut().remove(&id);
-            return None;
-        };
-        Some(context)
-    })
-    .flatten()
 }
 
 #[cfg(test)]
@@ -574,7 +557,8 @@ pub(crate) fn with_app_context_by_id<R>(
 }
 
 pub(crate) fn current_app_context_id() -> AppContextId {
-    require_current_app_context("app context identity access").id
+    display_scale::active_app_context_id_fast()
+        .unwrap_or_else(|| require_current_app_context("app context identity access").id)
 }
 
 pub(crate) fn with_layout_node_registry_by_app_context<R>(
@@ -772,7 +756,8 @@ pub(crate) fn with_semantics_dispatch_by_app_context(
 }
 
 pub(crate) fn current_app_context_id_opt() -> Option<AppContextId> {
-    current_app_context().map(|context| context.id)
+    display_scale::active_app_context_id_fast()
+        .or_else(|| current_app_context().map(|context| context.id))
 }
 
 pub(crate) fn with_cursor_animation<R>(
