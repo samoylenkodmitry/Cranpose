@@ -7,9 +7,79 @@ use std::{
 };
 
 use crate::{
-    Composer, Key, RuntimeHandle, avalanche_location_key, composer, composer_context,
+    Composer, ComposerCore, Key, RuntimeHandle, avalanche_location_key, composer_context,
     state::{MutationPolicy, OwnedMutableState},
+    thread_state,
 };
+
+pub(crate) struct LocalFrame {
+    pub(crate) id: u64,
+    pub(crate) values: smallvec::SmallVec<[(LocalKey, Rc<dyn Any>); 2]>,
+    pub(crate) parent: LocalStackSnapshot,
+}
+
+pub(crate) fn provided_entry(stack: &LocalStackSnapshot, key: &LocalKey) -> Option<Rc<dyn Any>> {
+    let mut frame = stack.as_deref();
+    while let Some(current) = frame {
+        if let Some((_, entry)) = current.values.iter().find(|(provided, _)| provided == key) {
+            return Some(Rc::clone(entry));
+        }
+        frame = current.parent.as_deref();
+    }
+    None
+}
+
+fn next_local_frame_id() -> u64 {
+    thread_state::cells(|cells| {
+        let id = cells.next_local_frame_id.get();
+        let next = id.wrapping_add(1);
+        cells
+            .next_local_frame_id
+            .set(if next == 0 || next == u64::MAX {
+                1
+            } else {
+                next
+            });
+        id
+    })
+}
+
+#[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
+impl ComposerCore {
+    pub(crate) fn set_local_stack(&self, next: LocalStackSnapshot) -> LocalStackSnapshot {
+        let id = next.as_ref().map_or(0, |frame| frame.id);
+        self.local_stack_id.set(id);
+        let core_ptr = std::ptr::from_ref(self) as usize;
+        thread_state::cells(|cells| {
+            if cells.active_composer_ptr.get() == core_ptr {
+                cells.active_local_stack_id.set(id);
+            }
+        });
+        std::mem::replace(&mut *self.local_stack.borrow_mut(), next)
+    }
+}
+
+#[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
+impl Composer {
+    pub(crate) fn replace_local_stack(&self, next: LocalStackSnapshot) -> LocalStackSnapshot {
+        self.core.set_local_stack(next)
+    }
+
+    #[doc(hidden)]
+    pub fn read_static_composition_local_cached<T: Clone + 'static>(
+        &self,
+        local: &StaticCompositionLocal<T>,
+    ) -> (T, bool) {
+        let provided = local.provided_under(&self.core.local_stack.borrow());
+        match provided {
+            Ok(value) => (value, true),
+            Err(deferred) => {
+                let cacheable = !matches!(deferred, StaticDeferred::Computed(_));
+                (deferred.value(local), cacheable)
+            }
+        }
+    }
+}
 
 fn provider_entry_source(key: &LocalKey, caller: Key) -> Key {
     key.entry_source().mixed(caller)
@@ -109,6 +179,11 @@ impl<T: Clone + 'static> StaticLocalEntry<T> {
             return false;
         }
         *current = value;
+        thread_state::cells(|cells| {
+            cells
+                .static_local_epoch
+                .set(cells.static_local_epoch.get().wrapping_add(1));
+        });
         true
     }
 
@@ -391,13 +466,13 @@ impl<T: Clone + 'static> StaticDeferred<T> {
 /// The innermost provider frame a static local was last read under, and
 /// what it found there.
 struct StaticRead<T: Clone + 'static> {
-    frame: Option<Weak<composer::LocalFrame>>,
+    frame: Option<Weak<LocalFrame>>,
     found: StaticFound<T>,
 }
 
 /// Whether `frame` is the innermost frame of `stack`. A weak handle keeps
 /// its frame's allocation, so no other frame takes the address meanwhile.
-fn is_top_frame(frame: &Option<Weak<composer::LocalFrame>>, stack: &LocalStackSnapshot) -> bool {
+fn is_top_frame(frame: &Option<Weak<LocalFrame>>, stack: &LocalStackSnapshot) -> bool {
     match (frame, stack) {
         (Some(frame), Some(top)) => std::ptr::eq(frame.as_ptr(), Rc::as_ptr(top)),
         (None, None) => true,
@@ -445,7 +520,7 @@ impl<T: Clone + 'static> StaticCompositionLocal<T> {
     }
 
     fn find(&self, stack: &LocalStackSnapshot) -> Provided<T> {
-        let Some(entry) = composer::provided_entry(stack, &self.key) else {
+        let Some(entry) = provided_entry(stack, &self.key) else {
             return Provided::Default;
         };
         match entry.downcast::<StaticLocalEntry<T>>() {
@@ -572,7 +647,7 @@ pub fn staticCompositionLocalWithComputedDefaultOf<T: Clone + PartialEq + 'stati
 /// parents lead out to the outermost, or `None` outside every provider. A
 /// provider pushes one frame over the chain, so a snapshot of the locals is
 /// a shared pointer and never a copy of them.
-pub(crate) type LocalStackSnapshot = Option<Rc<composer::LocalFrame>>;
+pub(crate) type LocalStackSnapshot = Option<Rc<LocalFrame>>;
 
 pub(crate) struct LocalScopeGuard<'a> {
     composer: &'a Composer,
@@ -603,10 +678,11 @@ impl<'a> LocalScopeGuard<'a> {
             values.push((key, entry));
         }
         let parent = composer.current_local_stack();
-        *composer.local_stack() = Some(Rc::new(composer::LocalFrame {
+        let _prev = composer.replace_local_stack(Some(Rc::new(LocalFrame {
+            id: next_local_frame_id(),
             values,
             parent: parent.clone(),
-        }));
+        })));
         let outer_changed = composer.push_locals_changed(static_changed);
         Some(Self {
             composer,
@@ -620,7 +696,7 @@ impl Drop for LocalScopeGuard<'_> {
     #[inline(never)]
     fn drop(&mut self) {
         self.composer.restore_locals_changed(self.outer_changed);
-        *self.composer.local_stack() = self.parent.take();
+        let _prev = self.composer.replace_local_stack(self.parent.take());
     }
 }
 

@@ -63,18 +63,60 @@ enum LayoutSource<'a> {
     },
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum SharedTextContent<'a> {
+    Annotated(&'a AnnotatedString),
+    Render(&'a Arc<RenderString>),
+}
+
+impl SharedTextContent<'_> {
+    #[inline]
+    fn render_string(&self) -> &RenderString {
+        match self {
+            Self::Annotated(text) => text.render_string(),
+            Self::Render(render) => render,
+        }
+    }
+}
+
 // A text and style a node holds, and the style's render hash.
 pub(crate) struct SharedText<'a> {
-    pub(crate) text: &'a AnnotatedString,
+    pub(crate) text: SharedTextContent<'a>,
     pub(crate) style: &'a Arc<TextStyle>,
     pub(crate) style_hash: u64,
 }
 
 impl LayoutSource<'_> {
-    fn text(&self) -> &AnnotatedString {
+    #[inline]
+    fn render_string(&self) -> &RenderString {
         match self {
-            Self::Borrowed { text, .. } => text,
-            Self::Shared { text, .. } => text.text,
+            Self::Borrowed { text, .. } => text.render_string(),
+            Self::Shared { text, .. } => text.text.render_string(),
+        }
+    }
+
+    fn with_annotated<R>(&self, f: impl FnOnce(&AnnotatedString) -> R) -> R {
+        match self {
+            Self::Borrowed { text, .. }
+            | Self::Shared {
+                text:
+                    SharedText {
+                        text: SharedTextContent::Annotated(text),
+                        ..
+                    },
+                ..
+            } => f(text),
+            Self::Shared {
+                text:
+                    SharedText {
+                        text: SharedTextContent::Render(render),
+                        ..
+                    },
+                ..
+            } => {
+                let annotated = AnnotatedString::from(Arc::clone(render));
+                f(&annotated)
+            }
         }
     }
 
@@ -228,8 +270,13 @@ impl TextService {
         frame: TextFrame,
         (units, admission): (TextUnits, CacheAdmission),
     ) -> Rc<PreparedTextLayout> {
-        let (text, style) = (source.text(), source.style());
-        let key = TextKey::of(text, source.style_hash(), frame.options, units);
+        let style = source.style();
+        let key = TextKey::of_render_string(
+            source.render_string(),
+            source.style_hash(),
+            frame.options,
+            units,
+        );
         let cached = key.map(|key| {
             let cached = self
                 .layouts
@@ -260,7 +307,9 @@ impl TextService {
             .lay_out_retired(&source, frame, units)
             .unwrap_or_else(|| {
                 let style = source.shared_style();
-                Rc::new(self.lay_out(source.text(), style, frame, (units, source.shaped())))
+                source.with_annotated(|text| {
+                    Rc::new(self.lay_out(text, style, frame, (units, source.shaped())))
+                })
             });
         if let Some((key, miss)) = missed {
             let let_go = self
@@ -368,11 +417,13 @@ impl TextService {
             .borrow_mut()
             .take(|layout| Rc::get_mut(layout).is_some_and(|free| !free.layout.shares_lines()))?;
         let slot = Rc::get_mut(&mut spare)?;
-        let (text, style) = (source.text(), source.shared_style());
-        self.with_input(text, &style, frame, units, |layouter, input, fonts| {
-            layouter.layout_into(input, fonts, &mut slot.layout);
+        let style = source.shared_style();
+        source.with_annotated(|text| {
+            self.with_input(text, &style, frame, units, |layouter, input, fonts| {
+                layouter.layout_into(input, fonts, &mut slot.layout);
+            });
+            slot.retext(text, style, frame);
         });
-        slot.retext(text, style, frame);
         Some(spare)
     }
 

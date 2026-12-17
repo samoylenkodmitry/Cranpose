@@ -159,16 +159,18 @@ impl SizeElement {
     fn round_targets(&self, density: f32) -> Constraints {
         use cranpose_ui_layout::round_to_px;
 
-        let max_width = self
-            .max_width()
-            .map_or(f32::INFINITY, |v| round_to_px(v, density).max(0.0));
-        let max_height = self
-            .max_height()
-            .map_or(f32::INFINITY, |v| round_to_px(v, density).max(0.0));
+        let max_width_dp = self.max_width();
+        let max_width = max_width_dp.map_or(f32::INFINITY, |v| round_to_px(v, density).max(0.0));
+        let max_height_dp = self.max_height();
+        let max_height = max_height_dp.map_or(f32::INFINITY, |v| round_to_px(v, density).max(0.0));
 
         let min_width = self.min_width().map_or(0.0, |v| {
-            let clamped = round_to_px(v, density).clamp(0.0, max_width);
-            if clamped == f32::INFINITY {
+            let clamped = if max_width_dp.is_some_and(|max_dp| max_dp.to_bits() == v.to_bits()) {
+                max_width
+            } else {
+                round_to_px(v, density).clamp(0.0, max_width)
+            };
+            if clamped.to_bits() == f32::INFINITY.to_bits() {
                 0.0
             } else {
                 clamped
@@ -176,8 +178,12 @@ impl SizeElement {
         });
 
         let min_height = self.min_height().map_or(0.0, |v| {
-            let clamped = round_to_px(v, density).clamp(0.0, max_height);
-            if clamped == f32::INFINITY {
+            let clamped = if max_height_dp.is_some_and(|max_dp| max_dp.to_bits() == v.to_bits()) {
+                max_height
+            } else {
+                round_to_px(v, density).clamp(0.0, max_height)
+            };
+            if clamped.to_bits() == f32::INFINITY.to_bits() {
                 0.0
             } else {
                 clamped

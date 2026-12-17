@@ -325,15 +325,14 @@ impl DirectPair {
         Some(([p0, p1], [half0.meta | MODE_Q16_BIT, half1.meta]))
     }
 
-    pub(in crate::layout) fn try_from_layouts(
-        first: (usize, &Found<'_>),
-        second: (usize, &Found<'_>),
-        at: PrepareAt,
+    fn from_halves(
+        index0: usize,
+        index1: usize,
+        half0: PackedHalf,
+        half1: PackedHalf,
     ) -> Option<Self> {
-        let index0 = u8::try_from(first.0).ok()?;
-        let index1 = u8::try_from(second.0).ok()?;
-        let half0 = pack_found(first.1, at)?;
-        let half1 = pack_found(second.1, at)?;
+        let index0 = u8::try_from(index0).ok()?;
+        let index1 = u8::try_from(index1).ok()?;
         let (values, meta) = Self::encode_halves(half0, half1)?;
         Some(Self {
             inner_measured_size: Cell::new(Size::default()),
@@ -341,6 +340,25 @@ impl DirectPair {
             indices: [index0, index1],
             meta,
         })
+    }
+
+    pub(in crate::layout) fn try_from_prepared(
+        first: (usize, DirectLayoutKind, &[u32; PLAIN_WORDS_MAX]),
+        second: (usize, DirectLayoutKind, &[u32; PLAIN_WORDS_MAX]),
+    ) -> Option<Self> {
+        let half0 = PackedHalf::try_pack(first.1, first.2)?;
+        let half1 = PackedHalf::try_pack(second.1, second.2)?;
+        Self::from_halves(first.0, second.0, half0, half1)
+    }
+
+    pub(in crate::layout) fn try_from_layouts(
+        first: (usize, &Found<'_>),
+        second: (usize, &Found<'_>),
+        at: PrepareAt,
+    ) -> Option<Self> {
+        let half0 = pack_found(first.1, at)?;
+        let half1 = pack_found(second.1, at)?;
+        Self::from_halves(first.0, second.0, half0, half1)
     }
 
     #[inline]

@@ -185,6 +185,11 @@ impl TextLayoutCache {
     }
 
     #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        matches!(self.cache_part(), Self::Empty)
+    }
+
+    #[inline]
     pub(super) fn inline_zero_min_max_width(&self) -> Option<f32> {
         match self.cache_part() {
             Self::OneZeroMin { layout, .. } => Some(layout.max_width()),

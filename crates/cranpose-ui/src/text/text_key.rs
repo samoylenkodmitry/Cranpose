@@ -1,6 +1,8 @@
 use std::hash::{Hash, Hasher};
 
-use super::{AnnotatedString, layout_input::TextUnits, layout_options::TextLayoutOptions};
+use super::{
+    AnnotatedString, RenderString, layout_input::TextUnits, layout_options::TextLayoutOptions,
+};
 
 // What a layout is cached by: the text and style hashes, the options and the
 // units its sizes became pixels in.
@@ -24,9 +26,17 @@ impl TextKey {
         options: TextLayoutOptions,
         units: TextUnits,
     ) -> Option<Self> {
-        let content = text.render_string();
+        Self::of_render_string(text.render_string(), style_hash, options, units)
+    }
+
+    pub(super) fn of_render_string(
+        content: &RenderString,
+        style_hash: u64,
+        options: TextLayoutOptions,
+        units: TextUnits,
+    ) -> Option<Self> {
         (content.string_annotations().is_empty() && content.links().is_empty()).then(|| Self {
-            text_hash: text.render_hash(),
+            text_hash: content.render_hash(),
             style_hash,
             options: options.normalized(),
             units: (

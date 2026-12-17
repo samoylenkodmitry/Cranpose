@@ -43,6 +43,16 @@ pub(crate) struct ThreadCells {
     /// Whether the shell on this thread runs idle prefetch passes
     /// ([`crate::set_idle_prefetch_passes`]).
     pub(crate) idle_prefetch_passes: Cell<bool>,
+    pub(crate) active_app_context_id: Cell<u16>,
+    pub(crate) active_density_bits: Cell<u32>,
+    pub(crate) active_font_scale_curve: Cell<crate::font_scale::FontScaleCurve>,
+    pub(crate) active_text_scale_fingerprint: Cell<u32>,
+    pub(crate) active_text_generation: Cell<u64>,
+    pub(crate) active_host_scale_epoch: Cell<u64>,
+    pub(crate) cached_layout_env_stack_id: Cell<u64>,
+    pub(crate) cached_layout_env_static_epoch: Cell<u64>,
+    pub(crate) cached_layout_env_host_epoch: Cell<u64>,
+    pub(crate) cached_layout_env: Cell<crate::widgets::layout::LayoutEnvironment>,
 }
 
 const _: () = assert!(!std::mem::needs_drop::<ThreadCells>());
@@ -61,6 +71,16 @@ impl ThreadCells {
             z_order_reasons: Cell::new(0),
             last_unhandled_key_handler_id: Cell::new(0),
             idle_prefetch_passes: Cell::new(false),
+            active_app_context_id: Cell::new(0),
+            active_density_bits: Cell::new(1.0_f32.to_bits()),
+            active_font_scale_curve: Cell::new(crate::font_scale::FontScaleCurve::linear(1.0)),
+            active_text_scale_fingerprint: Cell::new(0),
+            active_text_generation: Cell::new(0),
+            active_host_scale_epoch: Cell::new(1),
+            cached_layout_env_stack_id: Cell::new(u64::MAX),
+            cached_layout_env_static_epoch: Cell::new(0),
+            cached_layout_env_host_epoch: Cell::new(0),
+            cached_layout_env: Cell::new(crate::widgets::layout::LayoutEnvironment::DEFAULT),
         }
     }
 }

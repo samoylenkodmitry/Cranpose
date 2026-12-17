@@ -44,9 +44,71 @@ pub(crate) struct LayoutEnvironment {
 }
 
 impl LayoutEnvironment {
-    // The density and layout direction in force here, read in one environment
-    // and composer lookup.
+    pub(crate) const DEFAULT: Self = Self {
+        density: crate::density::Density::DEFAULT,
+        direction: crate::layout_direction::LayoutDirection::Ltr,
+    };
+
+    // The density and layout direction in force here, read from the thread's
+    // active scale/local-stack cache when no provider overrides them.
     pub(crate) fn current() -> Self {
+        if let Some((stack_id, static_epoch)) = cranpose_core::current_local_stack_stamp() {
+            if stack_id == 0 {
+                return crate::thread_state::cells(|cells| {
+                    let density = if cells.active_app_context_id.get() != 0 {
+                        crate::density::Density::with_curve(
+                            f32::from_bits(cells.active_density_bits.get()),
+                            cells.active_font_scale_curve.get(),
+                        )
+                    } else {
+                        crate::density::Density::from_host()
+                    };
+                    Self {
+                        density,
+                        direction: crate::layout_direction::LayoutDirection::Ltr,
+                    }
+                });
+            }
+            let cached = crate::thread_state::cells(|cells| {
+                (cells.cached_layout_env_stack_id.get() == stack_id
+                    && cells.cached_layout_env_static_epoch.get() == static_epoch
+                    && cells.cached_layout_env_host_epoch.get()
+                        == cells.active_host_scale_epoch.get())
+                .then(|| cells.cached_layout_env.get())
+            });
+            if let Some(env) = cached {
+                return env;
+            }
+            return Self::current_provided(stack_id, static_epoch);
+        }
+        Self::current_slow()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn current_provided(stack_id: u64, static_epoch: u64) -> Self {
+        let host_epoch = crate::thread_state::cells(|cells| cells.active_host_scale_epoch.get());
+        let (env, cacheable) = Self::read_environment_uncached();
+        if cacheable {
+            crate::thread_state::cells(|cells| {
+                if cells.active_host_scale_epoch.get() == host_epoch {
+                    cells.cached_layout_env_stack_id.set(stack_id);
+                    cells.cached_layout_env_static_epoch.set(static_epoch);
+                    cells.cached_layout_env_host_epoch.set(host_epoch);
+                    cells.cached_layout_env.set(env);
+                }
+            });
+        }
+        env
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn current_slow() -> Self {
+        Self::read_environment_uncached().0
+    }
+
+    fn read_environment_uncached() -> (Self, bool) {
         crate::thread_state::with_environment(|locals| {
             let density = locals.density.get_or_init(|| {
                 cranpose_core::staticCompositionLocalOf(crate::density::Density::from_host)
@@ -56,9 +118,10 @@ impl LayoutEnvironment {
                     crate::layout_direction::LayoutDirection::default,
                 )
             });
-            cranpose_core::with_current_composer(|composer| Self {
-                density: composer.read_static_composition_local(density),
-                direction: composer.read_static_composition_local(direction),
+            cranpose_core::with_current_composer(|composer| {
+                let (density, d_ok) = composer.read_static_composition_local_cached(density);
+                let (direction, dir_ok) = composer.read_static_composition_local_cached(direction);
+                (Self { density, direction }, d_ok && dir_ok)
             })
         })
     }

@@ -82,7 +82,7 @@ impl LayoutNodeRegistryState {
     fn register(&self, id: NodeId, node: &LayoutNode) {
         self.parents
             .borrow_mut()
-            .update(id.0, |slot| *slot = RegisteredParent::of(node.parent()));
+            .insert_held(id.0, RegisteredParent::of(node.parent()));
         let capabilities = node.modifier_child_capabilities();
         if self.has_locals.get() || capabilities.contains(NodeCapabilities::MODIFIER_LOCALS) {
             self.keep_locals(id, capabilities, node.modifier_locals_handle());

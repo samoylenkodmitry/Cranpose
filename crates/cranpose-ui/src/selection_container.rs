@@ -113,7 +113,7 @@ impl Selectable {
     fn layout(&self) -> Rc<PreparedTextLayout> {
         let frame = TextFrame::drawn(self.geometry.content_size.get(), self.options);
         let text = SharedText {
-            text: &self.text,
+            text: crate::text::measure::SharedTextContent::Annotated(&self.text),
             style: &self.style,
             style_hash: self.style.render_hash(),
         };

@@ -1,5 +1,4 @@
 use std::{
-    any::Any,
     cell::{Cell, RefCell, RefMut},
     hash::Hash,
     marker::PhantomData,
@@ -14,7 +13,9 @@ use crate::{
     LocalStateEntry, MutableState, Node, NodeError, NodeId, ProvidedValue, RecomposeOptions,
     RecomposeScope, RecomposeScopeInner, RuntimeHandle, ScopeId, SlotId, SlotPassOutcome,
     SlotTable, SlotsHost, SnapshotStateList, SnapshotStateMap, StaticCompositionLocal,
-    SubcomposeState, composer_context, runtime,
+    SubcomposeState, composer_context,
+    composition_locals::provided_entry,
+    runtime,
     slot::{FinishGroupResult, GroupStartKind, RootNodeIds},
 };
 
@@ -204,25 +205,6 @@ pub(crate) fn recycle_commands(commands: CommandQueue) {
     });
 }
 
-/// The values one provider supplies, over the frames of the providers around
-/// it.
-pub(crate) struct LocalFrame {
-    pub(crate) values: SmallVec<[(LocalKey, Rc<dyn Any>); 2]>,
-    pub(crate) parent: LocalStackSnapshot,
-}
-
-/// The entry the innermost provider in `stack` supplies for `key`.
-pub(crate) fn provided_entry(stack: &LocalStackSnapshot, key: &LocalKey) -> Option<Rc<dyn Any>> {
-    let mut frame = stack.as_deref();
-    while let Some(current) = frame {
-        if let Some((_, entry)) = current.values.iter().find(|(provided, _)| provided == key) {
-            return Some(Rc::clone(entry));
-        }
-        frame = current.parent.as_deref();
-    }
-    None
-}
-
 pub(crate) struct ComposerCore {
     pub(crate) shared_state: Rc<ComposerRuntimeState>,
     /// The branch fold stack of the runtime state, which its nested
@@ -239,6 +221,7 @@ pub(crate) struct ComposerCore {
     pub(crate) scope_stack: RefCell<Vec<ScopeFrame>>,
     subcomposition_owner_scope: RefCell<Option<RecomposeScope>>,
     pub(crate) local_stack: RefCell<LocalStackSnapshot>,
+    pub(crate) local_stack_id: Cell<u64>,
     pub(crate) side_effects: RefCell<Vec<Box<dyn FnOnce()>>>,
     pub(crate) pending_scope_options: Cell<Option<RecomposeOptions>>,
     pub(crate) phase: Cell<crate::Phase>,
@@ -358,6 +341,7 @@ impl ComposerCore {
             scope_stack: RefCell::new(scope_stack),
             subcomposition_owner_scope: RefCell::new(None),
             local_stack: RefCell::new(None),
+            local_stack_id: Cell::new(0),
             side_effects: RefCell::new(Vec::new()),
             pending_scope_options: Cell::new(None),
             phase: Cell::new(crate::Phase::Compose),
@@ -402,6 +386,7 @@ impl ComposerCore {
             scope_stack,
             subcomposition_owner_scope,
             local_stack,
+            local_stack_id,
             side_effects,
             pending_scope_options,
             phase,
@@ -433,6 +418,7 @@ impl ComposerCore {
         scope_stack.get_mut().clear();
         *subcomposition_owner_scope.get_mut() = None;
         *local_stack.get_mut() = None;
+        local_stack_id.set(0);
         side_effects.get_mut().clear();
         pending_scope_options.set(None);
         phase.set(crate::Phase::Compose);
@@ -453,6 +439,7 @@ impl ComposerCore {
         self.subcompose_stack.get_mut().clear();
         *self.subcomposition_owner_scope.get_mut() = None;
         *self.local_stack.get_mut() = None;
+        self.local_stack_id.set(0);
         self.side_effects.get_mut().clear();
     }
 }
@@ -488,7 +475,7 @@ impl SubcomposeSite<'_> {
         }));
         core.phase.set(self.phase);
         core.locals_changed.set(self.locals_changed);
-        *core.local_stack.borrow_mut() = locals;
+        let _prev = core.set_local_stack(locals);
         core
     }
 
@@ -862,10 +849,6 @@ impl Composer {
 
     pub(crate) fn scope_stack(&self) -> RefMut<'_, Vec<ScopeFrame>> {
         self.core.scope_stack.borrow_mut()
-    }
-
-    pub(crate) fn local_stack(&self) -> RefMut<'_, LocalStackSnapshot> {
-        self.core.local_stack.borrow_mut()
     }
 
     pub(crate) fn current_local_stack(&self) -> LocalStackSnapshot {
@@ -1334,10 +1317,9 @@ impl Composer {
         context: &CapturedCompositionContext,
         f: impl FnOnce(&Self) -> R,
     ) -> R {
-        let parent = self.current_local_stack();
-        self.local_stack().clone_from(&context.locals);
+        let parent = self.replace_local_stack(context.locals.clone());
         let result = self.with_locals_changed(context.locals_changed, f);
-        *self.local_stack() = parent;
+        let _prev = self.replace_local_stack(parent);
         result
     }
 

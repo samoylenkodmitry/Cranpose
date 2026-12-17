@@ -34,6 +34,10 @@ pub(crate) struct ThreadCells {
     pub(crate) in_applied_snapshot: Cell<bool>,
     pub(crate) scope_activity_epoch: Cell<u64>,
     pub(crate) next_slot_storage_id: Cell<usize>,
+    pub(crate) next_local_frame_id: Cell<u64>,
+    pub(crate) static_local_epoch: Cell<u64>,
+    pub(crate) active_composer_ptr: Cell<usize>,
+    pub(crate) active_local_stack_id: Cell<u64>,
     pub(crate) thread_exiting: Cell<bool>,
     #[cfg(any(test, debug_assertions))]
     pub(crate) location_key_collisions: Cell<usize>,
@@ -57,6 +61,10 @@ impl ThreadCells {
             in_applied_snapshot: Cell::new(false),
             scope_activity_epoch: Cell::new(1),
             next_slot_storage_id: Cell::new(1),
+            next_local_frame_id: Cell::new(1),
+            static_local_epoch: Cell::new(1),
+            active_composer_ptr: Cell::new(0),
+            active_local_stack_id: Cell::new(u64::MAX),
             thread_exiting: Cell::new(false),
             #[cfg(any(test, debug_assertions))]
             location_key_collisions: Cell::new(0),

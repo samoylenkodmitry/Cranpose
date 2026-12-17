@@ -180,7 +180,7 @@ fn prepare_draw_text(text: &str, style: &DrawTextStyle) -> Rc<super::PreparedTex
     let (style, style_hash) = drawn_text_style(style);
     let text = super::shared_plain_annotated_string(text);
     super::measure::prepare_resolved(&super::measure::SharedText {
-        text: &text,
+        text: super::measure::SharedTextContent::Annotated(&text),
         style: &style,
         style_hash,
     })

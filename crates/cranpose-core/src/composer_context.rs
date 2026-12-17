@@ -38,7 +38,14 @@ pub fn enter(composer: &Composer) -> ComposerScopeGuard {
 
 fn replace_current(composer: Option<Rc<ComposerCore>>) -> Option<Rc<ComposerCore>> {
     let installs = composer.is_some();
+    let (active_ptr, stack_id) = composer.as_deref().map_or((0, u64::MAX), |core| {
+        (std::ptr::from_ref(core) as usize, core.local_stack_id.get())
+    });
     let previous = thread_state::runtimes(|state| state.current_composer.replace(composer));
+    thread_state::cells(|cells| {
+        cells.active_composer_ptr.set(active_ptr);
+        cells.active_local_stack_id.set(stack_id);
+    });
     match (previous.is_some(), installs) {
         (false, true) => {
             INSTALLED_COMPOSERS.fetch_add(1, Ordering::Relaxed);
@@ -183,4 +190,13 @@ pub fn current_recompose_scope_invalidated_only_by(
             .invalidated_only_by(&allowed_sources.into_iter().collect())
     })
     .flatten()
+}
+
+#[doc(hidden)]
+#[inline]
+pub fn current_local_stack_stamp() -> Option<(u64, u64)> {
+    thread_state::cells(|cells| {
+        let stack_id = cells.active_local_stack_id.get();
+        (stack_id != u64::MAX).then(|| (stack_id, cells.static_local_epoch.get()))
+    })
 }
