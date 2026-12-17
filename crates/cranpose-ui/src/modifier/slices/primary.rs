@@ -10,7 +10,7 @@ use std::{
 
 use smallvec::SmallVec;
 
-use super::FieldText;
+use super::{ExtraSlices, FieldText};
 use crate::{
     draw::DrawCommand,
     modifier::{
@@ -91,12 +91,22 @@ impl Drop for PooledMultiSlice {
 }
 
 #[derive(Clone, Default)]
+pub(super) struct ExtraPrimarySlice {
+    multi: MultiSlice,
+    extra: ExtraSlices,
+}
+
+#[derive(Clone, Default)]
 pub(super) enum PrimarySlice {
     #[default]
     Empty,
     OneDraw(DrawCommand),
     Text(TextSlice),
     Many(PooledMultiSlice),
+    // Clips, graphics layers, pointer input, window geometry sinks and live
+    // resolvers share one boxed cold payload with multi-draw/text storage so
+    // `ModifierNodeSlices` and `SlicesStorage` stay 32 B.
+    WithExtra(Box<ExtraPrimarySlice>),
 }
 
 const _: () = assert!(
@@ -106,11 +116,60 @@ const _: () = assert!(
 
 impl PrimarySlice {
     #[inline]
+    pub(super) fn extra(&self) -> Option<&ExtraSlices> {
+        match self {
+            Self::WithExtra(boxed) => Some(&boxed.extra),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn extra_if_present_mut(&mut self) -> Option<&mut ExtraSlices> {
+        match self {
+            Self::WithExtra(boxed) => Some(&mut boxed.extra),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn extra_mut(&mut self) -> &mut ExtraSlices {
+        if let Self::WithExtra(boxed) = self {
+            return &mut boxed.extra;
+        }
+        self.promote_extra()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn promote_extra(&mut self) -> &mut ExtraSlices {
+        let mut multi = MultiSlice::default();
+        match std::mem::take(self) {
+            Self::Empty => {}
+            Self::OneDraw(command) => multi.draw_commands.push(command),
+            Self::Text(text) => multi.text = Some(text),
+            Self::Many(mut pooled) => {
+                multi.draw_commands = std::mem::take(&mut pooled.draw_commands);
+                multi.text = pooled.text.take();
+            }
+            Self::WithExtra(_) => unreachable!("promote_extra called on WithExtra"),
+        }
+        *self = Self::WithExtra(Box::new(ExtraPrimarySlice {
+            multi,
+            extra: ExtraSlices::default(),
+        }));
+        match self {
+            Self::WithExtra(boxed) => &mut boxed.extra,
+            _ => unreachable!("just set WithExtra"),
+        }
+    }
+
+    #[inline]
     pub(super) fn draw_commands(&self) -> &[DrawCommand] {
         match self {
             Self::Empty | Self::Text(_) => &[],
             Self::OneDraw(command) => std::slice::from_ref(command),
             Self::Many(multi) => &multi.draw_commands,
+            Self::WithExtra(boxed) => &boxed.multi.draw_commands,
         }
     }
 
@@ -120,6 +179,7 @@ impl PrimarySlice {
             Self::Empty | Self::Text(_) => 0,
             Self::OneDraw(_) => 1,
             Self::Many(multi) => multi.draw_commands.len(),
+            Self::WithExtra(boxed) => boxed.multi.draw_commands.len(),
         }
     }
 
@@ -128,6 +188,7 @@ impl PrimarySlice {
             Self::Empty | Self::Text(_) => 0,
             Self::OneDraw(_) => 1,
             Self::Many(multi) => multi.draw_commands.capacity(),
+            Self::WithExtra(boxed) => boxed.multi.draw_commands.capacity(),
         }
     }
 
@@ -141,6 +202,13 @@ impl PrimarySlice {
                     0
                 }
             }
+            Self::WithExtra(boxed) => {
+                if boxed.multi.draw_commands.spilled() {
+                    boxed.multi.draw_commands.capacity()
+                } else {
+                    0
+                }
+            }
         }
     }
 
@@ -150,6 +218,7 @@ impl PrimarySlice {
             Self::Empty | Self::OneDraw(_) => None,
             Self::Text(text) => Some(text),
             Self::Many(multi) => multi.text.as_ref(),
+            Self::WithExtra(boxed) => boxed.multi.text.as_ref(),
         }
     }
 
@@ -158,6 +227,11 @@ impl PrimarySlice {
             Self::Empty => true,
             Self::OneDraw(_) | Self::Text(_) => false,
             Self::Many(multi) => multi.draw_commands.is_empty() && multi.text.is_none(),
+            Self::WithExtra(boxed) => {
+                boxed.multi.draw_commands.is_empty()
+                    && boxed.multi.text.is_none()
+                    && boxed.extra.is_empty()
+            }
         }
     }
 
@@ -169,12 +243,19 @@ impl PrimarySlice {
                 multi.draw_commands.clear();
                 multi.text = None;
             }
+            Self::WithExtra(boxed) => {
+                boxed.multi.draw_commands.clear();
+                boxed.multi.text = None;
+                boxed.extra.clear();
+            }
         }
     }
 
     fn promote_many(&mut self, min_draw_cap: usize) -> &mut MultiSlice {
-        if let Self::Many(multi) = self {
-            return multi;
+        match self {
+            Self::Many(multi) => return multi,
+            Self::WithExtra(boxed) => return &mut boxed.multi,
+            _ => {}
         }
         let mut multi = PooledMultiSlice::take();
         match std::mem::take(self) {
@@ -193,7 +274,7 @@ impl PrimarySlice {
                 }
                 multi.text = Some(text);
             }
-            Self::Many(_) => unreachable!(),
+            Self::Many(_) | Self::WithExtra(_) => unreachable!(),
         }
         *self = Self::Many(multi);
         match self {
@@ -211,6 +292,9 @@ impl PrimarySlice {
             Self::Many(multi) => {
                 multi.text = Some(text);
             }
+            Self::WithExtra(boxed) => {
+                boxed.multi.text = Some(text);
+            }
         }
     }
 
@@ -224,6 +308,12 @@ impl PrimarySlice {
                 let target = multi.draw_commands.len().saturating_add(additional);
                 if target > 1 {
                     multi.draw_commands.reserve_exact(additional);
+                }
+            }
+            Self::WithExtra(boxed) => {
+                let target = boxed.multi.draw_commands.len().saturating_add(additional);
+                if target > 2 {
+                    boxed.multi.draw_commands.reserve_exact(additional);
                 }
             }
             _ => {
@@ -244,6 +334,9 @@ impl PrimarySlice {
             }
             Self::Many(multi) => {
                 multi.draw_commands.push(command);
+            }
+            Self::WithExtra(boxed) => {
+                boxed.multi.draw_commands.push(command);
             }
         }
     }
@@ -277,6 +370,14 @@ impl PrimarySlice {
     }
 
     pub(super) fn shrink_draws(&mut self) {
+        if let Self::WithExtra(boxed) = self {
+            let len = boxed.multi.draw_commands.len();
+            if boxed.multi.draw_commands.spilled() && boxed.multi.draw_commands.capacity() > len + 1
+            {
+                boxed.multi.draw_commands.shrink_to_fit();
+            }
+            return;
+        }
         let Self::Many(multi) = self else {
             return;
         };

@@ -3,7 +3,7 @@
 // offsets each measure leaves on them.
 use std::cell::{Cell, RefCell};
 
-use cranpose_core::{NodeId, PackedU64};
+use cranpose_core::NodeId;
 use cranpose_foundation::{NodeCapabilities, PlainElement, PlainIntrinsic, PrepareAt};
 use cranpose_ui_layout::{AlignmentLines, Constraints, Measurables, MeasurePolicy, Placement};
 use smallvec::SmallVec;
@@ -362,10 +362,12 @@ impl Measurable for CoordinatorLink<'_, '_, '_> {
 // What a walk of a chain gave, with the chain revision it read: the inputs
 // but the density, which the node holds, and the density's scale, which
 // put the offsets on the device grid.
+const REVISION_OVERFLOW: u32 = u32::MAX;
+
 #[derive(Clone, Copy)]
 struct SyncedInputs {
-    revision: PackedU64,
-    scale: f32,
+    revision: u32,
+    scale_id: u16,
     window_root: bool,
     uses_chain: bool,
 }
@@ -405,23 +407,22 @@ pub(super) struct CoordinatorChain {
 
 #[derive(Default)]
 pub(super) struct ChainState {
-    // The chain revision the nodes were last synced at and what the walk
-    // gave: a node whose modifiers did not change since measures again
-    // without walking its chain. The synced/window_root/uses_chain flags
-    // sit in `flags` to keep `ChainState` at 24 B.
-    revision: PackedU64,
-    scale: f32,
+    // The chain revision the nodes were last synced at (or `REVISION_OVERFLOW`
+    // past 2^32 - 1 updates, which forces a safe re-walk).
+    revision: u32,
     // The size the node's own measure policy measured its content at.
     inner_size: Cell<Size>,
+    // Interned pixel scale (`0` = `1.0_f32`) the offsets were snapped against.
+    scale_id: u16,
     // Trailing pass-through layout-capable entries share the inner content
     // coordinator rect, so they need no per-frame coordinator node.
-    trailing_pass_through: u16,
+    trailing_pass_through: u8,
     flags: Cell<u8>,
 }
 
 const _: () = assert!(
-    size_of::<ChainState>() <= 24,
-    "ChainState stays at most 24 B"
+    size_of::<ChainState>() <= 16,
+    "ChainState stays at most 16 B"
 );
 
 impl ChainState {
@@ -429,15 +430,18 @@ impl ChainState {
     fn synced_inputs(&self) -> Option<SyncedInputs> {
         self.flag(CHAIN_SYNCED_BIT).then(|| SyncedInputs {
             revision: self.revision,
-            scale: self.scale,
+            scale_id: self.scale_id,
             window_root: self.flag(CHAIN_WINDOW_ROOT_BIT),
             uses_chain: self.flag(CHAIN_USES_CHAIN_BIT),
         })
     }
 
     fn set_synced(&mut self, revision: u64, inputs: ModifierChainInputs) {
-        self.revision = PackedU64::new(revision);
-        self.scale = inputs.density.density();
+        self.revision = u32::try_from(revision)
+            .ok()
+            .filter(|&rev| rev != REVISION_OVERFLOW)
+            .unwrap_or(REVISION_OVERFLOW);
+        self.scale_id = crate::density::intern_scale(inputs.density.density());
         self.set_flag(CHAIN_SYNCED_BIT, true);
         self.set_flag(CHAIN_WINDOW_ROOT_BIT, inputs.window_root);
         self.set_flag(CHAIN_USES_CHAIN_BIT, inputs.uses_chain);
@@ -514,7 +518,10 @@ impl CoordinatorChain {
         // A walk reads every entry, so it takes the changes too.
         let changed = chain.take_changed_in_place();
         let synced = self.state.synced_inputs()?;
-        if synced.revision.get() != revision || synced.scale.to_bits() != at.density.to_bits() {
+        if synced.revision == REVISION_OVERFLOW
+            || u64::from(synced.revision) != revision
+            || !crate::density::scale_matches(synced.scale_id, at.density)
+        {
             return None;
         }
         // Values changed in place: the entries stand where they were,
@@ -610,10 +617,10 @@ impl CoordinatorChain {
             });
         }
 
-        let mut trailing = 0_u16;
-        while matches!(layouts.last(), Some((_, Found::PassThrough))) {
+        let mut trailing = 0_u8;
+        while trailing < u8::MAX && matches!(layouts.last(), Some((_, Found::PassThrough))) {
             layouts.pop();
-            trailing = trailing.saturating_add(1);
+            trailing += 1;
         }
         self.state.trailing_pass_through = trailing;
         inputs.uses_chain = !layouts.is_empty();

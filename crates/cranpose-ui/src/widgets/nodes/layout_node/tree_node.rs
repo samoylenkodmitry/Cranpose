@@ -144,6 +144,7 @@ impl Node for LayoutNode {
     fn set_parent_for_bubbling(&mut self, parent: NodeId) {
         if self.parent.get().is_none() {
             self.parent.set(Some(parent));
+            self.bubbling_parent_only.set(true);
         }
     }
 
@@ -162,13 +163,13 @@ impl Node for LayoutNode {
         let Self {
             parts,
             children,
-            density: _,
             flags,
             semantics_reach,
+            density_id: _,
             owner_context_id,
+            bubbling_parent_only,
             id,
             parent,
-            folded_parent,
             modifier_slices,
             modifier_chain,
             #[cfg(feature = "inspection")]
@@ -186,7 +187,7 @@ impl Node for LayoutNode {
         *modifier_chain = ModifierChainHandle::detached(LayoutEnvironment::default().direction);
         *modifier_slices = crate::modifier::SlicesStorage::default();
         parent.set(None);
-        folded_parent.set(None);
+        bubbling_parent_only.set(false);
         semantics_reach.set(super::PackedSemanticsReach::NONE);
         flags.set((flags.get() & super::FLAG_IS_VIRTUAL) | super::FLAG_SLICES_STALE);
     }

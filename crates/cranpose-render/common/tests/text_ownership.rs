@@ -117,7 +117,8 @@ fn a_changed_string_reaches_the_scene_in_its_own_room() {
     });
     let frame = frame.get().expect("the frame state");
     for count in 1..=6 {
-        let text = format!("changing heap label {count}");
+        let mut text = format!("changing heap label {count}");
+        text.shrink_to_fit();
         let room = text.as_ptr();
         given.set(Some(text));
         frame.set(count);
