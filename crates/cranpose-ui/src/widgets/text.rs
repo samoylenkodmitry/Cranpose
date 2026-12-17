@@ -120,11 +120,22 @@ impl PartialEq for StaticText {
 }
 
 impl StaticText {
-    pub(crate) fn is(&self, shown: &crate::text::AnnotatedString) -> bool {
+    pub(crate) fn is_shown(
+        &self,
+        content: &Arc<crate::text::RenderString>,
+        annotated_with_handlers: Option<&crate::text::AnnotatedString>,
+    ) -> bool {
         match self {
-            Self::Owned(text) => shown.is_plain(text),
-            Self::Borrowed(text) => shown.is_plain(text),
-            Self::Annotated(text) => shown == text,
+            Self::Owned(text) => annotated_with_handlers.is_none() && content.is_plain(text),
+            Self::Borrowed(text) => annotated_with_handlers.is_none() && content.is_plain(text),
+            Self::Annotated(text) => match annotated_with_handlers {
+                Some(shown) => shown == text,
+                None => {
+                    !text.has_clickable_links()
+                        && (Arc::ptr_eq(content, text.render_string())
+                            || **content == **text.render_string())
+                }
+            },
         }
     }
 

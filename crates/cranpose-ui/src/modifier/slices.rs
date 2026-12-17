@@ -142,15 +142,7 @@ pub struct SliceTextRef<'a, T: ?Sized>(TextBorrow<'a, T>);
 enum TextBorrow<'a, T: ?Sized> {
     Layout(Ref<'a, T>),
     Field(&'a T),
-}
-
-impl<'a, T: ?Sized> SliceTextRef<'a, T> {
-    fn map<U: ?Sized>(self, part: impl FnOnce(&T) -> &U) -> SliceTextRef<'a, U> {
-        SliceTextRef(match self.0 {
-            TextBorrow::Layout(text) => TextBorrow::Layout(Ref::map(text, part)),
-            TextBorrow::Field(text) => TextBorrow::Field(part(text)),
-        })
-    }
+    Owned(Box<T>),
 }
 
 impl<T: ?Sized> Deref for SliceTextRef<'_, T> {
@@ -160,6 +152,7 @@ impl<T: ?Sized> Deref for SliceTextRef<'_, T> {
         match &self.0 {
             TextBorrow::Layout(text) => text,
             TextBorrow::Field(text) => text,
+            TextBorrow::Owned(text) => text,
         }
     }
 }
@@ -631,16 +624,25 @@ impl ModifierNodeSlices {
 
     /// Returns the plain text the node shows, or `None` when the node shows no text.
     pub fn text_content(&self) -> Option<SliceTextRef<'_, str>> {
-        self.annotated_text()
-            .map(|text| text.map(crate::text::AnnotatedString::text))
+        Some(SliceTextRef(match self.primary.text()? {
+            TextSlice::Field(field) => TextBorrow::Field(field.content.text()),
+            text => TextBorrow::Layout(text.text_layout()?.text_str()),
+        }))
     }
 
     /// Returns the text the node shows with its span styles, or `None` when the node shows no text.
     pub fn annotated_text(&self) -> Option<SliceTextRef<'_, crate::text::AnnotatedString>> {
         Some(SliceTextRef(match self.primary.text()? {
             TextSlice::Field(field) => TextBorrow::Field(&field.content),
-            text => TextBorrow::Layout(text.text_layout()?.annotated_text()),
+            text => TextBorrow::Owned(Box::new(text.text_layout()?.annotated_text())),
         }))
+    }
+
+    pub(crate) fn annotated_text_owned(&self) -> Option<crate::text::AnnotatedString> {
+        Some(match self.primary.text()? {
+            TextSlice::Field(field) => field.content.clone(),
+            text => text.text_layout()?.annotated_text(),
+        })
     }
 
     /// Where the text draws in a node of `node_size`: the rect its layout put

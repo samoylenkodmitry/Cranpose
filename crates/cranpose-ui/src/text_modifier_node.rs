@@ -1,39 +1,43 @@
 use std::{
     cell::{Cell, Ref, RefCell},
-    hash::{Hash, Hasher},
     rc::Rc,
     sync::Arc,
 };
 
-use cranpose_core::PackedU64;
 use cranpose_foundation::{
     Constraints, DelegatableNode, DrawModifierNode, LayoutModifierNode, Measurable, ModifierNode,
-    ModifierNodeContext, ModifierNodeElement, NodeCapabilities, NodeHandle, NodeState,
-    SemanticsConfiguration, SemanticsNode, Size, WeakNodeHandle,
+    ModifierNodeContext, NodeCapabilities, NodeHandle, NodeState, SemanticsConfiguration,
+    SemanticsNode, Size, WeakNodeHandle,
 };
 
 use crate::{
     density::Density,
+    font_scale::FontScaleCurve,
     text::{
-        AnnotatedString, TextLayoutOptions, TextStyle, layout_cache::CacheAdmission,
-        recent_values::RecentValues,
+        AnnotatedString, RenderString, TextLayoutOptions, TextStyle, layout_cache::CacheAdmission,
     },
 };
 
 // `flags` bits:
-// - bit 0: `soft_wrap`
+// - bit 0: `has_nonzero_min_width` (spilled into `UiThreadState::rare_text_measured_min`)
 // - bit 1: `has_measured_bounds`
 // - bit 2: `changed`
 // - bits 3..=4: `CacheAdmission`
 // - bits 5..=7: `TextOverflow` kind (0..=5)
-const FLAG_SOFT_WRAP: u8 = 1 << 0;
+const FLAG_HAS_NONZERO_MIN: u8 = 1 << 0;
 const FLAG_HAS_MEASURED_BOUNDS: u8 = 1 << 1;
 const FLAG_CHANGED: u8 = 1 << 2;
 const FLAG_ADMISSION_SHIFT: u8 = 3;
 const FLAG_ADMISSION_MASK: u8 = 0b11 << FLAG_ADMISSION_SHIFT;
 const FLAG_OVERFLOW_SHIFT: u8 = 5;
 const FLAG_OVERFLOW_MASK: u8 = 0b111 << FLAG_OVERFLOW_SHIFT;
-const RUNTIME_FLAGS_MASK: u8 = FLAG_HAS_MEASURED_BOUNDS | FLAG_CHANGED;
+const RUNTIME_FLAGS_MASK: u8 = FLAG_HAS_NONZERO_MIN | FLAG_HAS_MEASURED_BOUNDS | FLAG_CHANGED;
+
+// `min_lines_and_wrap` bits:
+// - bits 0..=6: `min_lines` (`0..=126` inline, `127 = MIN_LINES_RARE`)
+// - bit 7: `soft_wrap`
+const SOFT_WRAP_BIT: u8 = 1 << 7;
+const MIN_LINES_MASK: u8 = 0x7f;
 
 const OVERFLOW_CLIP: u8 = 0;
 const OVERFLOW_ELLIPSIS: u8 = 1;
@@ -44,7 +48,7 @@ const OVERFLOW_SCALE_DOWN: u8 = 5;
 
 const MAX_LINES_UNBOUNDED: u16 = u16::MAX;
 const MAX_LINES_RARE: u16 = u16::MAX - 1;
-const MIN_LINES_RARE: u8 = u8::MAX;
+const MIN_LINES_RARE: u8 = MIN_LINES_MASK;
 
 #[derive(Debug)]
 struct RareTextOptions {
@@ -52,18 +56,23 @@ struct RareTextOptions {
     measured_max_height: Cell<f32>,
     max_lines: u32,
     min_lines: u16,
+    font_scale: FontScaleCurve,
+    annotated_with_handlers: Option<AnnotatedString>,
 }
 
 #[inline]
-const fn encode_source_bits(soft_wrap: bool, admission: CacheAdmission, overflow_kind: u8) -> u8 {
+const fn encode_source_bits(admission: CacheAdmission, overflow_kind: u8) -> u8 {
     let admission_bits = match admission {
         CacheAdmission::First => 0,
         CacheAdmission::Changed => 1,
         CacheAdmission::Drawn => 2,
     };
-    (soft_wrap as u8)
-        | (admission_bits << FLAG_ADMISSION_SHIFT)
-        | (overflow_kind << FLAG_OVERFLOW_SHIFT)
+    (admission_bits << FLAG_ADMISSION_SHIFT) | (overflow_kind << FLAG_OVERFLOW_SHIFT)
+}
+
+#[inline]
+const fn encode_min_lines_and_wrap(min_inline: u8, soft_wrap: bool) -> u8 {
+    (min_inline & MIN_LINES_MASK) | if soft_wrap { SOFT_WRAP_BIT } else { 0 }
 }
 
 #[inline]
@@ -89,10 +98,31 @@ fn encode_overflow(overflow: crate::text::TextOverflow) -> (u8, Option<f32>) {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn box_rare_text_options(
+    scale_down_min_sp: f32,
+    max_lines: u32,
+    min_lines: u16,
+    font_scale: FontScaleCurve,
+    annotated_with_handlers: Option<AnnotatedString>,
+) -> Box<RareTextOptions> {
+    Box::new(RareTextOptions {
+        scale_down_min_sp,
+        measured_max_height: Cell::new(f32::INFINITY),
+        max_lines,
+        min_lines,
+        font_scale,
+        annotated_with_handlers,
+    })
+}
+
 #[inline]
-fn pack_text_options(
+fn pack_text_state(
+    text: AnnotatedString,
     options: TextLayoutOptions,
-) -> (u8, u16, u8, bool, Option<Box<RareTextOptions>>) {
+    density: Density,
+) -> (Arc<RenderString>, u8, u16, u8, Option<Box<RareTextOptions>>) {
     let (overflow_kind, scale_down) = encode_overflow(options.overflow);
     let max_lines_u32 = u32::try_from(options.max_lines).unwrap_or(u32::MAX);
     let min_lines_u16 = u16::try_from(options.min_lines).unwrap_or(u16::MAX);
@@ -108,21 +138,33 @@ fn pack_text_options(
     } else {
         MIN_LINES_RARE
     };
-    let rare =
-        (scale_down.is_some() || max_inline == MAX_LINES_RARE || min_inline == MIN_LINES_RARE)
-            .then(|| {
-                Box::new(RareTextOptions {
-                    scale_down_min_sp: scale_down.unwrap_or(1.0),
-                    measured_max_height: Cell::new(f32::INFINITY),
-                    max_lines: max_lines_u32,
-                    min_lines: min_lines_u16,
-                })
-            });
+    let font_scale = density.font_scale_curve();
+    let custom_font_scale = !font_scale.is_default();
+    let has_handlers = text.has_clickable_links();
+    let (content, annotated_with_handlers) = if has_handlers {
+        (Arc::clone(text.render_string()), Some(text))
+    } else {
+        (text.into_render_string(), None)
+    };
+    let rare = (scale_down.is_some()
+        || max_inline == MAX_LINES_RARE
+        || min_inline == MIN_LINES_RARE
+        || custom_font_scale
+        || has_handlers)
+        .then(|| {
+            box_rare_text_options(
+                scale_down.unwrap_or(1.0),
+                max_lines_u32,
+                min_lines_u16,
+                font_scale,
+                annotated_with_handlers,
+            )
+        });
     (
+        content,
         overflow_kind,
         max_inline,
-        min_inline,
-        options.soft_wrap,
+        encode_min_lines_and_wrap(min_inline, options.soft_wrap),
         rare,
     )
 }
@@ -138,27 +180,44 @@ fn pack_text_options(
 /// `compose/foundation/foundation/src/commonMain/kotlin/androidx/compose/foundation/text/modifiers/TextStringSimpleNode.kt`
 #[derive(Debug)]
 pub struct TextModifierNode {
-    text: AnnotatedString,
+    text: Arc<RenderString>,
     style: Arc<TextStyle>,
     cache: RefCell<TextLayoutCache>,
-    density: Rc<Density>,
     self_handle: WeakNodeHandle<Self>,
-    measured_widths: Cell<(f32, f32)>,
     rare: Option<Box<RareTextOptions>>,
+    density_px: f32,
+    measured_max_width: Cell<f32>,
     state: NodeState,
     max_lines: u16,
-    min_lines: u8,
+    min_lines_and_wrap: u8,
     flags: Cell<u8>,
 }
 
 const _: () = assert!(
-    size_of::<TextModifierNode>() <= 96,
-    "TextModifierNode stays at most 96 B"
+    size_of::<TextModifierNode>() <= 80,
+    "TextModifierNode stays at most 80 B"
 );
+
+impl Drop for TextModifierNode {
+    fn drop(&mut self) {
+        if (self.flags.get() & FLAG_HAS_NONZERO_MIN) != 0 {
+            let key = self.table_key();
+            let _: Option<()> = crate::thread_state::try_with(|state| {
+                if let Ok(mut map) = state.rare_text_measured_min.try_borrow_mut() {
+                    map.remove(&key);
+                }
+            });
+        }
+    }
+}
 
 #[path = "text_modifier_node/cache.rs"]
 mod cache;
+#[path = "text_modifier_node/element.rs"]
+mod element;
 use cache::{TextBounds, TextLayoutCache};
+pub use element::TextModifierElement;
+pub(crate) use element::{RecentTextStyles, shared_text_style, style_render_hash};
 
 #[derive(Clone)]
 pub(crate) struct TextPreparedLayoutHandle {
@@ -188,8 +247,12 @@ impl TextPreparedLayoutHandle {
         self.node.borrow()
     }
 
-    pub(crate) fn annotated_text(&self) -> Ref<'_, AnnotatedString> {
-        Ref::map(self.borrow_node(), |node| &node.text)
+    pub(crate) fn text_str(&self) -> Ref<'_, str> {
+        Ref::map(self.borrow_node(), |node| node.text.text())
+    }
+
+    pub(crate) fn annotated_text(&self) -> AnnotatedString {
+        self.borrow_node().annotated_text()
     }
 
     pub(crate) fn style(&self) -> Ref<'_, TextStyle> {
@@ -207,8 +270,75 @@ impl TextPreparedLayoutHandle {
 
 impl TextModifierNode {
     #[inline]
+    fn table_key(&self) -> usize {
+        std::ptr::from_ref(self) as usize
+    }
+
+    #[inline]
+    fn density(&self) -> Density {
+        match self.rare.as_deref() {
+            Some(rare) => Density::with_curve(self.density_px, rare.font_scale),
+            None => Density::new(self.density_px, 1.0),
+        }
+    }
+
+    #[inline]
+    fn equals_annotated(&self, other: &AnnotatedString) -> bool {
+        match self
+            .rare
+            .as_deref()
+            .and_then(|rare| rare.annotated_with_handlers.as_ref())
+        {
+            Some(shown) => shown == other,
+            None => {
+                !other.has_clickable_links()
+                    && (Arc::ptr_eq(&self.text, other.render_string())
+                        || *self.text == **other.render_string())
+            }
+        }
+    }
+
+    #[inline]
+    fn set_measured_widths(&self, (min_w, max_w): (f32, f32)) {
+        self.measured_max_width.set(max_w);
+        if min_w.to_bits() == 0 {
+            if (self.flags.get() & FLAG_HAS_NONZERO_MIN) != 0 {
+                let key = self.table_key();
+                crate::thread_state::with(|state| {
+                    state.rare_text_measured_min.borrow_mut().remove(&key);
+                });
+                self.flags.set(self.flags.get() & !FLAG_HAS_NONZERO_MIN);
+            }
+        } else {
+            let key = self.table_key();
+            crate::thread_state::with(|state| {
+                state.rare_text_measured_min.borrow_mut().insert(key, min_w);
+            });
+            self.set_flag(FLAG_HAS_NONZERO_MIN);
+        }
+    }
+
+    #[inline]
+    fn measured_widths(&self) -> (f32, f32) {
+        let min_w = if (self.flags.get() & FLAG_HAS_NONZERO_MIN) != 0 {
+            let key = self.table_key();
+            crate::thread_state::with(|state| {
+                state
+                    .rare_text_measured_min
+                    .borrow()
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(0.0)
+            })
+        } else {
+            0.0
+        };
+        (min_w, self.measured_max_width.get())
+    }
+
+    #[inline]
     fn soft_wrap(&self) -> bool {
-        (self.flags.get() & FLAG_SOFT_WRAP) != 0
+        (self.min_lines_and_wrap & SOFT_WRAP_BIT) != 0
     }
 
     #[inline]
@@ -247,12 +377,13 @@ impl TextModifierNode {
 
     #[inline]
     fn min_lines_value(&self) -> usize {
-        if self.min_lines == MIN_LINES_RARE {
+        let inline = self.min_lines_and_wrap & MIN_LINES_MASK;
+        if inline == MIN_LINES_RARE {
             self.rare
                 .as_deref()
                 .map_or(1, |rare| usize::from(rare.min_lines))
         } else {
-            usize::from(self.min_lines)
+            usize::from(inline)
         }
     }
 
@@ -301,30 +432,54 @@ impl TextModifierNode {
         text: AnnotatedString,
         style: &Arc<TextStyle>,
         options: TextLayoutOptions,
+        density: Density,
     ) {
         let normalized = options.normalized();
         let shared_style = Arc::ptr_eq(&self.style, style);
         let same_style = shared_style || *self.style == **style;
-        if self.text == text && same_style && self.options() == normalized {
+        if self.equals_annotated(&text) && same_style && self.options() == normalized {
+            if self.density() != density {
+                self.update_density(density);
+            }
             return;
         }
-        let (overflow_kind, max_lines, min_lines, soft_wrap, rare) = pack_text_options(normalized);
+        let (content, overflow_kind, max_lines, min_lines_and_wrap, rare) =
+            pack_text_state(text, normalized, density);
         if !shared_style {
             self.style = Arc::clone(style);
         }
-        let replaced = std::mem::replace(&mut self.text, text);
+        let replaced = self.annotated_text();
+        self.text = content;
+        self.density_px = density.density();
         self.max_lines = max_lines;
-        self.min_lines = min_lines;
+        self.min_lines_and_wrap = min_lines_and_wrap;
         self.rare = rare;
         let runtime = (self.flags.get() & RUNTIME_FLAGS_MASK) | FLAG_CHANGED;
         self.flags
-            .set(runtime | encode_source_bits(soft_wrap, CacheAdmission::Changed, overflow_kind));
+            .set(runtime | encode_source_bits(CacheAdmission::Changed, overflow_kind));
         let cache = self.cache.get_mut();
         let retired = crate::render_state::current_app_context().map(|context| {
             cache.retire_into(replaced, &context);
         });
         if retired.is_none() {
             cache.clear();
+        }
+    }
+
+    fn update_density(&mut self, density: Density) {
+        self.density_px = density.density();
+        let font_scale = density.font_scale_curve();
+        if let Some(rare) = self.rare.as_deref_mut() {
+            rare.font_scale = font_scale;
+        } else if !font_scale.is_default() {
+            self.rare = Some(Box::new(RareTextOptions {
+                scale_down_min_sp: 1.0,
+                measured_max_height: Cell::new(f32::INFINITY),
+                max_lines: u32::try_from(self.max_lines_value()).unwrap_or(u32::MAX),
+                min_lines: u16::try_from(self.min_lines_value()).unwrap_or(u16::MAX),
+                font_scale,
+                annotated_with_handlers: None,
+            }));
         }
     }
 
@@ -366,18 +521,14 @@ impl TextModifierNode {
             Some(latest) => latest.at_widths(widths, align, spare),
             None => {
                 let style_hash = style_render_hash(&self.style);
+                let annotated = self.annotated_text();
                 let text = crate::text::measure::SharedText {
-                    text: &self.text,
+                    text: &annotated,
                     style: &self.style,
                     style_hash,
                 };
                 let shaped = latest.map(|latest| &latest.layout);
-                let prepared =
-                    crate::text::measure::prepare_shared(&text, frame, self.admission(), shaped);
-                if Arc::ptr_eq(&prepared.visual_style, &self.style) {
-                    prepared.set_visual_style_hash(PackedU64::new(style_hash));
-                }
-                prepared
+                crate::text::measure::prepare_shared(&text, frame, self.admission(), shaped)
             }
         };
 
@@ -393,11 +544,12 @@ impl TextModifierNode {
 
     // The widest word of the text: see `crate::text::measure::min_intrinsic_text_width`.
     fn min_intrinsic_text_width(&self) -> f32 {
-        crate::text::measure::min_intrinsic_text_width(&self.text, &self.style)
+        let annotated = self.annotated_text();
+        crate::text::measure::min_intrinsic_text_width(&annotated, &self.style)
     }
 
     fn measure_layout(&self, bounds: TextBounds) -> (Size, cranpose_ui_layout::AlignmentLines) {
-        self.measured_widths.set(bounds.widths);
+        self.set_measured_widths(bounds.widths);
         if let Some(rare) = self.rare.as_deref() {
             rare.measured_max_height.set(bounds.max_height);
         }
@@ -413,7 +565,7 @@ impl TextModifierNode {
                 .as_deref()
                 .map_or(f32::INFINITY, |rare| rare.measured_max_height.get());
             Rc::clone(&self.prepared(TextBounds {
-                widths: self.measured_widths.get(),
+                widths: self.measured_widths(),
                 max_height,
             }))
         })
@@ -428,10 +580,15 @@ impl TextModifierNode {
         options: TextLayoutOptions,
         density: Density,
     ) -> bool {
-        text.is(&self.text)
+        let with_handlers = self
+            .rare
+            .as_deref()
+            .and_then(|rare| rare.annotated_with_handlers.as_ref());
+        text.is_shown(&self.text, with_handlers)
             && (Arc::ptr_eq(&self.style, style) || *self.style == **style)
             && self.same_options(options)
-            && *self.density == density
+            && self.density_px.to_bits() == density.density().to_bits()
+            && self.density() == density
     }
 
     // Shows `text` in `style` with `options` on `density`'s grid in place
@@ -443,10 +600,7 @@ impl TextModifierNode {
         options: TextLayoutOptions,
         density: Density,
     ) {
-        if *self.density != density {
-            self.density = crate::density::shared_density(density);
-        }
-        self.update_source(text, style, options);
+        self.update_source(text, style, options, density);
     }
 
     /// A text node sized on `density`'s device pixel grid.
@@ -466,24 +620,20 @@ impl TextModifierNode {
         density: Density,
         self_handle: WeakNodeHandle<Self>,
     ) -> Self {
-        let (overflow_kind, max_lines, min_lines, soft_wrap, rare) =
-            pack_text_options(options.normalized());
+        let (content, overflow_kind, max_lines, min_lines_and_wrap, rare) =
+            pack_text_state(text, options.normalized(), density);
         Self {
-            text,
+            text: content,
             style,
             cache: RefCell::new(TextLayoutCache::Empty),
-            density: crate::density::shared_density(density),
             self_handle,
-            measured_widths: Cell::new((0.0, 0.0)),
             rare,
+            density_px: density.density(),
+            measured_max_width: Cell::new(0.0),
             state: NodeState::new(),
             max_lines,
-            min_lines,
-            flags: Cell::new(encode_source_bits(
-                soft_wrap,
-                CacheAdmission::First,
-                overflow_kind,
-            )),
+            min_lines_and_wrap,
+            flags: Cell::new(encode_source_bits(CacheAdmission::First, overflow_kind)),
         }
     }
 
@@ -497,10 +647,11 @@ impl TextModifierNode {
     /// The text's size rounded up to whole device pixels, as Compose sizes a
     /// text node (`TextLayoutResult.size` is the paragraph's size, `ceil`ed),
     /// so whatever follows it starts on the pixel grid.
+    #[inline]
     fn pixel_size(&self, size: Size) -> Size {
         Size {
-            width: self.density.ceil(size.width),
-            height: self.density.ceil(size.height),
+            width: cranpose_ui_layout::ceil_to_grid(size.width, self.density_px),
+            height: cranpose_ui_layout::ceil_to_grid(size.height, self.density_px),
         }
     }
 
@@ -524,7 +675,12 @@ impl TextModifierNode {
 
     /// Returns the node's text with its span styles and annotations.
     pub fn annotated_text(&self) -> AnnotatedString {
-        self.text.clone()
+        if let Some(rare) = self.rare.as_deref()
+            && let Some(annotated) = rare.annotated_with_handlers.as_ref()
+        {
+            return annotated.clone();
+        }
+        AnnotatedString::from(Arc::clone(&self.text))
     }
 
     /// Returns the style the text lays out with.
@@ -648,7 +804,7 @@ impl LayoutModifierNode for TextModifierNode {
         _height: f32,
         _density: f32,
     ) -> f32 {
-        self.density.ceil(self.min_intrinsic_text_width())
+        cranpose_ui_layout::ceil_to_grid(self.min_intrinsic_text_width(), self.density_px)
     }
 
     fn max_intrinsic_width(
@@ -693,173 +849,6 @@ impl SemanticsNode for TextModifierNode {
 
     fn reach(&self) -> cranpose_foundation::SemanticsReach {
         cranpose_foundation::SemanticsReach::default()
-    }
-}
-
-/// Element that creates and updates TextModifierNode instances.
-///
-/// This follows the modifier element pattern where the element is responsible for:
-/// - Creating new nodes (via `create`)
-/// - Updating existing nodes when properties change (via `update`)
-/// - Declaring capabilities (LAYOUT | DRAW | SEMANTICS)
-///
-/// Matches Jetpack Compose: `TextStringSimpleElement` in BasicText.kt
-#[derive(Debug, Clone)]
-pub struct TextModifierElement {
-    text: AnnotatedString,
-    /// One copy for every text composed with an equal style: see
-    /// [`shared_text_style`].
-    style: Arc<TextStyle>,
-    options: TextLayoutOptions,
-    density: Density,
-}
-
-impl TextModifierElement {
-    /// A text laid out on `density`'s device pixel grid, the composition's
-    /// [`crate::density::density`] where a `Text` is composed.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "Compose's Text takes its style by value; the function shares it without a copy"
-    )]
-    pub fn new(
-        text: AnnotatedString,
-        style: TextStyle,
-        options: TextLayoutOptions,
-        density: Density,
-    ) -> Self {
-        Self::with_shared_style(text, shared_text_style(&style), options, density)
-    }
-
-    /// [`Self::new`] for a style [`shared_text_style`] already shared.
-    pub(crate) fn with_shared_style(
-        text: AnnotatedString,
-        style: Arc<TextStyle>,
-        options: TextLayoutOptions,
-        density: Density,
-    ) -> Self {
-        Self {
-            text,
-            style,
-            options: options.normalized(),
-            density,
-        }
-    }
-
-    // Whether the element shows `text` in `style` with `options` on `density`.
-    fn shows(
-        &self,
-        text: &AnnotatedString,
-        style: &Arc<TextStyle>,
-        options: TextLayoutOptions,
-        density: Density,
-    ) -> bool {
-        self.text == *text
-            && (Arc::ptr_eq(&self.style, style) || self.style == *style)
-            && self.options == options
-            && self.density == density
-    }
-}
-
-impl PartialEq for TextModifierElement {
-    fn eq(&self, other: &Self) -> bool {
-        self.shows(&other.text, &other.style, other.options, other.density)
-    }
-}
-
-/// How many recent text styles [`shared_text_style`] keeps.
-const SHARED_TEXT_STYLES: usize = 16;
-
-// A text style recently composed, which [`shared_text_style`] shares, and
-// its render hash, which each text node of the style keys its layouts by.
-pub(crate) struct SharedTextStyle {
-    style: Arc<TextStyle>,
-    render_hash: u64,
-}
-
-// The text styles recently composed, which [`shared_text_style`] shares.
-pub(crate) type RecentTextStyles = RecentValues<SharedTextStyle, SHARED_TEXT_STYLES>;
-
-// `style` shared with the texts recently composed with an equal one, so a
-// screen of texts in a few styles keeps a few copies, not one a text, and
-// a node updated to an element of the same style compares pointers. A
-// style none of the kept `SHARED_TEXT_STYLES` equals gets a copy of its
-// own, kept first; the last kept one goes. Read by reference: a style is
-// some 300 bytes, which a move would copy at each text composed.
-pub(crate) fn shared_text_style(style: &TextStyle) -> Arc<TextStyle> {
-    crate::thread_state::with(|state| {
-        let mut recent = state.recent_text_styles.borrow_mut();
-        if let Some(kept) = recent.find(|kept| *kept.style == *style) {
-            return Arc::clone(&kept.style);
-        }
-        let kept = recent.keep(SharedTextStyle {
-            style: Arc::new(style.clone()),
-            render_hash: style.render_hash(),
-        });
-        Arc::clone(&kept.style)
-    })
-}
-
-// The render hash of `style`: the one kept with it while it is a shared
-// style, which every text of a screen in a few styles is, or its own.
-fn style_render_hash(style: &Arc<TextStyle>) -> u64 {
-    let kept = crate::thread_state::with(|state| {
-        state
-            .recent_text_styles
-            .borrow()
-            .peek(|kept| Arc::ptr_eq(&kept.style, style))
-            .map(|kept| kept.render_hash)
-    });
-    kept.unwrap_or_else(|| style.render_hash())
-}
-
-impl Hash for TextModifierElement {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.text.render_hash().hash(state);
-        self.options.hash(state);
-        self.density.density().to_bits().hash(state);
-    }
-}
-
-impl ModifierNodeElement for TextModifierElement {
-    type Node = TextModifierNode;
-    const FROM_NODE: Option<fn(&TextModifierNode) -> Self> = Some(|node| Self {
-        text: node.text.clone(),
-        style: Arc::clone(&node.style),
-        options: node.options(),
-        density: *node.density,
-    });
-
-    const NEEDS_SELF_HANDLE: bool = true;
-
-    fn create(&self) -> Self::Node {
-        TextModifierNode::new(
-            self.text.clone(),
-            Arc::clone(&self.style),
-            self.options,
-            self.density,
-        )
-    }
-
-    fn create_with_handle(&self, handle: &WeakNodeHandle<Self::Node>) -> Self::Node {
-        TextModifierNode::with_self_handle(
-            self.text.clone(),
-            Arc::clone(&self.style),
-            self.options,
-            self.density,
-            handle.clone(),
-        )
-    }
-
-    fn update(&self, node: &mut Self::Node) {
-        node.show(self.text.clone(), &self.style, self.options, self.density);
-    }
-
-    fn equals_node(&self, node: &TextModifierNode) -> bool {
-        self.shows(&node.text, &node.style, node.options(), *node.density)
-    }
-
-    fn capabilities(&self) -> NodeCapabilities {
-        NodeCapabilities::LAYOUT | NodeCapabilities::DRAW | NodeCapabilities::SEMANTICS
     }
 }
 

@@ -11,7 +11,7 @@ use cranpose_ui_graphics::Rect;
 use crate::{
     bidi_level::BidiLevel,
     glyph_id::GlyphId,
-    glyph_ink::{InkReach, find_ink_past_lines, may_ink_past_lines},
+    glyph_ink::{InkReach, find_ink_past_lines, may_ink_past_lines, outline_box_cached},
     index_range::{IndexRange, widen},
     laid_glyphs::RunGlyphs,
     layout_body::LayoutBody,
@@ -67,27 +67,12 @@ fn next_id() -> u32 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed).max(1)
 }
 
-// How far the visible text of the lines of `body` reaches across, from the
-// left edge of the leftmost to the right edge of the rightmost.
-fn lines_reach(body: &LayoutBody) -> (f32, f32) {
-    (0..body.lines.len())
-        .map(|index| {
-            let line = body.line(index);
-            (line.left, line.right())
-        })
-        .reduce(|(left, right), (line_left, line_right)| {
-            (left.min(line_left), right.max(line_right))
-        })
-        .unwrap_or_default()
-}
-
 // How far the glyphs of `body`, in the places its lines now take, reach, as
 // `TextLayout::glyph_reach` gives it; `reach` tells whether a glyph may put
-// ink past its advance or its typeface's lines. Inline: each layout takes
-// its lines.
+// ink past its advance or its typeface's lines.
 #[inline]
 fn glyph_reach(body: &LayoutBody, reach: InkReach) -> Rect {
-    let (left, right) = lines_reach(body);
+    let (left, right) = body.lines_reach();
     let lines = Rect {
         x: left,
         y: 0.0,
@@ -434,7 +419,6 @@ impl TextLayout {
         self.width = body.width_between(widths.0, widths.1);
         self.did_overflow_width = body.widest > self.width || self.width > widths.1;
         body.glyph_reach = glyph_reach(body, body.ink_reach);
-        body.outline_box.forget();
         self.id = next_id();
     }
 
@@ -498,7 +482,7 @@ impl TextLayout {
             (self.width, f32::INFINITY)
         } else if let Some(hold) = body
             .hold()
-            .filter(|_| body.line_width.max(min_width) <= self.wrap)
+            .filter(|_| body.line_width().max(min_width) <= self.wrap)
         {
             let low = hold.min.max(self.width);
             let high = hold.max.min(body.content_width).next_down();
@@ -557,7 +541,6 @@ impl TextLayout {
         if body.align_lines(self.width, align) {
             // Moved across, the glyphs and the lines' heights stay.
             body.glyph_reach = glyph_reach(body, body.ink_reach);
-            body.outline_box.forget();
             self.id = next_id();
         }
     }
@@ -576,7 +559,7 @@ impl TextLayout {
     /// The distance from the first line's baseline down to the next line's:
     /// the first line's height before the paragraph's edges trim it.
     pub fn line_advance(&self) -> f32 {
-        self.body.advance
+        self.body.advance()
     }
 
     /// The number of lines, at least one.
@@ -588,7 +571,7 @@ impl TextLayout {
     /// of the leftmost line's and the right edge of the rightmost line's,
     /// both zero for the empty default.
     pub fn lines_reach(&self) -> (f32, f32) {
-        lines_reach(&self.body)
+        self.body.lines_reach()
     }
 
     /// The typefaces the glyphs come from.
@@ -623,7 +606,7 @@ impl TextLayout {
     /// the font of one gives no box for it. Found at the first call and
     /// kept with the lines, which copies of the layout share.
     pub fn outline_box(&self) -> Option<Rect> {
-        self.body.outline_box.of(&self.body)
+        outline_box_cached(self.id, &self.body)
     }
 
     /// Whether the text had more lines than the line limit: Compose's
@@ -690,7 +673,9 @@ impl TextLayout {
     pub fn line_for_offset(&self, offset: usize) -> usize {
         self.body
             .lines
-            .partition_point_lines(self.body.height, |line| line.text.end() <= offset)
+            .partition_point_lines(self.body.height, self.body.widest, |line| {
+                line.text.end() <= offset
+            })
             .min(self.body.lines.len() - 1)
     }
 
@@ -698,7 +683,7 @@ impl TextLayout {
     pub fn line_for_vertical_position(&self, y: f32) -> usize {
         self.body
             .lines
-            .partition_point_lines(self.body.height, |line| line.bottom <= y)
+            .partition_point_lines(self.body.height, self.body.widest, |line| line.bottom <= y)
             .min(self.body.lines.len() - 1)
     }
 

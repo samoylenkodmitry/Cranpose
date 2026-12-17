@@ -6,39 +6,120 @@ use std::cell::Cell;
 use cranpose_core::NodeId;
 
 use super::layout_state::{
-    ChildPlacement, LayoutState, PLACEMENT_PASS_MASK, STATE_PLACED_BIT, STATE_Z_INDEX_PLACER_BIT,
-    count_z_index_placer,
+    ChildPlacement, LayoutState, PLACEMENT_PASS_MASK, STATE_PLACED_BIT, STATE_RARE_CELLS_BIT,
+    STATE_Z_INDEX_PLACER_BIT, count_z_index_placer,
 };
 use crate::{
-    modifier::{Point, Size},
+    modifier::{
+        Point, Size,
+        coordinator_rect::{decode_inset_q16, encode_inset_q16},
+    },
     render_state::AppContext,
+    thread_state,
 };
 
+#[inline]
+fn pack_offset_q16(offset: Point) -> Option<u32> {
+    let x = encode_inset_q16(offset.x)?;
+    let y = encode_inset_q16(offset.y)?;
+    Some(u32::from(x) | (u32::from(y) << 16))
+}
+
+#[inline]
+fn unpack_offset_q16(packed: u32) -> Point {
+    let x = decode_inset_q16((packed & 0xffff) as u16);
+    let y = decode_inset_q16((packed >> 16) as u16);
+    Point { x, y }
+}
+
 // The size a node measured and where its parent placed it.
+// Common non-negative Q16 content offsets with zero z_index stay inline in
+// 24 B; negative/fractional offsets or nonzero z_index spill to the thread's
+// sparse `rare_layout_cells` table.
 #[derive(Default)]
 pub(crate) struct LayoutCells {
     size: Cell<Size>,
     position: Cell<Point>,
-    content_offset: Cell<Point>,
-    z_index: Cell<f32>,
-    // Bit 31: placed, bit 30: places_children_with_z_index, bits 0..30: cleared_in_pass.
+    content_offset_q16: Cell<u32>,
+    // Bit 31: placed, bit 30: places_children_with_z_index,
+    // bit 29: has rare (offset, z_index) entry, bits 0..29: cleared_in_pass.
     state: Cell<u32>,
 }
 
 const _: () = assert!(
-    size_of::<LayoutCells>() <= 32,
-    "LayoutCells stays at most 32 B"
+    size_of::<LayoutCells>() <= 24,
+    "LayoutCells stays at most 24 B"
 );
 
+impl Drop for LayoutCells {
+    fn drop(&mut self) {
+        if (self.state.get() & STATE_RARE_CELLS_BIT) != 0 {
+            let key = self.table_key();
+            let _: Option<()> = thread_state::try_with(|state| {
+                if let Ok(mut map) = state.rare_layout_cells.try_borrow_mut() {
+                    map.remove(&key);
+                }
+            });
+        }
+    }
+}
+
 impl LayoutCells {
+    #[inline]
+    fn table_key(&self) -> usize {
+        std::ptr::from_ref(self) as usize
+    }
+
+    #[inline]
+    fn has_rare(&self) -> bool {
+        (self.state.get() & STATE_RARE_CELLS_BIT) != 0
+    }
+
+    #[inline]
+    fn rare_values(&self) -> (Point, f32) {
+        let key = self.table_key();
+        thread_state::with(|state| {
+            state
+                .rare_layout_cells
+                .borrow()
+                .get(&key)
+                .copied()
+                .unwrap_or_default()
+        })
+    }
+
+    fn store_offset_and_z(&self, offset: Point, z_index: f32) {
+        if z_index.to_bits() == 0
+            && let Some(packed) = pack_offset_q16(offset)
+        {
+            self.content_offset_q16.set(packed);
+            if self.has_rare() {
+                let key = self.table_key();
+                thread_state::with(|state| {
+                    state.rare_layout_cells.borrow_mut().remove(&key);
+                });
+                self.state.set(self.state.get() & !STATE_RARE_CELLS_BIT);
+            }
+            return;
+        }
+        let key = self.table_key();
+        thread_state::with(|state| {
+            state
+                .rare_layout_cells
+                .borrow_mut()
+                .insert(key, (offset, z_index));
+        });
+        self.state.set(self.state.get() | STATE_RARE_CELLS_BIT);
+    }
+
     // The state as a reader outside layout sees it.
     pub(crate) fn snapshot(&self) -> LayoutState {
         LayoutState {
             size: self.size.get(),
             position: self.position.get(),
-            content_offset: self.content_offset.get(),
-            z_index: self.z_index.get(),
-            state: self.state.get(),
+            content_offset: self.content_offset(),
+            z_index: self.z_index(),
+            state: self.state.get() & !STATE_RARE_CELLS_BIT,
         }
     }
 
@@ -52,15 +133,28 @@ impl LayoutCells {
 
     #[inline]
     pub(crate) fn content_offset(&self) -> Point {
-        self.content_offset.get()
+        if self.has_rare() {
+            return self.rare_values().0;
+        }
+        let packed = self.content_offset_q16.get();
+        if packed == 0 {
+            Point::default()
+        } else {
+            unpack_offset_q16(packed)
+        }
     }
 
     pub(crate) fn is_placed(&self) -> bool {
         (self.state.get() & STATE_PLACED_BIT) != 0
     }
 
+    #[inline]
     pub(crate) fn z_index(&self) -> f32 {
-        self.z_index.get()
+        if self.has_rare() {
+            self.rare_values().1
+        } else {
+            0.0
+        }
     }
 
     pub(crate) fn places_children_with_z_index(&self) -> bool {
@@ -69,9 +163,34 @@ impl LayoutCells {
 
     // Writes the content offset of node `node_id`, reporting an actual
     // change to the semantics tree.
+    #[inline]
     pub(crate) fn set_content_offset(&self, node_id: Option<NodeId>, offset: Point) {
-        if self.content_offset.get() != offset {
-            self.content_offset.set(offset);
+        if !self.has_rare() {
+            let prev_packed = self.content_offset_q16.get();
+            if prev_packed == 0 && offset.x.to_bits() == 0 && offset.y.to_bits() == 0 {
+                return;
+            }
+            if let Some(packed) = pack_offset_q16(offset) {
+                if prev_packed != packed {
+                    self.content_offset_q16.set(packed);
+                    self.note_semantics_change(node_id);
+                }
+                return;
+            }
+        }
+        self.set_content_offset_slow(node_id, offset);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn set_content_offset_slow(&self, node_id: Option<NodeId>, offset: Point) {
+        let (prev_offset, z_index) = if self.has_rare() {
+            self.rare_values()
+        } else {
+            (unpack_offset_q16(self.content_offset_q16.get()), 0.0)
+        };
+        if prev_offset != offset {
+            self.store_offset_and_z(offset, z_index);
             self.note_semantics_change(node_id);
         }
     }
@@ -112,17 +231,15 @@ impl LayoutCells {
 
     // Makes the cells those of a node layout has not reached yet.
     pub(crate) fn start_over(&self) {
-        let Self {
-            size,
-            position,
-            content_offset,
-            z_index,
-            state: _,
-        } = self;
-        size.take();
-        position.take();
-        content_offset.take();
-        z_index.take();
+        self.size.take();
+        self.position.take();
+        self.content_offset_q16.set(0);
+        if self.has_rare() {
+            let key = self.table_key();
+            thread_state::with(|state| {
+                state.rare_layout_cells.borrow_mut().remove(&key);
+            });
+        }
         self.set_places_children_with_z_index(false);
         self.state.set(0);
     }
@@ -142,9 +259,18 @@ impl LayoutCells {
     // Sets the z index the parent placed node `node_id` with. A change
     // reorders the node among its siblings, which its parent's layer holds.
     pub(crate) fn set_z_index(&self, node_id: Option<NodeId>, z_index: f32) {
-        if self.z_index.replace(z_index).to_bits() == z_index.to_bits() {
+        if !self.has_rare() && z_index.to_bits() == 0 {
             return;
         }
+        let (offset, prev_z) = if self.has_rare() {
+            self.rare_values()
+        } else {
+            (unpack_offset_q16(self.content_offset_q16.get()), 0.0)
+        };
+        if prev_z.to_bits() == z_index.to_bits() {
+            return;
+        }
+        self.store_offset_and_z(offset, z_index);
         if let Some(id) = node_id {
             crate::schedule_z_order_change(id);
         }
@@ -195,8 +321,10 @@ impl LayoutCells {
             return;
         }
         let pass = context.placement_pass().clear(node_id);
-        self.state
-            .set((current & STATE_Z_INDEX_PLACER_BIT) | (pass & PLACEMENT_PASS_MASK));
+        self.state.set(
+            (current & (STATE_Z_INDEX_PLACER_BIT | STATE_RARE_CELLS_BIT))
+                | (pass & PLACEMENT_PASS_MASK),
+        );
         self.note_semantics_change(node_id);
     }
 

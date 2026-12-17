@@ -66,10 +66,11 @@ where
 
 #[test]
 fn an_owned_string_reaches_the_scene_in_its_own_room() {
-    let text = String::from("owned label");
+    // Longer than the inline ASCII buffer so it keeps its heap room.
+    let text = String::from("owned label stored on the heap");
     let room = text.as_ptr();
     let drawn = scene_text(&mut text_composition(text));
-    assert_eq!(drawn.text(), "owned label");
+    assert_eq!(drawn.text(), "owned label stored on the heap");
     assert_eq!(
         drawn.text().as_ptr(),
         room,
@@ -102,25 +103,27 @@ fn an_annotated_string_reaches_the_scene_shared() {
 // a string it showed before.
 #[test]
 fn a_changed_string_reaches_the_scene_in_its_own_room() {
-    let given = Rc::new(Cell::new(Some(String::from("label 0"))));
+    let given = Rc::new(Cell::new(Some(String::from("changing heap label 0"))));
     let frame: Rc<Cell<Option<MutableState<u32>>>> = Rc::default();
     let (shown, kept) = (Rc::clone(&given), Rc::clone(&frame));
     let mut composition = run_test_composition(move || {
         let frame = rememberMutableStateOf(|| 0u32);
         kept.set(Some(frame));
         let count = frame.get();
-        let label = shown.take().unwrap_or_else(|| format!("label {count}"));
+        let label = shown
+            .take()
+            .unwrap_or_else(|| format!("changing heap label {count}"));
         Text(label, Modifier::empty(), TextStyle::default());
     });
     let frame = frame.get().expect("the frame state");
     for count in 1..=6 {
-        let text = format!("label {count}");
+        let text = format!("changing heap label {count}");
         let room = text.as_ptr();
         given.set(Some(text));
         frame.set(count);
         while composition.process_invalid_scopes().expect("recompose") {}
         let drawn = scene_text(&mut composition);
-        assert_eq!(drawn.text(), format!("label {count}"));
+        assert_eq!(drawn.text(), format!("changing heap label {count}"));
         assert_eq!(
             drawn.text().as_ptr(),
             room,

@@ -209,9 +209,9 @@ impl Default for RuntimeNodeMetadata {
 
 pub(super) fn role_from_modifier_slices(modifier_slices: &ModifierNodeSlices) -> SemanticsRole {
     modifier_slices
-        .annotated_text()
-        .map_or(SemanticsRole::Layout, |text| SemanticsRole::Text {
-            value: SemanticsText(text.clone()),
+        .annotated_text_owned()
+        .map_or(SemanticsRole::Layout, |value| SemanticsRole::Text {
+            value: SemanticsText(value),
         })
 }
 

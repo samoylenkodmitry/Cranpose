@@ -8,7 +8,6 @@ use cranpose_ui_layout::{Measurable, Measurables, MeasurePolicy};
 use super::{
     ModifierChainInputs, SubcomposeChainPlan, coordinator_chain::CoordinatorChain,
     layout_child_measurable::LayoutChildMeasurable, layout_child_measure_state::LayoutChildren,
-    read_cell,
 };
 use crate::{
     modifier::{Rect as GeometryRect, Size, WindowPopupLayer},
@@ -170,14 +169,14 @@ impl<'a> ChildMeasurableList<'a> {
 // the app: callers look for the layer under the runtime state's borrow.
 pub(super) fn popup_layer_in(children: &[LayoutChildMeasurable]) -> Option<&LayoutChildMeasurable> {
     let last = children.last()?;
-    let is_layer = read_cell(&last.record().parent_data, |data| {
-        data.read(|data| {
+    let record = last.record();
+    let is_layer = record.has_parent_data()
+        && record.with_parent_data(|data| {
             data.layout_data.as_deref().is_some_and(|layout_data| {
                 let layout_data: &dyn Any = layout_data;
                 layout_data.is::<WindowPopupLayer>()
             })
-        })
-    });
+        });
     is_layer.then_some(last)
 }
 

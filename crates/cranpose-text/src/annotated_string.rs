@@ -245,6 +245,11 @@ impl RenderString {
         self.body.extras().map_or(&[], |extras| &extras.links)
     }
 
+    /// Whether this string carries plain `text` with no styles, annotations or links.
+    pub fn is_plain(&self, text: &str) -> bool {
+        self.body.extras().is_none() && self.text() == text
+    }
+
     /// Length of the text in bytes.
     pub fn len(&self) -> usize {
         self.text().len()
@@ -519,6 +524,16 @@ impl AnnotatedString {
     /// the link handlers. Shared: every clone of this string holds the same.
     pub fn render_string(&self) -> &Arc<RenderString> {
         &self.content
+    }
+
+    /// Unwraps the shared [`RenderString`] content, discarding any link handlers.
+    pub fn into_render_string(self) -> Arc<RenderString> {
+        self.content
+    }
+
+    /// Whether this string carries any clickable link handlers.
+    pub fn has_clickable_links(&self) -> bool {
+        self.handlers.is_some()
     }
 
     /// Hash of the span styles' ranges and the attributes that change how

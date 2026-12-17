@@ -51,18 +51,15 @@ pub(crate) type ModifierLocalsHandle = Rc<RefCell<ModifierLocalManager>>;
 struct RareChainState {
     pending_invalidations: ModifierInvalidations,
     modifier_locals: Option<ModifierLocalsHandle>,
+    parent_data: SharedParentData,
     debug_logging: bool,
 }
 
 pub struct ModifierChainHandle {
     chain: ModifierNodeChain,
-    // Pending invalidations, modifier locals and per-handle debug logging:
-    // boxed together because almost all chains use none of them.
+    // Pending invalidations, modifier locals, parent data and per-handle debug
+    // logging: boxed together because almost all chains use none of them.
     rare: Option<Box<RareChainState>>,
-    // What the chain tells the parent's measure policy, which reads it on
-    // every pass. The resolved modifiers, which only a subcompose node's
-    // measure and on-request readers take, are worked out when read.
-    parent_data: SharedParentData,
     // A number no other chain on this thread had, taken again on each
     // change to the chain's nodes, their layout direction or their
     // attachment: a reader that keeps what it derived from a chain knows
@@ -76,8 +73,8 @@ pub struct ModifierChainHandle {
 
 #[cfg(not(feature = "inspection"))]
 const _: () = assert!(
-    size_of::<ModifierChainHandle>() <= 72,
-    "ModifierChainHandle stays at most 72 B"
+    size_of::<ModifierChainHandle>() <= 64,
+    "ModifierChainHandle stays at most 64 B"
 );
 
 // The inspector metadata `modifier` carries.
@@ -151,7 +148,6 @@ impl ModifierChainHandle {
         Self {
             chain,
             rare: None,
-            parent_data: SharedParentData::default(),
             revision: PackedU64::new(next_revision()),
             #[cfg(feature = "inspection")]
             inspector: None,
@@ -611,7 +607,19 @@ impl ModifierChainHandle {
     /// The outermost node of each kind wins, as Compose folds
     /// `modifyParentData` from the innermost node out.
     pub(crate) fn parent_data(&self) -> SharedParentData {
-        self.parent_data.clone()
+        self.rare
+            .as_deref()
+            .map_or_else(SharedParentData::default, |rare| rare.parent_data.clone())
+    }
+
+    fn set_parent_data(&mut self, data: cranpose_ui_layout::ParentData) {
+        if data == cranpose_ui_layout::ParentData::default() {
+            if let Some(rare) = self.rare.as_deref_mut() {
+                rare.parent_data = SharedParentData::default();
+            }
+            return;
+        }
+        self.rare.get_or_insert_default().parent_data.set(data);
     }
 
     /// The chain's modifier locals, or `None` while it has never provided or
@@ -720,7 +728,8 @@ impl ModifierChainHandle {
             });
         let width = fill_width.unwrap_or_default();
         let height = fill_height.unwrap_or_default();
-        let data = self.parent_data.read(|current| {
+        let current = self.parent_data();
+        let data = current.read(|current| {
             (current.fill_width_fraction != width || current.fill_height_fraction != height).then(
                 || cranpose_ui_layout::ParentData {
                     fill_width_fraction: width,
@@ -730,7 +739,7 @@ impl ModifierChainHandle {
             )
         });
         if let Some(data) = data {
-            self.parent_data.set(data);
+            self.set_parent_data(data);
         }
     }
 
@@ -738,7 +747,9 @@ impl ModifierChainHandle {
     fn resolve(&mut self) {
         // Most chains hold none: theirs is the default data, kept as none.
         if !self.chain.has_capability(NodeCapabilities::PARENT_DATA) {
-            self.parent_data = SharedParentData::default();
+            if let Some(rare) = self.rare.as_deref_mut() {
+                rare.parent_data = SharedParentData::default();
+            }
             return;
         }
         let Resolution {
@@ -760,8 +771,9 @@ impl ModifierChainHandle {
             fill_height_fraction: fill_height.unwrap_or_default(),
             layout_data,
         };
-        if !self.parent_data.read(|current| *current == data) {
-            self.parent_data.set(data);
+        let current = self.parent_data();
+        if !current.read(|current| *current == data) {
+            self.set_parent_data(data);
         }
     }
 }

@@ -79,7 +79,7 @@ impl TextPreparedLayoutCacheEntry {
 }
 
 // Inline 1-entry cache for the dominant `min_width == 0.0` case: 24 B so
-// `RefCell<TextLayoutCache>` fits in 32 B and `TextModifierNode` fits in 96 B.
+// `RefCell<TextLayoutCache>` fits in 32 B and `TextModifierNode` fits in 80 B.
 #[derive(Debug, Default)]
 pub(super) enum TextLayoutCache {
     #[default]
@@ -91,7 +91,7 @@ pub(super) enum TextLayoutCache {
     },
     #[expect(
         clippy::box_collection,
-        reason = "keeps TextLayoutCache at 24 B so TextModifierNode stays 96 B"
+        reason = "keeps TextLayoutCache at 24 B so TextModifierNode stays 80 B"
     )]
     Many(Box<Vec<TextPreparedLayoutCacheEntry>>),
 }

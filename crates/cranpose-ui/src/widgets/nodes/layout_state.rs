@@ -10,9 +10,10 @@ use crate::modifier::{Point, Size};
 /// The running layout pass and how many placed nodes it has cleared and not
 /// placed again yet: the nodes it unplaces, unless their parents place them
 /// before it ends. Ids start past 0, the pass a node no pass cleared names.
-pub(super) const PLACEMENT_PASS_MASK: u32 = (1 << 30) - 1;
+pub(super) const PLACEMENT_PASS_MASK: u32 = (1 << 29) - 1;
 pub(super) const STATE_PLACED_BIT: u32 = 1 << 31;
 pub(super) const STATE_Z_INDEX_PLACER_BIT: u32 = 1 << 30;
+pub(super) const STATE_RARE_CELLS_BIT: u32 = 1 << 29;
 
 pub(crate) struct PlacementPass {
     id: Cell<u32>,

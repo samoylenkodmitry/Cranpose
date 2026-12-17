@@ -68,6 +68,11 @@ impl Default for FontScaleCurve {
 }
 
 impl FontScaleCurve {
+    #[inline]
+    pub(crate) fn is_default(self) -> bool {
+        self.scale.to_bits() == 1.0f32.to_bits() && std::ptr::eq(self.knots, &NO_KNOTS)
+    }
+
     /// The plain multiplier: what every platform without a conversion table
     /// does, and what Android itself did before it had one.
     pub const fn linear(scale: f32) -> Self {

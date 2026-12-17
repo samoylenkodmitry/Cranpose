@@ -6,10 +6,7 @@ use std::{ops::Deref, rc::Rc};
 
 use cranpose_ui_layout::{AlignmentLines, Constraints, FlexParentData, ParentData};
 
-use super::{
-    core::{Measurable, Placeable},
-    read_cell,
-};
+use super::core::{Measurable, Placeable};
 use crate::{
     modifier::Size,
     widgets::nodes::{IntrinsicKind, LayoutParts},
@@ -42,7 +39,7 @@ impl LayoutChildMeasurable {
             return None;
         }
         record.with_builder(|_| ())?;
-        Some(read_cell(&record.parent_data, |data| data.read(read)))
+        Some(record.with_parent_data(read))
     }
 
     // How many state reads the pass that binds the child has kept.
