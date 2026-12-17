@@ -167,7 +167,7 @@ impl ModifierChainNodeRef<'_> {
     #[inline]
     pub fn aggregate_child_capabilities(&self) -> NodeCapabilities {
         match self.position {
-            ChainPosition::Head => self.chain.aggregated_capabilities,
+            ChainPosition::Head => self.chain.capabilities(),
             ChainPosition::Node(index) => self.chain.order_at(index).2,
             ChainPosition::Tail => NodeCapabilities::empty(),
         }

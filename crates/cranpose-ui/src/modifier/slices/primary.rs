@@ -1,13 +1,14 @@
 // Inline storage for the common single-draw and text cases of
 // `ModifierNodeSlices`. Spills to a recycled boxed struct for draw+text or
-// multiple draws so `PrimarySlice` stays 32 B and scrolling chips reuse
+// multiple draws so `PrimarySlice` stays 24 B and scrolling chips reuse
 // allocations across frames.
 
 use std::{
     ops::{Deref, DerefMut},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
+use cranpose_ui_graphics::EdgeInsets;
 use smallvec::SmallVec;
 
 use super::{ExtraSlices, FieldText};
@@ -19,6 +20,7 @@ use crate::{
     },
     text_modifier_node::TextPreparedLayoutHandle,
     thread_state,
+    widgets::nodes::LayoutParts,
 };
 
 const SPARE_MULTI_SLICES: usize = 64;
@@ -101,18 +103,89 @@ pub(super) enum PrimarySlice {
     #[default]
     Empty,
     OneDraw(DrawCommand),
-    Text(TextSlice),
+    TextNode(TextPreparedLayoutHandle),
+    // Common zero-padding text coordinators stay <= 16 B so rustc packs them
+    // into `DrawCommand`'s niche and keeps `PrimarySlice`, `ModifierNodeSlices`
+    // and `SlicesStorage` at 24 B.
+    TextPlaced0 {
+        layout: TextPreparedLayoutHandle,
+        parts: Weak<LayoutParts>,
+    },
+    TextPlaced1 {
+        layout: TextPreparedLayoutHandle,
+        parts: Weak<LayoutParts>,
+    },
+    TextPlaced2 {
+        layout: TextPreparedLayoutHandle,
+        parts: Weak<LayoutParts>,
+    },
+    TextPlaced3 {
+        layout: TextPreparedLayoutHandle,
+        parts: Weak<LayoutParts>,
+    },
+    TextInset(Box<InsetTextSlice>),
+    TextField(Rc<FieldText>),
     Many(PooledMultiSlice),
     // Clips, graphics layers, pointer input, window geometry sinks and live
     // resolvers share one boxed cold payload with multi-draw/text storage so
-    // `ModifierNodeSlices` and `SlicesStorage` stay 32 B.
+    // `ModifierNodeSlices` and `SlicesStorage` stay 24 B.
     WithExtra(Box<ExtraPrimarySlice>),
 }
 
 const _: () = assert!(
-    size_of::<PrimarySlice>() <= 32,
-    "PrimarySlice stays at most 32 B"
+    size_of::<PrimarySlice>() <= 24,
+    "PrimarySlice stays at most 24 B"
 );
+
+#[derive(Clone, Copy)]
+pub(super) enum TextSliceRef<'a> {
+    Node(&'a TextPreparedLayoutHandle),
+    Placed {
+        layout: &'a TextPreparedLayoutHandle,
+        parts: &'a Weak<LayoutParts>,
+        ordinal: usize,
+    },
+    Compact {
+        layout: &'a TextPreparedLayoutHandle,
+        coordinator: &'a CompactCoordinatorRect,
+    },
+    Inset(&'a InsetTextSlice),
+    Field(&'a FieldText),
+}
+
+impl<'a> TextSliceRef<'a> {
+    #[inline]
+    pub(super) fn text_layout(self) -> Option<&'a TextPreparedLayoutHandle> {
+        match self {
+            Self::Node(layout) | Self::Placed { layout, .. } | Self::Compact { layout, .. } => {
+                Some(layout)
+            }
+            Self::Inset(inset) => Some(&inset.layout),
+            Self::Field(_) => None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn rect(self, node_size: Size) -> Rect {
+        match self {
+            Self::Node(_) => Rect {
+                x: 0.0,
+                y: 0.0,
+                width: node_size.width,
+                height: node_size.height,
+            },
+            Self::Placed { parts, ordinal, .. } => CompactCoordinatorRect::placed_rect(
+                parts,
+                ordinal,
+                EdgeInsets::default(),
+                node_size,
+            ),
+            Self::Compact { coordinator, .. } => coordinator.rect(node_size),
+            Self::Inset(inset) => inset.coordinator.rect(node_size),
+            Self::Field(field) => field.coordinator.rect(node_size),
+        }
+    }
+}
 
 impl PrimarySlice {
     #[inline]
@@ -139,6 +212,82 @@ impl PrimarySlice {
         self.promote_extra()
     }
 
+    fn from_text(text: TextSlice) -> Self {
+        match text {
+            TextSlice::Text {
+                layout,
+                coordinator: CompactCoordinatorRect::Node,
+            } => Self::TextNode(layout),
+            TextSlice::Text {
+                layout,
+                coordinator: CompactCoordinatorRect::Placed { parts, ordinal: 0 },
+            } => Self::TextPlaced0 { layout, parts },
+            TextSlice::Text {
+                layout,
+                coordinator: CompactCoordinatorRect::Placed { parts, ordinal: 1 },
+            } => Self::TextPlaced1 { layout, parts },
+            TextSlice::Text {
+                layout,
+                coordinator: CompactCoordinatorRect::Placed { parts, ordinal: 2 },
+            } => Self::TextPlaced2 { layout, parts },
+            TextSlice::Text {
+                layout,
+                coordinator: CompactCoordinatorRect::Placed { parts, ordinal: 3 },
+            } => Self::TextPlaced3 { layout, parts },
+            TextSlice::Text {
+                layout,
+                coordinator,
+            } => Self::TextInset(Box::new(InsetTextSlice {
+                layout,
+                coordinator: coordinator.into_coordinator_rect(),
+            })),
+            TextSlice::InsetText(inset) => Self::TextInset(inset),
+            TextSlice::Field(field) => Self::TextField(field),
+        }
+    }
+
+    fn into_text_slice(self) -> Option<TextSlice> {
+        match self {
+            Self::TextNode(layout) => Some(TextSlice::Text {
+                layout,
+                coordinator: CompactCoordinatorRect::Node,
+            }),
+            Self::TextPlaced0 { layout, parts } => Some(TextSlice::Text {
+                layout,
+                coordinator: CompactCoordinatorRect::Placed { parts, ordinal: 0 },
+            }),
+            Self::TextPlaced1 { layout, parts } => Some(TextSlice::Text {
+                layout,
+                coordinator: CompactCoordinatorRect::Placed { parts, ordinal: 1 },
+            }),
+            Self::TextPlaced2 { layout, parts } => Some(TextSlice::Text {
+                layout,
+                coordinator: CompactCoordinatorRect::Placed { parts, ordinal: 2 },
+            }),
+            Self::TextPlaced3 { layout, parts } => Some(TextSlice::Text {
+                layout,
+                coordinator: CompactCoordinatorRect::Placed { parts, ordinal: 3 },
+            }),
+            Self::TextInset(inset) => Some(TextSlice::InsetText(inset)),
+            Self::TextField(field) => Some(TextSlice::Field(field)),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn is_text_only(&self) -> bool {
+        matches!(
+            self,
+            Self::TextNode(_)
+                | Self::TextPlaced0 { .. }
+                | Self::TextPlaced1 { .. }
+                | Self::TextPlaced2 { .. }
+                | Self::TextPlaced3 { .. }
+                | Self::TextInset(_)
+                | Self::TextField(_)
+        )
+    }
+
     #[cold]
     #[inline(never)]
     fn promote_extra(&mut self) -> &mut ExtraSlices {
@@ -146,12 +295,12 @@ impl PrimarySlice {
         match std::mem::take(self) {
             Self::Empty => {}
             Self::OneDraw(command) => multi.draw_commands.push(command),
-            Self::Text(text) => multi.text = Some(text),
             Self::Many(mut pooled) => {
                 multi.draw_commands = std::mem::take(&mut pooled.draw_commands);
                 multi.text = pooled.text.take();
             }
             Self::WithExtra(_) => unreachable!("promote_extra called on WithExtra"),
+            text => multi.text = text.into_text_slice(),
         }
         *self = Self::WithExtra(Box::new(ExtraPrimarySlice {
             multi,
@@ -166,79 +315,90 @@ impl PrimarySlice {
     #[inline]
     pub(super) fn draw_commands(&self) -> &[DrawCommand] {
         match self {
-            Self::Empty | Self::Text(_) => &[],
             Self::OneDraw(command) => std::slice::from_ref(command),
             Self::Many(multi) => &multi.draw_commands,
             Self::WithExtra(boxed) => &boxed.multi.draw_commands,
+            _ => &[],
         }
     }
 
     #[inline]
     pub(super) fn draw_len(&self) -> usize {
         match self {
-            Self::Empty | Self::Text(_) => 0,
             Self::OneDraw(_) => 1,
             Self::Many(multi) => multi.draw_commands.len(),
             Self::WithExtra(boxed) => boxed.multi.draw_commands.len(),
+            _ => 0,
         }
     }
 
     pub(super) fn draw_capacity(&self) -> usize {
         match self {
-            Self::Empty | Self::Text(_) => 0,
             Self::OneDraw(_) => 1,
             Self::Many(multi) => multi.draw_commands.capacity(),
             Self::WithExtra(boxed) => boxed.multi.draw_commands.capacity(),
+            _ => 0,
         }
     }
 
     pub(super) fn draw_heap_capacity(&self) -> usize {
         match self {
-            Self::Empty | Self::Text(_) | Self::OneDraw(_) => 0,
-            Self::Many(multi) => {
-                if multi.draw_commands.spilled() {
-                    multi.draw_commands.capacity()
-                } else {
-                    0
-                }
+            Self::Many(multi) if multi.draw_commands.spilled() => multi.draw_commands.capacity(),
+            Self::WithExtra(boxed) if boxed.multi.draw_commands.spilled() => {
+                boxed.multi.draw_commands.capacity()
             }
-            Self::WithExtra(boxed) => {
-                if boxed.multi.draw_commands.spilled() {
-                    boxed.multi.draw_commands.capacity()
-                } else {
-                    0
-                }
-            }
+            _ => 0,
         }
     }
 
     #[inline]
-    pub(super) fn text(&self) -> Option<&TextSlice> {
+    pub(super) fn text(&self) -> Option<TextSliceRef<'_>> {
         match self {
             Self::Empty | Self::OneDraw(_) => None,
-            Self::Text(text) => Some(text),
-            Self::Many(multi) => multi.text.as_ref(),
-            Self::WithExtra(boxed) => boxed.multi.text.as_ref(),
+            Self::TextNode(layout) => Some(TextSliceRef::Node(layout)),
+            Self::TextPlaced0 { layout, parts } => Some(TextSliceRef::Placed {
+                layout,
+                parts,
+                ordinal: 0,
+            }),
+            Self::TextPlaced1 { layout, parts } => Some(TextSliceRef::Placed {
+                layout,
+                parts,
+                ordinal: 1,
+            }),
+            Self::TextPlaced2 { layout, parts } => Some(TextSliceRef::Placed {
+                layout,
+                parts,
+                ordinal: 2,
+            }),
+            Self::TextPlaced3 { layout, parts } => Some(TextSliceRef::Placed {
+                layout,
+                parts,
+                ordinal: 3,
+            }),
+            Self::TextInset(inset) => Some(TextSliceRef::Inset(inset)),
+            Self::TextField(field) => Some(TextSliceRef::Field(field)),
+            Self::Many(multi) => multi.text.as_ref().map(TextSlice::as_ref),
+            Self::WithExtra(boxed) => boxed.multi.text.as_ref().map(TextSlice::as_ref),
         }
     }
 
     pub(super) fn is_empty(&self) -> bool {
         match self {
             Self::Empty => true,
-            Self::OneDraw(_) | Self::Text(_) => false,
             Self::Many(multi) => multi.draw_commands.is_empty() && multi.text.is_none(),
             Self::WithExtra(boxed) => {
                 boxed.multi.draw_commands.is_empty()
                     && boxed.multi.text.is_none()
                     && boxed.extra.is_empty()
             }
+            _ => false,
         }
     }
 
     pub(super) fn clear(&mut self) {
         match self {
             Self::Empty => {}
-            Self::OneDraw(_) | Self::Text(_) => *self = Self::Empty,
             Self::Many(multi) => {
                 multi.draw_commands.clear();
                 multi.text = None;
@@ -248,6 +408,7 @@ impl PrimarySlice {
                 boxed.multi.text = None;
                 boxed.extra.clear();
             }
+            _ => *self = Self::Empty,
         }
     }
 
@@ -268,13 +429,13 @@ impl PrimarySlice {
                 multi.draw_commands.reserve_exact(min_draw_cap.max(1));
                 multi.draw_commands.push(command);
             }
-            Self::Text(text) => {
+            Self::Many(_) | Self::WithExtra(_) => unreachable!(),
+            text => {
                 if min_draw_cap > 0 {
                     multi.draw_commands.reserve_exact(min_draw_cap);
                 }
-                multi.text = Some(text);
+                multi.text = text.into_text_slice();
             }
-            Self::Many(_) | Self::WithExtra(_) => unreachable!(),
         }
         *self = Self::Many(multi);
         match self {
@@ -284,8 +445,11 @@ impl PrimarySlice {
     }
 
     pub(super) fn set_text(&mut self, text: TextSlice) {
+        if matches!(self, Self::Empty) || self.is_text_only() {
+            *self = Self::from_text(text);
+            return;
+        }
         match self {
-            Self::Empty | Self::Text(_) => *self = Self::Text(text),
             Self::OneDraw(_) => {
                 self.promote_many(1).text = Some(text);
             }
@@ -295,6 +459,7 @@ impl PrimarySlice {
             Self::WithExtra(boxed) => {
                 boxed.multi.text = Some(text);
             }
+            _ => unreachable!(),
         }
     }
 
@@ -326,9 +491,6 @@ impl PrimarySlice {
     pub(super) fn push_draw(&mut self, command: DrawCommand) {
         match self {
             Self::Empty => *self = Self::OneDraw(command),
-            Self::Text(_) => {
-                self.promote_many(1).draw_commands.push(command);
-            }
             Self::OneDraw(_) => {
                 self.promote_many(2).draw_commands.push(command);
             }
@@ -337,6 +499,9 @@ impl PrimarySlice {
             }
             Self::WithExtra(boxed) => {
                 boxed.multi.draw_commands.push(command);
+            }
+            _ => {
+                self.promote_many(1).draw_commands.push(command);
             }
         }
     }
@@ -385,7 +550,7 @@ impl PrimarySlice {
             (0, false) => *self = Self::Empty,
             (0, true) => {
                 if let Some(text) = multi.text.take() {
-                    *self = Self::Text(text);
+                    *self = Self::from_text(text);
                 }
             }
             (1, false) => {
@@ -408,8 +573,7 @@ pub(super) struct InsetTextSlice {
 }
 
 // The text a node shows and the coordinator rect it draws in. Common zero and
-// uniform padding fit inline in 24 B via `CompactCoordinatorRect`, allowing
-// `PrimarySlice` to stay at 32 B.
+// uniform padding fit inline in 24 B via `CompactCoordinatorRect`, for draw+text nodes.
 #[derive(Clone)]
 pub(super) enum TextSlice {
     Text {
@@ -437,19 +601,17 @@ impl TextSlice {
     }
 
     #[inline]
-    pub(super) fn text_layout(&self) -> Option<&TextPreparedLayoutHandle> {
+    pub(super) fn as_ref(&self) -> TextSliceRef<'_> {
         match self {
-            Self::Text { layout, .. } => Some(layout),
-            Self::InsetText(inset) => Some(&inset.layout),
-            Self::Field(_) => None,
-        }
-    }
-
-    pub(super) fn rect(&self, node_size: Size) -> Rect {
-        match self {
-            Self::Text { coordinator, .. } => coordinator.rect(node_size),
-            Self::InsetText(inset) => inset.coordinator.rect(node_size),
-            Self::Field(field) => field.coordinator.rect(node_size),
+            Self::Text {
+                layout,
+                coordinator,
+            } => TextSliceRef::Compact {
+                layout,
+                coordinator,
+            },
+            Self::InsetText(inset) => TextSliceRef::Inset(inset),
+            Self::Field(field) => TextSliceRef::Field(field),
         }
     }
 }

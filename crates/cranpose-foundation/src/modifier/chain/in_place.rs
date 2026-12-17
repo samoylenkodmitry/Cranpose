@@ -245,35 +245,29 @@ fn build_entries<'a, I>(
 ) where
     I: Iterator<Item = &'a DynModifierElement>,
 {
-    chain.entries.reserve_exact(
-        elements.size_hint().0 + usize::from(tail.is_some()),
-        chain.aggregated_capabilities,
-    );
+    chain
+        .entries
+        .reserve_exact(elements.size_hint().0 + usize::from(tail.is_some()));
+    let attached = chain.is_attached();
     let mut capabilities = NodeCapabilities::empty();
     let mut delegating = false;
     for element in elements {
-        let (entry, delegated) = new_entry(element, context, chain.attached);
+        let (entry, delegated) = new_entry(element, context, attached);
         capabilities |= entry.capabilities();
         delegating |= delegated;
-        chain
-            .entries
-            .push(entry, &mut chain.aggregated_capabilities);
+        chain.entries.push(entry);
     }
     if let Some(tail) = tail {
-        let (tail_entry, tail_delegating) = tail.build_entry(chain.attached, context);
+        let (tail_entry, tail_delegating) = tail.build_entry(attached, context);
         capabilities |= tail_entry.capabilities();
         delegating |= tail_delegating;
-        chain
-            .entries
-            .push(tail_entry, &mut chain.aggregated_capabilities);
+        chain.entries.push(tail_entry);
     }
     request_auto_invalidations(context, capabilities);
     if delegating {
         chain.order_with_delegates();
     } else {
-        chain
-            .entries
-            .clear_delegated_order(&mut chain.aggregated_capabilities);
+        chain.entries.clear_delegated_order();
     }
     chain.link_aggregates();
 }

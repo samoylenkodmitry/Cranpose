@@ -359,7 +359,7 @@ fn perf_large_retained_subtree_restore_preserves_exact_ranges() {
     assert_eq!(
         harness.table.groups[child_index..child_index + RESTORED_GROUP_COUNT]
             .iter()
-            .map(|group| group.node_len as usize)
+            .map(|group| harness.table.group_side.node_len(group) as usize)
             .sum::<usize>(),
         RESTORED_GROUP_COUNT
     );

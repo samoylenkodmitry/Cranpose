@@ -11,11 +11,13 @@ use super::{
 use crate::{
     AnchorId,
     collections::map::{HashMap, HashSet},
+    slot::GroupSideData,
 };
 
 pub(super) struct SlotTreeView<'a> {
     pub(super) tree: SlotTreeContext,
     pub(super) groups: &'a [GroupRecord],
+    pub(super) group_side: &'a GroupSideData,
     pub(super) payloads: &'a dyn SegmentItems<Item = PayloadRecord>,
     pub(super) nodes: &'a [NodeRecord],
 }
@@ -205,12 +207,15 @@ impl SlotTreeChecks for ActiveSlotTreeChecks<'_> {
     ) -> Result<(), SlotInvariantError> {
         if self
             .sibling_keys
-            .insert((group.parent_anchor, group.key), group_index)
+            .insert(
+                (group.parent_anchor, self.table.group_side.group_key(group)),
+                group_index,
+            )
             .is_some()
         {
             return Err(SlotInvariantError::DuplicateSiblingKey {
                 parent_anchor: group.parent_anchor,
-                key: group.key,
+                key: self.table.group_side.group_key(group),
             });
         }
         Ok(())
@@ -325,8 +330,8 @@ pub(super) fn validate_slot_tree(
         }
 
         let expected_depth = checked_usize_to_u32(stack.len(), "validation group depth");
-        if group.depth != expected_depth {
-            return Err(view.bad_depth(index, expected_depth, group.depth));
+        if group.depth() != expected_depth {
+            return Err(view.bad_depth(index, expected_depth, group.depth()));
         }
 
         let subtree_end = index
@@ -366,7 +371,7 @@ pub(super) fn validate_slot_tree(
     let mut expected_subtree_node_count = view
         .groups
         .iter()
-        .map(|group| group.node_len)
+        .map(|group| view.group_side.node_len(group))
         .collect::<Vec<_>>();
     for index in (0..view.groups.len()).rev() {
         let parent_anchor = view.groups[index].parent_anchor;

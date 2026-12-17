@@ -1,7 +1,7 @@
 use super::{
-    AnchorRegistry, DeferredDrop, GroupRecord, MovableIndex, NodeRecord, PayloadAnchorRegistry,
-    SlotLifecycleCoordinator, SlotWriteSessionState, debug::SlotTableDiagnostics,
-    payload_store::PayloadStore,
+    AnchorRegistry, DeferredDrop, GroupRecord, GroupSideData, MovableIndex, NodeRecord,
+    PayloadAnchorRegistry, SlotLifecycleCoordinator, SlotWriteSessionState,
+    debug::SlotTableDiagnostics, payload_store::PayloadStore,
 };
 use crate::collections::growth_slack::GrowthSlack;
 
@@ -44,6 +44,7 @@ pub(crate) struct SlotWriteSession<'a> {
 pub struct SlotTable {
     storage_id: SlotStorageIdentity,
     pub(super) groups: Vec<GroupRecord>,
+    pub(super) group_side: GroupSideData,
     pub(super) payloads: PayloadStore,
     pub(super) nodes: Vec<NodeRecord>,
     pub(super) anchors: AnchorRegistry,
@@ -61,6 +62,7 @@ impl SlotTable {
         Self {
             storage_id: SlotStorageIdentity::new(),
             groups: Vec::new(),
+            group_side: GroupSideData::default(),
             payloads: PayloadStore::default(),
             nodes: Vec::new(),
             anchors: AnchorRegistry::new(),
@@ -106,6 +108,7 @@ impl SlotTable {
 
     pub(crate) fn compact_storage(&mut self) {
         self.groups.shrink_to_fit();
+        self.group_side.shrink_to_fit();
         self.payloads.compact();
         self.nodes.shrink_to_fit();
         self.anchors.shrink_to_fit();
@@ -133,6 +136,7 @@ impl SlotTable {
         let mut drops = Vec::with_capacity(self.payloads.len());
         self.payloads.drain_rev_drops(|drop| drops.push(drop));
         self.groups.clear();
+        self.group_side.clear();
         self.stale_group_indexes = metadata::StaleGroupIndexes::default();
         self.nodes.clear();
         self.anchors.clear();

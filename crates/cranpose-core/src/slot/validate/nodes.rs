@@ -18,7 +18,7 @@ pub(super) fn validate_group_nodes(
         return Err(view.node_start_mismatch(group_index, expected_node_start, node_start));
     }
 
-    let node_len = group.node_len as usize;
+    let node_len = view.group_side.node_len(group) as usize;
     let node_end = node_start.saturating_add(node_len);
     if node_end > view.nodes.len() {
         return Err(view.node_out_of_range(group_index, node_start, node_len, view.nodes.len()));

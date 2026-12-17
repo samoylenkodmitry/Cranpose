@@ -498,12 +498,16 @@ impl SlotWriteSession<'_> {
             return None;
         }
         let record = groups.get(cursor)?;
-        if record.key != key || record.parent_anchor != parent_anchor {
+        if !record.matches_key(key, &self.table.group_side) || record.parent_anchor != parent_anchor
+        {
             return None;
         }
         let anchor = record.anchor;
         let group = ActiveGroupId::new(cursor, record.generation);
-        let (payload_len, node_len) = (record.payload_len as usize, record.node_len as usize);
+        let (payload_len, node_len) = (
+            record.payload_len as usize,
+            self.table.group_side.node_len(record) as usize,
+        );
         let scope = record.scope.clone();
         self.state.consume_group_key(key);
         self.state

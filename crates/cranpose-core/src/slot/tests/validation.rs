@@ -82,13 +82,16 @@ fn validate_reports_duplicate_sibling_key_structurally() {
         session.end_group();
     }
 
-    table.groups[2].key = table.groups[1].key;
+    let dup_key = table.group_side.group_key(&table.groups[1]);
+    table
+        .group_side
+        .set_group_key(&mut table.groups[2], dup_key);
 
     assert_eq!(
         table.validate(),
         Err(SlotInvariantError::DuplicateSiblingKey {
             parent_anchor: table.groups[0].anchor,
-            key: table.groups[1].key,
+            key: dup_key,
         })
     );
 }
@@ -209,7 +212,7 @@ fn validate_reports_anchor_mismatch_for_missing_anchor_structurally() {
 #[test]
 fn validate_reports_bad_depth_structurally() {
     let mut table = composed_parent_child_table(Key(489), Key(490), None);
-    table.groups[1].depth = 0;
+    table.groups[1].set_depth(0);
 
     assert_eq!(
         table.validate(),
@@ -453,7 +456,7 @@ fn compact_anchor_registry_storage_preserves_active_group_anchors() {
         .table
         .groups
         .iter()
-        .map(|group| (group.anchor, group.key))
+        .map(|group| (group.anchor, harness.table.group_side.group_key(group)))
         .collect::<Vec<_>>();
 
     harness.table.compact_anchor_registry_storage(None);
@@ -472,7 +475,7 @@ fn compact_anchor_registry_storage_preserves_active_group_anchors() {
             .table
             .groups
             .iter()
-            .map(|group| (group.anchor, group.key))
+            .map(|group| (group.anchor, harness.table.group_side.group_key(group)))
             .collect::<Vec<_>>(),
         group_keys_before
     );
@@ -1187,7 +1190,7 @@ fn validate_reports_duplicate_node_id_structurally() {
         crate::slot::BRANCH_PATH_ROOT,
         0,
     ));
-    table.groups[0].node_len = 2;
+    table.group_side.set_node_len(&mut table.groups[0], 2);
     table.groups[0].subtree_node_count = 2;
 
     assert_eq!(
@@ -1236,7 +1239,7 @@ fn validate_reports_node_start_mismatch_structurally() {
 #[test]
 fn validate_reports_node_out_of_range_structurally() {
     let mut table = composed_group_with_value_and_node_table(Key(486));
-    table.groups[0].node_len = 2;
+    table.group_side.set_node_len(&mut table.groups[0], 2);
 
     assert_eq!(
         table.validate(),

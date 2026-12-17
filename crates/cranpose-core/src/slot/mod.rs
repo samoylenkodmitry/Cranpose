@@ -43,7 +43,7 @@ pub use debug::{
     SlotDebugSnapshot, SlotRetentionDebugStats, SlotTableDebugStats, SlotTableLocalDebugStats,
 };
 pub(crate) use detach::dispose_detached_node_now;
-use groups::GroupRecord;
+use groups::{GroupRecord, GroupSideData};
 pub(crate) use lifecycle::{DeferredDrop, SlotLifecycleCoordinator};
 pub(crate) use movable::{
     MOVABLE_PLACEHOLDER_STATIC_KEY, MOVABLE_STATIC_KEY, MovableAttachment, MovableIndex,

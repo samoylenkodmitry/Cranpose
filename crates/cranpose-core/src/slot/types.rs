@@ -5,7 +5,7 @@ use std::{
 
 use smallvec::SmallVec;
 
-use super::{DeferredDrop, GroupRecord, MOVABLE_STATIC_KEY, checked_usize_to_u32};
+use super::{DeferredDrop, GroupRecord, GroupSideData, MOVABLE_STATIC_KEY, checked_usize_to_u32};
 use crate::{AnchorId, Key, NodeId, PackedNodeId, RecomposeScope, collections::map::HashSet};
 
 /// The root nodes of a group's subtree: most groups have a few, kept inline.
@@ -458,6 +458,7 @@ pub(crate) const BRANCH_PATH_ROOT: Key = Key(0xcbf2_9ce4_8422_2325);
 
 pub(crate) struct DetachedSubtree {
     pub(super) groups: Vec<GroupRecord>,
+    pub(super) group_side: GroupSideData,
     pub(super) payloads: Vec<PayloadRecord>,
     pub(super) nodes: Vec<NodeRecord>,
 }
@@ -472,11 +473,13 @@ impl DetachedSubtree {
 
     #[cfg(test)]
     pub(crate) fn root_key(&self) -> GroupKey {
-        self.root().key
+        self.group_side.group_key(self.root())
     }
 
     pub(crate) fn root_key_checked(&self) -> Option<GroupKey> {
-        self.groups.first().map(|group| group.key)
+        self.groups
+            .first()
+            .map(|group| self.group_side.group_key(group))
     }
 
     #[cfg(test)]

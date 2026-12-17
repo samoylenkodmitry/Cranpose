@@ -9,7 +9,7 @@
 use smallvec::SmallVec;
 
 use super::{
-    DetachedSubtree, GroupKey, GroupRecord, SlotTable, SlotWriteSession,
+    DetachedSubtree, GroupKey, GroupRecord, GroupSideData, SlotTable, SlotWriteSession,
     segments::{NodeSegment, PayloadSegment, extract_subtree_segment},
 };
 use crate::{
@@ -35,15 +35,17 @@ impl MovableIndex {
         }
     }
 
-    pub(in crate::slot) fn note_groups(&mut self, groups: &[GroupRecord]) {
+    pub(in crate::slot) fn note_groups(&mut self, groups: &[GroupRecord], side: &GroupSideData) {
         for group in groups {
-            self.note_group(group.key, group.anchor);
+            if let Some(id) = side.movable_id(group) {
+                self.anchors.insert(id, group.anchor);
+            }
         }
     }
 
-    pub(in crate::slot) fn forget_groups(&mut self, groups: &[GroupRecord]) {
+    pub(in crate::slot) fn forget_groups(&mut self, groups: &[GroupRecord], side: &GroupSideData) {
         for group in groups {
-            if let Some(id) = group.key.movable_id()
+            if let Some(id) = side.movable_id(group)
                 && self.anchors.get(&id) == Some(&group.anchor)
             {
                 self.anchors.remove(&id);
@@ -118,6 +120,9 @@ impl SlotTable {
             };
             payloads.insert(payload.anchor(), anchor);
         }
+        subtree
+            .group_side
+            .remap_for_groups(&subtree.groups, &groups);
         let owner = |old: AnchorId| groups.get(&old).copied().unwrap_or(AnchorId::INVALID);
         for group in &mut subtree.groups {
             group.anchor = owner(group.anchor);
@@ -234,7 +239,7 @@ impl DetachedSubtree {
         let Some(offset) = self
             .groups
             .get(1..)
-            .and_then(|rest| rest.iter().position(|group| group.key.is_movable()))
+            .and_then(|rest| rest.iter().position(GroupRecord::is_movable))
         else {
             return Vec::new();
         };
@@ -249,7 +254,7 @@ impl DetachedSubtree {
         let mut index = start;
         while index < self.groups.len() {
             let group = &self.groups[index];
-            let Some(movable_id) = group.key.movable_id() else {
+            let Some(movable_id) = self.group_side.movable_id(group) else {
                 index += 1;
                 continue;
             };
@@ -299,22 +304,26 @@ impl DetachedSubtree {
         let mut groups = self.groups.drain(index..end).collect::<Vec<_>>();
         let payloads = extract_subtree_segment::<PayloadSegment, _>(
             &mut self.groups,
+            &self.group_side,
             &mut self.payloads,
             index,
             &mut groups,
         );
         let nodes = extract_subtree_segment::<NodeSegment, _>(
             &mut self.groups,
+            &self.group_side,
             &mut self.nodes,
             index,
             &mut groups,
         );
-        let root_depth = groups[0].depth;
+        let group_side = self.group_side.take_for_groups(&groups);
+        let root_depth = groups[0].depth();
         for group in &mut groups {
-            group.depth = group
-                .depth
+            let shifted = group
+                .depth()
                 .checked_sub(root_depth)
                 .expect("group depth underflow");
+            group.set_depth(shifted);
         }
         groups[0].parent_anchor = AnchorId::INVALID;
         let span = u32::try_from(groups.len()).expect("split movable span overflow");
@@ -322,6 +331,7 @@ impl DetachedSubtree {
         self.shrink_ancestors_before(index, root_depth, span, node_count);
         let subtree = Self {
             groups,
+            group_side,
             payloads,
             nodes,
         };
@@ -338,7 +348,7 @@ impl DetachedSubtree {
             if want == 0 {
                 break;
             }
-            if group.depth != want - 1 {
+            if group.depth() != want - 1 {
                 continue;
             }
             group.subtree_len = group

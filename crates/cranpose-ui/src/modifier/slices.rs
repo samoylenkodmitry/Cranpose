@@ -13,7 +13,7 @@ mod snapshot;
 use outer_layer::OuterLayer;
 pub use outer_layer::OuterLayerSlice;
 pub(crate) use primary::MultiSlice;
-use primary::{PrimarySlice, TextSlice};
+use primary::{PrimarySlice, TextSlice, TextSliceRef};
 pub use snapshot::{ModifierSlicesRef, collect_modifier_slices, collect_slices_from_modifier};
 pub(crate) use snapshot::{SlicesSnapshot, SlicesSource, SlicesStorage, collect_slices_aside};
 
@@ -48,8 +48,8 @@ pub struct ModifierNodeSlices {
 }
 
 const _: () = assert!(
-    size_of::<ModifierNodeSlices>() <= 32,
-    "ModifierNodeSlices stays at most 32 B"
+    size_of::<ModifierNodeSlices>() <= 24,
+    "ModifierNodeSlices stays at most 24 B"
 );
 
 // What a chain's clips and graphics layers give: made at the chain's
@@ -633,7 +633,7 @@ impl ModifierNodeSlices {
     /// Returns the plain text the node shows, or `None` when the node shows no text.
     pub fn text_content(&self) -> Option<SliceTextRef<'_, str>> {
         Some(SliceTextRef(match self.primary.text()? {
-            TextSlice::Field(field) => TextBorrow::Field(field.content.text()),
+            TextSliceRef::Field(field) => TextBorrow::Field(field.content.text()),
             text => TextBorrow::Layout(text.text_layout()?.text_str()),
         }))
     }
@@ -641,14 +641,14 @@ impl ModifierNodeSlices {
     /// Returns the text the node shows with its span styles, or `None` when the node shows no text.
     pub fn annotated_text(&self) -> Option<SliceTextRef<'_, crate::text::AnnotatedString>> {
         Some(SliceTextRef(match self.primary.text()? {
-            TextSlice::Field(field) => TextBorrow::Field(&field.content),
+            TextSliceRef::Field(field) => TextBorrow::Field(&field.content),
             text => TextBorrow::Owned(Box::new(text.text_layout()?.annotated_text())),
         }))
     }
 
     pub(crate) fn annotated_text_owned(&self) -> Option<crate::text::AnnotatedString> {
         Some(match self.primary.text()? {
-            TextSlice::Field(field) => field.content.clone(),
+            TextSliceRef::Field(field) => field.content.clone(),
             text => text.text_layout()?.annotated_text(),
         })
     }
@@ -671,7 +671,7 @@ impl ModifierNodeSlices {
     /// Returns the style of the text the node shows, or `None` when the node shows no text.
     pub fn text_style(&self) -> Option<SliceTextRef<'_, TextStyle>> {
         Some(SliceTextRef(match self.primary.text()? {
-            TextSlice::Field(field) => TextBorrow::Field(&field.style),
+            TextSliceRef::Field(field) => TextBorrow::Field(&field.style),
             text => TextBorrow::Layout(text.text_layout()?.style()),
         }))
     }
@@ -681,7 +681,7 @@ impl ModifierNodeSlices {
     #[inline]
     pub fn text_layout_options(&self) -> Option<TextLayoutOptions> {
         match self.primary.text()? {
-            TextSlice::Field(_) => Some(TextLayoutOptions::default()),
+            TextSliceRef::Field(_) => Some(TextLayoutOptions::default()),
             text => Some(text.text_layout()?.options()),
         }
     }
@@ -695,8 +695,8 @@ impl ModifierNodeSlices {
     #[inline]
     pub fn text_pan_resolver(&self) -> Option<TextPanResolver> {
         match self.primary.text()? {
-            TextSlice::Field(field) => field.pan.clone(),
-            TextSlice::Text { .. } | TextSlice::InsetText(_) => None,
+            TextSliceRef::Field(field) => field.pan.clone(),
+            _ => None,
         }
     }
 
@@ -733,7 +733,7 @@ impl ModifierNodeSlices {
     #[inline]
     pub fn measured_text_layout(&self) -> Option<Rc<crate::text::PreparedTextLayout>> {
         match self.primary.text()? {
-            TextSlice::Field(field) => Some(field.layout.measured_layout(&field.style)),
+            TextSliceRef::Field(field) => Some(field.layout.measured_layout(&field.style)),
             text => text.text_layout()?.measured_layout(),
         }
     }

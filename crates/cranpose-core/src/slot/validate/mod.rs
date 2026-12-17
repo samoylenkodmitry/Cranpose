@@ -76,6 +76,7 @@ impl SlotTable {
             SlotTreeView {
                 tree: SlotTreeContext::Active,
                 groups,
+                group_side: &self.group_side,
                 payloads: &self.payloads,
                 nodes: &self.nodes,
             },

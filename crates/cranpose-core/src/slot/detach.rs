@@ -1,5 +1,5 @@
 use super::{
-    CheckedU32Delta, ChildCursor, DetachedSubtree, GroupKey, GroupRecord, SlotTable,
+    CheckedU32Delta, ChildCursor, DetachedSubtree, GroupKey, GroupRecord, GroupSideData, SlotTable,
     SlotWriteSessionState, SubtreeRange, checked_u32_delta, checked_usize_to_i64,
 };
 use crate::{AnchorId, Applier, NodeError, NodeId, remove_child_and_cleanup_now};
@@ -33,11 +33,10 @@ impl SlotTable {
             log::error!("slot table rejected empty detached subtree restore");
             return false;
         };
-        if root.key != key {
+        let root_key = subtree.group_side.group_key(root);
+        if root_key != key {
             log::error!(
-                "slot table rejected detached subtree restore for root key mismatch: expected {:?}, actual {:?}",
-                key,
-                root.key
+                "slot table rejected detached subtree restore for root key mismatch: expected {key:?}, actual {root_key:?}"
             );
             return false;
         }
@@ -117,6 +116,7 @@ impl SlotTable {
             );
             return DetachedSubtree {
                 groups: Vec::new(),
+                group_side: GroupSideData::default(),
                 payloads: Vec::new(),
                 nodes: Vec::new(),
             };
@@ -124,26 +124,29 @@ impl SlotTable {
         let root_subtree_len = removed_group_range.len();
         let root_subtree_node_count = self.groups[root_index].subtree_node_count;
         let mut removed_groups = self.detach_range(removed_group_range);
-        let Some(detached_root_depth) = removed_groups.first().map(|group| group.depth) else {
+        let Some(detached_root_depth) = removed_groups.first().map(GroupRecord::depth) else {
             log::error!("slot table detached an empty subtree for group index {root_index}");
             return DetachedSubtree {
                 groups: removed_groups,
+                group_side: GroupSideData::default(),
                 payloads: Vec::new(),
                 nodes: Vec::new(),
             };
         };
         for group in &mut removed_groups {
-            group.depth = group.depth.checked_sub(detached_root_depth).unwrap_or_else(|| {
+            let shifted = group.depth().checked_sub(detached_root_depth).unwrap_or_else(|| {
                 log::error!(
                     "slot table repaired detached subtree group depth below root depth during detach"
                 );
                 0
             });
+            group.set_depth(shifted);
         }
         removed_groups[0].parent_anchor = AnchorId::INVALID;
         let removed_payloads = self.detach_payloads_for_groups(root_index, &mut removed_groups);
         let removed_nodes = self.detach_nodes_for_groups(root_index, &mut removed_groups);
         self.clear_group_indexes(&removed_groups);
+        let removed_side = self.group_side.take_for_groups(&removed_groups);
         if refresh_indexes {
             self.refresh_group_indexes_from(root_index);
         }
@@ -156,6 +159,7 @@ impl SlotTable {
 
         let subtree = DetachedSubtree {
             groups: removed_groups,
+            group_side: removed_side,
             payloads: removed_payloads,
             nodes: removed_nodes,
         };
@@ -248,7 +252,7 @@ impl SlotTable {
                 );
                 return Err(subtree);
             };
-            let Some(depth) = self.groups[parent_index].depth.checked_add(1) else {
+            let Some(depth) = self.groups[parent_index].checked_next_depth() else {
                 log::error!(
                     "slot table rejected detached subtree restore because parent depth overflowed"
                 );
@@ -258,20 +262,24 @@ impl SlotTable {
         } else {
             0
         };
-        let depth_delta = i64::from(target_root_depth) - i64::from(subtree.groups[0].depth);
+        let depth_delta = i64::from(target_root_depth) - i64::from(subtree.groups[0].depth());
 
-        subtree.groups[0].key = key;
+        subtree
+            .group_side
+            .set_group_key(&mut subtree.groups[0], key);
         subtree.groups[0].parent_anchor = parent_anchor;
         let depth_delta = CheckedU32Delta::from_i64(depth_delta, "group depth");
         for group in &mut subtree.groups {
-            group.depth = checked_u32_delta(group.depth, depth_delta, 0, "group depth");
+            let shifted = checked_u32_delta(group.depth(), depth_delta, 0, "group depth");
+            group.set_depth(shifted);
         }
 
         subtree.mark_nodes_active();
         subtree.set_root_nodes_parent(parent_node);
+        self.group_side.merge_from(subtree.group_side);
         self.restore_payloads_for_groups(insert_index, &mut subtree.groups, subtree.payloads);
         self.restore_nodes_for_groups(insert_index, &mut subtree.groups, subtree.nodes);
-        self.movables.note_groups(&subtree.groups);
+        self.movables.note_groups(&subtree.groups, &self.group_side);
         self.groups
             .splice(insert_index..insert_index, subtree.groups);
         self.refresh_group_indexes_from(insert_index);

@@ -1,27 +1,293 @@
 #[cfg(any(test, debug_assertions))]
 use super::AnchorState;
-use super::{ActiveGroupId, ChildCursor, DirectChildRange, GroupKey, SlotTable, SubtreeRange};
-use crate::{AnchorId, RecomposeScope};
+use super::{
+    ActiveGroupId, ChildCursor, DirectChildRange, GroupKey, MOVABLE_STATIC_KEY, SlotTable,
+    SubtreeRange,
+};
+use crate::{AnchorId, Key, RecomposeScope, collections::map::HashMap};
 
+const GROUP_DEPTH_MASK: u16 = 0x7fff;
+const GROUP_HAS_EXPLICIT_KEY_BIT: u16 = 1 << 15;
+pub(in crate::slot) const MAX_GROUP_DEPTH: u32 = GROUP_DEPTH_MASK as u32;
+pub(in crate::slot) const LARGE_NODE_LEN_SENTINEL: u16 = u16::MAX;
+
+#[derive(Clone)]
 pub(super) struct GroupRecord {
-    pub(super) key: GroupKey,
+    pub(super) static_key: Key,
     pub(super) parent_anchor: AnchorId,
-    pub(super) depth: u32,
+    pub(super) anchor: AnchorId,
+    pub(super) scope: Option<RecomposeScope>,
+    pub(super) ordinal: u32,
     pub(super) subtree_len: u32,
     pub(super) payload_start: u32,
     pub(super) payload_len: u32,
     pub(super) node_start: u32,
-    pub(super) node_len: u32,
     pub(super) subtree_node_count: u32,
     pub(super) generation: u32,
-    pub(super) anchor: AnchorId,
-    pub(super) scope: Option<RecomposeScope>,
+    // Lower 15 bits hold depth (0..=32767); bit 15 marks an explicit key entry
+    // in `GroupSideData::explicit_keys`.
+    pub(in crate::slot) depth_and_flags: u16,
+    // Inline direct node count (`LARGE_NODE_LEN_SENTINEL` spills exact count to
+    // `GroupSideData::large_node_lens`).
+    pub(super) node_len_inline: u16,
 }
 
 const _: () = assert!(
-    size_of::<GroupRecord>() <= 80,
-    "GroupRecord stays at most 80 B"
+    size_of::<GroupRecord>() <= 64,
+    "GroupRecord stays at most 64 B"
 );
+
+impl GroupRecord {
+    #[inline]
+    pub(in crate::slot) fn pack_depth(depth: u32) -> u16 {
+        assert!(
+            depth <= MAX_GROUP_DEPTH,
+            "group depth {depth} exceeds MAX_GROUP_DEPTH ({MAX_GROUP_DEPTH})"
+        );
+        u16::try_from(depth).expect("MAX_GROUP_DEPTH fits in u16")
+    }
+
+    #[inline]
+    pub(in crate::slot) fn depth(&self) -> u32 {
+        u32::from(self.depth_and_flags & GROUP_DEPTH_MASK)
+    }
+
+    #[inline]
+    pub(in crate::slot) fn set_depth(&mut self, depth: u32) {
+        let flags = self.depth_and_flags & GROUP_HAS_EXPLICIT_KEY_BIT;
+        self.depth_and_flags = flags | Self::pack_depth(depth);
+    }
+
+    #[inline]
+    pub(in crate::slot) fn checked_next_depth(&self) -> Option<u32> {
+        let next = self.depth().checked_add(1)?;
+        (next <= MAX_GROUP_DEPTH).then_some(next)
+    }
+
+    #[inline]
+    pub(in crate::slot) fn has_explicit_key(&self) -> bool {
+        (self.depth_and_flags & GROUP_HAS_EXPLICIT_KEY_BIT) != 0
+    }
+
+    #[inline]
+    pub(in crate::slot) fn mark_explicit_key(&mut self) {
+        self.depth_and_flags |= GROUP_HAS_EXPLICIT_KEY_BIT;
+    }
+
+    #[inline]
+    pub(in crate::slot) fn clear_explicit_key(&mut self) {
+        self.depth_and_flags &= !GROUP_HAS_EXPLICIT_KEY_BIT;
+    }
+
+    #[inline]
+    pub(in crate::slot) fn is_movable(&self) -> bool {
+        self.static_key == MOVABLE_STATIC_KEY && self.has_explicit_key()
+    }
+
+    #[inline]
+    pub(in crate::slot) fn has_nodes(&self) -> bool {
+        self.node_len_inline > 0
+    }
+
+    #[inline]
+    pub(in crate::slot) fn matches_key(&self, key: GroupKey, side: &GroupSideData) -> bool {
+        if self.static_key != key.static_key || self.ordinal != key.ordinal {
+            return false;
+        }
+        match key.explicit_key() {
+            None => !self.has_explicit_key(),
+            Some(explicit) => self.has_explicit_key() && side.explicit_key(self) == Some(explicit),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct GroupSideMaps {
+    explicit_keys: HashMap<AnchorId, Key>,
+    large_node_lens: HashMap<AnchorId, u32>,
+}
+
+// Sparse side storage for groups with explicit keys or >= 65,535 direct nodes.
+// Boxed lazily so `SlotTable` and `DetachedSubtree` pay only one word when unused.
+#[derive(Clone, Default)]
+pub(in crate::slot) struct GroupSideData(Option<Box<GroupSideMaps>>);
+
+impl GroupSideData {
+    #[inline]
+    fn maps_mut(&mut self) -> &mut GroupSideMaps {
+        self.0.get_or_insert_with(Default::default)
+    }
+
+    #[inline]
+    pub(in crate::slot) fn explicit_key(&self, group: &GroupRecord) -> Option<Key> {
+        if group.has_explicit_key() {
+            self.0
+                .as_deref()
+                .and_then(|maps| maps.explicit_keys.get(&group.anchor).copied())
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub(in crate::slot) fn group_key(&self, group: &GroupRecord) -> GroupKey {
+        GroupKey::new(group.static_key, self.explicit_key(group), group.ordinal)
+    }
+
+    #[inline]
+    pub(in crate::slot) fn movable_id(&self, group: &GroupRecord) -> Option<Key> {
+        group
+            .is_movable()
+            .then(|| self.explicit_key(group))
+            .flatten()
+    }
+
+    #[inline]
+    pub(in crate::slot) fn set_group_key(&mut self, group: &mut GroupRecord, key: GroupKey) {
+        group.static_key = key.static_key;
+        group.ordinal = key.ordinal;
+        match key.explicit_key() {
+            Some(explicit) => {
+                group.mark_explicit_key();
+                self.maps_mut().explicit_keys.insert(group.anchor, explicit);
+            }
+            None => {
+                if group.has_explicit_key() {
+                    if let Some(maps) = self.0.as_deref_mut() {
+                        maps.explicit_keys.remove(&group.anchor);
+                    }
+                    group.clear_explicit_key();
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub(in crate::slot) fn node_len(&self, group: &GroupRecord) -> u32 {
+        if group.node_len_inline < LARGE_NODE_LEN_SENTINEL {
+            u32::from(group.node_len_inline)
+        } else {
+            self.0
+                .as_deref()
+                .and_then(|maps| maps.large_node_lens.get(&group.anchor).copied())
+                .unwrap_or(LARGE_NODE_LEN_SENTINEL as u32)
+        }
+    }
+
+    #[inline]
+    pub(in crate::slot) fn set_node_len(&mut self, group: &mut GroupRecord, len: u32) {
+        if let Ok(inline) = u16::try_from(len)
+            && inline < LARGE_NODE_LEN_SENTINEL
+        {
+            if group.node_len_inline == LARGE_NODE_LEN_SENTINEL
+                && let Some(maps) = self.0.as_deref_mut()
+            {
+                maps.large_node_lens.remove(&group.anchor);
+            }
+            group.node_len_inline = inline;
+        } else {
+            group.node_len_inline = LARGE_NODE_LEN_SENTINEL;
+            self.maps_mut().large_node_lens.insert(group.anchor, len);
+        }
+    }
+
+    pub(in crate::slot) fn take_for_groups(&mut self, groups: &[GroupRecord]) -> Self {
+        let Some(maps) = self.0.as_deref_mut() else {
+            return Self::default();
+        };
+        if maps.explicit_keys.is_empty() && maps.large_node_lens.is_empty() {
+            return Self::default();
+        }
+        let mut taken = Self::default();
+        for group in groups {
+            if group.has_explicit_key()
+                && let Some(explicit) = maps.explicit_keys.remove(&group.anchor)
+            {
+                taken
+                    .maps_mut()
+                    .explicit_keys
+                    .insert(group.anchor, explicit);
+            }
+            if group.node_len_inline == LARGE_NODE_LEN_SENTINEL
+                && let Some(len) = maps.large_node_lens.remove(&group.anchor)
+            {
+                taken.maps_mut().large_node_lens.insert(group.anchor, len);
+            }
+        }
+        taken
+    }
+
+    pub(in crate::slot) fn merge_from(&mut self, other: Self) {
+        let Some(other) = other.0 else {
+            return;
+        };
+        if other.explicit_keys.is_empty() && other.large_node_lens.is_empty() {
+            return;
+        }
+        if self.0.is_none() {
+            self.0 = Some(other);
+            return;
+        }
+        let maps = self.maps_mut();
+        if !other.explicit_keys.is_empty() {
+            maps.explicit_keys.extend(other.explicit_keys);
+        }
+        if !other.large_node_lens.is_empty() {
+            maps.large_node_lens.extend(other.large_node_lens);
+        }
+    }
+
+    pub(in crate::slot) fn remap_for_groups(
+        &mut self,
+        groups: &[GroupRecord],
+        map: &HashMap<AnchorId, AnchorId>,
+    ) {
+        let Some(old) = self.0.take() else {
+            return;
+        };
+        if old.explicit_keys.is_empty() && old.large_node_lens.is_empty() {
+            return;
+        }
+        let mut next_maps = GroupSideMaps::default();
+        next_maps.explicit_keys.reserve(old.explicit_keys.len());
+        next_maps.large_node_lens.reserve(old.large_node_lens.len());
+        for group in groups {
+            let next = map.get(&group.anchor).copied().unwrap_or(AnchorId::INVALID);
+            if group.has_explicit_key()
+                && let Some(&key) = old.explicit_keys.get(&group.anchor)
+            {
+                next_maps.explicit_keys.insert(next, key);
+            }
+            if group.node_len_inline == LARGE_NODE_LEN_SENTINEL
+                && let Some(&len) = old.large_node_lens.get(&group.anchor)
+            {
+                next_maps.large_node_lens.insert(next, len);
+            }
+        }
+        if !next_maps.explicit_keys.is_empty() || !next_maps.large_node_lens.is_empty() {
+            self.0 = Some(Box::new(next_maps));
+        }
+    }
+
+    pub(in crate::slot) fn clear(&mut self) {
+        if let Some(maps) = self.0.as_deref_mut() {
+            maps.explicit_keys.clear();
+            maps.large_node_lens.clear();
+        }
+    }
+
+    pub(in crate::slot) fn shrink_to_fit(&mut self) {
+        let Some(maps) = self.0.as_deref_mut() else {
+            return;
+        };
+        if maps.explicit_keys.is_empty() && maps.large_node_lens.is_empty() {
+            self.0 = None;
+            return;
+        }
+        maps.explicit_keys.shrink_to_fit();
+        maps.large_node_lens.shrink_to_fit();
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::slot) struct GroupSiblingRecord {
@@ -169,13 +435,18 @@ impl SlotTable {
     }
 
     #[cfg(test)]
+    pub(in crate::slot) fn group_explicit_key_at(&self, group_index: usize) -> Option<Key> {
+        self.group_side.explicit_key(&self.groups[group_index])
+    }
+
+    #[cfg(test)]
     pub(in crate::slot) fn group_subtree_node_count_at_index(&self, group_index: usize) -> usize {
         self.groups[group_index].subtree_node_count as usize
     }
 
     #[cfg(any(test, debug_assertions))]
     pub(in crate::slot) fn group_depth_at_index(&self, group_index: usize) -> usize {
-        self.groups[group_index].depth as usize
+        self.groups[group_index].depth() as usize
     }
 
     #[inline(always)]
@@ -186,7 +457,7 @@ impl SlotTable {
         self.groups
             .get(group_index)
             .map(|group| GroupSiblingRecord {
-                key: group.key,
+                key: self.group_side.group_key(group),
                 parent_anchor: group.parent_anchor,
                 anchor: group.anchor,
             })

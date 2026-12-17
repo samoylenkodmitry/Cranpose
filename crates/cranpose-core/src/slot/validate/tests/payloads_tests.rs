@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     AnchorId, Key,
-    slot::{GroupKey, PayloadAnchor, PayloadKind, PayloadType, segments::SegmentItems},
+    slot::{PayloadAnchor, PayloadKind, PayloadType, segments::SegmentItems},
 };
 
 fn one_payload_table() -> (SlotTable, AnchorId, PayloadAnchor) {
@@ -9,14 +9,15 @@ fn one_payload_table() -> (SlotTable, AnchorId, PayloadAnchor) {
     let owner = table.anchors.allocate();
     let payload_anchor = table.payload_anchors.allocate();
     table.groups.push(GroupRecord {
-        key: GroupKey::new(Key(9_000), None, 0),
+        static_key: Key(9_000),
+        ordinal: 0,
         parent_anchor: AnchorId::INVALID,
-        depth: 0,
+        depth_and_flags: GroupRecord::pack_depth(0),
         subtree_len: 1,
         payload_start: 0,
         payload_len: 1,
         node_start: 0,
-        node_len: 0,
+        node_len_inline: 0,
         subtree_node_count: 0,
         generation: 1,
         anchor: owner,

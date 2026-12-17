@@ -138,6 +138,18 @@ impl CompactCoordinatorRect {
         }
     }
 
+    pub(crate) fn placed_rect(
+        parts: &Weak<LayoutParts>,
+        ordinal: usize,
+        fallback: EdgeInsets,
+        node_size: Size,
+    ) -> Rect {
+        parts
+            .upgrade()
+            .and_then(|parts| parts.placed_coordinator_rect(ordinal, node_size))
+            .unwrap_or_else(|| fallback.inset_rect(node_size))
+    }
+
     pub(crate) fn rect(&self, node_size: Size) -> Rect {
         self.target()
             .and_then(|(parts, ordinal)| {
@@ -155,6 +167,40 @@ impl CompactCoordinatorRect {
             other.target(),
             other.fallback_padding(),
         )
+    }
+
+    pub(crate) fn into_coordinator_rect(self) -> CoordinatorRect {
+        match self {
+            Self::Node => CoordinatorRect::Node,
+            Self::Placed { parts, ordinal } => CoordinatorRect::Placed { parts, ordinal },
+            Self::PlacedUniform {
+                parts,
+                ordinal,
+                inset,
+            } => CoordinatorRect::PlacedHorizontal {
+                parts,
+                ordinal,
+                left: inset,
+                right: inset,
+                vertical: inset,
+            },
+            Self::PlacedSymmetric {
+                parts,
+                ordinal,
+                horizontal_q16,
+                vertical_q16,
+            } => {
+                let horizontal = decode_inset_q16(horizontal_q16);
+                let vertical = decode_inset_q16(vertical_q16);
+                CoordinatorRect::PlacedHorizontal {
+                    parts,
+                    ordinal: u16::from(ordinal),
+                    left: horizontal,
+                    right: horizontal,
+                    vertical,
+                }
+            }
+        }
     }
 
     pub(crate) fn same_as_full(&self, other: &CoordinatorRect) -> bool {
