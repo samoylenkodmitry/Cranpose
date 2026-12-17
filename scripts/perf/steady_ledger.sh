@@ -122,6 +122,8 @@ readonly FORMAT=9
 # BUILD names how this script builds a base; a kept base of another is
 # built again.
 readonly BUILD=2
+# Where the builds' debug info and `file!()` place the tree on every side.
+readonly SOURCE_ROOT=/src
 
 self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 
@@ -252,7 +254,7 @@ ledger() {
 }
 
 rows_of() {
-    ledger rows "$dir/runs/$1" "$COUNTED_FRAMES" "$START_ROW" "$tools/steady_ledger_groups.txt" "$src"
+    ledger rows "$dir/runs/$1" "$COUNTED_FRAMES" "$START_ROW" "$tools/steady_ledger_groups.txt" "$SOURCE_ROOT"
 }
 
 # Runs a command that makes a fat LTO build, one at a time on the host, under
@@ -300,7 +302,7 @@ build() {
     # The bench app takes the framework as path dependencies, whose `file!()`
     # names the tree: a base's tree and a head's would hash and copy names of
     # other lengths for the same code.
-    export RUSTFLAGS="--remap-path-prefix=$src=/src"
+    export RUSTFLAGS="--remap-path-prefix=$src=$SOURCE_ROOT"
     export CARGO_PROFILE_BENCH_DEBUG=line-tables-only CARGO_PROFILE_BENCH_STRIP=none
     build_bin "$side" steady_frames "$app_target" \
         cargo build --release --manifest-path benchmarks/compose-vs-cranpose/cranpose-app/Cargo.toml \
