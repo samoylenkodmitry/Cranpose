@@ -756,6 +756,13 @@ impl NodeCache {
         if self.flag(PLAIN_EMPTY_BIT) {
             return;
         }
+        self.retire_measurement();
+    }
+
+    // Out of line: a node measured for the first time holds no measurement,
+    // and its measure stays small.
+    #[inline(never)]
+    fn retire_measurement(&self) {
         self.apply_retired_bits(IGNORES_CHILD_SIZES_BIT, false);
     }
 
