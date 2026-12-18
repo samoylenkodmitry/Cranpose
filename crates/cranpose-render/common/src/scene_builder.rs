@@ -601,7 +601,7 @@ fn redraw_retained_layer(
             return false;
         }
         let before_own = OwnDrawsStamp::of(store.layer(container));
-        let parts = ItemParts::of(store, container);
+        let mut parts = ItemParts::of(store, container);
         let old_before_len = parts.children_start();
         let mut list = store.lists.take();
         list.extend_from_slice(parts.children());

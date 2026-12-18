@@ -17,7 +17,7 @@ use super::{
     },
     text_node,
     translate_layer::{
-        ItemParts, OldChild, PlacedChild, TranslateInputs, TranslateScratch,
+        ItemParts, OldChild, PlacedChild, SlicesWrite, TranslateInputs, TranslateScratch,
         apply_translated_container_state, children_item_range, classify_kept_child,
         collect_placed_fresh, finish_kept_children_layer, finish_translated_layer, match_child_ids,
         translated_geometry_for,
@@ -240,6 +240,8 @@ pub(super) struct PreparedMixedBranch {
     pub(super) before_own: OwnDrawsStamp,
     pub(super) size: cranpose_ui::Size,
     pub(super) geometry: TranslateGeometry,
+    // Whether the node draws anything of its own around its children.
+    pub(super) own_draws: bool,
 }
 
 pub(super) enum ReconciledMixedBranch {
@@ -266,7 +268,7 @@ pub(super) fn prepare_mixed_branch(
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
     scratch: &mut TranslateScratch,
     inputs: TranslateInputs<'_, '_>,
-) -> Option<PreparedMixedBranch> {
+) -> Option<(PreparedMixedBranch, SlicesWrite)> {
     let old_range = children_item_range(store, container);
     translated_children_mixed(
         applier,
@@ -287,13 +289,17 @@ pub(super) fn prepare_mixed_branch(
         inputs.ancestors.inherited.parent_content_offset,
         &geometry,
     );
-    Some(PreparedMixedBranch {
+    let slices = inputs.modifier_slices;
+    let prepared = PreparedMixedBranch {
         ownership,
         old_range,
         before_own,
         size: inputs.layout_state.size(),
         geometry,
-    })
+        own_draws: !slices.draw_commands()[slices.outer_draw_command_count()..].is_empty()
+            || slices.has_text(),
+    };
+    Some((prepared, SlicesWrite::of(store, container, slices)))
 }
 
 // Phase 2 (`&mut MemoryApplier`, parent not borrowed): reconciles or lowers
@@ -354,13 +360,15 @@ pub(super) fn reconcile_mixed_branch(
 }
 
 // Phase 3 (read-only borrow of parent's slices): writes own draws and commits
-// the translated record to `store`.
+// the translated record to `store`. The caller's read closure borrows
+// `reconciled`: a rebuilt branch's lists go back to the store's pools out of
+// it.
 pub(super) fn finish_mixed_branch(
     store: &mut SceneStore,
     container: RecordId,
     modifier_slices: &super::SlicesView<'_>,
-    prepared: &PreparedMixedBranch,
-    reconciled: ReconciledMixedBranch,
+    (prepared, slices_write): (&PreparedMixedBranch, SlicesWrite),
+    reconciled: &mut ReconciledMixedBranch,
     leaving_owned_nodes: &[NodeId],
 ) -> bool {
     match reconciled {
@@ -368,16 +376,14 @@ pub(super) fn finish_mixed_branch(
             old_range,
             owned_mutated,
         } => {
-            let done = finish_kept_children_layer(
+            let own_slices = prepared.own_draws.then_some(modifier_slices);
+            finish_kept_in_order(
                 store,
                 container,
-                old_range,
-                (modifier_slices, prepared.size, prepared.before_own),
-            );
-            if done && owned_mutated {
-                store.note_content_change(container);
-            }
-            done
+                own_slices,
+                (prepared, slices_write),
+                (old_range.start..old_range.end, *owned_mutated),
+            )
         }
         ReconciledMixedBranch::Rebuilt {
             parts,
@@ -388,15 +394,42 @@ pub(super) fn finish_mixed_branch(
             let owned_changed = finish_translated_layer(
                 store,
                 container,
-                (modifier_slices, prepared.size, prepared.before_own),
+                (
+                    modifier_slices,
+                    prepared.size,
+                    slices_write,
+                    prepared.before_own,
+                ),
                 (parts, list, new_owned, leaving_owned_nodes),
             );
-            if owned_changed || owned_mutated {
+            if owned_changed || *owned_mutated {
                 store.note_content_change(container);
             }
             true
         }
     }
+}
+
+// Phase 3 of a branch whose children stayed in order: `own_slices` holds
+// the node's slices when it draws anything of its own; a node with none is
+// not read again.
+pub(super) fn finish_kept_in_order(
+    store: &mut SceneStore,
+    container: RecordId,
+    own_slices: Option<&super::SlicesView<'_>>,
+    (prepared, slices_write): (&PreparedMixedBranch, SlicesWrite),
+    (old_range, owned_mutated): (Range<usize>, bool),
+) -> bool {
+    let done = finish_kept_children_layer(
+        store,
+        container,
+        old_range,
+        (own_slices, prepared.size, slices_write, prepared.before_own),
+    );
+    if done && owned_mutated {
+        store.note_content_change(container);
+    }
+    done
 }
 
 fn translated_children_mixed(
