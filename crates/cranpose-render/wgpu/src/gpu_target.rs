@@ -14,6 +14,8 @@ pub struct GpuTarget {
     pub adapter_backend: wgpu::Backend,
     /// What the adapter supports below the full WebGPU feature set.
     pub adapter_downlevel: wgpu::DownlevelFlags,
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    pub(crate) anv_fast_clear_bug: bool,
 }
 
 /// Whether a layer-surface atlas render pass may set a viewport larger than its
@@ -73,12 +75,15 @@ impl GpuTarget {
         queue: Arc<wgpu::Queue>,
         surface_format: wgpu::TextureFormat,
     ) -> Self {
+        let info = adapter.get_info();
         Self {
             device,
             queue,
             surface_format,
-            adapter_backend: adapter.get_info().backend,
+            adapter_backend: info.backend,
             adapter_downlevel: adapter.get_downlevel_capabilities().flags,
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            anv_fast_clear_bug: crate::anv_fast_clear::adapter_has_anv_fast_clear_bug(&info),
         }
     }
 

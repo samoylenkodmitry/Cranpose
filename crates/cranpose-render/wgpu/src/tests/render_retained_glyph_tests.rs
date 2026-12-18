@@ -6,7 +6,7 @@ use cranpose_render_common::{
     text_fonts::{TextFonts, default_typeface},
 };
 use cranpose_ui::text::{TextLayoutOptions, TextStyle};
-use cranpose_ui_graphics::{Color, Point};
+use cranpose_ui_graphics::{Color, ImageSampling, Point};
 
 use super::*;
 use crate::{

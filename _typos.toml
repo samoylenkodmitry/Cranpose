@@ -78,6 +78,8 @@ caf = "caf"
 Writeable = "Writeable"
 # The ndk crate spells its appliance UI mode `UiModeType::Applicance`.
 Applicance = "Applicance"
+# ChromeOS user-agent token ("CrOS"), excluded from desktop Linux detection.
+cros = "cros"
 
 [default.extend-identifiers]
 # fontTools' module of OpenType layout tables, which scripts/fonts builds

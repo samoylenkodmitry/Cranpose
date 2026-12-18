@@ -199,10 +199,13 @@ impl GpuRenderer {
         ),
         (batches, segments, buffers): (&[Batch], PassSegments<'_>, &PassBuffers),
     ) -> Result<(), String> {
-        let armed = self.anv_fast_clear.arm_pass(
+        let mut load_op = load_op;
+        let pre_clear = self.anv_fast_clear.prepare_pass(
             &self.device,
+            recorder,
             segments,
-            crate::anv_fast_clear::PreClearPass::new(target, layout, load_op),
+            crate::anv_fast_clear::PreClearPass::new(target, layout, depth),
+            &mut load_op,
         );
         let draw_result = {
             let frame = PassFrame {
@@ -211,17 +214,17 @@ impl GpuRenderer {
             };
             let bounds = self.surface_atlases.viewport_bounds();
             let mut pass = self.begin_scene_pass(recorder, label, target, load_op, depth);
+            let mut tracked = TrackedPass::new(&mut pass, frame.size, bounds);
+            self.anv_fast_clear.draw_pre_clear(&mut tracked, &pre_clear);
             self.draw_batches(
-                &mut TrackedPass::new(&mut pass, frame.size, bounds),
+                &mut tracked,
                 frame,
                 (batches, segments),
                 PassCmds::from_scratch(scratch),
                 (buffers, &scratch.pending_retained),
             )
         };
-        if armed {
-            crate::anv_fast_clear::AnvFastClear::clear_pass(&self.device);
-        }
+        self.anv_fast_clear.finish_pass(&self.device, pre_clear);
         draw_result
     }
 

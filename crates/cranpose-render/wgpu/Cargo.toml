@@ -152,6 +152,9 @@ wgpu = { workspace = true, features = [
 # The WebGL fallback is always compiled on web, so runtime-shader GL
 # portability validation needs naga's GLSL writer there unconditionally.
 naga = { workspace = true, features = ["wgsl-in", "glsl-out"] }
+# Reads navigator userAgent/platform to gate the Linux Intel Gen12 Mesa ANV
+# fast-clear pre-fill strictly to Linux browsers.
+web-sys = { version = "0.3", features = ["Window", "Navigator"] }
 
 # Emscripten builds, such as a Godot web export's extension, draw with the GL
 # backend on the WebGL2 context the host made current.
