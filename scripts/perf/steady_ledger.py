@@ -397,7 +397,9 @@ def compare(rows_path, budget_path, groups_path, phased):
         if any(metric.startswith(GROUP) for metric in values):
             print("  " + group_line(row, values, groups))
     for row, metrics in budget.items():
-        missing = [metric for metric in metrics if metric not in table.get(row, {})]
+        # Only an A/B counts instructions; their budget gives an A/B a spread.
+        missing = [metric for metric in metrics
+                   if metric != INSTRUCTIONS and metric not in table.get(row, {})]
         if missing:
             print(f"{row:<16} missing from the run: {' '.join(missing)}")
             failed = True
@@ -455,13 +457,22 @@ def diff(budget_path, groups_path, base_path, head_path):
             print("  " + group_line(row, values, groups, extra))
     measured = [row for row, values in head.items() if INSTRUCTIONS in values]
     if measured:
-        print("instructions (callgrind), a frame; the start a node")
-        print(f"{'row':<16} {'base':>14} {'head':>14} {'diff':>9}")
+        # callgrind counts the same code alike from run to run, so any change
+        # marks a row, unless its budget gives the row's instructions a spread.
+        print("instructions (callgrind), a frame; the start a node; * marks any change,")
+        print("or a change past the spread that the budget gives the row")
+        print(f"{'row':<16} {'base':>14} {'head':>14} {'diff':>12} {'share':>9}")
         for row in measured:
             after = head[row][INSTRUCTIONS]
             before = base.get(row, {}).get(INSTRUCTIONS, 0)
-            share = f"{100 * (after - before) / before:+.2f}%" if before else "new"
-            print(f"{row:<16} {before:>14,.0f} {after:>14,.0f} {share:>9}")
+            if not before:
+                print(f"{row:<16} {before:>14,.0f} {after:>14,.0f} {'-':>12} {'new':>9}")
+                continue
+            delta = after - before
+            spread = budget.get(row, {}).get(INSTRUCTIONS, (0, 0))[1]
+            mark = " *" if abs(delta) > spread else ""
+            print(f"{row:<16} {before:>14,.0f} {after:>14,.0f} {delta:>+12,.6g}"
+                  f" {100 * delta / before:>+8.2f}%{mark}")
     return 0
 
 

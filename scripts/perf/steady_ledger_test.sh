@@ -71,6 +71,34 @@ expect "a value with no budget fails" 1 "feed .* ROSE malloc (no budget)" "$at_b
 feed malloc 500.00"
 expect "a budget with no value fails" 1 "dashboard .*missing from the run: malloc" \
     "$(head -3 <<< "$at_budget")"
+# Only an A/B counts instructions, so the nightly leaves their budget out.
+echo "wall-t20 instructions 100.00 0.00" >> "$work_dir/budget.txt"
+expect "an instruction budget stays out of the nightly's verdict" 0 "wall-t20 .* ok" "$at_budget"
+
+# An A/B's instructions: callgrind counts the same code alike, so any change
+# marks a row; a row whose budget gives its instructions a spread marks only
+# a change past that spread.
+echo "feed instructions 3800000.00 6000.00" > "$work_dir/ab-budget.txt"
+printf '%s\n' "gauntlet-t12 instructions 36495227.000000" "feed instructions 3799631.000000" \
+    > "$work_dir/ab-base.txt"
+# ab DESCRIPTION PATTERN HEAD_ROWS...: the A/B of the head's rows with the base
+# prints PATTERN.
+ab() {
+    local description=$1 pattern=$2 output actual=0
+    shift 2
+    printf '%s\n' "$@" > "$work_dir/ab-head.txt"
+    output=$(python3 "$HERE/steady_ledger.py" diff "$work_dir/ab-budget.txt" "$work_dir/groups.txt" \
+        "$work_dir/ab-base.txt" "$work_dir/ab-head.txt") || actual=$?
+    check "$description" 0 "$pattern" "$output" "$actual"
+}
+ab "equal instructions are not marked" 'gauntlet-t12 .*%$' \
+    "gauntlet-t12 instructions 36495227.000000" "feed instructions 3799631.000000"
+ab "one more instruction in 60 frames is marked" 'gauntlet-t12 .*% \*$' \
+    "gauntlet-t12 instructions 36495227.016667" "feed instructions 3799631.000000"
+ab "instructions inside the row's spread are not marked" 'feed .*%$' \
+    "gauntlet-t12 instructions 36495227.000000" "feed instructions 3805631.000000"
+ab "instructions past the row's spread are marked" 'feed .*% \*$' \
+    "gauntlet-t12 instructions 36495227.000000" "feed instructions 3805632.000000"
 
 # valgrind's `--trace-malloc=yes` lines: a `realloc` keeps the smaller of the
 # old and the new size, also for a block of an aligned allocation, whose
