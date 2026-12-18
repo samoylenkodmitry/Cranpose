@@ -224,7 +224,7 @@ impl GpuRenderer {
                 (buffers, &scratch.pending_retained),
             )
         };
-        self.anv_fast_clear.finish_pass(&self.device, pre_clear);
+        self.anv_fast_clear.finish_pass(&self.device, &pre_clear);
         draw_result
     }
 

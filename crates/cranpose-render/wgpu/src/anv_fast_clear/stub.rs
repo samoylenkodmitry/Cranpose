@@ -27,5 +27,5 @@ impl AnvFastClear {
 
     pub(crate) fn draw_pre_clear(&self, _pass: &mut TrackedPass<'_, '_>, _token: &PreClearToken) {}
 
-    pub(crate) fn finish_pass(&self, _device: &wgpu::Device, _token: PreClearToken) {}
+    pub(crate) fn finish_pass(&self, _device: &wgpu::Device, _token: &PreClearToken) {}
 }
