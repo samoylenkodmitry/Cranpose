@@ -89,7 +89,7 @@ impl LayoutCells {
             state
                 .rare_layout_cells
                 .borrow()
-                .get(slot)
+                .entry(slot)
                 .copied()
                 .unwrap_or_default()
         })
@@ -111,7 +111,7 @@ impl LayoutCells {
         let held = self.rare_slot();
         let slot = thread_state::with(|state| {
             let mut slots = state.rare_layout_cells.borrow_mut();
-            match held.and_then(|slot| slots.get_mut(slot).map(|values| (slot, values))) {
+            match held.and_then(|slot| slots.entry_mut(slot).map(|values| (slot, values))) {
                 Some((slot, values)) => {
                     *values = (offset, z_index);
                     slot

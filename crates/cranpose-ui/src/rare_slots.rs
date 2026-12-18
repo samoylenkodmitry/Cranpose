@@ -50,12 +50,12 @@ impl<T> RareSlots<T> {
     }
 
     #[inline]
-    pub(crate) fn get(&self, slot: RareSlot) -> Option<&T> {
+    pub(crate) fn entry(&self, slot: RareSlot) -> Option<&T> {
         self.entries.get(slot.index()).and_then(Option::as_ref)
     }
 
     #[inline]
-    pub(crate) fn get_mut(&mut self, slot: RareSlot) -> Option<&mut T> {
+    pub(crate) fn entry_mut(&mut self, slot: RareSlot) -> Option<&mut T> {
         self.entries.get_mut(slot.index()).and_then(Option::as_mut)
     }
 

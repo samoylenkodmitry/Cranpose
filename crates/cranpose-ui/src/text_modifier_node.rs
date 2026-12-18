@@ -224,7 +224,7 @@ impl TextModifierNode {
         let held = self.measured_widths_slot.get();
         let slot = crate::thread_state::with(|state| {
             let mut slots = state.rare_text_measured_widths.borrow_mut();
-            match held.and_then(|slot| slots.get_mut(slot).map(|stored| (slot, stored))) {
+            match held.and_then(|slot| slots.entry_mut(slot).map(|stored| (slot, stored))) {
                 Some((slot, stored)) => {
                     *stored = widths;
                     slot
@@ -278,7 +278,7 @@ impl TextModifierNode {
                 state
                     .rare_text_measured_widths
                     .borrow()
-                    .get(slot)
+                    .entry(slot)
                     .copied()
                     .unwrap_or((0.0, 0.0))
             })

@@ -190,7 +190,7 @@ impl ModifierChainHandle {
         };
         crate::thread_state::with(|state| {
             let states = state.rare_chain_states.borrow();
-            states.get(id).map_or(default, read)
+            states.entry(id).map_or(default, read)
         })
     }
 
@@ -201,7 +201,7 @@ impl ModifierChainHandle {
         };
         crate::thread_state::with(|state| {
             let mut states = state.rare_chain_states.borrow_mut();
-            states.get_mut(id).map_or(default, edit)
+            states.entry_mut(id).map_or(default, edit)
         })
     }
 
@@ -218,7 +218,7 @@ impl ModifierChainHandle {
             };
             edit(
                 states
-                    .get_mut(id)
+                    .entry_mut(id)
                     .expect("allocated rare chain slot exists"),
             )
         })
