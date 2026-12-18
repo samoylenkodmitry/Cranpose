@@ -1,4 +1,5 @@
 mod cached_measurement;
+mod compact_hold;
 mod compact_measured;
 mod intrinsic_kind;
 mod layout_cells;

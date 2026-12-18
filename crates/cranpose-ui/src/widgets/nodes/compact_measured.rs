@@ -108,7 +108,7 @@ pub(super) fn measured_with(
 
 use cranpose_ui_layout::ConstraintsHold;
 
-use super::node_cache::CompactHold;
+use super::compact_hold::CompactHold;
 
 pub(super) const INLINE_HOLD_NONE: u8 = u8::MAX;
 

@@ -1,13 +1,13 @@
 use cranpose_ui_layout::{AlignmentLines, BoundRange, Constraints, ConstraintsHold};
 
 use super::{
+    compact_hold::{CompactHold, CompactMin},
     compact_measured::{
         CompactConstraintsKind, EmptyFullState, FullMeasurement, decode_offset_q16, inline_hold,
         measured_with, pack_compact_constraints, pack_inline_compact_hold, single_baseline_of,
         unpack_compact_constraints,
     },
     intrinsic_kind::IntrinsicKind,
-    node_cache::{CompactHold, CompactMin},
 };
 use crate::{
     layout::MeasuredNode,
