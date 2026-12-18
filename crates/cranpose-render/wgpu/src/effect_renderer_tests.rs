@@ -1,8 +1,9 @@
 use std::borrow::Cow;
 
 use super::*;
-use crate::frame_graph::{
-    PassContext, WgpuFrameGraph, WgpuFrameGraphExecutor, read_uploaded_bytes,
+use crate::{
+    draw_pass::TrackedPass,
+    frame_graph::{PassContext, WgpuFrameGraph, WgpuFrameGraphExecutor, read_uploaded_bytes},
 };
 
 const MODES: [TileMode; 4] = [

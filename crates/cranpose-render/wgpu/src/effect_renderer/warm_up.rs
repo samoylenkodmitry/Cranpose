@@ -1,0 +1,81 @@
+use cranpose_ui_graphics::{BlendMode, RuntimeShader};
+
+use super::{
+    BLUR_TILE_MODES, CompositeVariant, EffectRenderer,
+    blur_pipelines::{BlurPipeline, blur_family},
+    framework_shader_sources,
+};
+use crate::{
+    fixed_pipeline::{FixedPipeline, FixedPipelineJob},
+    pipeline_records::PipelineRecords,
+};
+
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "effect pipeline warm-ups in their file"
+)]
+impl EffectRenderer {
+    pub(crate) fn warm_recorded_shaders(&mut self, records: &PipelineRecords) {
+        let records: Vec<_> = records.shaders.iter().map(|s| &s.entry).collect();
+        let sources: Vec<_> = framework_shader_sources().collect();
+        self.shader_cache.warm_recorded(&records, &sources);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn warm_first_screen_shaders(&mut self, records: &PipelineRecords) {
+        let records: Vec<_> = records
+            .shaders
+            .iter()
+            .filter(|s| s.first_screen)
+            .map(|s| &s.entry)
+            .collect();
+        let sources: Vec<_> = framework_shader_sources().collect();
+        self.shader_cache.warm_first_screen(&records, &sources);
+    }
+
+    /// Queues the recorded pipelines a stand-in drew the first frame for.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn warm_after_first_frame(&mut self) {
+        self.shader_cache.queue_after_first_frame();
+    }
+
+    // Trusts the loaded driver cache with the shader pipelines `records` names
+    // so a frame needing one builds it as a cache hit instead of a placeholder.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn trust_cached_shaders(&mut self, records: &PipelineRecords) {
+        self.shader_cache
+            .trust_cached(records.shaders.iter().map(|shader| &shader.entry));
+    }
+
+    /// Hands `visit` each fixed effect pipeline with the job that builds it.
+    pub(crate) fn for_each_fixed(
+        &self,
+        device: &wgpu::Device,
+        visit: &mut dyn FnMut(&FixedPipeline, &dyn Fn() -> FixedPipelineJob),
+    ) {
+        let blurs = (0..BLUR_TILE_MODES.len())
+            .flat_map(blur_family)
+            .chain([BlurPipeline::Mean]);
+        for blur in blurs {
+            visit(self.blurs.resource(blur), &|| self.blurs.job(device, blur));
+        }
+        visit(&self.offset_pipeline, &|| self.offset_pipeline_job(device));
+        for blend_mode in [BlendMode::SrcOver, BlendMode::Src, BlendMode::DstOut] {
+            for variant in CompositeVariant::ALL {
+                visit(self.blit_pipeline_target(blend_mode, variant).0, &|| {
+                    self.blit_pipeline_job(device, blend_mode, variant)
+                });
+                visit(
+                    self.projective_pipeline_target(blend_mode, variant).0,
+                    &|| self.projective_pipeline_job(device, blend_mode, variant),
+                );
+            }
+        }
+    }
+
+    pub(crate) fn warm_shaders(&mut self, shaders: &[RuntimeShader]) {
+        for shader in shaders {
+            self.shader_cache.warm(shader);
+        }
+    }
+}

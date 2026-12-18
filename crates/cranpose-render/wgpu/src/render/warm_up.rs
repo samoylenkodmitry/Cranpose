@@ -1,16 +1,20 @@
+use cranpose_ui_graphics::BlendMode;
+
+use super::renderer_pipelines::FixedWarmUp;
 use crate::{
     draw_pass::TrackedPass,
+    fixed_pipeline::{FixedPipeline, FixedPipelineJob},
     instant_triangles::{InstantBlend, InstantGlyphs, InstantTriangles, LayerStandIn},
     pipeline_compiler::CompileLane,
     render::{
         GlyphDrawCmd, GlyphInstance, GlyphInstances, GlyphKind, GlyphQuads, GlyphQuadsSet,
-        GpuRenderer, PassDepth, RendererPipelines, TurnedGlyph,
+        GpuRenderer, ImageVariant, PassDepth, RendererPipelines, TurnedGlyph,
     },
 };
 
 #[expect(
     clippy::multiple_inherent_impl,
-    reason = "glyph stand-in dispatch lives alongside glyph stand-in warm-up"
+    reason = "pipeline warm-ups and glyph stand-in dispatch live in warm_up"
 )]
 impl GpuRenderer {
     pub(super) fn glyph_pipeline_or_stand_in<'a>(
@@ -39,6 +43,113 @@ impl GpuRenderer {
         Ok(self
             .pipelines
             .glyph_atlas_pipeline(&self.frame_stats, depth, quads))
+    }
+
+    // Prepares the instant tier and the pipelines the last launch's recorded
+    // first screen drew with; with no record, the first scene names them.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn warm_first_screen(
+        &mut self,
+        records: &crate::pipeline_records::PipelineRecords,
+        first_screen: crate::pipeline_disk_cache::FirstScreenPipelines,
+    ) {
+        self.pipelines.warm_instant_tier(records, first_screen);
+        if !records.fixed.is_empty() {
+            self.warm_fixed_pipelines(records, FixedWarmUp::for_first_screen(first_screen));
+        }
+        if first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cached {
+            self.pipelines
+                .shape_pipelines
+                .trust_cached(recorded_shape_keys(records));
+            if !records.shaders.is_empty() {
+                self.effect_renderer.trust_cached_shaders(records);
+            }
+        }
+        if !records.has_first_screen() {
+            return self.warm_unrecorded_first_screen(records);
+        }
+        self.effect_renderer.warm_first_screen_shaders(records);
+        self.text.glyph_atlas.prepare_for_first_screen(records);
+    }
+
+    /// Queues the shader warm-ups requested since the last call, each at the
+    /// target it draws to (`cranpose_ui_graphics::request_shader_warm_ups`).
+    pub(super) fn warm_requested_shaders(&mut self) {
+        let requested = cranpose_ui_graphics::shader_warm_ups_after(self.shader_warm_ups_queued);
+        if requested.is_empty() {
+            return;
+        }
+        self.shader_warm_ups_queued += requested.len();
+        self.effect_renderer.warm_shaders(&requested);
+    }
+
+    pub(super) fn warm_recent(&mut self, records: &crate::pipeline_records::PipelineRecords) {
+        self.warm_fixed_pipelines(records, FixedWarmUp::AllRecorded);
+        let shapes = &mut self.pipelines.shape_pipelines;
+        let compiler = self.effect_renderer.compiler();
+        for key in recorded_shape_keys(records) {
+            shapes.warm_with(key, compiler);
+        }
+        self.effect_renderer.warm_recorded_shaders(records);
+    }
+
+    #[inline(never)]
+    fn warm_fixed_pipelines(
+        &self,
+        records: &crate::pipeline_records::PipelineRecords,
+        mode: FixedWarmUp,
+    ) {
+        let compiler = self.effect_renderer.compiler();
+        self.for_each_fixed_pipeline(&mut |pipeline, job| {
+            if let Some(fixed) = records.fixed.iter().find(|f| f.entry == pipeline.label()) {
+                #[cfg(not(target_arch = "wasm32"))]
+                if mode == FixedWarmUp::FirstScreenCached {
+                    pipeline.trust_cached();
+                }
+                if mode == FixedWarmUp::AllRecorded || fixed.first_screen {
+                    let backend = self.pipelines.adapter_backend;
+                    pipeline.queue(compiler, CompileLane::WarmUp, backend, job());
+                }
+            }
+        });
+    }
+
+    /// Hands `visit` every fixed pipeline, the effect renderer's too, with
+    /// the job that builds it.
+    #[inline(never)]
+    pub(super) fn for_each_fixed_pipeline(
+        &self,
+        visit: &mut dyn FnMut(&FixedPipeline, &dyn Fn() -> FixedPipelineJob),
+    ) {
+        self.effect_renderer.for_each_fixed(&self.device, visit);
+        for depth in PassDepth::BOTH {
+            for (alpha_mask, rounded) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let variant = ImageVariant {
+                    depth,
+                    alpha_mask,
+                    rounded,
+                };
+                for blend_mode in [BlendMode::SrcOver, BlendMode::Src, BlendMode::DstOut] {
+                    visit(
+                        self.pipelines.image_pipeline_resource(blend_mode, variant),
+                        &|| Box::new(self.pipelines.image_pipeline_job(blend_mode, variant)),
+                    );
+                }
+            }
+            for quads in [GlyphQuads::Plain, GlyphQuads::Aligned, GlyphQuads::Turned] {
+                visit(
+                    self.pipelines.glyph_atlas_pipeline_resource(depth, quads),
+                    &|| Box::new(self.pipelines.glyph_atlas_pipeline_job(depth, quads)),
+                );
+            }
+            visit(
+                &self.pipelines.rrect_shadow_pipeline[depth.index()],
+                &|| Box::new(self.pipelines.rrect_shadow_pipeline_job(depth)),
+            );
+        }
+        self.for_each_scene_pipeline(visit);
     }
 }
 
@@ -190,12 +301,7 @@ impl RendererPipelines {
     }
 
     #[cold]
-    fn queue_stand_in(
-        &self,
-        pipeline: &crate::fixed_pipeline::FixedPipeline,
-        depth: PassDepth,
-        create: crate::fixed_pipeline::FixedPipelineJob,
-    ) {
+    fn queue_stand_in(&self, pipeline: &FixedPipeline, depth: PassDepth, create: FixedPipelineJob) {
         let lane = match depth {
             PassDepth::Off => CompileLane::StandIn,
             PassDepth::On => CompileLane::Demanded,

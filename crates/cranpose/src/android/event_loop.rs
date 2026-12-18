@@ -27,7 +27,7 @@ use super::{
     overlay_window,
     pipeline_cache::keep_pipeline_cache,
     shell_creation::share_gpu_context,
-    surface::{AndroidSurfaceError, create_android_wgpu_surface},
+    surface::AndroidSurfaceError,
     text_input,
 };
 use crate::{
@@ -813,23 +813,6 @@ struct AndroidGpuSetup {
     renderer_needs_init: bool,
 }
 
-struct AndroidWgpuContext {
-    instance: wgpu::Instance,
-    backend: AndroidGpuBackend,
-}
-
-impl AndroidWgpuContext {
-    fn new(backend: AndroidGpuBackend) -> Self {
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = backend.wgpu_backends();
-        descriptor.flags = wgpu::InstanceFlags::empty();
-        Self {
-            instance: wgpu::Instance::new(descriptor),
-            backend,
-        }
-    }
-}
-
 fn init_gpu_threaded_for_android(
     renderer: &mut WgpuRenderer,
     resources: &GpuResources,
@@ -1116,92 +1099,6 @@ where
     }
 }
 
-fn create_android_gpu_resources(
-    wgpu_context: &mut AndroidWgpuContext,
-    existing_resources: Option<GpuResources>,
-    native_window: NativeWindow,
-    width: u32,
-    height: u32,
-) -> Result<AndroidGpuSetup, AndroidSurfaceError> {
-    if let Some(mut resources) = existing_resources {
-        if !resources.device.is_valid() {
-            super::device::invalidate_shared_gpu(&resources.device);
-        } else {
-            if resources.draws_into(&native_window) {
-                resources.config.width = width;
-                resources.config.height = height;
-                return Ok(AndroidGpuSetup {
-                    resources,
-                    surface: None,
-                    renderer_needs_init: false,
-                });
-            }
-            return create_android_gpu_resources_for_existing_device(
-                &wgpu_context.instance,
-                &resources,
-                native_window,
-                width,
-                height,
-            );
-        }
-    }
-
-    let (gpu, surface) =
-        super::device::acquire_shared_gpu(wgpu_context.backend, Some(&native_window))?;
-    wgpu_context.instance = gpu.instance;
-    let surface = match surface {
-        Some(surface) => surface,
-        None => create_android_wgpu_surface(&wgpu_context.instance, native_window.clone())?,
-    };
-    let backend = gpu.adapter.get_info().backend;
-    let config = create_android_surface_config(&surface, &gpu.adapter, width, height)?;
-
-    Ok(AndroidGpuSetup {
-        resources: GpuResources {
-            surface: None,
-            native_window: Some(native_window),
-            adapter: Arc::new(gpu.adapter),
-            device: gpu.device,
-            queue: gpu.queue,
-            surface_format: crate::surface_format::display_surface_view_format(config.format),
-            backend,
-            config,
-            surface_dirty: true,
-        },
-        surface: Some(surface),
-        renderer_needs_init: true,
-    })
-}
-
-fn create_android_gpu_resources_for_existing_device(
-    instance: &wgpu::Instance,
-    existing: &GpuResources,
-    native_window: NativeWindow,
-    width: u32,
-    height: u32,
-) -> Result<AndroidGpuSetup, AndroidSurfaceError> {
-    let surface = create_android_wgpu_surface(instance, native_window.clone())?;
-    let config = create_android_surface_config(&surface, &existing.adapter, width, height)?;
-    let renderer_needs_init = crate::surface_format::display_surface_view_format(config.format)
-        != existing.surface_format;
-
-    Ok(AndroidGpuSetup {
-        resources: GpuResources {
-            surface: None,
-            native_window: Some(native_window),
-            adapter: Arc::clone(&existing.adapter),
-            device: Arc::clone(&existing.device),
-            queue: Arc::clone(&existing.queue),
-            surface_format: crate::surface_format::display_surface_view_format(config.format),
-            backend: existing.backend,
-            config,
-            surface_dirty: true,
-        },
-        surface: Some(surface),
-        renderer_needs_init,
-    })
-}
-
 /// The display's refresh period: what the display reports, else what the
 /// vsync callbacks have measured, else 60 Hz.
 /// The telemetry's name for the level `pacer` runs frames at.
@@ -1241,6 +1138,9 @@ fn android_frame_latency(requested: Option<&str>) -> u32 {
         .filter(|latency| (1..=3).contains(latency))
         .unwrap_or(3)
 }
+
+mod wgpu_context;
+use wgpu_context::{AndroidWgpuContext, create_android_gpu_resources};
 
 #[cfg(test)]
 #[path = "tests/event_loop_frame_latency_tests.rs"]
