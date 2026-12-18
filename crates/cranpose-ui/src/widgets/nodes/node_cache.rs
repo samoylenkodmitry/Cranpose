@@ -316,10 +316,86 @@ impl CompactHold {
         constraints: Constraints,
         size: crate::modifier::Size,
     ) -> Option<ConstraintsHold> {
-        Some(ConstraintsHold {
-            width: self.width(constraints, size.width)?,
-            height: self.height(constraints, size.height)?,
-        })
+        match *self {
+            Self::None => None,
+            Self::Compact {
+                width_kind,
+                height_kind,
+                width_val,
+                height_val,
+            } => Some(ConstraintsHold {
+                width: CompactAxisSpec {
+                    kind: width_kind,
+                    val: width_val,
+                }
+                .unpack(constraints.min_width, constraints.max_width, size.width),
+                height: CompactAxisSpec {
+                    kind: height_kind,
+                    val: height_val,
+                }
+                .unpack(
+                    constraints.min_height,
+                    constraints.max_height,
+                    size.height,
+                ),
+            }),
+            Self::BoundedWidth {
+                min,
+                height_kind,
+                max,
+                height_val,
+            } => Some(ConstraintsHold {
+                width: AxisHold {
+                    min: min.unpack(constraints.min_width, size.width),
+                    max,
+                },
+                height: CompactAxisSpec {
+                    kind: height_kind,
+                    val: height_val,
+                }
+                .unpack(
+                    constraints.min_height,
+                    constraints.max_height,
+                    size.height,
+                ),
+            }),
+            Self::PaddedWidth {
+                height_kind,
+                min_high,
+                max,
+            } => Some(ConstraintsHold {
+                width: AxisHold {
+                    min: BoundRange::up_to(min_high),
+                    max,
+                },
+                height: CompactAxisSpec {
+                    kind: height_kind,
+                    val: 0.0,
+                }
+                .unpack(
+                    constraints.min_height,
+                    constraints.max_height,
+                    size.height,
+                ),
+            }),
+            Self::BoundedHeight {
+                width_kind,
+                min,
+                width_val,
+                max,
+            } => Some(ConstraintsHold {
+                width: CompactAxisSpec {
+                    kind: width_kind,
+                    val: width_val,
+                }
+                .unpack(constraints.min_width, constraints.max_width, size.width),
+                height: AxisHold {
+                    min: min.unpack(constraints.min_height, size.height),
+                    max,
+                },
+            }),
+            Self::General(ref hold) => Some(**hold),
+        }
     }
 
     // Whether the hold, read against `constraints` and `size`, contains
@@ -339,6 +415,9 @@ impl CompactHold {
                 .is_some_and(|height| height.contains(query.min_height, query.max_height))
     }
 
+    // The axes one at a time, for `contains`. `unpack_for_size` keeps one
+    // match for both: these two in its place cost 4 instructions a node at
+    // the start of the still wall.
     #[inline]
     fn width(&self, constraints: Constraints, size: f32) -> Option<AxisHold> {
         match *self {
