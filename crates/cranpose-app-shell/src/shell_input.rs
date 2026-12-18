@@ -768,6 +768,7 @@ where
     pub fn on_key_event(&mut self, event: &KeyEvent) -> bool {
         let _event_handler = enter_event_handler_scope();
         let _app_context = self.shell.app.app_context.enter_scope();
+        self.shell.take_back_focus_for_key(self.id());
         let handled = self.on_key_event_inner(event);
         self.run_requested_focus_move();
         handled

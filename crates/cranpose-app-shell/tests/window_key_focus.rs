@@ -1,7 +1,7 @@
 // Keys pressed while a window is active reach the focused node of that
 // window. Focus asked for when a window first composes holds there, and a
-// window that becomes active again gets back the focus it held before
-// another window took it.
+// window that becomes active again, or gets a key while another window holds
+// the focus, gets back the focus it held before another window took it.
 
 use std::{
     cell::{Cell, RefCell},
@@ -11,6 +11,7 @@ use std::{
 use cranpose_app_shell::{AppShell, RootId};
 use cranpose_core::{
     DisposableEffect, DisposableEffectResult, MutableState, NodeId, rememberMutableStateOf,
+    run_in_mutable_snapshot,
 };
 use cranpose_macros::composable;
 use cranpose_render_common::graph_scene::Scene;
@@ -36,13 +37,35 @@ impl WindowRootDescriptor for TestWindow {
 
 type Pressed = Rc<RefCell<Vec<(&'static str, Key)>>>;
 
-// A window whose root takes focus when it first composes and records the
-// keys it is handed.
+// The focus requesters of the windows by name, in the order they composed.
+#[derive(Clone, Default)]
+struct Requesters(Rc<RefCell<Vec<(&'static str, FocusRequester)>>>);
+
+impl PartialEq for Requesters {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Requesters {
+    fn of(&self, window: &str) -> FocusRequester {
+        self.0
+            .borrow()
+            .iter()
+            .find(|(name, _)| *name == window)
+            .map(|(_, requester)| requester.clone())
+            .expect("the window lists its requester")
+    }
+}
+
+// A window whose root takes focus when it first composes, lists its focus
+// requester and records the keys it is handed.
 #[composable]
-fn KeyWindow(name: &'static str, pressed: Pressed) {
+fn KeyWindow(name: &'static str, pressed: Pressed, requesters: Requesters) {
     let focus = cranpose_core::remember(FocusRequester::new).with(Clone::clone);
     let asked = focus.clone();
     DisposableEffect((), move |_| {
+        requesters.0.borrow_mut().push((name, asked.clone()));
         asked
             .request_focus()
             .expect("the window root takes focus as it first composes");
@@ -101,20 +124,22 @@ fn escape(shell: &mut AppShell<CheckingRenderer>, root: RootId) -> bool {
 // returned state is set. Each asks for focus as it first composes.
 fn app(
     pressed: &Pressed,
+    requesters: &Requesters,
     always: Option<&'static str>,
     later: &'static str,
 ) -> (AppShell<CheckingRenderer>, MutableState<bool>) {
     let captured: Rc<Cell<Option<MutableState<bool>>>> = Rc::default();
     let sink = Rc::clone(pressed);
+    let listed = requesters.clone();
     let capture = Rc::clone(&captured);
     let (mut shell, _) = checking_shell(false, move || {
         let shown = rememberMutableStateOf(|| false);
         capture.set(Some(shown));
         if let Some(name) = always {
-            KeyWindow(name, Rc::clone(&sink));
+            KeyWindow(name, Rc::clone(&sink), listed.clone());
         }
         if shown.get() {
-            KeyWindow(later, Rc::clone(&sink));
+            KeyWindow(later, Rc::clone(&sink), listed.clone());
         }
     });
     shell.update();
@@ -124,8 +149,11 @@ fn app(
 
 // The window `first` opens and becomes active; then `second` opens, takes
 // focus and becomes active, as a platform activates a window it opens.
-fn second_window_opened(pressed: &Pressed) -> (AppShell<CheckingRenderer>, RootId, RootId) {
-    let (mut shell, second_shown) = app(pressed, Some("first"), "second");
+fn second_window_opened(
+    pressed: &Pressed,
+    requesters: &Requesters,
+) -> (AppShell<CheckingRenderer>, RootId, RootId) {
+    let (mut shell, second_shown) = app(pressed, requesters, Some("first"), "second");
     let first = open(&mut shell, "first");
     shell.set_active_root(first);
     second_shown.set(true);
@@ -138,7 +166,7 @@ fn second_window_opened(pressed: &Pressed) -> (AppShell<CheckingRenderer>, RootI
 #[test]
 fn a_window_that_takes_focus_as_it_first_composes_takes_the_keys() {
     let pressed = Pressed::default();
-    let (mut shell, shown) = app(&pressed, None, "overlay");
+    let (mut shell, shown) = app(&pressed, &Requesters::default(), None, "overlay");
     shown.set(true);
     shell.update();
     let overlay = open(&mut shell, "overlay");
@@ -151,7 +179,7 @@ fn a_window_that_takes_focus_as_it_first_composes_takes_the_keys() {
 #[test]
 fn a_window_that_becomes_active_again_takes_back_its_focus() {
     let pressed = Pressed::default();
-    let (mut shell, first, second) = second_window_opened(&pressed);
+    let (mut shell, first, second) = second_window_opened(&pressed, &Requesters::default());
 
     shell.set_active_root(first);
     assert!(escape(&mut shell, first), "the first window handles Escape");
@@ -167,14 +195,39 @@ fn a_window_that_becomes_active_again_takes_back_its_focus() {
     );
 }
 
+// The platform sends keys only to the window it made active, so a key that
+// reaches a window goes to that window's own focus, as it does in Compose,
+// where each window has a focus owner of its own.
 #[test]
-fn an_inactive_window_does_not_take_the_keys_of_the_active_one() {
+fn a_key_that_reaches_a_window_goes_to_the_focus_of_that_window() {
     let pressed = Pressed::default();
-    let (mut shell, first, _) = second_window_opened(&pressed);
+    let (mut shell, first, _) = second_window_opened(&pressed, &Requesters::default());
 
+    assert!(escape(&mut shell, first), "the first window handles Escape");
+    assert_eq!(*pressed.borrow(), vec![("first", Key::Escape)]);
+}
+
+// A cut overlay opens over a pinned cut and takes focus. The cut's window
+// then asks for focus while the platform keeps the overlay active, as the
+// app or an accessibility client may ask: the keys still reach the overlay,
+// and its Escape must not be lost.
+#[test]
+fn a_window_that_another_window_took_focus_from_while_it_stayed_active_takes_it_back_on_a_key() {
+    let pressed = Pressed::default();
+    let requesters = Requesters::default();
+    let (mut shell, _, overlay) = second_window_opened(&pressed, &requesters);
+    let cut = requesters.of("first");
+    run_in_mutable_snapshot(|| cut.request_focus())
+        .expect("the snapshot applies")
+        .expect("the cut window takes focus");
+
+    assert!(escape(&mut shell, overlay), "the overlay handles Escape");
     assert!(
-        !escape(&mut shell, first),
-        "a key sent to the window that lost focus reaches nothing"
+        escape(&mut shell, overlay),
+        "the overlay handles Escape again"
     );
-    assert!(pressed.borrow().is_empty());
+    assert_eq!(
+        *pressed.borrow(),
+        vec![("second", Key::Escape), ("second", Key::Escape)]
+    );
 }
