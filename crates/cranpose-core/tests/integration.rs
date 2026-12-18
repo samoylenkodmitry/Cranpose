@@ -44,5 +44,6 @@ mod subtree_inserts;
 mod task_wakes;
 #[path = "support/tracked_parent.rs"]
 mod tracked_parent;
+mod typed_reads;
 mod value_slot_handle_ui;
 mod worker_jobs;

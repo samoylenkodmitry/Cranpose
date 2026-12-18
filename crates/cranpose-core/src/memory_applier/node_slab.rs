@@ -317,9 +317,8 @@ impl<N: Node + 'static> TypedSlab<N> {
     }
 }
 
-pub(crate) trait ErasedNodeSlab {
-    fn as_any(&self) -> &dyn Any;
-    fn as_any_mut(&mut self) -> &mut dyn Any;
+// `Any` comes first, so a slab upcasts to `dyn Any` with no call.
+pub(crate) trait ErasedNodeSlab: Any {
     fn node_ref(&self, index: u32) -> Option<&dyn Node>;
     // The parent of the node at `index`, in one call: a walk up the tree
     // reads it at every step.
@@ -339,16 +338,6 @@ pub(crate) trait ErasedNodeSlab {
 }
 
 impl<N: Node + 'static> ErasedNodeSlab for TypedSlab<N> {
-    #[inline]
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    #[inline]
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-
     #[inline]
     fn node_ref(&self, index: u32) -> Option<&dyn Node> {
         self.slot_ref(index).map(|node| node as &dyn Node)
@@ -423,10 +412,8 @@ impl NodeSlabs {
             Some(id) => id,
             None => self.create_slab::<N>(),
         };
-        let slab = self.slabs[usize::from(id)]
-            .as_any_mut()
-            .downcast_mut::<TypedSlab<N>>()
-            .expect("matched TypeId");
+        let slab: &mut dyn Any = &mut *self.slabs[usize::from(id)];
+        let slab = slab.downcast_mut::<TypedSlab<N>>().expect("matched TypeId");
         (id, slab)
     }
 
@@ -442,10 +429,8 @@ impl NodeSlabs {
 
     #[inline]
     pub(crate) fn slab_ref<N: Node + 'static>(&self, slab_id: u16) -> Option<&TypedSlab<N>> {
-        self.slabs
-            .get(usize::from(slab_id))?
-            .as_any()
-            .downcast_ref::<TypedSlab<N>>()
+        let slab: &dyn Any = &**self.slabs.get(usize::from(slab_id))?;
+        slab.downcast_ref::<TypedSlab<N>>()
     }
 
     #[inline]
@@ -453,10 +438,8 @@ impl NodeSlabs {
         &mut self,
         slab_id: u16,
     ) -> Option<&mut TypedSlab<N>> {
-        self.slabs
-            .get_mut(usize::from(slab_id))?
-            .as_any_mut()
-            .downcast_mut::<TypedSlab<N>>()
+        let slab: &mut dyn Any = &mut **self.slabs.get_mut(usize::from(slab_id))?;
+        slab.downcast_mut::<TypedSlab<N>>()
     }
 
     pub(crate) fn insert_boxed(&mut self, node: Box<dyn Node>) -> DenseSlot {
@@ -510,30 +493,40 @@ impl NodeSlabs {
 
     #[inline]
     pub(crate) fn typed_ref<N: Node + 'static>(&self, slot: DenseSlot) -> Option<&N> {
-        if slot.is_empty() {
-            return None;
+        match slot.slab_id() {
+            Some(slab_id) => self.slab_ref::<N>(slab_id)?.slot_ref(slot.index),
+            None => self.boxed_typed_ref(slot),
         }
-        if slot.is_boxed() {
-            let node: &dyn Any = self.boxed.get(slot.index() as usize)?.as_deref()?;
-            return node.downcast_ref::<N>();
-        }
-        self.slab_ref::<N>(slot.slab)?.slot_ref(slot.index)
     }
 
     #[inline]
     pub(crate) fn typed_mut<N: Node + 'static>(&mut self, slot: DenseSlot) -> Option<&mut N> {
-        if slot.is_empty() {
+        match slot.slab_id() {
+            Some(slab_id) => self.slab_mut::<N>(slab_id)?.slot_mut(slot.index),
+            None => self.boxed_typed_mut(slot),
+        }
+    }
+
+    // `typed_ref` of an empty or a boxed slot, out of line: emitted nodes
+    // live in typed slabs.
+    #[cold]
+    #[inline(never)]
+    fn boxed_typed_ref<N: Node + 'static>(&self, slot: DenseSlot) -> Option<&N> {
+        if !slot.is_boxed() {
             return None;
         }
-        if slot.is_boxed() {
-            return self
-                .boxed
-                .get_mut(slot.index() as usize)?
-                .as_deref_mut()?
-                .as_any_mut()
-                .downcast_mut::<N>();
+        let node: &dyn Any = self.boxed.get(slot.index() as usize)?.as_deref()?;
+        node.downcast_ref::<N>()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn boxed_typed_mut<N: Node + 'static>(&mut self, slot: DenseSlot) -> Option<&mut N> {
+        if !slot.is_boxed() {
+            return None;
         }
-        self.slab_mut::<N>(slot.slab)?.slot_mut(slot.index)
+        let node: &mut dyn Any = self.boxed.get_mut(slot.index() as usize)?.as_deref_mut()?;
+        node.downcast_mut::<N>()
     }
 
     pub(crate) fn take_boxed_temporarily(&mut self, slot: DenseSlot) -> Option<Box<dyn Node>> {
