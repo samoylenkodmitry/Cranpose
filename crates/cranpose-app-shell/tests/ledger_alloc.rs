@@ -1,5 +1,5 @@
-//! The global allocator of the steady-frame ledger's benches: the bytes a
-//! phase's reallocs keep.
+// The global allocator of the steady-frame ledger's benches: the bytes a
+// phase's reallocs keep.
 
 #[path = "../benches/support/ledger_alloc.rs"]
 mod ledger_alloc;
