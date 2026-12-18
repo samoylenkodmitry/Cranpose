@@ -249,5 +249,5 @@ impl AnvFastClear {
         pass.draw(0..4, 0..*count);
     }
 
-    pub(crate) fn finish_pass(&self, _device: &wgpu::Device, _token: PreClearToken) {}
+    pub(crate) fn finish_pass(&self, _device: &wgpu::Device, _token: &PreClearToken) {}
 }
