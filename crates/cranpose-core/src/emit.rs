@@ -72,11 +72,7 @@ impl Composer {
                 let (type_ok, gen_ok) = {
                     let mut applier = self.borrow_applier();
                     let gen_ok = applier.node_generation(found.id) == found.generation;
-                    let type_ok = match applier.get_mut(found.id) {
-                        Ok(node) => node.as_any_mut().downcast_ref::<N>().is_some(),
-                        Err(_) => false,
-                    };
-                    (type_ok, gen_ok)
+                    (holds_node_of::<N>(&mut *applier, found.id), gen_ok)
                 };
                 if type_ok && gen_ok {
                     break Some(found);
@@ -487,6 +483,11 @@ impl Composer {
         f: impl FnOnce(&mut N) -> R,
     ) -> Result<R, NodeError> {
         let mut applier = self.borrow_applier();
+        if let Some(memory) = applier.as_memory_applier_mut()
+            && let Some(typed) = memory.typed_mut::<N>(id)
+        {
+            return Ok(f(typed));
+        }
         let node = applier.get_mut(id)?;
         let typed =
             node.as_any_mut()
@@ -663,4 +664,15 @@ impl Composer {
     pub(crate) fn set_root(&self, node: Option<NodeId>) {
         self.core.root.set(node);
     }
+}
+
+// Whether the node `id` is an `N`: a memory applier answers from the slab
+// that holds the node, with no call through the node's trait object.
+fn holds_node_of<N: Node + 'static>(applier: &mut dyn Applier, id: NodeId) -> bool {
+    if let Some(memory) = applier.as_memory_applier_mut() {
+        return memory.typed_ref::<N>(id).is_some();
+    }
+    applier
+        .get_mut(id)
+        .is_ok_and(|node| node.as_any_mut().downcast_ref::<N>().is_some())
 }
