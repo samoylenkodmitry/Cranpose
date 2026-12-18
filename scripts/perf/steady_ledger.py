@@ -32,7 +32,10 @@ COLUMN_LABELS = LABELS + ("peak",)
 
 
 def tolerance(metric):
-    # The budget file rounds calls to 0.01 and bytes to 1.
+    # The budget file rounds calls to 0.01 and bytes to 1; callgrind counts
+    # the same code alike from run to run.
+    if metric == INSTRUCTIONS:
+        return 0
     return 0.5 if metric in BYTES else 0.005
 
 
@@ -457,8 +460,6 @@ def diff(budget_path, groups_path, base_path, head_path):
             print("  " + group_line(row, values, groups, extra))
     measured = [row for row, values in head.items() if INSTRUCTIONS in values]
     if measured:
-        # callgrind counts the same code alike from run to run, so any change
-        # marks a row, unless its budget gives the row's instructions a spread.
         print("instructions (callgrind), a frame; the start a node; * marks any change,")
         print("or a change past the spread that the budget gives the row")
         print(f"{'row':<16} {'base':>14} {'head':>14} {'diff':>12} {'share':>9}")
@@ -468,9 +469,8 @@ def diff(budget_path, groups_path, base_path, head_path):
             if not before:
                 print(f"{row:<16} {before:>14,.0f} {after:>14,.0f} {'-':>12} {'new':>9}")
                 continue
-            delta = after - before
-            spread = budget.get(row, {}).get(INSTRUCTIONS, (0, 0))[1]
-            mark = " *" if abs(delta) > spread else ""
+            delta, past = change(row, INSTRUCTIONS)
+            mark = " *" if past else ""
             print(f"{row:<16} {before:>14,.0f} {after:>14,.0f} {delta:>+12,.6g}"
                   f" {100 * delta / before:>+8.2f}%{mark}")
     return 0
