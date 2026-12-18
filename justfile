@@ -684,6 +684,7 @@ ci-contract-gates:
     scripts/ci/cancel_pr_runs_test.sh
     scripts/ci/nightly_should_run_test.sh
     scripts/ci/heavy_passed_test.sh
+    scripts/ci/install_toolchains_test.sh
     scripts/ci/tree_memo_test.sh
     scripts/ci/so_crate_sizes_test.sh
     scripts/ci/msrv_toolchain_test.sh
