@@ -735,7 +735,7 @@ impl MemoryApplier {
         match place {
             MarkPlace::Dense(physical_id) => {
                 let slot = *self.state.slots.get(physical_id)?;
-                self.state.slabs.node_ref(slot)?.parent()
+                self.state.slabs.parent(slot)
             }
             MarkPlace::Elsewhere(id) => self.high_id_node(id).ok()?.parent(),
         }

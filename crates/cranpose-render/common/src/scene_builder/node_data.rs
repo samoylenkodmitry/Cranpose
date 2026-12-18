@@ -107,7 +107,7 @@ pub(super) fn placed_child_geometry(
     applier: &MemoryApplier,
     node_id: NodeId,
 ) -> Option<PlacedGeometry> {
-    match ReadNode::of(applier.get_ref(node_id).ok()?)? {
+    match ReadNode::in_applier(applier, node_id)? {
         ReadNode::Layout(node) if node.is_window_root() => None,
         ReadNode::Layout(node) => node.with_layout_state(PlacedGeometry::of_placed),
         ReadNode::Subcompose(node) => PlacedGeometry::of_placed(&node.layout_state()),
@@ -235,15 +235,6 @@ impl<'a> ReadNode<'a> {
         }
         applier
             .typed_ref::<SubcomposeLayoutNode>(node_id)
-            .map(Self::Subcompose)
-    }
-
-    #[inline]
-    fn of(node: &'a dyn Any) -> Option<Self> {
-        if let Some(node) = node.downcast_ref::<LayoutNode>() {
-            return Some(Self::Layout(node));
-        }
-        node.downcast_ref::<SubcomposeLayoutNode>()
             .map(Self::Subcompose)
     }
 
@@ -426,10 +417,7 @@ fn z_sorted_children(
 }
 
 fn node_z_index(applier: &MemoryApplier, node_id: NodeId) -> f32 {
-    let Ok(node) = applier.get_ref(node_id) else {
-        return 0.0;
-    };
-    match ReadNode::of(node) {
+    match ReadNode::in_applier(applier, node_id) {
         Some(ReadNode::Layout(node)) => {
             node.modifier_slices().z_index() + node.with_layout_state(LayoutState::z_index)
         }
