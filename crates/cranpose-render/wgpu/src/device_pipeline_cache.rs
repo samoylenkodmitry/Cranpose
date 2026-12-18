@@ -268,7 +268,7 @@ pub struct DeviceCacheHandle {
 /// Pins the in-memory pipeline cache of `device` and calls `on_lost` when `device` is lost.
 ///
 /// Defers disk cache I/O and driver cache creation until the first renderer on `device`
-/// opens [`DevicePipelineCache::of`], keeping the UI thread free of startup disk/driver waits.
+/// opens the cache, so the UI thread does not wait on the disk or the driver at startup.
 pub fn retain_device_cache(
     device: &Arc<wgpu::Device>,
     on_lost: impl Fn() + Send + Sync + 'static,
