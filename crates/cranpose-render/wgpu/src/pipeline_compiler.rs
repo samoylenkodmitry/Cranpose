@@ -7,13 +7,15 @@ use std::sync::{
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 mod compile_hold;
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+mod spawn_failure;
 #[cfg(not(target_arch = "wasm32"))]
 mod worker_pool;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub use compile_hold::CompileHoldGuard;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
-pub use worker_pool::WorkerSpawnFailureGuard;
+pub use spawn_failure::WorkerSpawnFailureGuard;
 #[cfg(not(target_arch = "wasm32"))]
 use worker_pool::{CallContext, Pool, StandInLanded, Workers};
 #[cfg(not(target_arch = "wasm32"))]
