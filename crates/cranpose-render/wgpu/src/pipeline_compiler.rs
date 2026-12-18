@@ -16,6 +16,8 @@ mod worker_pool;
 pub use compile_hold::CompileHoldGuard;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub use spawn_failure::WorkerSpawnFailureGuard;
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+pub use worker_pool::background_compile_threads;
 #[cfg(not(target_arch = "wasm32"))]
 use worker_pool::{CallContext, Pool, StandInLanded, Workers};
 #[cfg(not(target_arch = "wasm32"))]
@@ -350,6 +352,10 @@ struct Queues {
     start_pending: bool,
     #[cfg(not(target_arch = "wasm32"))]
     persist_pending: bool,
+    // Asked by frames with no compile or by the app's rest: the idle threads
+    // let go once no job is left (`worker_pool::RELEASE_AFTER_IDLE_FRAMES`).
+    #[cfg(not(target_arch = "wasm32"))]
+    release: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -366,6 +372,10 @@ pub(super) enum WorkerRole {
 
 impl Queues {
     fn push(&mut self, lane: CompileLane, job: Job) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.release = false;
+        }
         match lane {
             #[cfg(not(target_arch = "wasm32"))]
             CompileLane::StandIn => self.stand_ins.push_back(job),
@@ -813,6 +823,18 @@ impl PipelineCompiler {
             }
             state.background_frame.set(prev);
         });
+        if let Some(workers) = self.workers.as_ref() {
+            workers.pool.note_frame();
+        }
+    }
+
+    // Asks the idle compiler threads to let go once no job is left, as the
+    // app rests: warm-up threads exit and parsed shader modules drop.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn release_when_idle(&self) {
+        if let Some(workers) = self.workers.as_ref() {
+            workers.pool.release_when_idle();
+        }
     }
 
     /// Whether the warm-up threads take demanded jobs before their own. A

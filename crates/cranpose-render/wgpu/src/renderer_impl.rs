@@ -284,6 +284,8 @@ impl Renderer for WgpuRenderer {
 
     fn trim(&mut self) {
         self.frontend.trim();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.backend.release_idle_compiler();
     }
 
     fn set_root_scale(&mut self, scale: f32) {

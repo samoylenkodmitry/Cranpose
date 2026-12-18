@@ -1,6 +1,6 @@
 use std::sync::{
     Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
 };
 
 use super::{
@@ -15,11 +15,16 @@ use crate::pipeline_persist::DormantWatcher;
 // cap instead of blocking indefinitely on a slow driver.
 const LANE_FINISH_WAIT: web_time::Duration = web_time::Duration::from_secs(5);
 
-// How long an idle burst warm-up thread (or a primary worker that never ran a
-// demanded job, as on an empty launch) waits before exiting to release its
-// stack and allocator caches. Once the primary worker has built a demanded
-// pipeline it stays warm so later compiles after idle avoid spawning again.
-const WORKER_IDLE_EXIT: web_time::Duration = web_time::Duration::from_secs(2);
+// The frames in a row that end with no compile queued or running before the
+// idle threads let go: a warm-up thread (or a primary worker that never ran
+// a demanded job, as on an empty launch) exits to release its stack and
+// allocator caches, and the primary drops the parsed shader modules. The
+// primary that built a demanded pipeline stays warm, so later compiles spawn
+// nothing. 300 frames take 5 s at 60 Hz. A count of frames puts the release
+// on the same frame at any speed or load of the device. At rest no frames
+// come, and the shell's trim asks for the release instead
+// (`PipelineCompiler::release_when_idle`).
+const RELEASE_AFTER_IDLE_FRAMES: u32 = 300;
 pub(super) const INITIAL_WARM_UPS: usize = 4;
 pub(super) const SLOW_COMPILE_EXPAND: web_time::Duration = web_time::Duration::from_millis(75);
 
@@ -47,6 +52,17 @@ fn for_each_active_pool(mut visit: impl FnMut(&Arc<Pool>)) {
             visit(&pool);
             true
         });
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn background_compile_threads() -> usize {
+    let mut threads = 0;
+    for_each_active_pool(|pool| {
+        let queues = pool.queues();
+        threads += usize::from(queues.primary_alive) + queues.warm_up_alive;
+    });
+    threads
 }
 
 // Wakes a live off-frame worker to activate dormant persistence watchers.
@@ -140,6 +156,9 @@ pub(super) struct Pool {
     pub(super) max_warm_ups: usize,
     expanded_warm_ups: AtomicBool,
     pub(super) landing: Arc<Landing>,
+    // The frames in a row that ended with no compile queued or running. The
+    // render thread counts them; a worker that takes a job starts them over.
+    idle_frames: AtomicU32,
 }
 
 impl Pool {
@@ -156,6 +175,7 @@ impl Pool {
             max_warm_ups,
             expanded_warm_ups: AtomicBool::new(false),
             landing: Arc::default(),
+            idle_frames: AtomicU32::new(0),
         }
     }
 
@@ -265,6 +285,36 @@ impl Pool {
         if notify {
             self.queued.notify_all();
         }
+    }
+
+    // Counts a frame that ends with no compile queued or running; the
+    // `RELEASE_AFTER_IDLE_FRAMES`th in a row asks the idle threads to let go.
+    #[inline]
+    pub(super) fn note_frame(&self) {
+        if self.idle_frames.load(Ordering::Relaxed) >= RELEASE_AFTER_IDLE_FRAMES
+            || !self.has_live_worker()
+        {
+            return;
+        }
+        if self.landing.in_flight() {
+            self.idle_frames.store(0, Ordering::Relaxed);
+        } else if self.idle_frames.fetch_add(1, Ordering::Relaxed) + 1 == RELEASE_AFTER_IDLE_FRAMES
+        {
+            self.release_when_idle();
+        }
+    }
+
+    // Asks the threads to let go once no job is left: see
+    // `RELEASE_AFTER_IDLE_FRAMES`. A job queued after it takes the ask back.
+    #[cold]
+    pub(super) fn release_when_idle(&self) {
+        let mut queues = self.queues();
+        if queues.closed || queues.release {
+            return;
+        }
+        queues.release = true;
+        drop(queues);
+        self.queued.notify_all();
     }
 
     pub(super) fn finish_job(&self) {
@@ -407,7 +457,7 @@ impl Pool {
     // never observe a dying worker as alive.
     fn take(&self, role: WorkerRole) -> NextStep {
         let mut queues = self.queues();
-        let mut waited_idle = false;
+        let mut cleared = false;
         let is_primary = Self::is_primary(role);
         loop {
             if is_primary {
@@ -428,6 +478,7 @@ impl Pool {
                 }
                 queues.active_jobs += 1;
                 drop(queues);
+                self.idle_frames.store(0, Ordering::Relaxed);
                 return NextStep::Run(job);
             }
             if queues.stand_ins_pending == 0 {
@@ -439,46 +490,37 @@ impl Pool {
                     }
                     queues.active_jobs += 1;
                     drop(queues);
+                    self.idle_frames.store(0, Ordering::Relaxed);
                     return NextStep::Run(job);
                 }
             }
-            if role == WorkerRole::WarmUp || !queues.ran_demanded {
-                if waited_idle
-                    && (role == WorkerRole::WarmUp || queues.idle_warm_ups == queues.warm_up_alive)
+            if queues.release {
+                // A primary that never ran a demanded job goes once every
+                // warm-up thread waits idle or went.
+                if role == WorkerRole::WarmUp
+                    || (!queues.ran_demanded && queues.idle_warm_ups == queues.warm_up_alive)
                 {
                     self.mark_worker_exited(&mut queues, role);
                     drop(queues);
+                    self.queued.notify_all();
                     clear_parsed_shaders_if_all_idle();
                     return NextStep::Exit;
                 }
-                queues.idle_warm_ups += usize::from(role == WorkerRole::WarmUp);
-                (queues, waited_idle) = self.wait_idle(queues);
-                queues.idle_warm_ups -= usize::from(role == WorkerRole::WarmUp);
-            } else if crate::shared_shader::has_parsed_cache() {
-                let timed_out;
-                waited_idle = false;
-                (queues, timed_out) = self.wait_idle(queues);
-                if timed_out {
+                if !cleared && crate::shared_shader::has_parsed_cache() {
+                    cleared = true;
                     drop(queues);
                     clear_parsed_shaders_if_all_idle();
                     queues = self.queues();
+                    continue;
                 }
-            } else {
-                waited_idle = false;
-                queues = self
-                    .queued
-                    .wait(queues)
-                    .unwrap_or_else(PoisonError::into_inner);
             }
+            queues.idle_warm_ups += usize::from(role == WorkerRole::WarmUp);
+            queues = self
+                .queued
+                .wait(queues)
+                .unwrap_or_else(PoisonError::into_inner);
+            queues.idle_warm_ups -= usize::from(role == WorkerRole::WarmUp);
         }
-    }
-
-    fn wait_idle<'a>(&self, queues: MutexGuard<'a, Queues>) -> (MutexGuard<'a, Queues>, bool) {
-        let (next, timeout) = self
-            .queued
-            .wait_timeout(queues, WORKER_IDLE_EXIT)
-            .unwrap_or_else(PoisonError::into_inner);
-        (next, timeout.timed_out())
     }
 
     fn needed_workers(&self, queues: &Queues) -> SpawnPlan {
@@ -724,6 +766,7 @@ impl Pool {
             let mut later = std::mem::take(&mut queues.later);
             queues.warm_up.extend(later.drain(..));
             queues.later = later;
+            queues.release = false;
             self.has_later.store(false, Ordering::Release);
             queues.spawn_dirty = true;
             let wake = self.decide_wake(&mut queues, context);

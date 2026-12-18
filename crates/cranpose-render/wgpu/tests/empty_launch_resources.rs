@@ -341,7 +341,7 @@ fn start_threaded_offscreen(
         0,
         "no frame returns before the first one"
     );
-    support::settle_startup_warm_ups();
+    support::settle_startup_warm_ups(&mut renderer);
     Some((lock, renderer, wake_rx))
 }
 
@@ -413,7 +413,7 @@ fn demand_during_frame_and_spread_demand_never_spawn_on_render_thread() {
     let cache = support::TempCacheToggle::new("in-frame-spread.bin");
     let mut renderer =
         support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
-    support::settle_startup_warm_ups();
+    support::settle_startup_warm_ups(&mut renderer);
 
     let shader_a = unique_solid_shader("in-frame-a", [0.0, 1.0, 0.0]);
     let page_a =
@@ -917,9 +917,7 @@ fn idle_warm_up_workers_exit_without_blocking_later_demand() {
 
     let mut renderer =
         support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
-    support::wait_for_background_compiler_idle();
-    // Wait past `WORKER_IDLE_EXIT` (2 s) so startup-only workers exit cleanly.
-    support::pause(std::time::Duration::from_millis(2400));
+    support::settle_startup_warm_ups(&mut renderer);
 
     let later = unique_solid_shader("idle-later", [0.0, 1.0, 1.0]);
     let page = crate::offscreen_shader_layers::page(&later, CompositingStrategy::Offscreen, 0.5);
@@ -935,6 +933,124 @@ fn idle_warm_up_workers_exit_without_blocking_later_demand() {
     drop(renderer);
     assert_eq!(pipelines_created(), inline_before);
     assert_eq!(center_rgba(&settled.pixels, 64, 64), [0, 255, 255, 255]);
+}
+
+// The frames in a row with no compile after which an idle compiler lets go
+// (`RELEASE_AFTER_IDLE_FRAMES` of the compiler's worker pool).
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+const RELEASE_AFTER_IDLE_FRAMES: u32 = 300;
+
+// A renderer that compiled a unique shader in the background, with that
+// compile landed: its threads and its parsed modules are still there.
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+fn compiled_in_background(tag: &str) -> support::LockedRenderer {
+    use cranpose_ui_graphics::CompositingStrategy;
+
+    let mut renderer =
+        support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
+    let shader = unique_solid_shader(tag, [1.0, 0.0, 1.0]);
+    let page = crate::offscreen_shader_layers::page(&shader, CompositingStrategy::Offscreen, 0.5);
+    let settled = support::capture_graph_settled(&mut renderer, &page, 64, 64);
+    assert_eq!(
+        center_rgba(&settled.pixels, 64, 64),
+        [255, 0, 255, 255],
+        "the compiled shader draws"
+    );
+    support::wait_for_background_compiler_idle();
+    assert!(
+        cranpose_render_wgpu::parsed_shaders_held()
+            && cranpose_render_wgpu::background_compile_threads() > 0,
+        "a landed compile leaves its threads and its parsed modules"
+    );
+    renderer
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
+fn an_idle_compiler_lets_go_after_frames_with_no_compile_and_never_after_time_alone() {
+    let _lock = support::gpu_test_lock();
+    let _cache = support::TempCacheToggle::new("idle-frames.bin");
+    let mut renderer = compiled_in_background("idle-frames");
+    let threads = cranpose_render_wgpu::background_compile_threads();
+    support::pause(std::time::Duration::from_millis(2400));
+    assert!(
+        cranpose_render_wgpu::parsed_shaders_held()
+            && cranpose_render_wgpu::background_compile_threads() == threads,
+        "time with no frame releases nothing"
+    );
+    let device = renderer.try_device().expect("GPU device").clone();
+    let (texture, view) = support::render_target(
+        &device,
+        64,
+        64,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+    );
+    for _ in 0..RELEASE_AFTER_IDLE_FRAMES {
+        assert_eq!(
+            renderer.render_into(&texture, &view),
+            Ok(cranpose_render_wgpu::PresentOutcome::Presented),
+            "every frame draws"
+        );
+    }
+    assert!(
+        support::compiler_lets_go_within(std::time::Duration::from_secs(2), |left| left <= 1),
+        "frames with no compile let the warm-up threads and the parsed modules go"
+    );
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
+fn a_resting_renderer_lets_its_idle_compiler_go() {
+    let _lock = support::gpu_test_lock();
+    let _cache = support::TempCacheToggle::new("idle-rest.bin");
+    let mut renderer = compiled_in_background("idle-rest");
+    renderer.trim();
+    assert!(
+        support::compiler_lets_go_within(std::time::Duration::from_millis(500), |left| left <= 1),
+        "the rest lets the warm-up threads and the parsed modules go"
+    );
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
+fn a_rest_during_a_compile_lets_the_compiler_go_once_the_compile_lands() {
+    use cranpose_ui_graphics::CompositingStrategy;
+
+    let _lock = support::gpu_test_lock();
+    let _cache = support::TempCacheToggle::new("idle-rest-busy.bin");
+    let mut renderer =
+        support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
+    support::settle_startup_warm_ups(&mut renderer);
+    let hold = cranpose_render_wgpu::CompileHoldGuard::install();
+    let shader = unique_solid_shader("idle-rest-busy", [1.0, 1.0, 0.0]);
+    let page = crate::offscreen_shader_layers::page(&shader, CompositingStrategy::Offscreen, 0.5);
+    support::capture_graph(&mut renderer, &page, 64, 64);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while hold.held_builds() == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the shader's compile starts"
+        );
+        support::pause(std::time::Duration::from_millis(1));
+    }
+    renderer.trim();
+    assert!(
+        cranpose_render_wgpu::background_compile_threads() > 0,
+        "a rest leaves a compiling thread at work"
+    );
+    drop(hold);
+    support::wait_for_background_compiler_idle();
+    assert!(
+        support::compiler_lets_go_within(std::time::Duration::from_millis(500), |left| left <= 1),
+        "the compile that lands after the rest lets the compiler go"
+    );
+    let settled = support::capture_graph_settled(&mut renderer, &page, 64, 64);
+    assert_eq!(
+        center_rgba(&settled.pixels, 64, 64),
+        [255, 255, 0, 255],
+        "the shader compiled across the rest draws"
+    );
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]

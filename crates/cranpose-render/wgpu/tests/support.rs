@@ -1248,13 +1248,37 @@ pub(crate) fn pause(wait: Duration) {
 }
 
 // A launch with no record builds its stand-ins, its text pipeline and its
-// solid rect pipeline as it starts. Once they land and its startup workers
-// exit after their 2 s idle span, its compiler holds no live worker and no
-// job.
+// solid rect pipeline as it starts. Once they land and the renderer rests,
+// its startup workers exit, and its compiler holds no live worker and no job.
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
-pub(crate) fn settle_startup_warm_ups() {
+pub(crate) fn settle_startup_warm_ups(renderer: &mut WgpuRenderer) {
     wait_for_background_compiler_idle();
-    pause(Duration::from_millis(2400));
+    renderer.trim();
+    assert!(
+        compiler_lets_go_within(Duration::from_secs(5), |threads| threads == 0),
+        "a resting renderer's startup workers exit"
+    );
+}
+
+// Whether the background compiler lets go within `wait`: no parsed shader
+// module is left, and the compiler threads left alive pass `threads_left`.
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+pub(crate) fn compiler_lets_go_within(
+    wait: Duration,
+    threads_left: impl Fn(usize) -> bool,
+) -> bool {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if !cranpose_render_wgpu::parsed_shaders_held()
+            && threads_left(cranpose_render_wgpu::background_compile_threads())
+        {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        pause(Duration::from_millis(5));
+    }
 }
 
 pub(crate) fn wait_for_background_compiler_idle() {
