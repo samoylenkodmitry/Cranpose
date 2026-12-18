@@ -162,7 +162,8 @@ check "remote base-tar extracts and acquires host shared lock before fatlto.lock
 # exclusive take inside a shared hold would wait for itself.
 jobs_shared="$work_dir/jobs-shared"
 mkdir -p "$jobs_shared/base/cafe/bin" "$jobs_shared/base/tree/src/scripts/ci" "$work_dir/fake-bin"
-touch "$jobs_shared/base/cafe/bin/built"
+# The script rebuilds a kept base whose marker names another BUILD.
+sed -n 's/^readonly BUILD=//p' "$HERE/steady_ledger.sh" > "$jobs_shared/base/cafe/bin/built"
 cat > "$jobs_shared/base/tree/src/scripts/ci/with_host_lock.sh" <<'LOCK'
 #!/usr/bin/env bash
 echo "RUN_JOBS mode=$1 held=${CRANPOSE_HOST_LOCK_HELD:-unset}"
