@@ -118,7 +118,7 @@ readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 feed ticker ticke
 # of its own. FORMAT names the rows that this script writes; a new one
 # measures a kept base again.
 readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
-readonly FORMAT=10
+readonly FORMAT=11
 # BUILD names how this script builds a base; a kept base of another is
 # built again.
 readonly BUILD=3
@@ -138,7 +138,7 @@ die() {
 # run_jobs hands to xargs. RUN names the run's directory, SIDE the binaries.
 # The process runs its binary from a fresh directory under $SHARED/exe whose
 # path has the same length on every run, in that directory, with an
-# environment of PATH and HOME alone: the client's stack holds the
+# environment of PATH, HOME and LP_NUM_THREADS alone: the client's stack holds the
 # executable's path and the environment, and strings of another length move
 # every stack address, and with them the instructions of the copies and
 # hashes that read them. A base's binaries and a head's then count alike for
@@ -151,7 +151,9 @@ job() {
     exe=$(mktemp -d "$SHARED/exe/XXXXXXXX")
     trap 'rm -rf "$exe"' EXIT
     cd "$exe"
-    local clean=(env -i "PATH=$PATH" "HOME=$HOME")
+    # llvmpipe rasterizes the present rows on the calling thread: its worker
+    # threads split the work by timing, so their counts would differ by run.
+    local clean=(env -i "PATH=$PATH" "HOME=$HOME" LP_NUM_THREADS=0)
     local fb=""
     case $kind in fb-*) fb=$(fixed_path "$dir/bin/$side-framebuffer_frame") ;; esac
     local warmup=$WARMUP_FRAMES
