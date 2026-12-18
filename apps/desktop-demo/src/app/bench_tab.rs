@@ -10,7 +10,7 @@ use cranpose_ui::{
     ScrollState, Text,
 };
 use perf_compare::{
-    ChatSource, GauntletLoad, GauntletScreen, PatchworkLoad, PatchworkScreen, WallLoad, WallScreen,
+    GauntletLoad, GauntletScreen, PatchworkLoad, PatchworkScreen, WallLoad, WallScreen,
 };
 
 use super::{demo_tab::DemoTab, demo_text::text_style, demo_theme::DemoPalette};
@@ -76,11 +76,7 @@ pub(super) fn BenchTab(screen: BenchScreen) {
                     freeze: 0,
                 }),
                 BenchScreen::Patchwork => AtComparisonWidth(move || {
-                    PatchworkScreen(PatchworkLoad {
-                        tier: chosen,
-                        freeze: 0,
-                        chat: ChatSource::Thread,
-                    });
+                    PatchworkScreen(PatchworkLoad::new(chosen));
                 }),
             });
         },

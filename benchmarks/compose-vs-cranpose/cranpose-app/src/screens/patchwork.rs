@@ -33,6 +33,17 @@ pub struct PatchworkLoad {
     pub chat: ChatSource,
 }
 
+impl PatchworkLoad {
+    // The patchwork at `tier`, running on, its chat from the data thread.
+    pub fn new(tier: usize) -> Self {
+        Self {
+            tier,
+            freeze: 0,
+            chat: ChatSource::Thread,
+        }
+    }
+}
+
 /// Where the chat beside the patchwork takes its tokens from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum ChatSource {
