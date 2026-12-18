@@ -1,14 +1,13 @@
 use cranpose_ui_layout::{AlignmentLines, BoundRange, Constraints, ConstraintsHold};
 
 use super::{
+    compact_hold::{CompactHold, CompactMin},
     compact_measured::{
-        CompactConstraintsKind, EmptyFullState, FullMeasurement, decode_offset_q16,
-        inline_bounded_width_unpack_for_size, inline_hold_unpack_for_size, measured_with,
-        pack_compact_constraints, pack_inline_compact_hold, single_baseline_of,
+        CompactConstraintsKind, EmptyFullState, FullMeasurement, decode_offset_q16, inline_hold,
+        measured_with, pack_compact_constraints, pack_inline_compact_hold, single_baseline_of,
         unpack_compact_constraints,
     },
     intrinsic_kind::IntrinsicKind,
-    node_cache::{CompactHold, CompactMin},
 };
 use crate::{
     layout::MeasuredNode,
@@ -394,12 +393,9 @@ impl CachedMeasurement {
         hold: &CompactHold,
         query: Constraints,
     ) -> Option<KeyMatch> {
-        if constraints == query {
-            return Some(KeyMatch::Same);
-        }
-        hold.unpack_for_size(constraints, size)
-            .is_some_and(|hold| hold.contains(query))
-            .then_some(KeyMatch::Held)
+        Self::key_match(constraints, query, || {
+            hold.contains(constraints, size, query)
+        })
     }
 
     #[inline]
@@ -460,14 +456,13 @@ impl CachedMeasurement {
                 ..
             } => Some((
                 size,
-                inline_hold_unpack_for_size(
+                inline_hold(
                     *hold_width_kind,
                     *hold_height_kind,
                     *hold_width_val,
                     *hold_height_val,
-                    unpack_compact_constraints(*kind, *bounds),
-                    size,
-                )?,
+                )
+                .unpack_for_size(unpack_compact_constraints(*kind, *bounds), size)?,
             )),
             Self::ValidBaselinesBoundedWidth {
                 bounds,
@@ -479,14 +474,13 @@ impl CachedMeasurement {
                 ..
             } => Some((
                 size,
-                inline_bounded_width_unpack_for_size(
-                    *min,
-                    *height_kind,
-                    *max,
-                    *height_val,
-                    unpack_compact_constraints(*kind, *bounds),
-                    size,
-                )?,
+                CompactHold::BoundedWidth {
+                    min: *min,
+                    height_kind: *height_kind,
+                    max: *max,
+                    height_val: *height_val,
+                }
+                .unpack_for_size(unpack_compact_constraints(*kind, *bounds), size)?,
             )),
             Self::ValidFull(full) => Some((
                 full.measured.size_for_parent(),
@@ -621,19 +615,105 @@ impl CachedMeasurement {
         }
     }
 
+    // `match_query` for the variants it does not match inline: one match
+    // that decodes the key once, finds a miss of a variant that holds for
+    // its key alone before any hold decodes, and builds the measurement on
+    // a hit alone.
     #[inline(never)]
     fn match_query_cold(&self, query: Constraints, size: Size) -> Option<(MeasuredNode, KeyMatch)> {
-        let key = if self.valid_constraints()? == query {
-            KeyMatch::Same
-        } else if self
-            .valid_size_and_hold(size)
-            .is_some_and(|(_, hold)| hold.contains(query))
-        {
-            KeyMatch::Held
-        } else {
-            return None;
+        let key = match self {
+            Self::ValidPlain {
+                bounds,
+                kind,
+                hold_width_val,
+                hold_height_val,
+                hold_width_kind,
+                hold_height_kind,
+                ..
+            }
+            | Self::ValidBaselines {
+                bounds,
+                kind,
+                hold_width_val,
+                hold_height_val,
+                hold_width_kind,
+                hold_height_kind,
+                ..
+            }
+            | Self::ValidUniformPaddedBaselines {
+                bounds,
+                kind,
+                hold_width_val,
+                hold_height_val,
+                hold_width_kind,
+                hold_height_kind,
+                ..
+            }
+            | Self::ValidPaddedBaselines {
+                bounds,
+                kind,
+                hold_width_val,
+                hold_height_val,
+                hold_width_kind,
+                hold_height_kind,
+                ..
+            } => {
+                let constraints = unpack_compact_constraints(*kind, *bounds);
+                Self::key_match(constraints, query, || {
+                    inline_hold(
+                        *hold_width_kind,
+                        *hold_height_kind,
+                        *hold_width_val,
+                        *hold_height_val,
+                    )
+                    .contains(constraints, size, query)
+                })?
+            }
+            Self::ValidBaselinesBoundedWidth {
+                bounds,
+                kind,
+                max,
+                height_val,
+                min,
+                height_kind,
+                ..
+            } => {
+                let constraints = unpack_compact_constraints(*kind, *bounds);
+                Self::key_match(constraints, query, || {
+                    CompactHold::BoundedWidth {
+                        min: *min,
+                        height_kind: *height_kind,
+                        max: *max,
+                        height_val: *height_val,
+                    }
+                    .contains(constraints, size, query)
+                })?
+            }
+            Self::ValidFull(full) => Self::key_match(full.constraints, query, || {
+                full.hold
+                    .contains(full.constraints, full.measured.size(), query)
+            })?,
+            Self::Empty { .. } | Self::EmptyFull(_) => return None,
+            Self::ValidZeroOffset { .. }
+            | Self::ValidPadded { .. }
+            | Self::ValidSingleBaseline { .. }
+            | Self::WithIntrinsics(_) => unreachable!("matched by match_query"),
         };
-        Some((self.valid_measured(size)?, key))
+        Some((self.valid_measured_cold(size)?, key))
+    }
+
+    // How a measurement made under `constraints` serves `query`: made under
+    // it, held for it as `holds` tells, or neither.
+    #[inline]
+    fn key_match(
+        constraints: Constraints,
+        query: Constraints,
+        holds: impl FnOnce() -> bool,
+    ) -> Option<KeyMatch> {
+        if constraints == query {
+            return Some(KeyMatch::Same);
+        }
+        holds().then_some(KeyMatch::Held)
     }
 
     #[inline]
@@ -837,16 +917,35 @@ impl CachedMeasurement {
     pub(super) fn take_boxes(
         &mut self,
     ) -> (Option<Box<ConstraintsHold>>, Option<Box<FullMeasurement>>) {
+        // A variant that owns no box stays in place: the caller writes over
+        // it.
         let inner = self.inner_mut();
-        if let Self::Empty {
-            hold_box: None,
-            full_box: None,
-            ..
-        } = *inner
-        {
-            return (None, None);
+        match inner {
+            Self::Empty {
+                hold_box: None,
+                full_box: None,
+                ..
+            }
+            | Self::ValidPlain { .. }
+            | Self::ValidBaselines { .. }
+            | Self::ValidBaselinesBoundedWidth { .. }
+            | Self::ValidUniformPaddedBaselines { .. }
+            | Self::ValidPaddedBaselines { .. } => (None, None),
+            Self::ValidZeroOffset { hold, .. }
+            | Self::ValidPadded { hold, .. }
+            | Self::ValidSingleBaseline { hold, .. }
+                if !matches!(hold, CompactHold::General(_)) =>
+            {
+                (None, None)
+            }
+            Self::Empty { .. }
+            | Self::EmptyFull(_)
+            | Self::ValidZeroOffset { .. }
+            | Self::ValidPadded { .. }
+            | Self::ValidSingleBaseline { .. }
+            | Self::ValidFull(_)
+            | Self::WithIntrinsics(_) => Self::take_boxes_slow(inner),
         }
-        Self::take_boxes_slow(inner)
     }
 
     #[inline(never)]
