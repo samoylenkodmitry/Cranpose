@@ -34,6 +34,7 @@ mod lazy_scroll_from_retained;
 mod lazy_width_change;
 #[cfg(feature = "localization")]
 mod localization;
+mod measurement_hold_forms;
 mod measurement_holds;
 mod modifier_local_inheritance;
 mod packed_modifiers;
