@@ -171,13 +171,15 @@ impl Measurable for LayoutChildMeasurable {
         if !record.has_parent_data() {
             return None;
         }
-        record.with_builder(|_| ())?;
+        if !record.is_bound() {
+            return None;
+        }
         record.flex_parent_data()
     }
 
     fn parent_data(&self) -> ParentData {
         let record = self.parts.record();
-        if !record.has_parent_data() || record.with_builder(|_| ()).is_none() {
+        if !record.has_parent_data() || !record.is_bound() {
             return ParentData::default();
         }
         record.parent_data()

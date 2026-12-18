@@ -379,6 +379,12 @@ impl LayoutChildMeasureState {
         self.flag(FLAG_PASS_MEASURES)
     }
 
+    // Whether the record's parent is bound to a pass: whether `builder`
+    // finds one, told by the parent's frame alone.
+    pub(super) fn is_bound(&self) -> bool {
+        self.with_frame(LayoutChildFrame::is_bound).unwrap_or(false)
+    }
+
     // The builder of the pass the record's parent is bound to.
     pub(super) fn builder(&self) -> Option<Rc<LayoutBuilderState>> {
         self.with_frame(LayoutChildFrame::builder).flatten()

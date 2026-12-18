@@ -107,9 +107,16 @@ impl LayoutChildFrame {
         self.parent.set(Some(parent));
     }
 
+    // Whether the frame is bound to a pass, which then holds its builder in
+    // `UiThreadState::bound_layout_builders`.
+    #[inline]
+    pub(super) fn is_bound(&self) -> bool {
+        (self.pass_and_z_index.get() & FRAME_BOUND_BIT) != 0
+    }
+
     #[inline]
     pub(super) fn builder(&self) -> Option<Rc<LayoutBuilderState>> {
-        if (self.pass_and_z_index.get() & FRAME_BOUND_BIT) == 0 {
+        if !self.is_bound() {
             return None;
         }
         let key = self.table_key();
