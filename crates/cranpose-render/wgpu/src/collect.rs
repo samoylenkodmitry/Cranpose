@@ -41,7 +41,7 @@ mod space_children;
 use backdrop_space::{push_backdrop_child, resting_glass_effects};
 pub(crate) use child_extras::{ChildExtras, ExtrasIndex};
 pub(crate) use layer_motion::LayerMotion;
-use owned_leaf::{collect_inline, collect_owned_leaf};
+use owned_leaf::{collect_inline, collect_owned_leaves, owned_run};
 use push_content::{assign_shadow_anchor, push_content};
 pub(crate) use push_content::{assign_snap_anchor_since, snap_mark};
 use raster_scale::RasterScale;
@@ -757,14 +757,13 @@ fn collect_layer_entries(
     let mut pos = 0usize;
     let mut leaf_cursor = 0usize;
     while pos < total {
-        while let Some(&leaf) = owned.get(leaf_cursor)
-            && leaf.item_start() == pos
-        {
-            leaf_cursor += 1;
-            pos += leaf.item_len();
-            has_pixel_sensitive_subtree |= collect_owned_leaf(
+        let (run, next) = owned_run(owned, leaf_cursor, pos);
+        if !run.is_empty() {
+            leaf_cursor = run.end;
+            pos = next;
+            has_pixel_sensitive_subtree |= collect_owned_leaves(
                 layer,
-                leaf,
+                &owned[run],
                 (content_offset, raw_items),
                 (child_context, content, allow_rigid_snap),
                 out,
@@ -783,11 +782,12 @@ fn collect_layer_entries(
             }
         };
     }
-    while let Some(&leaf) = owned.get(leaf_cursor) {
-        leaf_cursor += 1;
-        has_pixel_sensitive_subtree |= collect_owned_leaf(
+    if let Some(rest) = owned.get(leaf_cursor..)
+        && !rest.is_empty()
+    {
+        has_pixel_sensitive_subtree |= collect_owned_leaves(
             layer,
-            leaf,
+            rest,
             (content_offset, raw_items),
             (child_context, content, allow_rigid_snap),
             out,

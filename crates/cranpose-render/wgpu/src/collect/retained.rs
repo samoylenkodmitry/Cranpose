@@ -12,8 +12,8 @@ use cranpose_render_common::{
 use cranpose_ui_graphics::{Point, Rect};
 
 use super::{
-    LayerMotion, WalkContext, WalkSettings, collect_child, collect_inline, collect_owned_leaf,
-    push_content,
+    LayerMotion, WalkContext, WalkSettings, collect_child, collect_inline, collect_owned_leaves,
+    owned_run, push_content,
 };
 use crate::{
     retained_pass::{RetainedCatalog, RetainedChunkRef, RetainedKeyBuilder, RetainedSpan},
@@ -247,18 +247,19 @@ fn consume_owned_leaves(
     (child_context, content, allow_rigid_snap): (&WalkContext<'_>, &ContentContext<'_>, bool),
     out: &mut SceneWriter<'_>,
 ) {
-    while *leaf_cursor < owned.len() && owned[*leaf_cursor].item_start() == *index {
-        let leaf = owned[*leaf_cursor];
-        *leaf_cursor += 1;
-        collect_owned_leaf(
-            layer,
-            leaf,
-            (layer.content_offset(), layer.store().items(layer.id())),
-            (child_context, content, allow_rigid_snap),
-            out,
-        );
-        *index += leaf.item_len();
+    let (run, next) = owned_run(owned, *leaf_cursor, *index);
+    if run.is_empty() {
+        return;
     }
+    *leaf_cursor = run.end;
+    *index = next;
+    collect_owned_leaves(
+        layer,
+        &owned[run],
+        (layer.content_offset(), layer.store().items(layer.id())),
+        (child_context, content, allow_rigid_snap),
+        out,
+    );
 }
 
 fn collect_ineligible_item(

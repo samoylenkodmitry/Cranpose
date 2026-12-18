@@ -449,12 +449,14 @@ pub(super) fn classify_kept_child(
     Some(matches!(placed.kept, KeptChild::Retexted))
 }
 
+// Gives each placed child the index of its old child; returns whether every
+// child keeps its old index.
 #[inline(never)]
 pub(super) fn match_child_ids(
     old_ids: &[NodeId],
     placed_fresh: &mut [PlacedChild],
     old_index_by_id: &mut HashMap<NodeId, usize>,
-) {
+) -> bool {
     let unchanged = old_ids.len() == placed_fresh.len()
         && old_ids
             .iter()
@@ -464,7 +466,7 @@ pub(super) fn match_child_ids(
         for (index, placed) in placed_fresh.iter_mut().enumerate() {
             placed.old_index = Some(index);
         }
-        return;
+        return true;
     }
     let (mut lowest, mut highest) = (NodeId(usize::MAX), NodeId(0));
     for &id in old_ids {
@@ -472,6 +474,7 @@ pub(super) fn match_child_ids(
         highest = highest.max(id);
     }
     match_old_children(old_ids, lowest..=highest, placed_fresh, old_index_by_id);
+    false
 }
 
 const MATCH_SEARCHES: usize = 16;

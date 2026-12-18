@@ -66,29 +66,37 @@ fn old_child_identity(
     }
 }
 
-fn old_child_fit(
+fn old_child_rect(
+    store: &SceneStore,
+    old_owned: &[OwnedLeaf],
+    old_child: OldChild,
+) -> Option<Rect> {
+    match old_child {
+        OldChild::Record(item) => Some(store.layer(item.as_child()?).node_rect()),
+        OldChild::Owned(idx) => Some(old_owned[idx].node_rect()),
+    }
+}
+
+// Whether the old child draws a text alone, the only case in which a changed
+// content retexts it in place.
+fn old_child_text_alone(
     store: &SceneStore,
     items: &[Item],
     old_owned: &[OwnedLeaf],
     old_child: OldChild,
-) -> Option<(Rect, bool)> {
+) -> bool {
     match old_child {
-        OldChild::Record(item) => {
-            let child = item.as_child()?;
-            let layer = store.layer(child);
-            let text_alone = match layer.kind() {
+        OldChild::Record(item) => item
+            .as_child()
+            .is_some_and(|child| match store.kind(child) {
                 RecordKind::Leaf => text_node::text_alone(store.items(child)),
                 RecordKind::Layer | RecordKind::Wrapper | RecordKind::DrawGroup => {
                     text_node::draws_text_alone(store, child)
                 }
-            };
-            Some((layer.node_rect(), text_alone))
-        }
+            }),
         OldChild::Owned(idx) => {
             let leaf = old_owned[idx];
-            let text_alone =
-                leaf.item_len() == 1 && items[leaf.item_start()].kind() == ItemKind::Text;
-            Some((leaf.node_rect(), text_alone))
+            leaf.item_len() == 1 && items[leaf.item_start()].kind() == ItemKind::Text
         }
     }
 }
@@ -101,36 +109,31 @@ fn classify_mixed_child(
     placed: &mut PlacedChild,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
 ) -> Option<bool> {
-    let (old_rect, text_alone) = old_child_fit(store, items, old_owned, old_child)?;
-    classify_kept_child(placed, old_rect, &|| text_alone, dirty_nodes)
+    let old_rect = old_child_rect(store, old_owned, old_child)?;
+    let text_alone = || old_child_text_alone(store, items, old_owned, old_child);
+    classify_kept_child(placed, old_rect, &text_alone, dirty_nodes)
 }
 
-fn children_kept_in_order(
+// Whether a child record that keeps its place, among children that all keep
+// their old indices, now becomes an owned leaf of the container.
+fn kept_record_demotes(
     applier: &mut MemoryApplier,
     store: &SceneStore,
     ownership: LeafOwnership,
     scratch: &TranslateScratch,
 ) -> bool {
-    if scratch.placed_fresh.len() != scratch.old_children.len() {
-        return false;
-    }
     scratch
-        .placed_fresh
+        .old_children
         .iter()
-        .enumerate()
-        .all(|(index, placed)| {
-            if placed.old_index != Some(index) {
-                return false;
+        .zip(&scratch.placed_fresh)
+        .any(|(&old_child, placed)| match old_child {
+            OldChild::Record(item) => {
+                matches!(placed.kept, KeptChild::Left | KeptChild::Retexted)
+                    && item.as_child().is_some_and(|record| {
+                        can_demote_leaf(applier, store, record, placed.id, ownership)
+                    })
             }
-            match scratch.old_children[index] {
-                OldChild::Record(item) => {
-                    !(matches!(placed.kept, KeptChild::Left | KeptChild::Retexted)
-                        && item.as_child().is_some_and(|record| {
-                            can_demote_leaf(applier, store, record, placed.id, ownership)
-                        }))
-                }
-                OldChild::Owned(_) => true,
-            }
+            OldChild::Owned(_) => false,
         })
 }
 
@@ -236,6 +239,8 @@ fn move_kept_children_in_place(
 
 pub(super) struct PreparedMixedBranch {
     pub(super) ownership: LeafOwnership,
+    // Whether every child keeps its old index.
+    pub(super) in_order: bool,
     pub(super) old_range: Range<usize>,
     pub(super) before_own: OwnDrawsStamp,
     pub(super) size: cranpose_ui::Size,
@@ -268,7 +273,7 @@ pub(super) fn prepare_mixed_branch(
     inputs: TranslateInputs<'_, '_>,
 ) -> Option<PreparedMixedBranch> {
     let old_range = children_item_range(store, container);
-    translated_children_mixed(
+    let in_order = translated_children_mixed(
         applier,
         store,
         container,
@@ -289,6 +294,7 @@ pub(super) fn prepare_mixed_branch(
     );
     Some(PreparedMixedBranch {
         ownership,
+        in_order,
         old_range,
         before_own,
         size: inputs.layout_state.size(),
@@ -309,7 +315,7 @@ pub(super) fn reconcile_mixed_branch(
 ) -> ReconciledMixedBranch {
     let children = prepared.geometry.children_context(store.layer(container));
     let mut owned_mutated = false;
-    if children_kept_in_order(applier, store, prepared.ownership, scratch) {
+    if prepared.in_order && !kept_record_demotes(applier, store, prepared.ownership, scratch) {
         let (all_ok, updated) = try_update_kept_owned_in_place(
             applier,
             store,
@@ -407,7 +413,7 @@ fn translated_children_mixed(
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
     fresh_children: super::SnapshotChildren<'_>,
     scratch: &mut TranslateScratch,
-) -> Option<()> {
+) -> Option<bool> {
     let items = store.items(container);
     let old_owned = store.owned_leaves(container);
     fill_old_children(items, old_owned, children_range, &mut scratch.old_children);
@@ -418,7 +424,7 @@ fn translated_children_mixed(
     for &child in &scratch.old_children {
         old_ids.push(old_child_identity(store, old_owned, child)?);
     }
-    match_child_ids(old_ids, placed_fresh, &mut scratch.old_index_by_id);
+    let in_order = match_child_ids(old_ids, placed_fresh, &mut scratch.old_index_by_id);
     let mut fresh_slices = false;
     for placed in placed_fresh.iter_mut() {
         let Some(old_index) = placed.old_index else {
@@ -435,7 +441,7 @@ fn translated_children_mixed(
         )?;
     }
     scratch.fresh_slices = fresh_slices;
-    Some(())
+    Some(in_order)
 }
 
 fn reconcile_mixed_children(

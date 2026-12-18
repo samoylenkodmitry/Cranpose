@@ -10,7 +10,7 @@ use cranpose_render_common::{
 
 use super::{
     LayerMotion, MeshChild, MeshChildren, SceneDraw, SeenDraw, WalkContext, WalkSettings,
-    collect_child, collect_inline, collect_isolated_child, collect_owned_leaf,
+    collect_child, collect_inline, collect_isolated_child, collect_owned_leaves,
     layer_has_pixel_sensitive_subtree, push_content,
 };
 use crate::{scene::ContentContext, scenes::SceneWriter};
@@ -90,9 +90,9 @@ pub(super) fn collect_space_children(
     for entry in layer.entries() {
         let child = match entry {
             LayerEntry::OwnedLeaf(leaf) => {
-                has_pixel_sensitive_subtree |= collect_owned_leaf(
+                has_pixel_sensitive_subtree |= collect_owned_leaves(
                     layer,
-                    leaf,
+                    std::slice::from_ref(&leaf),
                     (layer.content_offset(), layer.store().items(layer.id())),
                     (&context, content, allow_rigid_snap),
                     out,
