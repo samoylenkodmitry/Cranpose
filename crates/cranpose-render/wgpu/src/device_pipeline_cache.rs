@@ -280,7 +280,7 @@ pub fn retain_device_cache(
     {
         let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(existing) = DevicePipelineCache::find_live(&mut live, device) {
-            let _ = pin.cache.set(existing);
+            pin.cache.get_or_init(|| existing);
         } else {
             let mut pins = PINS.lock().unwrap_or_else(PoisonError::into_inner);
             pins.retain(|entry| entry.strong_count() > 0);
@@ -403,7 +403,7 @@ impl DevicePipelineCache {
                 .upgrade()
                 .is_some_and(|pinned| Arc::ptr_eq(&pinned, device))
             {
-                let _ = pin.cache.set(Arc::clone(&shared));
+                pin.cache.get_or_init(|| Arc::clone(&shared));
                 return false;
             }
             true
