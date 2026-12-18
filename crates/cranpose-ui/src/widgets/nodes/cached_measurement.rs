@@ -752,8 +752,10 @@ impl CachedMeasurement {
         if expected.is_some_and(|expected| expected != measured) {
             return false;
         }
+        if inner.last_constraints() == next {
+            return true;
+        }
         match inner.match_query(next, size) {
-            Some((_, KeyMatch::Same)) => {}
             Some((_, KeyMatch::Held)) if inner.set_key(next) => {}
             _ => Self::repack_key(inner, next, measured, size),
         }
@@ -774,7 +776,7 @@ impl CachedMeasurement {
             return;
         }
         let unpacked = inner.valid_size_and_hold(size).map(|(_, hold)| hold);
-        let (_, hold_box, full_box) = Self::take_boxes_slow(inner);
+        let (hold_box, full_box) = Self::take_boxes_slow(inner);
         let hold = CompactHold::pack(unpacked, next, measured, hold_box);
         *inner = Self::pack_valid(next, measured, hold, full_box);
     }
@@ -834,20 +836,15 @@ impl CachedMeasurement {
     #[inline]
     pub(super) fn take_boxes(
         &mut self,
-    ) -> (
-        Constraints,
-        Option<Box<ConstraintsHold>>,
-        Option<Box<FullMeasurement>>,
-    ) {
+    ) -> (Option<Box<ConstraintsHold>>, Option<Box<FullMeasurement>>) {
         let inner = self.inner_mut();
         if let Self::Empty {
-            bounds,
-            kind,
             hold_box: None,
             full_box: None,
+            ..
         } = *inner
         {
-            return (unpack_compact_constraints(kind, bounds), None, None);
+            return (None, None);
         }
         Self::take_boxes_slow(inner)
     }
@@ -855,13 +852,8 @@ impl CachedMeasurement {
     #[inline(never)]
     fn take_boxes_slow(
         inner: &mut Self,
-    ) -> (
-        Constraints,
-        Option<Box<ConstraintsHold>>,
-        Option<Box<FullMeasurement>>,
-    ) {
-        let constraints = inner.last_constraints();
-        let (hold_box, full_box) = match std::mem::take(inner) {
+    ) -> (Option<Box<ConstraintsHold>>, Option<Box<FullMeasurement>>) {
+        match std::mem::take(inner) {
             Self::Empty {
                 hold_box, full_box, ..
             } => (hold_box, full_box),
@@ -876,8 +868,7 @@ impl CachedMeasurement {
             | Self::ValidUniformPaddedBaselines { .. }
             | Self::ValidPaddedBaselines { .. } => (None, None),
             Self::WithIntrinsics(_) => unreachable!("unwrapped by inner_mut"),
-        };
-        (constraints, hold_box, full_box)
+        }
     }
 
     #[inline]
