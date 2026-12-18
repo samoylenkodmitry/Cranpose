@@ -18,13 +18,14 @@ use super::{
     shaped_outer_graphics_layer,
     text_node::{draws_text_alone, translate_leaf_text},
     translate_owned::{
-        PreparedMixedBranch, finish_mixed_branch, prepare_mixed_branch, reconcile_mixed_branch,
+        PreparedMixedBranch, ReconciledMixedBranch, finish_kept_in_order, finish_mixed_branch,
+        prepare_mixed_branch, reconcile_mixed_branch,
     },
     wrapper_bounds, wrapper_levels, write_node_content, write_wrapper_chain,
 };
 use crate::{
     NodeUpdate,
-    graph::graphics_layers_read_alike,
+    graph::{HitTestNode, graphics_layers_read_alike},
     scene_store::{
         Item, LayerRef, MotionState, OwnDrawsStamp, OwnedLeaf, RecordKind, SceneStore,
         TranslatedWrite,
@@ -51,15 +52,22 @@ pub(super) fn holds_hit_geometry(layer: LayerRef<'_>) -> bool {
 
 enum BareTranslatePrep {
     Done(bool),
-    Mixed(PreparedMixedBranch),
+    Mixed(PreparedMixedBranch, SlicesWrite),
 }
 
 struct WrappedTranslatePrep {
+    chain: WrapperChain,
+    prepared: PreparedMixedBranch,
+    slices_write: SlicesWrite,
+}
+
+// The wrapper records of a node's outer draws, outermost first, around the
+// record of its content.
+struct WrapperChain {
     wrappers: smallvec::SmallVec<[RecordId; 4]>,
     inner: RecordId,
     size: Size,
     placement: Point,
-    prepared: PreparedMixedBranch,
 }
 
 fn prepare_translate_layer(
@@ -70,7 +78,7 @@ fn prepare_translate_layer(
     ancestors: TranslateAncestorContext<'_>,
     data: &SnapshotNodeData<'_>,
     scratch: &mut TranslateScratch,
-) -> Option<PreparedMixedBranch> {
+) -> Option<(PreparedMixedBranch, SlicesWrite)> {
     let inherited = ancestors.inherited;
     let SnapshotNodeData {
         layout_state,
@@ -163,24 +171,38 @@ fn try_translate_bare_layer(
                 &data,
                 scratch,
             ) {
-                Some(prepared) => BareTranslatePrep::Mixed(prepared),
+                Some((prepared, slices_write)) => BareTranslatePrep::Mixed(prepared, slices_write),
                 None => BareTranslatePrep::Done(false),
             }
         }) else {
             return false;
         };
-        let prepared = match prep {
+        let (prepared, slices_write) = match prep {
             BareTranslatePrep::Done(done) => return done,
-            BareTranslatePrep::Mixed(prepared) => prepared,
+            BareTranslatePrep::Mixed(prepared, slices_write) => (prepared, slices_write),
         };
         let reconciled =
             reconcile_mixed_branch(applier, store, container, &prepared, dirty_nodes, scratch);
+        if !prepared.own_draws
+            && let ReconciledMixedBranch::KeptInOrder {
+                old_range,
+                owned_mutated,
+            } = &reconciled
+        {
+            return finish_kept_in_order(
+                store,
+                container,
+                None,
+                (&prepared, slices_write),
+                (old_range.start..old_range.end, *owned_mutated),
+            );
+        }
         read_node_data(applier, node_id, |data| {
             finish_mixed_branch(
                 store,
                 container,
                 &data.modifier_slices,
-                &prepared,
+                (&prepared, slices_write),
                 reconciled,
                 &scratch.leaving_owned_nodes,
             )
@@ -222,7 +244,7 @@ fn try_translate_wrapped_layer(
             {
                 return None;
             }
-            let prepared = prepare_translate_layer(
+            let (prepared, slices_write) = prepare_translate_layer(
                 applier,
                 store,
                 (inner, Wrapping::Wrapped),
@@ -232,11 +254,14 @@ fn try_translate_wrapped_layer(
                 scratch,
             )?;
             Some(WrappedTranslatePrep {
-                wrappers,
-                inner,
-                size,
-                placement,
+                chain: WrapperChain {
+                    wrappers,
+                    inner,
+                    size,
+                    placement,
+                },
                 prepared,
+                slices_write,
             })
         }) else {
             return false;
@@ -244,7 +269,7 @@ fn try_translate_wrapped_layer(
         let reconciled = reconcile_mixed_branch(
             applier,
             store,
-            prep.inner,
+            prep.chain.inner,
             &prep.prepared,
             dirty_nodes,
             scratch,
@@ -252,9 +277,9 @@ fn try_translate_wrapped_layer(
         read_node_data(applier, node_id, |data| {
             if !finish_mixed_branch(
                 store,
-                prep.inner,
+                prep.chain.inner,
                 &data.modifier_slices,
-                &prep.prepared,
+                (&prep.prepared, prep.slices_write),
                 reconciled,
                 &scratch.leaving_owned_nodes,
             ) {
@@ -264,7 +289,7 @@ fn try_translate_wrapped_layer(
                 store,
                 node_id,
                 &data.modifier_slices,
-                &prep,
+                &prep.chain,
                 ancestors.inherited.parent_content_offset,
             )
         })
@@ -276,33 +301,37 @@ fn finish_translated_wrappers(
     store: &mut SceneStore,
     node_id: NodeId,
     slices: &super::SlicesView<'_>,
-    prep: &WrappedTranslatePrep,
+    chain: &WrapperChain,
     parent_content_offset: Point,
 ) -> bool {
     let levels = wrapper_levels(node_id, slices);
-    if levels.len() != prep.wrappers.len() {
+    if levels.len() != chain.wrappers.len() {
         return false;
     }
     let draws = DrawTarget {
-        size: prep.size,
-        motion_context_animated: store.layer(prep.inner).motion_context_animated(),
+        size: chain.size,
+        motion_context_animated: store.layer(chain.inner).motion_context_animated(),
         paint: None,
     };
-    let before_wrappers: smallvec::SmallVec<[OwnDrawsStamp; 4]> = prep
+    let before_wrappers: smallvec::SmallVec<[OwnDrawsStamp; 4]> = chain
         .wrappers
         .iter()
         .map(|&wrapper| OwnDrawsStamp::of(store.layer(wrapper)))
         .collect();
-    for index in 0..prep.wrappers.len() {
-        let kept = prep.wrappers.get(index + 1).copied().unwrap_or(prep.inner);
-        clear_wrapper_draws(store, prep.wrappers[index], kept);
+    for index in 0..chain.wrappers.len() {
+        let kept = chain
+            .wrappers
+            .get(index + 1)
+            .copied()
+            .unwrap_or(chain.inner);
+        clear_wrapper_draws(store, chain.wrappers[index], kept);
     }
     let place = WrapperPlacement {
-        placement: prep.placement,
+        placement: chain.placement,
         parent_content_offset,
     };
-    write_wrapper_chain(store, &prep.wrappers, prep.inner, &levels, place, draws);
-    for (&wrapper, &before_own) in prep.wrappers.iter().zip(before_wrappers.iter()).rev() {
+    write_wrapper_chain(store, &chain.wrappers, chain.inner, &levels, place, draws);
+    for (&wrapper, &before_own) in chain.wrappers.iter().zip(before_wrappers.iter()).rev() {
         if before_own.changed(store.layer(wrapper)) {
             store.note_content_change(wrapper);
         }
@@ -761,19 +790,21 @@ pub(super) fn translated_geometry_for(
 }
 
 #[inline(never)]
+// `own_slices` holds the node's slices when it draws anything of its own.
 pub(super) fn finish_kept_children_layer(
     store: &mut SceneStore,
     container: RecordId,
     old_range: Range<usize>,
-    (modifier_slices, size, before_own): (&super::SlicesView<'_>, Size, OwnDrawsStamp),
+    (own_slices, size, slices_write, before_own): (
+        Option<&super::SlicesView<'_>>,
+        Size,
+        SlicesWrite,
+        OwnDrawsStamp,
+    ),
 ) -> bool {
-    let has_new_own =
-        !modifier_slices.draw_commands()[modifier_slices.outer_draw_command_count()..].is_empty()
-            || modifier_slices.has_text();
     let has_old_own = old_range.start > 0 || old_range.end < store.items(container).len();
-    if !has_new_own && !has_old_own {
-        let write = translated_write(store, container, modifier_slices, None, before_own);
-        store.write_translated(container, write);
+    if own_slices.is_none() && !has_old_own {
+        store.write_translated(container, slices_write.into_write(None, before_own));
         return true;
     }
     let mut old_items = store.lists.take();
@@ -785,7 +816,7 @@ pub(super) fn finish_kept_children_layer(
         &old_items[old_range.end..],
     );
     let mut new_before = 0usize;
-    if has_new_own {
+    if let Some(modifier_slices) = own_slices {
         let draws = DrawTarget {
             size,
             motion_context_animated: store.layer(container).motion_context_animated(),
@@ -813,8 +844,7 @@ pub(super) fn finish_kept_children_layer(
         store.lists.give(old_items);
         return false;
     }
-    let write = translated_write(store, container, modifier_slices, Some(&list), before_own);
-    store.write_translated(container, write);
+    store.write_translated(container, slices_write.into_write(Some(&list), before_own));
     store.lists.give(list);
     own.finish(store);
     store.lists.give(old_items);
@@ -825,7 +855,12 @@ pub(super) fn finish_kept_children_layer(
 pub(super) fn finish_translated_layer(
     store: &mut SceneStore,
     container: RecordId,
-    (modifier_slices, size, before_own): (&super::SlicesView<'_>, Size, OwnDrawsStamp),
+    (modifier_slices, size, slices_write, before_own): (
+        &super::SlicesView<'_>,
+        Size,
+        SlicesWrite,
+        OwnDrawsStamp,
+    ),
     (parts, mut list, mut new_owned, leaving_owned): (
         ItemParts,
         Vec<Item>,
@@ -848,8 +883,7 @@ pub(super) fn finish_translated_layer(
                 .expect("owned leaf offset stays within u16");
         }
     }
-    let write = translated_write(store, container, modifier_slices, Some(&list), before_own);
-    store.write_translated(container, write);
+    store.write_translated(container, slices_write.into_write(Some(&list), before_own));
     let owned_changed = store.replace_owned_leaves(container, &new_owned, leaving_owned);
     store.lists.give(list);
     store.lists.give_leaves(new_owned);
@@ -868,16 +902,47 @@ pub(super) fn translated_write<'a>(
     items: Option<&'a [Item]>,
     before_own_draws: OwnDrawsStamp,
 ) -> TranslatedWrite<'a> {
-    let translated = store.layer(container).translated_content_context();
-    TranslatedWrite {
-        translated_content_offset: translated.then(|| {
-            slices
-                .translated_content_offset()
-                .unwrap_or_else(|| store.content_offset(container))
-        }),
-        items,
-        hit_test: hit_test_from_slices(slices),
-        origin_sinks: modifier_slices_have_origin_sinks(slices),
-        before_own_draws,
+    SlicesWrite::of(store, container, slices).into_write(items, before_own_draws)
+}
+
+// What a translate step writes of the slices of `container`'s node, read
+// while the step holds the node: its last phase, past the children, then
+// needs the node again only for its own draws.
+pub(super) struct SlicesWrite {
+    translated_content_offset: Option<Point>,
+    hit_test: Option<HitTestNode>,
+    origin_sinks: bool,
+}
+
+impl SlicesWrite {
+    pub(super) fn of(
+        store: &SceneStore,
+        container: RecordId,
+        slices: &super::SlicesView<'_>,
+    ) -> Self {
+        let translated = store.layer(container).translated_content_context();
+        Self {
+            translated_content_offset: translated.then(|| {
+                slices
+                    .translated_content_offset()
+                    .unwrap_or_else(|| store.content_offset(container))
+            }),
+            hit_test: hit_test_from_slices(slices),
+            origin_sinks: modifier_slices_have_origin_sinks(slices),
+        }
+    }
+
+    pub(super) fn into_write(
+        self,
+        items: Option<&[Item]>,
+        before_own_draws: OwnDrawsStamp,
+    ) -> TranslatedWrite<'_> {
+        TranslatedWrite {
+            translated_content_offset: self.translated_content_offset,
+            items,
+            hit_test: self.hit_test,
+            origin_sinks: self.origin_sinks,
+            before_own_draws,
+        }
     }
 }
