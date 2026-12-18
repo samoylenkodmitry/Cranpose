@@ -67,10 +67,12 @@ export class Cdp {
         return result.result.value;
     }
 
-    async until(expression) {
-        for (let attempt = 0; attempt < 150; attempt++) {
+    async until(expression, timeoutMs = 30000, pollMs = 50) {
+        const deadline = Date.now() + timeoutMs;
+        while (true) {
             if (await this.evaluate(expression)) return;
-            await new Promise(resolve => setTimeout(resolve, 200));
+            if (Date.now() >= deadline) break;
+            await new Promise(resolve => setTimeout(resolve, pollMs));
         }
         throw new Error("Timed out: " + expression);
     }

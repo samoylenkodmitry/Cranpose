@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 import ios_robot
 import web_ime_robot
+import web_robot
 from desktop_access import LinuxAdapter, MacAdapter, NativeAdapter, WindowsAdapter
 from desktop_robot import run_checks, wait_for
 from ios_robot import verify_recovery_log, verify_summary
@@ -391,6 +392,34 @@ class WebDriverSessionTests(unittest.TestCase):
                             web_ime_robot.WebDriver('http://127.0.0.1:4444', {'browserName': 'safari'})
                 self.assertEqual(len(posts), expected_posts)
                 self.assertEqual(sleep.call_count, expected_posts - 1)
+
+
+class WebRobotTimeoutTests(unittest.TestCase):
+    def test_timeout_prints_browser_log_and_reraises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = root / 'site'
+            site.mkdir()
+            (site / 'index.html').write_text('<!doctype html>')
+            hang = root / 'hang.mjs'
+            hang.write_text(
+                'console.log("[+0.0s] start step-A");\n'
+                'console.log("[+0.1s] start step-B-hung");\n'
+                'setInterval(() => {}, 1000);\n'
+            )
+            out = root / 'out'
+            buf = io.StringIO()
+            with patch.dict(web_robot.CHECKS, {'timeout-probe': (str(hang), [], 1)}), \
+                    patch.object(sys, 'argv', [
+                        'web_robot.py', '--check', 'timeout-probe',
+                        '--site', str(site), '--output', str(out), '--chrome', '/bin/true',
+                    ]), \
+                    contextlib.redirect_stdout(buf):
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    web_robot.main()
+            output = buf.getvalue()
+            self.assertIn('[+0.0s] start step-A', output)
+            self.assertIn('[+0.1s] start step-B-hung', output)
 
 
 if __name__ == '__main__':

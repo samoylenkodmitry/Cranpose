@@ -36,23 +36,222 @@ const FAILURE = new RegExp(
     `\\[gpu-device\\]|panicked|exception:|Failed to initialize app|${BACKEND.failure.source}`);
 const WIDTH = 1280;
 const HEIGHT = 1600;
-// Uncaptured GPU errors arrive asynchronously, a few frames after the bad call.
-const SETTLE_MS = 1500;
-// Chrome delivers a page's last GPU warnings after the next navigation starts.
-const LEAVE_MS = 500;
 // A page that failed to draw shows one flat color.
 const MIN_COLORS = 8;
 // How long a page that has not drawn yet may still take: a first frame waits
 // for its pipelines, and on a loaded runner a cold glass compile can outlast
-// the settle (the guide page on an Intel gen-12lp runner).
+// a short wait (the guide page on an Intel gen-12lp runner).
 const FIRST_DRAW_WAIT_MS = 8000;
+// Cap for WebGL2 parallel shader links so an unpolled program never stalls.
+const LINK_SETTLE_CAP_MS = 2500;
+// Brief window after the last async pipeline lands to let a triggered redraw
+// submit without stalling when a background pipeline is unused on this page.
+const POST_PIPELINE_DRAW_CAP_MS = 250;
+// Cap for flushing an active WebGPU queue before tearing down a page.
+const LEAVE_FLUSH_CAP_MS = 1000;
 // Cold first-frame ANGLE/Vulkan shader compile and readback can exceed the
 // 15 s default CDP command limit when another GPU job shares the runner.
 const SCREENSHOT_TIMEOUT_MS = 45000;
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const startedAt = Date.now();
+const elapsed = () => `${((Date.now() - startedAt) / 1000).toFixed(1)}s`;
+const logStep = label => console.log(`[+${elapsed()}] start ${label}`);
 const { cdp, close } = await launchChrome([`--window-size=${WIDTH},${HEIGHT}`, ...GPU_FLAGS], output);
 const results = [];
+
+// Observes real pipeline compilation, frame submission/draws and WebGL2 context
+// restores on every navigated page so readiness waits on observable GPU state
+// instead of fixed sleeps.
+const SMOKE_PROBE = `(() => {
+    const state = {
+        pendingPipelines: 0,
+        completedPipelines: 0,
+        pipelineEpoch: 0,
+        drawnSubmitsAtLastPipeline: 0,
+        submits: 0,
+        drawnSubmits: 0,
+        drawnSubmitsOnQueue: 0,
+        drawsAtLastSubmit: 0,
+        queue: null,
+        queuesSeen: 0,
+        draws: 0,
+        pendingLinks: new Set(),
+        completedLinks: 0,
+        glRestored: false,
+        glRestoredDrawsAt: 0,
+    };
+    window.__smokeProbe = state;
+    if (typeof GPURenderPassEncoder !== "undefined") {
+        for (const name of ["draw", "drawIndexed", "drawIndirect", "drawIndexedIndirect"]) {
+            if (typeof GPURenderPassEncoder.prototype[name] === "function") {
+                const orig = GPURenderPassEncoder.prototype[name];
+                GPURenderPassEncoder.prototype[name] = function(...args) {
+                    state.draws++;
+                    return orig.apply(this, args);
+                };
+            }
+        }
+    }
+    if (typeof GPUDevice !== "undefined" && GPUDevice.prototype.createRenderPipelineAsync) {
+        const origAsync = GPUDevice.prototype.createRenderPipelineAsync;
+        GPUDevice.prototype.createRenderPipelineAsync = function(desc) {
+            state.pendingPipelines++;
+            const pending = origAsync.call(this, desc);
+            const done = () => {
+                state.pendingPipelines = Math.max(0, state.pendingPipelines - 1);
+                state.completedPipelines++;
+                state.pipelineEpoch++;
+                state.drawnSubmitsAtLastPipeline = state.drawnSubmits;
+            };
+            pending.then(done, done);
+            return pending;
+        };
+    }
+    if (typeof GPUQueue !== "undefined" && GPUQueue.prototype.submit) {
+        const origSubmit = GPUQueue.prototype.submit;
+        GPUQueue.prototype.submit = function(commandBuffers) {
+            if (this !== state.queue) {
+                state.queue = this;
+                state.queuesSeen++;
+                state.drawnSubmitsOnQueue = 0;
+            }
+            state.submits++;
+            if (state.draws > state.drawsAtLastSubmit) {
+                state.drawsAtLastSubmit = state.draws;
+                state.drawnSubmits++;
+                state.drawnSubmitsOnQueue++;
+            }
+            return origSubmit.call(this, commandBuffers);
+        };
+    }
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function(type, opts) {
+        const ctx = origGetContext.call(this, type, opts);
+        if (ctx && type === "webgl2" && !ctx.__smokeHooked) {
+            ctx.__smokeHooked = true;
+            const markDraw = () => { state.draws++; };
+            for (const name of ["drawArrays", "drawElements", "drawElementsInstanced", "drawArraysInstanced"]) {
+                if (typeof ctx[name] === "function") {
+                    const orig = ctx[name].bind(ctx);
+                    ctx[name] = function(...args) { markDraw(); return orig(...args); };
+                }
+            }
+            const COMPLETION_STATUS_KHR = 0x91B1;
+            const LINK_STATUS = 0x8B82;
+            const origLink = ctx.linkProgram.bind(ctx);
+            ctx.linkProgram = function(program) {
+                if (program) state.pendingLinks.add(program);
+                return origLink(program);
+            };
+            const origGetPP = ctx.getProgramParameter.bind(ctx);
+            ctx.getProgramParameter = function(program, pname) {
+                const value = origGetPP(program, pname);
+                if (program && state.pendingLinks.has(program)
+                    && (pname === LINK_STATUS || (pname === COMPLETION_STATUS_KHR && value))) {
+                    state.pendingLinks.delete(program);
+                    state.completedLinks++;
+                }
+                return value;
+            };
+            if (ctx.canvas && typeof ctx.canvas.addEventListener === "function") {
+                ctx.canvas.addEventListener("webglcontextrestored", () => {
+                    state.glRestored = true;
+                    state.glRestoredDrawsAt = state.draws;
+                });
+            }
+        }
+        return ctx;
+    };
+})();`;
+await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: SMOKE_PROBE });
+
+// Waits for the current page to submit/draw a frame with async pipelines settled
+// and (on WebGPU) flush submitted work so uncaptured validation errors arrive
+// before capture or navigation. Bounded by FIRST_DRAW_WAIT_MS.
+async function waitForSettledFrame(
+    pageBackend,
+    { afterDrawnSubmits = 0, afterDraws = 0, minQueues = 0, requireRestoredDraw = false } = {},
+) {
+    await cdp.evaluate(`(async () => {
+        if (window.__cranposeAppState?.phase !== "running") return;
+        const probe = window.__smokeProbe;
+        if (!probe) return;
+        const isWebGpu = ${JSON.stringify(pageBackend)} === "webgpu";
+        let timedOut = false;
+        let linksTimedOut = false;
+        const timer = setTimeout(() => { timedOut = true; }, ${FIRST_DRAW_WAIT_MS});
+        const linkTimer = setTimeout(() => { linksTimedOut = true; }, ${LINK_SETTLE_CAP_MS});
+        let graceEpoch = -1;
+        let graceExpired = false;
+        let graceTimer = null;
+        const raf = () => new Promise(resolve => requestAnimationFrame(resolve));
+        const waitMs = ms => new Promise(resolve => setTimeout(resolve, ms));
+        const bootHidden = () => {
+            const boot = document.getElementById("boot-surface");
+            if (!boot) return true;
+            const style = getComputedStyle(boot);
+            return style.visibility === "hidden" || Number(style.opacity) === 0;
+        };
+        const readyNow = () => {
+            if (!bootHidden()) return false;
+            if (isWebGpu) {
+                if (probe.drawnSubmits <= ${afterDrawnSubmits}) return false;
+                if (${minQueues} > 0 && (probe.queuesSeen < ${minQueues} || probe.drawnSubmitsOnQueue < 1)) {
+                    return false;
+                }
+                if (probe.pendingPipelines > 0) return false;
+                if (probe.completedPipelines > 0 && probe.drawnSubmits <= probe.drawnSubmitsAtLastPipeline) {
+                    if (graceEpoch !== probe.pipelineEpoch) {
+                        graceEpoch = probe.pipelineEpoch;
+                        graceExpired = false;
+                        if (graceTimer) clearTimeout(graceTimer);
+                        graceTimer = setTimeout(() => { graceExpired = true; }, ${POST_PIPELINE_DRAW_CAP_MS});
+                    }
+                    if (!graceExpired) return false;
+                }
+                return true;
+            }
+            if (probe.draws <= ${afterDraws}) return false;
+            if (${requireRestoredDraw} && probe.glRestored && probe.draws <= probe.glRestoredDrawsAt) return false;
+            if (probe.pendingLinks.size > 0 && !linksTimedOut) return false;
+            return true;
+        };
+        try {
+            while (!timedOut) {
+                while (!readyNow() && !timedOut) {
+                    await raf();
+                }
+                // Two presented frames with no newly started async compiles let
+                // freshly landed pipelines redraw and flush warnings.
+                await raf();
+                await raf();
+                if (readyNow()) break;
+            }
+            if (isWebGpu && probe.queue && typeof probe.queue.onSubmittedWorkDone === "function") {
+                await Promise.race([
+                    probe.queue.onSubmittedWorkDone().catch(() => {}),
+                    waitMs(${FIRST_DRAW_WAIT_MS}),
+                ]);
+                await raf();
+            }
+        } finally {
+            clearTimeout(timer);
+            clearTimeout(linkTimer);
+            if (graceTimer) clearTimeout(graceTimer);
+        }
+    })()`);
+}
+
+async function waitForColors(file, running = true) {
+    let colors = await distinctColors(file);
+    const drawDeadline = Date.now() + FIRST_DRAW_WAIT_MS;
+    while (running && colors < MIN_COLORS && Date.now() < drawDeadline) {
+        await pause(100);
+        colors = await distinctColors(file);
+    }
+    return colors;
+}
 
 async function distinctColors(file) {
     const { data } = await cdp.send("Page.captureScreenshot", {
@@ -73,6 +272,8 @@ async function distinctColors(file) {
 
 // Opens one page, runs `whileOpen` on it and returns what that returns.
 async function visit(query, index, whileOpen = async () => undefined) {
+    const label = query || "(default)";
+    logStep(`page ${index} ${label}`);
     const page = new URL(url);
     page.search = query;
     page.searchParams.set("backend", backend);
@@ -81,19 +282,12 @@ async function visit(query, index, whileOpen = async () => undefined) {
         await cdp.send("Page.navigate", { url: page.href });
         await cdp.until(`location.href === ${JSON.stringify(page.href)}
             && ['running', 'error'].includes(window.__cranposeAppState?.phase)`);
-        await pause(SETTLE_MS);
         const phase = await cdp.evaluate("window.__cranposeAppState.phase");
+        if (phase === "running") await waitForSettledFrame(backend);
         const shot = `page-${String(index).padStart(2, "0")}.png`;
-        let colors = await distinctColors(shot);
-        const drawDeadline = Date.now() + FIRST_DRAW_WAIT_MS;
-        while (phase === "running" && colors < MIN_COLORS && Date.now() < drawDeadline) {
-            await pause(250);
-            colors = await distinctColors(shot);
-        }
+        const colors = await waitForColors(shot, phase === "running");
         const found = phase === "running" ? await whileOpen() : undefined;
-        await cdp.send("Page.navigate", { url: "about:blank" });
-        await cdp.until("location.href === 'about:blank'");
-        await pause(LEAVE_MS);
+        await leave(backend);
         const lines = cdp.logs.slice(start);
         const errors = lines.filter(line => FAILURE.test(line));
         if (phase !== "running") errors.push(`the page stopped in phase ${phase}`);
@@ -106,15 +300,15 @@ async function visit(query, index, whileOpen = async () => undefined) {
             }
         }
         if (colors < MIN_COLORS) errors.push(`the page drew ${colors} distinct colors`);
-        results.push({ page: query || "(default)", colors, errors, console: lines });
-        console.log(`${errors.length ? "FAIL" : "ok  "} ${query || "(default)"} colors=${colors}`);
+        results.push({ page: label, colors, errors, console: lines });
+        console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} ${label} colors=${colors}`);
         for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
         return found;
     } catch (error) {
         const lines = cdp.logs.slice(start);
         const message = error instanceof Error ? error.message : String(error);
-        results.push({ page: query || "(default)", colors: 0, errors: [message], console: lines });
-        console.log(`FAIL ${query || "(default)"} ${message}`);
+        results.push({ page: label, colors: 0, errors: [message], console: lines });
+        console.log(`[+${elapsed()}] FAIL ${label} ${message}`);
         for (const line of lines.slice(-20)) console.log("     " + line);
         throw error;
     }
@@ -133,6 +327,7 @@ const LOSS_WAIT_MS = 20000;
 const EXPECTED_PIPELINE_FALLBACK = /WebGPU (render pipeline creation failed|core pipeline failed) \(Shape Pipeline\)/;
 
 async function corePipelineFailureFallsBackToWebGl() {
+    logStep("(pipeline failure fallback)");
     const start = cdp.logs.length;
     const errors = [];
     const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
@@ -169,13 +364,13 @@ async function corePipelineFailureFallsBackToWebGl() {
             } catch (_) {
                 // Reload replacing the WebGPU document briefly discards the JS context.
             }
-            await pause(150);
+            await pause(50);
         }
         if (!landed || landed.phase !== "running" || landed.backend !== "gl") {
             errors.push(`expected automatic fallback to WebGL2 after Shape Pipeline failure, got ${JSON.stringify(landed)}`);
         } else {
-            await pause(SETTLE_MS);
-            colors = await distinctColors("pipeline-fallback.png");
+            await waitForSettledFrame("gl");
+            colors = await waitForColors("pipeline-fallback.png");
             if (colors < MIN_COLORS) {
                 errors.push(`after WebGL2 fallback the page drew ${colors} distinct colors`);
             }
@@ -188,18 +383,17 @@ async function corePipelineFailureFallsBackToWebGl() {
                 sessionStorage.removeItem("cranpose_webgpu_pipeline_fallback");
             })()`);
         } catch (_) {}
-        await cdp.send("Page.navigate", { url: "about:blank" });
-        await cdp.until("location.href === 'about:blank'");
-        await pause(LEAVE_MS);
+        await leave("gl");
     }
     const lines = cdp.logs.slice(start);
     errors.push(...lines.filter(line => FAILURE.test(line) && !EXPECTED_PIPELINE_FALLBACK.test(line)));
     results.push({ page: "(pipeline failure fallback)", colors, errors, console: lines });
-    console.log(`${errors.length ? "FAIL" : "ok  "} (pipeline failure fallback) colors=${colors}`);
+    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} (pipeline failure fallback) colors=${colors}`);
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
 }
 
 async function deviceLoss() {
+    logStep("(device loss)");
     const page = new URL(url);
     page.searchParams.set("backend", backend);
     page.searchParams.set("cranpose_lose_gpu_device", "1");
@@ -220,18 +414,21 @@ async function deviceLoss() {
     if (!cdp.logs.slice(start).some(line => line.includes(RECOVERED))) {
         errors.push("the page did not open a new device after losing its device");
     }
-    await pause(SETTLE_MS);
     const phase = await cdp.evaluate("window.__cranposeAppState.phase");
     if (phase !== "running") errors.push(`the page stopped in phase ${phase}`);
-    const colors = await distinctColors("device-loss.png");
+    if (phase === "running") {
+        await waitForSettledFrame(backend, {
+            minQueues: backend === "webgpu" ? 2 : 0,
+            requireRestoredDraw: backend === "gl",
+        });
+    }
+    const colors = await waitForColors("device-loss.png", phase === "running");
     if (colors < MIN_COLORS) errors.push(`after the recovery the page drew ${colors} distinct colors`);
-    await cdp.send("Page.navigate", { url: "about:blank" });
-    await cdp.until("location.href === 'about:blank'");
-    await pause(LEAVE_MS);
+    await leave(backend);
     const lines = cdp.logs.slice(start);
     errors.push(...lines.filter(line => FAILURE.test(line) && !EXPECTED_LOSS.test(line)));
     results.push({ page: "(device loss)", colors, errors, console: lines });
-    console.log(`${errors.length ? "FAIL" : "ok  "} (device loss) colors=${colors}`);
+    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} (device loss) colors=${colors}`);
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
 }
 
@@ -243,13 +440,27 @@ async function open(query, pageBackend) {
     await cdp.send("Page.navigate", { url: page.href });
     await cdp.until(`location.href === ${JSON.stringify(page.href)}
         && window.__cranposeAppState?.phase === 'running'`);
-    await pause(SETTLE_MS);
+    await waitForSettledFrame(pageBackend);
 }
 
-async function leave() {
+async function leave(pageBackend = backend) {
+    if (pageBackend === "webgpu") {
+        try {
+            await cdp.evaluate(`(async () => {
+                const q = window.__smokeProbe?.queue;
+                if (!q || typeof q.onSubmittedWorkDone !== "function") return;
+                await Promise.race([
+                    q.onSubmittedWorkDone().catch(() => {}),
+                    new Promise(resolve => setTimeout(resolve, ${LEAVE_FLUSH_CAP_MS})),
+                ]);
+            })()`);
+        } catch (_) {}
+    }
     await cdp.send("Page.navigate", { url: "about:blank" });
-    await cdp.until("location.href === 'about:blank'");
-    await pause(LEAVE_MS);
+    await cdp.until("location.href === 'about:blank' && document.readyState === 'complete'");
+    // Two animation frames on about:blank let Chrome tear down the previous
+    // document and deliver any trailing GPU console messages over CDP.
+    await cdp.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
 }
 
 // The page's screenshot as the mean color of each cell of a coarse grid.
@@ -272,19 +483,20 @@ async function cells() {
 // difference of their coarse pictures, and of the WebGL one turned upside
 // down. A frame left upside down is far from WebGPU's and close to it turned.
 async function sameAsWebGpu() {
+    logStep("(orientation)");
     const start = cdp.logs.length;
     const errors = [];
     await open("", "gl");
     const gl = await cells();
     const adapter = await cdp.evaluate("navigator.gpu?.requestAdapter().then(adapter => !!adapter) ?? false");
-    await leave();
+    await leave("gl");
     if (!adapter) {
-        console.log("skip (orientation) Chrome offers no WebGPU adapter to compare with");
+        console.log(`[+${elapsed()}] skip (orientation) Chrome offers no WebGPU adapter to compare with`);
         return;
     }
     await open("", "webgpu");
     const webgpu = await cells();
-    await leave();
+    await leave("webgpu");
     const rowBytes = 16 * 4;
     const turned = gl.map((_, index) => gl[(19 - Math.floor(index / rowBytes)) * rowBytes + (index % rowBytes)]);
     const difference = picture => picture.reduce((sum, value, index) => sum + Math.abs(value - webgpu[index]), 0) / picture.length;
@@ -293,13 +505,14 @@ async function sameAsWebGpu() {
         errors.push(`WebGL's default page differs from WebGPU's by ${upright.toFixed(1)} a channel, and by ${upsideDown.toFixed(1)} turned upside down`);
     }
     results.push({ page: "(orientation)", errors, console: cdp.logs.slice(start) });
-    console.log(`${errors.length ? "FAIL" : "ok  "} (orientation) difference ${upright.toFixed(1)}, upside down ${upsideDown.toFixed(1)}`);
+    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} (orientation) difference ${upright.toFixed(1)}, upside down ${upsideDown.toFixed(1)}`);
     for (const error of errors) console.log("     " + error);
 }
 
 // A press at the middle of the counter page's Increment button, where the
 // page shows it, counts once.
 async function pressCounts() {
+    logStep("(press)");
     const start = cdp.logs.length;
     const errors = [];
     await open("tab=counter", backend);
@@ -322,13 +535,14 @@ async function pressCounts() {
     await leave();
     errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line)));
     results.push({ page: "(press)", errors, console: cdp.logs.slice(start) });
-    console.log(`${errors.length ? "FAIL" : "ok  "} (press)`);
+    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} (press)`);
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
 }
 
 // On WebGPU, opening Liquid UI while its shaders compile in the background must
 // draw placeholders without spinning redraws, then replace them once compiled.
 async function liquidPlaceholdersWhileCompiling() {
+    logStep("(liquid-placeholders)");
     const start = cdp.logs.length;
     const errors = [];
     await open("", "webgpu");
@@ -349,7 +563,10 @@ async function liquidPlaceholdersWhileCompiling() {
                 window.__compiling = true;
                 return pending.then(pipe => new Promise(resolve => setTimeout(() => {
                     window.__resolvedPipelines++;
-                    if (window.__resolvedPipelines >= window.__heldPipelines) window.__compiling = false;
+                    if (window.__resolvedPipelines >= window.__heldPipelines) {
+                        window.__compiling = false;
+                        window.__drawnSubmitsAtResolve = window.__smokeProbe?.drawnSubmits ?? 0;
+                    }
                     resolve(pipe);
                 }, 400)));
             }
@@ -376,7 +593,8 @@ async function liquidPlaceholdersWhileCompiling() {
         submits: window.__submitsDuringCompile,
     })`);
     await cdp.until("window.__heldPipelines > 0 && window.__resolvedPipelines >= window.__heldPipelines", 10000);
-    await pause(300);
+    const afterDrawnSubmits = await cdp.evaluate("window.__drawnSubmitsAtResolve ?? 0");
+    await waitForSettledFrame("webgpu", { afterDrawnSubmits });
     const finalPng = (await cdp.send("Page.captureScreenshot", { format: "png" })).data;
     const after = await cdp.evaluate(`({
         held: window.__heldPipelines,
@@ -389,13 +607,14 @@ async function liquidPlaceholdersWhileCompiling() {
     if (stubPng === finalPng) errors.push("Liquid UI did not replace its placeholder frame after shaders compiled");
     errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line)));
     results.push({ page: "(liquid-placeholders)", errors, console: cdp.logs.slice(start) });
-    console.log(`${errors.length ? "FAIL" : "ok  "} (liquid-placeholders) held=${during.held} submits=${during.submits} resolved=${after.resolved}`);
+    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} (liquid-placeholders) held=${during.held} submits=${during.submits} resolved=${after.resolved}`);
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
 }
 
 // Scrolls every 3D Explainer section by 1 px with a frozen virtual clock and
 // checks that y and y + 1 match pixel-for-pixel after the 1 px shift.
 async function explainerScrollInvariant() {
+    logStep("(explainer-scroll)");
     const start = cdp.logs.length;
     const errors = [];
     const scrollW = 700;
@@ -549,6 +768,7 @@ async function explainerScrollInvariant() {
             { name: "page", y: Math.round(12.6 * stageH) - 21, y0: headerH + 26, ch: stageH - 102 },
         ];
         for (const section of cases) {
+            logStep(`(explainer-scroll:${section.name})`);
             await cdp.evaluate("window.__clockFrozen = false;");
             await scrollTo(section.y);
             await pause(400);
@@ -577,7 +797,7 @@ async function explainerScrollInvariant() {
     }
     errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line)));
     results.push({ page: "(explainer-scroll)", errors, console: cdp.logs.slice(start) });
-    console.log(`${errors.length ? "FAIL" : "ok  "} (explainer-scroll)`);
+    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} (explainer-scroll)`);
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
 }
 
@@ -585,6 +805,7 @@ async function explainerScrollInvariant() {
 // Queue::submit or render_pipeline_is_ready finishes that link before
 // Device::read_program_links runs.
 async function backroomsParallelLinkLanding() {
+    logStep("(backrooms-parallel-links)");
     const start = cdp.logs.length;
     const errors = [];
     const hasParallel = await cdp.evaluate(`(() => {
@@ -645,7 +866,10 @@ async function backroomsParallelLinkLanding() {
     let deferredLinks = 0;
     try {
         await open("tab=backrooms", backend);
-        await pause(SETTLE_MS);
+        try {
+            await cdp.until("window.__deferredLinks > 0 && window.__smokeProbe.pendingLinks.size === 0", 4000);
+        } catch (_) {}
+        await cdp.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
         deferredLinks = await cdp.evaluate("window.__deferredLinks || 0");
         const { data } = await cdp.send("Page.captureScreenshot", {
             format: "png",
@@ -677,7 +901,7 @@ async function backroomsParallelLinkLanding() {
     }
     errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line)));
     results.push({ page: "(backrooms-parallel-links)", errors, console: cdp.logs.slice(start) });
-    console.log(`${errors.length ? "FAIL" : "ok  "} (backrooms-parallel-links) deferred=${deferredLinks} redPx=${redPixels}`);
+    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} (backrooms-parallel-links) deferred=${deferredLinks} redPx=${redPixels}`);
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
 }
 
@@ -687,6 +911,7 @@ async function backroomsParallelLinkLanding() {
 // cleanly while idle without spurious redraws, and (3) a real submit validation
 // failure while idle triggers an automatic recovery redraw without user input.
 async function deferredSubmitLifecycle() {
+    logStep("(deferred-submit)");
     const start = cdp.logs.length;
     const errors = [];
     const perfSubjects = [
@@ -1089,6 +1314,7 @@ async function deferredSubmitLifecycle() {
             }
         }
 
+        logStep("(deferred-submit:recovery)");
         // 4) Real submit validation failure while idle (after queue overflow too)
         //    triggers automatic recovery redraw and valid rendered pixels.
         await cdp.evaluate("window.__deferred.holdPops = true; window.__deferred.destroyNextScopedOutput = true;");
@@ -1150,7 +1376,7 @@ async function deferredSubmitLifecycle() {
     const lines = cdp.logs.slice(start);
     errors.push(...lines.filter(line => FAILURE.test(line) && !EXPECTED_SUBMIT_FAILURE.test(line)));
     results.push({ page: "(deferred-submit)", errors, console: lines });
-    console.log(`${errors.length ? "FAIL" : "ok  "} (deferred-submit) ${summary}`);
+    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} (deferred-submit) ${summary}`);
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
 }
 
