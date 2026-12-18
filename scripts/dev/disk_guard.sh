@@ -52,16 +52,25 @@ repo_slug() {
     printf '%s\n' "$1" | sed -E 's#\.git/?$##; s#/$##; s#.*[:/]([^/:]+/[^/:]+)$#\1#' | tr '[:upper:]' '[:lower:]'
 }
 
+# The mount point of the filesystem that holds PATH.
+mount_point() {
+    { df -P "$1" 2>/dev/null || true; } | awk 'NR == 2 { print $NF }'
+}
+
 # The clones of this repository that agents build in on this host: git clones
 # within two levels of $HOME whose origin is this repository, outside any
-# GitHub Actions work directory.
+# GitHub Actions work directory, on the filesystem of this build. A sweep of a
+# clone on another filesystem frees nothing here and can use up the job's
+# whole work budget (macm3: runners on /Volumes/files, agent clones in $HOME).
 agent_clones() {
-    local repo dir origin
+    local repo dir origin here
     repo="$(repo_slug "${GITHUB_REPOSITORY:-$(git remote get-url origin 2>/dev/null || true)}")"
     [ -n "$repo" ] || return 0
+    here="$(mount_point "$PWD")"
     for dir in "$HOME"/*/ "$HOME"/*/*/; do
         [ -d "${dir}.git" ] || continue
         case "$dir" in */_work/*) continue ;; esac
+        [ "$(mount_point "$dir")" = "$here" ] || continue
         origin="$(git -C "$dir" remote get-url origin 2>/dev/null)" || continue
         [ "$(repo_slug "$origin")" = "$repo" ] && printf '%s\n' "${dir%/}"
     done
