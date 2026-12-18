@@ -10,6 +10,14 @@
 #                                        exit 1 when a value rises past its
 #                                        budget plus its spread (and 2% of
 #                                        the budget for bytes)
+#   steady_ledger.sh --heap-spread       count the instructions of this
+#                                        checkout's build with the heap
+#                                        moved by each of HEAP_SHIFTS bytes;
+#                                        print the `instructions` budget
+#                                        lines: each row's highest and spread.
+#                                        Pointer-keyed hash maps probe by
+#                                        where the heap lies, which any
+#                                        change of the binary moves.
 #   steady_ledger.sh --repeats N         measure N times; print the budget
 #                                        lines: each value's highest and spread
 #   steady_ledger.sh --ab BASE HEAD      build HEAD, print the difference a
@@ -38,15 +46,13 @@
 # `steady_frames` belongs to that phase. A deep layout's stack can pass the
 # 500 frames that valgrind keeps; such copies count as the run's minus a run
 # with no counted frames; the starts of two runs differ a little. The bytes
-# that `realloc` copies come
-# apart: the C library's `realloc`, which valgrind replaces and DHAT does not
-# see, from the allocator calls that valgrind traces in the same run (each
-# keeps the smaller of its old and new size); the standard library's
-# `realloc` of an over-aligned block, an allocation and a memcpy, from DHAT's
-# copies under it. DHAT in heap mode places the start's calls in their
+# that `realloc` keeps (the smaller of its old and new size, which it copies
+# when it moves the block) the bench's global allocator counts with its
+# calls, on the Rust heap: other threads' C allocations, a GPU driver's,
+# follow their timing. DHAT in heap mode places the start's calls in their
 # groups. The dashboard row runs the `framebuffer_frame` bench, the pixel
 # path of the ESP32 boards, in their 16-bit pixels under DHAT alone: a run
-# minus a run of no frames. An A/B also counts its instructions in RGBA
+# minus a run of no frames, its allocator calls from valgrind's trace. An A/B also counts its instructions in RGBA
 # bytes, the pixels watchOS draws, as the row dashboard-rgba. Needs valgrind
 # 3.15 or newer and python3.
 set -euo pipefail
@@ -118,7 +124,10 @@ readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 feed ticker ticke
 # of its own. FORMAT names the rows that this script writes; a new one
 # measures a kept base again.
 readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
-readonly FORMAT=11
+# The bytes --heap-spread moves the heap by: a page, a few pages, and past
+# the bits a hash of a small block's address mixes first.
+readonly HEAP_SHIFTS="0 4096 12288 65536 1048576"
+readonly FORMAT=12
 # BUILD names how this script builds a base; a kept base of another is
 # built again.
 readonly BUILD=3
@@ -162,6 +171,9 @@ job() {
     local dhat=(valgrind --tool=dhat --num-callers=500 --read-inline-info=yes --fullpath-after=
         --dhat-out-file="$out.$kind.json")
     local callgrind=(valgrind --tool=callgrind --callgrind-out-file="$out.$kind.out")
+    if [ -n "${STEADY_LEDGER_HEAP_SHIFT:-}" ]; then
+        clean+=("SHIFT=$STEADY_LEDGER_HEAP_SHIFT" "LD_PRELOAD=$SHARED/heap_shift.so")
+    fi
     case $kind in
     fb-instr)
         "${clean[@]}" SCREEN=dashboard PIXELS=rgb565 FRAMES="$COUNTED_FRAMES" "${callgrind[@]}" \
@@ -186,7 +198,7 @@ job() {
     # Without address randomization: the feed's malloc count follows where
     # the process's blocks land, by one call in 60 frames.
     count) "${clean[@]}" setarch "$(uname -m)" -R "$bin" "${window[@]}" "$@" > "$out.count" 2>&1 ;;
-    copy) "${clean[@]}" "${dhat[@]}" --mode=copy --trace-malloc=yes "$bin" "${window[@]}" "$@" 2>&1 | ledger trace > "$out.$kind" ;;
+    copy) "${clean[@]}" "${dhat[@]}" --mode=copy "$bin" "${window[@]}" "$@" > "$out.$kind" 2>&1 ;;
     # The same run with no counted frames, for the copies whose stack
     # valgrind cut before it reached the counted frames' function.
     empty) "${clean[@]}" "${dhat[@]}" --mode=copy "$bin" --warmup="$warmup" --frames=0 "$@" > "$out.$kind" 2>&1 ;;
@@ -429,6 +441,7 @@ while [ $# -gt 0 ]; do
     --host) host=$2; shift 2 ;;
     --size) size=$2; shift 2 ;;
     --repeats) mode=repeats; repeats=$2; shift 2 ;;
+    --heap-spread) mode=heap-spread; shift ;;
     --ab) mode=ab; args=("$2" "$3"); shift 3 ;;
     --base) mode=base; args=("$2"); shift 2 ;;
     --ab-tars) mode="ab-tars"; args=("$2" "$3" "$4"); shift 4 ;;
@@ -479,7 +492,7 @@ repository_root() {
 }
 
 case $mode in
-ab | base | check | repeats)
+ab | base | check | repeats | heap-spread)
     root=$(repository_root)
     use_tree "$root"
     ;;
@@ -583,6 +596,22 @@ else
             files+=("$dir/rows-$index.txt")
         done
         echo "# row             metric                    budget     spread   ($repeats runs)"
+        ledger spread "${files[@]}"
+        ;;
+    heap-spread)
+        build main
+        cc -shared -fPIC -O2 -o "$SHARED/heap_shift.so" "$tools/heap_shift.c"
+        files=()
+        for shift in $HEAP_SHIFTS; do
+            # The callgrind runs, and the start row's count for its nodes.
+            jobs_of "shift.$shift" main instructions |
+                awk -v start="$START_ROW" '$3 ~ /^(instr|instr-start|fb-instr|fb-instr-rgba)$/ ||
+                    ($3 == "count" && $4 == start)' |
+                STEADY_LEDGER_HEAP_SHIFT=$shift run_jobs
+            ledger instructions "$dir/runs/shift.$shift" "$COUNTED_FRAMES" "$START_ROW" > "$dir/rows-shift-$shift.txt"
+            files+=("$dir/rows-shift-$shift.txt")
+        done
+        echo "# row             metric                    budget     spread   (heap shifts $HEAP_SHIFTS)"
         ledger spread "${files[@]}"
         ;;
     check)

@@ -103,11 +103,9 @@ ab "instructions past the row's spread are marked" 'feed .*% \*$' \
 # valgrind's `--trace-malloc=yes` lines: a `realloc` keeps the smaller of the
 # old and the new size, also for a block of an aligned allocation, whose
 # address comes on a line of its own, and for a block whose address comes
-# after another thread's call; `free(0x0)` frees nothing; a phase line can
-# land inside a call's line.
+# after another call; `free(0x0)` frees nothing.
 trace=$(python3 "$HERE/steady_ledger.py" trace <<'TRACE'
 --7-- malloc(100) = 0x10
-steady_frames: phase steady
 --7-- posix_memalign(al 128, size 512)
 --7--  = 0x80
 --7-- realloc(0x10,40) = 0x20
@@ -119,33 +117,14 @@ steady_frames: phase steady
 --7-- malloc(64)free(0x0)
 --7--  = 0xC0
 --7-- realloc(0xC0,10) = 0xD0
---7-- malloc(8)steady_frames: phase end
+--7-- malloc(8)
 --7--  = 0xE0
 ==7== Total: 99 bytes in 1 blocks
 TRACE
 )
-check "the trace sums each phase and keeps other lines" 0 \
-    "steady_ledger trace steady fresh=4 realloc=4 free=1 realloc_bytes=562" "$trace" 0
+check "the trace sums the calls and keeps other lines" 0 \
+    "steady_ledger trace fresh=5 realloc=4 free=1 realloc_bytes=562" "$trace" 0
 check "the trace passes valgrind's own lines through" 0 "Total: 99 bytes" "$trace" 0
-# A bench built before its phase lines went out in one write: another
-# thread's calls landed inside a phase line, and the phase it names went with
-# them. A row that reads that phase, or ends at it, fails.
-python3 "$HERE/steady_ledger.py" trace > "$work_dir/split.log" <<'TRACE'
-steady_frames: phase start
---7-- malloc(16) = 0xE0
---7-- free(0x0)steady_frames: phase --7-- malloc(4) = 0xA0
---7-- malloc(8)warmup = 0xB0
-steady_frames: phase steady
---7-- realloc(0xE0,32) = 0xF0
-steady_frames: phase end
-TRACE
-phase() {
-    local description=$1 status=$2 pattern=$3 output actual=0
-    output=$(python3 "$HERE/steady_ledger.py" phase "$work_dir/split.log" "$4" 2>&1) || actual=$?
-    check "$description" "$status" "$pattern" "$output" "$actual"
-}
-phase "a steady row reads a trace that lost the warmup line" 0 "'realloc_bytes': 16" steady
-phase "a start row fails on a trace that lost the warmup line" 1 "lost the phase line of warmup" start
 # An A/B archives the whole repository, from a copy of the script three
 # levels down and run from a subdirectory: the archive holds the top's
 # Cargo.toml and only then lacks the bench app's example, so the base build

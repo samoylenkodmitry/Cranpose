@@ -10,7 +10,7 @@
     reason = "a benchmark prints its measurements and steady-ledger phase markers"
 )]
 
-use std::{alloc::System, cell::RefCell, hint::black_box, rc::Rc, time::Instant};
+use std::{cell::RefCell, hint::black_box, rc::Rc, time::Instant};
 
 use cranpose_core::{Composition, MemoryApplier, location_key};
 use cranpose_ui::{
@@ -24,14 +24,10 @@ use cranpose_ui::{
         rememberWearScalingListState,
     },
 };
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 
-#[path = "support/ledger_phase.rs"]
-mod ledger_phase;
-use ledger_phase::begin_ledger_phase;
-
-#[global_allocator]
-static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+#[path = "support/ledger_alloc.rs"]
+mod ledger_alloc;
+use ledger_alloc::{LEDGER, LedgerRegion, PhaseCalls};
 
 const SUBCOMPOSE_COUNT: usize = 128;
 const LAZY_ROW_COUNT: usize = 32;
@@ -360,12 +356,6 @@ fn assert_wear_scaling_window(
     }
 }
 
-fn begin_phase(output: OutputFormat, phase: &str) {
-    if output == OutputFormat::SteadyLedger {
-        begin_ledger_phase(phase);
-    }
-}
-
 fn run_case(case: Case, config: &Config) {
     let app_context = AppContext::new();
     let lazy_capture: Rc<RefCell<Vec<LazyListState>>> = Rc::new(RefCell::new(Vec::new()));
@@ -374,8 +364,7 @@ fn run_case(case: Case, config: &Config) {
     let wear_sink = Rc::clone(&wear_capture);
 
     app_context.enter(|| {
-        begin_phase(config.output, "start");
-        let start_region = Region::new(GLOBAL);
+        let start_region = LedgerRegion::new();
         let mut composition = Composition::new(MemoryApplier::new());
         composition
             .render(location_key(file!(), line!(), column!()), || match case {
@@ -394,14 +383,16 @@ fn run_case(case: Case, config: &Config) {
             })
             .expect("initial composition");
         measure_once(&mut composition, 360.0);
-        let started = start_region.change();
+        let PhaseCalls {
+        stats: started,
+        realloc_kept: start_kept,
+    } = start_region.change();
         let states = match case {
             Case::LazyRowsBounded => ScrollStates::Lazy(lazy_capture.borrow().clone()),
             Case::WearScalingListScroll => ScrollStates::Wear(wear_capture.borrow().clone()),
             Case::SubcomposeModifiers | Case::LayoutModifierChain => ScrollStates::None,
         };
 
-        begin_phase(config.output, "warmup");
         for frame in 0..config.warmup {
             step_frame(&mut composition, &states, frame);
         }
@@ -409,13 +400,14 @@ fn run_case(case: Case, config: &Config) {
             assert_wear_scaling_window(list_states, config.warmup, "after warmup");
         }
 
-        begin_phase(config.output, "steady");
-        let steady_region = Region::new(GLOBAL);
+        let steady_region = LedgerRegion::new();
         let started_at = Instant::now();
         steady_frames(&mut composition, &states, config.warmup, config.frames);
         let elapsed_ns = started_at.elapsed().as_nanos();
-        let steady = steady_region.change();
-        begin_phase(config.output, "end");
+        let PhaseCalls {
+        stats: steady,
+        realloc_kept: steady_kept,
+    } = steady_region.change();
         if let ScrollStates::Wear(list_states) = &states {
             assert_wear_scaling_window(list_states, config.warmup + config.frames, "after steady");
         }
@@ -425,13 +417,14 @@ fn run_case(case: Case, config: &Config) {
             OutputFormat::SteadyLedger => {
                 std::mem::forget(composition);
                 std::mem::forget(states);
-                let held = GLOBAL.stats();
+                let held = LEDGER.stats();
                 // A realloc's growth or shrink is in the allocated or
                 // deallocated bytes already.
                 let live_bytes = held.bytes_allocated as i128 - held.bytes_deallocated as i128;
                 println!(
                     "steady_frames warmup={} frames={} start_malloc={} start_realloc={} \
-                     start_free={} nodes=0 malloc={} realloc={} free={} live_bytes={live_bytes}",
+                     start_free={} start_realloc_kept={start_kept} nodes=0 malloc={} realloc={} free={} \
+                 realloc_kept={steady_kept} live_bytes={live_bytes}",
                     config.warmup,
                     config.frames,
                     started.allocations,
