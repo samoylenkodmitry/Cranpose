@@ -81,10 +81,10 @@ const fn file_location_hash(file: &str) -> u64 {
 /// [`file_location_hash`] of a caller's source path, remembered by the
 /// path's address: a `&'static str` keeps its bytes for the whole run, and
 /// hashing the path on every composable call cost an eighth of composing a
-/// feed item. The path's length picks the slot, which the binary's layout
-/// does not move.
+/// feed item.
 fn static_file_location_hash(cells: &thread_state::ThreadCells, file: &'static str) -> u64 {
     let address = file.as_ptr() as usize;
+    // The path's length picks the slot, which the binary's layout does not move.
     let cached = &cells.file_hashes[file.len() % thread_state::FILE_HASH_SLOTS];
     let (cached_address, cached_len, hash) = cached.get();
     if cached_address == address && cached_len == file.len() {
