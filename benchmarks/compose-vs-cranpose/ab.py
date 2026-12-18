@@ -195,6 +195,11 @@ def compare_builds(args):
     args.output.mkdir(parents=True, exist_ok=True)
     device = Device(args.serial)
     subjects = [args.a, args.b]
+    # `adb install` leaves an app's Java to the interpreter, which verifies
+    # classes as the first activity starts (17 ms on the Mi TV stick), and a
+    # package installed earlier may be compiled: both builds start compiled.
+    for app in subjects:
+        device.compile_ahead(app)
     stage_sampler(device)
     scenarios = args.scenarios.split(',')
     run = {
