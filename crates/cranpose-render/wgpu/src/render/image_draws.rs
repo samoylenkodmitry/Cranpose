@@ -760,3 +760,8 @@ pub(super) fn sampling_under(
         ImageSampling::Linear
     }
 }
+
+pub(super) fn create_image_samplers(device: &wgpu::Device) -> [wgpu::Sampler; 2] {
+    [ImageSampling::Nearest, ImageSampling::Linear]
+        .map(|mode| device.create_sampler(&image_sampler_descriptor(mode)))
+}

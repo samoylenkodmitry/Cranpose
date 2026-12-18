@@ -876,6 +876,10 @@ Metal returns `None` from `Device::generate_allocator_report`, because `wgpu-hal
 
 The fork adds `current_allocated_bytes(&self) -> Option<u64>` across `wgpu_hal::Device` through `wgpu::Device`. Backends default to `None`. The Metal HAL device reads `self.shared.device.currentAllocatedSize()`. Callers read active device GPU memory safely with zero per-frame work and no `unsafe` code outside the fork.
 
+### BrowserWebGpu adapter vendor and architecture in `AdapterInfo`
+
+Upstream `wgpu`'s `webgpu` backend leaves `AdapterInfo::driver` and `AdapterInfo::driver_info` empty even though `webgpu_sys::GpuAdapterInfo` already exposes `vendor()` and `architecture()`. `map_adapter_info` in `forks/wgpu/wgpu/src/backend/webgpu.rs` populates `driver` with `adapter_info.vendor()` and `driver_info` with `adapter_info.architecture()` so browser renderers can gate Intel Gen12 Mesa ANV fast-clear workarounds on real adapter info without extra JS probes.
+
 ### Update the fork
 
 1. Copy the new upstream versions' crates.io sources over the crate

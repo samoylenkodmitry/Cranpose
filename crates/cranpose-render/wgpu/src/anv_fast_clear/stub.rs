@@ -1,21 +1,31 @@
 use super::spec::PreClearPass;
-use crate::draw_pass::PassSegments;
+use crate::{
+    GpuTarget,
+    draw_pass::{PassSegments, TrackedPass},
+    frame_graph::FrameCommandRecorder,
+};
+
+pub(crate) struct PreClearToken;
 
 pub(crate) struct AnvFastClear;
 
 impl AnvFastClear {
-    pub(crate) fn new(_device: &wgpu::Device) -> Self {
+    pub(crate) fn new(_target: &GpuTarget, _composition_format: wgpu::TextureFormat) -> Self {
         Self
     }
 
-    pub(crate) fn arm_pass(
+    pub(crate) fn prepare_pass<C: FrameCommandRecorder>(
         &self,
         _device: &wgpu::Device,
+        _recorder: &mut C,
         _segments: PassSegments<'_>,
         _pass: PreClearPass<'_>,
-    ) -> bool {
-        false
+        _load_op: &mut wgpu::LoadOp<wgpu::Color>,
+    ) -> PreClearToken {
+        PreClearToken
     }
 
-    pub(crate) fn clear_pass(_device: &wgpu::Device) {}
+    pub(crate) fn draw_pre_clear(&self, _pass: &mut TrackedPass<'_, '_>, _token: &PreClearToken) {}
+
+    pub(crate) fn finish_pass(&self, _device: &wgpu::Device, _token: PreClearToken) {}
 }

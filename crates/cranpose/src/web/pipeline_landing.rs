@@ -61,11 +61,7 @@ const RECORDED_STAGES: &str = "__cranposeFirstScreenStages";
 
 // What the renderer draws with.
 pub(crate) struct GpuTarget {
-    pub(crate) device: Arc<wgpu::Device>,
-    pub(crate) queue: Arc<wgpu::Queue>,
-    pub(crate) surface_format: wgpu::TextureFormat,
-    pub(crate) backend: wgpu::Backend,
-    pub(crate) downlevel: wgpu::DownlevelFlags,
+    pub(crate) target: cranpose_render_wgpu::GpuTarget,
     // The size of the canvas's drawing buffer, in pixels.
     pub(crate) surface_size: (u32, u32),
     pub(crate) atlas_viewport_bounds: cranpose_render_wgpu::AtlasViewportBounds,
@@ -159,7 +155,10 @@ impl PipelineLanding {
     pub(crate) fn check_failed_pipelines(&self) -> bool {
         let (device, backend) = {
             let target = self.target.borrow();
-            (Arc::clone(&target.device), target.backend)
+            (
+                Arc::clone(&target.target.device),
+                target.target.adapter_backend,
+            )
         };
         trigger_core_pipeline_fallback(&device, backend, self.preference, &self.fallback_triggered)
     }
@@ -174,7 +173,7 @@ impl PipelineLanding {
         self.install(renderer);
         let (backend, surface_size) = {
             let target = self.target.borrow();
-            (target.backend, target.surface_size)
+            (target.target.adapter_backend, target.surface_size)
         };
         let cached = if self.recording.get() {
             None
@@ -204,6 +203,7 @@ impl PipelineLanding {
         if !self
             .target
             .borrow()
+            .target
             .device
             .compile_pipelines_in_background()
         {
@@ -249,13 +249,7 @@ impl PipelineLanding {
     pub(crate) fn install(&self, renderer: &mut WgpuRenderer) {
         let target = self.target.borrow();
         renderer.set_atlas_viewport_bounds(Some(target.atlas_viewport_bounds));
-        renderer.init_gpu(cranpose_render_wgpu::GpuTarget {
-            device: Arc::clone(&target.device),
-            queue: Arc::clone(&target.queue),
-            surface_format: target.surface_format,
-            adapter_backend: target.backend,
-            adapter_downlevel: target.downlevel,
-        });
+        renderer.init_gpu(target.target.clone());
     }
 
     // Hands the landing the device that replaced a lost one. The first
@@ -275,7 +269,7 @@ impl PipelineLanding {
         if visited.is_empty() {
             return;
         }
-        if self.target.borrow().backend == wgpu::Backend::BrowserWebGpu {
+        if self.target.borrow().target.adapter_backend == wgpu::Backend::BrowserWebGpu {
             renderer.compile_pipelines_in_background();
         }
         renderer.warm_visited_pipelines(&visited);
@@ -302,7 +296,10 @@ impl PipelineLanding {
         }
         let (device, backend) = {
             let target = self.target.borrow();
-            (Arc::clone(&target.device), target.backend)
+            (
+                Arc::clone(&target.target.device),
+                target.target.adapter_backend,
+            )
         };
         let Some(delivered) = device.deliver_background_pipelines() else {
             *stage = Stage::Unshown;
@@ -352,7 +349,7 @@ impl PipelineLanding {
         };
         if !self.recording.get() {
             self.saved_first_screen.set(true);
-            let backend = self.target.borrow().backend;
+            let backend = self.target.borrow().target.adapter_backend;
             let merged = WgpuRenderer::merge_first_screen_pipelines(
                 &self.cached_first_screen.borrow(),
                 &records,
@@ -394,7 +391,7 @@ impl PipelineLanding {
         drop(existing);
         self.saved_revision.set(revision);
         if changed && let Some(merged) = merged {
-            let backend = self.target.borrow().backend;
+            let backend = self.target.borrow().target.adapter_backend;
             super::gpu_cache::save_visited(backend, &merged);
             *self.cached_visited.borrow_mut() = merged;
         }
@@ -408,7 +405,7 @@ impl PipelineLanding {
             return;
         }
         if let Some(snapshot) = renderer.take_kept_pixels_snapshot() {
-            let backend = self.target.borrow().backend;
+            let backend = self.target.borrow().target.adapter_backend;
             super::gpu_cache::save_kept_pixels(backend, &snapshot);
         }
     }
@@ -465,7 +462,10 @@ impl PipelineLanding {
         }
         let (device, backend) = {
             let target = self.target.borrow();
-            (Arc::clone(&target.device), target.backend)
+            (
+                Arc::clone(&target.target.device),
+                target.target.adapter_backend,
+            )
         };
         let compiling = device.take_background_pipelines();
         let mut stage = self.stage.borrow_mut();

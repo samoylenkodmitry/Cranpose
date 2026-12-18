@@ -254,18 +254,19 @@ impl WebDeviceLoss {
             queue,
             atlas_viewport_bounds,
         } = opened;
-        let backend = adapter.get_info().backend;
-        let downlevel = adapter.get_downlevel_capabilities().flags;
         let (device, queue) = (Arc::new(device), Arc::new(queue));
         let config = recovery.config.borrow();
         let view_format = crate::surface_format::display_surface_view_format(config.format);
         recovery.surface.configure(&device, &config);
+        let gpu_target = cranpose_render_wgpu::GpuTarget::on_adapter(
+            &adapter,
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            view_format,
+        );
+        let backend = gpu_target.adapter_backend;
         recovery.landing.recovered(GpuTarget {
-            device: Arc::clone(&device),
-            queue: Arc::clone(&queue),
-            surface_format: view_format,
-            backend,
-            downlevel,
+            target: gpu_target.clone(),
             surface_size: (config.width, config.height),
             atlas_viewport_bounds,
         });
@@ -275,13 +276,7 @@ impl WebDeviceLoss {
             if let Some(renderer) = app.renderer().as_wgpu() {
                 renderer.set_device_lost_handler(self.handler());
                 renderer.set_atlas_viewport_bounds(Some(atlas_viewport_bounds));
-                renderer.init_gpu(cranpose_render_wgpu::GpuTarget {
-                    device: Arc::clone(&device),
-                    queue: Arc::clone(&queue),
-                    surface_format: view_format,
-                    adapter_backend: backend,
-                    adapter_downlevel: downlevel,
-                });
+                renderer.init_gpu(gpu_target);
             }
             app.request_root_render();
         }

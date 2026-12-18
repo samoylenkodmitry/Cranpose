@@ -7,12 +7,13 @@ use std::{
 };
 
 use cranpose_render_common::scene_store::SceneVersion;
-use cranpose_ui_graphics::{BlendMode, ImageSampling, Rect};
+use cranpose_ui_graphics::{BlendMode, Rect};
 use web_time::Instant;
 
 use crate::{
     DebugCpuAllocationStats,
     ablation::Ablation,
+    anv_fast_clear::AnvFastClear,
     arc_trig_fill::ArcTrigFill,
     device_error_sentry::DeviceErrorSentry,
     draw_pass::{RunCalls, TrackedPass},
@@ -526,7 +527,7 @@ pub(crate) struct GpuRenderer {
     /// How run tables and retained glyph runs reach the GPU, and whether
     /// kept layer surfaces stay in their atlas: see [`UploadMode::copy_free`].
     pub(crate) copy_free: UploadMode,
-    pub(crate) anv_fast_clear: crate::anv_fast_clear::AnvFastClear,
+    pub(crate) anv_fast_clear: AnvFastClear,
     pub(crate) stage_side_scratch: StageSideScratch,
     deferred_offscreen_releases: Vec<OffscreenTarget>,
     pub(crate) effect_renderer: EffectRenderer,
@@ -586,6 +587,7 @@ impl GpuRenderer {
         let composition_format = crate::offscreen::composition_format(display_format);
         let surface_atlases = crate::frame::SurfaceAtlases::new(&init, composition_format);
         let (image_bind_group_layout, images) = image_textures::init_image_resources(&mut init);
+        let anv_fast_clear = AnvFastClear::new(&init.target, composition_format);
         let (device, queue) = (init.target.device, init.target.queue);
         let adapter_backend = init.target.adapter_backend;
         let copy_free = UploadMode::copy_free(&device, adapter_backend);
@@ -595,10 +597,8 @@ impl GpuRenderer {
             copy_free,
         );
         let uniform_bind_group_layout = create_viewport_uniform_layout(&device);
-        let image_nearest_sampler =
-            device.create_sampler(&image_sampler_descriptor(ImageSampling::Nearest));
-        let image_linear_sampler =
-            device.create_sampler(&image_sampler_descriptor(ImageSampling::Linear));
+        let [image_nearest_sampler, image_linear_sampler] =
+            image_draws::create_image_samplers(&device);
         let text_glyph_atlas = TextGlyphAtlas::new(
             &device,
             &image_bind_group_layout,
@@ -678,7 +678,7 @@ impl GpuRenderer {
             renderer_pipelines::overlay_shaders(&device, adapter_backend, layouts);
 
         let mut renderer = Self {
-            anv_fast_clear: crate::anv_fast_clear::AnvFastClear::new(&device),
+            anv_fast_clear,
             queue,
             device_errors: init.device_errors,
             renderer_epoch: init.renderer_epoch,
@@ -2108,8 +2108,7 @@ use glyph_draws::{
     glyph_instance_spec, glyph_rect_aligned, shared_glyph_clip, turned_glyph_spec,
 };
 use image_draws::{
-    ImageBindGroups, ImageBinding, ImageUvRect, ImageVariant, create_image_pipeline,
-    image_sampler_descriptor, sampling_under,
+    ImageBindGroups, ImageBinding, ImageUvRect, ImageVariant, create_image_pipeline, sampling_under,
 };
 #[cfg(test)]
 pub(crate) use shape_pipeline::ShapeVariant;
