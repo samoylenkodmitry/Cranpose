@@ -22,6 +22,7 @@ mod owned_leaves;
 mod placement;
 mod reach;
 mod record_props;
+mod record_seed;
 mod recordings;
 mod records;
 mod shape_chunks;
@@ -56,6 +57,7 @@ use owned_leaves::OwnedLeaves;
 pub(crate) use owned_leaves::{NodeLocation, OwnedLeafFlags, OwnedLeafRef};
 pub use placement::Placement;
 pub use reach::{BLUR_PIXEL_SLACK, Extent, Reach, ShadowCaster};
+pub use record_seed::RecordSeed;
 pub(crate) use records::{
     GeoRecord, GraphicsLayerId, PropsId, RecordNode, TransformId, TreeRecord, WarmRecord,
 };
@@ -65,5 +67,5 @@ pub use records::{RecordFlags, RecordKind};
 use shape_chunks::ShapeChunks;
 pub use shape_chunks::{ShapeRef, ShapeRun};
 pub(crate) use slab::{ChunkedSlab, Slab};
-pub use store::{RecordSeed, SceneStore, SceneVersion};
+pub use store::{SceneStore, SceneVersion};
 pub(crate) use translated_write::TranslatedWrite;

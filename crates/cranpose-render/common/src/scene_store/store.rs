@@ -14,8 +14,8 @@ use cranpose_ui_graphics::CommandRecording;
 use super::{
     ChildOrder, ChunkedSlab, Facts, GeoRecord, HashCache, Item, ItemKind, ItemLists, Journal,
     JournalEntry, JournalRead, LayerProps, LayerRef, NodeRecords, OwnedLeaves, Reach, RecordEvent,
-    RecordEvents, RecordFlags, RecordKind, RecordNode, ShapeChunks, ShapeRun, Slab, Span, SpanPool,
-    TreeRecord, WarmRecord, recordings::Recordings,
+    RecordEvents, RecordFlags, RecordKind, RecordNode, RecordSeed, ShapeChunks, ShapeRun, Slab,
+    Span, SpanPool, TreeRecord, WarmRecord, recordings::Recordings,
 };
 #[cfg(feature = "window-damage")]
 use super::{ReachState, ReachStates, own_marks};
@@ -78,18 +78,6 @@ impl SceneVersion {
     pub fn update(self) -> SceneUpdate {
         self.update
     }
-}
-
-/// What a new record starts as.
-#[derive(Clone, Copy, Debug)]
-pub struct RecordSeed {
-    /// What the record draws for.
-    pub kind: RecordKind,
-    /// The layout node the record draws for, `None` for an overlay that
-    /// draws for none.
-    pub node: Option<NodeId>,
-    /// The record that holds it, `None` for the root.
-    pub parent: Option<RecordId>,
 }
 
 fn next_store_id() -> StoreId {
