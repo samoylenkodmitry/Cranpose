@@ -76,10 +76,7 @@ pub(super) fn BenchTab(screen: BenchScreen) {
                     freeze: 0,
                 }),
                 BenchScreen::Patchwork => AtComparisonWidth(move || {
-                    PatchworkScreen(PatchworkLoad {
-                        tier: chosen,
-                        freeze: 0,
-                    });
+                    PatchworkScreen(PatchworkLoad::new(chosen));
                 }),
             });
         },

@@ -7,6 +7,7 @@ A rows file holds one value a line, `ROW METRIC VALUE`; the budget file one
 budget a line, `ROW METRIC BUDGET SPREAD`.
 
   valgrind --trace-malloc=yes ... 2>&1 | steady_ledger.py trace > LOG
+  steady_ledger.py phase LOG PHASE      the trace sums of PHASE in LOG
   steady_ledger.py rows RUN_DIR FRAMES START_ROW GROUPS TREE > ROWS
   steady_ledger.py compare ROWS BUDGET GROUPS PHASED
   steady_ledger.py spread ROWS...
@@ -55,6 +56,8 @@ TRACE_TOKEN = re.compile(
     r"\b(malloc|calloc|realloc|free|posix_memalign|memalign|aligned_alloc)\(([^()]*)\)"
     r"|= (0x[0-9A-Fa-f]+)|steady_frames: phase (\w+)")
 PHASE = re.compile(r"steady_frames: phase (\w+)")
+# The phases a bench marks, in their order.
+PHASES = ("start", "warmup", "steady", "end")
 
 
 def bench_counts(path):
@@ -134,18 +137,24 @@ def trace_filter(source, sink):
     new size), which it copies when it moves the block. Phases are the
     bench's `steady_frames: phase` lines; a run without them is one phase,
     `all`. Appends one `steady_ledger trace` line a phase, so that the log
-    stays small."""
+    stays small. Fails on a phase it does not know."""
     sizes = {}
     counts = defaultdict(Counter)
     bucket = counts["all"]
     # The sizes of the calls that wait for their address, oldest first.
     pending = deque()
+    def enter(phase):
+        nonlocal bucket
+        if phase not in PHASES:
+            raise SystemExit(f"steady_ledger: a phase line names {phase!r}")
+        bucket = counts[phase]
+
     for line in source:
         if not line.startswith("--"):
             sink.write(line)
             marker = PHASE.search(line)
             if marker:
-                bucket = counts[marker.group(1)]
+                enter(marker.group(1))
             continue
         tokens = list(TRACE_TOKEN.finditer(line))
         if not tokens:
@@ -154,7 +163,7 @@ def trace_filter(source, sink):
         for token in tokens:
             name, args, address, phase = token.groups()
             if phase:
-                bucket = counts[phase]
+                enter(phase)
             elif address:
                 if pending:
                     sizes[address] = pending.popleft()
@@ -194,6 +203,18 @@ def trace(path):
     if not counts:
         raise SystemExit(f"steady_ledger: no allocator trace in {path}")
     return counts
+
+
+def traced_phase(counts, path, phase):
+    """The trace sums of PHASE in COUNTS, read from PATH. A phase line that
+    another thread's output split, in a bench built before its phase lines
+    went out in one write, leaves its phase out of the trace and its calls in
+    the phase before it; so PHASE and the phase after it must be there."""
+    after = PHASES[PHASES.index(phase) + 1]
+    lost = [name for name in (phase, after) if name not in counts]
+    if lost:
+        raise SystemExit(f"steady_ledger: {path} lost the phase line of {' and '.join(lost)}")
+    return counts[phase]
 
 
 def load_groups(path):
@@ -304,7 +325,8 @@ def rows(run, frames, start_row, groups_path, tree):
             "realloc": counts["realloc"],
             "live": counts["malloc"] - counts["free"],
             "copied": outside,
-            "realloc_bytes": traced["steady"]["realloc_bytes"] + inside,
+            "realloc_bytes": traced_phase(traced, f"{base}.copy", "steady")["realloc_bytes"]
+            + inside,
         }
         out.extend((row, metric, values[metric] / steady) for metric in METRICS)
         # A base built before the bench counted its busiest frame has none.
@@ -322,7 +344,8 @@ def rows(run, frames, start_row, groups_path, tree):
                 "realloc": counts["start_realloc"],
                 "live": counts["start_malloc"] - counts["start_free"],
                 "copied": started.outside,
-                "realloc_bytes": traced["start"]["realloc_bytes"] + started.inside,
+                "realloc_bytes": traced_phase(traced, f"{base}.copy", "start")["realloc_bytes"]
+                + started.inside,
             }
             out.extend((f"{row}-start", metric, values[metric] / nodes) for metric in METRICS)
             out.extend(instructions(f"{row}-start", f"{base}.instr-start.out", nodes))
@@ -484,6 +507,9 @@ def main(argv):
         return 0
     if command == "trace":
         return trace_filter(sys.stdin, sys.stdout)
+    if command == "phase":
+        print(traced_phase(trace(argv[2]), argv[2], argv[3]))
+        return 0
     if command == "compare":
         return compare(argv[2], argv[3], argv[4], argv[5])
     if command == "spread":

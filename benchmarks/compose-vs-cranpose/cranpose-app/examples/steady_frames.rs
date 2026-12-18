@@ -33,8 +33,10 @@ use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 
 #[path = "../benches/support/desktop_window.rs"]
 mod desktop_window;
-
+#[path = "../../../../crates/cranpose-app-shell/benches/support/ledger_phase.rs"]
+mod ledger_phase;
 use desktop_window::{DesktopWindow, FRAME, arg, arg_or};
+use ledger_phase::begin_ledger_phase;
 
 #[derive(Clone, Copy)]
 struct PresentOptions {
@@ -253,10 +255,6 @@ impl std::fmt::Display for BreaksText {
 #[global_allocator]
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
-fn begin(phase: &str) {
-    eprintln!("steady_frames: phase {phase}");
-}
-
 fn frames_arg(name: &str) -> usize {
     arg(name)
         .and_then(|value| value.parse().ok())
@@ -313,7 +311,7 @@ fn main() {
         false,
     )));
     let window = DesktopWindow::new(density);
-    begin("start");
+    begin_ledger_phase("start");
     let region = Region::new(GLOBAL);
     let options = PresentOptions {
         images: present_images,
@@ -322,7 +320,7 @@ fn main() {
     };
     let (mut shell, mut surface) = start(window, options);
     let started = region.change();
-    begin("warmup");
+    begin_ledger_phase("warmup");
     let nodes = shell.debug_runtime_leak_stats().applier_stats.nodes_len;
     for _ in 0..warmup {
         if let Some(surface) = surface.as_mut() {
@@ -334,11 +332,11 @@ fn main() {
     if let Some(surface) = surface.as_mut() {
         surface.settle_pipelines(&mut shell);
     }
-    begin("steady");
+    begin_ledger_phase("steady");
     let region = Region::new(GLOBAL);
     let peak_malloc = steady_frames(&mut shell, window, surface.as_mut(), frames);
     let steady = region.change();
-    begin("end");
+    begin_ledger_phase("end");
     black_box(&mut shell);
     // The shell's teardown is no part of the counts.
     std::mem::forget(shell);

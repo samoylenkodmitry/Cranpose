@@ -15,7 +15,7 @@ static HEAP: cranpose::web::Heap = cranpose::web::Heap::new();
 use cranpose::prelude::*;
 pub use screens::{
     gauntlet::{GauntletLoad, GauntletScreen},
-    patchwork::{PatchworkLoad, PatchworkScreen},
+    patchwork::{ChatSource, PatchworkLoad, PatchworkScreen},
     wall::{WallLoad, WallScreen},
     workspace::{FRAME_OBSERVER, WorkspaceFrame, WorkspaceMode},
 };
@@ -242,6 +242,7 @@ impl Launch {
             patchwork: screens::patchwork::PatchworkLoad {
                 tier: count("tier", 5),
                 freeze: u32::try_from(count("freeze", 0)).unwrap_or(u32::MAX),
+                chat: ChatSource::from_name(args.string("chat").unwrap_or("")),
             },
             still: args.boolean("still").unwrap_or(false),
         }

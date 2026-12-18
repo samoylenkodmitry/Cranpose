@@ -124,14 +124,15 @@
 # TextLayoutCache fixed-width inline slot and IdPages 256 on main 498113e76.
 # An A/B (`steady_ledger.sh --ab`) marks a value whose change passes its
 # spread here. Its instructions are exact: callgrind counts the same code
-# alike from run to run, so any change of a row's instructions marks it. The
-# one exception is patchwork-t17, whose chat takes its tokens from a data
-# thread that races the frame loop under valgrind: its `instructions` line
-# gives the spread of three runs of the row alone of main c778dc67e under the
-# exclusive host lock (65.20M to 65.25M a frame). The two whole ledger runs
-# of that build counted 65.69M, 1,101 apart: the count also follows what
-# runs beside it. The nightly counts no instructions and leaves that line
-# out (#2059).
+# alike from run to run, so any change of a row's instructions marks it; a
+# row's `instructions` line would give it a spread, and none needs one. The
+# nightly counts no instructions.
+# The patchwork-t17 rows come from the two runs of a self A/B on samarch-1 of
+# the branch that gives the row `--chat=inline`: its chat takes
+# CHAT_TOKENS_PER_FRAME tokens a frame on the frame's thread, so every run
+# shows the same chat, and the two runs agree on every column. The same self
+# A/B raised the ticker-present realloc and blur-shader-64-present
+# realloc_bytes budgets and spreads to its higher run.
 # The -present rows run on the Intel Vulkan driver of samarch-1, and their
 # allocation columns follow its timing: the GPU's completion of earlier
 # frames (wgpu-core's triage_submissions, reached from a submit or from
@@ -163,13 +164,12 @@ wall-t20-start   group:modifiers              0.60       0.00
 wall-t20-start   group:text                   0.84       0.01
 wall-t20-start   group:app                    0.40       0.00
 wall-t20-start   group:other                  0.24       0.00
-patchwork-t17    malloc                    8179.63       3.58
-patchwork-t17    realloc                     17.30       0.29
-patchwork-t17    live                       206.17       6.27
-patchwork-t17    copied                     386536      28084
-patchwork-t17    realloc_bytes                8960       6256
-patchwork-t17    peak_malloc              14600.00      58.00
-patchwork-t17    instructions          65246298.35   45411.53
+patchwork-t17    malloc                    8179.63       0.00
+patchwork-t17    realloc                     17.30       0.00
+patchwork-t17    live                        11.37       0.00
+patchwork-t17    copied                     386536          0
+patchwork-t17    realloc_bytes                8537          0
+patchwork-t17    peak_malloc              13019.00       0.00
 gauntlet-t16     malloc                    1362.62       0.55
 gauntlet-t16     realloc                      9.37       0.03
 gauntlet-t16     live                         2.77       0.67
@@ -195,7 +195,7 @@ ticker           copied                      19310       2920
 ticker           realloc_bytes                1783          0
 ticker           peak_malloc                251.00       0.00
 ticker-present   malloc                     314.00       0.25
-ticker-present   realloc                     23.92       0.00
+ticker-present   realloc                     23.94       0.02
 ticker-present   live                        16.37      49.67
 ticker-present   copied                     199542         86
 ticker-present   realloc_bytes               30707      25294
@@ -252,7 +252,7 @@ blur-shader-64-present malloc                     355.03       0.07
 blur-shader-64-present realloc                     59.50       0.00
 blur-shader-64-present live                        -0.02      49.73
 blur-shader-64-present copied                     585781        362
-blur-shader-64-present realloc_bytes               82608          0
+blur-shader-64-present realloc_bytes               82616          8
 blur-shader-64-present peak_malloc                356.00       3.00
 backdrop-hit-64-present malloc                      89.02       0.12
 backdrop-hit-64-present realloc                     29.00       0.00

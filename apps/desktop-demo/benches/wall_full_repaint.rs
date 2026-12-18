@@ -874,7 +874,7 @@ fn main() {
         move || match screen {
             Screen::Wall => WallScreen(WallLoad { tier, freeze: 0 }),
             Screen::Gauntlet => GauntletScreen(GauntletLoad::new(tier)),
-            Screen::Patchwork => PatchworkScreen(PatchworkLoad { tier, freeze: 0 }),
+            Screen::Patchwork => PatchworkScreen(PatchworkLoad::new(tier)),
             Screen::NonPlain => NonPlainScreen(tier),
             Screen::LongText => LongTextScreen(tier, Rc::clone(&long_text_capture)),
             Screen::Minimal => unreachable!("minimal screen returns above"),

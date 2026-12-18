@@ -20,6 +20,9 @@ use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 #[path = "support/graph_renderer.rs"]
 mod graph_renderer;
 use graph_renderer::GraphRenderer;
+#[path = "support/ledger_phase.rs"]
+mod ledger_phase;
+use ledger_phase::begin_ledger_phase;
 
 #[global_allocator]
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
@@ -457,7 +460,7 @@ fn steady_frames(shell: &mut AppShell<GraphRenderer>, driver: &Driver, frames: u
 
 fn begin_phase(output: OutputFormat, phase: &str) {
     if output == OutputFormat::SteadyLedger {
-        eprintln!("steady_frames: phase {phase}");
+        begin_ledger_phase(phase);
     }
 }
 

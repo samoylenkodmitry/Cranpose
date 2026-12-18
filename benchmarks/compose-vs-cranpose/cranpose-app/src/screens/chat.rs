@@ -17,7 +17,8 @@ use cranpose_ui::{
 };
 
 use super::{
-    chat_feed::ChatFeed,
+    chat_feed::ChatTokens,
+    patchwork::ChatSource,
     text_style,
     wall::{INK, rgb},
 };
@@ -35,7 +36,7 @@ const BUBBLE: Color = rgb(data::CHAT_USER_RGB);
 #[derive(Clone)]
 pub struct ChatLive {
     pub shown: ChatShown,
-    feed: Option<Rc<ChatFeed>>,
+    feed: Option<Rc<ChatTokens>>,
 }
 
 impl ChatLive {
@@ -47,9 +48,9 @@ impl ChatLive {
     }
 }
 
-/// The chat's state and its data thread, started once.
+/// The chat's state and the source of its tokens, started once.
 #[composable]
-pub fn rememberChat() -> ChatLive {
+pub fn rememberChat(source: ChatSource) -> ChatLive {
     let shown = ChatShown {
         blocks: rememberMutableStateOf(|| 0usize),
         last: rememberMutableStateOf(|| 0usize),
@@ -57,7 +58,7 @@ pub fn rememberChat() -> ChatLive {
         list: rememberLazyListState(),
     };
     let feed = remember(|| {
-        ChatFeed::start()
+        ChatTokens::start(source)
             .map_err(|error| log::warn!("chat data thread: {error}"))
             .ok()
             .map(Rc::new)
@@ -77,7 +78,7 @@ pub struct ChatShown {
 }
 
 impl ChatShown {
-    fn advance(self, feed: &ChatFeed) {
+    fn advance(self, feed: &ChatTokens) {
         for _ in 0..data::CHAT_TOKENS_PER_FRAME {
             let Some(token) = feed.take() else {
                 break;
