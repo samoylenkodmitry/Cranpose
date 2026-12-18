@@ -65,6 +65,21 @@ make_clone "$home/_work/repo" https://github.com/owner/repo
 git -C "$home/_work/repo" worktree add -q --detach "$home/runner-wt"
 make_target "$home/runner-wt" "$old"
 make_clone "$root/checkout" https://github.com/owner/repo
+# An agent clone on another filesystem, when the host has one to write to.
+far=""
+for mount in /dev/shm /run/user/"$(id -u)"; do
+    [ -d "$mount" ] && [ -w "$mount" ] || continue
+    [ "$(df -P "$mount" | awk 'NR == 2 { print $NF }')" != "$(df -P "$root" | awk 'NR == 2 { print $NF }')" ] || continue
+    far="$(mktemp -d "$mount/disk_guard_far.XXXXXX")"
+    break
+done
+if [ -n "$far" ]; then
+    trap 'cleanup; rm -rf "$far"' EXIT
+    make_clone "$far/clone" https://github.com/owner/repo
+    git -C "$far/clone" worktree add -q --detach "$far/idle"
+    make_target "$far/idle" "$old"
+    ln -s "$far/clone" "$home/Cranpose-far"
+fi
 
 echo "disk_guard.sh in CI under its floor"
 # A floor and a sweep target no disk meets, so the sweep takes all it may.
@@ -79,6 +94,11 @@ kept "a target written within the busy window stays" "$home/Cranpose-busy/target
 kept "the agent clone keeps its own build output" "$home/Cranpose-agent/target"
 kept "another repository's worktree keeps its build output" "$home/other-wt/target"
 kept "a clone in a GitHub Actions work directory keeps its worktrees' output" "$home/runner-wt/target"
+if [ -n "$far" ]; then
+    kept "an agent clone on another filesystem keeps its worktrees' output" "$far/idle/target"
+else
+    echo "  skip  no second writable filesystem for the other-filesystem case"
+fi
 
 echo "disk_guard_test: $passed passed, $failed failed"
 if [ "$failed" -ne 0 ]; then
