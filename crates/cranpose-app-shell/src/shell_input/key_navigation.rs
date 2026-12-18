@@ -20,6 +20,13 @@ where
         self.on_group_navigation_key(event)
     }
 
+    // Makes the focus move a keyboard action asked for during the event.
+    pub(super) fn run_requested_focus_move(&mut self) {
+        if let Some(direction) = cranpose_ui::take_requested_focus_move() {
+            self.move_focus_in_context(direction);
+        }
+    }
+
     fn on_group_navigation_key(&mut self, event: &KeyEvent) -> bool {
         let focused = cranpose_ui::active_focus_target();
         let target = self.with_layout_tree(|tree| {

@@ -773,13 +773,6 @@ where
         handled
     }
 
-    /// Makes the focus move a keyboard action asked for during the event.
-    fn run_requested_focus_move(&mut self) {
-        if let Some(direction) = cranpose_ui::take_requested_focus_move() {
-            self.move_focus_in_context(direction);
-        }
-    }
-
     fn on_key_event_inner(&mut self, event: &KeyEvent) -> bool {
         if self.inspector_key(event) {
             return true;
