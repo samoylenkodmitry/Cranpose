@@ -189,8 +189,15 @@ fn run_window(setting: &str) {
         .with_headless(false)
         .with_fps_counter(true)
         .with_frame_pacing_controls(true)
+        .with_frame_pacing_mode(FramePacingMode::Vsync)
         .with_test_driver(move |robot| {
-            let _ = robot.wait_for_idle();
+            // Wait for two presented frames so the first frame reveals the
+            // staged window and completes its run-loop pass before checks start.
+            for step in ["first", "second"] {
+                robot
+                    .wait_for_present_frame()
+                    .unwrap_or_else(|error| fail(format!("wait for the {step} frame: {error}")));
+            }
             match setting.as_str() {
                 "1" => pinned_thread(&robot),
                 "0" => pinned_inline(&robot),
@@ -246,13 +253,39 @@ fn median_interval_before(presents: &[(Instant, bool)], at: Instant) -> Duration
     median_interval(last, last.first().map_or(at, |(present, _)| *present), at)
 }
 
-// The display's interval: the median interval of light frames.
-fn display_interval() -> Duration {
+// The display's interval, matching the interval `PresentChoice` compares frame
+// work against rather than inferring it from light-frame gaps that can run
+// faster than the display on unthrottled software backends.
+fn display_interval(robot: &Robot) -> Duration {
     SPIN_MICROS.store(0, Ordering::Relaxed);
-    let start = Instant::now();
-    std::thread::sleep(Duration::from_millis(1500));
-    let presents = presents(&events_since(start + Duration::from_millis(500)));
-    median_interval(&presents, start, Instant::now())
+    let info = robot
+        .presentation_info()
+        .unwrap_or_else(|error| fail(format!("query presentation info: {error}")));
+    if !info.refresh_rate_hz.is_finite() || info.refresh_rate_hz <= 0.0 {
+        fail(format!(
+            "display refresh rate must be positive, got {}",
+            info.refresh_rate_hz
+        ));
+    }
+    Duration::from_secs_f64(1.0 / info.refresh_rate_hz)
+}
+
+// Waits for a frame presented after `at` so changing the spin load for the
+// next phase does not add its spin into the hand-over frame across the move.
+fn wait_for_present_after(at: Instant) {
+    let deadline = Instant::now() + MOVE_DEADLINE;
+    loop {
+        if presents(&events_since(at))
+            .iter()
+            .any(|(present, _)| *present > at)
+        {
+            return;
+        }
+        if Instant::now() > deadline {
+            fail(format!("no frame presented after the move at {at:?}"));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn spin_heavy(interval: Duration) {
@@ -295,8 +328,7 @@ fn check_dwell(from: Instant, to: Instant, what: &str) {
 }
 
 fn measured(robot: &Robot) {
-    let _ = robot;
-    let interval = display_interval();
+    let interval = display_interval(robot);
     check_window_shown("the launch");
     let start = Instant::now();
     spin_heavy(interval);
@@ -306,6 +338,7 @@ fn measured(robot: &Robot) {
     SPIN_MICROS.store(0, Ordering::Relaxed);
     let to_inline = wait_for_move(to_thread, false);
     check_dwell(to_thread, to_inline, "the move back to the loop");
+    wait_for_present_after(to_inline);
     spin_heavy(interval);
     let again = wait_for_move(to_inline, true);
     check_dwell(to_inline, again, "the second move to the thread");
@@ -392,7 +425,7 @@ fn check_window_shown(what: &str) {
 fn check_window_shown(_what: &str) {}
 
 fn pinned_thread(robot: &Robot) {
-    let interval = display_interval();
+    let interval = display_interval(robot);
     check_window_shown("the launch");
     spin_heavy(interval);
     keeps_presenting("the launch", Duration::from_secs(1), true);
@@ -411,8 +444,7 @@ fn pinned_thread(robot: &Robot) {
 }
 
 fn pinned_inline(robot: &Robot) {
-    let _ = robot;
-    let interval = display_interval();
+    let interval = display_interval(robot);
     check_window_shown("the launch");
     spin_heavy(interval);
     keeps_presenting("heavy frames", PHASE, false);
