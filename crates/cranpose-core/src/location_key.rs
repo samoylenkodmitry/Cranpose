@@ -84,7 +84,8 @@ const fn file_location_hash(file: &str) -> u64 {
 /// feed item.
 fn static_file_location_hash(cells: &thread_state::ThreadCells, file: &'static str) -> u64 {
     let address = file.as_ptr() as usize;
-    let cached = &cells.file_hashes[(address >> 4) % thread_state::FILE_HASH_SLOTS];
+    // The path's length picks the slot, which the binary's layout does not move.
+    let cached = &cells.file_hashes[file.len() % thread_state::FILE_HASH_SLOTS];
     let (cached_address, cached_len, hash) = cached.get();
     if cached_address == address && cached_len == file.len() {
         return hash;
@@ -139,9 +140,7 @@ pub fn caller_location_key() -> Key {
 fn call_site_key(caller: &'static std::panic::Location<'static>) -> Key {
     let address = std::ptr::from_ref(caller) as usize;
     thread_state::cells(|cells| {
-        let slot = address / size_of::<std::panic::Location<'static>>()
-            % thread_state::CALL_SITE_KEY_SLOTS;
-        let cached = &cells.call_site_keys[slot];
+        let cached = &cells.call_site_keys[call_site_slot(caller)];
         let (cached_address, cached_key) = cached.get();
         if cached_address == address {
             return cached_key;
@@ -156,6 +155,17 @@ fn call_site_key(caller: &'static std::panic::Location<'static>) -> Key {
         cached.set((address, key));
         key
     })
+}
+
+// The slot of a call site's key: a hash of its line, its column and its
+// path's length. Two sites that run in one frame and share a slot evict each
+// other; a slot by the address of the `Location` would make that follow the
+// binary's layout, which any change of the binary moves.
+fn call_site_slot(caller: &std::panic::Location<'_>) -> usize {
+    const SHIFT: u32 = u64::BITS - thread_state::CALL_SITE_KEY_SLOTS.trailing_zeros();
+    let place = ((u64::from(caller.line()) << 32) | u64::from(caller.column()))
+        ^ caller.file().len() as u64;
+    (place.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> SHIFT) as usize
 }
 
 #[derive(Clone, Copy)]
