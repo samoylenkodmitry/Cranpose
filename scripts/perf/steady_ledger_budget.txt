@@ -122,6 +122,28 @@
 # the wgpu-core in-place lock/pass encoding and pre-sizing, UpdateLog lazy head,
 # inline slot explicit/movable/source storage, AnnotatedString::Builder reserve,
 # TextLayoutCache fixed-width inline slot and IdPages 256 on main 498113e76.
+# An A/B (`steady_ledger.sh --ab`) marks a value whose change passes its
+# spread here. Its instructions are exact: callgrind counts the same code
+# alike from run to run, so any change of a row's instructions marks it. The
+# one exception is patchwork-t17, whose chat takes its tokens from a data
+# thread that races the frame loop under valgrind: its `instructions` line
+# gives the spread of three runs of the row alone of main c778dc67e under the
+# exclusive host lock (65.20M to 65.25M a frame). The two whole ledger runs
+# of that build counted 65.69M, 1,101 apart: the count also follows what
+# runs beside it. The nightly counts no instructions and leaves that line
+# out (#2059).
+# The -present rows run on the Intel Vulkan driver of samarch-1, and their
+# allocation columns follow its timing: the GPU's completion of earlier
+# frames (wgpu-core's triage_submissions, reached from a submit or from
+# maintain), the frame that lands a layer's removal
+# (LayerCache::commit_remove_as from apply_commit or from drop_landed) and
+# the asynchronous compile of a pipeline (RendererPipelines::mesh_unready).
+# Their spreads are the highest minus the lowest of five runs of main
+# c778dc67e, or the earlier spread where that was larger: two whole ledger
+# runs (the two sides of a self A/B) and three runs of the -present rows
+# alone under the exclusive host lock, whose copied bytes spread wider than
+# the whole runs did. live jumps by about 50 blocks a frame and
+# realloc_bytes by up to 47 KB a frame from one run to the next.
 # row             metric                    budget     spread   (3 runs)
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
@@ -147,6 +169,7 @@ patchwork-t17    live                       206.17       6.27
 patchwork-t17    copied                     386536      28084
 patchwork-t17    realloc_bytes                8960       6256
 patchwork-t17    peak_malloc              14600.00      58.00
+patchwork-t17    instructions          65246298.35   45411.53
 gauntlet-t16     malloc                    1362.62       0.55
 gauntlet-t16     realloc                      9.37       0.03
 gauntlet-t16     live                         2.77       0.67
@@ -173,10 +196,10 @@ ticker           realloc_bytes                1783          0
 ticker           peak_malloc                251.00       0.00
 ticker-present   malloc                     314.00       0.25
 ticker-present   realloc                     23.92       0.00
-ticker-present   live                        16.37       0.22
-ticker-present   copied                     199542         72
+ticker-present   live                        16.37      49.67
+ticker-present   copied                     199542         86
 ticker-present   realloc_bytes               30707      25294
-ticker-present   peak_malloc                336.00       1.00
+ticker-present   peak_malloc                336.00       3.00
 particles        malloc                       0.02       0.00
 particles        realloc                      0.02       0.00
 particles        live                         0.00       0.00
@@ -189,64 +212,64 @@ layers           live                         0.00       0.00
 layers           copied                       1512        216
 layers           realloc_bytes                   0          0
 layers           peak_malloc                  1.00       0.00
-blurs-present    malloc                     149.03       0.00
+blurs-present    malloc                     149.03       0.07
 blurs-present    realloc                     36.83       0.00
-blurs-present    live                        -0.02       0.00
-blurs-present    copied                     224110         73
+blurs-present    live                        -0.02      49.73
+blurs-present    copied                     224110        245
 blurs-present    realloc_bytes               24309          9
-blurs-present    peak_malloc                150.00       1.00
-blur-shader-present malloc                     235.03       0.00
+blurs-present    peak_malloc                150.00       3.00
+blur-shader-present malloc                     235.03       0.07
 blur-shader-present realloc                     44.83       0.00
-blur-shader-present live                        -0.02       0.00
-blur-shader-present copied                     268945        233
+blur-shader-present live                        -0.02      49.73
+blur-shader-present copied                     268945        269
 blur-shader-present realloc_bytes               35045      35991
-blur-shader-present peak_malloc                236.00       1.00
+blur-shader-present peak_malloc                236.00       2.00
 backdrop-hit-present malloc                      89.05       0.10
 backdrop-hit-present realloc                     22.00       0.00
-backdrop-hit-present live                        -0.60       0.08
-backdrop-hit-present copied                     118433        257
+backdrop-hit-present live                        -0.60      49.80
+backdrop-hit-present copied                     118433        279
 backdrop-hit-present realloc_bytes               38290      31080
-backdrop-hit-present peak_malloc                 91.00       1.00
-backdrop-miss-present malloc                     168.03       0.02
+backdrop-hit-present peak_malloc                 91.00       3.00
+backdrop-miss-present malloc                     168.03       0.07
 backdrop-miss-present realloc                     34.83       0.00
-backdrop-miss-present live                        0.00       0.00
-backdrop-miss-present copied                     277256         10
-backdrop-miss-present realloc_bytes               23589          0
-backdrop-miss-present peak_malloc                169.00       0.00
-shadows-present  malloc                    1614.07       0.02
+backdrop-miss-present live                        0.00      49.73
+backdrop-miss-present copied                     277256        692
+backdrop-miss-present realloc_bytes               23589      22076
+backdrop-miss-present peak_malloc                169.00       1.00
+shadows-present  malloc                    1614.07       0.08
 shadows-present  realloc                     70.00       0.00
-shadows-present  live                         5.78       5.78
-shadows-present  copied                     815611         75
-shadows-present  realloc_bytes               61984          0
-shadows-present  peak_malloc               1616.00       1.00
+shadows-present  live                         5.78      53.52
+shadows-present  copied                     815611        381
+shadows-present  realloc_bytes               61984         46
+shadows-present  peak_malloc               1616.00       3.00
 blurs-64-present malloc                     149.03       0.00
 blurs-64-present realloc                     47.50       0.00
 blurs-64-present live                        -0.02       0.00
-blurs-64-present copied                     475330         82
-blurs-64-present realloc_bytes               51753          9
+blurs-64-present copied                     475330        589
+blurs-64-present realloc_bytes               51753      46988
 blurs-64-present peak_malloc                150.00       0.00
-blur-shader-64-present malloc                     355.03       0.00
+blur-shader-64-present malloc                     355.03       0.07
 blur-shader-64-present realloc                     59.50       0.00
-blur-shader-64-present live                        -0.02       0.00
-blur-shader-64-present copied                     585781         74
+blur-shader-64-present live                        -0.02      49.73
+blur-shader-64-present copied                     585781        362
 blur-shader-64-present realloc_bytes               82608          0
-blur-shader-64-present peak_malloc                356.00       0.00
+blur-shader-64-present peak_malloc                356.00       3.00
 backdrop-hit-64-present malloc                      89.02       0.12
 backdrop-hit-64-present realloc                     29.00       0.00
-backdrop-hit-64-present live                        -0.77       0.48
-backdrop-hit-64-present copied                     223908        152
-backdrop-hit-64-present realloc_bytes               83651          1
-backdrop-hit-64-present peak_malloc                 91.00       1.00
+backdrop-hit-64-present live                        -0.77      50.06
+backdrop-hit-64-present copied                     223908        393
+backdrop-hit-64-present realloc_bytes               83651         11
+backdrop-hit-64-present peak_malloc                 91.00       3.00
 backdrop-miss-64-present malloc                     168.03       0.10
 backdrop-miss-64-present realloc                     45.50       0.00
 backdrop-miss-64-present live                         0.00       0.17
-backdrop-miss-64-present copied                     597601         75
+backdrop-miss-64-present copied                     597601        425
 backdrop-miss-64-present realloc_bytes               51024          1
 backdrop-miss-64-present peak_malloc                170.00       1.00
 shadows-64-present malloc                    6494.08       3.57
 shadows-64-present realloc                    124.00       0.60
-shadows-64-present live                        44.40      44.40
-shadows-64-present copied                    2089944         67
+shadows-64-present live                        44.40      59.55
+shadows-64-present copied                    2089944        103
 shadows-64-present realloc_bytes              233696         17
 shadows-64-present peak_malloc               6496.00     115.00
 grid             malloc                       4.02       0.00
