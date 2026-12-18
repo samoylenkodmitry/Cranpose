@@ -1010,6 +1010,9 @@ fn a_resting_renderer_lets_its_idle_compiler_go() {
         support::compiler_lets_go_within(std::time::Duration::from_millis(500), |left| left <= 1),
         "the rest lets the warm-up threads and the parsed modules go"
     );
+    // The renderer lives through the wait: its drop would stop the compiler
+    // threads too, and the wait would pass without the rest.
+    drop(renderer);
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
@@ -1040,6 +1043,7 @@ fn a_rest_during_a_compile_lets_the_compiler_go_once_the_compile_lands() {
         support::compiler_lets_go_within(std::time::Duration::from_millis(500), |left| left <= 1),
         "the compiles that land after the rest let the compiler go"
     );
+    drop(renderer);
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
