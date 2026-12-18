@@ -173,14 +173,8 @@ fn try_translate_bare_layer(
             BareTranslatePrep::Done(done) => return done,
             BareTranslatePrep::Mixed(prepared) => prepared,
         };
-        let reconciled = reconcile_mixed_branch(
-            applier,
-            store,
-            container,
-            &prepared,
-            dirty_nodes,
-            scratch,
-        );
+        let reconciled =
+            reconcile_mixed_branch(applier, store, container, &prepared, dirty_nodes, scratch);
         read_node_data(applier, node_id, |data| {
             finish_mixed_branch(
                 store,
