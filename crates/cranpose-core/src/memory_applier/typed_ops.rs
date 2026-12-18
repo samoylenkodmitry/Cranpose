@@ -15,7 +15,10 @@ impl NodeVirtuality {
     }
 }
 
-use std::{any::TypeId, cmp::Reverse};
+use std::{
+    any::{Any, TypeId},
+    cmp::Reverse,
+};
 
 use super::{DenseSlot, LentNode, MemoryApplier, PooledShell, TypedRestore};
 use crate::{Applier, Node, NodeId, RecyclableShell, RecycleOrigin};
@@ -276,7 +279,7 @@ impl MemoryApplier {
                 let slot = *self.state.slots.get(physical_id)?;
                 self.state.slabs.typed_ref::<N>(slot)
             }
-            None => (self.high_id_node(id).ok()? as &dyn std::any::Any).downcast_ref::<N>(),
+            None => self.high_id_typed_ref(id),
         }
     }
 
@@ -289,12 +292,24 @@ impl MemoryApplier {
                 let slot = *self.state.slots.get(physical_id)?;
                 self.state.slabs.typed_mut::<N>(slot)
             }
-            None => self
-                .high_id_node_mut(id)
-                .ok()?
-                .as_any_mut()
-                .downcast_mut::<N>(),
+            None => self.high_id_typed_mut(id),
         }
+    }
+
+    // `typed_ref` of an id with no dense slot, out of line: ids past
+    // `HIGH_ID_THRESHOLD` are rare.
+    #[cold]
+    #[inline(never)]
+    fn high_id_typed_ref<N: Node + 'static>(&self, id: NodeId) -> Option<&N> {
+        let node: &dyn Any = self.high_id_node(id).ok()?;
+        node.downcast_ref::<N>()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn high_id_typed_mut<N: Node + 'static>(&mut self, id: NodeId) -> Option<&mut N> {
+        let node: &mut dyn Any = self.high_id_node_mut(id).ok()?;
+        node.downcast_mut::<N>()
     }
 
     /// Lends the node `id` as a concrete `N` on the stack while `read` accesses both the node and
