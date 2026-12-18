@@ -123,10 +123,16 @@
 # inline slot explicit/movable/source storage, AnnotatedString::Builder reserve,
 # TextLayoutCache fixed-width inline slot and IdPages 256 on main 498113e76.
 # An A/B (`steady_ledger.sh --ab`) marks a value whose change passes its
-# spread here. Its instructions are exact: callgrind counts the same code
-# alike from run to run, so any change of a row's instructions marks it; a
-# row's `instructions` line would give it a spread, and none needs one. The
-# nightly counts no instructions.
+# spread here. callgrind counts one binary's instructions alike from run to
+# run, but hash maps keyed by addresses probe by where the heap lies, which
+# any change of the binary moves: a row's `instructions` line gives the
+# spread of `steady_ledger.sh --heap-spread` on samarch-1 at 88cfef17b (the C
+# heap moved by 0, 4K, 12K, 64K and 1M bytes), so a change past it marks the
+# row. The nightly counts no instructions.
+# The realloc_bytes rows come from the two runs of a self A/B of 88cfef17b,
+# whose benches' allocator counts the bytes each realloc keeps on the Rust
+# heap; the trace of valgrind, which names no thread, paired sizes across
+# threads on the -present rows.
 # The patchwork-t17 rows come from the two runs of a self A/B on samarch-1 of
 # the branch that gives the row `--chat=inline`: its chat takes
 # CHAT_TOKENS_PER_FRAME tokens a frame on the frame's thread, so every run
@@ -143,8 +149,8 @@
 # c778dc67e, or the earlier spread where that was larger: two whole ledger
 # runs (the two sides of a self A/B) and three runs of the -present rows
 # alone under the exclusive host lock, whose copied bytes spread wider than
-# the whole runs did. live jumps by about 50 blocks a frame and
-# realloc_bytes by up to 47 KB a frame from one run to the next.
+# the whole runs did. live jumps by about 50 blocks a frame from one run
+# to the next; the same self A/B gave backdrop-miss-64-present that jump.
 # row             metric                    budget     spread   (3 runs)
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
@@ -164,30 +170,34 @@ wall-t20-start   group:modifiers              0.60       0.00
 wall-t20-start   group:text                   0.84       0.01
 wall-t20-start   group:app                    0.40       0.00
 wall-t20-start   group:other                  0.24       0.00
+wall-t20-start   instructions             12584.40       0.52
 patchwork-t17    malloc                    8179.63       0.00
 patchwork-t17    realloc                     17.30       0.00
 patchwork-t17    live                        11.37       0.00
 patchwork-t17    copied                     386536          0
 patchwork-t17    realloc_bytes                8537          0
 patchwork-t17    peak_malloc              13019.00       0.00
+patchwork-t17    instructions          65621261.58     760.53
 gauntlet-t16     malloc                    1362.62       0.55
 gauntlet-t16     realloc                      9.37       0.03
 gauntlet-t16     live                         2.77       0.67
 gauntlet-t16     copied                     317354        374
-gauntlet-t16     realloc_bytes               28723          8
+gauntlet-t16     realloc_bytes               28723          0
 gauntlet-t16     peak_malloc               6513.00       0.00
 gauntlet-t12     malloc                     563.08       1.65
 gauntlet-t12     realloc                      1.82       0.05
 gauntlet-t12     live                        78.05       3.95
 gauntlet-t12     copied                     171184        253
-gauntlet-t12     realloc_bytes                3419          5
+gauntlet-t12     realloc_bytes                3419          0
 gauntlet-t12     peak_malloc               2461.00       5.00
+gauntlet-t12     instructions          35986007.98    2078.30
 feed             malloc                     240.10       0.00
 feed             realloc                      2.02       0.00
 feed             live                         8.95       0.00
 feed             copied                      21581          0
 feed             realloc_bytes                 849          0
 feed             peak_malloc                294.00       0.00
+feed             instructions           3770998.17     510.83
 ticker           malloc                     228.52       0.42
 ticker           realloc                      0.05       0.00
 ticker           live                        16.18       0.53
@@ -198,13 +208,13 @@ ticker-present   malloc                     314.00       0.25
 ticker-present   realloc                     23.94       0.02
 ticker-present   live                        16.37      49.67
 ticker-present   copied                     199542         86
-ticker-present   realloc_bytes               30707      25294
+ticker-present   realloc_bytes               35562          1
 ticker-present   peak_malloc                336.00       3.00
 particles        malloc                       0.02       0.00
 particles        realloc                      0.02       0.00
 particles        live                         0.00       0.00
 particles        copied                         17          0
-particles        realloc_bytes                   2          0
+particles        realloc_bytes                   0          0
 particles        peak_malloc                  1.00       0.00
 layers           malloc                       0.02       0.00
 layers           realloc                      0.00       0.00
@@ -216,61 +226,61 @@ blurs-present    malloc                     149.03       0.07
 blurs-present    realloc                     36.83       0.00
 blurs-present    live                        -0.02      49.73
 blurs-present    copied                     224110        245
-blurs-present    realloc_bytes               24309          9
+blurs-present    realloc_bytes               24309          0
 blurs-present    peak_malloc                150.00       3.00
 blur-shader-present malloc                     235.03       0.07
 blur-shader-present realloc                     44.83       0.00
 blur-shader-present live                        -0.02      49.73
 blur-shader-present copied                     268945        269
-blur-shader-present realloc_bytes               35045      35991
+blur-shader-present realloc_bytes               31365          0
 blur-shader-present peak_malloc                236.00       2.00
 backdrop-hit-present malloc                      89.05       0.10
 backdrop-hit-present realloc                     22.00       0.00
 backdrop-hit-present live                        -0.60      49.80
 backdrop-hit-present copied                     118433        279
-backdrop-hit-present realloc_bytes               38290      31080
+backdrop-hit-present realloc_bytes               30480          0
 backdrop-hit-present peak_malloc                 91.00       3.00
 backdrop-miss-present malloc                     168.03       0.07
 backdrop-miss-present realloc                     34.83       0.00
 backdrop-miss-present live                        0.00      49.73
 backdrop-miss-present copied                     277256        692
-backdrop-miss-present realloc_bytes               23589      22076
+backdrop-miss-present realloc_bytes               23589          0
 backdrop-miss-present peak_malloc                169.00       1.00
 shadows-present  malloc                    1614.07       0.08
 shadows-present  realloc                     70.00       0.00
 shadows-present  live                         5.78      53.52
 shadows-present  copied                     815611        381
-shadows-present  realloc_bytes               61984         46
+shadows-present  realloc_bytes               61920          0
 shadows-present  peak_malloc               1616.00       3.00
 blurs-64-present malloc                     149.03       0.00
 blurs-64-present realloc                     47.50       0.00
 blurs-64-present live                        -0.02       0.00
 blurs-64-present copied                     475330        589
-blurs-64-present realloc_bytes               51753      46988
+blurs-64-present realloc_bytes               51488          0
 blurs-64-present peak_malloc                150.00       0.00
 blur-shader-64-present malloc                     355.03       0.07
 blur-shader-64-present realloc                     59.50       0.00
 blur-shader-64-present live                        -0.02      49.73
 blur-shader-64-present copied                     585781        362
-blur-shader-64-present realloc_bytes               82616          8
+blur-shader-64-present realloc_bytes               82224          0
 blur-shader-64-present peak_malloc                356.00       3.00
 backdrop-hit-64-present malloc                      89.02       0.12
 backdrop-hit-64-present realloc                     29.00       0.00
 backdrop-hit-64-present live                        -0.77      50.06
 backdrop-hit-64-present copied                     223908        393
-backdrop-hit-64-present realloc_bytes               83651         11
+backdrop-hit-64-present realloc_bytes               65296          0
 backdrop-hit-64-present peak_malloc                 91.00       3.00
 backdrop-miss-64-present malloc                     168.03       0.10
 backdrop-miss-64-present realloc                     45.50       0.00
-backdrop-miss-64-present live                         0.00       0.17
+backdrop-miss-64-present live                         0.00      49.67
 backdrop-miss-64-present copied                     597601        425
-backdrop-miss-64-present realloc_bytes               51024          1
-backdrop-miss-64-present peak_malloc                170.00       1.00
+backdrop-miss-64-present realloc_bytes               50768          0
+backdrop-miss-64-present peak_malloc                170.00       2.00
 shadows-64-present malloc                    6494.08       3.57
 shadows-64-present realloc                    124.00       0.60
 shadows-64-present live                        44.40      59.55
 shadows-64-present copied                    2089944        103
-shadows-64-present realloc_bytes              233696         17
+shadows-64-present realloc_bytes              233312          0
 shadows-64-present peak_malloc               6496.00     115.00
 grid             malloc                       4.02       0.00
 grid             realloc                      0.00       0.00
@@ -302,26 +312,30 @@ charts           live                         0.00       0.00
 charts           copied                        456          0
 charts           realloc_bytes                   0          0
 charts           peak_malloc                 29.00       0.00
+charts           instructions          18779795.03       0.00
 dashboard        malloc                      25.23       0.05
 dashboard        realloc                      0.30       0.20
 dashboard        live                         0.00       0.00
 dashboard        copied                      19164          0
-dashboard        realloc_bytes                 334          1
+dashboard        realloc_bytes                 337          0
+dashboard        instructions           1135191.98       9.65
+dashboard-rgba   instructions           1528460.07       9.65
 movable-lazy     malloc                      55.72       0.00
 movable-lazy     realloc                      2.13       0.00
 movable-lazy     live                         0.82       0.00
 movable-lazy     copied                      23444          0
-movable-lazy     realloc_bytes                 290          0
+movable-lazy     realloc_bytes                 285          0
 movable-heavy    malloc                    1974.02       2.00
 movable-heavy    realloc                    138.00       0.00
 movable-heavy    live                         0.00       0.00
 movable-heavy    copied                    1003098       1387
-movable-heavy    realloc_bytes               23520          0
+movable-heavy    realloc_bytes               20448          0
+movable-heavy    instructions          18700337.92    4278.20
 movable-context-menu malloc                     140.05       0.00
 movable-context-menu realloc                  2.18       0.00
 movable-context-menu live                         2.08       0.00
 movable-context-menu copied                      23365          0
-movable-context-menu realloc_bytes             474          0
+movable-context-menu realloc_bytes             434          0
 movable-flip     malloc                       3.00       0.00
 movable-flip     realloc                      0.00       0.00
 movable-flip     live                         0.00       0.00
@@ -331,24 +345,29 @@ movable-unordered malloc                   3904.33       0.00
 movable-unordered realloc                   135.00       0.00
 movable-unordered live                        0.00       0.00
 movable-unordered copied                  92038581          0
-movable-unordered realloc_bytes             182256          0
+movable-unordered realloc_bytes             160504          0
+movable-unordered instructions          27216539.48       0.00
 subcompose-modifiers malloc                1793.00       0.00
 subcompose-modifiers realloc                  0.00       0.00
 subcompose-modifiers live                     0.00       0.00
 subcompose-modifiers copied                1105072          0
 subcompose-modifiers realloc_bytes               0          0
+subcompose-modifiers instructions           3134902.48      50.00
 subcompose-lazy-rows malloc                   9.00       0.00
 subcompose-lazy-rows realloc                  0.00       0.00
 subcompose-lazy-rows live                     0.00       0.00
 subcompose-lazy-rows copied                  40888          0
 subcompose-lazy-rows realloc_bytes               0          0
+subcompose-lazy-rows instructions            829278.57      12.45
 subcompose-wear-scaling-scroll malloc        1193.00       0.00
 subcompose-wear-scaling-scroll realloc          0.00       0.00
 subcompose-wear-scaling-scroll live             0.00       0.00
 subcompose-wear-scaling-scroll copied         359744          0
 subcompose-wear-scaling-scroll realloc_bytes       0          0
+subcompose-wear-scaling-scroll instructions           2959522.35      12.00
 layout-modifier-chain malloc                  1.00       0.00
 layout-modifier-chain realloc                 0.00       0.00
 layout-modifier-chain live                    0.00       0.00
 layout-modifier-chain copied                  8368          0
 layout-modifier-chain realloc_bytes              0          0
+layout-modifier-chain instructions           3835075.80      92.00

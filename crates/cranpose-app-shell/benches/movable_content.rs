@@ -4,7 +4,7 @@
     reason = "a benchmark prints its measurements and steady-ledger phase markers"
 )]
 
-use std::{alloc::System, cell::Cell, hint::black_box, rc::Rc, time::Instant};
+use std::{cell::Cell, hint::black_box, rc::Rc, time::Instant};
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::{
@@ -15,17 +15,13 @@ use cranpose_foundation::lazy::{LazyItems, LazyListScope, LazyListState, remembe
 use cranpose_liquid::{LiquidContextMenu, LiquidShape, LiquidTheme, LiquidThemeSpec, SchemeMode};
 use cranpose_macros::composable;
 use cranpose_ui::{Box, BoxSpec, Color, LazyColumn, LazyColumnSpec, Modifier, Text, TextStyle};
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 
 #[path = "support/graph_renderer.rs"]
 mod graph_renderer;
 use graph_renderer::GraphRenderer;
-#[path = "support/ledger_phase.rs"]
-mod ledger_phase;
-use ledger_phase::begin_ledger_phase;
-
-#[global_allocator]
-static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+#[path = "support/ledger_alloc.rs"]
+mod ledger_alloc;
+use ledger_alloc::{LEDGER, LedgerRegion, PhaseCalls};
 
 const DEFAULT_WARMUP: usize = 32;
 const DEFAULT_FRAMES: usize = 128;
@@ -458,42 +454,39 @@ fn steady_frames(shell: &mut AppShell<GraphRenderer>, driver: &Driver, frames: u
     }
 }
 
-fn begin_phase(output: OutputFormat, phase: &str) {
-    if output == OutputFormat::SteadyLedger {
-        begin_ledger_phase(phase);
-    }
-}
-
 fn run_case(case: BenchCase, config: &Config) {
-    begin_phase(config.output, "start");
-    let start_region = Region::new(GLOBAL);
+    let start_region = LedgerRegion::new();
     let (mut shell, driver) = start_shell(case);
-    let started = start_region.change();
+    let PhaseCalls {
+        stats: started,
+        realloc_kept: start_kept,
+    } = start_region.change();
 
-    begin_phase(config.output, "warmup");
     for _ in 0..config.warmup {
         driver.step(&mut shell);
     }
 
-    begin_phase(config.output, "steady");
-    let steady_region = Region::new(GLOBAL);
+    let steady_region = LedgerRegion::new();
     let started_at = Instant::now();
     steady_frames(&mut shell, &driver, config.frames);
     let elapsed = started_at.elapsed().as_nanos();
-    let steady = steady_region.change();
-    begin_phase(config.output, "end");
+    let PhaseCalls {
+        stats: steady,
+        realloc_kept: steady_kept,
+    } = steady_region.change();
     black_box(&mut shell);
 
     match config.output {
         OutputFormat::SteadyLedger => {
             std::mem::forget(shell);
-            let held = GLOBAL.stats();
+            let held = LEDGER.stats();
             // A realloc's growth or shrink is in the allocated or
             // deallocated bytes already.
             let live_bytes = held.bytes_allocated as i128 - held.bytes_deallocated as i128;
             println!(
                 "steady_frames warmup={} frames={} start_malloc={} start_realloc={} \
-                 start_free={} nodes=0 malloc={} realloc={} free={} live_bytes={live_bytes}",
+                 start_free={} start_realloc_kept={start_kept} nodes=0 malloc={} realloc={} free={} \
+                 realloc_kept={steady_kept} live_bytes={live_bytes}",
                 config.warmup,
                 config.frames,
                 started.allocations,

@@ -14,29 +14,26 @@
 //! starts the app with its first frame in `start`, steps `--warmup` frames,
 //! then counts `--frames` frames in `steady_frames`; the gate's script sets
 //! both. It prints one line of counts: the start's `malloc`, `realloc` and
-//! `free` calls and the nodes it left, then those calls of the counted
-//! frames.
+//! `free` calls, the bytes its reallocs kept and the nodes it left, then
+//! those of the counted frames.
 //!
 //! Under valgrind, the stacks that hold `start` or `steady_frames` place a
-//! copy or a block in its phase. Each phase also begins with a
-//! `steady_frames: phase NAME` line on stderr, which places the allocator
-//! calls that valgrind traces there in their phase.
+//! copy or a block in its phase.
 
-use std::{alloc::System, hint::black_box, sync::Arc};
+use std::{hint::black_box, sync::Arc};
 
 use cranpose::{launch_args_from_command_line, set_platform_launch_args};
 use cranpose_app_shell::AppShell;
 use cranpose_render_wgpu::{
     CancelReason, GpuTarget, PresentOutcome, WgpuRenderer, optional_device_features,
 };
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 
 #[path = "../benches/support/desktop_window.rs"]
 mod desktop_window;
-#[path = "../../../../crates/cranpose-app-shell/benches/support/ledger_phase.rs"]
-mod ledger_phase;
+#[path = "../../../../crates/cranpose-app-shell/benches/support/ledger_alloc.rs"]
+mod ledger_alloc;
 use desktop_window::{DesktopWindow, FRAME, arg, arg_or};
-use ledger_phase::begin_ledger_phase;
+use ledger_alloc::{LEDGER, LedgerRegion};
 
 #[derive(Clone, Copy)]
 struct PresentOptions {
@@ -252,9 +249,6 @@ impl std::fmt::Display for BreaksText {
     }
 }
 
-#[global_allocator]
-static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
-
 fn frames_arg(name: &str) -> usize {
     arg(name)
         .and_then(|value| value.parse().ok())
@@ -288,13 +282,13 @@ fn steady_frames(
 ) -> usize {
     let mut peak = 0;
     for _ in 0..frames {
-        let region = Region::new(GLOBAL);
+        let region = LedgerRegion::new();
         if let Some(surface) = surface.as_deref_mut() {
             surface.frame(shell);
         } else {
             window.frame(shell);
         }
-        peak = peak.max(region.change().allocations);
+        peak = peak.max(region.change().stats.allocations);
     }
     peak
 }
@@ -311,8 +305,7 @@ fn main() {
         false,
     )));
     let window = DesktopWindow::new(density);
-    begin_ledger_phase("start");
-    let region = Region::new(GLOBAL);
+    let region = LedgerRegion::new();
     let options = PresentOptions {
         images: present_images,
         force_full_repaint,
@@ -320,7 +313,6 @@ fn main() {
     };
     let (mut shell, mut surface) = start(window, options);
     let started = region.change();
-    begin_ledger_phase("warmup");
     let nodes = shell.debug_runtime_leak_stats().applier_stats.nodes_len;
     for _ in 0..warmup {
         if let Some(surface) = surface.as_mut() {
@@ -332,11 +324,9 @@ fn main() {
     if let Some(surface) = surface.as_mut() {
         surface.settle_pipelines(&mut shell);
     }
-    begin_ledger_phase("steady");
-    let region = Region::new(GLOBAL);
+    let region = LedgerRegion::new();
     let peak_malloc = steady_frames(&mut shell, window, surface.as_mut(), frames);
     let steady = region.change();
-    begin_ledger_phase("end");
     black_box(&mut shell);
     // The shell's teardown is no part of the counts.
     std::mem::forget(shell);
@@ -344,17 +334,19 @@ fn main() {
     // The heap bytes the process holds at the end of the counted frames.
     // stats_alloc counts a realloc's growth or shrink in the allocated or
     // deallocated bytes already; its `bytes_reallocated` repeats it.
-    let held = GLOBAL.stats();
+    let held = LEDGER.stats();
     let live_bytes = held.bytes_allocated as i128 - held.bytes_deallocated as i128;
     println!(
         "steady_frames warmup={warmup} frames={frames} start_malloc={} start_realloc={} \
-         start_free={} nodes={nodes} malloc={} realloc={} free={} peak_malloc={peak_malloc} \
-         live_bytes={live_bytes}",
-        started.allocations,
-        started.reallocations,
-        started.deallocations,
-        steady.allocations,
-        steady.reallocations,
-        steady.deallocations
+         start_free={} start_realloc_kept={} nodes={nodes} malloc={} realloc={} free={} \
+         realloc_kept={} peak_malloc={peak_malloc} live_bytes={live_bytes}",
+        started.stats.allocations,
+        started.stats.reallocations,
+        started.stats.deallocations,
+        started.realloc_kept,
+        steady.stats.allocations,
+        steady.stats.reallocations,
+        steady.stats.deallocations,
+        steady.realloc_kept
     );
 }

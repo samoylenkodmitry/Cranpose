@@ -18,6 +18,7 @@ rule:
     - kind: inner_attribute_item
       regex: \b(allow|expect)\s*\([^)]*\bunsafe_code\b
 ignores:
+  - crates/cranpose-app-shell/benches/support/ledger_alloc.rs
   - crates/cranpose-audio/src/backend/aaudio/input_stream.rs
   - crates/cranpose-audio/src/backend/aaudio/library.rs
   - crates/cranpose-audio/src/backend/aaudio/output_stream.rs
