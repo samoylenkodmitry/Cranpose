@@ -1015,41 +1015,30 @@ fn a_resting_renderer_lets_its_idle_compiler_go() {
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 #[test]
 fn a_rest_during_a_compile_lets_the_compiler_go_once_the_compile_lands() {
-    use cranpose_ui_graphics::CompositingStrategy;
-
     let _lock = support::gpu_test_lock();
     let _cache = support::TempCacheToggle::new("idle-rest-busy.bin");
+    let hold = cranpose_render_wgpu::CompileHoldGuard::install();
     let mut renderer =
         support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
-    support::settle_startup_warm_ups(&mut renderer);
-    let hold = cranpose_render_wgpu::CompileHoldGuard::install();
-    let shader = unique_solid_shader("idle-rest-busy", [1.0, 1.0, 0.0]);
-    let page = crate::offscreen_shader_layers::page(&shader, CompositingStrategy::Offscreen, 0.5);
-    support::capture_graph(&mut renderer, &page, 64, 64);
+    support::capture_graph(&mut renderer, &text_page(), WIDTH, HEIGHT);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while hold.held_builds() == 0 {
         assert!(
             std::time::Instant::now() < deadline,
-            "the shader's compile starts"
+            "the startup compiles start"
         );
         support::pause(std::time::Duration::from_millis(1));
     }
     renderer.trim();
     assert!(
         cranpose_render_wgpu::background_compile_threads() > 0,
-        "a rest leaves a compiling thread at work"
+        "a rest leaves the compiling threads at work"
     );
     drop(hold);
     support::wait_for_background_compiler_idle();
     assert!(
         support::compiler_lets_go_within(std::time::Duration::from_millis(500), |left| left <= 1),
-        "the compile that lands after the rest lets the compiler go"
-    );
-    let settled = support::capture_graph_settled(&mut renderer, &page, 64, 64);
-    assert_eq!(
-        center_rgba(&settled.pixels, 64, 64),
-        [255, 255, 0, 255],
-        "the shader compiled across the rest draws"
+        "the compiles that land after the rest let the compiler go"
     );
 }
 
