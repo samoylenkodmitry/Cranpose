@@ -25,6 +25,7 @@ pub(crate) const CALL_SITE_KEY_SLOTS: usize = if cfg!(target_pointer_width = "32
 } else {
     128
 };
+const _: () = assert!(CALL_SITE_KEY_SLOTS.is_power_of_two());
 
 pub(crate) struct ThreadCells {
     pub(crate) file_hashes: [Cell<(usize, usize, u64)>; FILE_HASH_SLOTS],
