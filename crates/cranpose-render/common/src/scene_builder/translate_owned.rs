@@ -360,13 +360,15 @@ pub(super) fn reconcile_mixed_branch(
 }
 
 // Phase 3 (read-only borrow of parent's slices): writes own draws and commits
-// the translated record to `store`.
+// the translated record to `store`. The caller's read closure borrows
+// `reconciled`: a rebuilt branch's lists go back to the store's pools out of
+// it.
 pub(super) fn finish_mixed_branch(
     store: &mut SceneStore,
     container: RecordId,
     modifier_slices: &super::SlicesView<'_>,
     (prepared, slices_write): (&PreparedMixedBranch, SlicesWrite),
-    reconciled: ReconciledMixedBranch,
+    reconciled: &mut ReconciledMixedBranch,
     leaving_owned_nodes: &[NodeId],
 ) -> bool {
     match reconciled {
@@ -380,7 +382,7 @@ pub(super) fn finish_mixed_branch(
                 container,
                 own_slices,
                 (prepared, slices_write),
-                (old_range, owned_mutated),
+                (old_range.start..old_range.end, *owned_mutated),
             )
         }
         ReconciledMixedBranch::Rebuilt {
@@ -400,7 +402,7 @@ pub(super) fn finish_mixed_branch(
                 ),
                 (parts, list, new_owned, leaving_owned_nodes),
             );
-            if owned_changed || owned_mutated {
+            if owned_changed || *owned_mutated {
                 store.note_content_change(container);
             }
             true

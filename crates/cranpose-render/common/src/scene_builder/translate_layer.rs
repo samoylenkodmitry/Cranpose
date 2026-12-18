@@ -181,7 +181,7 @@ fn try_translate_bare_layer(
             BareTranslatePrep::Done(done) => return done,
             BareTranslatePrep::Mixed(prepared, slices_write) => (prepared, slices_write),
         };
-        let reconciled =
+        let mut reconciled =
             reconcile_mixed_branch(applier, store, container, &prepared, dirty_nodes, scratch);
         if !prepared.own_draws
             && let ReconciledMixedBranch::KeptInOrder {
@@ -203,7 +203,7 @@ fn try_translate_bare_layer(
                 container,
                 &data.modifier_slices,
                 (&prepared, slices_write),
-                reconciled,
+                &mut reconciled,
                 &scratch.leaving_owned_nodes,
             )
         })
@@ -266,7 +266,7 @@ fn try_translate_wrapped_layer(
         }) else {
             return false;
         };
-        let reconciled = reconcile_mixed_branch(
+        let mut reconciled = reconcile_mixed_branch(
             applier,
             store,
             prep.chain.inner,
@@ -280,7 +280,7 @@ fn try_translate_wrapped_layer(
                 prep.chain.inner,
                 &data.modifier_slices,
                 (&prep.prepared, prep.slices_write),
-                reconciled,
+                &mut reconciled,
                 &scratch.leaving_owned_nodes,
             ) {
                 return false;
@@ -614,16 +614,17 @@ impl ItemParts {
     // Removes the children that left once the container holds its new
     // items: a record made since takes no row a child the container held
     // until then.
-    pub(super) fn remove_gone(self, store: &mut SceneStore) {
+    pub(super) fn remove_gone(&mut self, store: &mut SceneStore) {
         for &item in &self.items[self.held..] {
             store.remove_item(item);
         }
         self.give_back(store);
     }
 
-    pub(super) fn give_back(self, store: &mut SceneStore) {
-        store.lists.give(self.items);
-        store.lists.give_leaves(self.old_owned);
+    // Gives the lists back to the store's pools, which keep their capacity.
+    pub(super) fn give_back(&mut self, store: &mut SceneStore) {
+        store.lists.give(std::mem::take(&mut self.items));
+        store.lists.give_leaves(std::mem::take(&mut self.old_owned));
     }
 }
 
@@ -861,10 +862,10 @@ pub(super) fn finish_translated_layer(
         SlicesWrite,
         OwnDrawsStamp,
     ),
-    (parts, mut list, mut new_owned, leaving_owned): (
-        ItemParts,
-        Vec<Item>,
-        Vec<OwnedLeaf>,
+    (parts, list, new_owned, leaving_owned): (
+        &mut ItemParts,
+        &mut Vec<Item>,
+        &mut Vec<OwnedLeaf>,
         &[NodeId],
     ),
 ) -> bool {
@@ -872,21 +873,21 @@ pub(super) fn finish_translated_layer(
     let new_before = write_own_content_around_children(
         store,
         container,
-        (&mut list, &mut own),
+        (list, &mut own),
         modifier_slices,
         size,
     );
     if new_before > 0 {
-        for leaf in &mut new_owned {
+        for leaf in new_owned.iter_mut() {
             *leaf = leaf
                 .shifted(new_before as isize)
                 .expect("owned leaf offset stays within u16");
         }
     }
-    store.write_translated(container, slices_write.into_write(Some(&list), before_own));
-    let owned_changed = store.replace_owned_leaves(container, &new_owned, leaving_owned);
-    store.lists.give(list);
-    store.lists.give_leaves(new_owned);
+    store.write_translated(container, slices_write.into_write(Some(list), before_own));
+    let owned_changed = store.replace_owned_leaves(container, new_owned, leaving_owned);
+    store.lists.give(std::mem::take(list));
+    store.lists.give_leaves(std::mem::take(new_owned));
     own.finish(store);
     parts.remove_gone(store);
     owned_changed
