@@ -92,7 +92,9 @@ impl SceneStore {
         if flags.contains(RecordFlags::HAS_GRAPHICS_LAYER)
             && let Some(slot) = self.record_graphics_layers.remove(&key)
         {
-            self.space_layers -= u32::from(self.graphics_layers[slot.index()].space.is_some());
+            if self.space_layers != 0 && self.graphics_layers[slot.index()].space.is_some() {
+                self.space_layers -= 1;
+            }
             self.graphics_layers.remove(slot.index());
         }
         self.tree[index].flags = flags.without(
