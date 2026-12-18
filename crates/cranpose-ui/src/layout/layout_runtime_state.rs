@@ -7,6 +7,7 @@ use std::{
     rc::Rc,
 };
 
+use cranpose_core::NodeId;
 use cranpose_ui_layout::{Constraints, Measurable, Measurables, MeasurePolicy, ParentData};
 
 use super::{
@@ -21,7 +22,7 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(super) struct ParentDataRecord {
     pub(super) bound_frame: bool,
-    pub(super) bound_key: Option<usize>,
+    pub(super) bound_key: Option<NodeId>,
 }
 
 struct PolicyLoan<'a> {
@@ -43,12 +44,12 @@ impl Drop for PolicyLoan<'_> {
 }
 
 struct ParentDataLoan {
-    key: usize,
+    key: NodeId,
     bound: Option<SharedParentData>,
 }
 
 impl ParentDataLoan {
-    fn new(key: usize, bound: SharedParentData) -> Self {
+    fn new(key: NodeId, bound: SharedParentData) -> Self {
         Self {
             key,
             bound: Some(bound),
@@ -62,9 +63,12 @@ impl ParentDataLoan {
 
 impl Drop for ParentDataLoan {
     fn drop(&mut self) {
-        let replaced = self.bound.take().and_then(|bound| {
+        let replaced = self.bound.take().map(|bound| {
             crate::thread_state::with(|state| {
-                state.child_parent_data.borrow_mut().insert(self.key, bound)
+                state
+                    .child_rare_data
+                    .borrow_mut()
+                    .replace_parent_data(self.key, bound)
             })
         });
         drop(replaced);
@@ -105,24 +109,24 @@ impl ParentDataRecord {
     #[cold]
     #[inline(never)]
     fn reads_bound_parent_data_change(
-        key: usize,
+        key: NodeId,
         runtime_state: &RefCell<LayoutRuntimeState>,
         data: &SharedParentData,
     ) -> bool {
         let taken = crate::thread_state::with(|state| {
-            let mut map = state.child_parent_data.borrow_mut();
-            if map
-                .get(&key)
+            let mut table = state.child_rare_data.borrow_mut();
+            if table
+                .parent_data(key)
                 .map_or_else(|| !data.is_some(), |bound| bound.same(data))
             {
                 return Ok(());
             }
-            Err(map.remove(&key))
+            Err(table.replace_parent_data(key, SharedParentData::default()))
         });
         let Err(bound) = taken else {
             return false;
         };
-        let loan = bound.map(|bound| ParentDataLoan::new(key, bound));
+        let loan = bound.is_some().then(|| ParentDataLoan::new(key, bound));
         let default_data = ParentData::default();
         let before = loan
             .as_ref()
@@ -207,7 +211,7 @@ impl LayoutRuntimeState {
     pub(super) fn next_child_change_state(
         &self,
         next_state: &mut usize,
-        child_id: cranpose_core::NodeId,
+        child_id: NodeId,
     ) -> NextChildChange {
         let child_states = self.child_states();
         let Some((offset, state)) = child_states

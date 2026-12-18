@@ -84,6 +84,7 @@ mod noted_ids;
 mod pointer_dispatch;
 pub mod pointer_icon_session;
 mod primitives;
+mod rare_slots;
 mod render_state;
 mod renderer;
 pub mod round_scaling_list;

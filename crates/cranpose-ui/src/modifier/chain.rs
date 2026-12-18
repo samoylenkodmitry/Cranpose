@@ -1,7 +1,6 @@
 use std::{
     any::{Any, TypeId, type_name_of_val},
     cell::RefCell,
-    num::NonZeroU32,
     rc::Rc,
 };
 
@@ -49,6 +48,7 @@ pub struct ModifierChainInspectorNode {
 pub(crate) type ModifierLocalsHandle = Rc<RefCell<ModifierLocalManager>>;
 
 use super::rare_chain_state::RareChainState;
+use crate::rare_slots::RareSlot;
 
 pub struct ModifierChainHandle {
     chain: ModifierNodeChain,
@@ -61,7 +61,7 @@ pub struct ModifierChainHandle {
     // Slot in `UiThreadState::rare_chain_states` holding pending invalidations,
     // modifier locals, parent data and per-handle debug logging; `None` for
     // almost all chains.
-    rare: Option<NonZeroU32>,
+    rare: Option<RareSlot>,
     // The inspector metadata of the modifier last set, which the layout
     // tree's inspection reads.
     #[cfg(feature = "inspection")]
@@ -77,11 +77,11 @@ const _: () = assert!(
 impl Drop for ModifierChainHandle {
     fn drop(&mut self) {
         if let Some(id) = self.rare.take() {
-            let _: Option<()> = crate::thread_state::try_with(|state| {
-                if let Ok(mut rare_states) = state.rare_chain_states.try_borrow_mut() {
-                    rare_states.free(id);
-                }
+            let removed = crate::thread_state::try_with(|state| {
+                let mut rare_states = state.rare_chain_states.try_borrow_mut().ok()?;
+                rare_states.remove(id)
             });
+            drop(removed);
         }
     }
 }
@@ -190,7 +190,7 @@ impl ModifierChainHandle {
         };
         crate::thread_state::with(|state| {
             let states = state.rare_chain_states.borrow();
-            states.entry(id).map_or(default, read)
+            states.get(id).map_or(default, read)
         })
     }
 
@@ -201,7 +201,7 @@ impl ModifierChainHandle {
         };
         crate::thread_state::with(|state| {
             let mut states = state.rare_chain_states.borrow_mut();
-            states.entry_mut(id).map_or(default, edit)
+            states.get_mut(id).map_or(default, edit)
         })
     }
 
@@ -211,14 +211,14 @@ impl ModifierChainHandle {
             let id = match self.rare {
                 Some(id) => id,
                 None => {
-                    let id = states.alloc();
+                    let id = states.insert(RareChainState::default());
                     self.rare = Some(id);
                     id
                 }
             };
             edit(
                 states
-                    .entry_mut(id)
+                    .get_mut(id)
                     .expect("allocated rare chain slot exists"),
             )
         })

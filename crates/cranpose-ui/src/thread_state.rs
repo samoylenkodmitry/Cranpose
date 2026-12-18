@@ -6,7 +6,7 @@ use std::{
 
 use cranpose_core::{
     NodeId,
-    collections::{FixedHashMap, fixed_hash_map},
+    collections::{FixedHashMap, fixed_hash_map, id_pages::IdPages},
 };
 use cranpose_ui_graphics::{DrawTextMeasurer, VectorPath};
 
@@ -15,6 +15,7 @@ use crate::{
     environment_locals::EnvironmentLocals,
     layout::policies::SpareFlexLists,
     modifier::{KeptModifiers, ModifierNodeSlices},
+    rare_slots::RareSlots,
     render_state::{AppContext, AppContextId},
     selection_container::RegistrarInner,
     text::{draw_scope_text::DrawnTextStyles, shared_plain_text::SharedPlainText},
@@ -121,17 +122,16 @@ pub(crate) struct UiThreadState {
         reason = "recycles heap-allocated Box<MultiSlice> buffers for PooledMultiSlice"
     )]
     pub(crate) spare_multi_slices: RefCell<Vec<Box<crate::modifier::MultiSlice>>>,
-    pub(crate) rare_layout_cells: RefCell<FixedHashMap<usize, (crate::modifier::Point, f32)>>,
+    pub(crate) rare_layout_cells: RefCell<RareSlots<(crate::modifier::Point, f32)>>,
     pub(crate) rare_chain_inner_sizes: RefCell<FixedHashMap<usize, crate::modifier::Size>>,
-    pub(crate) child_parent_data: RefCell<FixedHashMap<usize, crate::modifier::SharedParentData>>,
-    pub(crate) child_subcompose_slots:
-        RefCell<FixedHashMap<usize, crate::subcompose_layout::SubcomposeSlot>>,
+    pub(crate) child_rare_data: RefCell<crate::layout::ChildRareTable>,
     pub(crate) rare_text_measured_widths: RefCell<FixedHashMap<usize, (f32, f32)>>,
     pub(crate) kept_modifiers: KeptModifiers,
     pub(crate) bound_layout_builders: RefCell<BoundLayoutBuilders>,
+    // By the id of the parent whose frame places children with a z index.
     pub(crate) z_index_parent_parts:
-        RefCell<FixedHashMap<usize, Weak<crate::widgets::nodes::LayoutParts>>>,
-    pub(crate) rare_chain_states: RefCell<crate::modifier::RareChainStates>,
+        RefCell<IdPages<Option<Weak<crate::widgets::nodes::LayoutParts>>>>,
+    pub(crate) rare_chain_states: RefCell<RareSlots<crate::modifier::RareChainState>>,
 }
 
 impl UiThreadState {
@@ -160,15 +160,14 @@ impl UiThreadState {
             draw_text_measurer: OnceCell::new(),
             spare_flex_lists: SpareFlexLists::new(),
             spare_multi_slices: RefCell::new(Vec::new()),
-            rare_layout_cells: RefCell::new(fixed_hash_map()),
+            rare_layout_cells: RefCell::new(RareSlots::new()),
             rare_chain_inner_sizes: RefCell::new(fixed_hash_map()),
-            child_parent_data: RefCell::new(fixed_hash_map()),
-            child_subcompose_slots: RefCell::new(fixed_hash_map()),
+            child_rare_data: RefCell::new(crate::layout::ChildRareTable::new()),
             rare_text_measured_widths: RefCell::new(fixed_hash_map()),
             kept_modifiers: RefCell::new(Vec::new()),
             bound_layout_builders: RefCell::new(BoundLayoutBuilders::new()),
-            z_index_parent_parts: RefCell::new(fixed_hash_map()),
-            rare_chain_states: RefCell::new(crate::modifier::RareChainStates::new()),
+            z_index_parent_parts: RefCell::new(IdPages::new()),
+            rare_chain_states: RefCell::new(RareSlots::new()),
         }
     }
 }

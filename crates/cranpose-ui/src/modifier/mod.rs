@@ -13,7 +13,7 @@ mod blur;
 mod border;
 mod chain;
 mod rare_chain_state;
-pub(crate) use rare_chain_state::RareChainStates;
+pub(crate) use rare_chain_state::RareChainState;
 mod clickable;
 mod const_modifier;
 pub(crate) mod coordinator_rect;

@@ -90,6 +90,13 @@ pub struct IdPages<T, const PAGE: usize = PAGE_LEN, const DIRECTORY: usize = DIR
 
 impl<T, const PAGE: usize, const DIRECTORY: usize> Default for IdPages<T, PAGE, DIRECTORY> {
     fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T, const PAGE: usize, const DIRECTORY: usize> IdPages<T, PAGE, DIRECTORY> {
+    /// A table that holds no value and no page.
+    pub const fn new() -> Self {
         Self {
             directories: Vec::new(),
             occupied: 0,

@@ -14,6 +14,7 @@ use crate::{
         Point, Size,
         coordinator_rect::{decode_inset_q16, encode_inset_q16},
     },
+    rare_slots::RareSlot,
     render_state::AppContext,
     thread_state,
 };
@@ -35,7 +36,8 @@ fn unpack_offset_q16(packed: u32) -> Point {
 // The size a node measured and where its parent placed it.
 // Common non-negative Q16 content offsets with zero z_index stay inline in
 // 24 B; negative/fractional offsets or nonzero z_index spill to the thread's
-// sparse `rare_layout_cells` table.
+// sparse `rare_layout_cells` slots, and `content_offset_q16` then holds the
+// slot.
 #[derive(Default)]
 pub(crate) struct LayoutCells {
     size: Cell<Size>,
@@ -53,11 +55,10 @@ const _: () = assert!(
 
 impl Drop for LayoutCells {
     fn drop(&mut self) {
-        if (self.state.get() & STATE_RARE_CELLS_BIT) != 0 {
-            let key = self.table_key();
+        if let Some(slot) = self.rare_slot() {
             let _: Option<()> = thread_state::try_with(|state| {
-                if let Ok(mut map) = state.rare_layout_cells.try_borrow_mut() {
-                    map.remove(&key);
+                if let Ok(mut slots) = state.rare_layout_cells.try_borrow_mut() {
+                    slots.remove(slot);
                 }
             });
         }
@@ -66,8 +67,12 @@ impl Drop for LayoutCells {
 
 impl LayoutCells {
     #[inline]
-    fn table_key(&self) -> usize {
-        std::ptr::from_ref(self) as usize
+    fn rare_slot(&self) -> Option<RareSlot> {
+        if self.has_rare() {
+            RareSlot::from_bits(self.content_offset_q16.get())
+        } else {
+            None
+        }
     }
 
     #[inline]
@@ -77,12 +82,14 @@ impl LayoutCells {
 
     #[inline]
     fn rare_values(&self) -> (Point, f32) {
-        let key = self.table_key();
+        let Some(slot) = self.rare_slot() else {
+            return Default::default();
+        };
         thread_state::with(|state| {
             state
                 .rare_layout_cells
                 .borrow()
-                .get(&key)
+                .get(slot)
                 .copied()
                 .unwrap_or_default()
         })
@@ -92,23 +99,27 @@ impl LayoutCells {
         if z_index.to_bits() == 0
             && let Some(packed) = pack_offset_q16(offset)
         {
-            self.content_offset_q16.set(packed);
-            if self.has_rare() {
-                let key = self.table_key();
+            if let Some(slot) = self.rare_slot() {
                 thread_state::with(|state| {
-                    state.rare_layout_cells.borrow_mut().remove(&key);
+                    state.rare_layout_cells.borrow_mut().remove(slot);
                 });
                 self.state.set(self.state.get() & !STATE_RARE_CELLS_BIT);
             }
+            self.content_offset_q16.set(packed);
             return;
         }
-        let key = self.table_key();
-        thread_state::with(|state| {
-            state
-                .rare_layout_cells
-                .borrow_mut()
-                .insert(key, (offset, z_index));
+        let held = self.rare_slot();
+        let slot = thread_state::with(|state| {
+            let mut slots = state.rare_layout_cells.borrow_mut();
+            match held.and_then(|slot| slots.get_mut(slot).map(|values| (slot, values))) {
+                Some((slot, values)) => {
+                    *values = (offset, z_index);
+                    slot
+                }
+                None => slots.insert((offset, z_index)),
+            }
         });
+        self.content_offset_q16.set(slot.bits());
         self.state.set(self.state.get() | STATE_RARE_CELLS_BIT);
     }
 
@@ -233,13 +244,12 @@ impl LayoutCells {
     pub(crate) fn start_over(&self) {
         self.size.take();
         self.position.take();
-        self.content_offset_q16.set(0);
-        if self.has_rare() {
-            let key = self.table_key();
+        if let Some(slot) = self.rare_slot() {
             thread_state::with(|state| {
-                state.rare_layout_cells.borrow_mut().remove(&key);
+                state.rare_layout_cells.borrow_mut().remove(slot);
             });
         }
+        self.content_offset_q16.set(0);
         self.set_places_children_with_z_index(false);
         self.state.set(0);
     }
