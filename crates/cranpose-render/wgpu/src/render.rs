@@ -670,7 +670,7 @@ impl GpuRenderer {
             cache.shape_factory(&device, composition_format, shape_shader, run_store.mode()),
             adapter_backend,
             &pipeline_compiler,
-            warm_up::shape_keys_from_first_screen(first_screen),
+            std::iter::empty(),
             recorder.clone(),
         );
         let layouts = (&uniform_bind_group_layout, &image_bind_group_layout);

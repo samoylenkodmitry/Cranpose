@@ -971,7 +971,7 @@ where
     let (width, height, density) = (window.width, window.height, window.density);
     let mut setup =
         create_android_gpu_resources(ctx, existing_resources, window.window, width, height)?;
-    let instance = &ctx.instance;
+    let instance = ctx.instance();
     share_gpu_context(inputs.gpu, instance, &setup.resources, app_shell.as_mut());
 
     let mut surface_handed = false;
@@ -1092,7 +1092,7 @@ where
     ) {
         Err(AndroidSurfaceError::RequestAdapter(error)) => {
             log::warn!("No compatible Vulkan adapter ({error}); retrying with a fresh GL instance");
-            wgpu_context.backend = AndroidGpuBackend::OpenGlEs;
+            wgpu_context.fall_back_to_gl();
             initialize_android_rendering(wgpu_context, None, app_shell, inputs, window, device_lost)
         }
         result => result,

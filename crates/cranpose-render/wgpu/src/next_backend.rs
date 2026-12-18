@@ -175,8 +175,14 @@ impl WgpuRenderer {
             }
             _ => None,
         };
-        let handle =
-            self.spawn_present_thread(target, epoch, shared_images, waker, (clock, observer))?;
+        let handle = self.spawn_present_thread(
+            target,
+            epoch,
+            shared_images,
+            crate::gpu_target::StartupWorkers::Defer,
+            waker,
+            (clock, observer),
+        )?;
         self.next = Next::Thread {
             handle,
             epoch,

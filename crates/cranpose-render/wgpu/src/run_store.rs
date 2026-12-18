@@ -25,9 +25,8 @@ pub(crate) const BRUSH_CHUNK: usize = 256;
 pub(crate) const STOP_CHUNK: usize = 256;
 pub(crate) const PLACEMENT_CHUNK: usize = 64; // 10 KB of a WebGL 2 block's sure 16 KB
 
-/// Runs with at least this many records keep retained GPU buffers keyed by
-/// their command; smaller runs and runs recorded anew frame after frame are
-/// copied into the frame arena, where consecutive runs share a draw.
+// Large runs whose recording settles across frames keep retained GPU buffers;
+// smaller or newly changing runs stay in the frame arena to share a draw.
 pub(crate) const STORE_RUN_MIN_RECORDS: u32 = 64;
 const STORE_IDLE_FRAMES: u64 = 120;
 const STORES_RUNS: bool = cfg!(not(target_arch = "wasm32"));
@@ -61,7 +60,7 @@ pub(crate) use draw_call::RunDrawCall;
 use paint::{PaintKey, painted_stops};
 pub(crate) use placement_data::PlacementData;
 pub(crate) use run_buffer_mode::RunBufferMode;
-use seen::{Seen, TablesChange};
+use seen::{Candidates, Seen, TablesChange};
 use strip_index_buffer::StripIndexBuffer;
 use table_update::TableUpdate;
 
@@ -418,6 +417,57 @@ pub(crate) struct StoredRun {
 }
 
 impl StoredRun {
+    fn new(
+        context: &StoreContext<'_>,
+        recorder: &mut impl FrameCommandRecorder,
+        run: &RunDraw,
+        paint: PaintKey,
+        frame: u64,
+        trig_fill: Option<&ArcTrigFill>,
+        scratch_stops: &mut Vec<GradientStopRecord>,
+    ) -> (Self, FrameCommandStats) {
+        let tables = run.tables();
+        painted_stops(tables.stops(), &run.placement, scratch_stops);
+        let update = TableUpdate {
+            previous: tables,
+            tables,
+            painted_stops: scratch_stops,
+            stops_changed: true,
+        };
+        let mut version = TableVersion::new(context, stored_needs(tables), CapacityGrowth::Exact);
+        let stats = write_version(
+            context,
+            recorder,
+            &mut version,
+            &update,
+            Writes::Whole,
+            trig_fill,
+        );
+        version.held = 1;
+        let stamps = std::array::from_fn(|table| match context.upload {
+            UploadMode::Copied => Vec::new(),
+            UploadMode::Mapped => {
+                vec![1; update.bytes(table).len().div_ceil(UPLOAD_CHUNK_BYTES)]
+            }
+        });
+        let stored = Self {
+            tables: version,
+            spares: MappedPool::default(),
+            stamps,
+            update: 1,
+            last_changed_frame: frame,
+            recorder: Arc::clone(&run.recorder),
+            seen: Seen::of(run, frame),
+            paint,
+            fill: None,
+            fill_scale_bits: 0,
+            fill_offset_bits: [0; 2],
+            fill_window: [0; 4],
+            last_used_frame: frame,
+        };
+        (stored, stats)
+    }
+
     fn bytes(&self) -> usize {
         self.tables.bytes() + self.spares.iter().map(TableVersion::bytes).sum::<usize>()
     }
@@ -677,6 +727,7 @@ pub(crate) struct RunStore {
     alignment: u64,
     layout: wgpu::BindGroupLayout,
     stored: HashMap<DrawCommandId, StoredRun>,
+    candidates: Candidates,
     empty_tables: EmptyRunTables,
     pub(crate) arena: ArenaTables,
     staging: ArenaStaging,
@@ -722,6 +773,7 @@ impl RunStore {
             alignment,
             layout,
             stored: HashMap::default(),
+            candidates: Candidates::default(),
             empty_tables: EmptyRunTables::new(device, mode, upload),
             arena: ArenaTables::new(
                 mode,
@@ -825,6 +877,7 @@ impl RunStore {
     pub(crate) fn begin_frame(&mut self, fill_stats: bool) {
         self.fill_stats = fill_stats;
         self.frame += 1;
+        self.candidates.prune(self.frame);
         self.arena.chunks.clear();
         let frame = self.frame;
         self.stored.retain(|_, run| {
@@ -886,30 +939,6 @@ impl RunStore {
         }
     }
 
-    #[inline]
-    pub(crate) fn is_stored(&self, run: &RunDraw) -> bool {
-        STORES_RUNS
-            && self.mode.storage
-            && run.record_count() >= STORE_RUN_MIN_RECORDS
-            && run.command().is_some_and(|command| {
-                self.stored
-                    .get(&command)
-                    .is_none_or(|stored| !stored.seen.volatile(self.frame))
-            })
-    }
-
-    // Notes the recording of `run`, which draws from the arena, for the run
-    // stored under its command: the run goes back to its tables once a frame
-    // leaves its recording as it was.
-    fn note_arena_run(&mut self, run: &RunDraw) {
-        if let Some(command) = run.command()
-            && let Some(stored) = self.stored.get_mut(&command)
-        {
-            stored.seen.note_arena(run, self.frame);
-            stored.last_used_frame = self.frame;
-        }
-    }
-
     pub(crate) fn upload_stored(
         &mut self,
         device: &wgpu::Device,
@@ -964,46 +993,17 @@ impl RunStore {
                 (entry, stats)
             }
             Entry::Vacant(slot) => {
-                painted_stops(tables.stops(), &run.placement, scratch_stops);
-                let update = TableUpdate {
-                    previous: tables,
-                    tables,
-                    painted_stops: scratch_stops,
-                    stops_changed: true,
-                };
-                let mut version =
-                    TableVersion::new(&context, stored_needs(tables), CapacityGrowth::Exact);
-                let stats = write_version(
+                self.candidates.remove(command);
+                let (stored, stats) = StoredRun::new(
                     &context,
                     recorder,
-                    &mut version,
-                    &update,
-                    Writes::Whole,
-                    trig_fill,
-                );
-                version.held = 1;
-                let stamps = std::array::from_fn(|table| match context.upload {
-                    UploadMode::Copied => Vec::new(),
-                    UploadMode::Mapped => {
-                        vec![1; update.bytes(table).len().div_ceil(UPLOAD_CHUNK_BYTES)]
-                    }
-                });
-                let entry = slot.insert(StoredRun {
-                    tables: version,
-                    spares: MappedPool::default(),
-                    stamps,
-                    update: 1,
-                    last_changed_frame: frame,
-                    recorder: Arc::clone(&run.recorder),
-                    seen: Seen::of(run, frame),
+                    run,
                     paint,
-                    fill: None,
-                    fill_scale_bits: 0,
-                    fill_offset_bits: [0; 2],
-                    fill_window: [0; 4],
-                    last_used_frame: frame,
-                });
-                (entry, stats)
+                    frame,
+                    trig_fill,
+                    scratch_stops,
+                );
+                (slot.insert(stored), stats)
             }
         };
         entry.last_used_frame = frame;

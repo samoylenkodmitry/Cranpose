@@ -136,7 +136,11 @@ impl GpuRenderer {
         self.prefetch_overlay_pipelines(
             &prep.batches,
             scratch,
-            (depth, self.pipelines.frame_lane()),
+            (
+                depth,
+                self.pipelines.frame_lane(),
+                crate::fixed_pipeline::PrefetchCached::Skip,
+            ),
             &mut |_| {},
         );
         if let Some(depth_keys) = prep.depth_keys.take() {
@@ -258,7 +262,11 @@ impl GpuRenderer {
         &self,
         batches: &[Batch],
         scratch: &PassScratch,
-        depth_lane: (PassDepth, CompileLane),
+        request: (
+            PassDepth,
+            CompileLane,
+            crate::fixed_pipeline::PrefetchCached,
+        ),
         awaited: &mut impl FnMut(Pending<wgpu::RenderPipeline>),
     ) {
         for batch in batches {
@@ -268,34 +276,34 @@ impl GpuRenderer {
                 } => self.pipelines.prefetch_image_pipelines(
                     &scratch.images.cmds[cmds.clone()],
                     *blend_mode,
-                    depth_lane,
+                    request,
                     awaited,
                 ),
                 Batch::Glyphs { cmds, .. } => self.pipelines.prefetch_glyph_pipelines(
                     &scratch.glyph_cmds[cmds.clone()],
-                    depth_lane,
+                    request,
                     awaited,
                 ),
                 Batch::RetainedGlyphs(index) => self.prefetch_retained_glyphs(
                     &scratch.retained_glyphs[*index as usize],
                     &scratch.pending_retained,
-                    depth_lane,
+                    request,
                     awaited,
                 ),
                 Batch::Shadows { .. } => {
-                    self.pipelines.prefetch_shadow_pipeline(depth_lane, awaited);
+                    self.pipelines.prefetch_shadow_pipeline(request, awaited);
                 }
                 Batch::Composite(_, prepared) => self.effect_renderer.prefetch_composite_pipeline(
                     &self.device,
                     prepared,
-                    depth_lane,
+                    request,
                     awaited,
                 ),
                 Batch::Projective(_, prepared) => {
                     self.effect_renderer.prefetch_projective_pipeline(
                         &self.device,
                         prepared,
-                        depth_lane,
+                        request,
                         awaited,
                     );
                 }
@@ -308,11 +316,11 @@ impl GpuRenderer {
         }
     }
 
-    /// Queues on the demanded lane the pipelines a pass drawn without the
-    /// depth pre-pass it takes would have drawn with: its shapes' with
-    /// `depth_keys` and the interiors they lay down, and its images', glyphs',
-    /// shadows' and blits' with a depth buffer. The depth gate opens once they
-    /// land.
+    // Queues on the demanded lane the pipelines a pass drawn without the
+    // depth pre-pass it takes would have drawn with: its shapes' with
+    // `depth_keys` and the interiors they lay down, and its images', glyphs',
+    // shadows' and blits' with a depth buffer. The depth gate opens once they
+    // land.
     fn await_depth_pipelines(
         &mut self,
         batches: &[Batch],
@@ -324,7 +332,11 @@ impl GpuRenderer {
         self.prefetch_overlay_pipelines(
             batches,
             scratch,
-            (PassDepth::On, CompileLane::Demanded),
+            (
+                PassDepth::On,
+                CompileLane::Demanded,
+                crate::fixed_pipeline::PrefetchCached::Queue,
+            ),
             &mut |pending| awaited.push(pending),
         );
         self.depth_gate.waited_for(awaited);
@@ -400,7 +412,11 @@ impl GpuRenderer {
         &self,
         batch: &RetainedGlyphsBatch,
         pending: &[PendingRetained],
-        depth_lane: (PassDepth, CompileLane),
+        request: (
+            PassDepth,
+            CompileLane,
+            crate::fixed_pipeline::PrefetchCached,
+        ),
         awaited: &mut impl FnMut(Pending<wgpu::RenderPipeline>),
     ) {
         if let Some(chunk) = self.resolve_retained(batch.source, pending) {
@@ -408,7 +424,7 @@ impl GpuRenderer {
                 chunk.glyph_draws[batch.draws.clone()]
                     .iter()
                     .map(|draw| draw.quads),
-                depth_lane,
+                request,
                 awaited,
             );
         }

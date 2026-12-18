@@ -6,8 +6,9 @@ use super::{
     framework_shader_sources,
 };
 use crate::{
-    fixed_pipeline::{FixedPipeline, FixedPipelineJob},
+    fixed_pipeline::{FixedPipeline, FixedPipelineJobFactory},
     pipeline_records::PipelineRecords,
+    render::PassDepth,
 };
 
 #[expect(
@@ -47,25 +48,32 @@ impl EffectRenderer {
             .trust_cached(records.shaders.iter().map(|shader| &shader.entry));
     }
 
-    /// Hands `visit` each fixed effect pipeline with the job that builds it.
+    // Hands `visit` each fixed effect pipeline with its pass depth and build job.
     pub(crate) fn for_each_fixed(
         &self,
         device: &wgpu::Device,
-        visit: &mut dyn FnMut(&FixedPipeline, &dyn Fn() -> FixedPipelineJob),
+        visit: &mut dyn FnMut(PassDepth, &FixedPipeline, FixedPipelineJobFactory<'_>),
     ) {
         let blurs = (0..BLUR_TILE_MODES.len())
             .flat_map(blur_family)
             .chain([BlurPipeline::Mean]);
         for blur in blurs {
-            visit(self.blurs.resource(blur), &|| self.blurs.job(device, blur));
+            visit(PassDepth::Off, self.blurs.resource(blur), &|| {
+                self.blurs.job(device, blur)
+            });
         }
-        visit(&self.offset_pipeline, &|| self.offset_pipeline_job(device));
+        visit(PassDepth::Off, &self.offset_pipeline, &|| {
+            self.offset_pipeline_job(device)
+        });
         for blend_mode in [BlendMode::SrcOver, BlendMode::Src, BlendMode::DstOut] {
             for variant in CompositeVariant::ALL {
-                visit(self.blit_pipeline_target(blend_mode, variant).0, &|| {
-                    self.blit_pipeline_job(device, blend_mode, variant)
-                });
                 visit(
+                    variant.depth,
+                    self.blit_pipeline_target(blend_mode, variant).0,
+                    &|| self.blit_pipeline_job(device, blend_mode, variant),
+                );
+                visit(
+                    variant.depth,
                     self.projective_pipeline_target(blend_mode, variant).0,
                     &|| self.projective_pipeline_job(device, blend_mode, variant),
                 );

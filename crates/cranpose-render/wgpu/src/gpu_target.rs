@@ -49,6 +49,7 @@ pub(crate) struct AtlasViewportConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StartupWorkers {
     StartNow,
+    ColdAfterPlaceholder,
     Defer,
 }
 

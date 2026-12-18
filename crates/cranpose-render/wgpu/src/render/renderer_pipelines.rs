@@ -15,6 +15,7 @@ pub(crate) use crate::pending_pipelines::StandIns;
 use crate::{
     draw_pass::TrackedPass,
     fill_budget::Deferral,
+    fixed_pipeline::PrefetchCached,
     gpu_stats::FrameStats,
     instant_triangles::{InstantBlend, InstantBuffers, InstantDraw, InstantStandIn},
     pending_pipelines::{FrameLanding, PendingKind, PendingPipeline},
@@ -335,15 +336,18 @@ impl RendererPipelines {
         }
         let (depth, lane) = (PassDepth::On, CompileLane::Demanded);
         let aligned = self.glyph_atlas_pipeline_resource(depth, GlyphQuads::Aligned);
-        awaited.extend(
-            aligned.prefetch(lane, &self.compiler, self.adapter_backend, || {
-                self.glyph_atlas_pipeline_job(depth, GlyphQuads::Aligned)
-            }),
-        );
+        awaited.extend(aligned.prefetch(
+            lane,
+            PrefetchCached::Queue,
+            &self.compiler,
+            self.adapter_backend,
+            || self.glyph_atlas_pipeline_job(depth, GlyphQuads::Aligned),
+        ));
         #[cfg(not(target_arch = "wasm32"))]
         {
             awaited.extend(self.mesh_pipelines[PassDepth::On.index()].prefetch(
                 CompileLane::Demanded,
+                PrefetchCached::Queue,
                 &self.compiler,
                 self.adapter_backend,
                 || {
@@ -364,6 +368,7 @@ impl RendererPipelines {
                     }
                     awaited.extend(instant.pipeline(PassDepth::On, blend).prefetch(
                         CompileLane::Demanded,
+                        PrefetchCached::Queue,
                         &self.compiler,
                         self.adapter_backend,
                         || {
@@ -463,7 +468,7 @@ impl RendererPipelines {
         &self,
         cmds: &[ImageDrawCmd],
         blend_mode: BlendMode,
-        (depth, lane): (PassDepth, CompileLane),
+        (depth, lane, cached): (PassDepth, CompileLane, PrefetchCached),
         awaited: &mut impl FnMut(Pending<wgpu::RenderPipeline>),
     ) {
         let mut last = None;
@@ -478,6 +483,7 @@ impl RendererPipelines {
             }
             if let Some(pending) = self.image_pipeline_resource(blend_mode, variant).prefetch(
                 lane,
+                cached,
                 &self.compiler,
                 self.adapter_backend,
                 || self.image_pipeline_job(blend_mode, variant),
@@ -487,22 +493,21 @@ impl RendererPipelines {
         }
     }
 
-    /// Queues the builds of the glyph pipelines `cmds` draw with that are
-    /// missing on `lane` (see [`FixedPipeline::prefetch`]), handing
-    /// `awaited` each still to land.
+    // Queues the builds of the glyph pipelines `cmds` draw with that are
+    // missing on `lane`, handing `awaited` each still to land.
     pub(crate) fn prefetch_glyph_pipelines(
         &self,
         cmds: &[GlyphDrawCmd],
-        depth_lane: (PassDepth, CompileLane),
+        request: (PassDepth, CompileLane, PrefetchCached),
         awaited: &mut impl FnMut(Pending<wgpu::RenderPipeline>),
     ) {
-        self.prefetch_glyph_quads(cmds.iter().map(GlyphDrawCmd::quads), depth_lane, awaited);
+        self.prefetch_glyph_quads(cmds.iter().map(GlyphDrawCmd::quads), request, awaited);
     }
 
     pub(crate) fn prefetch_glyph_quads(
         &self,
         quads: impl Iterator<Item = GlyphQuads>,
-        (depth, lane): (PassDepth, CompileLane),
+        (depth, lane, cached): (PassDepth, CompileLane, PrefetchCached),
         awaited: &mut impl FnMut(Pending<wgpu::RenderPipeline>),
     ) {
         let mut last = None;
@@ -513,6 +518,7 @@ impl RendererPipelines {
             let quad_lane = self.glyph_lane(depth, quads, lane);
             if let Some(pending) = self.glyph_atlas_pipeline_resource(depth, quads).prefetch(
                 quad_lane,
+                cached,
                 &self.compiler,
                 self.adapter_backend,
                 || self.glyph_atlas_pipeline_job(depth, quads),
@@ -522,16 +528,16 @@ impl RendererPipelines {
         }
     }
 
-    /// Queues the build of the shadow pipeline on `lane` when it is missing
-    /// (see [`FixedPipeline::prefetch`]), handing `awaited` the pipeline
-    /// while it is still to land.
+    // Queues the build of the shadow pipeline on `lane` when it is missing,
+    // handing `awaited` the pipeline while it is still to land.
     pub(crate) fn prefetch_shadow_pipeline(
         &self,
-        (depth, lane): (PassDepth, CompileLane),
+        (depth, lane, cached): (PassDepth, CompileLane, PrefetchCached),
         awaited: &mut impl FnMut(Pending<wgpu::RenderPipeline>),
     ) {
         if let Some(pending) = self.rrect_shadow_pipeline[depth.index()].prefetch(
             lane,
+            cached,
             &self.compiler,
             self.adapter_backend,
             || self.rrect_shadow_pipeline_job(depth),
@@ -957,21 +963,6 @@ impl RendererPipelines {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FixedWarmUp {
     #[cfg(not(target_arch = "wasm32"))]
-    FirstScreen,
-    #[cfg(not(target_arch = "wasm32"))]
-    FirstScreenCached,
+    FirstScreenDepth(PassDepth),
     AllRecorded,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl FixedWarmUp {
-    pub(super) fn for_first_screen(
-        first_screen: crate::pipeline_disk_cache::FirstScreenPipelines,
-    ) -> Self {
-        if first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cached {
-            Self::FirstScreenCached
-        } else {
-            Self::FirstScreen
-        }
-    }
 }

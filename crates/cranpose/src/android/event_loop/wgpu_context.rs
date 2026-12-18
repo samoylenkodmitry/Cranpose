@@ -9,19 +9,35 @@ use crate::{
 };
 
 pub(super) struct AndroidWgpuContext {
-    pub(super) instance: wgpu::Instance,
+    instance: Option<wgpu::Instance>,
     pub(super) backend: AndroidGpuBackend,
 }
 
 impl AndroidWgpuContext {
     pub(super) fn new(backend: AndroidGpuBackend) -> Self {
+        Self {
+            instance: Some(Self::create_instance(backend)),
+            backend,
+        }
+    }
+
+    fn create_instance(backend: AndroidGpuBackend) -> wgpu::Instance {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = backend.wgpu_backends();
         descriptor.flags = wgpu::InstanceFlags::empty();
-        Self {
-            instance: wgpu::Instance::new(descriptor),
-            backend,
-        }
+        wgpu::Instance::new(descriptor)
+    }
+
+    pub(super) fn instance(&mut self) -> &wgpu::Instance {
+        let backend = self.backend;
+        self.instance
+            .get_or_insert_with(|| Self::create_instance(backend))
+    }
+
+    // The next `instance` call creates a GL instance in place of the failed one.
+    pub(super) fn fall_back_to_gl(&mut self) {
+        self.backend = AndroidGpuBackend::OpenGlEs;
+        self.instance = None;
     }
 }
 
@@ -46,7 +62,7 @@ pub(super) fn create_android_gpu_resources(
                 });
             }
             return create_android_gpu_resources_for_existing_device(
-                &wgpu_context.instance,
+                wgpu_context.instance(),
                 &resources,
                 native_window,
                 width,
@@ -55,12 +71,15 @@ pub(super) fn create_android_gpu_resources(
         }
     }
 
-    let (gpu, surface) =
-        crate::android::device::acquire_shared_gpu(wgpu_context.backend, Some(&native_window))?;
-    wgpu_context.instance = gpu.instance;
+    let (gpu, surface) = crate::android::device::acquire_shared_gpu(
+        wgpu_context.backend,
+        wgpu_context.instance.take(),
+        Some(&native_window),
+    )?;
+    wgpu_context.instance = Some(gpu.instance);
     let surface = match surface {
         Some(surface) => surface,
-        None => create_android_wgpu_surface(&wgpu_context.instance, native_window.clone())?,
+        None => create_android_wgpu_surface(wgpu_context.instance(), native_window.clone())?,
     };
     let backend = gpu.adapter.get_info().backend;
     let config = create_android_surface_config(&surface, &gpu.adapter, width, height)?;

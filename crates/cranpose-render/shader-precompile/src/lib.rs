@@ -340,31 +340,9 @@ impl RuntimeShaderBundle {
     }
 
     /// Validates, precompiles, and writes `$OUT_DIR/<name>.rs`.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "build-script crate reads Cargo OUT_DIR and PROFILE"
-    )]
-    #[expect(
-        clippy::print_stdout,
-        reason = "Cargo reads build-script directives from stdout"
-    )]
     pub fn build(&self) -> Result<PrecompileReport, String> {
-        let out_dir = std::env::var("OUT_DIR")
-            .map(PathBuf::from)
-            .map_err(|err| format!("OUT_DIR not set: {err}"))?;
-        let report = self.build_into(&out_dir)?;
-        if report.target == PrecompileTarget::VulkanSpirV {
-            println!("cargo::rerun-if-env-changed=SPIRV_OPT");
-            println!("cargo::rerun-if-env-changed=ANDROID_NDK_HOME");
-            println!("cargo::rerun-if-env-changed=ANDROID_NDK_ROOT");
-            if std::env::var("PROFILE").is_ok_and(|profile| profile == "release")
-                && spirv::find_spirv_opt().is_none()
-            {
-                println!(
-                    "cargo::warning=spirv-opt not found in SPIRV_OPT, PATH, ANDROID_NDK_HOME, or ANDROID_NDK_ROOT; emitting unoptimized SPIR-V"
-                );
-            }
-        }
+        let report = self.build_into(&cargo_out_dir()?)?;
+        spirv::check_spirv_opt_policy(report.target)?;
         Ok(report)
     }
 
@@ -965,6 +943,17 @@ fn emit_web_wgsl_rs(
         .map(|entry| entry.as_ref().map(|e| (e.path.as_path(), e.library_hash)))
         .collect();
     emit_per_shader_rs(analyzed, &files, PayloadField::WebWgsl)
+}
+
+// The directory Cargo gives a build script for its generated code.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "build-script crate reads Cargo OUT_DIR"
+)]
+pub(crate) fn cargo_out_dir() -> Result<PathBuf, String> {
+    std::env::var("OUT_DIR")
+        .map(PathBuf::from)
+        .map_err(|err| format!("OUT_DIR not set: {err}"))
 }
 
 #[cfg(test)]

@@ -1,9 +1,11 @@
 use cranpose_ui_graphics::BlendMode;
 
 use super::renderer_pipelines::FixedWarmUp;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::render::ShapeDepth;
 use crate::{
     draw_pass::TrackedPass,
-    fixed_pipeline::{FixedPipeline, FixedPipelineJob},
+    fixed_pipeline::{FixedPipeline, FixedPipelineJob, FixedPipelineJobFactory},
     instant_triangles::{InstantBlend, InstantGlyphs, InstantTriangles, LayerStandIn},
     pipeline_compiler::CompileLane,
     render::{
@@ -54,10 +56,10 @@ impl GpuRenderer {
         first_screen: crate::pipeline_disk_cache::FirstScreenPipelines,
     ) {
         self.pipelines.warm_instant_tier(records, first_screen);
-        if !records.fixed.is_empty() {
-            self.warm_fixed_pipelines(records, FixedWarmUp::for_first_screen(first_screen));
-        }
         if first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cached {
+            if !records.fixed.is_empty() {
+                self.trust_cached_fixed_pipelines(records);
+            }
             self.pipelines
                 .shape_pipelines
                 .trust_cached(recorded_shape_keys(records));
@@ -68,8 +70,36 @@ impl GpuRenderer {
         if !records.has_first_screen() {
             return self.warm_unrecorded_first_screen(records);
         }
+        // Queue Frame 0's `PassDepth::Off` pipelines ahead of `PassDepth::On`
+        // depth-gate pipelines, with fast fixed pipelines first, so warm-up
+        // workers finish Frame 0's draws before Frame 0 reaches the present thread.
+        if !records.fixed.is_empty() {
+            self.warm_fixed_pipelines(records, FixedWarmUp::FirstScreenDepth(PassDepth::Off));
+        }
+        let compiler = self.effect_renderer.compiler();
+        for key in
+            first_screen_shape_pipeline_keys(records).filter(|key| key.depth == ShapeDepth::Off)
+        {
+            self.pipelines.shape_pipelines.warm_with(key, compiler);
+        }
         self.effect_renderer.warm_first_screen_shaders(records);
         self.text.glyph_atlas.prepare_for_first_screen(records);
+        if !records.fixed.is_empty() {
+            self.warm_fixed_pipelines(records, FixedWarmUp::FirstScreenDepth(PassDepth::On));
+        }
+        let compiler = self.effect_renderer.compiler();
+        for key in
+            first_screen_shape_pipeline_keys(records).filter(|key| key.depth != ShapeDepth::Off)
+        {
+            self.pipelines.shape_pipelines.warm_with(key, compiler);
+        }
+        if first_screen != crate::pipeline_disk_cache::FirstScreenPipelines::Cold {
+            self.pipelines.queue_instant_on_lane(
+                PassDepth::Off,
+                InstantBlend::SrcOver,
+                CompileLane::WarmUp,
+            );
+        }
     }
 
     /// Queues the shader warm-ups requested since the last call, each at the
@@ -93,6 +123,16 @@ impl GpuRenderer {
         self.effect_renderer.warm_recorded_shaders(records);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline(never)]
+    fn trust_cached_fixed_pipelines(&self, records: &crate::pipeline_records::PipelineRecords) {
+        self.for_each_fixed_pipeline(&mut |_, pipeline, _| {
+            if records.fixed.iter().any(|f| f.entry == pipeline.label()) {
+                pipeline.trust_cached();
+            }
+        });
+    }
+
     #[inline(never)]
     fn warm_fixed_pipelines(
         &self,
@@ -100,26 +140,30 @@ impl GpuRenderer {
         mode: FixedWarmUp,
     ) {
         let compiler = self.effect_renderer.compiler();
-        self.for_each_fixed_pipeline(&mut |pipeline, job| {
-            if let Some(fixed) = records.fixed.iter().find(|f| f.entry == pipeline.label()) {
-                #[cfg(not(target_arch = "wasm32"))]
-                if mode == FixedWarmUp::FirstScreenCached {
-                    pipeline.trust_cached();
-                }
-                if mode == FixedWarmUp::AllRecorded || fixed.first_screen {
-                    let backend = self.pipelines.adapter_backend;
-                    pipeline.queue(compiler, CompileLane::WarmUp, backend, job());
-                }
+        self.for_each_fixed_pipeline(&mut |depth, pipeline, job| {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let FixedWarmUp::FirstScreenDepth(wanted) = mode
+                && depth != wanted
+            {
+                return;
+            }
+            #[cfg(target_arch = "wasm32")]
+            let _ = depth;
+            if let Some(fixed) = records.fixed.iter().find(|f| f.entry == pipeline.label())
+                && (mode == FixedWarmUp::AllRecorded || fixed.first_screen)
+            {
+                let backend = self.pipelines.adapter_backend;
+                pipeline.queue(compiler, CompileLane::WarmUp, backend, job());
             }
         });
     }
 
-    /// Hands `visit` every fixed pipeline, the effect renderer's too, with
-    /// the job that builds it.
+    // Hands `visit` every fixed pipeline, the effect renderer's too, with its
+    // pass depth and the job that builds it.
     #[inline(never)]
     pub(super) fn for_each_fixed_pipeline(
         &self,
-        visit: &mut dyn FnMut(&FixedPipeline, &dyn Fn() -> FixedPipelineJob),
+        visit: &mut dyn FnMut(PassDepth, &FixedPipeline, FixedPipelineJobFactory<'_>),
     ) {
         self.effect_renderer.for_each_fixed(&self.device, visit);
         for depth in PassDepth::BOTH {
@@ -133,6 +177,7 @@ impl GpuRenderer {
                 };
                 for blend_mode in [BlendMode::SrcOver, BlendMode::Src, BlendMode::DstOut] {
                     visit(
+                        depth,
                         self.pipelines.image_pipeline_resource(blend_mode, variant),
                         &|| Box::new(self.pipelines.image_pipeline_job(blend_mode, variant)),
                     );
@@ -140,11 +185,13 @@ impl GpuRenderer {
             }
             for quads in [GlyphQuads::Plain, GlyphQuads::Aligned, GlyphQuads::Turned] {
                 visit(
+                    depth,
                     self.pipelines.glyph_atlas_pipeline_resource(depth, quads),
                     &|| Box::new(self.pipelines.glyph_atlas_pipeline_job(depth, quads)),
                 );
             }
             visit(
+                depth,
                 &self.pipelines.rrect_shadow_pipeline[depth.index()],
                 &|| Box::new(self.pipelines.rrect_shadow_pipeline_job(depth)),
             );
@@ -331,6 +378,20 @@ impl RendererPipelines {
 
     #[cold]
     pub(crate) fn queue_instant_stand_in(&self, depth: PassDepth, blend: InstantBlend) {
+        let lane = match depth {
+            PassDepth::Off => CompileLane::StandIn,
+            PassDepth::On => CompileLane::Demanded,
+        };
+        self.queue_instant_on_lane(depth, blend, lane);
+    }
+
+    #[cold]
+    pub(super) fn queue_instant_on_lane(
+        &self,
+        depth: PassDepth,
+        blend: InstantBlend,
+        lane: CompileLane,
+    ) {
         let Some(instant) = self
             .instant
             .as_ref()
@@ -338,24 +399,29 @@ impl RendererPipelines {
         else {
             return;
         };
-        self.queue_stand_in(
-            instant.pipeline(depth, blend),
-            depth,
-            instant.job(
-                &self.device,
-                self.pipeline_cache.clone(),
-                self.composition_format,
-                (depth, blend),
-            ),
+        let create = instant.job(
+            &self.device,
+            self.pipeline_cache.clone(),
+            self.composition_format,
+            (depth, blend),
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        instant
+            .pipeline(depth, blend)
+            .queue(&self.compiler, lane, self.adapter_backend, create);
+        #[cfg(target_arch = "wasm32")]
+        instant.pipeline(depth, blend).queue_or_start_background(
+            &self.compiler,
+            (lane, self.adapter_backend),
+            create,
         );
     }
 
     // Queues the instant tier, what draws take while their own pipelines
-    // compile. Every launch builds the source-over stand-in: a draw whose
-    // pipeline no record names takes it. A launch with no record builds the
-    // mesh stand-in and the glyph pipeline of whole pixels too; one whose
-    // first screen is recorded with no driver cache builds the mesh stand-in
-    // and the glyph pipelines its first screen drew with.
+    // compile. Cold and unrecorded launches put the source-over stand-in on
+    // `CompileLane::StandIn` so Frame 0 draws with it first; relaunches whose
+    // first screen is already in the driver cache queue it behind their
+    // first-screen warm-ups so it does not gate warm-up workers.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn warm_instant_tier(
         &self,
@@ -375,7 +441,9 @@ impl RendererPipelines {
         if unrecorded || (recorded_cold && records.shapes.iter().any(|shape| shape.first_screen)) {
             self.queue_mesh_stand_in(PassDepth::Off);
         }
-        self.queue_instant_stand_in(PassDepth::Off, InstantBlend::SrcOver);
+        if unrecorded || first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cold {
+            self.queue_instant_stand_in(PassDepth::Off, InstantBlend::SrcOver);
+        }
         for blend in [InstantBlend::Src, InstantBlend::DstOut] {
             if first_screen_drew(&|entry| blend.matches_first_screen(entry)) {
                 self.queue_instant_stand_in(PassDepth::Off, blend);
@@ -406,11 +474,15 @@ pub(super) fn warm_trig_if_recorded(
     }
 }
 
-pub(super) fn shape_keys_from_first_screen(
-    first_screen: Vec<u64>,
-) -> impl Iterator<Item = crate::render::ShapePipelineKey> {
-    first_screen
-        .into_iter()
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn first_screen_shape_pipeline_keys(
+    records: &crate::pipeline_records::PipelineRecords,
+) -> impl Iterator<Item = crate::render::ShapePipelineKey> + '_ {
+    records
+        .shapes
+        .iter()
+        .filter(|shape| shape.first_screen)
+        .map(|shape| shape.entry)
         .filter(|&bits| bits != crate::arc_trig_fill::FIRST_SCREEN_KEY)
         .filter_map(crate::render::ShapePipelineKey::from_bits)
 }
@@ -475,7 +547,14 @@ impl GpuRenderer {
         self.warm_first_screen(records, first_screen_pipelines);
         self.warm_requested_shaders();
         drop(setup_guard);
-        if matches!(workers, crate::gpu_target::StartupWorkers::StartNow) {
+        let start_now = match workers {
+            crate::gpu_target::StartupWorkers::StartNow => true,
+            crate::gpu_target::StartupWorkers::ColdAfterPlaceholder => {
+                first_screen_pipelines != crate::pipeline_disk_cache::FirstScreenPipelines::Cold
+            }
+            crate::gpu_target::StartupWorkers::Defer => false,
+        };
+        if start_now {
             let started = self.pipelines.compiler.start_pending_off_frame();
             #[cfg(not(target_arch = "wasm32"))]
             if !started

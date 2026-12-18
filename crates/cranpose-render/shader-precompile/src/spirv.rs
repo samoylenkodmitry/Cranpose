@@ -17,20 +17,55 @@ pub(crate) struct SpirvEntry {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "build-script crate reads optional SPIRV_OPT and Android NDK tool paths"
+    reason = "build-script crate reads optional SPIRV_OPT, Vulkan SDK, and Android SDK/NDK paths"
 )]
 pub(crate) fn find_spirv_opt() -> Option<PathBuf> {
     let explicit = std::env::var("SPIRV_OPT").ok();
     let ndk_home = std::env::var("ANDROID_NDK_HOME").ok();
     let ndk_root = std::env::var("ANDROID_NDK_ROOT").ok();
-    let ndk_roots = [ndk_home.as_deref(), ndk_root.as_deref()];
-    resolve_spirv_opt(
+    let ndk_plain = std::env::var("ANDROID_NDK").ok();
+    let vulkan_sdk = std::env::var("VULKAN_SDK").ok();
+    let android_home = std::env::var("ANDROID_HOME").ok();
+    let android_sdk_root = std::env::var("ANDROID_SDK_ROOT").ok();
+    let default_sdk = default_android_sdk_dir(std::env::consts::OS);
+    let ndk_roots = [
+        ndk_home.as_deref(),
+        ndk_root.as_deref(),
+        ndk_plain.as_deref(),
+    ];
+    let sdk_roots = [
+        android_home.as_deref(),
+        android_sdk_root.as_deref(),
+        default_sdk.as_deref(),
+    ];
+    resolve_spirv_opt_with_sdks(
         explicit.as_deref(),
         &ndk_roots,
+        vulkan_sdk.as_deref(),
+        &sdk_roots,
         std::env::consts::OS,
         std::env::consts::ARCH,
         spirv_opt_runs,
     )
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "build-script crate locates default Android SDK dir when env vars are unset"
+)]
+fn default_android_sdk_dir(os: &str) -> Option<String> {
+    match os {
+        "macos" => std::env::var("HOME")
+            .ok()
+            .map(|home| format!("{home}/Library/Android/sdk")),
+        "linux" => std::env::var("HOME")
+            .ok()
+            .map(|home| format!("{home}/Android/Sdk")),
+        "windows" => std::env::var("LOCALAPPDATA")
+            .ok()
+            .map(|local| format!(r"{local}\Android\Sdk")),
+        _ => None,
+    }
 }
 
 fn spirv_opt_runs(tool: &Path) -> bool {
@@ -55,13 +90,45 @@ fn ndk_host_layout(os: &str, arch: &str) -> (&'static [&'static str], &'static s
     }
 }
 
+#[cfg(test)]
 fn resolve_spirv_opt(
     explicit: Option<&str>,
     ndk_roots: &[Option<&str>],
     os: &str,
     arch: &str,
+    is_runnable: impl FnMut(&Path) -> bool,
+) -> Option<PathBuf> {
+    resolve_spirv_opt_with_sdks(explicit, ndk_roots, None, &[], os, arch, is_runnable)
+}
+
+fn find_in_ndk_root(
+    root: &Path,
+    host_tags: &[&str],
+    binary: &str,
+    is_runnable: &mut impl FnMut(&Path) -> bool,
+) -> Option<PathBuf> {
+    let shader_tools = root.join("shader-tools");
+    for tag in host_tags {
+        let candidate = shader_tools.join(tag).join(binary);
+        if candidate.is_file() && is_runnable(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn resolve_spirv_opt_with_sdks(
+    explicit: Option<&str>,
+    ndk_roots: &[Option<&str>],
+    vulkan_sdk: Option<&str>,
+    sdk_roots: &[Option<&str>],
+    os: &str,
+    arch: &str,
     mut is_runnable: impl FnMut(&Path) -> bool,
 ) -> Option<PathBuf> {
+    if explicit == Some(SPIRV_OPT_NONE) {
+        return None;
+    }
     if let Some(path) = explicit
         && !path.is_empty()
         && Path::new(path).is_file()
@@ -77,11 +144,47 @@ fn resolve_spirv_opt(
         if root.is_empty() {
             continue;
         }
-        let shader_tools = Path::new(root).join("shader-tools");
-        for tag in host_tags {
-            let candidate = shader_tools.join(tag).join(binary);
-            if candidate.is_file() && is_runnable(&candidate) {
-                return Some(candidate);
+        if let Some(found) = find_in_ndk_root(Path::new(root), host_tags, binary, &mut is_runnable)
+        {
+            return Some(found);
+        }
+    }
+    if let Some(vulkan) = vulkan_sdk
+        && !vulkan.is_empty()
+    {
+        let bin_dir = if os == "windows" { "Bin" } else { "bin" };
+        let candidate = Path::new(vulkan).join(bin_dir).join(binary);
+        if candidate.is_file() && is_runnable(&candidate) {
+            return Some(candidate);
+        }
+    }
+    find_in_sdk_roots(sdk_roots, host_tags, binary, &mut is_runnable)
+}
+
+// The binary in the newest NDK of the first SDK root that holds it.
+fn find_in_sdk_roots(
+    sdk_roots: &[Option<&str>],
+    host_tags: &[&str],
+    binary: &str,
+    is_runnable: &mut impl FnMut(&Path) -> bool,
+) -> Option<PathBuf> {
+    for sdk in sdk_roots.iter().flatten() {
+        if sdk.is_empty() {
+            continue;
+        }
+        let ndk_parent = Path::new(sdk).join("ndk");
+        let Ok(entries) = fs::read_dir(&ndk_parent) else {
+            continue;
+        };
+        let mut versions: Vec<PathBuf> = entries
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .filter(|path| path.is_dir())
+            .collect();
+        // Prefer the newest installed NDK version deterministically.
+        versions.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+        for ndk in versions {
+            if let Some(found) = find_in_ndk_root(&ndk, host_tags, binary, is_runnable) {
+                return Some(found);
             }
         }
     }
@@ -291,3 +394,78 @@ pub(crate) fn compile_spirv_bundle(
 #[cfg(test)]
 #[path = "tests/spirv_tests.rs"]
 mod tests;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpirvOptPolicy {
+    Available,
+    Warn,
+    Fail,
+}
+
+// `SPIRV_OPT=none` builds unoptimized SPIR-V, release builds included.
+const SPIRV_OPT_NONE: &str = "none";
+
+#[derive(Clone, Copy)]
+struct SpirvOptPolicyInputs<'a> {
+    profile: Option<&'a str>,
+    allow_unoptimized: bool,
+    tool_found: bool,
+}
+
+fn evaluate_spirv_opt_policy(inputs: SpirvOptPolicyInputs<'_>) -> SpirvOptPolicy {
+    if inputs.tool_found {
+        return SpirvOptPolicy::Available;
+    }
+    if inputs.allow_unoptimized {
+        return SpirvOptPolicy::Warn;
+    }
+    if inputs.profile == Some("release") {
+        SpirvOptPolicy::Fail
+    } else {
+        SpirvOptPolicy::Warn
+    }
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "build-script crate reads Cargo PROFILE and shader policy environment variables"
+)]
+#[expect(
+    clippy::print_stdout,
+    reason = "Cargo reads build-script directives from stdout"
+)]
+pub(crate) fn check_spirv_opt_policy(target: crate::PrecompileTarget) -> Result<(), String> {
+    if target != crate::PrecompileTarget::VulkanSpirV {
+        return Ok(());
+    }
+    for var in [
+        "SPIRV_OPT",
+        "ANDROID_NDK_HOME",
+        "ANDROID_NDK_ROOT",
+        "ANDROID_NDK",
+        "ANDROID_HOME",
+        "ANDROID_SDK_ROOT",
+        "VULKAN_SDK",
+    ] {
+        println!("cargo::rerun-if-env-changed={var}");
+    }
+    let profile = std::env::var("PROFILE").ok();
+    let allow_unoptimized = std::env::var("SPIRV_OPT").is_ok_and(|value| value == SPIRV_OPT_NONE);
+    match evaluate_spirv_opt_policy(SpirvOptPolicyInputs {
+        profile: profile.as_deref(),
+        allow_unoptimized,
+        tool_found: find_spirv_opt().is_some(),
+    }) {
+        SpirvOptPolicy::Available => Ok(()),
+        SpirvOptPolicy::Warn => {
+            println!(
+                "cargo::warning=emitting unoptimized SPIR-V: SPIRV_OPT=none, or no spirv-opt in SPIRV_OPT, PATH, ANDROID_NDK_HOME/ROOT, VULKAN_SDK or ANDROID_HOME/ndk"
+            );
+            Ok(())
+        }
+        SpirvOptPolicy::Fail => Err(
+            "release SPIR-V builds need spirv-opt and found none in SPIRV_OPT, PATH, ANDROID_NDK_HOME/ROOT, VULKAN_SDK or ANDROID_HOME/ndk: install spirv-tools, the Vulkan SDK or the Android NDK, or set SPIRV_OPT=none to build unoptimized SPIR-V"
+                .to_string(),
+        ),
+    }
+}

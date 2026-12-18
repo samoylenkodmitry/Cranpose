@@ -7,7 +7,7 @@ use cranpose_ui_graphics::space::Multisample;
 
 use super::GpuRenderer;
 use crate::{
-    fixed_pipeline::{FixedPipeline, FixedPipelineJob},
+    fixed_pipeline::{FixedPipeline, FixedPipelineJobFactory},
     pipeline_compiler::CompilerSend,
     scene_pass::{
         SAMPLES, ScenePipeline, ScenePipelineParts, ShadedVariant, SoftShadowMode, VolumeVariant,
@@ -22,13 +22,15 @@ impl GpuRenderer {
     // Hands `visit` every scene pipeline with the job that builds it.
     pub(super) fn for_each_scene_pipeline(
         &self,
-        visit: &mut dyn FnMut(&FixedPipeline, &dyn Fn() -> FixedPipelineJob),
+        visit: &mut dyn FnMut(super::PassDepth, &FixedPipeline, FixedPipelineJobFactory<'_>),
     ) {
         for samples in SAMPLES {
             for kind in ScenePipeline::ALL {
-                visit(self.scene_pass.pipeline(kind, samples), &|| {
-                    Box::new(self.scene_surface_pipeline_job(kind, samples))
-                });
+                visit(
+                    super::PassDepth::Off,
+                    self.scene_pass.pipeline(kind, samples),
+                    &|| Box::new(self.scene_surface_pipeline_job(kind, samples)),
+                );
             }
         }
     }

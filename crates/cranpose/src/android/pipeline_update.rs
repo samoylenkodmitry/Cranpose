@@ -60,6 +60,7 @@ fn prepare_after_update(data_dir: &Path) {
     let (gpu, _) = match super::device::acquire_shared_gpu(
         crate::app_launcher::AndroidGpuBackend::Vulkan,
         None,
+        None,
     ) {
         Ok(shared) => shared,
         Err(error) => {

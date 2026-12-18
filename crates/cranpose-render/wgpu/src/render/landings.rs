@@ -165,7 +165,7 @@ impl GpuRenderer {
                 self.pipelines.shape_pipelines.build_ahead(key);
             }
         }
-        self.for_each_fixed_pipeline(&mut |pipeline, job| {
+        self.for_each_fixed_pipeline(&mut |_, pipeline, job| {
             if records
                 .fixed
                 .iter()
