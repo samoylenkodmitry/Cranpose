@@ -187,6 +187,16 @@ impl PresentSurface {
         }
     }
 
+    // Waits until the GPU finishes every frame drawn so far, and frees what
+    // those frames held. The counted frames begin and end with no frame in
+    // flight, so a block that a frame's completion frees lands on the same
+    // side of the count in every run.
+    fn settle_gpu(&self) {
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("the GPU finishes the drawn frames");
+    }
+
     fn settle_pipelines(&mut self, shell: &mut AppShell<WgpuRenderer>) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let needed = self.images.len();
@@ -324,8 +334,14 @@ fn main() {
     if let Some(surface) = surface.as_mut() {
         surface.settle_pipelines(&mut shell);
     }
+    if let Some(surface) = surface.as_ref() {
+        surface.settle_gpu();
+    }
     let region = LedgerRegion::new();
     let peak_malloc = steady_frames(&mut shell, window, surface.as_mut(), frames);
+    if let Some(surface) = surface.as_ref() {
+        surface.settle_gpu();
+    }
     let steady = region.change();
     black_box(&mut shell);
     // The shell's teardown is no part of the counts.
