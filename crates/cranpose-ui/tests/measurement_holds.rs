@@ -1,10 +1,10 @@
-//! A layout whose measure holds for other constraints keeps its measurement
-//! while its parent's constraints stay inside the hold and measures again
-//! outside it. A layout whose measure holds for no other constraints
-//! measures again for every new constraint. Each frame lays out as a fresh
-//! composition of the same state does, for each form a kept measurement
-//! takes: with no baseline, one baseline or two, inside no padding, a
-//! uniform, uneven or fractional one, or an offset.
+// A layout whose measure holds for other constraints keeps its measurement
+// while its parent's constraints stay inside the hold and measures again
+// outside it. A layout whose measure holds for no other constraints
+// measures again for every new constraint. Each frame lays out as a fresh
+// composition of the same state does, for each form a kept measurement
+// takes: with no baseline, one baseline or two, inside no padding, a
+// uniform, uneven or fractional one, or an offset.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -40,7 +40,7 @@ impl Baselines {
     }
 }
 
-/// The modifiers around the glyph.
+// The modifiers around the glyph.
 #[derive(Clone, Copy, Debug)]
 enum Outer {
     None,
@@ -62,9 +62,9 @@ impl Outer {
     }
 }
 
-/// A leaf 40 by 20 within its constraints, with the baselines it is given.
-/// When `holds`, its measure at that size holds for every constraints that
-/// allow the size.
+// A leaf 40 by 20 within its constraints, with the baselines it is given.
+// When `holds`, its measure at that size holds for every constraints that
+// allow the size.
 #[derive(Clone)]
 struct Glyph {
     baselines: Baselines,
@@ -119,8 +119,8 @@ impl MeasurePolicy for Glyph {
     }
 }
 
-/// A leaf 10 by 40 with its first baseline at 30, which the row aligns the
-/// glyph's first baseline with.
+// A leaf 10 by 40 with its first baseline at 30, which the row aligns the
+// glyph's first baseline with.
 #[derive(Clone, PartialEq)]
 struct Marker;
 
@@ -184,9 +184,9 @@ fn rect(layout: &LayoutTree, tag: &str) -> (f32, f32, f32, f32) {
     (rect.x, rect.y, rect.width, rect.height)
 }
 
-/// Lays the glyph out in a row of each width of `steps` in turn and checks
-/// each frame against a fresh composition, and the glyph's measures so far
-/// against the count each step gives: the first difference, if any.
+// Lays the glyph out in a row of each width of `steps` in turn and checks
+// each frame against a fresh composition, and the glyph's measures so far
+// against the count each step gives: the first difference, if any.
 fn measures_as_its_hold_says(
     baselines: Baselines,
     outer: Outer,
@@ -235,8 +235,8 @@ fn measures_as_its_hold_says(
     None
 }
 
-/// Every difference of [`measures_as_its_hold_says`] over each baseline
-/// count and outer modifier.
+// Every difference of `measures_as_its_hold_says` over each baseline
+// count and outer modifier.
 fn differences(holds: bool, steps: &[(f32, usize)]) -> Vec<String> {
     BASELINES
         .into_iter()
