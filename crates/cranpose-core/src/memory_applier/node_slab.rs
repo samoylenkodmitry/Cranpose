@@ -3,7 +3,7 @@ use std::{
     mem::size_of,
 };
 
-use crate::{Node, RecycleOrigin, RecyclePools};
+use crate::{Node, NodeId, RecycleOrigin, RecyclePools};
 
 #[cfg(target_pointer_width = "32")]
 const SLAB_CHUNK_LEN: usize = 64;
@@ -321,6 +321,9 @@ pub(crate) trait ErasedNodeSlab {
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
     fn node_ref(&self, index: u32) -> Option<&dyn Node>;
+    // The parent of the node at `index`, in one call: a walk up the tree
+    // reads it at every step.
+    fn parent(&self, index: u32) -> Option<NodeId>;
     fn node_mut(&mut self, index: u32) -> Option<&mut dyn Node>;
     fn take_boxed(&mut self, index: u32) -> Option<Box<dyn Node>>;
     fn put_back_boxed(&mut self, index: u32, node: Box<dyn Node>);
@@ -349,6 +352,11 @@ impl<N: Node + 'static> ErasedNodeSlab for TypedSlab<N> {
     #[inline]
     fn node_ref(&self, index: u32) -> Option<&dyn Node> {
         self.slot_ref(index).map(|node| node as &dyn Node)
+    }
+
+    #[inline]
+    fn parent(&self, index: u32) -> Option<NodeId> {
+        self.slot_ref(index)?.parent()
     }
 
     #[inline]
@@ -474,6 +482,17 @@ impl NodeSlabs {
             return self.boxed.get(slot.index() as usize)?.as_deref();
         }
         self.slabs.get(usize::from(slot.slab))?.node_ref(slot.index)
+    }
+
+    #[inline]
+    pub(crate) fn parent(&self, slot: DenseSlot) -> Option<NodeId> {
+        if slot.is_empty() {
+            return None;
+        }
+        if slot.is_boxed() {
+            return self.boxed.get(slot.index() as usize)?.as_deref()?.parent();
+        }
+        self.slabs.get(usize::from(slot.slab))?.parent(slot.index)
     }
 
     #[inline]
