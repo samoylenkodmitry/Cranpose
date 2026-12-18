@@ -66,7 +66,7 @@ readonly PERIOD_WARMUP_FRAMES=189
 # line for that layout.
 readonly LAYOUTS=(
     "wall-t20 steady_frames steady_frames::steady_frames --scenario=wall --tier=20"
-    "patchwork-t17 steady_frames steady_frames::steady_frames --scenario=patchwork --tier=17"
+    "patchwork-t17 steady_frames steady_frames::steady_frames --scenario=patchwork --tier=17 --chat=inline"
     "gauntlet-t16 steady_frames steady_frames::steady_frames --scenario=gauntlet --tier=16"
     "gauntlet-t12 steady_frames steady_frames::steady_frames --scenario=gauntlet --tier=12"
     "feed steady_frames steady_frames::steady_frames --scenario=feed --speed=12000 --fcols=4 --ui=0.3"
@@ -118,7 +118,7 @@ readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 feed ticker ticke
 # of its own. FORMAT names the rows that this script writes; a new one
 # measures a kept base again.
 readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
-readonly FORMAT=10
+readonly FORMAT=11
 # BUILD names how this script builds a base; a kept base of another is
 # built again.
 readonly BUILD=3
@@ -183,7 +183,9 @@ job() {
     bin=$(fixed_path "$dir/bin/$side-$1")
     shift 2
     case $kind in
-    count) "${clean[@]}" "$bin" "${window[@]}" "$@" > "$out.count" 2>&1 ;;
+    # Without address randomization: the feed's malloc count follows where
+    # the process's blocks land, by one call in 60 frames.
+    count) "${clean[@]}" setarch "$(uname -m)" -R "$bin" "${window[@]}" "$@" > "$out.count" 2>&1 ;;
     copy) "${clean[@]}" "${dhat[@]}" --mode=copy --trace-malloc=yes "$bin" "${window[@]}" "$@" 2>&1 | ledger trace > "$out.$kind" ;;
     # The same run with no counted frames, for the copies whose stack
     # valgrind cut before it reached the counted frames' function.

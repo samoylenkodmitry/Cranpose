@@ -25,7 +25,7 @@ use cranpose_render_wgpu::{
 use cranpose_ui::text::{SpanStyle, TextUnit};
 use cranpose_ui_graphics::{Brush, Color, CornerRadii, GraphicsLayer, Rect, Stroke};
 use perf_compare::{
-    GauntletLoad, GauntletScreen, PatchworkLoad, PatchworkScreen, WallLoad, WallScreen,
+    ChatSource, GauntletLoad, GauntletScreen, PatchworkLoad, PatchworkScreen, WallLoad, WallScreen,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -874,7 +874,11 @@ fn main() {
         move || match screen {
             Screen::Wall => WallScreen(WallLoad { tier, freeze: 0 }),
             Screen::Gauntlet => GauntletScreen(GauntletLoad::new(tier)),
-            Screen::Patchwork => PatchworkScreen(PatchworkLoad { tier, freeze: 0 }),
+            Screen::Patchwork => PatchworkScreen(PatchworkLoad {
+                tier,
+                freeze: 0,
+                chat: ChatSource::Thread,
+            }),
             Screen::NonPlain => NonPlainScreen(tier),
             Screen::LongText => LongTextScreen(tier, Rc::clone(&long_text_capture)),
             Screen::Minimal => unreachable!("minimal screen returns above"),

@@ -3,11 +3,43 @@
 //! job makes the tokens in batches, in a Web Worker, and the page takes them
 //! from the batch it holds.
 
-#[cfg(target_family = "wasm")]
-pub(super) use worker::ChatFeed;
+use std::cell::Cell;
 
+#[cfg(target_family = "wasm")]
+use worker::ChatFeed;
+
+use super::patchwork::ChatSource;
 #[cfg(not(target_family = "wasm"))]
-pub(super) use crate::data::ChatFeed;
+use crate::data::ChatFeed;
+use crate::data::ChatToken;
+
+/// The tokens of one chat, from its source.
+pub(super) enum ChatTokens {
+    Feed(ChatFeed),
+    // The number of the last token made.
+    Inline(Cell<usize>),
+}
+
+impl ChatTokens {
+    pub(super) fn start(source: ChatSource) -> std::io::Result<Self> {
+        Ok(match source {
+            ChatSource::Thread => Self::Feed(ChatFeed::start()?),
+            ChatSource::Inline => Self::Inline(Cell::new(0)),
+        })
+    }
+
+    // The next token, when one has arrived; the inline source always has one.
+    pub(super) fn take(&self) -> Option<ChatToken> {
+        match self {
+            Self::Feed(feed) => feed.take(),
+            Self::Inline(count) => {
+                let next = count.get() + 1;
+                count.set(next);
+                Some(ChatToken::after(next))
+            }
+        }
+    }
+}
 
 #[cfg(target_family = "wasm")]
 mod worker {

@@ -24,11 +24,36 @@ use crate::data::{
     PatchTiles, WALL_GAP,
 };
 
-/// The patchwork's tier and the frame it freezes on; 0 runs on.
+/// The patchwork's tier, the frame it freezes on (0 runs on) and where its
+/// chat takes its tokens from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PatchworkLoad {
     pub tier: usize,
     pub freeze: u32,
+    pub chat: ChatSource,
+}
+
+/// Where the chat beside the patchwork takes its tokens from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ChatSource {
+    /// The data layer's thread, or a Web Worker in a browser: a frame shows
+    /// the tokens that arrived by then.
+    #[default]
+    Thread,
+    /// The frame's own thread: every frame shows `CHAT_TOKENS_PER_FRAME`
+    /// tokens, so a run that slows the data thread (under a profiler) shows
+    /// the same chat as any other.
+    Inline,
+}
+
+impl ChatSource {
+    /// The source of `--chat=NAME`: `inline`, or the thread.
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "inline" => Self::Inline,
+            _ => Self::Thread,
+        }
+    }
 }
 
 // One patch: its tiles and its size in points.
@@ -85,7 +110,7 @@ fn Patches(frame: MutableState<u32>, load: PatchworkLoad, grid: Grid) {
     // The desktop app draws the chat; a build without it leaves its column
     // empty.
     #[cfg(feature = "chat")]
-    let chat = rememberChat();
+    let chat = rememberChat(load.chat);
     #[cfg(feature = "chat")]
     let shown = chat.shown;
     let scroll_rows = data::patchwork_scroll_rows(grid.tiles.columns);
