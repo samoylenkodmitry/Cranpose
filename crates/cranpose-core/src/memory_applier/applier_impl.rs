@@ -102,6 +102,10 @@ impl Applier for MemoryApplier {
         Self::get_ref(self, id)
     }
 
+    fn node_has_type(&self, id: NodeId, ty: TypeId) -> bool {
+        self.has_type(id, ty)
+    }
+
     fn insert_recycled_node_or_create(
         &mut self,
         stable_id: NodeId,

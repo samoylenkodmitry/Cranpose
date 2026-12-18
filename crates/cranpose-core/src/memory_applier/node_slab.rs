@@ -491,6 +491,26 @@ impl NodeSlabs {
             .node_mut(slot.index)
     }
 
+    // Whether `slot` holds a node of the type `ty`: a slab answers by its
+    // type, with no call.
+    #[inline]
+    pub(crate) fn holds_type(&self, slot: DenseSlot, ty: TypeId) -> bool {
+        match slot.slab_id() {
+            Some(slab_id) => self.slab_types.get(usize::from(slab_id)) == Some(&ty),
+            None => {
+                slot.is_boxed()
+                    && self
+                        .boxed
+                        .get(slot.index() as usize)
+                        .and_then(Option::as_deref)
+                        .is_some_and(|node| {
+                            let node: &dyn Any = node;
+                            node.type_id() == ty
+                        })
+            }
+        }
+    }
+
     #[inline]
     pub(crate) fn typed_ref<N: Node + 'static>(&self, slot: DenseSlot) -> Option<&N> {
         match slot.slab_id() {

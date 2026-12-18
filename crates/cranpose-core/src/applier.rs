@@ -13,6 +13,13 @@ pub trait Applier: Any {
     fn get_ref(&self, id: NodeId) -> Result<&dyn Node, NodeError>;
     /// Removes the node `id` and the nodes below it.
     fn remove(&mut self, id: NodeId) -> Result<(), NodeError>;
+    /// Whether the live node `id` is of the type `ty`; `false` for an id with no live node.
+    fn node_has_type(&self, id: NodeId, ty: TypeId) -> bool {
+        self.get_ref(id).is_ok_and(|node| {
+            let node: &dyn Any = node;
+            node.type_id() == ty
+        })
+    }
 
     /// Opens a batch of commands, in which no layout pass runs: within it a
     /// dirty bubble may stop at an ancestor an earlier one passed

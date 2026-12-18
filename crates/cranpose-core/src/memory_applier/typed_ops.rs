@@ -270,6 +270,23 @@ impl MemoryApplier {
         (preferred_id, generation)
     }
 
+    // Whether the live node `id` is of the type `ty`: a slab answers by its
+    // type, with no call through a trait object.
+    #[inline]
+    pub(crate) fn has_type(&self, id: NodeId, ty: TypeId) -> bool {
+        match self.resolve_node_index(id) {
+            Some(physical_id) => self
+                .state
+                .slots
+                .get(physical_id)
+                .is_some_and(|&slot| self.state.slabs.holds_type(slot, ty)),
+            None => self.high_id_node(id).is_ok_and(|node| {
+                let node: &dyn Any = node;
+                node.type_id() == ty
+            }),
+        }
+    }
+
     /// Borrows the live node `id` directly as `N`, skipping trait-object downcasting when `N` is
     /// stored in a typed slab.
     #[inline]

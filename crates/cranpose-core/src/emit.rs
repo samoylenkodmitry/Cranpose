@@ -72,11 +72,7 @@ impl Composer {
                 let (type_ok, gen_ok) = {
                     let mut applier = self.borrow_applier();
                     let gen_ok = applier.node_generation(found.id) == found.generation;
-                    let type_ok = match applier.get_mut(found.id) {
-                        Ok(node) => node.as_any_mut().downcast_ref::<N>().is_some(),
-                        Err(_) => false,
-                    };
-                    (type_ok, gen_ok)
+                    (applier.node_has_type(found.id, TypeId::of::<N>()), gen_ok)
                 };
                 if type_ok && gen_ok {
                     break Some(found);

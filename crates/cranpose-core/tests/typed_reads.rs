@@ -1,3 +1,5 @@
+use std::any::TypeId;
+
 use cranpose_core::{
     Applier, Composition, Key, MemoryApplier, Node, NodeId, with_current_composer,
 };
@@ -47,6 +49,10 @@ fn compose_slab_nodes(composition: &mut Composition<MemoryApplier>) -> (NodeId, 
     ids.get().expect("the composition ran")
 }
 
+fn has_type<N: Node>(applier: &MemoryApplier, id: NodeId) -> bool {
+    applier.node_has_type(id, TypeId::of::<N>())
+}
+
 fn parent_label(applier: &MemoryApplier, id: NodeId) -> Option<u32> {
     applier.typed_ref::<Parent>(id).map(|node| node.label)
 }
@@ -73,6 +79,8 @@ fn a_typed_read_finds_a_slab_node_as_its_own_type_only() {
     assert_eq!(leaf_label(&applier, leaf), Some(2));
     assert_eq!(leaf_label(&applier, parent), None, "a Parent is no Leaf");
     assert_eq!(parent_label(&applier, leaf), None, "a Leaf is no Parent");
+    assert!(has_type::<Parent>(&applier, parent) && has_type::<Leaf>(&applier, leaf));
+    assert!(!has_type::<Leaf>(&applier, parent) && !has_type::<Parent>(&applier, leaf));
     assert!(!relabel_leaf(&mut applier, parent, 9));
     assert!(applier.typed_mut::<Parent>(leaf).is_none());
 
@@ -92,6 +100,7 @@ fn a_typed_read_finds_a_boxed_node_as_its_own_type_only() {
 
     assert_eq!(leaf_label(&applier, leaf), Some(3));
     assert_eq!(parent_label(&applier, leaf), None);
+    assert!(has_type::<Leaf>(&applier, leaf) && !has_type::<Parent>(&applier, leaf));
     assert!(applier.typed_mut::<Parent>(leaf).is_none());
     assert!(relabel_leaf(&mut applier, leaf, 4));
     assert_eq!(leaf_label(&applier, leaf), Some(4));
@@ -101,6 +110,10 @@ fn a_typed_read_finds_a_boxed_node_as_its_own_type_only() {
         leaf_label(&applier, leaf),
         None,
         "a removed node reads None"
+    );
+    assert!(
+        !has_type::<Leaf>(&applier, leaf),
+        "a removed node is no Leaf"
     );
     assert!(!relabel_leaf(&mut applier, leaf, 5));
 }
@@ -114,6 +127,7 @@ fn a_typed_read_finds_a_high_id_node_as_its_own_type_only() {
 
     assert_eq!(leaf_label(&applier, high), Some(6));
     assert_eq!(parent_label(&applier, high), None);
+    assert!(has_type::<Leaf>(&applier, high) && !has_type::<Parent>(&applier, high));
     assert!(applier.typed_mut::<Parent>(high).is_none());
     assert!(relabel_leaf(&mut applier, high, 8));
     assert_eq!(leaf_label(&applier, high), Some(8));
@@ -130,5 +144,6 @@ fn a_typed_read_of_an_id_never_made_reads_none() {
     let never = NodeId(leaf.0 + 1000);
 
     assert_eq!(leaf_label(&applier, never), None);
+    assert!(!has_type::<Leaf>(&applier, never));
     assert!(!relabel_leaf(&mut applier, never, 2));
 }
