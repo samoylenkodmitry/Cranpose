@@ -12,6 +12,7 @@ use cranpose_foundation::{
 
 use crate::{
     density::{Density, density_by_id},
+    rare_slots::RareSlot,
     text::{
         AnnotatedString, RenderString, TextLayoutOptions, TextStyle, layout_cache::CacheAdmission,
     },
@@ -35,11 +36,14 @@ pub struct TextModifierNode {
     density_and_flags: Cell<u16>,
     max_lines: u8,
     min_lines_and_wrap: u8,
+    // The slot in `UiThreadState::rare_text_measured_widths` of the measured
+    // widths that the layout cache does not hold.
+    measured_widths_slot: Cell<Option<RareSlot>>,
 }
 
 const _: () = assert!(
-    size_of::<TextModifierNode>() <= 48,
-    "TextModifierNode stays at most 48 B"
+    size_of::<TextModifierNode>() <= 56,
+    "TextModifierNode stays at most 56 B"
 );
 
 impl std::fmt::Debug for TextModifierNode {
@@ -58,11 +62,10 @@ impl std::fmt::Debug for TextModifierNode {
 
 impl Drop for TextModifierNode {
     fn drop(&mut self) {
-        if (self.flags() & FLAG_MEASURED_WIDTHS_IN_TABLE) != 0 {
-            let key = self.table_key();
+        if let Some(slot) = self.measured_widths_slot.get() {
             let _: Option<()> = crate::thread_state::try_with(|state| {
-                if let Ok(mut map) = state.rare_text_measured_widths.try_borrow_mut() {
-                    map.remove(&key);
+                if let Ok(mut slots) = state.rare_text_measured_widths.try_borrow_mut() {
+                    slots.remove(slot);
                 }
             });
         }
@@ -79,12 +82,11 @@ use cache::{TextBounds, TextLayoutCache};
 pub use element::TextModifierElement;
 pub(crate) use element::{RecentTextStyles, shared_text_style, style_render_hash};
 use packed_state::{
-    DENSITY_ID_RARE, FLAG_CHANGED, FLAG_HAS_MEASURED_BOUNDS, FLAG_MEASURED_WIDTHS_IN_TABLE,
-    FLAG_OVERFLOW_MASK, FLAG_OVERFLOW_SHIFT, MAX_LINES_RARE, MAX_LINES_UNBOUNDED, MIN_LINES_MASK,
-    MIN_LINES_RARE, OVERFLOW_CLIP, OVERFLOW_ELLIPSIS, OVERFLOW_MIDDLE_ELLIPSIS,
-    OVERFLOW_SCALE_DOWN, OVERFLOW_START_ELLIPSIS, OVERFLOW_VISIBLE, RUNTIME_FLAGS_MASK,
-    RareTextOptions, SOFT_WRAP_BIT, decode_admission, encode_density_id, encode_source_bits,
-    pack_text_state,
+    DENSITY_ID_RARE, FLAG_CHANGED, FLAG_HAS_MEASURED_BOUNDS, FLAG_OVERFLOW_MASK,
+    FLAG_OVERFLOW_SHIFT, MAX_LINES_RARE, MAX_LINES_UNBOUNDED, MIN_LINES_MASK, MIN_LINES_RARE,
+    OVERFLOW_CLIP, OVERFLOW_ELLIPSIS, OVERFLOW_MIDDLE_ELLIPSIS, OVERFLOW_SCALE_DOWN,
+    OVERFLOW_START_ELLIPSIS, OVERFLOW_VISIBLE, RUNTIME_FLAGS_MASK, RareTextOptions, SOFT_WRAP_BIT,
+    decode_admission, encode_density_id, encode_source_bits, pack_text_state,
 };
 
 #[derive(Clone)]
@@ -137,11 +139,6 @@ impl TextPreparedLayoutHandle {
 }
 
 impl TextModifierNode {
-    #[inline]
-    fn table_key(&self) -> usize {
-        std::ptr::from_ref(self) as usize
-    }
-
     #[inline]
     fn with_cache<R>(&self, read: impl FnOnce(&TextLayoutCache) -> R) -> R {
         let cache = self.cache.take();
@@ -224,24 +221,26 @@ impl TextModifierNode {
 
     #[inline]
     fn store_measured_widths_in_table(&self, widths: (f32, f32)) {
-        let key = self.table_key();
-        crate::thread_state::with(|state| {
-            state
-                .rare_text_measured_widths
-                .borrow_mut()
-                .insert(key, widths);
+        let held = self.measured_widths_slot.get();
+        let slot = crate::thread_state::with(|state| {
+            let mut slots = state.rare_text_measured_widths.borrow_mut();
+            match held.and_then(|slot| slots.get_mut(slot).map(|stored| (slot, stored))) {
+                Some((slot, stored)) => {
+                    *stored = widths;
+                    slot
+                }
+                None => slots.insert(widths),
+            }
         });
-        self.set_flag(FLAG_MEASURED_WIDTHS_IN_TABLE);
+        self.measured_widths_slot.set(Some(slot));
     }
 
     #[inline]
     fn clear_measured_widths_table(&self) {
-        if (self.flags() & FLAG_MEASURED_WIDTHS_IN_TABLE) != 0 {
-            let key = self.table_key();
+        if let Some(slot) = self.measured_widths_slot.take() {
             crate::thread_state::with(|state| {
-                state.rare_text_measured_widths.borrow_mut().remove(&key);
+                state.rare_text_measured_widths.borrow_mut().remove(slot);
             });
-            self.clear_flag(FLAG_MEASURED_WIDTHS_IN_TABLE);
         }
     }
 
@@ -249,7 +248,7 @@ impl TextModifierNode {
     fn preserve_inline_measured_widths(&self, cache: &TextLayoutCache) {
         let flags = self.flags();
         if (flags & FLAG_HAS_MEASURED_BOUNDS) != 0
-            && (flags & FLAG_MEASURED_WIDTHS_IN_TABLE) == 0
+            && self.measured_widths_slot.get().is_none()
             && let Some(widths) = cache.inline_measured_widths()
         {
             self.store_measured_widths_in_table(widths);
@@ -274,13 +273,12 @@ impl TextModifierNode {
 
     #[inline]
     fn measured_widths(&self) -> (f32, f32) {
-        if (self.flags() & FLAG_MEASURED_WIDTHS_IN_TABLE) != 0 {
-            let key = self.table_key();
+        if let Some(slot) = self.measured_widths_slot.get() {
             crate::thread_state::with(|state| {
                 state
                     .rare_text_measured_widths
                     .borrow()
-                    .get(&key)
+                    .get(slot)
                     .copied()
                     .unwrap_or((0.0, 0.0))
             })
@@ -646,6 +644,7 @@ impl TextModifierNode {
             density_and_flags: Cell::new(u16::from_le_bytes([initial_flags, packed.density_id])),
             max_lines: packed.max_lines,
             min_lines_and_wrap: packed.min_lines_and_wrap,
+            measured_widths_slot: Cell::new(None),
         }
     }
 

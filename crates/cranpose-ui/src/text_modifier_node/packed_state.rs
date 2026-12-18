@@ -6,20 +6,18 @@ use crate::{
 };
 
 // `flags` bits (low byte of `density_and_flags`):
-// - bit 0: `measured_widths_in_table` (spilled into `UiThreadState::rare_text_measured_widths`)
+// - bit 0: unused
 // - bit 1: `has_measured_bounds`
 // - bit 2: `changed`
 // - bits 3..=4: `CacheAdmission`
 // - bits 5..=7: `TextOverflow` kind (0..=5)
-pub(super) const FLAG_MEASURED_WIDTHS_IN_TABLE: u8 = 1 << 0;
 pub(super) const FLAG_HAS_MEASURED_BOUNDS: u8 = 1 << 1;
 pub(super) const FLAG_CHANGED: u8 = 1 << 2;
 pub(super) const FLAG_ADMISSION_SHIFT: u8 = 3;
 pub(super) const FLAG_ADMISSION_MASK: u8 = 0b11 << FLAG_ADMISSION_SHIFT;
 pub(super) const FLAG_OVERFLOW_SHIFT: u8 = 5;
 pub(super) const FLAG_OVERFLOW_MASK: u8 = 0b111 << FLAG_OVERFLOW_SHIFT;
-pub(super) const RUNTIME_FLAGS_MASK: u8 =
-    FLAG_MEASURED_WIDTHS_IN_TABLE | FLAG_HAS_MEASURED_BOUNDS | FLAG_CHANGED;
+pub(super) const RUNTIME_FLAGS_MASK: u8 = FLAG_HAS_MEASURED_BOUNDS | FLAG_CHANGED;
 
 // High byte of `density_and_flags`: interned `Density` id (`0..=254` inline,
 // `255` stored in `RareTextOptions::rare_density`).
