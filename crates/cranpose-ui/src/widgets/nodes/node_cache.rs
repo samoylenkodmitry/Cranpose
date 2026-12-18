@@ -652,7 +652,7 @@ impl NodeCache {
         } else {
             self.with_cache_mut(|cache| {
                 cache.clear_intrinsics();
-                let (_, hold_box, full_box) = cache.take_boxes();
+                let (hold_box, full_box) = cache.take_boxes();
                 *cache.inner_mut() =
                     CachedMeasurement::empty_with(Constraints::tight(0.0, 0.0), hold_box, full_box);
                 cache.is_unboxed_empty()
@@ -870,7 +870,7 @@ impl NodeCache {
                 rekeyed = true;
                 return;
             }
-            let (_, _, measured_box) = cache.take_boxes();
+            let (_, measured_box) = cache.take_boxes();
             *cache.inner_mut() = CachedMeasurement::pack_valid(
                 constraints,
                 measured,
@@ -925,7 +925,7 @@ impl NodeCache {
             return;
         }
         self.with_cache_mut(|cache| {
-            let (_, hold_box, measured_box) = cache.take_boxes();
+            let (hold_box, measured_box) = cache.take_boxes();
             *cache.inner_mut() = CachedMeasurement::pack_valid(
                 constraints,
                 measured,
