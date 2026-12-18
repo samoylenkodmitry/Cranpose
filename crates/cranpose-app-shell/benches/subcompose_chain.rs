@@ -26,6 +26,10 @@ use cranpose_ui::{
 };
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 
+#[path = "support/ledger_phase.rs"]
+mod ledger_phase;
+use ledger_phase::begin_ledger_phase;
+
 #[global_allocator]
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
@@ -358,7 +362,7 @@ fn assert_wear_scaling_window(
 
 fn begin_phase(output: OutputFormat, phase: &str) {
     if output == OutputFormat::SteadyLedger {
-        eprintln!("steady_frames: phase {phase}");
+        begin_ledger_phase(phase);
     }
 }
 

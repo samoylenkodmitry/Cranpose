@@ -55,6 +55,8 @@ TRACE_TOKEN = re.compile(
     r"\b(malloc|calloc|realloc|free|posix_memalign|memalign|aligned_alloc)\(([^()]*)\)"
     r"|= (0x[0-9A-Fa-f]+)|steady_frames: phase (\w+)")
 PHASE = re.compile(r"steady_frames: phase (\w+)")
+# The phases a bench marks, in their order.
+PHASES = ("start", "warmup", "steady", "end")
 
 
 def bench_counts(path):
@@ -134,18 +136,30 @@ def trace_filter(source, sink):
     new size), which it copies when it moves the block. Phases are the
     bench's `steady_frames: phase` lines; a run without them is one phase,
     `all`. Appends one `steady_ledger trace` line a phase, so that the log
-    stays small."""
+    stays small. Fails on a phase line that other output split, whose calls
+    it cannot place."""
     sizes = {}
     counts = defaultdict(Counter)
     bucket = counts["all"]
     # The sizes of the calls that wait for their address, oldest first.
     pending = deque()
+    # Phase lines begun, and those whose phase came whole.
+    begun = whole = 0
+
+    def enter(phase):
+        nonlocal bucket, whole
+        if phase not in PHASES:
+            raise SystemExit(f"steady_ledger: a split phase line names {phase!r}")
+        bucket = counts[phase]
+        whole += 1
+
     for line in source:
+        begun += line.count("steady_frames: phase")
         if not line.startswith("--"):
             sink.write(line)
             marker = PHASE.search(line)
             if marker:
-                bucket = counts[marker.group(1)]
+                enter(marker.group(1))
             continue
         tokens = list(TRACE_TOKEN.finditer(line))
         if not tokens:
@@ -154,7 +168,7 @@ def trace_filter(source, sink):
         for token in tokens:
             name, args, address, phase = token.groups()
             if phase:
-                bucket = counts[phase]
+                enter(phase)
             elif address:
                 if pending:
                     sizes[address] = pending.popleft()
@@ -176,6 +190,8 @@ def trace_filter(source, sink):
                     pending.append(int(count) * int(size))
                 else:
                     pending.append(int(args.rsplit(" ", 1)[1]))
+    if whole != begun:
+        raise SystemExit(f"steady_ledger: {begun - whole} of {begun} phase lines came split")
     for phase, bucket in counts.items():
         sink.write(f"steady_ledger trace {phase} "
                    + " ".join(f"{key}={bucket[key]}" for key in TRACED) + "\n")

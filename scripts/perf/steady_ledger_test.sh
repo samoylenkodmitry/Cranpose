@@ -127,6 +127,17 @@ TRACE
 check "the trace sums each phase and keeps other lines" 0 \
     "steady_ledger trace steady fresh=4 realloc=4 free=1 realloc_bytes=562" "$trace" 0
 check "the trace passes valgrind's own lines through" 0 "Total: 99 bytes" "$trace" 0
+# Another thread's calls can land between the writes of a phase line; the
+# calls after it then have no phase, so the trace fails.
+split() {
+    local description=$1 pattern=$2 output actual=0
+    output=$(python3 "$HERE/steady_ledger.py" trace 2>&1 <<< "$3") || actual=$?
+    check "$description" 1 "$pattern" "$output" "$actual"
+}
+split "a phase line split before its phase fails" "1 of 2 phase lines came split" \
+    $'steady_frames: phase start\n--7-- malloc(8)steady_frames: phase \n--7--  = 0xE0\nsteady\n'
+split "a phase line split inside its phase fails" "names 'ste'" \
+    $'--7-- malloc(8)steady_frames: phase ste\nady\n'
 
 # An A/B archives the whole repository, from a copy of the script three
 # levels down and run from a subdirectory: the archive holds the top's
