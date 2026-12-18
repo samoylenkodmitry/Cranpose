@@ -37,6 +37,10 @@ default = []
 # line and column positions. Never enable in release builds.
 hot-reload = []
 std-hash = []
+# Seeds the maps of `collections::map` from a sequence that each thread starts
+# anew, so a run hashes alike on every launch and its instruction counts
+# repeat. Only the bench app and the steady ledger's bench builds turn it on.
+fixed-hash-seed = []
 internal = []
 inspection = []
 # The diagnostic and ablation switches of `diagnostics::DIAGNOSTICS`; without

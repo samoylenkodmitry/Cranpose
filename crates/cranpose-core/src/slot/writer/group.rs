@@ -498,7 +498,8 @@ impl SlotWriteSession<'_> {
             return None;
         }
         let record = groups.get(cursor)?;
-        if !record.matches_key(key, &self.table.group_side) || record.parent_anchor != parent_anchor
+        if !record.matches_key(key, &self.table.explicit_keys)
+            || record.parent_anchor != parent_anchor
         {
             return None;
         }

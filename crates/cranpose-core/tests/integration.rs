@@ -8,6 +8,8 @@ mod derived_state_closure;
 mod derived_state_return;
 mod effect_cancellation;
 mod effects_and_frames;
+#[cfg(feature = "fixed-hash-seed")]
+mod fixed_hash_seed;
 mod global_writes;
 #[cfg(feature = "host-timers")]
 mod host_timers;

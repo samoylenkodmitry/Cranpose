@@ -118,7 +118,14 @@ readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 feed ticker ticke
 # of its own. FORMAT names the rows that this script writes; a new one
 # measures a kept base again.
 readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
-readonly FORMAT=6
+readonly FORMAT=10
+# BUILD names how this script builds a base; a kept base of another is
+# built again.
+readonly BUILD=3
+# Where the builds' debug info and `file!()` place the tree on every side.
+readonly SOURCE_ROOT=/src
+# The one path where every side builds, under the fat LTO lock.
+readonly BUILD_TREE="$SHARED/build/src"
 
 self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 
@@ -129,11 +136,24 @@ die() {
 
 # One measurement process: `--job RUN SIDE KIND ROW [BIN FN ARGS...]`, which
 # run_jobs hands to xargs. RUN names the run's directory, SIDE the binaries.
+# The process runs its binary from a fresh directory under $SHARED/exe whose
+# path has the same length on every run, in that directory, with an
+# environment of PATH and HOME alone: the client's stack holds the
+# executable's path and the environment, and strings of another length move
+# every stack address, and with them the instructions of the copies and
+# hashes that read them. A base's binaries and a head's then count alike for
+# the same code.
 job() {
     local run=$1 side=$2 kind=$3 row=$4
     shift 4
     local out="$dir/runs/$run/$row"
-    local fb="$dir/bin/$side-framebuffer_frame"
+    mkdir -p "$SHARED/exe"
+    exe=$(mktemp -d "$SHARED/exe/XXXXXXXX")
+    trap 'rm -rf "$exe"' EXIT
+    cd "$exe"
+    local clean=(env -i "PATH=$PATH" "HOME=$HOME")
+    local fb=""
+    case $kind in fb-*) fb=$(fixed_path "$dir/bin/$side-framebuffer_frame") ;; esac
     local warmup=$WARMUP_FRAMES
     case $PERIOD_ROWS in *" $row "*) warmup=$PERIOD_WARMUP_FRAMES ;; esac
     local window=(--warmup="$warmup" --frames="$COUNTED_FRAMES")
@@ -144,38 +164,50 @@ job() {
     local callgrind=(valgrind --tool=callgrind --callgrind-out-file="$out.$kind.out")
     case $kind in
     fb-instr)
-        SCREEN=dashboard PIXELS=rgb565 FRAMES="$COUNTED_FRAMES" "${callgrind[@]}" \
+        "${clean[@]}" SCREEN=dashboard PIXELS=rgb565 FRAMES="$COUNTED_FRAMES" "${callgrind[@]}" \
             --zero-before='framebuffer_frame::steady_frames*' "$fb" > "$out.$kind" 2>&1
         return
         ;;
     fb-instr-rgba)
-        SCREEN=dashboard FRAMES="$COUNTED_FRAMES" "${callgrind[@]}" \
+        "${clean[@]}" SCREEN=dashboard FRAMES="$COUNTED_FRAMES" "${callgrind[@]}" \
             --zero-before='framebuffer_frame::steady_frames*' "$fb" > "$out.$kind" 2>&1
         return
         ;;
     fb-*)
-        SCREEN=dashboard PIXELS=rgb565 FRAMES="${kind#fb-}" "${dhat[@]}" --mode=copy --trace-malloc=yes "$fb" 2>&1 |
+        "${clean[@]}" SCREEN=dashboard PIXELS=rgb565 FRAMES="${kind#fb-}" "${dhat[@]}" --mode=copy --trace-malloc=yes "$fb" 2>&1 |
             ledger trace > "$out.$kind"
         return
         ;;
     esac
-    local bin="$dir/bin/$side-$1" fn=$2
+    local bin fn=$2
+    bin=$(fixed_path "$dir/bin/$side-$1")
     shift 2
     case $kind in
-    count) "$bin" "${window[@]}" "$@" > "$out.count" 2>&1 ;;
-    copy) "${dhat[@]}" --mode=copy --trace-malloc=yes "$bin" "${window[@]}" "$@" 2>&1 | ledger trace > "$out.$kind" ;;
+    count) "${clean[@]}" "$bin" "${window[@]}" "$@" > "$out.count" 2>&1 ;;
+    copy) "${clean[@]}" "${dhat[@]}" --mode=copy --trace-malloc=yes "$bin" "${window[@]}" "$@" 2>&1 | ledger trace > "$out.$kind" ;;
     # The same run with no counted frames, for the copies whose stack
     # valgrind cut before it reached the counted frames' function.
-    empty) "${dhat[@]}" --mode=copy "$bin" --warmup="$warmup" --frames=0 "$@" > "$out.$kind" 2>&1 ;;
-    heap) "${dhat[@]}" "$bin" "${window[@]}" "$@" > "$out.$kind" 2>&1 ;;
+    empty) "${clean[@]}" "${dhat[@]}" --mode=copy "$bin" --warmup="$warmup" --frames=0 "$@" > "$out.$kind" 2>&1 ;;
+    heap) "${clean[@]}" "${dhat[@]}" "$bin" "${window[@]}" "$@" > "$out.$kind" 2>&1 ;;
     # Instructions from the window's function on, of which the process's
     # exit after it adds a few.
-    instr) "${callgrind[@]}" --zero-before="${fn}*" "$bin" "${window[@]}" "$@" \
+    instr) "${clean[@]}" "${callgrind[@]}" --zero-before="${fn}*" "$bin" "${window[@]}" "$@" \
         > "$out.$kind" 2>&1 ;;
-    instr-start) "${callgrind[@]}" --zero-before='steady_frames::start*' "$bin" --warmup=0 --frames=0 "$@" \
+    instr-start) "${clean[@]}" "${callgrind[@]}" --zero-before='steady_frames::start*' "$bin" --warmup=0 --frames=0 "$@" \
         > "$out.$kind" 2>&1 ;;
     *) die "unknown job $kind" ;;
     esac
+}
+
+# Links the side's binary BIN into the job's directory under the name it has
+# on every side, and prints the link.
+fixed_path() {
+    local bin=$1 name
+    name=${bin##*/}
+    name=${name#*-}
+    [ -e "$bin" ] || { echo "$bin"; return; }
+    ln "$bin" "$exe/$name" 2> /dev/null || cp "$bin" "$exe/$name"
+    echo "$exe/$name"
 }
 
 # The job lines of one run of SIDE's binaries into runs/RUN; with a third
@@ -224,7 +256,7 @@ ledger() {
 }
 
 rows_of() {
-    ledger rows "$dir/runs/$1" "$COUNTED_FRAMES" "$START_ROW" "$tools/steady_ledger_groups.txt" "$src"
+    ledger rows "$dir/runs/$1" "$COUNTED_FRAMES" "$START_ROW" "$tools/steady_ledger_groups.txt" "$SOURCE_ROOT"
 }
 
 # Runs a command that makes a fat LTO build, one at a time on the host, under
@@ -252,9 +284,10 @@ build_bin() {
     shift 3
     local json="$dir/build-$side-$name.json" exe
     (
-        cd "$src"
         [ -z "$target" ] || export CARGO_TARGET_DIR="$target"
-        fatlto "$@" --message-format=json-render-diagnostics
+        mkdir -p "$BUILD_TREE"
+        fatlto bash -c 'rsync -rlpc --delete --exclude /target/ "$1/" "$2/" && cd "$2" && shift 2 && exec "$@"' \
+            _ "$src" "$BUILD_TREE" "$@" --message-format=json-render-diagnostics
     ) > "$json"
     exe=$(grep "\"name\":\"$name\"" "$json" |
         grep -o '"executable":"[^"]*"' | tail -1 | cut -d'"' -f4)
@@ -269,20 +302,31 @@ build() {
     local side=$1 app_target=${2:-} ws_target=${3:-}
     mkdir -p "$dir/bin"
     export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_STRIP=none
+    # Every side builds in BUILD_TREE: cargo hashes the absolute path of the
+    # bench app's path dependencies into their crate ids, and so into every
+    # symbol and type id, and `file!()` names it. A base and a head of the
+    # same code then build alike.
+    export RUSTFLAGS="--remap-path-prefix=$BUILD_TREE=$SOURCE_ROOT"
     export CARGO_PROFILE_BENCH_DEBUG=line-tables-only CARGO_PROFILE_BENCH_STRIP=none
     build_bin "$side" steady_frames "$app_target" \
         cargo build --release --manifest-path benchmarks/compose-vs-cranpose/cranpose-app/Cargo.toml \
         --example steady_frames
+    # A tree whose cranpose-core has a fixed hash seed builds the benches
+    # with it, as the bench app's manifest does, so that their counts repeat.
+    local seed=()
+    if grep -q '^fixed-hash-seed' "$src/crates/cranpose-core/Cargo.toml"; then
+        seed=(--features cranpose-core/fixed-hash-seed)
+    fi
     build_bin "$side" framebuffer_frame "$ws_target" \
         cargo bench -p cranpose --no-default-features --features framebuffer,embedded-default-font \
-        --bench framebuffer_frame --no-run
+        "${seed[@]}" --bench framebuffer_frame --no-run
     if [ -f "$src/crates/cranpose-app-shell/benches/movable_content.rs" ]; then
         build_bin "$side" movable_content "$ws_target" \
-            cargo bench -p cranpose-app-shell --bench movable_content --no-run
+            cargo bench -p cranpose-app-shell "${seed[@]}" --bench movable_content --no-run
     fi
     if [ -f "$src/crates/cranpose-app-shell/benches/subcompose_chain.rs" ]; then
         build_bin "$side" subcompose_chain "$ws_target" \
-            cargo bench -p cranpose-app-shell --bench subcompose_chain --no-run
+            cargo bench -p cranpose-app-shell "${seed[@]}" --bench subcompose_chain --no-run
     fi
 }
 
@@ -336,7 +380,7 @@ ensure_base() {
     local tar=$1 sha=$2
     dir=$(base_dir "$sha")
     mkdir -p "$dir"
-    if [ ! -f "$dir/bin/built" ]; then
+    if [ "$(cat "$dir/bin/built" 2> /dev/null)" != "$BUILD" ]; then
         ensure_lock "$tar"
         fatlto "$self" --dir "$dir" --build-base "$tar"
     fi
@@ -400,10 +444,10 @@ job) job "${args[@]}"; exit ;;
 build-base)
     # Under the fat LTO lock; a lane can have built this base while this one
     # waited for it.
-    [ -f "$dir/bin/built" ] && exit 0
+    [ "$(cat "$dir/bin/built" 2> /dev/null)" = "$BUILD" ] && exit 0
     unpack "${args[0]}" "$SHARED/base/tree"
     build base "$SHARED/base/tree/target-app" "$SHARED/base/tree/target-ws"
-    touch "$dir/bin/built"
+    echo "$BUILD" > "$dir/bin/built"
     exit
     ;;
 esac

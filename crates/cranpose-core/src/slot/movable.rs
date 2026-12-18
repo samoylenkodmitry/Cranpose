@@ -9,8 +9,9 @@
 use smallvec::SmallVec;
 
 use super::{
-    DetachedSubtree, GroupKey, GroupRecord, GroupSideData, SlotTable, SlotWriteSession,
+    DetachedGroup, DetachedSubtree, GroupKey, SlotTable, SlotWriteSession,
     segments::{NodeSegment, PayloadSegment, extract_subtree_segment},
+    small_u64_map::SmallU64Map,
 };
 use crate::{
     AnchorId, Key,
@@ -25,36 +26,34 @@ pub(crate) const MOVABLE_PLACEHOLDER_STATIC_KEY: Key = Key(0x6d6f_7661_626c_6520
 
 #[derive(Default)]
 pub(crate) struct MovableIndex {
-    anchors: HashMap<Key, AnchorId>,
+    anchors: SmallU64Map,
 }
 
 impl MovableIndex {
     pub(in crate::slot) fn note_group(&mut self, key: GroupKey, anchor: AnchorId) {
         if let Some(id) = key.movable_id() {
-            self.anchors.insert(id, anchor);
+            self.anchors.insert(id.0, anchor.to_u64());
         }
     }
 
-    pub(in crate::slot) fn note_groups(&mut self, groups: &[GroupRecord], side: &GroupSideData) {
+    pub(in crate::slot) fn note_detached_groups(&mut self, groups: &[DetachedGroup]) {
         for group in groups {
-            if let Some(id) = side.movable_id(group) {
-                self.anchors.insert(id, group.anchor);
+            if let Some(id) = group.movable_id() {
+                self.anchors.insert(id.0, group.anchor.to_u64());
             }
         }
     }
 
-    pub(in crate::slot) fn forget_groups(&mut self, groups: &[GroupRecord], side: &GroupSideData) {
+    pub(in crate::slot) fn forget_detached_groups(&mut self, groups: &[DetachedGroup]) {
         for group in groups {
-            if let Some(id) = side.movable_id(group)
-                && self.anchors.get(&id) == Some(&group.anchor)
-            {
-                self.anchors.remove(&id);
+            if let Some(id) = group.movable_id() {
+                self.anchors.remove_if_eq(id.0, group.anchor.to_u64());
             }
         }
     }
 
     pub(in crate::slot) fn anchor(&self, id: Key) -> Option<AnchorId> {
-        self.anchors.get(&id).copied()
+        self.anchors.get(id.0).map(AnchorId::from_u64)
     }
 
     pub(in crate::slot) fn clear(&mut self) {
@@ -239,7 +238,7 @@ impl DetachedSubtree {
         let Some(offset) = self
             .groups
             .get(1..)
-            .and_then(|rest| rest.iter().position(GroupRecord::is_movable))
+            .and_then(|rest| rest.iter().position(|group| group.is_movable()))
         else {
             return Vec::new();
         };
@@ -254,7 +253,7 @@ impl DetachedSubtree {
         let mut index = start;
         while index < self.groups.len() {
             let group = &self.groups[index];
-            let Some(movable_id) = self.group_side.movable_id(group) else {
+            let Some(movable_id) = group.movable_id() else {
                 index += 1;
                 continue;
             };
@@ -302,21 +301,29 @@ impl DetachedSubtree {
     #[inline(never)]
     fn split_range(&mut self, index: usize, end: usize) -> Self {
         let mut groups = self.groups.drain(index..end).collect::<Vec<_>>();
-        let payloads = extract_subtree_segment::<PayloadSegment, _>(
+        let payloads = extract_subtree_segment::<PayloadSegment, _, _, _>(
             &mut self.groups,
             &self.group_side,
             &mut self.payloads,
             index,
             &mut groups,
         );
-        let nodes = extract_subtree_segment::<NodeSegment, _>(
+        let nodes = extract_subtree_segment::<NodeSegment, _, _, _>(
             &mut self.groups,
             &self.group_side,
             &mut self.nodes,
             index,
             &mut groups,
         );
-        let group_side = self.group_side.take_for_groups(&groups, &nodes);
+        let group_side = self.group_side.take_rare_for_groups(&groups, &nodes);
+        let source_origin = if nodes.iter().any(|node| {
+            let id = node.source_id();
+            id != super::types::NODE_SOURCE_ROOT_ID && id != super::types::NODE_SOURCE_SPILL_ID
+        }) {
+            self.source_origin.clone()
+        } else {
+            super::types::DetachedNodeSources::None
+        };
         let root_depth = groups[0].depth();
         for group in &mut groups {
             let shifted = group
@@ -332,6 +339,7 @@ impl DetachedSubtree {
         let subtree = Self {
             groups,
             group_side,
+            source_origin,
             payloads,
             nodes,
         };

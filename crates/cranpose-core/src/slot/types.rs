@@ -5,7 +5,7 @@ use std::{
 
 use smallvec::SmallVec;
 
-use super::{DeferredDrop, GroupRecord, GroupSideData, MOVABLE_STATIC_KEY, checked_usize_to_u32};
+use super::{DeferredDrop, DetachedGroup, GroupSideData, MOVABLE_STATIC_KEY, checked_usize_to_u32};
 use crate::{AnchorId, Key, NodeId, PackedNodeId, RecomposeScope, collections::map::HashSet};
 
 /// The root nodes of a group's subtree: most groups have a few, kept inline.
@@ -349,129 +349,9 @@ const _: () = assert!(
     "NodeRecord stays at most 16 B"
 );
 
-const NODE_SOURCE_LINEAR_LIMIT: usize = 16;
-pub(super) const NODE_SOURCE_ROOT_ID: u16 = 0;
-pub(super) const NODE_SOURCE_SPILL_ID: u16 = u16::MAX;
-const MAX_INTERNED_NODE_SOURCES: usize = (NODE_SOURCE_SPILL_ID - 1) as usize;
-
-const NODE_SOURCE_CACHE_LEN: usize = 32;
-
-#[derive(Default)]
-pub(super) struct NodeSourceInterner {
-    keys: Vec<Key>,
-    index: crate::collections::map::HashMap<Key, u16>,
-    fast_keys: [Key; NODE_SOURCE_CACHE_LEN],
-    fast_ids: [u16; NODE_SOURCE_CACHE_LEN],
-}
-
-impl NodeSourceInterner {
-    #[inline]
-    fn fast_slot(key: Key) -> usize {
-        let mixed = key.0.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        ((mixed >> 59) as usize) & (NODE_SOURCE_CACHE_LEN - 1)
-    }
-
-    #[inline]
-    pub(super) fn is_full(&self) -> bool {
-        self.keys.len() >= MAX_INTERNED_NODE_SOURCES
-    }
-
-    #[inline]
-    pub(super) fn lookup(&self, key: Key) -> Option<u16> {
-        if key == BRANCH_PATH_ROOT {
-            return Some(NODE_SOURCE_ROOT_ID);
-        }
-        let slot = Self::fast_slot(key);
-        let cached = self.fast_ids[slot];
-        if cached != 0 && self.fast_keys[slot] == key {
-            return Some(cached);
-        }
-        if self.index.is_empty() {
-            return self
-                .keys
-                .iter()
-                .position(|&known| known == key)
-                .map(|pos| u16::try_from(pos + 1).expect("linear interner fits in u16"));
-        }
-        self.index.get(&key).copied()
-    }
-
-    #[inline]
-    pub(super) fn intern(&mut self, key: Key) -> u16 {
-        if key == BRANCH_PATH_ROOT {
-            return NODE_SOURCE_ROOT_ID;
-        }
-        let slot = Self::fast_slot(key);
-        let cached = self.fast_ids[slot];
-        if cached != 0 && self.fast_keys[slot] == key {
-            return cached;
-        }
-        self.intern_miss(key, slot)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn intern_miss(&mut self, key: Key, slot: usize) -> u16 {
-        if self.index.is_empty() {
-            if let Some(pos) = self.keys.iter().position(|&known| known == key) {
-                let id = u16::try_from(pos + 1).expect("linear interner fits in u16");
-                self.fast_keys[slot] = key;
-                self.fast_ids[slot] = id;
-                return id;
-            }
-            if self.keys.len() < NODE_SOURCE_LINEAR_LIMIT {
-                self.keys.push(key);
-                let id = u16::try_from(self.keys.len()).expect("linear interner fits in u16");
-                self.fast_keys[slot] = key;
-                self.fast_ids[slot] = id;
-                return id;
-            }
-            self.index.reserve(self.keys.len() + 1);
-            for (pos, &known) in self.keys.iter().enumerate() {
-                self.index.insert(
-                    known,
-                    u16::try_from(pos + 1).expect("interned id fits in u16"),
-                );
-            }
-        }
-        if let Some(&id) = self.index.get(&key) {
-            self.fast_keys[slot] = key;
-            self.fast_ids[slot] = id;
-            return id;
-        }
-        if self.keys.len() >= MAX_INTERNED_NODE_SOURCES {
-            return NODE_SOURCE_SPILL_ID;
-        }
-        self.keys.push(key);
-        let id = u16::try_from(self.keys.len()).expect("interned id fits in u16");
-        self.index.insert(key, id);
-        self.fast_keys[slot] = key;
-        self.fast_ids[slot] = id;
-        id
-    }
-
-    #[inline]
-    pub(super) fn resolve(&self, id: u16) -> Key {
-        if id == NODE_SOURCE_ROOT_ID {
-            return BRANCH_PATH_ROOT;
-        }
-        self.keys
-            .get(usize::from(id - 1))
-            .copied()
-            .unwrap_or(BRANCH_PATH_ROOT)
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.keys.clear();
-        self.index.clear();
-        self.fast_ids = [0; NODE_SOURCE_CACHE_LEN];
-    }
-
-    pub(super) fn shrink_to_fit(&mut self) {
-        self.keys.shrink_to_fit();
-        self.index.shrink_to_fit();
-    }
-}
+pub(super) use super::node_source_interner::{
+    DetachedNodeSources, NODE_SOURCE_ROOT_ID, NODE_SOURCE_SPILL_ID, NodeSourceInterner,
+};
 
 impl NodeRecord {
     pub(super) fn with_lifecycle(
@@ -607,15 +487,16 @@ impl ActiveSubtreeRoot {
 pub(crate) const BRANCH_PATH_ROOT: Key = Key(0xcbf2_9ce4_8422_2325);
 
 pub(crate) struct DetachedSubtree {
-    pub(super) groups: Vec<GroupRecord>,
+    pub(super) groups: Vec<DetachedGroup>,
     pub(super) group_side: GroupSideData,
+    pub(super) source_origin: DetachedNodeSources,
     pub(super) payloads: Vec<PayloadRecord>,
     pub(super) nodes: Vec<NodeRecord>,
 }
 
 impl DetachedSubtree {
     #[cfg(test)]
-    fn root(&self) -> &GroupRecord {
+    fn root(&self) -> &DetachedGroup {
         self.groups
             .first()
             .expect("detached subtree must contain a root group")
@@ -623,13 +504,11 @@ impl DetachedSubtree {
 
     #[cfg(test)]
     pub(crate) fn root_key(&self) -> GroupKey {
-        self.group_side.group_key(self.root())
+        self.root().group_key()
     }
 
     pub(crate) fn root_key_checked(&self) -> Option<GroupKey> {
-        self.groups
-            .first()
-            .map(|group| self.group_side.group_key(group))
+        self.groups.first().map(DetachedGroup::group_key)
     }
 
     #[cfg(test)]
@@ -723,7 +602,7 @@ impl DetachedSubtree {
     }
 
     pub(crate) fn heap_bytes(&self) -> usize {
-        self.groups.capacity() * size_of::<GroupRecord>()
+        self.groups.capacity() * size_of::<DetachedGroup>()
             + self.payloads.capacity() * size_of::<PayloadRecord>()
             + self.nodes.capacity() * size_of::<NodeRecord>()
     }

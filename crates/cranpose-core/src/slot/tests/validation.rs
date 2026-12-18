@@ -82,9 +82,9 @@ fn validate_reports_duplicate_sibling_key_structurally() {
         session.end_group();
     }
 
-    let dup_key = table.group_side.group_key(&table.groups[1]);
+    let dup_key = table.explicit_keys.group_key(&table.groups[1]);
     table
-        .group_side
+        .explicit_keys
         .set_group_key(&mut table.groups[2], dup_key);
 
     assert_eq!(
@@ -456,7 +456,7 @@ fn compact_anchor_registry_storage_preserves_active_group_anchors() {
         .table
         .groups
         .iter()
-        .map(|group| (group.anchor, harness.table.group_side.group_key(group)))
+        .map(|group| (group.anchor, harness.table.explicit_keys.group_key(group)))
         .collect::<Vec<_>>();
 
     harness.table.compact_anchor_registry_storage(None);
@@ -475,7 +475,7 @@ fn compact_anchor_registry_storage_preserves_active_group_anchors() {
             .table
             .groups
             .iter()
-            .map(|group| (group.anchor, harness.table.group_side.group_key(group)))
+            .map(|group| (group.anchor, harness.table.explicit_keys.group_key(group)))
             .collect::<Vec<_>>(),
         group_keys_before
     );

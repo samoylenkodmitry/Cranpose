@@ -184,16 +184,19 @@ impl SlotTable {
         )
     }
 
-    fn extract_payload_segment_for_groups(
+    fn extract_payload_segment_for_groups<G: AsRef<GroupRecord> + AsMut<GroupRecord>>(
         &mut self,
         removed_group_index: usize,
-        removed_groups: &mut [GroupRecord],
+        removed_groups: &mut [G],
     ) -> Vec<PayloadRecord> {
-        if removed_groups.iter().any(|group| group.payload_len > 0) {
+        if removed_groups
+            .iter()
+            .any(|group| group.as_ref().payload_len > 0)
+        {
             let active_span = self.groups.len().saturating_sub(removed_group_index);
             self.record_segment_range_update_span(active_span + removed_groups.len());
         }
-        extract_subtree_segment::<PayloadSegment, _>(
+        extract_subtree_segment::<PayloadSegment, _, _, _>(
             &mut self.groups,
             &self.group_side,
             &mut self.payloads,
@@ -202,17 +205,17 @@ impl SlotTable {
         )
     }
 
-    fn restore_payload_segment_for_groups(
+    fn restore_payload_segment_for_groups<G: AsMut<GroupRecord>>(
         &mut self,
         insert_group_index: usize,
-        groups: &mut [GroupRecord],
+        groups: &mut [G],
         payloads: Vec<PayloadRecord>,
     ) {
         if !payloads.is_empty() {
             let active_span = self.groups.len().saturating_sub(insert_group_index);
             self.record_segment_range_update_span(active_span + groups.len());
         }
-        restore_subtree_segment::<PayloadSegment, _>(
+        restore_subtree_segment::<PayloadSegment, _, _>(
             &mut self.groups,
             &mut self.payloads,
             insert_group_index,
@@ -631,10 +634,10 @@ impl SlotTable {
         self.remove_payload_range(owner, payload_range)
     }
 
-    fn extract_payloads_for_groups(
+    fn extract_payloads_for_groups<G: AsRef<GroupRecord> + AsMut<GroupRecord>>(
         &mut self,
         removed_group_index: usize,
-        removed_groups: &mut [GroupRecord],
+        removed_groups: &mut [G],
         clear_locations: bool,
     ) -> Vec<PayloadRecord> {
         let removed = self.extract_payload_segment_for_groups(removed_group_index, removed_groups);
@@ -644,10 +647,10 @@ impl SlotTable {
         removed
     }
 
-    pub(super) fn detach_payloads_for_groups(
+    pub(super) fn detach_payloads_for_groups<G: AsRef<GroupRecord> + AsMut<GroupRecord>>(
         &mut self,
         removed_group_index: usize,
-        removed_groups: &mut [GroupRecord],
+        removed_groups: &mut [G],
     ) -> Vec<PayloadRecord> {
         self.extract_payloads_for_groups(removed_group_index, removed_groups, true)
     }
@@ -674,10 +677,10 @@ impl SlotTable {
         moved_payload_count
     }
 
-    pub(super) fn restore_payloads_for_groups(
+    pub(super) fn restore_payloads_for_groups<G: AsMut<GroupRecord>>(
         &mut self,
         insert_group_index: usize,
-        groups: &mut [GroupRecord],
+        groups: &mut [G],
         payloads: Vec<PayloadRecord>,
     ) {
         self.restore_payload_segment_for_groups(insert_group_index, groups, payloads);

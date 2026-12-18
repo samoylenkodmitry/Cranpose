@@ -79,7 +79,7 @@ impl SlotTable {
                 anchor: group.anchor,
                 parent_anchor: group.parent_anchor,
                 static_key: group.static_key,
-                explicit_key: self.group_side.explicit_key(group),
+                explicit_key: self.explicit_keys.explicit_key(group),
                 ordinal: group.ordinal,
                 scope_id: group.scope.as_ref().map(RecomposeScope::id),
                 depth: group.depth(),
@@ -137,7 +137,7 @@ impl SlotTable {
                 path: format!("group[{index}]"),
                 line: format!(
                     "Group(key={:?}, scope={:?}, subtree_len={}, payload_len={}, node_len={})",
-                    self.group_side.group_key(group),
+                    self.explicit_keys.group_key(group),
                     group.scope.as_ref().map(RecomposeScope::id),
                     group.subtree_len,
                     self.group_payload_len_at(index),

@@ -2,6 +2,7 @@ use std::{ops::Range, rc::Rc, sync::Arc};
 
 use crate::{
     ParagraphStyle, SpanStyle,
+    annotated_string_builder::clamp_subsequence_range,
     render_body::{RenderBody, RenderExtras, StyledRenderString, render_hash_impl},
 };
 
@@ -138,7 +139,7 @@ const _: () = {
 };
 
 impl RenderString {
-    fn from_parts(
+    pub(crate) fn from_parts(
         text: String,
         span_styles: Vec<RangeStyle<SpanStyle>>,
         paragraph_styles: Vec<RangeStyle<ParagraphStyle>>,
@@ -154,10 +155,10 @@ impl RenderString {
             RenderBody::Styled(Box::new(StyledRenderString {
                 text,
                 extras: RenderExtras {
-                    span_styles: span_styles.into_boxed_slice(),
-                    paragraph_styles: paragraph_styles.into_boxed_slice(),
-                    string_annotations: string_annotations.into_boxed_slice(),
-                    links: links.into_boxed_slice(),
+                    span_styles,
+                    paragraph_styles,
+                    string_annotations,
+                    links,
                 },
             }))
         } else {
@@ -310,7 +311,11 @@ fn contains(base: &Range<usize>, target: &Range<usize>) -> bool {
         && (base.end != target.end || (target.start == target.end) == (base.start == base.end))
 }
 
-fn count_overlapping_ranges<T>(styles: &[RangeStyle<T>], start: usize, end: usize) -> usize {
+pub(crate) fn count_overlapping_ranges<T>(
+    styles: &[RangeStyle<T>],
+    start: usize,
+    end: usize,
+) -> usize {
     styles
         .iter()
         .filter(|style| style.range.start.max(start) < style.range.end.min(end))
@@ -444,7 +449,7 @@ impl AnnotatedString {
 
     // The string of `content`'s links, with `handlers` for its clickable
     // ones in their order.
-    fn of_parts(content: RenderString, handlers: Vec<LinkHandler>) -> Self {
+    pub(crate) fn of_parts(content: RenderString, handlers: Vec<LinkHandler>) -> Self {
         Self {
             content: Arc::new(content),
             handlers: (!handlers.is_empty()).then(|| Rc::new(handlers)),
@@ -621,7 +626,7 @@ impl AnnotatedString {
     }
 
     // Every link annotation in order, each clickable one with its handler.
-    fn link_annotations(&self) -> impl Iterator<Item = RangeStyle<LinkAnnotation>> + '_ {
+    pub(crate) fn link_annotations(&self) -> impl Iterator<Item = RangeStyle<LinkAnnotation>> + '_ {
         let mut handlers = self.handlers.iter().flat_map(|handlers| handlers.iter());
         self.content.links().iter().map(move |link| RangeStyle {
             item: match &link.item {
@@ -673,325 +678,7 @@ impl From<&mut String> for AnnotatedString {
     }
 }
 
-/// A builder to construct `AnnotatedString`.
-#[derive(Debug, Default, Clone)]
-pub struct Builder {
-    text: String,
-    span_styles: Vec<MutableRange<SpanStyle>>,
-    paragraph_styles: Vec<MutableRange<ParagraphStyle>>,
-    string_annotations: Vec<MutableRange<StringAnnotation>>,
-    link_annotations: Vec<MutableRange<LinkAnnotation>>,
-    style_stack: Vec<StyleStackRecord>,
-}
-
-#[derive(Debug, Clone)]
-struct MutableRange<T> {
-    item: T,
-    start: usize,
-    end: usize,
-}
-
-#[derive(Debug, Clone)]
-struct StyleStackRecord {
-    style_type: StyleType,
-    index: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StyleType {
-    Span,
-    Paragraph,
-    StringAnnotation,
-    LinkAnnotation,
-}
-
-fn clamp_subsequence_range(text: &str, range: Range<usize>) -> Range<usize> {
-    let start = range.start.min(text.len());
-    let end = range.end.max(start).min(text.len());
-    start..end
-}
-
-// The ranges a builder collected, each from its start to its end.
-fn finished_ranges<T>(ranges: Vec<MutableRange<T>>) -> Vec<RangeStyle<T>> {
-    ranges
-        .into_iter()
-        .map(|range| RangeStyle {
-            item: range.item,
-            range: range.start..range.end,
-        })
-        .collect()
-}
-
-fn append_clipped_ranges<T: Clone>(
-    target: &mut Vec<MutableRange<T>>,
-    source: &[RangeStyle<T>],
-    source_range: Range<usize>,
-    target_offset: usize,
-) {
-    target.reserve_exact(count_overlapping_ranges(
-        source,
-        source_range.start,
-        source_range.end,
-    ));
-    for style in source {
-        let intersection_start = style.range.start.max(source_range.start);
-        let intersection_end = style.range.end.min(source_range.end);
-        if intersection_start < intersection_end {
-            target.push(MutableRange {
-                item: style.item.clone(),
-                start: (intersection_start - source_range.start) + target_offset,
-                end: (intersection_end - source_range.start) + target_offset,
-            });
-        }
-    }
-}
-
-impl Builder {
-    /// Creates a builder with no text.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Appends the given String to this Builder.
-    pub fn append(mut self, text: &str) -> Self {
-        self.text.push_str(text);
-        self
-    }
-
-    /// Appends the text of `annotated` together with its styles and annotations.
-    pub fn append_annotated(self, annotated: &AnnotatedString) -> Self {
-        self.append_annotated_subsequence(annotated, 0..annotated.len())
-    }
-
-    /// Appends the bytes of `annotated` in `range` with the styles and annotations that overlap
-    /// them. The range is clamped to the text and both ends must lie on character boundaries.
-    pub fn append_annotated_subsequence(
-        mut self,
-        annotated: &AnnotatedString,
-        range: Range<usize>,
-    ) -> Self {
-        let range = clamp_subsequence_range(annotated.text(), range);
-        if range.is_empty() {
-            return self;
-        }
-
-        debug_assert!(
-            annotated.text().is_char_boundary(range.start),
-            "the clamped range starts on a character"
-        );
-        debug_assert!(
-            annotated.text().is_char_boundary(range.end),
-            "the clamped range ends on a character"
-        );
-
-        let target_offset = self.text.len();
-        self.text.push_str(&annotated.text()[range.clone()]);
-        append_clipped_ranges(
-            &mut self.span_styles,
-            annotated.span_styles(),
-            range.clone(),
-            target_offset,
-        );
-        append_clipped_ranges(
-            &mut self.paragraph_styles,
-            annotated.paragraph_styles(),
-            range.clone(),
-            target_offset,
-        );
-        append_clipped_ranges(
-            &mut self.string_annotations,
-            annotated.string_annotations(),
-            range.clone(),
-            target_offset,
-        );
-        self.link_annotations
-            .reserve_exact(count_overlapping_ranges(
-                annotated.content.links(),
-                range.start,
-                range.end,
-            ));
-        for link in annotated.link_annotations() {
-            let start = link.range.start.max(range.start);
-            let end = link.range.end.min(range.end);
-            if start < end {
-                self.link_annotations.push(MutableRange {
-                    item: link.item,
-                    start: start - range.start + target_offset,
-                    end: end - range.start + target_offset,
-                });
-            }
-        }
-        self
-    }
-
-    /// Applies the given `SpanStyle` to any appended text until a corresponding `pop` is called.
-    ///
-    /// Returns the index of the pushed style, which can be passed to `pop_to` or used as an ID.
-    pub fn push_style(mut self, style: SpanStyle) -> Self {
-        let index = self.span_styles.len();
-        self.span_styles.push(MutableRange {
-            item: style,
-            start: self.text.len(),
-            end: usize::MAX,
-        });
-        self.style_stack.push(StyleStackRecord {
-            style_type: StyleType::Span,
-            index,
-        });
-        self
-    }
-
-    /// Applies the given `ParagraphStyle` to any appended text until a corresponding `pop` is called.
-    pub fn push_paragraph_style(mut self, style: ParagraphStyle) -> Self {
-        let index = self.paragraph_styles.len();
-        self.paragraph_styles.push(MutableRange {
-            item: style,
-            start: self.text.len(),
-            end: usize::MAX,
-        });
-        self.style_stack.push(StyleStackRecord {
-            style_type: StyleType::Paragraph,
-            index,
-        });
-        self
-    }
-
-    /// Pushes a string annotation covering subsequent appended text until the matching `pop`.
-    ///
-    /// JC parity: `Builder.pushStringAnnotation(tag, annotation)`
-    pub fn push_string_annotation(mut self, tag: &str, annotation: &str) -> Self {
-        let index = self.string_annotations.len();
-        self.string_annotations.push(MutableRange {
-            item: StringAnnotation {
-                tag: tag.to_string(),
-                annotation: annotation.to_string(),
-            },
-            start: self.text.len(),
-            end: usize::MAX,
-        });
-        self.style_stack.push(StyleStackRecord {
-            style_type: StyleType::StringAnnotation,
-            index,
-        });
-        self
-    }
-
-    /// Pushes a [`LinkAnnotation`] covering subsequent appended text.
-    /// Call `pop` when done, or use `with_link` for the block form.
-    ///
-    /// JC parity: `Builder.pushLink(link)`
-    pub fn push_link(mut self, link: LinkAnnotation) -> Self {
-        let index = self.link_annotations.len();
-        self.link_annotations.push(MutableRange {
-            item: link,
-            start: self.text.len(),
-            end: usize::MAX,
-        });
-        self.style_stack.push(StyleStackRecord {
-            style_type: StyleType::LinkAnnotation,
-            index,
-        });
-        self
-    }
-
-    /// Block form of `push_link` — mirrors JC's `withLink(link) { ... }` DSL.
-    ///
-    /// # Example
-    ///
-    /// ```rust,ignore
-    /// builder
-    ///     .append("Visit ")
-    ///     .with_link(
-    ///         LinkAnnotation::Url("https://developer.android.com".into()),
-    ///         |b| b.append("Android Developers"),
-    ///     )
-    ///     .append(".")
-    ///     .to_annotated_string()
-    /// ```
-    pub fn with_link(self, link: LinkAnnotation, block: impl FnOnce(Self) -> Self) -> Self {
-        let b = self.push_link(link);
-        let b = block(b);
-        b.pop()
-    }
-
-    /// Ends the style that was most recently pushed.
-    pub fn pop(mut self) -> Self {
-        if let Some(record) = self.style_stack.pop() {
-            match record.style_type {
-                StyleType::Span => {
-                    self.span_styles[record.index].end = self.text.len();
-                }
-                StyleType::Paragraph => {
-                    self.paragraph_styles[record.index].end = self.text.len();
-                }
-                StyleType::StringAnnotation => {
-                    self.string_annotations[record.index].end = self.text.len();
-                }
-                StyleType::LinkAnnotation => {
-                    self.link_annotations[record.index].end = self.text.len();
-                }
-            }
-        }
-        self
-    }
-
-    /// Completes the builder, resolving open styles to the end of the text.
-    pub fn to_annotated_string(mut self) -> AnnotatedString {
-        while let Some(record) = self.style_stack.pop() {
-            match record.style_type {
-                StyleType::Span => {
-                    self.span_styles[record.index].end = self.text.len();
-                }
-                StyleType::Paragraph => {
-                    self.paragraph_styles[record.index].end = self.text.len();
-                }
-                StyleType::StringAnnotation => {
-                    self.string_annotations[record.index].end = self.text.len();
-                }
-                StyleType::LinkAnnotation => {
-                    self.link_annotations[record.index].end = self.text.len();
-                }
-            }
-        }
-
-        let mut handlers = Vec::new();
-        let links = self
-            .link_annotations
-            .into_iter()
-            .map(|link| RangeStyle {
-                item: match link.item {
-                    LinkAnnotation::Url(url) => LinkKey::Url(url),
-                    LinkAnnotation::Clickable { tag, handler } => {
-                        handlers.push(handler);
-                        LinkKey::Clickable(tag)
-                    }
-                },
-                range: link.start..link.end,
-            })
-            .collect();
-        AnnotatedString::of_parts(
-            RenderString::from_parts(
-                self.text,
-                finished_ranges(self.span_styles),
-                finished_ranges(self.paragraph_styles),
-                finished_ranges(self.string_annotations),
-                links,
-            ),
-            handlers,
-        )
-    }
-
-    /// Applies `style` to the bytes of the text in `range`, as Compose's
-    /// `addStyle(style, start, end)`.
-    pub fn add_style(mut self, style: SpanStyle, range: Range<usize>) -> Self {
-        self.span_styles.push(MutableRange {
-            item: style,
-            start: range.start,
-            end: range.end,
-        });
-        self
-    }
-}
+pub use crate::annotated_string_builder::Builder;
 
 #[cfg(test)]
 #[path = "tests/annotated_string_tests.rs"]

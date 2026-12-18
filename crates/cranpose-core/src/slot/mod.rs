@@ -10,6 +10,7 @@ mod groups;
 mod introspection;
 mod lifecycle;
 mod movable;
+mod node_source_interner;
 mod nodes;
 mod payload;
 mod payload_anchors;
@@ -19,6 +20,7 @@ mod ranges;
 mod root_before;
 mod scopes;
 mod segments;
+mod small_u64_map;
 mod table;
 mod types;
 mod validate;
@@ -43,7 +45,7 @@ pub use debug::{
     SlotDebugSnapshot, SlotRetentionDebugStats, SlotTableDebugStats, SlotTableLocalDebugStats,
 };
 pub(crate) use detach::dispose_detached_node_now;
-use groups::{GroupRecord, GroupSideData};
+use groups::{DetachedGroup, ExplicitKeyMap, GroupRecord, GroupSideData};
 pub(crate) use lifecycle::{DeferredDrop, SlotLifecycleCoordinator};
 pub(crate) use movable::{
     MOVABLE_PLACEHOLDER_STATIC_KEY, MOVABLE_STATIC_KEY, MovableAttachment, MovableIndex,

@@ -158,7 +158,7 @@ impl SlotTable {
             node_len_inline: 0,
         };
         if key.explicit_key().is_some() {
-            self.group_side.set_group_key(&mut record, key);
+            self.explicit_keys.set_group_key(&mut record, key);
         }
         self.groups.insert(insert_index, record);
         self.anchors.move_active(anchor, insert_index);

@@ -477,16 +477,28 @@ impl ScrollMotionContextStore {
     }
 
     pub(crate) fn clear_transient_after_frame(&self) {
-        let contexts = {
+        let mut first: Option<Rc<ScrollMotionContextInner>> = None;
+        let mut rest: Vec<Rc<ScrollMotionContextInner>> = Vec::new();
+        {
             let mut contexts = self.contexts.borrow_mut();
-            let live = contexts
-                .values()
-                .filter_map(Weak::upgrade)
-                .collect::<Vec<_>>();
-            contexts.retain(|_, weak| weak.strong_count() > 0);
-            live
-        };
-        for inner in contexts {
+            contexts.retain(|_, weak| match weak.upgrade() {
+                Some(inner) => {
+                    if inner.transient_active.get() {
+                        if first.is_none() {
+                            first = Some(inner);
+                        } else {
+                            rest.push(inner);
+                        }
+                    }
+                    true
+                }
+                None => false,
+            });
+        }
+        if let Some(inner) = first {
+            ScrollMotionContext { inner }.clear_transient_after_frame();
+        }
+        for inner in rest {
             ScrollMotionContext { inner }.clear_transient_after_frame();
         }
     }
