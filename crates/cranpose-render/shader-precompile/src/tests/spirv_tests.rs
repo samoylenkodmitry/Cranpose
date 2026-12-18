@@ -102,3 +102,76 @@ fn resolve_spirv_opt_falls_back_through_ndk_roots_and_host_tags() {
 
     drop(fs::remove_dir_all(&root));
 }
+
+#[test]
+fn resolve_spirv_opt_discovers_vulkan_sdk_and_newest_android_sdk_ndk() {
+    let root = temp_ndk_dir("sdks");
+    let vulkan = root.join("vulkan");
+    let vulkan_bin = vulkan.join("bin/spirv-opt");
+    let sdk = root.join("android-sdk");
+    let ndk_old = sdk.join("ndk/26.1.10909125/shader-tools/darwin-x86_64/spirv-opt");
+    let ndk_new = sdk.join("ndk/30.0.16248370/shader-tools/darwin-x86_64/spirv-opt");
+    touch_file(&vulkan_bin);
+    touch_file(&ndk_old);
+    touch_file(&ndk_new);
+
+    let vulkan_str = vulkan.to_str().expect("utf8 path");
+    let sdk_str = sdk.to_str().expect("utf8 path");
+
+    assert_eq!(
+        resolve_spirv_opt_with_sdks(
+            None,
+            &[],
+            Some(vulkan_str),
+            &[Some(sdk_str)],
+            "macos",
+            "aarch64",
+            |p| p == vulkan_bin || p == ndk_new
+        ),
+        Some(vulkan_bin)
+    );
+    assert_eq!(
+        resolve_spirv_opt_with_sdks(None, &[], None, &[Some(sdk_str)], "macos", "aarch64", |p| p
+            == ndk_old
+            || p == ndk_new),
+        Some(ndk_new)
+    );
+
+    drop(fs::remove_dir_all(&root));
+}
+
+#[test]
+fn spirv_opt_policy_fails_release_without_the_tool_unless_opted_out() {
+    let policy = |profile, allow_unoptimized, tool_found| {
+        evaluate_spirv_opt_policy(SpirvOptPolicyInputs {
+            profile: Some(profile),
+            allow_unoptimized,
+            tool_found,
+        })
+    };
+    assert_eq!(policy("release", false, true), SpirvOptPolicy::Available);
+    assert_eq!(policy("release", false, false), SpirvOptPolicy::Fail);
+    assert_eq!(policy("release", true, false), SpirvOptPolicy::Warn);
+    assert_eq!(policy("debug", false, false), SpirvOptPolicy::Warn);
+}
+
+#[test]
+fn spirv_opt_none_skips_the_tool_found_on_path() {
+    let runs_everywhere = |_: &Path| true;
+    assert_eq!(
+        resolve_spirv_opt_with_sdks(None, &[], None, &[], "linux", "x86_64", runs_everywhere),
+        Some(PathBuf::from("spirv-opt"))
+    );
+    assert_eq!(
+        resolve_spirv_opt_with_sdks(
+            Some(SPIRV_OPT_NONE),
+            &[],
+            None,
+            &[],
+            "linux",
+            "x86_64",
+            runs_everywhere
+        ),
+        None
+    );
+}

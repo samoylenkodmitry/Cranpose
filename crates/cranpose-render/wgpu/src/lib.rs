@@ -386,8 +386,14 @@ impl WgpuRenderer {
         self.renderer_epoch = self.renderer_epoch.wrapping_add(1);
         self.frontend
             .reset_retained(PipelineCompilation::Background);
-        let handle =
-            self.spawn_present_thread(target, self.renderer_epoch, None, waker, (clock, observer))?;
+        let handle = self.spawn_present_thread(
+            target,
+            self.renderer_epoch,
+            None,
+            gpu_target::StartupWorkers::ColdAfterPlaceholder,
+            waker,
+            (clock, observer),
+        )?;
         self.backend = PresentBackend::Threaded(handle);
         Ok(())
     }
@@ -399,6 +405,7 @@ impl WgpuRenderer {
         target: GpuTarget,
         renderer_epoch: u64,
         shared_images: Option<render::SharedImageTextures>,
+        startup_workers: gpu_target::StartupWorkers,
         waker: Arc<dyn Fn() + Send + Sync>,
         (clock, observer): (
             Option<present_runtime::PresentClock>,
@@ -406,7 +413,7 @@ impl WgpuRenderer {
         ),
     ) -> Result<PresentHandle, WgpuRendererError> {
         let mut gpu = self.gpu_init(target, renderer_epoch, PipelineCompilation::Background);
-        gpu.startup_workers = gpu_target::StartupWorkers::Defer;
+        gpu.startup_workers = startup_workers;
         gpu.shared_images = shared_images;
         let init = PresentRuntimeInit {
             gpu,

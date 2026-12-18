@@ -363,24 +363,9 @@ impl ShaderModuleBundle {
     }
 
     /// Validates, precompiles, and writes `$OUT_DIR/<name>.rs`.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "build-script crate reads Cargo OUT_DIR"
-    )]
-    #[expect(
-        clippy::print_stdout,
-        reason = "Cargo reads build-script directives from stdout"
-    )]
     pub fn build(&self) -> Result<ModulePrecompileReport, String> {
-        let out_dir = std::env::var("OUT_DIR")
-            .map(PathBuf::from)
-            .map_err(|err| format!("OUT_DIR not set: {err}"))?;
-        let report = self.build_into(&out_dir)?;
-        if report.target == PrecompileTarget::VulkanSpirV {
-            println!("cargo::rerun-if-env-changed=SPIRV_OPT");
-            println!("cargo::rerun-if-env-changed=ANDROID_NDK_HOME");
-            println!("cargo::rerun-if-env-changed=ANDROID_NDK_ROOT");
-        }
+        let report = self.build_into(&crate::cargo_out_dir()?)?;
+        spirv::check_spirv_opt_policy(report.target)?;
         Ok(report)
     }
 

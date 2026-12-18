@@ -260,6 +260,7 @@ pub(crate) struct PresentState {
         SyncSender<()>,
         Receiver<()>,
     )>,
+    start_workers_after_placeholder: bool,
     renderer_epoch: u64,
     surface_epoch: u64,
     waiting_packet: Option<FramePacket>,
@@ -284,6 +285,10 @@ impl PresentState {
             observer,
         } = init;
         let device = Arc::clone(&gpu.target.device);
+        let defer_cold_workers = matches!(
+            gpu.startup_workers,
+            crate::gpu_target::StartupWorkers::ColdAfterPlaceholder
+        );
         let renderer_epoch = gpu.renderer_epoch;
         let mut submit = FrameSubmit::new(&gpu);
         let mut gpu_renderer = GpuRenderer::new(gpu);
@@ -304,12 +309,17 @@ impl PresentState {
             let waker = Arc::clone(&waker);
             move || waker()
         }));
-        if gpu_renderer.pipelines.needs_background_start() {
+        let start_workers_after_placeholder = if gpu_renderer.pipelines.needs_background_start() {
             status
                 .pending_background_work
                 .store(true, Ordering::Release);
-            waker();
-        }
+            if !defer_cold_workers {
+                waker();
+            }
+            defer_cold_workers
+        } else {
+            false
+        };
         Self {
             gpu_renderer,
             submit,
@@ -322,6 +332,7 @@ impl PresentState {
             test_target: None,
             #[cfg(feature = "test-support")]
             frame_hold: None,
+            start_workers_after_placeholder,
             renderer_epoch,
             surface_epoch: 0,
             waiting_packet: None,
@@ -333,12 +344,31 @@ impl PresentState {
         }
     }
 
+    fn start_deferred_startup_workers(&mut self) {
+        if self.start_workers_after_placeholder {
+            self.start_workers_after_placeholder = false;
+            self.status.start_pending_background_work();
+        }
+    }
+
     pub(crate) fn run(mut self, rx: PresentReceiver<PresentMsg>) {
         loop {
             let msg = if self.waiting_packet.is_some() {
                 match rx.try_recv() {
                     Ok(msg) => Some(msg),
                     Err(TryRecvError::Empty) => None,
+                    Err(TryRecvError::Disconnected) => break,
+                }
+            } else if self.start_workers_after_placeholder {
+                match rx.try_recv() {
+                    Ok(msg) => Some(msg),
+                    Err(TryRecvError::Empty) => {
+                        self.start_deferred_startup_workers();
+                        match rx.recv() {
+                            Some(msg) => Some(msg),
+                            None => break,
+                        }
+                    }
                     Err(TryRecvError::Disconnected) => break,
                 }
             } else {
@@ -362,6 +392,7 @@ impl PresentState {
         crate::apple_pool::drain_after(|| match msg {
             PresentMsg::Control(control) => self.handle_control(control),
             PresentMsg::Packet(packet) => {
+                self.start_deferred_startup_workers();
                 if self.waiting_packet.is_some() {
                     self.consume_waiting();
                 }
@@ -436,6 +467,7 @@ impl PresentState {
                     self.surface = Some(surface);
                     self.config = Some(config);
                     self.present_placeholder_frame();
+                    self.start_deferred_startup_workers();
                 } else {
                     // The window went before the thread took its surface:
                     // the surface goes unconfigured.
@@ -479,6 +511,7 @@ impl PresentState {
                 self.surface = Some(surface);
                 self.config = Some(config);
                 self.warm_image = None;
+                self.start_deferred_startup_workers();
             }
             PresentControl::ReturnSurface { reply } => {
                 self.cancel_waiting(CancelReason::SurfaceUnavailable);
@@ -516,6 +549,7 @@ impl PresentState {
         let format = self.gpu_renderer.surface_format();
         self.test_target = Some(TestTarget::new(&self.device, format, size, images));
         self.present_placeholder_frame();
+        self.start_deferred_startup_workers();
     }
 
     fn validate(&self, packet: &FramePacket) -> Option<CancelReason> {

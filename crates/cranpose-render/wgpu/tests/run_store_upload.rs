@@ -280,22 +280,36 @@ fn runs_recorded_anew_every_frame_share_a_draw_until_they_settle() {
             .map(|frame| present(&graph([frame; RUNS]), [frame; RUNS], "recorded anew"))
             .collect();
         assert!(
-            draws[4] < draws[1],
-            "{uploads}: runs recorded anew every frame share the arena's draws: {draws:?}"
+            draws.iter().all(|&count| count < RUNS as u32),
+            "{uploads}: runs recorded anew every frame share the arena's draws from frame 0: {draws:?}"
         );
-        // All runs but the last keep their recordings from here on: they
-        // draw from their own tables again, which still hold an older frame.
+        // All runs but the last keep their recordings from here on: once seen
+        // unchanged they promote to their own retained tables.
         let mut settled = graph([4; RUNS]);
+        let mut settled_draws = Vec::new();
         for frame in 5..10 {
             let mut frames = [4; RUNS];
             frames[RUNS - 1] = frame;
             settled.children[RUNS - 1] = graph(frames).children.swap_remove(RUNS - 1);
-            present(&settled, frames, "settled");
+            settled_draws.push(present(&settled, frames, "settled"));
         }
+        let max_settled = settled_draws.iter().copied().max().unwrap_or(0);
+        assert!(
+            max_settled >= RUNS as u32,
+            "{uploads}: settled runs must promote to stored tables: {settled_draws:?}"
+        );
         present(
             &graph([10; RUNS]),
             [10; RUNS],
             "changed once after settling",
+        );
+        // Changing every frame again after settling drops them back to the arena.
+        let resumed: Vec<u32> = (11..16)
+            .map(|frame| present(&graph([frame; RUNS]), [frame; RUNS], "volatile again"))
+            .collect();
+        assert!(
+            resumed[4] < max_settled,
+            "{uploads}: runs changing every frame after settling return to arena draws: {resumed:?}"
         );
     }
 }

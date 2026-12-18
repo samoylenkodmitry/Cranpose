@@ -4,6 +4,7 @@ import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.services.BuildService
 import org.gradle.api.services.BuildServiceParameters
+import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.process.ExecOperations
 import javax.inject.Inject
@@ -17,6 +18,10 @@ abstract class CranposeNativeBuild : DefaultTask() {
     /** A staged capability declaration for each ABI this variant packages. */
     @get:OutputDirectory
     abstract val declarationDir: DirectoryProperty
+
+    /** The Android NDK directory AGP resolved, forwarded to Cargo when unset in the environment. */
+    @get:Internal
+    abstract val ndkDirectory: DirectoryProperty
 
     /** Executes the variant's Cargo builds. */
     @get:Inject

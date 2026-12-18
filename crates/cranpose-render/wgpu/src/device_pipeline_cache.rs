@@ -251,23 +251,46 @@ impl SharedRuntimeShaders {
     }
 }
 
+struct DeviceCachePin {
+    device: Weak<wgpu::Device>,
+    cache: OnceLock<Arc<DevicePipelineCache>>,
+}
+
+static PINS: Mutex<Vec<Weak<DeviceCachePin>>> = Mutex::new(Vec::new());
+
 /// Keeps a shared device pipeline cache and its loss listener alive across host transitions.
 pub struct DeviceCacheHandle {
-    _cache: Arc<DevicePipelineCache>,
+    _pin: Arc<DeviceCachePin>,
     _sentry: Arc<DeviceErrorSentry>,
     _loss_guard: crate::DeviceLostHandler,
 }
 
 /// Pins the in-memory pipeline cache of `device` and calls `on_lost` when `device` is lost.
+///
+/// Defers disk cache I/O and driver cache creation until the first renderer on `device`
+/// opens [`DevicePipelineCache::of`], keeping the UI thread free of startup disk/driver waits.
 pub fn retain_device_cache(
     device: &Arc<wgpu::Device>,
     on_lost: impl Fn() + Send + Sync + 'static,
 ) -> DeviceCacheHandle {
-    let cache = DevicePipelineCache::of(device);
+    let pin = Arc::new(DeviceCachePin {
+        device: Arc::downgrade(device),
+        cache: OnceLock::new(),
+    });
+    {
+        let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(existing) = DevicePipelineCache::find_live(&mut live, device) {
+            let _ = pin.cache.set(existing);
+        } else {
+            let mut pins = PINS.lock().unwrap_or_else(PoisonError::into_inner);
+            pins.retain(|entry| entry.strong_count() > 0);
+            pins.push(Arc::downgrade(&pin));
+        }
+    }
     let loss_guard: crate::DeviceLostHandler = Arc::new(on_lost);
     let sentry = DeviceErrorSentry::watching(device, Some(Arc::clone(&loss_guard)));
     DeviceCacheHandle {
-        _cache: cache,
+        _pin: pin,
         _sentry: sentry,
         _loss_guard: loss_guard,
     }
@@ -369,6 +392,22 @@ impl DevicePipelineCache {
             watcher,
         });
         live.push(Arc::downgrade(&shared));
+        drop(live);
+        let mut pins = PINS.lock().unwrap_or_else(PoisonError::into_inner);
+        pins.retain(|entry| {
+            let Some(pin) = entry.upgrade() else {
+                return false;
+            };
+            if pin
+                .device
+                .upgrade()
+                .is_some_and(|pinned| Arc::ptr_eq(&pinned, device))
+            {
+                let _ = pin.cache.set(Arc::clone(&shared));
+                return false;
+            }
+            true
+        });
         shared
     }
 

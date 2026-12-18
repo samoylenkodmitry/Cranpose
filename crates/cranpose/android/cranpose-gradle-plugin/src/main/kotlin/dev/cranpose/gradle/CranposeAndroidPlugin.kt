@@ -135,7 +135,7 @@ class CranposeAndroidPlugin : Plugin<Project> {
         androidComponents.onVariants { variant ->
             val minSdk = variant.minSdk.apiLevel
             minimumVariantSdk = minOf(minimumVariantSdk ?: minSdk, minSdk)
-            val native = registerVariantNativeBuild(project, cranpose, variant)
+            val native = registerVariantNativeBuild(project, androidComponents, cranpose, variant)
             variant.sources.jniLibs?.addGeneratedSourceDirectory(native, CranposeNativeBuild::outputDir)
             contributeCranposeSources(project, cranpose, variant, native)
             checkManifest(project, cranpose, variant, native)
@@ -435,6 +435,7 @@ class CranposeAndroidPlugin : Plugin<Project> {
 
     private fun registerVariantNativeBuild(
         project: Project,
+        androidComponents: ApplicationAndroidComponentsExtension,
         cranpose: CranposeExtension,
         variant: ApplicationVariant,
     ): TaskProvider<CranposeNativeBuild> {
@@ -464,6 +465,7 @@ class CranposeAndroidPlugin : Plugin<Project> {
             group = "cranpose"
             outputDir.set(project.layout.buildDirectory.dir("generated/cranpose/${variant.name}/jniLibs"))
             declarationDir.set(project.layout.buildDirectory.dir("generated/cranpose/${variant.name}/capabilities"))
+            ndkDirectory.set(androidComponents.sdkComponents.ndkDirectory)
             outputs.upToDateWhen { false }
             usesService(cargo)
             doLast {
@@ -520,10 +522,23 @@ class CranposeAndroidPlugin : Plugin<Project> {
                             "cranpose: building $cargoPackage for $abi " +
                                 "with the $profile profile and ${pass.features.joinToString(",")}"
                         )
+                        val resolvedNdk = if (
+                            System.getenv("ANDROID_NDK_HOME").isNullOrEmpty() &&
+                                System.getenv("ANDROID_NDK_ROOT").isNullOrEmpty() &&
+                                environment["ANDROID_NDK_HOME"].isNullOrEmpty() &&
+                                environment["ANDROID_NDK_ROOT"].isNullOrEmpty()
+                        ) {
+                            ndkDirectory.orNull?.asFile?.takeIf { it.isDirectory }
+                        } else {
+                            null
+                        }
                         execOperations.exec {
                             workingDir = workspace
                             commandLine(listOf("cargo") + arguments)
                             environment(environment)
+                            if (resolvedNdk != null) {
+                                environment("ANDROID_NDK_HOME", resolvedNdk.absolutePath)
+                            }
                             environment(CAPABILITIES_DIR_VARIABLE, declarations.absolutePath)
                         }
                         val declaration = File(declarations, "$cargoPackage-capabilities.json")

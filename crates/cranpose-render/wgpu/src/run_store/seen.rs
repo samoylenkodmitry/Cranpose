@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
+use cranpose_core::collections::map::HashMap;
+use cranpose_render_common::graph::DrawCommandId;
 use cranpose_ui_graphics::ShapeRecorder;
 
+use super::{RunStore, STORE_RUN_MIN_RECORDS, STORES_RUNS};
 use crate::scene::RunDraw;
 
 // A stored run whose recording changed most of its tables in this many
@@ -76,5 +79,80 @@ impl Seen {
         self.changes >= VOLATILE_CHANGES
             && self.frame + 1 >= frame
             && !self.changes.is_multiple_of(VOLATILE_PROBE)
+    }
+}
+
+struct Candidate {
+    recording: Arc<ShapeRecorder>,
+    frame: u64,
+}
+
+// Tracks `>= STORE_RUN_MIN_RECORDS` runs drawn from the frame arena until a
+// subsequent frame sees the same recording unchanged. Runs rewritten every
+// frame (such as animated sparklines) stay in the arena without allocating
+// transient per-command GPU tables or compiling unused `Store` pipelines.
+#[derive(Default)]
+pub(super) struct Candidates {
+    entries: HashMap<DrawCommandId, Candidate>,
+}
+
+impl Candidates {
+    pub(super) fn is_settled(&self, command: DrawCommandId, run: &RunDraw) -> bool {
+        self.entries
+            .get(&command)
+            .is_some_and(|candidate| Arc::ptr_eq(&candidate.recording, &run.recorder))
+    }
+
+    pub(super) fn note(&mut self, command: DrawCommandId, run: &RunDraw, frame: u64) {
+        self.entries.insert(
+            command,
+            Candidate {
+                recording: Arc::clone(&run.recorder),
+                frame,
+            },
+        );
+    }
+
+    pub(super) fn remove(&mut self, command: DrawCommandId) {
+        self.entries.remove(&command);
+    }
+
+    pub(super) fn prune(&mut self, frame: u64) {
+        if !self.entries.is_empty() {
+            self.entries
+                .retain(|_, candidate| frame.saturating_sub(candidate.frame) <= 1);
+        }
+    }
+}
+
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "run admission, decided by the recordings a run drew, in seen"
+)]
+impl RunStore {
+    #[inline]
+    pub(crate) fn is_stored(&self, run: &RunDraw) -> bool {
+        STORES_RUNS
+            && self.mode.storage
+            && run.record_count() >= STORE_RUN_MIN_RECORDS
+            && run
+                .command()
+                .is_some_and(|command| match self.stored.get(&command) {
+                    Some(stored) => !stored.seen.volatile(self.frame),
+                    None => self.candidates.is_settled(command, run),
+                })
+    }
+
+    // Notes the recording of `run`, which draws from the arena: a stored run
+    // goes back to its tables once a frame leaves its recording as it was; a
+    // run not yet stored becomes a candidate that is stored once it settles.
+    pub(super) fn note_arena_run(&mut self, run: &RunDraw) {
+        let Some(command) = run.command() else { return };
+        if let Some(stored) = self.stored.get_mut(&command) {
+            stored.seen.note_arena(run, self.frame);
+            stored.last_used_frame = self.frame;
+        } else {
+            self.candidates.note(command, run, self.frame);
+        }
     }
 }

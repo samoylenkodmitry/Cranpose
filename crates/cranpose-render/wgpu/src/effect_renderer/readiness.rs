@@ -33,11 +33,23 @@ impl EffectRenderer {
             LayerComposite::GridBlit { masked } => {
                 let sampling = unmasked_nearest(CompositeSampleMode::Nearest, masked);
                 let variant = CompositeVariant::new(sampling, depth);
-                self.prefetch_blit(lane, device, SrcOver, variant)
+                self.prefetch_blit(
+                    lane,
+                    crate::fixed_pipeline::PrefetchCached::Skip,
+                    device,
+                    SrcOver,
+                    variant,
+                )
             }
             LayerComposite::FlatProjective => {
                 let texels = CompositeVariant::new(true, depth);
-                self.prefetch_projective(lane, device, SrcOver, texels)
+                self.prefetch_projective(
+                    lane,
+                    crate::fixed_pipeline::PrefetchCached::Skip,
+                    device,
+                    SrcOver,
+                    texels,
+                )
             }
         });
     }

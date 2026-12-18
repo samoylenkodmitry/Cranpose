@@ -182,15 +182,13 @@ impl FixedPipeline {
         }
     }
 
-    /// Builds the pipeline, which `job` makes, on `lane` ahead of its first
-    /// draw unless it is built, queued or in the loaded driver cache, or the
-    /// compiler builds nothing ahead (see [`PipelineCompiler::builds_ahead`]).
-    /// A pass asks for every pipeline it is about to draw with, so the
-    /// missing ones compile side by side. The pipeline while it is still to
-    /// land, for a caller that waits for it.
+    // Builds the pipeline, which `job` makes, on `lane` ahead of its first
+    // draw unless it is built, queued or (under `PrefetchCached::Skip`) in
+    // the loaded driver cache, or the compiler builds nothing ahead.
     pub(crate) fn prefetch<J>(
         &self,
         lane: CompileLane,
+        cached: PrefetchCached,
         compiler: &PipelineCompiler,
         backend: wgpu::Backend,
         job: impl FnOnce() -> J,
@@ -198,7 +196,10 @@ impl FixedPipeline {
     where
         J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
     {
-        if !compiler.builds_ahead() || self.resource.get().is_some() || self.cached.get() {
+        if !compiler.builds_ahead()
+            || self.resource.get().is_some()
+            || (cached == PrefetchCached::Skip && self.cached.get())
+        {
             return None;
         }
         let queued = self.queued_epoch.get();
@@ -286,9 +287,20 @@ impl FixedPipeline {
     }
 }
 
+// Whether a prefetch skips a pipeline marked present in the driver cache.
+// Current-pass prefetches skip cached entries because the pass builds them as
+// cache hits inline; future depth-gate prefetches queue them off-frame so the
+// depth gate stays closed until every depth pipeline is built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrefetchCached {
+    Skip,
+    Queue,
+}
+
 /// The creation of one fixed pipeline, owning clones of everything it reads
 /// so the background compiler can run it as well as the frame.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) type FixedPipelineJob = Box<dyn FnOnce() -> wgpu::RenderPipeline + Send + 'static>;
 #[cfg(target_arch = "wasm32")]
 pub(crate) type FixedPipelineJob = Box<dyn FnOnce() -> wgpu::RenderPipeline + 'static>;
+pub(crate) type FixedPipelineJobFactory<'a> = &'a dyn Fn() -> FixedPipelineJob;
