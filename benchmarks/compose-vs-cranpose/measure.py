@@ -206,8 +206,7 @@ class Device:
 
     def install(self, app, apk):
         """Installs `apk` as `app`, in place of an install signed by another
-        key, and compiles its Java ahead of time: `speed`, the Compose app's
-        best case, for every app alike."""
+        key, and compiles its Java ahead of time."""
         package = APPS[app]['package']
         for attempt in range(2):
             result = self.run(['install', '-r', '-d', str(apk)], INSTALL_TIMEOUT_S)
@@ -217,7 +216,12 @@ class Device:
                 self.adb('uninstall', package)
                 continue
             raise RuntimeError(f'{apk.name} did not install: {result.stdout.strip()} {result.stderr.strip()}')
-        self.shell('cmd', 'package', 'compile', '-m', 'speed', '-f', package)
+        self.compile_ahead(app)
+
+    def compile_ahead(self, app):
+        """Compiles `app`'s Java ahead of time: `speed`, the Compose app's best
+        case, for every app alike."""
+        self.shell('cmd', 'package', 'compile', '-m', 'speed', '-f', APPS[app]['package'])
 
     def adb(self, *args, timeout=120, check=True):
         result = self.run(args, timeout)
