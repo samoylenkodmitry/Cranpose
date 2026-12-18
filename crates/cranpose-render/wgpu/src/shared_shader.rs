@@ -169,6 +169,12 @@ pub(crate) fn has_parsed_cache() -> bool {
     HAS_PARSED.load(Ordering::Acquire) || crate::precompiled_stages::has_cached_modules()
 }
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[doc(hidden)]
+pub fn parsed_shaders_held() -> bool {
+    has_parsed_cache()
+}
+
 // Drops every parsed module, each after its cache's lock and before the
 // next: an idle compiler clears them in the middle of frames, so it
 // allocates nothing. Holding the list's lock across the caches keeps the

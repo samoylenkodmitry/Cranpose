@@ -158,8 +158,12 @@ pub use texture_2d::texture_2d_descriptor;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub use {
     inline_present_runtime::InlinePresentRuntime,
-    pipeline_compiler::{CompileHoldGuard, WorkerSpawnFailureGuard, background_compiles_in_flight},
+    pipeline_compiler::{
+        CompileHoldGuard, WorkerSpawnFailureGuard, background_compile_threads,
+        background_compiles_in_flight,
+    },
     present_thread::{FrameHold, HoldPoint},
+    shared_shader::parsed_shaders_held,
     test_target::TestImages,
 };
 #[cfg(not(target_arch = "wasm32"))]

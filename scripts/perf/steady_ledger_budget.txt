@@ -149,8 +149,13 @@
 # c778dc67e, or the earlier spread where that was larger: two whole ledger
 # runs (the two sides of a self A/B) and three runs of the -present rows
 # alone under the exclusive host lock, whose copied bytes spread wider than
-# the whole runs did. live jumps by about 50 blocks a frame from one run
-# to the next; the same self A/B gave backdrop-miss-64-present that jump.
+# the whole runs did. The live spreads of the other -present rows still
+# hold a jump of about 50 blocks a frame: the compiler's idle threads
+# dropped their parsed shader modules (2,984 blocks) on a 2 s clock, inside
+# the window in some runs. A count of frames times that release now. A self
+# A/B after it (0a978048d) still moved live by -9.05 on shadows-64-present,
+# +0.23 on blurs-64-present and -0.07 on backdrop-hit-present, and three
+# runs of that binary gave backdrop-hit-present 22.00 and 22.02 reallocs.
 # row             metric                    budget     spread   (3 runs)
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
@@ -235,7 +240,7 @@ blur-shader-present copied                     268945        269
 blur-shader-present realloc_bytes               31365          0
 blur-shader-present peak_malloc                236.00       2.00
 backdrop-hit-present malloc                      89.05       0.10
-backdrop-hit-present realloc                     22.00       0.00
+backdrop-hit-present realloc                     22.00       0.02
 backdrop-hit-present live                        -0.60      49.80
 backdrop-hit-present copied                     118433        279
 backdrop-hit-present realloc_bytes               30480          0
@@ -272,10 +277,10 @@ backdrop-hit-64-present realloc_bytes               65296          0
 backdrop-hit-64-present peak_malloc                 91.00       3.00
 backdrop-miss-64-present malloc                     168.03       0.10
 backdrop-miss-64-present realloc                     45.50       0.00
-backdrop-miss-64-present live                         0.00      49.67
+backdrop-miss-64-present live                         0.00       0.17
 backdrop-miss-64-present copied                     597601        425
 backdrop-miss-64-present realloc_bytes               50768          0
-backdrop-miss-64-present peak_malloc                170.00       2.00
+backdrop-miss-64-present peak_malloc                170.00       1.00
 shadows-64-present malloc                    6494.08       3.57
 shadows-64-present realloc                    124.00       0.60
 shadows-64-present live                        44.40      59.55

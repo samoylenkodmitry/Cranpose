@@ -115,4 +115,18 @@ impl PresentBackend {
             Self::None => true,
         }
     }
+
+    // Asks the idle compiler threads to let go once no job is left.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn release_idle_compiler(&self) {
+        match self {
+            Self::Sync(sync) => sync.renderer.pipelines.compiler.release_when_idle(),
+            Self::Threaded(handle) => {
+                if let Some(compiler) = handle.status().compiler.get() {
+                    compiler.release_when_idle();
+                }
+            }
+            Self::None => {}
+        }
+    }
 }
