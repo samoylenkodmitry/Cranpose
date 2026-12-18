@@ -1,11 +1,8 @@
 // Per-parent frame borrowed by children during a layout or intrinsics pass.
 
-use std::{
-    cell::Cell,
-    rc::{Rc, Weak},
-};
+use std::{cell::Cell, rc::Rc};
 
-use cranpose_core::{NodeError, NodeId, NodeIdCell, collections::id_pages::IdPages};
+use cranpose_core::{NodeError, NodeId, NodeIdCell};
 
 use super::super::LayoutBuilderState;
 use crate::{thread_state, widgets::nodes::LayoutParts};
@@ -36,20 +33,14 @@ impl Drop for LayoutChildFrame {
         let has_z = (packed & FRAME_PLACED_Z_INDEX_MASK) != 0;
         if bound || has_z {
             let key = self.table_key();
-            let parent = self.parent.get();
-            let removed = thread_state::try_with(|state| {
+            let _: Option<()> = thread_state::try_with(|state| {
                 if bound && let Ok(mut builders) = state.bound_layout_builders.try_borrow_mut() {
                     builders.unbind(key);
                 }
-                if has_z
-                    && let Some(parent) = parent
-                    && let Ok(mut parents) = state.z_index_parent_parts.try_borrow_mut()
-                {
-                    return take_z_index_parent(&mut parents, parent);
+                if has_z && let Ok(mut map) = state.z_index_parent_parts.try_borrow_mut() {
+                    map.remove(&key);
                 }
-                None
             });
-            drop(removed);
         }
     }
 }
@@ -145,21 +136,16 @@ impl LayoutChildFrame {
         match change {
             PlacedZIndexChange::Added(Some(parent)) if count == 1 => {
                 parent.layout_state().set_places_children_with_z_index(true);
-                if let Some(id) = self.parent.get() {
-                    let weak = Some(Rc::downgrade(parent));
-                    thread_state::with(|state| {
-                        state
-                            .z_index_parent_parts
-                            .borrow_mut()
-                            .insert_held(id.0, weak);
-                    });
-                }
+                let key = self.table_key();
+                let weak = Rc::downgrade(parent);
+                thread_state::with(|state| {
+                    state.z_index_parent_parts.borrow_mut().insert(key, weak);
+                });
             }
             PlacedZIndexChange::Removed if count == 0 => {
-                let weak = self.parent.get().and_then(|id| {
-                    thread_state::with(|state| {
-                        take_z_index_parent(&mut state.z_index_parent_parts.borrow_mut(), id)
-                    })
+                let key = self.table_key();
+                let weak = thread_state::with(|state| {
+                    state.z_index_parent_parts.borrow_mut().remove(&key)
                 });
                 if let Some(parent) = weak.and_then(|weak| weak.upgrade()) {
                     parent
@@ -191,13 +177,11 @@ impl LayoutChildFrame {
     // node with the same parts.
     pub(in crate::layout) fn start_over(&self) {
         self.unbind();
-        if self.has_z_index_children()
-            && let Some(parent) = self.parent.get()
-        {
-            let removed = thread_state::with(|state| {
-                take_z_index_parent(&mut state.z_index_parent_parts.borrow_mut(), parent)
+        if self.has_z_index_children() {
+            let key = self.table_key();
+            thread_state::with(|state| {
+                state.z_index_parent_parts.borrow_mut().remove(&key);
             });
-            drop(removed);
         }
         self.parent.set(None);
         self.pass_and_z_index.set(0);
@@ -215,18 +199,4 @@ impl LayoutChildFrame {
             }
         });
     }
-}
-
-// Takes the parts that `parents` holds for `parent`, with no page made for
-// an id that holds none.
-fn take_z_index_parent(
-    parents: &mut IdPages<Option<Weak<LayoutParts>>>,
-    parent: NodeId,
-) -> Option<Weak<LayoutParts>> {
-    if parents.entry(parent.0).is_none_or(Option::is_none) {
-        return None;
-    }
-    let mut taken = None;
-    parents.update(parent.0, |entry| taken = entry.take());
-    taken
 }

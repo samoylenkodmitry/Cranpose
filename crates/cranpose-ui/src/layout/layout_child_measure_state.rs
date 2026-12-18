@@ -7,7 +7,7 @@ use std::{
 };
 
 use cranpose_core::{MemoryApplier, Node, NodeError, NodeId, NodeIdCell};
-use cranpose_ui_layout::{Constraints, Placement};
+use cranpose_ui_layout::{Constraints, FlexParentData, ParentData, Placement};
 use smallvec::SmallVec;
 
 use super::{
@@ -17,7 +17,7 @@ use super::{
 use crate::{
     modifier::{Point, SharedParentData},
     render_state::AppContext,
-    subcompose_layout::SubcomposeLayoutNode,
+    subcompose_layout::{SubcomposeLayoutNode, SubcomposeSlot},
     widgets::nodes::{
         IntrinsicKind, LayoutCells, LayoutNode, LayoutParts, node_pool_limit::KEPT_CHILD_ROOM,
     },
@@ -106,12 +106,9 @@ impl LayoutBuilderState {
     }
 }
 
-mod child_rare_table;
 mod layout_child_frame;
 mod placements;
-mod record_rare_data;
 
-pub(crate) use child_rare_table::ChildRareTable;
 use layout_child_frame::PlacedZIndexChange;
 pub(super) use layout_child_frame::{ChildPass, LayoutChildFrame};
 pub(super) use placements::{index_placements, inherited_alignment_lines, placement_for_child};
@@ -148,13 +145,11 @@ const FLAG_HAS_SUBCOMPOSE_SLOT: u32 = 1 << (FLAGS_SHIFT + 11);
 // has one parent: the parent lists the parts of its children, and reads
 // and writes each child's record there.
 pub(crate) struct LayoutChildMeasureState {
-    // The child, `None` until a parent binds the record or a subcompose
-    // parent gives it a slot.
+    // The child, `None` until a parent binds the record.
     node_id: NodeIdCell,
     // Low 20 bits: last bound cache revision; high 12 bits: `FLAG_*`.
     // Rare `SharedParentData` and `SubcomposeSlot` live in `UiThreadState`
-    // by the child's id, gated by `FLAG_HAS_PARENT_DATA` and
-    // `FLAG_HAS_SUBCOMPOSE_SLOT`.
+    // gated by `FLAG_HAS_PARENT_DATA` and `FLAG_HAS_SUBCOMPOSE_SLOT`.
     revision_and_flags: Cell<u32>,
     // The children list and frame of the parent that bound the record last,
     // held weak so parent and child records form no cycle.
@@ -165,6 +160,24 @@ const _: () = assert!(
     size_of::<LayoutChildMeasureState>() <= 16,
     "LayoutChildMeasureState stays at most 16 B"
 );
+
+impl Drop for LayoutChildMeasureState {
+    fn drop(&mut self) {
+        let has_pd = self.flag(FLAG_HAS_PARENT_DATA);
+        let has_slot = self.flag(FLAG_HAS_SUBCOMPOSE_SLOT);
+        if has_pd || has_slot {
+            let key = self.table_key();
+            let _: Option<()> = crate::thread_state::try_with(|state| {
+                if has_pd && let Ok(mut map) = state.child_parent_data.try_borrow_mut() {
+                    map.remove(&key);
+                }
+                if has_slot && let Ok(mut map) = state.child_subcompose_slots.try_borrow_mut() {
+                    map.remove(&key);
+                }
+            });
+        }
+    }
+}
 
 impl Default for LayoutChildMeasureState {
     fn default() -> Self {
@@ -210,6 +223,32 @@ impl LayoutChildMeasureState {
         let flags = self.revision_and_flags.get() & !REVISION_MASK;
         self.revision_and_flags
             .set(flags | (revision & REVISION_MASK));
+    }
+
+    #[inline]
+    pub(super) fn subcompose_slot(&self) -> Option<SubcomposeSlot> {
+        self.flag(FLAG_HAS_SUBCOMPOSE_SLOT).then(|| {
+            let key = self.table_key();
+            crate::thread_state::with(|s| s.child_subcompose_slots.borrow().get(&key).copied())
+        })?
+    }
+
+    pub(super) fn set_subcompose_slot(&self, slot: Option<SubcomposeSlot>) {
+        let Some(slot) = slot else {
+            self.clear_subcompose_slot();
+            return;
+        };
+        let key = self.table_key();
+        crate::thread_state::with(|s| s.child_subcompose_slots.borrow_mut().insert(key, slot));
+        self.set_flag(FLAG_HAS_SUBCOMPOSE_SLOT, true);
+    }
+
+    fn clear_subcompose_slot(&self) {
+        if self.flag(FLAG_HAS_SUBCOMPOSE_SLOT) {
+            let key = self.table_key();
+            crate::thread_state::with(|s| s.child_subcompose_slots.borrow_mut().remove(&key));
+            self.set_flag(FLAG_HAS_SUBCOMPOSE_SLOT, false);
+        }
     }
 
     #[inline]
@@ -356,6 +395,92 @@ impl LayoutChildMeasureState {
         self.with_frame(|frame| frame.record_error(err));
     }
 
+    // Whether `policy` reads a change from the parent data of the record's
+    // last bind to `data`. A record no parent holds reads it as changed.
+    #[inline]
+    fn table_key(&self) -> usize {
+        std::ptr::from_ref(self) as usize
+    }
+
+    #[inline]
+    pub(super) fn flex_parent_data(&self) -> Option<FlexParentData> {
+        if !self.flag(FLAG_HAS_PARENT_DATA) {
+            return None;
+        }
+        let key = self.table_key();
+        crate::thread_state::with(|state| {
+            let map = state.child_parent_data.borrow();
+            let data = map.get(&key)?.as_ref()?;
+            data.has_weight()
+                .then(|| FlexParentData::new(data.weight, data.fill))
+        })
+    }
+
+    #[inline]
+    pub(super) fn parent_data(&self) -> ParentData {
+        if !self.flag(FLAG_HAS_PARENT_DATA) {
+            return ParentData::default();
+        }
+        let key = self.table_key();
+        crate::thread_state::with(|state| {
+            state
+                .child_parent_data
+                .borrow()
+                .get(&key)
+                .and_then(SharedParentData::as_ref)
+                .cloned()
+                .unwrap_or_default()
+        })
+    }
+
+    #[inline]
+    pub(super) fn is_window_popup_layer(&self) -> bool {
+        if !self.flag(FLAG_HAS_PARENT_DATA) {
+            return false;
+        }
+        let key = self.table_key();
+        crate::thread_state::with(|state| {
+            state
+                .child_parent_data
+                .borrow()
+                .get(&key)
+                .and_then(SharedParentData::as_ref)
+                .and_then(|data| data.layout_data.as_deref())
+                .is_some_and(|layout_data| {
+                    let layout_data: &dyn std::any::Any = layout_data;
+                    layout_data.is::<crate::modifier::WindowPopupLayer>()
+                })
+        })
+    }
+
+    #[inline]
+    pub(super) fn parent_data_record(&self) -> super::layout_runtime_state::ParentDataRecord {
+        super::layout_runtime_state::ParentDataRecord {
+            bound_frame: self.flag(FLAG_BOUND_FRAME),
+            bound_key: self.flag(FLAG_HAS_PARENT_DATA).then(|| self.table_key()),
+        }
+    }
+
+    fn set_parent_data(&self, data: &SharedParentData) {
+        if data.is_some() {
+            let key = self.table_key();
+            crate::thread_state::with(|s| {
+                s.child_parent_data.borrow_mut().insert(key, data.clone())
+            });
+            self.set_flag(FLAG_HAS_PARENT_DATA, true);
+        } else {
+            self.clear_parent_data();
+        }
+    }
+
+    fn clear_parent_data(&self) {
+        if self.flag(FLAG_HAS_PARENT_DATA) {
+            let key = self.table_key();
+            crate::thread_state::with(|s| s.child_parent_data.borrow_mut().remove(&key));
+            self.set_flag(FLAG_HAS_PARENT_DATA, false);
+        }
+    }
+
     // Notes whether the child has a nonzero z index and updates its parent's
     // count of children placed with a z index.
     fn note_z_index(&self, parent_parts: Option<&Rc<LayoutParts>>, has_z_index: bool) {
@@ -482,7 +607,7 @@ impl LayoutParts {
             record.frame.set(Some(Rc::downgrade(children)));
             record.set_flag(FLAG_BOUND_FRAME, true);
         }
-        record.set_node_id(child_id);
+        record.node_id.set(Some(child_id));
         let cache = self.cache();
         let dirt = (binding.dirty, binding.descendant_dirty);
         record.bind_cache(self, dirt, measures, pass);

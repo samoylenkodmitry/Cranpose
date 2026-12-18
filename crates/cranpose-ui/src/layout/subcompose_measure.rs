@@ -762,7 +762,7 @@ fn record_subcompose_child_slot(
         .borrow_mut()
         .record(current, child_id, measured);
     if assigned != current {
-        record.set_subcompose_slot(child_id, assigned);
+        record.set_subcompose_slot(assigned);
     }
 }
 
