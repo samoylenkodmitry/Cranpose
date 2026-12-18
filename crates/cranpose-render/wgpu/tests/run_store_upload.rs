@@ -246,6 +246,7 @@ fn runs_recorded_anew_every_frame_share_a_draw_until_they_settle() {
             std::array::from_fn(|run| colors(frames[run], run)),
         )
     };
+    let runs = u32::try_from(RUNS).expect("eight runs");
     for (uploads, renderer) in renderers {
         let mut renderer = match renderer() {
             Ok(renderer) => renderer,
@@ -280,7 +281,7 @@ fn runs_recorded_anew_every_frame_share_a_draw_until_they_settle() {
             .map(|frame| present(&graph([frame; RUNS]), [frame; RUNS], "recorded anew"))
             .collect();
         assert!(
-            draws.iter().all(|&count| count < RUNS as u32),
+            draws.iter().all(|&count| count < runs),
             "{uploads}: runs recorded anew every frame share the arena's draws from frame 0: {draws:?}"
         );
         // All runs but the last keep their recordings from here on: once seen
@@ -295,7 +296,7 @@ fn runs_recorded_anew_every_frame_share_a_draw_until_they_settle() {
         }
         let max_settled = settled_draws.iter().copied().max().unwrap_or(0);
         assert!(
-            max_settled >= RUNS as u32,
+            max_settled >= runs,
             "{uploads}: settled runs must promote to stored tables: {settled_draws:?}"
         );
         present(
