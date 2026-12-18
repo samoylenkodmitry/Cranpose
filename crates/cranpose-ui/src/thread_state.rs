@@ -132,7 +132,6 @@ pub(crate) struct UiThreadState {
     pub(crate) bound_layout_builders: RefCell<BoundLayoutBuilders>,
     pub(crate) z_index_parent_parts:
         RefCell<FixedHashMap<usize, Weak<crate::widgets::nodes::LayoutParts>>>,
-        RefCell<IdPages<Option<Weak<crate::widgets::nodes::LayoutParts>>>>,
     pub(crate) rare_chain_states: RefCell<RareSlots<crate::modifier::RareChainState>>,
 }
 
