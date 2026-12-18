@@ -30,6 +30,21 @@ class QuietHandler(SimpleHTTPRequestHandler):
         pass
 
 
+def _terminate_process(process):
+    if process is None or process.poll() is not None:
+        return
+    if os.name == 'posix':
+        os.killpg(process.pid, signal.SIGTERM)
+    else:
+        subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'], check=True)
+    try:
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        if os.name == 'posix':
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait(timeout=5)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--check', choices=CHECKS, default='accessibility')
@@ -51,25 +66,29 @@ def main():
         serving = Thread(target=server.serve_forever)
         serving.start()
         process = None
+        log_path = args.output / 'browser.log'
         try:
             url = f'http://127.0.0.1:{server.server_port}/'
             environment = dict(os.environ, CHROME=chrome, A11Y_DEBUG_PORT='0')
-            with (args.output / 'browser.log').open('w') as log:
+            with log_path.open('w') as log:
                 process = subprocess.Popen(
                     ['node', script, url, str(args.output.resolve()), *extra],
                     env=environment, stdout=log, stderr=subprocess.STDOUT,
                     start_new_session=os.name == 'posix')
-                status = process.wait(timeout=timeout)
-            print((args.output / 'browser.log').read_text(), end='')
+                try:
+                    status = process.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    _terminate_process(process)
+                    process = None
+                    log.flush()
+                    if log_path.is_file():
+                        print(log_path.read_text(), end='', flush=True)
+                    raise
+            print(log_path.read_text(), end='', flush=True)
             if status:
-                raise RuntimeError(f'Browser robot failed ({status}); see {args.output}/browser.log')
+                raise RuntimeError(f'Browser robot failed ({status}); see {log_path}')
         finally:
-            if process is not None and process.poll() is None:
-                if os.name == 'posix':
-                    os.killpg(process.pid, signal.SIGTERM)
-                else:
-                    subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'], check=True)
-                process.wait(timeout=10)
+            _terminate_process(process)
             server.shutdown()
             serving.join(timeout=10)
 
