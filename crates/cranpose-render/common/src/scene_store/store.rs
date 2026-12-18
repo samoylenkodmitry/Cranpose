@@ -14,8 +14,8 @@ use cranpose_ui_graphics::CommandRecording;
 use super::{
     ChildOrder, ChunkedSlab, Facts, GeoRecord, HashCache, Item, ItemKind, ItemLists, Journal,
     JournalEntry, JournalRead, LayerProps, LayerRef, NodeRecords, OwnedLeaves, Reach, RecordEvent,
-    RecordEvents, RecordFlags, RecordKind, RecordNode, ShapeChunks, ShapeRun, Slab, Span, SpanPool,
-    TreeRecord, WarmRecord, recordings::Recordings,
+    RecordEvents, RecordFlags, RecordKind, RecordNode, RecordSeed, ShapeChunks, ShapeRun, Slab,
+    Span, SpanPool, TreeRecord, WarmRecord, recordings::Recordings,
 };
 #[cfg(feature = "window-damage")]
 use super::{ReachState, ReachStates, own_marks};
@@ -46,6 +46,8 @@ pub struct SceneStore {
     pub(super) marks: own_marks::Marks,
     pub(super) props: Slab<LayerProps>,
     pub(super) graphics_layers: Slab<GraphicsLayer>,
+    // How many of `graphics_layers` lie in 3D.
+    pub(super) space_layers: u32,
     pub(super) transforms: Slab<ProjectiveTransform>,
     pub(super) draws: Slab<DrawPrimitiveNode>,
     pub(super) texts: ChunkedSlab<TextPrimitiveNode>,
@@ -76,18 +78,6 @@ impl SceneVersion {
     pub fn update(self) -> SceneUpdate {
         self.update
     }
-}
-
-/// What a new record starts as.
-#[derive(Clone, Copy, Debug)]
-pub struct RecordSeed {
-    /// What the record draws for.
-    pub kind: RecordKind,
-    /// The layout node the record draws for, `None` for an overlay that
-    /// draws for none.
-    pub node: Option<NodeId>,
-    /// The record that holds it, `None` for the root.
-    pub parent: Option<RecordId>,
 }
 
 fn next_store_id() -> StoreId {
@@ -125,6 +115,7 @@ impl SceneStore {
             marks: own_marks::Marks::default(),
             props: Slab::default(),
             graphics_layers: Slab::default(),
+            space_layers: 0,
             transforms: Slab::default(),
             draws: Slab::default(),
             texts: Slab::default(),
@@ -484,6 +475,7 @@ impl SceneStore {
         self.record_graphics_layers.clear();
         self.props.clear();
         self.graphics_layers.clear();
+        self.space_layers = 0;
         self.transforms.clear();
         self.draws.clear();
         self.texts.clear();
