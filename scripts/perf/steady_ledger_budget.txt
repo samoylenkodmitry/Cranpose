@@ -127,8 +127,11 @@
 # alike from run to run, so any change of a row's instructions marks it. The
 # one exception is patchwork-t17, whose chat takes its tokens from a data
 # thread that races the frame loop under valgrind: its `instructions` line
-# gives the spread of three runs of one build under the exclusive host lock;
-# the nightly counts no instructions and leaves that line out (#2059).
+# gives the spread of three runs of the row alone of main c778dc67e under the
+# exclusive host lock (65.20M to 65.25M a frame). The two whole ledger runs
+# of that build counted 65.69M, 1,101 apart: the count also follows what
+# runs beside it. The nightly counts no instructions and leaves that line
+# out (#2059).
 # The -present rows run on the Intel Vulkan driver of samarch-1, and their
 # allocation columns follow its timing: the GPU's completion of earlier
 # frames (wgpu-core's triage_submissions, reached from a submit or from
@@ -166,6 +169,7 @@ patchwork-t17    live                       206.17       6.27
 patchwork-t17    copied                     386536      28084
 patchwork-t17    realloc_bytes                8960       6256
 patchwork-t17    peak_malloc              14600.00      58.00
+patchwork-t17    instructions          65246298.35   45411.53
 gauntlet-t16     malloc                    1362.62       0.55
 gauntlet-t16     realloc                      9.37       0.03
 gauntlet-t16     live                         2.77       0.67
