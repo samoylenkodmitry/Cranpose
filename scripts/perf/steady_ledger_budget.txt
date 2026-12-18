@@ -152,7 +152,10 @@
 # the whole runs did. The live spreads of the other -present rows still
 # hold a jump of about 50 blocks a frame: the compiler's idle threads
 # dropped their parsed shader modules (2,984 blocks) on a 2 s clock, inside
-# the window in some runs. A count of frames times that release now.
+# the window in some runs. A count of frames times that release now. A self
+# A/B after it (0a978048d) still moved live by -9.05 on shadows-64-present,
+# +0.23 on blurs-64-present and -0.07 on backdrop-hit-present, and three
+# runs of that binary gave backdrop-hit-present 22.00 and 22.02 reallocs.
 # row             metric                    budget     spread   (3 runs)
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
@@ -237,7 +240,7 @@ blur-shader-present copied                     268945        269
 blur-shader-present realloc_bytes               31365          0
 blur-shader-present peak_malloc                236.00       2.00
 backdrop-hit-present malloc                      89.05       0.10
-backdrop-hit-present realloc                     22.00       0.00
+backdrop-hit-present realloc                     22.00       0.02
 backdrop-hit-present live                        -0.60      49.80
 backdrop-hit-present copied                     118433        279
 backdrop-hit-present realloc_bytes               30480          0
