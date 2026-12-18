@@ -752,8 +752,10 @@ impl CachedMeasurement {
         if expected.is_some_and(|expected| expected != measured) {
             return false;
         }
+        if inner.last_constraints() == next {
+            return true;
+        }
         match inner.match_query(next, size) {
-            Some((_, KeyMatch::Same)) => {}
             Some((_, KeyMatch::Held)) if inner.set_key(next) => {}
             _ => Self::repack_key(inner, next, measured, size),
         }
