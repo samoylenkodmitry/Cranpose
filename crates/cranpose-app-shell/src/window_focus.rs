@@ -21,6 +21,26 @@ where
         let _app_context = self.app.app_context.enter_scope();
         let focused = self.app.app_context.active_focus_target();
         let holder = focused.and_then(|node| self.surface_holding(node));
+        self.give_back_focus(root, focused, holder);
+    }
+
+    // A platform sends keys only to the window it made active, so the window
+    // `root` that gets a key while another window holds the focus takes back
+    // the node it held, as a window that becomes active does.
+    pub(crate) fn take_back_focus_for_key(&mut self, root: RootId) {
+        let Some(focused) = self.app.app_context.active_focus_target() else {
+            return;
+        };
+        let holder = self.surface_holding(focused);
+        if holder.is_some() && holder == self.surface_index(root) {
+            return;
+        }
+        self.app.text_input_routes.borrow_mut().set_active(root);
+        self.give_back_focus(root, Some(focused), holder);
+    }
+
+    // Notes the node `holder` holds and gives `root` back the node it held.
+    fn give_back_focus(&mut self, root: RootId, focused: Option<NodeId>, holder: Option<usize>) {
         if let (Some(node), Some(holder)) = (focused, holder) {
             self.surfaces[holder].held_focus = Some(node);
         }

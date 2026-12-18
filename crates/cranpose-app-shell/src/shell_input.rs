@@ -768,16 +768,10 @@ where
     pub fn on_key_event(&mut self, event: &KeyEvent) -> bool {
         let _event_handler = enter_event_handler_scope();
         let _app_context = self.shell.app.app_context.enter_scope();
+        self.shell.take_back_focus_for_key(self.id());
         let handled = self.on_key_event_inner(event);
         self.run_requested_focus_move();
         handled
-    }
-
-    /// Makes the focus move a keyboard action asked for during the event.
-    fn run_requested_focus_move(&mut self) {
-        if let Some(direction) = cranpose_ui::take_requested_focus_move() {
-            self.move_focus_in_context(direction);
-        }
     }
 
     fn on_key_event_inner(&mut self, event: &KeyEvent) -> bool {

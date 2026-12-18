@@ -4,7 +4,7 @@
 
 [counts]
 too_many_arguments = 9
-private_docs = 10958
+private_docs = 10957
 for_test_fns = 38
 cranpose_env_names = 76
 source_text_checks = 324
@@ -44,7 +44,7 @@ limit = 1000
 "apps/desktop-demo/src/test_screens/compose_twin_matrix.rs" = 5083
 "crates/cranpose-animation/src/animation.rs" = 1188
 "crates/cranpose-app-shell/src/lib.rs" = 1118
-"crates/cranpose-app-shell/src/shell_input.rs" = 1601
+"crates/cranpose-app-shell/src/shell_input.rs" = 1595
 "crates/cranpose-core/src/composer.rs" = 1440
 "crates/cranpose-core/src/runtime.rs" = 1423
 "crates/cranpose-core/src/state.rs" = 1614
