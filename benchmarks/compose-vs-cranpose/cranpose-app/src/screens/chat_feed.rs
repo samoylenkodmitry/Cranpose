@@ -111,19 +111,12 @@ mod worker {
             let asked = launchBlocking(chat_tokens.with(first), move |answer| match answer {
                 Ok(bytes) => {
                     let mut ready = held.ready.borrow_mut();
-                    for (index, token) in bytes.chunks_exact(8).enumerate() {
-                        let word = |at: usize| {
-                            u32::from_le_bytes([
-                                token[at],
-                                token[at + 1],
-                                token[at + 2],
-                                token[at + 3],
-                            ])
-                        };
+                    let (tokens, _) = bytes.as_chunks::<8>();
+                    for (index, &[b0, b1, b2, b3, s0, s1, s2, s3]) in tokens.iter().enumerate() {
                         ready.push_back(ChatToken {
                             count: first as usize + index,
-                            block: word(0) as usize,
-                            shown: word(4) as usize,
+                            block: u32::from_le_bytes([b0, b1, b2, b3]) as usize,
+                            shown: u32::from_le_bytes([s0, s1, s2, s3]) as usize,
                         });
                     }
                     held.next.set(first + BATCH);
