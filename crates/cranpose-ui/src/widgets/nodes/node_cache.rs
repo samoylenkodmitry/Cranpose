@@ -316,86 +316,89 @@ impl CompactHold {
         constraints: Constraints,
         size: crate::modifier::Size,
     ) -> Option<ConstraintsHold> {
+        Some(ConstraintsHold {
+            width: self.width(constraints, size.width)?,
+            height: self.height(constraints, size.height)?,
+        })
+    }
+
+    // Whether the hold, read against `constraints` and `size`, contains
+    // `query`, as `ConstraintsHold::contains` tells: the height decodes only
+    // when the width holds.
+    #[inline]
+    pub(super) fn contains(
+        &self,
+        constraints: Constraints,
+        size: crate::modifier::Size,
+        query: Constraints,
+    ) -> bool {
+        self.width(constraints, size.width)
+            .is_some_and(|width| width.contains(query.min_width, query.max_width))
+            && self
+                .height(constraints, size.height)
+                .is_some_and(|height| height.contains(query.min_height, query.max_height))
+    }
+
+    #[inline]
+    fn width(&self, constraints: Constraints, size: f32) -> Option<AxisHold> {
         match *self {
             Self::None => None,
             Self::Compact {
                 width_kind,
-                height_kind,
                 width_val,
-                height_val,
-            } => Some(ConstraintsHold {
-                width: CompactAxisSpec {
-                    kind: width_kind,
-                    val: width_val,
-                }
-                .unpack(constraints.min_width, constraints.max_width, size.width),
-                height: CompactAxisSpec {
-                    kind: height_kind,
-                    val: height_val,
-                }
-                .unpack(
-                    constraints.min_height,
-                    constraints.max_height,
-                    size.height,
-                ),
-            }),
-            Self::BoundedWidth {
-                min,
-                height_kind,
-                max,
-                height_val,
-            } => Some(ConstraintsHold {
-                width: AxisHold {
-                    min: min.unpack(constraints.min_width, size.width),
-                    max,
-                },
-                height: CompactAxisSpec {
-                    kind: height_kind,
-                    val: height_val,
-                }
-                .unpack(
-                    constraints.min_height,
-                    constraints.max_height,
-                    size.height,
-                ),
-            }),
-            Self::PaddedWidth {
-                height_kind,
-                min_high,
-                max,
-            } => Some(ConstraintsHold {
-                width: AxisHold {
-                    min: BoundRange::up_to(min_high),
-                    max,
-                },
-                height: CompactAxisSpec {
-                    kind: height_kind,
-                    val: 0.0,
-                }
-                .unpack(
-                    constraints.min_height,
-                    constraints.max_height,
-                    size.height,
-                ),
-            }),
-            Self::BoundedHeight {
+                ..
+            }
+            | Self::BoundedHeight {
                 width_kind,
-                min,
                 width_val,
-                max,
-            } => Some(ConstraintsHold {
-                width: CompactAxisSpec {
+                ..
+            } => Some(
+                CompactAxisSpec {
                     kind: width_kind,
                     val: width_val,
                 }
-                .unpack(constraints.min_width, constraints.max_width, size.width),
-                height: AxisHold {
-                    min: min.unpack(constraints.min_height, size.height),
-                    max,
-                },
+                .unpack(constraints.min_width, constraints.max_width, size),
+            ),
+            Self::BoundedWidth { min, max, .. } => Some(AxisHold {
+                min: min.unpack(constraints.min_width, size),
+                max,
             }),
-            Self::General(ref hold) => Some(**hold),
+            Self::PaddedWidth { min_high, max, .. } => Some(AxisHold {
+                min: BoundRange::up_to(min_high),
+                max,
+            }),
+            Self::General(ref hold) => Some(hold.width),
         }
+    }
+
+    #[inline]
+    fn height(&self, constraints: Constraints, size: f32) -> Option<AxisHold> {
+        let (kind, val) = match *self {
+            Self::None => return None,
+            Self::Compact {
+                height_kind,
+                height_val,
+                ..
+            }
+            | Self::BoundedWidth {
+                height_kind,
+                height_val,
+                ..
+            } => (height_kind, height_val),
+            Self::PaddedWidth { height_kind, .. } => (height_kind, 0.0),
+            Self::BoundedHeight { min, max, .. } => {
+                return Some(AxisHold {
+                    min: min.unpack(constraints.min_height, size),
+                    max,
+                });
+            }
+            Self::General(ref hold) => return Some(hold.height),
+        };
+        Some(CompactAxisSpec { kind, val }.unpack(
+            constraints.min_height,
+            constraints.max_height,
+            size,
+        ))
     }
 }
 
@@ -690,22 +693,20 @@ impl NodeCache {
         self.activate_cold(epoch);
     }
 
+    // Reached with `PLAIN_EMPTY_BIT` clear. Every write that leaves the cache
+    // an unboxed `Empty` sets that bit, so the cache here owns a box or holds
+    // a measurement, and only its intrinsic sizes change.
     #[inline(never)]
     fn activate_cold(&self, epoch: u32) {
         let had_intrinsics = self.flag(INTRINSICS_READ_BIT);
         self.epoch.set(epoch);
-        let plain_empty = self.with_cache_mut(|cache| {
-            if had_intrinsics {
-                cache.clear_intrinsics();
-            }
-            cache.is_unboxed_empty()
-        });
         let extra = if had_intrinsics {
+            self.with_cache_mut(CachedMeasurement::clear_intrinsics);
             INTRINSICS_READ_BIT
         } else {
             0
         };
-        self.apply_retired_bits(extra, plain_empty);
+        self.apply_retired_bits(extra, false);
     }
 
     // The node's last measurement, whatever constraints it was made under:

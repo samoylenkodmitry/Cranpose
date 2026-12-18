@@ -106,9 +106,9 @@ pub(super) fn measured_with(
     }
 }
 
-use cranpose_ui_layout::{BoundRange, ConstraintsHold};
+use cranpose_ui_layout::ConstraintsHold;
 
-use super::node_cache::{CompactHold, CompactMin};
+use super::node_cache::CompactHold;
 
 pub(super) const INLINE_HOLD_NONE: u8 = u8::MAX;
 
@@ -148,17 +148,17 @@ pub(super) struct EmptyFullState {
     pub(super) full_box: Option<Box<FullMeasurement>>,
 }
 
+// The hold a variant keeps inline as two kinds and two values: none for
+// `INLINE_HOLD_NONE`.
 #[inline]
-pub(super) fn inline_hold_unpack_for_size(
+pub(super) fn inline_hold(
     width_kind: u8,
     height_kind: u8,
     width_val: f32,
     height_val: f32,
-    constraints: Constraints,
-    size: Size,
-) -> Option<ConstraintsHold> {
+) -> CompactHold {
     if width_kind == INLINE_HOLD_NONE {
-        return None;
+        return CompactHold::None;
     }
     CompactHold::Compact {
         width_kind,
@@ -166,25 +166,6 @@ pub(super) fn inline_hold_unpack_for_size(
         width_val,
         height_val,
     }
-    .unpack_for_size(constraints, size)
-}
-
-#[inline]
-pub(super) fn inline_bounded_width_unpack_for_size(
-    min: CompactMin,
-    height_kind: u8,
-    max: BoundRange,
-    height_val: f32,
-    constraints: Constraints,
-    size: Size,
-) -> Option<ConstraintsHold> {
-    CompactHold::BoundedWidth {
-        min,
-        height_kind,
-        max,
-        height_val,
-    }
-    .unpack_for_size(constraints, size)
 }
 
 #[inline]
