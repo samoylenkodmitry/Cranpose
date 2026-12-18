@@ -2,9 +2,8 @@ use cranpose_ui_layout::{AlignmentLines, BoundRange, Constraints, ConstraintsHol
 
 use super::{
     compact_measured::{
-        CompactConstraintsKind, EmptyFullState, FullMeasurement, decode_offset_q16,
-        inline_hold, measured_with,
-        pack_compact_constraints, pack_inline_compact_hold, single_baseline_of,
+        CompactConstraintsKind, EmptyFullState, FullMeasurement, decode_offset_q16, inline_hold,
+        measured_with, pack_compact_constraints, pack_inline_compact_hold, single_baseline_of,
         unpack_compact_constraints,
     },
     intrinsic_kind::IntrinsicKind,
@@ -394,7 +393,9 @@ impl CachedMeasurement {
         hold: &CompactHold,
         query: Constraints,
     ) -> Option<KeyMatch> {
-        Self::key_match(constraints, query, || hold.contains(constraints, size, query))
+        Self::key_match(constraints, query, || {
+            hold.contains(constraints, size, query)
+        })
     }
 
     #[inline]
