@@ -171,3 +171,40 @@ fn rotating_arcs_upload_motion_and_preserve_changed_pixels() {
         "paint changes must invalidate the geometry and paint column"
     );
 }
+
+#[test]
+fn arcs_that_changed_most_of_their_tables_upload_motion_once_a_probe_sees_them_turn() {
+    let mut renderer = support::headless_renderer().expect("headless renderer");
+    let colors = [Color(0.8, 0.3, 0.1, 1.0), Color(0.1, 0.7, 0.3, 1.0)];
+    let mut upload = |frame: usize, color: Color| {
+        support::present_and_read(
+            &mut renderer,
+            SIDE,
+            SIDE,
+            &rotating_arcs(frame as f32 * 0.4, color),
+        );
+        renderer
+            .last_frame_stats()
+            .expect("frame stats")
+            .upload_bytes
+    };
+    // Turned and recolored each frame, the arcs change most of their tables.
+    for frame in 0..4 {
+        upload(frame, colors[frame % 2]);
+    }
+    // Turned only, they change little, but a run that changed most of its
+    // tables frame after frame draws from the frame arena, whole, until a
+    // frame that measures it again moves it to its own tables.
+    let uploads: Vec<u64> = (4..48).map(|frame| upload(frame, colors[1])).collect();
+    let motion = (2 * RECORDS * 32 + 4096) as u64;
+    assert!(
+        uploads[..2].iter().all(|&bytes| bytes > motion),
+        "arcs that changed most of their tables keep the arena: {uploads:?}"
+    );
+    assert!(
+        uploads[uploads.len() - 4..]
+            .iter()
+            .all(|&bytes| bytes <= motion),
+        "turning arcs upload only their motion once measured again: {uploads:?}"
+    );
+}

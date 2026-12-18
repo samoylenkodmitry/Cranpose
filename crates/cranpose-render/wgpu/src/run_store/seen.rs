@@ -4,7 +4,7 @@ use cranpose_core::collections::map::HashMap;
 use cranpose_render_common::graph::DrawCommandId;
 use cranpose_ui_graphics::ShapeRecorder;
 
-use super::{RunStore, STORE_RUN_MIN_RECORDS, STORES_RUNS};
+use super::{RunStore, STORE_RUN_MIN_RECORDS, STORES_RUNS, TableUpdate};
 use crate::scene::RunDraw;
 
 // A stored run whose recording changed most of its tables in this many
@@ -82,35 +82,31 @@ impl Seen {
     }
 }
 
-struct Candidate {
-    recording: Arc<ShapeRecorder>,
-    frame: u64,
-}
-
-// Tracks `>= STORE_RUN_MIN_RECORDS` runs drawn from the frame arena until a
-// subsequent frame sees the same recording unchanged. Runs rewritten every
-// frame (such as animated sparklines) stay in the arena without allocating
-// transient per-command GPU tables or compiling unused `Store` pipelines.
+// The recordings of runs of `STORE_RUN_MIN_RECORDS` or more records drawn
+// from the frame arena and not stored, by command. Such a run is stored once
+// the next frame draws the recording it drew or one that changed little of
+// its tables; a run whose recording changes most of its tables frame after
+// frame (an animated sparkline) stays in the arena and needs no `Store`
+// pipeline, comparing its recordings only on the frames that probe a
+// volatile run again.
 #[derive(Default)]
 pub(super) struct Candidates {
-    entries: HashMap<DrawCommandId, Candidate>,
+    entries: HashMap<DrawCommandId, Seen>,
 }
 
 impl Candidates {
-    pub(super) fn is_settled(&self, command: DrawCommandId, run: &RunDraw) -> bool {
-        self.entries
-            .get(&command)
-            .is_some_and(|candidate| Arc::ptr_eq(&candidate.recording, &run.recorder))
+    pub(super) fn is_settled(&self, command: DrawCommandId, run: &RunDraw, frame: u64) -> bool {
+        self.entries.get(&command).is_some_and(|seen| {
+            Arc::ptr_eq(&seen.recording, &run.recorder)
+                || (!seen.volatile(frame) && changes_little(&seen.recording, run))
+        })
     }
 
     pub(super) fn note(&mut self, command: DrawCommandId, run: &RunDraw, frame: u64) {
-        self.entries.insert(
-            command,
-            Candidate {
-                recording: Arc::clone(&run.recorder),
-                frame,
-            },
-        );
+        self.entries
+            .entry(command)
+            .and_modify(|seen| seen.note_arena(run, frame))
+            .or_insert_with(|| Seen::of(run, frame));
     }
 
     pub(super) fn remove(&mut self, command: DrawCommandId) {
@@ -120,9 +116,20 @@ impl Candidates {
     pub(super) fn prune(&mut self, frame: u64) {
         if !self.entries.is_empty() {
             self.entries
-                .retain(|_, candidate| frame.saturating_sub(candidate.frame) <= 1);
+                .retain(|_, seen| frame.saturating_sub(seen.frame) <= 1);
         }
     }
+}
+
+fn changes_little(previous: &ShapeRecorder, run: &RunDraw) -> bool {
+    let (previous, tables) = (previous.tables(), run.tables());
+    let update = TableUpdate {
+        previous,
+        tables,
+        painted_stops: tables.stops(),
+        stops_changed: previous.stops() != tables.stops(),
+    };
+    matches!(update.measured_change(), TablesChange::Little)
 }
 
 #[expect(
@@ -139,7 +146,7 @@ impl RunStore {
                 .command()
                 .is_some_and(|command| match self.stored.get(&command) {
                     Some(stored) => !stored.seen.volatile(self.frame),
-                    None => self.candidates.is_settled(command, run),
+                    None => self.candidates.is_settled(command, run, self.frame),
                 })
     }
 
