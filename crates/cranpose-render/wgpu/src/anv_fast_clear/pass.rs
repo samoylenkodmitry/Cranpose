@@ -54,7 +54,7 @@ impl AnvFastClear {
 
     pub(crate) fn draw_pre_clear(&self, _pass: &mut TrackedPass<'_, '_>, _token: &PreClearToken) {}
 
-    pub(crate) fn finish_pass(&self, device: &wgpu::Device, token: PreClearToken) {
+    pub(crate) fn finish_pass(&self, device: &wgpu::Device, token: &PreClearToken) {
         if token.0 {
             crate::anv_hal::clear_pass_clear_rects(device);
         }
