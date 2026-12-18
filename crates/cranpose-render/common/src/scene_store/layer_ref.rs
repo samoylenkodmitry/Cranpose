@@ -476,24 +476,32 @@ impl<'a> LayerRef<'a> {
     /// composites apart.
     #[inline]
     pub fn needs_surface(self) -> bool {
-        // A record with neither properties nor a graphics layer draws in
-        // place.
-        let kept = self
-            .flags()
-            .only(RecordFlags::HAS_PROPS | RecordFlags::HAS_GRAPHICS_LAYER);
-        kept != RecordFlags::default() && self.composes_apart()
+        self.has_layer_state() && self.composes_apart()
+    }
+
+    /// [`Self::needs_surface`] of a record whose graphics layer the caller
+    /// has already read.
+    #[inline]
+    pub fn needs_surface_with(self, graphics: &GraphicsLayer) -> bool {
+        self.has_layer_state() && self.composes_apart_with(graphics)
+    }
+
+    // A record with neither properties nor a graphics layer draws in place.
+    #[inline]
+    fn has_layer_state(self) -> bool {
+        self.flags()
+            .only(RecordFlags::HAS_PROPS | RecordFlags::HAS_GRAPHICS_LAYER)
+            != RecordFlags::default()
     }
 
     #[inline(never)]
     fn composes_apart(self) -> bool {
-        let graphics = self.graphics_layer();
-        let isolation = self.isolation();
-        isolation.explicit_offscreen
-            || isolation.effect
-            || isolation.blend_mode
-            || isolation.group_opacity
-            || graphics.compositing_strategy == CompositingStrategy::Offscreen
-            || crate::layer_composition::layer_requires_isolation(graphics)
+        composes_apart(self.graphics_layer(), self.isolation())
+    }
+
+    #[inline(never)]
+    fn composes_apart_with(self, graphics: &GraphicsLayer) -> bool {
+        composes_apart(graphics, self.isolation())
     }
 
     /// The phase a draw group paints in among its node's own draws; `None`
@@ -828,4 +836,14 @@ impl<'a> ItemRef<'a> {
             ItemKind::Shape => Self::Shape(store.shapes(item)),
         }
     }
+}
+
+#[inline]
+fn composes_apart(graphics: &GraphicsLayer, isolation: IsolationReasons) -> bool {
+    isolation.explicit_offscreen
+        || isolation.effect
+        || isolation.blend_mode
+        || isolation.group_opacity
+        || graphics.compositing_strategy == CompositingStrategy::Offscreen
+        || crate::layer_composition::layer_requires_isolation(graphics)
 }

@@ -14,7 +14,7 @@
 # mode          metric        budget   spread
 uncached        rest       310009.0     38.0
 uncached        frees          93.47     0.05
-cached-layer    rest       191453.2     18.2
+cached-layer    rest       191095.9     53.7
 cached-layer    frees          71.64     0.05
 retained-chunk  rest       186091.8     48.3
 retained-chunk  frees          69.78     0.05

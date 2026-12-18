@@ -240,7 +240,7 @@ pub(crate) fn in_place_content_scale(scale: f32, raster_scale: f32) -> Option<f3
 /// moves it, nothing else about it needs a surface, and its content draws
 /// the same under a transform.
 fn can_draw_in_place<'a>(
-    layer: LayerRef<'_>,
+    visit: &Visit<'_>,
     transform: ProjectiveTransform,
     raster_scale: f32,
     content: impl FnOnce() -> SceneView<'a>,
@@ -248,9 +248,9 @@ fn can_draw_in_place<'a>(
     similarity_scale(transform)
         .and_then(|scale| in_place_content_scale(scale, raster_scale))
         .is_some()
-        && !layer.needs_surface()
-        && layer.backdrop().is_none()
-        && rounded_clip_for_layer(layer).is_none()
+        && !visit.layer.needs_surface_with(visit.graphics)
+        && visit.graphics.backdrop_effect.is_none()
+        && rounded_clip_for_layer(visit.layer, visit.graphics).is_none()
         && content_draws_in_place(content())
 }
 
@@ -334,7 +334,8 @@ enum Placement {
     Isolated,
 }
 
-fn child_placement(layer: LayerRef<'_>, raster_scale: RasterScale) -> Placement {
+fn child_placement(visit: &Visit<'_>, raster_scale: RasterScale) -> Placement {
+    let layer = visit.layer;
     let translation = match layer.placement() {
         scene_store::Placement::At(origin) => Some(origin),
         scene_store::Placement::By(transform) => direct_translation(transform),
@@ -342,13 +343,13 @@ fn child_placement(layer: LayerRef<'_>, raster_scale: RasterScale) -> Placement 
     let Some(translation) = translation else {
         return Placement::Isolated;
     };
-    if layer.needs_surface() {
+    if layer.needs_surface_with(visit.graphics) {
         return Placement::Isolated;
     }
     if !layer.has_graphics_layer() {
         return Placement::Direct(translation);
     }
-    match rounded_clip_for_layer(layer) {
+    match rounded_clip_for_layer(layer, visit.graphics) {
         Some(clip) if !content_admits_rounded_clip(layer, clip, raster_scale) => {
             content_takes_rounded_clip(layer, clip, raster_scale)
                 .map_or(Placement::Isolated, |radius| {
@@ -453,10 +454,11 @@ fn push_backdrop_layer(
             .visual_clip_rect()
             .map(|clip| clip.translate(offset.x, offset.y)),
     );
-    let rounded_clip = rounded_clip_for_layer(layer).map(|clip| LayerRoundedClip {
-        rect: clip.rect.translate(offset.x, offset.y),
-        radii: clip.radii,
-    });
+    let rounded_clip =
+        rounded_clip_for_layer(layer, layer.graphics_layer()).map(|clip| LayerRoundedClip {
+            rect: clip.rect.translate(offset.x, offset.y),
+            radii: clip.radii,
+        });
     let snap_anchor = context
         .snap_anchor
         .or_else(|| rigid_snap_anchor(rect, &local_layer));
@@ -475,17 +477,14 @@ fn push_backdrop_layer(
 
 /// The walk's light seen from `layer`'s own space, which an isolated
 /// layer's content is collected in.
-fn light_in_layer(layer: LayerRef<'_>, context: &WalkContext<'_>) -> ShadowLight {
-    let to_parent = layer
-        .transform_to_parent()
-        .then(ProjectiveTransform::translation(
-            context.offset.x,
-            context.offset.y,
-        ));
-    let scale = uniform_scale_translation(to_parent).map_or_else(
-        || layer_uniform_scale(layer.graphics_layer()),
-        |(scale, _)| scale,
-    );
+// The light in the layer that `to_parent` places in the walk of `context`.
+fn light_in_layer(
+    to_parent: ProjectiveTransform,
+    graphics: &GraphicsLayer,
+    context: &WalkContext<'_>,
+) -> ShadowLight {
+    let scale = uniform_scale_translation(to_parent)
+        .map_or_else(|| layer_uniform_scale(graphics), |(scale, _)| scale);
     let origin = to_parent.map_point(Point::default());
     context.settings.light.in_space(origin.x, origin.y, scale)
 }
@@ -537,25 +536,18 @@ fn surface_content(
 // text or an image. The walk of its content records how it draws each
 // record into `parent`'s list when `shown` places it.
 fn isolated_child(
-    layer: LayerRef<'_>,
+    visit: &Visit<'_>,
     motion: &mut LayerMotion,
     context: &WalkContext<'_>,
     (mesh, shown, shadows_before): (MeshChildren, Option<ShownSpace>, ShadowMark),
+    (to_parent, transform): (ProjectiveTransform, ProjectiveTransform),
     parent: &mut SceneWriter<'_>,
 ) -> bool {
-    let visit = Visit::of(layer);
-    let graphics = visit.graphics;
+    let (layer, graphics) = (visit.layer, visit.graphics);
     let local_layer = local_content_layer_for(graphics);
     let translated = context.translated || layer.translated_content_context();
     let content_hash = content_key(layer, translated, context.settings.update);
-    // Mesh surfaces always render offscreen before the 3D pass reads them, so
-    // keeping their 2D texture avoids re-rendering static UI when the mesh or
-    // camera animates.
-    let cache_policy = if !mesh.is_empty() && !layer.cache_policy().keeps_pixels() {
-        CachePolicy::Auto
-    } else {
-        layer.cache_policy()
-    };
+    let cache_policy = surface_cache_policy(layer, &mesh);
     let nominal_scale = layer_uniform_scale(graphics);
     let retained_scale = if cache_policy.keeps_pixels() {
         motion.retained_scale(layer.node_id(), nominal_scale, content_hash)
@@ -566,14 +558,12 @@ fn isolated_child(
         .settings
         .raster_scale
         .within(nominal_scale, retained_scale);
-    if graphics.backdrop_effect.is_some()
-        && uniform_scale_translation(layer.transform_to_parent()).is_none()
-    {
+    if graphics.backdrop_effect.is_some() && uniform_scale_translation(to_parent).is_none() {
         raster_scale = raster_scale.within(nominal_scale, retained_scale);
     }
     let content_settings = WalkSettings {
         raster_scale,
-        light: light_in_layer(layer, context),
+        light: light_in_layer(transform, graphics, context),
         wants_pixel_sensitive: context.settings.wants_pixel_sensitive
             || (!context.translated && context.snap_anchor.is_none()),
         update: context.settings.update,
@@ -582,13 +572,7 @@ fn isolated_child(
         retained: None,
     };
     let (content, has_pixel_sensitive_subtree) =
-        surface_content(&visit, motion, (&content_settings, translated), parent);
-    let transform = layer
-        .transform_to_parent()
-        .then(ProjectiveTransform::translation(
-            context.offset.x,
-            context.offset.y,
-        ));
+        surface_content(visit, motion, (&content_settings, translated), parent);
     let parent_bounds = transform.bounds_for_rect(visit.bounds);
     let rigid = context.translated || has_pixel_sensitive_subtree;
     let snap_anchor = context.snap_anchor.or_else(|| {
@@ -609,12 +593,12 @@ fn isolated_child(
     };
     motion.record_scale(layer, surface_scale, content_hash);
     let in_place = mesh.is_empty()
-        && can_draw_in_place(layer, transform, surface_scale, || parent.view(content));
+        && can_draw_in_place(visit, transform, surface_scale, || parent.view(content));
     let effects = resting_glass_effects(graphics, alpha, local_layer.alpha, || {
         draws_nothing(parent.view(content))
     });
     let (z_index, node_id) = (parent.bank().next_z(), layer.node_id());
-    let corner_radii = rounded_clip_for_layer(layer).map(|clip| clip.radii);
+    let corner_radii = rounded_clip_for_layer(layer, graphics).map(|clip| clip.radii);
     // Built where it is pushed: a child built once and moved to either push
     // stays on the stack, and its push copies it with a memcpy.
     let child = move || ChildLayer {
@@ -647,6 +631,18 @@ fn isolated_child(
         parent.push_child(child(), extras);
     }
     has_pixel_sensitive_subtree
+}
+
+// Mesh surfaces always render offscreen before the 3D pass reads them, so
+// keeping their 2D texture avoids re-rendering static UI when the mesh or
+// camera animates.
+fn surface_cache_policy(layer: LayerRef<'_>, mesh: &MeshChildren) -> CachePolicy {
+    let policy = layer.cache_policy();
+    if !mesh.is_empty() && !policy.keeps_pixels() {
+        CachePolicy::Auto
+    } else {
+        policy
+    }
 }
 
 fn collect_into(
@@ -830,15 +826,15 @@ fn collect_child(
     // A rounded clip draws in place inside another one too: the outer one
     // drew in place only with every rounded layer under it clear of its
     // corners, where it cuts as its rect does, so the inner radius replaces it.
-    let (translation, radius) = match child_placement(child, context.settings.raster_scale) {
+    let (translation, radius) = match child_placement(&visit, context.settings.raster_scale) {
         Placement::Direct(translation) => (translation, None),
         Placement::DirectRounded(translation, radius) => (translation, Some(radius)),
         Placement::Isolated => {
-            return collect_isolated_child(child, motion, context, MeshChildren::new(), out);
+            return collect_isolated_child(&visit, motion, context, MeshChildren::new(), out);
         }
     };
     if is_empty_opaque_resting_glass(child, visit.graphics) {
-        return collect_isolated_child(child, motion, context, MeshChildren::new(), out);
+        return collect_isolated_child(&visit, motion, context, MeshChildren::new(), out);
     }
     let has_graphics = child.has_graphics_layer();
     let child_offset = Point::new(
@@ -930,43 +926,49 @@ fn push_direct_layer_shadow(
 
 #[inline(never)]
 fn collect_isolated_child(
-    child: LayerRef<'_>,
+    visit: &Visit<'_>,
     motion: &mut LayerMotion,
     context: &WalkContext<'_>,
     mesh: MeshChildren,
     out: &mut SceneWriter<'_>,
 ) -> bool {
-    let transform = child
-        .transform_to_parent()
-        .then(ProjectiveTransform::translation(
-            context.offset.x,
-            context.offset.y,
-        ));
-    let child_bounds = transform.bounds_for_rect(child.local_bounds());
-    if mesh.is_empty() && isolated_clipped_away(child, transform, context.visual_clip) {
+    let child = visit.layer;
+    let to_parent = child.transform_to_parent();
+    let transform = to_parent.then(ProjectiveTransform::translation(
+        context.offset.x,
+        context.offset.y,
+    ));
+    let child_bounds = transform.bounds_for_rect(visit.bounds);
+    if mesh.is_empty() && isolated_clipped_away(visit, transform, context.visual_clip) {
         record_hidden(child, context, out);
         return context.settings.wants_pixel_sensitive
-            && direct_translation(child.transform_to_parent()).is_some()
+            && direct_translation(to_parent).is_some()
             && layer_has_pixel_sensitive_subtree(child);
     }
     let shadow_clip = resolve_clip(
         context.visual_clip,
         child
-            .shadow_clip()
-            .map(|clip| transform.bounds_for_rect(clip)),
+            .clip_to_bounds()
+            .then(|| transform.bounds_for_rect(visit.bounds)),
     );
     let shadows_before = out.bank().shadow_mark();
     push_layer_shadow(
         out.bank(),
-        child.graphics_layer(),
-        child.local_bounds(),
+        visit.graphics,
+        visit.bounds,
         child_bounds,
         shadow_clip,
         context.settings.light,
     );
-    let shown = surface_space(child, transform, context);
-    let has_pixel_sensitive_subtree =
-        isolated_child(child, motion, context, (mesh, shown, shadows_before), out);
+    let shown = surface_space(visit, transform, context);
+    let has_pixel_sensitive_subtree = isolated_child(
+        visit,
+        motion,
+        context,
+        (mesh, shown, shadows_before),
+        (to_parent, transform),
+        out,
+    );
     out.bank().advance_z();
     // A surface whose content's walk recorded how it drew each record draws
     // as in place does: a change beneath it changes what it changes there.
@@ -978,7 +980,7 @@ fn collect_isolated_child(
         None => Drawn::Composite(shadows_before),
     };
     record_drawn(child, context, drawn, out);
-    direct_translation(child.transform_to_parent()).is_some() && has_pixel_sensitive_subtree
+    direct_translation(to_parent).is_some() && has_pixel_sensitive_subtree
 }
 
 #[cfg(test)]
