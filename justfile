@@ -756,7 +756,8 @@ bench-wall-full-repaint *args:
     cargo bench -p desktop-app --bench wall_full_repaint -- {{args}}
 
 # Minimal single-node per-frame submit overhead and Callgrind instruction gate (#2192):
-# checks draws/uploads and gates BIN and cranpose_render_wgpu Ir/frame against
+# checks draws/uploads and gates the Ir/frame of the measured frames, every
+# object counted less the allocator calls, and their frees against
 # scripts/perf/minimal_submit_budget.txt. Linux with valgrind; nightly runs it.
 minimal-submit-gate *args:
     scripts/perf/minimal_submit_gate.sh {{args}}

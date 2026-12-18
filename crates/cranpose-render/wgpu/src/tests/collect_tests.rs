@@ -51,7 +51,7 @@ fn collect_layer(root: &LayerNode, motion: &mut LayerMotion, root_scale: f32) ->
 fn placement_of(layer: &LayerNode, raster_scale: RasterScale) -> Placement {
     let store = SceneStore::from_layer(layer);
     child_placement(
-        store.root_layer().expect("the store holds the layer"),
+        &Visit::of(store.root_layer().expect("the store holds the layer")),
         raster_scale,
     )
 }
@@ -287,9 +287,8 @@ fn isolated_layers_snap_their_own_text_and_translating_text_descendants() {
             let store = SceneStore::from_layer(&layer);
             let mut scenes = FrameScenes::default();
             let mut parent = scenes.open_root();
-            let shadows = parent.bank().shadow_mark();
-            isolated_child(
-                store.root_layer().expect("the store holds the layer"),
+            collect_isolated_child(
+                &Visit::of(store.root_layer().expect("the store holds the layer")),
                 &mut LayerMotion::default(),
                 &WalkContext {
                     offset: Point::new(0.3, 0.7),
@@ -300,7 +299,7 @@ fn isolated_layers_snap_their_own_text_and_translating_text_descendants() {
                     settings: &walk_settings(),
                     cull: None,
                 },
-                (MeshChildren::new(), None, shadows),
+                MeshChildren::new(),
                 &mut parent,
             );
             let child = parent.children().last().expect("the child is pushed");

@@ -54,14 +54,14 @@ impl ShownSpace {
 // when the walk of `context` records nothing, or a change beneath `layer`
 // changes all its surface writes.
 pub(super) fn surface_space(
-    layer: LayerRef<'_>,
+    visit: &super::Visit<'_>,
     transform: ProjectiveTransform,
     context: &WalkContext<'_>,
 ) -> Option<ShownSpace> {
     let space = context.settings.shown?;
     let origin = transform
         .as_translation()
-        .filter(|_| !context.settings.in_space && layer.effect().is_none())?;
+        .filter(|_| !context.settings.in_space && visit.graphics.render_effect.is_none())?;
     let clip = context
         .visual_clip
         .map(|clip| clip.translate(space.origin.x, space.origin.y));
@@ -402,12 +402,12 @@ fn pushed_shadows(shadows: &[RRectShadowDraw], scale: f32) -> Reach {
 // Whether an isolated layer without 3D content or backdrop effects has no
 // visible area within `clip`.
 pub(super) fn isolated_clipped_away(
-    child: LayerRef<'_>,
+    visit: &super::Visit<'_>,
     transform: ProjectiveTransform,
     clip: Option<Rect>,
 ) -> bool {
     let Some(clip) = clip else { return false };
-    let g = child.graphics_layer();
+    let (child, g) = (visit.layer, visit.graphics);
     if g.shadow_elevation > 0.0
         || g.backdrop_effect.is_some()
         || child.has_space()
@@ -419,7 +419,7 @@ pub(super) fn isolated_clipped_away(
         .render_effect
         .as_ref()
         .map_or(0.0, RenderEffect::output_padding);
-    let b = child.local_bounds();
+    let b = visit.bounds;
     let reached = transform.bounds_for_rect(Rect {
         x: b.x - pad,
         y: b.y - pad,

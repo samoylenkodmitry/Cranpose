@@ -9,7 +9,7 @@ use cranpose_render_common::{
 };
 
 use super::{
-    LayerMotion, MeshChild, MeshChildren, SceneDraw, SeenDraw, WalkContext, WalkSettings,
+    LayerMotion, MeshChild, MeshChildren, SceneDraw, SeenDraw, Visit, WalkContext, WalkSettings,
     collect_child, collect_inline, collect_isolated_child, collect_owned_leaf,
     layer_has_pixel_sensitive_subtree, push_content,
 };
@@ -145,6 +145,6 @@ fn collect_seen_surfaces(
         while let Some(more) = surfaces.next_if(|next| next.mesh != 0) {
             meshes.push(mesh_child(more));
         }
-        collect_isolated_child(layer, motion, context, meshes, out);
+        collect_isolated_child(&Visit::of(layer), motion, context, meshes, out);
     }
 }

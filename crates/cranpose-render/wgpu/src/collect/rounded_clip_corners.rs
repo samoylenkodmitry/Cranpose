@@ -12,8 +12,10 @@ use super::{AFFINE_TOLERANCE, RasterScale, direct_translation};
 use crate::{pipeline::layer_casts_shadow, scene::LayerRoundedClip};
 
 #[inline]
-pub(super) fn rounded_clip_for_layer(layer: LayerRef<'_>) -> Option<LayerRoundedClip> {
-    let graphics_layer = layer.graphics_layer();
+pub(super) fn rounded_clip_for_layer(
+    layer: LayerRef<'_>,
+    graphics_layer: &GraphicsLayer,
+) -> Option<LayerRoundedClip> {
     if !graphics_layer.clip {
         return None;
     }
@@ -349,7 +351,7 @@ fn child_takes_corners(child: LayerRef<'_>, offset: Point, corners: &RoundedClip
         return true;
     }
     let plain = child.visual_clip_rect().is_none()
-        && rounded_clip_for_layer(child).is_none()
+        && rounded_clip_for_layer(child, child.graphics_layer()).is_none()
         && child.graphics_layer().shadow_elevation <= 0.0
         && !child.needs_surface();
     match direct_translation(child.transform_to_parent()) {

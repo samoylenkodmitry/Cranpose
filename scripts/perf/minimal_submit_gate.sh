@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Per-frame instruction gate for the minimal single-node submit bench (#2192).
 #
-# Runs the bench's draw/upload assertions and measures Callgrind instructions
-# per frame for BIN (wall_full_repaint) and cranpose_render_wgpu across
-# uncached, cached-layer and retained-chunk against
-# scripts/perf/minimal_submit_budget.txt.
+# Runs the bench's draw/upload assertions and measures, a frame of
+# measure_minimal_frames across uncached, cached-layer and retained-chunk,
+# the Callgrind instructions of every object less the allocator calls', and
+# the frees, against scripts/perf/minimal_submit_budget.txt. The total, the
+# allocator's instructions, and the self instructions of BIN
+# (wall_full_repaint) and cranpose_render_wgpu print beside them as
+# diagnostics.
 #
 #   minimal_submit_gate.sh                 build, assert, measure, compare
 #   minimal_submit_gate.sh --binary PATH   gate an existing bench binary
@@ -105,6 +108,17 @@ build_bench() {
     binary="$exe"
 }
 
+# A build beside the pass moves the GPU's timing, and with it the frees and
+# the instructions a frame: the pass holds the host's exclusive lock.
+exclusive() {
+    local lock="$root/scripts/ci/with_host_lock.sh"
+    case "${CRANPOSE_HOST_LOCK_HELD:-}" in
+    exclusive) "$@" ;;
+    shared) die "the callgrind pass needs the exclusive host lock: run the gate outside a shared one" ;;
+    *) if [ -x "$lock" ]; then "$lock" --exclusive "$@"; else "$@"; fi ;;
+    esac
+}
+
 # Run modes sequentially so GPU fences do not contend across concurrent
 # Valgrind processes and force extra UploadRing staging chunks.
 run_one_callgrind_pass() {
@@ -112,7 +126,7 @@ run_one_callgrind_pass() {
     mkdir -p "$out_dir"
     local mode
     for mode in "${MODES[@]}"; do
-        if ! CRANPOSE_BACKGROUND_PIPELINES=0 valgrind --tool=callgrind \
+        if ! exclusive env CRANPOSE_BACKGROUND_PIPELINES=0 valgrind --tool=callgrind \
             --callgrind-out-file="$out_dir/${mode}.out" \
             --collect-atstart=no --toggle-collect="*measure_minimal_frames*" \
             "$binary" --screen=minimal --mode="$mode" \
