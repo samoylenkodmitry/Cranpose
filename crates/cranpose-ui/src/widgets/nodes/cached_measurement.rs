@@ -913,13 +913,24 @@ impl CachedMeasurement {
         }
     }
 
+    // Writes over the measurement the one `pack` builds from the boxes the
+    // old one owned. The old one then owns no box, so no drop runs for it.
     #[inline]
-    pub(super) fn take_boxes(
+    pub(super) fn repack(
         &mut self,
+        pack: impl FnOnce(Option<Box<ConstraintsHold>>, Option<Box<FullMeasurement>>) -> Self,
+    ) {
+        let inner = self.inner_mut();
+        let (hold_box, full_box) = Self::take_boxes(inner);
+        std::mem::forget(std::mem::replace(inner, pack(hold_box, full_box)));
+    }
+
+    #[inline]
+    fn take_boxes(
+        inner: &mut Self,
     ) -> (Option<Box<ConstraintsHold>>, Option<Box<FullMeasurement>>) {
         // A variant that owns no box stays in place: the caller writes over
         // it.
-        let inner = self.inner_mut();
         match inner {
             Self::Empty {
                 hold_box: None,

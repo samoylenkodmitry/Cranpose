@@ -128,7 +128,6 @@ pub(crate) struct UiThreadState {
         RefCell<FixedHashMap<usize, crate::subcompose_layout::SubcomposeSlot>>,
     pub(crate) rare_text_measured_widths: RefCell<FixedHashMap<usize, (f32, f32)>>,
     pub(crate) kept_modifiers: KeptModifiers,
-    pub(crate) bound_layout_builders: RefCell<BoundLayoutBuilders>,
     pub(crate) z_index_parent_parts:
         RefCell<FixedHashMap<usize, Weak<crate::widgets::nodes::LayoutParts>>>,
     pub(crate) rare_chain_states: RefCell<crate::modifier::RareChainStates>,
@@ -166,63 +165,9 @@ impl UiThreadState {
             child_subcompose_slots: RefCell::new(fixed_hash_map()),
             rare_text_measured_widths: RefCell::new(fixed_hash_map()),
             kept_modifiers: RefCell::new(Vec::new()),
-            bound_layout_builders: RefCell::new(BoundLayoutBuilders::new()),
             z_index_parent_parts: RefCell::new(fixed_hash_map()),
             rare_chain_states: RefCell::new(crate::modifier::RareChainStates::new()),
         }
-    }
-}
-
-pub(crate) struct BoundLayoutBuilders {
-    active: Option<(Rc<crate::layout::LayoutBuilderState>, usize)>,
-    overflow: Vec<(usize, Rc<crate::layout::LayoutBuilderState>)>,
-}
-
-impl BoundLayoutBuilders {
-    const fn new() -> Self {
-        Self {
-            active: None,
-            overflow: Vec::new(),
-        }
-    }
-
-    pub(crate) fn bind(&mut self, key: usize, builder: &Rc<crate::layout::LayoutBuilderState>) {
-        match &mut self.active {
-            Some((active, depth)) if Rc::ptr_eq(active, builder) => {
-                *depth += 1;
-            }
-            None => {
-                self.active = Some((Rc::clone(builder), 1));
-            }
-            Some(_) => {
-                self.overflow.push((key, Rc::clone(builder)));
-            }
-        }
-    }
-
-    pub(crate) fn unbind(&mut self, key: usize) {
-        if !self.overflow.is_empty()
-            && let Some(pos) = self.overflow.iter().rposition(|(k, _)| *k == key)
-        {
-            self.overflow.remove(pos);
-            return;
-        }
-        if let Some((_, depth)) = &mut self.active {
-            *depth -= 1;
-            if *depth == 0 {
-                self.active = None;
-            }
-        }
-    }
-
-    #[inline]
-    pub(crate) fn builder(&self, key: usize) -> Option<&Rc<crate::layout::LayoutBuilderState>> {
-        if !self.overflow.is_empty()
-            && let Some((_, builder)) = self.overflow.iter().rev().find(|(k, _)| *k == key)
-        {
-            return Some(builder);
-        }
-        self.active.as_ref().map(|(builder, _)| builder)
     }
 }
 

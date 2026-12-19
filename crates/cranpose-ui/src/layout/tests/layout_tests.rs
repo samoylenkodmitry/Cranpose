@@ -1434,6 +1434,7 @@ fn nested_measurement_returns_multiple_scratch_vecs_to_pool() -> Result<(), Node
             min_height: 0.0,
             max_height: 100.0,
         },
+        CacheQuery::Ask,
     )?;
 
     let frame_arena = builder.state.frame_arena.borrow();
@@ -2091,16 +2092,7 @@ fn parent_data_uses_resolved_layout_properties() {
             parts
         })
         .expect("node available");
-    let measurable = LayoutChildMeasurable::new(state);
-    assert_eq!(
-        measurable.parent_data(),
-        cranpose_ui_layout::ParentData::default(),
-        "a child reports no parent data outside its parent's measure"
-    );
-    children
-        .frame
-        .bind(&builder.state, node_id, ChildPass::Measure);
-
+    let measurable = LayoutChildMeasurable::new(&state, &builder.state);
     let parent_data = measurable
         .flex_parent_data()
         .expect("expected weight to propagate via resolved modifiers");

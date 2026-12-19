@@ -8,7 +8,7 @@ use cranpose_foundation::lazy::LazyItemRoots;
 use cranpose_ui_layout::{AlignmentLines, Constraints, Placement};
 
 use super::{
-    KeptChildren, LayoutBuilderState, MeasuredNode,
+    CacheQuery, KeptChildren, LayoutBuilderState, MeasuredNode,
     coordinator_chain::{CoordinatorFrame, SubcomposeCoordinatorLeaf},
     core::Placeable,
     live_layout_node::{LiveLayoutNode, read_live_layout_node},
@@ -410,7 +410,7 @@ impl LayoutBuilderState {
         constraints: Constraints,
         measured_children: &MeasuredChildren,
     ) -> Result<MeasuredNode, NodeError> {
-        let measured = self.measure_node(node_id, constraints)?;
+        let measured = self.measure_node(node_id, constraints, CacheQuery::Ask)?;
         if let Ok(mut applier) = self.applier.try_borrow_typed() {
             let _recorded = read_live_layout_node(&mut applier, node_id, |node| {
                 record_subcompose_child_slot(measured_children, node.parts(), node_id, &measured);
@@ -694,7 +694,7 @@ impl LayoutBuilderState {
         placement: &Placement,
         alignment_lines: &mut AlignmentLines,
     ) -> Result<(), NodeError> {
-        let recorded = self.measure_node(placement.node_id, inner_constraints)?;
+        let recorded = self.measure_node(placement.node_id, inner_constraints, CacheQuery::Ask)?;
         let (policy_position, retained) =
             subcompose_placement(content_offset, placement, &recorded);
         if let Ok(mut applier) = self.applier.try_borrow_typed() {

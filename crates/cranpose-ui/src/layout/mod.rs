@@ -1,10 +1,12 @@
 mod bottom_up;
+mod cache_query;
 mod chain_state;
 mod coordinator_chain;
 mod coordinator_node;
 /// Re-exports of the alignment, arrangement and measurable types that layout policies use.
 pub mod core;
 pub(crate) mod flex_box;
+mod for_parent;
 mod frame_layout_arena;
 pub(crate) mod grid;
 mod layout_child_measurable;
@@ -28,6 +30,7 @@ mod unplaced_nodes;
 
 use std::{cell::RefCell, mem::size_of, rc::Rc};
 
+use cache_query::CacheQuery;
 use cranpose_core::{
     Applier, ConcreteApplierHost, MemoryApplier, Node, NodeError, NodeId, RuntimeHandle,
 };
@@ -36,6 +39,7 @@ use cranpose_foundation::{
 };
 use cranpose_ui_graphics::ProjectiveTransform;
 use cranpose_ui_layout::{AlignmentLines, Constraints, Measurables, MeasurePolicy};
+use for_parent::ForParent;
 pub(crate) use frame_layout_arena::FrameLayoutArena;
 use frame_layout_arena::VecPools;
 pub(crate) use layout_child_measure_state::LayoutChildMeasureState;
@@ -1137,13 +1141,14 @@ impl LayoutBuilderState {
         self: &Rc<Self>,
         node_id: NodeId,
         constraints: Constraints,
+        query: CacheQuery,
     ) -> Result<MeasuredNode, NodeError> {
         let Some(threshold_ms) = self.measure_telemetry_ms else {
             return self
-                .measure_node_untimed(node_id, constraints)
+                .measure_node_untimed(node_id, constraints, query)
                 .map(|(_, measured)| measured);
         };
-        self.measure_node_timed(node_id, constraints, threshold_ms)
+        self.measure_node_timed(node_id, constraints, query, threshold_ms)
     }
 
     // Out of line, so a measure without telemetry keeps no room for its
@@ -1153,10 +1158,11 @@ impl LayoutBuilderState {
         self: &Rc<Self>,
         node_id: NodeId,
         constraints: Constraints,
+        query: CacheQuery,
         threshold_ms: f64,
     ) -> Result<MeasuredNode, NodeError> {
         let start = Instant::now();
-        let (kind, measured) = self.measure_node_untimed(node_id, constraints)?;
+        let (kind, measured) = self.measure_node_untimed(node_id, constraints, query)?;
         let children = || {
             self.with_applier_result(
                 |applier| Ok(PlacedChildren::of(applier, node_id).len(applier)),
@@ -1178,8 +1184,9 @@ impl LayoutBuilderState {
         self: &Rc<Self>,
         node_id: NodeId,
         constraints: Constraints,
+        query: CacheQuery,
     ) -> Result<(&'static str, MeasuredNode), NodeError> {
-        if let Some(measured) = self.measure_layout_node(node_id, constraints)? {
+        if let Some(measured) = self.measure_layout_node(node_id, constraints, query)? {
             return Ok(("layout", measured));
         }
         self.measure_subcompose_node(node_id, constraints)
@@ -1250,14 +1257,14 @@ impl LayoutBuilderState {
         self: &Rc<Self>,
         node_id: NodeId,
         constraints: Constraints,
+        mut query: CacheQuery,
     ) -> Result<Option<MeasuredNode>, NodeError> {
-        let mut keep = true;
         let (applier, measure) = loop {
             let Ok(mut applier) = self.applier.try_borrow_typed() else {
                 return Ok(None);
             };
             match applier.with_node::<LayoutNode, _>(node_id, |node| {
-                self.visit_layout_node(node, constraints, keep)
+                self.visit_layout_node(node, constraints, query)
             }) {
                 Ok(LayoutNodeVisit::Measure(measure)) => break (applier, measure),
                 Ok(LayoutNodeVisit::Cached(measured)) => return Ok(Some(measured)),
@@ -1266,7 +1273,7 @@ impl LayoutBuilderState {
                     if let Some(kept) = self.keep_measurement(node_id, constraints, node)? {
                         return Ok(Some(kept));
                     }
-                    keep = false;
+                    query = CacheQuery::Reuse;
                 }
                 Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => return Ok(None),
                 Err(err) => return Err(err),
@@ -1316,7 +1323,7 @@ impl LayoutBuilderState {
         let bound = applier.with_node::<LayoutNode, _>(node_id, |node| {
             let parts = Rc::clone(node.layout_parts());
             let chain = parts.runtime_state().borrow_mut().bind_node(node);
-            node.children.extend_into(&mut pools.child_ids);
+            pools.children.set_ids(&node.children);
             (parts, chain)
         });
         let (parts, chain) = match bound {
@@ -1324,18 +1331,18 @@ impl LayoutBuilderState {
             Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => return Ok(None),
             Err(err) => return Err(err),
         };
-        let _frame_binding_cleanup = self.child_error.enter(parts.runtime_state());
+        let _child_errors = self.child_error.enter();
         self.bind_layout_children(
             &mut applier,
             (node_id, &parts),
-            &pools.child_ids,
+            &pools.children,
             ChildPass::Intrinsics,
         )?;
         drop(applier);
 
         let runtime_state = parts.runtime_state().borrow();
         let child_states = runtime_state.child_states();
-        let child_list = layout_runtime_state::ChildMeasurableList::new(&child_states);
+        let child_list = pools.children.lend(&child_states, self);
         let children = child_list.measurables(&chain);
         let value = if chain.uses_chain {
             let scope = crate::density::DensityMeasureScope::new(chain.density);
@@ -1355,22 +1362,6 @@ impl LayoutBuilderState {
             Some(err) => Err(err),
             None => Ok(Some(value)),
         }
-    }
-
-    /// The measurement of a node whose own inputs did not change since it
-    /// measured at `constraints`: only nodes below it are dirty.
-    fn measurement_to_keep(
-        &self,
-        node: &LayoutNode,
-        constraints: Constraints,
-    ) -> Option<MeasuredNode> {
-        if node.needs_measure() || node.needs_layout() || node.is_virtual() {
-            return None;
-        }
-        let parts = node.layout_parts();
-        (parts.cache().epoch() >= self.cache_floor)
-            .then(|| parts.cached_measurement(constraints))
-            .flatten()
     }
 
     // Measures again the children of `node_id` that changed, at their last
@@ -1446,7 +1437,7 @@ impl LayoutBuilderState {
             let Some(previous) = self.previous_for_parent(child_id)? else {
                 return Ok(None);
             };
-            let measured = self.measure_node(child_id, child.constraints)?;
+            let measured = self.measure_node(child_id, child.constraints, CacheQuery::Ask)?;
             remeasured(child_id);
             let now = ForParent::of(&measured);
             if !previous.same_as(&now) {
@@ -1530,14 +1521,14 @@ impl LayoutBuilderState {
         &self,
         node: &mut LayoutNode,
         constraints: Constraints,
-        keep: bool,
+        query: CacheQuery,
     ) -> LayoutNodeVisit<'_> {
         node.clear_placed(&self.context);
         let parts = node.layout_parts();
         if parts.cache().is_plain_empty() {
-            parts.activate_cache(self.cache_epoch);
+            parts.cache().set_epoch(self.cache_epoch);
         } else {
-            if keep && let Some(measured) = self.measurement_to_keep(node, constraints) {
+            if let Some(measured) = query.measurement_to_keep(node, constraints, self.cache_floor) {
                 return LayoutNodeVisit::Keep(KeptNode {
                     ignores_child_sizes: node.cache().ignores_child_sizes(),
                     measured,
@@ -1545,7 +1536,8 @@ impl LayoutBuilderState {
                 });
             }
             parts.activate_cache(self.cache_epoch);
-            if !Node::layout_dirty(node)
+            if query.reuses()
+                && !Node::layout_dirty(node)
                 && let Some(cached) = parts.reuse_measurement(constraints)
             {
                 node.clear_needs_measure();
@@ -1565,7 +1557,7 @@ impl LayoutBuilderState {
         };
         let pools = (!is_empty_leaf).then(|| {
             let mut pools = VecPools::acquire(&self.frame_arena);
-            node.children.extend_into(&mut pools.child_ids);
+            pools.children.set_ids(&node.children);
             pools
         });
         LayoutNodeVisit::Measure(LayoutNodeMeasure {
@@ -1624,38 +1616,6 @@ impl MeasuredNode {
 
     pub(crate) fn size(&self) -> Size {
         self.size
-    }
-}
-
-// What a parent's policy reads of a child's measurement: the size and the
-// baselines, and the offset it places the child by.
-#[derive(Debug, Clone, Copy, Default)]
-struct ForParent {
-    size: Size,
-    offset: Point,
-    alignment_lines: AlignmentLines,
-}
-
-impl ForParent {
-    fn of(measured: &MeasuredNode) -> Self {
-        Self {
-            size: measured.size_for_parent(),
-            offset: measured.offset,
-            alignment_lines: measured.alignment_lines_for_parent(),
-        }
-    }
-
-    /// Whether a parent's policy, reading `other` in place of this, would
-    /// lay its children out the same.
-    fn same_as(&self, other: &Self) -> bool {
-        self.size == other.size && self.same_but_size(other)
-    }
-
-    /// Whether `other` reads the same as this but for its size.
-    fn same_but_size(&self, other: &Self) -> bool {
-        self.offset == other.offset
-            && self.alignment_lines.first_baseline() == other.alignment_lines.first_baseline()
-            && self.alignment_lines.last_baseline() == other.alignment_lines.last_baseline()
     }
 }
 

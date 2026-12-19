@@ -7,15 +7,18 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_ui_layout::{Constraints, Measurable, Measurables, MeasurePolicy, ParentData};
+use cranpose_ui_layout::{Constraints, MeasurePolicy, ParentData};
 
 use super::{
     ModifierChainInputs, SubcomposeChainPlan, coordinator_chain::CoordinatorChain,
-    layout_child_measurable::LayoutChildMeasurable, layout_child_measure_state::LayoutChildren,
+    layout_child_measure_state::LayoutChildren,
 };
 use crate::{
     modifier::{Rect as GeometryRect, SharedParentData, Size},
-    widgets::{held_policy::StoredMeasurePolicy, nodes::LayoutNode},
+    widgets::{
+        held_policy::StoredMeasurePolicy,
+        nodes::{LayoutNode, LayoutParts},
+    },
 };
 
 #[derive(Clone, Copy)]
@@ -297,56 +300,15 @@ impl LayoutRuntimeState {
 
 // Borrowed view of a parent's bound child records, holding the single
 // shared borrow of `LayoutChildren::list` when the node has children.
-pub(super) struct ChildStatesRef<'a>(pub(super) Option<Ref<'a, [LayoutChildMeasurable]>>);
+pub(super) struct ChildStatesRef<'a>(pub(super) Option<Ref<'a, [Rc<LayoutParts>]>>);
 
 impl Deref for ChildStatesRef<'_> {
-    type Target = [LayoutChildMeasurable];
+    type Target = [Rc<LayoutParts>];
 
     #[inline]
-    fn deref(&self) -> &[LayoutChildMeasurable] {
+    fn deref(&self) -> &[Rc<LayoutParts>] {
         self.0.as_deref().unwrap_or(&[])
     }
-}
-
-// Adapter exposing a borrowed slice of bound children as a `MeasurableList`.
-pub(super) struct ChildMeasurableList<'a>(&'a [LayoutChildMeasurable]);
-
-impl cranpose_ui_layout::MeasurableList for ChildMeasurableList<'_> {
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    fn get(&self, index: usize) -> Option<&dyn Measurable> {
-        self.0.get(index).map(|child| child as &dyn Measurable)
-    }
-}
-
-impl<'a> ChildMeasurableList<'a> {
-    pub(super) fn new(children: &'a [LayoutChildMeasurable]) -> Self {
-        Self(children)
-    }
-
-    // The children the node's measure policy measures: all of them but a
-    // window root's popup layer.
-    pub(super) fn measurables(&'a self, chain: &ModifierChainInputs) -> Measurables<'a> {
-        if self.0.is_empty() {
-            return Measurables::empty();
-        }
-        let children = Measurables::new(self);
-        if chain.window_root && popup_layer_in(self.0).is_some() {
-            children.take(children.len() - 1)
-        } else {
-            children
-        }
-    }
-}
-
-// A window root's popup layer: its last child, when that child is one.
-// The child's data is read through `Any`, whose methods run no code of
-// the app: callers look for the layer under the runtime state's borrow.
-pub(super) fn popup_layer_in(children: &[LayoutChildMeasurable]) -> Option<&LayoutChildMeasurable> {
-    let last = children.last()?;
-    last.record().is_window_popup_layer().then_some(last)
 }
 
 #[derive(Default)]
@@ -362,27 +324,23 @@ impl ChildErrorSlot {
         self.0.take().map(|err| *err)
     }
 
-    pub(super) fn enter<'a>(
-        &'a self,
-        state: &'a RefCell<LayoutRuntimeState>,
-    ) -> LayoutRuntimeFrameBindingCleanup<'a> {
-        LayoutRuntimeFrameBindingCleanup {
+    // Starts a measure of a node's children: the error of an outer measure
+    // waits until this one ends.
+    pub(super) fn enter(&self) -> ChildErrorScope<'_> {
+        ChildErrorScope {
             slot: self,
-            state,
             saved_error: self.0.take(),
         }
     }
 }
 
-pub(super) struct LayoutRuntimeFrameBindingCleanup<'a> {
+pub(super) struct ChildErrorScope<'a> {
     slot: &'a ChildErrorSlot,
-    state: &'a RefCell<LayoutRuntimeState>,
     saved_error: Option<Box<cranpose_core::NodeError>>,
 }
 
-impl Drop for LayoutRuntimeFrameBindingCleanup<'_> {
+impl Drop for ChildErrorScope<'_> {
     fn drop(&mut self) {
-        self.state.borrow().unbind_children();
         if let Some(saved) = self.saved_error.take() {
             let current = self.slot.0.take();
             self.slot.0.set(Some(saved).or(current));
