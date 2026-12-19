@@ -101,6 +101,7 @@ readonly LAYOUTS=(
     "movable-context-menu movable_content movable_content::steady_frames --steady-ledger --case=lazy_context_menu_scroll"
     "movable-flip movable_content movable_content::steady_frames --steady-ledger --case=movable_parent_flip"
     "movable-unordered movable_content movable_content::steady_frames --steady-ledger --case=movable_unordered_dispose"
+    "parked-run-once movable_content movable_content::steady_frames --steady-ledger --case=parked_run_once"
     "subcompose-modifiers subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_modifiers"
     "subcompose-lazy-rows subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=lazy_rows_bounded"
     "subcompose-wear-scaling-scroll subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=wear_scaling_list_scroll"

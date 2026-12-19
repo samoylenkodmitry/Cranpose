@@ -37,6 +37,14 @@ const UNORDERED_SLOTS: usize = 3;
 const UNORDERED_GROUPS_PER_SLOT: usize = 32;
 const UNORDERED_HALF: usize = 9;
 const UNORDERED_COUNT: usize = UNORDERED_HALF * 2;
+// The remembered values after the group that enters once, which the insert
+// run of that group parks aside and puts back.
+const PARKED_TAIL: usize = 20_000;
+// Enough remembered values for the entering group to park the tail.
+const ENTERING_VALUES: usize = 24;
+// The step at which the group enters: inside the steady ledger's window,
+// steps 61 to 120.
+const ENTERING_STEP: usize = 90;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BenchCase {
@@ -45,15 +53,17 @@ enum BenchCase {
     LazyContextMenuScroll,
     MovableParentFlip,
     MovableUnorderedDispose,
+    ParkedRunOnce,
 }
 
 impl BenchCase {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::LazyMovableScroll,
         Self::LazyMovableHeavy,
         Self::LazyContextMenuScroll,
         Self::MovableParentFlip,
         Self::MovableUnorderedDispose,
+        Self::ParkedRunOnce,
     ];
 
     fn name(self) -> &'static str {
@@ -63,6 +73,7 @@ impl BenchCase {
             Self::LazyContextMenuScroll => "lazy_context_menu_scroll",
             Self::MovableParentFlip => "movable_parent_flip",
             Self::MovableUnorderedDispose => "movable_unordered_dispose",
+            Self::ParkedRunOnce => "parked_run_once",
         }
     }
 
@@ -73,6 +84,7 @@ impl BenchCase {
             "lazy_context_menu_scroll" => Some(Self::LazyContextMenuScroll),
             "movable_parent_flip" => Some(Self::MovableParentFlip),
             "movable_unordered_dispose" => Some(Self::MovableUnorderedDispose),
+            "parked_run_once" => Some(Self::ParkedRunOnce),
             _ => None,
         }
     }
@@ -240,9 +252,9 @@ fn LazyMovableList(handle: Rc<Cell<Option<LazyListState>>>, case: BenchCase) {
     let item_count = match case {
         BenchCase::LazyMovableHeavy => HEAVY_ITEM_COUNT,
         BenchCase::LazyMovableScroll | BenchCase::LazyContextMenuScroll => ITEM_COUNT,
-        BenchCase::MovableParentFlip | BenchCase::MovableUnorderedDispose => {
-            unreachable!("non-lazy case uses its own root")
-        }
+        BenchCase::MovableParentFlip
+        | BenchCase::MovableUnorderedDispose
+        | BenchCase::ParkedRunOnce => unreachable!("non-lazy case uses its own root"),
     };
     LazyColumn(
         Modifier::empty().fill_max_size(),
@@ -256,7 +268,9 @@ fn LazyMovableList(handle: Rc<Cell<Option<LazyListState>>>, case: BenchCase) {
                         BenchCase::LazyMovableScroll => MovableRowBody(index),
                         BenchCase::LazyMovableHeavy => HeavyMovableRowBody(index),
                         BenchCase::LazyContextMenuScroll => ContextMenuRowBody(index),
-                        BenchCase::MovableParentFlip | BenchCase::MovableUnorderedDispose => {
+                        BenchCase::MovableParentFlip
+                        | BenchCase::MovableUnorderedDispose
+                        | BenchCase::ParkedRunOnce => {
                             unreachable!("non-lazy case uses its own root")
                         }
                     });
@@ -311,6 +325,37 @@ fn MovableUnorderedRoot(handle: Rc<Cell<Option<MutableState<usize>>>>) {
     );
 }
 
+// One remembered value in a group of its own.
+#[composable]
+fn RememberedValue(index: usize) {
+    let _value = remember(|| index);
+}
+
+// `PARKED_TAIL` remembered values, which never change.
+#[composable]
+fn ParkedTail() {
+    for index in 0..PARKED_TAIL {
+        with_key(&index, || RememberedValue(index));
+    }
+}
+
+// A group of values that enters before the tail at `ENTERING_STEP` and stays:
+// that step's insert run parks the long tail once, and no step after it parks
+// anything.
+#[composable]
+fn ParkedRunRoot(handle: Rc<Cell<Option<MutableState<usize>>>>) {
+    let step = rememberMutableStateOf(|| 0usize);
+    handle.set(Some(step));
+    if step.get() >= ENTERING_STEP {
+        with_key(&"entering", || {
+            for index in 0..ENTERING_VALUES {
+                with_key(&index, || RememberedValue(index));
+            }
+        });
+    }
+    ParkedTail();
+}
+
 #[composable]
 fn MovableFlipRoot(handle: Rc<Cell<Option<MutableState<bool>>>>) {
     let side = rememberMutableStateOf(|| true);
@@ -361,7 +406,8 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         BenchCase::LazyMovableScroll
         | BenchCase::LazyContextMenuScroll
         | BenchCase::MovableParentFlip
-        | BenchCase::MovableUnorderedDispose => VIEWPORT,
+        | BenchCase::MovableUnorderedDispose
+        | BenchCase::ParkedRunOnce => VIEWPORT,
     };
     let key = location_key(file!(), line!(), column!());
     match case {
@@ -430,14 +476,20 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
             shell.update();
             (shell, Driver::Flip(handle))
         }
-        BenchCase::MovableUnorderedDispose => {
+        BenchCase::MovableUnorderedDispose | BenchCase::ParkedRunOnce => {
             cranpose_ui::set_idle_prefetch_passes(false);
             let handle = Rc::new(Cell::new(None));
             let captured = Rc::clone(&handle);
             let mut shell = AppShell::new_with_size(
                 GraphRenderer::default(),
                 key,
-                move || MovableUnorderedRoot(Rc::clone(&captured)),
+                move || {
+                    if case == BenchCase::ParkedRunOnce {
+                        ParkedRunRoot(Rc::clone(&captured));
+                    } else {
+                        MovableUnorderedRoot(Rc::clone(&captured));
+                    }
+                },
                 (width, height),
                 (width as f32, height as f32),
             );
