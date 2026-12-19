@@ -63,16 +63,23 @@ mount_point() {
 # clone on another filesystem frees nothing here and can use up the job's
 # whole work budget (macm3: runners on /Volumes/files, agent clones in $HOME).
 agent_clones() {
-    local repo dir origin here
+    local repo top dir origin here
     repo="$(repo_slug "${GITHUB_REPOSITORY:-$(git remote get-url origin 2>/dev/null || true)}")"
     [ -n "$repo" ] || return 0
     here="$(mount_point "$PWD")"
-    for dir in "$HOME"/*/ "$HOME"/*/*/; do
-        [ -d "${dir}.git" ] || continue
-        case "$dir" in */_work/*) continue ;; esac
-        [ "$(mount_point "$dir")" = "$here" ] || continue
-        origin="$(git -C "$dir" remote get-url origin 2>/dev/null)" || continue
-        [ "$(repo_slug "$origin")" = "$repo" ] && printf '%s\n' "${dir%/}"
+    # A home on another filesystem holds no clone whose sweep frees space here,
+    # and walking it only opens its folders.
+    [ "$(mount_point "$HOME")" = "$here" ] || return 0
+    for top in "$HOME"/*/; do
+        # macOS keeps no clone in Library, whose folders can wait on iCloud.
+        [ "$top" = "$HOME/Library/" ] && continue
+        for dir in "$top" "$top"*/; do
+            [ -d "${dir}.git" ] || continue
+            case "$dir" in */_work/*) continue ;; esac
+            [ "$(mount_point "$dir")" = "$here" ] || continue
+            origin="$(git -C "$dir" remote get-url origin 2>/dev/null)" || continue
+            [ "$(repo_slug "$origin")" = "$repo" ] && printf '%s\n' "${dir%/}"
+        done
     done
     return 0
 }
