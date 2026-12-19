@@ -207,7 +207,11 @@ impl NodeChildren {
     pub(crate) fn extend_into<T: From<NodeId>>(&self, out: &mut Vec<T>) {
         let raw = self.as_raw();
         out.reserve(raw.len());
-        out.extend(raw.iter().copied().map(|child| T::from(unpack_child(child))));
+        out.extend(
+            raw.iter()
+                .copied()
+                .map(|child| T::from(unpack_child(child))),
+        );
     }
 
     #[inline]
