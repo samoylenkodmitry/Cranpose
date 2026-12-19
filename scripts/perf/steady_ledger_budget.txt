@@ -168,11 +168,12 @@
 # and those of layout-growing-children are the highest over the five heap
 # shifts of that build, their spreads the highest minus the lowest of those
 # and of the ledger's own run.
-# The rows of parked-run-once, idle-recycle-frames and movable-unordered
-# come from the ledger A/B of the head of #3286 on main 599d06aff with that
-# PR's bench. The instructions budget of idle-recycle-frames is the highest
-# over the five heap shifts of that build, its spread the highest minus the
-# lowest of those and of the ledger's own run.
+# The rows of parked-run-once and idle-recycle-frames and the malloc of
+# movable-unordered come from the ledger A/B of the head of #3286 on main
+# 599d06aff with that PR's bench. The instructions budget of
+# idle-recycle-frames is the highest over the five heap shifts of that build,
+# its spread the highest minus the lowest of those and of the ledger's own
+# run.
 # row             metric                    budget     spread   (3 runs)
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
@@ -386,7 +387,7 @@ idle-recycle-frames realloc                   0.00       0.00
 idle-recycle-frames live                      0.00       0.00
 idle-recycle-frames copied                       0          0
 idle-recycle-frames realloc_bytes                0          0
-idle-recycle-frames instructions         377345.37       3.79
+idle-recycle-frames instructions         377089.37       3.79
 subcompose-modifiers malloc                1793.00       0.00
 subcompose-modifiers realloc                  0.00       0.00
 subcompose-modifiers live                     0.00       0.00
