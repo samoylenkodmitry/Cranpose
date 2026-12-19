@@ -89,7 +89,7 @@ pub struct AppContext {
     focus_dispatch: crate::focus_dispatch::FocusInvalidationState,
     modal: crate::modal::ModalState,
     modal_nodes: crate::modal_nodes::ModalNodes,
-    semantics_layout: crate::semantics_layout_log::SemanticsLayoutLog,
+    pub(crate) semantics_layout: crate::semantics_layout_log::SemanticsLayoutLog,
     hosted_popups: crate::widgets::popup::HostedPopupRegistries,
     pub(crate) semantics_dispatch: crate::dirty_node_queue::DirtyNodeQueue,
     pub(crate) cursor_animation: crate::cursor_animation::CursorAnimationState,

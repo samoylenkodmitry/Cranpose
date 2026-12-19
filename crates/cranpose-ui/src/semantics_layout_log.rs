@@ -57,7 +57,20 @@ impl SemanticsLayoutLog {
         }
     }
 
-    fn record(&self, node: NodeId) {
+    // Notes that layout changed `node`, while a reader tracks the changes.
+    // One load answers that no log is armed, as `record_layout_change` does.
+    #[inline]
+    pub(crate) fn record(&self, node: NodeId) {
+        if ARMED_LOGS.load(Ordering::Relaxed) != 0 {
+            self.record_if_armed(node);
+        }
+    }
+
+    // Cold and out of line, so a caller's unarmed path pays nothing for
+    // the armed one.
+    #[cold]
+    #[inline(never)]
+    fn record_if_armed(&self, node: NodeId) {
         if !self.armed.get() {
             return;
         }
@@ -111,7 +124,7 @@ pub(crate) fn record_layout_change(node: NodeId) {
 
 #[inline(never)]
 fn record_armed_layout_change(node: NodeId) {
-    crate::render_state::with_current_semantics_layout_log(|log| log.record(node));
+    crate::render_state::with_current_semantics_layout_log(|log| log.record_if_armed(node));
 }
 
 #[cfg(test)]
