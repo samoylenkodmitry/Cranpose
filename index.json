@@ -286479,6 +286479,429 @@
      }
     }
    }
+  },
+  {
+   "file": "runs/2026-12-19-frameworks-21b1c1e81-EVR-AL00.json",
+   "kind": "frameworks",
+   "started_at": "2026-12-19T07:23:24+00:00",
+   "device": "EVR-AL00",
+   "main": "21b1c1e818b834e8d88010b103982dc135554337",
+   "release": "v0.32.0",
+   "subjects": [
+    {
+     "name": "avalonia",
+     "label": "Avalonia 12.2.1",
+     "source": "benchmarks/compose-vs-cranpose/avalonia-app/Gauntlet.cs"
+    },
+    {
+     "name": "compose",
+     "label": "Compose BOM 2026.12.00",
+     "source": "benchmarks/compose-vs-cranpose/shared-compose/dev/perfcompare/compose/Gauntlet.kt"
+    },
+    {
+     "name": "cranpose",
+     "label": "Cranpose 0.32.0 main 21b1c1e81",
+     "source": "benchmarks/compose-vs-cranpose/cranpose-app/src/screens/gauntlet.rs"
+    },
+    {
+     "name": "cranpose-release",
+     "label": "Cranpose v0.32.0",
+     "source": "benchmarks/compose-vs-cranpose/cranpose-app/src/screens/gauntlet.rs"
+    },
+    {
+     "name": "egui",
+     "label": "egui 0.38.0",
+     "source": "benchmarks/compose-vs-cranpose/egui-app/src/lib.rs"
+    },
+    {
+     "name": "flutter",
+     "label": "Flutter 3.51.0-1.0.pre-62",
+     "source": "benchmarks/compose-vs-cranpose/flutter-app/lib/main.dart"
+    },
+    {
+     "name": "lynx",
+     "label": "Lynx 4.2.0",
+     "source": "benchmarks/compose-vs-cranpose/lynx-app/page/src/Gauntlet.tsx"
+    },
+    {
+     "name": "maui",
+     "label": ".NET MAUI 10.0.110",
+     "source": "benchmarks/compose-vs-cranpose/maui-app/GauntletPage.cs"
+    },
+    {
+     "name": "nativescript",
+     "label": "NativeScript 9.1.4",
+     "source": "benchmarks/compose-vs-cranpose/nativescript-app/app/app.ts"
+    },
+    {
+     "name": "rn",
+     "label": "React Native 0.88.1",
+     "source": "benchmarks/compose-vs-cranpose/rn-app/src/Gauntlet.tsx"
+    },
+    {
+     "name": "slint",
+     "label": "Slint 1.19.1",
+     "source": "benchmarks/compose-vs-cranpose/slint-app/ui/gauntlet.slint"
+    },
+    {
+     "name": "views",
+     "label": "Views 1.4.0",
+     "source": "benchmarks/compose-vs-cranpose/views-app/app/src/main/java/dev/perfcompare/views/Gauntlet.kt"
+    },
+    {
+     "name": "web",
+     "label": "Web WebView 159.0.8154.107, Capacitor 9.1.0",
+     "source": "benchmarks/compose-vs-cranpose/web-app/src/gauntlet.ts"
+    }
+   ],
+   "duration_s": 415,
+   "protocol": {
+    "run_s": 10.0,
+    "starts": [
+     "first",
+     "second"
+    ],
+    "rounds": 1
+   },
+   "scenarios": {
+    "gauntlet": {
+     "legs": 26,
+     "app_bytes": {
+      "avalonia": 35763861,
+      "compose": 1273462,
+      "cranpose": 21381324,
+      "cranpose-release": 21671988,
+      "egui": 10497129,
+      "flutter": 25612996,
+      "lynx": 36316466,
+      "maui": 39409184,
+      "nativescript": 51089287,
+      "rn": 49129851,
+      "slint": 25322732,
+      "views": 296983,
+      "web": 867961
+     },
+     "unimplemented": [],
+     "starts": {
+      "first": {
+       "summary": {
+        "avalonia": {
+         "fps": 2.8,
+         "first_frame_s": 2.7304005208425224,
+         "cpu_ms_per_frame": 549.2857142857143,
+         "cpu_cores": 1.5212660732144758,
+         "desired_to_present_p50_ms": 25.559896,
+         "janky_pct": 100.0,
+         "ram_mb": 350.5947265625,
+         "gpu_ram_mb": 73.70703125,
+         "cpu_mhz": 2547.3846153846157,
+         "gpu_mhz": 266.3846153846154
+        },
+        "compose": {
+         "fps": 4.8,
+         "first_frame_s": 1.2085755220614374,
+         "cpu_ms_per_frame": 295.4166666666667,
+         "cpu_cores": 1.415169660676012,
+         "desired_to_present_p50_ms": 29.685417,
+         "janky_pct": 100.0,
+         "ram_mb": 146.466796875,
+         "gpu_ram_mb": 25.953125,
+         "cpu_mhz": 2600.0,
+         "gpu_mhz": 203.07142857142856
+        },
+        "cranpose": {
+         "fps": 57.8,
+         "first_frame_s": 0.23899531411007047,
+         "cpu_ms_per_frame": 26.43598615916955,
+         "cpu_cores": 1.502458210433819,
+         "desired_to_present_p50_ms": 35.58125,
+         "janky_pct": 0.6932409012131716,
+         "ram_mb": 165.8525390625,
+         "gpu_ram_mb": 56.671875,
+         "cpu_mhz": 1910.6875,
+         "gpu_mhz": 361.75
+        },
+        "cranpose-release": {
+         "fps": 57.7,
+         "first_frame_s": 0.24668593797832727,
+         "cpu_ms_per_frame": 25.788561525129982,
+         "cpu_cores": 1.4835493519744734,
+         "desired_to_present_p50_ms": 38.697396,
+         "janky_pct": 1.0416666666666667,
+         "ram_mb": 166.958984375,
+         "gpu_ram_mb": 50.421875,
+         "cpu_mhz": 1835.3333333333333,
+         "gpu_mhz": 312.7333333333333
+        },
+        "egui": {
+         "fps": 42.2,
+         "first_frame_s": 0.3855161457322538,
+         "cpu_ms_per_frame": 24.028436018957347,
+         "cpu_cores": 0.9970501474999298,
+         "desired_to_present_p50_ms": 24.329167,
+         "janky_pct": 36.57957244655582,
+         "ram_mb": 117.08203125,
+         "gpu_ram_mb": 38.1796875,
+         "cpu_mhz": 2434.75,
+         "gpu_mhz": 271.75
+        },
+        "flutter": {
+         "fps": 6.4,
+         "first_frame_s": 0.7851317711174488,
+         "cpu_ms_per_frame": 298.75,
+         "cpu_cores": 1.8893280632202423,
+         "desired_to_present_p50_ms": 52.954166,
+         "janky_pct": 100.0,
+         "ram_mb": 325.412109375,
+         "gpu_ram_mb": 49.37890625,
+         "cpu_mhz": 2600.0,
+         "gpu_mhz": 263.2
+        },
+        "lynx": {
+         "fps": 2.5,
+         "first_frame_s": 1.724997910670936,
+         "cpu_ms_per_frame": 1048.8,
+         "cpu_cores": 2.6193806193172557,
+         "desired_to_present_p50_ms": 25.838021,
+         "janky_pct": 95.83333333333333,
+         "ram_mb": 327.8056640625,
+         "gpu_ram_mb": 24.92578125,
+         "cpu_mhz": 2600.0,
+         "gpu_mhz": 181.46153846153845
+        },
+        "maui": {
+         "fps": 0.0,
+         "cpu_cores": 1.0878048780487806,
+         "ram_mb": 753.4033203125,
+         "gpu_ram_mb": 159.640625
+        },
+        "nativescript": {
+         "fps": 5.0,
+         "first_frame_s": 2.8251098971813917,
+         "cpu_ms_per_frame": 306.6,
+         "cpu_cores": 1.5118343195071873,
+         "desired_to_present_p50_ms": 32.174479,
+         "janky_pct": 100.0,
+         "ram_mb": 335.5361328125,
+         "gpu_ram_mb": 38.15625,
+         "cpu_mhz": 2600.0,
+         "gpu_mhz": 213.75
+        },
+        "rn": {
+         "fps": 1.5,
+         "first_frame_s": 0.34671197878196836,
+         "cpu_ms_per_frame": 1321.3333333333333,
+         "cpu_cores": 1.9546351084561286,
+         "desired_to_present_p50_ms": 38.491667,
+         "janky_pct": 100.0,
+         "ram_mb": 558.671875,
+         "gpu_ram_mb": 40.546875,
+         "cpu_mhz": 2421.0,
+         "gpu_mhz": 172.5625
+        },
+        "slint": {
+         "fps": 12.1,
+         "first_frame_s": 0.7264265632256866,
+         "cpu_ms_per_frame": 86.44628099173553,
+         "cpu_cores": 1.035643564346886,
+         "desired_to_present_p50_ms": 39.15625,
+         "janky_pct": 100.0,
+         "ram_mb": 447.8271484375,
+         "gpu_ram_mb": 324.35546875,
+         "cpu_mhz": 2600.0,
+         "gpu_mhz": 271.75
+        },
+        "views": {
+         "fps": 12.5,
+         "first_frame_s": 0.8801031257025898,
+         "cpu_ms_per_frame": 131.04,
+         "cpu_cores": 1.6298507462988638,
+         "desired_to_present_p50_ms": 32.804167,
+         "janky_pct": 100.0,
+         "ram_mb": 188.5595703125,
+         "gpu_ram_mb": 24.8515625,
+         "cpu_mhz": 2600.0,
+         "gpu_mhz": 217.2
+        },
+        "web": {
+         "fps": 14.2,
+         "first_frame_s": 0.4490828141570091,
+         "cpu_ms_per_frame": 72.04225352112677,
+         "cpu_cores": 1.0098716682766637,
+         "desired_to_present_p50_ms": 24.422916,
+         "janky_pct": 95.74468085106383,
+         "ram_mb": 214.3173828125,
+         "gpu_ram_mb": 103.9375,
+         "cpu_mhz": 2600.0,
+         "gpu_mhz": 289.0
+        }
+       },
+       "verdicts": {},
+       "failures": {},
+       "disturbed": [],
+       "confirmed": []
+      },
+      "second": {
+       "summary": {
+        "avalonia": {
+         "fps": 3.1,
+         "first_frame_s": 2.157729688100517,
+         "cpu_ms_per_frame": 516.1290322580645,
+         "cpu_cores": 1.5825914935182388,
+         "desired_to_present_p50_ms": 22.072396,
+         "janky_pct": 100.0,
+         "ram_mb": 352.759765625,
+         "gpu_ram_mb": 73.80078125,
+         "cpu_mhz": 2483.1428571428573,
+         "gpu_mhz": 262.2142857142857
+        },
+        "compose": {
+         "fps": 8.4,
+         "first_frame_s": 0.6678140629082918,
+         "cpu_ms_per_frame": 180.47619047619048,
+         "cpu_cores": 1.4980237153984766,
+         "desired_to_present_p50_ms": 31.233333,
+         "janky_pct": 100.0,
+         "ram_mb": 171.4580078125,
+         "gpu_ram_mb": 25.94921875,
+         "cpu_mhz": 2600.0,
+         "gpu_mhz": 195.0625
+        },
+        "cranpose": {
+         "fps": 58.1,
+         "first_frame_s": 0.2123046894557774,
+         "cpu_ms_per_frame": 24.475043029259897,
+         "cpu_cores": 1.396856581509414,
+         "desired_to_present_p50_ms": 25.748438,
+         "janky_pct": 1.0344827586206897,
+         "ram_mb": 157.0185546875,
+         "gpu_ram_mb": 53.62890625,
+         "cpu_mhz": 1972.625,
+         "gpu_mhz": 493.0
+        },
+        "cranpose-release": {
+         "fps": 58.1,
+         "first_frame_s": 0.24695000099018216,
+         "cpu_ms_per_frame": 24.750430292598967,
+         "cpu_cores": 1.411187438673097,
+         "desired_to_present_p50_ms": 37.360938,
+         "janky_pct": 0.5172413793103449,
+         "ram_mb": 156.0498046875,
+         "gpu_ram_mb": 45.8828125,
+         "cpu_mhz": 1954.0,
+         "gpu_mhz": 324.25
+        },
+        "egui": {
+         "fps": 42.5,
+         "first_frame_s": 0.32737812539562583,
+         "cpu_ms_per_frame": 24.094117647058823,
+         "cpu_cores": 1.002938295792102,
+         "desired_to_present_p50_ms": 23.3375,
+         "janky_pct": 36.556603773584904,
+         "ram_mb": 103.8076171875,
+         "gpu_ram_mb": 26.828125,
+         "cpu_mhz": 2434.75,
+         "gpu_mhz": 403.6875
+        },
+        "flutter": {
+         "fps": 6.6,
+         "first_frame_s": 0.6585530252195895,
+         "cpu_ms_per_frame": 270.90909090909093,
+         "cpu_cores": 1.7791044776449136,
+         "desired_to_present_p50_ms": 51.674479,
+         "janky_pct": 100.0,
+         "ram_mb": 322.9873046875,
+         "gpu_ram_mb": 49.25,
+         "cpu_mhz": 2600.0,
+         "gpu_mhz": 258.6
+        },
+        "lynx": {
+         "fps": 2.5,
+         "first_frame_s": 1.4406578126363456,
+         "cpu_ms_per_frame": 1067.2,
+         "cpu_cores": 2.638971315563213,
+         "desired_to_present_p50_ms": 30.3,
+         "janky_pct": 91.66666666666667,
+         "ram_mb": 311.9248046875,
+         "gpu_ram_mb": 21.73046875,
+         "cpu_mhz": 2600.0,
+         "gpu_mhz": 168.57142857142856
+        },
+        "maui": {
+         "fps": 0.0,
+         "cpu_cores": 1.0901162790874752,
+         "ram_mb": 770.0341796875,
+         "gpu_ram_mb": 164.39453125
+        },
+        "nativescript": {
+         "fps": 5.3,
+         "first_frame_s": 2.4176880223676562,
+         "cpu_ms_per_frame": 289.811320754717,
+         "cpu_cores": 1.5207920791938976,
+         "desired_to_present_p50_ms": 33.951042,
+         "janky_pct": 100.0,
+         "ram_mb": 329.3115234375,
+         "gpu_ram_mb": 37.87109375,
+         "cpu_mhz": 2600.0,
+         "gpu_mhz": 202.69230769230768
+        },
+        "rn": {
+         "fps": 1.5,
+         "first_frame_s": 0.2501197922974825,
+         "cpu_ms_per_frame": 1332.0,
+         "cpu_cores": 1.9723593286576484,
+         "desired_to_present_p50_ms": 37.799479,
+         "janky_pct": 92.85714285714286,
+         "ram_mb": 550.1103515625,
+         "gpu_ram_mb": 40.796875,
+         "cpu_mhz": 2475.9375,
+         "gpu_mhz": 181.1875
+        },
+        "slint": {
+         "fps": 12.4,
+         "first_frame_s": 0.5275729186832905,
+         "cpu_ms_per_frame": 83.95161290322581,
+         "cpu_cores": 1.0378863409500847,
+         "desired_to_present_p50_ms": 38.880208,
+         "janky_pct": 100.0,
+         "ram_mb": 442.57421875,
+         "gpu_ram_mb": 321.8203125,
+         "cpu_mhz": 2600.0,
+         "gpu_mhz": 241.5625
+        },
+        "views": {
+         "fps": 12.8,
+         "first_frame_s": 0.6528031029738486,
+         "cpu_ms_per_frame": 130.15625,
+         "cpu_cores": 1.6462450592703575,
+         "desired_to_present_p50_ms": 33.516667,
+         "janky_pct": 100.0,
+         "ram_mb": 183.8662109375,
+         "gpu_ram_mb": 24.84765625,
+         "cpu_mhz": 2593.5,
+         "gpu_mhz": 216.625
+        },
+        "web": {
+         "fps": 14.6,
+         "first_frame_s": 0.3818229171447456,
+         "cpu_ms_per_frame": 68.56164383561644,
+         "cpu_cores": 0.9881539979911441,
+         "desired_to_present_p50_ms": 24.879688,
+         "janky_pct": 94.48275862068965,
+         "ram_mb": 203.162109375,
+         "gpu_ram_mb": 91.84765625,
+         "cpu_mhz": 2600.0,
+         "gpu_mhz": 267.4375
+        }
+       },
+       "verdicts": {},
+       "failures": {},
+       "disturbed": [],
+       "confirmed": []
+      }
+     }
+    }
+   }
   }
  ]
 }
