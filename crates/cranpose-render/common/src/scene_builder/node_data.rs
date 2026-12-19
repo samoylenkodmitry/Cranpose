@@ -3,7 +3,7 @@
 
 use std::{any::Any, borrow::Borrow};
 
-use cranpose_core::{MemoryApplier, NodeId};
+use cranpose_core::{MemoryApplier, NodeId, TypedNodes};
 use cranpose_ui::{LayoutNode, Point, Size, SubcomposeLayoutNode, widgets::LayoutState};
 use cranpose_ui_graphics::shared_sort;
 
@@ -107,7 +107,25 @@ pub(super) fn placed_child_geometry(
     applier: &MemoryApplier,
     node_id: NodeId,
 ) -> Option<PlacedGeometry> {
-    match ReadNode::in_applier(applier, node_id)? {
+    placed_geometry(ReadNode::in_applier(applier, node_id)?)
+}
+
+// `placed_child_geometry` of one of a run of nodes, such as the children of
+// one node, whose layout nodes `layouts` reads.
+pub(super) fn placed_geometry_in(
+    layouts: &mut TypedNodes<'_, LayoutNode>,
+    applier: &MemoryApplier,
+    node_id: NodeId,
+) -> Option<PlacedGeometry> {
+    let node = match layouts.get(node_id) {
+        Some(node) => ReadNode::Layout(node),
+        None => ReadNode::Subcompose(applier.typed_ref::<SubcomposeLayoutNode>(node_id)?),
+    };
+    placed_geometry(node)
+}
+
+fn placed_geometry(node: ReadNode<'_>) -> Option<PlacedGeometry> {
+    match node {
         ReadNode::Layout(node) if node.is_window_root() => None,
         ReadNode::Layout(node) => node.with_layout_state(PlacedGeometry::of_placed),
         ReadNode::Subcompose(node) => PlacedGeometry::of_placed(&node.layout_state()),

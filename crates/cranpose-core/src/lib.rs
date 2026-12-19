@@ -79,7 +79,7 @@ mod worker_job;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod worker_pool;
 pub use memory_applier::{
-    LentNode, MemoryApplier, MemoryApplierDebugStats, SceneNodeAttachmentScratch,
+    LentNode, MemoryApplier, MemoryApplierDebugStats, SceneNodeAttachmentScratch, TypedNodes,
 };
 mod movable_content;
 mod node;
