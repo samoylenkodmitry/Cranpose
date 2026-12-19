@@ -18,8 +18,10 @@ pub(super) fn record_unplaced_nodes(applier: &mut MemoryApplier, pass: u32, cont
         let unplaced = read_live_layout_node(applier, node, |node| node.state().unplaced_in(pass));
         matches!(unplaced, Ok(Some(true)))
     });
-    for &node in &cleared {
-        context.semantics_layout.record(node);
+    if crate::semantics_layout_log::any_armed() {
+        for &node in &cleared {
+            context.semantics_layout.record(node);
+        }
     }
     placement.keep_unplaced(&cleared);
     placement.keep_cleared(cleared);

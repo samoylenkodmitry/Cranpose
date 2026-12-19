@@ -317,7 +317,7 @@ impl LayoutCells {
         }
         if moved || !was_placed {
             self.state.set(current | STATE_PLACED_BIT);
-            if moved || newly_placed {
+            if crate::semantics_layout_log::any_armed() && (moved || newly_placed) {
                 note_layout_change(node_id, context);
             }
         }

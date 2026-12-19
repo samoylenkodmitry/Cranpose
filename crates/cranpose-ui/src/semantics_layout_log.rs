@@ -63,15 +63,13 @@ impl SemanticsLayoutLog {
     }
 
     // Notes that layout changed `node`, while a reader tracks the changes.
-    #[inline]
-    pub(crate) fn record(&self, node: NodeId) {
-        if self.armed.get() {
-            self.record_armed(node);
-        }
-    }
-
+    // Out of line: a layout pass calls it only when `any_armed` says a log
+    // is armed somewhere.
     #[inline(never)]
-    fn record_armed(&self, node: NodeId) {
+    pub(crate) fn record(&self, node: NodeId) {
+        if !self.armed.get() {
+            return;
+        }
         let notes = self.notes.get() + 1;
         if notes > MAX_NOTES {
             self.pending.borrow_mut().nodes.clear();
