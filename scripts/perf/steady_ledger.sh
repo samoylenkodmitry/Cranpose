@@ -75,6 +75,7 @@ readonly LAYOUTS=(
     "patchwork-t17 steady_frames steady_frames::steady_frames --scenario=patchwork --tier=17 --chat=inline"
     "gauntlet-t16 steady_frames steady_frames::steady_frames --scenario=gauntlet --tier=16"
     "gauntlet-t12 steady_frames steady_frames::steady_frames --scenario=gauntlet --tier=12"
+    "gauntlet-t12-a11y steady_frames steady_frames::steady_frames --scenario=gauntlet --tier=12 --semantics-every=60"
     "feed steady_frames steady_frames::steady_frames --scenario=feed --speed=12000 --fcols=4 --ui=0.3"
     "ticker steady_frames steady_frames::steady_frames --scenario=ticker --quotes=72"
     "ticker-present steady_frames steady_frames::steady_frames --scenario=ticker --quotes=72 --present-images=3"
@@ -109,13 +110,13 @@ readonly LAYOUTS=(
 readonly START_ROW=wall-t20
 # The layouts whose counted frames an A/B also runs under callgrind, beside
 # the start of START_ROW and the dashboard.
-readonly INSTRUCTION_ROWS=" gauntlet-t12 patchwork-t17 feed charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain "
+readonly INSTRUCTION_ROWS=" gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain "
 # The layouts whose scene changes in the counted window: nodes come and go,
 # texts change and caches fill. The blocks that their window leaves live
 # follow the scene's phase (from -101 to +2 a frame on the gauntlet t16 at
 # one commit), so the comparison prints that count and leaves it out of the
 # verdict. Every other row must leave nothing live.
-readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 feed ticker ticker-present blurs-present blur-shader-present backdrop-hit-present backdrop-miss-present shadows-present blurs-64-present blur-shader-64-present backdrop-hit-64-present backdrop-miss-64-present shadows-64-present "
+readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 gauntlet-t12-a11y feed ticker ticker-present blurs-present blur-shader-present backdrop-hit-present backdrop-miss-present shadows-present blurs-64-present blur-shader-64-present backdrop-hit-64-present backdrop-miss-64-present shadows-64-present "
 
 # What the A/Bs of all lanes on a host share: the lock that lets one fat LTO
 # build run at a time, and the measured bases. STEADY_LEDGER_SHARED moves

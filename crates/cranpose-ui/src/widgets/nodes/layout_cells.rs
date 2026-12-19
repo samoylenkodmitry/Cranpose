@@ -281,7 +281,8 @@ impl LayoutCells {
     // context, an actual move, and a placement of a node the scene does not
     // draw: one the running pass did not find placed. A move is reported
     // apart, with `placer`, the node whose placement put the node there, so
-    // the scene can keep what it drew for the node.
+    // the scene can keep what it drew for the node. Both changes go to the
+    // semantics log of `context` too.
     pub(crate) fn place(
         &self,
         node_id: Option<NodeId>,
@@ -292,22 +293,25 @@ impl LayoutCells {
         let current = self.state.get();
         let was_placed = (current & STATE_PLACED_BIT) != 0;
         // A node the running pass cleared while it was placed changes
-        // nothing the scene draws by being placed again.
+        // nothing the scene draws by being placed again, and its clear
+        // noted it to the semantics log in this pass.
         let newly_placed = !was_placed
             && !context
                 .placement_pass()
                 .restore(current & PLACEMENT_PASS_MASK);
         let moved = self.position.replace(position) != position;
+        if !moved && was_placed {
+            return;
+        }
+        self.state.set(current | STATE_PLACED_BIT);
         if let Some(id) = node_id {
             if newly_placed {
+                context.semantics_layout.record(id);
                 self.note_geometry_change(id, context);
             } else if moved {
+                context.semantics_layout.record(id);
                 context.record_moved_scene_node(id, placer);
             }
-        }
-        if moved || !was_placed {
-            self.state.set(current | STATE_PLACED_BIT);
-            self.note_semantics_change(node_id);
         }
     }
 
