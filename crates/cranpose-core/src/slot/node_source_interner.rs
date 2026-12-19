@@ -187,7 +187,7 @@ impl NodeSourceInterner {
             return self.find_linear(key);
         }
         self.index
-            .get(&key.0)
+            .get(&{ key.0 })
             .and_then(|&id| u16::try_from(id).ok())
     }
 
@@ -228,7 +228,7 @@ impl NodeSourceInterner {
                 self.index.insert(known.0, (inline_len + pos + 1) as u64);
             }
         }
-        if let Some(&id) = self.index.get(&key.0) {
+        if let Some(&id) = self.index.get(&{ key.0 }) {
             let id = u16::try_from(id).expect("interned id fits in u16");
             self.fast_keys[slot] = key;
             self.fast_ids[slot] = id;
