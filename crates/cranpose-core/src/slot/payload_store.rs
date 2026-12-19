@@ -29,6 +29,10 @@ impl PayloadStore {
         self.order.len()
     }
 
+    pub(in crate::slot) fn order_capacity(&self) -> usize {
+        self.order.capacity()
+    }
+
     pub(in crate::slot) fn get(&self, index: usize) -> Option<&PayloadRecord> {
         let slot = *self.order.get(index)?;
         self.slots.slot(slot as usize)?.as_ref()
