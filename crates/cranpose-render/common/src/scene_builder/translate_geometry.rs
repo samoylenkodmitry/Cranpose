@@ -4,8 +4,8 @@ use cranpose_ui_graphics::GraphicsLayer;
 
 use super::{
     AbsOrigin, Inherited, LowerContext, ParentOrigin, TranslateAncestorContext,
-    inline_leaf::retext_kept_inline, placing_transform, publish_retained_window_geometry,
-    text_node, translate_layer::PlacedChild,
+    inline_leaf::retext_kept_inline, node_layer::children_window_clip, placing_transform,
+    publish_retained_window_geometry, text_node, translate_layer::PlacedChild,
 };
 use crate::{
     NodeUpdate,
@@ -24,6 +24,8 @@ pub(super) struct TranslateGeometry {
 #[derive(Clone, Copy)]
 struct WindowPlace {
     top_left: Point,
+    // The window rect the node's ancestors leave visible.
+    clip: Option<Rect>,
     // Where the node's children lie: its top left moved by its content
     // offset, with the node's own window transform.
     children: AbsOrigin,
@@ -50,18 +52,23 @@ impl TranslateGeometry {
                 top_left,
                 layout_state.size(),
             );
+            let window_transform =
+                laid_out_transform_to_window(outer_window, top_left, local_bounds, graphics_layer);
+            let own_clip = (slices.clip_to_bounds() || graphics_layer.clip).then_some(local_bounds);
             WindowPlace {
                 top_left,
+                clip: parent_abs.clip,
                 children: AbsOrigin {
                     content_origin: Point {
                         x: top_left.x + content_offset.x,
                         y: top_left.y + content_offset.y,
                     },
-                    window_transform: laid_out_transform_to_window(
-                        outer_window,
+                    window_transform,
+                    clip: children_window_clip(
+                        parent_abs.clip,
+                        own_clip,
                         top_left,
-                        local_bounds,
-                        graphics_layer,
+                        window_transform,
                     ),
                 },
             }
@@ -81,6 +88,7 @@ impl TranslateGeometry {
             Some(window) => slices.publish_window_geometry(
                 window.top_left,
                 window.children.window_transform,
+                window.clip,
                 size,
             ),
             None => slices.publish_pointer_input_size(size),

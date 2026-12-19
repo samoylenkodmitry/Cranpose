@@ -3024,6 +3024,7 @@ fn a_field_rebuilt_under_a_scrolled_translated_column_publishes_its_window_origi
                 sink.set(cranpose_ui_graphics::WindowCoordinates {
                     size: Size::default(),
                     local_to_window: ProjectiveTransform::translation(stale.x, stale.y),
+                    clip: None,
                 });
             }
         })

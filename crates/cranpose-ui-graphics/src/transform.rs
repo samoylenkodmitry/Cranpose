@@ -9,6 +9,10 @@ pub struct WindowCoordinates {
     pub size: Size,
     /// Maps node-local positions through placement and ancestor graphics layers.
     pub local_to_window: ProjectiveTransform,
+    /// The window rect the clips of the node's ancestors leave visible;
+    /// `None` when no ancestor clips. Empty when the ancestors cut the node
+    /// away entirely.
+    pub clip: Option<Rect>,
 }
 
 impl WindowCoordinates {
@@ -16,6 +20,16 @@ impl WindowCoordinates {
     pub fn bounds(self) -> Rect {
         self.local_to_window
             .bounds_for_rect(Rect::from_size(self.size))
+    }
+
+    /// The part of [`Self::bounds`] the ancestors' clips leave visible, or
+    /// `None` when they cut the node away entirely.
+    pub fn visible_bounds(self) -> Option<Rect> {
+        let bounds = self.bounds();
+        match self.clip {
+            Some(clip) => bounds.intersect(clip),
+            None => (!bounds.is_empty()).then_some(bounds),
+        }
     }
 }
 

@@ -365,12 +365,14 @@ pub(super) struct AbsOrigin {
     // `None` inside a mesh surface, whose scene publishes its window
     // geometry.
     pub(super) window_transform: Option<ProjectiveTransform>,
+    pub(super) clip: Option<Rect>,
 }
 
 impl AbsOrigin {
     pub(super) const ROOT: Self = Self {
         content_origin: Point { x: 0.0, y: 0.0 },
         window_transform: Some(ProjectiveTransform::identity()),
+        clip: None,
     };
 
     pub(super) fn children_of(&self, layer: LayerRef<'_>) -> Self {
@@ -380,19 +382,37 @@ impl AbsOrigin {
             x: self.content_origin.x + origin.x,
             y: self.content_origin.y + origin.y,
         };
+        let window_transform = laid_out_transform_to_window(
+            self.window_transform,
+            top_left,
+            layer.local_bounds(),
+            layer.graphics_layer(),
+        );
         Self {
             content_origin: Point {
                 x: self.content_origin.x + origin.x + content_offset.x,
                 y: self.content_origin.y + origin.y + content_offset.y,
             },
-            window_transform: laid_out_transform_to_window(
-                self.window_transform,
-                top_left,
-                layer.local_bounds(),
-                layer.graphics_layer(),
-            ),
+            window_transform,
+            clip: children_window_clip(self.clip, layer.clip_rect(), top_left, window_transform),
         }
     }
+}
+
+// The window rect left visible to the children of a node at `top_left`:
+// `parent` narrowed by the node's own `local_clip`, mapped by the node's
+// `to_window`.
+pub(super) fn children_window_clip(
+    parent: Option<Rect>,
+    local_clip: Option<Rect>,
+    top_left: Point,
+    to_window: Option<ProjectiveTransform>,
+) -> Option<Rect> {
+    let (Some(local_clip), Some(to_window)) = (local_clip, to_window) else {
+        return parent;
+    };
+    let window = to_window.bounds_for_rect(local_clip.translate(top_left.x, top_left.y));
+    crate::primitive_emit::resolve_clip(parent, Some(window))
 }
 
 pub(super) fn lower_root_into(

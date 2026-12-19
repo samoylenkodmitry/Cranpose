@@ -558,13 +558,15 @@ impl ModifierNodeSlices {
 
     /// Publishes geometry in window coordinates through the same transform as
     /// rendering; none without a `transform`, inside a mesh surface whose
-    /// scene publishes it. Pointer-input sizes stay in the node's local
-    /// coordinates.
+    /// scene publishes it. `clip` is the window rect the node's ancestors
+    /// leave visible, `None` when none of them clips. Pointer-input sizes
+    /// stay in the node's local coordinates.
     #[doc(hidden)]
     pub fn publish_window_geometry(
         &self,
         origin: Point,
         transform: Option<cranpose_ui_graphics::ProjectiveTransform>,
+        clip: Option<Rect>,
         size: Size,
     ) {
         // Every sink is a rare slice: most nodes have none to publish to.
@@ -580,6 +582,7 @@ impl ModifierNodeSlices {
                     origin.x, origin.y,
                 )
                 .then(transform),
+                clip,
             };
             if let Some(sink) = &rare.text_window {
                 sink.set(window);
