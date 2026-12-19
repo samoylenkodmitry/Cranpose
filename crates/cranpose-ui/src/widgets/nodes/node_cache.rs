@@ -260,9 +260,9 @@ impl NodeCache {
         } else {
             self.with_cache_mut(|cache| {
                 cache.clear_intrinsics();
-                let (hold_box, full_box) = cache.take_boxes();
-                *cache.inner_mut() =
-                    CachedMeasurement::empty_with(Constraints::tight(0.0, 0.0), hold_box, full_box);
+                cache.repack(|hold_box, full_box| {
+                    CachedMeasurement::empty_with(Constraints::tight(0.0, 0.0), hold_box, full_box)
+                });
                 cache.is_unboxed_empty()
             })
         };
@@ -476,13 +476,14 @@ impl NodeCache {
                 rekeyed = true;
                 return;
             }
-            let (_, measured_box) = cache.take_boxes();
-            *cache.inner_mut() = CachedMeasurement::pack_valid(
-                constraints,
-                measured,
-                CompactHold::None,
-                measured_box,
-            );
+            cache.repack(|_, measured_box| {
+                CachedMeasurement::pack_valid(
+                    constraints,
+                    measured,
+                    CompactHold::None,
+                    measured_box,
+                )
+            });
         });
         if !rekeyed {
             self.apply_stored_bits(&measured, false);
@@ -531,13 +532,14 @@ impl NodeCache {
             return;
         }
         self.with_cache_mut(|cache| {
-            let (hold_box, measured_box) = cache.take_boxes();
-            *cache.inner_mut() = CachedMeasurement::pack_valid(
-                constraints,
-                measured,
-                CompactHold::pack(hold, constraints, measured, hold_box),
-                measured_box,
-            );
+            cache.repack(|hold_box, measured_box| {
+                CachedMeasurement::pack_valid(
+                    constraints,
+                    measured,
+                    CompactHold::pack(hold, constraints, measured, hold_box),
+                    measured_box,
+                )
+            });
         });
         self.apply_stored_bits(&measured, ignores_child_sizes);
     }
