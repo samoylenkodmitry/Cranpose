@@ -161,19 +161,19 @@ watchos-sim-pixels second resting_footprint_bytes      4539184         0
 watchos-sim-pixels second resting_retained_bytes             0         0
 
 # Windows x86_64 DX12: windows-2025 hosted runner, Microsoft Basic Render Driver (Cpu),
-# win32_working_set, 10 s span. first peak_footprint_bytes comes from 3 alternating
+# win32_working_set, 10 s span. The launch time of its software adapter is reported
+# without a limit (WALL_TIME_REPORTED_PLATFORMS in effect_launch_gate.py).
+# first peak_footprint_bytes comes from 3 alternating
 # pre-#2835 (a854f46fd) pairs in run 48187642723 (233.72 / 213.65 / 224.24 MB).
 windows-dx12       first  frame0_passes                      4         0
 windows-dx12       first  peak_passes                       37         0
 windows-dx12       first  resting_passes                     0         0
-windows-dx12       first  launch_duration_ms               403       133
 windows-dx12       first  peak_footprint_bytes       233717760  20066304
 windows-dx12       first  resting_footprint_bytes    160849920   5939200
 windows-dx12       first  resting_retained_bytes             0         0
 windows-dx12       second frame0_passes                      4         0
 windows-dx12       second peak_passes                       37         2
 windows-dx12       second resting_passes                     0         0
-windows-dx12       second launch_duration_ms               265         0
 windows-dx12       second peak_footprint_bytes       188309504         0
 windows-dx12       second resting_footprint_bytes    134856704         0
 windows-dx12       second resting_retained_bytes             0         0

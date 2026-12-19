@@ -99,6 +99,13 @@ EXCLUSIVE_TIME_PLATFORMS = frozenset({
     "web-webgl",
     "ios-sim-metal",
 })
+# A platform whose adapter draws in software: the hosted Windows VM renders on
+# the CPU, so the time of a launch follows the speed of the VM (209 to 508 ms of
+# one second start over nine nights, with equal passes). Its launch time is
+# reported and its passes and memory are gated.
+WALL_TIME_REPORTED_PLATFORMS = frozenset({
+    "windows-dx12",
+})
 METAL_CACHE_MODES = ("auto", "cold", "warm")
 DARWIN_BUNDLE_ID_PREFIX = "dev.cranpose.effect-launch."
 DARWIN_BUNDLE_ID_RE = re.compile(
@@ -664,8 +671,11 @@ def rows_from_report(
 
 
 def reported_only(key: tuple[str, str, str], rows: dict[tuple[str, str, str], int]) -> bool:
-    """Whether the row is a total footprint the run checks by its anonymous pages."""
+    """Whether the run reports the row without a limit: the launch time of a
+    software adapter, or a total footprint that the run checks by its anonymous pages."""
     platform, start, metric = key
+    if metric in TIME_METRICS and platform in WALL_TIME_REPORTED_PLATFORMS:
+        return True
     anon = ANON_OF_TOTAL.get(metric)
     return anon is not None and (platform, start, anon) in rows
 
