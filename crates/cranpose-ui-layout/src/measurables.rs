@@ -26,8 +26,7 @@ pub trait MeasurableList {
     fn measure(&self, index: usize, constraints: Constraints) -> Placeable;
 
     /// The child's last measure: see [`Measurable::measured_hold`].
-    fn measured_hold(&self, index: usize) -> Option<(Size, ConstraintsHold)> {
-        let _ = index;
+    fn measured_hold(&self, _index: usize) -> Option<(Size, ConstraintsHold)> {
         None
     }
 
@@ -44,8 +43,7 @@ pub trait MeasurableList {
     fn max_intrinsic_height(&self, index: usize, width: f32) -> f32;
 
     /// See [`Measurable::flex_parent_data`].
-    fn flex_parent_data(&self, index: usize) -> Option<FlexParentData> {
-        let _ = index;
+    fn flex_parent_data(&self, _index: usize) -> Option<FlexParentData> {
         None
     }
 
