@@ -67,7 +67,7 @@ fn Root(
     }
     with_key(&"items", || Items(LONG_TAIL - SHORT_TAIL));
     with_key(&"short", || {
-        Entering(short_key.value(), Rc::clone(&entered))
+        Entering(short_key.value(), Rc::clone(&entered));
     });
     with_key(&"tail", || Items(SHORT_TAIL));
 }
