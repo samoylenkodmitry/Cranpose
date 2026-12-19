@@ -409,11 +409,11 @@ class EffectLaunchGateCliTests(unittest.TestCase):
             # Shared runner keeps 25% share and 100 ms minimum floor.
             base_a = write_json(
                 root / "a.json",
-                sample_report("windows-dx12", peak=8, launch_ms=400, peak_fp=100_000_000, retained=4_000_000),
+                sample_report("android-emu", peak=8, launch_ms=400, peak_fp=100_000_000, retained=4_000_000),
             )
             base_b = write_json(
                 root / "b.json",
-                sample_report("windows-dx12", peak=8, launch_ms=380, peak_fp=99_000_000, retained=3_000_000),
+                sample_report("android-emu", peak=8, launch_ms=380, peak_fp=99_000_000, retained=3_000_000),
             )
             bud_res = run_gate("budget", str(base_a), str(base_b))
             self.assertEqual(bud_res.returncode, 0, bud_res.stderr)
@@ -425,14 +425,14 @@ class EffectLaunchGateCliTests(unittest.TestCase):
             # retained budget=4M, spread=1M, 0% slack -> 5M allowed.
             within = write_json(
                 root / "within.json",
-                sample_report("windows-dx12", peak=8, launch_ms=520, peak_fp=106_000_000, retained=5_000_000),
+                sample_report("android-emu", peak=8, launch_ms=520, peak_fp=106_000_000, retained=5_000_000),
             )
             ok = run_gate("check-report", str(within), "--budget", str(bud_path))
             self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
 
             regressed = write_json(
                 root / "regressed.json",
-                sample_report("windows-dx12", peak=9, launch_ms=521, peak_fp=106_000_001, retained=5_000_001),
+                sample_report("android-emu", peak=9, launch_ms=521, peak_fp=106_000_001, retained=5_000_001),
             )
             bad = run_gate("check-report", str(regressed), "--budget", str(bud_path))
             self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
@@ -443,11 +443,33 @@ class EffectLaunchGateCliTests(unittest.TestCase):
 
             improved = write_json(
                 root / "improved.json",
-                sample_report("windows-dx12", rest_fp=35_000_000),
+                sample_report("android-emu", rest_fp=35_000_000),
             )
             imp = run_gate("check-report", str(improved), "--budget", str(bud_path))
             self.assertEqual(imp.returncode, 0, imp.stdout + imp.stderr)
             self.assertIn("fell resting_footprint_bytes", imp.stdout)
+
+    def test_software_adapter_launch_time_is_reported_and_passes_stay_gated(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            a = write_json(root / "a.json", sample_report("windows-dx12", peak=8, launch_ms=209, peak_fp=100_000_000))
+            b = write_json(root / "b.json", sample_report("windows-dx12", peak=8, launch_ms=320, peak_fp=100_000_000))
+            bud_res = run_gate("budget", str(a), str(b))
+            self.assertEqual(bud_res.returncode, 0, bud_res.stderr)
+            self.assertNotIn("launch_duration_ms", bud_res.stdout)
+            bud_path = root / "budget.txt"
+            bud_path.write_text(bud_res.stdout, encoding="utf-8")
+
+            # The hosted VM took 508 ms for a second start that took 209 ms on a quicker night.
+            slow = write_json(root / "slow.json", sample_report("windows-dx12", peak=8, launch_ms=508, peak_fp=100_000_000))
+            ok = run_gate("check-report", str(slow), "--budget", str(bud_path))
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            self.assertRegex(ok.stdout, r"launch_duration_ms +508 ms +reported")
+
+            more_passes = write_json(root / "passes.json", sample_report("windows-dx12", peak=9, launch_ms=508, peak_fp=100_000_000))
+            bad = run_gate("check-report", str(more_passes), "--budget", str(bud_path))
+            self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+            self.assertIn("ROSE peak_passes", bad.stdout)
 
     def test_exclusive_host_drops_100ms_timing_floor(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
