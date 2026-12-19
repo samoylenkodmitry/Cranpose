@@ -1,7 +1,4 @@
-use std::{
-    collections::VecDeque,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
-};
+use std::sync::Arc;
 
 use cranpose_ui::{Point, Size};
 use jni::{
@@ -11,7 +8,10 @@ use jni::{
 };
 use ndk::native_window::NativeWindow;
 
-use super::jni::{clear_pending_android_jni_exception, with_android_activity_env};
+use super::{
+    jni::{clear_pending_android_jni_exception, with_android_activity_env},
+    pending::Pending,
+};
 use crate::{android_host_window, app_launcher::AndroidOverlayWindowOptions};
 
 const OVERLAY_CLASS: &str = "dev/cranpose/android/CranposeOverlayWindow";
@@ -53,7 +53,7 @@ pub(crate) enum AndroidOverlayPointerAction {
 
 #[derive(Default)]
 pub(crate) struct AndroidOverlayEventQueue {
-    events: Mutex<VecDeque<AndroidOverlayWindowEvent>>,
+    events: Pending<Vec<AndroidOverlayWindowEvent>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -67,15 +67,13 @@ impl AndroidOverlayEventQueueHandle {
 
 impl AndroidOverlayEventQueue {
     pub(crate) fn push(&self, event: AndroidOverlayWindowEvent) {
-        self.lock_events().push_back(event);
+        self.events.update(|events| events.push(event));
     }
 
-    fn drain(&self) -> Vec<AndroidOverlayWindowEvent> {
-        self.lock_events().drain(..).collect()
-    }
-
-    fn lock_events(&self) -> MutexGuard<'_, VecDeque<AndroidOverlayWindowEvent>> {
-        self.events.lock().unwrap_or_else(PoisonError::into_inner)
+    // Swaps the events the overlay sent since the last take into `taken`;
+    // with none sent, it takes no lock.
+    pub(crate) fn take_into(&self, taken: &mut Vec<AndroidOverlayWindowEvent>) -> bool {
+        self.events.take_into(taken)
     }
 }
 
@@ -189,12 +187,6 @@ pub(crate) fn hide_android_overlay_window(app: &android_activity::AndroidApp) {
         })?;
         Ok(())
     });
-}
-
-pub(crate) fn drain_android_overlay_window_events(
-    queue: &AndroidOverlayEventQueue,
-) -> Vec<AndroidOverlayWindowEvent> {
-    queue.drain()
 }
 
 pub(crate) fn find_android_overlay_class<'local>(

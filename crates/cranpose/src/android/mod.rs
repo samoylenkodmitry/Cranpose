@@ -121,6 +121,8 @@ pub(crate) mod network_request;
 pub(crate) mod overlay_window;
 #[cfg(any(test, feature = "renderer-wgpu"))]
 pub(crate) mod panic_hook;
+#[cfg(any(test, all(feature = "renderer-wgpu", target_os = "android")))]
+mod pending;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod perf_hint;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
@@ -155,6 +157,8 @@ pub(crate) mod purchase_wire;
 pub(crate) mod purchases;
 #[cfg(all(feature = "video", feature = "renderer-wgpu", target_os = "android"))]
 mod raw_device;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+mod reader_requests;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod screen_capture;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]

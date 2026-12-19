@@ -99,164 +99,6 @@ pub(super) fn set_android_ime_bottom_px(bottom_px: i32) {
     android_platform_env().set_ime_insets(insets);
 }
 
-fn drain_accessibility_activations(
-    shell: &mut AppShell<WgpuRenderer>,
-    elements: &crate::accessibility::AccessibilitySnapshot,
-) {
-    for virtual_id in super::accessibility::drain_activations() {
-        if let Some((node_id, canvas_key)) = elements.identity(virtual_id) {
-            shell.accessibility_activate(node_id, canvas_key);
-        }
-    }
-}
-
-fn drain_accessibility_focus(
-    shell: &mut AppShell<WgpuRenderer>,
-    elements: &crate::accessibility::AccessibilitySnapshot,
-) {
-    for virtual_id in super::accessibility::drain_focus_requests() {
-        let Some((node_id, _)) = elements.identity(virtual_id) else {
-            continue;
-        };
-        shell.accessibility_reveal(node_id);
-    }
-}
-
-/// Moves the value of an adjustable control TalkBack asked to change. The
-/// control is resolved against the live semantics tree, so a stale published
-/// snapshot cannot move the wrong one.
-fn drain_accessibility_custom_actions(
-    shell: &mut AppShell<WgpuRenderer>,
-    elements: &crate::accessibility::AccessibilitySnapshot,
-) {
-    for (virtual_id, action_index) in super::accessibility::drain_custom_actions() {
-        let Some((node_id, canvas_key)) = elements.identity(virtual_id) else {
-            continue;
-        };
-        crate::accessibility::run_reader_action(shell, |root| {
-            crate::accessibility::perform_custom_action(root, node_id, canvas_key, action_index)
-        });
-    }
-}
-
-fn drain_accessibility_values(
-    shell: &mut AppShell<WgpuRenderer>,
-    elements: &crate::accessibility::AccessibilitySnapshot,
-) {
-    for (virtual_id, value) in super::accessibility::drain_value_requests() {
-        let Some((node_id, _)) = elements.identity(virtual_id) else {
-            continue;
-        };
-        crate::accessibility::run_reader_action(shell, |root| {
-            crate::accessibility::set_progress(root, node_id, value)
-        });
-    }
-}
-
-fn drain_accessibility_texts(
-    shell: &mut AppShell<WgpuRenderer>,
-    elements: &crate::accessibility::AccessibilitySnapshot,
-) {
-    for (virtual_id, text) in super::accessibility::drain_text_requests() {
-        let Some((node_id, _)) = elements.identity(virtual_id) else {
-            continue;
-        };
-        crate::accessibility::run_reader_action(shell, |root| {
-            crate::accessibility::set_text(root, node_id, &text)
-        });
-    }
-}
-
-fn drain_accessibility_selections(
-    shell: &mut AppShell<WgpuRenderer>,
-    elements: &crate::accessibility::AccessibilitySnapshot,
-) {
-    for (virtual_id, start, end) in super::accessibility::drain_selection_requests() {
-        let Some((node_id, _)) = elements.identity(virtual_id) else {
-            continue;
-        };
-        crate::accessibility::run_reader_action(shell, |root| {
-            crate::accessibility::set_text_selection_utf16(root, node_id, start, end)
-        });
-    }
-}
-
-fn drain_accessibility_expansions(
-    shell: &mut AppShell<WgpuRenderer>,
-    elements: &crate::accessibility::AccessibilitySnapshot,
-) {
-    for (virtual_id, open) in super::accessibility::drain_expand_requests() {
-        let Some((node_id, _)) = elements.identity(virtual_id) else {
-            continue;
-        };
-        crate::accessibility::run_reader_action(shell, |root| {
-            crate::accessibility::set_expanded(root, node_id, open)
-        });
-    }
-}
-
-fn drain_accessibility_dismissals(
-    shell: &mut AppShell<WgpuRenderer>,
-    elements: &crate::accessibility::AccessibilitySnapshot,
-) {
-    for virtual_id in super::accessibility::drain_dismiss_requests() {
-        let Some((node_id, _)) = elements.identity(virtual_id) else {
-            continue;
-        };
-        crate::accessibility::run_reader_action(shell, |root| {
-            crate::accessibility::dismiss(root, node_id)
-        });
-    }
-}
-
-/// Runs the long press TalkBack asked a control for. The control is resolved
-/// against the live semantics tree, as a custom action is.
-fn drain_accessibility_long_clicks(
-    shell: &mut AppShell<WgpuRenderer>,
-    elements: &crate::accessibility::AccessibilitySnapshot,
-) {
-    for virtual_id in super::accessibility::drain_long_click_requests() {
-        let Some((node_id, _)) = elements.identity(virtual_id) else {
-            continue;
-        };
-        crate::accessibility::run_reader_action(shell, |root| {
-            crate::accessibility::long_click(root, node_id)
-        });
-    }
-}
-
-fn drain_accessibility_scrolls(
-    shell: &mut AppShell<WgpuRenderer>,
-    elements: &crate::accessibility::AccessibilitySnapshot,
-) {
-    for (virtual_id, forward) in super::accessibility::drain_scroll_requests() {
-        let Some(element) = elements.element(virtual_id) else {
-            continue;
-        };
-        let (dx, dy) = crate::accessibility::page_delta(element, forward);
-        let node_id = element.node_id;
-        crate::accessibility::run_reader_action(shell, |root| {
-            crate::accessibility::scroll_by(root, node_id, dx, dy)
-        });
-    }
-}
-
-/// Puts the row TalkBack named by number in view, on the list that carries
-/// Android's scroll-to-position action.
-fn drain_accessibility_jumps(
-    shell: &mut AppShell<WgpuRenderer>,
-    elements: &crate::accessibility::AccessibilitySnapshot,
-) {
-    for (virtual_id, index) in super::accessibility::drain_jump_requests() {
-        let Some((node_id, _)) = elements.identity(virtual_id) else {
-            continue;
-        };
-        crate::accessibility::run_reader_action(shell, |root| {
-            crate::accessibility::scroll_to_index(root, node_id, index)
-        });
-    }
-}
-
 struct AndroidFrameDriver {
     need_frame: Arc<AtomicBool>,
     app_waker: android_activity::AndroidAppWaker,
@@ -567,7 +409,7 @@ fn earliest_android_poll_timeout(
     }
 }
 
-fn get_display_density(app: &android_activity::AndroidApp) -> f32 {
+pub(super) fn get_display_density(app: &android_activity::AndroidApp) -> f32 {
     let config = app.config();
     let density_dpi = config.density();
 
@@ -1263,6 +1105,9 @@ pub fn run(
     #[cfg(feature = "webview")]
     let mut webviews = crate::webview_host::WebViews::default();
     let mut accessibility_elements = crate::accessibility::AccessibilitySnapshot::default();
+    let mut reader_requests = super::reader_requests::ReaderRequests::new();
+    let mut ime_events = Vec::new();
+    let mut overlay_events = Vec::new();
     let mut accessibility_wire = super::accessibility_wire::AccessibilityWire::default();
     let mut accessibility_watch = crate::accessibility::TreeWatch::default();
     let mut accessibility_policy =
@@ -1680,7 +1525,8 @@ pub fn run(
         });
         frame_timings.after_poll_ns = frame_telemetry.now();
 
-        for event in overlay_window::drain_android_overlay_window_events(&overlay_event_queue) {
+        overlay_event_queue.take_into(&mut overlay_events);
+        for event in overlay_events.drain(..) {
             match event {
                 overlay_window::AndroidOverlayWindowEvent::CreateFailed(message) => {
                     log::warn!("Android overlay surface failed: {message}");
@@ -1828,23 +1674,14 @@ pub fn run(
         }
 
         if let Some(shell) = &mut app_shell {
-            drain_accessibility_activations(shell, &accessibility_elements);
-            drain_accessibility_custom_actions(shell, &accessibility_elements);
-            drain_accessibility_focus(shell, &accessibility_elements);
-            drain_accessibility_values(shell, &accessibility_elements);
-            drain_accessibility_texts(shell, &accessibility_elements);
-            drain_accessibility_selections(shell, &accessibility_elements);
-            drain_accessibility_scrolls(shell, &accessibility_elements);
-            drain_accessibility_jumps(shell, &accessibility_elements);
-            drain_accessibility_expansions(shell, &accessibility_elements);
-            drain_accessibility_dismissals(shell, &accessibility_elements);
-            drain_accessibility_long_clicks(shell, &accessibility_elements);
-            for event in ime_event_queue.drain() {
+            reader_requests.take_and_perform(shell, &accessibility_elements);
+            ime_event_queue.take_into(&mut ime_events);
+            for event in ime_events.drain(..) {
                 dispatch_android_ime_event(shell, event);
             }
         }
 
-        super::services::apply_pending_platform_signals(get_display_density(&app), &mut app_shell);
+        super::services::apply_pending_platform_signals(&app, &mut app_shell);
 
         if !input.pending.is_empty()
             && let Some(shell) = &mut app_shell
