@@ -345,6 +345,7 @@ impl RecyclePool {
 
     // Lets the oldest shells past `kept` go and gives back the room the
     // lists do not need.
+    #[inline]
     fn settle(&mut self, kept: usize, slabs: &mut NodeSlabs) {
         self.give_back_past(kept, slabs);
         self.compact(kept);

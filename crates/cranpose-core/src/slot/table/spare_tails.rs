@@ -97,25 +97,12 @@ impl SpareTails {
         Some(head)
     }
 
-    // A run that parked `tail_len` groups gives its buffer back. A small
-    // buffer waits for the next run while fewer than two wait; a longer one
-    // only when an earlier run of the frame or the frame before parked a
-    // long tail too.
-    pub(super) fn give_back(&self, mut storage: Box<ParkedTailStorage>, tail_len: usize) {
-        let long_tails = self.long_tails.get();
-        if tail_len > SPARE_PARKED_TAIL_CAPACITY {
-            if long_tails.is_empty() {
-                LONG_TAIL_THREADS.fetch_add(1, Ordering::Relaxed);
-            }
-            self.long_tails.set(long_tails.with_this_frame());
-        }
-        storage.groups.clear();
-        storage.nodes.clear();
-        storage.payload_order.clear();
+    // A run gives its buffer back, which putting its records back left
+    // empty. A small buffer waits for the next run while fewer than two
+    // wait.
+    pub(super) fn give_back(&self, mut storage: Box<ParkedTailStorage>) {
         if !storage.is_small_for_reuse() {
-            if !long_tails.is_empty() {
-                self.long.set(Some(storage));
-            }
+            self.give_back_long(storage);
             return;
         }
         let head = self.chain.take();
@@ -125,6 +112,20 @@ impl SpareTails {
         } else {
             self.chain.set(head);
         }
+    }
+
+    // A long tail grew the buffer: it waits only after an earlier long tail
+    // of the frame or of the frame before.
+    #[cold]
+    #[inline(never)]
+    fn give_back_long(&self, storage: Box<ParkedTailStorage>) {
+        let long_tails = self.long_tails.get();
+        if long_tails.is_empty() {
+            LONG_TAIL_THREADS.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.long.set(Some(storage));
+        }
+        self.long_tails.set(long_tails.with_this_frame());
     }
 
     // A frame of an applier ends.
