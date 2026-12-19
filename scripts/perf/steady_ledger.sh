@@ -105,6 +105,7 @@ readonly LAYOUTS=(
     "subcompose-lazy-rows subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=lazy_rows_bounded"
     "subcompose-wear-scaling-scroll subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=wear_scaling_list_scroll"
     "layout-modifier-chain subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=layout_modifier_chain"
+    "layout-growing-children subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=layout_growing_children"
 )
 # The layout whose start gets a row of its own, a layout node.
 readonly START_ROW=wall-t20
