@@ -864,6 +864,7 @@ dependencies = [
  "rustix",
  "smallvec",
  "thiserror 2.0.21",
+ "web-sys",
  "web-time",
 ]
 
