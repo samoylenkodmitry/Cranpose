@@ -26,6 +26,8 @@ const ROW_HEIGHT: f32 = 20.0;
 /// Stacks its children one row apart, the whole stack moved up by `offset`.
 struct ScrolledStackPolicy {
     offset: Rc<Cell<f32>>,
+    // A child the stack measures and leaves unplaced.
+    skipped: Rc<Cell<Option<NodeId>>>,
 }
 
 impl MeasurePolicy for ScrolledStackPolicy {
@@ -38,6 +40,9 @@ impl MeasurePolicy for ScrolledStackPolicy {
         let mut placements = Vec::new();
         for (index, measurable) in measurables.iter().enumerate() {
             let placeable = measurable.measure(constraints);
+            if self.skipped.get() == Some(placeable.node_id()) {
+                continue;
+            }
             let y = index as f32 * ROW_HEIGHT - self.offset.get();
             placements.push(Placement::new(placeable.node_id(), 0.0, y, 0.0));
         }
@@ -152,6 +157,8 @@ struct Scroller {
     applier: MemoryApplier,
     root: NodeId,
     offset: Rc<Cell<f32>>,
+    // The row that the stacks leave unplaced.
+    skipped: Rc<Cell<Option<NodeId>>>,
     merges: Rc<Cell<usize>>,
     tree: Option<SemanticsTree>,
 }
@@ -159,6 +166,7 @@ struct Scroller {
 impl Scroller {
     fn new() -> Self {
         let offset = Rc::new(Cell::new(0.0));
+        let skipped = Rc::new(Cell::new(None));
         let merges = Rc::new(Cell::new(0));
         let mut applier = MemoryApplier::new();
         let root = mounted(
@@ -170,6 +178,7 @@ impl Scroller {
                 }),
                 Rc::new(ScrolledStackPolicy {
                     offset: Rc::clone(&offset),
+                    skipped: Rc::clone(&skipped),
                 }),
             ),
         );
@@ -177,6 +186,7 @@ impl Scroller {
             applier,
             root,
             offset,
+            skipped,
             merges,
             tree: None,
         }
@@ -220,6 +230,7 @@ impl Scroller {
             modifier,
             Rc::new(ScrolledStackPolicy {
                 offset: Rc::new(Cell::new(0.0)),
+                skipped: Rc::clone(&self.skipped),
             }),
         );
         stack.children.extend_from_slice(children);
@@ -529,11 +540,8 @@ fn a_row_left_unplaced_leaves_the_tree_and_comes_back() -> Result<(), NodeError>
     scroller.relayout()?;
     scroller.update()?;
 
-    scroller
-        .applier
-        .with_node::<LayoutNode, _>(rows[1], |row| {
-            row.clear_placed(&crate::render_state::require_current_app_context("a test"));
-        })?;
+    scroller.skipped.set(Some(rows[1]));
+    scroller.relayout()?;
     scroller.update()?;
     assert_eq!(
         scroller
@@ -544,6 +552,7 @@ fn a_row_left_unplaced_leaves_the_tree_and_comes_back() -> Result<(), NodeError>
         vec![rows[0], rows[2]]
     );
 
+    scroller.skipped.set(None);
     scroller.relayout()?;
     assert_eq!(scroller.update()?, 1, "the returning row merges again");
     assert_eq!(scroller.rows().len(), 3);
@@ -760,12 +769,14 @@ fn a_row_unplaced_deep_in_a_subtree_leaves_the_tree_and_comes_back() -> Result<(
                     .collect::<Vec<_>>()
             })
     };
-    scroller.with_row(rows[0], |row| {
-        row.clear_placed(&crate::render_state::require_current_app_context("a test"));
-    });
+    scroller.skipped.set(Some(rows[0]));
+    scroller.with_row(inner, |stack| stack.mark_needs_measure());
+    cranpose_core::bubble_measure_dirty(&mut scroller.applier, inner);
+    scroller.relayout()?;
     scroller.update()?;
     assert_eq!(inner_rows(&scroller), Some(vec![rows[1]]));
 
+    scroller.skipped.set(None);
     scroller.with_row(inner, |stack| stack.mark_needs_measure());
     cranpose_core::bubble_measure_dirty(&mut scroller.applier, inner);
     scroller.relayout()?;

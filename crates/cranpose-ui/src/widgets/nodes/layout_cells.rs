@@ -287,11 +287,11 @@ impl LayoutCells {
     }
 
     // Writes the placed position of node `node_id` and marks it placed,
-    // self-reporting to the scene phase of `context`, the node's app
-    // context, an actual move, and a placement of a node the scene does not
-    // draw: one the running pass did not find placed. A move is reported
-    // apart, with `placer`, the node whose placement put the node there, so
-    // the scene can keep what it drew for the node.
+    // self-reporting to the scene phase and the semantics log of `context`,
+    // the node's app context, an actual move, and a placement of a node the
+    // scene does not draw: one the running pass did not find placed. A move
+    // is reported apart, with `placer`, the node whose placement put the
+    // node there, so the scene can keep what it drew for the node.
     pub(crate) fn place(
         &self,
         node_id: Option<NodeId>,
@@ -317,14 +317,16 @@ impl LayoutCells {
         }
         if moved || !was_placed {
             self.state.set(current | STATE_PLACED_BIT);
+        }
+        if moved || newly_placed {
             note_layout_change(node_id, context);
         }
     }
 
     // Clears the placed flag of node `node_id` at the start of a layout pass
     // of `context`. Until its parent places it again the pass counts the
-    // node unplaced, and the pass names it to the scene phase if it ends
-    // that way.
+    // node unplaced, and the pass names it to the scene phase and the
+    // semantics log if it ends that way.
     pub(crate) fn clear_placed(&self, node_id: Option<NodeId>, context: &AppContext) {
         let current = self.state.get();
         if (current & STATE_PLACED_BIT) == 0 {
@@ -335,7 +337,6 @@ impl LayoutCells {
             (current & (STATE_Z_INDEX_PLACER_BIT | STATE_RARE_CELLS_BIT))
                 | (pass & PLACEMENT_PASS_MASK),
         );
-        note_layout_change(node_id, context);
     }
 }
 

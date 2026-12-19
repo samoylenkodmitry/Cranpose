@@ -6,8 +6,9 @@ use super::read_live_layout_node;
 use crate::render_state::AppContext;
 
 // Keeps for the scene phase every node `pass` found placed and left
-// unplaced: what the scene drew for it leaves the scene. The pass kept the
-// nodes it cleared, so only those are read. Out of line: a pass rarely
+// unplaced, and notes it to the semantics log: what the scene drew for it
+// leaves the scene, and the node leaves the semantics tree. The pass kept
+// the nodes it cleared, so only those are read. Out of line: a pass rarely
 // unplaces nodes.
 #[inline(never)]
 pub(super) fn record_unplaced_nodes(applier: &mut MemoryApplier, pass: u32, context: &AppContext) {
@@ -17,6 +18,9 @@ pub(super) fn record_unplaced_nodes(applier: &mut MemoryApplier, pass: u32, cont
         let unplaced = read_live_layout_node(applier, node, |node| node.state().unplaced_in(pass));
         matches!(unplaced, Ok(Some(true)))
     });
+    for &node in &cleared {
+        context.semantics_layout.record(node);
+    }
     placement.keep_unplaced(&cleared);
     placement.keep_cleared(cleared);
 }

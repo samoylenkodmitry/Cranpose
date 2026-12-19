@@ -416,10 +416,9 @@ fn layout_state_reports_the_changes_a_semantics_tree_reads() {
     assert_eq!(drain_semantics_layout_changes(), vec![NodeId(9)], "placed");
     state.clear_placed(id, &context);
     state.place(id, Point::default(), PLACER, &context);
-    assert_eq!(
-        drain_semantics_layout_changes(),
-        vec![NodeId(9)],
-        "placed again in a pass, reported once"
+    assert!(
+        drain_semantics_layout_changes().is_empty(),
+        "placed again where it was in the pass that cleared it"
     );
     state.place(id, Point { x: 1.0, y: 0.0 }, PLACER, &context);
     assert_eq!(drain_semantics_layout_changes(), vec![NodeId(9)], "moved");

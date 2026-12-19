@@ -426,3 +426,49 @@ fn assert_an_unplaced_child_leaves_and_returns(content: fn()) {
         }
     }
 }
+
+// Two texts in a `PeekPolicy` layout: the second is measured always and
+// placed only while shown.
+#[composable]
+fn PeekTexts() {
+    let shown = rememberMutableStateOf(|| true);
+    PEEK_SHOWN.with(|slot| *slot.borrow_mut() = Some(shown));
+    let visible = shown.get();
+    Layout(Modifier::empty(), PeekPolicy { shown: visible }, || {
+        Text(
+            "always".to_string(),
+            Modifier::empty(),
+            TextStyle::default(),
+        );
+        Text("peek".to_string(), Modifier::empty(), TextStyle::default());
+    });
+}
+
+#[test]
+fn a_node_its_parent_stops_placing_leaves_the_semantics_tree_and_returns() {
+    fn texts(shell: &mut AppShell<ScopedUpdateCountingRenderer>) -> Vec<String> {
+        semantics_tree_descriptions(shell.semantics_tree().expect("a semantics tree"))
+    }
+    let _guard = test_guard();
+    PEEK_SHOWN.with(|slot| slot.borrow_mut().take());
+    let mut peek = CountedShell::settled(location_key(file!(), line!(), column!()), PeekTexts);
+    peek.shell.set_semantics_enabled(true);
+    let shown = PEEK_SHOWN
+        .with(|slot| *slot.borrow())
+        .expect("the layout exposes whether it shows its second text");
+    assert_eq!(texts(&mut peek.shell), ["always", "peek"]);
+    for show in [false, true, false, true] {
+        shown.set_value(show);
+        peek.frame();
+        let expected: &[&str] = if show {
+            &["always", "peek"]
+        } else {
+            &["always"]
+        };
+        assert_eq!(
+            texts(&mut peek.shell),
+            expected,
+            "the tree holds the texts the layout places"
+        );
+    }
+}
