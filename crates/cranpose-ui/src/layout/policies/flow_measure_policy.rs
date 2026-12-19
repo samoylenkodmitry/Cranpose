@@ -4,7 +4,7 @@ use cranpose_ui_layout::{
 };
 use smallvec::SmallVec;
 
-use crate::layout::core::{Measurable, Measurables};
+use crate::layout::core::{MeasurableRef, Measurables};
 
 /// MeasurePolicy for `FlowRow` and `FlowColumn`: children go along the main
 /// axis and wrap onto the next line when the available length runs out
@@ -53,7 +53,12 @@ impl FlowMeasurePolicy {
 
     /// A child's intrinsic length along the main axis when the cross axis
     /// has `cross` room.
-    fn main_intrinsic(&self, measurable: &dyn Measurable, cross: f32, size: IntrinsicSize) -> f32 {
+    fn main_intrinsic(
+        &self,
+        measurable: MeasurableRef<'_>,
+        cross: f32,
+        size: IntrinsicSize,
+    ) -> f32 {
         match (self.axis, size) {
             (Axis::Horizontal, IntrinsicSize::Min) => measurable.min_intrinsic_width(cross),
             (Axis::Horizontal, IntrinsicSize::Max) => measurable.max_intrinsic_width(cross),
@@ -63,7 +68,12 @@ impl FlowMeasurePolicy {
     }
 
     /// A child's intrinsic length across the main axis when it takes `main`.
-    fn cross_intrinsic(&self, measurable: &dyn Measurable, main: f32, size: IntrinsicSize) -> f32 {
+    fn cross_intrinsic(
+        &self,
+        measurable: MeasurableRef<'_>,
+        main: f32,
+        size: IntrinsicSize,
+    ) -> f32 {
         match (self.axis, size) {
             (Axis::Horizontal, IntrinsicSize::Min) => measurable.min_intrinsic_height(main),
             (Axis::Horizontal, IntrinsicSize::Max) => measurable.max_intrinsic_height(main),

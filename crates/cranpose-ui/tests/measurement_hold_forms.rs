@@ -8,7 +8,7 @@ use std::{cell::Cell, rc::Rc};
 
 use cranpose_ui::{Constraints, Modifier, Size};
 use cranpose_ui_layout::{
-    AxisHold, BoundRange, ConstraintsHold, Measurable, Measurables, MeasurePolicy, MeasureScope,
+    AxisHold, BoundRange, ConstraintsHold, MeasurableRef, Measurables, MeasurePolicy, MeasureScope,
     Placement,
 };
 
@@ -169,7 +169,7 @@ impl MeasurePolicy for Parent {
 
 // The largest intrinsic size of the children, which the parent places at
 // one corner.
-fn widest(measurables: Measurables<'_>, size: impl Fn(&dyn Measurable) -> f32) -> f32 {
+fn widest(measurables: Measurables<'_>, size: impl Fn(MeasurableRef<'_>) -> f32) -> f32 {
     measurables.iter().map(size).fold(0.0, f32::max)
 }
 

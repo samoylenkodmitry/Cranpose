@@ -22,5 +22,5 @@ pub(crate) use layout_parts::LayoutParts;
 pub use layout_state::LayoutState;
 pub(crate) use layout_state::{ChildPlacement, PlacementPass};
 pub(crate) use node_cache::NodeCache;
-pub(crate) use node_children::NodeChildren;
 pub use node_children::{ChildIdIter, ChildIds};
+pub(crate) use node_children::{NodeChildren, PackedChildId};

@@ -24,7 +24,7 @@ use cranpose_core::{
 };
 use cranpose_ui_graphics::{Size, WindowCoordinates};
 use cranpose_ui_layout::{
-    Constraints, LayoutDirection, LayoutModifierMeasureResult, Measurable, Measurables,
+    Constraints, LayoutDirection, LayoutModifierMeasureResult, MeasurableRef, Measurables,
     MeasurePolicy, MeasureResult, MeasureScope, Placement,
 };
 
@@ -778,7 +778,7 @@ fn compose_entry<T: Clone + PartialEq + 'static>(
 }
 
 // Whether `measurable` is content a change brought that is not complete.
-fn is_composing(measurable: &dyn Measurable) -> bool {
+fn is_composing(measurable: MeasurableRef<'_>) -> bool {
     measurable
         .parent_data()
         .layout_data::<ChangedContent>()

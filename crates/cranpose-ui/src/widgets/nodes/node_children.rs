@@ -15,6 +15,18 @@ fn unpack_child(raw: u32) -> NodeId {
     NodeId(raw as usize)
 }
 
+// A child's id as its parent's list packs it: 4 B.
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub(crate) struct PackedChildId(u32);
+
+impl PackedChildId {
+    #[inline]
+    pub(crate) fn id(self) -> NodeId {
+        unpack_child(self.0)
+    }
+}
+
 /// Iterator over a [`LayoutNode`](super::LayoutNode)'s direct child node IDs.
 #[derive(Clone, Debug)]
 pub struct ChildIdIter<'a>(std::slice::Iter<'a, u32>);
@@ -203,15 +215,17 @@ impl NodeChildren {
         }
     }
 
+    // Copies the packed ids to the end of `out`.
     #[inline]
-    pub(crate) fn extend_into<T: From<NodeId>>(&self, out: &mut Vec<T>) {
+    pub(crate) fn extend_packed_into(&self, out: &mut Vec<PackedChildId>) {
+        out.extend(self.as_raw().iter().map(|&raw| PackedChildId(raw)));
+    }
+
+    #[inline]
+    pub(crate) fn extend_into(&self, out: &mut Vec<NodeId>) {
         let raw = self.as_raw();
         out.reserve(raw.len());
-        out.extend(
-            raw.iter()
-                .copied()
-                .map(|child| T::from(unpack_child(child))),
-        );
+        out.extend(raw.iter().copied().map(unpack_child));
     }
 
     #[inline]

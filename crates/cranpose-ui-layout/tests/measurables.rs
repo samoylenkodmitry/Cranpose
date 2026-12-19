@@ -3,8 +3,8 @@
 use cranpose_core::NodeId;
 use cranpose_ui_graphics::Size;
 use cranpose_ui_layout::{
-    Constraints, ConstraintsHold, FlexParentData, Measurable, Measurables, MeasurePolicy,
-    MeasureResult, MeasureScope, ParentData, Placeable, Placement,
+    Constraints, ConstraintsHold, FlexParentData, Measurable, MeasurableRef, Measurables,
+    MeasurePolicy, MeasureResult, MeasureScope, ParentData, Placeable, Placement,
 };
 
 // A child of a fixed size that reports a weight and a hold of its last
@@ -89,7 +89,7 @@ fn ids(children: impl Iterator<Item = usize>) -> Vec<usize> {
     children.collect()
 }
 
-fn id_of(child: &dyn Measurable) -> usize {
+fn id_of(child: MeasurableRef<'_>) -> usize {
     child.measure(Constraints::loose(100.0, 100.0)).node_id().0
 }
 
@@ -105,7 +105,7 @@ fn a_list_reads_its_children_in_order_from_either_end() {
     assert!(!children.is_empty());
     assert_eq!(children.first().map(id_of), Some(1));
     assert_eq!(children.last().map(id_of), Some(3));
-    assert_eq!(id_of(&children[1]), 2);
+    assert_eq!(id_of(children.at(1)), 2);
     assert!(children.get(3).is_none());
     assert_eq!(ids(children.iter().map(id_of)), [1, 2, 3]);
     assert_eq!(ids(children.iter().rev().map(id_of)), [3, 2, 1]);
@@ -136,7 +136,7 @@ fn a_list_without_children_has_no_ends() {
 fn an_index_past_the_end_panics() {
     let list = [Fixed::new(1, 10.0), Fixed::new(2, 20.0)];
     let children = Measurables::new(&list);
-    children[2].max_intrinsic_width(0.0);
+    children.at(2).max_intrinsic_width(0.0);
 }
 
 #[test]
@@ -148,7 +148,7 @@ fn a_list_of_references_reaches_each_child_whole() {
     let square = Square;
     let list: [&dyn Measurable; 2] = [&weighted, &square];
     let children = Measurables::new(&list);
-    let first = &children[0];
+    let first = children.at(0);
     assert_eq!(first.flex_parent_data().map(|data| data.weight), Some(2.0));
     assert_eq!(first.parent_data().weight, 2.0);
     assert!(first.parent_data().fill);
@@ -156,13 +156,37 @@ fn a_list_of_references_reaches_each_child_whole() {
         first.measured_hold(),
         Some((Size::new(10.0, 10.0), ConstraintsHold::sized(10.0, 10.0)))
     );
-    let second = &children[1];
+    let second = children.at(1);
     assert_eq!(second.parent_data(), ParentData::default());
     assert_eq!(second.measured_hold(), None);
     assert_eq!(
         second.measure(Constraints::loose(100.0, 100.0)).node_id(),
         NodeId(99)
     );
+}
+
+// The intrinsic sizes of a child through each kind of list: a `Vec`, an
+// array and a slice.
+#[test]
+fn a_child_gives_its_intrinsic_sizes_through_its_list() {
+    let wide = || Fixed::new(1, 40.0);
+    let in_vec = vec![wide()];
+    let in_array = [wide()];
+    let in_slice: &[Fixed] = &in_array;
+    for children in [
+        Measurables::new(&in_vec),
+        Measurables::new(&in_array),
+        Measurables::new(&in_slice),
+    ] {
+        let child = children.at(0);
+        assert_eq!(child.min_intrinsic_width(10.0), 20.0);
+        assert_eq!(child.max_intrinsic_width(10.0), 40.0);
+        assert_eq!(child.min_intrinsic_height(30.0), 20.0);
+        assert_eq!(child.max_intrinsic_height(40.0), 10.0);
+        let as_measurable: &dyn Measurable = &child;
+        assert_eq!(as_measurable.max_intrinsic_width(10.0), 40.0);
+        assert_eq!(child.index(), 0);
+    }
 }
 
 #[test]

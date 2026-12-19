@@ -53,7 +53,7 @@ impl MeasurePolicy for Policy {
             },
             Self::Gate { open } => {
                 if open {
-                    let child = measurables[0].measure(constraints);
+                    let child = measurables.at(0).measure(constraints);
                     placements.push(Placement::new(child.node_id(), 0.0, 0.0, 0.0));
                 }
                 Size {
