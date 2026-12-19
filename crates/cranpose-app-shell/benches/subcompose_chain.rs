@@ -1,7 +1,10 @@
 //! Amplifies layout cost for `SubcomposeLayoutNode` modifier chains, wrapped
 //! `LazyRow` lists, scrolling `WearScalingLazyColumn` lists with unplaced
 //! offscreen measured rows, dense `LayoutNode` modifier chains under
-//! per-frame relayout and nested columns that each gain a child at once. Supports standalone JSON output (`--case=... --frames=...`)
+//! per-frame relayout, nested columns that each gain a child at once and
+//! subcompose layouts that measure each frame a row of children that keep
+//! their measures.
+//! Supports standalone JSON output (`--case=... --frames=...`)
 //! and `--steady-ledger` for `scripts/perf/steady_ledger.sh`.
 
 #![allow(
@@ -18,11 +21,12 @@ use std::{
 };
 
 use cranpose_core::{
-    Composition, MemoryApplier, MutableState, location_key, rememberMutableStateOf,
+    Composition, MemoryApplier, MutableState, SlotId, location_key, rememberMutableStateOf,
 };
 use cranpose_ui::{
     AppContext, Box, BoxSpec, BoxWithConstraints, Column, ColumnSpec, LazyItems, LazyListScope,
-    LazyListState, LazyRow, LazyRowSpec, Modifier, Size, composable,
+    LazyListState, LazyRow, LazyRowSpec, Modifier, Placement, Size, SubcomposeLayout,
+    SubcomposeLayoutScope, SubcomposeMeasureScope, composable,
     layout::{MeasureLayoutOptions, measure_layout_with_options},
     rememberLazyListState,
     round_scaling_list::CentreAnchor,
@@ -44,6 +48,8 @@ const WEAR_ITEMS_PER_LIST: usize = 32;
 const MODIFIER_NODE_COUNT: usize = 1024;
 const GROWING_DEPTH: usize = 40;
 const GROWING_CHILDREN: usize = 512;
+const KEPT_PARENT_COUNT: usize = 64;
+const KEPT_CHILDREN: usize = 32;
 // The frame at which every growing column gains a child: inside the steady
 // ledger's window, frames 60 to 119, and the default one.
 const GROWING_FRAME: usize = 90;
@@ -60,15 +66,17 @@ enum Case {
     WearScalingListScroll,
     LayoutModifierChain,
     LayoutGrowingChildren,
+    SubcomposeKeptChildren,
 }
 
 impl Case {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::SubcomposeModifiers,
         Self::LazyRowsBounded,
         Self::WearScalingListScroll,
         Self::LayoutModifierChain,
         Self::LayoutGrowingChildren,
+        Self::SubcomposeKeptChildren,
     ];
 
     fn parse(raw: &str) -> Option<Self> {
@@ -78,6 +86,7 @@ impl Case {
             "wear_scaling_list_scroll" => Some(Self::WearScalingListScroll),
             "layout_modifier_chain" => Some(Self::LayoutModifierChain),
             "layout_growing_children" => Some(Self::LayoutGrowingChildren),
+            "subcompose_kept_children" => Some(Self::SubcomposeKeptChildren),
             _ => None,
         }
     }
@@ -89,6 +98,7 @@ impl Case {
             Self::WearScalingListScroll => "wear_scaling_list_scroll",
             Self::LayoutModifierChain => "layout_modifier_chain",
             Self::LayoutGrowingChildren => "layout_growing_children",
+            Self::SubcomposeKeptChildren => "subcompose_kept_children",
         }
     }
 }
@@ -99,6 +109,9 @@ enum ScrollStates {
     Wear(Vec<WearScalingListState>),
     // The child count of every growing column, at a constant width.
     Growing(MutableState<usize>),
+    // The frame number, which the measure of every kept-children parent
+    // reads, at a constant width.
+    Tick(MutableState<usize>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -270,6 +283,42 @@ fn GrowingChildrenScene(depth: usize, count: MutableState<usize>) {
     });
 }
 
+// `parents` subcompose layouts in a column, each measuring its `children`
+// boxes in a row at its own constraints. Each parent's measure reads `tick`,
+// which each frame sets: each frame measures every parent again, and each
+// parent measures each of its children, which keeps its measure.
+#[composable]
+fn SubcomposeKeptChildrenScene(parents: usize, children: usize, tick: MutableState<usize>) {
+    Column(
+        Modifier::empty().fill_max_size(),
+        ColumnSpec::default(),
+        move || {
+            for _ in 0..parents {
+                SubcomposeLayout(Modifier::empty(), move |scope, constraints| {
+                    black_box(tick.get());
+                    let row = scope.subcompose(SlotId::new(0), (), move || {
+                        for _ in 0..children {
+                            Box(
+                                Modifier::empty().width(8.0).height(8.0),
+                                BoxSpec::default(),
+                                || {},
+                            );
+                        }
+                    });
+                    let mut width = 0.0;
+                    let mut placements = Vec::with_capacity(row.len());
+                    for child in row {
+                        let placeable = scope.measure(child, constraints);
+                        placements.push(Placement::new(placeable.node_id(), width, 0.0, 0.0));
+                        width += placeable.width();
+                    }
+                    scope.layout(width, 8.0, placements)
+                });
+            }
+        },
+    );
+}
+
 fn measure_once(composition: &mut Composition<MemoryApplier>, width: f32) {
     let root = composition.root().expect("composition root");
     let handle = composition.runtime_handle();
@@ -299,6 +348,12 @@ fn step_frame(composition: &mut Composition<MemoryApplier>, states: &ScrollState
             }
             true
         }
+        ScrollStates::Tick(tick) => {
+            width = 360.0;
+            tick.set(frame);
+            true
+        }
+
         ScrollStates::Lazy(states) => {
             let delta = if frame.is_multiple_of(2) { -0.5 } else { 0.5 };
             for state in states {
@@ -402,8 +457,8 @@ fn run_case(case: Case, config: &Config) {
     let wear_capture: Rc<RefCell<Vec<WearScalingListState>>> = Rc::new(RefCell::new(Vec::new()));
     let lazy_sink = Rc::clone(&lazy_capture);
     let wear_sink = Rc::clone(&wear_capture);
-    let growing_capture: Rc<Cell<Option<MutableState<usize>>>> = Rc::new(Cell::new(None));
-    let growing_sink = Rc::clone(&growing_capture);
+    let count_capture: Rc<Cell<Option<MutableState<usize>>>> = Rc::new(Cell::new(None));
+    let count_sink = Rc::clone(&count_capture);
 
     app_context.enter(|| {
         let start_region = LedgerRegion::new();
@@ -424,8 +479,13 @@ fn run_case(case: Case, config: &Config) {
                 Case::LayoutModifierChain => LayoutModifierChainScene(MODIFIER_NODE_COUNT),
                 Case::LayoutGrowingChildren => {
                     let count = rememberMutableStateOf(|| GROWING_CHILDREN);
-                    growing_sink.set(Some(count));
+                    count_sink.set(Some(count));
                     GrowingChildrenScene(GROWING_DEPTH, count);
+                }
+                Case::SubcomposeKeptChildren => {
+                    let tick = rememberMutableStateOf(|| 0);
+                    count_sink.set(Some(tick));
+                    SubcomposeKeptChildrenScene(KEPT_PARENT_COUNT, KEPT_CHILDREN, tick);
                 }
             })
             .expect("initial composition");
@@ -434,7 +494,7 @@ fn run_case(case: Case, config: &Config) {
         stats: started,
         realloc_kept: start_kept,
     } = start_region.change();
-        let states = frame_states(case, &lazy_capture, &wear_capture, &growing_capture);
+        let states = frame_states(case, &lazy_capture, &wear_capture, &count_capture);
 
         for frame in 0..config.warmup {
             step_frame(&mut composition, &states, frame);
@@ -504,14 +564,15 @@ fn frame_states(
     case: Case,
     lazy: &RefCell<Vec<LazyListState>>,
     wear: &RefCell<Vec<WearScalingListState>>,
-    growing: &Cell<Option<MutableState<usize>>>,
+    count: &Cell<Option<MutableState<usize>>>,
 ) -> ScrollStates {
     match case {
         Case::LazyRowsBounded => ScrollStates::Lazy(lazy.borrow().clone()),
         Case::WearScalingListScroll => ScrollStates::Wear(wear.borrow().clone()),
         Case::LayoutGrowingChildren => {
-            ScrollStates::Growing(growing.get().expect("the scene's child count"))
+            ScrollStates::Growing(count.get().expect("the scene's child count"))
         }
+        Case::SubcomposeKeptChildren => ScrollStates::Tick(count.get().expect("the scene's tick")),
         Case::SubcomposeModifiers | Case::LayoutModifierChain => ScrollStates::None,
     }
 }
