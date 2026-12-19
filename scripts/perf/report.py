@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Opens an issue for a night's confirmed regressions.
+"""Reports a night's confirmed regressions on the open regression issue.
 
 Names the commits main gained since the previous night measured it, gives
 each regressed scenario's medians on both builds, and the command that
-reproduces the comparison. Nights without a confirmed regression report
-nothing.
+reproduces the comparison. The report is a comment on the open issue that
+carries the label; the first night with none open creates the issue. Nights
+without a confirmed regression report nothing.
 Usage: report.py --run RUN_JSON (with GH_TOKEN set)
 """
 
@@ -70,6 +71,15 @@ def body(run):
     return '\n'.join(lines)
 
 
+def open_issue():
+    """The number of the oldest open regression issue, or None."""
+    listed = subprocess.run(['gh', 'issue', 'list', '--label', LABEL, '--state', 'open',
+                             '--limit', '100', '--json', 'number'],
+                            cwd=REPO, capture_output=True, text=True, check=True)
+    numbers = [issue['number'] for issue in json.loads(listed.stdout)]
+    return min(numbers) if numbers else None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -82,6 +92,10 @@ def main():
     subprocess.run(['gh', 'label', 'create', LABEL, '--force', '--color', 'B60205',
                     '--description', 'Confirmed by the nightly release-against-main comparison'],
                    cwd=REPO, check=True)
+    number = open_issue()
+    if number is not None:
+        subprocess.run(['gh', 'issue', 'comment', str(number), '--body', body(run)], cwd=REPO, check=True)
+        return
     title = (f'Nightly: main {run["main"][:9]} slower than {run["release"]} on '
              f'{", ".join(run["confirmed_regressions"])}')
     subprocess.run(['gh', 'issue', 'create', '--title', title, '--label', LABEL, '--body', body(run)],

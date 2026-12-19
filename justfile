@@ -1075,6 +1075,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/perf/tests/test_publish.py
     python3 scripts/perf/release_tag_test.py
     python3 scripts/perf/nightly_test.py
+    python3 scripts/perf/report_test.py
     python3 scripts/perf/propose_versions_test.py
 
 # Covers the shared/exclusive lock that keeps builds off the machine while a
@@ -1911,6 +1912,6 @@ perf-linux-measure output *args:
 perf-publish run:
     python3 scripts/perf/publish.py --run {{run}}
 
-# Opens an issue for a night's confirmed regressions.
+# Comments a night's confirmed regressions on the open regression issue; opens one when none is open.
 perf-report run:
     python3 scripts/perf/report.py --run {{run}}
