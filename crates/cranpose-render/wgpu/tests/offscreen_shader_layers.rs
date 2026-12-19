@@ -213,13 +213,14 @@ fn settled_cells(shader: &RuntimeShader, strategy: CompositingStrategy) -> (Vec<
         .last_frame_stats()
         .expect("frame statistics")
         .offscreen_total_bytes;
-    for _ in 0..64 {
-        if !renderer.needs_frame_warmup() {
-            return (frame.pixels, first_frame_bytes);
-        }
+    let mut frames = 1;
+    while renderer.needs_frame_warmup() {
+        assert!(frames < 64, "the page never settled");
         frame = support::capture_graph(&mut renderer, &page, SIZE, SIZE);
+        frames += 1;
     }
-    panic!("the page never settled");
+    drop(renderer);
+    (frame.pixels, first_frame_bytes)
 }
 
 // A layer that its shader alone draws takes a transparent input of one
