@@ -7,11 +7,12 @@
 
 use super::{
     super::{
-        GroupRecord, NodeRecord, checked_usize_to_i64,
+        checked_usize_to_i64,
         segments::{GroupSegment, NodeSegment, PayloadSegment, shift_group_segment_starts_from},
     },
     SlotTable,
     metadata::StaleGroupIndexes,
+    spare_tails::ParkedTailStorage,
 };
 use crate::AnchorId;
 
@@ -21,57 +22,18 @@ use crate::AnchorId;
 // keeps them in place and pays nothing more than before.
 const PARK_AFTER_INSERTS: u32 = 16;
 
-// The most records a kept tail buffer has room for. A larger one grew during a
-// large table shift, and keeping it would hold its memory on this thread.
-const SPARE_PARKED_TAIL_CAPACITY: usize = 1024;
-
-#[derive(Default)]
-pub(crate) struct ParkedTailStorage {
-    groups: Vec<GroupRecord>,
-    nodes: Vec<NodeRecord>,
-    payload_order: Vec<u32>,
-    // Up to two spare tails chain here in a single Cell on the thread state.
-    next: Option<Box<Self>>,
-}
-
-impl ParkedTailStorage {
-    fn is_small_for_reuse(&self) -> bool {
-        self.groups.capacity() <= SPARE_PARKED_TAIL_CAPACITY
-            && self.nodes.capacity() <= SPARE_PARKED_TAIL_CAPACITY
-            && self.payload_order.capacity() <= SPARE_PARKED_TAIL_CAPACITY
-    }
+#[cold]
+#[inline(never)]
+fn spare_parked_tail(tail_len: usize) -> Box<ParkedTailStorage> {
+    crate::thread_state::try_runtimes(|state| state.spare_tails.take(tail_len))
+        .flatten()
+        .unwrap_or_default()
 }
 
 #[cold]
 #[inline(never)]
-fn spare_parked_tail() -> Box<ParkedTailStorage> {
-    crate::thread_state::try_runtimes(|state| {
-        let mut head = state.spare_parked_tails.take()?;
-        state.spare_parked_tails.set(head.next.take());
-        Some(head)
-    })
-    .flatten()
-    .unwrap_or_default()
-}
-
-#[cold]
-#[inline(never)]
-fn recycle_parked_tail(mut storage: Box<ParkedTailStorage>) {
-    if !storage.is_small_for_reuse() {
-        return;
-    }
-    storage.groups.clear();
-    storage.nodes.clear();
-    storage.payload_order.clear();
-    crate::thread_state::try_runtimes(|state| {
-        let head = state.spare_parked_tails.take();
-        if head.as_ref().is_none_or(|first| first.next.is_none()) {
-            storage.next = head;
-            state.spare_parked_tails.set(Some(storage));
-        } else {
-            state.spare_parked_tails.set(head);
-        }
-    });
+fn recycle_parked_tail(storage: Box<ParkedTailStorage>) {
+    crate::thread_state::try_runtimes(|state| state.spare_tails.give_back(storage));
 }
 
 // The writer ends the run when it closes the root's frame.
@@ -201,7 +163,8 @@ impl SlotTable {
             self.insert_run = None;
             return;
         };
-        let mut storage = spare_parked_tail();
+        let tail_len = (self.groups.len() - tail_start).max(self.payloads.len() - payload_start);
+        let mut storage = spare_parked_tail(tail_len);
         debug_assert!(
             storage.groups.is_empty()
                 && storage.nodes.is_empty()

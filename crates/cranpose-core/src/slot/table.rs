@@ -8,9 +8,10 @@ use crate::collections::growth_slack::GrowthSlack;
 mod insert_run;
 mod metadata;
 pub(in crate::slot) mod mutation;
+mod spare_tails;
 mod values;
 
-pub(crate) use insert_run::ParkedTailStorage;
+pub(crate) use spare_tails::{LongTailFrames, SpareTails};
 #[cfg(test)]
 pub(crate) use values::ValueSlotError;
 

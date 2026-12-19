@@ -118,6 +118,20 @@ impl RecyclePools {
     pub(crate) fn capacity(&self) -> usize {
         self.entries.capacity()
     }
+
+    // A frame ends for every pool.
+    pub(crate) fn end_frame(&mut self, slabs: &mut NodeSlabs) {
+        for (_, pool) in &mut self.entries {
+            pool.end_frame(slabs);
+        }
+    }
+
+    // The tree rests: every pool lets its shells go.
+    pub(crate) fn rest(&mut self, slabs: &mut NodeSlabs) {
+        for (_, pool) in &mut self.entries {
+            pool.rest(slabs);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -130,6 +144,9 @@ pub(crate) struct RecyclePool {
     fresh_creations: usize,
     demand: RecentDemand,
     prototype: Option<Box<dyn Node>>,
+    // The shells the pool kept when it last let the rest go and gave back
+    // the room of its lists.
+    settled_kept: usize,
 }
 
 // The most nodes of the type one frame asked for, over the current span of
@@ -140,17 +157,17 @@ pub(crate) struct RecyclePool {
 struct RecentDemand {
     // The nodes this frame asked for: the shells it took and the nodes it
     // made fresh.
-    frame: usize,
+    frame: u32,
     // The most of a frame in this span, and in the span before.
-    span: usize,
-    span_before: usize,
+    span: u32,
+    span_before: u32,
     // The frames since this span began.
     frames: u64,
 }
 
 impl RecentDemand {
     fn bound(&self) -> usize {
-        self.frame.max(self.span).max(self.span_before)
+        self.frame.max(self.span).max(self.span_before) as usize
     }
 
     fn end_frame(&mut self) {
@@ -207,7 +224,7 @@ impl RecyclePool {
             &mut self.cold
         };
         let taken = list.pop_back();
-        self.demand.frame += usize::from(taken.is_some());
+        self.demand.frame += u32::from(taken.is_some());
         taken
     }
 
@@ -312,17 +329,32 @@ impl RecyclePool {
     }
 
     // A frame ends: the pool keeps as many shells as its recent frames
-    // asked for and lets the oldest of the rest go.
-    pub(crate) fn end_frame(&mut self, slabs: &mut NodeSlabs) {
+    // asked for and lets the oldest of the rest go. A frame that took no
+    // shell, when the pool keeps as many as when it last settled and holds
+    // no more, leaves it as it is: a returned shell grows a list's room to
+    // at most twice its shells, which a compaction keeps.
+    fn end_frame(&mut self, slabs: &mut NodeSlabs) {
+        let took = self.demand.frame != 0;
         self.demand.end_frame();
         let kept = self.kept();
+        if !took && kept == self.settled_kept && self.len() <= kept {
+            return;
+        }
+        self.settle(kept, slabs);
+    }
+
+    // Lets the oldest shells past `kept` go and gives back the room the
+    // lists do not need.
+    #[inline]
+    fn settle(&mut self, kept: usize, slabs: &mut NodeSlabs) {
         self.give_back_past(kept, slabs);
         self.compact(kept);
+        self.settled_kept = kept;
     }
 
     // The tree rests: the pool lets every shell, its prototype and the room
     // of its lists go, and forgets what its frames asked for.
-    pub(crate) fn rest(&mut self, slabs: &mut NodeSlabs) {
+    fn rest(&mut self, slabs: &mut NodeSlabs) {
         for list in [&mut self.cold, &mut self.returning, &mut self.warm] {
             while let Some(pooled) = list.pop_front() {
                 slabs.free_pooled_shell(pooled.shell);
@@ -363,8 +395,7 @@ impl RecyclePool {
         let target = self.update_warm_target(needed);
         let kept = self.kept();
         self.replenish_warm(target.min(kept), next_stable_id, slabs);
-        self.give_back_past(kept, slabs);
-        self.compact(kept);
+        self.settle(kept, slabs);
     }
 
     pub(crate) fn remap_slab_slots(

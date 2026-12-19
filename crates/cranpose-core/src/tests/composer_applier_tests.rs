@@ -1464,6 +1464,69 @@ fn a_pool_whose_frames_ask_for_no_node_lets_its_shells_go() {
     assert_eq!(applier.debug_stats().recycled_node_capacity, 0);
 }
 
+// Removes `nodes` with no apply pass after them: their shells wait in the
+// pool's lists until a frame end sizes it.
+fn remove_all(applier: &mut MemoryApplier, nodes: Vec<NodeId>) {
+    for id in nodes {
+        applier.remove(id).expect("remove recyclable node");
+    }
+}
+
+#[test]
+fn a_frame_end_lets_shells_returned_past_the_kept_count_go() {
+    let mut applier = test_applier();
+    let _keep = applier.create(Box::new(UnlimitedRecycleNode));
+    let burst = make_fresh(&mut applier, 300);
+    for _ in 0..2 * IDLE_PASSES {
+        applier.end_recycle_frame();
+    }
+    remove_all(&mut applier, burst);
+    applier.end_recycle_frame();
+    assert_eq!(
+        applier.debug_recycled_node_count_for::<UnlimitedRecycleNode>(),
+        0,
+        "a pool whose frames asked for no node for two spans kept returned shells"
+    );
+}
+
+#[test]
+fn a_frame_that_takes_most_shells_gives_back_their_room() {
+    let mut applier = test_applier();
+    let _keep = applier.create(Box::new(UnlimitedRecycleNode));
+    let burst = make_fresh(&mut applier, 300);
+    remove_all(&mut applier, burst);
+    applier.end_recycle_frame();
+    let before = applier.debug_stats().recycled_node_capacity;
+    assert_eq!(served(&mut applier, 290), 290);
+    assert!(
+        applier.debug_stats().recycled_node_capacity < before,
+        "the room of 300 shells stayed after a frame took 290 of them"
+    );
+}
+
+#[test]
+fn a_span_that_lowers_the_kept_count_gives_back_room() {
+    let mut applier = test_applier();
+    let _keep = applier.create(Box::new(UnlimitedRecycleNode));
+    let burst = make_fresh(&mut applier, 600);
+    remove_all(&mut applier, burst.into_iter().take(300).collect());
+    for _ in 1..IDLE_PASSES {
+        applier.end_recycle_frame();
+    }
+    // The next span asks for 290 shells, which keeps the room of 300 while
+    // the span of 600 counts.
+    assert_eq!(served(&mut applier, 290), 290);
+    for _ in 1..IDLE_PASSES - 1 {
+        applier.end_recycle_frame();
+    }
+    let before = applier.debug_stats().recycled_node_capacity;
+    applier.end_recycle_frame();
+    assert!(
+        applier.debug_stats().recycled_node_capacity < before,
+        "the room of 300 shells stayed after the span that asked for 600 ended"
+    );
+}
+
 #[test]
 fn a_trim_lets_every_recycled_node_go() {
     let mut applier = test_applier();
