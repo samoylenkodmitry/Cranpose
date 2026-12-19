@@ -45,6 +45,30 @@ class Boot(unittest.TestCase):
         self.assertAlmostEqual(leg["fps"], 58.8)
 
 
+FAULT = (
+    "import sys, time\n"
+    "print('I (55) main_task: Calling app_main()', flush=True)\n"
+    "print('***ERROR*** A stack overflow in task main has been detected.', flush=True)\n"
+    "time.sleep(60)\n"
+)
+
+
+class Monitor(unittest.TestCase):
+    def monitor(self, program):
+        with tempfile.TemporaryDirectory() as folder:
+            log = pathlib.Path(folder) / "boot.log"
+            nightly.monitor([sys.executable, "-c", program], log)
+            return log.read_text()
+
+    def test_a_firmware_fault_fails_the_leg_at_once_with_the_line_it_printed(self):
+        with self.assertRaisesRegex(RuntimeError, "stack overflow in task main"):
+            self.monitor(FAULT)
+
+    def test_the_last_second_of_a_boot_ends_the_monitor(self):
+        text = self.monitor(f"print({BOOT!r}, flush=True)\nimport time\ntime.sleep(60)\n")
+        self.assertIn("BENCH second 4 frames 62", text)
+
+
 STATS = """I (2100) cranpose: 300 frames in 5.0 s: update 0.46 ms
 I (2100) cranpose: draw and send 0.39 ms
 I (2100) cranpose: slowest 1.2 ms, sent 12.5 KB a frame

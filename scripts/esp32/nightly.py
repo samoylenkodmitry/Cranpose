@@ -45,6 +45,7 @@ def monitor(command, log):
     # The first command flashes and monitors the same boot. The next resets
     # the installed app. Both clocks start on the chip, before its UI starts.
     end = f'BENCH second {SECONDS - 1} frames '.encode()
+    fault = b'***ERROR***'
     deadline = time.monotonic() + 120
     with log.open('wb') as out, subprocess.Popen(command, stdout=subprocess.PIPE,
                                                  stderr=subprocess.STDOUT) as process:
@@ -61,8 +62,11 @@ def monitor(command, log):
                     out.write(chunk)
                     lines = (pending + chunk).split(b'\n')
                     pending = lines.pop()
-                    if any(end in line for line in lines):
-                        return
+                    for line in lines:
+                        if end in line:
+                            return
+                        if fault in line:
+                            raise RuntimeError(f'firmware fault in {log}: {line.decode(errors="replace").strip()}')
         finally:
             process.kill()
     raise RuntimeError(f'no complete firmware trace in {log}')

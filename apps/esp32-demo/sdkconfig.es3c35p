@@ -14,3 +14,8 @@ CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 # demo's frame from 0.46 to 0.39 ms, as the framework's per-frame code is in
 # IRAM either way, for 180 ms more before the first frame and 2.6 MB of the
 # PSRAM.
+
+# The dashboard screen peaks at 30,768 bytes of the main task's stack (the
+# task's watermark after 25 s on this board), 2,096 more than the 28,672 of
+# sdkconfig.defaults. The stack takes internal RAM; the app's heap is in PSRAM.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=36864
