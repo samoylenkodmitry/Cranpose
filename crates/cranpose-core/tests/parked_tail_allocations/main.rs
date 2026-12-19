@@ -27,7 +27,7 @@ const MEASURED_FLIPS: usize = 16;
 // parking.
 #[cranpose_macros::composable]
 fn Item() {
-    let _ = remember(|| ());
+    remember(|| ());
 }
 
 // An entering group of `ENTERING_ITEMS` items, while `entering` holds, before
