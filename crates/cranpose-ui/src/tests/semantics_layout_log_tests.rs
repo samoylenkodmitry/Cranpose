@@ -1,6 +1,6 @@
 use cranpose_core::NodeId;
 
-use super::{LayoutSync, MAX_PENDING, SemanticsLayoutLog, record_layout_change};
+use super::{LayoutSync, MAX_NOTES, SemanticsLayoutLog, record_layout_change};
 
 fn synced(log: &SemanticsLayoutLog) -> (LayoutSync, Vec<NodeId>) {
     let mut changed = Vec::new();
@@ -40,7 +40,7 @@ fn each_node_is_recorded_once_between_reads() {
 fn an_overflowing_log_stops_recording_and_starts_a_new_epoch() {
     let log = SemanticsLayoutLog::default();
     let (before, _) = synced(&log);
-    for id in 0..=MAX_PENDING {
+    for id in 0..=MAX_NOTES as usize {
         log.record(NodeId(id));
     }
     log.record(NodeId(99_999));
@@ -67,4 +67,17 @@ fn changes_are_recorded_in_the_current_app_context_only_while_armed() {
     assert_eq!(drain(), Some(Vec::new()), "an unarmed log records nothing");
     record_layout_change(NodeId(3));
     assert_eq!(drain(), Some(vec![NodeId(3)]));
+}
+
+#[test]
+fn a_log_that_notes_one_node_past_its_notes_stops_until_the_next_read() {
+    let log = SemanticsLayoutLog::default();
+    let (before, _) = synced(&log);
+    for _ in 0..=MAX_NOTES {
+        log.record(NodeId(1));
+    }
+    let (sync, changed) = synced(&log);
+    assert!(!sync.continuous, "the reader walks the whole tree again");
+    assert_ne!(sync.epoch, before.epoch);
+    assert!(changed.is_empty());
 }

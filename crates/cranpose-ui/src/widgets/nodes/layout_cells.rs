@@ -317,9 +317,9 @@ impl LayoutCells {
         }
         if moved || !was_placed {
             self.state.set(current | STATE_PLACED_BIT);
-        }
-        if moved || newly_placed {
-            note_layout_change(node_id, context);
+            if moved || newly_placed {
+                note_layout_change(node_id, context);
+            }
         }
     }
 
@@ -344,7 +344,9 @@ impl LayoutCells {
 // `node_id`: a pass holds the context, so a node costs no thread-local read.
 #[inline]
 fn note_layout_change(node_id: Option<NodeId>, context: &AppContext) {
-    if let Some(id) = node_id {
+    if crate::semantics_layout_log::any_armed()
+        && let Some(id) = node_id
+    {
         context.semantics_layout.record(id);
     }
 }
