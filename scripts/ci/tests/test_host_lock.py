@@ -903,7 +903,7 @@ class HostLockProcesses(unittest.TestCase):
         self_locking_markers = (
             "with_host_lock.sh", "run_robot_test.sh", "just robot-linux",
             "just robot-accessibility-linux", "just perf-linux-measure", "just perf-esp32",
-            "just steady-ledger",
+            "just steady-ledger", "just minimal-submit-gate",
         )
         unlocked = []
         for path in sorted(workflows.glob("*.yml")):
