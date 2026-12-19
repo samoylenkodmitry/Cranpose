@@ -1171,3 +1171,139 @@ fn subcompose_layout_tracks_more_than_four_placed_and_unplaced_measured_children
         "remaining unplaced child still invalidates parent"
     );
 }
+
+// A layout that stacks its children where its policy measured them and
+// counts its policy's runs.
+#[derive(Clone)]
+struct CountingStack(Rc<Cell<usize>>);
+
+impl PartialEq for CountingStack {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl cranpose_ui_layout::MeasurePolicy for CountingStack {
+    fn measure(
+        &self,
+        _: &dyn cranpose_ui_layout::MeasureScope,
+        measurables: cranpose_ui_layout::Measurables<'_>,
+        constraints: cranpose_ui::Constraints,
+    ) -> cranpose_ui::MeasureResult {
+        self.0.set(self.0.get() + 1);
+        let mut size = Size::new(0.0, 0.0);
+        let mut placements = Vec::new();
+        for child in measurables {
+            let placeable = child.measure(constraints.loosen());
+            placements.push(Placement::new(placeable.node_id(), 0.0, size.height, 0.0));
+            size = Size::new(
+                size.width.max(placeable.width()),
+                size.height + placeable.height(),
+            );
+        }
+        cranpose_ui::MeasureResult::new(size, placements)
+    }
+
+    fn min_intrinsic_width(
+        &self,
+        measurables: cranpose_ui_layout::Measurables<'_>,
+        height: f32,
+    ) -> f32 {
+        measurables
+            .iter()
+            .map(|child| child.min_intrinsic_width(height))
+            .fold(0.0, f32::max)
+    }
+
+    fn max_intrinsic_width(
+        &self,
+        measurables: cranpose_ui_layout::Measurables<'_>,
+        height: f32,
+    ) -> f32 {
+        measurables
+            .iter()
+            .map(|child| child.max_intrinsic_width(height))
+            .fold(0.0, f32::max)
+    }
+
+    fn min_intrinsic_height(
+        &self,
+        measurables: cranpose_ui_layout::Measurables<'_>,
+        width: f32,
+    ) -> f32 {
+        measurables
+            .iter()
+            .map(|child| child.min_intrinsic_height(width))
+            .sum()
+    }
+
+    fn max_intrinsic_height(
+        &self,
+        measurables: cranpose_ui_layout::Measurables<'_>,
+        width: f32,
+    ) -> f32 {
+        measurables
+            .iter()
+            .map(|child| child.max_intrinsic_height(width))
+            .sum()
+    }
+}
+
+const FIXED_BOXES: usize = 40;
+
+// A layout node whose own inputs stay the same keeps its measurement while
+// nodes below its fixed-size children change: its policy does not run again.
+// More changed nodes than the pass walks up from, so the pass walks down from
+// the root and keeps each node on the way.
+#[test]
+fn a_layout_keeps_its_measurement_when_nodes_below_its_fixed_children_change() {
+    let slot = Rc::new(Cell::new(None));
+    let states = Rc::clone(&slot);
+    let policy_runs = Rc::new(Cell::new(0usize));
+    let runs = Rc::clone(&policy_runs);
+    let mut composition = cranpose_ui::run_test_composition(move || {
+        let inner_width = cranpose_core::rememberMutableStateOf(|| 5.0);
+        states.set(Some(inner_width));
+        let runs = Rc::clone(&runs);
+        Column(Modifier::empty(), ColumnSpec::default(), move || {
+            cranpose_ui::Layout(
+                Modifier::empty().content_description("parent"),
+                CountingStack(Rc::clone(&runs)),
+                move || {
+                    for index in 0..FIXED_BOXES {
+                        Box(
+                            Modifier::empty().size_points(30.0, 4.0),
+                            BoxSpec::default(),
+                            move || {
+                                let leaf = Modifier::empty().size_points(inner_width.get(), 2.0);
+                                let tag = if index == 0 { "inner" } else { "other inner" };
+                                tagged_box(leaf, tag);
+                            },
+                        );
+                    }
+                },
+            );
+            tagged_box(Modifier::empty().size_points(20.0, 6.0), "sibling");
+        });
+    });
+    let height = 4.0 * FIXED_BOXES as f32;
+    let initial = layout_composition(&mut composition, VIEWPORT);
+    assert_eq!(rect(&initial, "parent"), (0.0, 0.0, 30.0, height));
+    let runs_after_initial = policy_runs.get();
+    let inner_width = slot.take().expect("state");
+
+    for width in [8.0, 3.0] {
+        inner_width.set(width);
+        while composition.process_invalid_scopes().expect("recompose") {}
+        let kept = layout_composition(&mut composition, VIEWPORT);
+        assert_no_layout_left(&mut composition, width);
+        assert_eq!(rect(&kept, "inner"), (0.0, 0.0, width, 2.0));
+        assert_eq!(rect(&kept, "parent"), (0.0, 0.0, 30.0, height));
+        assert_eq!(rect(&kept, "sibling"), (0.0, height, 20.0, 6.0));
+        assert_eq!(
+            policy_runs.get(),
+            runs_after_initial,
+            "the parent's policy ran again at inner width {width}"
+        );
+    }
+}
