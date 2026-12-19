@@ -159,6 +159,8 @@
 # A/B after it (0a978048d) still moved live by -9.05 on shadows-64-present,
 # +0.23 on blurs-64-present and -0.07 on backdrop-hit-present, and three
 # runs of that binary gave backdrop-hit-present 22.00 and 22.02 reallocs.
+# The parked-run-once rows come from the ledger A/B of the head of its PR on
+# main d0a250989, whose counts the base repeats.
 # row             metric                    budget     spread   (3 runs)
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
@@ -356,12 +358,17 @@ movable-flip     realloc                      0.00       0.00
 movable-flip     live                         0.00       0.00
 movable-flip     copied                        976          0
 movable-flip     realloc_bytes                   0          0
-movable-unordered malloc                   3904.33       0.00
-movable-unordered realloc                   135.00       0.00
+movable-unordered malloc                   3872.34       0.00
+movable-unordered realloc                   133.67       0.00
 movable-unordered live                        0.00       0.00
 movable-unordered copied                  92038581          0
-movable-unordered realloc_bytes             160504          0
-movable-unordered instructions          27216539.48       0.00
+movable-unordered realloc_bytes             142563          0
+movable-unordered instructions          27205153.25       0.00
+parked-run-once  malloc                       0.87       0.00
+parked-run-once  realloc                      0.03       0.00
+parked-run-once  live                         0.82       0.00
+parked-run-once  copied                     448166          0
+parked-run-once  realloc_bytes                 145          0
 subcompose-modifiers malloc                1793.00       0.00
 subcompose-modifiers realloc                  0.00       0.00
 subcompose-modifiers live                     0.00       0.00
