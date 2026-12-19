@@ -93,7 +93,7 @@ impl GpuRenderer {
         {
             self.pipelines.shape_pipelines.warm_with(key, compiler);
         }
-        if first_screen != crate::pipeline_disk_cache::FirstScreenPipelines::Cold {
+        if first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cached {
             self.pipelines.queue_instant_on_lane(
                 PassDepth::Off,
                 InstantBlend::SrcOver,
@@ -418,10 +418,12 @@ impl RendererPipelines {
     }
 
     // Queues the instant tier, what draws take while their own pipelines
-    // compile. Cold and unrecorded launches put the source-over stand-in on
-    // `CompileLane::StandIn` so Frame 0 draws with it first; relaunches whose
-    // first screen is already in the driver cache queue it behind their
-    // first-screen warm-ups so it does not gate warm-up workers.
+    // compile. Every launch but one whose first screen is in the driver cache
+    // puts the source-over stand-in on `CompileLane::StandIn` so Frame 0 draws
+    // with it first; a launch with a driver cache queues it behind its
+    // first-screen warm-ups so it does not gate warm-up workers. Metal keeps no
+    // cache of the app's own (`Compiled`), so its relaunches build the stand-in
+    // first.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn warm_instant_tier(
         &self,
@@ -441,7 +443,7 @@ impl RendererPipelines {
         if unrecorded || (recorded_cold && records.shapes.iter().any(|shape| shape.first_screen)) {
             self.queue_mesh_stand_in(PassDepth::Off);
         }
-        if unrecorded || first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cold {
+        if unrecorded || first_screen != crate::pipeline_disk_cache::FirstScreenPipelines::Cached {
             self.queue_instant_stand_in(PassDepth::Off, InstantBlend::SrcOver);
         }
         for blend in [InstantBlend::Src, InstantBlend::DstOut] {
