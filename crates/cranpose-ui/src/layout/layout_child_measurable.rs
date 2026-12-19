@@ -1,182 +1,20 @@
-//! A child of a layout node as the node's measure policy sees it: its
-//! measure, intrinsic sizes and parent data, through the record its parent
-//! keeps of it in the child's parts, with the pass that measures the parent.
+//! The children of a layout node as the node's measure policy sees them:
+//! each child's measure, intrinsic sizes and parent data, through the record
+//! its parent keeps of it in the child's parts, with the pass that measures
+//! the parent.
 
 use std::rc::Rc;
 
-use cranpose_core::NodeId;
 use cranpose_ui_layout::{
     AlignmentLines, Constraints, ConstraintsHold, FlexParentData, MeasurableList, Measurables,
     ParentData,
 };
 
-use super::{
-    LayoutBuilderState, ModifierChainInputs,
-    core::{Measurable, Placeable},
-};
+use super::{LayoutBuilderState, ModifierChainInputs, core::Placeable};
 use crate::{
     modifier::Size,
     widgets::nodes::{IntrinsicKind, LayoutParts},
 };
-
-// One child of a parent in one pass, on the stack of a call of
-// `ChildMeasurableList`: the child's parts, which hold the parent's record of
-// the child, and the pass that measures the parent.
-struct LayoutChildMeasurable<'a> {
-    parts: &'a LayoutParts,
-    pass: &'a Rc<LayoutBuilderState>,
-}
-
-impl<'a> LayoutChildMeasurable<'a> {
-    fn new(parts: &'a LayoutParts, pass: &'a Rc<LayoutBuilderState>) -> Self {
-        Self { parts, pass }
-    }
-
-    // The child it measures.
-    fn child_id(&self) -> NodeId {
-        self.parts.record().child_id()
-    }
-
-    // How many state reads the pass has kept.
-    fn reads_seen(&self) -> usize {
-        self.pass.context.measure_reads.seen()
-    }
-
-    fn intrinsic(
-        &self,
-        kind: IntrinsicKind,
-        constraints: Constraints,
-        extent: fn(Size) -> f32,
-    ) -> f32 {
-        let parts = self.parts;
-        let record = parts.record();
-        if record.measures() {
-            record.set_read_intrinsics(true);
-        }
-        let cache = parts.cache();
-        if !record.force_remeasure()
-            && let Some(value) = cache.get_intrinsic(&kind)
-        {
-            return value;
-        }
-        let seen = self.reads_seen();
-        let value = match parts.layout_intrinsic(self.pass, kind) {
-            Some(value) => value,
-            None => parts
-                .measure_cached(self.pass, constraints)
-                .map_or(0.0, |node| extent(node.size_for_parent())),
-        };
-        // A value that read a state holds only while the state does: the
-        // measure that asked for it keeps the read and asks again, as
-        // Compose, which keeps no intrinsic sizes, does.
-        if self.reads_seen() == seen {
-            cache.store_intrinsic(kind, value);
-        }
-        value
-    }
-}
-
-impl Measurable for LayoutChildMeasurable<'_> {
-    fn measured_hold(&self) -> Option<(Size, ConstraintsHold)> {
-        if !self.parts.record().measured_this_pass() {
-            return None;
-        }
-        self.parts.held_size_and_hold()
-    }
-
-    fn measure(&self, constraints: Constraints) -> Placeable {
-        let parts = self.parts;
-        let measured = parts.measure_cached(self.pass, constraints);
-        let (measured_size, size_for_parent) = measured.as_ref().map_or(
-            (
-                Size {
-                    width: 0.0,
-                    height: 0.0,
-                },
-                Size {
-                    width: 0.0,
-                    height: 0.0,
-                },
-            ),
-            |measured| (measured.size, measured.size_for_parent()),
-        );
-        let child_id = self.child_id();
-        if parts.layout_state().size() != measured_size
-            && let Some(layout_state) = parts.layout_node_state()
-        {
-            layout_state.set_size(Some(child_id), measured_size, &self.pass.context);
-        }
-        let alignment_lines = measured
-            .as_ref()
-            .map_or_else(AlignmentLines::default, |node| {
-                node.alignment_lines_for_parent()
-            });
-        parts.record().set_measured_this_pass(measured.is_some());
-
-        Placeable::value(size_for_parent.width, size_for_parent.height, child_id)
-            .with_alignment_lines(alignment_lines)
-    }
-
-    fn min_intrinsic_width(&self, height: f32) -> f32 {
-        self.intrinsic(
-            IntrinsicKind::MinWidth(height),
-            Constraints {
-                min_width: 0.0,
-                max_width: f32::INFINITY,
-                min_height: height,
-                max_height: height,
-            },
-            |size| size.width,
-        )
-    }
-
-    fn max_intrinsic_width(&self, height: f32) -> f32 {
-        self.intrinsic(
-            IntrinsicKind::MaxWidth(height),
-            Constraints {
-                min_width: 0.0,
-                max_width: f32::INFINITY,
-                min_height: 0.0,
-                max_height: height,
-            },
-            |size| size.width,
-        )
-    }
-
-    fn min_intrinsic_height(&self, width: f32) -> f32 {
-        self.intrinsic(
-            IntrinsicKind::MinHeight(width),
-            Constraints {
-                min_width: width,
-                max_width: width,
-                min_height: 0.0,
-                max_height: f32::INFINITY,
-            },
-            |size| size.height,
-        )
-    }
-
-    fn max_intrinsic_height(&self, width: f32) -> f32 {
-        self.intrinsic(
-            IntrinsicKind::MaxHeight(width),
-            Constraints {
-                min_width: 0.0,
-                max_width: width,
-                min_height: 0.0,
-                max_height: f32::INFINITY,
-            },
-            |size| size.height,
-        )
-    }
-
-    fn flex_parent_data(&self) -> Option<FlexParentData> {
-        self.parts.record().flex_parent_data()
-    }
-
-    fn parent_data(&self) -> ParentData {
-        self.parts.record().parent_data()
-    }
-}
 
 // The children a node's measure policy measures, with the pass that measures
 // the node: a list on the stack of the node's measure, over the child parts
@@ -216,47 +54,154 @@ impl<'a> ChildMeasurableList<'a> {
             .then_some(self.children.len() - 1)
     }
 
-    // The child at `index`, as the node's measure policy sees it.
-    #[inline]
-    fn child(&self, index: usize) -> LayoutChildMeasurable<'a> {
-        LayoutChildMeasurable::new(&self.children[index], self.pass)
+    // How many state reads the pass has kept.
+    fn reads_seen(&self) -> usize {
+        self.pass.context.measure_reads.seen()
+    }
+
+    fn intrinsic(
+        &self,
+        parts: &LayoutParts,
+        kind: IntrinsicKind,
+        constraints: Constraints,
+        extent: fn(Size) -> f32,
+    ) -> f32 {
+        let record = parts.record();
+        if record.measures() {
+            record.set_read_intrinsics(true);
+        }
+        let cache = parts.cache();
+        if !record.force_remeasure()
+            && let Some(value) = cache.get_intrinsic(&kind)
+        {
+            return value;
+        }
+        let seen = self.reads_seen();
+        let value = match parts.layout_intrinsic(self.pass, kind) {
+            Some(value) => value,
+            None => parts
+                .measure_cached(self.pass, constraints)
+                .map_or(0.0, |node| extent(node.size_for_parent())),
+        };
+        // A value that read a state holds only while the state does: the
+        // measure that asked for it keeps the read and asks again, as
+        // Compose, which keeps no intrinsic sizes, does.
+        if self.reads_seen() == seen {
+            cache.store_intrinsic(kind, value);
+        }
+        value
     }
 }
 
+// Each method reads the child's parts at `index` and runs the child's code
+// right there: one call through the list's table a child method.
 impl MeasurableList for ChildMeasurableList<'_> {
     fn len(&self) -> usize {
         self.children.len()
     }
 
     fn measure(&self, index: usize, constraints: Constraints) -> Placeable {
-        self.child(index).measure(constraints)
+        let parts = &*self.children[index];
+        let measured = parts.measure_cached(self.pass, constraints);
+        let (measured_size, size_for_parent) = measured.as_ref().map_or(
+            (
+                Size {
+                    width: 0.0,
+                    height: 0.0,
+                },
+                Size {
+                    width: 0.0,
+                    height: 0.0,
+                },
+            ),
+            |measured| (measured.size, measured.size_for_parent()),
+        );
+        let child_id = parts.record().child_id();
+        if parts.layout_state().size() != measured_size
+            && let Some(layout_state) = parts.layout_node_state()
+        {
+            layout_state.set_size(Some(child_id), measured_size, &self.pass.context);
+        }
+        let alignment_lines = measured
+            .as_ref()
+            .map_or_else(AlignmentLines::default, |node| {
+                node.alignment_lines_for_parent()
+            });
+        parts.record().set_measured_this_pass(measured.is_some());
+
+        Placeable::value(size_for_parent.width, size_for_parent.height, child_id)
+            .with_alignment_lines(alignment_lines)
     }
 
     fn measured_hold(&self, index: usize) -> Option<(Size, ConstraintsHold)> {
-        self.child(index).measured_hold()
+        let parts = &self.children[index];
+        if !parts.record().measured_this_pass() {
+            return None;
+        }
+        parts.held_size_and_hold()
     }
 
     fn min_intrinsic_width(&self, index: usize, height: f32) -> f32 {
-        self.child(index).min_intrinsic_width(height)
+        self.intrinsic(
+            &self.children[index],
+            IntrinsicKind::MinWidth(height),
+            Constraints {
+                min_width: 0.0,
+                max_width: f32::INFINITY,
+                min_height: height,
+                max_height: height,
+            },
+            |size| size.width,
+        )
     }
 
     fn max_intrinsic_width(&self, index: usize, height: f32) -> f32 {
-        self.child(index).max_intrinsic_width(height)
+        self.intrinsic(
+            &self.children[index],
+            IntrinsicKind::MaxWidth(height),
+            Constraints {
+                min_width: 0.0,
+                max_width: f32::INFINITY,
+                min_height: 0.0,
+                max_height: height,
+            },
+            |size| size.width,
+        )
     }
 
     fn min_intrinsic_height(&self, index: usize, width: f32) -> f32 {
-        self.child(index).min_intrinsic_height(width)
+        self.intrinsic(
+            &self.children[index],
+            IntrinsicKind::MinHeight(width),
+            Constraints {
+                min_width: width,
+                max_width: width,
+                min_height: 0.0,
+                max_height: f32::INFINITY,
+            },
+            |size| size.height,
+        )
     }
 
     fn max_intrinsic_height(&self, index: usize, width: f32) -> f32 {
-        self.child(index).max_intrinsic_height(width)
+        self.intrinsic(
+            &self.children[index],
+            IntrinsicKind::MaxHeight(width),
+            Constraints {
+                min_width: 0.0,
+                max_width: width,
+                min_height: 0.0,
+                max_height: f32::INFINITY,
+            },
+            |size| size.height,
+        )
     }
 
     fn flex_parent_data(&self, index: usize) -> Option<FlexParentData> {
-        self.child(index).flex_parent_data()
+        self.children[index].record().flex_parent_data()
     }
 
     fn parent_data(&self, index: usize) -> ParentData {
-        self.child(index).parent_data()
+        self.children[index].record().parent_data()
     }
 }
