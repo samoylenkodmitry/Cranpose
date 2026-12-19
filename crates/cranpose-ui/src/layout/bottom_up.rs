@@ -36,7 +36,7 @@ use cranpose_ui_layout::Constraints;
 use smallvec::SmallVec;
 
 use super::{
-    ForParent, LayoutBuilderState, MeasuredNode,
+    CacheQuery, ForParent, LayoutBuilderState, MeasuredNode,
     live_layout_node::{LiveLayoutNode, read_live_layout_node},
 };
 use crate::widgets::nodes::{LayoutDirt, LayoutNode, LayoutParts, NodeCache};
@@ -202,7 +202,7 @@ impl LayoutBuilderState {
         self.context.measure_reads.observe(|| {
             match self.measure_dirty_nodes_first(root, constraints)? {
                 Some(measured) => Ok(measured),
-                None => self.measure_node(root, constraints),
+                None => self.measure_node(root, constraints, CacheQuery::Ask),
             }
         })
     }
@@ -437,7 +437,7 @@ impl LayoutBuilderState {
         let mut child = start.node;
         let mut parent = start.parent;
         let mut previous = self.read_for_parent(child);
-        let mut measured = self.measure_node(child, start.constraints)?;
+        let mut measured = self.measure_node(child, start.constraints, CacheQuery::Ask)?;
         let mut changed_itself = start.changed_itself;
         loop {
             let (unaffected, grandparent) =
@@ -448,7 +448,11 @@ impl LayoutBuilderState {
                 });
             }
             if parent == root {
-                return Ok(Climb::Root(self.measure_node(root, root_constraints)?));
+                return Ok(Climb::Root(self.measure_node(
+                    root,
+                    root_constraints,
+                    CacheQuery::Ask,
+                )?));
             }
             let Some((grandparent, constraints)) = grandparent
                 .and_then(|grandparent| self.layout_parent_constraints(grandparent, parent))
@@ -456,7 +460,7 @@ impl LayoutBuilderState {
                 return Ok(Climb::WalkDown);
             };
             previous = self.read_for_parent(parent);
-            measured = self.measure_node(parent, constraints)?;
+            measured = self.measure_node(parent, constraints, CacheQuery::Ask)?;
             child = parent;
             parent = grandparent;
             changed_itself = false;

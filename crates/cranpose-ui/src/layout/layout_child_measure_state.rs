@@ -11,7 +11,7 @@ use cranpose_ui_layout::{Constraints, FlexParentData, ParentData, Placement};
 use smallvec::SmallVec;
 
 use super::{
-    LayoutBuilderState, LayoutRuntimeState, MeasuredNode,
+    CacheQuery, LayoutBuilderState, LayoutRuntimeState, MeasuredNode,
     layout_child_measurable::LayoutChildMeasurable, layout_runtime_state::ChildStatesRef,
 };
 use crate::{
@@ -704,13 +704,17 @@ impl LayoutParts {
         }
     }
 
-    fn perform_measure(&self, constraints: Constraints) -> Result<MeasuredNode, NodeError> {
+    fn perform_measure(
+        &self,
+        constraints: Constraints,
+        query: CacheQuery,
+    ) -> Result<MeasuredNode, NodeError> {
         let record = self.record();
         let builder = record.builder().ok_or_else(|| NodeError::MissingContext {
             id: record.child_id(),
             reason: "layout child applier not configured",
         })?;
-        builder.measure_node(record.child_id(), constraints)
+        builder.measure_node(record.child_id(), constraints, query)
     }
 
     #[inline]
@@ -740,8 +744,14 @@ impl LayoutParts {
             }
             return Some(cached);
         }
-
-        match self.perform_measure(constraints) {
+        // The child's own measure does not ask the cache again after this ask
+        // missed.
+        let query = if record.force_remeasure() {
+            CacheQuery::Ask
+        } else {
+            CacheQuery::Missed
+        };
+        match self.perform_measure(constraints, query) {
             Ok(measured) => {
                 record.set_force_remeasure(false);
                 if measures && !self.cache().has_measurement() {

@@ -1434,6 +1434,7 @@ fn nested_measurement_returns_multiple_scratch_vecs_to_pool() -> Result<(), Node
             min_height: 0.0,
             max_height: 100.0,
         },
+        CacheQuery::Ask,
     )?;
 
     let frame_arena = builder.state.frame_arena.borrow();
