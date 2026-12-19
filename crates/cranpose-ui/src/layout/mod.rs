@@ -5,6 +5,7 @@ mod coordinator_node;
 /// Re-exports of the alignment, arrangement and measurable types that layout policies use.
 pub mod core;
 pub(crate) mod flex_box;
+mod for_parent;
 mod frame_layout_arena;
 pub(crate) mod grid;
 mod layout_child_measurable;
@@ -36,6 +37,7 @@ use cranpose_foundation::{
 };
 use cranpose_ui_graphics::ProjectiveTransform;
 use cranpose_ui_layout::{AlignmentLines, Constraints, Measurables, MeasurePolicy};
+use for_parent::ForParent;
 pub(crate) use frame_layout_arena::FrameLayoutArena;
 use frame_layout_arena::VecPools;
 pub(crate) use layout_child_measure_state::LayoutChildMeasureState;
@@ -1624,38 +1626,6 @@ impl MeasuredNode {
 
     pub(crate) fn size(&self) -> Size {
         self.size
-    }
-}
-
-// What a parent's policy reads of a child's measurement: the size and the
-// baselines, and the offset it places the child by.
-#[derive(Debug, Clone, Copy, Default)]
-struct ForParent {
-    size: Size,
-    offset: Point,
-    alignment_lines: AlignmentLines,
-}
-
-impl ForParent {
-    fn of(measured: &MeasuredNode) -> Self {
-        Self {
-            size: measured.size_for_parent(),
-            offset: measured.offset,
-            alignment_lines: measured.alignment_lines_for_parent(),
-        }
-    }
-
-    /// Whether a parent's policy, reading `other` in place of this, would
-    /// lay its children out the same.
-    fn same_as(&self, other: &Self) -> bool {
-        self.size == other.size && self.same_but_size(other)
-    }
-
-    /// Whether `other` reads the same as this but for its size.
-    fn same_but_size(&self, other: &Self) -> bool {
-        self.offset == other.offset
-            && self.alignment_lines.first_baseline() == other.alignment_lines.first_baseline()
-            && self.alignment_lines.last_baseline() == other.alignment_lines.last_baseline()
     }
 }
 
