@@ -114,11 +114,16 @@ impl LayoutCells {
 
     // The state as a reader outside layout sees it.
     pub(crate) fn snapshot(&self) -> LayoutState {
+        let (content_offset, z_index) = if self.has_rare() {
+            self.rare_values()
+        } else {
+            (self.inline_content_offset(), 0.0)
+        };
         LayoutState {
             size: self.size.get(),
             position: self.position.get(),
-            content_offset: self.content_offset(),
-            z_index: self.z_index(),
+            content_offset,
+            z_index,
             state: self.state.get() & !STATE_RARE_CELLS_BIT,
         }
     }
@@ -136,6 +141,11 @@ impl LayoutCells {
         if self.has_rare() {
             return self.rare_values().0;
         }
+        self.inline_content_offset()
+    }
+
+    #[inline]
+    fn inline_content_offset(&self) -> Point {
         let packed = self.content_offset_q16.get();
         if packed == 0 {
             Point::default()
