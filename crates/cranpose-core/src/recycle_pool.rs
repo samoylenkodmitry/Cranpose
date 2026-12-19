@@ -162,7 +162,7 @@ struct RecentDemand {
     span: u32,
     span_before: u32,
     // The frames since this span began.
-    frames: u32,
+    frames: u64,
 }
 
 impl RecentDemand {
@@ -173,7 +173,7 @@ impl RecentDemand {
     fn end_frame(&mut self) {
         self.span = self.span.max(std::mem::take(&mut self.frame));
         self.frames += 1;
-        if u64::from(self.frames) >= IDLE_PASSES {
+        if self.frames >= IDLE_PASSES {
             self.frames = 0;
             self.span_before = std::mem::take(&mut self.span);
         }

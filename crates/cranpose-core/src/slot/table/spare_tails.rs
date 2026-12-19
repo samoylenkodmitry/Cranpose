@@ -11,8 +11,8 @@ use std::{
 
 use super::super::{GroupRecord, NodeRecord};
 
-// The most records a small spare buffer has room for; a longer tail is a
-// long one.
+// The most records a small spare buffer has room for; a tail of more groups
+// is a long one.
 const SPARE_PARKED_TAIL_CAPACITY: usize = 1024;
 
 // The threads whose last two frames parked a long tail: while there is none,
@@ -29,14 +29,6 @@ pub(super) struct ParkedTailStorage {
 }
 
 impl ParkedTailStorage {
-    // The records of the longest parked list.
-    pub(super) fn len(&self) -> usize {
-        self.groups
-            .len()
-            .max(self.nodes.len())
-            .max(self.payload_order.len())
-    }
-
     fn is_small_for_reuse(&self) -> bool {
         self.groups.capacity() <= SPARE_PARKED_TAIL_CAPACITY
             && self.nodes.capacity() <= SPARE_PARKED_TAIL_CAPACITY
@@ -92,7 +84,7 @@ impl SpareTails {
         }
     }
 
-    // A buffer for a tail of `tail_len` records: the long spare for a long
+    // A buffer for a tail of `tail_len` groups: the long spare for a long
     // tail, else a small one.
     pub(super) fn take(&self, tail_len: usize) -> Option<Box<ParkedTailStorage>> {
         if tail_len > SPARE_PARKED_TAIL_CAPACITY
@@ -105,7 +97,7 @@ impl SpareTails {
         Some(head)
     }
 
-    // A run that parked `tail_len` records gives its buffer back. A small
+    // A run that parked `tail_len` groups gives its buffer back. A small
     // buffer waits for the next run while fewer than two wait; a longer one
     // only when an earlier run of the frame or the frame before parked a
     // long tail too.

@@ -163,10 +163,7 @@ impl SlotTable {
             self.insert_run = None;
             return;
         };
-        let tail_len = (self.groups.len() - tail_start)
-            .max(self.nodes.len() - node_start)
-            .max(self.payloads.len() - payload_start);
-        let mut storage = spare_parked_tail(tail_len);
+        let mut storage = spare_parked_tail(self.groups.len() - tail_start);
         debug_assert!(
             storage.groups.is_empty()
                 && storage.nodes.is_empty()
@@ -196,7 +193,7 @@ impl SlotTable {
     #[cold]
     #[inline(never)]
     fn unpark_run_tail(&mut self, mut tail: ParkedTail) {
-        let tail_len = tail.storage.len();
+        let tail_len = tail.storage.groups.len();
         let base = self.groups.len();
         let write_indexes =
             !self.note_groups_returned(tail.stale, tail.group_start, base - tail.group_start);
