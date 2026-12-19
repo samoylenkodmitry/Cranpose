@@ -95,8 +95,11 @@ cranpose-wgpu = { path = "../../../forks/wgpu/wgpu" }
 cranpose-naga = { path = "../../../forks/wgpu/naga" }
 cranpose-tiny-skia = { path = "../../../forks/tiny-skia/tiny-skia" }
 
-# Keep the app and per-frame hot crates at -O3, compile remaining dependencies
-# at "s", and push strictly off-frame shell/shaping/shader-compiler crates to "z".
+# Keep the app and every crate that runs each frame at -O3: the frame thread
+# (composition, layout, text, scene), the present thread (wgpu and the graphics
+# API bindings it calls) and the platform event loop. The shader compiler of the
+# start path builds at "s", as v0.32.0 built it, the remaining dependencies at
+# "s" and strictly off-frame shell and shaping crates at "z".
 [profile.release]
 opt-level = 3
 lto = "fat"
@@ -132,11 +135,103 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.smallvec]
 opt-level = 3
+# The frame thread.
+[profile.release.package.cranpose]
+opt-level = 3
+[profile.release.package.cranpose-app-shell]
+opt-level = 3
+[profile.release.package.cranpose-foundation]
+opt-level = 3
+[profile.release.package.cranpose-text]
+opt-level = 3
+[profile.release.package.cranpose-services]
+opt-level = 3
+[profile.release.package.cranpose-liquid]
+opt-level = 3
+[profile.release.package.cranpose-platform-desktop-winit]
+opt-level = 3
+[profile.release.package.foldhash]
+opt-level = 3
+[profile.release.package.rustc-hash]
+opt-level = 3
+[profile.release.package.futures-task]
+opt-level = 3
+# The present thread: wgpu, its locks and trackers, and the graphics API bindings.
+[profile.release.package.cranpose-wgpu]
+opt-level = 3
+[profile.release.package.cranpose-wgpu-core]
+opt-level = 3
+[profile.release.package.cranpose-wgpu-hal]
+opt-level = 3
+[profile.release.package.wgpu-types]
+opt-level = 3
+[profile.release.package.wgpu-sync]
+opt-level = 3
+[profile.release.package.arrayvec]
+opt-level = 3
+[profile.release.package.bit-vec]
+opt-level = 3
+[profile.release.package.bit-set]
+opt-level = 3
+[profile.release.package.parking_lot]
+opt-level = 3
+[profile.release.package.parking_lot_core]
+opt-level = 3
+[profile.release.package.lock_api]
+opt-level = 3
+[profile.release.package.concurrent-queue]
+opt-level = 3
+[profile.release.package.event-listener]
+opt-level = 3
+[profile.release.package.gpu-allocator]
+opt-level = 3
+[profile.release.package.range-alloc]
+opt-level = 3
+[profile.release.package.ash]
+opt-level = 3
+[profile.release.package.glow]
+opt-level = 3
+[profile.release.package.objc2]
+opt-level = 3
+[profile.release.package.objc2-foundation]
+opt-level = 3
+[profile.release.package.objc2-metal]
+opt-level = 3
+[profile.release.package.objc2-quartz-core]
+opt-level = 3
+[profile.release.package.block2]
+opt-level = 3
+[profile.release.package.windows]
+opt-level = 3
+[profile.release.package.windows-core]
+opt-level = 3
+# The platform event loop that starts each frame.
+[profile.release.package.winit]
+opt-level = 3
+[profile.release.package.winit-core]
+opt-level = 3
+[profile.release.package.winit-common]
+opt-level = 3
+[profile.release.package.winit-android]
+opt-level = 3
+[profile.release.package.winit-uikit]
+opt-level = 3
+[profile.release.package.winit-win32]
+opt-level = 3
+[profile.release.package.android-activity]
+opt-level = 3
+[profile.release.package.ndk]
+opt-level = 3
+[profile.release.package.calloop]
+opt-level = 3
 
-# Strictly off-frame crates: shader translation, font shaping/parsing, D-Bus,
-# accessibility bridges, windowing protocol glue, SVG/GIF decode, diagnostics.
+# The shader compiler runs on the start path, where the warm-up threads build
+# the pipelines of the first frames.
 [profile.release.package.cranpose-naga]
-opt-level = "z"
+opt-level = "s"
+
+# Strictly off-frame crates: font shaping/parsing, D-Bus,
+# accessibility bridges, windowing protocol glue, SVG/GIF decode, diagnostics.
 [profile.release.package.codespan-reporting]
 opt-level = "z"
 [profile.release.package.harfrust]
