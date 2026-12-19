@@ -28,6 +28,9 @@ const LONG_TAIL: usize = 1500;
 const ENTERING_ITEMS: usize = 24;
 // The entering groups before all the items.
 const LONG_RUNS: usize = 3;
+// Far less than the buffer of a long run: the bytes by which the frames of
+// two scenes may differ as their tables and maps grow apart.
+const NOISE_BYTES: isize = 4096;
 // The items of five remembered values each after the wide entering group:
 // with the short entering group and its items after them, a run of fewer
 // groups than a small buffer holds and more values.
@@ -198,27 +201,24 @@ impl Scene {
     }
 }
 
-// The allocations and reallocations of the fourth consecutive frame that
-// parks a `run`.
-fn streak_calls(run: Run) -> usize {
+// The bytes that the fourth consecutive frame that parks a `run` allocates
+// or grows.
+fn streak_bytes(run: Run) -> isize {
     let mut scene = Scene::new();
     for _ in 0..3 {
         scene.park(run);
     }
     let frame = scene.park(run);
-    frame.composition.allocations
-        + frame.composition.reallocations
-        + frame.end.allocations
-        + frame.end.reallocations
+    grown_bytes(&frame.composition) + grown_bytes(&frame.end)
 }
 
 fn a_long_run_parked_each_frame_allocates_as_a_short_one() {
-    let short = streak_calls(Run::Short);
+    let short = streak_bytes(Run::Short);
     for run in [Run::Long, Run::Wide] {
-        let calls = streak_calls(run);
+        let bytes = streak_bytes(run);
         assert!(
-            calls <= short,
-            "a group entering before a long run each frame made {calls} allocator calls, \
+            bytes < short + NOISE_BYTES,
+            "a group entering before a long run each frame allocated {bytes} bytes, \
              before {SHORT_TAIL} items {short}"
         );
     }
@@ -263,7 +263,10 @@ fn a_streaks_buffer_leaves_at_the_end_of_a_frame_with_no_long_run() {
 // The bytes that a frame that parks `runs` long runs allocates or grows,
 // after frames that parked none.
 fn long_runs_bytes(runs: usize) -> isize {
-    let change = Scene::new().park_long(runs).composition;
+    grown_bytes(&Scene::new().park_long(runs).composition)
+}
+
+fn grown_bytes(change: &Stats) -> isize {
     change.bytes_allocated as isize + change.bytes_reallocated.max(0)
 }
 

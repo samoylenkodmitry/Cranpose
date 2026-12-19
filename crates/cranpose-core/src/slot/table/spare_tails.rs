@@ -8,8 +8,9 @@ use std::cell::Cell;
 
 use super::super::{GroupRecord, NodeRecord};
 
-// The most records a small spare buffer has room for; a tail with more
-// records in any of its lists is a long one.
+// The most records a small spare buffer has room for. A tail with more
+// groups or remembered values takes the long spare, and a buffer that grew
+// past it waits as the long spare.
 const SPARE_PARKED_TAIL_CAPACITY: usize = 1024;
 
 #[derive(Default)]
@@ -22,14 +23,6 @@ pub(super) struct ParkedTailStorage {
 }
 
 impl ParkedTailStorage {
-    // The records of the longest parked list.
-    pub(super) fn tail_len(&self) -> usize {
-        self.groups
-            .len()
-            .max(self.nodes.len())
-            .max(self.payload_order.len())
-    }
-
     fn is_small_for_reuse(&self) -> bool {
         self.groups.capacity() <= SPARE_PARKED_TAIL_CAPACITY
             && self.nodes.capacity() <= SPARE_PARKED_TAIL_CAPACITY
@@ -89,8 +82,8 @@ impl SpareTails {
         }
     }
 
-    // A buffer for a tail of `tail_len` records: the long spare for a long
-    // tail, else a small one.
+    // A buffer for a tail whose groups or remembered values number
+    // `tail_len`: the long spare for a long tail, else a small one.
     pub(super) fn take(&self, tail_len: usize) -> Option<Box<ParkedTailStorage>> {
         if tail_len > SPARE_PARKED_TAIL_CAPACITY
             && let Some(long) = self.long.take()
@@ -102,16 +95,12 @@ impl SpareTails {
         Some(head)
     }
 
-    // A run that parked `tail_len` records gives its buffer back, which
-    // putting the records back left empty. A small buffer waits for the next
-    // run while fewer than two wait; a short tail that grew one past a small
-    // one lets it go.
-    pub(super) fn give_back(&self, mut storage: Box<ParkedTailStorage>, tail_len: usize) {
-        if tail_len > SPARE_PARKED_TAIL_CAPACITY {
-            self.give_back_long(storage);
-            return;
-        }
+    // A run gives its buffer back, which putting its records back left
+    // empty. A small buffer waits for the next run while fewer than two
+    // wait.
+    pub(super) fn give_back(&self, mut storage: Box<ParkedTailStorage>) {
         if !storage.is_small_for_reuse() {
+            self.give_back_long(storage);
             return;
         }
         let head = self.chain.take();
@@ -123,8 +112,8 @@ impl SpareTails {
         }
     }
 
-    // A long tail's buffer waits only after an earlier long tail of the frame
-    // or of the frame before.
+    // A buffer that a long tail grew waits only after an earlier long tail of
+    // the frame or of the frame before.
     #[cold]
     #[inline(never)]
     fn give_back_long(&self, storage: Box<ParkedTailStorage>) {

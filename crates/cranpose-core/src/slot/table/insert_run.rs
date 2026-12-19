@@ -32,8 +32,8 @@ fn spare_parked_tail(tail_len: usize) -> Box<ParkedTailStorage> {
 
 #[cold]
 #[inline(never)]
-fn recycle_parked_tail(storage: Box<ParkedTailStorage>, tail_len: usize) {
-    crate::thread_state::try_runtimes(|state| state.spare_tails.give_back(storage, tail_len));
+fn recycle_parked_tail(storage: Box<ParkedTailStorage>) {
+    crate::thread_state::try_runtimes(|state| state.spare_tails.give_back(storage));
 }
 
 // The writer ends the run when it closes the root's frame.
@@ -163,9 +163,7 @@ impl SlotTable {
             self.insert_run = None;
             return;
         };
-        let tail_len = (self.groups.len() - tail_start)
-            .max(self.nodes.len() - node_start)
-            .max(self.payloads.len() - payload_start);
+        let tail_len = (self.groups.len() - tail_start).max(self.payloads.len() - payload_start);
         let mut storage = spare_parked_tail(tail_len);
         debug_assert!(
             storage.groups.is_empty()
@@ -196,7 +194,6 @@ impl SlotTable {
     #[cold]
     #[inline(never)]
     fn unpark_run_tail(&mut self, mut tail: ParkedTail) {
-        let tail_len = tail.storage.tail_len();
         let base = self.groups.len();
         let write_indexes =
             !self.note_groups_returned(tail.stale, tail.group_start, base - tail.group_start);
@@ -210,7 +207,7 @@ impl SlotTable {
         self.nodes.append(&mut tail.storage.nodes);
         self.payloads
             .append_order_from(&mut tail.storage.payload_order);
-        recycle_parked_tail(tail.storage, tail_len);
+        recycle_parked_tail(tail.storage);
         shift_group_segment_starts_from::<NodeSegment, _>(&mut self.groups, base, node_delta);
         shift_group_segment_starts_from::<PayloadSegment, _>(&mut self.groups, base, payload_delta);
         if write_indexes {
