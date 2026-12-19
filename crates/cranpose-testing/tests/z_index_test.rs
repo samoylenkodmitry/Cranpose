@@ -9,7 +9,7 @@ use cranpose_testing::create_headless_robot_test;
 use cranpose_ui::{
     Box, BoxSpec, Layout, MeasureResult, Modifier, Placement, Size, widgets::Scaffold,
 };
-use cranpose_ui_layout::{Constraints, Measurable, Measurables, MeasurePolicy, MeasureScope};
+use cranpose_ui_layout::{Constraints, MeasurableRef, Measurables, MeasurePolicy, MeasureScope};
 
 /// Two boxes on one spot; returns which one each tap reached.
 fn overlapping(
@@ -76,7 +76,7 @@ struct Stack {
     first_z: f32,
 }
 
-fn largest(measurables: Measurables<'_>, size: impl Fn(&dyn Measurable) -> f32) -> f32 {
+fn largest(measurables: Measurables<'_>, size: impl Fn(MeasurableRef<'_>) -> f32) -> f32 {
     measurables.iter().map(size).fold(0.0, f32::max)
 }
 

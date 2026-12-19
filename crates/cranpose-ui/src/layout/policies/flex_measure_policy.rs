@@ -9,7 +9,8 @@ use super::{
     spare_flex_lists::{FlexChild, FlexLists, SpareFlexLists},
 };
 use crate::layout::core::{
-    Arrangement, HorizontalAlignment, LinearArrangement, Measurable, Measurables, VerticalAlignment,
+    Arrangement, HorizontalAlignment, LinearArrangement, MeasurableRef, Measurables,
+    VerticalAlignment,
 };
 
 /// Unified Flex layout policy that powers both Row and Column.
@@ -311,7 +312,7 @@ impl FlexMeasurePolicy {
     fn intrinsic_main_size(
         &self,
         measurables: Measurables<'_>,
-        main_size: impl Fn(&dyn Measurable) -> f32,
+        main_size: impl Fn(MeasurableRef<'_>) -> f32,
     ) -> f32 {
         if measurables.is_empty() {
             return 0.0;
@@ -339,12 +340,12 @@ impl FlexMeasurePolicy {
     /// `main_size` gives it, up to what the children before it leave, and
     /// the weighted children share the rest. `cross_size` gives a child's
     /// cross size in the main-axis space it gets.
-    fn intrinsic_cross_size(
+    fn intrinsic_cross_size<'a>(
         &self,
-        measurables: Measurables<'_>,
+        measurables: Measurables<'a>,
         main_available: f32,
-        main_size: impl Fn(&dyn Measurable, f32) -> f32,
-        cross_size: impl Fn(&dyn Measurable, f32) -> f32,
+        main_size: impl Fn(MeasurableRef<'a>, f32) -> f32,
+        cross_size: impl Fn(MeasurableRef<'a>, f32) -> f32,
     ) -> f32 {
         if measurables.is_empty() {
             return 0.0;
@@ -731,7 +732,7 @@ fn child_main_range(
 }
 
 /// The weight of a child that shares the main axis by weight.
-fn child_weight(measurable: &dyn Measurable) -> Option<f32> {
+fn child_weight(measurable: MeasurableRef<'_>) -> Option<f32> {
     measurable
         .flex_parent_data()
         .map(|data| data.weight)
@@ -910,8 +911,8 @@ impl MeasurePolicy for FlexMeasurePolicy {
             Axis::Vertical => self.intrinsic_cross_size(
                 measurables,
                 height,
-                |m, width| m.max_intrinsic_height(width),
-                |m, main| m.min_intrinsic_width(main),
+                MeasurableRef::max_intrinsic_height,
+                MeasurableRef::min_intrinsic_width,
             ),
         }
     }
@@ -924,8 +925,8 @@ impl MeasurePolicy for FlexMeasurePolicy {
             Axis::Vertical => self.intrinsic_cross_size(
                 measurables,
                 height,
-                |m, width| m.max_intrinsic_height(width),
-                |m, main| m.max_intrinsic_width(main),
+                MeasurableRef::max_intrinsic_height,
+                MeasurableRef::max_intrinsic_width,
             ),
         }
     }
@@ -935,8 +936,8 @@ impl MeasurePolicy for FlexMeasurePolicy {
             Axis::Horizontal => self.intrinsic_cross_size(
                 measurables,
                 width,
-                |m, height| m.max_intrinsic_width(height),
-                |m, main| m.min_intrinsic_height(main),
+                MeasurableRef::max_intrinsic_width,
+                MeasurableRef::min_intrinsic_height,
             ),
             Axis::Vertical => {
                 self.intrinsic_main_size(measurables, |m| m.min_intrinsic_height(width))
@@ -949,8 +950,8 @@ impl MeasurePolicy for FlexMeasurePolicy {
             Axis::Horizontal => self.intrinsic_cross_size(
                 measurables,
                 width,
-                |m, height| m.max_intrinsic_width(height),
-                |m, main| m.max_intrinsic_height(main),
+                MeasurableRef::max_intrinsic_width,
+                MeasurableRef::max_intrinsic_height,
             ),
             Axis::Vertical => {
                 self.intrinsic_main_size(measurables, |m| m.max_intrinsic_height(width))

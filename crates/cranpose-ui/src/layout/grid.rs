@@ -265,7 +265,7 @@ impl GridMeasurePolicy {
             f32::INFINITY
         };
         let intrinsic = |cell: &Cell, min: bool| {
-            let measurable = &measurables[cell.child];
+            let measurable = measurables.at(cell.child);
             match (axis, columns) {
                 (TrackAxis::Rows, Some(columns)) => {
                     let width = columns.spanned(cell.column, cell.column_span);
@@ -578,7 +578,7 @@ impl MeasurePolicy for GridMeasurePolicy {
         for cell in &placed.cells {
             let cell_width = columns.spanned(cell.column, cell.column_span);
             let cell_height = rows.spanned(cell.row, cell.row_span);
-            let placeable = measurables[cell.child].measure(Constraints {
+            let placeable = measurables.at(cell.child).measure(Constraints {
                 min_width: 0.0,
                 max_width: cell_width,
                 min_height: 0.0,

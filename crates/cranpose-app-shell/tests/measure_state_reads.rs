@@ -122,8 +122,8 @@ impl MeasurePolicy for AsWideAsChild {
         measurables: Measurables<'_>,
         _constraints: Constraints,
     ) -> MeasureResult {
-        let width = measurables[0].max_intrinsic_width(10.0);
-        let child = measurables[0].measure(Constraints::tight(width, 10.0));
+        let width = measurables.at(0).max_intrinsic_width(10.0);
+        let child = measurables.at(0).measure(Constraints::tight(width, 10.0));
         MeasureResult::new(
             Size {
                 width,
@@ -134,19 +134,19 @@ impl MeasurePolicy for AsWideAsChild {
     }
 
     fn min_intrinsic_width(&self, measurables: Measurables<'_>, height: f32) -> f32 {
-        measurables[0].min_intrinsic_width(height)
+        measurables.at(0).min_intrinsic_width(height)
     }
 
     fn max_intrinsic_width(&self, measurables: Measurables<'_>, height: f32) -> f32 {
-        measurables[0].max_intrinsic_width(height)
+        measurables.at(0).max_intrinsic_width(height)
     }
 
     fn min_intrinsic_height(&self, measurables: Measurables<'_>, width: f32) -> f32 {
-        measurables[0].min_intrinsic_height(width)
+        measurables.at(0).min_intrinsic_height(width)
     }
 
     fn max_intrinsic_height(&self, measurables: Measurables<'_>, width: f32) -> f32 {
-        measurables[0].max_intrinsic_height(width)
+        measurables.at(0).max_intrinsic_height(width)
     }
 }
 

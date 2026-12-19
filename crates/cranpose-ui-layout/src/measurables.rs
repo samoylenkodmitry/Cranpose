@@ -1,13 +1,18 @@
 //! The children a measure policy measures, as Compose's `List<Measurable>`.
 
-use std::{fmt, iter::FusedIterator, ops::Index};
+use std::{fmt, iter::FusedIterator};
 
-use crate::Measurable;
+use cranpose_ui_graphics::Size;
 
-/// A list of children that [`Measurables`] reads: its length and each child
-/// by its index. A `Vec`, an array or a slice of any [`Measurable`] type is
-/// such a list, and so is a list of `&dyn Measurable` for children of
-/// several types.
+use crate::{Constraints, ConstraintsHold, FlexParentData, Measurable, ParentData, Placeable};
+
+/// A list of children that [`Measurables`] reads: its length and each
+/// child's measure, intrinsic sizes and parent data by the child's index. A
+/// `Vec`, an array or a slice of any [`Measurable`] type is such a list, and
+/// so is a list of `&dyn Measurable` for children of several types.
+///
+/// [`Measurables`] calls each method with an index below
+/// [`len`](Self::len) only.
 pub trait MeasurableList {
     /// How many children the list holds.
     fn len(&self) -> usize;
@@ -17,45 +22,130 @@ pub trait MeasurableList {
         self.len() == 0
     }
 
-    /// The child at `index`; `None` past the end.
-    fn get(&self, index: usize) -> Option<&dyn Measurable>;
+    /// Measures the child at `index`: see [`Measurable::measure`].
+    fn measure(&self, index: usize, constraints: Constraints) -> Placeable;
+
+    /// The child's last measure: see [`Measurable::measured_hold`].
+    fn measured_hold(&self, index: usize) -> Option<(Size, ConstraintsHold)> {
+        let _ = index;
+        None
+    }
+
+    /// See [`Measurable::min_intrinsic_width`].
+    fn min_intrinsic_width(&self, index: usize, height: f32) -> f32;
+
+    /// See [`Measurable::max_intrinsic_width`].
+    fn max_intrinsic_width(&self, index: usize, height: f32) -> f32;
+
+    /// See [`Measurable::min_intrinsic_height`].
+    fn min_intrinsic_height(&self, index: usize, width: f32) -> f32;
+
+    /// See [`Measurable::max_intrinsic_height`].
+    fn max_intrinsic_height(&self, index: usize, width: f32) -> f32;
+
+    /// See [`Measurable::flex_parent_data`].
+    fn flex_parent_data(&self, index: usize) -> Option<FlexParentData> {
+        let _ = index;
+        None
+    }
+
+    /// See [`Measurable::parent_data`].
+    fn parent_data(&self, index: usize) -> ParentData {
+        self.flex_parent_data(index).map_or_default(Into::into)
+    }
 }
 
-impl<M: Measurable> MeasurableList for Vec<M> {
-    fn len(&self) -> usize {
-        self.as_slice().len()
-    }
-
-    fn get(&self, index: usize) -> Option<&dyn Measurable> {
-        self.as_slice()
-            .get(index)
-            .map(|child| child as &dyn Measurable)
-    }
-}
-
-impl<M: Measurable, const N: usize> MeasurableList for [M; N] {
-    fn len(&self) -> usize {
-        N
-    }
-
-    fn get(&self, index: usize) -> Option<&dyn Measurable> {
-        self.as_slice()
-            .get(index)
-            .map(|child| child as &dyn Measurable)
-    }
-}
-
-impl<M: Measurable> MeasurableList for &[M] {
+// A slice's list: each child measures as its element. The `Vec`, array and
+// slice lists forward to it.
+impl<M: Measurable> MeasurableList for [M] {
     fn len(&self) -> usize {
         <[M]>::len(self)
     }
 
-    fn get(&self, index: usize) -> Option<&dyn Measurable> {
-        <[M]>::get(self, index).map(|child| child as &dyn Measurable)
+    fn measure(&self, index: usize, constraints: Constraints) -> Placeable {
+        self[index].measure(constraints)
+    }
+
+    fn measured_hold(&self, index: usize) -> Option<(Size, ConstraintsHold)> {
+        self[index].measured_hold()
+    }
+
+    fn min_intrinsic_width(&self, index: usize, height: f32) -> f32 {
+        self[index].min_intrinsic_width(height)
+    }
+
+    fn max_intrinsic_width(&self, index: usize, height: f32) -> f32 {
+        self[index].max_intrinsic_width(height)
+    }
+
+    fn min_intrinsic_height(&self, index: usize, width: f32) -> f32 {
+        self[index].min_intrinsic_height(width)
+    }
+
+    fn max_intrinsic_height(&self, index: usize, width: f32) -> f32 {
+        self[index].max_intrinsic_height(width)
+    }
+
+    fn flex_parent_data(&self, index: usize) -> Option<FlexParentData> {
+        self[index].flex_parent_data()
+    }
+
+    fn parent_data(&self, index: usize) -> ParentData {
+        self[index].parent_data()
     }
 }
 
-// The list of a layout with no children.
+// The lists that hold their children as a slice does.
+macro_rules! slice_list {
+    ($($list:ty => [$($generics:tt)*]),* $(,)?) => {$(
+        impl<$($generics)*> MeasurableList for $list {
+            fn len(&self) -> usize {
+                <[M]>::len(self.as_ref())
+            }
+
+            fn measure(&self, index: usize, constraints: Constraints) -> Placeable {
+                <[M] as MeasurableList>::measure(self.as_ref(), index, constraints)
+            }
+
+            fn measured_hold(&self, index: usize) -> Option<(Size, ConstraintsHold)> {
+                <[M] as MeasurableList>::measured_hold(self.as_ref(), index)
+            }
+
+            fn min_intrinsic_width(&self, index: usize, height: f32) -> f32 {
+                <[M] as MeasurableList>::min_intrinsic_width(self.as_ref(), index, height)
+            }
+
+            fn max_intrinsic_width(&self, index: usize, height: f32) -> f32 {
+                <[M] as MeasurableList>::max_intrinsic_width(self.as_ref(), index, height)
+            }
+
+            fn min_intrinsic_height(&self, index: usize, width: f32) -> f32 {
+                <[M] as MeasurableList>::min_intrinsic_height(self.as_ref(), index, width)
+            }
+
+            fn max_intrinsic_height(&self, index: usize, width: f32) -> f32 {
+                <[M] as MeasurableList>::max_intrinsic_height(self.as_ref(), index, width)
+            }
+
+            fn flex_parent_data(&self, index: usize) -> Option<FlexParentData> {
+                <[M] as MeasurableList>::flex_parent_data(self.as_ref(), index)
+            }
+
+            fn parent_data(&self, index: usize) -> ParentData {
+                <[M] as MeasurableList>::parent_data(self.as_ref(), index)
+            }
+        }
+    )*};
+}
+
+slice_list!(
+    Vec<M> => [M: Measurable],
+    [M; N] => [M: Measurable, const N: usize],
+    &[M] => [M: Measurable],
+);
+
+// The list of a layout with no children, whose methods `Measurables` never
+// calls.
 struct NoChildren;
 
 impl MeasurableList for NoChildren {
@@ -63,16 +153,135 @@ impl MeasurableList for NoChildren {
         0
     }
 
-    fn get(&self, _index: usize) -> Option<&dyn Measurable> {
-        None
+    fn measure(&self, index: usize, _: Constraints) -> Placeable {
+        no_child(index)
+    }
+
+    fn min_intrinsic_width(&self, index: usize, _: f32) -> f32 {
+        no_child(index)
+    }
+
+    fn max_intrinsic_width(&self, index: usize, _: f32) -> f32 {
+        no_child(index)
+    }
+
+    fn min_intrinsic_height(&self, index: usize, _: f32) -> f32 {
+        no_child(index)
+    }
+
+    fn max_intrinsic_height(&self, index: usize, _: f32) -> f32 {
+        no_child(index)
+    }
+}
+
+#[cold]
+fn no_child(index: usize) -> ! {
+    panic!("index {index} is past the end of 0 measurables")
+}
+
+/// One child of a [`Measurables`]: a view of the child at its index in the
+/// list its layout owns, which it copies freely. It measures as the child
+/// does.
+#[derive(Clone, Copy)]
+pub struct MeasurableRef<'a> {
+    list: &'a dyn MeasurableList,
+    index: usize,
+}
+
+impl MeasurableRef<'_> {
+    /// The child's index among its parent's children.
+    pub fn index(self) -> usize {
+        self.index
+    }
+
+    /// Measures the child: see [`Measurable::measure`].
+    pub fn measure(self, constraints: Constraints) -> Placeable {
+        self.list.measure(self.index, constraints)
+    }
+
+    /// See [`Measurable::measured_hold`].
+    pub fn measured_hold(self) -> Option<(Size, ConstraintsHold)> {
+        self.list.measured_hold(self.index)
+    }
+
+    /// See [`Measurable::min_intrinsic_width`].
+    pub fn min_intrinsic_width(self, height: f32) -> f32 {
+        self.list.min_intrinsic_width(self.index, height)
+    }
+
+    /// See [`Measurable::max_intrinsic_width`].
+    pub fn max_intrinsic_width(self, height: f32) -> f32 {
+        self.list.max_intrinsic_width(self.index, height)
+    }
+
+    /// See [`Measurable::min_intrinsic_height`].
+    pub fn min_intrinsic_height(self, width: f32) -> f32 {
+        self.list.min_intrinsic_height(self.index, width)
+    }
+
+    /// See [`Measurable::max_intrinsic_height`].
+    pub fn max_intrinsic_height(self, width: f32) -> f32 {
+        self.list.max_intrinsic_height(self.index, width)
+    }
+
+    /// See [`Measurable::flex_parent_data`].
+    pub fn flex_parent_data(self) -> Option<FlexParentData> {
+        self.list.flex_parent_data(self.index)
+    }
+
+    /// See [`Measurable::parent_data`].
+    pub fn parent_data(self) -> ParentData {
+        self.list.parent_data(self.index)
+    }
+}
+
+impl Measurable for MeasurableRef<'_> {
+    fn measure(&self, constraints: Constraints) -> Placeable {
+        (*self).measure(constraints)
+    }
+
+    fn measured_hold(&self) -> Option<(Size, ConstraintsHold)> {
+        (*self).measured_hold()
+    }
+
+    fn min_intrinsic_width(&self, height: f32) -> f32 {
+        (*self).min_intrinsic_width(height)
+    }
+
+    fn max_intrinsic_width(&self, height: f32) -> f32 {
+        (*self).max_intrinsic_width(height)
+    }
+
+    fn min_intrinsic_height(&self, width: f32) -> f32 {
+        (*self).min_intrinsic_height(width)
+    }
+
+    fn max_intrinsic_height(&self, width: f32) -> f32 {
+        (*self).max_intrinsic_height(width)
+    }
+
+    fn flex_parent_data(&self) -> Option<FlexParentData> {
+        (*self).flex_parent_data()
+    }
+
+    fn parent_data(&self) -> ParentData {
+        (*self).parent_data()
+    }
+}
+
+impl fmt::Debug for MeasurableRef<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MeasurableRef")
+            .field("index", &self.index)
+            .finish()
     }
 }
 
 /// The children a [`MeasurePolicy`](crate::MeasurePolicy) measures and
 /// places, in their order: Compose's `List<Measurable>`. It is a view of a
-/// list its layout owns, so it copies freely. Index it or iterate it for each
-/// child as a [`Measurable`]; an index past the end panics, as it does on a
-/// slice.
+/// list its layout owns, so it copies freely. Iterate it, or take a child by
+/// its index with [`get`](Self::get) or [`at`](Self::at), for each child as a
+/// [`MeasurableRef`], which measures as the child does.
 ///
 /// ```
 /// use cranpose_ui_layout::{Measurable, Measurables};
@@ -122,24 +331,28 @@ impl<'a> Measurables<'a> {
     }
 
     /// The child at `index`; `None` past the end.
-    pub fn get(self, index: usize) -> Option<&'a dyn Measurable> {
-        if index < self.len {
-            self.list.get(index)
-        } else {
-            None
-        }
+    pub fn get(self, index: usize) -> Option<MeasurableRef<'a>> {
+        (index < self.len).then_some(MeasurableRef {
+            list: self.list,
+            index,
+        })
+    }
+
+    /// The child at `index`. Panics past the end, as indexing a slice does.
+    pub fn at(self, index: usize) -> MeasurableRef<'a> {
+        let len = self.len;
+        self.get(index)
+            .unwrap_or_else(|| panic!("index {index} is past the end of {len} measurables"))
     }
 
     /// The first child; `None` without children.
-    pub fn first(self) -> Option<&'a dyn Measurable> {
+    pub fn first(self) -> Option<MeasurableRef<'a>> {
         self.get(0)
     }
 
     /// The last child; `None` without children.
-    pub fn last(self) -> Option<&'a dyn Measurable> {
-        self.len
-            .checked_sub(1)
-            .and_then(|index| self.list.get(index))
+    pub fn last(self) -> Option<MeasurableRef<'a>> {
+        self.get(self.len.checked_sub(1)?)
     }
 
     /// The first `count` children, or all of them when there are fewer, as
@@ -161,18 +374,8 @@ impl<'a> Measurables<'a> {
     }
 }
 
-impl<'a> Index<usize> for Measurables<'a> {
-    type Output = dyn Measurable + 'a;
-
-    fn index(&self, index: usize) -> &Self::Output {
-        let len = self.len();
-        self.get(index)
-            .unwrap_or_else(|| panic!("index {index} is past the end of {len} measurables"))
-    }
-}
-
 impl<'a> IntoIterator for Measurables<'a> {
-    type Item = &'a dyn Measurable;
+    type Item = MeasurableRef<'a>;
     type IntoIter = MeasurablesIter<'a>;
 
     fn into_iter(self) -> Self::IntoIter {
@@ -197,15 +400,18 @@ pub struct MeasurablesIter<'a> {
 }
 
 impl<'a> Iterator for MeasurablesIter<'a> {
-    type Item = &'a dyn Measurable;
+    type Item = MeasurableRef<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.front == self.back {
             return None;
         }
-        let child = self.list.get(self.front);
+        let child = MeasurableRef {
+            list: self.list,
+            index: self.front,
+        };
         self.front += 1;
-        child
+        Some(child)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -220,7 +426,10 @@ impl DoubleEndedIterator for MeasurablesIter<'_> {
             return None;
         }
         self.back -= 1;
-        self.list.get(self.back)
+        Some(MeasurableRef {
+            list: self.list,
+            index: self.back,
+        })
     }
 }
 

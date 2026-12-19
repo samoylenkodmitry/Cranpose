@@ -19,7 +19,7 @@ use cranpose_ui::{
     },
 };
 use cranpose_ui_graphics::{Color, Size};
-use cranpose_ui_layout::{Measurable, Measurables, MeasurePolicy, MeasureScope, Placement};
+use cranpose_ui_layout::{MeasurableRef, Measurables, MeasurePolicy, MeasureScope, Placement};
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 
 #[macro_use]
@@ -447,7 +447,7 @@ impl MeasurePolicy for StackedRows {
         constraints: Constraints,
     ) -> MeasureResult {
         let mut placements = Vec::with_capacity(measurables.len());
-        let mut place = |index: usize, child: &dyn Measurable| {
+        let mut place = |index: usize, child: MeasurableRef<'_>| {
             let placeable = child.measure(constraints);
             placements.push(Placement::new(
                 placeable.node_id(),

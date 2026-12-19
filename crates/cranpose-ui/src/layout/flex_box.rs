@@ -9,7 +9,7 @@ use cranpose_ui_layout::{
 use smallvec::SmallVec;
 
 use crate::{
-    layout::core::{Measurable, Measurables},
+    layout::core::{MeasurableRef, Measurables},
     widgets::flex_box::{
         FlexAlignContent, FlexAlignItems, FlexAlignSelf, FlexBasis, FlexBoxConfig, FlexConfig,
         FlexJustifyContent,
@@ -135,7 +135,12 @@ impl FlexBoxMeasurePolicy {
         }
     }
 
-    fn main_intrinsic(&self, measurable: &dyn Measurable, cross: f32, size: IntrinsicSize) -> f32 {
+    fn main_intrinsic(
+        &self,
+        measurable: MeasurableRef<'_>,
+        cross: f32,
+        size: IntrinsicSize,
+    ) -> f32 {
         match (self.main_axis(), size) {
             (Axis::Horizontal, IntrinsicSize::Min) => measurable.min_intrinsic_width(cross),
             (Axis::Horizontal, IntrinsicSize::Max) => measurable.max_intrinsic_width(cross),
@@ -144,7 +149,12 @@ impl FlexBoxMeasurePolicy {
         }
     }
 
-    fn cross_intrinsic(&self, measurable: &dyn Measurable, main: f32, size: IntrinsicSize) -> f32 {
+    fn cross_intrinsic(
+        &self,
+        measurable: MeasurableRef<'_>,
+        main: f32,
+        size: IntrinsicSize,
+    ) -> f32 {
         match (self.main_axis(), size) {
             (Axis::Horizontal, IntrinsicSize::Min) => measurable.min_intrinsic_height(main),
             (Axis::Horizontal, IntrinsicSize::Max) => measurable.max_intrinsic_height(main),
@@ -168,7 +178,7 @@ impl FlexBoxMeasurePolicy {
     }
 
     /// A child's config, grow and base sizes. Compose's `createFlexItem`.
-    fn item(&self, child: usize, measurable: &dyn Measurable, axes: AxisConstraints) -> Item {
+    fn item(&self, child: usize, measurable: MeasurableRef<'_>, axes: AxisConstraints) -> Item {
         let data = measurable.parent_data();
         let config = data
             .layout_data::<FlexConfig>()
@@ -388,7 +398,7 @@ impl FlexBoxMeasurePolicy {
     ) {
         let (mut size, mut above, mut below) = (0.0_f32, 0.0_f32, 0.0_f32);
         for item in &mut items[line.start..line.end] {
-            let measurable = &measurables[item.child];
+            let measurable = measurables.at(item.child);
             let contribution = if self.aligns_by_baseline(&item.config) {
                 self.measure_item(item, measurable, None, remaining_cross);
                 let baseline = item.placeable.as_ref().map_or(0.0, |placeable| {
@@ -416,7 +426,7 @@ impl FlexBoxMeasurePolicy {
     fn measure_item(
         &self,
         item: &mut Item,
-        measurable: &dyn Measurable,
+        measurable: MeasurableRef<'_>,
         stretch_cross: Option<f32>,
         remaining_cross: f32,
     ) -> f32 {
@@ -478,7 +488,7 @@ impl FlexBoxMeasurePolicy {
                 let stretch = (self.stretches(&item.config) && line.cross_size > 0.0)
                     .then_some(line.cross_size);
                 let cross =
-                    self.measure_item(item, &measurables[item.child], stretch, remaining_cross);
+                    self.measure_item(item, measurables.at(item.child), stretch, remaining_cross);
                 if !upfront {
                     line_cross = line_cross.max(cross);
                 }

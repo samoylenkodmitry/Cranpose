@@ -1,39 +1,57 @@
-//! A child of a layout node as the node's measure policy sees it: its
-//! measure, intrinsic sizes and parent data, through the record its parent
-//! keeps of it in the child's parts, with the pass that measures the parent.
+//! The children of a layout node as the node's measure policy sees them:
+//! each child's measure, intrinsic sizes and parent data, through the record
+//! its parent keeps of it in the child's parts, with the pass that measures
+//! the parent.
 
 use std::rc::Rc;
 
-use cranpose_core::NodeId;
 use cranpose_ui_layout::{
-    AlignmentLines, Constraints, FlexParentData, MeasurableList, Measurables, ParentData,
+    AlignmentLines, Constraints, ConstraintsHold, FlexParentData, MeasurableList, Measurables,
+    ParentData,
 };
 
-use super::{
-    LayoutBuilderState, ModifierChainInputs,
-    core::{Measurable, Placeable},
-};
+use super::{LayoutBuilderState, ModifierChainInputs, core::Placeable};
 use crate::{
     modifier::Size,
-    widgets::nodes::{IntrinsicKind, LayoutParts, NodeChildren},
+    widgets::nodes::{IntrinsicKind, LayoutParts},
 };
 
-// A parent's entry for one child in one pass: the child's parts, which hold
-// the parent's record of the child, and the pass that measures the parent.
-// The parent's measure policy measures it.
-pub(super) struct LayoutChildMeasurable<'a> {
-    parts: &'a LayoutParts,
+// The children a node's measure policy measures, with the pass that measures
+// the node: a list on the stack of the node's measure, over the child parts
+// the node's runtime state holds.
+pub(super) struct ChildMeasurableList<'a> {
+    children: &'a [Rc<LayoutParts>],
     pass: &'a Rc<LayoutBuilderState>,
 }
 
-impl<'a> LayoutChildMeasurable<'a> {
-    pub(super) fn new(parts: &'a LayoutParts, pass: &'a Rc<LayoutBuilderState>) -> Self {
-        Self { parts, pass }
+impl<'a> ChildMeasurableList<'a> {
+    pub(super) fn new(children: &'a [Rc<LayoutParts>], pass: &'a Rc<LayoutBuilderState>) -> Self {
+        Self { children, pass }
     }
 
-    // The child the entry measures.
-    pub(super) fn child_id(&self) -> NodeId {
-        self.parts.record().child_id()
+    // The children the node's measure policy measures: all of them but a
+    // window root's popup layer.
+    pub(super) fn measurables(&self, chain: &ModifierChainInputs) -> Measurables<'_> {
+        if self.children.is_empty() {
+            return Measurables::empty();
+        }
+        let children = Measurables::new(self);
+        if chain.window_root && self.popup_layer().is_some() {
+            children.take(children.len() - 1)
+        } else {
+            children
+        }
+    }
+
+    // A window root's popup layer: the index of its last child, when that
+    // child is one. The child's data is read through `Any`, whose methods run
+    // no code of the app: callers look for the layer under the runtime
+    // state's borrow.
+    pub(super) fn popup_layer(&self) -> Option<usize> {
+        let last = self.children.last()?;
+        last.record()
+            .is_window_popup_layer()
+            .then_some(self.children.len() - 1)
     }
 
     // How many state reads the pass has kept.
@@ -43,11 +61,11 @@ impl<'a> LayoutChildMeasurable<'a> {
 
     fn intrinsic(
         &self,
+        parts: &LayoutParts,
         kind: IntrinsicKind,
         constraints: Constraints,
         extent: fn(Size) -> f32,
     ) -> f32 {
-        let parts = self.parts;
         let record = parts.record();
         if record.measures() {
             record.set_read_intrinsics(true);
@@ -75,16 +93,15 @@ impl<'a> LayoutChildMeasurable<'a> {
     }
 }
 
-impl Measurable for LayoutChildMeasurable<'_> {
-    fn measured_hold(&self) -> Option<(Size, cranpose_ui_layout::ConstraintsHold)> {
-        if !self.parts.record().measured_this_pass() {
-            return None;
-        }
-        self.parts.held_size_and_hold()
+// Each method reads the child's parts at `index` and runs the child's code
+// right there: one call through the list's table a child method.
+impl MeasurableList for ChildMeasurableList<'_> {
+    fn len(&self) -> usize {
+        self.children.len()
     }
 
-    fn measure(&self, constraints: Constraints) -> Placeable {
-        let parts = self.parts;
+    fn measure(&self, index: usize, constraints: Constraints) -> Placeable {
+        let parts = &*self.children[index];
         let measured = parts.measure_cached(self.pass, constraints);
         let (measured_size, size_for_parent) = measured.as_ref().map_or(
             (
@@ -99,7 +116,7 @@ impl Measurable for LayoutChildMeasurable<'_> {
             ),
             |measured| (measured.size, measured.size_for_parent()),
         );
-        let child_id = self.child_id();
+        let child_id = parts.record().child_id();
         if parts.layout_state().size() != measured_size
             && let Some(layout_state) = parts.layout_node_state()
         {
@@ -116,8 +133,17 @@ impl Measurable for LayoutChildMeasurable<'_> {
             .with_alignment_lines(alignment_lines)
     }
 
-    fn min_intrinsic_width(&self, height: f32) -> f32 {
+    fn measured_hold(&self, index: usize) -> Option<(Size, ConstraintsHold)> {
+        let parts = &self.children[index];
+        if !parts.record().measured_this_pass() {
+            return None;
+        }
+        parts.held_size_and_hold()
+    }
+
+    fn min_intrinsic_width(&self, index: usize, height: f32) -> f32 {
         self.intrinsic(
+            &self.children[index],
             IntrinsicKind::MinWidth(height),
             Constraints {
                 min_width: 0.0,
@@ -129,8 +155,9 @@ impl Measurable for LayoutChildMeasurable<'_> {
         )
     }
 
-    fn max_intrinsic_width(&self, height: f32) -> f32 {
+    fn max_intrinsic_width(&self, index: usize, height: f32) -> f32 {
         self.intrinsic(
+            &self.children[index],
             IntrinsicKind::MaxWidth(height),
             Constraints {
                 min_width: 0.0,
@@ -142,8 +169,9 @@ impl Measurable for LayoutChildMeasurable<'_> {
         )
     }
 
-    fn min_intrinsic_height(&self, width: f32) -> f32 {
+    fn min_intrinsic_height(&self, index: usize, width: f32) -> f32 {
         self.intrinsic(
+            &self.children[index],
             IntrinsicKind::MinHeight(width),
             Constraints {
                 min_width: width,
@@ -155,8 +183,9 @@ impl Measurable for LayoutChildMeasurable<'_> {
         )
     }
 
-    fn max_intrinsic_height(&self, width: f32) -> f32 {
+    fn max_intrinsic_height(&self, index: usize, width: f32) -> f32 {
         self.intrinsic(
+            &self.children[index],
             IntrinsicKind::MaxHeight(width),
             Constraints {
                 min_width: 0.0,
@@ -168,134 +197,11 @@ impl Measurable for LayoutChildMeasurable<'_> {
         )
     }
 
-    fn flex_parent_data(&self) -> Option<FlexParentData> {
-        self.parts.record().flex_parent_data()
+    fn flex_parent_data(&self, index: usize) -> Option<FlexParentData> {
+        self.children[index].record().flex_parent_data()
     }
 
-    fn parent_data(&self) -> ParentData {
-        self.parts.record().parent_data()
+    fn parent_data(&self, index: usize) -> ParentData {
+        self.children[index].record().parent_data()
     }
-}
-
-// The children a node's measure policy measures, in a list lent by the
-// measure's `MeasureChildren` until the measure ends.
-pub(super) struct ChildMeasurableList<'a, 'r> {
-    list: Vec<LayoutChildMeasurable<'a>>,
-    room: &'r mut MeasureChildren,
-}
-
-impl<'a> ChildMeasurableList<'a, '_> {
-    // The children the node's measure policy measures: all of them but a
-    // window root's popup layer.
-    pub(super) fn measurables(&self, chain: &ModifierChainInputs) -> Measurables<'_> {
-        if self.list.is_empty() {
-            return Measurables::empty();
-        }
-        let children = Measurables::new(self);
-        if chain.window_root && self.popup_layer().is_some() {
-            children.take(children.len() - 1)
-        } else {
-            children
-        }
-    }
-
-    // A window root's popup layer: its last child, when that child is one.
-    // The child's data is read through `Any`, whose methods run no code of
-    // the app: callers look for the layer under the runtime state's borrow.
-    pub(super) fn popup_layer(&self) -> Option<&LayoutChildMeasurable<'a>> {
-        let last = self.list.last()?;
-        last.parts.record().is_window_popup_layer().then_some(last)
-    }
-}
-
-impl MeasurableList for ChildMeasurableList<'_, '_> {
-    fn len(&self) -> usize {
-        self.list.len()
-    }
-
-    fn get(&self, index: usize) -> Option<&dyn Measurable> {
-        self.list.get(index).map(|child| child as &dyn Measurable)
-    }
-}
-
-impl Drop for ChildMeasurableList<'_, '_> {
-    fn drop(&mut self) {
-        if self.list.capacity() != 0 {
-            self.room.0 = retyped(std::mem::take(&mut self.list));
-        }
-    }
-}
-
-// A child's id in the list of a measure, in the room of the child's entry:
-// the ids and then the entries take the same room.
-struct ChildIdSlot {
-    id: NodeId,
-    _entry_room: usize,
-}
-
-const _: () = assert!(
-    size_of::<ChildIdSlot>() == size_of::<LayoutChildMeasurable<'static>>()
-        && align_of::<ChildIdSlot>() == align_of::<LayoutChildMeasurable<'static>>(),
-    "a child's id takes the room of its entry"
-);
-
-impl From<NodeId> for ChildIdSlot {
-    fn from(id: NodeId) -> Self {
-        Self { id, _entry_room: 0 }
-    }
-}
-
-// The children of one measure, in one list kept between measures: their
-// ids, which the measure binds, then their entries, which the node's
-// measure policy measures.
-#[derive(Default)]
-pub(super) struct MeasureChildren(Vec<ChildIdSlot>);
-
-impl MeasureChildren {
-    pub(super) fn set_ids(&mut self, children: &NodeChildren) {
-        self.0.clear();
-        children.extend_into(&mut self.0);
-    }
-
-    pub(super) fn id_count(&self) -> usize {
-        self.0.len()
-    }
-
-    // The ids `set_ids` took.
-    pub(super) fn ids(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.0.iter().map(|slot| slot.id)
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.0.clear();
-    }
-
-    // The entries of `children`, which `pass` measures, in the room of the
-    // ids. A node with no children, as most are, leaves the list as it is.
-    pub(super) fn lend<'a>(
-        &mut self,
-        children: &'a [Rc<LayoutParts>],
-        pass: &'a Rc<LayoutBuilderState>,
-    ) -> ChildMeasurableList<'a, '_> {
-        let mut list = Vec::new();
-        if !children.is_empty() {
-            list = retyped(std::mem::take(&mut self.0));
-            list.extend(
-                children
-                    .iter()
-                    .map(|parts| LayoutChildMeasurable::new(parts, pass)),
-            );
-        }
-        ChildMeasurableList { list, room: self }
-    }
-}
-
-// `list`, emptied, as a list of `U`, whose size and alignment the callers
-// keep equal to `T`'s: an empty list collected in place keeps its
-// allocation.
-fn retyped<T, U>(mut list: Vec<T>) -> Vec<U> {
-    list.clear();
-    list.into_iter()
-        .map(|_| -> U { unreachable!("the list is empty") })
-        .collect()
 }
