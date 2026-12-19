@@ -97,9 +97,8 @@ cranpose-tiny-skia = { path = "../../../forks/tiny-skia/tiny-skia" }
 
 # Keep the app and every crate that runs each frame at -O3: the frame thread
 # (composition, layout, text, scene), the present thread (wgpu and the graphics
-# API bindings it calls) and the platform event loop. The shader compiler of the
-# start path builds at "s", as v0.32.0 built it, the remaining dependencies at
-# "s" and strictly off-frame shell and shaping crates at "z".
+# API bindings it calls) and the platform event loop. The remaining dependencies
+# build at "s" and strictly off-frame shader, shell and shaping crates at "z".
 [profile.release]
 opt-level = 3
 lto = "fat"
@@ -223,13 +222,10 @@ opt-level = 3
 [profile.release.package.calloop]
 opt-level = 3
 
-# The shader compiler runs on the start path, where the warm-up threads build
-# the pipelines of the first frames.
-[profile.release.package.cranpose-naga]
-opt-level = "s"
-
-# Strictly off-frame crates: font shaping/parsing, D-Bus,
+# Strictly off-frame crates: shader translation, font shaping/parsing, D-Bus,
 # accessibility bridges, windowing protocol glue, SVG/GIF decode, diagnostics.
+[profile.release.package.cranpose-naga]
+opt-level = "z"
 [profile.release.package.codespan-reporting]
 opt-level = "z"
 [profile.release.package.harfrust]
