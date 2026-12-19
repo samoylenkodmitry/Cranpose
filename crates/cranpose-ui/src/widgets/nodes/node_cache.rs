@@ -298,6 +298,13 @@ impl NodeCache {
         self.activate_cold(epoch);
     }
 
+    // Activates a cache that holds a plain empty measurement, as `activate`
+    // does: the epoch alone changes.
+    #[inline]
+    pub(crate) fn set_epoch(&self, epoch: u32) {
+        self.epoch.set(epoch);
+    }
+
     // Reached with `PLAIN_EMPTY_BIT` clear. Every write that leaves the cache
     // an unboxed `Empty` sets that bit, so the cache here owns a box or holds
     // a measurement, and only its intrinsic sizes change.

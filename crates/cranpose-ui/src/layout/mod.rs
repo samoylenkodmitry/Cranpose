@@ -1526,7 +1526,7 @@ impl LayoutBuilderState {
         node.clear_placed(&self.context);
         let parts = node.layout_parts();
         if parts.cache().is_plain_empty() {
-            parts.activate_cache(self.cache_epoch);
+            parts.cache().set_epoch(self.cache_epoch);
         } else {
             if let Some(measured) = query.measurement_to_keep(node, constraints, self.cache_floor) {
                 return LayoutNodeVisit::Keep(KeptNode {
