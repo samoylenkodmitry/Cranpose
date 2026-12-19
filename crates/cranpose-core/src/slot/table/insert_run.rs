@@ -21,8 +21,10 @@ use crate::AnchorId;
 // keeps them in place and pays nothing more than before.
 const PARK_AFTER_INSERTS: u32 = 16;
 
-// The most records a kept tail buffer has room for. A larger one grew during a
-// large table shift, and keeping it would hold its memory on this thread.
+// The most records a kept tail buffer has room for, unless the table it served
+// keeps room for half as many or more: the next run of that table may park a
+// tail as large. A larger one grew during a shift of a larger table, and
+// keeping it would hold its memory on this thread.
 const SPARE_PARKED_TAIL_CAPACITY: usize = 1024;
 
 #[derive(Default)]
@@ -35,10 +37,14 @@ pub(crate) struct ParkedTailStorage {
 }
 
 impl ParkedTailStorage {
-    fn is_small_for_reuse(&self) -> bool {
-        self.groups.capacity() <= SPARE_PARKED_TAIL_CAPACITY
-            && self.nodes.capacity() <= SPARE_PARKED_TAIL_CAPACITY
-            && self.payload_order.capacity() <= SPARE_PARKED_TAIL_CAPACITY
+    // Whether the buffer has no more room than `table` keeps, as
+    // `SPARE_PARKED_TAIL_CAPACITY` tells: twice the room, as a buffer that
+    // grew by doubling for a tail of the table's records can have.
+    fn fits_reuse(&self, table: &SlotTable) -> bool {
+        let room = |records: usize| records.saturating_mul(2).max(SPARE_PARKED_TAIL_CAPACITY);
+        self.groups.capacity() <= room(table.groups.capacity())
+            && self.nodes.capacity() <= room(table.nodes.capacity())
+            && self.payload_order.capacity() <= room(table.payloads.order_capacity())
     }
 }
 
@@ -56,8 +62,8 @@ fn spare_parked_tail() -> Box<ParkedTailStorage> {
 
 #[cold]
 #[inline(never)]
-fn recycle_parked_tail(mut storage: Box<ParkedTailStorage>) {
-    if !storage.is_small_for_reuse() {
+fn recycle_parked_tail(mut storage: Box<ParkedTailStorage>, table: &SlotTable) {
+    if !storage.fits_reuse(table) {
         return;
     }
     storage.groups.clear();
@@ -244,7 +250,7 @@ impl SlotTable {
         self.nodes.append(&mut tail.storage.nodes);
         self.payloads
             .append_order_from(&mut tail.storage.payload_order);
-        recycle_parked_tail(tail.storage);
+        recycle_parked_tail(tail.storage, self);
         shift_group_segment_starts_from::<NodeSegment, _>(&mut self.groups, base, node_delta);
         shift_group_segment_starts_from::<PayloadSegment, _>(&mut self.groups, base, payload_delta);
         if write_indexes {
