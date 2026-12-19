@@ -65,6 +65,10 @@ make_clone "$home/_work/repo" https://github.com/owner/repo
 git -C "$home/_work/repo" worktree add -q --detach "$home/runner-wt"
 make_target "$home/runner-wt" "$old"
 make_clone "$root/checkout" https://github.com/owner/repo
+# A clone below Library, where macOS keeps none.
+make_clone "$home/Library/Cranpose-lib" git@github.com:owner/repo.git
+git -C "$home/Library/Cranpose-lib" worktree add -q --detach "$home/Library/Cranpose-lib-idle"
+make_target "$home/Library/Cranpose-lib-idle" "$old"
 # An agent clone on another filesystem, when the host has one to write to.
 far=""
 for mount in /dev/shm /run/user/"$(id -u)"; do
@@ -94,6 +98,7 @@ kept "a target written within the busy window stays" "$home/Cranpose-busy/target
 kept "the agent clone keeps its own build output" "$home/Cranpose-agent/target"
 kept "another repository's worktree keeps its build output" "$home/other-wt/target"
 kept "a clone in a GitHub Actions work directory keeps its worktrees' output" "$home/runner-wt/target"
+kept "a clone below Library keeps its worktrees' output" "$home/Library/Cranpose-lib-idle/target"
 if [ -n "$far" ]; then
     kept "an agent clone on another filesystem keeps its worktrees' output" "$far/idle/target"
 else
