@@ -63,7 +63,7 @@ pub(crate) use root_before::RootBefore;
 pub use table::SlotTable;
 #[cfg(test)]
 pub(crate) use table::ValueSlotError;
-pub(crate) use table::{ParkedTailStorage, SlotWriteSession, end_parked_tail_frame};
+pub(crate) use table::{SlotWriteSession, SpareTails};
 pub(crate) use types::{
     ActiveGroupId, ActiveSubtreeRoot, BRANCH_PATH_ROOT, ChildCursor, DetachedSubtree,
     FinishGroupResult, GroupKey, GroupKeySeed, GroupStart, GroupStartKind, NodeLifecycle,

@@ -7,11 +7,12 @@
 
 use super::{
     super::{
-        GroupRecord, NodeRecord, checked_usize_to_i64,
+        checked_usize_to_i64,
         segments::{GroupSegment, NodeSegment, PayloadSegment, shift_group_segment_starts_from},
     },
     SlotTable,
     metadata::StaleGroupIndexes,
+    spare_tails::ParkedTailStorage,
 };
 use crate::AnchorId;
 
@@ -21,77 +22,18 @@ use crate::AnchorId;
 // keeps them in place and pays nothing more than before.
 const PARK_AFTER_INSERTS: u32 = 16;
 
-// The most records a spare tail buffer keeps room for past the end of a
-// frame in which no run used it: a buffer that grew for a long tail holds its
-// memory on this thread only while runs keep parking tails in it.
-const SPARE_PARKED_TAIL_CAPACITY: usize = 1024;
-
-#[derive(Default)]
-pub(crate) struct ParkedTailStorage {
-    groups: Vec<GroupRecord>,
-    nodes: Vec<NodeRecord>,
-    payload_order: Vec<u32>,
-    // Whether a run parked a tail in the buffer since the last frame ended.
-    used: bool,
-    // Up to two spare tails chain here in a single Cell on the thread state.
-    next: Option<Box<Self>>,
-}
-
-impl ParkedTailStorage {
-    fn is_small_for_reuse(&self) -> bool {
-        self.groups.capacity() <= SPARE_PARKED_TAIL_CAPACITY
-            && self.nodes.capacity() <= SPARE_PARKED_TAIL_CAPACITY
-            && self.payload_order.capacity() <= SPARE_PARKED_TAIL_CAPACITY
-    }
-}
-
-// A frame ends: a spare tail buffer larger than a small one leaves unless a
-// run parked a tail in it during the frame. A long run that ended holds no
-// memory past the frame after it; a tail parked every frame keeps its room.
-pub(crate) fn end_parked_tail_frame() {
-    crate::thread_state::try_runtimes(|state| {
-        let mut kept = None;
-        let mut next = state.spare_parked_tails.take();
-        while let Some(mut storage) = next {
-            next = storage.next.take();
-            if storage.used || storage.is_small_for_reuse() {
-                storage.used = false;
-                storage.next = kept;
-                kept = Some(storage);
-            }
-        }
-        state.spare_parked_tails.set(kept);
-    });
+#[cold]
+#[inline(never)]
+fn spare_parked_tail(tail_len: usize) -> Box<ParkedTailStorage> {
+    crate::thread_state::try_runtimes(|state| state.spare_tails.take(tail_len))
+        .flatten()
+        .unwrap_or_default()
 }
 
 #[cold]
 #[inline(never)]
-fn spare_parked_tail() -> Box<ParkedTailStorage> {
-    crate::thread_state::try_runtimes(|state| {
-        let mut head = state.spare_parked_tails.take()?;
-        state.spare_parked_tails.set(head.next.take());
-        Some(head)
-    })
-    .flatten()
-    .unwrap_or_default()
-}
-
-#[cold]
-#[inline(never)]
-fn recycle_parked_tail(mut storage: Box<ParkedTailStorage>) {
-    storage.used = true;
-    storage.groups.clear();
-    storage.nodes.clear();
-    storage.payload_order.clear();
-    crate::thread_state::try_runtimes(|state| {
-        let head = state.spare_parked_tails.take();
-        if head.as_ref().is_none_or(|first| first.next.is_none()) {
-            storage.next = head;
-            state.spare_parked_tails.set(Some(storage));
-        } else {
-            state.spare_parked_tails.set(head);
-        }
-    });
+fn recycle_parked_tail(storage: Box<ParkedTailStorage>, tail_len: usize) {
+    crate::thread_state::try_runtimes(|state| state.spare_tails.give_back(storage, tail_len));
 }
 
 // The writer ends the run when it closes the root's frame.
@@ -221,7 +163,10 @@ impl SlotTable {
             self.insert_run = None;
             return;
         };
-        let mut storage = spare_parked_tail();
+        let tail_len = (self.groups.len() - tail_start)
+            .max(self.nodes.len() - node_start)
+            .max(self.payloads.len() - payload_start);
+        let mut storage = spare_parked_tail(tail_len);
         debug_assert!(
             storage.groups.is_empty()
                 && storage.nodes.is_empty()
@@ -251,6 +196,7 @@ impl SlotTable {
     #[cold]
     #[inline(never)]
     fn unpark_run_tail(&mut self, mut tail: ParkedTail) {
+        let tail_len = tail.storage.len();
         let base = self.groups.len();
         let write_indexes =
             !self.note_groups_returned(tail.stale, tail.group_start, base - tail.group_start);
@@ -264,7 +210,7 @@ impl SlotTable {
         self.nodes.append(&mut tail.storage.nodes);
         self.payloads
             .append_order_from(&mut tail.storage.payload_order);
-        recycle_parked_tail(tail.storage);
+        recycle_parked_tail(tail.storage, tail_len);
         shift_group_segment_starts_from::<NodeSegment, _>(&mut self.groups, base, node_delta);
         shift_group_segment_starts_from::<PayloadSegment, _>(&mut self.groups, base, payload_delta);
         if write_indexes {

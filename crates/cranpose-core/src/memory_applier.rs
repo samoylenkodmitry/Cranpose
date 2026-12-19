@@ -372,11 +372,13 @@ impl MemoryApplier {
     /// Ends a frame for the recycle pools: each keeps as many removed nodes as its recent frames
     /// asked for, the most of one frame over the last two spans of
     /// [`IDLE_PASSES`](crate::collections::pass_aged::IDLE_PASSES) frames, and lets the oldest of
-    /// the rest go. A pool whose frames ask for no node of its type keeps none. A shell calls it
-    /// at the end of each frame.
+    /// the rest go. A pool whose frames ask for no node of its type keeps none. The thread's spare
+    /// buffers for the records that an entering group parks aside keep a long tail's room only
+    /// while consecutive frames park such tails. A shell calls it at the end of each frame.
     pub fn end_recycle_frame(&mut self) {
         let state = &mut *self.state;
         state.recycle_pools.end_frame(&mut state.slabs);
+        crate::slot::SpareTails::end_frame();
     }
 
     /// Lets every pooled recycled node go, and the room the pools took: the tree rests, and its

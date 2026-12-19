@@ -186,7 +186,7 @@ pub(crate) struct RuntimeThreadState {
     // share: a state per host would hold as much for each item of a lazy
     // list as for the root. Up to two spare states chain via `next_spare`.
     pub(crate) spare_write_states: Cell<Option<Box<crate::slot::SlotWriteSessionState>>>,
-    pub(crate) spare_parked_tails: Cell<Option<Box<crate::slot::ParkedTailStorage>>>,
+    pub(crate) spare_tails: crate::slot::SpareTails,
     pub(crate) bridges: RefCell<FixedHashMap<u64, Rc<dyn Any>>>,
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     pub(crate) worker_pool: RefCell<crate::worker_pool::Pool>,
@@ -232,7 +232,7 @@ impl RuntimeThreadState {
             spare_commands: RefCell::new(Vec::new()),
             spare_composer_stacks: Cell::new(None),
             spare_write_states: Cell::new(None),
-            spare_parked_tails: Cell::new(None),
+            spare_tails: crate::slot::SpareTails::new(),
             bridges: RefCell::new(fixed_hash_map()),
             #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
             worker_pool: RefCell::new(crate::worker_pool::Pool::new()),
@@ -276,7 +276,7 @@ impl RuntimeThreadState {
             spare_commands,
             spare_composer_stacks,
             spare_write_states,
-            spare_parked_tails,
+            spare_tails,
             bridges,
             #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
             worker_pool,
@@ -312,7 +312,7 @@ impl RuntimeThreadState {
         swap_values(spare_commands, &other.spare_commands);
         spare_composer_stacks.swap(&other.spare_composer_stacks);
         spare_write_states.swap(&other.spare_write_states);
-        spare_parked_tails.swap(&other.spare_parked_tails);
+        spare_tails.swap(&other.spare_tails);
         swap_values(bridges, &other.bridges);
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         swap_values(worker_pool, &other.worker_pool);

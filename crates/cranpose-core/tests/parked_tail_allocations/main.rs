@@ -1,13 +1,16 @@
 // A group that enters before a run of groups parks that run aside while its
 // body remembers values, in a buffer the next entering group takes again. A
-// run longer than a small buffer holds costs the entering group no more
-// allocations than a short run, and its buffer leaves at the end of the
-// first frame that parks nothing.
+// buffer that grew for a run longer than a small buffer holds waits only
+// while runs park runs that long, earlier in the frame or in the frame
+// before: long runs in one frame share a buffer, a long run parked each
+// frame allocates no more than a short one, a long run parked once lets its
+// buffer go in its own frame, and the buffer of the last frame of a streak
+// goes at the end of the first frame that parks no long run.
 
 use std::{alloc::System, cell::Cell, rc::Rc};
 
 use cranpose_core::{Composition, MemoryApplier, MutableState, location_key, remember, with_key};
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
+use stats_alloc::{INSTRUMENTED_SYSTEM, Region, Stats, StatsAlloc};
 
 #[macro_use]
 #[path = "../../../coroflow/tests/support/main_thread_test.rs"]
@@ -16,13 +19,15 @@ mod main_thread_test;
 #[global_allocator]
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
-// Runs shorter and longer than the 1,024 records a small parked buffer holds.
-const SHORT_TAIL: usize = 500;
+// The items after the short entering group and after the long one: two
+// groups an item make runs shorter and longer than the 1,024 records a small
+// parked buffer holds.
+const SHORT_TAIL: usize = 200;
 const LONG_TAIL: usize = 1500;
-// Enough remembered values for the entering group to park the run after it.
+// Enough remembered values for an entering group to park the run after it.
 const ENTERING_ITEMS: usize = 24;
-const WARM_UP_FLIPS: usize = 8;
-const MEASURED_FLIPS: usize = 16;
+// The entering groups before all the items.
+const LONG_RUNS: usize = 3;
 
 // One group with one remembered value: each value that enters counts toward
 // parking.
@@ -31,122 +36,216 @@ fn Item() {
     remember(|| ());
 }
 
-// An entering group of `ENTERING_ITEMS` items, while `entering` holds, before
-// `tail` items.
 #[cranpose_macros::composable]
-fn Root(entering: MutableState<bool>, tail: usize, entered: Rc<Cell<usize>>) {
-    if entering.value() {
-        entered.set(entered.get() + 1);
-        with_key(&"entering", || {
-            for index in 0..ENTERING_ITEMS {
-                with_key(&index, || Item());
-            }
-        });
+fn Items(count: usize) {
+    for index in 0..count {
+        with_key(&index, || Item());
     }
-    // In a group of their own, the tail items stay out of the root's
-    // children, which the entering group's key is matched against.
-    with_key(&"tail", || {
-        for index in 0..tail {
-            with_key(&index, || Item());
-        }
+}
+
+// A group under `key`: under a new key, a group that enters and counts its
+// entry.
+#[cranpose_macros::composable]
+fn Entering(key: usize, entered: Rc<Cell<usize>>) {
+    with_key(&key, || {
+        remember(|| entered.set(entered.get() + 1));
+        Items(ENTERING_ITEMS);
     });
 }
 
-// A composition of `Root` before `tail` items, with the state that lets the
-// entering group in and the count of its entries.
-fn composed(
-    tail: usize,
-) -> (
-    Composition<MemoryApplier>,
-    MutableState<bool>,
-    Rc<Cell<usize>>,
+// The entering groups, `LONG_RUNS` before all the items and one before the
+// last `SHORT_TAIL` of them. In groups of their own, the items stay out of
+// the root's children, which the entering groups' keys are matched against.
+#[cranpose_macros::composable]
+fn Root(
+    long_keys: [MutableState<usize>; LONG_RUNS],
+    short_key: MutableState<usize>,
+    entered: Rc<Cell<usize>>,
 ) {
-    let mut composition = Composition::new(MemoryApplier::new());
-    let entering = MutableState::with_runtime(false, composition.runtime_handle());
-    let root_key = location_key(file!(), line!(), column!());
-    let entered = Rc::new(Cell::new(0usize));
-    let counter = Rc::clone(&entered);
-    composition
-        .render(root_key, move || Root(entering, tail, Rc::clone(&counter)))
-        .expect("initial render");
-    (composition, entering, entered)
+    for (index, key) in long_keys.into_iter().enumerate() {
+        with_key(&index, || Entering(key.value(), Rc::clone(&entered)));
+    }
+    with_key(&"items", || Items(LONG_TAIL - SHORT_TAIL));
+    with_key(&"short", || Entering(short_key.value(), Rc::clone(&entered)));
+    with_key(&"tail", || Items(SHORT_TAIL));
 }
 
-// The allocations and reallocations of `MEASURED_FLIPS` entries and leaves of
-// the entering group before `tail` items, after a warm-up.
-fn flip_allocations(tail: usize) -> (usize, usize) {
-    let (mut composition, entering, entered) = composed(tail);
-    let flip = |composition: &mut Composition<MemoryApplier>, value: bool| {
-        entering.set(value);
-        let region = Region::new(GLOBAL);
+#[derive(Clone, Copy)]
+enum Run {
+    Short,
+    Long,
+}
+
+// The allocator calls of a frame's composition and of its end.
+struct Frame {
+    composition: Stats,
+    end: Stats,
+}
+
+struct Scene {
+    composition: Composition<MemoryApplier>,
+    long_keys: [MutableState<usize>; LONG_RUNS],
+    short_key: MutableState<usize>,
+    entered: Rc<Cell<usize>>,
+}
+
+impl Scene {
+    // A composition of `Root`, a frame of long runs that takes the small
+    // spare buffers an earlier composition on the thread left, then two
+    // frames that park nothing, which let go of the long one.
+    fn new() -> Self {
+        let mut composition = Composition::new(MemoryApplier::new());
+        let runtime = composition.runtime_handle();
+        let long_keys = std::array::from_fn(|_| MutableState::with_runtime(0usize, runtime.clone()));
+        let short_key = MutableState::with_runtime(0usize, runtime);
+        let entered = Rc::new(Cell::new(0usize));
+        let counter = Rc::clone(&entered);
+        let root_key = location_key(file!(), line!(), column!());
         composition
-            .process_invalid_scopes()
-            .expect("entering group flip");
-        let change = region.change();
-        (change.allocations, change.reallocations)
-    };
-    for _ in 0..WARM_UP_FLIPS {
-        flip(&mut composition, true);
-        flip(&mut composition, false);
+            .render(root_key, move || {
+                Root(long_keys, short_key, Rc::clone(&counter));
+            })
+            .expect("initial render");
+        let mut scene = Self {
+            composition,
+            long_keys,
+            short_key,
+            entered,
+        };
+        scene.park_long(LONG_RUNS);
+        scene.idle();
+        scene.idle();
+        scene
     }
-    let (mut allocations, mut reallocations) = (0, 0);
-    for _ in 0..MEASURED_FLIPS {
-        for value in [true, false] {
-            let (flip_allocations, flip_reallocations) = flip(&mut composition, value);
-            allocations += flip_allocations;
-            reallocations += flip_reallocations;
+
+    // A frame in which a group enters before a run of the given length.
+    fn park(&mut self, run: Run) -> Frame {
+        match run {
+            Run::Short => self.enter(&[self.short_key]),
+            Run::Long => self.park_long(1),
         }
     }
-    assert_eq!(
-        entered.get(),
-        WARM_UP_FLIPS + MEASURED_FLIPS,
-        "the entering group entered on each flip"
-    );
-    (allocations, reallocations)
+
+    // A frame in which `runs` groups enter before long runs.
+    fn park_long(&mut self, runs: usize) -> Frame {
+        let keys = self.long_keys;
+        self.enter(&keys[..runs])
+    }
+
+    // A frame in which a group enters under each of `keys`.
+    fn enter(&mut self, keys: &[MutableState<usize>]) -> Frame {
+        for key in keys {
+            key.set(key.value() + 1);
+        }
+        let entered = self.entered.get();
+        let region = Region::new(GLOBAL);
+        self.composition
+            .process_invalid_scopes()
+            .expect("entering groups enter");
+        let composition = region.change();
+        assert_eq!(
+            self.entered.get(),
+            entered + keys.len(),
+            "each group entered"
+        );
+        Frame {
+            composition,
+            end: self.idle(),
+        }
+    }
+
+    // A frame that changes nothing: the allocator calls of its end.
+    fn idle(&mut self) -> Stats {
+        let region = Region::new(GLOBAL);
+        self.composition.applier_mut().end_recycle_frame();
+        region.change()
+    }
 }
 
-fn a_long_parked_run_allocates_as_a_short_one() {
-    assert_eq!(
-        flip_allocations(LONG_TAIL),
-        flip_allocations(SHORT_TAIL),
-        "an entering group before {LONG_TAIL} items allocated more than before {SHORT_TAIL}"
-    );
+// The allocations and reallocations of the fourth consecutive frame that
+// parks a `run`.
+fn streak_calls(run: Run) -> usize {
+    let mut scene = Scene::new();
+    for _ in 0..3 {
+        scene.park(run);
+    }
+    let frame = scene.park(run);
+    frame.composition.allocations
+        + frame.composition.reallocations
+        + frame.end.allocations
+        + frame.end.reallocations
 }
 
-// The blocks that a frame's end frees after the frame that parked `tail`
-// items once has ended.
-fn idle_frame_end_frees(tail: usize) -> usize {
-    let (mut composition, entering, entered) = composed(tail);
-    // Two idle frames let go of a long buffer an earlier composition on the
-    // thread left.
-    composition.applier_mut().end_recycle_frame();
-    composition.applier_mut().end_recycle_frame();
-    entering.set(true);
-    composition
-        .process_invalid_scopes()
-        .expect("entering group enters");
-    assert_eq!(entered.get(), 1, "the entering group entered");
-    composition.applier_mut().end_recycle_frame();
-    let region = Region::new(GLOBAL);
-    composition.applier_mut().end_recycle_frame();
-    region.change().deallocations
-}
-
-fn a_long_parked_runs_buffer_leaves_after_an_idle_frame() {
-    assert_eq!(
-        idle_frame_end_frees(SHORT_TAIL),
-        0,
-        "an idle frame let a small parked buffer go"
-    );
+fn a_long_run_parked_each_frame_allocates_as_a_short_one() {
+    let long = streak_calls(Run::Long);
+    let short = streak_calls(Run::Short);
     assert!(
-        idle_frame_end_frees(LONG_TAIL) > 0,
-        "an idle frame kept the buffer of {LONG_TAIL} parked items"
+        long <= short,
+        "a group entering before {LONG_TAIL} items each frame made {long} allocator calls, \
+         before {SHORT_TAIL} items {short}"
+    );
+}
+
+// The blocks that the next two frame ends free after a frame that parks a
+// long run, which follows a streak of long runs and a frame that parked none.
+fn after_gap_frame_end_frees() -> usize {
+    let mut scene = Scene::new();
+    scene.park(Run::Long);
+    scene.park(Run::Long);
+    scene.idle();
+    let frame = scene.park(Run::Long);
+    frame.end.deallocations + scene.idle().deallocations
+}
+
+fn a_long_run_after_a_gap_lets_its_buffer_go_in_its_frame() {
+    assert_eq!(
+        after_gap_frame_end_frees(),
+        0,
+        "a frame end let go of the buffer of a long run that followed a frame with none"
+    );
+}
+
+// The blocks the end of a frame that parks a short run frees, after three
+// frames that parked long runs.
+fn streak_end_frees() -> usize {
+    let mut scene = Scene::new();
+    for _ in 0..3 {
+        scene.park(Run::Long);
+    }
+    scene.park(Run::Short).end.deallocations
+}
+
+fn a_streaks_buffer_leaves_at_the_end_of_a_frame_with_no_long_run() {
+    assert!(
+        streak_end_frees() > 0,
+        "the end of a frame that parked no long run after a streak kept the streak's buffer"
+    );
+}
+
+// The bytes that a frame that parks `runs` long runs allocates or grows,
+// after frames that parked none.
+fn long_runs_bytes(runs: usize) -> isize {
+    let change = Scene::new().park_long(runs).composition;
+    change.bytes_allocated as isize + change.bytes_reallocated.max(0)
+}
+
+fn long_runs_in_one_frame_share_a_buffer() {
+    let one = long_runs_bytes(1);
+    let two = long_runs_bytes(2);
+    let three = long_runs_bytes(3);
+    assert!(
+        2 * (three - two) < two - one,
+        "a third long run in a frame allocated {} bytes, the second {}",
+        three - two,
+        two - one
     );
 }
 
 fn parked_tail_buffers() {
-    a_long_parked_run_allocates_as_a_short_one();
-    a_long_parked_runs_buffer_leaves_after_an_idle_frame();
+    long_runs_in_one_frame_share_a_buffer();
+    a_long_run_parked_each_frame_allocates_as_a_short_one();
+    a_long_run_after_a_gap_lets_its_buffer_go_in_its_frame();
+    a_streaks_buffer_leaves_at_the_end_of_a_frame_with_no_long_run();
 }
 
 main_thread_test!(parked_tail_buffers);
