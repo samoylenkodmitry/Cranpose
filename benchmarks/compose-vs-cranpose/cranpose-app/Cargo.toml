@@ -144,8 +144,6 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.cranpose-text]
 opt-level = 3
-[profile.release.package.cranpose-services]
-opt-level = 3
 [profile.release.package.cranpose-liquid]
 opt-level = 3
 [profile.release.package.cranpose-platform-desktop-winit]
