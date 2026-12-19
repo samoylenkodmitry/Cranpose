@@ -12,14 +12,15 @@ use smallvec::SmallVec;
 
 use super::{
     CacheQuery, LayoutBuilderState, LayoutRuntimeState, MeasuredNode,
-    layout_child_measurable::MeasureChildren, layout_runtime_state::ChildStatesRef,
+    layout_runtime_state::ChildStatesRef,
 };
 use crate::{
     modifier::{Point, SharedParentData},
     render_state::AppContext,
     subcompose_layout::{SubcomposeLayoutNode, SubcomposeSlot},
     widgets::nodes::{
-        IntrinsicKind, LayoutCells, LayoutNode, LayoutParts, node_pool_limit::KEPT_CHILD_ROOM,
+        IntrinsicKind, LayoutCells, LayoutNode, LayoutParts, PackedChildId,
+        node_pool_limit::KEPT_CHILD_ROOM,
     },
 };
 
@@ -32,18 +33,17 @@ impl LayoutBuilderState {
         &self,
         applier: &mut MemoryApplier,
         (node_id, parts): (NodeId, &Rc<LayoutParts>),
-        child_ids: &MeasureChildren,
+        child_ids: &[PackedChildId],
         pass: ChildPass,
     ) -> Result<(), NodeError> {
         let mut runtime_state = parts.runtime_state().borrow_mut();
-        let Some(children) = runtime_state.bind_children(node_id, pass, child_ids.id_count())
-        else {
+        let Some(children) = runtime_state.bind_children(node_id, pass, child_ids.len()) else {
             return Ok(());
         };
         let mut list = children.list.borrow_mut();
         let mut bound = 0;
-        for child_id in child_ids.ids() {
-            if self.bind_layout_child(applier, (children, parts), &mut list, bound, child_id)? {
+        for child in child_ids {
+            if self.bind_layout_child(applier, (children, parts), &mut list, bound, child.id())? {
                 bound += 1;
             }
         }

@@ -7,8 +7,8 @@ use cranpose_core::{Applier, ConcreteApplierHost, MemoryApplier, Node};
 use cranpose_ui_layout::{MeasurePolicy, MeasureResult, MeasureScope, Placement};
 
 use super::{
-    core::{Alignment, Measurable, Measurables},
-    layout_child_measurable::LayoutChildMeasurable,
+    core::{Alignment, Measurables},
+    layout_child_measurable::ChildMeasurableList,
     layout_child_measure_state::{LayoutChildBinding, LayoutChildren},
     *,
 };
@@ -2092,7 +2092,9 @@ fn parent_data_uses_resolved_layout_properties() {
             parts
         })
         .expect("node available");
-    let measurable = LayoutChildMeasurable::new(&state, &builder.state);
+    let child_states = [state];
+    let list = ChildMeasurableList::new(&child_states, &builder.state);
+    let measurable = Measurables::new(&list).at(0);
     let parent_data = measurable
         .flex_parent_data()
         .expect("expected weight to propagate via resolved modifiers");

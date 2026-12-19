@@ -1279,32 +1279,8 @@ impl LayoutBuilderState {
                 Err(err) => return Err(err),
             }
         };
-        let LayoutNodeMeasure {
-            parts,
-            chain,
-            pools,
-        } = measure;
-        let measurement =
-            self.run_layout_node_measure(applier, (node_id, &parts), chain, constraints, pools)?;
-        let measured = measurement.measured_node();
-
-        // The node's parts hold all its measure writes: no lookup of it.
-        let layout_state = parts.layout_state();
-        if measurement.moved_coordinators && layout_state.size() == measurement.size {
-            layout_state.note_geometry_change(node_id, &self.context);
-        }
-        layout_state.set_size(Some(node_id), measurement.size, &self.context);
-        layout_state.set_content_offset(Some(node_id), measurement.content_offset);
-        let cache = parts.cache();
-        cache.store_held_measurement(
-            constraints,
-            measured,
-            measurement.hold,
-            measurement.ignores_child_sizes,
-        );
-        cache.clear_measure_and_layout_dirt();
-        self.mark_invalidations(node_id, measurement.invalidations);
-        Ok(Some(measured))
+        self.measure_changed_layout_node(applier, node_id, constraints, measure)
+            .map(Some)
     }
 
     /// The intrinsic size `kind` names of a layout node, through its modifier
@@ -1323,7 +1299,7 @@ impl LayoutBuilderState {
         let bound = applier.with_node::<LayoutNode, _>(node_id, |node| {
             let parts = Rc::clone(node.layout_parts());
             let chain = parts.runtime_state().borrow_mut().bind_node(node);
-            pools.children.set_ids(&node.children);
+            node.children.extend_packed_into(&mut pools.child_ids);
             (parts, chain)
         });
         let (parts, chain) = match bound {
@@ -1335,14 +1311,14 @@ impl LayoutBuilderState {
         self.bind_layout_children(
             &mut applier,
             (node_id, &parts),
-            &pools.children,
+            &pools.child_ids,
             ChildPass::Intrinsics,
         )?;
         drop(applier);
 
         let runtime_state = parts.runtime_state().borrow();
         let child_states = runtime_state.child_states();
-        let child_list = pools.children.lend(&child_states, self);
+        let child_list = layout_child_measurable::ChildMeasurableList::new(&child_states, self);
         let children = child_list.measurables(&chain);
         let value = if chain.uses_chain {
             let scope = crate::density::DensityMeasureScope::new(chain.density);
@@ -1557,7 +1533,7 @@ impl LayoutBuilderState {
         };
         let pools = (!is_empty_leaf).then(|| {
             let mut pools = VecPools::acquire(&self.frame_arena);
-            pools.children.set_ids(&node.children);
+            node.children.extend_packed_into(&mut pools.child_ids);
             pools
         });
         LayoutNodeVisit::Measure(LayoutNodeMeasure {

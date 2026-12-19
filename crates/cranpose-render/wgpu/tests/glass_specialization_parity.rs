@@ -176,6 +176,10 @@ fn capture_scene_frame(
 
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(30);
 
+// Only a hang guard: lavapipe builds the general glass pipelines in over a
+// minute on a loaded CI host, and the job's own budget bounds a real hang.
+const GENERAL_WARM_UP: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// Captures `shell` until every glass draw uses the specialization it
 /// asked for, so the statistics describe the settled frame.
 fn settle(
@@ -329,7 +333,7 @@ fn a_new_glass_waits_for_its_own_pipelines_rather_than_draw_with_the_general() {
     assert!(
         shell
             .renderer()
-            .prepare_recorded_pipelines(std::time::Duration::from_secs(60), &|| false),
+            .prepare_recorded_pipelines(GENERAL_WARM_UP, &|| false),
         "this renderer's general glass warm-up never finished"
     );
     let (_, waiting) = capture_card_frame(&mut shell).expect("capture");
