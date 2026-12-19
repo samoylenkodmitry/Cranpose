@@ -404,7 +404,7 @@ fn layout_state_reports_the_changes_a_semantics_tree_reads() {
     drain_semantics_layout_changes();
     let state = LayoutCells::default();
     let id = Some(NodeId(9));
-    state.set_content_offset(id, Point::default());
+    state.set_content_offset(id, Point::default(), &context);
     state.set_size(id, Size::default(), &context);
     state.clear_placed(id, &context);
     assert!(
@@ -423,7 +423,7 @@ fn layout_state_reports_the_changes_a_semantics_tree_reads() {
     );
     state.place(id, Point { x: 1.0, y: 0.0 }, PLACER, &context);
     assert_eq!(drain_semantics_layout_changes(), vec![NodeId(9)], "moved");
-    state.set_content_offset(id, Point { x: 2.0, y: 0.0 });
+    state.set_content_offset(id, Point { x: 2.0, y: 0.0 }, &context);
     assert_eq!(state.snapshot().content_offset(), Point { x: 2.0, y: 0.0 });
     assert_eq!(
         drain_semantics_layout_changes(),

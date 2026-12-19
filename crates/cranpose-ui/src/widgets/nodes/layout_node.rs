@@ -872,22 +872,15 @@ impl LayoutNode {
         self.parts.place(self.id.get(), at, placer, context);
     }
 
-    /// Records the content offset (e.g. from padding).
-    pub fn set_content_offset(&self, offset: Point) {
-        self.parts
-            .layout_state()
-            .set_content_offset(self.id.get(), offset);
-    }
-
     /// Clears the is_placed flag. Called at the start of a layout pass.
     pub fn clear_placed(&self, context: &AppContext) {
         self.parts.clear_placed(self.id.get(), context);
     }
 
     fn note_semantics_layout_change(&self) {
-        self.parts
-            .layout_state()
-            .note_semantics_change(self.id.get());
+        if let Some(id) = self.id.get() {
+            crate::semantics_layout_log::record_layout_change(id);
+        }
     }
 
     /// Returns the semantics that the modifier chain reports, or `None` if it reports none.

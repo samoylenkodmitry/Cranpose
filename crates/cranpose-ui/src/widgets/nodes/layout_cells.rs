@@ -162,9 +162,14 @@ impl LayoutCells {
     }
 
     // Writes the content offset of node `node_id`, reporting an actual
-    // change to the semantics tree.
+    // change to the semantics log of `context`, the node's app context.
     #[inline]
-    pub(crate) fn set_content_offset(&self, node_id: Option<NodeId>, offset: Point) {
+    pub(crate) fn set_content_offset(
+        &self,
+        node_id: Option<NodeId>,
+        offset: Point,
+        context: &AppContext,
+    ) {
         if !self.has_rare() {
             let prev_packed = self.content_offset_q16.get();
             if prev_packed == 0 && offset.x.to_bits() == 0 && offset.y.to_bits() == 0 {
@@ -173,17 +178,22 @@ impl LayoutCells {
             if let Some(packed) = pack_offset_q16(offset) {
                 if prev_packed != packed {
                     self.content_offset_q16.set(packed);
-                    self.note_semantics_change(node_id);
+                    note_layout_change(node_id, context);
                 }
                 return;
             }
         }
-        self.set_content_offset_slow(node_id, offset);
+        self.set_content_offset_slow(node_id, offset, context);
     }
 
     #[cold]
     #[inline(never)]
-    fn set_content_offset_slow(&self, node_id: Option<NodeId>, offset: Point) {
+    fn set_content_offset_slow(
+        &self,
+        node_id: Option<NodeId>,
+        offset: Point,
+        context: &AppContext,
+    ) {
         let (prev_offset, z_index) = if self.has_rare() {
             self.rare_values()
         } else {
@@ -191,7 +201,7 @@ impl LayoutCells {
         };
         if prev_offset != offset {
             self.store_offset_and_z(offset, z_index);
-            self.note_semantics_change(node_id);
+            note_layout_change(node_id, context);
         }
     }
 
@@ -211,7 +221,7 @@ impl LayoutCells {
                 self.note_geometry_change(id, context);
             }
             self.size.set(size);
-            self.note_semantics_change(node_id);
+            note_layout_change(node_id, context);
         }
     }
 
@@ -307,7 +317,7 @@ impl LayoutCells {
         }
         if moved || !was_placed {
             self.state.set(current | STATE_PLACED_BIT);
-            self.note_semantics_change(node_id);
+            note_layout_change(node_id, context);
         }
     }
 
@@ -325,13 +335,15 @@ impl LayoutCells {
             (current & (STATE_Z_INDEX_PLACER_BIT | STATE_RARE_CELLS_BIT))
                 | (pass & PLACEMENT_PASS_MASK),
         );
-        self.note_semantics_change(node_id);
+        note_layout_change(node_id, context);
     }
+}
 
-    #[inline]
-    pub(crate) fn note_semantics_change(&self, node_id: Option<NodeId>) {
-        if let Some(id) = node_id {
-            crate::semantics_layout_log::record_layout_change(id);
-        }
+// Notes to the semantics log of `context` that layout changed node
+// `node_id`: a pass holds the context, so a node costs no thread-local read.
+#[inline]
+fn note_layout_change(node_id: Option<NodeId>, context: &AppContext) {
+    if let Some(id) = node_id {
+        context.semantics_layout.record(id);
     }
 }

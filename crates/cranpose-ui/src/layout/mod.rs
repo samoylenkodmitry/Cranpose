@@ -1222,7 +1222,7 @@ impl LayoutBuilderState {
             layout_state.note_geometry_change(node_id, &self.context);
         }
         layout_state.set_size(Some(node_id), size, &self.context);
-        layout_state.set_content_offset(Some(node_id), content_offset);
+        layout_state.set_content_offset(Some(node_id), content_offset, &self.context);
         parts.note_child_placements(&placements);
         cache.clear_measure_and_layout_dirt();
         self.mark_invalidations(node_id, invalidations);
@@ -1287,7 +1287,7 @@ impl LayoutBuilderState {
             layout_state.note_geometry_change(node_id, &self.context);
         }
         layout_state.set_size(Some(node_id), measurement.size, &self.context);
-        layout_state.set_content_offset(Some(node_id), measurement.content_offset);
+        layout_state.set_content_offset(Some(node_id), measurement.content_offset, &self.context);
         let cache = parts.cache();
         cache.store_held_measurement(
             constraints,

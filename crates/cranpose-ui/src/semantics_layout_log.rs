@@ -57,10 +57,16 @@ impl SemanticsLayoutLog {
         }
     }
 
-    fn record(&self, node: NodeId) {
-        if !self.armed.get() {
-            return;
+    // Notes that layout changed `node`, while a reader tracks the changes.
+    #[inline]
+    pub(crate) fn record(&self, node: NodeId) {
+        if self.armed.get() {
+            self.record_armed(node);
         }
+    }
+
+    #[inline(never)]
+    fn record_armed(&self, node: NodeId) {
         let mut pending = self.pending.borrow_mut();
         let Pending { nodes, noted } = &mut *pending;
         if !noted.note(node, self.sync.get()) {
@@ -100,8 +106,8 @@ impl Drop for SemanticsLayoutLog {
     }
 }
 
-/// Notes that layout changed `node`, for the semantics logs that are armed.
-/// The check that none is armed is inlined where a layout state changes.
+/// Notes that layout changed `node`, for the semantics logs that are armed,
+/// where no app context is at hand: a layout pass records through its own.
 #[inline]
 pub(crate) fn record_layout_change(node: NodeId) {
     if ARMED_LOGS.load(Ordering::Relaxed) != 0 {
