@@ -12,10 +12,11 @@ use crate::{
     widgets::nodes::{LayoutNode, LayoutParts},
 };
 
-// A layout node lists its children in its records; a subcompose node lists
-// the children its last measure placed.
+// A layout node lists its children in its records, read with its content
+// offset, which places each child in it; a subcompose node lists the
+// children its last measure placed.
 pub(super) enum PlacedChildren {
-    Layout(Rc<LayoutParts>),
+    Layout(Rc<LayoutParts>, Point, usize),
     Subcompose(NodeId),
     Leaf,
 }
@@ -27,7 +28,7 @@ impl PlacedChildren {
         };
         let any = node.as_any_mut();
         if let Some(layout) = any.downcast_ref::<LayoutNode>() {
-            return Self::Layout(Rc::clone(layout.layout_parts()));
+            return Self::layout(Rc::clone(layout.layout_parts()));
         }
         if any.downcast_ref::<SubcomposeLayoutNode>().is_some() {
             return Self::Subcompose(node_id);
@@ -35,10 +36,24 @@ impl PlacedChildren {
         Self::Leaf
     }
 
+    // The children of the layout node whose parts are `parts`. Its content
+    // offset is read once for all of them: an offset outside the cells'
+    // inline encoding costs a table lookup each read.
+    pub(super) fn layout(parts: Rc<LayoutParts>) -> Self {
+        let children = parts.runtime_state().borrow().child_states().len();
+        // A node with no children places nothing in its content offset.
+        let content_offset = if children == 0 {
+            Point::default()
+        } else {
+            parts.layout_state().content_offset()
+        };
+        Self::Layout(parts, content_offset, children)
+    }
+
     // How many children the list holds, placed or not.
     pub(super) fn len(&self, applier: &mut MemoryApplier) -> usize {
         match self {
-            Self::Layout(parts) => parts.runtime_state().borrow().child_states().len(),
+            Self::Layout(_, _, children) => *children,
             Self::Subcompose(node_id) => applier
                 .with_node::<SubcomposeLayoutNode, _>(*node_id, |node| {
                     node.with_active_children(<[NodeId]>::len)
@@ -58,7 +73,9 @@ impl PlacedChildren {
         index: usize,
     ) -> Result<Option<(NodeId, Option<Point>)>, NodeError> {
         match self {
-            Self::Layout(parts) => Ok(Self::listed(parts, index)),
+            Self::Layout(parts, content_offset, _) => {
+                Ok(Self::listed(parts, *content_offset, index))
+            }
             Self::Subcompose(node_id) => {
                 let found = applier
                     .with_node::<SubcomposeLayoutNode, _>(*node_id, |node| {
@@ -86,13 +103,18 @@ impl PlacedChildren {
     // reads through the applier.
     pub(super) fn listed_child(&self, index: usize) -> Option<Option<(NodeId, Option<Point>)>> {
         match self {
-            Self::Layout(parts) => Some(Self::listed(parts, index)),
+            Self::Layout(parts, content_offset, _) => {
+                Some(Self::listed(parts, *content_offset, index))
+            }
             Self::Subcompose(_) | Self::Leaf => None,
         }
     }
 
-    fn listed(parts: &LayoutParts, index: usize) -> Option<(NodeId, Option<Point>)> {
-        let parent_content_offset = parts.layout_state().content_offset();
+    fn listed(
+        parts: &LayoutParts,
+        parent_content_offset: Point,
+        index: usize,
+    ) -> Option<(NodeId, Option<Point>)> {
         parts
             .runtime_state()
             .borrow()

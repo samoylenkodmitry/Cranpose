@@ -1392,7 +1392,7 @@ impl LayoutBuilderState {
         let mut next_state = 0;
         let kept = self.remeasure_changed_children(
             node_id,
-            &PlacedChildren::Layout(Rc::clone(&parts)),
+            &PlacedChildren::layout(Rc::clone(&parts)),
             &measured,
             ignores_child_sizes,
             |child_id| self.layout_child_change(parts.runtime_state(), &mut next_state, child_id),
