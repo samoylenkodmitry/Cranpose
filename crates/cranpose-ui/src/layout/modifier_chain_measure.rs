@@ -10,7 +10,7 @@ use super::{
     LayoutBuilderState, LayoutNodeContext, LayoutRuntimeState, ModifierChainInputs,
     coordinator_chain::{ChainMeasureTrace, CoordinatorFrame},
     inherited_alignment_lines,
-    layout_child_measurable::{ChildMeasurableList, MeasurableRoom},
+    layout_child_measurable::{ChildMeasurableList, MeasureChildren},
     layout_child_measure_state::index_placements,
 };
 use crate::{
@@ -54,13 +54,13 @@ impl LayoutBuilderState {
         mut pools: Option<super::VecPools<'_>>,
     ) -> Result<ModifierChainMeasurement, cranpose_core::NodeError> {
         let (mut empty_placements, mut empty_indices) = (Vec::new(), Vec::new());
-        let mut empty_room = MeasurableRoom::default();
+        let mut empty_room = MeasureChildren::default();
         let _child_errors = if let Some(pools) = pools.as_ref() {
             let child_errors = self.child_error.enter();
             self.bind_layout_children(
                 &mut applier,
                 (node_id, parts),
-                &pools.child_ids,
+                &pools.children,
                 super::ChildPass::Measure,
             )?;
             Some(child_errors)
@@ -74,7 +74,7 @@ impl LayoutBuilderState {
             Some(pools) => (
                 &mut pools.placements,
                 &mut pools.placement_indices,
-                &mut pools.measurables,
+                &mut pools.children,
             ),
             None => (&mut empty_placements, &mut empty_indices, &mut empty_room),
         };
@@ -121,7 +121,7 @@ impl LayoutBuilderState {
         self: &Rc<Self>,
         (node_id, parts, runtime_state): (NodeId, &LayoutParts, &LayoutRuntimeState),
         (chain, constraints): (ModifierChainInputs, Constraints),
-        buffers: (&mut Vec<Placement>, &mut Vec<usize>, &mut MeasurableRoom),
+        buffers: (&mut Vec<Placement>, &mut Vec<usize>, &mut MeasureChildren),
     ) -> ((Size, Point), ModifierChainMeasurement) {
         let state = parts.layout_state();
         let prev_geometry = (state.size(), state.content_offset());
@@ -146,7 +146,7 @@ impl LayoutBuilderState {
         (placements, placement_indices, room): (
             &mut Vec<Placement>,
             &mut Vec<usize>,
-            &mut MeasurableRoom,
+            &mut MeasureChildren,
         ),
     ) -> ModifierChainMeasurement {
         let _reading = self.context.measure_reads.reading(node_id);

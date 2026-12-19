@@ -12,7 +12,7 @@ use smallvec::SmallVec;
 
 use super::{
     CacheQuery, LayoutBuilderState, LayoutRuntimeState, MeasuredNode,
-    layout_runtime_state::ChildStatesRef,
+    layout_child_measurable::MeasureChildren, layout_runtime_state::ChildStatesRef,
 };
 use crate::{
     modifier::{Point, SharedParentData},
@@ -32,16 +32,17 @@ impl LayoutBuilderState {
         &self,
         applier: &mut MemoryApplier,
         (node_id, parts): (NodeId, &Rc<LayoutParts>),
-        child_ids: &[NodeId],
+        child_ids: &MeasureChildren,
         pass: ChildPass,
     ) -> Result<(), NodeError> {
         let mut runtime_state = parts.runtime_state().borrow_mut();
-        let Some(children) = runtime_state.bind_children(node_id, pass, child_ids.len()) else {
+        let Some(children) = runtime_state.bind_children(node_id, pass, child_ids.id_count())
+        else {
             return Ok(());
         };
         let mut list = children.list.borrow_mut();
         let mut bound = 0;
-        for &child_id in child_ids {
+        for child_id in child_ids.ids() {
             if self.bind_layout_child(applier, (children, parts), &mut list, bound, child_id)? {
                 bound += 1;
             }

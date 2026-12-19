@@ -178,10 +178,10 @@ impl Measurable for LayoutChildMeasurable<'_> {
 }
 
 // The children a node's measure policy measures, in a list lent by the
-// measure's `MeasurableRoom` until the measure ends.
+// measure's `MeasureChildren` until the measure ends.
 pub(super) struct ChildMeasurableList<'a, 'r> {
-    list: Vec<LayoutChildMeasurable<'a>>,
-    room: &'r mut MeasurableRoom,
+    list: Vec<PassChild<'a>>,
+    room: &'r mut MeasureChildren,
 }
 
 impl<'a> ChildMeasurableList<'a, '_> {
@@ -203,8 +203,10 @@ impl<'a> ChildMeasurableList<'a, '_> {
     // The child's data is read through `Any`, whose methods run no code of
     // the app: callers look for the layer under the runtime state's borrow.
     pub(super) fn popup_layer(&self) -> Option<&LayoutChildMeasurable<'a>> {
-        let last = self.list.last()?;
-        last.parts.record().is_window_popup_layer().then_some(last)
+        match self.list.last()? {
+            PassChild::Bound(last) if last.parts.record().is_window_popup_layer() => Some(last),
+            _ => None,
+        }
     }
 }
 
@@ -214,7 +216,10 @@ impl MeasurableList for ChildMeasurableList<'_, '_> {
     }
 
     fn get(&self, index: usize) -> Option<&dyn Measurable> {
-        self.list.get(index).map(|child| child as &dyn Measurable)
+        match self.list.get(index)? {
+            PassChild::Bound(child) => Some(child as &dyn Measurable),
+            PassChild::Id(_) => None,
+        }
     }
 }
 
@@ -226,14 +231,49 @@ impl Drop for ChildMeasurableList<'_, '_> {
     }
 }
 
-// The room of the list of children of one measure, kept empty between
-// measures for children of any borrow.
-#[derive(Default)]
-pub(super) struct MeasurableRoom(Vec<LayoutChildMeasurable<'static>>);
+// One child of a measure: its id while the measure binds the node's
+// children, then its entry for the node's measure policy.
+enum PassChild<'a> {
+    Id(NodeId),
+    Bound(LayoutChildMeasurable<'a>),
+}
 
-impl MeasurableRoom {
-    // The list of `children`, which `pass` measures, in this room. A node
-    // with no children, as most are, leaves the room as it is.
+const _: () = assert!(
+    size_of::<PassChild<'static>>() <= 16,
+    "a child of a measure stays at most 16 B"
+);
+
+// The children of one measure, in one list kept empty between measures:
+// their ids, which the measure binds, then their entries, which the
+// node's measure policy measures.
+#[derive(Default)]
+pub(super) struct MeasureChildren(Vec<PassChild<'static>>);
+
+impl MeasureChildren {
+    pub(super) fn set_ids(&mut self, ids: impl ExactSizeIterator<Item = NodeId>) {
+        self.0.clear();
+        self.0.reserve(ids.len());
+        self.0.extend(ids.map(PassChild::Id));
+    }
+
+    pub(super) fn id_count(&self) -> usize {
+        self.0.len()
+    }
+
+    // The ids `set_ids` took.
+    pub(super) fn ids(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.0.iter().filter_map(|child| match child {
+            PassChild::Id(id) => Some(*id),
+            PassChild::Bound(_) => None,
+        })
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    // The entries of `children`, which `pass` measures, in place of the ids.
+    // A node with no children, as most are, leaves the list as it is.
     pub(super) fn lend<'a>(
         &mut self,
         children: &'a [Rc<LayoutParts>],
@@ -242,10 +282,11 @@ impl MeasurableRoom {
         let mut list = Vec::new();
         if !children.is_empty() {
             list = std::mem::take(&mut self.0);
+            list.clear();
             list.extend(
                 children
                     .iter()
-                    .map(|parts| LayoutChildMeasurable::new(parts, pass)),
+                    .map(|parts| PassChild::Bound(LayoutChildMeasurable::new(parts, pass))),
             );
         }
         ChildMeasurableList { list, room: self }
@@ -253,11 +294,11 @@ impl MeasurableRoom {
 
     // Keeps the room of `list`, emptied, for children of any borrow: an
     // empty list collected in place keeps its allocation.
-    fn keep(&mut self, mut list: Vec<LayoutChildMeasurable<'_>>) {
+    fn keep(&mut self, mut list: Vec<PassChild<'_>>) {
         list.clear();
         self.0 = list
             .into_iter()
-            .map(|_| -> LayoutChildMeasurable<'static> { unreachable!("the list is empty") })
+            .map(|_| -> PassChild<'static> { unreachable!("the list is empty") })
             .collect();
     }
 }
