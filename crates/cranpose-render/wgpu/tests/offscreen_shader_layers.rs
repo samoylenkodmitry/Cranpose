@@ -201,20 +201,23 @@ fn checker(kind: &str, texels: &str) -> RuntimeShader {
 }
 
 // The settled page of `shader`'s cells drawn with `strategy` in a fresh
-// renderer, with the bytes of every offscreen texture its frames acquired.
+// renderer, with the bytes of the offscreen textures acquired by its first
+// frame. That frame acquires the input that every cell reads, with the first
+// cell it fills. How the later frames spread the other fills depends on the
+// GPU's timing: on Metal a frame sometimes fills the same count again.
 fn settled_cells(shader: &RuntimeShader, strategy: CompositingStrategy) -> (Vec<u8>, u64) {
     let page = page(shader, strategy, 0.0);
     let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
-    let mut acquired = 0;
+    let mut frame = support::capture_graph(&mut renderer, &page, SIZE, SIZE);
+    let first_frame_bytes = renderer
+        .last_frame_stats()
+        .expect("frame statistics")
+        .offscreen_total_bytes;
     for _ in 0..64 {
-        let frame = support::capture_graph(&mut renderer, &page, SIZE, SIZE);
-        acquired += renderer
-            .last_frame_stats()
-            .expect("frame statistics")
-            .offscreen_total_bytes;
         if !renderer.needs_frame_warmup() {
-            return (frame.pixels, acquired);
+            return (frame.pixels, first_frame_bytes);
         }
+        frame = support::capture_graph(&mut renderer, &page, SIZE, SIZE);
     }
     panic!("the page never settled");
 }
@@ -237,8 +240,8 @@ fn a_shader_blind_to_its_input_size_draws_over_one_transparent_texel() {
         let label = format!("checker cells, {strategy:?}");
         support::assert_same_bytes(&label, SIZE, &blind_pixels, &sized_pixels);
         assert_eq!(
-            sized_bytes - blind_bytes,
-            input - 4,
+            sized_bytes,
+            blind_bytes + input - 4,
             "the blind shader's input is one texel, {strategy:?}"
         );
     }
