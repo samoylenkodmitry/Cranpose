@@ -45,6 +45,11 @@ const ENTERING_VALUES: usize = 24;
 // The step at which the group enters: inside the steady ledger's window,
 // steps 61 to 120.
 const ENTERING_STEP: usize = 90;
+// The steps of the unordered scene that park its tails before the idle frames
+// start: fewer than the steady ledger's warm-up.
+const IDLE_AFTER_STEPS: usize = 16;
+// The frames with no change that a counted frame of the idle case ends.
+const IDLE_UPDATES: usize = 256;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BenchCase {
@@ -54,16 +59,18 @@ enum BenchCase {
     MovableParentFlip,
     MovableUnorderedDispose,
     ParkedRunOnce,
+    IdleRecycleFrames,
 }
 
 impl BenchCase {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::LazyMovableScroll,
         Self::LazyMovableHeavy,
         Self::LazyContextMenuScroll,
         Self::MovableParentFlip,
         Self::MovableUnorderedDispose,
         Self::ParkedRunOnce,
+        Self::IdleRecycleFrames,
     ];
 
     fn name(self) -> &'static str {
@@ -74,6 +81,7 @@ impl BenchCase {
             Self::MovableParentFlip => "movable_parent_flip",
             Self::MovableUnorderedDispose => "movable_unordered_dispose",
             Self::ParkedRunOnce => "parked_run_once",
+            Self::IdleRecycleFrames => "idle_recycle_frames",
         }
     }
 
@@ -85,6 +93,7 @@ impl BenchCase {
             "movable_parent_flip" => Some(Self::MovableParentFlip),
             "movable_unordered_dispose" => Some(Self::MovableUnorderedDispose),
             "parked_run_once" => Some(Self::ParkedRunOnce),
+            "idle_recycle_frames" => Some(Self::IdleRecycleFrames),
             _ => None,
         }
     }
@@ -139,6 +148,12 @@ enum Driver {
     },
     Flip(Rc<Cell<Option<MutableState<bool>>>>),
     Step(Rc<Cell<Option<MutableState<usize>>>>),
+    // The unordered scene's steps for the first IDLE_AFTER_STEPS frames, then
+    // frames that each end IDLE_UPDATES frames with no change.
+    IdleAfterSteps {
+        step: Rc<Cell<Option<MutableState<usize>>>>,
+        steps_left: Cell<usize>,
+    },
 }
 
 impl Driver {
@@ -161,13 +176,26 @@ impl Driver {
                 shell.app_context().enter(|| side.set(!side.get()));
                 shell.update();
             }
-            Self::Step(handle) => {
-                let step = handle.get().expect("step state captured");
-                shell.app_context().enter(|| step.set(step.get() + 1));
-                shell.update();
-            }
+            Self::Step(handle) => step_once(shell, handle),
+            Self::IdleAfterSteps { step, steps_left } => match steps_left.get() {
+                0 => {
+                    for _ in 0..IDLE_UPDATES {
+                        shell.update();
+                    }
+                }
+                left => {
+                    steps_left.set(left - 1);
+                    step_once(shell, step);
+                }
+            },
         }
     }
+}
+
+fn step_once(shell: &mut AppShell<GraphRenderer>, handle: &Cell<Option<MutableState<usize>>>) {
+    let step = handle.get().expect("step state captured");
+    shell.app_context().enter(|| step.set(step.get() + 1));
+    shell.update();
 }
 
 #[composable]
@@ -254,7 +282,8 @@ fn LazyMovableList(handle: Rc<Cell<Option<LazyListState>>>, case: BenchCase) {
         BenchCase::LazyMovableScroll | BenchCase::LazyContextMenuScroll => ITEM_COUNT,
         BenchCase::MovableParentFlip
         | BenchCase::MovableUnorderedDispose
-        | BenchCase::ParkedRunOnce => unreachable!("non-lazy case uses its own root"),
+        | BenchCase::ParkedRunOnce
+        | BenchCase::IdleRecycleFrames => unreachable!("non-lazy case uses its own root"),
     };
     LazyColumn(
         Modifier::empty().fill_max_size(),
@@ -270,7 +299,8 @@ fn LazyMovableList(handle: Rc<Cell<Option<LazyListState>>>, case: BenchCase) {
                         BenchCase::LazyContextMenuScroll => ContextMenuRowBody(index),
                         BenchCase::MovableParentFlip
                         | BenchCase::MovableUnorderedDispose
-                        | BenchCase::ParkedRunOnce => {
+                        | BenchCase::ParkedRunOnce
+                        | BenchCase::IdleRecycleFrames => {
                             unreachable!("non-lazy case uses its own root")
                         }
                     });
@@ -407,7 +437,8 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         | BenchCase::LazyContextMenuScroll
         | BenchCase::MovableParentFlip
         | BenchCase::MovableUnorderedDispose
-        | BenchCase::ParkedRunOnce => VIEWPORT,
+        | BenchCase::ParkedRunOnce
+        | BenchCase::IdleRecycleFrames => VIEWPORT,
     };
     let key = location_key(file!(), line!(), column!());
     match case {
@@ -476,7 +507,9 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
             shell.update();
             (shell, Driver::Flip(handle))
         }
-        BenchCase::MovableUnorderedDispose | BenchCase::ParkedRunOnce => {
+        BenchCase::MovableUnorderedDispose
+        | BenchCase::ParkedRunOnce
+        | BenchCase::IdleRecycleFrames => {
             cranpose_ui::set_idle_prefetch_passes(false);
             let handle = Rc::new(Cell::new(None));
             let captured = Rc::clone(&handle);
@@ -494,7 +527,15 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
                 (width as f32, height as f32),
             );
             shell.update();
-            (shell, Driver::Step(handle))
+            let driver = if case == BenchCase::IdleRecycleFrames {
+                Driver::IdleAfterSteps {
+                    step: handle,
+                    steps_left: Cell::new(IDLE_AFTER_STEPS),
+                }
+            } else {
+                Driver::Step(handle)
+            };
+            (shell, driver)
         }
     }
 }
