@@ -17,6 +17,11 @@
 //! `free` calls, the bytes its reallocs kept and the nodes it left, then
 //! those of the counted frames.
 //!
+//! `--semantics-every=N` reads the semantics tree after every Nth frame of
+//! the warm-up and of the counted frames, as an accessibility bridge that
+//! publishes the tree once a second does: from the first read on, layout
+//! notes each node it changes for the next one.
+//!
 //! Under valgrind, the stacks that hold `start` or `steady_frames` place a
 //! copy or a block in its phase.
 
@@ -279,18 +284,27 @@ fn steady_frames(
     window: DesktopWindow,
     mut surface: Option<&mut PresentSurface>,
     frames: usize,
+    semantics_every: usize,
 ) -> usize {
     let mut peak = 0;
-    for _ in 0..frames {
+    for frame in 0..frames {
         let region = LedgerRegion::new();
         if let Some(surface) = surface.as_deref_mut() {
             surface.frame(shell);
         } else {
             window.frame(shell);
         }
+        read_semantics(shell, frame, semantics_every);
         peak = peak.max(region.change().stats.allocations);
     }
     peak
+}
+
+// Reads the semantics tree after frame `frame` when it is an `every`th one.
+fn read_semantics(shell: &mut AppShell<WgpuRenderer>, frame: usize, every: usize) {
+    if every != 0 && frame.is_multiple_of(every) {
+        black_box(shell.semantics_tree());
+    }
 }
 
 fn main() {
@@ -298,6 +312,7 @@ fn main() {
     let frames = frames_arg("frames");
     let density: f32 = arg_or("density", 2.0);
     let present_images: u32 = arg_or("present-images", 0);
+    let semantics_every: usize = arg_or("semantics-every", 0);
     let force_full_repaint = std::env::args().any(|a| a == "--force-full-repaint");
     let print_stats = std::env::args().any(|a| a == "--print-stats");
     set_platform_launch_args(Arc::new(launch_args_from_command_line(
@@ -314,18 +329,28 @@ fn main() {
     let (mut shell, mut surface) = start(window, options);
     let started = region.change();
     let nodes = shell.debug_runtime_leak_stats().applier_stats.nodes_len;
-    for _ in 0..warmup {
+    if semantics_every != 0 {
+        shell.set_semantics_enabled(true);
+    }
+    for frame in 0..warmup {
         if let Some(surface) = surface.as_mut() {
             surface.frame(&mut shell);
         } else {
             window.frame(&mut shell);
         }
+        read_semantics(&mut shell, frame, semantics_every);
     }
     if let Some(surface) = surface.as_mut() {
         surface.settle_pipelines(&mut shell);
     }
     let region = LedgerRegion::new();
-    let peak_malloc = steady_frames(&mut shell, window, surface.as_mut(), frames);
+    let peak_malloc = steady_frames(
+        &mut shell,
+        window,
+        surface.as_mut(),
+        frames,
+        semantics_every,
+    );
     let steady = region.change();
     black_box(&mut shell);
     // The shell's teardown is no part of the counts.
