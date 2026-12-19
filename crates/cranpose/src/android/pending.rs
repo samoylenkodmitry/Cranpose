@@ -24,7 +24,10 @@ impl<T> Pending<T> {
     pub(crate) fn update<R>(&self, change: impl FnOnce(&mut T) -> R) -> R {
         let mut value = self.value.lock().unwrap_or_else(PoisonError::into_inner);
         let result = change(&mut value);
+        // The flag goes up under the lock: a loop that took the change in
+        // between would otherwise find the flag up again and lock for nothing.
         self.waiting.store(true, Ordering::Release);
+        drop(value);
         result
     }
 
