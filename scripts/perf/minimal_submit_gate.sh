@@ -112,17 +112,23 @@ build_bench() {
 # the instructions a frame: the pass holds the host's exclusive lock.
 exclusive() {
     local lock="$root/scripts/ci/with_host_lock.sh"
-    case "${CRANPOSE_HOST_LOCK_HELD:-}" in
-    exclusive) "$@" ;;
-    shared) die "the callgrind pass needs the exclusive host lock: run the gate outside a shared one" ;;
-    *) if [ -x "$lock" ]; then "$lock" --exclusive "$@"; else "$@"; fi ;;
-    esac
+    if [ "${CRANPOSE_HOST_LOCK_HELD:-}" = exclusive ]; then
+        "$@"
+    elif [ -x "$lock" ]; then
+        "$lock" --exclusive "$@"
+    else
+        "$@"
+    fi
 }
 
 # Run modes sequentially so GPU fences do not contend across concurrent
 # Valgrind processes and force extra UploadRing staging chunks.
 run_one_callgrind_pass() {
     local out_dir=$1
+    # Checked here and not in `exclusive`, whose output goes to the mode's log.
+    if [ "${CRANPOSE_HOST_LOCK_HELD:-}" = shared ]; then
+        die "the callgrind pass needs the exclusive host lock: run the gate outside a shared one"
+    fi
     mkdir -p "$out_dir"
     local mode
     for mode in "${MODES[@]}"; do

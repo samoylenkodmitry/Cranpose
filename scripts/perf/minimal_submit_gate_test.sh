@@ -128,6 +128,16 @@ actual=0
 parsed=$("$HERE/minimal_submit_gate.sh" --parse-out uncached 20 "$work_dir/empty.out" 2>&1) || actual=$?
 check "zero-instruction toggle miss fails loudly" 2 "collected zero instructions" "$parsed" "$actual"
 
+# A shared lock held by the caller deadlocks the exclusive callgrind pass, so
+# the gate refuses at once and says why on its own stderr.
+mkdir -p "$work_dir/stub"
+printf '#!/bin/sh\nexit 0\n' > "$work_dir/stub/valgrind"
+chmod +x "$work_dir/stub/valgrind"
+actual=0
+output=$(PATH="$work_dir/stub:$PATH" CRANPOSE_HOST_LOCK_HELD=shared \
+    "$HERE/minimal_submit_gate.sh" --binary "$work_dir/stub/valgrind" --skip-assert --dir "$work_dir/gate" 2>&1) || actual=$?
+check "the callgrind pass under a shared host lock names the lock" 2 "needs the exclusive host lock" "$output" "$actual"
+
 if [ "$failures" -gt 0 ]; then
     echo "$failures minimal submit gate check(s) failed" >&2
     exit 1

@@ -652,6 +652,9 @@ jobs:
       - name: Long-text full repaint retained benchmark
         run: just bench-wall-full-repaint --screen=long-text --tier=20 --frames=6
       - name: Minimal single-node per-frame submit overhead and instruction gate
+        # The gate takes the host lock itself: shared for its build, exclusive
+        # for its callgrind pass. It refuses to start under the job's shared one.
+        shell: bash --noprofile --norc -eo pipefail {0}
         run: just minimal-submit-gate
       - name: Build many-effect-layers launch bench (Linux)
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
