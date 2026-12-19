@@ -129,6 +129,9 @@
 # spread of `steady_ledger.sh --heap-spread` on samarch-1 at 88cfef17b (the C
 # heap moved by 0, 4K, 12K, 64K and 1M bytes), so a change past it marks the
 # row. The nightly counts no instructions.
+# The gauntlet-t12-a11y lines are gauntlet-t12's plus the difference of the
+# two rows in the head of a ledger A/B on samarch-1 (1b3d1f8c3), rounded
+# up, with gauntlet-t12's spreads.
 # The realloc_bytes rows come from the two runs of a self A/B of 88cfef17b,
 # whose benches' allocator counts the bytes each realloc keeps on the Rust
 # heap; the trace of valgrind, which names no thread, paired sizes across
@@ -196,6 +199,13 @@ gauntlet-t12     copied                     171184        253
 gauntlet-t12     realloc_bytes                3419          0
 gauntlet-t12     peak_malloc               2461.00       5.00
 gauntlet-t12     instructions          35986007.98    2078.30
+gauntlet-t12-a11y malloc                     591.22       1.65
+gauntlet-t12-a11y realloc                      2.76       0.05
+gauntlet-t12-a11y live                        77.24       3.95
+gauntlet-t12-a11y copied                     178515        253
+gauntlet-t12-a11y realloc_bytes                4787          0
+gauntlet-t12-a11y peak_malloc               2427.00       5.00
+gauntlet-t12-a11y instructions          36149825.05    2078.30
 feed             malloc                     240.10       0.00
 feed             realloc                      2.02       0.00
 feed             live                         8.95       0.00
