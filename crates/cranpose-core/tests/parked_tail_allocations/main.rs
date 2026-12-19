@@ -62,7 +62,7 @@ fn flip_allocations(tail: usize) -> (usize, usize) {
     composition
         .render(root_key, move || Root(entering, tail, Rc::clone(&counter)))
         .expect("initial render");
-    let mut flip = |composition: &mut Composition<MemoryApplier>, value: bool| {
+    let flip = |composition: &mut Composition<MemoryApplier>, value: bool| {
         entering.set(value);
         let region = Region::new(GLOBAL);
         composition
