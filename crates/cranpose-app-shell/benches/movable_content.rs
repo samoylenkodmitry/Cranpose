@@ -8,8 +8,8 @@ use std::{cell::Cell, hint::black_box, rc::Rc, time::Instant};
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::{
-    MutableState, location_key, remember, rememberMovableContentOf, rememberMutableStateOf,
-    with_current_composer, with_key,
+    MutableState, SlotTable, SlotsHost, location_key, remember, rememberMovableContentOf,
+    rememberMutableStateOf, with_current_composer, with_key,
 };
 use cranpose_foundation::lazy::{LazyItems, LazyListScope, LazyListState, rememberLazyListState};
 use cranpose_liquid::{LiquidContextMenu, LiquidShape, LiquidTheme, LiquidThemeSpec, SchemeMode};
@@ -45,9 +45,14 @@ const ENTERING_VALUES: usize = 24;
 // The step at which the group enters: inside the steady ledger's window,
 // steps 61 to 120.
 const ENTERING_STEP: usize = 90;
-// The steps of the unordered scene that park its tails before the idle frames
-// start: fewer than the steady ledger's warm-up.
+// The steps of the unordered scene that park its long tails first.
 const IDLE_AFTER_STEPS: usize = 16;
+// The steps of the nested short runs after those of the unordered scene: the
+// thread keeps their two buffers as small spares through the idle frames.
+// With the unordered steps, fewer than the steady ledger's warm-up.
+const NESTED_STEPS: usize = 4;
+// The remembered values after each nested entering group.
+const SHORT_TAIL: usize = 200;
 // The frames with no change that a counted frame of the idle case ends.
 const IDLE_UPDATES: usize = 256;
 
@@ -148,10 +153,12 @@ enum Driver {
     },
     Flip(Rc<Cell<Option<MutableState<bool>>>>),
     Step(Rc<Cell<Option<MutableState<usize>>>>),
-    // The unordered scene's steps for the first IDLE_AFTER_STEPS frames, then
-    // frames that each end IDLE_UPDATES frames with no change.
+    // The unordered scene's steps for the first IDLE_AFTER_STEPS frames, the
+    // nested short runs' steps for the next NESTED_STEPS, then frames that
+    // each end IDLE_UPDATES frames with no change.
     IdleAfterSteps {
         step: Rc<Cell<Option<MutableState<usize>>>>,
+        nested: Rc<Cell<Option<MutableState<usize>>>>,
         steps_left: Cell<usize>,
     },
 }
@@ -177,7 +184,11 @@ impl Driver {
                 shell.update();
             }
             Self::Step(handle) => step_once(shell, handle),
-            Self::IdleAfterSteps { step, steps_left } => match steps_left.get() {
+            Self::IdleAfterSteps {
+                step,
+                nested,
+                steps_left,
+            } => match steps_left.get() {
                 0 => {
                     for _ in 0..IDLE_UPDATES {
                         shell.update();
@@ -185,7 +196,7 @@ impl Driver {
                 }
                 left => {
                     steps_left.set(left - 1);
-                    step_once(shell, step);
+                    step_once(shell, if left > NESTED_STEPS { step } else { nested });
                 }
             },
         }
@@ -369,6 +380,46 @@ fn ParkedTail() {
     }
 }
 
+// `ENTERING_VALUES` remembered values.
+#[composable]
+fn EnteringValues() {
+    for index in 0..ENTERING_VALUES {
+        with_key(&index, || RememberedValue(index));
+    }
+}
+
+// `SHORT_TAIL` remembered values, which never change.
+#[composable]
+fn ShortTail() {
+    for index in 0..SHORT_TAIL {
+        with_key(&index, || RememberedValue(index));
+    }
+}
+
+// A group under a new key each step before `SHORT_TAIL` values, whose body
+// composes a separate slot table, where a group under the same key enters
+// before `SHORT_TAIL` values too: the two runs park their tails at once, in
+// two buffers that the thread then keeps as small spares.
+#[composable]
+fn NestedShortRuns(handle: Rc<Cell<Option<MutableState<usize>>>>) {
+    let step = rememberMutableStateOf(|| 0usize);
+    handle.set(Some(step));
+    let host = remember(|| Rc::new(SlotsHost::new(SlotTable::new()))).with(Rc::clone);
+    let current = step.get();
+    with_key(&current, || {
+        EnteringValues();
+        with_current_composer(|composer| {
+            composer
+                .subcompose_in(&host, None, |_| {
+                    with_key(&current, || EnteringValues());
+                    ShortTail();
+                })
+                .expect("nested slot table composes");
+        });
+    });
+    ShortTail();
+}
+
 // A group of values that enters before the tail at `ENTERING_STEP` and stays:
 // that step's insert run parks the long tail once, and no step after it parks
 // anything.
@@ -513,15 +564,18 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
             cranpose_ui::set_idle_prefetch_passes(false);
             let handle = Rc::new(Cell::new(None));
             let captured = Rc::clone(&handle);
+            let nested = Rc::new(Cell::new(None));
+            let nested_captured = Rc::clone(&nested);
             let mut shell = AppShell::new_with_size(
                 GraphRenderer::default(),
                 key,
-                move || {
-                    if case == BenchCase::ParkedRunOnce {
-                        ParkedRunRoot(Rc::clone(&captured));
-                    } else {
+                move || match case {
+                    BenchCase::ParkedRunOnce => ParkedRunRoot(Rc::clone(&captured)),
+                    BenchCase::IdleRecycleFrames => {
                         MovableUnorderedRoot(Rc::clone(&captured));
+                        NestedShortRuns(Rc::clone(&nested_captured));
                     }
+                    _ => MovableUnorderedRoot(Rc::clone(&captured)),
                 },
                 (width, height),
                 (width as f32, height as f32),
@@ -530,7 +584,8 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
             let driver = if case == BenchCase::IdleRecycleFrames {
                 Driver::IdleAfterSteps {
                     step: handle,
-                    steps_left: Cell::new(IDLE_AFTER_STEPS),
+                    nested,
+                    steps_left: Cell::new(IDLE_AFTER_STEPS + NESTED_STEPS),
                 }
             } else {
                 Driver::Step(handle)
