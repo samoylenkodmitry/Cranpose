@@ -92,6 +92,11 @@ name = "watcher_churn_allocations"
 path = "tests/watcher_churn_allocations/main.rs"
 harness = false
 
+[[test]]
+name = "parked_tail_allocations"
+path = "tests/parked_tail_allocations/main.rs"
+harness = false
+
 
 [[bench]]
 name = "observation_cleanup"

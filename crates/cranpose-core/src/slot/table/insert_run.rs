@@ -21,8 +21,9 @@ use crate::AnchorId;
 // keeps them in place and pays nothing more than before.
 const PARK_AFTER_INSERTS: u32 = 16;
 
-// The most records a kept tail buffer has room for. A larger one grew during a
-// large table shift, and keeping it would hold its memory on this thread.
+// The most records a spare tail buffer keeps room for past the end of a
+// frame in which no run used it: a buffer that grew for a long tail holds its
+// memory on this thread only while runs keep parking tails in it.
 const SPARE_PARKED_TAIL_CAPACITY: usize = 1024;
 
 #[derive(Default)]
@@ -30,6 +31,8 @@ pub(crate) struct ParkedTailStorage {
     groups: Vec<GroupRecord>,
     nodes: Vec<NodeRecord>,
     payload_order: Vec<u32>,
+    // Whether a run parked a tail in the buffer since the last frame ended.
+    used: bool,
     // Up to two spare tails chain here in a single Cell on the thread state.
     next: Option<Box<Self>>,
 }
@@ -40,6 +43,25 @@ impl ParkedTailStorage {
             && self.nodes.capacity() <= SPARE_PARKED_TAIL_CAPACITY
             && self.payload_order.capacity() <= SPARE_PARKED_TAIL_CAPACITY
     }
+}
+
+// A frame ends: a spare tail buffer larger than a small one leaves unless a
+// run parked a tail in it during the frame. A long run that ended holds no
+// memory past the frame after it; a tail parked every frame keeps its room.
+pub(crate) fn end_parked_tail_frame() {
+    crate::thread_state::try_runtimes(|state| {
+        let mut kept = None;
+        let mut next = state.spare_parked_tails.take();
+        while let Some(mut storage) = next {
+            next = storage.next.take();
+            if storage.used || storage.is_small_for_reuse() {
+                storage.used = false;
+                storage.next = kept;
+                kept = Some(storage);
+            }
+        }
+        state.spare_parked_tails.set(kept);
+    });
 }
 
 #[cold]
@@ -57,9 +79,7 @@ fn spare_parked_tail() -> Box<ParkedTailStorage> {
 #[cold]
 #[inline(never)]
 fn recycle_parked_tail(mut storage: Box<ParkedTailStorage>) {
-    if !storage.is_small_for_reuse() {
-        return;
-    }
+    storage.used = true;
     storage.groups.clear();
     storage.nodes.clear();
     storage.payload_order.clear();

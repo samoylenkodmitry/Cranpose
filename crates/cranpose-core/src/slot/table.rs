@@ -10,7 +10,7 @@ mod metadata;
 pub(in crate::slot) mod mutation;
 mod values;
 
-pub(crate) use insert_run::ParkedTailStorage;
+pub(crate) use insert_run::{ParkedTailStorage, end_parked_tail_frame};
 #[cfg(test)]
 pub(crate) use values::ValueSlotError;
 
