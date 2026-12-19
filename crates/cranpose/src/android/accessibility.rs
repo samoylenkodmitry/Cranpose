@@ -1,7 +1,7 @@
 #![expect(unsafe_code, reason = "JNI and NDK calls into the Android system")]
 
 use std::sync::{
-    Mutex, OnceLock, PoisonError,
+    Mutex, PoisonError,
     atomic::{AtomicBool, AtomicU8, Ordering},
 };
 
@@ -16,23 +16,15 @@ use jni::{
 use super::{
     accessibility_wire::{AccessibilityUpdate, AccessibilityWire},
     jni::{clear_pending_android_jni_exception, with_android_activity_env},
+    pending::Pending,
+    reader_requests::ReaderRequests,
 };
 use crate::{
     accessibility::{self, AccessibilitySnapshot},
     accessibility_publish_policy::AccessibilityPublishPolicy,
 };
 
-static ACTIVATIONS: OnceLock<Mutex<Vec<i32>>> = OnceLock::new();
-static CUSTOM_ACTIONS: OnceLock<Mutex<Vec<(i32, usize)>>> = OnceLock::new();
-static FOCUS_REQUESTS: OnceLock<Mutex<Vec<i32>>> = OnceLock::new();
-static VALUE_REQUESTS: OnceLock<Mutex<Vec<(i32, f32)>>> = OnceLock::new();
-static TEXT_REQUESTS: OnceLock<Mutex<Vec<(i32, String)>>> = OnceLock::new();
-static SELECTION_REQUESTS: OnceLock<Mutex<Vec<(i32, usize, usize)>>> = OnceLock::new();
-static SCROLL_REQUESTS: OnceLock<Mutex<Vec<(i32, bool)>>> = OnceLock::new();
-static EXPAND_REQUESTS: OnceLock<Mutex<Vec<(i32, bool)>>> = OnceLock::new();
-static LONG_CLICK_REQUESTS: OnceLock<Mutex<Vec<i32>>> = OnceLock::new();
-static DISMISS_REQUESTS: OnceLock<Mutex<Vec<i32>>> = OnceLock::new();
-static JUMP_REQUESTS: OnceLock<Mutex<Vec<(i32, usize)>>> = OnceLock::new();
+static READER_REQUESTS: Pending<ReaderRequests> = Pending::new(ReaderRequests::new());
 static LOOP_WAKER: Mutex<Option<android_activity::AndroidAppWaker>> = Mutex::new(None);
 static PLATFORM_ACCESSIBILITY_ENABLED: AtomicBool = AtomicBool::new(false);
 static HOST_TREE_LOST: AtomicBool = AtomicBool::new(false);
@@ -91,143 +83,10 @@ fn wake_loop() {
     }
 }
 
-fn activations() -> &'static Mutex<Vec<i32>> {
-    ACTIVATIONS.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-fn custom_actions() -> &'static Mutex<Vec<(i32, usize)>> {
-    CUSTOM_ACTIONS.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-fn focus_requests() -> &'static Mutex<Vec<i32>> {
-    FOCUS_REQUESTS.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-fn value_requests() -> &'static Mutex<Vec<(i32, f32)>> {
-    VALUE_REQUESTS.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-fn text_requests() -> &'static Mutex<Vec<(i32, String)>> {
-    TEXT_REQUESTS.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-fn selection_requests() -> &'static Mutex<Vec<(i32, usize, usize)>> {
-    SELECTION_REQUESTS.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-fn scroll_requests() -> &'static Mutex<Vec<(i32, bool)>> {
-    SCROLL_REQUESTS.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-/// Selections TalkBack asked text fields to take, as virtual view ids with
-/// the two ends in UTF-16 units, the anchor first.
-pub(crate) fn drain_selection_requests() -> Vec<(i32, usize, usize)> {
-    std::mem::take(
-        &mut *selection_requests()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
-    )
-}
-
-fn expand_requests() -> &'static Mutex<Vec<(i32, bool)>> {
-    EXPAND_REQUESTS.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-fn long_click_requests() -> &'static Mutex<Vec<i32>> {
-    LONG_CLICK_REQUESTS.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-fn dismiss_requests() -> &'static Mutex<Vec<i32>> {
-    DISMISS_REQUESTS.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-fn jump_requests() -> &'static Mutex<Vec<(i32, usize)>> {
-    JUMP_REQUESTS.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-pub(crate) fn drain_activations() -> Vec<i32> {
-    std::mem::take(&mut *activations().lock().unwrap_or_else(PoisonError::into_inner))
-}
-
-pub(crate) fn drain_custom_actions() -> Vec<(i32, usize)> {
-    std::mem::take(
-        &mut *custom_actions()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
-    )
-}
-
-/// The virtual view ids TalkBack put its cursor on since the last frame.
-pub(crate) fn drain_focus_requests() -> Vec<i32> {
-    std::mem::take(
-        &mut *focus_requests()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
-    )
-}
-
-/// Values TalkBack asked adjustable controls to take, as virtual view ids.
-pub(crate) fn drain_value_requests() -> Vec<(i32, f32)> {
-    std::mem::take(
-        &mut *value_requests()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
-    )
-}
-
-/// Text TalkBack or a voice tool handed to text fields, as virtual view ids.
-pub(crate) fn drain_text_requests() -> Vec<(i32, String)> {
-    std::mem::take(
-        &mut *text_requests()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
-    )
-}
-
-/// Containers TalkBack asked to page, as virtual view ids, and which way.
-pub(crate) fn drain_scroll_requests() -> Vec<(i32, bool)> {
-    std::mem::take(
-        &mut *scroll_requests()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
-    )
-}
-
-/// Controls TalkBack asked to open or to close, as virtual view ids.
-pub(crate) fn drain_expand_requests() -> Vec<(i32, bool)> {
-    std::mem::take(
-        &mut *expand_requests()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
-    )
-}
-
-/// Controls TalkBack asked for a long press on, as virtual view ids.
-pub(crate) fn drain_long_click_requests() -> Vec<i32> {
-    std::mem::take(
-        &mut *long_click_requests()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
-    )
-}
-
-/// Controls TalkBack asked to send away, as virtual view ids.
-pub(crate) fn drain_dismiss_requests() -> Vec<i32> {
-    std::mem::take(
-        &mut *dismiss_requests()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
-    )
-}
-
-/// Rows TalkBack asked a list for by number, as virtual view ids and the row
-/// counted from zero.
-pub(crate) fn drain_jump_requests() -> Vec<(i32, usize)> {
-    std::mem::take(
-        &mut *jump_requests()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
-    )
+// Swaps what the screen reader asked for since the last take into `taken`
+// and says whether it asked for anything; with nothing asked, it takes no lock.
+pub(crate) fn take_reader_requests(taken: &mut ReaderRequests) -> bool {
+    READER_REQUESTS.take_into(taken)
 }
 
 /// Hands TalkBack text to read out at once, with no control to move to.
@@ -408,10 +267,7 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     _class: JClass<'_>,
     virtual_id: jint,
 ) {
-    activations()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(virtual_id);
+    READER_REQUESTS.update(|requests| requests.activations.push(virtual_id));
     wake_loop();
 }
 
@@ -476,10 +332,7 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     _class: JClass<'_>,
     virtual_id: jint,
 ) {
-    focus_requests()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(virtual_id);
+    READER_REQUESTS.update(|requests| requests.focus.push(virtual_id));
     wake_loop();
 }
 
@@ -494,10 +347,11 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     if action_index < 0 {
         return;
     }
-    custom_actions()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push((virtual_id, action_index as usize));
+    READER_REQUESTS.update(|requests| {
+        requests
+            .custom_actions
+            .push((virtual_id, action_index as usize));
+    });
     wake_loop();
 }
 
@@ -509,10 +363,7 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     virtual_id: jint,
     value: jfloat,
 ) {
-    value_requests()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push((virtual_id, value));
+    READER_REQUESTS.update(|requests| requests.values.push((virtual_id, value)));
     wake_loop();
 }
 
@@ -530,10 +381,7 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     else {
         return;
     };
-    text_requests()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push((virtual_id, text));
+    READER_REQUESTS.update(|requests| requests.texts.push((virtual_id, text)));
     wake_loop();
 }
 
@@ -549,10 +397,7 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     let end_of_text = usize::MAX;
     let start = usize::try_from(start).unwrap_or(end_of_text);
     let end = usize::try_from(end).unwrap_or(end_of_text);
-    selection_requests()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push((virtual_id, start, end));
+    READER_REQUESTS.update(|requests| requests.selections.push((virtual_id, start, end)));
     wake_loop();
 }
 
@@ -564,10 +409,7 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     virtual_id: jint,
     forward: jboolean,
 ) {
-    scroll_requests()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push((virtual_id, forward));
+    READER_REQUESTS.update(|requests| requests.scrolls.push((virtual_id, forward)));
     wake_loop();
 }
 
@@ -582,10 +424,7 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     if index < 0 {
         return;
     }
-    jump_requests()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push((virtual_id, index as usize));
+    READER_REQUESTS.update(|requests| requests.jumps.push((virtual_id, index as usize)));
     wake_loop();
 }
 
@@ -597,10 +436,7 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     virtual_id: jint,
     open: jboolean,
 ) {
-    expand_requests()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push((virtual_id, open));
+    READER_REQUESTS.update(|requests| requests.expansions.push((virtual_id, open)));
     wake_loop();
 }
 
@@ -611,10 +447,7 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     _class: JClass<'_>,
     virtual_id: jint,
 ) {
-    long_click_requests()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(virtual_id);
+    READER_REQUESTS.update(|requests| requests.long_clicks.push(virtual_id));
     wake_loop();
 }
 
@@ -625,9 +458,6 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     _class: JClass<'_>,
     virtual_id: jint,
 ) {
-    dismiss_requests()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(virtual_id);
+    READER_REQUESTS.update(|requests| requests.dismissals.push(virtual_id));
     wake_loop();
 }

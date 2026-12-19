@@ -1,6 +1,6 @@
 #![expect(unsafe_code, reason = "JNI and NDK calls into the Android system")]
 
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 
 use android_activity::AndroidAppWaker;
 use cranpose_app_shell::ImeEditorState;
@@ -11,8 +11,11 @@ use jni::{
     sys::{jint, jlong},
 };
 
-use super::jni::{
-    clear_pending_android_jni_exception, load_cranpose_java_class, with_android_activity_env,
+use super::{
+    jni::{
+        clear_pending_android_jni_exception, load_cranpose_java_class, with_android_activity_env,
+    },
+    pending::Pending,
 };
 
 const TEXT_INPUT_CLASS: &str = "dev/cranpose/android/CranposeTextInput";
@@ -55,14 +58,14 @@ pub(crate) enum AndroidImeEvent {
 }
 
 pub(crate) struct AndroidImeEventQueue {
-    events: Mutex<Vec<AndroidImeEvent>>,
+    events: Pending<Vec<AndroidImeEvent>>,
     waker: OnceLock<AndroidAppWaker>,
 }
 
 impl AndroidImeEventQueue {
     pub(crate) fn new() -> Self {
         Self {
-            events: Mutex::new(Vec::new()),
+            events: Pending::new(Vec::new()),
             waker: OnceLock::new(),
         }
     }
@@ -72,18 +75,16 @@ impl AndroidImeEventQueue {
     }
 
     pub(crate) fn push(&self, event: AndroidImeEvent) {
-        self.lock_events().push(event);
+        self.events.update(|events| events.push(event));
         if let Some(waker) = self.waker.get() {
             waker.wake();
         }
     }
 
-    pub(crate) fn drain(&self) -> Vec<AndroidImeEvent> {
-        std::mem::take(&mut *self.lock_events())
-    }
-
-    fn lock_events(&self) -> MutexGuard<'_, Vec<AndroidImeEvent>> {
-        self.events.lock().unwrap_or_else(PoisonError::into_inner)
+    // Swaps the events the IME sent since the last take into `taken`; with
+    // none sent, it takes no lock.
+    pub(crate) fn take_into(&self, taken: &mut Vec<AndroidImeEvent>) -> bool {
+        self.events.take_into(taken)
     }
 }
 

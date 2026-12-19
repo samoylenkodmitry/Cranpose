@@ -29,6 +29,7 @@ use super::{
     haptics_queue::{HapticCommand, HapticQueue},
     jni::{clear_pending_android_jni_exception, with_android_activity_env},
     launch_args::decode_launch_arguments,
+    pending::Pending,
 };
 
 /// What the connectivity callback last reported, in one value so a read
@@ -46,7 +47,7 @@ static INSETS_RIGHT_PX: AtomicI32 = AtomicI32::new(0);
 static INSETS_BOTTOM_PX: AtomicI32 = AtomicI32::new(0);
 static INSETS_CHANGED: AtomicBool = AtomicBool::new(false);
 
-static PENDING_LAUNCH_ARGS: Mutex<Option<String>> = Mutex::new(None);
+static PENDING_LAUNCH_ARGS: Pending<Option<String>> = Pending::new(None);
 
 static LOOP_WAKER: OnceLock<Mutex<Option<android_activity::AndroidAppWaker>>> = OnceLock::new();
 
@@ -349,13 +350,12 @@ fn read_launch_arguments(app: &android_activity::AndroidApp) -> LaunchArgs {
 }
 
 pub(crate) fn apply_pending_platform_signals(
-    density: f32,
+    app: &android_activity::AndroidApp,
     shell: &mut Option<cranpose_app_shell::AppShell<cranpose_render_wgpu::WgpuRenderer>>,
 ) {
-    if let Some(payload) = PENDING_LAUNCH_ARGS
-        .lock()
-        .ok()
-        .and_then(|mut slot| slot.take())
+    let mut launch_args = None;
+    if PENDING_LAUNCH_ARGS.take_into(&mut launch_args)
+        && let Some(payload) = launch_args
     {
         set_platform_launch_args(Arc::new(decode_launch_arguments(&payload)));
         if let Some(shell) = shell {
@@ -364,7 +364,7 @@ pub(crate) fn apply_pending_platform_signals(
     }
 
     if INSETS_CHANGED.swap(false, Ordering::AcqRel) {
-        let density = density.max(f32::EPSILON);
+        let density = super::event_loop::get_display_density(app).max(f32::EPSILON);
         let insets = cranpose_ui::EdgeInsets {
             left: INSETS_LEFT_PX.load(Ordering::Acquire) as f32 / density,
             top: INSETS_TOP_PX.load(Ordering::Acquire) as f32 / density,
@@ -972,8 +972,6 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     let Some(payload) = super::jni::decode_jni_string(&mut env, payload) else {
         return;
     };
-    if let Ok(mut slot) = PENDING_LAUNCH_ARGS.lock() {
-        *slot = Some(payload);
-    }
+    PENDING_LAUNCH_ARGS.update(|slot| *slot = Some(payload));
     wake_native_loop();
 }

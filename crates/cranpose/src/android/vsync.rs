@@ -14,21 +14,21 @@ static UNAVAILABLE: AtomicBool = AtomicBool::new(false);
 
 static WAKER: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
 
+// Whether `WAKER` holds a waker, read where a frame asks for the next vsync
+// without taking its lock.
+static INSTALLED: AtomicBool = AtomicBool::new(false);
+
 pub(crate) fn install_waker(waker: impl Fn() + Send + Sync + 'static) {
     CALLBACK_POSTED.store(false, Ordering::Release);
     UNAVAILABLE.store(false, Ordering::Release);
     LAST_VSYNC_NS.store(0, Ordering::Relaxed);
     VSYNC_PERIOD_NS.store(0, Ordering::Relaxed);
     *WAKER.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(waker));
+    INSTALLED.store(true, Ordering::Release);
 }
 
 pub(crate) fn request_wake_at_next_vsync() -> bool {
-    if UNAVAILABLE.load(Ordering::Relaxed)
-        || WAKER
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_none()
-    {
+    if UNAVAILABLE.load(Ordering::Relaxed) || !INSTALLED.load(Ordering::Acquire) {
         return false;
     }
     if CALLBACK_POSTED.swap(true, Ordering::AcqRel) {

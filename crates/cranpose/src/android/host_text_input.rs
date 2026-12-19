@@ -40,7 +40,9 @@ impl AndroidInputMethod {
     /// Hands what the keyboard typed since the last turn to `shell`, and the focused field's
     /// text to the keyboard.
     pub fn pump(&self, shell: &mut AppShell<WgpuRenderer>) {
-        for event in self.queue.drain() {
+        let mut events = Vec::new();
+        self.queue.take_into(&mut events);
+        for event in events {
             // The keyboard of an immersive app is a panel of the system, which gives the app's
             // window no inset
             if !matches!(event, AndroidImeEvent::ImeInsetsChanged { .. }) {
