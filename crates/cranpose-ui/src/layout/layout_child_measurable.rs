@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     modifier::Size,
-    widgets::nodes::{IntrinsicKind, LayoutParts},
+    widgets::nodes::{IntrinsicKind, LayoutParts, NodeChildren},
 };
 
 // A parent's entry for one child in one pass: the child's parts, which hold
@@ -180,7 +180,7 @@ impl Measurable for LayoutChildMeasurable<'_> {
 // The children a node's measure policy measures, in a list lent by the
 // measure's `MeasureChildren` until the measure ends.
 pub(super) struct ChildMeasurableList<'a, 'r> {
-    list: Vec<PassChild<'a>>,
+    list: Vec<LayoutChildMeasurable<'a>>,
     room: &'r mut MeasureChildren,
 }
 
@@ -203,10 +203,8 @@ impl<'a> ChildMeasurableList<'a, '_> {
     // The child's data is read through `Any`, whose methods run no code of
     // the app: callers look for the layer under the runtime state's borrow.
     pub(super) fn popup_layer(&self) -> Option<&LayoutChildMeasurable<'a>> {
-        match self.list.last()? {
-            PassChild::Bound(last) if last.parts.record().is_window_popup_layer() => Some(last),
-            _ => None,
-        }
+        let last = self.list.last()?;
+        last.parts.record().is_window_popup_layer().then_some(last)
     }
 }
 
@@ -216,44 +214,47 @@ impl MeasurableList for ChildMeasurableList<'_, '_> {
     }
 
     fn get(&self, index: usize) -> Option<&dyn Measurable> {
-        match self.list.get(index)? {
-            PassChild::Bound(child) => Some(child as &dyn Measurable),
-            PassChild::Id(_) => None,
-        }
+        self.list.get(index).map(|child| child as &dyn Measurable)
     }
 }
 
 impl Drop for ChildMeasurableList<'_, '_> {
     fn drop(&mut self) {
         if self.list.capacity() != 0 {
-            self.room.keep(std::mem::take(&mut self.list));
+            self.room.0 = retyped(std::mem::take(&mut self.list));
         }
     }
 }
 
-// One child of a measure: its id while the measure binds the node's
-// children, then its entry for the node's measure policy.
-enum PassChild<'a> {
-    Id(NodeId),
-    Bound(LayoutChildMeasurable<'a>),
+// A child's id in the list of a measure, in the room of the child's entry:
+// the ids and then the entries take the same room.
+struct ChildIdSlot {
+    id: NodeId,
+    _entry_room: usize,
 }
 
 const _: () = assert!(
-    size_of::<PassChild<'static>>() <= 16,
-    "a child of a measure stays at most 16 B"
+    size_of::<ChildIdSlot>() == size_of::<LayoutChildMeasurable<'static>>()
+        && align_of::<ChildIdSlot>() == align_of::<LayoutChildMeasurable<'static>>(),
+    "a child's id takes the room of its entry"
 );
 
-// The children of one measure, in one list kept empty between measures:
-// their ids, which the measure binds, then their entries, which the
-// node's measure policy measures.
+impl From<NodeId> for ChildIdSlot {
+    fn from(id: NodeId) -> Self {
+        Self { id, _entry_room: 0 }
+    }
+}
+
+// The children of one measure, in one list kept between measures: their
+// ids, which the measure binds, then their entries, which the node's
+// measure policy measures.
 #[derive(Default)]
-pub(super) struct MeasureChildren(Vec<PassChild<'static>>);
+pub(super) struct MeasureChildren(Vec<ChildIdSlot>);
 
 impl MeasureChildren {
-    pub(super) fn set_ids(&mut self, ids: impl ExactSizeIterator<Item = NodeId>) {
+    pub(super) fn set_ids(&mut self, children: &NodeChildren) {
         self.0.clear();
-        self.0.reserve(ids.len());
-        self.0.extend(ids.map(PassChild::Id));
+        children.extend_into(&mut self.0);
     }
 
     pub(super) fn id_count(&self) -> usize {
@@ -262,18 +263,15 @@ impl MeasureChildren {
 
     // The ids `set_ids` took.
     pub(super) fn ids(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.0.iter().filter_map(|child| match child {
-            PassChild::Id(id) => Some(*id),
-            PassChild::Bound(_) => None,
-        })
+        self.0.iter().map(|slot| slot.id)
     }
 
     pub(super) fn clear(&mut self) {
         self.0.clear();
     }
 
-    // The entries of `children`, which `pass` measures, in place of the ids.
-    // A node with no children, as most are, leaves the list as it is.
+    // The entries of `children`, which `pass` measures, in the room of the
+    // ids. A node with no children, as most are, leaves the list as it is.
     pub(super) fn lend<'a>(
         &mut self,
         children: &'a [Rc<LayoutParts>],
@@ -281,24 +279,23 @@ impl MeasureChildren {
     ) -> ChildMeasurableList<'a, '_> {
         let mut list = Vec::new();
         if !children.is_empty() {
-            list = std::mem::take(&mut self.0);
-            list.clear();
+            list = retyped(std::mem::take(&mut self.0));
             list.extend(
                 children
                     .iter()
-                    .map(|parts| PassChild::Bound(LayoutChildMeasurable::new(parts, pass))),
+                    .map(|parts| LayoutChildMeasurable::new(parts, pass)),
             );
         }
         ChildMeasurableList { list, room: self }
     }
+}
 
-    // Keeps the room of `list`, emptied, for children of any borrow: an
-    // empty list collected in place keeps its allocation.
-    fn keep(&mut self, mut list: Vec<PassChild<'_>>) {
-        list.clear();
-        self.0 = list
-            .into_iter()
-            .map(|_| -> PassChild<'static> { unreachable!("the list is empty") })
-            .collect();
-    }
+// `list`, emptied, as a list of `U`, whose size and alignment the callers
+// keep equal to `T`'s: an empty list collected in place keeps its
+// allocation.
+fn retyped<T, U>(mut list: Vec<T>) -> Vec<U> {
+    list.clear();
+    list.into_iter()
+        .map(|_| -> U { unreachable!("the list is empty") })
+        .collect()
 }

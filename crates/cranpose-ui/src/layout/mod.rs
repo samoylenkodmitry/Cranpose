@@ -1323,7 +1323,7 @@ impl LayoutBuilderState {
         let bound = applier.with_node::<LayoutNode, _>(node_id, |node| {
             let parts = Rc::clone(node.layout_parts());
             let chain = parts.runtime_state().borrow_mut().bind_node(node);
-            pools.children.set_ids(node.children.iter());
+            pools.children.set_ids(&node.children);
             (parts, chain)
         });
         let (parts, chain) = match bound {
@@ -1557,7 +1557,7 @@ impl LayoutBuilderState {
         };
         let pools = (!is_empty_leaf).then(|| {
             let mut pools = VecPools::acquire(&self.frame_arena);
-            pools.children.set_ids(node.children.iter());
+            pools.children.set_ids(&node.children);
             pools
         });
         LayoutNodeVisit::Measure(LayoutNodeMeasure {
