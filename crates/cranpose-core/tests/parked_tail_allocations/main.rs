@@ -66,7 +66,9 @@ fn Root(
         with_key(&index, || Entering(key.value(), Rc::clone(&entered)));
     }
     with_key(&"items", || Items(LONG_TAIL - SHORT_TAIL));
-    with_key(&"short", || Entering(short_key.value(), Rc::clone(&entered)));
+    with_key(&"short", || {
+        Entering(short_key.value(), Rc::clone(&entered))
+    });
     with_key(&"tail", || Items(SHORT_TAIL));
 }
 
@@ -96,7 +98,8 @@ impl Scene {
     fn new() -> Self {
         let mut composition = Composition::new(MemoryApplier::new());
         let runtime = composition.runtime_handle();
-        let long_keys = std::array::from_fn(|_| MutableState::with_runtime(0usize, runtime.clone()));
+        let long_keys =
+            std::array::from_fn(|_| MutableState::with_runtime(0usize, runtime.clone()));
         let short_key = MutableState::with_runtime(0usize, runtime);
         let entered = Rc::new(Cell::new(0usize));
         let counter = Rc::clone(&entered);
