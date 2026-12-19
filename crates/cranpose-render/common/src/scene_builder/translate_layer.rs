@@ -5,7 +5,7 @@
 use std::ops::{Range, RangeInclusive};
 
 use cranpose_core::{MemoryApplier, NodeId, RecordId, collections::map::HashMap};
-use cranpose_ui::{ModifierNodeSlices, Point, Rect, Size, widgets::LayoutState};
+use cranpose_ui::{LayoutNode, ModifierNodeSlices, Point, Rect, Size, widgets::LayoutState};
 
 use super::{
     DrawTarget, GraphChanges, GroupPaint, Inherited, KeptChild, OwnDraws, ParentOrigin,
@@ -13,7 +13,7 @@ use super::{
     WrapperPlacement, Wrapping, clear_wrapper_draws, collect_wrapper_chain, hit_test_from_slices,
     layer_and_node_bounds, layer_identity, modifier_slices_have_origin_sinks,
     owned_leaf::LeafOwnership,
-    placed_child_geometry, placing_transform, read_node_data, read_node_data_with_applier,
+    placed_geometry_in, placing_transform, read_node_data, read_node_data_with_applier,
     retained_wrapper_matches_layout, set_bounds, shaped_graphics_layer,
     shaped_outer_graphics_layer,
     text_node::{draws_text_alone, translate_leaf_text},
@@ -439,8 +439,9 @@ pub(super) fn collect_placed_fresh(
     placed_fresh: &mut Vec<PlacedChild>,
 ) {
     placed_fresh.clear();
+    let mut layouts = applier.typed_nodes::<LayoutNode>();
     fresh_children.for_each(|id| {
-        if let Some(geometry) = placed_child_geometry(applier, id) {
+        if let Some(geometry) = placed_geometry_in(&mut layouts, applier, id) {
             placed_fresh.push(PlacedChild {
                 id,
                 geometry,

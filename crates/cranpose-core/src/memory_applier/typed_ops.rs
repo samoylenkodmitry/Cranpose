@@ -283,6 +283,13 @@ impl MemoryApplier {
         }
     }
 
+    /// Reads live nodes of type `N` with the type check of their slab kept, for a run of reads
+    /// such as the children of one node.
+    #[inline]
+    pub fn typed_nodes<N: Node + 'static>(&self) -> super::TypedNodes<'_, N> {
+        super::TypedNodes::new(self)
+    }
+
     /// Mutably borrows the live node `id` directly as `N`, skipping trait-object downcasting when
     /// `N` is stored in a typed slab.
     #[inline]

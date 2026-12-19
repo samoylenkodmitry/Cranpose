@@ -15,11 +15,13 @@ mod applier_impl;
 mod debug_stats;
 mod lent_node;
 mod node_slab;
+mod typed_nodes;
 mod typed_ops;
 pub use debug_stats::MemoryApplierDebugStats;
 pub use lent_node::LentNode;
 use lent_node::TypedRestore;
 pub(crate) use node_slab::{DenseSlot, NodeSlabs, PooledShell};
+pub use typed_nodes::TypedNodes;
 pub(crate) use typed_ops::EmittedNode;
 
 /// The stock [`Applier`]: it keeps nodes in memory under ids that stay stable for the life of the

@@ -24,9 +24,13 @@ struct Leaf(u32);
 
 impl Node for Leaf {}
 
-// Emits a `Parent` and a `Leaf` under it, each into its own typed slab.
-fn compose_slab_nodes(composition: &mut Composition<MemoryApplier>) -> (NodeId, NodeId) {
-    let ids = std::rc::Rc::new(std::cell::Cell::new(None));
+// Emits a `Parent` and under it a `Leaf` of each label of `leaves`, the
+// parent and the leaves each into their own typed slab.
+fn compose_slab_nodes(
+    composition: &mut Composition<MemoryApplier>,
+    leaves: &'static [u32],
+) -> (NodeId, Vec<NodeId>) {
+    let ids = std::rc::Rc::new(std::cell::RefCell::new(None));
     let out = std::rc::Rc::clone(&ids);
     composition
         .render(Key(1), move || {
@@ -36,15 +40,21 @@ fn compose_slab_nodes(composition: &mut Composition<MemoryApplier>) -> (NodeId, 
                     ..Parent::default()
                 });
                 composer.push_parent(parent);
-                let leaf = composer.emit_node(|| Leaf(2));
-                composer.compose_no_children(leaf, false);
+                let leaves = leaves
+                    .iter()
+                    .map(|&label| {
+                        let leaf = composer.emit_node(|| Leaf(label));
+                        composer.compose_no_children(leaf, false);
+                        leaf
+                    })
+                    .collect();
                 composer.pop_parent();
-                (parent, leaf)
+                (parent, leaves)
             });
-            out.set(Some(ids));
+            *out.borrow_mut() = Some(ids);
         })
         .expect("compose the slab nodes");
-    ids.get().expect("the composition ran")
+    ids.take().expect("the composition ran")
 }
 
 fn parent_label(applier: &MemoryApplier, id: NodeId) -> Option<u32> {
@@ -66,7 +76,8 @@ fn relabel_leaf(applier: &mut MemoryApplier, id: NodeId, label: u32) -> bool {
 #[test]
 fn a_typed_read_finds_a_slab_node_as_its_own_type_only() {
     let mut composition = Composition::new(MemoryApplier::new());
-    let (parent, leaf) = compose_slab_nodes(&mut composition);
+    let (parent, leaves) = compose_slab_nodes(&mut composition, &[2]);
+    let leaf = leaves[0];
     let mut applier = composition.applier_mut();
 
     assert_eq!(parent_label(&applier, parent), Some(1));
@@ -131,4 +142,27 @@ fn a_typed_read_of_an_id_never_made_reads_none() {
 
     assert_eq!(leaf_label(&applier, never), None);
     assert!(!relabel_leaf(&mut applier, never, 2));
+}
+
+#[test]
+fn a_run_of_typed_reads_finds_each_node_as_its_own_type_only() {
+    let mut composition = Composition::new(MemoryApplier::new());
+    let (parent, leaves) = compose_slab_nodes(&mut composition, &[2, 3]);
+    let mut applier = composition.applier_mut();
+    let boxed = applier.create(Box::new(Leaf(4)));
+    let high = NodeId(2_000_000_000);
+    let inserted = applier.insert_recycled_node_or_create(high, Box::new(Leaf(5)));
+    assert_eq!(inserted.id, high);
+    let missing = NodeId(2_000_000_001);
+
+    let mut reads = applier.typed_nodes::<Leaf>();
+    let labels: Vec<_> = [leaves[0], parent, leaves[1], boxed, high, missing]
+        .into_iter()
+        .map(|id| reads.get(id).map(|leaf| leaf.0))
+        .collect();
+    assert_eq!(
+        labels,
+        [Some(2), None, Some(3), Some(4), Some(5), None],
+        "a Parent read after a Leaf is no Leaf"
+    );
 }
