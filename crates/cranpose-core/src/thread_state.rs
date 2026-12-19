@@ -43,6 +43,7 @@ pub(crate) struct ThreadCells {
     pub(crate) active_composer_ptr: Cell<usize>,
     pub(crate) active_local_stack_id: Cell<u64>,
     pub(crate) thread_exiting: Cell<bool>,
+    pub(crate) long_tails: Cell<crate::slot::LongTailFrames>,
     // The seed the last map of the thread took, under `fixed-hash-seed`.
     #[cfg(all(
         feature = "fixed-hash-seed",
@@ -77,6 +78,7 @@ impl ThreadCells {
             active_composer_ptr: Cell::new(0),
             active_local_stack_id: Cell::new(u64::MAX),
             thread_exiting: Cell::new(false),
+            long_tails: Cell::new(crate::slot::LongTailFrames::NONE),
             #[cfg(all(
                 feature = "fixed-hash-seed",
                 not(feature = "std-hash"),

@@ -28,12 +28,33 @@ const LONG_TAIL: usize = 1500;
 const ENTERING_ITEMS: usize = 24;
 // The entering groups before all the items.
 const LONG_RUNS: usize = 3;
+// The items of five remembered values each after the wide entering group:
+// with the short entering group and its items after them, a run of fewer
+// groups than a small buffer holds and more values.
+const WIDE_ITEMS: usize = 200;
 
 // One group with one remembered value: each value that enters counts toward
 // parking.
 #[cranpose_macros::composable]
 fn Item() {
     remember(|| ());
+}
+
+// One group with five remembered values.
+#[cranpose_macros::composable]
+fn WideItem() {
+    remember(|| 0u8);
+    remember(|| 1u8);
+    remember(|| 2u8);
+    remember(|| 3u8);
+    remember(|| 4u8);
+}
+
+#[cranpose_macros::composable]
+fn WideItems() {
+    for index in 0..WIDE_ITEMS {
+        with_key(&index, || WideItem());
+    }
 }
 
 #[cranpose_macros::composable]
@@ -53,12 +74,14 @@ fn Entering(key: usize, entered: Rc<Cell<usize>>) {
     });
 }
 
-// The entering groups, `LONG_RUNS` before all the items and one before the
-// last `SHORT_TAIL` of them. In groups of their own, the items stay out of
-// the root's children, which the entering groups' keys are matched against.
+// The entering groups: `LONG_RUNS` before all the items, one before the
+// wide items and one before the last `SHORT_TAIL` items. In groups of their
+// own, the items stay out of the root's children, which the entering groups'
+// keys are matched against.
 #[cranpose_macros::composable]
 fn Root(
     long_keys: [MutableState<usize>; LONG_RUNS],
+    wide_key: MutableState<usize>,
     short_key: MutableState<usize>,
     entered: Rc<Cell<usize>>,
 ) {
@@ -66,6 +89,10 @@ fn Root(
         with_key(&index, || Entering(key.value(), Rc::clone(&entered)));
     }
     with_key(&"items", || Items(LONG_TAIL - SHORT_TAIL));
+    with_key(&"wide", || {
+        Entering(wide_key.value(), Rc::clone(&entered));
+    });
+    with_key(&"wide items", || WideItems());
     with_key(&"short", || {
         Entering(short_key.value(), Rc::clone(&entered));
     });
@@ -76,6 +103,8 @@ fn Root(
 enum Run {
     Short,
     Long,
+    // Fewer groups than a small buffer holds and more remembered values.
+    Wide,
 }
 
 // The allocator calls of a frame's composition and of its end.
@@ -87,6 +116,7 @@ struct Frame {
 struct Scene {
     composition: Composition<MemoryApplier>,
     long_keys: [MutableState<usize>; LONG_RUNS],
+    wide_key: MutableState<usize>,
     short_key: MutableState<usize>,
     entered: Rc<Cell<usize>>,
 }
@@ -100,18 +130,20 @@ impl Scene {
         let runtime = composition.runtime_handle();
         let long_keys =
             std::array::from_fn(|_| MutableState::with_runtime(0usize, runtime.clone()));
+        let wide_key = MutableState::with_runtime(0usize, runtime.clone());
         let short_key = MutableState::with_runtime(0usize, runtime);
         let entered = Rc::new(Cell::new(0usize));
         let counter = Rc::clone(&entered);
         let root_key = location_key(file!(), line!(), column!());
         composition
             .render(root_key, move || {
-                Root(long_keys, short_key, Rc::clone(&counter));
+                Root(long_keys, wide_key, short_key, Rc::clone(&counter));
             })
             .expect("initial render");
         let mut scene = Self {
             composition,
             long_keys,
+            wide_key,
             short_key,
             entered,
         };
@@ -125,6 +157,7 @@ impl Scene {
     fn park(&mut self, run: Run) -> Frame {
         match run {
             Run::Short => self.enter(&[self.short_key]),
+            Run::Wide => self.enter(&[self.wide_key]),
             Run::Long => self.park_long(1),
         }
     }
@@ -180,13 +213,15 @@ fn streak_calls(run: Run) -> usize {
 }
 
 fn a_long_run_parked_each_frame_allocates_as_a_short_one() {
-    let long = streak_calls(Run::Long);
     let short = streak_calls(Run::Short);
-    assert!(
-        long <= short,
-        "a group entering before {LONG_TAIL} items each frame made {long} allocator calls, \
-         before {SHORT_TAIL} items {short}"
-    );
+    for run in [Run::Long, Run::Wide] {
+        let calls = streak_calls(run);
+        assert!(
+            calls <= short,
+            "a group entering before a long run each frame made {calls} allocator calls, \
+             before {SHORT_TAIL} items {short}"
+        );
+    }
 }
 
 // The blocks that the next two frame ends free after a frame that parks a
