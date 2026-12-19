@@ -3,11 +3,12 @@
 
 use std::rc::Rc;
 
-use cranpose_core::{Applier, NodeId};
+use cranpose_core::{Applier, ApplierGuard, MemoryApplier, NodeError, NodeId};
 use cranpose_ui_layout::{Constraints, MeasurableList, Measurables, Placement};
 
 use super::{
-    LayoutBuilderState, LayoutNodeContext, LayoutRuntimeState, ModifierChainInputs,
+    LayoutBuilderState, LayoutNodeContext, LayoutNodeMeasure, LayoutRuntimeState, MeasuredNode,
+    ModifierChainInputs,
     coordinator_chain::{ChainMeasureTrace, CoordinatorFrame},
     inherited_alignment_lines,
     layout_child_measurable::ChildMeasurableList,
@@ -33,8 +34,8 @@ pub(super) struct ModifierChainMeasurement {
 
 impl ModifierChainMeasurement {
     #[inline]
-    pub(super) fn measured_node(&self) -> super::MeasuredNode {
-        super::MeasuredNode::new(self.size, self.offset, self.content_offset)
+    pub(super) fn measured_node(&self) -> MeasuredNode {
+        MeasuredNode::new(self.size, self.offset, self.content_offset)
             .with_alignment_lines(self.alignment_lines)
             .with_window_root(self.window_root)
     }
@@ -45,14 +46,53 @@ impl ModifierChainMeasurement {
     reason = "the chain measure in its file"
 )]
 impl LayoutBuilderState {
-    pub(super) fn run_layout_node_measure(
+    // Measures a layout node that `visit_layout_node` found changed, through
+    // its modifier chain and measure policy, and stores the measurement in
+    // the node's parts. Out of line: a kept or cached node, which most visits
+    // find, returns without the stack room and registers of the measure.
+    #[inline(never)]
+    pub(super) fn measure_changed_layout_node(
         self: &Rc<Self>,
-        mut applier: cranpose_core::ApplierGuard<'_, cranpose_core::MemoryApplier>,
+        applier: ApplierGuard<'_, MemoryApplier>,
+        node_id: NodeId,
+        constraints: Constraints,
+        LayoutNodeMeasure {
+            parts,
+            chain,
+            pools,
+        }: LayoutNodeMeasure<'_>,
+    ) -> Result<MeasuredNode, NodeError> {
+        let measurement =
+            self.run_layout_node_measure(applier, (node_id, &parts), chain, constraints, pools)?;
+        let measured = measurement.measured_node();
+
+        // The node's parts hold all its measure writes: no lookup of it.
+        let layout_state = parts.layout_state();
+        if measurement.moved_coordinators && layout_state.size() == measurement.size {
+            layout_state.note_geometry_change(node_id, &self.context);
+        }
+        layout_state.set_size(Some(node_id), measurement.size, &self.context);
+        layout_state.set_content_offset(Some(node_id), measurement.content_offset);
+        let cache = parts.cache();
+        cache.store_held_measurement(
+            constraints,
+            measured,
+            measurement.hold,
+            measurement.ignores_child_sizes,
+        );
+        cache.clear_measure_and_layout_dirt();
+        self.mark_invalidations(node_id, measurement.invalidations);
+        Ok(measured)
+    }
+
+    fn run_layout_node_measure(
+        self: &Rc<Self>,
+        mut applier: ApplierGuard<'_, MemoryApplier>,
         (node_id, parts): (NodeId, &Rc<LayoutParts>),
         chain: ModifierChainInputs,
         constraints: Constraints,
         mut pools: Option<super::VecPools<'_>>,
-    ) -> Result<ModifierChainMeasurement, cranpose_core::NodeError> {
+    ) -> Result<ModifierChainMeasurement, NodeError> {
         let (mut empty_placements, mut empty_indices) = (Vec::new(), Vec::new());
         let _child_errors = if let Some(pools) = pools.as_ref() {
             let child_errors = self.child_error.enter();

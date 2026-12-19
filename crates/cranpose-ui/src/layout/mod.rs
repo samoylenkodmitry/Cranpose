@@ -1279,32 +1279,8 @@ impl LayoutBuilderState {
                 Err(err) => return Err(err),
             }
         };
-        let LayoutNodeMeasure {
-            parts,
-            chain,
-            pools,
-        } = measure;
-        let measurement =
-            self.run_layout_node_measure(applier, (node_id, &parts), chain, constraints, pools)?;
-        let measured = measurement.measured_node();
-
-        // The node's parts hold all its measure writes: no lookup of it.
-        let layout_state = parts.layout_state();
-        if measurement.moved_coordinators && layout_state.size() == measurement.size {
-            layout_state.note_geometry_change(node_id, &self.context);
-        }
-        layout_state.set_size(Some(node_id), measurement.size, &self.context);
-        layout_state.set_content_offset(Some(node_id), measurement.content_offset);
-        let cache = parts.cache();
-        cache.store_held_measurement(
-            constraints,
-            measured,
-            measurement.hold,
-            measurement.ignores_child_sizes,
-        );
-        cache.clear_measure_and_layout_dirt();
-        self.mark_invalidations(node_id, measurement.invalidations);
-        Ok(Some(measured))
+        self.measure_changed_layout_node(applier, node_id, constraints, measure)
+            .map(Some)
     }
 
     /// The intrinsic size `kind` names of a layout node, through its modifier
