@@ -2,21 +2,18 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use cranpose_core::{NodeError, NodeId, NodeIdCell};
+use cranpose_core::{NodeId, NodeIdCell};
 
-use super::super::LayoutBuilderState;
 use crate::{thread_state, widgets::nodes::LayoutParts};
 
 const FRAME_INTRINSICS_PASS_BIT: u32 = 1 << 31;
-const FRAME_BOUND_BIT: u32 = 1 << 30;
-const FRAME_PLACED_Z_INDEX_MASK: u32 = !(FRAME_INTRINSICS_PASS_BIT | FRAME_BOUND_BIT);
+const FRAME_PLACED_Z_INDEX_MASK: u32 = !FRAME_INTRINSICS_PASS_BIT;
 
 pub(in crate::layout) struct LayoutChildFrame {
     // The node whose children the frame binds, which places them.
     pub(super) parent: NodeIdCell,
-    // Bit 31: `ChildPass::Intrinsics`; bit 30: currently bound to a pass in
-    // `UiThreadState::bound_layout_builders`; low 30 bits: how many children
-    // have a nonzero z index as their records last placed or read it (while
+    // Bit 31: `ChildPass::Intrinsics`; low 31 bits: how many children have a
+    // nonzero z index as their records last placed or read it (while
     // nonzero, `UiThreadState::z_index_parent_parts` holds `Weak<LayoutParts>`).
     pass_and_z_index: Cell<u32>,
 }
@@ -28,16 +25,10 @@ const _: () = assert!(
 
 impl Drop for LayoutChildFrame {
     fn drop(&mut self) {
-        let packed = self.pass_and_z_index.get();
-        let bound = (packed & FRAME_BOUND_BIT) != 0;
-        let has_z = (packed & FRAME_PLACED_Z_INDEX_MASK) != 0;
-        if bound || has_z {
+        if self.has_z_index_children() {
             let key = self.table_key();
             let _: Option<()> = thread_state::try_with(|state| {
-                if bound && let Ok(mut builders) = state.bound_layout_builders.try_borrow_mut() {
-                    builders.unbind(key);
-                }
-                if has_z && let Ok(mut map) = state.z_index_parent_parts.try_borrow_mut() {
+                if let Ok(mut map) = state.z_index_parent_parts.try_borrow_mut() {
                     map.remove(&key);
                 }
             });
@@ -81,45 +72,15 @@ impl LayoutChildFrame {
         (self.pass_and_z_index.get() & FRAME_PLACED_Z_INDEX_MASK) != 0
     }
 
-    pub(in crate::layout) fn bind(
-        &self,
-        builder: &Rc<LayoutBuilderState>,
-        parent: NodeId,
-        pass: ChildPass,
-    ) {
-        let packed = self.pass_and_z_index.get();
-        let was_bound = (packed & FRAME_BOUND_BIT) != 0;
-        let key = self.table_key();
-        thread_state::with(|state| {
-            let mut builders = state.bound_layout_builders.borrow_mut();
-            if was_bound {
-                builders.unbind(key);
-            }
-            builders.bind(key, builder);
-        });
-        let count = packed & FRAME_PLACED_Z_INDEX_MASK;
+    pub(in crate::layout) fn bind(&self, parent: NodeId, pass: ChildPass) {
+        let count = self.pass_and_z_index.get() & FRAME_PLACED_Z_INDEX_MASK;
         let bit = if pass == ChildPass::Intrinsics {
             FRAME_INTRINSICS_PASS_BIT
         } else {
             0
         };
-        self.pass_and_z_index.set(count | bit | FRAME_BOUND_BIT);
+        self.pass_and_z_index.set(count | bit);
         self.parent.set(Some(parent));
-    }
-
-    #[inline]
-    pub(super) fn builder(&self) -> Option<Rc<LayoutBuilderState>> {
-        if (self.pass_and_z_index.get() & FRAME_BOUND_BIT) == 0 {
-            return None;
-        }
-        let key = self.table_key();
-        thread_state::with(|state| {
-            state
-                .bound_layout_builders
-                .borrow()
-                .builder(key)
-                .map(Rc::clone)
-        })
     }
 
     // Updates the count of placed children with a nonzero z-index.
@@ -161,22 +122,9 @@ impl LayoutChildFrame {
         (self.pass_and_z_index.get() & FRAME_INTRINSICS_PASS_BIT) == 0
     }
 
-    pub(in crate::layout) fn unbind(&self) {
-        let packed = self.pass_and_z_index.get();
-        if (packed & FRAME_BOUND_BIT) == 0 {
-            return;
-        }
-        self.pass_and_z_index.set(packed & !FRAME_BOUND_BIT);
-        let key = self.table_key();
-        thread_state::with(|state| {
-            state.bound_layout_builders.borrow_mut().unbind(key);
-        });
-    }
-
     // Makes the frame, which no child's record holds, the frame of a new
     // node with the same parts.
     pub(in crate::layout) fn start_over(&self) {
-        self.unbind();
         if self.has_z_index_children() {
             let key = self.table_key();
             thread_state::with(|state| {
@@ -185,18 +133,5 @@ impl LayoutChildFrame {
         }
         self.parent.set(None);
         self.pass_and_z_index.set(0);
-    }
-
-    pub(in crate::layout) fn record_error(&self, err: NodeError) {
-        if (self.pass_and_z_index.get() & FRAME_BOUND_BIT) == 0 {
-            return;
-        }
-        let key = self.table_key();
-        thread_state::with(|state| {
-            let builders = state.bound_layout_builders.borrow();
-            if let Some(builder) = builders.builder(key) {
-                builder.child_error.record(err);
-            }
-        });
     }
 }

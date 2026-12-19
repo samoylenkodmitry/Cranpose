@@ -1,7 +1,10 @@
 // A layout node's chain of coordinators: its layout modifiers, each
 // measuring the next and the last its measure policy, with the sizes and
 // offsets each measure leaves on them.
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use cranpose_core::NodeId;
 use cranpose_foundation::{NodeCapabilities, PlainElement, PlainIntrinsic, PrepareAt};
@@ -19,16 +22,14 @@ use super::{
         LinkSource, collect_packed_layouts, try_build_packed_nodes,
     },
     core::{Measurable, Placeable},
-    inherited_alignment_lines,
-    layout_child_measurable::LayoutChildMeasurable,
-    policy_intrinsic,
+    inherited_alignment_lines, policy_intrinsic,
 };
 use crate::{
     modifier::{Point, Rect as GeometryRect, Size},
     modifier_nodes::{
         FillElement, FractionalOffsetElement, OffsetElement, PaddingElement, SizeElement,
     },
-    widgets::nodes::{IntrinsicKind, LayoutNode},
+    widgets::nodes::{IntrinsicKind, LayoutNode, LayoutParts},
 };
 
 /// The intrinsic size `kind` names, of a measurable.
@@ -74,7 +75,7 @@ enum CoordinatorLeaf<'a> {
         measure_policy: &'a dyn MeasurePolicy,
         scope: &'a dyn cranpose_ui_layout::MeasureScope,
         measurables: Measurables<'a>,
-        child_states: &'a [LayoutChildMeasurable],
+        child_states: &'a [Rc<LayoutParts>],
         placements: RefCell<&'a mut Vec<Placement>>,
         placement_indices: RefCell<&'a mut Vec<usize>>,
     },
@@ -118,7 +119,7 @@ impl<'a> CoordinatorFrame<'a> {
         measure_policy: &'a dyn MeasurePolicy,
         scope: &'a dyn cranpose_ui_layout::MeasureScope,
         measurables: Measurables<'a>,
-        child_states: &'a [LayoutChildMeasurable],
+        child_states: &'a [Rc<LayoutParts>],
         placements: &'a mut Vec<Placement>,
         placement_indices: &'a mut Vec<usize>,
     ) -> Self {
@@ -523,7 +524,7 @@ impl CoordinatorChain {
             if node.borrow().as_layout_node().is_some() {
                 self.nodes = CoordinatorNodes::OneNode {
                     index: 0,
-                    node: std::rc::Rc::clone(node),
+                    node: Rc::clone(node),
                 };
                 self.state.trailing_pass_through = 0;
                 inputs.uses_chain = true;

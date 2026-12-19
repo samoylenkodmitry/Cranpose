@@ -3,6 +3,8 @@ use std::cell::RefCell;
 use cranpose_core::NodeId;
 use cranpose_ui_layout::Placement;
 
+use super::layout_child_measurable::MeasurableRoom;
+
 // The scratch lists of one measure, taken from the arena and given back
 // together: one pop and one push a measure instead of one for each list.
 #[derive(Default)]
@@ -10,6 +12,7 @@ struct MeasureLists {
     child_ids: Vec<NodeId>,
     placements: Vec<Placement>,
     placement_indices: Vec<usize>,
+    measurables: MeasurableRoom,
 }
 
 #[derive(Default)]
@@ -41,6 +44,7 @@ pub(super) struct VecPools<'a> {
     pub(super) child_ids: Vec<NodeId>,
     pub(super) placements: Vec<Placement>,
     pub(super) placement_indices: Vec<usize>,
+    pub(super) measurables: MeasurableRoom,
 }
 
 impl<'a> VecPools<'a> {
@@ -49,12 +53,14 @@ impl<'a> VecPools<'a> {
             child_ids,
             placements,
             placement_indices,
+            measurables,
         } = arena.borrow_mut().lists.pop().unwrap_or_default();
         Self {
             arena,
             child_ids,
             placements,
             placement_indices,
+            measurables,
         }
     }
 }
@@ -65,6 +71,7 @@ impl Drop for VecPools<'_> {
             child_ids: std::mem::take(&mut self.child_ids),
             placements: std::mem::take(&mut self.placements),
             placement_indices: std::mem::take(&mut self.placement_indices),
+            measurables: std::mem::take(&mut self.measurables),
         };
         lists.child_ids.clear();
         lists.placements.clear();

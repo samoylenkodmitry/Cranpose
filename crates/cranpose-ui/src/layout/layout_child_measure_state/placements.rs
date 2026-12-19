@@ -1,11 +1,12 @@
 // Placement indexing and alignment line inheritance across measured children.
 
+use std::rc::Rc;
+
 use cranpose_core::NodeId;
 use cranpose_ui_graphics::shared_sort::sort_positions;
 use cranpose_ui_layout::{AlignmentLines, Placement};
 
-use super::super::layout_child_measurable::LayoutChildMeasurable;
-use crate::modifier::Point;
+use crate::{modifier::Point, widgets::nodes::LayoutParts};
 
 fn placement_position(placement: Option<&Placement>) -> Point {
     placement.map_or_default(|placement| Point {
@@ -15,7 +16,7 @@ fn placement_position(placement: Option<&Placement>) -> Point {
 }
 
 pub(in crate::layout) fn inherited_alignment_lines(
-    child_states: &[LayoutChildMeasurable],
+    child_states: &[Rc<LayoutParts>],
     placements: &[Placement],
     placement_indices: &mut Vec<usize>,
 ) -> AlignmentLines {
@@ -48,7 +49,7 @@ pub(in crate::layout) fn inherited_alignment_lines(
 #[cold]
 #[inline(never)]
 fn inherited_alignment_lines_indexed(
-    child_states: &[LayoutChildMeasurable],
+    child_states: &[Rc<LayoutParts>],
     placements: &[Placement],
     placement_indices: &mut Vec<usize>,
 ) -> AlignmentLines {
@@ -72,7 +73,7 @@ fn inherited_alignment_lines_indexed(
 // in their order, which `placement_for_child` then reads by position, and
 // otherwise fills it with the placements' positions by child id.
 pub(in crate::layout) fn index_placements(
-    child_states: &[LayoutChildMeasurable],
+    child_states: &[Rc<LayoutParts>],
     placements: &[Placement],
     placement_indices: &mut Vec<usize>,
 ) {

@@ -1331,7 +1331,7 @@ impl LayoutBuilderState {
             Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => return Ok(None),
             Err(err) => return Err(err),
         };
-        let _frame_binding_cleanup = self.child_error.enter(parts.runtime_state());
+        let _child_errors = self.child_error.enter();
         self.bind_layout_children(
             &mut applier,
             (node_id, &parts),
@@ -1342,7 +1342,7 @@ impl LayoutBuilderState {
 
         let runtime_state = parts.runtime_state().borrow();
         let child_states = runtime_state.child_states();
-        let child_list = layout_runtime_state::ChildMeasurableList::new(&child_states);
+        let child_list = pools.measurables.lend(&child_states, self);
         let children = child_list.measurables(&chain);
         let value = if chain.uses_chain {
             let scope = crate::density::DensityMeasureScope::new(chain.density);

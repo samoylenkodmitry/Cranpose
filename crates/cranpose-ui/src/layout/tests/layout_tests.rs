@@ -2092,16 +2092,7 @@ fn parent_data_uses_resolved_layout_properties() {
             parts
         })
         .expect("node available");
-    let measurable = LayoutChildMeasurable::new(state);
-    assert_eq!(
-        measurable.parent_data(),
-        cranpose_ui_layout::ParentData::default(),
-        "a child reports no parent data outside its parent's measure"
-    );
-    children
-        .frame
-        .bind(&builder.state, node_id, ChildPass::Measure);
-
+    let measurable = LayoutChildMeasurable::new(&state, &builder.state);
     let parent_data = measurable
         .flex_parent_data()
         .expect("expected weight to propagate via resolved modifiers");

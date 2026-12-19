@@ -1,6 +1,8 @@
 //! The measure of a layout node through its modifier chain and measure
 //! policy.
 
+use std::rc::Rc;
+
 use cranpose_core::{Applier, NodeId};
 use cranpose_ui_layout::{Constraints, Measurable, Measurables, Placement};
 
@@ -8,13 +10,12 @@ use super::{
     LayoutBuilderState, LayoutNodeContext, LayoutRuntimeState, ModifierChainInputs,
     coordinator_chain::{ChainMeasureTrace, CoordinatorFrame},
     inherited_alignment_lines,
-    layout_child_measurable::LayoutChildMeasurable,
+    layout_child_measurable::{ChildMeasurableList, MeasurableRoom},
     layout_child_measure_state::index_placements,
-    layout_runtime_state::{ChildMeasurableList, popup_layer_in},
 };
 use crate::{
     modifier::{Point, Size},
-    widgets::nodes::LayoutNode,
+    widgets::nodes::{LayoutNode, LayoutParts},
 };
 
 pub(super) struct ModifierChainMeasurement {
@@ -45,38 +46,43 @@ impl ModifierChainMeasurement {
 )]
 impl LayoutBuilderState {
     pub(super) fn run_layout_node_measure(
-        self: &std::rc::Rc<Self>,
+        self: &Rc<Self>,
         mut applier: cranpose_core::ApplierGuard<'_, cranpose_core::MemoryApplier>,
-        (node_id, parts): (NodeId, &std::rc::Rc<crate::widgets::nodes::LayoutParts>),
+        (node_id, parts): (NodeId, &Rc<LayoutParts>),
         chain: ModifierChainInputs,
         constraints: Constraints,
         mut pools: Option<super::VecPools<'_>>,
     ) -> Result<ModifierChainMeasurement, cranpose_core::NodeError> {
         let (mut empty_placements, mut empty_indices) = (Vec::new(), Vec::new());
-        let _frame_binding_cleanup = if let Some(pools) = pools.as_ref() {
-            let cleanup = self.child_error.enter(parts.runtime_state());
+        let mut empty_room = MeasurableRoom::default();
+        let _child_errors = if let Some(pools) = pools.as_ref() {
+            let child_errors = self.child_error.enter();
             self.bind_layout_children(
                 &mut applier,
                 (node_id, parts),
                 &pools.child_ids,
                 super::ChildPass::Measure,
             )?;
-            Some(cleanup)
+            Some(child_errors)
         } else {
             None
         };
         drop(applier);
 
         let has_children = pools.is_some();
-        let (placements, placement_indices) = match pools.as_mut() {
-            Some(pools) => (&mut pools.placements, &mut pools.placement_indices),
-            None => (&mut empty_placements, &mut empty_indices),
+        let (placements, placement_indices, room) = match pools.as_mut() {
+            Some(pools) => (
+                &mut pools.placements,
+                &mut pools.placement_indices,
+                &mut pools.measurables,
+            ),
+            None => (&mut empty_placements, &mut empty_indices, &mut empty_room),
         };
         let runtime_state = parts.runtime_state().borrow();
         let (prev_geometry, mut measurement) = self.measure_chain_from_parts(
             (node_id, parts, &runtime_state),
             (chain, constraints),
-            (placements, placement_indices),
+            (placements, placement_indices, room),
         );
         if has_children && let Some(err) = self.child_error.take() {
             runtime_state.coordinator_chain.note_measured_geometry(
@@ -112,14 +118,10 @@ impl LayoutBuilderState {
     }
 
     fn measure_chain_from_parts(
-        &self,
-        (node_id, parts, runtime_state): (
-            NodeId,
-            &crate::widgets::nodes::LayoutParts,
-            &LayoutRuntimeState,
-        ),
+        self: &Rc<Self>,
+        (node_id, parts, runtime_state): (NodeId, &LayoutParts, &LayoutRuntimeState),
         (chain, constraints): (ModifierChainInputs, Constraints),
-        buffers: (&mut Vec<Placement>, &mut Vec<usize>),
+        buffers: (&mut Vec<Placement>, &mut Vec<usize>, &mut MeasurableRoom),
     ) -> ((Size, Point), ModifierChainMeasurement) {
         let state = parts.layout_state();
         let prev_geometry = (state.size(), state.content_offset());
@@ -135,18 +137,22 @@ impl LayoutBuilderState {
     }
 
     pub(super) fn measure_through_modifier_chain(
-        &self,
+        self: &Rc<Self>,
         node_id: NodeId,
         runtime_state: &LayoutRuntimeState,
         prev_geometry: (Size, Point),
         chain: ModifierChainInputs,
         constraints: Constraints,
-        (placements, placement_indices): (&mut Vec<Placement>, &mut Vec<usize>),
+        (placements, placement_indices, room): (
+            &mut Vec<Placement>,
+            &mut Vec<usize>,
+            &mut MeasurableRoom,
+        ),
     ) -> ModifierChainMeasurement {
         let _reading = self.context.measure_reads.reading(node_id);
         let scope = crate::density::DensityMeasureScope::new(chain.density);
         let child_states = runtime_state.child_states();
-        let child_list = ChildMeasurableList::new(&child_states);
+        let child_list = room.lend(&child_states, self);
         let children = child_list.measurables(&chain);
 
         if !chain.uses_chain {
@@ -220,7 +226,12 @@ impl LayoutBuilderState {
         // A window root measures through its chain: the window root node is
         // a layout modifier.
         if chain.window_root {
-            place_popup_layer(&child_states, &measurement, placements, placement_indices);
+            place_popup_layer(
+                (&child_list, &child_states),
+                &measurement,
+                placements,
+                placement_indices,
+            );
         }
         measurement
     }
@@ -288,15 +299,15 @@ impl LayoutBuilderState {
 #[cold]
 #[inline(never)]
 fn place_popup_layer(
-    child_states: &[LayoutChildMeasurable],
+    (child_list, child_states): (&ChildMeasurableList<'_, '_>, &[Rc<LayoutParts>]),
     measurement: &ModifierChainMeasurement,
     placements: &mut Vec<Placement>,
     placement_indices: &mut Vec<usize>,
 ) {
-    let Some(layer) = popup_layer_in(child_states) else {
+    let Some(layer) = child_list.popup_layer() else {
         return;
     };
-    let child_id = layer.record().child_id();
+    let child_id = layer.child_id();
     // Through the trait object, as a measure policy measures a child: a
     // direct call gives the child measure a caller that changes its inlining
     // on every node's path (+0.07% instructions on a shrinking layout).
@@ -317,7 +328,7 @@ fn place_popup_layer(
 fn measure_through_general_chain(
     runtime_state: &LayoutRuntimeState,
     children: Measurables<'_>,
-    child_states: &[LayoutChildMeasurable],
+    child_states: &[Rc<LayoutParts>],
     scope: &crate::density::DensityMeasureScope,
     constraints: Constraints,
     (placements, placement_indices): (&mut Vec<Placement>, &mut Vec<usize>),
@@ -353,7 +364,7 @@ fn measure_through_general_chain(
 fn measure_through_direct_chain(
     runtime_state: &LayoutRuntimeState,
     children: Measurables<'_>,
-    child_states: &[LayoutChildMeasurable],
+    child_states: &[Rc<LayoutParts>],
     (scope, density, constraints): (&crate::density::DensityMeasureScope, f32, Constraints),
     (placements, placement_indices): (&mut Vec<Placement>, &mut Vec<usize>),
     trace: &mut ChainMeasureTrace,
@@ -381,7 +392,7 @@ fn measure_without_modifier_chain(
     runtime_state: &LayoutRuntimeState,
     scope: &crate::density::DensityMeasureScope,
     children: Measurables<'_>,
-    child_states: &[LayoutChildMeasurable],
+    child_states: &[Rc<LayoutParts>],
     constraints: Constraints,
     chain: ModifierChainInputs,
     (placements, placement_indices): (&mut Vec<Placement>, &mut Vec<usize>),
