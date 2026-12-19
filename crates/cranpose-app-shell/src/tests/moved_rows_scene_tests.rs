@@ -118,6 +118,7 @@ fn scrolled_rows_reach_the_scene_through_their_lists_update() {
         window.set(WindowCoordinates {
             size: Size::default(),
             local_to_window: ProjectiveTransform::translation(-500.0, -500.0),
+            clip: None,
         });
         shell.update();
         assert_eq!(

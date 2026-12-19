@@ -8,7 +8,7 @@ use std::{
 
 use cranpose_core::{MutableState, mutableStateOf};
 use cranpose_foundation::text::TextFieldState;
-use cranpose_ui_graphics::{ProjectiveTransform, WindowCoordinates};
+use cranpose_ui_graphics::{Point, ProjectiveTransform, Rect, WindowCoordinates};
 
 use crate::{
     text_field_modifier_node::{PointerPressTrack, TextFieldRefs},
@@ -142,6 +142,27 @@ impl TextFieldHandleController {
     pub(crate) fn local_to_window_now(&self) -> Option<ProjectiveTransform> {
         let window = self.inner.window.borrow();
         window.as_ref().map(|window| window.get().local_to_window)
+    }
+
+    // Whether the window point `at` falls where the field shows as the scene
+    // last placed it: inside the field and the clips of its ancestors. A
+    // field the scene has not placed yet shows everywhere. The slack keeps
+    // the bottom of the last line, which sits on the field's edge, inside.
+    pub(crate) fn shows_window_point(&self, at: Point) -> bool {
+        const SLACK: f32 = 1.0;
+        let window = self.inner.window.borrow();
+        let Some(window) = window.as_ref() else {
+            return true;
+        };
+        window.get().visible_bounds().is_some_and(|visible| {
+            Rect {
+                x: visible.x - SLACK,
+                y: visible.y - SLACK,
+                width: visible.width + 2.0 * SLACK,
+                height: visible.height + 2.0 * SLACK,
+            }
+            .contains(at.x, at.y)
+        })
     }
 
     /// The field's text as shown, from the field's own cache once its node

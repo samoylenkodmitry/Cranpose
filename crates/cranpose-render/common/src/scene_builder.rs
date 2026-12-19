@@ -905,6 +905,7 @@ fn publish_content_geometry(
             data.modifier_slices.publish_window_geometry(
                 Point::default(),
                 Some(to_window),
+                None,
                 data.layout_state.size(),
             );
         });
@@ -936,6 +937,7 @@ fn publish_retained_window_geometry(
                     y: parent_abs.content_origin.y + origin.y,
                 },
                 child_abs.window_transform,
+                parent_abs.clip,
                 data.layout_state.size(),
             );
         });

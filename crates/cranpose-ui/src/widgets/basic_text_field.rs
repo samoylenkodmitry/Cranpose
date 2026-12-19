@@ -27,7 +27,7 @@ use crate::{
         policies::{BoxMeasurePolicy, EmptyMeasurePolicy},
     },
     modifier::Modifier,
-    safe_area::local_ime_insets,
+    safe_area::{local_ime_insets, local_safe_area_insets},
     text::TextStyle,
     text_field_decorator_node::TextFieldDecoratorElement,
     text_field_focus::{dispatch_copy, dispatch_cut, dispatch_select_all},
@@ -165,6 +165,17 @@ fn field_to_window(
 ) -> impl Fn() -> ProjectiveTransform + 'static {
     let controller = controller.clone();
     move || controller.local_to_window_now().unwrap_or(placed)
+}
+
+// Whether a handle whose text edge is at the window point `at` is in sight:
+// where the field shows and below the system bar `top_inset` covers, whose
+// touches the platform keeps.
+fn handle_in_sight(
+    controller: &TextFieldHandleController,
+    top_inset: f32,
+) -> impl Fn(Point) -> bool + 'static {
+    let controller = controller.clone();
+    move |at| at.y >= top_inset && controller.shows_window_point(at)
 }
 
 /// Maps a window-space drag position back to the nearest text byte offset in
@@ -533,37 +544,9 @@ fn SelectionHandles(
 
     let presentation = controller.presentation(state);
     let text = presentation.text();
+    let top_inset = local_safe_area_insets().current().top;
 
-    let press_watcher: Rc<Cell<Option<(u32, u32)>>> =
-        remember(|| Rc::new(Cell::new(None))).with(Rc::clone);
-    let press_watcher_ref: Rc<RefCell<Option<Rc<LongPressWatcher>>>> =
-        remember(|| Rc::new(RefCell::new(None))).with(Rc::clone);
-    match active_press {
-        Some(press) => {
-            let key = (press.start.x.to_bits(), press.start.y.to_bits());
-            if press_watcher.get() != Some(key) {
-                press_watcher.set(Some(key));
-                let watcher = Rc::new(LongPressWatcher {
-                    controller: controller.clone(),
-                    state,
-                    style: style.clone(),
-                    start: press.start,
-                    start_nanos: Cell::new(None),
-                    registration: RefCell::new(None),
-                    frame_clock: cranpose_core::with_current_composer(|composer| {
-                        composer.runtime_handle()
-                    })
-                    .frame_clock(),
-                });
-                watcher.arm();
-                *press_watcher_ref.borrow_mut() = Some(watcher);
-            }
-        }
-        None => {
-            press_watcher.set(None);
-            press_watcher_ref.borrow_mut().take();
-        }
-    }
+    WatchLongPress(controller.clone(), state, style.clone(), active_press);
 
     let drag_pos: MutableState<Option<Point>> =
         remember(|| mutableStateOf(None::<Point>)).with(|state| *state);
@@ -599,6 +582,7 @@ fn SelectionHandles(
         );
         let to_window = field_to_window(&controller, metrics.local_to_window);
         let tip = followed_tip(caret.laid, &presentation, &style, &controller, metrics);
+        let in_sight = handle_in_sight(&controller, top_inset);
         let on_drag = drag_caret_closure(state, style.clone(), controller, Rc::clone(&drag_bias));
         let open_caret_menu = {
             let caret_menu_offset = Rc::clone(&caret_menu_offset);
@@ -615,6 +599,7 @@ fn SelectionHandles(
             HandleKind::Cursor,
             tip,
             to_window,
+            in_sight,
             caret.rect.height,
             HANDLE_RADIUS,
             handle_color,
@@ -690,6 +675,7 @@ fn SelectionHandles(
             HandleKind::SelectionStart,
             followed_tip(start.laid, &presentation, &style, &controller, metrics),
             field_to_window(&controller, metrics.local_to_window),
+            handle_in_sight(&controller, top_inset),
             start.rect.height,
             HANDLE_RADIUS,
             handle_color,
@@ -727,6 +713,7 @@ fn SelectionHandles(
             HandleKind::SelectionEnd,
             followed_tip(end.laid, &presentation, &style, &controller, metrics),
             field_to_window(&controller, metrics.local_to_window),
+            handle_in_sight(&controller, top_inset),
             end.rect.height,
             HANDLE_RADIUS,
             handle_color,
@@ -797,6 +784,43 @@ fn SelectionHandles(
 
     let loupe = drag_loupe(drag_pos.value(), drag_bias.get(), text, &style, &metrics);
     SelectionLoupe(loupe);
+}
+
+// Arms a long-press watch for each new press on the field and drops it when
+// the press ends.
+#[composable(no_skip)]
+fn WatchLongPress(
+    controller: TextFieldHandleController,
+    state: TextFieldState,
+    style: TextStyle,
+    active_press: Option<crate::text_field_modifier_node::PointerPressTrack>,
+) {
+    let press_watcher: Rc<Cell<Option<(u32, u32)>>> =
+        remember(|| Rc::new(Cell::new(None))).with(Rc::clone);
+    let press_watcher_ref: Rc<RefCell<Option<Rc<LongPressWatcher>>>> =
+        remember(|| Rc::new(RefCell::new(None))).with(Rc::clone);
+    let Some(press) = active_press else {
+        press_watcher.set(None);
+        press_watcher_ref.borrow_mut().take();
+        return;
+    };
+    let key = (press.start.x.to_bits(), press.start.y.to_bits());
+    if press_watcher.get() == Some(key) {
+        return;
+    }
+    press_watcher.set(Some(key));
+    let watcher = Rc::new(LongPressWatcher {
+        controller,
+        state,
+        style,
+        start: press.start,
+        start_nanos: Cell::new(None),
+        registration: RefCell::new(None),
+        frame_clock: cranpose_core::with_current_composer(|composer| composer.runtime_handle())
+            .frame_clock(),
+    });
+    watcher.arm();
+    *press_watcher_ref.borrow_mut() = Some(watcher);
 }
 
 // Where the loupe of a handle drag with the finger at `finger` looks: at the

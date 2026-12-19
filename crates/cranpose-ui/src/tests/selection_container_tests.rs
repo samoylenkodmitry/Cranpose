@@ -33,6 +33,7 @@ fn page_styled(texts: &[(&str, Rect)], style: TextStyle) -> Page {
             geometry.window.set(WindowCoordinates {
                 size: Size::default(),
                 local_to_window: ProjectiveTransform::translation(rect.x, rect.y),
+                clip: None,
             });
             geometry.set_content_size(Size {
                 width: rect.width,

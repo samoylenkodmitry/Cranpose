@@ -45,6 +45,13 @@ pub(crate) const HANDLE_LONG_PRESS_SLOP_PX: f32 = 12.0;
 /// Undo / Redo).
 pub(crate) const HANDLE_TAP_SLOP_PX: f32 = 12.0;
 
+// Where a handle goes while its text edge is out of sight: far enough off
+// the window that no part of it draws or takes a touch.
+const OUT_OF_SIGHT: Point = Point {
+    x: -1.0e6,
+    y: -1.0e6,
+};
+
 /// Geometry of a handle's drawable lollipop: the box it occupies (which
 /// doubles as its finger grab region) and where the anchor — the text edge at
 /// the line BOTTOM — sits inside that box, so the caller can anchor the box at
@@ -244,6 +251,10 @@ fn glide_clock_nanos() -> u64 {
 /// * `to_window` — maps the field's coordinates to the window where the
 ///   field is now. The handle reads `tip` and `to_window` as the scene places
 ///   it, so it moves in the frame that moves the field or scrolls its text.
+/// * `shown` — whether the window point of the text edge is in sight. A
+///   handle whose edge is out of sight, for example scrolled out of its
+///   container or under the status bar, leaves the window until the edge
+///   comes back or a drag of the handle holds it.
 /// * `line_height` — the line box the stem spans (up from `tip`).
 /// * `radius` / `color` — dot radius and accent fill.
 /// * `on_drag` — invoked with the current drag position (window space) on every
@@ -263,6 +274,7 @@ pub fn SelectionHandle(
     kind: HandleKind,
     tip: impl Fn() -> Point + 'static,
     to_window: impl Fn() -> ProjectiveTransform + 'static,
+    shown: impl Fn(Point) -> bool + 'static,
     line_height: f32,
     radius: f32,
     color: Color,
@@ -281,6 +293,7 @@ pub fn SelectionHandle(
         HandleCallbacks {
             tip: Box::new(tip),
             to_window: Box::new(to_window),
+            shown: Box::new(shown),
             on_drag: Rc::new(on_drag),
             on_drag_end: Rc::new(on_drag_end),
             on_long_press: Rc::new(on_long_press),
@@ -300,6 +313,7 @@ struct HandleSpec {
 struct HandleCallbacks {
     tip: Box<dyn Fn() -> Point>,
     to_window: Box<dyn Fn() -> ProjectiveTransform>,
+    shown: Box<dyn Fn(Point) -> bool>,
     on_drag: Rc<dyn Fn(Point)>,
     on_drag_end: Rc<dyn Fn()>,
     on_long_press: Rc<dyn Fn()>,
@@ -317,6 +331,7 @@ fn render_selection_handle(spec: HandleSpec, callbacks: HandleCallbacks) {
     let HandleCallbacks {
         tip,
         to_window,
+        shown,
         on_drag,
         on_drag_end,
         on_long_press,
@@ -325,6 +340,7 @@ fn render_selection_handle(spec: HandleSpec, callbacks: HandleCallbacks) {
     let shape = handle_shape(kind, radius, line_height);
     let glide: Rc<Cell<GlideState>> =
         remember(|| Rc::new(Cell::new(GlideState::unplaced()))).with(Rc::clone);
+    let dragging: Rc<Cell<bool>> = remember(|| Rc::new(Cell::new(false))).with(Rc::clone);
     let glide_tip = tip();
     glide.set(glide.get().toward(glide_tip, line_height));
     // The glide runs in the field's coordinates, so the field moving moves
@@ -335,10 +351,25 @@ fn render_selection_handle(spec: HandleSpec, callbacks: HandleCallbacks) {
     let path_data = shape.path_data;
     let box_size = shape.box_size;
 
+    let held = Rc::clone(&dragging);
     let at = move || {
         let at = to_window().map_point(tip());
+        if !held.get() && !shown(at) {
+            return OUT_OF_SIGHT;
+        }
         Point::new((at.x - tip_in_box.x).round(), (at.y - tip_in_box.y).round())
     };
+    let on_drag: Rc<dyn Fn(Point)> = {
+        let dragging = Rc::clone(&dragging);
+        Rc::new(move |position| {
+            dragging.set(true);
+            on_drag(position);
+        })
+    };
+    let on_drag_end: Rc<dyn Fn()> = Rc::new(move || {
+        dragging.set(false);
+        on_drag_end();
+    });
     PopupFollowing(at, move || {
         let path_data = path_data.clone();
         let on_drag = Rc::clone(&on_drag);

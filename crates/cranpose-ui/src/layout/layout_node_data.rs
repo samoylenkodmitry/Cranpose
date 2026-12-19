@@ -163,7 +163,7 @@ pub(super) fn snapshot_node_data(
     } = info;
 
     let window_transform = modifier_slices.transform_to_window(parent_transform, top_left, size);
-    modifier_slices.publish_window_geometry(top_left, window_transform, size);
+    modifier_slices.publish_window_geometry(top_left, window_transform, None, size);
 
     let data = LayoutNodeData {
         #[cfg(feature = "inspection")]

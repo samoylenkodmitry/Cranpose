@@ -707,6 +707,7 @@ fn a_selection_handle_composes_at_a_text_endpoint() {
             cranpose_ui::text_selection::HandleKind::Cursor,
             || cranpose_ui_graphics::Point::new(20.0, 40.0),
             cranpose_ui_graphics::ProjectiveTransform::identity,
+            |_at| true,
             18.0,
             8.0,
             cranpose_ui_graphics::Color::rgba(0.0, 0.478, 1.0, 1.0),
