@@ -163,6 +163,11 @@
 # at the head of its PR on main 395f5d004, whose counts repeat; its
 # instructions budget is the highest over the five heap shifts of
 # --heap-spread, its spread the highest minus the lowest.
+# The subcompose-kept-children rows come from one run of that row on
+# samarch-1 at the head of #3298 on main 395f5d004. Its instructions budget
+# and those of layout-growing-children are the highest over the five heap
+# shifts of that build, their spreads the highest minus the lowest of those
+# and of the ledger's own run.
 # row             metric                    budget     spread   (3 runs)
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
@@ -395,4 +400,10 @@ layout-growing-children realloc               4.08       0.00
 layout-growing-children live                  0.88       0.00
 layout-growing-children copied              159378          0
 layout-growing-children realloc_bytes        26574          0
-layout-growing-children instructions     1190577.73    1669.71
+layout-growing-children instructions     1186118.95    1673.50
+subcompose-kept-children malloc             516.00       0.00
+subcompose-kept-children realloc              4.00       0.00
+subcompose-kept-children live                 0.00       0.00
+subcompose-kept-children copied             388288          0
+subcompose-kept-children realloc_bytes         480          0
+subcompose-kept-children instructions    5033332.28      57.78
