@@ -8,7 +8,7 @@ use std::{cell::Cell, hint::black_box, rc::Rc, time::Instant};
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::{
-    MutableState, SlotTable, SlotsHost, location_key, remember, rememberMovableContentOf,
+    Key, MutableState, SlotTable, SlotsHost, location_key, remember, rememberMovableContentOf,
     rememberMutableStateOf, with_current_composer, with_key,
 };
 use cranpose_foundation::lazy::{LazyItems, LazyListScope, LazyListState, rememberLazyListState};
@@ -560,39 +560,47 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         }
         BenchCase::MovableUnorderedDispose
         | BenchCase::ParkedRunOnce
-        | BenchCase::IdleRecycleFrames => {
-            cranpose_ui::set_idle_prefetch_passes(false);
-            let handle = Rc::new(Cell::new(None));
-            let captured = Rc::clone(&handle);
-            let nested = Rc::new(Cell::new(None));
-            let nested_captured = Rc::clone(&nested);
-            let mut shell = AppShell::new_with_size(
-                GraphRenderer::default(),
-                key,
-                move || match case {
-                    BenchCase::ParkedRunOnce => ParkedRunRoot(Rc::clone(&captured)),
-                    BenchCase::IdleRecycleFrames => {
-                        MovableUnorderedRoot(Rc::clone(&captured));
-                        NestedShortRuns(Rc::clone(&nested_captured));
-                    }
-                    _ => MovableUnorderedRoot(Rc::clone(&captured)),
-                },
-                (width, height),
-                (width as f32, height as f32),
-            );
-            shell.update();
-            let driver = if case == BenchCase::IdleRecycleFrames {
-                Driver::IdleAfterSteps {
-                    step: handle,
-                    nested,
-                    steps_left: Cell::new(IDLE_AFTER_STEPS + NESTED_STEPS),
-                }
-            } else {
-                Driver::Step(handle)
-            };
-            (shell, driver)
-        }
+        | BenchCase::IdleRecycleFrames => start_stepped_shell(case, key, (width, height)),
     }
+}
+
+// The shell of a case whose frames step a state of its root: the unordered
+// scene, the run parked once, and the idle frames after both kinds of runs.
+fn start_stepped_shell(
+    case: BenchCase,
+    key: Key,
+    (width, height): (u32, u32),
+) -> (AppShell<GraphRenderer>, Driver) {
+    cranpose_ui::set_idle_prefetch_passes(false);
+    let handle = Rc::new(Cell::new(None));
+    let captured = Rc::clone(&handle);
+    let nested = Rc::new(Cell::new(None));
+    let nested_captured = Rc::clone(&nested);
+    let mut shell = AppShell::new_with_size(
+        GraphRenderer::default(),
+        key,
+        move || match case {
+            BenchCase::ParkedRunOnce => ParkedRunRoot(Rc::clone(&captured)),
+            BenchCase::IdleRecycleFrames => {
+                MovableUnorderedRoot(Rc::clone(&captured));
+                NestedShortRuns(Rc::clone(&nested_captured));
+            }
+            _ => MovableUnorderedRoot(Rc::clone(&captured)),
+        },
+        (width, height),
+        (width as f32, height as f32),
+    );
+    shell.update();
+    let driver = if case == BenchCase::IdleRecycleFrames {
+        Driver::IdleAfterSteps {
+            step: handle,
+            nested,
+            steps_left: Cell::new(IDLE_AFTER_STEPS + NESTED_STEPS),
+        }
+    } else {
+        Driver::Step(handle)
+    };
+    (shell, driver)
 }
 
 #[inline(never)]
