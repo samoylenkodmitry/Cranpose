@@ -2613,3 +2613,184 @@ fn a_bubble_after_a_first_attach_in_the_same_batch_marks_the_new_ancestors() {
         assert!(marked, "{label} holds a dirty descendant");
     }
 }
+
+struct PausedIntrospectionLeaf;
+impl Node for PausedIntrospectionLeaf {}
+
+struct PausedIntrospectionCapture {
+    groups: Vec<(usize, Key, Option<ScopeId>, usize)>,
+    snapshot: SlotDebugSnapshot,
+    stats: SlotTableDebugStats,
+    entries: Vec<SlotDebugEntry>,
+}
+
+impl PausedIntrospectionCapture {
+    fn from_host(host: &SlotsHost) -> Self {
+        Self {
+            groups: host.debug_dump_groups(),
+            snapshot: host.debug_snapshot(),
+            stats: host.debug_stats(),
+            entries: host.debug_dump_slot_entries(),
+        }
+    }
+
+    fn assert_matches(&self, settled: &Self, outer_late: NodeId, middle_late: NodeId) {
+        assert_eq!(self.groups, settled.groups, "borrowed groups match settled");
+        assert_eq!(
+            self.snapshot, settled.snapshot,
+            "borrowed snapshot matches settled"
+        );
+        assert_eq!(
+            self.entries, settled.entries,
+            "borrowed entries match settled"
+        );
+        assert_eq!(
+            self.stats.group_count, settled.stats.group_count,
+            "group count matches"
+        );
+        assert_eq!(
+            self.stats.payload_count, settled.stats.payload_count,
+            "payload count matches"
+        );
+        assert_eq!(
+            self.stats.node_count, settled.stats.node_count,
+            "node count matches"
+        );
+        assert_eq!(
+            self.stats.active_anchor_count, settled.stats.active_anchor_count,
+            "active anchor count matches"
+        );
+        assert_eq!(
+            self.stats.active_payload_anchor_count, settled.stats.active_payload_anchor_count,
+            "active payload anchor count matches"
+        );
+        assert!(
+            self.entries.iter().any(|e| e.path == "group[0].node[0]"
+                && e.line.find(&format!("id={outer_late}")).is_some()),
+            "outer open ancestor late node must appear at group[0].node[0]"
+        );
+        assert!(
+            self.entries.iter().any(|e| {
+                e.kind == SlotDebugEntryKind::Node
+                    && e.path.ends_with(".node[0]")
+                    && e.path != "group[0].node[0]"
+                    && e.line.find(&format!("id={middle_late}")).is_some()
+            }),
+            "middle open ancestor late node must appear on middle group"
+        );
+    }
+}
+
+fn emit_paused_outer_prefix(composer: &Composer) {
+    composer.with_key(&"outer-prefix", |composer| {
+        for i in 0..70u64 {
+            composer.with_key(&i, |composer| {
+                let _: NodeId = composer.emit_node(|| PausedIntrospectionLeaf);
+            });
+        }
+    });
+}
+
+fn seed_paused_introspection_host(composer: &Composer, parent_slots: &Rc<SlotsHost>) {
+    struct OuterPayload;
+    struct MiddlePayload;
+    struct TailPayload;
+
+    composer
+        .subcompose_in(parent_slots, None, |composer| {
+            composer.with_key(&"outer", |composer| {
+                drop(composer.remember(|| OuterPayload));
+                emit_paused_outer_prefix(composer);
+                composer.with_key(&"middle", |composer| {
+                    drop(composer.remember(|| MiddlePayload));
+                    for i in 0..300u64 {
+                        composer.with_key(&i, |composer| {
+                            drop(composer.remember(|| TailPayload));
+                            if i < 70 || i == 299 {
+                                let _: NodeId = composer.emit_node(|| PausedIntrospectionLeaf);
+                            }
+                        });
+                    }
+                });
+            });
+        })
+        .expect("initial pass");
+}
+
+#[test]
+fn paused_parent_introspection_under_public_shared_borrow_matches_settled_with_nested_late_nodes() {
+    struct OuterPayload;
+    struct MiddlePayload;
+
+    let (handle, _runtime) = runtime_handle();
+    let root_slots = Rc::new(SlotsHost::new(SlotTable::new()));
+    let parent_slots = Rc::new(SlotsHost::new(SlotTable::new()));
+    let child_slots = Rc::new(SlotsHost::new(SlotTable::new()));
+    let applier_host = Rc::new(ConcreteApplierHost::new(MemoryApplier::new()));
+    let composer = Composer::new(
+        root_slots,
+        Rc::<ConcreteApplierHost<MemoryApplier>>::clone(&applier_host),
+        handle,
+        None,
+    );
+
+    seed_paused_introspection_host(&composer, &parent_slots);
+
+    let outer_late_id = Rc::new(Cell::new(None));
+    let middle_late_id = Rc::new(Cell::new(None));
+    let borrowed = Rc::new(RefCell::new(None));
+    let settled = Rc::new(RefCell::new(None));
+
+    let parent_for_read = Rc::clone(&parent_slots);
+    let child_for_read = Rc::clone(&child_slots);
+    let outer_c = Rc::clone(&outer_late_id);
+    let middle_c = Rc::clone(&middle_late_id);
+    let borrowed_c = Rc::clone(&borrowed);
+    let settled_c = Rc::clone(&settled);
+    composer
+        .subcompose_in(&parent_slots, None, move |composer| {
+            composer.with_key(&"outer", |composer| {
+                drop(composer.remember(|| OuterPayload));
+                emit_paused_outer_prefix(composer);
+                outer_c.set(Some(composer.emit_node(|| PausedIntrospectionLeaf)));
+                composer.with_key(&"middle", |composer| {
+                    let hold = composer.use_value_slot(|| MiddlePayload);
+                    for i in 0..70u64 {
+                        composer.with_key(&i, |composer| {
+                            drop(composer.remember(|| i + 1000));
+                            let _: NodeId = composer.emit_node(|| PausedIntrospectionLeaf);
+                        });
+                    }
+                    middle_c.set(Some(composer.emit_node(|| PausedIntrospectionLeaf)));
+
+                    let p_borrowed = Rc::clone(&parent_for_read);
+                    let b_slot = Rc::clone(&borrowed_c);
+                    composer.with_slot_value(hold, |_| {
+                        composer
+                            .subcompose_in(&child_for_read, None, |_| {
+                                *b_slot.borrow_mut() =
+                                    Some(PausedIntrospectionCapture::from_host(&p_borrowed));
+                            })
+                            .expect("nested shared-borrow inspection");
+                    });
+
+                    let p_settled = Rc::clone(&parent_for_read);
+                    let s_slot = Rc::clone(&settled_c);
+                    composer
+                        .subcompose_in(&child_for_read, None, |_| {
+                            *s_slot.borrow_mut() =
+                                Some(PausedIntrospectionCapture::from_host(&p_settled));
+                        })
+                        .expect("nested settled inspection");
+                });
+            });
+        })
+        .expect("second pass completes cleanly without manual abandon");
+
+    let borrowed = borrowed.borrow_mut().take().expect("borrowed snapshot");
+    let settled = settled.borrow_mut().take().expect("settled snapshot");
+    let outer_late = outer_late_id.get().expect("outer late node id");
+    let middle_late = middle_late_id.get().expect("middle late node id");
+
+    borrowed.assert_matches(&settled, outer_late, middle_late);
+}
