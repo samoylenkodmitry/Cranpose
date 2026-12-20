@@ -6,7 +6,7 @@
 //! exact match exists, the [`SlotReusePolicy`] is consulted to determine whether
 //! a node produced for another slot is compatible with the requested slot.
 
-use std::{any::Any, fmt, rc::Rc};
+use std::{fmt, rc::Rc};
 
 use smallvec::SmallVec;
 
@@ -15,9 +15,11 @@ use crate::{
 };
 
 mod reuse_pool;
+mod slot_record;
 mod slot_reuse_policy;
 
 use reuse_pool::ReusePool;
+use slot_record::{RetainedCaptureKey, SlotRecord};
 pub use slot_reuse_policy::{
     ContentTypeReusePolicy, DefaultSlotReusePolicy, SlotReusePolicy, TypedSlot,
 };
@@ -80,59 +82,6 @@ impl SubcomposeDisposal {
     }
 }
 
-/// What the state keeps for one slot, found with one lookup: activating a
-/// kept slot reads all of it.
-#[derive(Default)]
-struct SlotRecord {
-    /// The root nodes the slot's content composed, once it composed.
-    nodes: Option<Vec<NodeId>>,
-    /// The recompose scopes of the slot's content.
-    scopes: Option<Vec<RecomposeScope>>,
-    /// The slot is active: the last pass kept it, or the current one did.
-    live: bool,
-    /// The pass that activated the slot; zero once it left the active set.
-    active_pass: u64,
-    /// How many of the slot's nodes wait in the reuse pools.
-    reusable_nodes: usize,
-    /// The slot waits in the reuse pool and can be reactivated as it was.
-    exact_reactivation: bool,
-    content_type: Option<u64>,
-    composition: Option<Rc<SlotsHost>>,
-    callback: Option<CallbackHolder>,
-    capture_key: Option<RetainedCaptureKey>,
-    /// The content generation and owner epoch the slot last composed under.
-    composed_generation: Option<(u64, u64)>,
-}
-
-impl SlotRecord {
-    /// Whether a scope of the slot's content must run before the slot shows
-    /// what it composed: an invalid one, or one a deactivation left inactive.
-    fn has_stale_scopes(&self) -> bool {
-        self.scopes
-            .iter()
-            .flatten()
-            .any(|scope| scope.is_invalid() || !scope.is_active())
-    }
-
-    fn has_invalid_scopes(&self) -> bool {
-        self.scopes.iter().flatten().any(RecomposeScope::is_invalid)
-    }
-
-    /// Whether the record holds nothing a later pass reads.
-    fn is_empty(&self) -> bool {
-        self.nodes.is_none()
-            && self.scopes.is_none()
-            && !self.live
-            && self.reusable_nodes == 0
-            && !self.exact_reactivation
-            && self.content_type.is_none()
-            && self.composition.is_none()
-            && self.callback.is_none()
-            && self.capture_key.is_none()
-            && self.composed_generation.is_none()
-    }
-}
-
 /// Tracks the state of nodes produced by subcomposition, enabling reuse between
 /// measurement passes.
 pub struct SubcomposeState {
@@ -153,18 +102,6 @@ pub struct SubcomposeState {
     /// The content generation from which slots compose under changed
     /// static composition locals; zero while none changed.
     locals_generation: std::cell::Cell<u64>,
-}
-
-struct RetainedCaptureKey {
-    value: Box<dyn Any>,
-    eq: fn(&dyn Any, &dyn Any) -> bool,
-}
-
-fn retained_capture_key_eq<K: PartialEq + 'static>(stored: &dyn Any, candidate: &dyn Any) -> bool {
-    match (stored.downcast_ref::<K>(), candidate.downcast_ref::<K>()) {
-        (Some(stored), Some(candidate)) => stored == candidate,
-        _ => false,
-    }
 }
 
 impl fmt::Debug for SubcomposeState {
@@ -453,15 +390,12 @@ impl SubcomposeState {
         self.slots
             .get(&slot_id)
             .and_then(|record| record.capture_key.as_ref())
-            .is_some_and(|retained| (retained.eq)(retained.value.as_ref(), key))
+            .is_some_and(|retained| retained.matches(key))
     }
 
     /// Records the capture key the slot is being composed under.
     pub fn store_retained_capture_key<K: PartialEq + 'static>(&mut self, slot_id: SlotId, key: K) {
-        self.record(slot_id).capture_key = Some(RetainedCaptureKey {
-            value: Box::new(key),
-            eq: retained_capture_key_eq::<K>,
-        });
+        self.record(slot_id).capture_key = Some(RetainedCaptureKey::new(key));
     }
 
     #[doc(hidden)]
@@ -499,12 +433,11 @@ impl SubcomposeState {
             }
         }
         self.mark_slot_active(slot_id, true);
-        Self::consume_precomposed_nodes(
-            &mut self.precomposed_nodes,
-            &mut self.precomposed_count,
-            slot_id,
-            &nodes,
-        );
+        if self.precomposed_count != 0 {
+            for &node in &nodes {
+                self.remove_node_from_precomposed(node);
+            }
+        }
         Some(active_position.is_none())
     }
 
@@ -521,33 +454,121 @@ impl SubcomposeState {
         }
         let record = self.slots.entry(slot_id).or_default();
         let was_reused = record.nodes.is_some();
-        if record.nodes.as_deref() != Some(node_ids) {
-            Self::replace_slot_nodes(&mut self.node_to_slot, record, slot_id, node_ids);
-        }
+        let needs_node_update = record.nodes.as_deref() != Some(node_ids)
+            || (record.reusable_nodes | self.precomposed_count) != 0;
         let held_scopes = record.scopes.get_or_insert_default();
         held_scopes.clear();
         held_scopes.extend_from_slice(scopes);
-        Self::consume_precomposed_nodes(
-            &mut self.precomposed_nodes,
-            &mut self.precomposed_count,
-            slot_id,
-            node_ids,
-        );
+        if needs_node_update {
+            self.replace_slot_nodes(slot_id, node_ids);
+        }
         self.mark_slot_active(slot_id, was_reused);
+    }
+
+    fn remove_node_from_precomposed(&mut self, node_id: NodeId) {
+        let mut removed = 0usize;
+        self.precomposed_nodes.retain(|_, nodes| {
+            let before = nodes.len();
+            nodes.retain(|candidate| *candidate != node_id);
+            removed += before - nodes.len();
+            !nodes.is_empty()
+        });
+        self.precomposed_count = self.precomposed_count.saturating_sub(removed);
     }
 
     #[cold]
     #[inline(never)]
-    fn replace_slot_nodes(
+    fn detach_node_from_pools(&mut self, node_id: NodeId) {
+        if self.reusable_count != 0 {
+            let _: Option<SlotId> = self.remove_from_reusable_pools(node_id);
+        }
+        if self.precomposed_count != 0 {
+            self.remove_node_from_precomposed(node_id);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn detach_node_from_slot_record(&mut self, slot_id: SlotId, node_id: NodeId) {
+        if let Some(record) = self.slots.get_mut(&slot_id) {
+            record.exact_reactivation = false;
+            record.remove_node(node_id);
+        }
+    }
+
+    fn transfer_node_owner(&mut self, node_id: NodeId, target_slot: SlotId) {
+        if (self.reusable_count | self.precomposed_count) != 0 {
+            self.detach_node_from_pools(node_id);
+        }
+        if let Some(prev_slot) = self.node_to_slot.insert(node_id, target_slot)
+            && prev_slot != target_slot
+        {
+            self.detach_node_from_slot_record(prev_slot, node_id);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn restore_node_mapping(
         node_to_slot: &mut HashMap<NodeId, SlotId>,
-        record: &mut SlotRecord,
-        slot_id: SlotId,
-        node_ids: &[NodeId],
+        node_id: NodeId,
+        owner: SlotId,
     ) {
+        node_to_slot.insert(node_id, owner);
+    }
+
+    #[inline]
+    fn take_owned_node_mapping(
+        node_to_slot: &mut HashMap<NodeId, SlotId>,
+        slot: SlotId,
+        node_id: NodeId,
+    ) -> bool {
+        match node_to_slot.remove(&node_id) {
+            Some(owner) if owner == slot => true,
+            Some(other) => {
+                Self::restore_node_mapping(node_to_slot, node_id, other);
+                false
+            }
+            None => false,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn remove_replaced_slot_nodes_from_pools(&mut self, slot_id: SlotId, node_ids: &[NodeId]) {
+        let mut stale_pooled = SmallVec::<[NodeId; 4]>::new();
+        if let Some(previous) = self
+            .slots
+            .get(&slot_id)
+            .and_then(|record| record.nodes.as_ref())
+        {
+            for &old_node in previous {
+                if !node_ids.contains(&old_node)
+                    && self.node_to_slot.get(&old_node) == Some(&slot_id)
+                {
+                    stale_pooled.push(old_node);
+                }
+            }
+        }
+        for old_node in stale_pooled {
+            let _: Option<SlotId> = self.remove_from_reusable_pools(old_node);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn replace_slot_nodes(&mut self, slot_id: SlotId, node_ids: &[NodeId]) {
+        if self.reusable_count != 0 {
+            self.remove_replaced_slot_nodes_from_pools(slot_id, node_ids);
+        }
+        let Some(record) = self.slots.get_mut(&slot_id) else {
+            return;
+        };
         if let Some(previous) = record.nodes.as_ref() {
             for &old_node in previous {
-                if !node_ids.contains(&old_node) && node_to_slot.get(&old_node) == Some(&slot_id) {
-                    node_to_slot.remove(&old_node);
+                if !node_ids.contains(&old_node) {
+                    let _: bool =
+                        Self::take_owned_node_mapping(&mut self.node_to_slot, slot_id, old_node);
                 }
             }
         }
@@ -555,7 +576,7 @@ impl SubcomposeState {
         nodes.clear();
         nodes.extend_from_slice(node_ids);
         for &node in node_ids {
-            node_to_slot.insert(node, slot_id);
+            self.transfer_node_owner(node, slot_id);
         }
     }
 
@@ -578,23 +599,6 @@ impl SubcomposeState {
         self.current_index += 1;
     }
 
-    fn consume_precomposed_nodes(
-        precomposed_nodes: &mut HashMap<SlotId, Vec<NodeId>>,
-        precomposed_count: &mut usize,
-        slot_id: SlotId,
-        node_ids: &[NodeId],
-    ) {
-        if let Some(nodes) = precomposed_nodes.get_mut(&slot_id) {
-            let before_len = nodes.len();
-            nodes.retain(|node| !node_ids.contains(node));
-            let removed = before_len - nodes.len();
-            *precomposed_count = precomposed_count.saturating_sub(removed);
-            if nodes.is_empty() {
-                precomposed_nodes.remove(&slot_id);
-            }
-        }
-    }
-
     /// Stores a precomposed node for the provided slot. Precomposed nodes stay
     /// detached from the tree until they are activated by `register_active`.
     pub fn register_precomposed(&mut self, slot_id: SlotId, node_id: NodeId) {
@@ -610,24 +614,6 @@ impl SubcomposeState {
             record.reusable_nodes = record.reusable_nodes.saturating_sub(1);
         }
         self.reusable_count = self.reusable_count.saturating_sub(1);
-    }
-
-    /// Takes `node` out of the slot it rendered, and returns that slot. A
-    /// slot left with no nodes forgets its scopes too.
-    fn remove_node_from_slot(&mut self, node: NodeId) -> Option<SlotId> {
-        let slot = self.node_to_slot.remove(&node)?;
-        if let Some(record) = self.slots.get_mut(&slot)
-            && let Some(nodes) = record.nodes.as_mut()
-        {
-            if let Some(index) = nodes.iter().position(|candidate| *candidate == node) {
-                nodes.remove(index);
-            }
-            if nodes.is_empty() {
-                record.nodes = None;
-                record.scopes = None;
-            }
-        }
-        Some(slot)
     }
 
     /// Whether `slot_id` is composed and active: the last pass kept it, or
@@ -659,7 +645,9 @@ impl SubcomposeState {
             .slots
             .remove(&slot_id)
             .and_then(|record| record.composition);
-        if let Some(nodes) = self.precomposed_nodes.remove(&slot_id) {
+        if self.precomposed_count != 0
+            && let Some(nodes) = self.precomposed_nodes.remove(&slot_id)
+        {
             self.precomposed_count = self.precomposed_count.saturating_sub(nodes.len());
         }
         host
@@ -709,40 +697,16 @@ impl SubcomposeState {
             return;
         }
 
-        self.remove_node_from_slot(node_id);
-        let (composition, callback) = match self.slots.get_mut(&old_slot) {
-            Some(old) => {
-                old.exact_reactivation = false;
-                old.content_type = None;
-                old.capture_key = None;
-                old.composed_generation = None;
-                (old.composition.take(), old.callback.take())
-            }
-            None => (None, None),
-        };
-        if self.slots.get(&old_slot).is_some_and(SlotRecord::is_empty) {
-            self.slots.remove(&old_slot);
+        self.transfer_node_owner(node_id, new_slot);
+        let (composition, callback, remove_old) = self
+            .slots
+            .get_mut(&old_slot)
+            .map_or((None, None, false), SlotRecord::take_transfer_parts);
+        if remove_old {
+            let _: Option<SlotRecord> = self.slots.remove(&old_slot);
         }
-        self.node_to_slot.insert(node_id, new_slot);
-        let new = self.record(new_slot);
-        new.nodes.get_or_insert_default().push(node_id);
-        new.capture_key = None;
-        new.composed_generation = None;
-        if composition.is_some() {
-            new.composition = composition;
-        }
-        if callback.is_some() {
-            new.callback = callback;
-        }
-        if let Some(nodes) = self.precomposed_nodes.get_mut(&old_slot) {
-            let before_len = nodes.len();
-            nodes.retain(|candidate| *candidate != node_id);
-            let removed = before_len - nodes.len();
-            self.precomposed_count = self.precomposed_count.saturating_sub(removed);
-            if nodes.is_empty() {
-                self.precomposed_nodes.remove(&old_slot);
-            }
-        }
+        self.record(new_slot)
+            .install_transferred_node(node_id, composition, callback);
     }
 
     /// Moves active slots starting from `start_index` to the reusable bucket.
@@ -811,11 +775,44 @@ impl SubcomposeState {
         node_id: NodeId,
         disposed: &mut SubcomposeDisposal,
     ) {
-        self.decrement_reusable_slot(slot);
-        self.remove_node_from_slot(node_id);
-        self.clear_exact_reactivation(slot);
-        disposed.slot_hosts.extend(self.prune_slot_if_unused(slot));
-        disposed.nodes.push(node_id);
+        self.reusable_count = self.reusable_count.saturating_sub(1);
+        let owned = Self::take_owned_node_mapping(&mut self.node_to_slot, slot, node_id);
+        let mut prune_slot = true;
+        let mut remove_record = false;
+        if let Some(record) = self.slots.get_mut(&slot) {
+            record.reusable_nodes = record.reusable_nodes.saturating_sub(1);
+            record.exact_reactivation = false;
+            if owned {
+                record.remove_node(node_id);
+            }
+            if record.live || record.reusable_nodes != 0 {
+                prune_slot = false;
+            } else {
+                debug_assert!(
+                    record.nodes.is_none(),
+                    "inactive slot {slot:?} still has mapped nodes",
+                );
+                remove_record = true;
+            }
+        }
+        if remove_record
+            && let Some(host) = self
+                .slots
+                .remove(&slot)
+                .and_then(|record| record.composition)
+        {
+            disposed.slot_hosts.push(host);
+        }
+        let pruned = prune_slot;
+        if pruned
+            && self.precomposed_count != 0
+            && let Some(nodes) = self.precomposed_nodes.remove(&slot)
+        {
+            self.precomposed_count = self.precomposed_count.saturating_sub(nodes.len());
+        }
+        if owned {
+            disposed.nodes.push(node_id);
+        }
     }
 
     /// Returns a snapshot of currently reusable nodes.
