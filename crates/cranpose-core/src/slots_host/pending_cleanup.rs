@@ -264,6 +264,14 @@ impl SlotsHost {
         }
     }
 
+    pub(crate) fn has_pending_disposals(&self) -> bool {
+        self.inner
+            .borrow()
+            .pending_cleanup
+            .as_deref()
+            .is_some_and(PendingHostCleanup::has_disposals)
+    }
+
     #[cold]
     #[inline(never)]
     pub(crate) fn push_pending_disposal_subtree(&self, subtree: slot::DetachedSubtree) {

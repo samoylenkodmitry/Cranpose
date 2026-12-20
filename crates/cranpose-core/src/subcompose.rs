@@ -356,6 +356,7 @@ impl SubcomposeState {
     }
 
     /// Finishes a subcompose pass, disposing slots that were not used.
+    #[inline]
     pub fn finish_pass(&mut self) -> SubcomposeDisposal {
         let mut disposed = self.dispose_or_reuse_starting_from_index(self.current_index);
         for (slot, node_id) in self.pool.end_pass() {
@@ -520,15 +521,12 @@ impl SubcomposeState {
         }
         let record = self.slots.entry(slot_id).or_default();
         let was_reused = record.nodes.is_some();
-        let nodes = record.nodes.get_or_insert_default();
-        nodes.clear();
-        nodes.extend_from_slice(node_ids);
+        if record.nodes.as_deref() != Some(node_ids) {
+            Self::replace_slot_nodes(&mut self.node_to_slot, record, slot_id, node_ids);
+        }
         let held_scopes = record.scopes.get_or_insert_default();
         held_scopes.clear();
         held_scopes.extend_from_slice(scopes);
-        for &node in node_ids {
-            self.node_to_slot.insert(node, slot_id);
-        }
         Self::consume_precomposed_nodes(
             &mut self.precomposed_nodes,
             &mut self.precomposed_count,
@@ -536,6 +534,29 @@ impl SubcomposeState {
             node_ids,
         );
         self.mark_slot_active(slot_id, was_reused);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn replace_slot_nodes(
+        node_to_slot: &mut HashMap<NodeId, SlotId>,
+        record: &mut SlotRecord,
+        slot_id: SlotId,
+        node_ids: &[NodeId],
+    ) {
+        if let Some(previous) = record.nodes.as_ref() {
+            for &old_node in previous {
+                if !node_ids.contains(&old_node) && node_to_slot.get(&old_node) == Some(&slot_id) {
+                    node_to_slot.remove(&old_node);
+                }
+            }
+        }
+        let nodes = record.nodes.get_or_insert_default();
+        nodes.clear();
+        nodes.extend_from_slice(node_ids);
+        for &node in node_ids {
+            node_to_slot.insert(node, slot_id);
+        }
     }
 
     fn mark_slot_active(&mut self, slot_id: SlotId, was_reused: bool) {

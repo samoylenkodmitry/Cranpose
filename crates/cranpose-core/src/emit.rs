@@ -621,34 +621,45 @@ impl Composer {
     /// nodes are available for measurement before the full composition is committed.
     pub fn apply_pending_commands(&self) -> Result<(), NodeError> {
         self.resolve_recompose_child_cursor();
-        let mut commands = self.take_commands();
-        let runtime_handle = self.runtime_handle();
-        let result = {
-            let mut applier = self.borrow_applier();
-            let mut result = commands.apply(&mut *applier);
-            if result.is_ok() {
-                for update in runtime_handle.take_updates() {
-                    if let Err(err) = update.apply(&mut *applier) {
-                        result = Err(err);
-                        break;
+        if self.core.commands.borrow().len() != 0 || self.core.runtime.has_updates() {
+            let mut commands = self.take_commands();
+            let runtime_handle = self.runtime_handle();
+            let result = {
+                let mut applier = self.borrow_applier();
+                let mut result = commands.apply(&mut *applier);
+                if result.is_ok() {
+                    for update in runtime_handle.take_updates() {
+                        if let Err(err) = update.apply(&mut *applier) {
+                            result = Err(err);
+                            break;
+                        }
                     }
                 }
+                result
+            };
+            // The pass goes on queueing: hand it back the storage just applied.
+            let mut queued = self.commands_mut();
+            if queued.len() == 0 {
+                std::mem::swap(&mut *queued, &mut commands);
             }
-            result
-        };
-        // The pass goes on queueing: hand it back the storage just applied.
-        let mut queued = self.commands_mut();
-        if queued.len() == 0 {
-            std::mem::swap(&mut *queued, &mut commands);
-        }
-        drop(queued);
-        if result.is_err() {
-            let host = self.active_slots_host();
-            if !host.has_active_pass() {
-                host.abandon_after_apply_failure();
+            drop(queued);
+            if result.is_err() {
+                let host = self.active_slots_host();
+                if !host.has_active_pass() {
+                    host.abandon_after_apply_failure();
+                }
+                return result;
             }
         }
-        result
+        if self.core.shared_state.has_pending_disposal_hosts() {
+            crate::composer::detach::flush_pending_host_disposals(
+                &*self.core.applier,
+                &self.core.shared_state,
+                &self.core.slots,
+                crate::composer::detach::HostDisposalFlush::Skip,
+            )?;
+        }
+        Ok(())
     }
 
     /// Queues `effect` to run after this pass has applied its node changes.
