@@ -177,6 +177,10 @@ fn wait_for_cache_file(path: &Path) {
             "pipeline cache was never written: {}",
             path.display()
         );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test polls for a file that a compile thread writes"
+        )]
         std::thread::sleep(Duration::from_millis(20));
     }
 }
