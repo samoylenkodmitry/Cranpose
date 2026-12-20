@@ -184,6 +184,10 @@ impl NodeSourceInterner {
     // times 2^64 over the golden ratio, so keys that differ in low bits alone
     // spread too.
     #[inline]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the shift leaves log2(slots) bits, fewer than usize holds"
+    )]
     fn home(key: Key, slots: usize) -> usize {
         (key.0.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (u64::BITS - slots.trailing_zeros())) as usize
     }
