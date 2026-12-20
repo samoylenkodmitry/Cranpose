@@ -1,8 +1,73 @@
 use super::{
-    GroupRecord, SlotDebugAnchor, SlotDebugEntry, SlotDebugEntryKind, SlotDebugGroup,
-    SlotDebugScope, SlotDebugSnapshot, SlotTable, SlotTableLocalDebugStats,
+    GroupRecord, NodeRecord, SlotDebugAnchor, SlotDebugEntry, SlotDebugEntryKind, SlotDebugGroup,
+    SlotDebugScope, SlotDebugSnapshot, SlotTable, SlotTableLocalDebugStats, SlotWriteSessionState,
 };
-use crate::{Key, RecomposeScope, ScopeId};
+use crate::{AnchorId, Key, RecomposeScope, ScopeId, collections::map::HashMap};
+
+#[derive(Default)]
+struct PendingGroupOverlay<'a> {
+    subtree_len_delta: u32,
+    subtree_node_delta: u32,
+    late_nodes: &'a [NodeRecord],
+}
+
+#[derive(Default)]
+struct PendingIntrospection<'a> {
+    groups: HashMap<AnchorId, PendingGroupOverlay<'a>>,
+    total_late_nodes: usize,
+}
+
+impl<'a> PendingIntrospection<'a> {
+    #[cold]
+    #[inline(never)]
+    fn from_state(table: &SlotTable, state: Option<&'a SlotWriteSessionState>) -> Self {
+        let Some(state) = state else {
+            return Self::default();
+        };
+        if !state.has_pending_ancestor_spans && state.late_nodes.is_empty() {
+            return Self::default();
+        }
+        let mut overlay = Self::default();
+        for (anchor, groups_delta, nodes_delta) in state.pending_ancestor_span_deltas(table) {
+            let entry = overlay.groups.entry(anchor).or_default();
+            entry.subtree_len_delta = entry.subtree_len_delta.saturating_add(groups_delta);
+            entry.subtree_node_delta = entry.subtree_node_delta.saturating_add(nodes_delta);
+        }
+        for (anchor, late_nodes) in state.pending_late_nodes_by_anchor(table) {
+            overlay.total_late_nodes = overlay.total_late_nodes.saturating_add(late_nodes.len());
+            overlay.groups.entry(anchor).or_default().late_nodes = late_nodes;
+            let count = u32::try_from(late_nodes.len()).unwrap_or(u32::MAX);
+            let mut current = anchor;
+            while current.is_valid() {
+                let entry = overlay.groups.entry(current).or_default();
+                entry.subtree_node_delta = entry.subtree_node_delta.saturating_add(count);
+                let Some(group_index) = table.active_group_index(current) else {
+                    break;
+                };
+                current = table.groups[group_index].parent_anchor;
+            }
+        }
+        overlay
+    }
+
+    fn subtree_len_delta(&self, anchor: AnchorId) -> u32 {
+        self.groups
+            .get(&anchor)
+            .map_or(0, |entry| entry.subtree_len_delta)
+    }
+
+    fn subtree_node_delta(&self, anchor: AnchorId) -> u32 {
+        self.groups
+            .get(&anchor)
+            .map_or(0, |entry| entry.subtree_node_delta)
+    }
+
+    fn late_nodes(&self, anchor: AnchorId) -> &'a [NodeRecord] {
+        self.groups
+            .get(&anchor)
+            .map_or(&[], |entry| entry.late_nodes)
+    }
+}
 
 impl SlotTable {
     fn group_heap_bytes(&self) -> usize {
@@ -24,6 +89,14 @@ impl SlotTable {
 
     /// Returns size and count figures for this table alone, without retained or pending-drop data.
     pub fn debug_stats(&self) -> SlotTableLocalDebugStats {
+        self.debug_stats_with_pending(None)
+    }
+
+    pub(crate) fn debug_stats_with_pending(
+        &self,
+        pending: Option<&SlotWriteSessionState>,
+    ) -> SlotTableLocalDebugStats {
+        let overlay = PendingIntrospection::from_state(self, pending);
         SlotTableLocalDebugStats {
             group_count: self.groups.len() + self.parked_group_count(),
             group_capacity: self.groups.capacity(),
@@ -38,7 +111,9 @@ impl SlotTable {
             free_payload_anchor_count: self.payload_anchors.free_len(),
             payload_anchor_capacity: self.payload_anchors.capacity(),
             payload_anchor_heap_bytes: self.payload_anchors.heap_bytes(),
-            node_count: self.total_node_count() + self.parked_node_count(),
+            node_count: self.total_node_count()
+                + self.parked_node_count()
+                + overlay.total_late_nodes,
             node_capacity: self.node_debug_capacity(),
             active_anchor_count: self.anchors.active_len(),
             anchor_slot_count: self.anchors.slot_len(),
@@ -57,14 +132,25 @@ impl SlotTable {
 
     /// Returns one `(group index, call site key, scope id, subtree length)` tuple per group.
     pub fn debug_dump_groups(&self) -> Vec<(usize, Key, Option<ScopeId>, usize)> {
+        self.debug_dump_groups_with_pending(None)
+    }
+
+    pub(crate) fn debug_dump_groups_with_pending(
+        &self,
+        pending: Option<&SlotWriteSessionState>,
+    ) -> Vec<(usize, Key, Option<ScopeId>, usize)> {
+        let overlay = PendingIntrospection::from_state(self, pending);
         self.logical_groups()
             .enumerate()
             .map(|(index, group)| {
+                let subtree_len = group
+                    .subtree_len
+                    .saturating_add(overlay.subtree_len_delta(group.anchor));
                 (
                     index,
                     group.static_key,
                     group.scope.as_ref().map(RecomposeScope::id),
-                    group.subtree_len as usize,
+                    subtree_len as usize,
                 )
             })
             .collect()
@@ -73,22 +159,37 @@ impl SlotTable {
     /// Returns a copy of the groups, anchors and scopes of this table.
     /// The retained subtree counts are zero here; the composer fills them in.
     pub fn debug_snapshot(&self) -> SlotDebugSnapshot {
+        self.debug_snapshot_with_pending(None)
+    }
+
+    pub(crate) fn debug_snapshot_with_pending(
+        &self,
+        pending: Option<&SlotWriteSessionState>,
+    ) -> SlotDebugSnapshot {
+        let overlay = PendingIntrospection::from_state(self, pending);
         let active_groups = self
             .logical_groups()
             .enumerate()
-            .map(|(index, group)| SlotDebugGroup {
-                index,
-                anchor: group.anchor,
-                parent_anchor: group.parent_anchor,
-                static_key: group.static_key,
-                explicit_key: self.explicit_keys.explicit_key(group),
-                ordinal: group.ordinal,
-                scope_id: group.scope.as_ref().map(RecomposeScope::id),
-                depth: group.depth(),
-                subtree_len: group.subtree_len,
-                payload_len: group.payload_len as usize,
-                node_len: self.group_side.node_len(group) as usize,
-                subtree_node_count: group.subtree_node_count,
+            .map(|(index, group)| {
+                let late_len = overlay.late_nodes(group.anchor).len();
+                SlotDebugGroup {
+                    index,
+                    anchor: group.anchor,
+                    parent_anchor: group.parent_anchor,
+                    static_key: group.static_key,
+                    explicit_key: self.explicit_keys.explicit_key(group),
+                    ordinal: group.ordinal,
+                    scope_id: group.scope.as_ref().map(RecomposeScope::id),
+                    depth: group.depth(),
+                    subtree_len: group
+                        .subtree_len
+                        .saturating_add(overlay.subtree_len_delta(group.anchor)),
+                    payload_len: group.payload_len as usize,
+                    node_len: self.group_side.node_len(group) as usize + late_len,
+                    subtree_node_count: group
+                        .subtree_node_count
+                        .saturating_add(overlay.subtree_node_delta(group.anchor)),
+                }
             })
             .collect::<Vec<_>>();
         let mut anchors = self
@@ -119,7 +220,9 @@ impl SlotTable {
 
         SlotDebugSnapshot {
             active_payload_count: self.total_payload_count() + self.parked_payload_count(),
-            active_node_count: self.total_node_count() + self.parked_node_count(),
+            active_node_count: self.total_node_count()
+                + self.parked_node_count()
+                + overlay.total_late_nodes,
             active_scope_count: scopes.len(),
             active_groups,
             anchors,
@@ -134,9 +237,22 @@ impl SlotTable {
 
     /// Returns one row per group, payload and node in the table, in that order.
     pub fn debug_dump_slot_entries(&self) -> Vec<SlotDebugEntry> {
+        self.debug_dump_slot_entries_with_pending(None)
+    }
+
+    pub(crate) fn debug_dump_slot_entries_with_pending(
+        &self,
+        pending: Option<&SlotWriteSessionState>,
+    ) -> Vec<SlotDebugEntry> {
+        let overlay = PendingIntrospection::from_state(self, pending);
         let mut rows = Vec::new();
         let prefix_len = self.groups.len();
         for (index, group) in self.logical_groups().enumerate() {
+            let subtree_len = group
+                .subtree_len
+                .saturating_add(overlay.subtree_len_delta(group.anchor));
+            let node_len =
+                self.group_side.node_len(group) as usize + overlay.late_nodes(group.anchor).len();
             rows.push(SlotDebugEntry {
                 kind: SlotDebugEntryKind::Group,
                 path: format!("group[{index}]"),
@@ -144,9 +260,9 @@ impl SlotTable {
                     "Group(key={:?}, scope={:?}, subtree_len={}, payload_len={}, node_len={})",
                     self.explicit_keys.group_key(group),
                     group.scope.as_ref().map(RecomposeScope::id),
-                    group.subtree_len,
+                    subtree_len,
                     group.payload_len,
-                    self.group_side.node_len(group)
+                    node_len
                 ),
             });
         }
@@ -174,8 +290,18 @@ impl SlotTable {
             }
         }
         for (group_index, group) in self.groups.iter().enumerate() {
-            for (node_index, node) in self.group_node_records_at(group_index).iter().enumerate() {
+            let existing = self.group_node_records_at(group_index);
+            for (node_index, node) in existing.iter().enumerate() {
                 push_node_entry(&mut rows, group_index, node_index, group.anchor, node);
+            }
+            for (offset, node) in overlay.late_nodes(group.anchor).iter().enumerate() {
+                push_node_entry(
+                    &mut rows,
+                    group_index,
+                    existing.len() + offset,
+                    group.anchor,
+                    node,
+                );
             }
         }
         for (parked_offset, group) in self.parked_groups().iter().enumerate() {
@@ -192,7 +318,7 @@ fn push_payload_entry(
     rows: &mut Vec<SlotDebugEntry>,
     group_index: usize,
     payload_index: usize,
-    owner: crate::AnchorId,
+    owner: AnchorId,
     payload: &super::PayloadRecord,
 ) {
     rows.push(SlotDebugEntry {
@@ -210,8 +336,8 @@ fn push_node_entry(
     rows: &mut Vec<SlotDebugEntry>,
     group_index: usize,
     node_index: usize,
-    owner: crate::AnchorId,
-    node: &super::NodeRecord,
+    owner: AnchorId,
+    node: &NodeRecord,
 ) {
     rows.push(SlotDebugEntry {
         kind: SlotDebugEntryKind::Node,

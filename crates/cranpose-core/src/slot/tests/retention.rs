@@ -1180,3 +1180,95 @@ fn retained_detached_child_nodes_stay_live_across_restore() {
         "restored retained nodes must stay live instead of being recreated or disposed"
     );
 }
+
+#[test]
+fn paused_parent_introspection_under_shared_borrow_reports_pending_ancestor_spans() {
+    use std::rc::Rc;
+
+    let mut applier = MemoryApplier::new();
+    let host = crate::SlotsHost::new(SlotTable::default());
+    let folds = Rc::new(crate::slot::BranchFolds::default());
+
+    // Initial pass: outer parent -> middle parent -> 300 keyed tail leaves.
+    host.begin_pass(SlotPassMode::Compose, &folds);
+    host.with_write_session(|session| {
+        begin_keyed(session, Key(800), Key(1), None);
+        begin_keyed(session, Key(801), Key(2), None);
+        for i in 0..300u64 {
+            begin_keyed(session, Key(802), Key(i), None);
+            session.value_slot_with_kind(
+                PayloadKind::Internal,
+                crate::slot::BRANCH_PATH_ROOT,
+                || i,
+            );
+            session.finish_group_body();
+            session.end_group();
+        }
+        session.finish_group_body();
+        session.end_group();
+        session.finish_group_body();
+        session.end_group();
+    });
+    host.finish_pass(&mut applier).expect("initial render");
+
+    // Pass 2: enter outer + middle, insert 20 new keyed children with nodes +
+    // payloads (parking the 300-leaf tail AND accumulating deferred ancestor
+    // group & node span deltas on outer!).
+    host.begin_pass(SlotPassMode::Compose, &folds);
+    host.with_write_session(|session| {
+        begin_keyed(session, Key(800), Key(1), None);
+        begin_keyed(session, Key(801), Key(2), None);
+        for i in 0..20u64 {
+            begin_keyed(session, Key(803), Key(i), None);
+            let nid = applier.create(Box::new(UnmountTrackingNode::new(Rc::new(Cell::new(0)))));
+            let ngen = applier.node_generation(nid);
+            session.record_node_with_parent(nid, ngen, None, crate::slot::BRANCH_PATH_ROOT);
+            session.value_slot_with_kind(
+                PayloadKind::Internal,
+                crate::slot::BRANCH_PATH_ROOT,
+                || i + 1000,
+            );
+            session.finish_group_body();
+            session.end_group();
+        }
+    });
+
+    // Hold a shared borrow of the paused parent so `settle_for_introspection`'s
+    // `try_borrow_mut()` fails, simulating a nested reader holding a shared borrow.
+    {
+        let _shared_borrow = host.borrow();
+        let groups = host.debug_dump_groups();
+        let snapshot = host.debug_snapshot();
+        let entries = host.debug_dump_slot_entries();
+
+        // Total groups = 1 (outer) + 1 (middle) + 20 (new) + 300 (parked tail) = 322.
+        assert_eq!(groups.len(), 322, "all prefix + parked groups must appear");
+        assert_eq!(
+            groups[0].3, 322,
+            "outer ancestor subtree_len must include deferred inserts under shared borrow"
+        );
+        assert_eq!(
+            snapshot.active_groups[0].subtree_len, 322,
+            "snapshot outer subtree_len must include deferred inserts"
+        );
+        assert_eq!(
+            snapshot.active_groups[0].subtree_node_count, 20,
+            "snapshot outer subtree_node_count must include deferred node inserts"
+        );
+        assert_eq!(
+            snapshot.active_node_count, 20,
+            "snapshot active_node_count must see inserted nodes"
+        );
+        assert_eq!(
+            snapshot.active_payload_count, 320,
+            "snapshot active_payload_count must see prefix + parked payloads"
+        );
+        assert!(
+            entries[0].line.contains("subtree_len=322"),
+            "dump entry for outer ancestor must include deferred subtree_len: {}",
+            entries[0].line
+        );
+    }
+
+    host.abandon_active_pass();
+}
