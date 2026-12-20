@@ -8,13 +8,15 @@ use std::{cell::Cell, hint::black_box, rc::Rc, time::Instant};
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::{
-    Key, MutableState, SlotTable, SlotsHost, location_key, remember, rememberMovableContentOf,
-    rememberMutableStateOf, with_current_composer, with_key,
+    Key, MutableState, NodeId, SlotTable, SlotsHost, location_key, remember,
+    rememberMovableContentOf, rememberMutableStateOf, with_current_composer, with_key,
 };
 use cranpose_foundation::lazy::{LazyItems, LazyListScope, LazyListState, rememberLazyListState};
 use cranpose_liquid::{LiquidContextMenu, LiquidShape, LiquidTheme, LiquidThemeSpec, SchemeMode};
 use cranpose_macros::composable;
-use cranpose_ui::{Box, BoxSpec, Color, LazyColumn, LazyColumnSpec, Modifier, Text, TextStyle};
+use cranpose_ui::{
+    Box, BoxSpec, Color, LazyColumn, LazyColumnSpec, Modifier, Spacer, Text, TextStyle,
+};
 
 #[path = "support/graph_renderer.rs"]
 mod graph_renderer;
@@ -55,6 +57,9 @@ const NESTED_STEPS: usize = 4;
 const SHORT_TAIL: usize = 200;
 // The frames with no change that a counted frame of the idle case ends.
 const IDLE_UPDATES: usize = 256;
+// The rows of the node source cases, each recording its spacers again every
+// frame.
+const SOURCE_ROWS: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BenchCase {
@@ -65,10 +70,12 @@ enum BenchCase {
     MovableUnorderedDispose,
     ParkedRunOnce,
     IdleRecycleFrames,
+    NodeSources,
+    NodeSourcesWide,
 }
 
 impl BenchCase {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 9] = [
         Self::LazyMovableScroll,
         Self::LazyMovableHeavy,
         Self::LazyContextMenuScroll,
@@ -76,6 +83,8 @@ impl BenchCase {
         Self::MovableUnorderedDispose,
         Self::ParkedRunOnce,
         Self::IdleRecycleFrames,
+        Self::NodeSources,
+        Self::NodeSourcesWide,
     ];
 
     fn name(self) -> &'static str {
@@ -87,6 +96,8 @@ impl BenchCase {
             Self::MovableUnorderedDispose => "movable_unordered_dispose",
             Self::ParkedRunOnce => "parked_run_once",
             Self::IdleRecycleFrames => "idle_recycle_frames",
+            Self::NodeSources => "node_sources",
+            Self::NodeSourcesWide => "node_sources_wide",
         }
     }
 
@@ -99,6 +110,8 @@ impl BenchCase {
             "movable_unordered_dispose" => Some(Self::MovableUnorderedDispose),
             "parked_run_once" => Some(Self::ParkedRunOnce),
             "idle_recycle_frames" => Some(Self::IdleRecycleFrames),
+            "node_sources" => Some(Self::NodeSources),
+            "node_sources_wide" => Some(Self::NodeSourcesWide),
             _ => None,
         }
     }
@@ -294,7 +307,9 @@ fn LazyMovableList(handle: Rc<Cell<Option<LazyListState>>>, case: BenchCase) {
         BenchCase::MovableParentFlip
         | BenchCase::MovableUnorderedDispose
         | BenchCase::ParkedRunOnce
-        | BenchCase::IdleRecycleFrames => unreachable!("non-lazy case uses its own root"),
+        | BenchCase::IdleRecycleFrames
+        | BenchCase::NodeSources
+        | BenchCase::NodeSourcesWide => unreachable!("non-lazy case uses its own root"),
     };
     LazyColumn(
         Modifier::empty().fill_max_size(),
@@ -311,7 +326,9 @@ fn LazyMovableList(handle: Rc<Cell<Option<LazyListState>>>, case: BenchCase) {
                         BenchCase::MovableParentFlip
                         | BenchCase::MovableUnorderedDispose
                         | BenchCase::ParkedRunOnce
-                        | BenchCase::IdleRecycleFrames => {
+                        | BenchCase::IdleRecycleFrames
+                        | BenchCase::NodeSources
+                        | BenchCase::NodeSourcesWide => {
                             unreachable!("non-lazy case uses its own root")
                         }
                     });
@@ -480,6 +497,58 @@ fn MovableFlipRoot(handle: Rc<Cell<Option<MutableState<bool>>>>) {
     );
 }
 
+// Twelve spacers: the composable macro keys each `let` statement by a branch
+// guard of its own, so each spacer is a node source of its own, in the
+// caller's group, under the caller's statement.
+#[composable(no_skip)]
+fn TwelveSources() -> [NodeId; 12] {
+    let s0 = Spacer(Modifier::empty());
+    let s1 = Spacer(Modifier::empty());
+    let s2 = Spacer(Modifier::empty());
+    let s3 = Spacer(Modifier::empty());
+    let s4 = Spacer(Modifier::empty());
+    let s5 = Spacer(Modifier::empty());
+    let s6 = Spacer(Modifier::empty());
+    let s7 = Spacer(Modifier::empty());
+    let s8 = Spacer(Modifier::empty());
+    let s9 = Spacer(Modifier::empty());
+    let s10 = Spacer(Modifier::empty());
+    let s11 = Spacer(Modifier::empty());
+    [s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11]
+}
+
+// A row that records its nodes again whenever the step changes: twelve node
+// sources, or four times twelve with `wide`. Among twelve sources, some two
+// fall into one of 32 slots for nearly every set of keys; forty-eight sources
+// always share slots, wherever the lines of this file put their keys.
+#[composable]
+fn SourceRow(step: MutableState<usize>, wide: bool) {
+    black_box(step.get());
+    let near = TwelveSources();
+    black_box(near);
+    if wide {
+        let first = TwelveSources();
+        let second = TwelveSources();
+        let third = TwelveSources();
+        black_box([first, second, third]);
+    }
+}
+
+#[composable]
+fn SourceRowsRoot(handle: Rc<Cell<Option<MutableState<usize>>>>, wide: bool) {
+    let step = rememberMutableStateOf(|| 0usize);
+    handle.set(Some(step));
+    Box(
+        Modifier::empty().fill_max_size(),
+        BoxSpec::default(),
+        move || {
+            for row in 0..SOURCE_ROWS {
+                with_key(&row, || SourceRow(step, wide));
+            }
+        },
+    );
+}
+
 #[inline(never)]
 fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
     let (width, height) = match case {
@@ -489,7 +558,9 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         | BenchCase::MovableParentFlip
         | BenchCase::MovableUnorderedDispose
         | BenchCase::ParkedRunOnce
-        | BenchCase::IdleRecycleFrames => VIEWPORT,
+        | BenchCase::IdleRecycleFrames
+        | BenchCase::NodeSources
+        | BenchCase::NodeSourcesWide => VIEWPORT,
     };
     let key = location_key(file!(), line!(), column!());
     match case {
@@ -560,12 +631,15 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         }
         BenchCase::MovableUnorderedDispose
         | BenchCase::ParkedRunOnce
-        | BenchCase::IdleRecycleFrames => start_stepped_shell(case, key, (width, height)),
+        | BenchCase::IdleRecycleFrames
+        | BenchCase::NodeSources
+        | BenchCase::NodeSourcesWide => start_stepped_shell(case, key, (width, height)),
     }
 }
 
 // The shell of a case whose frames step a state of its root: the unordered
-// scene, the run parked once, and the idle frames after both kinds of runs.
+// scene, the run parked once, the idle frames after both kinds of runs and
+// the node source rows.
 fn start_stepped_shell(
     case: BenchCase,
     key: Key,
@@ -585,6 +659,8 @@ fn start_stepped_shell(
                 MovableUnorderedRoot(Rc::clone(&captured));
                 NestedShortRuns(Rc::clone(&nested_captured));
             }
+            BenchCase::NodeSources => SourceRowsRoot(Rc::clone(&captured), false),
+            BenchCase::NodeSourcesWide => SourceRowsRoot(Rc::clone(&captured), true),
             _ => MovableUnorderedRoot(Rc::clone(&captured)),
         },
         (width, height),
