@@ -27,6 +27,9 @@ import struct
 import zlib
 
 PANIC_MARKERS = ("Guru Meditation", "panicked at", "abort() was called", "Backtrace:")
+# The panic handler's last line, and the longest it may take to get there.
+PANIC_END = "Rebooting..."
+PANIC_DUMP_SECONDS = 5.0
 
 
 def find_qemu(explicit):
@@ -150,6 +153,26 @@ def find_addr2line():
     return str(found[-1]) if found else shutil.which("xtensa-esp-elf-addr2line")
 
 
+def addr2line(elf, addresses, flags):
+    """Names the code at the addresses with the toolchain's addr2line, or
+    returns nothing when there is none."""
+    tool = find_addr2line()
+    if not tool or not addresses:
+        return ""
+    return subprocess.run(
+        [tool, flags, "-e", str(elf), *addresses], capture_output=True, text=True, check=False,
+    ).stdout
+
+
+def print_backtrace(panic_lines, elf):
+    """Names the functions of the panic's backtrace, innermost first."""
+    for line in panic_lines:
+        if line.startswith("Backtrace:"):
+            pcs = re.findall(r"(0x[0-9a-fA-F]+):0x[0-9a-fA-F]+", line)
+            for frame in addr2line(elf, pcs, "-pfiaC").splitlines():
+                print(f"qemu_run: {frame}", file=sys.stderr)
+
+
 def print_cpu_samples(path, elf, samples=20):
     """Samples both CPUs' program counters and names the functions they ran."""
     counts = collections.Counter()
@@ -157,20 +180,14 @@ def print_cpu_samples(path, elf, samples=20):
         replies = monitor(path, "cpu 0", "info registers", "cpu 1", "info registers")
         for cpu, pc in enumerate(re.findall(r"\bPC=([0-9a-fA-F]+)", replies)):
             counts[(cpu, pc)] += 1
-    addr2line = find_addr2line()
     names = {}
-    if addr2line and counts:
-        pcs = sorted({pc for _, pc in counts})
-        output = subprocess.run(
-            [addr2line, "-fiaC", "-e", str(elf), *(f"0x{pc}" for pc in pcs)],
-            capture_output=True, text=True, check=False,
-        ).stdout
-        current = None
-        for line in output.splitlines():
-            if line.startswith("0x"):
-                current = line[2:].lstrip("0") or "0"
-            elif current is not None and current not in names:
-                names[current] = line
+    pcs = sorted({pc for _, pc in counts})
+    current = None
+    for line in addr2line(elf, [f"0x{pc}" for pc in pcs], "-fiaC").splitlines():
+        if line.startswith("0x"):
+            current = line[2:].lstrip("0") or "0"
+        elif current is not None and current not in names:
+            names[current] = line
     for (cpu, pc), count in counts.most_common(12):
         name = names.get(pc.lstrip("0") or "0", "?")
         print(f"qemu_run: cpu {cpu} {count:2}x {pc} {name}", file=sys.stderr)
@@ -256,12 +273,13 @@ def main():
         pump.start()
     deadline = None if args.window else time.monotonic() + args.timeout
     outcome = None
+    panic_lines = None
     seen = 0
     pending = b""
     offset = 0
     while outcome is None:
         if deadline is not None and time.monotonic() >= deadline:
-            outcome = "timeout"
+            outcome = "panic" if panic_lines is not None else "timeout"
             break
         chunk = b""
         if serial.exists():
@@ -271,7 +289,7 @@ def main():
             offset += len(chunk)
         if not chunk:
             if qemu.poll() is not None:
-                outcome = "exited"
+                outcome = "panic" if panic_lines is not None else "exited"
             time.sleep(0.1)
             continue
         pending += chunk
@@ -281,8 +299,16 @@ def main():
             print(line, flush=True)
             if log:
                 log.write(line + "\n")
-            if any(marker in line for marker in PANIC_MARKERS):
-                outcome = "panic"
+            if panic_lines is not None:
+                panic_lines.append(line)
+                if PANIC_END in line:
+                    outcome = "panic"
+                    break
+            elif any(marker in line for marker in PANIC_MARKERS):
+                # The panic handler prints the registers and the backtrace
+                # after the first marker: read on until it reboots.
+                panic_lines = [line]
+                deadline = time.monotonic() + PANIC_DUMP_SECONDS
             elif args.until and args.until in line:
                 seen += 1
                 if seen >= args.until_count:
@@ -292,6 +318,8 @@ def main():
         pump.join()
     if outcome == "timeout" and qemu.poll() is None:
         print_cpu_samples(monitor_path, args.elf)
+    if panic_lines is not None:
+        print_backtrace(panic_lines, args.elf)
     if args.screenshot and qemu.poll() is None:
         dump = workdir / "screen.ppm"
         monitor(monitor_path, f"screendump {dump}")
