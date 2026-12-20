@@ -56,7 +56,7 @@ impl GpuRenderer {
         first_screen: crate::pipeline_disk_cache::FirstScreenPipelines,
     ) {
         self.pipelines.warm_instant_tier(records, first_screen);
-        if first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cached {
+        if first_screen.trusts_recorded() {
             if !records.fixed.is_empty() {
                 self.trust_cached_fixed_pipelines(records);
             }
@@ -93,7 +93,7 @@ impl GpuRenderer {
         {
             self.pipelines.shape_pipelines.warm_with(key, compiler);
         }
-        if first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cached {
+        if first_screen.trusts_recorded() {
             self.pipelines.queue_instant_on_lane(
                 PassDepth::Off,
                 InstantBlend::SrcOver,
@@ -254,6 +254,22 @@ impl RendererPipelines {
             })
     }
 
+    pub(crate) fn glyph_atlas_pipeline_ready_now(
+        &self,
+        depth: PassDepth,
+        quads: GlyphQuads,
+    ) -> bool {
+        let resource = self.glyph_atlas_pipeline_resource(depth, quads);
+        if resource.is_ready_now(&self.compiler, self.adapter_backend) {
+            return true;
+        }
+        quads == GlyphQuads::Aligned
+            && self
+                .glyph_atlas_pipeline_resource(depth, GlyphQuads::Plain)
+                .built()
+                .is_some()
+    }
+
     pub(crate) fn retained_glyph_quads(
         &self,
         depth: PassDepth,
@@ -268,7 +284,7 @@ impl RendererPipelines {
             GlyphQuads::Plain
         };
         (!self.has_instant_stand_in(depth, InstantBlend::SrcOver)
-            || self.built_glyph_atlas_pipeline(depth, quads).is_some())
+            || self.glyph_atlas_pipeline_ready_now(depth, quads))
         .then_some(quads)
     }
 
@@ -418,12 +434,11 @@ impl RendererPipelines {
     }
 
     // Queues the instant tier, what draws take while their own pipelines
-    // compile. Every launch but one whose first screen is in the driver cache
-    // puts the source-over stand-in on `CompileLane::StandIn` so Frame 0 draws
-    // with it first; a launch with a driver cache queues it behind its
-    // first-screen warm-ups so it does not gate warm-up workers. Metal keeps no
-    // cache of the app's own (`Compiled`), so its relaunches build the stand-in
-    // first.
+    // compile. Cold or unrecorded launches put the source-over stand-in on
+    // `CompileLane::StandIn` so Frame 0 draws with it first; launches whose
+    // recorded first screen is trusted (`Cached` or `Compiled`) queue it on
+    // `CompileLane::WarmUp` behind their first-screen warm-ups so it does not
+    // gate warm-up workers.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn warm_instant_tier(
         &self,
@@ -431,8 +446,7 @@ impl RendererPipelines {
         first_screen: crate::pipeline_disk_cache::FirstScreenPipelines,
     ) {
         let unrecorded = records.is_empty();
-        let recorded_cold = records.has_first_screen()
-            && first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cold;
+        let recorded_cold = records.has_first_screen() && !first_screen.trusts_recorded();
         let first_screen_drew = |drew: &dyn Fn(&str) -> bool| {
             recorded_cold
                 && records
@@ -443,7 +457,7 @@ impl RendererPipelines {
         if unrecorded || (recorded_cold && records.shapes.iter().any(|shape| shape.first_screen)) {
             self.queue_mesh_stand_in(PassDepth::Off);
         }
-        if unrecorded || first_screen != crate::pipeline_disk_cache::FirstScreenPipelines::Cached {
+        if !records.has_first_screen() || !first_screen.trusts_recorded() {
             self.queue_instant_stand_in(PassDepth::Off, InstantBlend::SrcOver);
         }
         for blend in [InstantBlend::Src, InstantBlend::DstOut] {
@@ -552,17 +566,14 @@ impl GpuRenderer {
         let start_now = match workers {
             crate::gpu_target::StartupWorkers::StartNow => true,
             crate::gpu_target::StartupWorkers::ColdAfterPlaceholder => {
-                first_screen_pipelines != crate::pipeline_disk_cache::FirstScreenPipelines::Cold
+                first_screen_pipelines.trusts_recorded()
             }
             crate::gpu_target::StartupWorkers::Defer => false,
         };
         if start_now {
             let started = self.pipelines.compiler.start_pending_off_frame();
             #[cfg(not(target_arch = "wasm32"))]
-            if !started
-                && first_screen_pipelines
-                    == crate::pipeline_disk_cache::FirstScreenPipelines::Cached
-            {
+            if !started && first_screen_pipelines.trusts_recorded() {
                 crate::pipeline_compiler::clear_parsed_shaders_if_all_idle();
             }
             #[cfg(target_arch = "wasm32")]

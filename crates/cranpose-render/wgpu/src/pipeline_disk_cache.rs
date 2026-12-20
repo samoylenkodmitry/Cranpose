@@ -74,12 +74,15 @@ pub(crate) fn file_path() -> Option<PathBuf> {
     }
 }
 
-/// What the last launches left for this one: the driver's compiled
-/// pipelines, where the device keeps them, and the pipelines those launches
-/// drew with.
+pub(crate) const BUILD_KEY_LEN: usize = 8;
+
+// What the last launches left for this one: the driver's compiled
+// pipelines, where the device keeps them, and the pipelines those launches
+// drew with.
 pub(crate) struct Loaded {
     pub(crate) cache: Option<wgpu::PipelineCache>,
     pub(crate) records: Arc<PipelineRecords>,
+    pub(crate) build_key: [u8; BUILD_KEY_LEN],
     /// Whether another build wrote the records: an update, whose compiled
     /// pipelines are gone.
     pub(crate) updated: bool,
@@ -92,8 +95,9 @@ pub(crate) enum FirstScreenPipelines {
     // The driver cache was filled from this build's compiled pipelines, so a
     // recorded pipeline builds from it as a cache hit.
     Cached,
-    // A launch of this build recorded its first screen, and the system keeps
-    // what it compiled: Metal offers no cache of the app's own.
+    // A launch of this build on this adapter and driver recorded its pipelines,
+    // and the driver or OS keeps what it compiled (backends without a
+    // `wgpu::PipelineCache` blob such as iOS Simulator Metal, DX12, and native GL).
     Compiled,
     // A fresh install, cleared data or an update: everything compiles, the
     // stand-ins first, as a driver compiling the rest beside them holds the
@@ -101,7 +105,17 @@ pub(crate) enum FirstScreenPipelines {
     Cold,
 }
 
+impl FirstScreenPipelines {
+    // Whether recorded pipelines of this build are already compiled in the
+    // app-managed driver blob (`Cached`) or the OS/driver cache (`Compiled`),
+    // so drawing them builds/joins synchronously instead of racing stand-ins.
+    pub(crate) fn trusts_recorded(self) -> bool {
+        !matches!(self, Self::Cold)
+    }
+}
+
 pub(crate) fn load(device: &wgpu::Device) -> Loaded {
+    let build_key = build_key(&device.adapter_info());
     let path = file_path();
     let file = path.as_deref().and_then(|path| match std::fs::read(path) {
         Ok(bytes) => {
@@ -114,7 +128,9 @@ pub(crate) fn load(device: &wgpu::Device) -> Loaded {
             None
         }
     });
-    let contents = file.as_deref().and_then(current_contents);
+    let contents = file
+        .as_deref()
+        .and_then(|bytes| current_contents(bytes, build_key));
     let updated = contents
         .as_ref()
         .is_some_and(|contents| !contents.this_build);
@@ -124,8 +140,7 @@ pub(crate) fn load(device: &wgpu::Device) -> Loaded {
         .filter(|blob| !blob.is_empty());
     let cache = driver_cache(device, data, file.as_deref(), updated);
     let recorded = contents.as_ref().is_some_and(|contents| {
-        contents.this_build
-            && (!contents.first_screen.0.is_empty() || contents.records.has_first_screen())
+        contents.this_build && (!contents.first_screen.0.is_empty() || !contents.records.is_empty())
     });
     let first_screen = match cache.as_ref().map(|(_, start)| *start) {
         Some(CacheStart::Loaded) => FirstScreenPipelines::Cached,
@@ -137,6 +152,7 @@ pub(crate) fn load(device: &wgpu::Device) -> Loaded {
         first_screen,
         cache: cache.map(|(cache, _)| cache),
         records: Arc::new(contents.map_or_default(Contents::into_records)),
+        build_key,
         updated,
     }
 }
@@ -151,7 +167,7 @@ pub fn seed(path: &Path, mut bytes: Vec<u8>, same_driver: bool) {
     if path.exists() {
         return;
     }
-    if !same_driver && let Some(build) = bytes.get_mut(..blob_key().len()) {
+    if !same_driver && let Some(build) = bytes.get_mut(..BUILD_KEY_LEN) {
         build.fill(0);
     }
     match write_atomic(path, &bytes) {
@@ -259,11 +275,19 @@ const FILE_LAYOUT: u32 = 4;
 /// The driver keeps every pipeline of the blob it loads in the cache it saves,
 /// so a blob kept across shader changes only grows, and the driver holds all
 /// of it resident. A file under another key loads cold and is replaced.
-fn blob_key() -> [u8; 8] {
+fn build_key(info: &wgpu::AdapterInfo) -> [u8; BUILD_KEY_LEN] {
     let mut hasher = FxHasher::default();
     hasher.write_u32(FILE_LAYOUT);
     hasher.write_u64(cranpose_ui_graphics::framework_shaders::SOURCES_KEY);
     hasher.write(env!("CARGO_PKG_VERSION").as_bytes());
+    hasher.write_u8(info.backend as u8);
+    hasher.write_u32(info.vendor);
+    hasher.write_u32(info.device);
+    hasher.write(info.name.as_bytes());
+    hasher.write_u8(0xff);
+    hasher.write(info.driver.as_bytes());
+    hasher.write_u8(0xff);
+    hasher.write(info.driver_info.as_bytes());
     hasher.finish().to_le_bytes()
 }
 
@@ -315,15 +339,18 @@ impl ExactSizeIterator for FirstScreenKeys<'_> {
     }
 }
 
-pub(crate) fn read_records(path: &Path) -> Option<PipelineRecords> {
+pub(crate) fn read_records(
+    path: &Path,
+    expected_build_key: [u8; BUILD_KEY_LEN],
+) -> Option<PipelineRecords> {
     let bytes = std::fs::read(path).ok()?;
-    current_contents(&bytes)
+    current_contents(&bytes, expected_build_key)
         .filter(|contents| contents.this_build)
         .map(Contents::into_records)
 }
 
-fn current_contents(file: &[u8]) -> Option<Contents<'_>> {
-    let (build, rest) = file.split_first_chunk::<8>()?;
+fn current_contents(file: &[u8], expected_build_key: [u8; BUILD_KEY_LEN]) -> Option<Contents<'_>> {
+    let (build, rest) = file.split_first_chunk::<BUILD_KEY_LEN>()?;
     let rest = rest.strip_prefix(crate::render::ShapePipelineKey::DISK_LAYOUT.as_slice())?;
     let (count, rest) = rest.split_first_chunk::<4>()?;
     let keys_len = usize::try_from(u32::from_le_bytes(*count))
@@ -336,7 +363,7 @@ fn current_contents(file: &[u8]) -> Option<Contents<'_>> {
         || (PipelineRecords::default(), None),
         |(records, blob)| (records, Some(blob)),
     );
-    let this_build = *build == blob_key();
+    let this_build = *build == expected_build_key;
     Some(Contents {
         first_screen: FirstScreenKeys(keys),
         records,
@@ -349,12 +376,13 @@ fn current_contents(file: &[u8]) -> Option<Contents<'_>> {
 // other records, written ahead of the driver blob without copying the blob.
 #[inline(never)]
 pub(crate) fn file_header_bytes(
+    build_key: [u8; BUILD_KEY_LEN],
     shapes: &[Recorded<u64>],
     shaders: &[Recorded<&ShaderPipelineRecord>],
     fixed: &[Recorded<&str>],
 ) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(4096);
-    bytes.extend_from_slice(&blob_key());
+    bytes.extend_from_slice(&build_key);
     bytes.extend_from_slice(&crate::render::ShapePipelineKey::DISK_LAYOUT);
     let first_count = shapes.iter().filter(|shape| shape.first_screen).count();
     bytes.extend_from_slice(&u32::try_from(first_count).ok()?.to_le_bytes());
