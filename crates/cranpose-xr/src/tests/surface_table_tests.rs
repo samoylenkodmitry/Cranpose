@@ -39,6 +39,7 @@ fn slot(
         room: size,
         ride: Ride::Free,
         tracked: None,
+        pointer_reach: crate::space::PointerReach::Interactive,
     }
 }
 

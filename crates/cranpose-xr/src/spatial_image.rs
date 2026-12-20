@@ -120,6 +120,7 @@ pub fn SpatialImage(
     space.set_point_source(id, modifier.attached_point_source());
     space.set_resizable(id, modifier.resize());
     space.set_layer(id, shape, modifier.priority());
+    space.set_pointer_reach(id, modifier.pointer_reach());
     let sink = remember({
         let callbacks = callbacks.clone();
         move || {

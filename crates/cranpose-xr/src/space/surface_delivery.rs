@@ -1,7 +1,7 @@
 //! What a space gives the surfaces and volumes that take a ray's events: where each sends them, and
 //! the delivery of a gesture as Compose's pointer event and as a volume's input event.
 
-use super::Space;
+use super::{PointerReach, Space};
 use crate::surface_input::{InputSink, PointerSink, SurfaceGesture, input_event};
 
 #[expect(
@@ -9,6 +9,14 @@ use crate::surface_input::{InputSink, PointerSink, SurfaceGesture, input_event};
     reason = "the delivery of a ray's gestures in its own file"
 )]
 impl Space {
+    // Sets whether controller rays and direct touches interact with or pass through the panel `id`.
+    pub(crate) fn set_pointer_reach(&self, id: u64, reach: PointerReach) {
+        let mut entries = self.inner.entries.borrow_mut();
+        if let Some(entry) = entries.iter_mut().find(|entry| entry.slot.id == id) {
+            entry.slot.pointer_reach = reach;
+        }
+    }
+
     // Sets where the surface `id` sends the pointer's events, or `None` for a surface that takes
     // none.
     pub(crate) fn set_surface_sink(&self, id: u64, sink: Option<PointerSink>) {

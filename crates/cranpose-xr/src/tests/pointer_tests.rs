@@ -52,6 +52,7 @@ pub(super) const PANEL: PanelSlot = PanelSlot {
     priority: 0,
     ride: Ride::Free,
     tracked: None,
+    pointer_reach: crate::space::PointerReach::Interactive,
 };
 
 // A panel of 200 by 100 dp behind the first one and below it in the atlas.
@@ -67,6 +68,7 @@ const BEHIND: PanelSlot = PanelSlot {
     priority: 0,
     ride: Ride::Free,
     tracked: None,
+    pointer_reach: crate::space::PointerReach::Interactive,
 };
 
 // The handle `kind` of panel `panel`, which a pointer points at with its trigger up.
@@ -828,6 +830,7 @@ fn a_surface_stops_the_ray_and_takes_no_pointer_events() {
         priority: 0,
         ride: Ride::Free,
         tracked: None,
+        pointer_reach: crate::space::PointerReach::Interactive,
     };
     let mut frames = Frames::default();
     let panels = [PANEL, video];
@@ -1272,6 +1275,7 @@ fn square_volume() -> (PanelSlot, PickMeshes) {
         priority: 0,
         ride: Ride::Free,
         tracked: None,
+        pointer_reach: crate::space::PointerReach::Interactive,
     };
     let square = std::sync::Arc::new(cranpose::space::Mesh::plane());
     let mut picks = PickMeshes::default();
@@ -1675,6 +1679,7 @@ pub(super) const BUTTON_PANEL: PanelSlot = PanelSlot {
     priority: 0,
     ride: Ride::Free,
     tracked: None,
+    pointer_reach: crate::space::PointerReach::Interactive,
 };
 
 // Where the center of the button below lies in the room: 100 dp from the panel's left edge and 50
@@ -1758,4 +1763,71 @@ fn a_pinch_on_a_button_counts_one_click_per_pinch() {
         pointer_aim(&Controller::default(), Some(&xr.right_hand))
     });
     assert_eq!(clicks_of(aims), 2);
+}
+
+#[test]
+fn a_pointer_passthrough_panel_in_front_of_a_surface_lets_rays_and_clicks_through() {
+    let run_case = |passthrough: bool| -> Vec<(PointerEventKind, bool)> {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let seen_cb = Rc::clone(&seen);
+        let held = Rc::new(RefCell::new(None));
+        let hold = Rc::clone(&held);
+        let mut robot = create_headless_robot_test(1200, 900, move || {
+            let space = remember(Space::new).with(Clone::clone);
+            *hold.borrow_mut() = Some(space.clone());
+            let seen_cb = Rc::clone(&seen_cb);
+            CompositionLocalProvider([local_space().provides(Some(space))], move || {
+                let seen_cb = Rc::clone(&seen_cb);
+                SpatialExternalSurface(
+                    StereoMode::Mono,
+                    SubspaceModifier::new().size(960.0, 540.0),
+                    SuperSamplingPattern::Pentagon,
+                    Sharpening::None,
+                    None,
+                    move |scope| {
+                        let seen_cb = Rc::clone(&seen_cb);
+                        scope.on_pointer_event(move |event| {
+                            seen_cb
+                                .borrow_mut()
+                                .push((event.kind, event.buttons.contains(PointerButton::Primary)));
+                        });
+                    },
+                );
+                let mut overlay = SubspaceModifier::new()
+                    .size(24.0, 24.0)
+                    .offset(0.0, 0.0, 4.0);
+                if passthrough {
+                    overlay = overlay.pointer_passthrough();
+                }
+                SpatialPanel(overlay, || {
+                    Layer(Modifier::empty(), BoxSpec::default(), || {});
+                });
+            });
+        });
+        robot.wait_for_idle();
+        let space = held.take().expect("the content composed");
+        let panels = space.panels();
+        let mut frames = Frames::default();
+        for trigger in [0.0, 1.0, 0.0] {
+            frames.update([None, aim(0.0, 0.0, trigger)], &panels);
+            for gesture in frames.pointer.surface_events() {
+                space.deliver_to_surface(gesture);
+            }
+        }
+        seen.take()
+    };
+
+    assert!(
+        run_case(false).is_empty(),
+        "without pointer_passthrough the front panel intercepts rays and clicks"
+    );
+    assert_eq!(
+        run_case(true),
+        vec![
+            (PointerEventKind::Enter, false),
+            (PointerEventKind::Down, true),
+            (PointerEventKind::Up, false),
+        ],
+        "with pointer_passthrough rays and clicks pass straight through to the surface behind it"
+    );
 }

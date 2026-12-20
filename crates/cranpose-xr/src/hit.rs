@@ -3,7 +3,7 @@
 use crate::{
     Hand as Side, Ray,
     content_ray::ContentRay,
-    space::{Cursor, PanelKind, PanelSlot, Ride},
+    space::{Cursor, PanelKind, PanelSlot, PointerReach, Ride},
     surface_input::RayHit,
     volume_pick::{MeshPick, PickMeshes},
 };
@@ -73,7 +73,9 @@ pub(crate) fn ray_hit(pick: MeshPick) -> RayHit {
 // controller's own ray: the left ray passes through the ball above the left controller. A volume
 // under a panel is out of reach of every ray, so the panel in front of it takes the input.
 pub(crate) fn reachable(slot: &PanelSlot, side: Side) -> bool {
-    if matches!(slot.kind, PanelKind::Volume { under: Some(_), .. }) {
+    if slot.pointer_reach == PointerReach::Passthrough
+        || matches!(slot.kind, PanelKind::Volume { under: Some(_), .. })
+    {
         return false;
     }
     match slot.ride {
