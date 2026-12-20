@@ -1181,26 +1181,55 @@ fn retained_detached_child_nodes_stay_live_across_restore() {
     );
 }
 
-#[test]
-fn paused_parent_introspection_under_shared_borrow_reports_pending_ancestor_spans() {
-    use std::rc::Rc;
+struct OuterPayload;
+struct MiddlePayload;
+struct TailPayload;
 
+fn create_tracked_node(applier: &mut MemoryApplier) -> (NodeId, u32) {
+    let nid = applier.create(Box::new(UnmountTrackingNode::new(Rc::new(Cell::new(0)))));
+    (nid, applier.node_generation(nid))
+}
+
+fn emit_outer_prefix_nodes(session: &mut SlotWriteSession<'_>, applier: &mut MemoryApplier) {
+    begin_keyed(session, Key(805), Key(1), None);
+    for i in 0..70u64 {
+        begin_keyed(session, Key(806), Key(i), None);
+        let (nid, ngen) = create_tracked_node(applier);
+        session.record_node_with_parent(nid, ngen, None, crate::slot::BRANCH_PATH_ROOT);
+        session.finish_group_body();
+        session.end_group();
+    }
+    session.finish_group_body();
+    session.end_group();
+}
+
+fn setup_paused_nested_late_nodes_host() -> (crate::SlotsHost, NodeId, NodeId) {
     let mut applier = MemoryApplier::new();
     let host = crate::SlotsHost::new(SlotTable::default());
     let folds = Rc::new(crate::slot::BranchFolds::default());
 
-    // Initial pass: outer parent -> middle parent -> 300 keyed tail leaves.
     host.begin_pass(SlotPassMode::Compose, &folds);
     host.with_write_session(|session| {
         begin_keyed(session, Key(800), Key(1), None);
+        session.value_slot_with_kind(PayloadKind::Internal, crate::slot::BRANCH_PATH_ROOT, || {
+            OuterPayload
+        });
+        emit_outer_prefix_nodes(session, &mut applier);
         begin_keyed(session, Key(801), Key(2), None);
+        session.value_slot_with_kind(PayloadKind::Internal, crate::slot::BRANCH_PATH_ROOT, || {
+            MiddlePayload
+        });
         for i in 0..300u64 {
             begin_keyed(session, Key(802), Key(i), None);
             session.value_slot_with_kind(
                 PayloadKind::Internal,
                 crate::slot::BRANCH_PATH_ROOT,
-                || i,
+                || TailPayload,
             );
+            if i < 70 || i == 299 {
+                let (nid, ngen) = create_tracked_node(&mut applier);
+                session.record_node_with_parent(nid, ngen, None, crate::slot::BRANCH_PATH_ROOT);
+            }
             session.finish_group_body();
             session.end_group();
         }
@@ -1211,17 +1240,26 @@ fn paused_parent_introspection_under_shared_borrow_reports_pending_ancestor_span
     });
     host.finish_pass(&mut applier).expect("initial render");
 
-    // Pass 2: enter outer + middle, insert 20 new keyed children with nodes +
-    // payloads (parking the 300-leaf tail AND accumulating deferred ancestor
-    // group & node span deltas on outer!).
+    let mut outer_late_id = NodeId(0);
+    let mut middle_late_id = NodeId(0);
     host.begin_pass(SlotPassMode::Compose, &folds);
     host.with_write_session(|session| {
         begin_keyed(session, Key(800), Key(1), None);
+        session.value_slot_with_kind(PayloadKind::Internal, crate::slot::BRANCH_PATH_ROOT, || {
+            OuterPayload
+        });
+        emit_outer_prefix_nodes(session, &mut applier);
+        let (outer_nid, outer_gen) = create_tracked_node(&mut applier);
+        outer_late_id = outer_nid;
+        session.record_node_with_parent(outer_nid, outer_gen, None, crate::slot::BRANCH_PATH_ROOT);
+
         begin_keyed(session, Key(801), Key(2), None);
-        for i in 0..20u64 {
+        session.value_slot_with_kind(PayloadKind::Internal, crate::slot::BRANCH_PATH_ROOT, || {
+            MiddlePayload
+        });
+        for i in 0..70u64 {
             begin_keyed(session, Key(803), Key(i), None);
-            let nid = applier.create(Box::new(UnmountTrackingNode::new(Rc::new(Cell::new(0)))));
-            let ngen = applier.node_generation(nid);
+            let (nid, ngen) = create_tracked_node(&mut applier);
             session.record_node_with_parent(nid, ngen, None, crate::slot::BRANCH_PATH_ROOT);
             session.value_slot_with_kind(
                 PayloadKind::Internal,
@@ -1231,44 +1269,69 @@ fn paused_parent_introspection_under_shared_borrow_reports_pending_ancestor_span
             session.finish_group_body();
             session.end_group();
         }
+        let (mid_nid, mid_gen) = create_tracked_node(&mut applier);
+        middle_late_id = mid_nid;
+        session.record_node_with_parent(mid_nid, mid_gen, None, crate::slot::BRANCH_PATH_ROOT);
     });
+    (host, outer_late_id, middle_late_id)
+}
 
-    // Hold a shared borrow of the paused parent so `settle_for_introspection`'s
-    // `try_borrow_mut()` fails, simulating a nested reader holding a shared borrow.
-    {
+#[test]
+fn paused_parent_introspection_under_shared_borrow_matches_settled_with_nested_late_nodes() {
+    let (host, outer_late_id, middle_late_id) = setup_paused_nested_late_nodes_host();
+
+    let (borrowed_groups, borrowed_snapshot, borrowed_stats, borrowed_entries) = {
         let _shared_borrow = host.borrow();
-        let groups = host.debug_dump_groups();
-        let snapshot = host.debug_snapshot();
-        let entries = host.debug_dump_slot_entries();
+        (
+            host.debug_dump_groups(),
+            host.debug_snapshot(),
+            host.debug_stats(),
+            host.debug_dump_slot_entries(),
+        )
+    };
 
-        // Total groups = 1 (outer) + 1 (middle) + 20 (new) + 300 (parked tail) = 322.
-        assert_eq!(groups.len(), 322, "all prefix + parked groups must appear");
-        assert_eq!(
-            groups[0].3, 322,
-            "outer ancestor subtree_len must include deferred inserts under shared borrow"
-        );
-        assert_eq!(
-            snapshot.active_groups[0].subtree_len, 322,
-            "snapshot outer subtree_len must include deferred inserts"
-        );
-        assert_eq!(
-            snapshot.active_groups[0].subtree_node_count, 20,
-            "snapshot outer subtree_node_count must include deferred node inserts"
-        );
-        assert_eq!(
-            snapshot.active_node_count, 20,
-            "snapshot active_node_count must see inserted nodes"
-        );
-        assert_eq!(
-            snapshot.active_payload_count, 320,
-            "snapshot active_payload_count must see prefix + parked payloads"
-        );
-        assert!(
-            entries[0].line.contains("subtree_len=322"),
-            "dump entry for outer ancestor must include deferred subtree_len: {}",
-            entries[0].line
-        );
-    }
+    let settled_groups = host.debug_dump_groups();
+    let settled_snapshot = host.debug_snapshot();
+    let settled_stats = host.debug_stats();
+    let settled_entries = host.debug_dump_slot_entries();
+
+    assert_eq!(
+        borrowed_groups, settled_groups,
+        "borrowed groups must match settled"
+    );
+    assert_eq!(
+        borrowed_snapshot, settled_snapshot,
+        "borrowed snapshot must match settled"
+    );
+    assert_eq!(
+        borrowed_entries, settled_entries,
+        "borrowed entries must match settled"
+    );
+    assert_eq!(borrowed_stats.group_count, settled_stats.group_count);
+    assert_eq!(borrowed_stats.payload_count, settled_stats.payload_count);
+    assert_eq!(borrowed_stats.node_count, settled_stats.node_count);
+    assert_eq!(
+        borrowed_stats.active_anchor_count,
+        settled_stats.active_anchor_count
+    );
+    assert_eq!(
+        borrowed_stats.active_payload_anchor_count,
+        settled_stats.active_payload_anchor_count
+    );
+    assert!(
+        borrowed_entries.iter().any(
+            |e| e.path == "group[0].node[0]" && e.line.contains(&format!("id={outer_late_id}"))
+        ),
+        "outer open ancestor late node must appear at group[0].node[0]"
+    );
+    assert!(
+        borrowed_entries.iter().any(|e| {
+            e.kind == SlotDebugEntryKind::Node
+                && e.path.ends_with(".node[0]")
+                && e.line.contains(&format!("id={middle_late_id}"))
+        }),
+        "middle open ancestor late node must appear on middle group"
+    );
 
     host.abandon_active_pass();
 }

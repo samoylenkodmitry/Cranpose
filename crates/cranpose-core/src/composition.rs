@@ -163,6 +163,7 @@ impl<A: Applier + 'static> Composition<A> {
         host: &Rc<SlotsHost>,
         runtime_handle: &RuntimeHandle,
         composer: &Composer,
+        host_flush: crate::composer::detach::HostDisposalFlush,
     ) -> Result<(), NodeError> {
         let result = composer.with_commands(|commands| {
             let mut applier = self.applier.borrow_dyn();
@@ -177,10 +178,46 @@ impl<A: Applier + 'static> Composition<A> {
             }
             result
         });
+        let shared_state = composer.shared_state();
+        let result = if result.is_ok()
+            && (host_flush == crate::composer::detach::HostDisposalFlush::FlushHost
+                || shared_state.has_pending_disposal_hosts())
+        {
+            crate::composer::detach::flush_pending_host_disposals(
+                &*self.applier,
+                shared_state,
+                host,
+                host_flush,
+            )
+        } else {
+            result
+        };
         if result.is_err() {
             self.abandon_host_after_apply_failure(host);
         }
         result
+    }
+
+    fn apply_pass_outcome_for_host(
+        &mut self,
+        host: &Rc<SlotsHost>,
+        runtime_handle: &RuntimeHandle,
+        composer: &Composer,
+        outcome: crate::slots_host::SlotPassOutcome,
+    ) -> Result<(), NodeError> {
+        self.apply_commands_and_updates_for_host(
+            host,
+            runtime_handle,
+            composer,
+            crate::composer::detach::HostDisposalFlush::from_pending(
+                outcome.has_pending_disposals(),
+            ),
+        )?;
+        if outcome.compacted() {
+            self.applier.compact();
+            self.applier.borrow_dyn().clear_recycled_nodes();
+        }
+        Ok(())
     }
 
     fn render_root_pass(&mut self, key: Key, content: &mut dyn FnMut()) -> Result<(), NodeError> {
@@ -197,7 +234,7 @@ impl<A: Applier + 'static> Composition<A> {
                 runtime_handle.clone(),
                 self.root,
             );
-            let (root, side_effects, compact_applier) = composer.install(|composer| {
+            let (root, side_effects, outcome) = composer.install(|composer| {
                 let ((), outcome) = composer.try_with_slot_host_pass(
                     &self.slots,
                     crate::slot::SlotPassMode::Compose,
@@ -205,19 +242,16 @@ impl<A: Applier + 'static> Composition<A> {
                 )?;
                 let root = composer.root();
                 let side_effects = composer.take_side_effects();
-                Ok((root, side_effects, outcome.compacted))
+                Ok((root, side_effects, outcome))
             })?;
             #[cfg(any(test, feature = "leak-debug"))]
             composer.with_commands(|commands| self.last_pass_stats.record(commands, &side_effects));
-            self.apply_commands_and_updates_for_host(
+            self.apply_pass_outcome_for_host(
                 &Rc::clone(&self.slots),
                 &runtime_handle,
                 &composer,
+                outcome,
             )?;
-            if compact_applier {
-                self.applier.compact();
-                self.applier.borrow_dyn().clear_recycled_nodes();
-            }
 
             self.root = root;
             side_effects
@@ -515,7 +549,7 @@ impl<A: Applier + 'static> Composition<A> {
             self.root,
         );
         composer.parent_stack().clear();
-        let (root, side_effects, requested_root_render, compact_applier) =
+        let (root, side_effects, requested_root_render, outcome) =
             composer.install(|composer| {
                 let ((), outcome) = composer.try_with_slot_host_pass(
                     host,
@@ -537,15 +571,11 @@ impl<A: Applier + 'static> Composition<A> {
                 let root = composer.root();
                 let side_effects = composer.take_side_effects();
                 let requested_root_render = composer.take_root_render_request();
-                Ok((root, side_effects, requested_root_render, outcome.compacted))
+                Ok((root, side_effects, requested_root_render, outcome))
             })?;
         #[cfg(any(test, feature = "leak-debug"))]
         composer.with_commands(|commands| self.last_pass_stats.record(commands, &side_effects));
-        self.apply_commands_and_updates_for_host(host, runtime_handle, &composer)?;
-        if compact_applier {
-            self.applier.compact();
-            self.applier.borrow_dyn().clear_recycled_nodes();
-        }
+        self.apply_pass_outcome_for_host(host, runtime_handle, &composer, outcome)?;
         if root.is_some() {
             self.root = root;
         }
@@ -647,7 +677,12 @@ impl<A: Applier + 'static> Composition<A> {
             self.root,
         );
         composer.install(|composer| composer.forget_movables(ids))?;
-        self.apply_commands_and_updates_for_host(&host, &runtime_handle, &composer)
+        self.apply_commands_and_updates_for_host(
+            &host,
+            &runtime_handle,
+            &composer,
+            crate::composer::detach::HostDisposalFlush::FlushHost,
+        )
     }
 
     /// Applies the node updates that the runtime has queued to the applier, without recomposing.

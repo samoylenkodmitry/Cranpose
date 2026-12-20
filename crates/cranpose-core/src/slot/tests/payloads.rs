@@ -962,7 +962,10 @@ fn recomposition_removes_tail_payloads_and_nodes_together() {
     });
     harness.finish_pass();
 
-    assert_eq!(direct_nodes, vec![SECOND_NODE]);
+    assert_eq!(
+        direct_nodes.iter().map(|node| node.id).collect::<Vec<_>>(),
+        vec![SECOND_NODE]
+    );
     assert_eq!(harness.table.group_payload_len_at(0), 1);
     assert_eq!(harness.table.group_node_len_at(0), 1);
     assert_eq!(*harness.table.read_value::<i32>(first_slot), 1);

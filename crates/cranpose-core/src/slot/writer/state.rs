@@ -2,7 +2,8 @@ use std::rc::Rc;
 
 use super::{
     super::{
-        BranchFolds, DetachedSubtree, NodeRecord, SlotPassMode, SlotTable, branch_folds::mix_fold,
+        BranchFolds, DetachedSubtree, NodeRecord, PendingNodeDisposal, PendingSubtreeDisposal,
+        SlotPassMode, SlotTable, branch_folds::mix_fold,
     },
     frames::{GroupFrameStack, RootFrame},
 };
@@ -10,8 +11,8 @@ use crate::{AnchorId, collections::map::HashMap};
 
 #[derive(Default)]
 struct PendingFinalizeCleanup {
-    rejected_restore_subtrees: Vec<DetachedSubtree>,
-    pending_finalize_nodes: Vec<(crate::NodeId, u32)>,
+    rejected_restore_subtrees: Vec<PendingSubtreeDisposal>,
+    pending_finalize_nodes: Vec<PendingNodeDisposal>,
 }
 
 pub(crate) struct SlotWriteSessionState {
@@ -248,12 +249,14 @@ impl SlotWriteSessionState {
         self.pending_finalize
             .get_or_insert_default()
             .rejected_restore_subtrees
-            .push(subtree);
+            .push(PendingSubtreeDisposal::new(subtree));
     }
 
     #[cold]
     #[inline(never)]
-    pub(in crate::slot) fn drain_rejected_restore_subtrees(&mut self) -> Vec<DetachedSubtree> {
+    pub(in crate::slot) fn drain_rejected_restore_subtrees(
+        &mut self,
+    ) -> Vec<PendingSubtreeDisposal> {
         let Some(pending) = self.pending_finalize.as_mut() else {
             return Vec::new();
         };
@@ -268,7 +271,7 @@ impl SlotWriteSessionState {
     #[inline(never)]
     pub(in crate::slot) fn restore_rejected_restore_subtrees(
         &mut self,
-        subtrees: impl IntoIterator<Item = DetachedSubtree>,
+        subtrees: impl IntoIterator<Item = PendingSubtreeDisposal>,
     ) {
         let mut iter = subtrees.into_iter().peekable();
         if iter.peek().is_some() {
@@ -283,7 +286,7 @@ impl SlotWriteSessionState {
     #[inline(never)]
     pub(in crate::slot) fn restore_pending_finalize_nodes(
         &mut self,
-        nodes: impl IntoIterator<Item = (crate::NodeId, u32)>,
+        nodes: impl IntoIterator<Item = PendingNodeDisposal>,
     ) {
         let mut iter = nodes.into_iter().peekable();
         if iter.peek().is_some() {
@@ -296,7 +299,7 @@ impl SlotWriteSessionState {
 
     #[cold]
     #[inline(never)]
-    pub(in crate::slot) fn drain_pending_finalize_nodes(&mut self) -> Vec<(crate::NodeId, u32)> {
+    pub(in crate::slot) fn drain_pending_finalize_nodes(&mut self) -> Vec<PendingNodeDisposal> {
         let Some(pending) = self.pending_finalize.as_mut() else {
             return Vec::new();
         };
@@ -311,8 +314,8 @@ impl SlotWriteSessionState {
     #[inline(never)]
     pub(crate) fn restore_pending_finalize(
         &mut self,
-        subtrees: impl IntoIterator<Item = DetachedSubtree>,
-        nodes: impl IntoIterator<Item = (crate::NodeId, u32)>,
+        subtrees: impl IntoIterator<Item = PendingSubtreeDisposal>,
+        nodes: impl IntoIterator<Item = PendingNodeDisposal>,
     ) {
         self.restore_rejected_restore_subtrees(subtrees);
         self.restore_pending_finalize_nodes(nodes);

@@ -570,6 +570,7 @@ impl DetachedSubtree {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn collect_checked_root_nodes(
         &self,
         context: &'static str,
@@ -579,9 +580,54 @@ impl DetachedSubtree {
         roots
     }
 
-    pub(crate) fn append_disposal_roots(&self, roots: &mut Vec<(NodeId, u32)>) {
+    pub(crate) fn try_for_each_checked_disposal_root(
+        &self,
+        context: &'static str,
+        mut visit: impl FnMut(super::PendingNodeDisposal) -> Result<(), crate::NodeError>,
+    ) -> Result<(), crate::NodeError> {
+        if self.nodes.is_empty() {
+            return Ok(());
+        }
+        let mut found = false;
+        for node in root_node_records(&self.nodes) {
+            found = true;
+            visit(super::PendingNodeDisposal::new(node.id(), node.generation))?;
+        }
+        if !found {
+            log::error!(
+                "detached subtree nodes did not expose root metadata during {context}; falling back to every detached node"
+            );
+            for node in &self.nodes {
+                visit(super::PendingNodeDisposal::new(node.id(), node.generation))?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn collect_remaining_disposal_roots_rev(
+        &self,
+        failed_index: usize,
+        failed_root: super::PendingNodeDisposal,
+    ) -> Vec<super::PendingNodeDisposal> {
+        let mut rest = Vec::new();
+        let mut index = 0usize;
+        self.for_each_checked_root_record("immediate disposal", &mut |node| {
+            if index == failed_index {
+                rest.push(failed_root);
+            } else if index > failed_index {
+                rest.push(super::PendingNodeDisposal::new(node.id(), node.generation));
+            }
+            index += 1;
+        });
+        rest.reverse();
+        rest
+    }
+
+    pub(crate) fn append_disposal_roots(&self, roots: &mut Vec<super::PendingNodeDisposal>) {
         self.for_each_checked_root_record("host disposal", &mut |node| {
-            roots.push((node.id(), node.generation));
+            roots.push(super::PendingNodeDisposal::new(node.id(), node.generation));
         });
     }
 
@@ -657,7 +703,7 @@ impl DetachedSubtree {
 
 pub(crate) struct FinishGroupResult {
     pub(crate) detached_children: Vec<DetachedSubtree>,
-    pub(crate) direct_nodes: Vec<NodeId>,
+    pub(crate) direct_nodes: Vec<super::PendingNodeDisposal>,
     pub(crate) root_nodes: RootNodeIds,
     pub(crate) was_skipped: bool,
 }

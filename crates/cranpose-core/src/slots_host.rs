@@ -4,9 +4,17 @@ use std::{
     rc::{Rc, Weak},
 };
 
+mod pending_cleanup;
+
+use pending_cleanup::{
+    IdentityCompaction, PendingHostCleanup, drop_host_with_pending_cleanup,
+    prepare_pending_cleanup_disposal, restore_pending_finalize_into_state,
+};
+pub(crate) use pending_cleanup::{PendingDetachedDisposition, PendingDetachedSubtree};
+
 use crate::{
-    Applier, ApplierHost, NodeDisposal, NodeError, NodeId, RecomposeScope, ScopeId,
-    SlotDebugSnapshot, SlotTable, SlotTableDebugStats, composer, slot,
+    Applier, NodeError, RecomposeScope, ScopeId, SlotDebugSnapshot, SlotTable, SlotTableDebugStats,
+    composer, slot,
 };
 
 /// Holds a slot table into which a composition writes: the main composition has one, and each
@@ -16,68 +24,47 @@ pub struct SlotsHost {
     pub(crate) inner: RefCell<SlotsHostInner>,
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct SlotPassOutcome {
-    pub(crate) compacted: bool,
-    pub(crate) compact_anchor_registry_storage: bool,
-    pub(crate) compact_payload_storage: bool,
-    pub(crate) trim_growth_slack: bool,
-}
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SlotPassOutcome(u8);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PendingDetachedDisposition {
-    Route,
-    Dispose,
-}
+impl SlotPassOutcome {
+    const COMPACTED: u8 = 1 << 0;
+    const COMPACT_ANCHORS: u8 = 1 << 1;
+    const COMPACT_PAYLOADS: u8 = 1 << 2;
+    const TRIM_GROWTH_SLACK: u8 = 1 << 3;
+    const HAS_PENDING_DISPOSALS: u8 = 1 << 4;
 
-pub(crate) struct PendingDetachedSubtree {
-    pub(crate) parent_scope: Option<ScopeId>,
-    pub(crate) subtree: slot::DetachedSubtree,
-    pub(crate) disposition: PendingDetachedDisposition,
-}
-
-impl PendingDetachedSubtree {
-    pub(crate) fn route(parent_scope: Option<ScopeId>, subtree: slot::DetachedSubtree) -> Self {
-        Self {
-            parent_scope,
-            subtree,
-            disposition: PendingDetachedDisposition::Route,
-        }
+    #[inline]
+    pub(crate) const fn compacted(self) -> bool {
+        (self.0 & Self::COMPACTED) != 0
     }
 
-    pub(crate) fn dispose(subtree: slot::DetachedSubtree) -> Self {
-        Self {
-            parent_scope: None,
-            subtree,
-            disposition: PendingDetachedDisposition::Dispose,
-        }
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct PendingHostCleanup {
-    pub(crate) detached: Vec<PendingDetachedSubtree>,
-    pub(crate) finalize_subtrees: Vec<slot::DetachedSubtree>,
-    pub(crate) finalize_nodes: Vec<(NodeId, u32)>,
-}
-
-impl PendingHostCleanup {
-    pub(crate) fn drain_all_subtrees(&mut self) -> Vec<slot::DetachedSubtree> {
-        let mut out = std::mem::take(&mut self.finalize_subtrees);
-        out.extend(self.detached.drain(..).map(|item| item.subtree));
-        out
+    #[inline]
+    pub(crate) const fn compact_anchor_registry_storage(self) -> bool {
+        (self.0 & Self::COMPACT_ANCHORS) != 0
     }
 
-    pub(crate) fn abandon_into(
-        &mut self,
-        table: &mut SlotTable,
-        lifecycle: &mut slot::SlotLifecycleCoordinator,
-    ) {
-        self.finalize_nodes.clear();
-        for subtree in self.drain_all_subtrees() {
-            subtree.scopes().for_each(RecomposeScope::deactivate);
-            table.invalidate_detached_subtree_anchors(&subtree);
-            lifecycle.queue_subtree_disposal(subtree);
+    #[inline]
+    pub(crate) const fn compact_payload_storage(self) -> bool {
+        (self.0 & Self::COMPACT_PAYLOADS) != 0
+    }
+
+    #[inline]
+    pub(crate) const fn trim_growth_slack(self) -> bool {
+        (self.0 & Self::TRIM_GROWTH_SLACK) != 0
+    }
+
+    #[inline]
+    pub(crate) const fn has_pending_disposals(self) -> bool {
+        (self.0 & Self::HAS_PENDING_DISPOSALS) != 0
+    }
+
+    #[inline]
+    pub(crate) fn set_has_pending_disposals(&mut self, value: bool) {
+        if value {
+            self.0 |= Self::HAS_PENDING_DISPOSALS;
+        } else {
+            self.0 &= !Self::HAS_PENDING_DISPOSALS;
         }
     }
 }
@@ -148,86 +135,6 @@ fn recycle_write_state(mut state: Box<slot::SlotWriteSessionState>) {
             threads.spare_write_states.set(head);
         }
     });
-}
-
-#[cold]
-#[inline(never)]
-fn restore_pending_finalize_into_state(
-    pending_cleanup: &mut Option<Box<PendingHostCleanup>>,
-    state: &mut slot::SlotWriteSessionState,
-) -> bool {
-    let Some(pending) = pending_cleanup.as_mut() else {
-        return false;
-    };
-    if !pending.finalize_subtrees.is_empty() || !pending.finalize_nodes.is_empty() {
-        state.restore_pending_finalize(
-            pending.finalize_subtrees.drain(..),
-            pending.finalize_nodes.drain(..),
-        );
-        if pending.detached.is_empty() {
-            *pending_cleanup = None;
-            return false;
-        }
-    }
-    true
-}
-
-#[cold]
-#[inline(never)]
-fn prepare_pending_cleanup_disposal(
-    runtime_state: Option<&composer::ComposerRuntimeState>,
-    table: &mut SlotTable,
-    lifecycle: &mut slot::SlotLifecycleCoordinator,
-    pending: &mut PendingHostCleanup,
-) -> Option<(Rc<dyn ApplierHost>, NodeDisposal)> {
-    let subtrees = pending.drain_all_subtrees();
-    for subtree in &subtrees {
-        subtree.scopes().for_each(RecomposeScope::deactivate);
-        table.invalidate_detached_subtree_anchors(subtree);
-    }
-    let Some(applier_host) = runtime_state.and_then(composer::ComposerRuntimeState::applier_host)
-    else {
-        for subtree in subtrees {
-            lifecycle.queue_subtree_disposal(subtree);
-        }
-        return None;
-    };
-    let mut nodes = std::mem::take(&mut pending.finalize_nodes);
-    let mut disposal_lifecycle = slot::SlotLifecycleCoordinator::default();
-    for subtree in subtrees {
-        subtree.append_disposal_roots(&mut nodes);
-        disposal_lifecycle.queue_subtree_disposal(subtree);
-    }
-    if nodes.is_empty() && disposal_lifecycle.pending_drops_len() == 0 {
-        return None;
-    }
-    Some((
-        applier_host,
-        NodeDisposal::from_host_parts(nodes, disposal_lifecycle),
-    ))
-}
-
-#[cold]
-#[inline(never)]
-fn drop_host_with_pending_cleanup(storage_key: usize, inner: &mut SlotsHostInner) {
-    if let Some(mut pending) = inner.pending_cleanup.take()
-        && let Some((applier_host, disposal)) = prepare_pending_cleanup_disposal(
-            inner.runtime_state.as_deref(),
-            &mut inner.table,
-            &mut inner.lifecycle,
-            &mut pending,
-        )
-        && let Err(err) = applier_host.dispose_nodes(disposal)
-    {
-        log::error!(
-            "pending subtree disposal failed while dropping SlotsHost {storage_key}: {err}"
-        );
-    }
-    if let Some(state) = inner.runtime_state.clone() {
-        state.dispose_host_on_drop(storage_key, &mut inner.table, &mut inner.lifecycle);
-    } else {
-        inner.lifecycle.dispose_slot_table(&mut inner.table);
-    }
 }
 
 impl Drop for SlotsHost {
@@ -620,78 +527,6 @@ impl SlotsHost {
         inner.table.debug_dump_groups_with_pending(pending)
     }
 
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn push_pending_detached_one(&self, item: PendingDetachedSubtree) {
-        self.inner
-            .borrow_mut()
-            .pending_cleanup
-            .get_or_insert_default()
-            .detached
-            .push(item);
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn push_pending_detached_items(&self, items: Vec<PendingDetachedSubtree>) {
-        if !items.is_empty() {
-            self.inner
-                .borrow_mut()
-                .pending_cleanup
-                .get_or_insert_default()
-                .detached
-                .extend(items);
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn push_pending_detached_routes(
-        &self,
-        parent_scope: Option<ScopeId>,
-        subtrees: Vec<slot::DetachedSubtree>,
-    ) {
-        if !subtrees.is_empty() {
-            self.inner
-                .borrow_mut()
-                .pending_cleanup
-                .get_or_insert_default()
-                .detached
-                .extend(
-                    subtrees
-                        .into_iter()
-                        .map(|subtree| PendingDetachedSubtree::route(parent_scope, subtree)),
-                );
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn push_pending_detached_disposes(&self, subtrees: Vec<slot::DetachedSubtree>) {
-        if !subtrees.is_empty() {
-            self.inner
-                .borrow_mut()
-                .pending_cleanup
-                .get_or_insert_default()
-                .detached
-                .extend(subtrees.into_iter().map(PendingDetachedSubtree::dispose));
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn take_pending_detached(&self) -> Vec<PendingDetachedSubtree> {
-        let mut inner = self.inner.borrow_mut();
-        let Some(pending) = inner.pending_cleanup.as_mut() else {
-            return Vec::new();
-        };
-        let out = std::mem::take(&mut pending.detached);
-        if pending.finalize_subtrees.is_empty() && pending.finalize_nodes.is_empty() {
-            inner.pending_cleanup = None;
-        }
-        out
-    }
-
     pub(crate) fn begin_pass(&self, mode: slot::SlotPassMode, folds: &Rc<slot::BranchFolds>) {
         let mut inner = self.inner.borrow_mut();
         let SlotsHostInner {
@@ -812,13 +647,20 @@ impl SlotsHost {
         };
 
         *active_pass = None;
-        let outcome = SlotPassOutcome {
-            compacted: state.request_compaction,
-            compact_anchor_registry_storage: state.request_anchor_storage_compaction,
-            compact_payload_storage: state.request_payload_storage_compaction,
-            trim_growth_slack: state.removed_nothing()
-                && table.storage_capacity() > storage_capacity.get() - 1,
-        };
+        let mut flags = 0_u8;
+        if state.request_compaction {
+            flags |= SlotPassOutcome::COMPACTED;
+        }
+        if state.request_anchor_storage_compaction {
+            flags |= SlotPassOutcome::COMPACT_ANCHORS;
+        }
+        if state.request_payload_storage_compaction {
+            flags |= SlotPassOutcome::COMPACT_PAYLOADS;
+        }
+        if state.removed_nothing() && table.storage_capacity() > storage_capacity.get() - 1 {
+            flags |= SlotPassOutcome::TRIM_GROWTH_SLACK;
+        }
+        let outcome = SlotPassOutcome(flags);
         if state.is_shared()
             && let Some(state) = pass_state.take()
         {
@@ -848,12 +690,13 @@ impl SlotsHost {
         }
     }
 
-    pub(crate) fn complete_pass_cleanup(&self, outcome: &SlotPassOutcome) {
+    pub(crate) fn complete_pass_cleanup(&self, outcome: &mut SlotPassOutcome) {
         let mut inner = self.inner.borrow_mut();
         let SlotsHostInner {
             table,
             lifecycle,
             runtime_state,
+            pending_cleanup,
             ..
         } = &mut *inner;
         debug_assert_eq!(
@@ -861,27 +704,39 @@ impl SlotsHost {
             0,
             "pending drops must be flushed before pass cleanup"
         );
-        if outcome.compacted {
+        if outcome.compacted() {
             table.compact_storage();
             lifecycle.compact_storage();
-        } else if outcome.trim_growth_slack {
+            if pending_cleanup
+                .as_deref()
+                .is_some_and(PendingHostCleanup::is_empty)
+            {
+                *pending_cleanup = None;
+            }
+        } else if outcome.trim_growth_slack() {
             table.trim_growth_slack();
         }
-        if let Some(state) = runtime_state.clone() {
-            state.compact_table_identity_storage_for_host(
-                self,
-                table,
-                outcome.compact_anchor_registry_storage,
-                outcome.compact_payload_storage,
-            );
-        } else {
-            if outcome.compact_anchor_registry_storage {
-                table.compact_anchor_registry_storage(None);
-            }
-            if outcome.compact_payload_storage {
-                table.compact_payload_anchor_registry_storage(None);
+        let compaction = IdentityCompaction {
+            anchors: outcome.compact_anchor_registry_storage(),
+            payloads: outcome.compact_payload_storage(),
+        };
+        if compaction.any() {
+            if pending_cleanup
+                .as_deref()
+                .is_some_and(PendingHostCleanup::has_pending_subtrees)
+            {
+                if let Some(pending) = pending_cleanup.as_mut() {
+                    pending.deferred_compaction.merge(compaction);
+                }
+            } else {
+                self.compact_identity_storage_now(runtime_state.as_deref(), table, compaction);
             }
         }
+        outcome.set_has_pending_disposals(
+            pending_cleanup
+                .as_deref()
+                .is_some_and(PendingHostCleanup::has_disposals),
+        );
         table.assert_fast_integrity("slot pass cleanup");
         #[cfg(any(test, debug_assertions))]
         {

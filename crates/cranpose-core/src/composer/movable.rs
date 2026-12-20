@@ -132,6 +132,7 @@ impl Composer {
                 continue;
             };
             self.core.dispose_movable_subtree_in_host(&host, subtree)?;
+            self.core.shared_state.note_pending_disposal_host(&host);
             host.flush_pending_drops();
         }
         if !self.core.shared_state.movable_owners.in_nested_pass() {
@@ -183,6 +184,7 @@ impl Composer {
                 .take_retained_movable_in(dropped.id, dropped.owner_host)
             {
                 self.core.dispose_movable_subtree_in_host(&host, subtree)?;
+                self.core.shared_state.note_pending_disposal_host(&host);
                 host.flush_pending_drops();
             } else if self
                 .core

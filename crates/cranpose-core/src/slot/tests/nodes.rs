@@ -211,7 +211,11 @@ fn record_node_inserts_on_id_change_and_trims_the_stale_record() {
         let result = session.finish_group_body();
         assert!(result.detached_children.is_empty());
         assert_eq!(
-            result.direct_nodes,
+            result
+                .direct_nodes
+                .iter()
+                .map(|node| node.id)
+                .collect::<Vec<_>>(),
             vec![NodeId(11)],
             "the stale node must leave through the finish tail trim",
         );

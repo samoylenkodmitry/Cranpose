@@ -1,6 +1,6 @@
 use super::super::{
-    DetachedSubtree, SlotWriteSession,
-    detach::{dispose_detached_node_now, dispose_detached_subtree_now},
+    DetachedSubtree, PendingNodeDisposal, PendingSubtreeDisposal, SlotWriteSession,
+    detach::dispose_pending_node_now,
 };
 use crate::{Applier, NodeError};
 
@@ -22,30 +22,34 @@ impl SlotWriteSession<'_> {
         result
     }
 
+    fn finish_disposed_subtree(&mut self, pending: PendingSubtreeDisposal) {
+        let subtree = pending.into_subtree();
+        self.table.invalidate_detached_subtree_anchors(&subtree);
+        self.lifecycle.queue_subtree_disposal(subtree);
+    }
+
     fn dispose_rejected_subtrees_now(
         &mut self,
         applier: &mut dyn Applier,
     ) -> Result<(), NodeError> {
         let mut pending = self.state.drain_rejected_restore_subtrees().into_iter();
-        while let Some(subtree) = pending.next() {
-            if let Err(err) = dispose_detached_subtree_now(applier, &subtree) {
+        while let Some(mut entry) = pending.next() {
+            if let Err(err) = entry.dispose_now(applier) {
                 self.state
-                    .restore_rejected_restore_subtrees(std::iter::once(subtree).chain(pending));
+                    .restore_rejected_restore_subtrees(std::iter::once(entry).chain(pending));
                 return Err(err);
             }
-            self.table.invalidate_detached_subtree_anchors(&subtree);
-            self.lifecycle.queue_subtree_disposal(subtree);
+            self.finish_disposed_subtree(entry);
         }
         Ok(())
     }
 
     fn dispose_pending_nodes_now(&mut self, applier: &mut dyn Applier) -> Result<(), NodeError> {
         let mut pending = self.state.drain_pending_finalize_nodes().into_iter();
-        while let Some((node_id, generation)) = pending.next() {
-            if let Err(err) = dispose_detached_node_now(applier, node_id) {
-                self.state.restore_pending_finalize_nodes(
-                    std::iter::once((node_id, generation)).chain(pending),
-                );
+        while let Some(mut node) = pending.next() {
+            if let Err(err) = dispose_pending_node_now(applier, &mut node) {
+                self.state
+                    .restore_pending_finalize_nodes(std::iter::once(node).chain(pending));
                 return Err(err);
             }
         }
@@ -61,31 +65,25 @@ impl SlotWriteSession<'_> {
         while !self.state.group_stack.is_empty() {
             let result = self.finish_group_body();
             self.end_group();
-            let mut subtrees = result.detached_children.into_iter();
-            while let Some(subtree) = subtrees.next() {
-                if let Err(err) = dispose_detached_subtree_now(applier, &subtree) {
-                    self.state.restore_rejected_restore_subtrees(
-                        std::iter::once(subtree).chain(subtrees),
-                    );
-                    self.state.restore_pending_finalize_nodes(
-                        result
-                            .direct_nodes
-                            .into_iter()
-                            .map(|id| (id, applier.node_generation(id))),
-                    );
+            let mut subtrees = result
+                .detached_children
+                .into_iter()
+                .map(PendingSubtreeDisposal::new);
+            while let Some(mut entry) = subtrees.next() {
+                if let Err(err) = entry.dispose_now(applier) {
+                    self.state
+                        .restore_rejected_restore_subtrees(std::iter::once(entry).chain(subtrees));
+                    self.state
+                        .restore_pending_finalize_nodes(result.direct_nodes);
                     return Err(err);
                 }
-                self.table.invalidate_detached_subtree_anchors(&subtree);
-                self.lifecycle.queue_subtree_disposal(subtree);
+                self.finish_disposed_subtree(entry);
             }
             let mut nodes = result.direct_nodes.into_iter();
-            while let Some(node_id) = nodes.next() {
-                if let Err(err) = dispose_detached_node_now(applier, node_id) {
-                    self.state.restore_pending_finalize_nodes(
-                        std::iter::once(node_id)
-                            .chain(nodes)
-                            .map(|id| (id, applier.node_generation(id))),
-                    );
+            while let Some(mut node) = nodes.next() {
+                if let Err(err) = dispose_pending_node_now(applier, &mut node) {
+                    self.state
+                        .restore_pending_finalize_nodes(std::iter::once(node).chain(nodes));
                     return Err(err);
                 }
             }
@@ -146,7 +144,7 @@ impl super::super::SlotTable {
     pub(crate) fn abandon_pass(
         &mut self,
         state: &mut super::SlotWriteSessionState,
-    ) -> (Vec<DetachedSubtree>, Vec<(crate::NodeId, u32)>) {
+    ) -> (Vec<PendingSubtreeDisposal>, Vec<PendingNodeDisposal>) {
         self.settle_insert_run();
         state.clear_insert_run();
         self.flush_stale_group_indexes();

@@ -41,12 +41,6 @@ impl CommandTag {
 }
 
 #[derive(Copy, Clone)]
-pub(crate) enum RemoveNodeCommand {
-    Remove(NodeId),
-    DisposeDetached(NodeId),
-}
-
-#[derive(Copy, Clone)]
 pub(crate) struct BubbleDirtyCommand {
     pub(crate) node_id: NodeId,
     pub(crate) bubble: DirtyBubble,
@@ -87,6 +81,7 @@ pub(crate) struct RemoveChildCommand {
 pub(crate) struct DetachChildCommand {
     pub(crate) parent_id: NodeId,
     pub(crate) child_id: NodeId,
+    pub(crate) child_generation: Option<u32>,
 }
 
 pub(crate) struct SyncChildrenCommand {
@@ -103,7 +98,7 @@ pub(crate) struct SyncChildrenCommand {
 pub(crate) struct CommandQueue {
     pub(crate) tags: Vec<CommandTag>,
     pub(crate) bubble_dirty: Vec<BubbleDirtyCommand>,
-    pub(crate) remove_nodes: Vec<RemoveNodeCommand>,
+    pub(crate) remove_nodes: Vec<NodeId>,
     pub(crate) attach_children: Vec<AttachChildCommand>,
     pub(crate) insert_children: Vec<InsertChildCommand>,
     pub(crate) move_children: Vec<MoveChildCommand>,
@@ -120,19 +115,21 @@ impl CommandQueue {
         self.tags.push(tag);
     }
 
-    fn push_remove_node(&mut self, command: RemoveNodeCommand) {
-        self.remove_nodes.push(command);
+    fn push_remove_node(&mut self, id: NodeId) {
+        self.remove_nodes.push(id);
         self.push_tag(CommandTag::RemoveNode);
     }
 
-    pub(crate) fn push_dispose_detached_node(&mut self, id: NodeId) {
-        self.push_remove_node(RemoveNodeCommand::DisposeDetached(id));
-    }
-
-    pub(crate) fn push_detach_child(&mut self, parent_id: NodeId, child_id: NodeId) {
+    pub(crate) fn push_detach_child_checked(
+        &mut self,
+        parent_id: NodeId,
+        child_id: NodeId,
+        child_generation: u32,
+    ) {
         self.detach_children.push(DetachChildCommand {
             parent_id,
             child_id,
+            child_generation: Some(child_generation),
         });
         self.push_tag(CommandTag::DetachChild);
     }
@@ -144,7 +141,7 @@ impl CommandQueue {
                     .push(BubbleDirtyCommand { node_id, bubble });
                 self.push_tag(CommandTag::BubbleDirty);
             }
-            Command::RemoveNode { id } => self.push_remove_node(RemoveNodeCommand::Remove(id)),
+            Command::RemoveNode { id } => self.push_remove_node(id),
             Command::AttachChild {
                 parent_id,
                 child_id,
@@ -206,6 +203,7 @@ impl CommandQueue {
                 self.detach_children.push(DetachChildCommand {
                     parent_id,
                     child_id,
+                    child_generation: None,
                 });
                 self.push_tag(CommandTag::DetachChild);
             }
@@ -244,11 +242,7 @@ impl CommandQueue {
         self.bubble_dirty
             .len()
             .saturating_mul(size_of::<BubbleDirtyCommand>())
-            .saturating_add(
-                self.remove_nodes
-                    .len()
-                    .saturating_mul(size_of::<RemoveNodeCommand>()),
-            )
+            .saturating_add(self.remove_nodes.len().saturating_mul(size_of::<NodeId>()))
             .saturating_add(
                 self.attach_children
                     .len()
@@ -299,7 +293,7 @@ impl CommandQueue {
             .saturating_add(
                 self.remove_nodes
                     .capacity()
-                    .saturating_mul(size_of::<RemoveNodeCommand>()),
+                    .saturating_mul(size_of::<NodeId>()),
             )
             .saturating_add(
                 self.attach_children
@@ -407,7 +401,7 @@ impl CommandQueue {
 /// them.
 struct CommandPayloads<'a> {
     bubble_dirty: std::vec::Drain<'a, BubbleDirtyCommand>,
-    remove_nodes: std::vec::Drain<'a, RemoveNodeCommand>,
+    remove_nodes: std::vec::Drain<'a, NodeId>,
     attach_children: std::vec::Drain<'a, AttachChildCommand>,
     insert_children: std::vec::Drain<'a, InsertChildCommand>,
     move_children: std::vec::Drain<'a, MoveChildCommand>,
@@ -450,14 +444,10 @@ impl CommandPayloads<'_> {
                     next_command_payload(&mut self.bubble_dirty, tag)?;
                 Command::BubbleDirty { node_id, bubble }.apply_with_cleanup(applier, cleanup)?;
             }
-            CommandTag::RemoveNode => match next_command_payload(&mut self.remove_nodes, tag)? {
-                RemoveNodeCommand::Remove(id) => {
-                    Command::RemoveNode { id }.apply_with_cleanup(applier, cleanup)?;
-                }
-                RemoveNodeCommand::DisposeDetached(id) => {
-                    apply_dispose_detached_node(applier, id)?;
-                }
-            },
+            CommandTag::RemoveNode => {
+                let id = next_command_payload(&mut self.remove_nodes, tag)?;
+                Command::RemoveNode { id }.apply_with_cleanup(applier, cleanup)?;
+            }
             CommandTag::Callback => {
                 let callback = next_command_payload(&mut self.callbacks, tag)?;
                 Command::Callback(callback).apply_with_cleanup(applier, cleanup)?;
@@ -538,21 +528,31 @@ impl CommandPayloads<'_> {
                 }
                 .apply_with_cleanup(applier, cleanup)?;
             }
-            CommandTag::DetachChild => {
-                let DetachChildCommand {
-                    parent_id,
-                    child_id,
-                } = next_command_payload(&mut self.detach_children, tag)?;
-                Command::DetachChild {
-                    parent_id,
-                    child_id,
-                }
-                .apply_with_cleanup(applier, cleanup)?;
-            }
+            CommandTag::DetachChild => self.detach_child(applier, cleanup)?,
             CommandTag::SyncChildren => self.sync_children(applier, cleanup)?,
             CommandTag::BubbleDirty | CommandTag::RemoveNode | CommandTag::Callback => {
                 return Err(command_payload_error(tag));
             }
+        }
+        Ok(())
+    }
+
+    fn detach_child(
+        &mut self,
+        applier: &mut dyn Applier,
+        cleanup: &mut DeferredChildCleanupQueue,
+    ) -> Result<(), NodeError> {
+        let DetachChildCommand {
+            parent_id,
+            child_id,
+            child_generation,
+        } = next_command_payload(&mut self.detach_children, CommandTag::DetachChild)?;
+        if child_generation.is_none_or(|expected| applier.node_generation(child_id) == expected) {
+            Command::DetachChild {
+                parent_id,
+                child_id,
+            }
+            .apply_with_cleanup(applier, cleanup)?;
         }
         Ok(())
     }
@@ -589,12 +589,6 @@ impl CommandPayloads<'_> {
         debug_assert!(self.sync_children.next().is_none());
         debug_assert!(self.callbacks.next().is_none());
     }
-}
-
-#[cold]
-#[inline(never)]
-fn apply_dispose_detached_node(applier: &mut dyn Applier, id: NodeId) -> Result<(), NodeError> {
-    crate::slot::dispose_detached_node_now(applier, id)
 }
 
 fn command_payload_error(tag: CommandTag) -> NodeError {
