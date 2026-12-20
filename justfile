@@ -215,6 +215,10 @@ clippy-no-atomic64:
 esp32_toolchain := "esp-1.100.0"
 esp32_demo := "apps/esp32-demo"
 esp32_elf := esp32_demo + "/target/xtensa-esp32s3-espidf/release/esp32-demo"
+# The fewest bytes of the main task's stack that the QEMU checks let a screen
+# leave unused. The stack sits above the heap's control block, so an overflow
+# shows as a heap fault in another function; this floor names it first.
+esp32_stack_floor := "2048"
 
 # Installs the ESP32-S3 Rust toolchain, espflash, ldproxy and Espressif's QEMU.
 esp32-setup:
@@ -296,17 +300,19 @@ _esp32-sim-build mode: _disk-guard
 esp32-clippy: _disk-guard
     . "$HOME/export-{{esp32_toolchain}}.sh" && cd {{esp32_demo}} && python3 {{justfile_directory()}}/scripts/esp32/sdk_locked.py cargo clippy --workspace --release -- -D warnings
 
-# Boots the demo in QEMU until it presents its first frame and saves the
-# virtual panel to target/esp32/qemu.png.
+# Boots the demo in QEMU until its first statistics, about 5 s in, and saves
+# the virtual panel to target/esp32/qemu.png. Fails when the demo leaves
+# fewer than `esp32_stack_floor` bytes of the main task's stack unused.
 esp32-qemu-check: esp32-build
-    python3 scripts/esp32/qemu_run.py --elf {{esp32_elf}} --partitions {{esp32_demo}}/partitions.csv --until "first frame after" --timeout 120 --screenshot target/esp32/qemu.png
+    python3 scripts/esp32/qemu_run.py --elf {{esp32_elf}} --partitions {{esp32_demo}}/partitions.csv --until "bytes never used" --stack-floor {{esp32_stack_floor}} --timeout 120 --screenshot target/esp32/qemu.png
 
 # Runs the demo's busy screen (its workload feature) for 15 s on QEMU's
 # classic ESP32, the chip with the least memory. Fails when the screen runs
-# out of memory or panics.
+# out of memory, panics or leaves fewer than `esp32_stack_floor` bytes of the
+# main task's stack unused.
 esp32-qemu-check-esp32: _disk-guard
     . "$HOME/export-{{esp32_toolchain}}.sh" && cd {{esp32_demo}} && ESP_IDF_SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.qemu_esp32" MCU=esp32 CARGO_WORKSPACE_DIR={{justfile_directory()}}/{{esp32_demo}} CARGO_TARGET_DIR={{justfile_directory()}}/target/esp32-qemu-esp32 python3 {{justfile_directory()}}/scripts/esp32/sdk_locked.py cargo build --release --target xtensa-esp32-espidf --features workload
-    python3 scripts/esp32/qemu_run.py --chip esp32 --elf target/esp32-qemu-esp32/xtensa-esp32-espidf/release/esp32-demo --partitions {{esp32_demo}}/partitions_4mb.csv --flash-size 4mb --until "frames in" --until-count 3 --timeout 240 --log target/esp32/qemu-esp32-workload.log
+    python3 scripts/esp32/qemu_run.py --chip esp32 --elf target/esp32-qemu-esp32/xtensa-esp32-espidf/release/esp32-demo --partitions {{esp32_demo}}/partitions_4mb.csv --flash-size 4mb --until "bytes never used" --until-count 3 --stack-floor {{esp32_stack_floor}} --timeout 240 --log target/esp32/qemu-esp32-workload.log
 
 # Shows the demo on QEMU's virtual panel in a window.
 esp32-qemu: esp32-build

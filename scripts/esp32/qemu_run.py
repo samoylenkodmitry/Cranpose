@@ -30,6 +30,8 @@ PANIC_MARKERS = ("Guru Meditation", "panicked at", "abort() was called", "Backtr
 # The panic handler's last line, and the longest it may take to get there.
 PANIC_END = "Rebooting..."
 PANIC_DUMP_SECONDS = 5.0
+# The statistics line with the bytes of the main task's stack it never used.
+STACK_UNUSED = re.compile(r"stack (\d+) bytes never used")
 
 
 def find_qemu(explicit):
@@ -208,6 +210,9 @@ def main():
     parser.add_argument("--until", help="log text that ends the run successfully")
     parser.add_argument("--until-count", type=int, default=1,
                         help="how many lines with the `--until` text end the run")
+    parser.add_argument("--stack-floor", type=int, metavar="BYTES",
+                        help="fail when the main task leaves fewer bytes of its stack unused, "
+                             "or when the run ends before the firmware reports them")
     parser.add_argument("--timeout", type=float, default=60.0)
     parser.add_argument("--screenshot", type=pathlib.Path)
     parser.add_argument("--log", type=pathlib.Path)
@@ -274,6 +279,7 @@ def main():
     deadline = None if args.window else time.monotonic() + args.timeout
     outcome = None
     panic_lines = None
+    stack_unused = None
     seen = 0
     pending = b""
     offset = 0
@@ -304,12 +310,19 @@ def main():
                 if PANIC_END in line:
                     outcome = "panic"
                     break
-            elif any(marker in line for marker in PANIC_MARKERS):
+                continue
+            if any(marker in line for marker in PANIC_MARKERS):
                 # The panic handler prints the registers and the backtrace
                 # after the first marker: read on until it reboots.
                 panic_lines = [line]
                 deadline = time.monotonic() + PANIC_DUMP_SECONDS
-            elif args.until and args.until in line:
+                continue
+            if unused := STACK_UNUSED.search(line):
+                stack_unused = int(unused[1])
+                if args.stack_floor is not None and stack_unused < args.stack_floor:
+                    outcome = "stack"
+                    break
+            if args.until and args.until in line:
                 seen += 1
                 if seen >= args.until_count:
                     outcome = "done"
@@ -336,6 +349,13 @@ def main():
     if log:
         log.close()
     shutil.rmtree(workdir, ignore_errors=True)
+    if args.stack_floor is not None and outcome in ("done", "stack"):
+        if stack_unused is None:
+            outcome = "stack"
+            print("qemu_run: the firmware reported no stack before the run ended", file=sys.stderr)
+        else:
+            print(f"qemu_run: stack {stack_unused} bytes never used, floor {args.stack_floor}",
+                  file=sys.stderr)
     print(f"qemu_run: {outcome}", file=sys.stderr)
     success = outcome == "done" or (outcome == "exited" and args.window)
     sys.exit(0 if success else 1)
