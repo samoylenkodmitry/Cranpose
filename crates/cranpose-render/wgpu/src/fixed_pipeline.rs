@@ -96,6 +96,12 @@ impl FixedPipeline {
         J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
     {
         self.note_drawn(recorder);
+        if compiler.holds_pipeline(self.resource.slot_addr()) {
+            if self.resource.get().is_none() {
+                self.queue(compiler, lane, backend, job());
+            }
+            return None;
+        }
         if let Some(pipeline) = self.resource.get() {
             return pipeline.await_ready().then_some(pipeline);
         }
@@ -144,7 +150,23 @@ impl FixedPipeline {
 
     // Whether drawing with this pipeline now will use the real pipeline without
     // queuing a deferred compile or waiting on async browser creation.
+    pub(crate) fn slot_addr(&self) -> usize {
+        self.resource.slot_addr()
+    }
+
+    pub(crate) fn built_if_unheld(
+        &self,
+        compiler: &PipelineCompiler,
+    ) -> Option<&wgpu::RenderPipeline> {
+        (!compiler.holds_pipeline(self.slot_addr()))
+            .then(|| self.built())
+            .flatten()
+    }
+
     pub(crate) fn is_ready_now(&self, compiler: &PipelineCompiler, backend: wgpu::Backend) -> bool {
+        if compiler.holds_pipeline(self.resource.slot_addr()) {
+            return false;
+        }
         if let Some(pipeline) = self.resource.get() {
             return pipeline.is_ready();
         }
@@ -240,6 +262,12 @@ impl FixedPipeline {
     where
         J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
     {
+        if compiler.holds_pipeline(self.resource.slot_addr()) {
+            if self.resource.get().is_none() {
+                self.queue(compiler, lane, backend, job());
+            }
+            return false;
+        }
         if let Some(pipeline) = self.resource.get() {
             return pipeline.await_ready();
         }

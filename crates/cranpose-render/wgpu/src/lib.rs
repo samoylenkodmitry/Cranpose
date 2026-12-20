@@ -911,9 +911,11 @@ impl WgpuRenderer {
         match &mut self.backend {
             PresentBackend::Sync(sync) => Some(sync.renderer.pipelines.count_landings()),
             #[cfg(not(target_arch = "wasm32"))]
-            PresentBackend::Threaded(handle) => {
-                handle.status().landing.get().map(|landing| landing.built())
-            }
+            PresentBackend::Threaded(handle) => handle
+                .status()
+                .landing
+                .get()
+                .map(|landing| landing.visible_built()),
             PresentBackend::None => None,
         }
     }

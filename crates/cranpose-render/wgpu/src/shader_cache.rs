@@ -5,8 +5,6 @@ use std::{
     sync::Arc,
 };
 
-#[cfg(not(target_arch = "wasm32"))]
-use cranpose_ui_graphics::runtime_shader_overrides_hash;
 use cranpose_ui_graphics::{
     DrawSpecialization, FxHashMap, FxHashSet, PrecompiledShader, RuntimeShader,
     runtime_shader_source_hash,
@@ -515,6 +513,9 @@ impl ShaderPipelineCache {
         specialization: DrawSpecialization<'_>,
     ) -> bool {
         let key = self.key(shader, specialization);
+        if self.holds_key(key) {
+            return false;
+        }
         if self.is_ready_without_queueing_state(key) {
             #[cfg(target_arch = "wasm32")]
             if self.factory.backend == wgpu::Backend::BrowserWebGpu {
@@ -529,9 +530,18 @@ impl ShaderPipelineCache {
             && key != key.general()
             && let Some(index) = self.stand_in_for(key, specialization)
         {
-            return self.ready(self.stand_ins[index].key);
+            let stand_in = self.stand_ins[index].key;
+            return self.ready(stand_in) && !self.holds_key(stand_in);
         }
         false
+    }
+
+    fn holds_key(&self, key: PipelineKey) -> bool {
+        self.compiler.holding_effects()
+            || self
+                .pipelines
+                .get(&key)
+                .is_some_and(|slot| self.compiler.holds_pipeline(slot.resource.slot_addr()))
     }
 
     // Whether `shader`'s pipeline (or its shared stand-in) is already queued
@@ -578,13 +588,14 @@ impl ShaderPipelineCache {
                 })
         };
         let key = self.key(shader, specialization);
+        let held = self.holds_key(key);
         if let Some(slot) = self.pipelines.get(&key)
             && let Some(built) = slot.resource.get()
         {
-            return (!built.as_ref().is_none_or(wgpu::RenderPipeline::await_ready))
+            return (held || !built.as_ref().is_none_or(wgpu::RenderPipeline::await_ready))
                 .then(|| PendingPipeline::optional(&slot.resource, slot.queued_epoch));
         }
-        if self.is_ready_without_queueing_state(key) {
+        if !held && self.is_ready_without_queueing_state(key) {
             #[cfg(target_arch = "wasm32")]
             if self.factory.backend == wgpu::Backend::BrowserWebGpu {
                 if !self
@@ -598,7 +609,7 @@ impl ShaderPipelineCache {
             }
             return None;
         }
-        if self.cached_or_prebuilt(shader, key) {
+        if !held && self.cached_or_prebuilt(shader, key) {
             return None;
         }
         if specialization.exact()
@@ -606,7 +617,8 @@ impl ShaderPipelineCache {
             && let Some(index) = self.stand_in_for(key, specialization)
         {
             let stand_in = self.stand_ins[index].key;
-            return (!self.ready(stand_in)).then(|| pending_for(self, stand_in));
+            return (self.holds_key(stand_in) || !self.ready(stand_in))
+                .then(|| pending_for(self, stand_in));
         }
         self.demand(shader, specialization, key);
         Some(pending_for(self, key))
@@ -735,125 +747,6 @@ impl ShaderPipelineCache {
             specialization.overrides(),
         );
         self.recorder.note_shader(record, first_screen);
-    }
-
-    // Builds recorded first-screen framework shader pipelines ahead of Frame 0
-    // (on WebGPU via `createRenderPipelineAsync`, on WebGL via GLSL templates).
-    #[inline(never)]
-    pub(crate) fn build_first_screen_ahead(
-        &mut self,
-        records: &[&ShaderPipelineRecord],
-        sources: &[&'static str],
-    ) {
-        for (key, constants) in self.decode_recorded_sources_slice(records, sources) {
-            if self.pipelines.contains_key(&key) {
-                continue;
-            }
-            let job = self.source_job(key, constants);
-            self.slot(key)
-                .for_draw(&self.recorder, self.factory.backend, || job.build());
-        }
-    }
-
-    // Queues on the warm-up lane every recorded framework shader pipeline.
-    pub(crate) fn warm_up_compiler(&self) -> &PipelineCompiler {
-        &self.compiler
-    }
-
-    #[inline(never)]
-    pub(crate) fn warm_recorded(
-        &mut self,
-        records: &[&ShaderPipelineRecord],
-        sources: &[&'static str],
-    ) {
-        for (key, constants) in self.decode_records_slice(records, sources) {
-            self.queue_warm_up(key, constants);
-        }
-    }
-
-    // First-screen pipelines behind a shared stand-in per source when materials share exact folds.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[inline(never)]
-    pub(crate) fn warm_first_screen(
-        &mut self,
-        records: &[&ShaderPipelineRecord],
-        sources: &[&'static str],
-    ) {
-        let recorded = self.decode_records_slice(records, sources);
-        // What the driver cache holds builds in milliseconds: no stand-in.
-        let (cached, recorded): (Vec<_>, Vec<_>) =
-            recorded.into_iter().partition(|(key, _)| self.cached(*key));
-        for (key, constants) in cached {
-            self.queue_warm_up(key, constants);
-        }
-        let mut groups: Vec<(StandIn, usize)> = Vec::new();
-        for (key, constants) in &recorded {
-            match groups
-                .iter_mut()
-                .find(|(group, _)| group.key == key.general())
-            {
-                Some((group, members)) => {
-                    group.constants.retain(|&shared| holds(constants, shared));
-                    *members += 1;
-                }
-                None => groups.push((
-                    StandIn {
-                        key: key.general(),
-                        constants: constants.clone(),
-                    },
-                    1,
-                )),
-            }
-        }
-        for (mut stand_in, members) in groups {
-            if members < 2 || stand_in.constants.is_empty() {
-                continue;
-            }
-            stand_in.key.overrides =
-                runtime_shader_overrides_hash(stand_in.constants.iter().copied());
-            self.queue_warm_up_with(stand_in.key, stand_in.constants.clone(), None);
-            self.stand_ins.push(stand_in);
-        }
-        for (key, constants) in recorded {
-            let covered = self.stand_ins.iter().any(|stand_in| {
-                stand_in.key.general() == key.general()
-                    && stand_in
-                        .constants
-                        .iter()
-                        .all(|&shared| holds(&constants, shared))
-            });
-            if covered {
-                self.after_first_frame.push((key, constants));
-            } else {
-                self.queue_warm_up(key, constants);
-            }
-        }
-    }
-
-    /// Trusts the loaded driver cache with the pipelines `records` names,
-    /// which this build's launches drew: their draws build them in the frame.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn trust_cached<'a>(
-        &mut self,
-        records: impl IntoIterator<Item = &'a ShaderPipelineRecord>,
-    ) {
-        self.cached.extend(
-            records
-                .into_iter()
-                .map(|record| (record.source, record.overrides)),
-        );
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn has_cached_shaders(&self) -> bool {
-        !self.cached.is_empty()
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn queue_after_first_frame(&mut self) {
-        for (key, constants) in std::mem::take(&mut self.after_first_frame) {
-            self.queue_warm_up(key, constants);
-        }
     }
 
     fn decode_records_slice(
@@ -985,6 +878,7 @@ struct StandIn {
 
 mod slot;
 mod validation;
+mod warm_up;
 #[cfg(not(target_arch = "wasm32"))]
 use slot::PipelineIdentity;
 use slot::{PipelineKey, PipelineSlot};

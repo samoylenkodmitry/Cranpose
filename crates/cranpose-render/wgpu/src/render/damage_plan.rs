@@ -692,11 +692,12 @@ impl GpuRenderer {
     ) -> Option<HeldWindow> {
         let drew_interim = self.stand_in_mark() != stand_ins_at_start;
         let Some(plan) = plan else {
-            if submitted == Some(true)
-                && !drew_interim
-                && !self.pipelines.drew_placeholder.get()
-                && !self.presented_keeps_stand_ins()
-            {
+            if drew_interim || self.pipelines.drew_placeholder.get() {
+                self.pipelines.arm_awaited_landing(
+                    &self.effect_renderer,
+                    crate::pipeline_compiler::BarrierUpdate::Replace,
+                );
+            } else if submitted == Some(true) && !self.presented_keeps_stand_ins() {
                 self.pipelines.clear_awaited_landing();
             }
             return None;
@@ -722,7 +723,16 @@ impl GpuRenderer {
         } else {
             StandInPixels::Final
         };
-        if drawn && pixels == StandInPixels::Final && !self.pipelines.drew_placeholder.get() {
+        if pixels == StandInPixels::Interim || self.pipelines.drew_placeholder.get() {
+            self.pipelines.arm_awaited_landing(
+                &self.effect_renderer,
+                if plan.keeps_stand_ins() || !drawn {
+                    crate::pipeline_compiler::BarrierUpdate::Merge
+                } else {
+                    crate::pipeline_compiler::BarrierUpdate::Replace
+                },
+            );
+        } else if drawn {
             self.pipelines.clear_awaited_landing();
         }
         let held = drawn.then(|| {

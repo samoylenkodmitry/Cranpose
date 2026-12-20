@@ -611,23 +611,20 @@ impl GpuRenderer {
         landings::configure_glass_material_folds();
 
         #[cfg(not(target_arch = "wasm32"))]
-        let device_cache = crate::device_pipeline_cache::DevicePipelineCache::of(&device);
-        #[cfg(not(target_arch = "wasm32"))]
-        let (pipeline_cache, records, recorder) = (
-            device_cache.cache.clone(),
-            Arc::clone(&device_cache.records),
-            device_cache.recorder.clone(),
-        );
-        #[cfg(not(target_arch = "wasm32"))]
-        let first_screen = warm_up::first_screen_shape_keys(&records);
+        let (device_cache, pipeline_cache, records, recorder, first_screen) =
+            warm_up::load_device_cache(&device);
         #[cfg(target_arch = "wasm32")]
         let (pipeline_cache, first_screen) = (None::<wgpu::PipelineCache>, Vec::<u64>::new());
         #[cfg(target_arch = "wasm32")]
         let recorder = crate::pipeline_recorder::PipelineRecorder::default();
 
         let effects_started = Instant::now();
-        let pipeline_compiler =
-            PipelineCompiler::for_compilation(init.pipeline_compilation, adapter_backend);
+        let pipeline_compiler = PipelineCompiler::for_compilation(
+            init.pipeline_compilation,
+            adapter_backend,
+            #[cfg(not(target_arch = "wasm32"))]
+            device_cache.first_screen,
+        );
         #[cfg(not(target_arch = "wasm32"))]
         let setup_guard = pipeline_compiler.enter_frame();
         let depth_gate = crate::depth_gate::DepthGate::new(
@@ -934,20 +931,6 @@ impl GpuRenderer {
 
     fn defer_offscreen_release(&mut self, target: OffscreenTarget) {
         self.deferred_offscreen_releases.push(target);
-    }
-
-    pub(super) fn flush_deferred_offscreen_releases(
-        &mut self,
-        executor: &mut WgpuFrameGraphExecutor,
-    ) {
-        self.gates.end_frame(&mut self.layer_cache);
-        for target in self.deferred_offscreen_releases.drain(..) {
-            self.effect_renderer.release_offscreen(target);
-        }
-        self.layer_cache.end_frame();
-        self.shadow_surfaces.end_frame(&self.frame_stats);
-        self.return_released_layer_targets(executor);
-        self.end_frame_pools(executor);
     }
 
     pub(crate) fn render(

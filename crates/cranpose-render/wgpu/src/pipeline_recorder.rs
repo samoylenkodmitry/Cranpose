@@ -54,10 +54,51 @@ struct FirstScreen {
 impl FirstScreen {
     /// Whether the first screen ended; once ended it stays so.
     fn over(&mut self) -> bool {
-        self.over |= self
-            .started
-            .is_some_and(|started| started.elapsed() > FIRST_SCREEN_SPAN);
+        self.over |= self.started.is_some_and(|started| {
+            started.elapsed().saturating_add(clock_offset()) > FIRST_SCREEN_SPAN
+        });
         self.over
+    }
+}
+
+#[cfg(feature = "test-support")]
+static CLOCK_OFFSET_MS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(feature = "test-support")]
+fn clock_offset() -> Duration {
+    Duration::from_millis(CLOCK_OFFSET_MS.load(Ordering::Acquire))
+}
+
+#[cfg(not(feature = "test-support"))]
+fn clock_offset() -> Duration {
+    Duration::ZERO
+}
+
+/// Drives [`FIRST_SCREEN_SPAN`] deterministically in integration tests.
+#[cfg(feature = "test-support")]
+pub struct FirstScreenClock {
+    _private: (),
+}
+
+#[cfg(feature = "test-support")]
+impl FirstScreenClock {
+    /// Installs a deterministic first-screen clock offset until dropped.
+    pub fn install() -> Self {
+        CLOCK_OFFSET_MS.store(0, Ordering::Release);
+        Self { _private: () }
+    }
+
+    /// Advances the first-screen recording clock by `delta`.
+    pub fn advance(&self, delta: Duration) {
+        let ms = u64::try_from(delta.as_millis()).unwrap_or(u64::MAX);
+        CLOCK_OFFSET_MS.fetch_add(ms, Ordering::AcqRel);
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl Drop for FirstScreenClock {
+    fn drop(&mut self) {
+        CLOCK_OFFSET_MS.store(0, Ordering::Release);
     }
 }
 

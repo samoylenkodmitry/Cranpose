@@ -2254,3 +2254,50 @@ impl Drop for TempCacheToggle {
         let _: Option<()> = std::fs::remove_dir_all(&self.dir).ok();
     }
 }
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+pub(crate) fn settle_swapchain_images(
+    renderer: &mut LockedRenderer,
+    images: &[(wgpu::Texture, wgpu::TextureView)],
+    mut image_drawn: [bool; 3],
+    mut slot: usize,
+    mut on_presented: impl FnMut(&RenderStatsSnapshot),
+) {
+    let mut settled_mask = 0u8;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while settled_mask != 0b111 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "swapchain scene did not settle within 30s"
+        );
+        let idx = slot % 3;
+        let idx_u32 = u32::try_from(idx).expect("swapchain index fits in u32");
+        let kept = image_drawn[idx];
+        let outcome = renderer
+            .render_swapchain_image_for_tests(&images[idx].0, &images[idx].1, idx_u32, 3, kept)
+            .expect("swapchain render");
+        slot += 1;
+        let stats = renderer.last_frame_stats();
+        let presented = outcome == PresentOutcome::Presented
+            && stats
+                .as_ref()
+                .is_some_and(|st| st.submits > 0 || st.pass_count > 0 || st.copy_count > 0);
+        if presented {
+            image_drawn[idx] = true;
+            let st = stats.as_ref().expect("presented stats");
+            on_presented(st);
+            if st.pipelines_settled() {
+                settled_mask |= 1 << idx;
+            } else {
+                settled_mask = 0;
+            }
+        } else if stats
+            .as_ref()
+            .is_some_and(RenderStatsSnapshot::pipelines_settled)
+        {
+            settled_mask |= 1 << idx;
+        } else {
+            std::thread::yield_now();
+        }
+    }
+}

@@ -255,6 +255,12 @@ impl<B: KeyedBuild> ShapePipelines<B> {
             self.recorder
                 .note_shape(key.to_bits(), self.recorder.in_first_screen());
         }
+        if self.draws_when_ready && self.slots.holds_key(key) {
+            if !need.ready {
+                drop(self.slots.warm_on(key, CompileLane::WarmUp));
+            }
+            return true;
+        }
         if need.ready && (!self.checks_readiness || self.slots.refresh_ready(key, B::landed)) {
             return false;
         }
@@ -292,6 +298,9 @@ impl<B: KeyedBuild> ShapePipelines<B> {
 
     #[inline]
     fn slot_for_draw(&self, key: ShapePipelineKey) -> Option<&B::Output> {
+        if self.draws_when_ready && self.slots.holds_key(key) {
+            return None;
+        }
         if self.checks_readiness {
             self.slots.ready(key)
         } else {
@@ -319,6 +328,9 @@ impl<B: KeyedBuild> ShapePipelines<B> {
     }
 
     pub(crate) fn is_exact_ready(&self, key: ShapePipelineKey) -> bool {
+        if self.draws_when_ready && self.slots.holds_key(key) {
+            return false;
+        }
         let inline_build = !self.draws_when_ready
             || self.slots.cached(key)
             || self
@@ -435,6 +447,13 @@ impl<B: KeyedBuild> Slots<B> {
 
     fn cached(&self, key: ShapePipelineKey) -> bool {
         self.entries.get(&key).is_some_and(|entry| entry.cached)
+    }
+
+    fn holds_key(&self, key: ShapePipelineKey) -> bool {
+        self.entries.get(&key).is_some_and(|entry| {
+            self.compiler
+                .holds_pipeline(Arc::as_ptr(&entry.value) as usize)
+        })
     }
 
     /// Records that a draw needs `key`.

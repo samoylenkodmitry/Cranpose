@@ -49,7 +49,8 @@ impl GpuRenderer {
     fn has_warm_shader_cache(&self) -> bool {
         self.effect_renderer.shader_cache.has_cached_shaders()
             || crate::pipeline_disk_cache::prebuilt_metal_archive_active(&self.device)
-            || (self.pipelines.recorder.has_warmed_shaders() && !self.pipelines.compiling())
+            || (!self.pipelines.compiling() && self.pipelines.recorder.has_warmed_shaders())
+            || (self.pipelines.has_released_barrier() && !self.pipelines.barrier_active())
     }
 
     /// Counts the landing of pipelines the browser compiled in the
@@ -140,6 +141,11 @@ impl GpuRenderer {
     }
 
     pub(crate) fn needs_frame_warmup(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.pipelines.barrier_active() {
+            return self.pipelines.placeholder_awaits_frame()
+                || self.warmup_due_in() == Some(Duration::ZERO);
+        }
         #[cfg(target_arch = "wasm32")]
         let submit_retry = self.frame_txn.retry_needed() || self.frame_txn.deferred_ready_to_draw();
         #[cfg(not(target_arch = "wasm32"))]
@@ -216,4 +222,84 @@ pub(super) fn configure_glass_material_folds() {
             "off: one pipeline per blend mode"
         }
     );
+}
+
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "landing barrier coordination lives in landings"
+)]
+impl super::RendererPipelines {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn hold_effects_for_first_screen(&self, fixed_effect_slots: Vec<usize>) {
+        if let Some(landing) = &self.landing {
+            landing.hold_effects_for_first_screen(fixed_effect_slots);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn barrier_active(&self) -> bool {
+        self.landing
+            .as_ref()
+            .is_some_and(|landing| landing.barrier_active())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn has_released_barrier(&self) -> bool {
+        self.landing
+            .as_ref()
+            .is_some_and(|landing| landing.has_released_barrier())
+    }
+
+    // Marks that this frame showed stand-ins or placeholders; the landing
+    // barrier is armed once at frame end in `arm_awaited_landing`.
+    pub(crate) fn await_landing_over_stand_ins(&self) {
+        self.drew_placeholder.set(true);
+        self.recorder.hold_first_screen();
+    }
+
+    // Arms the landing barrier once the frame has collected every compiling
+    // pipeline it stood in for, so all of them swap in together at one frame
+    // boundary instead of triggering partial intermediate frames.
+    pub(super) fn arm_awaited_landing(
+        &self,
+        effects: &crate::effect_renderer::EffectRenderer,
+        update: crate::pipeline_compiler::BarrierUpdate,
+    ) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(landing) = &self.landing {
+            let mut deps = Vec::new();
+            self.stand_ins.extend_frame_pending(&mut deps);
+            effects.extend_all_skipped_pending(&mut deps);
+            let had_deferred = deps.iter().any(PendingPipeline::is_deferred_fill);
+            deps.retain(|dep| !dep.is_deferred_fill() && !dep.is_any_landing());
+            if !deps.is_empty() {
+                landing.await_barrier(
+                    deps,
+                    self.compiler.live_epoch(),
+                    self.built_at_frame_start,
+                    update,
+                );
+            } else if update == crate::pipeline_compiler::BarrierUpdate::Merge
+                && landing.barrier_active()
+            {
+                // Frame kept stand-ins from an earlier draw (e.g. Repaint::Nothing or
+                // partial damage): preserve the active barrier until its full batch lands.
+            } else if had_deferred {
+                if !landing.barrier_active() {
+                    landing.clear_await();
+                }
+            } else if !landing.barrier_active() {
+                landing.await_since(self.built_at_frame_start);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (effects, update);
+    }
+
+    pub(super) fn clear_awaited_landing(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(landing) = &self.landing {
+            landing.clear_await();
+        }
+    }
 }

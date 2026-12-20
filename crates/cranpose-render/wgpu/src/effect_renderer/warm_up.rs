@@ -23,7 +23,7 @@ impl EffectRenderer {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn warm_first_screen_shaders(&mut self, records: &PipelineRecords) {
+    pub(crate) fn warm_first_screen_shaders(&mut self, records: &PipelineRecords) -> bool {
         let records: Vec<_> = records
             .shaders
             .iter()
@@ -31,7 +31,7 @@ impl EffectRenderer {
             .map(|s| &s.entry)
             .collect();
         let sources: Vec<_> = framework_shader_sources().collect();
-        self.shader_cache.warm_first_screen(&records, &sources);
+        self.shader_cache.warm_first_screen(&records, &sources)
     }
 
     /// Queues the recorded pipelines a stand-in drew the first frame for.
@@ -49,25 +49,13 @@ impl EffectRenderer {
     }
 
     // Hands `visit` each fixed effect pipeline with its pass depth and build job.
+    // Composite blits come before blur, offset, and glass-interior pipelines so
+    // Frame 0's base draws finish ahead of held effect pipelines.
     pub(crate) fn for_each_fixed(
         &self,
         device: &wgpu::Device,
         visit: &mut dyn FnMut(PassDepth, &FixedPipeline, FixedPipelineJobFactory<'_>),
     ) {
-        let blurs = (0..BLUR_TILE_MODES.len())
-            .flat_map(blur_family)
-            .chain([BlurPipeline::Mean]);
-        for blur in blurs {
-            visit(PassDepth::Off, self.blurs.resource(blur), &|| {
-                self.blurs.job(device, blur)
-            });
-        }
-        visit(PassDepth::Off, &self.offset_pipeline, &|| {
-            self.offset_pipeline_job(device)
-        });
-        visit(PassDepth::Off, self.glass_interior.pipeline(), &|| {
-            self.glass_interior.pipeline_job(device)
-        });
         for blend_mode in [BlendMode::SrcOver, BlendMode::Src, BlendMode::DstOut] {
             for variant in CompositeVariant::ALL {
                 visit(
@@ -82,6 +70,32 @@ impl EffectRenderer {
                 );
             }
         }
+        let blurs = (0..BLUR_TILE_MODES.len())
+            .flat_map(blur_family)
+            .chain([BlurPipeline::Mean]);
+        for blur in blurs {
+            visit(PassDepth::Off, self.blurs.resource(blur), &|| {
+                self.blurs.job(device, blur)
+            });
+        }
+        visit(PassDepth::Off, &self.offset_pipeline, &|| {
+            self.offset_pipeline_job(device)
+        });
+        visit(PassDepth::Off, self.glass_interior.pipeline(), &|| {
+            self.glass_interior.pipeline_job(device)
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn effect_pipeline_slots(&self) -> Vec<usize> {
+        let mut slots: Vec<usize> = (0..BLUR_TILE_MODES.len())
+            .flat_map(blur_family)
+            .chain([BlurPipeline::Mean])
+            .map(|blur| self.blurs.resource(blur).slot_addr())
+            .collect();
+        slots.push(self.offset_pipeline.slot_addr());
+        slots.push(self.glass_interior.pipeline().slot_addr());
+        slots
     }
 
     pub(crate) fn warm_shaders(&mut self, shaders: &[RuntimeShader]) {
