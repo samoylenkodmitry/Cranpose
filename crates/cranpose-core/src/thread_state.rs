@@ -44,13 +44,6 @@ pub(crate) struct ThreadCells {
     pub(crate) active_local_stack_id: Cell<u64>,
     pub(crate) thread_exiting: Cell<bool>,
     pub(crate) long_tails: Cell<crate::slot::LongTailFrames>,
-    // The seed the last map of the thread took, under `fixed-hash-seed`.
-    #[cfg(all(
-        feature = "fixed-hash-seed",
-        not(feature = "std-hash"),
-        not(target_pointer_width = "32")
-    ))]
-    pub(crate) last_hash_seed: Cell<u64>,
     #[cfg(any(test, debug_assertions))]
     pub(crate) location_key_collisions: Cell<usize>,
     #[cfg(all(test, debug_assertions))]
@@ -79,12 +72,6 @@ impl ThreadCells {
             active_local_stack_id: Cell::new(u64::MAX),
             thread_exiting: Cell::new(false),
             long_tails: Cell::new(crate::slot::LongTailFrames::NONE),
-            #[cfg(all(
-                feature = "fixed-hash-seed",
-                not(feature = "std-hash"),
-                not(target_pointer_width = "32")
-            ))]
-            last_hash_seed: Cell::new(0),
             #[cfg(any(test, debug_assertions))]
             location_key_collisions: Cell::new(0),
             #[cfg(all(test, debug_assertions))]

@@ -117,6 +117,7 @@ from typing import NamedTuple
 
 from app_size import artifact_bytes
 import desktop
+import run_cleanup
 import versions
 from timelines import STARTS, per_second
 
@@ -675,11 +676,15 @@ class PresentWatch:
 
     def __init__(self, program, display, xauthority):
         environment = {**os.environ, 'DISPLAY': display, 'XAUTHORITY': xauthority}
+        self._stopped = False
+        self._cleanup = None
         self.process = subprocess.Popen([str(program)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                        env=environment)
+                                        env=environment, start_new_session=True)
+        self._cleanup = run_cleanup.register(self.stop)
         if not self.process.stdout.readline().startswith('ready'):
-            self.process.kill()
-            raise RuntimeError(f'presentwatch did not start: {self.process.stderr.read().strip()}')
+            error = self.process.stderr.read().strip()
+            self.stop()
+            raise RuntimeError(f'presentwatch did not start: {error}')
         self.owners = {}
         self.seen = {'present': [], 'change': []}
         self.content = {}
@@ -698,11 +703,18 @@ class PresentWatch:
                     self.content[kind, int(window)] = int(time) / 1e6
 
     def stop(self):
-        self.process.terminate()
-        self.process.wait(timeout=5)
-        self.thread.join(timeout=2)
-        self.process.stdout.close()
-        self.process.stderr.close()
+        if self._stopped:
+            return
+        self._stopped = True
+        run_cleanup.unregister(self._cleanup)
+        self._cleanup = None
+        run_cleanup.kill_process_group(self.process, timeout_s=5.0)
+        if hasattr(self, 'thread'):
+            self.thread.join(timeout=2)
+        if self.process.stdout is not None:
+            self.process.stdout.close()
+        if self.process.stderr is not None:
+            self.process.stderr.close()
 
     def first_frame(self, pids, since):
         """The first present at or after `since` on a window whose client is
@@ -1088,14 +1100,18 @@ class App:
                        'PERF_TITLE': title,
                        'PERF_FONTS': str(stage / 'fonts'), 'PERF_CHAT': str(stage / 'chat-assets'),
                        'PERF_UPDATES': '1', 'MANGOHUD_CONFIG': mangohud_config(folder, args.present)}
+        self.profile = f'--user-data-dir={profile}' if name in ('web', 'electron') else None
         self.updates = []
         self.first_frame = None
         self.lines = []
         self.pending_update = None
         self.read_error = None
+        self._ended = False
+        self._cleanup = None
         self.process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment,
                                         cwd=WORKING_DIRECTORY.get(name, home), start_new_session=True)
         self.pid = self.process.pid
+        self._cleanup = run_cleanup.register(self.end)
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
 
@@ -1151,21 +1167,23 @@ class App:
         then still starting."""
         return self.process.poll() is None and not any('panicked at' in line for line in self.lines)
 
-    def stop(self, work):
-        for sent in (signal.SIGTERM, signal.SIGKILL):
-            try:
-                os.killpg(self.pid, sent)
-            except ProcessLookupError:
-                break
-            try:
-                self.process.wait(timeout=5)
-                break
-            except subprocess.TimeoutExpired:
-                continue
-        self.reader.join(timeout=5)
+    def end(self):
+        if self._ended:
+            return
+        self._ended = True
+        run_cleanup.unregister(self._cleanup)
+        self._cleanup = None
+        patterns = (self.profile,) if self.profile else ()
+        run_cleanup.kill_process_group(self.process, match_patterns=patterns, timeout_s=5.0)
+        if hasattr(self, 'reader'):
+            self.reader.join(timeout=5)
         if self.process.stdout is not None:
             self.process.stdout.close()
-        shutil.copy(self.log, work / self.log.name)
+
+    def stop(self, work):
+        self.end()
+        if self.log.exists():
+            shutil.copy(self.log, work / self.log.name)
 
 
 class Control:
@@ -1208,6 +1226,18 @@ class Control:
                 pass  # The app ended.
             time.sleep(0.2)
             self.socket.close()
+            self.socket = None
+
+    def close(self):
+        self.stopped.set()
+        if self.thread.is_alive():
+            self.thread.join(timeout=2)
+        if self.socket is not None:
+            try:
+                self.socket.close()
+            except OSError:
+                pass
+            self.socket = None
 
 
 # How long past its run a page's report may come: a page reports once a
@@ -1241,13 +1271,16 @@ def measure(name, args, server, stage, label, home):
     mine_seen = set()
     # A page says its first frame to the server, not on its program's output.
     since = server.mark() if server else 0
-    watch = PresentWatch(args.presentwatch, args.display, args.xauthority)
-    launched = time.monotonic()
-    app = App(name, args, server, stage, label, home, folder)
-    control = Control(app)
+    watch = None
+    app = None
+    control = None
     # A page tells its frames to the server, a program on its output.
     paged = server is not None and name in PAGE_APPS
     try:
+        watch = PresentWatch(args.presentwatch, args.display, args.xauthority)
+        launched = time.monotonic()
+        app = App(name, args, server, stage, label, home, folder)
+        control = Control(app)
         deadline, sampled = launched + args.run, launched
         while (now := time.monotonic()) < deadline:
             if app.read_error is not None:
@@ -1284,9 +1317,15 @@ def measure(name, args, server, stage, label, home):
         if not app.healthy():
             raise RuntimeError(f'{name} ended or panicked in its {run_s:.0f} s run; {app.state()}')
     finally:
-        control.stopped.set()
-        app.stop(work)
-        watch.stop()
+        if control is not None:
+            if hasattr(control, 'close'):
+                control.close()
+            else:
+                control.stopped.set()
+        if app is not None:
+            app.stop(work)
+        if watch is not None:
+            watch.stop()
         created.close()
     # The first frame is the X server's first present on a window of the
     # app's processes that showed more than one color. A web view shows the
@@ -1710,19 +1749,30 @@ def main():
         print('no output of the GPU is connected: every leg is marked no_scanout and the run is not published',
               flush=True)
     sizes = measured_sizes(apps)
-    server = desktop.serve_page() if any(name in PAGE_APPS for name in apps) else None
-    with tempfile.TemporaryDirectory(prefix='gauntlet-linux-') as folder:
-        stage = Path(folder)
-        args.presentwatch = build_presentwatch(stage)
-        shutil.copytree(desktop.FONTS, stage / 'fonts')
-        shutil.copytree(desktop.CHAT_ASSETS, stage / 'chat-assets')
-        # A screen the run measures at more than one tier is named by its tier.
-        repeated = {name for name, _ in screens if [screen for screen, _ in screens].count(name) > 1}
-        screen_args = [argparse.Namespace(**{**vars(args), 'scenario': name, 'tier': tier, 'present': present,
-                                             'key': screen_key(f'{name}-tier-{tier}' if name in repeated else name,
-                                                               present)})
-                       for present in args.presents for name, tier in screens]
-        scenarios, held = measure_screens(screen_args, apps, server, stage, sizes=sizes)
+    owned_executables = [str(command[0]) for name, command in APPS.items() if name != 'web']
+    with run_cleanup.signal_guard():
+        with run_cleanup.StageDir('gauntlet-linux-') as stage:
+            killed, removed = run_cleanup.clean_previous_runs(
+                ('gauntlet-linux-',), app_executables=owned_executables, active_stage=stage,
+            )
+            if killed or removed:
+                print(f'cleaned {len(killed)} orphaned process(es) and {len(removed)} leftover gauntlet-linux-* dir(s)',
+                      flush=True)
+            server = desktop.serve_page() if any(name in PAGE_APPS for name in apps) else None
+            try:
+                args.presentwatch = build_presentwatch(stage)
+                shutil.copytree(desktop.FONTS, stage / 'fonts')
+                shutil.copytree(desktop.CHAT_ASSETS, stage / 'chat-assets')
+                # A screen the run measures at more than one tier is named by its tier.
+                repeated = {name for name, _ in screens if [screen for screen, _ in screens].count(name) > 1}
+                screen_args = [argparse.Namespace(**{**vars(args), 'scenario': name, 'tier': tier, 'present': present,
+                                                     'key': screen_key(f'{name}-tier-{tier}' if name in repeated else name,
+                                                                       present)})
+                               for present in args.presents for name, tier in screens]
+                scenarios, held = measure_screens(screen_args, apps, server, stage, sizes=sizes)
+            finally:
+                if server is not None and hasattr(server, 'close'):
+                    server.close()
     # An app that did not build stays a subject of the run, its reason the
     # failure of each of its starts.
     absent = {name: reason for name, reason in missing.items() if name not in apps}

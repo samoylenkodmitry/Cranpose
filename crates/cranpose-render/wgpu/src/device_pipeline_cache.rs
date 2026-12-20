@@ -367,6 +367,7 @@ impl DevicePipelineCache {
         let Loaded {
             cache,
             records,
+            build_key,
             updated,
             first_screen,
         } = pipeline_disk_cache::load(device);
@@ -379,6 +380,7 @@ impl DevicePipelineCache {
             cache.clone(),
             Arc::clone(&records),
             recorder.clone(),
+            build_key,
         );
         let shared = Arc::new(Self {
             device: Arc::clone(device),

@@ -94,6 +94,7 @@ import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
+import run_cleanup
 import versions
 from app_size import artifact_bytes
 from browser import BrowserServer
@@ -420,17 +421,46 @@ class Clocks:
 
     def __init__(self):
         self.started = time.monotonic()
+        self._stopped = False
+        self._cleanup = None
         self.process = subprocess.Popen(
             [MACMON, 'pipe', '-i', str(CLOCK_INTERVAL_MS)], stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, text=True) if MACMON else None
+            stderr=subprocess.DEVNULL, text=True, start_new_session=True) if MACMON else None
+        if self.process is not None:
+            self._cleanup = run_cleanup.register(self._kill)
+
+    def _kill(self):
+        if self._stopped:
+            return
+        self._stopped = True
+        run_cleanup.unregister(self._cleanup)
+        self._cleanup = None
+        if self.process is not None:
+            run_cleanup.kill_process_group(self.process, timeout_s=5.0)
+            if self.process.stdout is not None:
+                self.process.stdout.close()
 
     def stop(self):
         """The mean clocks, and each sample's clocks by the monotonic time it
         ended at: one every `CLOCK_INTERVAL_MS` from the start."""
-        if not self.process:
+        if not self.process or getattr(self, '_stopped', False):
             return {}, []
-        self.process.terminate()
-        output, _ = self.process.communicate(timeout=10)
+        self._stopped = True
+        run_cleanup.unregister(getattr(self, '_cleanup', None))
+        self._cleanup = None
+        pid = getattr(self.process, 'pid', None)
+        if isinstance(pid, int):
+            try:
+                os.killpg(pid, signal.SIGTERM)
+            except OSError:
+                self.process.terminate()
+        else:
+            self.process.terminate()
+        try:
+            output, _ = self.process.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            run_cleanup.kill_process_group(self.process, timeout_s=2.0)
+            output = ''
         # Stopped, `macmon` may leave its last line unfinished: only the lines
         # it ended are samples.
         samples = [json.loads(line) for line in output.split('\n')[:-1] if line.startswith('{')]
@@ -628,13 +658,27 @@ def display_problems(state):
     return problems
 
 
+def _run_framecount(arguments, out, timeout):
+    command = ['open', '-W', '-n', str(FRAMECOUNT), '--args', *arguments]
+    process = subprocess.Popen(command, start_new_session=True)
+    token = run_cleanup.register(lambda: run_cleanup.kill_process_group(process, match_patterns=(str(out),)))
+    try:
+        status = process.wait(timeout=timeout)
+        if status != 0:
+            raise subprocess.CalledProcessError(status, command)
+    except BaseException:
+        run_cleanup.kill_process_group(process, match_patterns=(str(out),))
+        raise
+    finally:
+        run_cleanup.unregister(token)
+
+
 def display_state(stage, label):
     """The window server's displays and the ticks of the main display's link,
     asked of `FrameCount.app` through `open`, the way a capture is."""
     out = stage / f'display-{label}.json'
     out.unlink(missing_ok=True)
-    subprocess.run(['open', '-W', '-n', str(FRAMECOUNT), '--args', '--display', str(out), '--link-seconds',
-                    str(LINK_SECONDS)], check=True, timeout=60)
+    _run_framecount(['--display', str(out), '--link-seconds', str(LINK_SECONDS)], out, timeout=60)
     if not out.exists():
         raise RuntimeError('FrameCount wrote no display state')
     state = json.loads(out.read_text())
@@ -664,8 +708,7 @@ def ambient_fps(stage, label):
     this is near zero (and the window server's share of an app's CPU is too)."""
     out = stage / f'ambient-{label}.json'
     out.unlink(missing_ok=True)
-    subprocess.run(['open', '-W', '-n', str(FRAMECOUNT), '--args', '--ambient', str(out), '--seconds',
-                    str(AMBIENT_SECONDS)], check=True, timeout=60)
+    _run_framecount(['--ambient', str(out), '--seconds', str(AMBIENT_SECONDS)], out, timeout=60)
     if not out.exists():
         raise RuntimeError('FrameCount wrote no ambient rate')
     result = json.loads(out.read_text())
@@ -719,8 +762,7 @@ class NoWindow(RuntimeError):
 def framecount(pid, out, *arguments):
     """Runs `FrameCount.app` on the process's window, through `open` so its
     Screen Recording permission applies."""
-    subprocess.run(['open', '-W', '-n', str(FRAMECOUNT), '--args', '--pid', str(pid), *arguments],
-                   check=True, timeout=120)
+    _run_framecount(['--pid', str(pid), *arguments], out, timeout=120)
     if out.suffix == '.json':
         result = json.loads(out.read_text())
         if 'error' in result:
@@ -786,32 +828,50 @@ class App:
         self.log.write_text('')
         self.started = time.monotonic()
         self.profile = None
+        self.pid = None
+        self._match_patterns = []
+        self._ended = False
+        self._cleanup = None
         if '.app/Contents/MacOS/' not in executable:
             with self.log.open('w') as output:
                 self.process = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT,
                                                 env=dict(os.environ, **variables), start_new_session=True)
             self.pid = self.process.pid
+            if any(part.startswith('--user-data-dir=') for part in arguments):
+                self.profile = f'--user-data-dir={profile}'
+                self._match_patterns.append(self.profile)
+            self._cleanup = run_cleanup.register(self.end)
             return
         bundle = executable.split('.app/Contents/MacOS/')[0] + '.app'
         environment = [part for key, value in variables.items() for part in ('--env', f'{key}={value}')]
+        chrome = executable == CHROME
+        self.profile = f'--user-data-dir={profile}' if chrome else None
+        pattern = self.profile or executable
+        if self.profile:
+            self._match_patterns.append(self.profile)
+        elif str(stage) in executable:
+            self._match_patterns.append(executable)
         self.process = subprocess.Popen(['open', '-n', '-W', *environment, '--stdout', str(self.log),
-                                         '--stderr', str(self.log), bundle, '--args', *arguments])
+                                         '--stderr', str(self.log), bundle, '--args', *arguments],
+                                        start_new_session=True)
+        self._cleanup = run_cleanup.register(self.end)
         # Chrome's helpers share its path's start, and the user's own Chrome
         # its path: this launch's Chrome is the oldest process of its profile.
         # Every process of an earlier launch on the profile has ended: `end`
         # waits for them.
-        chrome = executable == CHROME
-        self.profile = f'--user-data-dir={profile}' if chrome else None
-        pattern = self.profile or executable
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            found = subprocess.run(['pgrep', '-o' if chrome else '-n', '-f', '--', pattern], capture_output=True,
-                                   text=True).stdout.split()
-            if found:
-                self.pid = int(found[0])
-                return
-            time.sleep(0.1)
-        raise RuntimeError(f'{name}: no process for {pattern}')
+        try:
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                found = subprocess.run(['pgrep', '-o' if chrome else '-n', '-f', '--', pattern], capture_output=True,
+                                       text=True).stdout.split()
+                if found:
+                    self.pid = int(found[0])
+                    return
+                time.sleep(0.1)
+            raise RuntimeError(f'{name}: no process for {pattern}')
+        except BaseException:
+            self.end()
+            raise
 
     def state(self):
         """Whether the app still runs, whether it drew, and the last line it
@@ -845,37 +905,22 @@ class App:
     def stop(self):
         """Ends the app and keeps its output beside the results."""
         self.end()
-        shutil.copy(self.log, self.work / self.log.name)
+        if self.log.exists():
+            shutil.copy(self.log, self.work / self.log.name)
 
     def end(self):
-        """Ends the app: its process group, or the app `open` started and,
-        for Chrome, every process of its profile, which the round's next
-        launch must not find."""
-        group = '-W' not in self.process.args
-        for sent in (signal.SIGTERM, signal.SIGKILL):
-            try:
-                if group:
-                    os.killpg(self.process.pid, sent)
-                else:
-                    os.kill(self.pid, sent)
-            except (ProcessLookupError, PermissionError):
-                pass  # Gone already, or no longer ours to signal.
-            if self.profile:
-                subprocess.run(['pkill', f'-{sent.name.removeprefix("SIG")}', '-f', '--', self.profile],
-                               capture_output=True)
-            try:
-                self.process.wait(timeout=5)
-                break
-            except subprocess.TimeoutExpired:
-                continue
-        else:
-            # `open -W` still waits on an app that did not end: stop waiting.
-            self.process.kill()
-            self.process.wait(timeout=5)
-        deadline = time.monotonic() + 10
-        while self.profile and time.monotonic() < deadline and subprocess.run(
-                ['pgrep', '-f', '--', self.profile], capture_output=True).returncode == 0:
-            time.sleep(0.1)
+        """Ends the app: its process group, any bundle process `open` started,
+        and every process of its profile, which the round's next launch must
+        not find."""
+        if self._ended:
+            return
+        self._ended = True
+        run_cleanup.unregister(self._cleanup)
+        self._cleanup = None
+        extra_pids = (self.pid,) if self.pid is not None and self.pid != self.process.pid else ()
+        run_cleanup.kill_process_group(
+            self.process, extra_pids=extra_pids, match_patterns=self._match_patterns,
+        )
 
 
 CHROME_WARM_UP_S = 5.0
@@ -937,6 +982,8 @@ def read_leg(name, args, work, server, stage, label, earlier, profile, program):
     since = server.mark()
     launched = time.monotonic()
     app = App(name, args, 0, work, server, stage, label, profile, program)
+    clocks = None
+    usage = None
     try:
         clocks = Clocks()
         server_pid = next((pid for pid, (_, _, _, command) in before.items() if command.endswith(WINDOW_SERVER)),
@@ -972,6 +1019,10 @@ def read_leg(name, args, work, server, stage, label, earlier, profile, program):
             framecount(app.pid, screenshot, '--screenshot', str(screenshot))
             shutil.copy(screenshot, work / screenshot.name)
     finally:
+        if usage is not None:
+            usage.stop()
+        if clocks is not None:
+            clocks.stop()
         app.stop()
     # A process that spent nothing in the run adds nothing to any share.
     moved = {pid: cpu for pid, (_, cpu, _, _) in after.items() if pid not in before or before[pid][1] != cpu}
@@ -1153,23 +1204,35 @@ def main():
                 and (name == 'web' or Path(APPS[name][0]).exists())]
         print('not built:', ', '.join(name for name in APPS if name not in apps) or 'none', flush=True)
     args.output.mkdir(parents=True, exist_ok=True)
-    # A FrameCount build would load the host while another measurement runs.
-    with host_lock(args.host_lock):
-        current_framecount()
-    started = time.monotonic()
-    server = BrowserServer(args.browser) if args.browser else serve_page()
-    with tempfile.TemporaryDirectory(prefix='gauntlet-') as folder:
-        stage = Path(folder)
-        shutil.copytree(FONTS, stage / 'fonts')
-        shutil.copytree(CHAT_ASSETS, stage / 'chat-assets')
-        # No measuring on a display that is not as the run is calibrated for.
-        with host_lock(args.host_lock):
-            began, problems = observe_display(stage, 'start')
-        if problems:
-            sys.exit(refusal(problems))
-        report = run(args, apps, server, stage)
-        with host_lock(args.host_lock):
-            ended, problems = observe_display(stage, 'end')
+    owned_executables = [str(command[0]) for name, command in APPS.items() if name != 'web']
+    owned_executables.append(str(FRAMECOUNT / 'Contents/MacOS/FrameCount'))
+    with run_cleanup.signal_guard():
+        with run_cleanup.StageDir('gauntlet-') as stage:
+            killed, removed = run_cleanup.clean_previous_runs(
+                ('gauntlet-',), app_executables=owned_executables, active_stage=stage,
+            )
+            if killed or removed:
+                print(f'cleaned {len(killed)} orphaned process(es) and {len(removed)} leftover gauntlet-* dir(s)',
+                      flush=True)
+            # A FrameCount build would load the host while another measurement runs.
+            with host_lock(args.host_lock):
+                current_framecount()
+            started = time.monotonic()
+            server = BrowserServer(args.browser) if args.browser else serve_page()
+            try:
+                shutil.copytree(FONTS, stage / 'fonts')
+                shutil.copytree(CHAT_ASSETS, stage / 'chat-assets')
+                # No measuring on a display that is not as the run is calibrated for.
+                with host_lock(args.host_lock):
+                    began, problems = observe_display(stage, 'start')
+                if problems:
+                    sys.exit(refusal(problems))
+                report = run(args, apps, server, stage)
+                with host_lock(args.host_lock):
+                    ended, problems = observe_display(stage, 'end')
+            finally:
+                if hasattr(server, 'close'):
+                    server.close()
     # The display the apps' windows opened on, as the run began and ended: the
     # rest of the run's numbers mean little without it.
     report['display'] = {'start': began, 'end': ended}

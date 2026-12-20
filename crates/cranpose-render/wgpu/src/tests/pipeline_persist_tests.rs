@@ -232,6 +232,7 @@ fn independent_watchers_sharing_path_preserve_each_others_records() {
     }
 
     let generation = super::current_path_generation(&path);
+    let build_key = [7u8; crate::pipeline_disk_cache::BUILD_KEY_LEN];
     let make_job = |label: &'static str| {
         let recorder = crate::pipeline_recorder::PipelineRecorder::default();
         recorder.note_fixed(label, true);
@@ -241,6 +242,7 @@ fn independent_watchers_sharing_path_preserve_each_others_records() {
             path: path.clone(),
             previous: Arc::default(),
             recorder,
+            build_key,
             written: 0,
             records_written: None,
             path_generation: generation,
@@ -252,7 +254,8 @@ fn independent_watchers_sharing_path_preserve_each_others_records() {
     let mut job_b = make_job("watcher_b_pipe");
     job_a.persist();
     job_b.persist();
-    let stored = crate::pipeline_disk_cache::read_records(&path).expect("merged cache file");
+    let stored =
+        crate::pipeline_disk_cache::read_records(&path, build_key).expect("merged cache file");
     assert!(
         stored
             .fixed

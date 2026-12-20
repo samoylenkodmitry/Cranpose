@@ -34,14 +34,20 @@ def _terminate_process(process):
     if process is None or process.poll() is not None:
         return
     if os.name == 'posix':
-        os.killpg(process.pid, signal.SIGTERM)
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
     else:
         subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'], check=True)
     try:
         process.wait(timeout=10)
     except subprocess.TimeoutExpired:
         if os.name == 'posix':
-            os.killpg(process.pid, signal.SIGKILL)
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             process.wait(timeout=5)
 
 
@@ -67,6 +73,11 @@ def main():
         serving.start()
         process = None
         log_path = args.output / 'browser.log'
+        previous_sigterm = None
+        if os.name == 'posix':
+            def _handle_sigterm(signum, _frame):
+                raise SystemExit(128 + signum)
+            previous_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
         try:
             url = f'http://127.0.0.1:{server.server_port}/'
             environment = dict(os.environ, CHROME=chrome, A11Y_DEBUG_PORT='0')
@@ -89,6 +100,8 @@ def main():
                 raise RuntimeError(f'Browser robot failed ({status}); see {log_path}')
         finally:
             _terminate_process(process)
+            if previous_sigterm is not None:
+                signal.signal(signal.SIGTERM, previous_sigterm)
             server.shutdown()
             serving.join(timeout=10)
 
