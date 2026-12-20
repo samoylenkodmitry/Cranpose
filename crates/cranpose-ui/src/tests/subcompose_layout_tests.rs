@@ -78,7 +78,7 @@ pub(crate) fn measure_subcompose_with(
     handle: &RuntimeHandle,
     node_id: NodeId,
     constraints: Constraints,
-    measurer: Box<dyn FnMut(NodeId, Constraints) -> SubcomposePlaceable>,
+    measurer: &mut dyn FnMut(NodeId, Constraints) -> SubcomposePlaceable,
 ) -> MeasureResult {
     let applier_host = Rc::new(ConcreteApplierHost::new(std::mem::replace(
         applier,
@@ -102,7 +102,7 @@ pub(crate) fn measure_subcompose_with(
             constraints,
             MeasureCallbacks {
                 measurer,
-                retained_measure_lookup: Box::new(|_| None),
+                retained_measure_lookup: &mut |_| None,
                 error: &error,
             },
         )
@@ -130,7 +130,7 @@ fn measure_once(
         handle,
         node_id,
         constraints,
-        Box::new(|child_id, _constraints| SubcomposePlaceable::value(0.0, 0.0, child_id)),
+        &mut |child_id, _constraints| SubcomposePlaceable::value(0.0, 0.0, child_id),
     )
 }
 
@@ -164,8 +164,8 @@ fn density_and_font_scale_do_not_require_an_active_composer() {
         density,
         state: &mut state,
         constraints: Constraints::tight(0.0, 0.0),
-        measurer: Box::new(|child_id, _constraints| SubcomposePlaceable::value(0.0, 0.0, child_id)),
-        retained_measure_lookup: Box::new(|_| None),
+        measurer: &mut |child_id, _constraints| SubcomposePlaceable::value(0.0, 0.0, child_id),
+        retained_measure_lookup: &mut |_| None,
         error: &error,
         parent_handle,
         root_id,

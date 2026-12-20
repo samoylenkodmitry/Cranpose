@@ -94,7 +94,7 @@ fn measure_subcompose_node(
         handle,
         root,
         constraints,
-        Box::new(|child_id, _constraints| cranpose_ui_layout::Placeable::value(0.0, 0.0, child_id)),
+        &mut |child_id, _constraints| cranpose_ui_layout::Placeable::value(0.0, 0.0, child_id),
     );
 }
 
@@ -112,10 +112,10 @@ fn capture_subcompose_child_constraints(
         handle,
         root,
         constraints,
-        Box::new(move |child_id, child_constraints| {
+        &mut move |child_id, child_constraints| {
             captured_handle.borrow_mut().push(child_constraints);
             cranpose_ui_layout::Placeable::value(0.0, 0.0, child_id)
-        }),
+        },
     );
     drop(applier_guard);
     captured.borrow().clone()

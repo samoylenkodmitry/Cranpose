@@ -40,7 +40,9 @@ fn subcompose_telemetry_enabled() -> bool {
 
 pub(crate) type SubcomposePlaceable = cranpose_ui_layout::Placeable;
 
-type RetainedMeasureLookup<'a> = Box<dyn FnMut(NodeId) -> Option<MeasuredNode> + 'a>;
+type Measurer<'a> = &'a mut dyn FnMut(NodeId, Constraints) -> SubcomposePlaceable;
+
+type RetainedMeasureLookup<'a> = &'a mut dyn FnMut(NodeId) -> Option<MeasuredNode>;
 
 // A measure scope that lays out lazy items' roots with their measurements:
 // the scope of a pass that composes, and of one that keeps the slots of the
@@ -68,7 +70,7 @@ pub(crate) trait PlacedRootsScope: cranpose_ui_layout::MeasureScope {
 }
 
 pub(crate) struct MeasureCallbacks<'a> {
-    pub(crate) measurer: Box<dyn FnMut(NodeId, Constraints) -> SubcomposePlaceable + 'a>,
+    pub(crate) measurer: Measurer<'a>,
     pub(crate) retained_measure_lookup: RetainedMeasureLookup<'a>,
     pub(crate) error: &'a RefCell<Option<NodeError>>,
 }
@@ -128,7 +130,7 @@ pub struct SubcomposeMeasureScopeImpl<'a> {
     density_scope: crate::density::DensityMeasureScope,
     state: &'a mut SubcomposeState,
     constraints: Constraints,
-    measurer: Box<dyn FnMut(NodeId, Constraints) -> SubcomposePlaceable + 'a>,
+    measurer: Measurer<'a>,
     retained_measure_lookup: RetainedMeasureLookup<'a>,
     error: &'a RefCell<Option<NodeError>>,
     parent_handle: SubcomposeLayoutNodeHandle,
@@ -165,7 +167,7 @@ struct SubcomposeMeasureScopeInit<'a> {
     density: crate::density::Density,
     state: &'a mut SubcomposeState,
     constraints: Constraints,
-    measurer: Box<dyn FnMut(NodeId, Constraints) -> SubcomposePlaceable + 'a>,
+    measurer: Measurer<'a>,
     retained_measure_lookup: RetainedMeasureLookup<'a>,
     error: &'a RefCell<Option<NodeError>>,
     parent_handle: SubcomposeLayoutNodeHandle,

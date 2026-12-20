@@ -335,36 +335,33 @@ impl LayoutBuilderState {
                 reason: "runtime handle required for subcomposition",
             })?
         };
+        let mut measurer = |child_id: NodeId, child_constraints: Constraints| {
+            match self.measure_subcompose_child(child_id, child_constraints, measured_children) {
+                Ok(measured) => {
+                    let size = measured.size_for_parent();
+                    Placeable::value(size.width, size.height, child_id)
+                        .with_alignment_lines(measured.alignment_lines_for_parent())
+                }
+                Err(err) => {
+                    measured_children.borrow_mut().clear_last_measured();
+                    let mut slot = measure_error.borrow_mut();
+                    if slot.is_none() {
+                        *slot = Some(err);
+                    }
+                    Placeable::value(0.0, 0.0, child_id)
+                }
+            }
+        };
+        let mut retained_measure_lookup =
+            |child_id| measured_children.borrow().last_measured(child_id);
         let result = node_handle.measure_with_callbacks(
             &applier_host,
             &runtime_handle,
             node_id,
             constraints,
             MeasureCallbacks {
-                measurer: Box::new(|child_id: NodeId, child_constraints: Constraints| {
-                    match self.measure_subcompose_child(
-                        child_id,
-                        child_constraints,
-                        measured_children,
-                    ) {
-                        Ok(measured) => {
-                            let size = measured.size_for_parent();
-                            Placeable::value(size.width, size.height, child_id)
-                                .with_alignment_lines(measured.alignment_lines_for_parent())
-                        }
-                        Err(err) => {
-                            measured_children.borrow_mut().clear_last_measured();
-                            let mut slot = measure_error.borrow_mut();
-                            if slot.is_none() {
-                                *slot = Some(err);
-                            }
-                            Placeable::value(0.0, 0.0, child_id)
-                        }
-                    }
-                }),
-                retained_measure_lookup: Box::new(|child_id| {
-                    measured_children.borrow().last_measured(child_id)
-                }),
+                measurer: &mut measurer,
+                retained_measure_lookup: &mut retained_measure_lookup,
                 error: measure_error,
             },
         )?;
