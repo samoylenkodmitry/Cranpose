@@ -221,6 +221,10 @@ class BrowserServer:
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
     @property
     def base(self):
         return f'http://127.0.0.1:{self.port}'

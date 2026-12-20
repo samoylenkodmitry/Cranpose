@@ -2,11 +2,14 @@ import contextlib
 import copy
 import io
 import json
+import os
 from pathlib import Path
 import plistlib
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -421,6 +424,59 @@ class WebRobotTimeoutTests(unittest.TestCase):
             self.assertIn('[+0.0s] start step-A', output)
             self.assertIn('[+0.1s] start step-B-hung', output)
 
+    def test_sigterm_terminates_browser_child_group(self):
+        if os.name != 'posix':
+            self.skipTest('POSIX signal test')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = root / 'site'
+            site.mkdir()
+            (site / 'index.html').write_text('<!doctype html>')
+            marker = root / 'child.pid'
+            out = root / 'out'
+            hold = root / 'hold.mjs'
+            hold.write_text(
+                'import { writeFileSync } from "node:fs";\n'
+                f'writeFileSync({str(marker)!r}, String(process.pid));\n'
+                'setInterval(() => {}, 1000);\n'
+            )
+            driver = root / 'driver.py'
+            driver.write_text(
+                'import sys\n'
+                'from unittest.mock import patch\n'
+                f'sys.path.insert(0, {str(Path(__file__).resolve().parent.parent)!r})\n'
+                'import web_robot\n'
+                f'with patch.dict(web_robot.CHECKS, {{"sig-probe": ({str(hold)!r}, [], 60)}}), \\\n'
+                f'        patch.object(sys, "argv", ["web_robot.py", "--check", "sig-probe", '
+                f'"--site", {str(site)!r}, "--output", {str(out)!r}, "--chrome", "/bin/true"]):\n'
+                '    web_robot.main()\n'
+            )
+            proc = subprocess.Popen([sys.executable, str(driver)],
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            try:
+                deadline = time.monotonic() + 10.0
+                while not marker.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(marker.exists(), 'web_robot child never started')
+                child_pid = int(marker.read_text().strip())
+                proc.send_signal(signal.SIGTERM)
+                proc.wait(timeout=10)
+                deadline = time.monotonic() + 5.0
+                alive = True
+                while time.monotonic() < deadline:
+                    try:
+                        os.kill(child_pid, 0)
+                    except ProcessLookupError:
+                        alive = False
+                        break
+                    time.sleep(0.05)
+                self.assertFalse(alive, f'child process {child_pid} survived web_robot SIGTERM')
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                if proc.stdout is not None:
+                    proc.stdout.close()
 
 if __name__ == '__main__':
     unittest.main()
