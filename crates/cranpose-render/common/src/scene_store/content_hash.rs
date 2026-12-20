@@ -42,7 +42,7 @@ pub(super) fn motion_source_content_hash(layer: LayerRef<'_>) -> u64 {
 // `note_content_change` to avoid tripping `content_churns`. Without that
 // feature no caller reads `content_churns`. Redraws then count as changed so
 // draw hashing stays unreferenced in firmware builds.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct OwnDrawsStamp(#[cfg(feature = "window-damage")] u64);
 
 impl OwnDrawsStamp {

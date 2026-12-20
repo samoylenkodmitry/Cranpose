@@ -29,9 +29,10 @@ use crate::{
 
 const MAX_OWNED_LEAF_ITEMS: usize = 0x3FFF;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum LeafOwnership {
     Allowed,
+    #[default]
     Disallowed,
 }
 

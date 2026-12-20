@@ -11,7 +11,7 @@ use smallvec::SmallVec;
 
 use super::{
     DrawPass, DrawTarget, GroupPaint, Inherited, Level, NodeCommands, NodeDraws, OwnDraws,
-    SlicesView, SnapshotNodeData, TranslateAncestorContext, TranslateGeometry, append_draw_nodes,
+    SlicesView, SnapshotNodeData, TranslateAncestorContext, append_draw_nodes,
     direct_layer::{RecordFreshness, write_node_layer_by_id},
     draw_nodes, layer_node_capacity, note_space_change,
     owned_leaf::{ChildSink, LeafOwnership, lower_child_into},
@@ -524,16 +524,16 @@ pub(super) fn with_node_layer_mode<R>(
     let (local_bounds, node_bounds) = layer_and_node_bounds(slices, size);
     let shaped = shaped_graphics_layer(slices, local_bounds);
     let graphics_layer = shaped.as_deref();
-    let geometry = TranslateGeometry::new(
+    let mut child_abs = None;
+    super::publish_node_geometry(
         layout_state,
         slices,
         graphics_layer.unwrap_or(&GraphicsLayer::DEFAULT),
         local_bounds,
         context.parent_abs.as_ref(),
+        publish,
+        Some(&mut child_abs),
     );
-    if publish == GeometryPublish::Publish {
-        geometry.publish(slices, size);
-    }
     let content_offset = layout_state.content_offset();
     let head = node_layer_head(
         node_id,
@@ -553,7 +553,7 @@ pub(super) fn with_node_layer_mode<R>(
             motion_context_animated: head.motion_context_animated,
             parent_content_offset: content_offset,
         },
-        parent_abs: geometry.child_abs().copied(),
+        parent_abs: child_abs,
     };
     write(&head, child_context)
 }

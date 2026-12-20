@@ -6,9 +6,11 @@ use cranpose_ui::{
 };
 
 use super::{
-    SnapshotNodeData, TranslateAncestorContext, TranslateGeometry, TranslatedContainer, Wrapping,
-    modifier_slices_have_origin_sinks, read_node_data,
-    translate_layer::{apply_translated_container_state, translated_write},
+    SnapshotNodeData, TranslateAncestorContext, TranslatedContainer, Wrapping,
+    modifier_slices_have_origin_sinks,
+    node_layer::GeometryPublish,
+    publish_node_geometry, read_node_data,
+    translate_layer::{apply_translated_container_placement, translated_write},
     translated_container,
 };
 use crate::{
@@ -82,16 +84,18 @@ pub(super) fn translate_leaf_text(
         None
     };
     let layer = store.layer(container);
-    let geometry = TranslateGeometry::new(
+    publish_node_geometry(
         layout_state,
         slices,
         layer.graphics_layer(),
         layer.local_bounds(),
         parent_abs,
+        GeometryPublish::Publish,
+        None,
     );
-    store.set_content_offset(container, geometry.content_offset);
+    store.set_content_offset(container, layout_state.content_offset());
     let offset = ancestors.inherited.parent_content_offset;
-    apply_translated_container_state(store, container, slices, layout_state, offset, &geometry);
+    apply_translated_container_placement(store, container, layout_state, offset);
     let write = translated_write(store, container, slices, None, before_own);
     store.write_translated(container, write);
     Some(true)

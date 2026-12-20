@@ -17,10 +17,10 @@ use super::{
     },
     text_node,
     translate_layer::{
-        ItemParts, OldChild, PlacedChild, SlicesWrite, TranslateInputs, TranslateScratch,
-        apply_translated_container_state, children_item_range, classify_kept_child,
-        collect_placed_fresh, finish_kept_children_layer, finish_translated_layer, match_child_ids,
-        translated_geometry_for,
+        ItemParts, OldChild, PlacedChild, SlicesWrite, TranslateChildrenScratch, TranslateInputs,
+        TranslateScratch, apply_translated_container_placement, children_item_range,
+        classify_kept_child, collect_placed_fresh, finish_kept_children_layer,
+        finish_translated_layer, match_child_ids, publish_translated_geometry_for,
     },
 };
 use crate::{
@@ -109,7 +109,7 @@ fn children_kept_in_order(
     applier: &mut MemoryApplier,
     store: &SceneStore,
     ownership: LeafOwnership,
-    scratch: &TranslateScratch,
+    scratch: &TranslateChildrenScratch,
 ) -> bool {
     if scratch.placed_fresh.len() != scratch.old_children.len() {
         return false;
@@ -139,7 +139,7 @@ fn try_update_kept_owned_in_place(
     store: &mut SceneStore,
     (container, ownership): (RecordId, LeafOwnership),
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
-    scratch: &mut TranslateScratch,
+    scratch: &mut TranslateChildrenScratch,
 ) -> (bool, bool) {
     let mut mutated = false;
     let mut all_ok = true;
@@ -208,7 +208,7 @@ fn move_kept_children_in_place(
     container: RecordId,
     children: &TranslateAncestorContext<'_>,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
-    scratch: &TranslateScratch,
+    scratch: &TranslateChildrenScratch,
 ) -> bool {
     let mut owned_moved = false;
     for (&old_child, placed) in scratch.old_children.iter().zip(&scratch.placed_fresh) {
@@ -234,6 +234,7 @@ fn move_kept_children_in_place(
     owned_moved
 }
 
+#[derive(Default)]
 pub(super) struct PreparedMixedBranch {
     pub(super) ownership: LeafOwnership,
     pub(super) old_range: Range<usize>,
@@ -268,7 +269,7 @@ pub(super) fn prepare_mixed_branch(
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
     scratch: &mut TranslateScratch,
     inputs: TranslateInputs<'_, '_>,
-) -> Option<(PreparedMixedBranch, SlicesWrite)> {
+) -> Option<SlicesWrite> {
     let old_range = children_item_range(store, container);
     translated_children_mixed(
         applier,
@@ -277,29 +278,31 @@ pub(super) fn prepare_mixed_branch(
         old_range.clone(),
         dirty_nodes,
         inputs.fresh_children,
-        scratch,
+        &mut scratch.children,
     )?;
-    let geometry = translated_geometry_for(store, container, scratch, inputs);
-    store.set_content_offset(container, geometry.content_offset);
-    apply_translated_container_state(
+    let branch = &mut scratch.prep.branch;
+    publish_translated_geometry_for(
         store,
         container,
-        inputs.modifier_slices,
+        &scratch.children,
+        inputs,
+        &mut branch.geometry,
+    );
+    store.set_content_offset(container, branch.geometry.content_offset);
+    apply_translated_container_placement(
+        store,
+        container,
         inputs.layout_state,
         inputs.ancestors.inherited.parent_content_offset,
-        &geometry,
     );
     let slices = inputs.modifier_slices;
-    let prepared = PreparedMixedBranch {
-        ownership,
-        old_range,
-        before_own,
-        size: inputs.layout_state.size(),
-        geometry,
-        own_draws: !slices.draw_commands()[slices.outer_draw_command_count()..].is_empty()
-            || slices.has_text(),
-    };
-    Some((prepared, SlicesWrite::of(store, container, slices)))
+    branch.ownership = ownership;
+    branch.old_range = old_range;
+    branch.before_own = before_own;
+    branch.size = inputs.layout_state.size();
+    branch.own_draws = !slices.draw_commands()[slices.outer_draw_command_count()..].is_empty()
+        || slices.has_text();
+    Some(SlicesWrite::of(store, container, slices))
 }
 
 // Phase 2 (`&mut MemoryApplier`, parent not borrowed): reconciles or lowers
@@ -311,7 +314,7 @@ pub(super) fn reconcile_mixed_branch(
     container: RecordId,
     prepared: &PreparedMixedBranch,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
-    scratch: &mut TranslateScratch,
+    scratch: &mut TranslateChildrenScratch,
 ) -> ReconciledMixedBranch {
     let children = prepared.geometry.children_context(store.layer(container));
     let mut owned_mutated = false;
@@ -439,7 +442,7 @@ fn translated_children_mixed(
     children_range: Range<usize>,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
     fresh_children: super::SnapshotChildren<'_>,
-    scratch: &mut TranslateScratch,
+    scratch: &mut TranslateChildrenScratch,
 ) -> Option<()> {
     let items = store.items(container);
     let old_owned = store.owned_leaves(container);
@@ -477,7 +480,7 @@ fn reconcile_mixed_children(
     (container, ownership): (RecordId, LeafOwnership),
     (parts, list, new_owned): (&mut ItemParts, &mut Vec<Item>, &mut Vec<OwnedLeaf>),
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
-    scratch: &mut TranslateScratch,
+    scratch: &mut TranslateChildrenScratch,
     children: TranslateAncestorContext<'_>,
 ) -> bool {
     scratch.leaving_owned_nodes.clear();
