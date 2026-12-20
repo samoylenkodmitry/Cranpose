@@ -159,10 +159,9 @@ fn retires_without_waiting_for_builds(
     what: &str,
 ) {
     let hold = CompileHoldGuard::install();
-    let held_before = hold.held_builds();
     start(renderer);
     let deadline = Instant::now() + WARM_DEADLINE;
-    while hold.held_builds() == held_before {
+    while hold.held_builds() == 0 {
         assert!(Instant::now() < deadline, "{what}: no build started");
         std::thread::yield_now();
     }
