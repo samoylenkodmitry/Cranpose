@@ -1,8 +1,10 @@
 //! The size, place and turn of a spatial composable.
 
 use crate::{
-    MovePolicy, PointSource, Pose, ResizeLimits, ResizePolicy, dock::Dock, pose::turn_degrees,
-    space::Shape,
+    MovePolicy, PointSource, Pose, ResizeLimits, ResizePolicy,
+    dock::Dock,
+    pose::turn_degrees,
+    space::{PointerReach, Shape},
 };
 
 /// Meters in one dp. In a subspace one dp is a millimeter, so a panel of 800 by 500 dp is 80 by
@@ -37,6 +39,7 @@ pub struct SubspaceModifier {
     dock: Dock,
     layer_priority: i32,
     curve_radius: Option<f32>,
+    pointer_reach: PointerReach,
 }
 
 impl Default for SubspaceModifier {
@@ -59,6 +62,7 @@ impl SubspaceModifier {
             dock: Dock::Free,
             layer_priority: 0,
             curve_radius: None,
+            pointer_reach: PointerReach::Interactive,
         }
     }
 
@@ -198,6 +202,23 @@ impl SubspaceModifier {
     pub const fn curved(mut self, radius: f32) -> Self {
         self.curve_radius = Some(radius);
         self
+    }
+
+    /// Lets controller rays and direct fingertip touches pass straight through this spatial
+    /// composable to whatever stands behind it.
+    ///
+    /// The composable still draws normally in the headset's compositor, so a cursor ring, HUD
+    /// indicator, or decorative overlay placed in front of an interactive surface does not block
+    /// hover or clicks on the surface behind it. Outside a headset this modifier has no effect.
+    /// Jetpack XR has no counterpart.
+    pub const fn pointer_passthrough(mut self) -> Self {
+        self.pointer_reach = PointerReach::Passthrough;
+        self
+    }
+
+    // Whether controller rays and direct touches interact with or pass through this content.
+    pub(crate) const fn pointer_reach(&self) -> PointerReach {
+        self.pointer_reach
     }
 
     // The shape this modifier asks for, or `None` when it leaves the shape to its parent.

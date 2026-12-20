@@ -96,6 +96,16 @@ pub(crate) struct PanelSlot {
     // The space whose newest pose the compositor places the panel's layers with, or `None` for
     // the room's space
     pub(crate) tracked: Option<TrackedSpace>,
+    // Whether controller rays and direct touches interact with this panel or pass through it.
+    pub(crate) pointer_reach: PointerReach,
+}
+
+// Whether a spatial panel receives controller rays and direct touches or lets them pass through.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PointerReach {
+    #[default]
+    Interactive,
+    Passthrough,
 }
 
 impl PanelSlot {

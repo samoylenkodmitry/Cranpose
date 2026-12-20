@@ -229,6 +229,7 @@ fn PlacedSurface(
     space.set_point_source(id, modifier.attached_point_source());
     space.set_resizable(id, modifier.resize());
     space.set_layer(id, shape, modifier.priority());
+    space.set_pointer_reach(id, modifier.pointer_reach());
     let callbacks = remember(Callbacks::default).with(Clone::clone);
     register(callbacks.clone(), SurfacePlacement::new(space.clone(), id));
     // The sink is made once and stays while the content sets a pointer callback. A surface with

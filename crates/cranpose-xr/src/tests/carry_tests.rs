@@ -30,6 +30,7 @@ fn slot() -> PanelSlot {
         priority: 0,
         ride: Ride::Free,
         tracked: None,
+        pointer_reach: crate::space::PointerReach::Interactive,
     }
 }
 

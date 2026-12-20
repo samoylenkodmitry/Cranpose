@@ -64,6 +64,7 @@ pub(crate) fn PlacedPanel(
     space.set_resizable(id, modifier.resize());
     space.set_layer(id, shape, modifier.priority());
     space.set_dock(id, modifier.dock());
+    space.set_pointer_reach(id, modifier.pointer_reach());
     DisposableEffect(id, move |_| {
         DisposableEffectResult::new(move || space.remove(id))
     });

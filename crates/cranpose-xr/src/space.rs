@@ -28,8 +28,8 @@ mod surface_placement;
 #[cfg(any(test, headset))]
 pub(crate) use panel_slot::FacePlace;
 pub(crate) use panel_slot::{
-    ImagePicture, Mobility, PanelKind, PanelSlot, Ride, Shape, SurfaceKey, SurfaceOrigin,
-    SurfacePicture, TrackedSpace,
+    ImagePicture, Mobility, PanelKind, PanelSlot, PointerReach, Ride, Shape, SurfaceKey,
+    SurfaceOrigin, SurfacePicture, TrackedSpace,
 };
 
 #[cfg(any(test, headset))]
@@ -569,6 +569,7 @@ impl Space {
                         room: size,
                         ride: Ride::Free,
                         tracked: None,
+                        pointer_reach: PointerReach::Interactive,
                     },
                     panel,
                     dots: [None; 2],

@@ -170,6 +170,7 @@ pub(crate) fn PlacedVolume(
     space.set_move_policy(id, modifier.move_policy());
     space.set_point_source(id, modifier.attached_point_source());
     space.set_resizable(id, modifier.resize());
+    space.set_pointer_reach(id, modifier.pointer_reach());
     let parts = rememberScopeParts();
     // The sink stays for the volume's life. A volume with no callback takes no events.
     let (sink, input_sink) = remember({
