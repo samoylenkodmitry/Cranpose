@@ -230,6 +230,20 @@ impl FrameLayers {
         self.layers.len()
     }
 
+    // Logs a runtime layer-limit refusal with the submitted layer mix.
+    pub(crate) fn log_refused(&self, layers: usize, bottom: usize, cap: usize) {
+        let proj = self.projections.len();
+        log::warn!(
+            "cranpose xr: runtime refused {layers} layers (bottom {bottom}, proj {proj}); cap {cap}"
+        );
+    }
+
+    // Formats an `xrEndFrame` error with the submitted layer mix.
+    pub(crate) fn end_error(&self, layers: usize, bottom: usize, error: xr::sys::Result) -> String {
+        let proj = self.projections.len();
+        format!("OpenXR end frame ({layers} layers, bottom {bottom}, proj {proj}): {error}")
+    }
+
     // Puts `count` copies of the empty `layer` over the others, for a frame that tries how many
     // layers the runtime takes.
     pub(crate) fn pad(&mut self, layer: &QuadLayer<'_>, count: usize) {

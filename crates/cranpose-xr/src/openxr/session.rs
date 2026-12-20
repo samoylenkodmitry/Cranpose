@@ -864,22 +864,19 @@ impl XrSession {
                 retried = true;
             }
         }
+        let bottom = self.bottom_layers();
         match ended {
             // A runtime that ends a frame when it refuses it takes no second end of that frame
             Err(xr::sys::Result::ERROR_CALL_ORDER_INVALID) if retried => {
                 log::warn!("cranpose xr: the runtime ended the frame that it refused");
                 Ok(())
             }
-            // The runtime takes fewer layers than it showed. The next frame has fewer layers, and
-            // this one is lost.
+            // Lower the cap and drop this frame so the next frame fits without ending the session.
             Err(xr::sys::Result::ERROR_LAYER_LIMIT_EXCEEDED) if self.limit.refused(layers) => {
-                log::warn!(
-                    "cranpose xr: the runtime refused {layers} layers and takes {}",
-                    self.limit.layers()
-                );
+                self.layers.log_refused(layers, bottom, self.limit.layers());
                 Ok(())
             }
-            ended => ended.map_err(|error| format!("OpenXR end frame: {error}")),
+            ended => ended.map_err(|e| self.layers.end_error(layers, bottom, e)),
         }
     }
 

@@ -33,14 +33,19 @@ fn a_runtime_that_reports_the_guaranteed_number_or_none_has_no_trial() {
 }
 
 #[test]
-fn a_refused_frame_after_the_trial_drops_the_limit_to_the_guaranteed_number_once() {
+fn a_refused_frame_drops_to_the_guaranteed_number_then_steps_down_to_one() {
     let mut limit = LayerLimit::reported(32);
     limit.tried(true);
-    assert!(!limit.refused(16), "nothing to drop");
     assert!(limit.refused(18));
     assert_eq!(limit.layers(), 16);
-    assert!(
-        !limit.refused(18),
-        "the limit cannot fall below the guarantee"
-    );
+    assert!(limit.refused(16));
+    assert_eq!(limit.layers(), 15);
+    assert!(limit.refused(17));
+    assert_eq!(limit.layers(), 14);
+    for expected in (1..14).rev() {
+        assert!(limit.refused(expected + 1));
+        assert_eq!(limit.layers(), expected);
+    }
+    assert!(!limit.refused(1), "the limit cannot fall below one layer");
+    assert_eq!(limit.layers(), 1);
 }
