@@ -106,9 +106,13 @@ impl PixelsRenderer {
         Self::with_fonts(&[])
     }
 
+    // Out of line: inlined, the fonts and the scene it builds the renderer
+    // from kept their room in the caller's frame, under the first frame of a
+    // shell that the caller goes on to build.
     /// A renderer that draws text in `fonts`. With none that parses, it uses
     /// the embedded default font when the `embedded-default-font` feature is
     /// on, and draws no text otherwise.
+    #[inline(never)]
     pub fn with_fonts(fonts: &[&'static [u8]]) -> Self {
         Self::with_text_fonts(TextFonts::from_fonts_or_default(fonts))
     }

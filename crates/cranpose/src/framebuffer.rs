@@ -72,7 +72,10 @@ enum Presence {
 ///
 /// Create and use it on one thread, which becomes the UI thread.
 pub struct Framebuffer {
-    shell: AppShell<PixelsRenderer>,
+    // Boxed: a host keeps the framebuffer on its stack under every frame. A
+    // shell held by value takes 568 more bytes there on the ESP32, twice over
+    // where the host moves the framebuffer out of `new`'s result.
+    shell: Box<AppShell<PixelsRenderer>>,
     drawing: Picture,
     width: u32,
     height: u32,
@@ -154,7 +157,7 @@ impl Framebuffer {
         shell.set_pointer_source(PointerSource::Touch);
         shell.set_cursor(width as f32 / density / 2.0, height as f32 / density / 2.0);
         Ok(Self {
-            shell,
+            shell: Box::new(shell),
             drawing: Picture::default(),
             width,
             height,

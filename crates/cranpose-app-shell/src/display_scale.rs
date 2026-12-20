@@ -28,28 +28,34 @@ pub(crate) struct ShellInitContext {
     pub(crate) density: f32,
 }
 
+// The scale a new shell starts at: a density alone, or a density with a
+// font scale.
+pub(crate) enum InitialScale {
+    Density(f32),
+    Display(DisplayScale),
+}
+
 impl ShellInitContext {
-    pub(crate) fn with_density(density: f32) -> Self {
+    pub(crate) fn new(scale: InitialScale) -> Self {
         let runtime = StdRuntime::new();
-        let app_context = AppContext::new_with_density(density, Some(runtime.runtime_handle()));
+        let (app_context, density) = match scale {
+            InitialScale::Density(density) => (
+                AppContext::new_with_density(density, Some(runtime.runtime_handle())),
+                density,
+            ),
+            InitialScale::Display(scale) => (
+                AppContext::new_with_display_scale(
+                    scale.density,
+                    scale.font_scale,
+                    Some(runtime.runtime_handle()),
+                ),
+                scale.density,
+            ),
+        };
         Self {
             runtime,
             app_context,
             density,
-        }
-    }
-
-    pub(crate) fn with_display_scale(scale: DisplayScale) -> Self {
-        let runtime = StdRuntime::new();
-        let app_context = AppContext::new_with_display_scale(
-            scale.density,
-            scale.font_scale,
-            Some(runtime.runtime_handle()),
-        );
-        Self {
-            runtime,
-            app_context,
-            density: scale.density,
         }
     }
 }
@@ -106,7 +112,7 @@ where
             wrap_root_content(content),
             buffer_size,
             viewport,
-            ShellInitContext::with_display_scale(scale),
+            InitialScale::Display(scale),
         )
     }
     /// Lays the composition out at `density` from now on, and has the primary

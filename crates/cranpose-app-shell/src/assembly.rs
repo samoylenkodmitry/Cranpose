@@ -18,18 +18,35 @@ where
 {
     #[inline(never)]
     pub(crate) fn new_with_context(
+        renderer: R,
+        root_key: cranpose_core::Key,
+        build: Box<dyn FnMut()>,
+        buffer_size: (u32, u32),
+        viewport: (f32, f32),
+        scale: display_scale::InitialScale,
+    ) -> Self {
+        let mut shell = Self::assemble(renderer, root_key, build, buffer_size, viewport, scale);
+        shell.run_initial_frame();
+        shell
+    }
+
+    // Out of line: the values the shell is built from take kilobytes of the
+    // stack, which would stay under the layout of the first frame. A device's
+    // main task stack has no room for them there.
+    #[inline(never)]
+    fn assemble(
         mut renderer: R,
         root_key: cranpose_core::Key,
         mut build: Box<dyn FnMut()>,
         buffer_size: (u32, u32),
         viewport: (f32, f32),
-        init: display_scale::ShellInitContext,
+        scale: display_scale::InitialScale,
     ) -> Self {
         let display_scale::ShellInitContext {
             runtime,
             app_context,
             density,
-        } = init;
+        } = display_scale::ShellInitContext::new(scale);
         renderer.set_root_scale(density);
         let mut composition = Composition::with_runtime(MemoryApplier::new(), runtime.runtime());
         composition.set_pausable_budget(Some(PAUSABLE_BUDGET));
@@ -67,7 +84,7 @@ where
             #[cfg(feature = "installed-fonts")]
             installed_fonts: 0,
         };
-        let mut shell = Self {
+        Self {
             app,
             surfaces: vec![RootSurface::new(
                 RootId::Primary,
@@ -80,8 +97,6 @@ where
             pending_lane_nodes: Vec::new(),
             geometry_scene_nodes: cranpose_ui::GeometrySceneNodes::default(),
             rest: shell_frame::RestTrim::empty(),
-        };
-        shell.run_initial_frame();
-        shell
+        }
     }
 }

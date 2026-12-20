@@ -386,7 +386,7 @@ where
             display_scale::wrap_root_content(content),
             buffer_size,
             viewport,
-            display_scale::ShellInitContext::with_density(density),
+            display_scale::InitialScale::Density(density),
         )
     }
 
