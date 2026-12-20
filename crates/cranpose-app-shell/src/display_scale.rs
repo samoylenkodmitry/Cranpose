@@ -30,6 +30,7 @@ pub(crate) struct ShellInitContext {
 
 // The scale a new shell starts at: a density alone, or a density with a
 // font scale.
+#[derive(Clone, Copy)]
 pub(crate) enum InitialScale {
     Density(f32),
     Display(DisplayScale),
