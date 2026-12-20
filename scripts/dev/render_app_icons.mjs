@@ -9,12 +9,11 @@
 //
 // CHROME names another Chrome or Chromium binary.
 
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
-import { launchChrome } from "../a11y/chrome.mjs";
+import { createOwnedTempDir, launchChrome } from "../a11y/chrome.mjs";
 
 const WORKSPACE = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const SOURCE = "apps/desktop-demo/assets/icon/icon.svg";
@@ -115,8 +114,8 @@ async function renderIcon(source, variant, size) {
 // Draws `source` once per request ({ variant, size }) and returns straight
 // RGBA pixels, `size` by `size`.
 export async function renderPixels(source, requests) {
-    const logs = mkdtempSync(join(tmpdir(), "app-icons-"));
-    const { cdp, close } = await launchChrome([], logs);
+    const ownedLogs = createOwnedTempDir("app-icons-");
+    const { cdp, close } = await launchChrome([], ownedLogs.dir);
     try {
         const variants = Object.entries(VARIANTS)
             .map(([name, apply]) => `${JSON.stringify(name)}: ${apply.toString()}`)
@@ -135,7 +134,7 @@ export async function renderPixels(source, requests) {
         return images;
     } finally {
         await close();
-        rmSync(logs, { recursive: true, force: true });
+        ownedLogs.remove();
     }
 }
 

@@ -6,12 +6,11 @@
 // warm with no live browser or GPU process memory carried over (#2513).
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
-import { GPU_FLAGS, launchChrome } from "../chrome.mjs";
+import { collectProfileTreePids, createOwnedTempDir, GPU_FLAGS, launchChrome } from "../chrome.mjs";
 
 const DISTURBER_SCRIPT = fileURLToPath(new URL("../../perf/host_disturber.py", import.meta.url));
 const DISTURBER_ARGS = [
@@ -157,34 +156,6 @@ function classifyRole(pid, rootPid, cmdline) {
     return "other";
 }
 
-function collectTreePids(rootPid, profileDir, childrenByParent, cmdlineByPid) {
-    const marker = `--user-data-dir=${profileDir}`;
-    const seen = new Set();
-    const queue = [];
-    if (cmdlineByPid.has(rootPid) || childrenByParent.has(rootPid)) {
-        seen.add(rootPid);
-        queue.push(rootPid);
-    }
-    for (const [pid, cmd] of cmdlineByPid) {
-        if (cmd.includes(marker) && !seen.has(pid)) {
-            seen.add(pid);
-            queue.push(pid);
-        }
-    }
-    while (queue.length > 0) {
-        const cur = queue.pop();
-        const kids = childrenByParent.get(cur);
-        if (!kids) continue;
-        for (const kid of kids) {
-            if (!seen.has(kid)) {
-                seen.add(kid);
-                queue.push(kid);
-            }
-        }
-    }
-    return seen;
-}
-
 function summarizeTree(rootPid, pids, rssBytesByPid, cmdlineByPid) {
     let totalBytes = 0;
     let browserBytes = 0;
@@ -235,7 +206,7 @@ function readLinuxProcessTreeRss(rootPid, profileDir) {
             // Ignore short-lived processes that exited while scanning /proc.
         }
     }
-    const pids = collectTreePids(rootPid, profileDir, childrenByParent, cmdlineByPid);
+    const pids = collectProfileTreePids(rootPid, profileDir, childrenByParent, cmdlineByPid);
     const rssBytesByPid = new Map();
     for (const pid of pids) {
         try {
@@ -275,7 +246,7 @@ function readPsProcessTreeRss(rootPid, profileDir) {
         cmdlineByPid.set(pid, cmd);
         rssBytesByPid.set(pid, rssKb * 1024);
     }
-    const pids = collectTreePids(rootPid, profileDir, childrenByParent, cmdlineByPid);
+    const pids = collectProfileTreePids(rootPid, profileDir, childrenByParent, cmdlineByPid);
     return summarizeTree(rootPid, pids, rssBytesByPid, cmdlineByPid);
 }
 
@@ -607,17 +578,20 @@ async function runStart(startName, profileDir, options = {}) {
     }
 }
 
-let profileDir = mkdtempSync(join(tmpdir(), "effect-launch-chrome-"));
-const delayedProfileDir =
-    SPEC.arg === "webgpu" ? mkdtempSync(join(tmpdir(), "effect-launch-delayed-")) : null;
+let ownedProfile = createOwnedTempDir("effect-launch-chrome-");
+let profileDir = ownedProfile.dir;
+const ownedDelayed =
+    SPEC.arg === "webgpu" ? createOwnedTempDir("effect-launch-delayed-") : null;
+const delayedProfileDir = ownedDelayed ? ownedDelayed.dir : null;
 let status = 1;
 try {
     let first = await runStart("first", profileDir, { monitorHost: true, attempts: 1 });
     if (first.entry.disturbed) {
         console.log(`[${SPEC.platform} first] attempt 1 disturbed (${formatDisturbance(first.entry)}); rerunning once`);
         waitForQuietHost();
-        rmSync(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-        profileDir = mkdtempSync(join(tmpdir(), "effect-launch-chrome-"));
+        ownedProfile.remove();
+        ownedProfile = createOwnedTempDir("effect-launch-chrome-");
+        profileDir = ownedProfile.dir;
         first = await runStart("first", profileDir, { monitorHost: true, attempts: 2 });
     }
     let second = await runStart("second", profileDir, { monitorHost: true, attempts: 1 });
@@ -674,9 +648,9 @@ try {
         status = 0;
     }
 } finally {
-    rmSync(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-    if (delayedProfileDir) {
-        rmSync(delayedProfileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    ownedProfile.remove();
+    if (ownedDelayed) {
+        ownedDelayed.remove();
     }
 }
 process.exit(status);
