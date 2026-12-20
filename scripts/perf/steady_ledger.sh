@@ -182,12 +182,12 @@ job() {
     case $kind in
     fb-instr)
         "${clean[@]}" SCREEN=dashboard PIXELS=rgb565 FRAMES="$COUNTED_FRAMES" "${callgrind[@]}" \
-            --zero-before='framebuffer_frame::steady_frames*' "$fb" > "$out.$kind" 2>&1
+            --collect-atstart=no --toggle-collect='framebuffer_frame::steady_frames*' "$fb" > "$out.$kind" 2>&1
         return
         ;;
     fb-instr-rgba)
         "${clean[@]}" SCREEN=dashboard FRAMES="$COUNTED_FRAMES" "${callgrind[@]}" \
-            --zero-before='framebuffer_frame::steady_frames*' "$fb" > "$out.$kind" 2>&1
+            --collect-atstart=no --toggle-collect='framebuffer_frame::steady_frames*' "$fb" > "$out.$kind" 2>&1
         return
         ;;
     fb-*)
@@ -208,11 +208,11 @@ job() {
     # valgrind cut before it reached the counted frames' function.
     empty) "${clean[@]}" "${dhat[@]}" --mode=copy "$bin" --warmup="$warmup" --frames=0 "$@" > "$out.$kind" 2>&1 ;;
     heap) "${clean[@]}" "${dhat[@]}" "$bin" "${window[@]}" "$@" > "$out.$kind" 2>&1 ;;
-    # Instructions from the window's function on, of which the process's
-    # exit after it adds a few.
-    instr) "${clean[@]}" "${callgrind[@]}" --zero-before="${fn}*" "$bin" "${window[@]}" "$@" \
+    # Instructions inside the window's function alone: the result lines the
+    # process writes after it and its exit stay out.
+    instr) "${clean[@]}" "${callgrind[@]}" --collect-atstart=no --toggle-collect="${fn}*" "$bin" "${window[@]}" "$@" \
         > "$out.$kind" 2>&1 ;;
-    instr-start) "${clean[@]}" "${callgrind[@]}" --zero-before='steady_frames::start*' "$bin" --warmup=0 --frames=0 "$@" \
+    instr-start) "${clean[@]}" "${callgrind[@]}" --collect-atstart=no --toggle-collect='steady_frames::start*' "$bin" --warmup=0 --frames=0 "$@" \
         > "$out.$kind" 2>&1 ;;
     *) die "unknown job $kind" ;;
     esac
