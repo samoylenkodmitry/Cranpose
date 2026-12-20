@@ -16,6 +16,7 @@ mod host_timers;
 mod late_node_records;
 mod lent_node;
 mod lifetime_cancellation;
+mod measure_subcompose_disposal;
 mod memory_applier_slab;
 mod movable_lifetime;
 mod nested_context;

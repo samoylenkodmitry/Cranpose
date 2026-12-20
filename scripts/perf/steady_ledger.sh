@@ -114,12 +114,13 @@ readonly LAYOUTS=(
     "layout-modifier-chain subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=layout_modifier_chain"
     "layout-growing-children subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=layout_growing_children"
     "subcompose-kept-children subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_kept_children"
+    "subcompose-measure-toggle subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_measure_toggle"
 )
 # The layout whose start gets a row of its own, a layout node.
 readonly START_ROW=wall-t20
 # The layouts whose counted frames an A/B also runs under callgrind, beside
 # the start of START_ROW and the dashboard.
-readonly INSTRUCTION_ROWS=" gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children idle-recycle-frames node-sources node-sources-wide interleaved-keys single-insert-kept-tail "
+readonly INSTRUCTION_ROWS=" gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-measure-toggle idle-recycle-frames node-sources node-sources-wide interleaved-keys single-insert-kept-tail "
 # The layouts whose scene changes in the counted window: nodes come and go,
 # texts change and caches fill. The blocks that their window leaves live
 # follow the scene's phase (from -101 to +2 a frame on the gauntlet t16 at
@@ -237,7 +238,7 @@ fixed_path() {
 # The job lines of one run of SIDE's binaries into runs/RUN; with a third
 # argument, `instructions`, the callgrind runs of an A/B too.
 jobs_of() {
-    local run=$1 side=$2 instructions=${3:-} layout row bin _ kind
+    local run=$1 side=$2 instructions=${3:-} layout row bin _ kind case_name
     mkdir -p "$dir/runs/$run"
     : > "$dir/runs/$run/order"
     for layout in "${LAYOUTS[@]}"; do
@@ -245,6 +246,11 @@ jobs_of() {
         [ -x "$dir/bin/$side-$bin" ] || continue
         if [[ " $layout " == *" --present-images="* ]] && ! grep -q "present-images" "$dir/bin/$side-$bin" 2>/dev/null; then
             continue
+        fi
+        if [[ " $layout " == *" --case="* ]]; then
+            case_name=${layout#* --case=}
+            case_name=${case_name%% *}
+            grep -q "$case_name" "$dir/bin/$side-$bin" 2>/dev/null || continue
         fi
         echo "$row" >> "$dir/runs/$run/order"
         # The longest jobs first, so that they do not end the run alone.

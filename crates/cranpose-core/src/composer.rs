@@ -687,22 +687,22 @@ impl Composer {
     ) -> (R, SlotPassOutcome) {
         let guard = self.begin_slot_host_pass(&slots, mode);
         let result = f(self);
-        let outcome = self
-            .finish_slot_host_pass(&guard.host)
-            .unwrap_or_else(|err| {
+        let outcome = match self.finish_slot_host_pass(&guard.host) {
+            Ok(outcome) => outcome,
+            Err(err) => {
                 log::error!("slot host pass finalization failed: {err}");
-                SlotPassOutcome::default()
-            });
+                let mut fallback = SlotPassOutcome::default();
+                fallback.set_has_pending_disposals(guard.host.has_pending_disposals());
+                fallback
+            }
+        };
+        if outcome.has_pending_disposals() {
+            self.core
+                .shared_state
+                .note_pending_disposal_host(&guard.host);
+        }
         drop(guard);
         (result, outcome)
-    }
-
-    pub(crate) fn with_slot_override<R>(
-        &self,
-        slots: Rc<SlotsHost>,
-        f: impl FnOnce(&Self) -> R,
-    ) -> (R, SlotPassOutcome) {
-        self.with_slot_host_pass(slots, crate::slot::SlotPassMode::Compose, f)
     }
 
     #[inline(never)]
@@ -1134,19 +1134,18 @@ impl Composer {
         };
 
         let slot_host = state.get_or_create_slots(slot_id);
-        let (result, _) = self.with_slot_override(slot_host, |composer| {
-            composer.with_group(Key(slot_id.raw()), |composer| content(composer))
-        });
+        let (result, _) =
+            self.with_slot_host_pass(slot_host, crate::slot::SlotPassMode::Compose, |composer| {
+                composer.with_group(Key(slot_id.raw()), |composer| content(composer))
+            });
 
         let frame = {
             let frame = take_subcompose_frame(&guard.core, "subcompose");
             guard.leaked = true;
             frame
         };
-        let nodes = frame.nodes;
-        let scopes = frame.scopes;
-        state.register_active(slot_id, &nodes, &scopes);
-        (result, nodes)
+        state.register_active(slot_id, &frame.nodes, &frame.scopes);
+        (result, frame.nodes)
     }
 
     /// Composes `content` in the slot `slot_id` of `state` and returns its result with the ids of

@@ -141,7 +141,7 @@ fn deferred_disposal_preserves_a_new_node_that_reuses_the_same_id() {
 }
 
 #[derive(Default)]
-struct RetryGate {
+pub(super) struct RetryGate {
     fail_all: Cell<bool>,
     fail_get_mut: RefCell<Vec<NodeId>>,
     fail_remove: RefCell<Vec<NodeId>>,
@@ -152,7 +152,7 @@ impl RetryGate {
         self.fail_all.set(true);
     }
 
-    fn fail_get_mut_id(&self, id: NodeId) {
+    pub(super) fn fail_get_mut_id(&self, id: NodeId) {
         self.fail_get_mut.borrow_mut().push(id);
     }
 
@@ -160,20 +160,20 @@ impl RetryGate {
         self.fail_remove.borrow_mut().push(id);
     }
 
-    fn open_all(&self) {
+    pub(super) fn open_all(&self) {
         self.fail_all.set(false);
         self.fail_get_mut.borrow_mut().clear();
         self.fail_remove.borrow_mut().clear();
     }
 }
 
-struct RetryApplier {
-    inner: MemoryApplier,
+pub(super) struct RetryApplier {
+    pub(super) inner: MemoryApplier,
     gate: Rc<RetryGate>,
 }
 
 impl RetryApplier {
-    fn new(gate: Rc<RetryGate>) -> Self {
+    pub(super) fn new(gate: Rc<RetryGate>) -> Self {
         Self {
             inner: MemoryApplier::new(),
             gate,
