@@ -10,7 +10,6 @@ pub(super) const NODE_SOURCE_ROOT_ID: u16 = 0;
 pub(super) const NODE_SOURCE_SPILL_ID: u16 = u16::MAX;
 const MAX_INTERNED_NODE_SOURCES: usize = (NODE_SOURCE_SPILL_ID - 1) as usize;
 
-// A key is a hash: its top bits pick its home slot.
 const NEAR_SLOTS: usize = 32;
 // At most half the slots hold a key, so every probe ends at a vacant slot.
 const NEAR_KEYS: usize = NEAR_SLOTS / 2;
@@ -103,7 +102,8 @@ pub(super) struct NodeSourceInterner {
     overflow_keys: Vec<Key>,
     // Every key while there are at most NEAR_KEYS, probed linearly from its
     // home. Past that, the key the far table last gave for each home. Keys
-    // and ids lie apart: ten bytes a slot, where a pair would take sixteen.
+    // and ids lie apart: ten bytes a slot, where a pair would take
+    // sixteen.
     near_keys: [Key; NEAR_SLOTS],
     near_ids: [u16; NEAR_SLOTS],
     // Empty while the near table holds every key; past that every key,
@@ -180,9 +180,12 @@ impl NodeSourceInterner {
         DetachedNodeSources::Shared(Arc::clone(snapshot))
     }
 
+    // The key's home among `slots`, a power of two: the top bits of the key
+    // times 2^64 over the golden ratio, so keys that differ in low bits alone
+    // spread too.
     #[inline]
-    fn near_home(key: Key) -> usize {
-        (key.0 >> (u64::BITS - NEAR_SLOTS.trailing_zeros())) as usize
+    fn home(key: Key, slots: usize) -> usize {
+        (key.0.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (u64::BITS - slots.trailing_zeros())) as usize
     }
 
     #[inline]
@@ -191,8 +194,8 @@ impl NodeSourceInterner {
     }
 
     #[inline]
-    fn probe_near(&self, key: Key) -> Probe {
-        let mut slot = Self::near_home(key);
+    fn probe(&self, key: Key) -> Probe {
+        let mut slot = Self::home(key, NEAR_SLOTS);
         loop {
             let known = self.near_keys[slot];
             if known == key {
@@ -214,7 +217,7 @@ impl NodeSourceInterner {
     #[inline]
     fn probe_far(&self, key: Key) -> Result<u16, usize> {
         let slots = self.far.len();
-        let mut slot = (key.0 >> (u64::BITS - slots.trailing_zeros())) as usize;
+        let mut slot = Self::home(key, slots);
         loop {
             let known = self.far[slot];
             if known.key == key {
@@ -229,7 +232,7 @@ impl NodeSourceInterner {
 
     #[inline]
     pub(super) fn lookup(&self, key: Key) -> Option<u16> {
-        match self.probe_near(key) {
+        match self.probe(key) {
             Probe::Found(id) => Some(id),
             Probe::Vacant(_) => None,
             Probe::Far => self.probe_far(key).ok(),
@@ -238,18 +241,39 @@ impl NodeSourceInterner {
 
     #[inline]
     pub(super) fn intern(&mut self, key: Key) -> u16 {
-        match self.probe_near(key) {
+        match self.probe(key) {
             Probe::Found(id) => id,
-            Probe::Vacant(slot) => self.insert_near(key, slot),
+            Probe::Vacant(slot) => self.insert(key, slot),
             Probe::Far => self.intern_far(key),
         }
     }
 
+    // The key's id from the far table, which the key's near home then
+    // keeps.
+    #[inline(never)]
+    fn intern_far(&mut self, key: Key) -> u16 {
+        let id = match self.probe_far(key) {
+            Ok(id) => id,
+            Err(slot) => self.insert(key, slot),
+        };
+        if id != NODE_SOURCE_SPILL_ID {
+            let home = Self::home(key, NEAR_SLOTS);
+            self.near_keys[home] = key;
+            self.near_ids[home] = id;
+        }
+        id
+    }
+
     #[cold]
     #[inline(never)]
-    fn insert_near(&mut self, key: Key, slot: usize) -> u16 {
+    fn insert(&mut self, key: Key, slot: usize) -> u16 {
+        if self.is_full() {
+            return NODE_SOURCE_SPILL_ID;
+        }
         let id = self.push_key(key);
-        if self.len() <= NEAR_KEYS {
+        if !self.far.is_empty() && 2 * self.len() <= self.far.len() {
+            self.far[slot] = FarSlot { key, id };
+        } else if self.far.is_empty() && self.len() <= NEAR_KEYS {
             self.near_keys[slot] = key;
             self.near_ids[slot] = id;
         } else {
@@ -257,29 +281,6 @@ impl NodeSourceInterner {
             self.near_keys = [VACANT; NEAR_SLOTS];
             self.near_ids = [NODE_SOURCE_ROOT_ID; NEAR_SLOTS];
         }
-        id
-    }
-
-    // The key's id from the far table, which the key's home in the near
-    // table then keeps.
-    #[inline(never)]
-    fn intern_far(&mut self, key: Key) -> u16 {
-        let id = match self.probe_far(key) {
-            Ok(id) => id,
-            Err(_) if self.is_full() => return NODE_SOURCE_SPILL_ID,
-            Err(slot) => {
-                let id = self.push_key(key);
-                if 2 * self.len() <= self.far.len() {
-                    self.far[slot] = FarSlot { key, id };
-                } else {
-                    self.rebuild_far();
-                }
-                id
-            }
-        };
-        let home = Self::near_home(key);
-        self.near_keys[home] = key;
-        self.near_ids[home] = id;
         id
     }
 
@@ -292,13 +293,12 @@ impl NodeSourceInterner {
         }
         self.far.clear();
         self.far.resize(slots, FarSlot::VACANT);
-        let shift = u64::BITS - slots.trailing_zeros();
         let inline_len = usize::from(self.inline_len);
         let keys = self.inline_keys[..inline_len]
             .iter()
             .chain(&self.overflow_keys);
         for (&key, id) in keys.zip(1..) {
-            let mut slot = (key.0 >> shift) as usize;
+            let mut slot = Self::home(key, slots);
             while self.far[slot].key != VACANT {
                 slot = (slot + 1) & (slots - 1);
             }

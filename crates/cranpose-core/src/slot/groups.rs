@@ -399,12 +399,10 @@ impl GroupSideData {
     #[inline]
     pub(in crate::slot) fn set_node_side(
         &mut self,
-        interner: &mut super::types::NodeSourceInterner,
         node: &mut NodeRecord,
-        source: Key,
+        (source, id): (Key, u16),
         child_groups_before: u32,
     ) {
-        let id = interner.intern(source);
         node.set_source_id(id);
         let spilled_source = (id == super::types::NODE_SOURCE_SPILL_ID).then_some(source);
         let spilled_child_groups = node

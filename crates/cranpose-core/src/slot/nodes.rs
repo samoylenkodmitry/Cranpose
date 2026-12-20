@@ -349,6 +349,7 @@ impl SlotTable {
             source,
             child_groups_before,
         } = write;
+        let source = (source, self.source_interner.intern(source));
         let node_len = self.group_node_len_checked_at(group_index, "node cursor");
         let (id, generation) = (record.id(), record.generation);
         if node_index < node_len {
@@ -356,7 +357,6 @@ impl SlotTable {
             if existing.id() == id {
                 self.group_side.remove_node_side(&existing);
                 self.group_side.set_node_side(
-                    &mut self.source_interner,
                     &mut record,
                     source,
                     child_groups_before,
@@ -376,7 +376,6 @@ impl SlotTable {
             }
         } else {
             self.group_side.set_node_side(
-                &mut self.source_interner,
                 &mut record,
                 source,
                 child_groups_before,
@@ -390,7 +389,6 @@ impl SlotTable {
             return (NodeSlotUpdate::Inserted { id, generation }, deferred);
         }
         self.group_side.set_node_side(
-            &mut self.source_interner,
             &mut record,
             source,
             child_groups_before,
