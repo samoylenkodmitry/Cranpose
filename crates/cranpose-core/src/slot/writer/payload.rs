@@ -125,7 +125,7 @@ impl SlotWriteSession<'_> {
                 "slot writer discarded stale value-slot group frame for anchor {group_anchor:?}"
             );
             self.table.flush_pending_ancestor_spans(self.state);
-            self.table.settle_insert_run();
+            self.settle_insert_run();
             self.state.pop_group_frame()?;
         }
     }
@@ -172,7 +172,8 @@ impl SlotWriteSession<'_> {
             "slot writer value slot requested with an empty group stack; recording recovery group"
         );
         // A frame whose anchor no longer resolves may come from a wrong index:
-        // rewrite them all from the groups before inserting more.
+        // settle any parked tail and rewrite them all before inserting more.
+        self.settle_insert_run();
         self.table.rewrite_group_indexes();
         let key = self.reserve_group_key(GroupKeySeed::unkeyed(RECOVERY_VALUE_SLOT_STATIC_KEY));
         self.begin_group(key, None, None);

@@ -364,7 +364,30 @@ impl SlotsHost {
         lifecycle.dispose_slot_table(&mut old_table);
     }
 
+    #[cold]
+    #[inline(never)]
+    fn settle_for_introspection(&self) {
+        if let Ok(mut inner) = self.inner.try_borrow_mut() {
+            let SlotsHostInner {
+                table,
+                active_pass,
+                pass_state,
+                ..
+            } = &mut *inner;
+            if active_pass.is_some() {
+                if let Some(state) = pass_state.as_mut() {
+                    table.flush_pending_ancestor_spans(state);
+                    table.settle_insert_run();
+                    state.clear_insert_run();
+                } else {
+                    table.settle_insert_run();
+                }
+            }
+        }
+    }
+
     pub(crate) fn debug_stats(&self) -> SlotTableDebugStats {
+        self.settle_for_introspection();
         let inner = self.inner.borrow();
         let local = inner.table.debug_stats();
         let lifecycle = inner.lifecycle.debug_stats();
@@ -378,12 +401,29 @@ impl SlotsHost {
     #[cold]
     #[inline(never)]
     pub(crate) fn debug_snapshot(&self) -> SlotDebugSnapshot {
+        self.settle_for_introspection();
         let inner = self.inner.borrow();
         let mut snapshot = inner.table.debug_snapshot();
         if let Some(state) = inner.runtime_state.clone() {
             state.fill_slot_debug_snapshot(self, &mut snapshot);
         }
         snapshot
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn debug_dump_slot_entries(&self) -> Vec<crate::SlotDebugEntry> {
+        self.settle_for_introspection();
+        self.inner.borrow().table.debug_dump_slot_entries()
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn debug_dump_groups(
+        &self,
+    ) -> Vec<(usize, crate::Key, Option<crate::ScopeId>, usize)> {
+        self.settle_for_introspection();
+        self.inner.borrow().table.debug_dump_groups()
     }
 
     pub(crate) fn begin_pass(&self, mode: slot::SlotPassMode, folds: &Rc<slot::BranchFolds>) {
@@ -417,6 +457,9 @@ impl SlotsHost {
         let mut inner = self.inner.borrow_mut();
         inner.active_pass = None;
         inner.table.settle_insert_run();
+        if let Some(state) = inner.pass_state.as_mut() {
+            state.clear_insert_run();
+        }
     }
 
     pub(crate) fn borrow_inner_mut(&self) -> RefMut<'_, SlotsHostInner> {
@@ -463,12 +506,15 @@ impl SlotsHost {
         state.flush_payload_location_refreshes(table);
 
         #[cfg(any(test, debug_assertions))]
-        if let Err(err) = state.validate(table) {
-            log::error!("slot writer invariant violation before finalize_pass: {err:?}");
-            return Err(NodeError::SlotHostUnavailable {
-                operation: "SlotsHost::finish_pass",
-                reason: "slot writer invariant violation",
-            });
+        {
+            table.write_session(lifecycle, state).settle_insert_run();
+            if let Err(err) = state.validate(table) {
+                log::error!("slot writer invariant violation before finalize_pass: {err:?}");
+                return Err(NodeError::SlotHostUnavailable {
+                    operation: "SlotsHost::finish_pass",
+                    reason: "slot writer invariant violation",
+                });
+            }
         }
 
         let detached_root_children = {

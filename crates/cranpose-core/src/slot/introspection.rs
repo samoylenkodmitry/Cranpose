@@ -9,6 +9,10 @@ impl SlotTable {
         self.groups.capacity() * size_of::<GroupRecord>()
     }
 
+    fn logical_groups(&self) -> impl Iterator<Item = &GroupRecord> {
+        self.groups.iter().chain(self.parked_groups().iter())
+    }
+
     /// Heap bytes reserved by the table for groups, payloads, nodes and anchors.
     pub fn heap_bytes(&self) -> usize {
         self.group_heap_bytes()
@@ -21,11 +25,11 @@ impl SlotTable {
     /// Returns size and count figures for this table alone, without retained or pending-drop data.
     pub fn debug_stats(&self) -> SlotTableLocalDebugStats {
         SlotTableLocalDebugStats {
-            group_count: self.groups.len(),
+            group_count: self.groups.len() + self.parked_group_count(),
             group_capacity: self.groups.capacity(),
             group_record_size: size_of::<GroupRecord>(),
             group_heap_bytes: self.group_heap_bytes(),
-            payload_count: self.total_payload_count(),
+            payload_count: self.total_payload_count() + self.parked_payload_count(),
             payload_capacity: self.payloads.capacity(),
             active_payload_anchor_count: self.payload_anchors.active_len(),
             payload_anchor_slot_count: self.payload_anchors.slot_len(),
@@ -34,7 +38,7 @@ impl SlotTable {
             free_payload_anchor_count: self.payload_anchors.free_len(),
             payload_anchor_capacity: self.payload_anchors.capacity(),
             payload_anchor_heap_bytes: self.payload_anchors.heap_bytes(),
-            node_count: self.total_node_count(),
+            node_count: self.total_node_count() + self.parked_node_count(),
             node_capacity: self.node_debug_capacity(),
             active_anchor_count: self.anchors.active_len(),
             anchor_slot_count: self.anchors.slot_len(),
@@ -53,8 +57,7 @@ impl SlotTable {
 
     /// Returns one `(group index, call site key, scope id, subtree length)` tuple per group.
     pub fn debug_dump_groups(&self) -> Vec<(usize, Key, Option<ScopeId>, usize)> {
-        self.groups
-            .iter()
+        self.logical_groups()
             .enumerate()
             .map(|(index, group)| {
                 (
@@ -71,8 +74,7 @@ impl SlotTable {
     /// The retained subtree counts are zero here; the composer fills them in.
     pub fn debug_snapshot(&self) -> SlotDebugSnapshot {
         let active_groups = self
-            .groups
-            .iter()
+            .logical_groups()
             .enumerate()
             .map(|(index, group)| SlotDebugGroup {
                 index,
@@ -84,8 +86,8 @@ impl SlotTable {
                 scope_id: group.scope.as_ref().map(RecomposeScope::id),
                 depth: group.depth(),
                 subtree_len: group.subtree_len,
-                payload_len: self.group_payload_len_at(index),
-                node_len: self.group_node_len_at(index),
+                payload_len: group.payload_len as usize,
+                node_len: self.group_side.node_len(group) as usize,
                 subtree_node_count: group.subtree_node_count,
             })
             .collect::<Vec<_>>();
@@ -94,14 +96,16 @@ impl SlotTable {
             .active_entries()
             .map(|(anchor, stored)| SlotDebugAnchor {
                 anchor,
-                group_index: self.resolve_group_index(stored, anchor).unwrap_or(stored),
+                group_index: self
+                    .resolve_group_index(stored, anchor)
+                    .or_else(|| self.parked_anchor_logical_index(anchor))
+                    .unwrap_or(stored),
             })
             .collect::<Vec<_>>();
         anchors.sort_by_key(|entry| entry.group_index);
 
         let mut scopes = self
-            .groups
-            .iter()
+            .logical_groups()
             .enumerate()
             .filter_map(|(group_index, group)| {
                 group.scope.as_ref().map(|scope| SlotDebugScope {
@@ -114,8 +118,8 @@ impl SlotTable {
         scopes.sort_by_key(|entry| entry.scope_id);
 
         SlotDebugSnapshot {
-            active_payload_count: self.total_payload_count(),
-            active_node_count: self.total_node_count(),
+            active_payload_count: self.total_payload_count() + self.parked_payload_count(),
+            active_node_count: self.total_node_count() + self.parked_node_count(),
             active_scope_count: scopes.len(),
             active_groups,
             anchors,
@@ -131,7 +135,8 @@ impl SlotTable {
     /// Returns one row per group, payload and node in the table, in that order.
     pub fn debug_dump_slot_entries(&self) -> Vec<SlotDebugEntry> {
         let mut rows = Vec::new();
-        for (index, group) in self.groups.iter().enumerate() {
+        let prefix_len = self.groups.len();
+        for (index, group) in self.logical_groups().enumerate() {
             rows.push(SlotDebugEntry {
                 kind: SlotDebugEntryKind::Group,
                 path: format!("group[{index}]"),
@@ -140,41 +145,83 @@ impl SlotTable {
                     self.explicit_keys.group_key(group),
                     group.scope.as_ref().map(RecomposeScope::id),
                     group.subtree_len,
-                    self.group_payload_len_at(index),
-                    self.group_node_len_at(index)
+                    group.payload_len,
+                    self.group_side.node_len(group)
                 ),
             });
         }
         for (group_index, group) in self.groups.iter().enumerate() {
             for (payload_index, payload) in self.group_payload_records_at(group_index).enumerate() {
-                rows.push(SlotDebugEntry {
-                    kind: SlotDebugEntryKind::Payload,
-                    path: format!("group[{group_index}].payload[{payload_index}]"),
-                    line: format!(
-                        "Payload(owner={:?}, kind={}, type={})",
+                push_payload_entry(&mut rows, group_index, payload_index, group.anchor, payload);
+            }
+        }
+        for (parked_offset, group) in self.parked_groups().iter().enumerate() {
+            let group_index = prefix_len + parked_offset;
+            for (payload_index, &slot) in self
+                .parked_group_payload_slots(parked_offset)
+                .iter()
+                .enumerate()
+            {
+                if let Some(payload) = self.payloads.record_by_slot(slot) {
+                    push_payload_entry(
+                        &mut rows,
+                        group_index,
+                        payload_index,
                         group.anchor,
-                        payload.kind().label(),
-                        (payload.payload_type.type_name)()
-                    ),
-                });
+                        payload,
+                    );
+                }
             }
         }
         for (group_index, group) in self.groups.iter().enumerate() {
             for (node_index, node) in self.group_node_records_at(group_index).iter().enumerate() {
-                rows.push(SlotDebugEntry {
-                    kind: SlotDebugEntryKind::Node,
-                    path: format!("group[{group_index}].node[{node_index}]"),
-                    line: format!(
-                        "Node(owner={:?}, parent={:?}, id={}, gen={}, lifecycle={:?})",
-                        group.anchor,
-                        node.parent_id,
-                        node.id(),
-                        node.generation,
-                        node.lifecycle()
-                    ),
-                });
+                push_node_entry(&mut rows, group_index, node_index, group.anchor, node);
+            }
+        }
+        for (parked_offset, group) in self.parked_groups().iter().enumerate() {
+            let group_index = prefix_len + parked_offset;
+            for (node_index, node) in self.parked_group_nodes(parked_offset).iter().enumerate() {
+                push_node_entry(&mut rows, group_index, node_index, group.anchor, node);
             }
         }
         rows
     }
+}
+
+fn push_payload_entry(
+    rows: &mut Vec<SlotDebugEntry>,
+    group_index: usize,
+    payload_index: usize,
+    owner: crate::AnchorId,
+    payload: &super::PayloadRecord,
+) {
+    rows.push(SlotDebugEntry {
+        kind: SlotDebugEntryKind::Payload,
+        path: format!("group[{group_index}].payload[{payload_index}]"),
+        line: format!(
+            "Payload(owner={owner:?}, kind={}, type={})",
+            payload.kind().label(),
+            (payload.payload_type.type_name)()
+        ),
+    });
+}
+
+fn push_node_entry(
+    rows: &mut Vec<SlotDebugEntry>,
+    group_index: usize,
+    node_index: usize,
+    owner: crate::AnchorId,
+    node: &super::NodeRecord,
+) {
+    rows.push(SlotDebugEntry {
+        kind: SlotDebugEntryKind::Node,
+        path: format!("group[{group_index}].node[{node_index}]"),
+        line: format!(
+            "Node(owner={owner:?}, parent={:?}, id={}, gen={}, lifecycle={:?})",
+            node.parent_id,
+            node.id(),
+            node.generation,
+            node.lifecycle()
+        ),
+    });
 }

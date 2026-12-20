@@ -21,6 +21,7 @@ pub(crate) struct SlotWriteSessionState {
     // when its body finishes.
     pub(in crate::slot) late_nodes: Vec<NodeRecord>,
     pub(in crate::slot) has_pending_ancestor_spans: bool,
+    slow_begin_mask: u8,
     payload_location_refreshes: HashMap<AnchorId, usize>,
     rejected_restore_subtrees: Vec<DetachedSubtree>,
     /// The composer's open branch guards; the pass's root-level groups fold
@@ -55,6 +56,7 @@ impl SlotWriteSessionState {
             group_stack: GroupFrameStack::default(),
             late_nodes: Vec::new(),
             has_pending_ancestor_spans: false,
+            slow_begin_mask: 0,
             payload_location_refreshes: HashMap::default(),
             rejected_restore_subtrees: Vec::new(),
             folds,
@@ -91,6 +93,7 @@ impl SlotWriteSessionState {
         self.group_stack.clear();
         self.late_nodes.clear();
         self.has_pending_ancestor_spans = false;
+        self.slow_begin_mask = 0;
         self.payload_location_refreshes.clear();
         if !self.rejected_restore_subtrees.is_empty() {
             log::error!(
@@ -120,7 +123,31 @@ impl SlotWriteSessionState {
         self.update_compaction_hint();
     }
 
+    const SLOW_PAYLOAD_REFRESH: u8 = 1;
+    const SLOW_INSERT_RUN: u8 = 2;
+
+    #[inline]
+    pub(in crate::slot) fn needs_slow_begin_group(&self) -> bool {
+        self.slow_begin_mask != 0
+    }
+
+    #[inline]
+    pub(in crate::slot) fn note_insert_run(&mut self) {
+        self.slow_begin_mask |= Self::SLOW_INSERT_RUN;
+    }
+
+    #[inline]
+    pub(in crate::slot) fn has_insert_run(&self) -> bool {
+        (self.slow_begin_mask & Self::SLOW_INSERT_RUN) != 0
+    }
+
+    #[inline]
+    pub(crate) fn clear_insert_run(&mut self) {
+        self.slow_begin_mask &= !Self::SLOW_INSERT_RUN;
+    }
+
     pub(in crate::slot) fn note_payload_location_refresh(&mut self, owner: AnchorId, start: usize) {
+        self.slow_begin_mask |= Self::SLOW_PAYLOAD_REFRESH;
         self.payload_location_refreshes
             .entry(owner)
             .and_modify(|current| *current = (*current).min(start))
@@ -164,6 +191,7 @@ impl SlotWriteSessionState {
     pub(in crate::slot) fn drain_payload_location_refreshes(
         &mut self,
     ) -> impl Iterator<Item = (AnchorId, usize)> + '_ {
+        self.slow_begin_mask &= !Self::SLOW_PAYLOAD_REFRESH;
         self.payload_location_refreshes.drain()
     }
 
@@ -190,6 +218,11 @@ impl SlotWriteSessionState {
 
     pub(in crate::slot) fn queue_rejected_restore_subtree(&mut self, subtree: DetachedSubtree) {
         self.rejected_restore_subtrees.push(subtree);
+    }
+
+    #[inline]
+    pub(in crate::slot) fn has_rejected_restore_subtrees(&self) -> bool {
+        !self.rejected_restore_subtrees.is_empty()
     }
 
     pub(in crate::slot) fn drain_rejected_restore_subtrees(&mut self) -> Vec<DetachedSubtree> {

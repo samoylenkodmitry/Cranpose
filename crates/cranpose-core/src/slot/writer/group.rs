@@ -2,9 +2,9 @@ use super::{
     super::{
         ActiveGroupId, ActiveSubtreeRoot, ChildCursor, DetachedSubtree, GroupKey, GroupKeySeed,
         GroupStart, GroupStartKind, SlotTable, SlotWriteSession,
+        table::insert_run::ParkedChildLookup,
     },
     SlotWriteSessionState,
-    frames::GroupFrame,
 };
 use crate::{AnchorId, NodeId, RecomposeScope};
 
@@ -23,10 +23,7 @@ impl SlotTable {
     // Applies any deferred strict-ancestor group/node span updates held on
     // open frames so every ancestor `GroupRecord` matches the live table.
     #[inline]
-    pub(in crate::slot) fn flush_pending_ancestor_spans(
-        &mut self,
-        state: &mut SlotWriteSessionState,
-    ) {
+    pub(crate) fn flush_pending_ancestor_spans(&mut self, state: &mut SlotWriteSessionState) {
         if state.has_pending_ancestor_spans {
             self.flush_pending_ancestor_spans_slow(state);
         }
@@ -181,7 +178,7 @@ impl SlotWriteSession<'_> {
             );
             // A frame closed without its body's finish may root the insert run.
             self.table.flush_pending_ancestor_spans(self.state);
-            self.table.settle_insert_run();
+            self.settle_insert_run();
             if self.state.pop_group_frame().is_none() {
                 return;
             }
@@ -206,6 +203,7 @@ impl SlotWriteSession<'_> {
         parent_node: Option<NodeId>,
         kind: GroupStartKind,
     ) -> Option<GroupStart<ActiveGroupId>> {
+        self.settle_insert_run();
         let parent_anchor = self.state.current_parent_anchor();
         let insert_index = self.state.current_child_cursor();
         self.table.flush_pending_ancestor_spans(self.state);
@@ -254,7 +252,7 @@ impl SlotWriteSession<'_> {
         }
 
         self.table.flush_pending_ancestor_spans(self.state);
-        self.table.settle_insert_run();
+        self.settle_insert_run();
         while self.state.pop_group_frame().is_some() {}
         let root_insert_index = self.table.group_count();
         self.state.restart_parent_children(root_insert_index);
@@ -289,10 +287,43 @@ impl SlotWriteSession<'_> {
             );
             return false;
         }
+        self.settle_insert_run();
         let parent_anchor = self.state.current_parent_anchor();
         let insert_index = self.state.current_child_cursor();
         let cursor = ChildCursor::new(parent_anchor, insert_index);
         self.table.subtree_restore_ready(cursor, key, subtree)
+    }
+
+    #[inline]
+    pub(crate) fn settle_insert_run(&mut self) {
+        self.table.settle_insert_run();
+        self.state.clear_insert_run();
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn resolve_parked_child(
+        &mut self,
+        cursor: ChildCursor,
+        key: GroupKey,
+    ) -> Option<ActiveChildResolution> {
+        match self.table.parked_child_lookup(cursor.parent(), key) {
+            ParkedChildLookup::FrontMatch => {
+                if let Some(anchor) = self.table.stream_front_group() {
+                    if !self.table.has_insert_run() {
+                        self.state.clear_insert_run();
+                    }
+                    return Some(ActiveChildResolution::ReuseExpected { anchor });
+                }
+                self.state.clear_insert_run();
+                None
+            }
+            ParkedChildLookup::LaterSibling => {
+                self.settle_insert_run();
+                None
+            }
+            ParkedChildLookup::Absent => Some(ActiveChildResolution::InsertNew),
+        }
     }
 
     #[inline(always)]
@@ -301,6 +332,12 @@ impl SlotWriteSession<'_> {
         cursor: ChildCursor,
         key: GroupKey,
     ) -> ActiveChildResolution {
+        if self.table.insert_run_is_parked()
+            && cursor.index() == self.table.group_count()
+            && let Some(resolved) = self.resolve_parked_child(cursor, key)
+        {
+            return resolved;
+        }
         let siblings = match self.open_parent_index() {
             Some(parent_index) => self
                 .table
@@ -313,6 +350,12 @@ impl SlotWriteSession<'_> {
         };
 
         if expected_group.key == key {
+            if self.table.insert_run_is_parked() {
+                self.settle_insert_run();
+            } else if self.table.has_insert_run() {
+                self.table.advance_in_place_run();
+                self.state.clear_insert_run();
+            }
             return ActiveChildResolution::ReuseExpected {
                 anchor: expected_group.anchor,
             };
@@ -322,6 +365,9 @@ impl SlotWriteSession<'_> {
         self.state
             .find_later_sibling(self.table, cursor.parent(), key, search_start)
             .map_or(ActiveChildResolution::InsertNew, |root| {
+                if self.table.has_insert_run() {
+                    self.settle_insert_run();
+                }
                 ActiveChildResolution::MoveLaterSibling { root }
             })
     }
@@ -348,12 +394,11 @@ impl SlotWriteSession<'_> {
                 }
             }
             ActiveChildResolution::InsertNew => {
-                let ancestor_spans = if !self.table.has_insert_run()
-                    && self
-                        .state
-                        .group_stack
-                        .last()
-                        .is_some_and(|frame| frame.group_anchor == cursor.parent())
+                let ancestor_spans = if self
+                    .state
+                    .group_stack
+                    .last()
+                    .is_some_and(|frame| frame.group_anchor == cursor.parent())
                 {
                     super::super::table::mutation::AncestorSpans::DeferToFrame
                 } else {
@@ -383,6 +428,7 @@ impl SlotWriteSession<'_> {
         #[cfg(any(test, debug_assertions))]
         self.state
             .debug_assert_no_pending_payload_location_refreshes("begin_recompose_at_scope");
+        self.settle_insert_run();
         self.table.flush_pending_ancestor_spans(self.state);
         self.table.join_all_late_nodes(self.state);
         let group = self.table.active_group_for_scope(scope)?;
@@ -449,21 +495,22 @@ impl SlotWriteSession<'_> {
         // composition is, moves no record.
         if start.kind == GroupStartKind::Inserted
             && start.group.index() + 1 < self.table.group_count()
+            && !self.table.insert_run_is_parked()
         {
-            self.root_insert_run(start.group.index());
+            self.start_insert_run(start.group.index() + 1);
         }
         start
     }
 
-    // Starts an insert run rooted at the new group at `index`, whose frame is
-    // the top one, unless one is open.
+    // Starts or resumes a pass-scoped insert run waiting on `tail_index`.
     #[inline(never)]
-    fn root_insert_run(&mut self, index: usize) {
-        self.table.flush_pending_ancestor_spans(self.state);
-        if self.table.open_insert_run(index)
-            && let Some(frame) = self.state.group_stack.last_mut()
-        {
-            frame.root_insert_run();
+    fn start_insert_run(&mut self, tail_index: usize) {
+        let tail_anchor = self.table.groups[tail_index].anchor;
+        self.table.open_or_continue_insert_run(tail_anchor);
+        if self.table.insert_run_needs_slow_begin() {
+            self.state.note_insert_run();
+        } else {
+            self.state.clear_insert_run();
         }
     }
 
@@ -475,7 +522,7 @@ impl SlotWriteSession<'_> {
     /// record once. `None` leaves the general start to handle the rest.
     #[inline(always)]
     fn begin_expected_group(&mut self, key: GroupKey) -> Option<GroupStart<ActiveGroupId>> {
-        if self.state.has_pending_payload_location_refreshes() {
+        if self.state.needs_slow_begin_group() {
             return None;
         }
         let groups = &self.table.groups;
@@ -522,16 +569,6 @@ impl SlotWriteSession<'_> {
     }
 
     pub(crate) fn end_group(&mut self) {
-        #[cfg(any(test, debug_assertions))]
-        debug_assert!(
-            !(self.table.insert_run_is_parked()
-                && self
-                    .state
-                    .group_stack
-                    .last()
-                    .is_some_and(GroupFrame::roots_insert_run)),
-            "the body's finish ends the insert run its group roots"
-        );
         let Some((group_anchor, opened_index, pending_groups, pending_nodes)) =
             self.state.pop_group_frame()
         else {
@@ -593,6 +630,12 @@ impl SlotWriteSession<'_> {
             log::error!("slot writer skip_group ignored stale group frame anchor {group_anchor:?}");
             return;
         };
+        if self.table.insert_run_is_parked() {
+            self.table.stream_parked_subtree_for(group_index);
+            if !self.table.has_insert_run() {
+                self.state.clear_insert_run();
+            }
+        }
         let subtree_end = self.group_subtree_end(group_index, "group skip cursor advance");
         let Some(frame) = self.state.group_stack.last_mut() else {
             log::error!("slot writer skip_group lost its active group frame before cursor advance");
@@ -605,14 +648,6 @@ impl SlotWriteSession<'_> {
     /// `finish_group_body` and `end_group` would one after another, and
     /// gives `attach_root` each of the group's root nodes.
     pub(crate) fn skip_and_end_group(&mut self, attach_root: impl FnMut(NodeId)) {
-        debug_assert!(
-            !self
-                .state
-                .group_stack
-                .last()
-                .is_some_and(GroupFrame::roots_insert_run),
-            "a group skips only once it composed, so it never roots an insert run"
-        );
         let Some((group_anchor, opened_index, pending_groups, pending_nodes)) =
             self.state.pop_group_frame()
         else {
@@ -630,6 +665,12 @@ impl SlotWriteSession<'_> {
             );
             return;
         };
+        if self.table.insert_run_is_parked() {
+            self.table.stream_parked_subtree_for(group_index);
+            if !self.table.has_insert_run() {
+                self.state.clear_insert_run();
+            }
+        }
         self.table
             .for_each_subtree_root_node_id_at(group_index, attach_root);
         let subtree_end = self.group_subtree_end(group_index, "group skip cursor advance");

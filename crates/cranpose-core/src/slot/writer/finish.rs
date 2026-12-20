@@ -30,8 +30,21 @@ impl SlotTable {
         };
         let cursor = ChildCursor::new(parent_anchor, next_child_index);
         let detached_children = self.detach_subtrees_at_cursor(cursor);
+        if !detached_children.is_empty() || state.has_insert_run() {
+            self.sync_state_insert_run(state);
+        }
         state.note_detached_subtrees(&detached_children);
         detached_children
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn sync_state_insert_run(&self, state: &mut SlotWriteSessionState) {
+        if self.insert_run_needs_slow_begin() {
+            state.note_insert_run();
+        } else {
+            state.clear_insert_run();
+        }
     }
 
     fn open_group_leftovers(
@@ -117,11 +130,6 @@ impl SlotTable {
             && !self
                 .open_group_index(group_anchor, group_index)
                 .is_some_and(|index| self.join_late_nodes(state, index, node_cursor));
-        if matches!(body, FrameBody::RootsInsertRun) {
-            // Every record of the run is in: the records after it return.
-            self.flush_pending_ancestor_spans(state);
-            self.settle_insert_run();
-        }
         let was_skipped = matches!(body, FrameBody::Skipped { .. });
 
         if leftovers.payloads {

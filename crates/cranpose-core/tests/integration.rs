@@ -23,6 +23,7 @@ mod node_marks;
 mod node_sources;
 #[path = "support/ordered_parent.rs"]
 mod ordered_parent;
+mod parked_gap_cursor;
 mod pausable_content;
 mod process_ids;
 mod recompose_ancestors_first;

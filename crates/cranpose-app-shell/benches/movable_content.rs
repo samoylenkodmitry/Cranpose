@@ -60,6 +60,12 @@ const IDLE_UPDATES: usize = 256;
 // The rows of the node source cases, each recording its spacers again every
 // frame.
 const SOURCE_ROWS: usize = 64;
+// Old keyed leaves under one parent before each of which a new keyed leaf is
+// prepended in the interleaved-keys case.
+const INTERLEAVED_LEAVES: usize = 1024;
+// Individually visited unchanged leaves following one inserted/removed empty
+// group in the single-insert-kept-tail case.
+const KEPT_TAIL_LEAVES: usize = 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BenchCase {
@@ -72,10 +78,12 @@ enum BenchCase {
     IdleRecycleFrames,
     NodeSources,
     NodeSourcesWide,
+    InterleavedKeys,
+    SingleInsertKeptTail,
 }
 
 impl BenchCase {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 11] = [
         Self::LazyMovableScroll,
         Self::LazyMovableHeavy,
         Self::LazyContextMenuScroll,
@@ -85,6 +93,8 @@ impl BenchCase {
         Self::IdleRecycleFrames,
         Self::NodeSources,
         Self::NodeSourcesWide,
+        Self::InterleavedKeys,
+        Self::SingleInsertKeptTail,
     ];
 
     fn name(self) -> &'static str {
@@ -98,6 +108,8 @@ impl BenchCase {
             Self::IdleRecycleFrames => "idle_recycle_frames",
             Self::NodeSources => "node_sources",
             Self::NodeSourcesWide => "node_sources_wide",
+            Self::InterleavedKeys => "interleaved_keys",
+            Self::SingleInsertKeptTail => "single_insert_kept_tail",
         }
     }
 
@@ -112,6 +124,8 @@ impl BenchCase {
             "idle_recycle_frames" => Some(Self::IdleRecycleFrames),
             "node_sources" => Some(Self::NodeSources),
             "node_sources_wide" => Some(Self::NodeSourcesWide),
+            "interleaved_keys" => Some(Self::InterleavedKeys),
+            "single_insert_kept_tail" => Some(Self::SingleInsertKeptTail),
             _ => None,
         }
     }
@@ -309,7 +323,9 @@ fn LazyMovableList(handle: Rc<Cell<Option<LazyListState>>>, case: BenchCase) {
         | BenchCase::ParkedRunOnce
         | BenchCase::IdleRecycleFrames
         | BenchCase::NodeSources
-        | BenchCase::NodeSourcesWide => unreachable!("non-lazy case uses its own root"),
+        | BenchCase::NodeSourcesWide
+        | BenchCase::InterleavedKeys
+        | BenchCase::SingleInsertKeptTail => unreachable!("non-lazy case uses its own root"),
     };
     LazyColumn(
         Modifier::empty().fill_max_size(),
@@ -328,7 +344,9 @@ fn LazyMovableList(handle: Rc<Cell<Option<LazyListState>>>, case: BenchCase) {
                         | BenchCase::ParkedRunOnce
                         | BenchCase::IdleRecycleFrames
                         | BenchCase::NodeSources
-                        | BenchCase::NodeSourcesWide => {
+                        | BenchCase::NodeSourcesWide
+                        | BenchCase::InterleavedKeys
+                        | BenchCase::SingleInsertKeptTail => {
                             unreachable!("non-lazy case uses its own root")
                         }
                     });
@@ -549,6 +567,44 @@ fn SourceRowsRoot(handle: Rc<Cell<Option<MutableState<usize>>>>, wide: bool) {
     );
 }
 
+// Cycles 0 (empty) -> 1 (1,024 old keyed leaves) -> 2 (a new keyed leaf
+// prepended before each old leaf under the same parent) -> 0.
+#[composable]
+fn InterleavedKeysRoot(handle: Rc<Cell<Option<MutableState<usize>>>>) {
+    let step = rememberMutableStateOf(|| 0usize);
+    handle.set(Some(step));
+    let phase = step.get() % 3;
+    if phase == 0 {
+        return;
+    }
+    let prepend = phase == 2;
+    with_key(&"interleaved-parent", || {
+        for index in 0..INTERLEAVED_LEAVES {
+            if prepend {
+                with_key(&("new", index), || {});
+            }
+            with_key(&("old", index), || {});
+        }
+    });
+}
+
+// Alternates inserting and removing one empty keyed group inside a leading
+// slot ahead of 1,024 individually visited unchanged keyed leaves.
+#[composable]
+fn SingleInsertKeptTailRoot(handle: Rc<Cell<Option<MutableState<usize>>>>) {
+    let step = rememberMutableStateOf(|| 0usize);
+    handle.set(Some(step));
+    let insert = step.get() % 2 == 1;
+    with_key(&"front-slot", || {
+        if insert {
+            with_key(&"single-new", || {});
+        }
+    });
+    for index in 0..KEPT_TAIL_LEAVES {
+        with_key(&index, || {});
+    }
+}
+
 #[inline(never)]
 fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
     let (width, height) = match case {
@@ -560,7 +616,9 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         | BenchCase::ParkedRunOnce
         | BenchCase::IdleRecycleFrames
         | BenchCase::NodeSources
-        | BenchCase::NodeSourcesWide => VIEWPORT,
+        | BenchCase::NodeSourcesWide
+        | BenchCase::InterleavedKeys
+        | BenchCase::SingleInsertKeptTail => VIEWPORT,
     };
     let key = location_key(file!(), line!(), column!());
     match case {
@@ -633,7 +691,9 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         | BenchCase::ParkedRunOnce
         | BenchCase::IdleRecycleFrames
         | BenchCase::NodeSources
-        | BenchCase::NodeSourcesWide => start_stepped_shell(case, key, (width, height)),
+        | BenchCase::NodeSourcesWide
+        | BenchCase::InterleavedKeys
+        | BenchCase::SingleInsertKeptTail => start_stepped_shell(case, key, (width, height)),
     }
 }
 
@@ -661,6 +721,8 @@ fn start_stepped_shell(
             }
             BenchCase::NodeSources => SourceRowsRoot(Rc::clone(&captured), false),
             BenchCase::NodeSourcesWide => SourceRowsRoot(Rc::clone(&captured), true),
+            BenchCase::InterleavedKeys => InterleavedKeysRoot(Rc::clone(&captured)),
+            BenchCase::SingleInsertKeptTail => SingleInsertKeptTailRoot(Rc::clone(&captured)),
             _ => MovableUnorderedRoot(Rc::clone(&captured)),
         },
         (width, height),

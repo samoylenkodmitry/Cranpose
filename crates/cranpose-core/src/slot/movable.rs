@@ -67,13 +67,43 @@ impl MovableIndex {
 
 impl SlotTable {
     pub(crate) fn group_is_active(&self, anchor: AnchorId) -> bool {
-        self.active_group_index(anchor).is_some()
+        if self.insert_run_is_parked() {
+            self.anchors.active_index(anchor).is_some()
+        } else {
+            self.active_group_index(anchor).is_some()
+        }
     }
 
     fn movable_parent_anchor(&self, id: Key) -> Option<AnchorId> {
         let anchor = self.movables.anchor(id)?;
         let index = self.active_group_index(anchor)?;
         Some(self.groups[index].parent_anchor)
+    }
+
+    fn lookup_movable_parent(&self, id: Key) -> MovableParentLookup {
+        let Some(anchor) = self.movables.anchor(id) else {
+            return MovableParentLookup::NotAttached;
+        };
+        let Some(index) = self.anchors.active_index(anchor) else {
+            return MovableParentLookup::NotAttached;
+        };
+        if self.insert_run_is_parked() {
+            if let Some(front) = self.front_parked_group()
+                && front.anchor == anchor
+            {
+                return MovableParentLookup::Parent(front.parent_anchor);
+            }
+            if let Some(group) = self.groups.get(index)
+                && group.anchor == anchor
+            {
+                return MovableParentLookup::Parent(group.parent_anchor);
+            }
+            return MovableParentLookup::NeedsSettle;
+        }
+        match self.active_group_index_from_stored(index, anchor) {
+            Some(resolved) => MovableParentLookup::Parent(self.groups[resolved].parent_anchor),
+            None => MovableParentLookup::NotAttached,
+        }
     }
 
     /// Whether this table currently holds the movable's content.
@@ -144,6 +174,13 @@ impl SlotTable {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum MovableParentLookup {
+    NotAttached,
+    Parent(AnchorId),
+    NeedsSettle,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MovableAttachment {
     AttachedHere,
     AttachedElsewhereInHost,
@@ -155,9 +192,16 @@ impl SlotWriteSession<'_> {
         let Some(id) = key.movable_id() else {
             return MovableAttachment::NotAttachedHere;
         };
-        // The content may sit among the groups an insert run holds aside.
-        self.table.settle_insert_run();
-        match self.table.movable_parent_anchor(id) {
+        let parent = match self.table.lookup_movable_parent(id) {
+            MovableParentLookup::NotAttached => return MovableAttachment::NotAttachedHere,
+            MovableParentLookup::Parent(parent) => Some(parent),
+            MovableParentLookup::NeedsSettle => {
+                // The content sits deeper in the parked tail.
+                self.settle_insert_run();
+                self.table.movable_parent_anchor(id)
+            }
+        };
+        match parent {
             Some(parent) if parent == self.state.current_parent_anchor() => {
                 MovableAttachment::AttachedHere
             }
@@ -194,12 +238,22 @@ impl SoleOwnedMovables {
             return;
         }
         self.collected = true;
+        let mut sorted = true;
+        let mut prev: Option<Key> = None;
         for payload in payloads {
-            if let Some(id) = sole_owned_movable_id(payload.value.expect_boxed_ref())
-                && let Err(index) = self.lookup(id)
-            {
-                self.entries.insert(index, (id, false));
+            if let Some(id) = sole_owned_movable_id(payload.value.expect_boxed_ref()) {
+                if let Some(last) = prev
+                    && id <= last
+                {
+                    sorted = false;
+                }
+                prev = Some(id);
+                self.entries.push((id, false));
             }
+        }
+        if !sorted {
+            self.entries.sort_unstable_by_key(|&(key, _)| key);
+            self.entries.dedup_by_key(|&mut (key, _)| key);
         }
     }
 

@@ -6,7 +6,11 @@
 
 use std::cell::Cell;
 
-use super::super::{GroupRecord, NodeRecord};
+use super::{
+    super::{GroupKey, GroupRecord, NodeRecord},
+    metadata::StaleGroupIndexes,
+};
+use crate::{AnchorId, collections::map::HashSet};
 
 // The most records a small spare buffer has room for. A tail with more
 // groups or remembered values takes the long spare, and a buffer that grew
@@ -14,10 +18,21 @@ use super::super::{GroupRecord, NodeRecord};
 const SPARE_PARKED_TAIL_CAPACITY: usize = 1024;
 
 #[derive(Default)]
-pub(super) struct ParkedTailStorage {
+pub(in crate::slot) struct ParkedTailStorage {
     pub(super) groups: Vec<GroupRecord>,
     pub(super) nodes: Vec<NodeRecord>,
     pub(super) payload_order: Vec<u32>,
+    pub(super) sibling_keys: HashSet<GroupKey>,
+    // Active run state (cleared on recycle); stored inside the boxed storage so
+    // `SlotTable::insert_run` stays 16 bytes inline.
+    pub(super) group_cursor: usize,
+    pub(super) node_cursor: usize,
+    pub(super) payload_cursor: usize,
+    pub(super) group_start: usize,
+    pub(super) node_start: usize,
+    pub(super) payload_start: usize,
+    pub(super) stale: StaleGroupIndexes,
+    pub(super) sibling_keys_parent: Option<AnchorId>,
     // Up to two small spares chain here in a single Cell of `SpareTails`.
     next: Option<Box<Self>>,
 }
@@ -27,6 +42,7 @@ impl ParkedTailStorage {
         self.groups.capacity() <= SPARE_PARKED_TAIL_CAPACITY
             && self.nodes.capacity() <= SPARE_PARKED_TAIL_CAPACITY
             && self.payload_order.capacity() <= SPARE_PARKED_TAIL_CAPACITY
+            && self.sibling_keys.capacity() <= SPARE_PARKED_TAIL_CAPACITY * 2
     }
 }
 
