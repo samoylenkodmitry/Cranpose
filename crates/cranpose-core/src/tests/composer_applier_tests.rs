@@ -517,9 +517,9 @@ fn slot_pass_wrapper_returns_body_result_after_finalization_error() {
         composer.with_slot_host_pass(Rc::clone(&slots_host), slot::SlotPassMode::Compose, |_| 42);
 
     assert_eq!(result, 42);
-    assert!(!outcome.compacted);
-    assert!(!outcome.compact_anchor_registry_storage);
-    assert!(!outcome.compact_payload_storage);
+    assert!(!outcome.compacted());
+    assert!(!outcome.compact_anchor_registry_storage());
+    assert!(!outcome.compact_payload_storage());
     drop(composer);
     teardown_composer(&mut slots, &mut applier, slots_host, applier_host);
 }

@@ -20,7 +20,7 @@ use crate::{
 };
 
 mod composable_group;
-mod detach;
+pub(crate) mod detach;
 mod movable;
 mod movable_owners;
 mod parent_frame;
@@ -37,7 +37,7 @@ use parent_frame::{InitialParentFrame, push_root_frame};
 pub(crate) use parent_frame::{ParentAttachMode, ParentFrame};
 pub(crate) use runtime_state::{ComposerRuntimeState, HostTableDisposal};
 pub(crate) use scope_frame::ScopeFrame;
-use subcompose_slot::{measure_slot_state, subcompose_slot_at};
+use subcompose_slot::{SubcomposeSite, measure_slot_state, subcompose_slot_at};
 use subcompose_stack::{SubcomposeFrame, SubcomposeStack};
 pub use value_slots::ValueSlotHandle;
 
@@ -312,7 +312,7 @@ impl Drop for ComposerCore {
 }
 
 impl ComposerCore {
-    fn new(parts: ComposerParts) -> Self {
+    pub(super) fn new(parts: ComposerParts) -> Self {
         let ComposerParts {
             shared_state,
             slots,
@@ -444,81 +444,15 @@ impl ComposerCore {
     }
 }
 
-/// What a subcomposition takes from where it runs: the applier its nodes go
-/// to, the runtime, the phase, and whether a static composition local changed
-/// above it.
-#[derive(Clone, Copy)]
-struct SubcomposeSite<'a> {
-    applier: &'a Rc<dyn ApplierHost>,
-    runtime: &'a RuntimeHandle,
-    phase: crate::Phase,
-    locals_changed: bool,
-}
-
-impl SubcomposeSite<'_> {
-    /// A core that composes into `slots` with `shared_state`, its top-level
-    /// nodes under `root`, seeing `locals`.
-    fn spin_up_core(
-        self,
-        shared_state: Rc<ComposerRuntimeState>,
-        slots: &Rc<SlotsHost>,
-        root: Option<NodeId>,
-        locals: LocalStackSnapshot,
-    ) -> Rc<ComposerCore> {
-        let core = Rc::new(ComposerCore::new(ComposerParts {
-            shared_state,
-            slots: Rc::clone(slots),
-            applier: Rc::clone(self.applier),
-            runtime: self.runtime.clone(),
-            root,
-            initial_parent_frame: InitialParentFrame::RealParent,
-        }));
-        core.phase.set(self.phase);
-        core.locals_changed.set(self.locals_changed);
-        let _prev = core.set_local_stack(locals);
-        core
-    }
-
-    /// Applies a subcomposition's commands. The pass holds a state teardown
-    /// scope from its start until this returns, as a root pass does: the
-    /// states a removed group remembered stay readable until the nodes it
-    /// emitted are detached, whose modifier nodes may read them.
-    fn flush(
-        self,
-        mut commands: CommandQueue,
-        compact_applier: bool,
-        side_effects: Vec<Box<dyn FnOnce()>>,
-    ) -> Result<(), NodeError> {
-        {
-            let mut applier = self.applier.borrow_dyn();
-            commands.apply(&mut *applier)?;
-            for update in self.runtime.take_updates() {
-                update.apply(&mut *applier)?;
-            }
-        }
-        recycle_commands(commands);
-        if compact_applier {
-            self.applier.compact();
-            self.applier.borrow_dyn().clear_recycled_nodes();
-        }
-        composer_context::without_composer(|| {
-            for effect in side_effects {
-                effect();
-            }
-        });
-        Ok(())
-    }
-}
-
 /// What a composer core is built for: the tree it composes and the
 /// parent its top-level nodes attach under.
-struct ComposerParts {
-    shared_state: Rc<ComposerRuntimeState>,
-    slots: Rc<SlotsHost>,
-    applier: Rc<dyn ApplierHost>,
-    runtime: RuntimeHandle,
-    root: Option<NodeId>,
-    initial_parent_frame: InitialParentFrame,
+pub(super) struct ComposerParts {
+    pub(super) shared_state: Rc<ComposerRuntimeState>,
+    pub(super) slots: Rc<SlotsHost>,
+    pub(super) applier: Rc<dyn ApplierHost>,
+    pub(super) runtime: RuntimeHandle,
+    pub(super) root: Option<NodeId>,
+    pub(super) initial_parent_frame: InitialParentFrame,
 }
 
 /// The state of one composition pass. It writes the slot table and queues node changes for the
@@ -790,7 +724,7 @@ impl Composer {
     }
 
     fn finish_slot_host_pass(&self, slots: &SlotsHost) -> Result<SlotPassOutcome, NodeError> {
-        let finished = {
+        let mut finished = {
             let mut applier = self.core.applier.borrow_dyn();
             slots.finish_pass(&mut *applier)
         }?;
@@ -800,7 +734,7 @@ impl Composer {
         }
         self.core.evict_retained_subtrees_for_host(slots)?;
         self.settle_pass_movables(slots)?;
-        slots.complete_pass_cleanup(&finished.outcome);
+        slots.complete_pass_cleanup(&mut finished.outcome);
         Ok(finished.outcome)
     }
 
@@ -1048,7 +982,7 @@ impl Composer {
         {
             log::error!("detached subtree handling failed while closing a group: {err}");
         }
-        self.core.dispose_detached_nodes(&direct_nodes);
+        self.core.dispose_direct_nodes_in_host(host, direct_nodes);
     }
 
     pub(crate) fn close_current_group_body_for_scope(&self, scope: &RecomposeScope) {
@@ -1258,7 +1192,7 @@ impl Composer {
             .unwrap_or_else(|| Rc::clone(&self.core.shared_state));
         let core = site.spin_up_core(shared_state, slots, root, self.current_local_stack());
         let composer = Self::from_core(core);
-        let (result, commands, side_effects, compact_applier) = composer.install(|composer| {
+        let (result, commands, side_effects, outcome) = composer.install(|composer| {
             let (output, outcome) = composer.try_with_slot_host_pass(
                 slots,
                 crate::slot::SlotPassMode::Compose,
@@ -1266,9 +1200,15 @@ impl Composer {
             )?;
             let commands = composer.take_commands();
             let side_effects = composer.take_side_effects();
-            Ok((output, commands, side_effects, outcome.compacted))
+            Ok((output, commands, side_effects, outcome))
         })?;
-        site.flush(commands, compact_applier, side_effects)?;
+        site.flush(
+            slots,
+            &composer.core.shared_state,
+            commands,
+            outcome,
+            side_effects,
+        )?;
         Ok(result)
     }
 

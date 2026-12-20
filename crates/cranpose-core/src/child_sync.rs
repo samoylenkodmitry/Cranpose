@@ -244,16 +244,6 @@ pub(crate) fn cleanup_detached_child(
     }
 }
 
-pub(crate) fn remove_child_and_cleanup_now(
-    applier: &mut dyn Applier,
-    parent_id: NodeId,
-    child_id: NodeId,
-) -> Result<(), NodeError> {
-    let mut deferred_cleanup = DeferredChildCleanupQueue::default();
-    apply_remove_child(applier, parent_id, child_id, &mut deferred_cleanup)?;
-    deferred_cleanup.flush(applier)
-}
-
 fn collect_current_children(applier: &mut dyn Applier, parent_id: NodeId) -> ChildList {
     let mut scratch = SmallVec::<[NodeId; 8]>::new();
     if let Ok(node) = applier.get_mut(parent_id) {

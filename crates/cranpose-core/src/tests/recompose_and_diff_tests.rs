@@ -525,7 +525,12 @@ fn removing_subtree_unmounts_descendants() {
     insert_child_with_reparenting(&mut applier, parent_id, child_id);
     insert_child_with_reparenting(&mut applier, child_id, grandchild_id);
 
-    remove_child_and_cleanup_now(&mut applier, parent_id, child_id).expect("remove subtree");
+    Command::RemoveChild {
+        parent_id,
+        child_id,
+    }
+    .apply(&mut applier)
+    .expect("remove subtree");
 
     assert_eq!(child_unmounts.get(), 1);
     assert_eq!(grandchild_unmounts.get(), 1);

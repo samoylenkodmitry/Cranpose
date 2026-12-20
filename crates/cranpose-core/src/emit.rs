@@ -606,6 +606,11 @@ impl Composer {
         std::mem::take(&mut *self.commands_mut())
     }
 
+    #[inline]
+    pub(crate) fn shared_state(&self) -> &crate::composer::ComposerRuntimeState {
+        &self.core.shared_state
+    }
+
     pub(crate) fn with_commands<R>(&self, f: impl FnOnce(&mut CommandQueue) -> R) -> R {
         f(&mut self.commands_mut())
     }

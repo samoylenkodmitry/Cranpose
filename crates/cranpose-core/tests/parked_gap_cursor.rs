@@ -407,15 +407,23 @@ enum MidDumpReadMode {
     GroupsOnly,
 }
 
+struct OuterPayload;
+struct PrependPayload;
+struct PrependChildPayload;
+struct TailPayload;
+
+type GroupDump = Vec<(usize, cranpose_core::Key, Option<usize>, usize)>;
+
 #[derive(Clone)]
 struct NestedDumpProbe {
     subcompose: Rc<RefCell<SubcomposeState>>,
     read_mode: MidDumpReadMode,
-    mid_dump_groups: Rc<Cell<usize>>,
-    mid_outer_subtree_len: Rc<Cell<usize>>,
-    mid_payload_entries: Rc<Cell<usize>>,
-    mid_node_entries: Rc<Cell<usize>>,
-    mid_group_owners_valid: Rc<Cell<bool>>,
+    borrowed_entries: Rc<RefCell<Vec<cranpose_core::SlotDebugEntry>>>,
+    settled_entries: Rc<RefCell<Vec<cranpose_core::SlotDebugEntry>>>,
+    borrowed_groups: Rc<RefCell<GroupDump>>,
+    settled_groups: Rc<RefCell<GroupDump>>,
+    outer_late_node: Rc<Cell<Option<NodeId>>>,
+    wide_late_node: Rc<Cell<Option<NodeId>>>,
     old_sibling_births: Rc<Cell<usize>>,
 }
 
@@ -425,56 +433,42 @@ impl PartialEq for NestedDumpProbe {
     }
 }
 
-fn record_paused_parent_dump(probe: &NestedDumpProbe) {
+fn emit_tag_id(composer: &cranpose_core::Composer, text: &str) -> NodeId {
+    let id = composer.emit_node(|| ParentTracked::new(Tag(RefCell::default())));
+    composer
+        .with_node_mut::<ParentTracked<Tag>, _>(id, |node| {
+            *node.0.borrow_mut() = text.to_string();
+        })
+        .expect("tag node");
+    id
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DumpCapture {
+    Borrowed,
+    Settled,
+}
+
+fn record_paused_parent_dump(probe: &NestedDumpProbe, capture: DumpCapture) {
     let state_ref = probe.subcompose.borrow();
     match probe.read_mode {
         MidDumpReadMode::EntriesOnly => {
             let entries = state_ref
                 .debug_slot_table_for_slot(SlotId::new(1))
                 .expect("parent slot entries");
-            let group_rows: Vec<_> = entries
-                .iter()
-                .filter(|e| e.kind == SlotDebugEntryKind::Group)
-                .collect();
-            let payload_rows: Vec<_> = entries
-                .iter()
-                .filter(|e| e.kind == SlotDebugEntryKind::Payload)
-                .collect();
-            let node_rows: Vec<_> = entries
-                .iter()
-                .filter(|e| e.kind == SlotDebugEntryKind::Node)
-                .collect();
-            probe.mid_dump_groups.set(group_rows.len());
-            probe.mid_payload_entries.set(payload_rows.len());
-            probe.mid_node_entries.set(node_rows.len());
-            let outer_ok = group_rows
-                .first()
-                .is_some_and(|g| g.line.contains("subtree_len=327"));
-            let valid_owner = |line: &str| {
-                line.contains("owner=AnchorId { id: ")
-                    && !line.contains("owner=AnchorId { id: 0, generation: 0 }")
-            };
-            let node_paths: Vec<&str> = node_rows.iter().map(|n| n.path.as_str()).collect();
-            let owners_ok = payload_rows.iter().all(|p| valid_owner(&p.line))
-                && node_rows.iter().all(|n| valid_owner(&n.line))
-                && node_paths
-                    == vec![
-                        "group[2].node[0]",
-                        "group[27].node[0]",
-                        "group[326].node[0]",
-                    ];
-            probe.mid_group_owners_valid.set(outer_ok && owners_ok);
-            if outer_ok {
-                probe.mid_outer_subtree_len.set(327);
+            match capture {
+                DumpCapture::Borrowed => *probe.borrowed_entries.borrow_mut() = entries,
+                DumpCapture::Settled => *probe.settled_entries.borrow_mut() = entries,
             }
         }
         MidDumpReadMode::GroupsOnly => {
             let groups = state_ref
                 .debug_slot_table_groups_for_slot(SlotId::new(1))
                 .expect("parent slot groups");
-            probe.mid_dump_groups.set(groups.len());
-            probe.mid_outer_subtree_len.set(groups[0].3);
-            probe.mid_group_owners_valid.set(true);
+            match capture {
+                DumpCapture::Borrowed => *probe.borrowed_groups.borrow_mut() = groups,
+                DumpCapture::Settled => *probe.settled_groups.borrow_mut() = groups,
+            }
         }
     }
 }
@@ -487,9 +481,9 @@ fn emit_old_tail_with_nodes(births: &Rc<Cell<usize>>) {
                     if i == 0 {
                         births.set(births.get() + 1);
                     }
-                    i
+                    TailPayload
                 });
-                if i == 0 || i == 299 {
+                if i < 70 || i == 299 {
                     emit_tag(&format!("tail-{i}"));
                 }
             });
@@ -500,6 +494,7 @@ fn emit_old_tail_with_nodes(births: &Rc<Cell<usize>>) {
 #[cranpose_macros::composable]
 fn MidPrependNestedHostRoot(prepend: MutableState<bool>, probe: NestedDumpProbe) {
     let root = emit_parent();
+    let do_prepend = prepend.value();
     let (parent_slots, child_slots) = {
         let mut state = probe.subcompose.borrow_mut();
         state.begin_pass();
@@ -508,28 +503,58 @@ fn MidPrependNestedHostRoot(prepend: MutableState<bool>, probe: NestedDumpProbe)
             state.get_or_create_slots(SlotId::new(2)),
         )
     };
-    let do_prepend = prepend.value();
     let probe_in = probe.clone();
     with_current_composer(|composer| {
         composer
-            .subcompose_in(&parent_slots, Some(root), |composer| {
+            .subcompose_in(&parent_slots, Some(root), move |composer| {
                 with_key(&"outer-parent", || {
+                    remember(|| OuterPayload);
+                    with_key(&"outer-prefix-nodes", || {
+                        for i in 0..70usize {
+                            with_key(&i, || emit_tag(&format!("outer-prefix-{i}")));
+                        }
+                    });
                     if do_prepend {
+                        // Direct node on `outer-parent` after >64 child nodes queues in `late_nodes`.
+                        probe_in
+                            .outer_late_node
+                            .set(Some(emit_tag_id(composer, "outer-late")));
                         with_key(&"wide-prepend", || {
-                            for i in 0..24usize {
+                            let hold = composer.use_value_slot(|| PrependPayload);
+                            for i in 0..70usize {
                                 with_key(&i, || {
-                                    remember(|| i);
-                                    if i == 0 {
-                                        emit_tag("prepended-0");
-                                    }
+                                    remember(|| PrependChildPayload);
+                                    emit_tag(&format!("prepended-{i}"));
                                 });
                             }
-                            let probe_child = probe_in.clone();
+                            // Direct node on `wide-prepend` after >64 child nodes queues in `late_nodes`.
+                            probe_in
+                                .wide_late_node
+                                .set(Some(emit_tag_id(composer, "wide-late")));
+
+                            // Hold a genuine public shared borrow of `parent_slots` via
+                            // `with_slot_value` so `settle_for_introspection`'s `try_borrow_mut()`
+                            // fails and `PendingIntrospection` produces the entire dump.
+                            let probe_borrowed = probe_in.clone();
+                            composer.with_slot_value(hold, |_| {
+                                composer
+                                    .subcompose_in(&child_slots, None, |_| {
+                                        record_paused_parent_dump(
+                                            &probe_borrowed,
+                                            DumpCapture::Borrowed,
+                                        );
+                                    })
+                                    .expect("nested host borrowed read of paused parent");
+                            });
+
+                            // Shared borrow released: reading again at the exact same paused point
+                            // settles the table so we can compare every group, payload, and node.
+                            let probe_settled = probe_in.clone();
                             composer
                                 .subcompose_in(&child_slots, None, |_| {
-                                    record_paused_parent_dump(&probe_child);
+                                    record_paused_parent_dump(&probe_settled, DumpCapture::Settled);
                                 })
-                                .expect("nested host read of paused parent");
+                                .expect("nested host settled read of paused parent");
                         });
                     }
                     emit_old_tail_with_nodes(&probe_in.old_sibling_births);
@@ -550,11 +575,12 @@ fn run_nested_paused_parent_read(read_mode: MidDumpReadMode) -> NestedDumpProbe 
     let probe = NestedDumpProbe {
         subcompose: Rc::new(RefCell::new(SubcomposeState::default())),
         read_mode,
-        mid_dump_groups: Rc::new(Cell::new(0usize)),
-        mid_outer_subtree_len: Rc::new(Cell::new(0usize)),
-        mid_payload_entries: Rc::new(Cell::new(0usize)),
-        mid_node_entries: Rc::new(Cell::new(0usize)),
-        mid_group_owners_valid: Rc::new(Cell::new(false)),
+        borrowed_entries: Rc::new(RefCell::new(Vec::new())),
+        settled_entries: Rc::new(RefCell::new(Vec::new())),
+        borrowed_groups: Rc::new(RefCell::new(Vec::new())),
+        settled_groups: Rc::new(RefCell::new(Vec::new())),
+        outer_late_node: Rc::new(Cell::new(None)),
+        wide_late_node: Rc::new(Cell::new(None)),
         old_sibling_births: Rc::new(Cell::new(0usize)),
     };
 
@@ -581,45 +607,63 @@ fn run_nested_paused_parent_read(read_mode: MidDumpReadMode) -> NestedDumpProbe 
 
 #[test]
 fn nested_host_reads_paused_parent_entries_first_and_groups_first() {
-    // Pass 1: fresh parked state, entries dump ONLY (no prior groups read).
-    // Expected groups: 1 (outer) + 1 (wide-prepend) + 24 (new) + 1 (old-tail) + 300 (old) = 327.
+    // Pass 1: fresh parked state with two open ancestors holding direct pending `late_nodes`,
+    // read under a genuine shared borrow (`with_slot_value`) entries-first, then compared
+    // entry-for-entry against the settled table at the exact same paused point.
     let entries_probe = run_nested_paused_parent_read(MidDumpReadMode::EntriesOnly);
-    assert_eq!(
-        entries_probe.mid_dump_groups.get(),
-        327,
-        "entries-first nested dump must include prefix + parked groups"
+    let borrowed_entries = entries_probe.borrowed_entries.borrow();
+    let settled_entries = entries_probe.settled_entries.borrow();
+    assert!(
+        !borrowed_entries.is_empty(),
+        "borrowed entries must be captured"
     );
     assert_eq!(
-        entries_probe.mid_outer_subtree_len.get(),
-        327,
-        "entries-first nested dump must include deferred outer ancestor span"
+        *borrowed_entries, *settled_entries,
+        "shared-borrow entries dump must match settled dump across every group, payload owner/type, and node"
     );
-    assert_eq!(
-        entries_probe.mid_payload_entries.get(),
-        324,
-        "entries-first nested dump must include all prefix (24) + parked (300) payloads"
-    );
-    assert_eq!(
-        entries_probe.mid_node_entries.get(),
-        3,
-        "entries-first nested dump must include prefix (1) + parked (2) nodes"
+    let outer_late = entries_probe
+        .outer_late_node
+        .get()
+        .expect("outer ancestor direct late node");
+    let wide_late = entries_probe
+        .wide_late_node
+        .get()
+        .expect("wide-prepend direct late node");
+    assert!(
+        borrowed_entries
+            .iter()
+            .any(|e| e.path == "group[0].node[0]" && e.line.contains(&format!("id={outer_late}"))),
+        "outer ancestor direct late node must appear at group[0].node[0]"
     );
     assert!(
-        entries_probe.mid_group_owners_valid.get(),
-        "entries-first payload and node owners plus outer subtree_len must be valid"
+        borrowed_entries.iter().any(|e| {
+            e.kind == SlotDebugEntryKind::Node
+                && e.path.ends_with(".node[0]")
+                && e.path != "group[0].node[0]"
+                && e.line.contains(&format!("id={wide_late}"))
+        }),
+        "second open ancestor direct late node must appear on wide-prepend"
+    );
+    assert_eq!(
+        borrowed_entries
+            .iter()
+            .filter(|e| e.kind == SlotDebugEntryKind::Payload && e.line.contains("TailPayload"))
+            .count(),
+        300,
+        "all 300 parked tail payloads must be visible under shared borrow"
     );
 
-    // Pass 2: fresh parked state, groups dump ONLY (no prior entries read).
+    // Pass 2: fresh parked state, groups-first under shared borrow vs settled.
     let groups_probe = run_nested_paused_parent_read(MidDumpReadMode::GroupsOnly);
-    assert_eq!(
-        groups_probe.mid_dump_groups.get(),
-        327,
-        "groups-first nested dump must include prefix + parked groups"
+    let borrowed_groups = groups_probe.borrowed_groups.borrow();
+    let settled_groups = groups_probe.settled_groups.borrow();
+    assert!(
+        !borrowed_groups.is_empty(),
+        "borrowed groups must be captured"
     );
     assert_eq!(
-        groups_probe.mid_outer_subtree_len.get(),
-        327,
-        "groups-first nested dump must include deferred outer ancestor span"
+        *borrowed_groups, *settled_groups,
+        "shared-borrow groups dump must match settled groups dump"
     );
 }
 
@@ -982,6 +1026,11 @@ fn DeepSameHostDetachParkRoot(
         emit_early_slot_collision_pad(&deep);
     }
     with_key(&"kept-before-late", || {
+        let kept_val = remember(|| 777u32).with(|v| *v);
+        assert_eq!(
+            kept_val, 777,
+            "parked remembered value stays intact across prefix growth"
+        );
         emit_tag("kept");
     });
     if !early {

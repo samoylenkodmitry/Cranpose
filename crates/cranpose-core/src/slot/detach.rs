@@ -2,7 +2,7 @@ use super::{
     CheckedU32Delta, ChildCursor, DetachedSubtree, GroupKey, GroupSideData, SlotTable,
     SlotWriteSessionState, SubtreeRange, checked_u32_delta, checked_usize_to_i64,
 };
-use crate::{AnchorId, Applier, NodeError, NodeId, remove_child_and_cleanup_now};
+use crate::{AnchorId, Applier, NodeError, NodeId, detach_child_from_parent};
 
 impl SlotTable {
     fn flush_group_index_refresh_from(&mut self, start: Option<usize>) {
@@ -394,31 +394,151 @@ impl SlotTable {
     }
 }
 
-pub(crate) fn dispose_detached_node_now(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NodeDisposalStage {
+    UnmountAndRemove,
+    RemoveOnly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PendingNodeDisposal {
+    pub(crate) id: NodeId,
+    pub(crate) generation: u32,
+    pub(crate) stage: NodeDisposalStage,
+}
+
+impl PendingNodeDisposal {
+    pub(crate) const fn new(id: NodeId, generation: u32) -> Self {
+        Self {
+            id,
+            generation,
+            stage: NodeDisposalStage::UnmountAndRemove,
+        }
+    }
+}
+
+pub(crate) struct PendingSubtreeDisposal {
+    subtree: DetachedSubtree,
+    // Remaining roots in reverse order so `pop()` visits them in emission order.
+    // `None` on the first attempt avoids a heap allocation on the happy path.
+    remaining_roots: Option<Vec<PendingNodeDisposal>>,
+}
+
+impl PendingSubtreeDisposal {
+    pub(crate) fn new(subtree: DetachedSubtree) -> Self {
+        Self {
+            subtree,
+            remaining_roots: None,
+        }
+    }
+
+    pub(crate) fn dispose_now(&mut self, applier: &mut dyn Applier) -> Result<(), NodeError> {
+        if let Some(remaining) = self.remaining_roots.as_mut() {
+            return dispose_remaining_roots(remaining, applier);
+        }
+        dispose_fresh_subtree_roots(&self.subtree, applier, &mut self.remaining_roots)
+    }
+
+    pub(crate) fn append_pending_roots(&self, out: &mut Vec<PendingNodeDisposal>) {
+        if let Some(remaining) = &self.remaining_roots {
+            out.extend(remaining.iter().rev().copied());
+        } else {
+            self.subtree.append_disposal_roots(out);
+        }
+    }
+
+    pub(crate) fn into_subtree(self) -> DetachedSubtree {
+        self.subtree
+    }
+}
+
+pub(crate) fn dispose_pending_node_now(
     applier: &mut dyn Applier,
-    node_id: NodeId,
+    pending: &mut PendingNodeDisposal,
 ) -> Result<(), NodeError> {
-    let parent_id = applier.get_mut(node_id).ok().and_then(|node| node.parent());
-    if let Some(parent_id) = parent_id {
-        return remove_child_and_cleanup_now(applier, parent_id, node_id);
+    if applier.node_generation(pending.id) != pending.generation {
+        return Ok(());
     }
-    // A node without a parent left it in the child sync that removed it,
-    // which told it so.
-    if let Ok(node) = applier.get_mut(node_id) {
-        node.unmount();
+    if pending.stage == NodeDisposalStage::UnmountAndRemove {
+        match applier.get_mut(pending.id) {
+            Ok(node) => {
+                if let Some(parent_id) = node.parent() {
+                    detach_child_from_parent(applier, parent_id, pending.id)?;
+                    if applier.node_generation(pending.id) != pending.generation {
+                        return Ok(());
+                    }
+                    match applier.get_mut(pending.id) {
+                        Ok(node) if node.parent().is_some() => return Ok(()),
+                        Ok(node) => {
+                            node.unmount();
+                            pending.stage = NodeDisposalStage::RemoveOnly;
+                        }
+                        Err(NodeError::Missing { .. }) => {
+                            pending.stage = NodeDisposalStage::RemoveOnly;
+                        }
+                        Err(err) => return Err(err),
+                    }
+                } else {
+                    node.unmount();
+                    pending.stage = NodeDisposalStage::RemoveOnly;
+                }
+            }
+            Err(NodeError::Missing { .. }) => {
+                pending.stage = NodeDisposalStage::RemoveOnly;
+            }
+            Err(err) => return Err(err),
+        }
     }
-    match applier.remove(node_id) {
+    match applier.remove(pending.id) {
         Ok(()) | Err(NodeError::Missing { .. }) => Ok(()),
         Err(err) => Err(err),
     }
 }
 
+pub(crate) fn dispose_remaining_roots(
+    remaining: &mut Vec<PendingNodeDisposal>,
+    applier: &mut dyn Applier,
+) -> Result<(), NodeError> {
+    while let Some(mut root) = remaining.pop() {
+        if let Err(err) = dispose_pending_node_now(applier, &mut root) {
+            remaining.push(root);
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn dispose_fresh_subtree_roots(
+    subtree: &DetachedSubtree,
+    applier: &mut dyn Applier,
+    remaining_out: &mut Option<Vec<PendingNodeDisposal>>,
+) -> Result<(), NodeError> {
+    let mut visited = 0usize;
+    let mut failed_at = None;
+    let result = subtree.try_for_each_checked_disposal_root("immediate disposal", |mut root| {
+        if let Err(err) = dispose_pending_node_now(applier, &mut root) {
+            failed_at = Some((visited, root));
+            return Err(err);
+        }
+        visited += 1;
+        Ok(())
+    });
+    if let Err(err) = result {
+        if let Some((failed_index, failed_root)) = failed_at {
+            *remaining_out =
+                Some(subtree.collect_remaining_disposal_roots_rev(failed_index, failed_root));
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 pub(crate) fn dispose_detached_subtree_now(
     applier: &mut dyn Applier,
     subtree: &DetachedSubtree,
 ) -> Result<(), NodeError> {
-    for root in subtree.collect_checked_root_nodes("immediate disposal") {
-        dispose_detached_node_now(applier, root)?;
-    }
-    Ok(())
+    subtree.try_for_each_checked_disposal_root("immediate disposal", |mut root| {
+        dispose_pending_node_now(applier, &mut root)
+    })
 }

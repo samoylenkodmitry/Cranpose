@@ -29,9 +29,15 @@ enum HostFilter {
     Except(usize),
 }
 
+#[derive(Default)]
+pub(crate) struct FlushedDisposalHosts {
+    pub(crate) hosts: Vec<Rc<SlotsHost>>,
+    pub(crate) error: Option<crate::NodeError>,
+}
+
 pub(crate) struct PreparedRetainedDisposal {
     applier_host: Rc<dyn ApplierHost>,
-    nodes: Vec<(crate::NodeId, u32)>,
+    nodes: Vec<crate::slot::PendingNodeDisposal>,
     lifecycle: crate::slot::SlotLifecycleCoordinator,
 }
 
@@ -56,6 +62,8 @@ pub(crate) struct ComposerRuntimeState {
     live_hosts: RefCell<HashMap<usize, Weak<SlotsHost>>>,
     applier_host: RefCell<Option<Weak<dyn ApplierHost>>>,
     pub(crate) movable_owners: MovableOwners,
+    pending_disposal_hosts: RefCell<Vec<Weak<SlotsHost>>>,
+    has_pending_disposal_hosts: Cell<bool>,
     pub(super) branch_folds: Rc<crate::slot::BranchFolds>,
     pub(crate) pausing: crate::pausable::Pausing,
 }
@@ -69,6 +77,8 @@ impl Default for ComposerRuntimeState {
             live_hosts: RefCell::new(HashMap::default()),
             applier_host: RefCell::new(None),
             movable_owners: MovableOwners::default(),
+            pending_disposal_hosts: RefCell::new(Vec::new()),
+            has_pending_disposal_hosts: Cell::new(false),
             branch_folds: Rc::default(),
             pausing: crate::pausable::Pausing::default(),
         }
@@ -149,6 +159,56 @@ impl ComposerRuntimeState {
 
     pub(crate) fn applier_host(&self) -> Option<Rc<dyn ApplierHost>> {
         self.applier_host.borrow().as_ref().and_then(Weak::upgrade)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn note_pending_disposal_host(&self, host: &Rc<SlotsHost>) {
+        let mut hosts = self.pending_disposal_hosts.borrow_mut();
+        if !hosts.iter().any(|held| {
+            held.upgrade()
+                .is_some_and(|existing| Rc::ptr_eq(&existing, host))
+        }) {
+            hosts.push(Rc::downgrade(host));
+        }
+        self.has_pending_disposal_hosts.set(true);
+    }
+
+    #[inline]
+    pub(crate) fn has_pending_disposal_hosts(&self) -> bool {
+        self.has_pending_disposal_hosts.get()
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn flush_pending_disposal_hosts(
+        &self,
+        applier: &mut dyn crate::Applier,
+    ) -> FlushedDisposalHosts {
+        if !self.has_pending_disposal_hosts.replace(false) {
+            return FlushedDisposalHosts::default();
+        }
+        let queued = std::mem::take(&mut *self.pending_disposal_hosts.borrow_mut());
+        let mut hosts = Vec::with_capacity(queued.len());
+        let mut iter = queued.into_iter();
+        while let Some(weak) = iter.next() {
+            let Some(host) = weak.upgrade() else {
+                continue;
+            };
+            if let Err(err) = host.flush_pending_disposals_in_applier(applier) {
+                hosts.push(Rc::clone(&host));
+                let mut rest = self.pending_disposal_hosts.borrow_mut();
+                rest.push(Rc::downgrade(&host));
+                rest.extend(iter);
+                self.has_pending_disposal_hosts.set(true);
+                return FlushedDisposalHosts {
+                    hosts,
+                    error: Some(err),
+                };
+            }
+            hosts.push(host);
+        }
+        FlushedDisposalHosts { hosts, error: None }
     }
 
     pub(crate) fn bind_slots_host(self: &Rc<Self>, host: &Rc<SlotsHost>) {
@@ -312,6 +372,12 @@ impl ComposerRuntimeState {
     #[cold]
     #[inline(never)]
     fn dispose_dropped_movable_outside_pass(&self, dropped: DroppedMovable) {
+        if self.has_pending_movable(dropped.id)
+            && self.movable_retained_anywhere(movable_retain_key(dropped.id))
+        {
+            self.movable_owners.push_dropped(dropped);
+            return;
+        }
         let Some((host, subtree)) = self.take_retained_movable_in(dropped.id, dropped.owner_host)
         else {
             if self
@@ -487,7 +553,7 @@ impl ComposerRuntimeState {
         retention: RetentionManager,
         table: &mut SlotTable,
         lifecycle: &mut crate::slot::SlotLifecycleCoordinator,
-        mut nodes: Option<&mut Vec<(crate::NodeId, u32)>>,
+        mut nodes: Option<&mut Vec<crate::slot::PendingNodeDisposal>>,
     ) {
         for subtree in retention.into_subtrees() {
             subtree.scopes().for_each(RecomposeScope::deactivate);

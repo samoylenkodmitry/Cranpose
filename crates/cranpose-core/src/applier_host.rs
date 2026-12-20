@@ -6,13 +6,15 @@ use std::{
 
 use crate::{
     Applier, NodeError, NodeId, SlotsHost,
-    slot::{DetachedSubtree, SlotLifecycleCoordinator, dispose_detached_node_now},
+    slot::{
+        DetachedSubtree, PendingNodeDisposal, SlotLifecycleCoordinator, dispose_pending_node_now,
+    },
 };
 
 /// Detached node identities and the resources that must outlive their unmount.
 #[derive(Default)]
 pub struct NodeDisposal {
-    nodes: Vec<(NodeId, u32)>,
+    nodes: Vec<PendingNodeDisposal>,
     lifecycle: SlotLifecycleCoordinator,
     slot_hosts: Vec<Rc<SlotsHost>>,
 }
@@ -30,7 +32,10 @@ impl NodeDisposal {
     /// ```
     pub fn new(nodes: Vec<(NodeId, u32)>) -> Self {
         Self {
-            nodes,
+            nodes: nodes
+                .into_iter()
+                .map(|(id, generation)| PendingNodeDisposal::new(id, generation))
+                .collect(),
             lifecycle: SlotLifecycleCoordinator::default(),
             slot_hosts: Vec::new(),
         }
@@ -44,7 +49,7 @@ impl NodeDisposal {
             nodes: disposal
                 .nodes
                 .into_iter()
-                .map(|id| (id, applier.node_generation(id)))
+                .map(|id| PendingNodeDisposal::new(id, applier.node_generation(id)))
                 .collect(),
             lifecycle: SlotLifecycleCoordinator::default(),
             slot_hosts: disposal.slot_hosts,
@@ -52,7 +57,7 @@ impl NodeDisposal {
     }
 
     pub(crate) fn from_host_parts(
-        nodes: Vec<(NodeId, u32)>,
+        nodes: Vec<PendingNodeDisposal>,
         lifecycle: SlotLifecycleCoordinator,
     ) -> Self {
         Self {
@@ -99,15 +104,11 @@ impl NodeDisposalQueue {
                 self.pending.set(false);
                 break;
             };
-            if let Some((node, generation)) = batch.nodes.pop() {
+            if let Some(mut pending) = batch.nodes.pop() {
                 let resume_at = self.batches.borrow().len();
                 self.batches.borrow_mut().push(batch);
-                if applier.node_generation(node) == generation
-                    && let Err(error) = dispose_detached_node_now(applier, node)
-                {
-                    self.batches.borrow_mut()[resume_at]
-                        .nodes
-                        .push((node, generation));
+                if let Err(error) = dispose_pending_node_now(applier, &mut pending) {
+                    self.batches.borrow_mut()[resume_at].nodes.push(pending);
                     return Err(error);
                 }
             } else if let Some(host) = batch.slot_hosts.pop() {

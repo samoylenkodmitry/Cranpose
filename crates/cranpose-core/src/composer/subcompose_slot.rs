@@ -4,10 +4,82 @@
 use std::rc::Rc;
 
 use super::{
-    CapturedCompositionContext, Composer, ComposerRuntimeState, SubcomposeFrame, SubcomposeSite,
-    SubcomposeStackGuard, take_subcompose_frame,
+    CapturedCompositionContext, Composer, ComposerCore, ComposerParts, ComposerRuntimeState,
+    InitialParentFrame, SubcomposeFrame, SubcomposeStackGuard, detach, recycle_commands,
+    take_subcompose_frame,
 };
-use crate::{ApplierHost, NodeError, NodeId, RecomposeScope, SlotsHost, runtime};
+use crate::{
+    ApplierHost, CommandQueue, NodeError, NodeId, RecomposeScope, RuntimeHandle, SlotsHost,
+    composer_context, composition_locals::LocalStackSnapshot, runtime, slots_host::SlotPassOutcome,
+};
+
+#[derive(Clone, Copy)]
+pub(super) struct SubcomposeSite<'a> {
+    pub(super) applier: &'a Rc<dyn ApplierHost>,
+    pub(super) runtime: &'a RuntimeHandle,
+    pub(super) phase: crate::Phase,
+    pub(super) locals_changed: bool,
+}
+
+impl SubcomposeSite<'_> {
+    pub(super) fn spin_up_core(
+        self,
+        shared_state: Rc<ComposerRuntimeState>,
+        slots: &Rc<SlotsHost>,
+        root: Option<NodeId>,
+        locals: LocalStackSnapshot,
+    ) -> Rc<ComposerCore> {
+        let core = Rc::new(ComposerCore::new(ComposerParts {
+            shared_state,
+            slots: Rc::clone(slots),
+            applier: Rc::clone(self.applier),
+            runtime: self.runtime.clone(),
+            root,
+            initial_parent_frame: InitialParentFrame::RealParent,
+        }));
+        core.phase.set(self.phase);
+        core.locals_changed.set(self.locals_changed);
+        let _prev = core.set_local_stack(locals);
+        core
+    }
+
+    #[inline]
+    pub(super) fn flush(
+        &self,
+        slots: &SlotsHost,
+        shared_state: &ComposerRuntimeState,
+        mut commands: CommandQueue,
+        outcome: SlotPassOutcome,
+        side_effects: Vec<Box<dyn FnOnce()>>,
+    ) -> Result<(), NodeError> {
+        {
+            let mut applier = self.applier.borrow_dyn();
+            commands.apply(&mut *applier)?;
+            for update in self.runtime.take_updates() {
+                update.apply(&mut *applier)?;
+            }
+        }
+        if outcome.has_pending_disposals() || shared_state.has_pending_disposal_hosts() {
+            detach::flush_pending_host_disposals(
+                &**self.applier,
+                shared_state,
+                slots,
+                detach::HostDisposalFlush::from_pending(outcome.has_pending_disposals()),
+            )?;
+        }
+        recycle_commands(commands);
+        if outcome.compacted() {
+            self.applier.compact();
+            self.applier.borrow_dyn().clear_recycled_nodes();
+        }
+        composer_context::without_composer(|| {
+            for effect in side_effects {
+                effect();
+            }
+        });
+        Ok(())
+    }
+}
 
 /// Subcomposes `f` into `slots` at `site`, with the runtime state the host
 /// holds or, for a host without one, `fallback_state`'s. See
@@ -36,19 +108,14 @@ pub(super) fn subcompose_slot_at<R>(
     let root_group_key = crate::location_key!();
     // The closure returns no command queue: its result moves out of
     // `install`, and a queue is 312 bytes.
-    let (result, compact_applier) = composer.install(|composer| {
-        let (output, outcome) = composer.try_with_slot_host_pass(
-            slots,
-            crate::slot::SlotPassMode::Compose,
-            |composer| {
-                let output = composer.with_group(root_group_key, |composer| f(composer));
-                if root.is_some() {
-                    composer.pop_parent();
-                }
-                output
-            },
-        )?;
-        Ok((output, outcome.compacted))
+    let (result, outcome) = composer.install(|composer| {
+        composer.try_with_slot_host_pass(slots, crate::slot::SlotPassMode::Compose, |composer| {
+            let output = composer.with_group(root_group_key, |composer| f(composer));
+            if root.is_some() {
+                composer.pop_parent();
+            }
+            output
+        })
     })?;
     let commands = composer.take_commands();
     let side_effects = composer.take_side_effects();
@@ -57,7 +124,13 @@ pub(super) fn subcompose_slot_at<R>(
         guard.leaked = true;
         frame
     };
-    site.flush(commands, compact_applier, side_effects)?;
+    site.flush(
+        slots,
+        &composer.core.shared_state,
+        commands,
+        outcome,
+        side_effects,
+    )?;
     Ok((result, frame.scopes))
 }
 

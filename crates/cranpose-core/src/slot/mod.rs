@@ -44,7 +44,10 @@ pub use debug::{
     SlotDebugAnchor, SlotDebugEntry, SlotDebugEntryKind, SlotDebugGroup, SlotDebugScope,
     SlotDebugSnapshot, SlotRetentionDebugStats, SlotTableDebugStats, SlotTableLocalDebugStats,
 };
-pub(crate) use detach::dispose_detached_node_now;
+pub(crate) use detach::{
+    PendingNodeDisposal, PendingSubtreeDisposal, dispose_fresh_subtree_roots,
+    dispose_pending_node_now, dispose_remaining_roots,
+};
 use groups::{DetachedGroup, ExplicitKeyMap, GroupRecord, GroupSideData};
 pub(crate) use lifecycle::{DeferredDrop, SlotLifecycleCoordinator};
 pub(crate) use movable::{
