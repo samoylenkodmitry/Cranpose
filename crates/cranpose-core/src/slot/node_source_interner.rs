@@ -6,12 +6,38 @@ use std::sync::{
 use super::types::BRANCH_PATH_ROOT;
 use crate::Key;
 
-const NODE_SOURCE_LINEAR_LIMIT: usize = 16;
 pub(super) const NODE_SOURCE_ROOT_ID: u16 = 0;
 pub(super) const NODE_SOURCE_SPILL_ID: u16 = u16::MAX;
 const MAX_INTERNED_NODE_SOURCES: usize = (NODE_SOURCE_SPILL_ID - 1) as usize;
 
-const NODE_SOURCE_CACHE_LEN: usize = 32;
+// A key is a hash: its top bits pick its home slot.
+const NEAR_SLOTS: usize = 32;
+// At most half the slots hold a key, so every probe ends at a vacant slot.
+const NEAR_KEYS: usize = NEAR_SLOTS / 2;
+// A vacant slot holds the root key and the root's id: a probe for the root
+// ends at the first vacant slot with the root's id.
+const VACANT: Key = BRANCH_PATH_ROOT;
+
+#[derive(Clone, Copy)]
+struct FarSlot {
+    key: Key,
+    id: u16,
+}
+
+impl FarSlot {
+    const VACANT: Self = Self {
+        key: VACANT,
+        id: NODE_SOURCE_ROOT_ID,
+    };
+}
+
+enum Probe {
+    Found(u16),
+    // The near table holds every key; the key goes into this vacant slot.
+    Vacant(usize),
+    // The far table holds every key.
+    Far,
+}
 
 static NEXT_NODE_SOURCE_INTERNER_ID: AtomicU32 = AtomicU32::new(1);
 
@@ -75,9 +101,15 @@ pub(super) struct NodeSourceInterner {
     inline_keys: [Key; INLINE_NODE_SOURCES_CAP],
     inline_len: u8,
     overflow_keys: Vec<Key>,
-    index: crate::collections::map::HashMap<u64, u64>,
-    fast_keys: [Key; NODE_SOURCE_CACHE_LEN],
-    fast_ids: [u16; NODE_SOURCE_CACHE_LEN],
+    // Every key while there are at most NEAR_KEYS, probed linearly from its
+    // home. Past that, the key the far table last gave for each home. Keys
+    // and ids lie apart: ten bytes a slot, where a pair would take sixteen.
+    near_keys: [Key; NEAR_SLOTS],
+    near_ids: [u16; NEAR_SLOTS],
+    // Empty while the near table holds every key; past that every key,
+    // probed linearly from its home, in a power of two of slots at most half
+    // full.
+    far: Vec<FarSlot>,
     snapshot: Option<Arc<NodeSourceSnapshot>>,
 }
 
@@ -88,9 +120,9 @@ impl Default for NodeSourceInterner {
             inline_keys: [Key(0); INLINE_NODE_SOURCES_CAP],
             inline_len: 0,
             overflow_keys: Vec::new(),
-            index: crate::collections::map::HashMap::default(),
-            fast_keys: [Key(0); NODE_SOURCE_CACHE_LEN],
-            fast_ids: [0; NODE_SOURCE_CACHE_LEN],
+            near_keys: [VACANT; NEAR_SLOTS],
+            near_ids: [NODE_SOURCE_ROOT_ID; NEAR_SLOTS],
+            far: Vec::new(),
             snapshot: None,
         }
     }
@@ -105,20 +137,6 @@ impl NodeSourceInterner {
     #[inline]
     fn len(&self) -> usize {
         usize::from(self.inline_len) + self.overflow_keys.len()
-    }
-
-    fn find_linear(&self, key: Key) -> Option<u16> {
-        let inline_len = usize::from(self.inline_len);
-        if let Some(pos) = self.inline_keys[..inline_len]
-            .iter()
-            .position(|&known| known == key)
-        {
-            return Some(u16::try_from(pos + 1).expect("linear interner fits in u16"));
-        }
-        self.overflow_keys
-            .iter()
-            .position(|&known| known == key)
-            .map(|pos| u16::try_from(inline_len + pos + 1).expect("linear interner fits in u16"))
     }
 
     fn push_key(&mut self, key: Key) -> u16 {
@@ -163,9 +181,8 @@ impl NodeSourceInterner {
     }
 
     #[inline]
-    fn fast_slot(key: Key) -> usize {
-        let mixed = key.0.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        ((mixed >> 59) as usize) & (NODE_SOURCE_CACHE_LEN - 1)
+    fn near_home(key: Key) -> usize {
+        (key.0 >> (u64::BITS - NEAR_SLOTS.trailing_zeros())) as usize
     }
 
     #[inline]
@@ -174,74 +191,119 @@ impl NodeSourceInterner {
     }
 
     #[inline]
+    fn probe_near(&self, key: Key) -> Probe {
+        let mut slot = Self::near_home(key);
+        loop {
+            let known = self.near_keys[slot];
+            if known == key {
+                return Probe::Found(self.near_ids[slot]);
+            }
+            if known == VACANT || !self.far.is_empty() {
+                break;
+            }
+            slot = (slot + 1) % NEAR_SLOTS;
+        }
+        if self.far.is_empty() {
+            Probe::Vacant(slot)
+        } else {
+            Probe::Far
+        }
+    }
+
+    // The key's id, or the vacant slot of the far table where it goes.
+    #[inline]
+    fn probe_far(&self, key: Key) -> Result<u16, usize> {
+        let slots = self.far.len();
+        let mut slot = (key.0 >> (u64::BITS - slots.trailing_zeros())) as usize;
+        loop {
+            let known = self.far[slot];
+            if known.key == key {
+                return Ok(known.id);
+            }
+            if known.key == VACANT {
+                return Err(slot);
+            }
+            slot = (slot + 1) & (slots - 1);
+        }
+    }
+
+    #[inline]
     pub(super) fn lookup(&self, key: Key) -> Option<u16> {
-        if key == BRANCH_PATH_ROOT {
-            return Some(NODE_SOURCE_ROOT_ID);
+        match self.probe_near(key) {
+            Probe::Found(id) => Some(id),
+            Probe::Vacant(_) => None,
+            Probe::Far => self.probe_far(key).ok(),
         }
-        let slot = Self::fast_slot(key);
-        let cached = self.fast_ids[slot];
-        if cached != 0 && self.fast_keys[slot] == key {
-            return Some(cached);
-        }
-        if self.index.is_empty() {
-            return self.find_linear(key);
-        }
-        self.index
-            .get(&{ key.0 })
-            .and_then(|&id| u16::try_from(id).ok())
     }
 
     #[inline]
     pub(super) fn intern(&mut self, key: Key) -> u16 {
-        if key == BRANCH_PATH_ROOT {
-            return NODE_SOURCE_ROOT_ID;
+        match self.probe_near(key) {
+            Probe::Found(id) => id,
+            Probe::Vacant(slot) => self.insert_near(key, slot),
+            Probe::Far => self.intern_far(key),
         }
-        let slot = Self::fast_slot(key);
-        let cached = self.fast_ids[slot];
-        if cached != 0 && self.fast_keys[slot] == key {
-            return cached;
-        }
-        self.intern_miss(key, slot)
     }
 
     #[cold]
     #[inline(never)]
-    fn intern_miss(&mut self, key: Key, slot: usize) -> u16 {
-        if self.index.is_empty() {
-            if let Some(id) = self.find_linear(key) {
-                self.fast_keys[slot] = key;
-                self.fast_ids[slot] = id;
-                return id;
-            }
-            if self.len() < NODE_SOURCE_LINEAR_LIMIT {
-                let id = self.push_key(key);
-                self.fast_keys[slot] = key;
-                self.fast_ids[slot] = id;
-                return id;
-            }
-            self.index.reserve(self.len() + 1);
-            let inline_len = usize::from(self.inline_len);
-            for (pos, &known) in self.inline_keys[..inline_len].iter().enumerate() {
-                self.index.insert(known.0, (pos + 1) as u64);
-            }
-            for (pos, &known) in self.overflow_keys.iter().enumerate() {
-                self.index.insert(known.0, (inline_len + pos + 1) as u64);
-            }
-        }
-        if let Some(&id) = self.index.get(&{ key.0 }) {
-            let id = u16::try_from(id).expect("interned id fits in u16");
-            self.fast_keys[slot] = key;
-            self.fast_ids[slot] = id;
-            return id;
-        }
-        if self.len() >= MAX_INTERNED_NODE_SOURCES {
-            return NODE_SOURCE_SPILL_ID;
-        }
+    fn insert_near(&mut self, key: Key, slot: usize) -> u16 {
         let id = self.push_key(key);
-        self.index.insert(key.0, u64::from(id));
-        self.fast_keys[slot] = key;
-        self.fast_ids[slot] = id;
+        if self.len() <= NEAR_KEYS {
+            self.near_keys[slot] = key;
+            self.near_ids[slot] = id;
+        } else {
+            self.rebuild_far();
+            self.near_keys = [VACANT; NEAR_SLOTS];
+            self.near_ids = [NODE_SOURCE_ROOT_ID; NEAR_SLOTS];
+        }
         id
+    }
+
+    // The key's id from the far table, which the key's home in the near
+    // table then keeps.
+    #[inline(never)]
+    fn intern_far(&mut self, key: Key) -> u16 {
+        let id = match self.probe_far(key) {
+            Ok(id) => id,
+            Err(_) if self.is_full() => return NODE_SOURCE_SPILL_ID,
+            Err(slot) => {
+                let id = self.push_key(key);
+                if 2 * self.len() <= self.far.len() {
+                    self.far[slot] = FarSlot { key, id };
+                } else {
+                    self.rebuild_far();
+                }
+                id
+            }
+        };
+        let home = Self::near_home(key);
+        self.near_keys[home] = key;
+        self.near_ids[home] = id;
+        id
+    }
+
+    // Puts every key into a far table of twice as many slots as keys,
+    // rounded up to a power of two.
+    fn rebuild_far(&mut self) {
+        let slots = (2 * self.len()).next_power_of_two();
+        if self.far.capacity() < slots {
+            self.far = Vec::with_capacity(slots);
+        }
+        self.far.clear();
+        self.far.resize(slots, FarSlot::VACANT);
+        let shift = u64::BITS - slots.trailing_zeros();
+        let inline_len = usize::from(self.inline_len);
+        let keys = self.inline_keys[..inline_len]
+            .iter()
+            .chain(&self.overflow_keys);
+        for (&key, id) in keys.zip(1..) {
+            let mut slot = (key.0 >> shift) as usize;
+            while self.far[slot].key != VACANT {
+                slot = (slot + 1) & (slots - 1);
+            }
+            self.far[slot] = FarSlot { key, id };
+        }
     }
 
     #[inline]
@@ -265,14 +327,15 @@ impl NodeSourceInterner {
         self.id = NEXT_NODE_SOURCE_INTERNER_ID.fetch_add(1, Ordering::Relaxed);
         self.inline_len = 0;
         self.overflow_keys.clear();
-        self.index.clear();
-        self.fast_ids = [0; NODE_SOURCE_CACHE_LEN];
+        self.near_keys = [VACANT; NEAR_SLOTS];
+        self.near_ids = [NODE_SOURCE_ROOT_ID; NEAR_SLOTS];
+        self.far.clear();
         self.snapshot = None;
     }
 
     pub(super) fn shrink_to_fit(&mut self) {
         self.overflow_keys.shrink_to_fit();
-        self.index.shrink_to_fit();
+        self.far.shrink_to_fit();
         if self.len() == 0 {
             self.snapshot = None;
         }

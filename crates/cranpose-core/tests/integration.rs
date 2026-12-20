@@ -20,6 +20,7 @@ mod memory_applier_slab;
 mod movable_lifetime;
 mod nested_context;
 mod node_marks;
+mod node_sources;
 #[path = "support/ordered_parent.rs"]
 mod ordered_parent;
 mod pausable_content;
