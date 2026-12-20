@@ -74,7 +74,9 @@ fn clock_offset() -> Duration {
     Duration::ZERO
 }
 
-/// Drives [`FIRST_SCREEN_SPAN`] deterministically in integration tests.
+/// A test clock for the first screen's recording window: the two seconds
+/// after a renderer's first frame, whose draws the renderer records as its
+/// first screen's. Integration tests advance it instead of waiting.
 #[cfg(feature = "test-support")]
 pub struct FirstScreenClock {
     _private: (),
