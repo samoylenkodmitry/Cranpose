@@ -6,20 +6,26 @@ static HOLDS: (Mutex<(u32, u64)>, Condvar) = (Mutex::new((0, 0)), Condvar::new()
 /// Holds every background pipeline build that starts while it is held until
 /// it is dropped, so integration tests can let a renderer go while its
 /// compiler is inside a build.
-pub struct CompileHoldGuard(());
+pub struct CompileHoldGuard {
+    held_at_install: u64,
+}
 
 impl CompileHoldGuard {
     /// Installs a process-wide hold until this guard is dropped.
     pub fn install() -> Self {
         let (state, _) = &HOLDS;
-        state.lock().unwrap_or_else(PoisonError::into_inner).0 += 1;
-        Self(())
+        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.0 += 1;
+        Self {
+            held_at_install: state.1,
+        }
     }
 
-    /// How many background builds waited on a hold so far.
+    /// How many background builds waited on a hold since this guard was
+    /// installed.
     pub fn held_builds(&self) -> u64 {
         let (state, _) = &HOLDS;
-        state.lock().unwrap_or_else(PoisonError::into_inner).1
+        state.lock().unwrap_or_else(PoisonError::into_inner).1 - self.held_at_install
     }
 }
 
