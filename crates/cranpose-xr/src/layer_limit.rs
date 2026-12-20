@@ -8,6 +8,8 @@
 
 // The number of layers that every runtime takes: `XR_MIN_COMPOSITION_LAYERS_SUPPORTED`.
 const GUARANTEED: usize = 16;
+// Floor when a runtime refuses even the guaranteed count (for example under system overlays).
+const MIN_LAYERS: usize = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LayerLimit {
@@ -51,12 +53,18 @@ impl LayerLimit {
     }
 
     // Takes note that the runtime refused a frame of `layers`. Returns whether the limit fell, so
-    // that the next frame can have fewer layers. A refused frame of the guaranteed number or fewer
-    // has nothing to drop, and a limit that sits at the guaranteed number cannot fall.
+    // that the next frame can have fewer layers. A refusal above the guaranteed count drops to the
+    // guaranteed count first. A further refusal steps down one layer below the smaller of `layers`
+    // and the current cap, down to `MIN_LAYERS`.
     pub(crate) fn refused(&mut self, layers: usize) -> bool {
-        let falls = layers > GUARANTEED && self.taken > GUARANTEED;
+        let next = if self.taken > GUARANTEED && layers > GUARANTEED {
+            GUARANTEED
+        } else {
+            layers.min(self.taken).saturating_sub(1).max(MIN_LAYERS)
+        };
+        let falls = next < self.taken;
         if falls {
-            self.taken = GUARANTEED;
+            self.taken = next;
         }
         falls
     }
