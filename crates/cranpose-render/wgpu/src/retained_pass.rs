@@ -625,16 +625,7 @@ impl GpuRenderer {
     }
 
     pub(crate) fn retained_glyph_quads_ready(&self, depth: PassDepth, quads: GlyphQuads) -> bool {
-        let resource = self.pipelines.glyph_atlas_pipeline_resource(depth, quads);
-        if resource.is_ready_now(&self.pipelines.compiler, self.pipelines.adapter_backend) {
-            return true;
-        }
-        quads == GlyphQuads::Aligned
-            && self
-                .pipelines
-                .glyph_atlas_pipeline_resource(depth, GlyphQuads::Plain)
-                .built()
-                .is_some()
+        self.pipelines.glyph_atlas_pipeline_ready_now(depth, quads)
     }
 
     pub(crate) fn end_retained_frame(

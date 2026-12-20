@@ -65,6 +65,9 @@ impl EffectRenderer {
         visit(PassDepth::Off, &self.offset_pipeline, &|| {
             self.offset_pipeline_job(device)
         });
+        visit(PassDepth::Off, self.glass_interior.pipeline(), &|| {
+            self.glass_interior.pipeline_job(device)
+        });
         for blend_mode in [BlendMode::SrcOver, BlendMode::Src, BlendMode::DstOut] {
             for variant in CompositeVariant::ALL {
                 visit(

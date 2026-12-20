@@ -155,7 +155,11 @@ impl GlassInteriorPipeline {
         Some((pipeline.clone(), inner))
     }
 
-    fn pipeline_job(&self, device: &wgpu::Device) -> FixedPipelineJob {
+    pub(super) fn pipeline(&self) -> &FixedPipeline {
+        &self.pipeline
+    }
+
+    pub(super) fn pipeline_job(&self, device: &wgpu::Device) -> FixedPipelineJob {
         fullscreen_pipeline_job(
             device,
             self.pipeline_cache.as_ref(),

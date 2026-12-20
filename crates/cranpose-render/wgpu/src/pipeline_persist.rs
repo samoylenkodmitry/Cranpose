@@ -10,7 +10,9 @@ use std::{
 use web_time::{Duration, Instant};
 
 use crate::{
-    pipeline_disk_cache::{PERSIST_LOCK, file_header_bytes, file_path, write_atomic_parts},
+    pipeline_disk_cache::{
+        BUILD_KEY_LEN, PERSIST_LOCK, file_header_bytes, file_path, write_atomic_parts,
+    },
     pipeline_recorder::PipelineRecorder,
     pipeline_records::{PipelineRecords, Recorded, ShaderPipelineRecord},
 };
@@ -150,7 +152,9 @@ fn write_file(job: &mut WatcherJob) {
     let _guard = PERSIST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let disk_generation = current_path_generation(&job.path);
     if disk_generation != job.path_generation {
-        if let Some(disk_records) = crate::pipeline_disk_cache::read_records(&job.path) {
+        if let Some(disk_records) =
+            crate::pipeline_disk_cache::read_records(&job.path, job.build_key)
+        {
             job.previous = Arc::new(merge_records(&job.previous, disk_records));
         }
         job.path_generation = disk_generation;
@@ -187,7 +191,10 @@ fn write_file(job: &mut WatcherJob) {
             let shaders = recent(&session_shaders, &prev_shaders);
             let fixed = recent(&drawn.fixed, &prev_fixed);
             let count = shapes.len() + shaders.len() + fixed.len();
-            (file_header_bytes(&shapes, &shaders, &fixed), count)
+            (
+                file_header_bytes(job.build_key, &shapes, &shaders, &fixed),
+                count,
+            )
         } else {
             let shaders = if previous.from_other_build {
                 warmed_after_update(&previous.shaders, &warmed)
@@ -196,7 +203,7 @@ fn write_file(job: &mut WatcherJob) {
             };
             let count = previous.shapes.len() + shaders.len() + prev_fixed.len();
             (
-                file_header_bytes(&previous.shapes, &shaders, &prev_fixed),
+                file_header_bytes(job.build_key, &previous.shapes, &shaders, &prev_fixed),
                 count,
             )
         }
@@ -593,6 +600,7 @@ struct WatcherJob {
     path: PathBuf,
     previous: Arc<PipelineRecords>,
     recorder: PipelineRecorder,
+    build_key: [u8; BUILD_KEY_LEN],
     written: u64,
     // The recorder's revision the file was last written or found at.
     records_written: Option<u64>,
@@ -757,6 +765,7 @@ pub(crate) fn spawn_persist_watcher(
     cache: Option<wgpu::PipelineCache>,
     previous: Arc<PipelineRecords>,
     recorder: PipelineRecorder,
+    build_key: [u8; BUILD_KEY_LEN],
 ) -> Option<PersistWatcher> {
     let path = file_path()?;
     let path_generation = current_path_generation(&path);
@@ -765,6 +774,7 @@ pub(crate) fn spawn_persist_watcher(
         path,
         previous,
         recorder,
+        build_key,
         written: 0,
         records_written: None,
         path_generation,
