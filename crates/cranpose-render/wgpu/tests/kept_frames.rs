@@ -46,10 +46,7 @@ fn a_replaced_scene_draws_itself_and_not_the_frame_kept_for_the_one_before() {
         WIDTH,
         HEIGHT,
         wgpu::TextureFormat::Rgba8Unorm,
-        wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::COPY_SRC
-            | wgpu::TextureUsages::COPY_DST
-            | wgpu::TextureUsages::TEXTURE_BINDING,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
     let drawn = |renderer: &mut cranpose_render_wgpu::WgpuRenderer| {
         support::render_drawn(renderer, &texture, &view).expect("the frame renders");
@@ -212,5 +209,103 @@ fn bounded_multi_surface_kept_pixels_persist_and_reuse_on_relaunch() {
     assert_eq!(
         first_pixels, second_pixels,
         "relaunch pixels loaded from kept-pixels cache must match initial render"
+    );
+}
+
+fn make_swapchain_catchup_scene(width: u32, height: u32) -> LayerNode {
+    // Cover the window > 2x so `keeps_copy` routes swapchain catch-up images
+    // through the composition target (`Repaint::Nothing`, 1 copy pass).
+    let mut children: Vec<_> = (0..130)
+        .map(|i| {
+            support::solid_rect(
+                Rect {
+                    x: (i % 16) as f32 * 8.0,
+                    y: (i / 16) as f32 * 6.0,
+                    width: 6.0,
+                    height: 4.0,
+                },
+                Color(0.1, 0.12, 0.15 + (i % 4) as f32 * 0.05, 1.0),
+            )
+        })
+        .collect();
+    children.extend(crate::offscreen_shader_layers::distinct_offscreen_shader_cells(1, 16));
+    support::page_graph(width, height, children)
+}
+
+fn settle_three_swapchain_images(
+    renderer: &mut support::LockedRenderer,
+    images: &[(wgpu::Texture, wgpu::TextureView)],
+) -> bool {
+    let mut saw_copy_frame = false;
+    support::settle_swapchain_images(renderer, images, [true; 3], 0, |st| {
+        if st.pipelines_settled() && st.layer_cache_hits == 0 && st.layer_cache_misses == 0 {
+            saw_copy_frame = true;
+        }
+    });
+    saw_copy_frame
+}
+
+#[test]
+fn swapchain_catch_up_copy_frames_persist_kept_pixels_to_disk() {
+    let _lock = support::gpu_test_lock();
+    let files = crate::pipeline_cache_lifecycle::CacheFiles::new();
+    let cache = files.select("kept-swapchain-catchup.bin");
+    let (width, height) = (160, 64);
+    let headless = support::device::HeadlessDevice::request(
+        wgpu::Backends::all(),
+        wgpu::Limits::default(),
+        "kept-swapchain-catchup",
+    )
+    .expect("GPU required");
+    let mut renderer = support::LockedRenderer::on_device_compiling_in_background(&headless);
+    let device = renderer.try_device().expect("device").clone();
+    let desc = cranpose_render_wgpu::texture_2d_descriptor(
+        Some("kept-swapchain-catchup"),
+        (width, height),
+        wgpu::TextureFormat::Bgra8Unorm,
+        wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    let images: Vec<_> = (0..3)
+        .map(|_| {
+            let tex = device.create_texture(&desc);
+            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            (tex, view)
+        })
+        .collect();
+    renderer
+        .scene_mut()
+        .describe(&make_swapchain_catchup_scene(width, height));
+    // Hold background compiles through Frame 0..2 so all 3 swapchain images
+    // show stand-ins; once compiles land, image 0 catches up via the
+    // composition target and images 1..2 copy it via `Repaint::Nothing`.
+    let hold = cranpose_render_wgpu::CompileHoldGuard::install();
+    for (idx, (tex, view)) in images.iter().enumerate() {
+        let idx_u32 = u32::try_from(idx).expect("swapchain index fits in u32");
+        support::draw_settled(&mut renderer, |r| {
+            r.render_swapchain_image_for_tests(tex, view, idx_u32, 3, false)
+        })
+        .expect("stand-in swapchain frame");
+    }
+    drop(hold);
+    let saw_copy_frame = settle_three_swapchain_images(&mut renderer, &images);
+    assert!(
+        saw_copy_frame,
+        "swapchain images 1..2 after settling must catch up via Repaint::Nothing copy frames"
+    );
+    for _ in 0..32 {
+        if !renderer.needs_frame_warmup() {
+            break;
+        }
+        assert!(renderer.shows_scene(width, height));
+        std::thread::yield_now();
+    }
+    assert!(!renderer.needs_frame_warmup());
+    drop(renderer);
+    assert!(
+        std::fs::metadata(cache.with_extension("pixels")).is_ok_and(|meta| meta.len() > 0),
+        "swapchain catch-up copy frames must persist kept shader outputs to disk"
     );
 }

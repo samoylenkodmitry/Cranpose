@@ -15,6 +15,8 @@ pub use crate::device_pipeline_cache::{DeviceCacheHandle, retain_device_cache};
 #[cfg(feature = "test-support")]
 pub use crate::pipeline_persist::QuietClock;
 pub(crate) use crate::pipeline_persist::{PersistWatcher, note_change, spawn_persist_watcher};
+#[cfg(feature = "test-support")]
+pub use crate::pipeline_recorder::FirstScreenClock;
 use crate::pipeline_records::{self, PipelineRecords, Recorded, ShaderPipelineRecord};
 
 static WHOLE_READS: AtomicU64 = AtomicU64::new(0);
@@ -106,10 +108,15 @@ pub(crate) enum FirstScreenPipelines {
 }
 
 impl FirstScreenPipelines {
-    // Whether recorded pipelines of this build are already compiled in the
-    // app-managed driver blob (`Cached`) or the OS/driver cache (`Compiled`),
-    // so drawing them builds/joins synchronously instead of racing stand-ins.
-    pub(crate) fn trusts_recorded(self) -> bool {
+    // Whether an app-managed driver `wgpu::PipelineCache` blob holds this
+    // build's compiled machine code so draws load cache hits on Frame 0.
+    pub(crate) fn uses_driver_cache(self) -> bool {
+        matches!(self, Self::Cached)
+    }
+
+    // Whether this build already recorded its first-screen pipelines on this
+    // adapter/driver, so background warm-up workers can start immediately.
+    pub(crate) fn has_same_build_records(self) -> bool {
         !matches!(self, Self::Cold)
     }
 }

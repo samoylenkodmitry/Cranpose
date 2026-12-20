@@ -160,7 +160,10 @@ impl RendererPipelines {
     // one drew for count as `count_landings` finds them landed.
     pub(crate) fn landings(&self) -> u64 {
         #[cfg(not(target_arch = "wasm32"))]
-        let built = self.landing.as_ref().map_or(0, |landing| landing.built());
+        let built = self
+            .landing
+            .as_ref()
+            .map_or(0, |landing| landing.visible_built());
         #[cfg(target_arch = "wasm32")]
         let built = self.compiler.landings();
         built + self.shape_pipelines.landings() + self.stand_ins.deferrals.get()
@@ -204,7 +207,7 @@ impl RendererPipelines {
                     live_epoch: 1,
                 };
             };
-            let current = landing.built();
+            let current = landing.visible_built();
             let kept = self.stand_ins.kept();
             if let Some(cap) = culled_landings
                 && cap < current
@@ -219,17 +222,17 @@ impl RendererPipelines {
                     live_epoch,
                 };
             }
-            // Read `take_landed` before `built`, and `live_epoch` after `built`:
+            // Read `take_landed` before `visible_built`, and `live_epoch` after `visible_built`:
             // `rollback_failed_spawns` advances `epoch_state` before `abandon_without_wake`
             // bumps `built` and sets `landed`, so observing either guarantees the new epoch.
             let landed = landing.take_landed();
-            let built = landing.built();
+            let built = landing.visible_built();
             let live_epoch = self.live_epoch_for(kept);
             let next = match culled_landings {
                 Some(cap) => built.min(cap).max(self.built_at_frame_start),
                 None => built,
             };
-            if next < built {
+            if next < built && !landing.barrier_active() {
                 landing.await_since(next);
             }
             let built_landed =
@@ -655,8 +658,10 @@ impl RendererPipelines {
         // while their own compiles.
         let ready = ready.or_else(|| {
             (quads == GlyphQuads::Aligned).then_some(())?;
-            self.glyph_atlas_pipeline_resource(depth, GlyphQuads::Plain)
-                .built()
+            let plain = self.glyph_atlas_pipeline_resource(depth, GlyphQuads::Plain);
+            (!self.compiler.holds_pipeline(plain.slot_addr()))
+                .then(|| plain.built())
+                .flatten()
         });
         if ready.is_none() {
             if depth == PassDepth::Off {
@@ -870,24 +875,6 @@ impl RendererPipelines {
     fn await_landing(&self, dep: PendingPipeline) {
         self.stand_ins.note(dep);
         self.await_landing_over_stand_ins();
-    }
-
-    // Asks for the frame after the next pipeline lands: this frame's image
-    // shows stand-ins, which that frame draws again.
-    pub(crate) fn await_landing_over_stand_ins(&self) {
-        self.drew_placeholder.set(true);
-        self.recorder.hold_first_screen();
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(landing) = &self.landing {
-            landing.await_since(self.built_at_frame_start);
-        }
-    }
-
-    pub(super) fn clear_awaited_landing(&self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(landing) = &self.landing {
-            landing.clear_await();
-        }
     }
 
     pub(super) fn deferred_fill_due(&self, warmup_due_in: Option<web_time::Duration>) -> bool {

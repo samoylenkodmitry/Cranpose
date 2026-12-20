@@ -1053,7 +1053,9 @@ impl EffectRenderer {
             .or_else(|| {
                 variant.sampling.then_some(())?;
                 let general = CompositeVariant::new(false, variant.depth);
-                self.blit_pipeline_target(blend_mode, general).0.built()
+                self.blit_pipeline_target(blend_mode, general)
+                    .0
+                    .built_if_unheld(&self.compiler)
             });
         if pipeline.is_none() {
             self.note_skipped(resource);
@@ -1071,14 +1073,6 @@ impl EffectRenderer {
                 resource,
                 crate::pending_pipelines::PendingKind::Other,
             ));
-    }
-
-    pub(crate) fn clear_skipped_pending(&self) {
-        self.skipped.pending.borrow_mut().clear();
-    }
-
-    pub(crate) fn skipped_pending_len(&self) -> usize {
-        self.skipped.pending.borrow().len()
     }
 
     pub(crate) fn extend_skipped_pending_since(

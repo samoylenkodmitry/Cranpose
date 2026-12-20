@@ -110,6 +110,17 @@ impl ShaderPipeline {
         J: FnOnce() -> Option<wgpu::RenderPipeline> + CompilerSend + 'static,
     {
         use crate::pipeline_compiler::QueueState;
+        if compiler.holding_effects() || compiler.holds_pipeline(self.resource.slot_addr()) {
+            if self.resource.get().is_none()
+                && compiler.queue_state(self.queued_epoch.get()) == QueueState::Enqueue
+            {
+                let assigned = self
+                    .resource
+                    .queue(compiler, CompileLane::Demanded, backend, job());
+                self.queued_epoch.set(assigned);
+            }
+            return None;
+        }
         if let Some(built) = self.resource.get() {
             return built
                 .as_ref()

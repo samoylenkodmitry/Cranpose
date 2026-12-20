@@ -1,0 +1,316 @@
+use std::sync::{
+    Mutex, OnceLock,
+    atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+};
+
+const LANDING_IDLE: u8 = 0;
+const LANDING_AWAITING: u8 = 1;
+const LANDING_LANDED: u8 = 2;
+
+const HOLD_NONE: u8 = 0;
+const HOLD_SLOTS: u8 = 1;
+const HOLD_EFFECTS: u8 = 2;
+
+use super::BarrierUpdate;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BarrierRelease {
+    WhenSatisfied,
+    Force,
+}
+
+struct SceneSwapBarrier {
+    deps: Vec<crate::pending_pipelines::PendingPipeline>,
+    // Sorted unique `Arc::as_ptr` addresses of `deps` held back until every
+    // pipeline in the scene's batch is ready to swap in together.
+    held_slots: Vec<usize>,
+    live_epoch: u64,
+}
+
+impl SceneSwapBarrier {
+    fn is_satisfied(&self) -> bool {
+        self.deps.is_empty()
+            || self.deps.iter().any(|dep| dep.cancelled(self.live_epoch))
+            || self
+                .deps
+                .iter()
+                .all(crate::pending_pipelines::PendingPipeline::pipeline_landed)
+    }
+}
+
+// Tells a renderer that drew a placeholder when a pipeline lands, so it
+// draws again with the pipeline instead of the placeholder.
+#[derive(Default)]
+pub(crate) struct Landing {
+    pub(super) queued: AtomicU64,
+    built: AtomicU64,
+    // Single-atomic state machine (IDLE -> AWAITING -> LANDED -> IDLE) so
+    // clearing an await cannot race with a concurrent completion setting landed.
+    state: AtomicU8,
+    hold_mode: AtomicU8,
+    barrier_active: AtomicBool,
+    frozen_built: AtomicU64,
+    barrier_releases: AtomicU64,
+    barrier: Mutex<Option<SceneSwapBarrier>>,
+    wake: OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl Landing {
+    // The pipelines the background threads have built.
+    pub(crate) fn built(&self) -> u64 {
+        self.built.load(Ordering::Acquire)
+    }
+
+    // The landing count visible to frame damage and cache invalidation: frozen
+    // while an atomic scene swap-in barrier awaits the full required set so
+    // individual background completions never trigger partial redraws.
+    pub(crate) fn visible_built(&self) -> u64 {
+        if self.barrier_active.load(Ordering::Acquire) {
+            self.frozen_built.load(Ordering::Acquire)
+        } else {
+            self.built
+                .load(Ordering::Acquire)
+                .saturating_add(self.barrier_releases.load(Ordering::Acquire))
+        }
+    }
+
+    // Whether a queued pipeline has not been built yet.
+    pub(crate) fn in_flight(&self) -> bool {
+        self.queued.load(Ordering::Acquire) != self.built()
+    }
+
+    pub(crate) fn barrier_active(&self) -> bool {
+        self.barrier_active.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn has_released_barrier(&self) -> bool {
+        self.barrier_releases.load(Ordering::Acquire) > 0
+    }
+
+    // Holds effect and shader pipelines on Frame 0 of a `Compiled` relaunch so
+    // ready base pipelines (shapes, glyphs, blits) draw at full speed while
+    // effects and shaders swap in atomically at one frame boundary.
+    pub(crate) fn hold_effects_for_first_screen(&self, mut fixed_effect_slots: Vec<usize>) {
+        fixed_effect_slots.sort_unstable();
+        fixed_effect_slots.dedup();
+        *self
+            .barrier
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(SceneSwapBarrier {
+            deps: Vec::new(),
+            held_slots: fixed_effect_slots,
+            live_epoch: 0,
+        });
+        self.hold_mode.store(HOLD_EFFECTS, Ordering::SeqCst);
+    }
+
+    pub(crate) fn holding_effects(&self) -> bool {
+        self.hold_mode.load(Ordering::Acquire) == HOLD_EFFECTS
+    }
+
+    pub(crate) fn holds_slot(&self, slot_addr: usize) -> bool {
+        match self.hold_mode.load(Ordering::Acquire) {
+            HOLD_NONE => false,
+            HOLD_SLOTS | HOLD_EFFECTS => self
+                .barrier
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(|b| b.held_slots.binary_search(&slot_addr).is_ok()),
+            _ => false,
+        }
+    }
+
+    // Holds the scene on its stand-ins until every compiling pipeline in `deps`
+    // finishes (or cancels / drains), then releases the whole set atomically
+    // at one frame boundary.
+    pub(crate) fn await_barrier(
+        &self,
+        mut deps: Vec<crate::pending_pipelines::PendingPipeline>,
+        live_epoch: u64,
+        since: u64,
+        update: BarrierUpdate,
+    ) {
+        let mut guard = self
+            .barrier
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let was_active = self.barrier_active.load(Ordering::Acquire);
+        if update == BarrierUpdate::Merge
+            && was_active
+            && let Some(existing) = guard.take()
+        {
+            let mut merged = existing.deps;
+            for dep in deps {
+                if !merged.iter().any(|prev| prev.same(&dep)) {
+                    merged.push(dep);
+                }
+            }
+            deps = merged;
+        }
+        let mut held_slots: Vec<usize> = deps
+            .iter()
+            .filter_map(crate::pending_pipelines::PendingPipeline::slot_addr)
+            .collect();
+        held_slots.sort_unstable();
+        held_slots.dedup();
+        let next_hold = HOLD_SLOTS;
+        let barrier = SceneSwapBarrier {
+            deps,
+            held_slots,
+            live_epoch,
+        };
+        let already_ready = barrier.is_satisfied() || !self.in_flight();
+        if already_ready {
+            *guard = None;
+            self.hold_mode.store(HOLD_NONE, Ordering::SeqCst);
+            self.barrier_releases.fetch_add(1, Ordering::SeqCst);
+            self.barrier_active.store(false, Ordering::SeqCst);
+            drop(guard);
+            self.state.store(LANDING_LANDED, Ordering::SeqCst);
+            return;
+        }
+        if !was_active {
+            self.frozen_built.store(since, Ordering::Release);
+        }
+        *guard = Some(barrier);
+        self.hold_mode.store(next_hold, Ordering::SeqCst);
+        self.barrier_active.store(true, Ordering::SeqCst);
+        self.state.store(LANDING_AWAITING, Ordering::SeqCst);
+        // Re-check after publishing `barrier_active` and `LANDING_AWAITING`
+        // (`SeqCst` pairs with `complete_inner` on the worker thread).
+        let now_ready = guard
+            .as_ref()
+            .is_none_or(|b| b.is_satisfied() || !self.in_flight());
+        if now_ready {
+            *guard = None;
+            self.hold_mode.store(HOLD_NONE, Ordering::SeqCst);
+            self.barrier_releases.fetch_add(1, Ordering::SeqCst);
+            self.barrier_active.store(false, Ordering::SeqCst);
+            drop(guard);
+            self.state.store(LANDING_LANDED, Ordering::SeqCst);
+        }
+    }
+
+    // Waits for the next pipeline to land: a frame drew a placeholder.
+    // One built since `since`, a count of `Self::visible_built` the frame read
+    // when it started, has landed already.
+    pub(crate) fn await_since(&self, since: u64) {
+        self.clear_barrier_only();
+        // SeqCst pairs with `complete_inner` across `built` and `state`.
+        let _armed = self.state.compare_exchange(
+            LANDING_IDLE,
+            LANDING_AWAITING,
+            Ordering::SeqCst,
+            Ordering::Acquire,
+        );
+        if self.visible_built() != since {
+            let _landed = self.state.compare_exchange(
+                LANDING_AWAITING,
+                LANDING_LANDED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+    }
+
+    fn clear_barrier_only(&self) {
+        if self.barrier_active.load(Ordering::Acquire)
+            || self.hold_mode.load(Ordering::Acquire) != HOLD_NONE
+        {
+            *self
+                .barrier
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            self.hold_mode.store(HOLD_NONE, Ordering::SeqCst);
+            self.barrier_active.store(false, Ordering::SeqCst);
+        }
+    }
+
+    // Drops any stale await or landed mark once a drawn frame replaces all
+    // stand-ins with final pixels.
+    pub(crate) fn clear_await(&self) {
+        self.clear_barrier_only();
+        self.state.store(LANDING_IDLE, Ordering::Release);
+    }
+
+    // Whether a pipeline landed since a frame drew a placeholder; reading
+    // it clears it.
+    pub(crate) fn take_landed(&self) -> bool {
+        self.state
+            .compare_exchange(
+                LANDING_LANDED,
+                LANDING_IDLE,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    // Calls `wake` when an awaited pipeline lands, from the thread that
+    // built it. Only the first call installs.
+    pub(crate) fn wake_with(&self, wake: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.wake.set(wake);
+    }
+
+    // Whether a pipeline landed since a frame drew a placeholder.
+    pub(crate) fn landed(&self) -> bool {
+        self.state.load(Ordering::Acquire) == LANDING_LANDED
+    }
+
+    pub(crate) fn has_wake(&self) -> bool {
+        self.wake.get().is_some()
+    }
+
+    pub(super) fn after_build(&self) {
+        self.complete(1);
+    }
+
+    pub(super) fn abandon_without_wake(&self, count: usize) -> bool {
+        count > 0 && self.complete_inner(count as u64, BarrierRelease::Force)
+    }
+
+    pub(super) fn notify_wake(&self) {
+        if let Some(wake) = self.wake.get() {
+            wake();
+        }
+    }
+
+    fn complete_inner(&self, count: u64, release: BarrierRelease) -> bool {
+        let built = self.built.fetch_add(count, Ordering::SeqCst) + count;
+        if self.barrier_active.load(Ordering::SeqCst) {
+            let mut guard = self
+                .barrier
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(barrier) = guard.as_ref() {
+                let nothing_in_flight = self.queued.load(Ordering::SeqCst) == built;
+                if release == BarrierRelease::WhenSatisfied
+                    && !nothing_in_flight
+                    && !barrier.is_satisfied()
+                {
+                    return false;
+                }
+                *guard = None;
+                self.hold_mode.store(HOLD_NONE, Ordering::SeqCst);
+                self.barrier_releases.fetch_add(1, Ordering::SeqCst);
+                self.barrier_active.store(false, Ordering::SeqCst);
+            }
+            drop(guard);
+        }
+        self.state
+            .compare_exchange(
+                LANDING_AWAITING,
+                LANDING_LANDED,
+                Ordering::SeqCst,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    pub(super) fn complete(&self, count: u64) {
+        if self.complete_inner(count, BarrierRelease::WhenSatisfied) {
+            self.notify_wake();
+        }
+    }
+}

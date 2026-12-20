@@ -54,6 +54,7 @@ METRICS = (
     "frame0_passes",
     "peak_passes",
     "resting_passes",
+    "first_frame_ms",
     "launch_duration_ms",
     "peak_footprint_bytes",
     "resting_footprint_bytes",
@@ -73,7 +74,14 @@ FOOTPRINT_METRICS = frozenset({
     *ANON_OF_TOTAL.values(),
 })
 TIME_METRICS = frozenset({
+    "first_frame_ms",
     "launch_duration_ms",
+})
+# Platforms and starts whose first-frame latency is explicitly budgeted so a
+# frame-0 compile wait fails the gate at once.
+FIRST_FRAME_BUDGETED_STARTS = frozenset({
+    ("ios-sim-metal", "second"),
+    ("macos-metal", "second"),
 })
 BYTE_METRICS = frozenset({
     "peak_footprint_bytes",
@@ -660,6 +668,7 @@ def rows_from_report(
         rows[(platform, start, "frame0_passes")] = entry["frame0_passes"]
         rows[(platform, start, "peak_passes")] = entry["peak_passes"]
         rows[(platform, start, "resting_passes")] = entry["resting_passes"]
+        rows[(platform, start, "first_frame_ms")] = entry["first_frame_ms"]
         rows[(platform, start, "launch_duration_ms")] = entry["launch_duration_ms"]
         rows[(platform, start, "peak_footprint_bytes")] = entry["peak_footprint_bytes"]
         rows[(platform, start, "resting_footprint_bytes")] = entry["resting_footprint_bytes"]
@@ -672,9 +681,12 @@ def rows_from_report(
 
 def reported_only(key: tuple[str, str, str], rows: dict[tuple[str, str, str], int]) -> bool:
     """Whether the run reports the row without a limit: the launch time of a
-    software adapter, or a total footprint that the run checks by its anonymous pages."""
+    software adapter, an unbudgeted first-frame time, or a total footprint that
+    the run checks by its anonymous pages."""
     platform, start, metric = key
     if metric in TIME_METRICS and platform in WALL_TIME_REPORTED_PLATFORMS:
+        return True
+    if metric == "first_frame_ms" and (platform, start) not in FIRST_FRAME_BUDGETED_STARTS:
         return True
     anon = ANON_OF_TOTAL.get(metric)
     return anon is not None and (platform, start, anon) in rows

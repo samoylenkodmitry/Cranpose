@@ -204,4 +204,17 @@ impl EffectRenderer {
             );
         kernel & downsample
     }
+
+    pub(crate) fn clear_skipped_pending(&self) {
+        self.skipped.pending.borrow_mut().clear();
+    }
+
+    pub(crate) fn skipped_pending_len(&self) -> usize {
+        self.skipped.pending.borrow().len()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn extend_all_skipped_pending(&self, out: &mut Vec<PendingPipeline>) {
+        out.extend(self.skipped.pending.borrow().iter().cloned());
+    }
 }

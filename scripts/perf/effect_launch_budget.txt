@@ -66,6 +66,7 @@ macos-metal        first  resting_retained_bytes             0         0
 macos-metal        second frame0_passes                     10         0
 macos-metal        second peak_passes                       10         0
 macos-metal        second resting_passes                     0         0
+macos-metal        second first_frame_ms                    35         3
 macos-metal        second launch_duration_ms                43         3
 macos-metal        second peak_footprint_bytes       286507704   1097704
 macos-metal        second resting_footprint_bytes     41206504    688128
@@ -134,9 +135,10 @@ ios-sim-metal      first  launch_duration_ms              6882         0
 ios-sim-metal      first  peak_footprint_bytes        16582576    147432
 ios-sim-metal      first  resting_footprint_bytes     14501808    180200
 ios-sim-metal      first  resting_retained_bytes             0         0
-ios-sim-metal      second frame0_passes                      8         0
+ios-sim-metal      second frame0_passes                      4         0
 ios-sim-metal      second peak_passes                        8         0
 ios-sim-metal      second resting_passes                     0         0
+ios-sim-metal      second first_frame_ms                    40         4
 ios-sim-metal      second launch_duration_ms                66        10
 ios-sim-metal      second peak_footprint_bytes        14895000    147456
 ios-sim-metal      second resting_footprint_bytes     13010840    196608

@@ -98,6 +98,11 @@ impl StandIns {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn extend_frame_pending(&self, out: &mut Vec<PendingPipeline>) {
+        out.extend(self.pending.borrow().iter().cloned());
+    }
+
     pub(crate) fn drawn(&self) -> u64 {
         self.drawn.get()
     }
@@ -293,6 +298,36 @@ impl PendingPipeline {
         {
             let _ = live_epoch;
             false
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn slot_addr(&self) -> Option<usize> {
+        match self {
+            Self::Pipeline { slot, .. } => Some(Arc::as_ptr(slot) as usize),
+            Self::Optional { slot, .. } => Some(Arc::as_ptr(slot) as usize),
+            Self::DeferredFill(_) | Self::AnyLanding => None,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn is_any_landing(&self) -> bool {
+        matches!(self, Self::AnyLanding)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn is_deferred_fill(&self) -> bool {
+        matches!(self, Self::DeferredFill(_))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn pipeline_landed(&self) -> bool {
+        match self {
+            Self::Pipeline { slot, .. } => slot.get().is_some_and(wgpu::RenderPipeline::is_ready),
+            Self::Optional { slot, .. } => slot
+                .get()
+                .is_some_and(|built| built.as_ref().is_none_or(wgpu::RenderPipeline::is_ready)),
+            Self::DeferredFill(_) | Self::AnyLanding => true,
         }
     }
 

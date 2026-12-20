@@ -1,12 +1,11 @@
 use std::collections::VecDeque;
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::{
-    Arc, OnceLock,
-    atomic::{AtomicU8, AtomicU64, Ordering},
-};
+use std::sync::{Arc, atomic::Ordering};
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 mod compile_hold;
+#[cfg(not(target_arch = "wasm32"))]
+mod landing;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 mod spawn_failure;
 #[cfg(not(target_arch = "wasm32"))]
@@ -14,6 +13,8 @@ mod worker_pool;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub use compile_hold::CompileHoldGuard;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use landing::Landing;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub use spawn_failure::WorkerSpawnFailureGuard;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
@@ -24,6 +25,12 @@ use worker_pool::{CallContext, Pool, StandInLanded, Workers};
 pub(crate) use worker_pool::{
     clear_parsed_shaders_if_all_idle, spawn_named_thread_with_stack, wake_worker_for_persist,
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BarrierUpdate {
+    Replace,
+    Merge,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum QueueState {
@@ -75,139 +82,25 @@ impl Drop for FinishInFlight<'_> {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-const LANDING_IDLE: u8 = 0;
-#[cfg(not(target_arch = "wasm32"))]
-const LANDING_AWAITING: u8 = 1;
-#[cfg(not(target_arch = "wasm32"))]
-const LANDING_LANDED: u8 = 2;
-
-// Tells a renderer that drew a placeholder when a pipeline lands, so it
-// draws again with the pipeline instead of the placeholder.
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Default)]
-pub(crate) struct Landing {
-    queued: AtomicU64,
-    built: AtomicU64,
-    // Single-atomic state machine (IDLE -> AWAITING -> LANDED -> IDLE) so
-    // clearing an await cannot race with a concurrent completion setting landed.
-    state: AtomicU8,
-    wake: OnceLock<Box<dyn Fn() + Send + Sync>>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Landing {
-    // The pipelines the background threads have built.
-    pub(crate) fn built(&self) -> u64 {
-        self.built.load(Ordering::Acquire)
-    }
-
-    // Whether a queued pipeline has not been built yet.
-    pub(crate) fn in_flight(&self) -> bool {
-        self.queued.load(Ordering::Acquire) != self.built()
-    }
-
-    // Waits for the next pipeline to land: a frame drew a placeholder.
-    // One built since `since`, a count of `Self::built` the frame read
-    // when it started, has landed already.
-    pub(crate) fn await_since(&self, since: u64) {
-        // SeqCst pairs with `complete_without_wake` across `built` and `state`.
-        let _armed = self.state.compare_exchange(
-            LANDING_IDLE,
-            LANDING_AWAITING,
-            Ordering::SeqCst,
-            Ordering::Acquire,
-        );
-        if self.built.load(Ordering::SeqCst) != since {
-            let _landed = self.state.compare_exchange(
-                LANDING_AWAITING,
-                LANDING_LANDED,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
-        }
-    }
-
-    // Drops any stale await or landed mark once a drawn frame replaces all
-    // stand-ins with final pixels.
-    pub(crate) fn clear_await(&self) {
-        self.state.store(LANDING_IDLE, Ordering::Release);
-    }
-
-    // Whether a pipeline landed since a frame drew a placeholder; reading
-    // it clears it.
-    pub(crate) fn take_landed(&self) -> bool {
-        self.state
-            .compare_exchange(
-                LANDING_LANDED,
-                LANDING_IDLE,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_ok()
-    }
-
-    // Calls `wake` when an awaited pipeline lands, from the thread that
-    // built it. Only the first call installs.
-    pub(crate) fn wake_with(&self, wake: Box<dyn Fn() + Send + Sync>) {
-        let _ = self.wake.set(wake);
-    }
-
-    // Whether a pipeline landed since a frame drew a placeholder.
-    pub(crate) fn landed(&self) -> bool {
-        self.state.load(Ordering::Acquire) == LANDING_LANDED
-    }
-
-    pub(crate) fn has_wake(&self) -> bool {
-        self.wake.get().is_some()
-    }
-
-    fn after_build(&self) {
-        self.complete(1);
-    }
-
-    pub(super) fn abandon_without_wake(&self, count: usize) -> bool {
-        count > 0 && self.complete_without_wake(count as u64)
-    }
-
-    pub(super) fn notify_wake(&self) {
-        if let Some(wake) = self.wake.get() {
-            wake();
-        }
-    }
-
-    fn complete_without_wake(&self, count: u64) -> bool {
-        self.built.fetch_add(count, Ordering::SeqCst);
-        self.state
-            .compare_exchange(
-                LANDING_AWAITING,
-                LANDING_LANDED,
-                Ordering::SeqCst,
-                Ordering::Acquire,
-            )
-            .is_ok()
-    }
-
-    fn complete(&self, count: u64) {
-        if self.complete_without_wake(count) {
-            self.notify_wake();
-        }
-    }
-}
-
 // Warm-up workers compile recorded and demanded shaders off-frame so the first
 // frame avoids serial waits. Desktop Metal starts at `INITIAL_WARM_UPS` (4) to
 // limit overlapping driver buffers on warm binary-archive loads, then expands
 // to this ceiling once a compile job reaches `SLOW_COMPILE_EXPAND` (75 ms).
 #[cfg(not(target_arch = "wasm32"))]
-fn warm_up_threads(backend: wgpu::Backend) -> usize {
+fn warm_up_threads(
+    backend: wgpu::Backend,
+    first_screen: crate::pipeline_disk_cache::FirstScreenPipelines,
+) -> usize {
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     match backend {
         // A keyboard extension runs in about 177 MB on iOS. Each concurrent
         // Metal pipeline compile holds its Naga IR, MSL, and compiler-service
         // output in the process until it lands; running one compiler thread
         // total prevents two large shaders from overlapping in memory during
-        // cold starts after an update (iPhone 17 Pro Max).
+        // cold starts after an update (iPhone 17 Pro Max). On a `Compiled`
+        // relaunch of the same build, the OS Metal cache already holds compiled
+        // binaries, so two warm-up workers load them in parallel without
+        // cold-compile memory spikes or SimMetalHost contention.
         wgpu::Backend::Metal
             if cfg!(any(
                 target_os = "ios",
@@ -215,7 +108,11 @@ fn warm_up_threads(backend: wgpu::Backend) -> usize {
                 target_os = "watchos"
             )) =>
         {
-            0
+            match first_screen {
+                crate::pipeline_disk_cache::FirstScreenPipelines::Cold => 0,
+                crate::pipeline_disk_cache::FirstScreenPipelines::Compiled
+                | crate::pipeline_disk_cache::FirstScreenPipelines::Cached => 2,
+            }
         }
         wgpu::Backend::Metal => cores.saturating_sub(2).clamp(3, 10),
         _ => (cores / 2).clamp(1, 3),
@@ -465,8 +362,13 @@ impl PipelineCompiler {
     pub(crate) fn for_compilation(
         compilation: PipelineCompilation,
         backend: wgpu::Backend,
+        #[cfg(not(target_arch = "wasm32"))]
+        first_screen: crate::pipeline_disk_cache::FirstScreenPipelines,
     ) -> Self {
         match compilation {
+            #[cfg(not(target_arch = "wasm32"))]
+            PipelineCompilation::Background => Self::spawn_for_launch(backend, first_screen),
+            #[cfg(target_arch = "wasm32")]
             PipelineCompilation::Background => Self::spawn(backend),
             PipelineCompilation::Inline => Self::inactive(),
         }
@@ -478,6 +380,22 @@ impl PipelineCompiler {
         Self::default()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn spawn_for_launch(
+        backend: wgpu::Backend,
+        first_screen: crate::pipeline_disk_cache::FirstScreenPipelines,
+    ) -> Self {
+        if cranpose_core::DIAGNOSTICS.background_pipelines.equals("0") {
+            return Self::inactive();
+        }
+        Self {
+            workers: Some(Arc::new(Workers {
+                pool: Arc::new(Pool::new(warm_up_threads(backend, first_screen))),
+            })),
+        }
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn spawn(
         #[cfg_attr(
             target_arch = "wasm32",
@@ -487,14 +405,10 @@ impl PipelineCompiler {
     ) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if cranpose_core::DIAGNOSTICS.background_pipelines.equals("0") {
-                return Self::inactive();
-            }
-            Self {
-                workers: Some(Arc::new(Workers {
-                    pool: Arc::new(Pool::new(warm_up_threads(backend))),
-                })),
-            }
+            Self::spawn_for_launch(
+                backend,
+                crate::pipeline_disk_cache::FirstScreenPipelines::Cold,
+            )
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -538,6 +452,33 @@ impl PipelineCompiler {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn note_landing(&self) {
         self.landings.set(self.landings.get().wrapping_add(1));
+    }
+
+    pub(crate) fn holds_pipeline(&self, slot_addr: usize) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.workers
+                .as_ref()
+                .is_some_and(|workers| workers.pool.landing.holds_slot(slot_addr))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = slot_addr;
+            false
+        }
+    }
+
+    pub(crate) fn holding_effects(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.workers
+                .as_ref()
+                .is_some_and(|workers| workers.pool.landing.holding_effects())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
     }
 
     pub(crate) fn is_active(&self) -> bool {

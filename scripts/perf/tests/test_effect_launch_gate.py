@@ -365,7 +365,7 @@ class EffectLaunchGateCliTests(unittest.TestCase):
             self.assertEqual(rows_res.returncode, 0, rows_res.stderr)
             rows_lines = rows_res.stdout.strip().splitlines()
             self.assertEqual(rows_lines[0], "span_secs 4")
-            self.assertEqual(len(rows_lines), 15)
+            self.assertEqual(len(rows_lines), 17)
 
             rows_out = root / "rows.txt"
             chk = run_gate(
@@ -382,8 +382,9 @@ class EffectLaunchGateCliTests(unittest.TestCase):
             verdict_lines = [
                 line for line in chk.stdout.splitlines() if line.startswith("linux-vulkan")
             ]
-            self.assertEqual(len(verdict_lines), 14)
-            self.assertTrue(all(line.endswith("ok") for line in verdict_lines))
+            self.assertEqual(len(verdict_lines), 16)
+            self.assertEqual(sum(line.endswith("ok") for line in verdict_lines), 14)
+            self.assertEqual(sum(line.endswith("reported") for line in verdict_lines), 2)
 
     def test_budget_tracks_max_and_spread_across_repeats(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -470,6 +471,45 @@ class EffectLaunchGateCliTests(unittest.TestCase):
             bad = run_gate("check-report", str(more_passes), "--budget", str(bud_path))
             self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
             self.assertIn("ROSE peak_passes", bad.stdout)
+
+    def test_second_start_first_frame_ms_is_gated_on_ios_sim_and_macos_metal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for platform in ("ios-sim-metal", "macos-metal"):
+                rep_a = sample_report(platform, launch_ms=55)
+                rep_a["starts"]["second"]["first_frame_ms"] = 20
+                rep_b = sample_report(platform, launch_ms=52)
+                rep_b["starts"]["second"]["first_frame_ms"] = 24
+                a = write_json(root / f"{platform}-a.json", rep_a)
+                b = write_json(root / f"{platform}-b.json", rep_b)
+                bud_res = run_gate("budget", str(a), str(b))
+                self.assertEqual(bud_res.returncode, 0, bud_res.stderr)
+                self.assertIn(f"{platform:<18} second first_frame_ms", bud_res.stdout)
+                self.assertNotIn(f"{platform:<18} first  first_frame_ms", bud_res.stdout)
+                bud_path = root / f"{platform}-budget.txt"
+                bud_path.write_text(bud_res.stdout, encoding="utf-8")
+
+                # budget=24, spread=4, exclusive 10% slack=2 -> limit 30 ms.
+                within = sample_report(platform, launch_ms=55)
+                within["starts"]["second"]["first_frame_ms"] = 30
+                ok = run_gate(
+                    "check-report",
+                    str(write_json(root / f"{platform}-ok.json", within)),
+                    "--budget",
+                    str(bud_path),
+                )
+                self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+
+                slow = sample_report(platform, launch_ms=66)
+                slow["starts"]["second"]["first_frame_ms"] = 66
+                bad = run_gate(
+                    "check-report",
+                    str(write_json(root / f"{platform}-bad.json", slow)),
+                    "--budget",
+                    str(bud_path),
+                )
+                self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+                self.assertIn("ROSE first_frame_ms", bad.stdout)
 
     def test_exclusive_host_drops_100ms_timing_floor(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

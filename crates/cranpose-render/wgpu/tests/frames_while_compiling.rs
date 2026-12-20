@@ -329,7 +329,15 @@ fn compile_span_keeps_ready_layers_and_bounds_pending_layers_to_two_fills() {
     );
 
     let mut renderer = support::headless_renderer_compiling_in_background().expect("GPU required");
-    let (pixels, misses_per_frame) = capture_compile_span(&mut renderer, &graph);
+    let (pixels, mut misses_per_frame) = capture_compile_span(&mut renderer, &graph);
+    // When atomic swap-in finishes the compile span in fewer frames than
+    // `copied_out_of_atlas` admission patience (2 frames after first sight),
+    // advance through admission before asserting settled cache hits.
+    for _ in misses_per_frame.len()..3 {
+        support::capture_graph(&mut renderer, &graph, WIDTH, HEIGHT);
+        let stats = renderer.last_frame_stats().expect("admission statistics");
+        misses_per_frame.push(stats.layer_cache_misses);
+    }
     let total_misses: u32 = misses_per_frame.iter().sum();
 
     // Each card fills at most twice (interim + final) and each offscreen shader

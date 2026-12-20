@@ -63,6 +63,10 @@ impl<T> LazyGpuResource<T> {
         self.value.get()
     }
 
+    pub(crate) fn slot_addr(&self) -> usize {
+        Arc::as_ptr(&self.value) as usize
+    }
+
     // The resource while it is still being built at `queued_epoch`, for
     // whoever waits for it to land or cancel.
     pub(crate) fn pending_at(&self, queued_epoch: u64) -> Pending<T> {

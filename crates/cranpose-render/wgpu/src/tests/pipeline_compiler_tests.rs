@@ -499,3 +499,58 @@ fn slow_compile_expands_warm_up_workers_to_ceiling() {
     assert_eq!(compiler.warm_up_threads(), ceiling);
     let _held = hold(&compiler, CompileLane::WarmUp, ceiling);
 }
+
+#[test]
+fn a_scene_swap_barrier_holds_wakes_and_visible_landings_until_all_deps_complete() {
+    let compiler = PipelineCompiler::spawn(wgpu::Backend::Vulkan);
+    let landing = compiler
+        .landing()
+        .expect("a spawned compiler reports landings");
+    let (woke, wakes) = mpsc::channel();
+    landing.wake_with(Box::new(move || {
+        let _sent = woke.send(());
+    }));
+
+    let (release_b, wait_b) = mpsc::channel();
+    let (started_b, b_running) = mpsc::channel();
+
+    let epoch_a = compiler.enqueue(CompileLane::Demanded, move || {});
+    let epoch_b = compiler.enqueue(CompileLane::Demanded, move || {
+        let _started = started_b.send(());
+        let _released = wait_b.recv_timeout(Duration::from_secs(5));
+    });
+    assert!(b_running.recv_timeout(Duration::from_secs(5)).is_ok());
+
+    let dep_a = crate::pending_pipelines::PendingPipeline::optional_pending(
+        crate::lazy_resource::Pending::new(Arc::new(std::sync::OnceLock::new()), epoch_a),
+    );
+    let dep_b = crate::pending_pipelines::PendingPipeline::optional_pending(
+        crate::lazy_resource::Pending::new(Arc::new(std::sync::OnceLock::new()), epoch_b),
+    );
+    let since = landing.visible_built();
+    landing.await_barrier(
+        vec![dep_a, dep_b],
+        compiler.live_epoch(),
+        since,
+        crate::pipeline_compiler::BarrierUpdate::Replace,
+    );
+    assert!(landing.barrier_active());
+    assert_eq!(
+        landing.visible_built(),
+        since,
+        "visible landings must stay frozen while the barrier is active"
+    );
+    assert!(
+        wakes.try_recv().is_err(),
+        "partial completion must not wake the host before the full batch finishes"
+    );
+    assert!(release_b.send(()).is_ok());
+    assert!(
+        wakes.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "draining the final job must release the barrier and wake the host once"
+    );
+    assert!(!landing.barrier_active());
+    assert!(landing.visible_built() > since);
+    assert!(landing.take_landed());
+    assert!(wakes.try_recv().is_err(), "barrier wakes once");
+}
