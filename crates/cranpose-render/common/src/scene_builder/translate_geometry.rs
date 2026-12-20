@@ -1,11 +1,13 @@
 use cranpose_core::{MemoryApplier, NodeId, RecordId, collections::map::HashMap};
-use cranpose_ui::{ModifierNodeSlices, Point, Rect, Size};
+use cranpose_ui::{ModifierNodeSlices, Point, Rect};
 use cranpose_ui_graphics::GraphicsLayer;
 
 use super::{
     AbsOrigin, Inherited, LowerContext, ParentOrigin, TranslateAncestorContext,
-    inline_leaf::retext_kept_inline, node_layer::children_window_clip, placing_transform,
-    publish_retained_window_geometry, text_node, translate_layer::PlacedChild,
+    inline_leaf::retext_kept_inline,
+    node_layer::{GeometryPublish, children_window_clip},
+    placing_transform, publish_retained_window_geometry, text_node,
+    translate_layer::PlacedChild,
 };
 use crate::{
     NodeUpdate,
@@ -13,86 +15,91 @@ use crate::{
     scene_store::{LayerRef, RecordKind, SceneStore},
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct TranslateGeometry {
     pub(super) content_offset: Point,
-    // Where the node lies in the window; `None` when no node of the update
-    // reads it.
-    window: Option<WindowPlace>,
+    // Where the node's children lie in the window; `None` when no node of the
+    // update reads it.
+    children_abs: Option<AbsOrigin>,
 }
 
-#[derive(Clone, Copy)]
-struct WindowPlace {
-    top_left: Point,
-    // The window rect the node's ancestors leave visible.
-    clip: Option<Rect>,
-    // Where the node's children lie: its top left moved by its content
-    // offset, with the node's own window transform.
-    children: AbsOrigin,
+// Resolves where a node laid out as `layout_state` lies in the window when
+// `parent_abs` is `Some`, publishes window geometry (or pointer input size
+// alone) per `publish`, and writes what its children inherit into `target`
+// when `Some`.
+pub(super) fn publish_node_geometry(
+    layout_state: &cranpose_ui::widgets::LayoutState,
+    slices: &ModifierNodeSlices,
+    graphics_layer: &GraphicsLayer,
+    local_bounds: Rect,
+    parent_abs: Option<&AbsOrigin>,
+    publish: GeometryPublish,
+    target: Option<&mut Option<AbsOrigin>>,
+) {
+    let Some(parent_abs) = parent_abs else {
+        if let Some(target) = target {
+            *target = None;
+        }
+        if publish == GeometryPublish::Publish {
+            slices.publish_pointer_input_size(layout_state.size());
+        }
+        return;
+    };
+    let top_left = Point {
+        x: parent_abs.content_origin.x + layout_state.position().x,
+        y: parent_abs.content_origin.y + layout_state.position().y,
+    };
+    let outer_window = slices.outer_transform_to_window(
+        parent_abs.window_transform,
+        top_left,
+        layout_state.size(),
+    );
+    let window_transform =
+        laid_out_transform_to_window(outer_window, top_left, local_bounds, graphics_layer);
+    if publish == GeometryPublish::Publish {
+        slices.publish_window_geometry(
+            top_left,
+            window_transform,
+            parent_abs.clip,
+            layout_state.size(),
+        );
+    }
+    if let Some(target) = target {
+        let content_offset = layout_state.content_offset();
+        let own_clip = (slices.clip_to_bounds() || graphics_layer.clip).then_some(local_bounds);
+        *target = Some(AbsOrigin {
+            content_origin: Point {
+                x: top_left.x + content_offset.x,
+                y: top_left.y + content_offset.y,
+            },
+            window_transform,
+            clip: children_window_clip(parent_abs.clip, own_clip, top_left, window_transform),
+        });
+    }
 }
 
 impl TranslateGeometry {
-    // The geometry of a node laid out as `layout_state`, its place in the
-    // window worked out from `parent_abs` when the update reads it.
-    pub(super) fn new(
+    // Publishes the node's window geometry and records what its children
+    // inherit directly into `self`.
+    #[inline]
+    pub(super) fn publish_and_store(
+        &mut self,
         layout_state: &cranpose_ui::widgets::LayoutState,
         slices: &ModifierNodeSlices,
         graphics_layer: &GraphicsLayer,
         local_bounds: Rect,
         parent_abs: Option<&AbsOrigin>,
-    ) -> Self {
-        let content_offset = layout_state.content_offset();
-        let window = parent_abs.map(|parent_abs| {
-            let top_left = Point {
-                x: parent_abs.content_origin.x + layout_state.position().x,
-                y: parent_abs.content_origin.y + layout_state.position().y,
-            };
-            let outer_window = slices.outer_transform_to_window(
-                parent_abs.window_transform,
-                top_left,
-                layout_state.size(),
-            );
-            let window_transform =
-                laid_out_transform_to_window(outer_window, top_left, local_bounds, graphics_layer);
-            let own_clip = (slices.clip_to_bounds() || graphics_layer.clip).then_some(local_bounds);
-            WindowPlace {
-                top_left,
-                clip: parent_abs.clip,
-                children: AbsOrigin {
-                    content_origin: Point {
-                        x: top_left.x + content_offset.x,
-                        y: top_left.y + content_offset.y,
-                    },
-                    window_transform,
-                    clip: children_window_clip(
-                        parent_abs.clip,
-                        own_clip,
-                        top_left,
-                        window_transform,
-                    ),
-                },
-            }
-        });
-        Self {
-            content_offset,
-            window,
-        }
-    }
-
-    // Hands `slices`, of a node of `size`, where the node lies in the
-    // window when the update worked it out, else its pointer input size
-    // alone: a node whose slices hold a window origin sink always has it
-    // worked out.
-    pub(super) fn publish(&self, slices: &ModifierNodeSlices, size: Size) {
-        match &self.window {
-            Some(window) => slices.publish_window_geometry(
-                window.top_left,
-                window.children.window_transform,
-                window.clip,
-                size,
-            ),
-            None => slices.publish_pointer_input_size(size),
-        }
+    ) {
+        self.content_offset = layout_state.content_offset();
+        publish_node_geometry(
+            layout_state,
+            slices,
+            graphics_layer,
+            local_bounds,
+            parent_abs,
+            GeometryPublish::Publish,
+            Some(&mut self.children_abs),
+        );
     }
 
     // What the children of `container`, the layer laid out here, take from
@@ -113,7 +120,7 @@ impl TranslateGeometry {
     }
 
     pub(super) fn child_abs(&self) -> Option<&AbsOrigin> {
-        self.window.as_ref().map(|window| &window.children)
+        self.children_abs.as_ref()
     }
 }
 

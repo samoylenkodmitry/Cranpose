@@ -93,6 +93,7 @@ readonly LAYOUTS=(
     "shadows-64-present steady_frames steady_frames::steady_frames --scenario=shadows --tcols=8 --trows=8 --present-images=3"
     "grid steady_frames steady_frames::steady_frames --scenario=grid --rows=30 --cols=12"
     "grid-layer steady_frames steady_frames::steady_frames --scenario=grid_layer --rows=30 --cols=12"
+    "grid-wide steady_frames steady_frames::steady_frames --scenario=grid --rows=150 --cols=12"
     "deep steady_frames steady_frames::steady_frames --scenario=deep --depth=40 --chips=6"
     "deep-layer steady_frames steady_frames::steady_frames --scenario=deep_layer --depth=40 --chips=6"
     "charts steady_frames steady_frames::steady_frames --scenario=charts --charts=28 --points=200"

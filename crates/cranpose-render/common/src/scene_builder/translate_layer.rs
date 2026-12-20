@@ -52,13 +52,7 @@ pub(super) fn holds_hit_geometry(layer: LayerRef<'_>) -> bool {
 
 enum BareTranslatePrep {
     Done(bool),
-    Mixed(PreparedMixedBranch, SlicesWrite),
-}
-
-struct WrappedTranslatePrep {
-    chain: WrapperChain,
-    prepared: PreparedMixedBranch,
-    slices_write: SlicesWrite,
+    Mixed(SlicesWrite),
 }
 
 // The wrapper records of a node's outer draws, outermost first, around the
@@ -78,7 +72,7 @@ fn prepare_translate_layer(
     ancestors: TranslateAncestorContext<'_>,
     data: &SnapshotNodeData<'_>,
     scratch: &mut TranslateScratch,
-) -> Option<(PreparedMixedBranch, SlicesWrite)> {
+) -> Option<SlicesWrite> {
     let inherited = ancestors.inherited;
     let SnapshotNodeData {
         layout_state,
@@ -171,18 +165,25 @@ fn try_translate_bare_layer(
                 &data,
                 scratch,
             ) {
-                Some((prepared, slices_write)) => BareTranslatePrep::Mixed(prepared, slices_write),
+                Some(slices_write) => BareTranslatePrep::Mixed(slices_write),
                 None => BareTranslatePrep::Done(false),
             }
         }) else {
             return false;
         };
-        let (prepared, slices_write) = match prep {
+        let slices_write = match prep {
             BareTranslatePrep::Done(done) => return done,
-            BareTranslatePrep::Mixed(prepared, slices_write) => (prepared, slices_write),
+            BareTranslatePrep::Mixed(slices_write) => slices_write,
         };
-        let mut reconciled =
-            reconcile_mixed_branch(applier, store, container, &prepared, dirty_nodes, scratch);
+        let prepared = &scratch.prep.branch;
+        let mut reconciled = reconcile_mixed_branch(
+            applier,
+            store,
+            container,
+            prepared,
+            dirty_nodes,
+            &mut scratch.children,
+        );
         if !prepared.own_draws
             && let ReconciledMixedBranch::KeptInOrder {
                 old_range,
@@ -193,7 +194,7 @@ fn try_translate_bare_layer(
                 store,
                 container,
                 None,
-                (&prepared, slices_write),
+                (prepared, slices_write),
                 (old_range.start..old_range.end, *owned_mutated),
             );
         }
@@ -202,9 +203,9 @@ fn try_translate_bare_layer(
                 store,
                 container,
                 &data.modifier_slices,
-                (&prepared, slices_write),
+                (prepared, slices_write),
                 &mut reconciled,
-                &scratch.leaving_owned_nodes,
+                &scratch.children.leaving_owned_nodes,
             )
         })
         .unwrap_or(false)
@@ -220,80 +221,87 @@ fn try_translate_wrapped_layer(
     ancestors: TranslateAncestorContext<'_>,
 ) -> bool {
     with_translate_scratch(|scratch| {
-        let Some(Some(prep)) = read_node_data_with_applier(applier, node_id, |data, applier| {
-            let slices = &data.modifier_slices;
-            let levels = wrapper_levels(node_id, slices);
-            if levels.is_empty() {
-                return None;
-            }
-            let size = data.layout_state.size();
-            let placement = data.layout_state.position();
-            let (wrappers, inner) = collect_wrapper_chain(store, container, node_id)?;
-            if wrappers.len() != levels.len()
-                || !wrappers.iter().zip(levels.iter()).all(|(&wrapper, level)| {
-                    let (local_bounds, _) = wrapper_bounds(level, size);
-                    let expected = level
-                        .outer
-                        .and_then(|outer| shaped_outer_graphics_layer(outer, local_bounds));
-                    retained_wrapper_matches_layout(store.layer(wrapper), level, size)
-                        && graphics_layers_read_alike(
-                            store.graphics_layer(wrapper),
-                            expected.as_deref(),
-                        )
-                })
-            {
-                return None;
-            }
-            let (prepared, slices_write) = prepare_translate_layer(
-                applier,
-                store,
-                (inner, Wrapping::Wrapped),
-                dirty_nodes,
-                ancestors,
-                &data,
-                scratch,
-            )?;
-            Some(WrappedTranslatePrep {
-                chain: WrapperChain {
+        let Some(Some(slices_write)) =
+            read_node_data_with_applier(applier, node_id, |data, applier| {
+                let slices = &data.modifier_slices;
+                let levels = wrapper_levels(node_id, slices);
+                if levels.is_empty() {
+                    return None;
+                }
+                let size = data.layout_state.size();
+                let placement = data.layout_state.position();
+                let (wrappers, inner) = collect_wrapper_chain(store, container, node_id)?;
+                if wrappers.len() != levels.len()
+                    || !wrappers.iter().zip(levels.iter()).all(|(&wrapper, level)| {
+                        let (local_bounds, _) = wrapper_bounds(level, size);
+                        let expected = level
+                            .outer
+                            .and_then(|outer| shaped_outer_graphics_layer(outer, local_bounds));
+                        retained_wrapper_matches_layout(store.layer(wrapper), level, size)
+                            && graphics_layers_read_alike(
+                                store.graphics_layer(wrapper),
+                                expected.as_deref(),
+                            )
+                    })
+                {
+                    return None;
+                }
+                let slices_write = prepare_translate_layer(
+                    applier,
+                    store,
+                    (inner, Wrapping::Wrapped),
+                    dirty_nodes,
+                    ancestors,
+                    &data,
+                    scratch,
+                )?;
+                scratch.prep.wrapper_chain = Some(WrapperChain {
                     wrappers,
                     inner,
                     size,
                     placement,
-                },
-                prepared,
-                slices_write,
+                });
+                Some(slices_write)
             })
-        }) else {
+        else {
             return false;
         };
-        let mut reconciled = reconcile_mixed_branch(
-            applier,
-            store,
-            prep.chain.inner,
-            &prep.prepared,
-            dirty_nodes,
-            scratch,
-        );
-        read_node_data(applier, node_id, |data| {
-            if !finish_mixed_branch(
-                store,
-                prep.chain.inner,
-                &data.modifier_slices,
-                (&prep.prepared, prep.slices_write),
-                &mut reconciled,
-                &scratch.leaving_owned_nodes,
-            ) {
+        let done = {
+            let Some(chain) = &scratch.prep.wrapper_chain else {
                 return false;
-            }
-            finish_translated_wrappers(
+            };
+            let prepared = &scratch.prep.branch;
+            let mut reconciled = reconcile_mixed_branch(
+                applier,
                 store,
-                node_id,
-                &data.modifier_slices,
-                &prep.chain,
-                ancestors.inherited.parent_content_offset,
-            )
-        })
-        .unwrap_or(false)
+                chain.inner,
+                prepared,
+                dirty_nodes,
+                &mut scratch.children,
+            );
+            read_node_data(applier, node_id, |data| {
+                if !finish_mixed_branch(
+                    store,
+                    chain.inner,
+                    &data.modifier_slices,
+                    (prepared, slices_write),
+                    &mut reconciled,
+                    &scratch.children.leaving_owned_nodes,
+                ) {
+                    return false;
+                }
+                finish_translated_wrappers(
+                    store,
+                    node_id,
+                    &data.modifier_slices,
+                    chain,
+                    ancestors.inherited.parent_content_offset,
+                )
+            })
+            .unwrap_or(false)
+        };
+        scratch.prep.wrapper_chain = None;
+        done
     })
 }
 
@@ -415,6 +423,18 @@ pub(super) enum OldChild {
 
 #[derive(Default)]
 pub(crate) struct TranslateScratch {
+    pub(super) prep: TranslatePrepScratch,
+    pub(super) children: TranslateChildrenScratch,
+}
+
+#[derive(Default)]
+pub(super) struct TranslatePrepScratch {
+    pub(super) branch: PreparedMixedBranch,
+    wrapper_chain: Option<WrapperChain>,
+}
+
+#[derive(Default)]
+pub(super) struct TranslateChildrenScratch {
     pub(super) placed_fresh: Vec<PlacedChild>,
     // Whether a child of `placed_fresh` enters or is a kept label that takes
     // its text again: slices the store has not seen.
@@ -698,13 +718,11 @@ pub(super) fn write_own_content_around_children(
 }
 
 #[inline(never)]
-pub(super) fn apply_translated_container_state(
+pub(super) fn apply_translated_container_placement(
     store: &mut SceneStore,
     container: RecordId,
-    modifier_slices: &ModifierNodeSlices,
     layout_state: &LayoutState,
     parent_content_offset: Point,
-    geometry: &TranslateGeometry,
 ) {
     let position = layout_state.position();
     let transform = placing_transform(
@@ -714,7 +732,6 @@ pub(super) fn apply_translated_container_state(
         parent_content_offset,
     );
     store.set_placement(container, position, transform);
-    geometry.publish(modifier_slices, layout_state.size());
 }
 
 // Whether a translate step of `container`, a layer of a node with `slices`
@@ -725,39 +742,39 @@ pub(super) fn apply_translated_container_state(
 fn reads_window_origin(
     slices: &ModifierNodeSlices,
     container: LayerRef<'_>,
-    scratch: &TranslateScratch,
+    scratch: &TranslateChildrenScratch,
 ) -> bool {
     modifier_slices_have_origin_sinks(slices)
         || container.has_origin_sinks()
         || scratch.fresh_slices
 }
 
-// The geometry of `container`, the layer a translate step places the
-// children of `scratch` in, laid out as `layout_state` by a node with
-// `slices`: where it lies in the window, worked out from `parent_abs`, only
-// when the step reads it.
+// Publishes the window geometry of `container`, the layer a translate step
+// places the children of `scratch` in, and records what its children inherit
+// directly into `target`.
 #[inline(never)]
-fn translated_geometry(
+fn publish_translated_geometry(
     store: &SceneStore,
     container: RecordId,
-    scratch: &TranslateScratch,
+    scratch: &TranslateChildrenScratch,
     layout_state: &LayoutState,
     slices: &ModifierNodeSlices,
     parent_abs: ParentOrigin<'_>,
-) -> TranslateGeometry {
+    target: &mut TranslateGeometry,
+) {
     let layer = store.layer(container);
     let parent_abs = if reads_window_origin(slices, layer, scratch) {
         parent_abs.resolve(store)
     } else {
         None
     };
-    TranslateGeometry::new(
+    target.publish_and_store(
         layout_state,
         slices,
         layer.graphics_layer(),
         layer.local_bounds(),
         parent_abs,
-    )
+    );
 }
 
 fn with_translate_scratch<R>(f: impl FnOnce(&mut TranslateScratch) -> R) -> R {
@@ -775,20 +792,22 @@ pub(super) struct TranslateInputs<'a, 's> {
     pub(super) ancestors: TranslateAncestorContext<'a>,
 }
 
-pub(super) fn translated_geometry_for(
+pub(super) fn publish_translated_geometry_for(
     store: &SceneStore,
     container: RecordId,
-    scratch: &TranslateScratch,
+    scratch: &TranslateChildrenScratch,
     inputs: TranslateInputs<'_, '_>,
-) -> TranslateGeometry {
-    translated_geometry(
+    target: &mut TranslateGeometry,
+) {
+    publish_translated_geometry(
         store,
         container,
         scratch,
         inputs.layout_state,
         inputs.modifier_slices,
         inputs.ancestors.parent_abs,
-    )
+        target,
+    );
 }
 
 #[inline(never)]

@@ -55,7 +55,9 @@ mod parent_origin;
 use parent_origin::ParentOrigin;
 mod text_node;
 mod translate_geometry;
-use translate_geometry::{KeptChild, TranslateGeometry, move_kept_child, translate_retained_child};
+use translate_geometry::{
+    KeptChild, TranslateGeometry, move_kept_child, publish_node_geometry, translate_retained_child,
+};
 mod translate_layer;
 mod translate_owned;
 pub(crate) use translate_layer::TranslateScratch;
