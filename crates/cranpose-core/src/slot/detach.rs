@@ -133,10 +133,9 @@ impl SlotTable {
                 nodes: Vec::new(),
             };
         };
-        let root_subtree_len = removed_group_range.len();
         let root_subtree_node_count = self.groups[root_index].subtree_node_count;
         let mut removed_groups = self.detach_range(removed_group_range);
-        let Some(detached_root_depth) = removed_groups.first().map(|group| group.depth()) else {
+        if removed_groups.is_empty() {
             log::error!("slot table detached an empty subtree for group index {root_index}");
             return DetachedSubtree {
                 groups: removed_groups,
@@ -145,7 +144,36 @@ impl SlotTable {
                 payloads: Vec::new(),
                 nodes: Vec::new(),
             };
-        };
+        }
+        let removed_payloads = self.detach_payloads_for_groups(root_index, &mut removed_groups);
+        let removed_nodes = self.detach_nodes_for_groups(root_index, &mut removed_groups);
+        let subtree = self.finish_detached_subtree(
+            root_parent_anchor,
+            removed_groups,
+            removed_payloads,
+            removed_nodes,
+            root_subtree_node_count,
+            refresh_indexes.then_some(root_index),
+        );
+        #[cfg(any(test, debug_assertions))]
+        if refresh_indexes {
+            self.debug_assert_valid_after("detach_subtree");
+        }
+        subtree
+    }
+
+    #[inline]
+    pub(in crate::slot) fn finish_detached_subtree(
+        &mut self,
+        root_parent_anchor: AnchorId,
+        mut removed_groups: Vec<super::DetachedGroup>,
+        removed_payloads: Vec<super::PayloadRecord>,
+        removed_nodes: Vec<super::NodeRecord>,
+        root_subtree_node_count: u32,
+        refresh_from: Option<usize>,
+    ) -> DetachedSubtree {
+        let root_subtree_len = removed_groups.len();
+        let detached_root_depth = removed_groups[0].depth();
         for group in &mut removed_groups {
             let shifted = group.depth().checked_sub(detached_root_depth).unwrap_or_else(|| {
                 log::error!(
@@ -156,8 +184,6 @@ impl SlotTable {
             group.set_depth(shifted);
         }
         removed_groups[0].parent_anchor = AnchorId::INVALID;
-        let removed_payloads = self.detach_payloads_for_groups(root_index, &mut removed_groups);
-        let removed_nodes = self.detach_nodes_for_groups(root_index, &mut removed_groups);
         self.clear_group_indexes(&removed_groups);
         let removed_side = self
             .group_side
@@ -170,16 +196,14 @@ impl SlotTable {
         } else {
             super::types::DetachedNodeSources::None
         };
-        if refresh_indexes {
-            self.refresh_group_indexes_from(root_index);
+        if let Some(start) = refresh_from {
+            self.refresh_group_indexes_from(start);
         }
-
         self.adjust_ancestor_group_spans(
             root_parent_anchor,
             -checked_usize_to_i64(root_subtree_len, "detached subtree length"),
             -i64::from(root_subtree_node_count),
         );
-
         let subtree = DetachedSubtree {
             groups: removed_groups,
             group_side: removed_side,
@@ -191,10 +215,6 @@ impl SlotTable {
         subtree
             .validate_detached()
             .expect("detached subtree must validate after detach");
-        #[cfg(any(test, debug_assertions))]
-        if refresh_indexes {
-            self.debug_assert_valid_after("detach_subtree");
-        }
         subtree
     }
 
@@ -202,16 +222,24 @@ impl SlotTable {
         &mut self,
         cursor: ChildCursor,
     ) -> Vec<DetachedSubtree> {
+        if self.insert_run_is_parked() {
+            if cursor.index() == self.groups.len() {
+                return self.detach_parked_children(cursor.parent());
+            }
+            self.settle_insert_run();
+        }
         let mut detached = Vec::new();
-        let dirty_start = self
-            .direct_child_anchor_at_cursor(cursor)
-            .is_some()
-            .then(|| cursor.index());
+        if self.direct_child_anchor_at_cursor(cursor).is_none() {
+            return detached;
+        }
         self.detach_children_at_cursor_into(cursor, &mut detached);
-        self.flush_group_index_refresh_from(dirty_start);
+        self.flush_group_index_refresh_from(Some(cursor.index()));
         #[cfg(any(test, debug_assertions))]
         if !detached.is_empty() {
             self.debug_assert_valid_after("detach_subtrees_at_cursor");
+        }
+        if cursor.index() < self.groups.len() && !detached.is_empty() {
+            self.note_detach_before_tail(cursor.index());
         }
         detached
     }
@@ -357,15 +385,12 @@ impl SlotTable {
         &mut self,
         state: &mut SlotWriteSessionState,
     ) -> Vec<DetachedSubtree> {
-        let mut detached = Vec::new();
         if !state.root.detach_remaining_children {
-            return detached;
+            return Vec::new();
         }
 
-        let next_child_index = state.root.next_child_index;
-        let cursor = ChildCursor::new(AnchorId::INVALID, next_child_index);
-        detached.extend(self.detach_subtrees_at_cursor(cursor));
-        detached
+        let cursor = ChildCursor::new(AnchorId::INVALID, state.root.next_child_index);
+        self.detach_subtrees_at_cursor(cursor)
     }
 }
 

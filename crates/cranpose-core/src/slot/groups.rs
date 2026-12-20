@@ -180,6 +180,25 @@ impl GroupRecord {
     }
 
     #[inline]
+    pub(in crate::slot) fn take_for_stream(&mut self) -> Self {
+        Self {
+            static_key: self.static_key,
+            parent_anchor: self.parent_anchor,
+            anchor: self.anchor,
+            scope: self.scope.take(),
+            ordinal: self.ordinal,
+            subtree_len: self.subtree_len,
+            payload_start: self.payload_start,
+            payload_len: self.payload_len,
+            node_start: self.node_start,
+            subtree_node_count: self.subtree_node_count,
+            generation: self.generation,
+            depth_and_flags: self.depth_and_flags,
+            node_len_inline: self.node_len_inline,
+        }
+    }
+
+    #[inline]
     pub(in crate::slot) fn is_movable(&self) -> bool {
         self.static_key == MOVABLE_STATIC_KEY && self.has_explicit_key()
     }
@@ -630,6 +649,15 @@ impl SlotTable {
     #[inline]
     pub(in crate::slot) fn active_group_index(&self, anchor: AnchorId) -> Option<usize> {
         let stored = self.anchors.active_index(anchor)?;
+        self.active_group_index_from_stored(stored, anchor)
+    }
+
+    #[inline]
+    pub(in crate::slot) fn active_group_index_from_stored(
+        &self,
+        stored: usize,
+        anchor: AnchorId,
+    ) -> Option<usize> {
         if stored < self.groups.len() && !self.group_index_may_be_stale(stored) {
             return Some(stored);
         }
@@ -663,21 +691,26 @@ impl SlotTable {
     #[cold]
     #[inline(never)]
     fn locate_stale_group_index(&self, stored: usize, anchor: AnchorId) -> Option<usize> {
+        if stored < self.groups.len()
+            && let Some(group_index) = self.resolve_group_index(stored, anchor)
+        {
+            return Some(group_index);
+        }
+        if self.insert_run_is_parked() && self.parked_anchor_logical_index(anchor).is_some() {
+            return None;
+        }
         if stored >= self.groups.len() {
             log::error!(
                 "group anchor {anchor:?} points to active group index {stored}, but the slot table has only {} active groups",
                 self.groups.len()
             );
-            return None;
-        }
-        let group_index = self.resolve_group_index(stored, anchor);
-        if group_index.is_none() {
+        } else {
             log::error!(
                 "group anchor {anchor:?} holds stale index {stored}, but no group within {} places after it has that anchor",
                 self.stale_group_inserts()
             );
         }
-        group_index
+        None
     }
 
     #[cfg(any(test, debug_assertions))]
@@ -861,6 +894,12 @@ impl SlotTable {
         let declared_end = parent_index.checked_add(self.group_subtree_len_at_index(parent_index));
         let end = match declared_end {
             Some(end) if start <= end && end <= self.group_count() => end,
+            Some(end)
+                if start <= self.group_count()
+                    && end <= self.group_count() + self.parked_group_count() =>
+            {
+                self.group_count()
+            }
             _ => {
                 log::error!(
                     "slot table clamped the child range of parent {parent_anchor:?}: declared end {declared_end:?} lies outside {} active groups",

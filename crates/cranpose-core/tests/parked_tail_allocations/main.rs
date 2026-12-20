@@ -82,14 +82,45 @@ fn Entering(key: usize, entered: Rc<Cell<usize>>) {
 // own, the items stay out of the root's children, which the entering groups'
 // keys are matched against.
 #[cranpose_macros::composable]
+fn MovedSeparator(index: usize, flip: bool, births: Rc<Cell<usize>>) {
+    let order = if flip { [1usize, 0] } else { [0usize, 1] };
+    for item in order {
+        with_key(&("sep", index, item), || {
+            let born = remember(|| {
+                let next = births.get() + 1;
+                births.set(next);
+                (index, item, next)
+            });
+            born.with(|&(saved_index, saved_item, _)| {
+                assert_eq!(
+                    (saved_index, saved_item),
+                    (index, item),
+                    "moved separator must keep its remembered identity",
+                );
+            });
+        });
+    }
+}
+
+#[cranpose_macros::composable]
 fn Root(
     long_keys: [MutableState<usize>; LONG_RUNS],
     wide_key: MutableState<usize>,
     short_key: MutableState<usize>,
     entered: Rc<Cell<usize>>,
+    sep_births: Rc<Cell<usize>>,
 ) {
     for (index, key) in long_keys.into_iter().enumerate() {
-        with_key(&index, || Entering(key.value(), Rc::clone(&entered)));
+        let generation = key.value();
+        with_key(&index, || Entering(generation, Rc::clone(&entered)));
+        if index + 1 < LONG_RUNS {
+            // Flipping the next pair forces a later-sibling move between
+            // entering groups so each wide insertion parks distinctly.
+            let flip = long_keys[index + 1].value() % 2 == 1;
+            with_key(&("barrier", index), || {
+                MovedSeparator(index, flip, Rc::clone(&sep_births));
+            });
+        }
     }
     with_key(&"items", || Items(LONG_TAIL - SHORT_TAIL));
     with_key(&"wide", || {
@@ -122,6 +153,7 @@ struct Scene {
     wide_key: MutableState<usize>,
     short_key: MutableState<usize>,
     entered: Rc<Cell<usize>>,
+    sep_births: Rc<Cell<usize>>,
 }
 
 impl Scene {
@@ -136,19 +168,33 @@ impl Scene {
         let wide_key = MutableState::with_runtime(0usize, runtime.clone());
         let short_key = MutableState::with_runtime(0usize, runtime);
         let entered = Rc::new(Cell::new(0usize));
+        let sep_births = Rc::new(Cell::new(0usize));
         let counter = Rc::clone(&entered);
+        let births_counter = Rc::clone(&sep_births);
         let root_key = location_key(file!(), line!(), column!());
         composition
             .render(root_key, move || {
-                Root(long_keys, wide_key, short_key, Rc::clone(&counter));
+                Root(
+                    long_keys,
+                    wide_key,
+                    short_key,
+                    Rc::clone(&counter),
+                    Rc::clone(&births_counter),
+                );
             })
             .expect("initial render");
+        assert_eq!(
+            sep_births.get(),
+            2 * (LONG_RUNS - 1),
+            "initial render must create every moved separator once",
+        );
         let mut scene = Self {
             composition,
             long_keys,
             wide_key,
             short_key,
             entered,
+            sep_births,
         };
         scene.park_long(LONG_RUNS);
         scene.idle();
@@ -186,6 +232,11 @@ impl Scene {
             self.entered.get(),
             entered + keys.len(),
             "each group entered"
+        );
+        assert_eq!(
+            self.sep_births.get(),
+            2 * (LONG_RUNS - 1),
+            "moved separator keys must keep their remembered values"
         );
         Frame {
             composition,

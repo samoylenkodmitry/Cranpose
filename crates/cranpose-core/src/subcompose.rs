@@ -917,13 +917,13 @@ impl SubcomposeState {
     #[doc(hidden)]
     pub fn debug_slot_table_for_slot(&self, slot_id: SlotId) -> Option<Vec<crate::SlotDebugEntry>> {
         let slots = self.slots.get(&slot_id)?.composition.as_ref()?;
-        Some(slots.borrow().debug_dump_slot_entries())
+        Some(slots.debug_dump_slot_entries())
     }
 
     #[doc(hidden)]
     pub fn debug_slot_table_groups_for_slot(&self, slot_id: SlotId) -> Option<Vec<DebugSlotGroup>> {
         let slots = self.slots.get(&slot_id)?.composition.as_ref()?;
-        Some(slots.borrow().debug_dump_groups())
+        Some(slots.debug_dump_groups())
     }
 
     /// Returns a snapshot of precomposed nodes.

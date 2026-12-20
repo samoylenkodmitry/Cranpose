@@ -29,6 +29,10 @@ impl PayloadStore {
         self.order.len()
     }
 
+    pub(in crate::slot) fn record_by_slot(&self, slot: u32) -> Option<&PayloadRecord> {
+        self.slots.slot(slot as usize)?.as_ref()
+    }
+
     pub(in crate::slot) fn get(&self, index: usize) -> Option<&PayloadRecord> {
         let slot = *self.order.get(index)?;
         self.slots.slot(slot as usize)?.as_ref()
@@ -223,9 +227,22 @@ impl PayloadStore {
         self.note_shift(out.len());
     }
 
-    pub(in crate::slot) fn append_order_from(&mut self, parked: &mut Vec<u32>) {
+    pub(in crate::slot) fn extend_order_from_slice(&mut self, parked: &[u32]) {
         self.note_shift(parked.len());
-        self.order.append(parked);
+        self.order.extend_from_slice(parked);
+    }
+
+    pub(in crate::slot) fn vacate_parked_order(
+        &mut self,
+        parked_slots: &[u32],
+    ) -> Vec<PayloadRecord> {
+        let Self {
+            slots, free, slabs, ..
+        } = self;
+        parked_slots
+            .iter()
+            .filter_map(|&slot| Self::vacate(slots, free, slabs, slot))
+            .collect()
     }
 
     pub(in crate::slot) fn compact(&mut self) {

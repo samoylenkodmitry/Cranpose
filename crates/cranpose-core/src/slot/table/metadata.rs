@@ -38,11 +38,23 @@ impl SlotTable {
         self.write_group_indexes(0, self.groups.len());
     }
 
-    /// Whether an anchor holding `stored` may trail its group.
     #[inline]
     pub(in crate::slot) fn group_index_may_be_stale(&self, stored: usize) -> bool {
         let stale = self.stale_group_indexes;
         stale.inserts > 0 && stored >= stale.from
+    }
+
+    pub(in crate::slot) fn arm_parked_index_guard(&mut self) -> StaleGroupIndexes {
+        let saved = self.stale_group_indexes;
+        self.stale_group_indexes = StaleGroupIndexes {
+            from: 0,
+            inserts: saved.inserts.max(1),
+        };
+        saved
+    }
+
+    pub(in crate::slot) fn restore_stale_group_indexes(&mut self, saved: StaleGroupIndexes) {
+        self.stale_group_indexes = saved;
     }
 
     /// How many inserts the stale indexes trail by.
@@ -71,12 +83,6 @@ impl SlotTable {
         if stale.inserts >= MAX_STALE_GROUP_INSERTS {
             self.flush_stale_group_indexes();
         }
-    }
-
-    // The stale indexes as they stand, which an insert run keeps while it
-    // holds the groups after it aside.
-    pub(in crate::slot) fn stale_group_indexes(&self) -> StaleGroupIndexes {
-        self.stale_group_indexes
     }
 
     // Notes the groups an insert run held aside back in the table `count`

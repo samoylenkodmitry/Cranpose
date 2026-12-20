@@ -39,9 +39,6 @@ pub(in crate::slot) enum FrameBody {
     Runs,
     // The body skipped to the end of the group, at this child index.
     Skipped { end: usize },
-    // The body runs, and the group roots the table's insert run, which ends
-    // when the body finishes.
-    RootsInsertRun,
 }
 
 #[derive(Default)]
@@ -187,22 +184,10 @@ impl GroupFrame {
     }
 
     pub(in crate::slot) fn skip_to_existing_group_end(&mut self, end: usize) {
-        debug_assert!(
-            !self.roots_insert_run(),
-            "a new group has no content to skip to"
-        );
         self.next_child_index = end;
         self.payload_cursor = self.old_payload_len;
         self.node_cursor = self.old_node_len;
         self.body = FrameBody::Skipped { end };
-    }
-
-    pub(in crate::slot) fn root_insert_run(&mut self) {
-        self.body = FrameBody::RootsInsertRun;
-    }
-
-    pub(in crate::slot) fn roots_insert_run(&self) -> bool {
-        self.body == FrameBody::RootsInsertRun
     }
 
     pub(in crate::slot) fn body(&self) -> FrameBody {

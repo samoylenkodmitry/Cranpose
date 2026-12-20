@@ -5,7 +5,7 @@ use super::{
 };
 use crate::collections::growth_slack::GrowthSlack;
 
-mod insert_run;
+pub(in crate::slot) mod insert_run;
 mod metadata;
 pub(in crate::slot) mod mutation;
 mod spare_tails;
@@ -55,7 +55,7 @@ pub struct SlotTable {
     pub(super) movables: MovableIndex,
     pub(super) diagnostics: SlotTableDiagnostics,
     stale_group_indexes: metadata::StaleGroupIndexes,
-    insert_run: Option<insert_run::InsertRun>,
+    insert_run: insert_run::InsertRun,
     next_group_generation: u32,
 }
 
@@ -75,7 +75,7 @@ impl SlotTable {
             movables: MovableIndex::default(),
             diagnostics: Default::default(),
             stale_group_indexes: metadata::StaleGroupIndexes::default(),
-            insert_run: None,
+            insert_run: insert_run::InsertRun::None,
             next_group_generation: 1,
         }
     }
