@@ -46,7 +46,7 @@ fn launches_that_create_maps_alike_hash_them_alike() {
 }
 
 #[test]
-fn each_map_of_a_thread_hashes_with_its_own_seed() {
+fn a_map_hashes_alike_however_many_maps_the_thread_made_before_it() {
     let (first, second) = orders_of_a_new_thread();
-    assert_ne!(first, second);
+    assert_eq!(first, second);
 }
