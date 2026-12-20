@@ -32,13 +32,13 @@ impl SlotWriteSessionState {
 
     /// Records a beginning keyed group among its siblings. An unkeyed group
     /// took its ordinal when its key was reserved.
-    pub(in crate::slot) fn consume_group_key(&mut self, key: GroupKey) {
+    pub(in crate::slot) fn consume_group_key(&mut self, key: &GroupKey) {
         if key.explicit_key().is_none() {
             return;
         }
         debug_assert_eq!(key.ordinal, 0, "a keyed group has no ordinal");
         assert!(
-            self.current_keys().insert_seen(key),
+            self.current_keys().insert_seen(*key),
             "duplicate sibling group key: {key:?}",
         );
     }
