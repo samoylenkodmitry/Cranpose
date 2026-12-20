@@ -794,12 +794,9 @@ impl Composer {
             let mut applier = self.core.applier.borrow_dyn();
             slots.finish_pass(&mut *applier)
         }?;
-        if !finished.detached_root_children.is_empty() {
-            self.core.handle_detached_children_in_host(
-                slots,
-                None,
-                finished.detached_root_children,
-            )?;
+        if (!finished.detached_root_children.is_empty()) | finished.has_pending_detached {
+            self.core
+                .finish_root_detached_in_host(slots, finished.detached_root_children)?;
         }
         self.core.evict_retained_subtrees_for_host(slots)?;
         self.settle_pass_movables(slots)?;

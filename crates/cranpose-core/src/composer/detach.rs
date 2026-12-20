@@ -5,6 +5,7 @@ use super::movable_owners::movable_hooks;
 use crate::{
     ComposerCore, NodeError, NodeId, RecomposeScope, RetentionMode, ScopeId, SlotsHost,
     retention::RetainKey,
+    slots_host::{PendingDetachedDisposition, PendingDetachedSubtree},
 };
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
@@ -19,6 +20,25 @@ impl ComposerCore {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    pub(super) fn finish_root_detached_in_host(
+        &self,
+        slots_host: &SlotsHost,
+        detached: Vec<crate::slot::DetachedSubtree>,
+    ) -> Result<(), NodeError> {
+        if let Err(err) = self.retry_pending_detached_in_host(slots_host) {
+            slots_host.push_pending_detached_routes(None, detached);
+            return Err(err);
+        }
+        if !detached.is_empty() {
+            self.handle_detached_children_in_host(slots_host, None, detached)?;
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
     pub(super) fn handle_detached_children_in_host(
         &self,
         slots_host: &SlotsHost,
@@ -26,28 +46,90 @@ impl ComposerCore {
         detached: Vec<crate::slot::DetachedSubtree>,
     ) -> Result<(), NodeError> {
         let hooks = movable_hooks();
-        for mut subtree in detached {
+        let mut iter = detached.into_iter();
+        while let Some(mut subtree) = iter.next() {
             let retention_mode = subtree
                 .root_scope()
                 .map_or_default(RecomposeScope::retention_mode);
-            if let Some(hooks) = hooks
-                && (hooks.split_detached_child_movables)(
+            if let Some(hooks) = hooks {
+                match (hooks.split_detached_child_movables)(
                     self,
                     slots_host,
                     &mut subtree,
                     retention_mode,
-                )?
-            {
-                (hooks.handle_detached_movable)(self, slots_host, subtree)?;
-                continue;
+                ) {
+                    Ok(true) => {
+                        if let Err(err) = (hooks.handle_detached_movable)(self, slots_host, subtree)
+                        {
+                            slots_host.push_pending_detached_routes(parent_scope, iter.collect());
+                            return Err(err);
+                        }
+                        continue;
+                    }
+                    Ok(false) => {}
+                    Err(err) => {
+                        slots_host.push_pending_detached_one(PendingDetachedSubtree::route(
+                            parent_scope,
+                            subtree,
+                        ));
+                        slots_host.push_pending_detached_routes(parent_scope, iter.collect());
+                        return Err(err);
+                    }
+                }
             }
-            match retention_mode {
+            let result = match retention_mode {
                 RetentionMode::DisposeWhenInactive => {
-                    self.dispose_detached_subtree_in_host(slots_host, subtree)?;
+                    self.dispose_detached_subtree_in_host(slots_host, subtree)
                 }
                 RetentionMode::RetainWhenInactive => {
-                    self.retain_detached_subtree_in_host(slots_host, parent_scope, subtree)?;
+                    self.retain_detached_subtree_in_host(slots_host, parent_scope, subtree)
                 }
+            };
+            if let Err(err) = result {
+                slots_host.push_pending_detached_routes(parent_scope, iter.collect());
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn retry_pending_detached_in_host(
+        &self,
+        slots_host: &SlotsHost,
+    ) -> Result<(), NodeError> {
+        let pending = slots_host.take_pending_detached();
+        if pending.is_empty() {
+            return Ok(());
+        }
+        {
+            let mut applier = self.applier.borrow_dyn();
+            for item in &pending {
+                for root in item.subtree.collect_checked_root_nodes("disposal") {
+                    if let Err(err) = applier.get_mut(root) {
+                        drop(applier);
+                        slots_host.push_pending_detached_items(pending);
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        let mut iter = pending.into_iter();
+        while let Some(item) = iter.next() {
+            let result = match item.disposition {
+                PendingDetachedDisposition::Route => self.handle_detached_children_in_host(
+                    slots_host,
+                    item.parent_scope,
+                    vec![item.subtree],
+                ),
+                PendingDetachedDisposition::Dispose => {
+                    self.dispose_detached_subtree_in_host(slots_host, item.subtree)
+                }
+            };
+            if let Err(err) = result {
+                slots_host.push_pending_detached_items(iter.collect());
+                return Err(err);
             }
         }
         Ok(())
@@ -61,8 +143,7 @@ impl ComposerCore {
     ) -> Result<(), NodeError> {
         let Some(root_key) = subtree.root_key_checked() else {
             log::error!("retention rejected detached subtree without a root group");
-            self.dispose_detached_subtree_in_host(slots_host, subtree)?;
-            return Ok(());
+            return self.dispose_detached_subtree_in_host(slots_host, subtree);
         };
         let root_nodes = subtree.collect_checked_root_nodes("retention");
         let mut first_detach = None;
@@ -70,7 +151,18 @@ impl ComposerCore {
         {
             let mut applier = self.applier.borrow_dyn();
             for &root in &root_nodes {
-                if let Some(parent_id) = applier.get_mut(root)?.parent() {
+                let node = match applier.get_mut(root) {
+                    Ok(node) => node,
+                    Err(err) => {
+                        drop(applier);
+                        slots_host.push_pending_detached_one(PendingDetachedSubtree::route(
+                            parent_scope,
+                            subtree,
+                        ));
+                        return Err(err);
+                    }
+                };
+                if let Some(parent_id) = node.parent() {
                     if first_detach.is_none() {
                         first_detach = Some((parent_id, root));
                     } else {
@@ -97,10 +189,7 @@ impl ComposerCore {
             subtree,
             pin,
         );
-        for subtree in evicted {
-            self.dispose_detached_subtree_in_host(slots_host, subtree)?;
-        }
-        Ok(())
+        self.dispose_evicted_subtrees(slots_host, evicted)
     }
 
     pub(super) fn evict_retained_subtrees_for_host(
@@ -111,8 +200,20 @@ impl ComposerCore {
             return Ok(());
         }
         let evicted = self.shared_state.advance_retention_pass(slots_host);
-        for subtree in evicted {
-            self.dispose_detached_subtree_in_host(slots_host, subtree)?;
+        self.dispose_evicted_subtrees(slots_host, evicted)
+    }
+
+    fn dispose_evicted_subtrees(
+        &self,
+        slots_host: &SlotsHost,
+        evicted: Vec<crate::slot::DetachedSubtree>,
+    ) -> Result<(), NodeError> {
+        let mut iter = evicted.into_iter();
+        while let Some(subtree) = iter.next() {
+            if let Err(err) = self.dispose_detached_subtree_in_host(slots_host, subtree) {
+                slots_host.push_pending_detached_disposes(iter.collect());
+                return Err(err);
+            }
         }
         Ok(())
     }
@@ -126,7 +227,11 @@ impl ComposerCore {
         {
             let mut applier = self.applier.borrow_dyn();
             for &root in &root_nodes {
-                applier.get_mut(root)?;
+                if let Err(err) = applier.get_mut(root) {
+                    drop(applier);
+                    slots_host.push_pending_detached_one(PendingDetachedSubtree::dispose(subtree));
+                    return Err(err);
+                }
             }
         }
         subtree.scopes().for_each(RecomposeScope::deactivate);

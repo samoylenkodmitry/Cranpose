@@ -6,7 +6,7 @@ use std::{
 use cranpose_core::{
     Applier, ApplierHost, Composer, ConcreteApplierHost, DefaultScheduler, Key, MemoryApplier,
     Node, NodeDisposal, NodeError, NodeId, Phase, RecomposeOptions, Runtime, SlotTable, SlotsHost,
-    scheduler_ref,
+    remember, scheduler_ref, with_key,
 };
 
 struct DropCount(Rc<Cell<usize>>);
@@ -361,4 +361,205 @@ fn failed_host_extraction_preserves_disposal_ownership_for_retry() {
     );
     assert_eq!(unmounts.get(), 1, "successful extraction unmounts once");
     assert!(applier.inner.get_mut(retained_node).is_err());
+}
+
+#[derive(Clone, Copy)]
+enum DetachDepth {
+    TopLevel,
+    Nested,
+}
+
+struct RetryDetachFixture {
+    fail_disposal: Rc<Cell<bool>>,
+    host: Rc<ConcreteApplierHost<RetryApplier>>,
+    secondary_slots: Rc<SlotsHost>,
+    composer: Composer,
+    drops: [Rc<Cell<usize>>; 2],
+    unmounts: [Rc<Cell<usize>>; 2],
+    nodes: [NodeId; 2],
+}
+
+fn emit_tracked_pair(
+    composer: &Composer,
+    keys: [&str; 2],
+    drops: &[Rc<Cell<usize>>; 2],
+    unmounts: &[Rc<Cell<usize>>; 2],
+    nodes: &[Rc<Cell<Option<NodeId>>>; 2],
+) {
+    for idx in 0..2 {
+        with_key(&keys[idx], || {
+            let _res = remember(|| RememberedResource(Rc::clone(&drops[idx])));
+            nodes[idx].set(Some(
+                composer.emit_node(|| UnmountCount(Rc::clone(&unmounts[idx]))),
+            ));
+        });
+    }
+}
+
+fn emit_wide_values(key: &str) {
+    with_key(&key, || {
+        for i in 0..24usize {
+            with_key(&i, || {
+                remember(|| i);
+            });
+        }
+    });
+}
+
+fn setup_retry_detach_fixture(depth: DetachDepth) -> RetryDetachFixture {
+    let fail_disposal = Rc::new(Cell::new(false));
+    let host = Rc::new(ConcreteApplierHost::new(RetryApplier {
+        inner: MemoryApplier::new(),
+        fail_disposal: Rc::clone(&fail_disposal),
+    }));
+    let root_slots = Rc::new(SlotsHost::new(SlotTable::default()));
+    let secondary_slots = Rc::new(SlotsHost::new(SlotTable::default()));
+    let applier: Rc<dyn ApplierHost> = Rc::<ConcreteApplierHost<RetryApplier>>::clone(&host);
+    let runtime = Runtime::new(scheduler_ref(DefaultScheduler));
+    let composer = Composer::new(root_slots, applier, runtime.handle(), None);
+
+    let drops = [Rc::new(Cell::new(0usize)), Rc::new(Cell::new(0usize))];
+    let unmounts = [Rc::new(Cell::new(0usize)), Rc::new(Cell::new(0usize))];
+    let nodes = [Rc::new(Cell::new(None)), Rc::new(Cell::new(None))];
+
+    let drops_c = [Rc::clone(&drops[0]), Rc::clone(&drops[1])];
+    let unmounts_c = [Rc::clone(&unmounts[0]), Rc::clone(&unmounts[1])];
+    let nodes_c = [Rc::clone(&nodes[0]), Rc::clone(&nodes[1])];
+    composer
+        .subcompose_in(&secondary_slots, None, move |composer| match depth {
+            DetachDepth::Nested => {
+                with_key(&"container", || {
+                    emit_tracked_pair(
+                        composer,
+                        ["child-1", "child-2"],
+                        &drops_c,
+                        &unmounts_c,
+                        &nodes_c,
+                    );
+                });
+            }
+            DetachDepth::TopLevel => {
+                emit_tracked_pair(
+                    composer,
+                    ["old-1", "old-2"],
+                    &drops_c,
+                    &unmounts_c,
+                    &nodes_c,
+                );
+            }
+        })
+        .expect("initial subcompose_in");
+
+    let node_ids = [
+        nodes[0].get().expect("first node"),
+        nodes[1].get().expect("second node"),
+    ];
+    for idx in 0..2 {
+        assert_eq!(unmounts[idx].get(), 0, "node stays mounted initially");
+        assert_eq!(drops[idx].get(), 0, "resource stays alive initially");
+    }
+    RetryDetachFixture {
+        fail_disposal,
+        host,
+        secondary_slots,
+        composer,
+        drops,
+        unmounts,
+        nodes: node_ids,
+    }
+}
+
+fn run_failed_detach_pass(fx: &RetryDetachFixture, body: impl Fn()) {
+    fx.fail_disposal.set(true);
+    let err = fx
+        .composer
+        .subcompose_in(&fx.secondary_slots, None, |_| body())
+        .expect_err("failed applier get_mut must report detach failure");
+    assert!(
+        matches!(err, NodeError::TypeMismatch { .. }),
+        "unexpected error: {err:?}"
+    );
+    for idx in 0..2 {
+        assert_eq!(fx.unmounts[idx].get(), 0, "failed detach must not unmount");
+        assert_eq!(fx.drops[idx].get(), 0, "failed detach must keep resource");
+        assert!(
+            fx.host.borrow_typed().inner.get_mut(fx.nodes[idx]).is_ok(),
+            "old node remains in applier until retry"
+        );
+    }
+}
+
+fn assert_retry_disposes_both(fx: RetryDetachFixture, body: impl Fn()) {
+    fx.fail_disposal.set(false);
+    fx.composer
+        .subcompose_in(&fx.secondary_slots, None, |_| body())
+        .expect("retry subcompose_in succeeds");
+    for idx in 0..2 {
+        assert_eq!(fx.unmounts[idx].get(), 1, "old node must unmount once");
+        assert_eq!(fx.drops[idx].get(), 1, "old resource must drop once");
+        assert!(
+            fx.host.borrow_typed().inner.get_mut(fx.nodes[idx]).is_err(),
+            "old node id must disappear after disposal"
+        );
+    }
+    let table = fx
+        .secondary_slots
+        .into_table()
+        .expect("extract secondary table");
+    let stats = table.debug_stats();
+    assert_eq!(
+        stats.detached_anchor_count, 0,
+        "detached anchor count must return to baseline"
+    );
+    assert_eq!(
+        stats.detached_payload_anchor_count, 0,
+        "detached payload anchor count must return to baseline"
+    );
+}
+
+#[test]
+fn failed_top_level_detach_keeps_disposal_ownership_for_retry() {
+    let fx = setup_retry_detach_fixture(DetachDepth::TopLevel);
+    run_failed_detach_pass(&fx, || emit_wide_values("wide-replacement"));
+    assert_retry_disposes_both(fx, || emit_wide_values("wide-replacement"));
+}
+
+#[test]
+fn failed_nested_group_detach_keeps_disposal_ownership_for_retry() {
+    let fx = setup_retry_detach_fixture(DetachDepth::Nested);
+    let body = || with_key(&"container", || emit_wide_values("nested-replacement"));
+    run_failed_detach_pass(&fx, body);
+    assert_retry_disposes_both(fx, body);
+}
+
+#[test]
+fn dropping_host_after_failed_detach_disposes_pending_subtrees() {
+    let fx = setup_retry_detach_fixture(DetachDepth::TopLevel);
+    run_failed_detach_pass(&fx, || emit_wide_values("wide-replacement"));
+    fx.fail_disposal.set(false);
+    let RetryDetachFixture {
+        host,
+        secondary_slots,
+        drops,
+        unmounts,
+        nodes,
+        ..
+    } = fx;
+    drop(secondary_slots);
+    for idx in 0..2 {
+        assert_eq!(
+            drops[idx].get(),
+            1,
+            "host drop must drop pending resource once"
+        );
+        assert_eq!(
+            unmounts[idx].get(),
+            1,
+            "host drop must unmount pending node once"
+        );
+        assert!(
+            host.borrow_typed().inner.get_mut(nodes[idx]).is_err(),
+            "old node must disappear when host drops"
+        );
+    }
 }

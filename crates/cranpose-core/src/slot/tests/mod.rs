@@ -500,6 +500,7 @@ fn shuffle<T>(values: &mut [T], seed: &mut u64) {
 mod basic;
 mod cursor_invariants;
 mod detach_restore;
+mod insert_run;
 mod keyed_reorder;
 mod model;
 mod nodes;

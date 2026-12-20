@@ -171,33 +171,11 @@ impl SlotWriteSessionState {
             return None;
         }
         let mut groups = table.groups.clone();
-        let mut carry_groups: u32 = 0;
-        let mut carry_nodes: u32 = 0;
-        for depth in (0..self.group_stack.len()).rev() {
-            let frame = &self.group_stack[depth];
-            if (carry_groups | carry_nodes) != 0
-                && let Some(group_index) = table.active_group_index(frame.group_anchor)
-            {
+        for (anchor, groups_delta, nodes_delta) in self.pending_ancestor_span_deltas(table) {
+            if let Some(group_index) = table.active_group_index(anchor) {
                 let group = &mut groups[group_index];
-                group.subtree_len = group.subtree_len.saturating_add(carry_groups);
-                group.subtree_node_count = group.subtree_node_count.saturating_add(carry_nodes);
-            }
-            carry_groups = carry_groups.saturating_add(frame.pending_ancestor_groups);
-            carry_nodes = carry_nodes.saturating_add(frame.pending_ancestor_nodes);
-        }
-        if (carry_groups | carry_nodes) != 0
-            && !self.group_stack.is_empty()
-            && let Some(root_index) = table.active_group_index(self.group_stack[0].group_anchor)
-        {
-            let mut current = groups[root_index].parent_anchor;
-            while current.is_valid() {
-                let Some(group_index) = table.active_group_index(current) else {
-                    break;
-                };
-                let group = &mut groups[group_index];
-                group.subtree_len = group.subtree_len.saturating_add(carry_groups);
-                group.subtree_node_count = group.subtree_node_count.saturating_add(carry_nodes);
-                current = group.parent_anchor;
+                group.subtree_len = group.subtree_len.saturating_add(groups_delta);
+                group.subtree_node_count = group.subtree_node_count.saturating_add(nodes_delta);
             }
         }
         Some(groups)

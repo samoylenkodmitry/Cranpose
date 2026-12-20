@@ -324,8 +324,12 @@ impl ComposerCore {
             } else {
                 subtree.split_off_nested_movables()
             };
-        for movable in nested_movables {
-            self.handle_detached_movable_in_host(slots_host, movable)?;
+        let mut iter = nested_movables.into_iter();
+        while let Some(movable) = iter.next() {
+            if let Err(err) = self.handle_detached_movable_in_host(slots_host, movable) {
+                slots_host.push_pending_detached_routes(None, iter.collect());
+                return Err(err);
+            }
         }
         Ok(is_movable_root)
     }
@@ -373,8 +377,15 @@ impl ComposerCore {
         host: &SlotsHost,
         mut subtree: crate::slot::DetachedSubtree,
     ) -> Result<(), NodeError> {
-        for nested in subtree.split_off_unowned_nested_movables() {
-            self.handle_detached_movable_in_host(host, nested)?;
+        let mut iter = subtree.split_off_unowned_nested_movables().into_iter();
+        while let Some(nested) = iter.next() {
+            if let Err(err) = self.handle_detached_movable_in_host(host, nested) {
+                host.push_pending_detached_routes(None, iter.collect());
+                host.push_pending_detached_one(crate::slots_host::PendingDetachedSubtree::dispose(
+                    subtree,
+                ));
+                return Err(err);
+            }
         }
         self.dispose_detached_subtree_in_host(host, subtree)
     }

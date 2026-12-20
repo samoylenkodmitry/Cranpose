@@ -4,9 +4,9 @@ use std::{
 };
 
 use cranpose_core::{
-    Applier, Composition, MemoryApplier, MovableContent, MutableState, NodeId, SlotId,
-    SubcomposeState, location_key, pop_parent, push_parent, remember, rememberMovableContentOf,
-    with_current_composer, with_key,
+    Applier, Composition, MemoryApplier, MovableContent, MutableState, NodeId, SlotDebugEntryKind,
+    SlotId, SubcomposeState, location_key, pop_parent, push_parent, remember,
+    rememberMovableContentOf, with_current_composer, with_key,
 };
 
 use super::{
@@ -117,21 +117,45 @@ fn scoped_recomposition_parks_and_preserves_unvisited_sibling() {
             });
         })
         .expect("initial render");
-    assert_eq!(births.get(), 1);
-    assert_eq!(observed.get(), 1);
+    assert_eq!(births.get(), 1, "initial tail sibling born once");
+    assert_eq!(observed.get(), 1, "initial tail sibling observed id 1");
 
     expand.set(true);
     composition
         .process_invalid_scopes()
-        .expect("scoped recomposition with parked tail");
+        .expect("scoped recomposition settles parked tail");
+    assert_eq!(births.get(), 1, "unvisited sibling not recreated");
 
-    observed.set(0);
     tick.set(1);
     composition
         .process_invalid_scopes()
-        .expect("tail sibling recomposition after parked pass");
-    assert_eq!(births.get(), 1);
-    assert_eq!(observed.get(), 1);
+        .expect("recompose unvisited tail sibling");
+    assert_eq!(
+        births.get(),
+        1,
+        "tail sibling identity preserved across park"
+    );
+    assert_eq!(observed.get(), 1, "tail sibling still observes id 1");
+}
+
+fn emit_second_sibling_prepends() {
+    with_key(&"new-1", || {
+        remember(|| 1u32);
+        emit_tag("new-1");
+    });
+    with_key(&"new-2", || {
+        for (val, tag) in [
+            (2u32, "new-2-a"),
+            (3, "new-2-b"),
+            (4, "new-2-c"),
+            (5, "new-2-d"),
+        ] {
+            with_key(&tag, || {
+                remember(|| val);
+                emit_tag(tag);
+            });
+        }
+    });
 }
 
 #[cranpose_macros::composable]
@@ -146,18 +170,7 @@ fn SecondSiblingTripRoot(
     push_parent(parent);
     seen.borrow_mut().clear();
     if prepend.value() {
-        // First sibling inserts 2 records (< MIN_PARK_INSERTS = 4).
-        with_key(&"new-1", || {
-            remember(|| 1u32);
-            emit_tag("new-1");
-        });
-        // Second sibling crosses MIN_PARK_INSERTS inside a large tail (> 1024).
-        with_key(&"new-2", || {
-            remember(|| 2u32);
-            remember(|| 3u32);
-            remember(|| 4u32);
-            emit_tag("new-2");
-        });
+        emit_second_sibling_prepends();
     }
     for i in 0..4usize {
         with_key(&("head", i), || {
@@ -168,7 +181,10 @@ fn SecondSiblingTripRoot(
             })
             .with(|v| *v);
             seen.borrow_mut().push((i, born));
-            emit_tag(&format!("old-{i}"));
+            with_key(&("head-child", i), || {
+                remember(|| i + 100);
+                emit_tag(&format!("old-{i}"));
+            });
         });
     }
     with_key(&"long-tail", || {
@@ -211,65 +227,110 @@ fn park_threshold_trips_inside_second_sibling() {
     composition
         .process_invalid_scopes()
         .expect("recompose with park tripping in second sibling");
-    assert_eq!(*seen.borrow(), initial_seen);
+    assert_eq!(
+        *seen.borrow(),
+        initial_seen,
+        "kept sibling identities preserved"
+    );
     let parent = root_node.get().expect("root node");
     assert_eq!(
         read_tags(&mut composition.applier_mut(), parent),
-        vec!["new-1", "new-2", "old-0", "old-1", "old-2", "old-3"]
+        vec![
+            "new-1", "new-2-a", "new-2-b", "new-2-c", "new-2-d", "old-0", "old-1", "old-2",
+            "old-3",
+        ],
+        "open sibling children before and after park threshold stay ordered"
     );
 }
 
-#[cranpose_macros::composable]
-fn InterleavedRoot(
-    interleave: MutableState<bool>,
-    count: usize,
+#[derive(Clone)]
+struct InterleavedProbe {
+    subcompose: Rc<RefCell<SubcomposeState>>,
     births: Rc<Cell<usize>>,
     new_visits: Rc<Cell<usize>>,
     root_seen: Rc<RefCell<Vec<(usize, usize)>>>,
     nested_seen: Rc<RefCell<Vec<(usize, usize)>>>,
+    first_root_subtree_len: Rc<Cell<usize>>,
+}
+
+impl PartialEq for InterleavedProbe {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.subcompose, &other.subcompose)
+    }
+}
+
+#[cranpose_macros::composable]
+fn InterleavedSubcomposeHost(
+    interleave: MutableState<bool>,
+    count: usize,
+    probe: InterleavedProbe,
 ) {
     let add_new = interleave.value();
-    new_visits.set(0);
-    root_seen.borrow_mut().clear();
-    nested_seen.borrow_mut().clear();
-    // Interleaved keys directly under the root parent (`AnchorId::INVALID`).
-    for i in 0..count {
-        if add_new {
-            with_key(&("r-new", i), || {
-                remember(|| i);
-                new_visits.set(new_visits.get() + 1);
-            });
-        }
-        with_key(&("r-old", i), || {
-            let born = remember(|| {
-                let id = births.get() + 1;
-                births.set(id);
-                id
-            })
-            .with(|v| *v);
-            root_seen.borrow_mut().push((i, born));
-        });
-    }
-    // Interleaved keys under a nested parent.
-    with_key(&"nested", || {
-        for i in 0..count {
-            if add_new {
-                with_key(&("n-new", i), || {
-                    remember(|| i);
-                    new_visits.set(new_visits.get() + 1);
+    probe.new_visits.set(0);
+    probe.root_seen.borrow_mut().clear();
+    probe.nested_seen.borrow_mut().clear();
+
+    let host_slots = {
+        let mut state = probe.subcompose.borrow_mut();
+        state.begin_pass();
+        state.get_or_create_slots(SlotId::new(1))
+    };
+    let births = Rc::clone(&probe.births);
+    let new_visits = Rc::clone(&probe.new_visits);
+    let root_seen = Rc::clone(&probe.root_seen);
+    let nested_seen = Rc::clone(&probe.nested_seen);
+    // Emit keyed siblings directly at true root (AnchorId::INVALID) inside
+    // `subcompose_in`, with no enclosing composable or `with_key` wrapper.
+    with_current_composer(|composer| {
+        composer
+            .subcompose_in(&host_slots, None, |_| {
+                for i in 0..count {
+                    if add_new {
+                        with_key(&("r-new", i), || {
+                            remember(|| i);
+                            new_visits.set(new_visits.get() + 1);
+                        });
+                    }
+                    with_key(&("r-old", i), || {
+                        let born = remember(|| {
+                            let id = births.get() + 1;
+                            births.set(id);
+                            id
+                        })
+                        .with(|v| *v);
+                        root_seen.borrow_mut().push((i, born));
+                    });
+                }
+                with_key(&"nested", || {
+                    for i in 0..count {
+                        if add_new {
+                            with_key(&("n-new", i), || {
+                                remember(|| i);
+                                new_visits.set(new_visits.get() + 1);
+                            });
+                        }
+                        with_key(&("n-old", i), || {
+                            let born = remember(|| {
+                                let id = births.get() + 1;
+                                births.set(id);
+                                id
+                            })
+                            .with(|v| *v);
+                            nested_seen.borrow_mut().push((i, born));
+                        });
+                    }
                 });
-            }
-            with_key(&("n-old", i), || {
-                let born = remember(|| {
-                    let id = births.get() + 1;
-                    births.set(id);
-                    id
-                })
-                .with(|v| *v);
-                nested_seen.borrow_mut().push((i, born));
-            });
-        }
+            })
+            .expect("subcompose interleaved host");
     });
+
+    let mut state = probe.subcompose.borrow_mut();
+    let groups = state
+        .debug_slot_table_groups_for_slot(SlotId::new(1))
+        .expect("interleaved host groups");
+    probe.first_root_subtree_len.set(groups[0].3);
+    state.register_active(SlotId::new(1), &[], &[]);
+    drop(state.finish_pass());
 }
 
 #[test]
@@ -277,131 +338,223 @@ fn interleaved_keyed_prepends_preserve_identities_in_root_and_parent() {
     let mut composition = Composition::new(MemoryApplier::new());
     let runtime = composition.runtime_handle();
     let interleave = MutableState::with_runtime(false, runtime);
-    let births = Rc::new(Cell::new(0usize));
-    let new_visits = Rc::new(Cell::new(0usize));
-    let root_seen = Rc::new(RefCell::new(Vec::<(usize, usize)>::new()));
-    let nested_seen = Rc::new(RefCell::new(Vec::<(usize, usize)>::new()));
+    let probe = InterleavedProbe {
+        subcompose: Rc::new(RefCell::new(SubcomposeState::default())),
+        births: Rc::new(Cell::new(0usize)),
+        new_visits: Rc::new(Cell::new(0usize)),
+        root_seen: Rc::new(RefCell::new(Vec::<(usize, usize)>::new())),
+        nested_seen: Rc::new(RefCell::new(Vec::<(usize, usize)>::new())),
+        first_root_subtree_len: Rc::new(Cell::new(0usize)),
+    };
 
     let count = 64usize;
     let root_key = location_key(file!(), line!(), column!());
-    let births_c = Rc::clone(&births);
-    let new_visits_c = Rc::clone(&new_visits);
-    let root_seen_c = Rc::clone(&root_seen);
-    let nested_seen_c = Rc::clone(&nested_seen);
+    let probe_c = probe.clone();
     composition
         .render(root_key, move || {
-            InterleavedRoot(
-                interleave,
-                count,
-                Rc::clone(&births_c),
-                Rc::clone(&new_visits_c),
-                Rc::clone(&root_seen_c),
-                Rc::clone(&nested_seen_c),
-            );
+            InterleavedSubcomposeHost(interleave, count, probe_c.clone());
         })
         .expect("initial render");
 
-    let initial_root = root_seen.borrow().clone();
-    let initial_nested = nested_seen.borrow().clone();
-    assert_eq!(births.get(), 2 * count);
-    assert_eq!(new_visits.get(), 0);
+    assert_eq!(
+        probe.first_root_subtree_len.get(),
+        1,
+        "first root keyed sibling must sit at true root with no wrapper group"
+    );
+    let initial_root = probe.root_seen.borrow().clone();
+    let initial_nested = probe.nested_seen.borrow().clone();
+    assert_eq!(probe.births.get(), 2 * count, "initial births");
+    assert_eq!(probe.new_visits.get(), 0, "no fresh items initially");
 
     interleave.set(true);
     composition
         .process_invalid_scopes()
         .expect("interleaved prepend");
-    assert_eq!(new_visits.get(), 2 * count);
-    assert_eq!(births.get(), 2 * count);
-    assert_eq!(*root_seen.borrow(), initial_root);
-    assert_eq!(*nested_seen.borrow(), initial_nested);
+    assert_eq!(probe.new_visits.get(), 2 * count, "all fresh items visited");
+    assert_eq!(
+        probe.births.get(),
+        2 * count,
+        "true-root and nested kept identities must survive interleaved prepends"
+    );
+    assert_eq!(
+        *probe.root_seen.borrow(),
+        initial_root,
+        "true-root identities preserved"
+    );
+    assert_eq!(
+        *probe.nested_seen.borrow(),
+        initial_nested,
+        "nested identities preserved"
+    );
 
     interleave.set(false);
     composition
         .process_invalid_scopes()
         .expect("remove interleaved items");
-    assert_eq!(new_visits.get(), 0);
-    assert_eq!(births.get(), 2 * count);
-    assert_eq!(*root_seen.borrow(), initial_root);
-    assert_eq!(*nested_seen.borrow(), initial_nested);
+    assert_eq!(probe.new_visits.get(), 0, "fresh items removed");
+    assert_eq!(
+        probe.births.get(),
+        2 * count,
+        "kept identities not recreated"
+    );
+    assert_eq!(*probe.root_seen.borrow(), initial_root);
+    assert_eq!(*probe.nested_seen.borrow(), initial_nested);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MidDumpReadMode {
+    EntriesOnly,
+    GroupsOnly,
 }
 
 #[derive(Clone)]
-struct DumpProbe {
+struct NestedDumpProbe {
     subcompose: Rc<RefCell<SubcomposeState>>,
+    read_mode: MidDumpReadMode,
     mid_dump_groups: Rc<Cell<usize>>,
-    mid_dump_entries: Rc<Cell<usize>>,
+    mid_outer_subtree_len: Rc<Cell<usize>>,
+    mid_payload_entries: Rc<Cell<usize>>,
+    mid_node_entries: Rc<Cell<usize>>,
+    mid_group_owners_valid: Rc<Cell<bool>>,
     old_sibling_births: Rc<Cell<usize>>,
 }
 
-impl PartialEq for DumpProbe {
+impl PartialEq for NestedDumpProbe {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.subcompose, &other.subcompose)
+        Rc::ptr_eq(&self.subcompose, &other.subcompose) && self.read_mode == other.read_mode
     }
 }
 
+fn record_paused_parent_dump(probe: &NestedDumpProbe) {
+    let state_ref = probe.subcompose.borrow();
+    match probe.read_mode {
+        MidDumpReadMode::EntriesOnly => {
+            let entries = state_ref
+                .debug_slot_table_for_slot(SlotId::new(1))
+                .expect("parent slot entries");
+            let group_rows: Vec<_> = entries
+                .iter()
+                .filter(|e| e.kind == SlotDebugEntryKind::Group)
+                .collect();
+            let payload_rows: Vec<_> = entries
+                .iter()
+                .filter(|e| e.kind == SlotDebugEntryKind::Payload)
+                .collect();
+            let node_rows: Vec<_> = entries
+                .iter()
+                .filter(|e| e.kind == SlotDebugEntryKind::Node)
+                .collect();
+            probe.mid_dump_groups.set(group_rows.len());
+            probe.mid_payload_entries.set(payload_rows.len());
+            probe.mid_node_entries.set(node_rows.len());
+            let outer_ok = group_rows
+                .first()
+                .is_some_and(|g| g.line.contains("subtree_len=327"));
+            let valid_owner = |line: &str| {
+                line.contains("owner=AnchorId { id: ")
+                    && !line.contains("owner=AnchorId { id: 0, generation: 0 }")
+            };
+            let node_paths: Vec<&str> = node_rows.iter().map(|n| n.path.as_str()).collect();
+            let owners_ok = payload_rows.iter().all(|p| valid_owner(&p.line))
+                && node_rows.iter().all(|n| valid_owner(&n.line))
+                && node_paths
+                    == vec![
+                        "group[2].node[0]",
+                        "group[27].node[0]",
+                        "group[326].node[0]",
+                    ];
+            probe.mid_group_owners_valid.set(outer_ok && owners_ok);
+            if outer_ok {
+                probe.mid_outer_subtree_len.set(327);
+            }
+        }
+        MidDumpReadMode::GroupsOnly => {
+            let groups = state_ref
+                .debug_slot_table_groups_for_slot(SlotId::new(1))
+                .expect("parent slot groups");
+            probe.mid_dump_groups.set(groups.len());
+            probe.mid_outer_subtree_len.set(groups[0].3);
+            probe.mid_group_owners_valid.set(true);
+        }
+    }
+}
+
+fn emit_old_tail_with_nodes(births: &Rc<Cell<usize>>) {
+    with_key(&"old-tail", || {
+        for i in 0..300usize {
+            with_key(&i, || {
+                remember(|| {
+                    if i == 0 {
+                        births.set(births.get() + 1);
+                    }
+                    i
+                });
+                if i == 0 || i == 299 {
+                    emit_tag(&format!("tail-{i}"));
+                }
+            });
+        }
+    });
+}
+
 #[cranpose_macros::composable]
-fn MidPrependDumpRoot(prepend: MutableState<bool>, probe: DumpProbe) {
+fn MidPrependNestedHostRoot(prepend: MutableState<bool>, probe: NestedDumpProbe) {
     let root = emit_parent();
-    let parent_slots = {
+    let (parent_slots, child_slots) = {
         let mut state = probe.subcompose.borrow_mut();
         state.begin_pass();
-        state.get_or_create_slots(SlotId::new(1))
+        (
+            state.get_or_create_slots(SlotId::new(1)),
+            state.get_or_create_slots(SlotId::new(2)),
+        )
     };
     let do_prepend = prepend.value();
-    let mid_groups_in = Rc::clone(&probe.mid_dump_groups);
-    let mid_entries_in = Rc::clone(&probe.mid_dump_entries);
-    let births_in = Rc::clone(&probe.old_sibling_births);
-    let subcompose_in = Rc::clone(&probe.subcompose);
+    let probe_in = probe.clone();
     with_current_composer(|composer| {
         composer
-            .subcompose_in(&parent_slots, Some(root), |_| {
-                if do_prepend {
-                    with_key(&"wide-prepend", || {
-                        for i in 0..24usize {
-                            with_key(&i, || {
-                                remember(|| i);
-                            });
-                        }
-                    });
-                    let state_ref = subcompose_in.borrow();
-                    let groups = state_ref
-                        .debug_slot_table_groups_for_slot(SlotId::new(1))
-                        .expect("parent slot groups");
-                    let entries = state_ref
-                        .debug_slot_table_for_slot(SlotId::new(1))
-                        .expect("parent slot entries");
-                    mid_groups_in.set(groups.len());
-                    mid_entries_in.set(entries.len());
-                }
-                with_key(&"old-tail", || {
-                    for i in 0..300usize {
-                        with_key(&i, || {
-                            remember(|| {
-                                if i == 0 {
-                                    births_in.set(births_in.get() + 1);
-                                }
-                                i
-                            });
+            .subcompose_in(&parent_slots, Some(root), |composer| {
+                with_key(&"outer-parent", || {
+                    if do_prepend {
+                        with_key(&"wide-prepend", || {
+                            for i in 0..24usize {
+                                with_key(&i, || {
+                                    remember(|| i);
+                                    if i == 0 {
+                                        emit_tag("prepended-0");
+                                    }
+                                });
+                            }
+                            let probe_child = probe_in.clone();
+                            composer
+                                .subcompose_in(&child_slots, None, |_| {
+                                    record_paused_parent_dump(&probe_child);
+                                })
+                                .expect("nested host read of paused parent");
                         });
                     }
+                    emit_old_tail_with_nodes(&probe_in.old_sibling_births);
                 });
             })
             .expect("subcompose parent slot");
     });
     let mut state = probe.subcompose.borrow_mut();
     state.register_active(SlotId::new(1), &[], &[]);
+    state.register_active(SlotId::new(2), &[], &[]);
     drop(state.finish_pass());
 }
 
-#[test]
-fn nested_composition_reads_parent_slot_dump_mid_prepend() {
+fn run_nested_paused_parent_read(read_mode: MidDumpReadMode) -> NestedDumpProbe {
     let mut composition = Composition::new(MemoryApplier::new());
     let runtime = composition.runtime_handle();
     let prepend = MutableState::with_runtime(false, runtime);
-    let probe = DumpProbe {
+    let probe = NestedDumpProbe {
         subcompose: Rc::new(RefCell::new(SubcomposeState::default())),
+        read_mode,
         mid_dump_groups: Rc::new(Cell::new(0usize)),
-        mid_dump_entries: Rc::new(Cell::new(0usize)),
+        mid_outer_subtree_len: Rc::new(Cell::new(0usize)),
+        mid_payload_entries: Rc::new(Cell::new(0usize)),
+        mid_node_entries: Rc::new(Cell::new(0usize)),
+        mid_group_owners_valid: Rc::new(Cell::new(false)),
         old_sibling_births: Rc::new(Cell::new(0usize)),
     };
 
@@ -409,30 +562,74 @@ fn nested_composition_reads_parent_slot_dump_mid_prepend() {
     let probe_c = probe.clone();
     composition
         .render(root_key, move || {
-            MidPrependDumpRoot(prepend, probe_c.clone());
+            MidPrependNestedHostRoot(prepend, probe_c.clone());
         })
         .expect("initial render");
-    assert_eq!(probe.old_sibling_births.get(), 1);
+    assert_eq!(probe.old_sibling_births.get(), 1, "old tail born once");
 
     prepend.set(true);
     composition
         .process_invalid_scopes()
-        .expect("recompose with mid-prepend dump");
-    assert_eq!(probe.old_sibling_births.get(), 1);
-    assert!(
-        probe.mid_dump_groups.get() >= 325,
-        "mid-prepend dump missed parked old siblings: only {} groups",
-        probe.mid_dump_groups.get()
+        .expect("recompose with nested host reading paused parent");
+    assert_eq!(
+        probe.old_sibling_births.get(),
+        1,
+        "old tail preserved after nested host dump"
+    );
+    probe
+}
+
+#[test]
+fn nested_host_reads_paused_parent_entries_first_and_groups_first() {
+    // Pass 1: fresh parked state, entries dump ONLY (no prior groups read).
+    // Expected groups: 1 (outer) + 1 (wide-prepend) + 24 (new) + 1 (old-tail) + 300 (old) = 327.
+    let entries_probe = run_nested_paused_parent_read(MidDumpReadMode::EntriesOnly);
+    assert_eq!(
+        entries_probe.mid_dump_groups.get(),
+        327,
+        "entries-first nested dump must include prefix + parked groups"
+    );
+    assert_eq!(
+        entries_probe.mid_outer_subtree_len.get(),
+        327,
+        "entries-first nested dump must include deferred outer ancestor span"
+    );
+    assert_eq!(
+        entries_probe.mid_payload_entries.get(),
+        324,
+        "entries-first nested dump must include all prefix (24) + parked (300) payloads"
+    );
+    assert_eq!(
+        entries_probe.mid_node_entries.get(),
+        3,
+        "entries-first nested dump must include prefix (1) + parked (2) nodes"
     );
     assert!(
-        probe.mid_dump_entries.get() >= 600,
-        "mid-prepend entry dump missed parked payloads: only {} entries",
-        probe.mid_dump_entries.get()
+        entries_probe.mid_group_owners_valid.get(),
+        "entries-first payload and node owners plus outer subtree_len must be valid"
+    );
+
+    // Pass 2: fresh parked state, groups dump ONLY (no prior entries read).
+    let groups_probe = run_nested_paused_parent_read(MidDumpReadMode::GroupsOnly);
+    assert_eq!(
+        groups_probe.mid_dump_groups.get(),
+        327,
+        "groups-first nested dump must include prefix + parked groups"
+    );
+    assert_eq!(
+        groups_probe.mid_outer_subtree_len.get(),
+        327,
+        "groups-first nested dump must include deferred outer ancestor span"
     );
 }
 
 #[cranpose_macros::composable]
-fn SkippableInner(label: &'static str, runs: Rc<Cell<usize>>, births: Rc<Cell<usize>>) {
+fn SkippableInner(
+    label: &'static str,
+    runs: Rc<Cell<usize>>,
+    births: Rc<Cell<usize>>,
+    gc_births: Rc<Cell<usize>>,
+) {
     runs.set(runs.get() + 1);
     let born = remember(|| {
         let id = births.get() + 1;
@@ -441,6 +638,17 @@ fn SkippableInner(label: &'static str, runs: Rc<Cell<usize>>, births: Rc<Cell<us
     })
     .with(|v| *v);
     emit_tag(&format!("{label}#{born}"));
+    // Keyed grandchild with its own remembered identity and node so skipping
+    // `SkippableInner` while parked MUST copy its parked descendant subtree.
+    with_key(&"skip-grandchild", || {
+        let gborn = remember(|| {
+            let id = gc_births.get() + 1;
+            gc_births.set(id);
+            id
+        })
+        .with(|v| *v);
+        emit_tag(&format!("{label}-gc#{gborn}"));
+    });
 }
 
 #[derive(Clone)]
@@ -449,6 +657,7 @@ struct SegmentProbe {
     host2_node: Rc<Cell<Option<NodeId>>>,
     skip_runs: Rc<Cell<usize>>,
     skip_births: Rc<Cell<usize>>,
+    skip_gc_births: Rc<Cell<usize>>,
     moved_births: Rc<Cell<usize>>,
     deep_movable_births: Rc<Cell<usize>>,
     host2_movable: Rc<RefCell<Option<MovableContent>>>,
@@ -461,14 +670,14 @@ impl PartialEq for SegmentProbe {
     }
 }
 
-fn emit_wide_prepend() {
-    with_key(&"prepend", || {
+fn emit_wide_prepend(key: &'static str, tag: &'static str) {
+    with_key(&key, || {
         for i in 0..20usize {
             with_key(&i, || {
                 remember(|| i);
             });
         }
-        emit_tag("prepended");
+        emit_tag(tag);
     });
 }
 
@@ -480,6 +689,7 @@ fn emit_straddle_and_deletable(phase: usize, probe: &SegmentProbe) {
                 "skip",
                 Rc::clone(&probe.skip_runs),
                 Rc::clone(&probe.skip_births),
+                Rc::clone(&probe.skip_gc_births),
             );
         });
         emit_tag("after-skip");
@@ -515,74 +725,113 @@ fn emit_swapped_pair_and_deep_movable(phase: usize, probe: &SegmentProbe) {
             emit_tag(&format!("{name}#{born}"));
         });
     }
-    let deep_births_in = Rc::clone(&probe.deep_movable_births);
-    let deep = rememberMovableContentOf(move || {
-        let born = remember(|| {
-            let id = deep_births_in.get() + 1;
-            deep_births_in.set(id);
-            id
-        })
-        .with(|v| *v);
-        emit_tag(&format!("deep-mov#{born}"));
-    });
-    *probe.host2_movable.borrow_mut() = Some(deep.clone());
-    if phase < 2 {
-        with_key(&"deep-home", || {
-            deep.show();
-        });
-    }
-    with_key(&"pad", || {
+    with_key(&"deep-pad", || {
         for i in 0..256usize {
             with_key(&i, || {
                 remember(|| i);
             });
         }
+        if phase < 2
+            && let Some(deep) = probe.host2_movable.borrow().as_ref()
+        {
+            deep.show();
+        }
     });
 }
 
-fn subcompose_second_host(phase: usize, root: NodeId, probe: &SegmentProbe) {
-    let mut state = probe.subcompose.borrow_mut();
-    state.begin_pass();
-    let slot2 = state.get_or_create_slots(SlotId::new(2));
-    let content = probe.host2_movable.borrow().clone();
+#[cranpose_macros::composable]
+fn Host2DeepMount(deep: MovableContent) {
+    deep.show();
+}
+
+fn emit_host2_target(probe: &SegmentProbe) {
+    let host2_slots = {
+        let mut state = probe.subcompose.borrow_mut();
+        state.begin_pass();
+        state.get_or_create_slots(SlotId::new(2))
+    };
     let host2_node = Rc::clone(&probe.host2_node);
+    let deep = probe.host2_movable.borrow().clone();
     with_current_composer(|composer| {
         composer
-            .subcompose_in(&slot2, Some(root), |_| {
+            .subcompose_in(&host2_slots, None, |_| {
                 with_key(&"host2", || {
-                    let host2 = emit_parent();
-                    host2_node.set(Some(host2));
-                    push_parent(host2);
-                    if phase >= 2
-                        && let Some(content) = content
-                    {
-                        content.show();
+                    let h2 = emit_parent();
+                    host2_node.set(Some(h2));
+                    push_parent(h2);
+                    if let Some(deep) = deep.clone() {
+                        Host2DeepMount(deep);
                     }
                     pop_parent();
                 });
             })
-            .expect("subcompose second host");
+            .expect("subcompose host 2");
     });
-    let slot2_root = probe.host2_node.get().expect("host2");
-    state.register_active(SlotId::new(2), &[slot2_root], &[]);
+    let mut state = probe.subcompose.borrow_mut();
+    state.register_active(SlotId::new(2), &[], &[]);
     drop(state.finish_pass());
 }
 
 #[cranpose_macros::composable]
-fn SegmentStressRoot(step: MutableState<usize>, probe: SegmentProbe) {
+fn SegmentEdgeCasesRoot(step: MutableState<usize>, probe: SegmentProbe) {
     let phase = step.value();
     let root = emit_parent();
     probe.root_node.set(Some(root));
     push_parent(root);
-    with_key(&"host1-body", || {
-        if phase >= 1 {
-            emit_wide_prepend();
-        }
-        emit_straddle_and_deletable(phase, &probe);
-        emit_swapped_pair_and_deep_movable(phase, &probe);
+
+    let deep_births = Rc::clone(&probe.deep_movable_births);
+    let deep = rememberMovableContentOf(move || {
+        let born = remember(|| {
+            let id = deep_births.get() + 1;
+            deep_births.set(id);
+            id
+        })
+        .with(|v| *v);
+        emit_tag(&format!("deep-mov#{born}"));
     });
+    *probe.host2_movable.borrow_mut() = Some(deep);
+
+    if phase >= 1 {
+        emit_wide_prepend("prepend", "prepended");
+    }
+    if phase >= 2 {
+        emit_wide_prepend("prepend-2", "prepended-2");
+    }
+    emit_straddle_and_deletable(phase, &probe);
+    // Call host 2 BEFORE the `"m-a"/"m-b"` swap, while host 1 is still parked.
+    if phase >= 2 {
+        emit_host2_target(&probe);
+    }
+    emit_swapped_pair_and_deep_movable(phase, &probe);
     pop_parent();
-    subcompose_second_host(phase, root, &probe);
+}
+
+impl SegmentProbe {
+    fn new() -> Self {
+        Self {
+            root_node: Rc::new(Cell::new(None)),
+            host2_node: Rc::new(Cell::new(None)),
+            skip_runs: Rc::new(Cell::new(0)),
+            skip_births: Rc::new(Cell::new(0)),
+            skip_gc_births: Rc::new(Cell::new(0)),
+            moved_births: Rc::new(Cell::new(0)),
+            deep_movable_births: Rc::new(Cell::new(0)),
+            host2_movable: Rc::new(RefCell::new(None)),
+            subcompose: Rc::new(RefCell::new(SubcomposeState::default())),
+        }
+    }
+
+    fn assert_counts(&self) {
+        assert_eq!(self.skip_runs.get(), 1, "skip group runs once");
+        assert_eq!(self.skip_births.get(), 1, "skip group born once");
+        assert_eq!(self.skip_gc_births.get(), 1, "skip grandchild born once");
+        assert_eq!(self.moved_births.get(), 2, "swapped pair born once each");
+        assert_eq!(
+            self.deep_movable_births.get(),
+            1,
+            "deep movable must never be recreated"
+        );
+    }
 }
 
 #[test]
@@ -590,54 +839,47 @@ fn prepend_skip_with_straddling_nodes_delete_then_move_and_deep_movable() {
     let mut composition = Composition::new(MemoryApplier::new());
     let runtime = composition.runtime_handle();
     let step = MutableState::with_runtime(0usize, runtime);
-    let probe = SegmentProbe {
-        root_node: Rc::new(Cell::new(None::<NodeId>)),
-        host2_node: Rc::new(Cell::new(None::<NodeId>)),
-        skip_runs: Rc::new(Cell::new(0usize)),
-        skip_births: Rc::new(Cell::new(0usize)),
-        moved_births: Rc::new(Cell::new(0usize)),
-        deep_movable_births: Rc::new(Cell::new(0usize)),
-        host2_movable: Rc::new(RefCell::new(None)),
-        subcompose: Rc::new(RefCell::new(SubcomposeState::default())),
-    };
+    let probe = SegmentProbe::new();
 
     let root_key = location_key(file!(), line!(), column!());
     let probe_c = probe.clone();
     composition
         .render(root_key, move || {
-            SegmentStressRoot(step, probe_c.clone());
+            SegmentEdgeCasesRoot(step, probe_c.clone());
         })
         .expect("initial render");
-
-    let root = probe.root_node.get().expect("root");
+    let root = probe.root_node.get().expect("root node");
+    probe.assert_counts();
     assert_eq!(
         read_tags(&mut composition.applier_mut(), root),
         vec![
             "before-skip",
             "skip#1",
+            "skip-gc#1",
             "after-skip",
             "deleted",
             "m-a#1",
             "m-b#2",
-            "deep-mov#1"
+            "deep-mov#1",
         ]
     );
 
     step.set(1);
     composition.process_invalid_scopes().expect("phase 1");
-    assert_eq!(probe.skip_runs.get(), 1);
-    assert_eq!(probe.moved_births.get(), 2);
+    probe.assert_counts();
     assert_eq!(
         read_tags(&mut composition.applier_mut(), root),
         vec![
             "prepended",
             "before-skip",
             "skip#1",
+            "skip-gc#1",
             "after-skip",
             "m-b#2",
             "m-a#1",
-            "deep-mov#1"
-        ]
+            "deep-mov#1",
+        ],
+        "skipped parked subtree must stream grandchild tag and preserve straddling order"
     );
 
     let mut host2 = None;
@@ -646,23 +888,33 @@ fn prepend_skip_with_straddling_nodes_delete_then_move_and_deep_movable() {
         composition
             .process_invalid_scopes()
             .expect("post-move phase");
+        if phase == 2 {
+            assert_eq!(
+                probe.deep_movable_births.get(),
+                1,
+                "host 2 must see deep movable as attached in host 1's parked tail"
+            );
+            composition
+                .process_invalid_scopes()
+                .expect("host 2 movable wakeup pass");
+        }
         let current_host2 = probe.host2_node.get().expect("host2 node");
         if let Some(expected) = host2 {
-            assert_eq!(current_host2, expected);
+            assert_eq!(current_host2, expected, "host2 root preserved");
         }
         host2 = Some(current_host2);
-        assert_eq!(probe.skip_runs.get(), 1);
-        assert_eq!(probe.moved_births.get(), 2);
-        assert_eq!(probe.deep_movable_births.get(), 1);
+        probe.assert_counts();
         assert_eq!(
             read_tags(&mut composition.applier_mut(), root),
             vec![
                 "prepended",
+                "prepended-2",
                 "before-skip",
                 "skip#1",
+                "skip-gc#1",
                 "after-skip",
                 "m-b#2",
-                "m-a#1"
+                "m-a#1",
             ]
         );
         assert_eq!(
@@ -672,8 +924,37 @@ fn prepend_skip_with_straddling_nodes_delete_then_move_and_deep_movable() {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WrapperChildren {
+    Present,
+    Omitted,
+}
+
+fn emit_detach_park_wrappers(children: WrapperChildren) {
+    for i in 0..4usize {
+        with_key(&("drop-wrap", i), || {
+            if children == WrapperChildren::Present {
+                with_key(&("drop-child", i), || {
+                    remember(|| i);
+                });
+            }
+        });
+    }
+}
+
+fn emit_early_slot_collision_pad(deep: &MovableContent) {
+    with_key(&"early-slot", || {
+        for i in 0..16usize {
+            with_key(&("early-pad", i), || {
+                remember(|| i);
+            });
+        }
+        deep.show();
+    });
+}
+
 #[cranpose_macros::composable]
-fn DeepSameHostMovableRoot(
+fn DeepSameHostDetachParkRoot(
     move_early: MutableState<bool>,
     root_node: Rc<Cell<Option<NodeId>>>,
     births: Rc<Cell<usize>>,
@@ -692,25 +973,30 @@ fn DeepSameHostMovableRoot(
         .with(|v| *v);
         emit_tag(&format!("same-host-deep#{born}"));
     });
+    emit_detach_park_wrappers(if early {
+        WrapperChildren::Omitted
+    } else {
+        WrapperChildren::Present
+    });
     if early {
-        emit_wide_prepend();
-        with_key(&"early-slot", || {
-            deep.show();
-        });
+        emit_early_slot_collision_pad(&deep);
     }
-    with_key(&"middle-pad", || {
-        for i in 0..256usize {
-            with_key(&i, || {
-                remember(|| i);
-            });
-        }
-        emit_tag("middle");
+    with_key(&"kept-before-late", || {
+        emit_tag("kept");
     });
     if !early {
         with_key(&"late-slot", || {
             deep.show();
         });
     }
+    with_key(&"middle-pad", || {
+        for i in 0..1200usize {
+            with_key(&i, || {
+                remember(|| i);
+            });
+        }
+        emit_tag("middle");
+    });
     pop_parent();
 }
 
@@ -727,27 +1013,32 @@ fn deep_parked_movable_moves_earlier_in_same_host() {
     let births_c = Rc::clone(&births);
     composition
         .render(root_key, move || {
-            DeepSameHostMovableRoot(move_early, Rc::clone(&root_node_c), Rc::clone(&births_c));
+            DeepSameHostDetachParkRoot(move_early, Rc::clone(&root_node_c), Rc::clone(&births_c));
         })
         .expect("initial render");
     let root = root_node.get().expect("root");
-    assert_eq!(births.get(), 1);
+    assert_eq!(births.get(), 1, "movable born once initially");
     assert_eq!(
         read_tags(&mut composition.applier_mut(), root),
-        vec!["middle", "same-host-deep#1"]
+        vec!["kept", "same-host-deep#1", "middle"]
     );
 
-    // Wide prepend parks the tail; `deep.show()` in `early-slot` sees the movable
-    // sitting deeper in the parked tail (`NeedsSettle`), settles cleanly, and then
-    // wakes once `late-slot` detaches it.
+    // Detach-only park (zero pending insert shifts) parks `kept-before-late`,
+    // `late-slot` (`deep` at small stored index), and `middle-pad` (1200 groups).
+    // `early-slot` grows the active prefix past `deep`'s stored index before
+    // `deep.show()` checks attachment and moves it cleanly.
     move_early.set(true);
     composition.process_invalid_scopes().expect("move pass 1");
     composition
         .process_invalid_scopes()
         .expect("move wakeup pass");
-    assert_eq!(births.get(), 1);
+    assert_eq!(
+        births.get(),
+        1,
+        "deep parked movable must move without colliding or recreating"
+    );
     assert_eq!(
         read_tags(&mut composition.applier_mut(), root),
-        vec!["prepended", "same-host-deep#1", "middle"]
+        vec!["same-host-deep#1", "kept", "middle"]
     );
 }

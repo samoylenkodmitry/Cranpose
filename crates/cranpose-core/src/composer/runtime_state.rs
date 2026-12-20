@@ -147,6 +147,10 @@ impl ComposerRuntimeState {
             .is_some()
     }
 
+    pub(crate) fn applier_host(&self) -> Option<Rc<dyn ApplierHost>> {
+        self.applier_host.borrow().as_ref().and_then(Weak::upgrade)
+    }
+
     pub(crate) fn bind_slots_host(self: &Rc<Self>, host: &Rc<SlotsHost>) {
         host.bind_runtime_state(self);
         self.live_hosts

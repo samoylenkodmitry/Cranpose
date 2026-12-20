@@ -8,6 +8,12 @@ use super::{
 };
 use crate::{AnchorId, collections::map::HashMap};
 
+#[derive(Default)]
+struct PendingFinalizeCleanup {
+    rejected_restore_subtrees: Vec<DetachedSubtree>,
+    pending_finalize_nodes: Vec<(crate::NodeId, u32)>,
+}
+
 pub(crate) struct SlotWriteSessionState {
     pub(in crate::slot) root: RootFrame,
     pub(in crate::slot) group_stack: GroupFrameStack,
@@ -23,7 +29,7 @@ pub(crate) struct SlotWriteSessionState {
     pub(in crate::slot) has_pending_ancestor_spans: bool,
     slow_begin_mask: u8,
     payload_location_refreshes: HashMap<AnchorId, usize>,
-    rejected_restore_subtrees: Vec<DetachedSubtree>,
+    pending_finalize: Option<Box<PendingFinalizeCleanup>>,
     /// The composer's open branch guards; the pass's root-level groups fold
     /// the entries from `root_fold_watermark`.
     folds: Rc<BranchFolds>,
@@ -58,7 +64,7 @@ impl SlotWriteSessionState {
             has_pending_ancestor_spans: false,
             slow_begin_mask: 0,
             payload_location_refreshes: HashMap::default(),
-            rejected_restore_subtrees: Vec::new(),
+            pending_finalize: None,
             folds,
             root_fold_watermark: 0,
             removed_payload_count: 0,
@@ -95,12 +101,8 @@ impl SlotWriteSessionState {
         self.has_pending_ancestor_spans = false;
         self.slow_begin_mask = 0;
         self.payload_location_refreshes.clear();
-        if !self.rejected_restore_subtrees.is_empty() {
-            log::error!(
-                "slot writer reset discarded {} rejected restore subtrees that were not finalized",
-                self.rejected_restore_subtrees.len()
-            );
-            self.rejected_restore_subtrees.clear();
+        if self.pending_finalize.is_some() {
+            self.discard_pending_finalize_on_reset();
         }
         self.root_fold_watermark = self.folds.len();
         self.folds.watermark_moved();
@@ -216,17 +218,176 @@ impl SlotWriteSessionState {
         self.update_compaction_hint();
     }
 
-    pub(in crate::slot) fn queue_rejected_restore_subtree(&mut self, subtree: DetachedSubtree) {
-        self.rejected_restore_subtrees.push(subtree);
+    #[cold]
+    #[inline(never)]
+    fn discard_pending_finalize_on_reset(&mut self) {
+        if let Some(pending) = self.pending_finalize.take() {
+            if !pending.rejected_restore_subtrees.is_empty() {
+                log::error!(
+                    "slot writer reset discarded {} rejected restore subtrees that were not finalized",
+                    pending.rejected_restore_subtrees.len()
+                );
+            }
+            if !pending.pending_finalize_nodes.is_empty() {
+                log::error!(
+                    "slot writer reset discarded {} pending finalize nodes that were not finalized",
+                    pending.pending_finalize_nodes.len()
+                );
+            }
+        }
     }
 
     #[inline]
-    pub(in crate::slot) fn has_rejected_restore_subtrees(&self) -> bool {
-        !self.rejected_restore_subtrees.is_empty()
+    pub(in crate::slot) fn has_pending_finalize_cleanup(&self) -> bool {
+        self.pending_finalize.is_some()
     }
 
+    #[cold]
+    #[inline(never)]
+    pub(in crate::slot) fn queue_rejected_restore_subtree(&mut self, subtree: DetachedSubtree) {
+        self.pending_finalize
+            .get_or_insert_default()
+            .rejected_restore_subtrees
+            .push(subtree);
+    }
+
+    #[cold]
+    #[inline(never)]
     pub(in crate::slot) fn drain_rejected_restore_subtrees(&mut self) -> Vec<DetachedSubtree> {
-        std::mem::take(&mut self.rejected_restore_subtrees)
+        let Some(pending) = self.pending_finalize.as_mut() else {
+            return Vec::new();
+        };
+        let out = std::mem::take(&mut pending.rejected_restore_subtrees);
+        if pending.pending_finalize_nodes.is_empty() {
+            self.pending_finalize = None;
+        }
+        out
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(in crate::slot) fn restore_rejected_restore_subtrees(
+        &mut self,
+        subtrees: impl IntoIterator<Item = DetachedSubtree>,
+    ) {
+        let mut iter = subtrees.into_iter().peekable();
+        if iter.peek().is_some() {
+            self.pending_finalize
+                .get_or_insert_default()
+                .rejected_restore_subtrees
+                .extend(iter);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(in crate::slot) fn restore_pending_finalize_nodes(
+        &mut self,
+        nodes: impl IntoIterator<Item = (crate::NodeId, u32)>,
+    ) {
+        let mut iter = nodes.into_iter().peekable();
+        if iter.peek().is_some() {
+            self.pending_finalize
+                .get_or_insert_default()
+                .pending_finalize_nodes
+                .extend(iter);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(in crate::slot) fn drain_pending_finalize_nodes(&mut self) -> Vec<(crate::NodeId, u32)> {
+        let Some(pending) = self.pending_finalize.as_mut() else {
+            return Vec::new();
+        };
+        let out = std::mem::take(&mut pending.pending_finalize_nodes);
+        if pending.rejected_restore_subtrees.is_empty() {
+            self.pending_finalize = None;
+        }
+        out
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn restore_pending_finalize(
+        &mut self,
+        subtrees: impl IntoIterator<Item = DetachedSubtree>,
+        nodes: impl IntoIterator<Item = (crate::NodeId, u32)>,
+    ) {
+        self.restore_rejected_restore_subtrees(subtrees);
+        self.restore_pending_finalize_nodes(nodes);
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(in crate::slot) fn pending_ancestor_span_deltas(
+        &self,
+        table: &SlotTable,
+    ) -> Vec<(AnchorId, u32, u32)> {
+        if !self.has_pending_ancestor_spans {
+            return Vec::new();
+        }
+        let mut deltas = Vec::new();
+        let mut carry_groups: u32 = 0;
+        let mut carry_nodes: u32 = 0;
+        for depth in (0..self.group_stack.len()).rev() {
+            let frame = &self.group_stack[depth];
+            if (carry_groups | carry_nodes) != 0 {
+                deltas.push((frame.group_anchor, carry_groups, carry_nodes));
+            }
+            carry_groups = carry_groups.saturating_add(frame.pending_ancestor_groups);
+            carry_nodes = carry_nodes.saturating_add(frame.pending_ancestor_nodes);
+        }
+        if (carry_groups | carry_nodes) != 0
+            && !self.group_stack.is_empty()
+            && let Some(root_index) = table.open_group_index(
+                self.group_stack[0].group_anchor,
+                self.group_stack[0].group_index,
+            )
+        {
+            let mut ancestor = table.groups[root_index].parent_anchor;
+            while ancestor.is_valid() {
+                deltas.push((ancestor, carry_groups, carry_nodes));
+                let Some(idx) = table.active_group_index(ancestor) else {
+                    break;
+                };
+                ancestor = table.groups[idx].parent_anchor;
+            }
+        }
+        deltas
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(in crate::slot) fn pending_late_nodes_by_anchor(
+        &self,
+        table: &SlotTable,
+    ) -> Vec<(AnchorId, &[NodeRecord])> {
+        if self.late_nodes.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut end = self.late_nodes.len();
+        for depth in (0..self.group_stack.len()).rev() {
+            if end == 0 {
+                break;
+            }
+            let frame = &self.group_stack[depth];
+            let Some(group_index) = table.open_group_index(frame.group_anchor, frame.group_index)
+            else {
+                break;
+            };
+            let waiting = frame
+                .node_cursor
+                .saturating_sub(table.group_node_len_at(group_index))
+                .min(end);
+            if waiting > 0 {
+                let start = end - waiting;
+                out.push((frame.group_anchor, &self.late_nodes[start..end]));
+                end = start;
+            }
+        }
+        out
     }
 
     fn update_compaction_hint(&mut self) {
