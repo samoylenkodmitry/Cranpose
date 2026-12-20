@@ -360,7 +360,7 @@ impl SlotTable {
         if first.parent_anchor != parent {
             return ParkedChildLookup::Absent;
         }
-        if first.matches_key(key, &self.explicit_keys) {
+        if first.matches_key(&key, &self.explicit_keys) {
             return ParkedChildLookup::FrontMatch;
         }
         if tail.sibling_keys_parent == Some(parent) {
@@ -377,7 +377,7 @@ impl SlotTable {
             if group.parent_anchor != parent {
                 break;
             }
-            if group.matches_key(key, &self.explicit_keys) {
+            if group.matches_key(&key, &self.explicit_keys) {
                 return ParkedChildLookup::LaterSibling;
             }
             scanned += 1;

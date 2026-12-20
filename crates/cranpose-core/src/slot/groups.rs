@@ -211,7 +211,7 @@ impl GroupRecord {
     #[inline]
     pub(in crate::slot) fn matches_key(
         &self,
-        key: GroupKey,
+        key: &GroupKey,
         explicit_keys: &ExplicitKeyMap,
     ) -> bool {
         if self.static_key != key.static_key || self.ordinal != key.ordinal {

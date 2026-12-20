@@ -460,7 +460,7 @@ impl SlotWriteSession<'_> {
         parent_node: Option<NodeId>,
     ) -> GroupStart<ActiveGroupId> {
         if restored.is_none()
-            && let Some(started) = self.begin_expected_group(key)
+            && let Some(started) = self.begin_expected_group(&key)
         {
             return started;
         }
@@ -477,7 +477,7 @@ impl SlotWriteSession<'_> {
             .is_none()
             .then(|| self.resolve_active_child(cursor, key));
 
-        self.state.consume_group_key(key);
+        self.state.consume_group_key(&key);
 
         if let Some(restored) = restored
             && let Some(started) = self.restore_started_group(key, *restored, parent_node)
@@ -521,32 +521,30 @@ impl SlotWriteSession<'_> {
     /// This is what the general start does in that case, reading each
     /// record once. `None` leaves the general start to handle the rest.
     #[inline(always)]
-    fn begin_expected_group(&mut self, key: GroupKey) -> Option<GroupStart<ActiveGroupId>> {
+    fn begin_expected_group(&mut self, key: &GroupKey) -> Option<GroupStart<ActiveGroupId>> {
         if self.state.needs_slow_begin_group() {
             return None;
         }
         let groups = &self.table.groups;
-        let (parent_anchor, cursor, end) = match self.state.group_stack.last() {
+        let (parent_anchor, cursor, record) = match self.state.group_stack.last() {
             Some(frame) => {
                 let parent = groups.get(frame.group_index)?;
                 if parent.anchor != frame.group_anchor {
                     return None;
                 }
-                let end = frame.group_index + parent.subtree_len as usize;
-                (frame.group_anchor, frame.next_child_index, end)
+                let cursor = frame.next_child_index;
+                if cursor >= frame.group_index + parent.subtree_len as usize {
+                    return None;
+                }
+                (frame.group_anchor, cursor, groups.get(cursor)?)
             }
-            None => (
-                AnchorId::INVALID,
-                self.state.root.next_child_index,
-                groups.len(),
-            ),
+            None => {
+                let cursor = self.state.root.next_child_index;
+                (AnchorId::INVALID, cursor, groups.get(cursor)?)
+            }
         };
-        if cursor >= end {
-            return None;
-        }
-        let record = groups.get(cursor)?;
-        if !record.matches_key(key, &self.table.explicit_keys)
-            || record.parent_anchor != parent_anchor
+        if record.parent_anchor != parent_anchor
+            || !record.matches_key(key, &self.table.explicit_keys)
         {
             return None;
         }

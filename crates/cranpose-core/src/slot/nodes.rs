@@ -214,6 +214,7 @@ impl SlotTable {
         &self.nodes[range.as_range()]
     }
 
+    #[cfg(test)]
     pub(in crate::slot) fn group_node_record_at(
         &self,
         group_index: usize,
@@ -224,6 +225,7 @@ impl SlotTable {
             .expect("node index should resolve")
     }
 
+    #[cfg(test)]
     pub(in crate::slot) fn group_node_record_at_mut(
         &mut self,
         group_index: usize,
@@ -350,15 +352,25 @@ impl SlotTable {
             child_groups_before,
         } = write;
         let source = (source, self.source_interner.intern(source));
-        let node_len = self.group_node_len_checked_at(group_index, "node cursor");
         let (id, generation) = (record.id(), record.generation);
+        let (node_start, node_len) = match self.group_node_range_checked_at(group_index) {
+            Some(range) => {
+                let range = range.as_range();
+                (range.start, range.len())
+            }
+            None => (
+                0,
+                self.group_node_len_checked_at(group_index, "node cursor"),
+            ),
+        };
         if node_index < node_len {
-            let existing = *self.group_node_record_at(group_index, node_index);
+            let slot_index = node_start + node_index;
+            let existing = self.nodes[slot_index];
             if existing.id() == id {
                 self.group_side.remove_node_side(&existing);
                 self.group_side
                     .set_node_side(&mut record, source, child_groups_before);
-                *self.group_node_record_at_mut(group_index, node_index) = record;
+                self.nodes[slot_index] = record;
                 let update = if existing.generation == generation {
                     NodeSlotUpdate::Reused { id, generation }
                 } else {
@@ -371,17 +383,38 @@ impl SlotTable {
                 };
                 return (update, false);
             }
-        } else {
-            self.group_side
-                .set_node_side(&mut record, source, child_groups_before);
-            let deferred = self.append_node_past_len(
-                (group_index, node_index, node_len),
+            return self.insert_node_at_cursor(
+                group_index,
+                node_index,
                 record,
-                late,
+                source,
+                child_groups_before,
                 ancestor_spans,
             );
-            return (NodeSlotUpdate::Inserted { id, generation }, deferred);
         }
+        self.group_side
+            .set_node_side(&mut record, source, child_groups_before);
+        let deferred = self.append_node_past_len(
+            (group_index, node_index, node_len),
+            record,
+            late,
+            ancestor_spans,
+        );
+        (NodeSlotUpdate::Inserted { id, generation }, deferred)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn insert_node_at_cursor(
+        &mut self,
+        group_index: usize,
+        node_index: usize,
+        mut record: NodeRecord,
+        source: (crate::Key, u16),
+        child_groups_before: u32,
+        ancestor_spans: super::table::mutation::AncestorSpans,
+    ) -> (NodeSlotUpdate, bool) {
+        let (id, generation) = (record.id(), record.generation);
         self.group_side
             .set_node_side(&mut record, source, child_groups_before);
         let owner = self.groups[group_index].anchor;
@@ -406,25 +439,33 @@ impl SlotTable {
         group_index: usize,
         from_index: usize,
         source: crate::Key,
+        skip_matches: usize,
     ) -> Option<(usize, NodeId, u32)> {
         let records = self.group_node_records_at(group_index);
         if from_index >= records.len() {
             return None;
         }
+        let mut remaining = skip_matches;
         if let Some(target_id) = self.source_interner.lookup(source) {
-            (from_index..records.len()).find_map(|index| {
-                let record = &records[index];
-                (record.source_id() == target_id).then_some((index, record.id(), record.generation))
-            })
+            for (index, record) in records.iter().enumerate().skip(from_index) {
+                if record.source_id() == target_id {
+                    if remaining == 0 {
+                        return Some((index, record.id(), record.generation));
+                    }
+                    remaining -= 1;
+                }
+            }
+            None
         } else if self.source_interner.is_full() {
-            (from_index..records.len()).find_map(|index| {
-                let record = &records[index];
-                (self.group_side.node_source(record, &self.source_interner) == source).then_some((
-                    index,
-                    record.id(),
-                    record.generation,
-                ))
-            })
+            for (index, record) in records.iter().enumerate().skip(from_index) {
+                if self.group_side.node_source(record, &self.source_interner) == source {
+                    if remaining == 0 {
+                        return Some((index, record.id(), record.generation));
+                    }
+                    remaining -= 1;
+                }
+            }
+            None
         } else {
             None
         }

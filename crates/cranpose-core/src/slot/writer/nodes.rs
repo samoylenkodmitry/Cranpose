@@ -321,27 +321,18 @@ impl SlotWriteSession<'_> {
         let group_index = self
             .table
             .open_group_index(frame.group_anchor, frame.group_index)?;
-        let cursor = frame.node_cursor;
-        if cursor >= self.table.group_node_len_at(group_index) {
-            return None;
-        }
         let mixed = self.state.mix_branch_fold(source);
-        let mut from = cursor;
-        let mut remaining = skip_matches;
-        loop {
-            let (index, id, generation) =
-                self.table
-                    .find_node_record_by_source_at(group_index, from, mixed)?;
-            if remaining == 0 {
-                return Some(FoundNodeRecord {
-                    index,
-                    id,
-                    generation,
-                });
-            }
-            remaining -= 1;
-            from = index + 1;
-        }
+        let (index, id, generation) = self.table.find_node_record_by_source_at(
+            group_index,
+            frame.node_cursor,
+            mixed,
+            skip_matches,
+        )?;
+        Some(FoundNodeRecord {
+            index,
+            id,
+            generation,
+        })
     }
 
     /// Moves `found` to the node cursor and records its node there.
