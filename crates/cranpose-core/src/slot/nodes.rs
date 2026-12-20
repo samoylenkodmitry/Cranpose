@@ -356,11 +356,8 @@ impl SlotTable {
             let existing = *self.group_node_record_at(group_index, node_index);
             if existing.id() == id {
                 self.group_side.remove_node_side(&existing);
-                self.group_side.set_node_side(
-                    &mut record,
-                    source,
-                    child_groups_before,
-                );
+                self.group_side
+                    .set_node_side(&mut record, source, child_groups_before);
                 *self.group_node_record_at_mut(group_index, node_index) = record;
                 let update = if existing.generation == generation {
                     NodeSlotUpdate::Reused { id, generation }
@@ -375,11 +372,8 @@ impl SlotTable {
                 return (update, false);
             }
         } else {
-            self.group_side.set_node_side(
-                &mut record,
-                source,
-                child_groups_before,
-            );
+            self.group_side
+                .set_node_side(&mut record, source, child_groups_before);
             let deferred = self.append_node_past_len(
                 (group_index, node_index, node_len),
                 record,
@@ -388,11 +382,8 @@ impl SlotTable {
             );
             return (NodeSlotUpdate::Inserted { id, generation }, deferred);
         }
-        self.group_side.set_node_side(
-            &mut record,
-            source,
-            child_groups_before,
-        );
+        self.group_side
+            .set_node_side(&mut record, source, child_groups_before);
         let owner = self.groups[group_index].anchor;
         self.insert_group_node(group_index, node_index, record);
         if ancestor_spans == super::table::mutation::AncestorSpans::DeferToFrame {
