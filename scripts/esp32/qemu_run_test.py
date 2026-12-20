@@ -54,8 +54,8 @@ PANIC = (
 )
 
 
-class SerialLog(unittest.TestCase):
-    def run_qemu(self, serial):
+class QemuRun(unittest.TestCase):
+    def run_qemu(self, serial, *options):
         with tempfile.TemporaryDirectory() as folder:
             folder = pathlib.Path(folder)
             qemu = folder / "qemu"
@@ -67,12 +67,14 @@ class SerialLog(unittest.TestCase):
             done = subprocess.run(
                 [sys.executable, str(HERE / "qemu_run.py"), "--chip", "esp32", "--qemu", str(qemu),
                  "--elf", str(folder / "firmware.elf"), "--flash-image", str(image),
-                 "--until", "frames in", "--timeout", "30", "--log", str(log)],
+                 "--timeout", "30", "--log", str(log), *(options or ("--until", "frames in"))],
                 env={**os.environ, "FAKE_SERIAL": serial}, capture_output=True, text=True,
                 timeout=60, check=False,
             )
             return done, log.read_text()
 
+
+class SerialLog(QemuRun):
     def test_a_panic_fails_the_run_with_the_backtrace_printed_after_it(self):
         done, log = self.run_qemu(BOOT + PANIC)
         self.assertEqual(done.returncode, 1, done.stderr)
@@ -85,6 +87,35 @@ class SerialLog(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("qemu_run: done", done.stderr)
         self.assertIn("frames in", log)
+
+
+STATS = "I (9455) cranpose: 15 frames in 5.0 s: update 6.98 ms\n"
+
+
+def stack(unused):
+    return f"I (9455) cranpose: stack {unused} bytes never used\n"
+
+
+class StackFloor(QemuRun):
+    def test_a_stack_under_the_floor_fails_the_run(self):
+        # 1,408 bytes: what the classic ESP32's busy screen left on 2026-12-17,
+        # three days before it overflowed.
+        done, _ = self.run_qemu(BOOT + STATS + stack(1408), "--until", "bytes never used",
+                                "--stack-floor", "2048")
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("qemu_run: stack 1408 bytes never used, floor 2048", done.stderr)
+        self.assertIn("qemu_run: stack\n", done.stderr)
+
+    def test_a_stack_over_the_floor_passes(self):
+        done, _ = self.run_qemu(BOOT + STATS + stack(3600), "--until", "bytes never used",
+                                "--stack-floor", "2048")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("qemu_run: done", done.stderr)
+
+    def test_a_run_that_ends_before_the_stack_line_fails_under_a_floor(self):
+        done, _ = self.run_qemu(BOOT + STATS, "--until", "frames in", "--stack-floor", "2048")
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("reported no stack", done.stderr)
 
 
 if __name__ == "__main__":
