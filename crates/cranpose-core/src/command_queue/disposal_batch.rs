@@ -520,7 +520,12 @@ impl DisposalBatch {
 
     #[cold]
     #[inline(never)]
-    pub(crate) fn prepare_for_host_abandon(&mut self, table: &mut SlotTable, storage_key: usize) {
+    pub(crate) fn prepare_for_host_abandon(
+        &mut self,
+        table: &mut SlotTable,
+        storage_key: usize,
+        abandoned_host: &SlotsHost,
+    ) {
         let Some(inner) = self.inner.as_mut() else {
             return;
         };
@@ -555,8 +560,10 @@ impl DisposalBatch {
             }
         }
         inner.advance_retention_hosts.retain(|host| {
-            host.upgrade()
-                .is_some_and(|h| h.storage_key() != storage_key)
+            !std::ptr::eq(host.as_ptr(), abandoned_host)
+                && host
+                    .upgrade()
+                    .is_some_and(|h| h.storage_key() != storage_key)
         });
     }
 

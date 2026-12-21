@@ -16,12 +16,6 @@ use crate::{
     retention::{RestoreRecord, RetainKey, RetentionManager},
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HostTableDisposal {
-    Keep,
-    DisposeWithRetained,
-}
-
 #[derive(Clone, Copy)]
 enum HostFilter {
     Any,
@@ -586,10 +580,9 @@ impl ComposerRuntimeState {
         }
     }
 
-    pub(crate) fn clear_host(&self, host: &SlotsHost, table: &mut SlotTable) {
-        let host_key = host.storage_key();
+    pub(crate) fn clear_host_key(&self, host_key: usize, table: &mut SlotTable) {
         debug_assert!(
-            self.host_retention_is_empty(host),
+            self.host_retention_is_empty_for_key(host_key),
             "host retention must be drained before clearing host ownership"
         );
         self.clear_host_storage_key(host_key, table);
@@ -599,14 +592,23 @@ impl ComposerRuntimeState {
         retention: RetentionManager,
         table: &mut SlotTable,
         lifecycle: &mut crate::slot::SlotLifecycleCoordinator,
-        mut nodes: Option<&mut Vec<crate::slot::PendingNodeDisposal>>,
     ) {
         for subtree in retention.into_subtrees() {
             subtree.scopes().for_each(RecomposeScope::deactivate);
             table.invalidate_detached_subtree_anchors(&subtree);
-            if let Some(roots) = nodes.as_deref_mut() {
-                subtree.append_disposal_roots(roots);
-            }
+            lifecycle.queue_subtree_disposal(subtree);
+        }
+    }
+
+    fn queue_retained_subtrees_for_host(
+        retention: RetentionManager,
+        host: &SlotsHost,
+        lifecycle: &mut crate::slot::SlotLifecycleCoordinator,
+    ) {
+        for subtree in retention.into_subtrees() {
+            subtree.scopes().for_each(RecomposeScope::deactivate);
+            host.borrow_mut()
+                .invalidate_detached_subtree_anchors(&subtree);
             lifecycle.queue_subtree_disposal(subtree);
         }
     }
@@ -618,19 +620,15 @@ impl ComposerRuntimeState {
         host_key: usize,
         table: &mut SlotTable,
         lifecycle: &mut crate::slot::SlotLifecycleCoordinator,
-        table_disposal: HostTableDisposal,
     ) -> Option<PreparedRetainedDisposal> {
         let retention = self.remove_host_retention(host_key);
         let applier_host = self.applier_host.borrow().as_ref().and_then(Weak::upgrade);
         let Some(applier_host) = applier_host else {
             if let Some(retention) = retention {
-                Self::queue_retained_subtrees(retention, table, lifecycle, None);
+                Self::queue_retained_subtrees(retention, table, lifecycle);
             }
             return None;
         };
-        if retention.is_none() && table_disposal == HostTableDisposal::Keep {
-            return None;
-        }
         let mut nodes = Vec::new();
         let mut disposal_lifecycle = crate::slot::SlotLifecycleCoordinator::default();
         let retained_subtrees = retention.map(RetentionManager::into_subtrees);
@@ -640,22 +638,50 @@ impl ComposerRuntimeState {
                 table.invalidate_detached_subtree_anchors(subtree);
             }
         }
-        if table_disposal == HostTableDisposal::DisposeWithRetained {
-            // Forget disposed-but-attached movables owned by other hosts before
-            // `take_all_drops` clears this table's anchors and movable groups.
-            self.movable_owners.forget_host(table);
-            // Queue the host's own slot payloads underneath any retained
-            // subtrees so retained nodes unmount first and the host's slot
-            // drops run inside the applier host's teardown scope.
-            table.release_scopes();
-            disposal_lifecycle.queue_drops(table.take_all_drops());
-            disposal_lifecycle.append(lifecycle);
-        }
+        // Forget disposed-but-attached movables owned by other hosts before
+        // `take_all_drops` clears this table's anchors and movable groups.
+        self.movable_owners.forget_host(table);
+        // Queue the host's own slot payloads underneath any retained
+        // subtrees so retained nodes unmount first and the host's slot
+        // drops run inside the applier host's teardown scope.
+        table.release_scopes();
+        disposal_lifecycle.queue_drops(table.take_all_drops());
+        disposal_lifecycle.append(lifecycle);
         if let Some(subtrees) = retained_subtrees {
             for subtree in subtrees {
                 subtree.append_disposal_roots(&mut nodes);
                 disposal_lifecycle.queue_subtree_disposal(subtree);
             }
+        }
+        Some(PreparedRetainedDisposal {
+            applier_host,
+            nodes,
+            lifecycle: disposal_lifecycle,
+        })
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn prepare_retained_disposal_for_transfer(
+        &self,
+        host_key: usize,
+        host: &SlotsHost,
+        lifecycle: &mut crate::slot::SlotLifecycleCoordinator,
+    ) -> Option<PreparedRetainedDisposal> {
+        let retention = self.remove_host_retention(host_key)?;
+        let applier_host = self.applier_host.borrow().as_ref().and_then(Weak::upgrade);
+        let Some(applier_host) = applier_host else {
+            Self::queue_retained_subtrees_for_host(retention, host, lifecycle);
+            return None;
+        };
+        let mut nodes = Vec::new();
+        let mut disposal_lifecycle = crate::slot::SlotLifecycleCoordinator::default();
+        for subtree in retention.into_subtrees() {
+            subtree.scopes().for_each(RecomposeScope::deactivate);
+            host.borrow_mut()
+                .invalidate_detached_subtree_anchors(&subtree);
+            subtree.append_disposal_roots(&mut nodes);
+            disposal_lifecycle.queue_subtree_disposal(subtree);
         }
         Some(PreparedRetainedDisposal {
             applier_host,
@@ -672,12 +698,7 @@ impl ComposerRuntimeState {
         table: &mut SlotTable,
         lifecycle: &mut crate::slot::SlotLifecycleCoordinator,
     ) {
-        let prepared = self.prepare_retained_disposal_for_host(
-            host_key,
-            table,
-            lifecycle,
-            HostTableDisposal::DisposeWithRetained,
-        );
+        let prepared = self.prepare_retained_disposal_for_host(host_key, table, lifecycle);
         self.clear_host_storage_key(host_key, table);
         match prepared {
             Some(prepared) if !prepared.is_empty() => {
@@ -700,15 +721,32 @@ impl ComposerRuntimeState {
         lifecycle: &mut crate::slot::SlotLifecycleCoordinator,
     ) {
         if let Some(retention) = self.remove_host_retention(host_key) {
-            Self::queue_retained_subtrees(retention, table, lifecycle, None);
+            Self::queue_retained_subtrees(retention, table, lifecycle);
         }
         self.clear_host_storage_key(host_key, table);
     }
 
-    pub(crate) fn host_retention_is_empty(&self, host: &SlotsHost) -> bool {
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn abandon_retained_subtrees_for_slots_host(
+        &self,
+        host_key: usize,
+        host: &SlotsHost,
+        lifecycle: &mut crate::slot::SlotLifecycleCoordinator,
+    ) {
+        if let Some(retention) = self.remove_host_retention(host_key) {
+            Self::queue_retained_subtrees_for_host(retention, host, lifecycle);
+        }
+        self.live_hosts.borrow_mut().remove(&host_key);
+        self.movable_owners.clear_host_for_slots(host_key, host);
+        let released = host.borrow_mut().take_released_scopes();
+        drop(released);
+    }
+
+    fn host_retention_is_empty_for_key(&self, host_key: usize) -> bool {
         self.retention_by_host
             .borrow()
-            .get(&host.storage_key())
+            .get(&host_key)
             .is_none_or(RetentionManager::is_empty)
     }
 

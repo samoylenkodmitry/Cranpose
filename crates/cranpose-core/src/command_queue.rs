@@ -8,6 +8,7 @@ pub(crate) use disposal_batch::{
     BatchSubtreeMark, DisposalBatch, StagedRetainGuard, StagedRetainScope, StagedRetainSubtree,
     same_weak_applier_host,
 };
+pub(crate) use disposal_teardown::TeardownAnchorTarget;
 
 use crate::{
     Applier, Command, CommandCallback, DirtyBubble, NodeError, NodeId, sync_or_settle_children,

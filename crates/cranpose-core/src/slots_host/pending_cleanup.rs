@@ -1,5 +1,5 @@
 use super::{SlotsHost, SlotsHostInner};
-use crate::{DisposalBatch, NodeError, SlotTable, composer, slot};
+use crate::{DisposalBatch, NodeError, SlotTable, TeardownAnchorTarget, composer, slot};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct IdentityCompaction {
@@ -24,7 +24,7 @@ impl IdentityCompaction {
 pub(super) fn drop_host_with_parked_disposals(storage_key: usize, inner: &mut SlotsHostInner) {
     let parked = std::mem::take(&mut inner.parked_disposals);
     if let Some((applier_host, disposal)) = parked.into_teardown_disposal(
-        Some((&mut inner.table, storage_key)),
+        Some(TeardownAnchorTarget::Table(&mut inner.table, storage_key)),
         Some(&mut inner.lifecycle),
     ) && let Err(err) = applier_host.dispose_nodes(disposal)
     {
@@ -127,31 +127,24 @@ impl SlotsHost {
         &self,
         operation: &'static str,
     ) -> Result<(), NodeError> {
-        let pending_disposal = {
+        let parked = {
             let mut inner = self.inner.borrow_mut();
-            let host_key = self.storage_key();
-            let SlotsHostInner {
-                table,
-                lifecycle,
-                active_pass,
-                parked_disposals,
-                ..
-            } = &mut *inner;
-            if active_pass.is_some() {
+            if inner.active_pass.is_some() {
                 return Err(NodeError::SlotHostUnavailable {
                     operation,
                     reason: "slot pass is active",
                 });
             }
-            if !parked_disposals.has_work() {
+            if !inner.parked_disposals.has_work() {
                 self.has_parked_disposals.set(false);
                 return Ok(());
             }
-            let parked = std::mem::take(parked_disposals);
             self.has_parked_disposals.set(false);
-            parked.into_teardown_disposal(Some((table, host_key)), Some(lifecycle))
+            std::mem::take(&mut inner.parked_disposals)
         };
-        if let Some((applier_host, disposal)) = pending_disposal {
+        if let Some((applier_host, disposal)) =
+            parked.into_teardown_disposal(Some(TeardownAnchorTarget::Host(self)), None)
+        {
             applier_host.dispose_nodes(disposal)?;
         }
         Ok(())

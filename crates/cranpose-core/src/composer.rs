@@ -36,7 +36,7 @@ use movable_owners::{DroppedMovable, MovableOwners};
 use parent_frame::{InitialParentFrame, push_root_frame};
 pub(crate) use parent_frame::{ParentAttachMode, ParentFrame};
 use pass::SlotHostPassGuard;
-pub(crate) use runtime_state::{ComposerRuntimeState, HostTableDisposal};
+pub(crate) use runtime_state::ComposerRuntimeState;
 pub(crate) use scope_frame::ScopeFrame;
 use subcompose_slot::{SubcomposeSite, subcompose_measure_slot, subcompose_slot_at};
 use subcompose_stack::{SubcomposeFrame, SubcomposeStack};

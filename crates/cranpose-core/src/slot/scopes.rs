@@ -55,6 +55,17 @@ impl SlotTable {
         }
     }
 
+    pub(crate) fn take_released_scopes(&mut self) -> Vec<RecomposeScope> {
+        let mut released = Vec::new();
+        for group in &mut self.groups {
+            if let Some(scope) = group.scope.take() {
+                scope.deactivate();
+                released.push(scope);
+            }
+        }
+        released
+    }
+
     pub(crate) fn scopes(&self) -> impl Iterator<Item = &RecomposeScope> + '_ {
         self.groups.iter().filter_map(|group| group.scope.as_ref())
     }
