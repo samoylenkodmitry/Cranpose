@@ -739,3 +739,157 @@ fn equal_node_ids_on_two_appliers_and_host_drop_under_live_borrow_dispose_cleanl
     drop(live_borrow);
     log_drop.assert_clean_disposal("flushed when live borrow drops");
 }
+
+struct ReenterHostOnDrop {
+    host: Rc<SlotsHost>,
+    reentered: Rc<Cell<usize>>,
+}
+
+impl Drop for ReenterHostOnDrop {
+    fn drop(&mut self) {
+        self.reentered.set(self.reentered.get() + 1);
+        drop(self.host.reset());
+    }
+}
+
+fn park_reentrant_subcompose_slot_host(
+    host: &Rc<ConcreteApplierHost<MemoryApplier>>,
+    slots: &Rc<SlotsHost>,
+    reentered: &Rc<Cell<usize>>,
+) {
+    let runtime = Runtime::new(scheduler_ref(DefaultScheduler));
+    let applier_dyn: Rc<dyn ApplierHost> = Rc::clone(host) as Rc<dyn ApplierHost>;
+    let composer = Composer::new(
+        Rc::clone(slots),
+        Rc::clone(&applier_dyn),
+        runtime.handle(),
+        None,
+    );
+
+    let mut sub_state = SubcomposeState::default();
+    sub_state.set_reusable_pool_limits(0, 0);
+    sub_state.begin_pass();
+    let nested_slots = sub_state.get_or_create_slots(SlotId::new(1));
+    let outer_for_drop = Rc::clone(slots);
+    let reentered_for_drop = Rc::clone(reentered);
+    composer
+        .subcompose_in(&nested_slots, None, |nested| {
+            let _payload = nested.remember(move || ReenterHostOnDrop {
+                host: outer_for_drop,
+                reentered: reentered_for_drop,
+            });
+        })
+        .expect("seed nested slot host with re-entrant drop payload");
+    drop(nested_slots);
+    let evicted_id = host.borrow_typed().create(Box::new(EmptyNode));
+    sub_state.register_active(SlotId::new(1), &[evicted_id], &[]);
+    assert!(
+        sub_state.finish_pass().nodes().is_empty(),
+        "active slot stays live on first pass"
+    );
+    sub_state.begin_pass();
+    let evicted = sub_state.finish_pass();
+
+    let missing_id = NodeId(777_777);
+    composer.with_group(Key(88), |_c| {
+        schedule_node_update(move |_| Err(NodeError::Missing { id: missing_id }));
+    });
+    let err = composer
+        .dispose_subcomposed_nodes(evicted)
+        .expect_err("failing update parks subcompose slot host disposal");
+    assert!(
+        matches!(err, NodeError::Missing { id } if id == missing_id),
+        "expected queued Missing error, got {err:?}"
+    );
+}
+
+#[test]
+fn reset_with_dead_applier_and_parked_reentrant_slot_host_does_not_reenter_borrow() {
+    let host = Rc::new(ConcreteApplierHost::new(MemoryApplier::new()));
+    let slots = Rc::new(SlotsHost::new(SlotTable::default()));
+    let reentered = Rc::new(Cell::new(0usize));
+
+    park_reentrant_subcompose_slot_host(&host, &slots, &reentered);
+    drop(host);
+
+    slots
+        .reset()
+        .expect("reset with dead applier must not hold SlotsHost borrow across parked drops");
+    assert_eq!(
+        reentered.get(),
+        1,
+        "parked nested drop ran and re-entered host cleanly"
+    );
+}
+
+#[test]
+fn rebind_with_dead_applier_and_parked_reentrant_slot_host_does_not_reenter_borrow() {
+    let host = Rc::new(ConcreteApplierHost::new(MemoryApplier::new()));
+    let slots = Rc::new(SlotsHost::new(SlotTable::default()));
+    let reentered = Rc::new(Cell::new(0usize));
+
+    park_reentrant_subcompose_slot_host(&host, &slots, &reentered);
+    // Re-attach the host to the original live applier while parked disposals remain,
+    // then drop that applier so the next Composer::new triggers rebind_orphaned_runtime_state.
+    {
+        let runtime = Runtime::new(scheduler_ref(DefaultScheduler));
+        let applier_dyn: Rc<dyn ApplierHost> = Rc::clone(&host) as Rc<dyn ApplierHost>;
+        let _reattach = Composer::new(Rc::clone(&slots), applier_dyn, runtime.handle(), None);
+    }
+    drop(host);
+    assert_eq!(
+        reentered.get(),
+        0,
+        "parked drop still pending before rebind"
+    );
+
+    let new_host = Rc::new(ConcreteApplierHost::new(MemoryApplier::new()));
+    let new_runtime = Runtime::new(scheduler_ref(DefaultScheduler));
+    let new_applier: Rc<dyn ApplierHost> = Rc::clone(&new_host) as Rc<dyn ApplierHost>;
+    let new_composer = Composer::new(Rc::clone(&slots), new_applier, new_runtime.handle(), None);
+    assert_eq!(
+        reentered.get(),
+        1,
+        "rebind_orphaned_runtime_state must drop abandoned parked slot hosts outside borrow"
+    );
+    new_composer.with_group(Key(1), |_c| {});
+    new_composer
+        .apply_pending_commands()
+        .expect("rebound composer works cleanly");
+}
+
+#[test]
+fn reset_with_live_applier_and_reentrant_scope_drop_does_not_reenter_borrow() {
+    let mut comp = Composition::new(MemoryApplier::new());
+    let slots_cell = Rc::new(RefCell::new(None));
+    let reentered = Rc::new(Cell::new(0usize));
+    let key = location_key!();
+
+    let (sc, rc) = (Rc::clone(&slots_cell), Rc::clone(&reentered));
+    comp.render(key, move || {
+        let host = with_current_composer(Composer::active_slots_host);
+        *sc.borrow_mut() = Some(Rc::clone(&host));
+        let drop_guard = ReenterHostOnDrop {
+            host,
+            reentered: Rc::clone(&rc),
+        };
+        with_current_composer(|c| {
+            c.with_group(Key(505), |c| {
+                c.set_recompose_callback(move |_c| {
+                    let _keep = &drop_guard;
+                });
+            });
+        });
+    })
+    .expect("render with re-entrant scope capture");
+
+    let slots = slots_cell.borrow().clone().expect("captured slots");
+    slots
+        .reset()
+        .expect("reset with live applier must not hold SlotsHost borrow across scope drops");
+    assert_eq!(
+        reentered.get(),
+        1,
+        "scope closure drop ran and re-entered host cleanly"
+    );
+}

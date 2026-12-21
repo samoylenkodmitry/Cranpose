@@ -70,6 +70,19 @@ pub(crate) struct FinishedSlotPass {
     pub(crate) leftovers: Option<Box<slot::FinalizedPassLeftovers>>,
 }
 
+#[derive(Clone, Copy)]
+enum RuntimeStateDetach {
+    Keep,
+    Take,
+}
+
+struct DetachedSlotTable {
+    host_key: usize,
+    table: SlotTable,
+    lifecycle: slot::SlotLifecycleCoordinator,
+    runtime_state: Option<Rc<composer::ComposerRuntimeState>>,
+}
+
 pub(crate) struct SlotsHostInner {
     table: SlotTable,
     nested_hosts: Vec<Weak<SlotsHost>>,
@@ -255,7 +268,7 @@ impl SlotsHost {
         drop(inner);
 
         self.flush_pending_drops();
-        let mut lifecycle = {
+        let (previous_state, host_key, parked, mut lifecycle) = {
             let mut inner = self.inner.borrow_mut();
             if inner.active_pass.is_some() {
                 log::error!("cannot rebind SlotsHost during an active pass");
@@ -272,28 +285,29 @@ impl SlotsHost {
                 return false;
             }
 
-            let previous_state = Rc::clone(bound_state);
+            let previous_state = inner.runtime_state.replace(Rc::clone(state));
             let host_key = self.storage_key();
-            let SlotsHostInner {
-                table,
-                lifecycle,
-                runtime_state,
-                parked_disposals,
-                deferred_compaction,
-                ..
-            } = &mut *inner;
-            if parked_disposals.has_work() {
-                let parked = std::mem::take(parked_disposals);
+            let parked = if inner.parked_disposals.has_work() {
                 self.has_parked_disposals.set(false);
-                parked.abandon_into(table, host_key, lifecycle);
-            }
-            *deferred_compaction = IdentityCompaction::default();
+                std::mem::take(&mut inner.parked_disposals)
+            } else {
+                DisposalBatch::default()
+            };
+            inner.deferred_compaction = IdentityCompaction::default();
             self.has_deferred_compaction.set(false);
-            previous_state.abandon_retained_subtrees_for_host(host_key, table, lifecycle);
-            *runtime_state = Some(Rc::clone(state));
-            std::mem::take(lifecycle)
+            let lifecycle = std::mem::take(&mut inner.lifecycle);
+            (previous_state, host_key, parked, lifecycle)
         };
+        let parked_slot_hosts = if parked.has_work() {
+            parked.abandon_for_host(self, &mut lifecycle)
+        } else {
+            Vec::new()
+        };
+        if let Some(previous_state) = previous_state {
+            previous_state.abandon_retained_subtrees_for_slots_host(host_key, self, &mut lifecycle);
+        }
         lifecycle.flush_pending_drops();
+        drop(parked_slot_hosts);
         true
     }
 
@@ -333,16 +347,7 @@ impl SlotsHost {
         self.take_table_for_transfer()
     }
 
-    fn take_table_for_transfer(&self) -> Result<SlotTable, NodeError> {
-        self.take_table_detached("SlotsHost::into_table", composer::HostTableDisposal::Keep)
-    }
-
-    fn take_table_detached(
-        &self,
-        operation: &'static str,
-        table_disposal: composer::HostTableDisposal,
-    ) -> Result<SlotTable, NodeError> {
-        let _teardown = crate::runtime::enter_state_teardown_scope();
+    fn prepare_outside_pass(&self, operation: &'static str) -> Result<(), NodeError> {
         if self.inner.borrow().active_pass.is_some() {
             return Err(NodeError::SlotHostUnavailable {
                 operation,
@@ -351,95 +356,139 @@ impl SlotsHost {
         }
         self.dispose_parked_disposals_outside_pass(operation)?;
         self.flush_pending_drops();
-        let prepared = {
-            let mut inner = self.inner.borrow_mut();
-            if inner.active_pass.is_some() {
-                return Err(NodeError::SlotHostUnavailable {
-                    operation,
-                    reason: "slot pass is active",
-                });
-            }
-            let host_key = self.storage_key();
-            let SlotsHostInner {
-                table,
-                lifecycle,
-                runtime_state,
-                ..
-            } = &mut *inner;
-            runtime_state.as_ref().and_then(|state| {
-                state.prepare_retained_disposal_for_host(host_key, table, lifecycle, table_disposal)
-            })
-        };
-        if let Some(prepared) = prepared {
-            prepared.dispose()?;
+        Ok(())
+    }
+
+    fn take_table_now(
+        &self,
+        operation: &'static str,
+        detach: RuntimeStateDetach,
+    ) -> Result<DetachedSlotTable, NodeError> {
+        let mut inner = self.inner.borrow_mut();
+        if inner.active_pass.is_some() {
+            return Err(NodeError::SlotHostUnavailable {
+                operation,
+                reason: "slot pass is active",
+            });
         }
-        let (taken, mut lifecycle) = {
-            let mut inner = self.inner.borrow_mut();
+        let host_key = self.storage_key();
+        let runtime_state = match detach {
+            RuntimeStateDetach::Keep => inner.runtime_state.clone(),
+            RuntimeStateDetach::Take => inner.runtime_state.take(),
+        };
+        let table = std::mem::take(&mut inner.table);
+        self.storage_key.set(inner.table.storage_id());
+        let lifecycle = std::mem::take(&mut inner.lifecycle);
+        Ok(DetachedSlotTable {
+            host_key,
+            table,
+            lifecycle,
+            runtime_state,
+        })
+    }
+
+    fn take_table_for_transfer(&self) -> Result<SlotTable, NodeError> {
+        let _teardown = crate::runtime::enter_state_teardown_scope();
+        self.prepare_outside_pass("SlotsHost::into_table")?;
+        let (host_key, runtime_state) = {
+            let inner = self.inner.borrow();
             if inner.active_pass.is_some() {
                 return Err(NodeError::SlotHostUnavailable {
-                    operation,
+                    operation: "SlotsHost::into_table",
                     reason: "slot pass is active",
                 });
             }
-            let SlotsHostInner {
-                table,
-                lifecycle,
-                runtime_state,
-                ..
-            } = &mut *inner;
-            if let Some(state) = runtime_state.take() {
-                state.clear_host(self, table);
-            }
-            let taken = std::mem::take(table);
-            self.storage_key.set(table.storage_id());
-            (taken, std::mem::take(lifecycle))
+            (self.storage_key(), inner.runtime_state.clone())
         };
-        lifecycle.flush_pending_drops();
-        Ok(taken)
+        if let Some(state) = runtime_state {
+            let mut local_lifecycle = slot::SlotLifecycleCoordinator::default();
+            let prepared =
+                state.prepare_retained_disposal_for_transfer(host_key, self, &mut local_lifecycle);
+            local_lifecycle.flush_pending_drops();
+            if let Some(prepared) = prepared {
+                prepared.dispose()?;
+            }
+        }
+        let mut detached =
+            self.take_table_now("SlotsHost::into_table", RuntimeStateDetach::Take)?;
+        if let Some(state) = detached.runtime_state {
+            state.clear_host_key(detached.host_key, &mut detached.table);
+        }
+        detached.lifecycle.flush_pending_drops();
+        Ok(detached.table)
     }
 
     /// Disposes the content of the slot table and replaces it with an empty one. Fails while a slot
     /// pass is active.
     pub fn reset(&self) -> Result<(), NodeError> {
         let _teardown = crate::runtime::enter_state_teardown_scope();
-        let mut old_table = self.take_table_detached(
-            "SlotsHost::reset",
-            composer::HostTableDisposal::DisposeWithRetained,
-        )?;
-        slot::SlotLifecycleCoordinator::default().dispose_slot_table(&mut old_table);
+        self.prepare_outside_pass("SlotsHost::reset")?;
+        let mut detached = self.take_table_now("SlotsHost::reset", RuntimeStateDetach::Keep)?;
+        if let Some(state) = detached.runtime_state {
+            let prepared = state.prepare_retained_disposal_for_host(
+                detached.host_key,
+                &mut detached.table,
+                &mut detached.lifecycle,
+            );
+            state.clear_host_storage_key(detached.host_key, &mut detached.table);
+            if let Some(prepared) = prepared {
+                prepared.dispose()?;
+            } else {
+                detached.lifecycle.dispose_slot_table(&mut detached.table);
+            }
+            let (old_state, mut trailing_lifecycle) = {
+                let mut inner = self.inner.borrow_mut();
+                if inner.active_pass.is_some() {
+                    return Err(NodeError::SlotHostUnavailable {
+                        operation: "SlotsHost::reset",
+                        reason: "slot pass is active",
+                    });
+                }
+                (
+                    inner.runtime_state.take(),
+                    std::mem::take(&mut inner.lifecycle),
+                )
+            };
+            drop(old_state);
+            trailing_lifecycle.flush_pending_drops();
+            return Ok(());
+        }
+        detached.lifecycle.dispose_slot_table(&mut detached.table);
         Ok(())
     }
 
     pub(crate) fn abandon_after_apply_failure(&self) {
         let _teardown = crate::runtime::enter_state_teardown_scope();
-        let inner = self.inner.borrow();
-        if inner.active_pass.is_some() {
-            log::error!("cannot abandon SlotsHost during an active pass");
-            return;
+        let (host_key, mut old_table, mut lifecycle, runtime_state, mut parked) = {
+            let mut inner = self.inner.borrow_mut();
+            if inner.active_pass.is_some() {
+                log::error!("cannot abandon SlotsHost during an active pass");
+                return;
+            }
+            let host_key = self.storage_key();
+            let old_table = std::mem::take(&mut inner.table);
+            self.storage_key.set(inner.table.storage_id());
+            let lifecycle = std::mem::take(&mut inner.lifecycle);
+            let runtime_state = inner.runtime_state.take();
+            let parked = if inner.parked_disposals.has_work() {
+                self.has_parked_disposals.set(false);
+                std::mem::take(&mut inner.parked_disposals)
+            } else {
+                DisposalBatch::default()
+            };
+            inner.deferred_compaction = IdentityCompaction::default();
+            self.has_deferred_compaction.set(false);
+            (host_key, old_table, lifecycle, runtime_state, parked)
+        };
+        if parked.has_work() {
+            parked.prepare_for_host_abandon(&mut old_table, host_key, self);
+            if parked.has_work() {
+                self.park_disposals(parked);
+            }
         }
-        let runtime_state = inner.runtime_state.clone();
-        drop(inner);
-        let mut inner = self.inner.borrow_mut();
-        let mut lifecycle = std::mem::take(&mut inner.lifecycle);
-        let host_key = self.storage_key();
-        let SlotsHostInner {
-            table,
-            parked_disposals,
-            ..
-        } = &mut *inner;
-        if parked_disposals.has_work() {
-            parked_disposals.prepare_for_host_abandon(table, host_key);
-        }
-        inner.deferred_compaction = IdentityCompaction::default();
-        self.has_deferred_compaction.set(false);
         if let Some(state) = runtime_state {
-            state.abandon_retained_subtrees_for_host(host_key, &mut inner.table, &mut lifecycle);
+            state.abandon_retained_subtrees_for_host(host_key, &mut old_table, &mut lifecycle);
         }
-        let mut old_table = std::mem::take(&mut inner.table);
-        self.storage_key.set(inner.table.storage_id());
-        inner.runtime_state = None;
-        inner.lifecycle = slot::SlotLifecycleCoordinator::default();
-        drop(inner);
         lifecycle.dispose_slot_table(&mut old_table);
     }
 

@@ -16,13 +16,19 @@ pub(crate) type DetachedMovableHandler =
 
 // Registered on the first movable-content call so binaries that never use
 // movable content let `--gc-sections` dead-strip the movable-only machinery.
+#[derive(Clone, Copy)]
+pub(crate) enum HostTable<'a> {
+    Table(&'a SlotTable),
+    Host(&'a SlotsHost),
+}
+
 pub(crate) struct MovableHooks {
     pub(crate) split_detached_child_movables: DetachedChildMovableSplitter,
     pub(crate) handle_detached_movable: DetachedMovableHandler,
     pub(crate) settle_pass: fn(&Composer),
     pub(crate) forget_movables: fn(&Composer, &[Key]),
     pub(crate) forget_host: fn(&MovableOwners, &SlotTable),
-    pub(crate) clear_host: fn(&MovableOwners, usize, &SlotTable),
+    pub(crate) clear_host: fn(&MovableOwners, usize, HostTable<'_>),
 }
 
 static MOVABLE_HOOKS: OnceLock<&'static MovableHooks> = OnceLock::new();
@@ -325,24 +331,46 @@ impl MovableOwners {
 
     #[inline]
     pub(crate) fn clear_host(&self, host_key: usize, table: &SlotTable) {
-        if self.has_flag(FLAG_PENDING | FLAG_DISPOSED)
-            && let Some(hooks) = movable_hooks()
-        {
+        if self.has_flag(FLAG_PENDING | FLAG_DISPOSED) {
+            self.clear_host_with_hooks(host_key, HostTable::Table(table));
+        }
+    }
+
+    #[inline]
+    pub(crate) fn clear_host_for_slots(&self, host_key: usize, host: &SlotsHost) {
+        if self.has_flag(FLAG_PENDING | FLAG_DISPOSED) {
+            self.clear_host_with_hooks(host_key, HostTable::Host(host));
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn clear_host_with_hooks(&self, host_key: usize, table: HostTable<'_>) {
+        if let Some(hooks) = movable_hooks() {
             (hooks.clear_host)(self, host_key, table);
         }
     }
 
     #[cold]
     #[inline(never)]
-    pub(super) fn clear_host_slow(&self, host_key: usize, table: &SlotTable) {
+    pub(super) fn clear_host_slow(&self, host_key: usize, table: HostTable<'_>) {
         let mut slot = self.cold.borrow_mut();
         let Some(cold) = slot.as_deref_mut() else {
             return;
         };
         cold.pending.retain(|(key, _)| *key != host_key);
         if !cold.disposed_attached.is_empty() {
-            cold.disposed_attached
-                .retain(|&id| !table.movable_is_attached(id));
+            match table {
+                HostTable::Table(table) => {
+                    cold.disposed_attached
+                        .retain(|&id| !table.movable_is_attached(id));
+                }
+                HostTable::Host(host) => {
+                    let table = host.borrow();
+                    cold.disposed_attached
+                        .retain(|&id| !table.movable_is_attached(id));
+                }
+            }
         }
         self.sync_flags(cold);
     }

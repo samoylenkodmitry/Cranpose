@@ -27,7 +27,7 @@ mod command_queue;
 pub(crate) use command_queue::{
     ApplyBatchContext, BatchSubtreeMark, CHILD_LIST_INLINE, COMMAND_FLUSH_THRESHOLD, ChildList,
     CommandQueue, DisposalBatch, SMALL_CHILD_SYNC_LINEAR_THRESHOLD, StagedRetainGuard,
-    StagedRetainScope, StagedRetainSubtree, same_weak_applier_host,
+    StagedRetainScope, StagedRetainSubtree, TeardownAnchorTarget, same_weak_applier_host,
 };
 #[cfg(test)]
 pub(crate) use command_queue::{CommandTag, SyncChildrenCommand};

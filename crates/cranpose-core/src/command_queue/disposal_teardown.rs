@@ -10,6 +10,11 @@ use crate::{
     },
 };
 
+pub(crate) enum TeardownAnchorTarget<'a> {
+    Table(&'a mut SlotTable, usize),
+    Host(&'a SlotsHost),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PreflightMode {
     FirstAttempt,
@@ -103,7 +108,7 @@ impl DisposalBatch {
     #[inline(never)]
     pub(crate) fn into_teardown_disposal(
         mut self,
-        fallback_table: Option<(&mut SlotTable, usize)>,
+        fallback_table: Option<TeardownAnchorTarget<'_>>,
         fallback_lifecycle: Option<&mut SlotLifecycleCoordinator>,
     ) -> Option<(Rc<dyn ApplierHost>, NodeDisposal)> {
         let inner = self.inner.take()?;
@@ -165,37 +170,29 @@ impl DisposalBatch {
 
     #[cold]
     #[inline(never)]
-    pub(crate) fn abandon_into(
-        mut self,
-        table: &mut SlotTable,
-        storage_key: usize,
+    pub(crate) fn abandon_for_host(
+        self,
+        host: &SlotsHost,
         lifecycle: &mut SlotLifecycleCoordinator,
-    ) {
-        let Some(inner) = self.inner.take() else {
-            return;
-        };
-        let dead = Self { inner: Some(inner) };
-        dead.release_resources_without_applier_into(Some((table, storage_key)), Some(lifecycle));
+    ) -> Vec<Rc<SlotsHost>> {
+        self.drain_without_applier(Some(TeardownAnchorTarget::Host(host)), lifecycle)
     }
 
     pub(super) fn release_resources_without_applier(
         self,
-        fallback_table: Option<(&mut SlotTable, usize)>,
+        fallback_table: Option<TeardownAnchorTarget<'_>>,
     ) {
-        let mut local_lifecycle = SlotLifecycleCoordinator::default();
-        self.release_resources_without_applier_into(fallback_table, Some(&mut local_lifecycle));
-        local_lifecycle.flush_pending_drops();
+        self.release_resources_without_applier_into(fallback_table, None);
     }
 
-    fn release_resources_without_applier_into(
+    fn drain_without_applier(
         mut self,
-        mut fallback_table: Option<(&mut SlotTable, usize)>,
-        mut fallback_lifecycle: Option<&mut SlotLifecycleCoordinator>,
-    ) {
+        mut fallback_table: Option<TeardownAnchorTarget<'_>>,
+        lifecycle: &mut SlotLifecycleCoordinator,
+    ) -> Vec<Rc<SlotsHost>> {
         let Some(inner) = self.inner.take() else {
-            return;
+            return Vec::new();
         };
-        let mut local_lifecycle = SlotLifecycleCoordinator::default();
         for mut entry in inner.retained {
             entry
                 .subtree
@@ -207,10 +204,7 @@ impl DisposalBatch {
                 &entry.subtree,
                 &mut fallback_table,
             );
-            let target = fallback_lifecycle
-                .as_deref_mut()
-                .unwrap_or(&mut local_lifecycle);
-            target.queue_subtree_disposal_in_place(&mut entry.subtree);
+            lifecycle.queue_subtree_disposal_in_place(&mut entry.subtree);
         }
         for mut chunk in inner.dispose_chunks {
             for subtree in &mut chunk.subtrees[chunk.first_pending_idx..] {
@@ -221,14 +215,26 @@ impl DisposalBatch {
                     subtree,
                     &mut fallback_table,
                 );
-                let target = fallback_lifecycle
-                    .as_deref_mut()
-                    .unwrap_or(&mut local_lifecycle);
-                target.queue_subtree_disposal_in_place(subtree);
+                lifecycle.queue_subtree_disposal_in_place(subtree);
             }
         }
-        local_lifecycle.flush_pending_drops();
-        drop(inner.slot_hosts);
+        inner.slot_hosts
+    }
+
+    fn release_resources_without_applier_into(
+        self,
+        fallback_table: Option<TeardownAnchorTarget<'_>>,
+        fallback_lifecycle: Option<&mut SlotLifecycleCoordinator>,
+    ) {
+        let slot_hosts = if let Some(lifecycle) = fallback_lifecycle {
+            self.drain_without_applier(fallback_table, lifecycle)
+        } else {
+            let mut local_lifecycle = SlotLifecycleCoordinator::default();
+            let slot_hosts = self.drain_without_applier(fallback_table, &mut local_lifecycle);
+            local_lifecycle.flush_pending_drops();
+            slot_hosts
+        };
+        drop(slot_hosts);
     }
 
     pub(crate) fn dispose_on_drop(self) {
@@ -304,13 +310,20 @@ fn invalidate_subtree_anchors(
     source_host: &Weak<SlotsHost>,
     source_storage_key: usize,
     subtree: &DetachedSubtree,
-    fallback_table: &mut Option<(&mut SlotTable, usize)>,
+    fallback_table: &mut Option<TeardownAnchorTarget<'_>>,
 ) {
-    if let Some((table, key)) = fallback_table.as_mut()
-        && *key == source_storage_key
-    {
-        table.invalidate_detached_subtree_anchors(subtree);
-        return;
+    match fallback_table.as_mut() {
+        Some(TeardownAnchorTarget::Table(table, key)) if *key == source_storage_key => {
+            table.invalidate_detached_subtree_anchors(subtree);
+            return;
+        }
+        Some(TeardownAnchorTarget::Host(host)) if host.storage_key() == source_storage_key => {
+            if let Ok(mut table) = host.try_borrow_mut() {
+                table.invalidate_detached_subtree_anchors(subtree);
+            }
+            return;
+        }
+        _ => {}
     }
     if let Some(host) = source_host
         .upgrade()
