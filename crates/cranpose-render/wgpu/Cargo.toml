@@ -76,6 +76,11 @@ wgpu = { workspace = true, features = [
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 rustix = { version = "1.1", features = ["thread"] }
 
+# Emits and caches runtime-folded SPIR-V stages on every target whose wgpu
+# build enables the Vulkan backend (Linux, Android, BSD/other Unix).
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "macos", target_os = "ios", target_os = "watchos", target_os = "windows", target_os = "zkvm")))'.dependencies]
+naga = { workspace = true, features = ["spv-out"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 wgpu = { workspace = true, features = [
     "std",

@@ -597,6 +597,7 @@ impl PersistSignal {
 
 struct WatcherJob {
     cache: Option<wgpu::PipelineCache>,
+    spirv_cache: Option<Arc<crate::spirv_disk_cache::SpirvStageCache>>,
     path: PathBuf,
     previous: Arc<PipelineRecords>,
     recorder: PipelineRecorder,
@@ -614,6 +615,9 @@ impl WatcherJob {
     // data was read and the records are as the file keeps them: another
     // renderer's builds of pipelines the device already holds change neither.
     fn persist(&mut self) {
+        if let Some(spirv) = &self.spirv_cache {
+            spirv.persist_if_dirty();
+        }
         let records = self.recorder.revision();
         let unsaved = self
             .cache
@@ -763,6 +767,7 @@ impl Drop for PersistWatcher {
 
 pub(crate) fn spawn_persist_watcher(
     cache: Option<wgpu::PipelineCache>,
+    spirv_cache: Option<Arc<crate::spirv_disk_cache::SpirvStageCache>>,
     previous: Arc<PipelineRecords>,
     recorder: PipelineRecorder,
     build_key: [u8; BUILD_KEY_LEN],
@@ -771,6 +776,7 @@ pub(crate) fn spawn_persist_watcher(
     let path_generation = current_path_generation(&path);
     let dormant = CHANGES.register_dormant(WatcherJob {
         cache,
+        spirv_cache,
         path,
         previous,
         recorder,

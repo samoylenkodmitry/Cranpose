@@ -20,9 +20,6 @@ pub(crate) struct FixedPipeline {
     // Compiler epoch in which this build was last queued on a demand or
     // stand-in lane, so a warm-up still promotes ahead of heavy shaders.
     demanded_epoch: Cell<u64>,
-    /// Whether the loaded driver cache holds it: a draw builds it in its
-    /// frame as a cache hit.
-    cached: Cell<bool>,
     drawn: Cell<bool>,
 }
 
@@ -40,7 +37,6 @@ impl FixedPipeline {
             resource,
             queued_epoch: Cell::new(0),
             demanded_epoch: Cell::new(0),
-            cached: Cell::new(false),
             drawn: Cell::new(false),
         }
     }
@@ -105,9 +101,7 @@ impl FixedPipeline {
         if let Some(pipeline) = self.resource.get() {
             return pipeline.await_ready().then_some(pipeline);
         }
-        if self.cached.get()
-            || compiler.queue_state(self.queued_epoch.get()) == QueueState::BuildInline
-        {
+        if compiler.queue_state(self.queued_epoch.get()) == QueueState::BuildInline {
             let pipeline = self.resource.for_draw(recorder, backend, || job()());
             return pipeline.await_ready().then_some(pipeline);
         }
@@ -170,9 +164,6 @@ impl FixedPipeline {
         if let Some(pipeline) = self.resource.get() {
             return pipeline.is_ready();
         }
-        if self.cached.get() {
-            return true;
-        }
         compiler.queue_state(self.queued_epoch.get()) == QueueState::BuildInline
             && backend != wgpu::Backend::BrowserWebGpu
     }
@@ -205,12 +196,10 @@ impl FixedPipeline {
     }
 
     // Builds the pipeline, which `job` makes, on `lane` ahead of its first
-    // draw unless it is built, queued or (under `PrefetchCached::Skip`) in
-    // the loaded driver cache, or the compiler builds nothing ahead.
+    // draw unless it is built or the compiler builds nothing ahead.
     pub(crate) fn prefetch<J>(
         &self,
         lane: CompileLane,
-        cached: PrefetchCached,
         compiler: &PipelineCompiler,
         backend: wgpu::Backend,
         job: impl FnOnce() -> J,
@@ -218,10 +207,7 @@ impl FixedPipeline {
     where
         J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
     {
-        if !compiler.builds_ahead()
-            || self.resource.get().is_some()
-            || (cached == PrefetchCached::Skip && self.cached.get())
-        {
+        if !compiler.builds_ahead() || self.resource.get().is_some() {
             return None;
         }
         let queued = self.queued_epoch.get();
@@ -271,9 +257,6 @@ impl FixedPipeline {
         if let Some(pipeline) = self.resource.get() {
             return pipeline.await_ready();
         }
-        if self.cached.get() {
-            return true;
-        }
         if compiler.queue_state(self.queued_epoch.get()) != QueueState::BuildInline {
             self.queue(compiler, lane, backend, job());
             return false;
@@ -287,12 +270,6 @@ impl FixedPipeline {
 
     pub(crate) fn is_queued_or_built(&self) -> bool {
         self.resource.get().is_some() || self.queued_epoch.get() != 0
-    }
-
-    /// Trusts the loaded driver cache with this pipeline.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn trust_cached(&self) {
-        self.cached.set(true);
     }
 
     pub(crate) fn label(&self) -> &'static str {
@@ -313,16 +290,6 @@ impl FixedPipeline {
     ) {
         self.resource.for_draw(recorder, backend, create);
     }
-}
-
-// Whether a prefetch skips a pipeline marked present in the driver cache.
-// Current-pass prefetches skip cached entries because the pass builds them as
-// cache hits inline; future depth-gate prefetches queue them off-frame so the
-// depth gate stays closed until every depth pipeline is built.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PrefetchCached {
-    Skip,
-    Queue,
 }
 
 /// The creation of one fixed pipeline, owning clones of everything it reads

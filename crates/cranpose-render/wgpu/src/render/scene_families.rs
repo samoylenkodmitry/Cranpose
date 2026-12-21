@@ -176,20 +176,16 @@ impl GpuRenderer {
     }
 
     fn warm_family(&self, family: Family) {
-        let (depth, lane, cached) = (
-            PassDepth::Off,
-            CompileLane::WarmUp,
-            crate::fixed_pipeline::PrefetchCached::Skip,
-        );
+        let (depth, lane) = (PassDepth::Off, CompileLane::WarmUp);
         let pipelines = &self.pipelines;
         match family {
             Family::TurnedText => pipelines.prefetch_glyph_quads(
                 std::iter::once(GlyphQuads::Turned),
-                (depth, lane, cached),
+                (depth, lane),
                 &mut |_| {},
             ),
             Family::Shadow => {
-                pipelines.prefetch_shadow_pipeline((depth, lane, cached), &mut |_| {});
+                pipelines.prefetch_shadow_pipeline((depth, lane), &mut |_| {});
             }
             Family::Image {
                 alpha_mask,
@@ -203,7 +199,6 @@ impl GpuRenderer {
                 let blend = BlendMode::SrcOver;
                 drop(pipelines.image_pipeline_resource(blend, variant).prefetch(
                     lane,
-                    cached,
                     &pipelines.compiler,
                     pipelines.adapter_backend,
                     || pipelines.image_pipeline_job(blend, variant),

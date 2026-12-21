@@ -5,7 +5,9 @@ use cranpose_render_common::{
     Renderer,
     graph::{CachePolicy, LayerNode, ProjectiveTransform, RenderNode},
 };
-use cranpose_render_wgpu::{CompileHoldGuard, pipelines_created};
+use cranpose_render_wgpu::{
+    CompileHoldGuard, pipelines_created, shader_stages_folded, spirv_cache_hits,
+};
 use cranpose_ui_graphics::{
     Brush, Color, CompositingStrategy, CornerRadii, DrawPrimitive, GraphicsLayer,
     RUNTIME_SHADER_PRELUDE_WGSL, Rect, RenderEffect, RuntimeShader, ShaderPlaceholder, Size,
@@ -220,10 +222,49 @@ fn assert_settled_frame(label: &str, stats: &cranpose_render_wgpu::RenderStatsSn
     assert_eq!(stats.kept_stand_in_pixels, 0, "{label}: {stats:?}");
 }
 
-// With a driver `PIPELINE_CACHE` (`Cached`), relaunch Frame 0 loads cached
-// binaries identically whether warm-ups finished before Frame 0 or not.
+fn built_in_shape_and_blur_scene() -> LayerNode {
+    let mut children = support::striped_page(WIDTH, HEIGHT);
+    children.push(support::draw_node(
+        DrawPrimitive::RoundRect {
+            rect: Rect {
+                x: 8.0,
+                y: 8.0,
+                width: 48.0,
+                height: 48.0,
+            },
+            brush: Brush::solid(Color(0.2, 0.6, 0.9, 1.0)),
+            radii: CornerRadii::uniform(8.0),
+            stroke: Some(Stroke::new(2.0)),
+        },
+        None,
+    ));
+    children.push(support::text_node(
+        1,
+        "Hello",
+        Rect {
+            x: 64.0,
+            y: 10.0,
+            width: 80.0,
+            height: 24.0,
+        },
+        14.0,
+    ));
+    children.push(offscreen_effect_card(
+        (64.0, 36.0),
+        (72.0, 28.0),
+        RenderEffect::blur(4.0),
+        Color(0.85, 0.45, 0.25, 1.0),
+        "Blur",
+    ));
+    support::page_graph(WIDTH, HEIGHT, children)
+}
+
+// Even with a driver `PIPELINE_CACHE` (`Cached`), Frame 0 must never compile
+// unbuilt pipelines synchronously on the present/frame thread (#1947). When
+// workers have not finished yet, Frame 0 draws stand-ins/placeholders with
+// zero present-thread compiles and settles pixel-identically once workers land.
 #[test]
-fn cached_second_start_is_compile_order_invariant() {
+fn cached_second_start_never_compiles_on_frame0_and_settles_identically() {
     let _lock = support::gpu_test_lock();
     let _folds = GlassFolds::set(true);
     let scene = multi_pipeline_scene();
@@ -244,56 +285,185 @@ fn cached_second_start_is_compile_order_invariant() {
     drop(first_device);
     wait_for_cache_file(&cache);
 
-    let (frame_held, stats_held, frame1_builds_held) = {
+    let (stats0_held, frame1_held, stats1_held, created0_held, folded0_held, frame1_builds_held) = {
         let hold = CompileHoldGuard::install();
         let device = device_for_mode(true, "second-start-cached-held");
         let mut relaunch = support::LockedRenderer::on_device_compiling_in_background(&device);
-        let frame0 = support::capture_graph(&mut relaunch, &scene, WIDTH, HEIGHT);
+        let before0 = pipelines_created();
+        let folded_before0 = shader_stages_folded();
+        let _frame0 = support::capture_graph(&mut relaunch, &scene, WIDTH, HEIGHT);
+        let created0 = pipelines_created() - before0;
+        let folded0 = shader_stages_folded() - folded_before0;
         let stats0 = relaunch.last_frame_stats().expect("held frame 0 stats");
+        assert!(
+            !stats0.pipelines_settled() && relaunch.awaits_pipelines(),
+            "cached held: Frame 0 must stand in until workers finish: {stats0:?}"
+        );
         drop(hold);
         support::wait_for_background_compiler_idle();
         let before_frame1 = pipelines_created();
-        let _frame1 = support::capture_graph(&mut relaunch, &scene, WIDTH, HEIGHT);
+        let frame1 = support::capture_graph(&mut relaunch, &scene, WIDTH, HEIGHT);
         let frame1_builds = pipelines_created() - before_frame1;
+        let stats1 = relaunch.last_frame_stats().expect("held frame 1 stats");
         drop(relaunch);
         drop(device);
-        (frame0, stats0, frame1_builds)
+        (stats0, frame1, stats1, created0, folded0, frame1_builds)
     };
 
-    let (frame_warmed, stats_warmed, frame1_builds_warmed) = {
+    let (frame_warmed, stats_warmed, created0_warmed, frame1_builds_warmed) = {
         let device = device_for_mode(true, "second-start-cached-warmed");
         let mut relaunch = support::LockedRenderer::on_device_compiling_in_background(&device);
         support::wait_for_background_compiler_idle();
-        let frame0 = support::capture_graph(&mut relaunch, &scene, WIDTH, HEIGHT);
-        let stats0 = relaunch.last_frame_stats().expect("warmed frame 0 stats");
+        let before0 = pipelines_created();
+        let _frame0 = support::capture_graph(&mut relaunch, &scene, WIDTH, HEIGHT);
+        let created0 = pipelines_created() - before0;
+        support::wait_for_background_compiler_idle();
         let before_frame1 = pipelines_created();
-        let _frame1 = support::capture_graph(&mut relaunch, &scene, WIDTH, HEIGHT);
+        let frame1 = support::capture_graph(&mut relaunch, &scene, WIDTH, HEIGHT);
         let frame1_builds = pipelines_created() - before_frame1;
+        let stats1 = relaunch.last_frame_stats().expect("warmed frame 1 stats");
         drop(relaunch);
         drop(device);
-        (frame0, stats0, frame1_builds)
+        (frame1, stats1, created0, frame1_builds)
     };
 
-    assert_settled_frame("cached held", &stats_held);
-    assert_settled_frame("cached warmed", &stats_warmed);
     assert_eq!(
-        stats_held.pass_count, stats_warmed.pass_count,
-        "cached: Frame 0 pass count must not depend on compile completion order \
-         (held={stats_held:?}, warmed={stats_warmed:?})"
+        created0_held, 0,
+        "cached held: present thread must compile 0 pipelines on Frame 0: {stats0_held:?}"
     );
+    assert_eq!(
+        folded0_held, 0,
+        "cached held: present thread must fold 0 shader stages on Frame 0: {stats0_held:?}"
+    );
+    assert_eq!(
+        created0_warmed, 0,
+        "cached warmed: present thread must compile 0 pipelines on Frame 0"
+    );
+    assert_settled_frame("cached held Frame 1", &stats1_held);
+    assert_settled_frame("cached warmed Frame 1", &stats_warmed);
     assert_eq!(frame1_builds_held, 0);
     assert_eq!(frame1_builds_warmed, 0);
     support::assert_same_bytes(
-        "cached held vs expected",
+        "cached held Frame 1 vs expected",
         WIDTH,
-        &frame_held.pixels,
+        &frame1_held.pixels,
         &expected.pixels,
     );
     support::assert_same_bytes(
-        "cached warmed vs expected",
+        "cached warmed Frame 1 vs expected",
         WIDTH,
         &frame_warmed.pixels,
         &expected.pixels,
+    );
+}
+
+// On Vulkan with `PIPELINE_CACHE` + `PASSTHROUGH_SHADERS`, a second start loads
+// folded shader stages directly from `.spv.bin` with zero runtime WGSL folding
+// (`shader_stages_folded == 0`, `spirv_cache_hits > 0`), and a mismatched build
+// key invalidates `.spv.bin` cleanly and falls back to Naga without crashing.
+#[test]
+fn vulkan_second_start_loads_folded_stages_from_spirv_cache_without_parsing() {
+    let _lock = support::gpu_test_lock();
+    let scene = built_in_shape_and_blur_scene();
+    let files = CacheFiles::new();
+    let cache = files.select("second-start-spirv.bin");
+    let spv_cache = cache.with_file_name("second-start-spirv.spv.bin");
+
+    let first_device = device_for_mode(true, "second-start-spirv-first");
+    let features = first_device.device().features();
+    if first_device.device().adapter_info().backend != wgpu::Backend::Vulkan
+        || !features.contains(wgpu::Features::PIPELINE_CACHE)
+        || !features.contains(wgpu::Features::PASSTHROUGH_SHADERS)
+    {
+        return;
+    }
+
+    let folded_before_first = shader_stages_folded();
+    let expected = {
+        let mut first = support::LockedRenderer::on_device_compiling_in_background(&first_device);
+        let frame = support::capture_graph_settled(&mut first, &scene, WIDTH, HEIGHT);
+        drop(first);
+        frame
+    };
+    drop(first_device);
+    wait_for_cache_file(&cache);
+    wait_for_cache_file(&spv_cache);
+    assert!(
+        shader_stages_folded() > folded_before_first,
+        "first start must fold and persist runtime shape stages"
+    );
+
+    // Second start: warm-up workers hit `.spv.bin` with zero runtime WGSL parses/folds.
+    {
+        let folded_before = shader_stages_folded();
+        let hits_before = spirv_cache_hits();
+        let device = device_for_mode(true, "second-start-spirv-cached");
+        let mut relaunch = support::LockedRenderer::on_device_compiling_in_background(&device);
+        support::wait_for_background_compiler_idle();
+        let frame0_builds_before = pipelines_created();
+        let frame0 = support::capture_graph(&mut relaunch, &scene, WIDTH, HEIGHT);
+        let frame0_builds = pipelines_created() - frame0_builds_before;
+        let stats0 = relaunch.last_frame_stats().expect("spirv cached frame 0");
+        drop(relaunch);
+        drop(device);
+        assert_eq!(
+            shader_stages_folded(),
+            folded_before,
+            "second start on Vulkan must fold 0 shader stages when .spv.bin matches"
+        );
+        assert!(
+            spirv_cache_hits() > hits_before,
+            "second start on Vulkan must load stages from persisted .spv.bin"
+        );
+        assert_eq!(
+            frame0_builds, 0,
+            "warmed second start must create 0 pipelines on Frame 0"
+        );
+        assert_settled_frame("spirv cached Frame 0", &stats0);
+        support::assert_same_bytes(
+            "spirv cached Frame 0 vs expected",
+            WIDTH,
+            &frame0.pixels,
+            &expected.pixels,
+        );
+    }
+
+    // Mutate header build_key (bytes 8..16): `.spv.bin` must invalidate cleanly,
+    // fall back to Naga folding, render identically, and rewrite a fresh `.spv.bin`.
+    let mut stale_spv = fs::read(&spv_cache).expect("read .spv.bin");
+    assert!(stale_spv.len() > 24, ".spv.bin must hold header + payload");
+    stale_spv[8] ^= 0xff;
+    fs::write(&spv_cache, &stale_spv).expect("write stale build_key .spv.bin");
+
+    {
+        let folded_before = shader_stages_folded();
+        let hits_before = spirv_cache_hits();
+        let device = device_for_mode(true, "second-start-spirv-invalidated");
+        let mut relaunch = support::LockedRenderer::on_device_compiling_in_background(&device);
+        support::wait_for_background_compiler_idle();
+        let frame0 = support::capture_graph(&mut relaunch, &scene, WIDTH, HEIGHT);
+        drop(relaunch);
+        drop(device);
+        assert_eq!(
+            spirv_cache_hits(),
+            hits_before,
+            "stale build_key in .spv.bin must produce 0 SPIR-V cache hits"
+        );
+        assert!(
+            shader_stages_folded() > folded_before,
+            "stale build_key in .spv.bin must fall back to Naga stage folding"
+        );
+        support::assert_same_bytes(
+            "spirv invalidated Frame 0 vs expected",
+            WIDTH,
+            &frame0.pixels,
+            &expected.pixels,
+        );
+    }
+    let refreshed = fs::read(&spv_cache).expect("read refreshed .spv.bin");
+    assert_ne!(
+        refreshed, stale_spv,
+        "invalidated .spv.bin must be overwritten with fresh build_key entries on persist"
     );
 }
 

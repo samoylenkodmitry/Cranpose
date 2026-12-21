@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     draw_pass::TrackedPass,
-    fixed_pipeline::{FixedPipeline, FixedPipelineJob, PrefetchCached},
+    fixed_pipeline::{FixedPipeline, FixedPipelineJob},
     frame_graph::{FrameCommandRecorder, UploadAllocatorId},
     lazy_resource::Pending,
     pipeline_compiler::CompileLane,
@@ -43,13 +43,7 @@ impl EffectRenderer {
             options.unmasked_nearest(),
             item.depth.map_or(PassDepth::Off, |_| PassDepth::On),
         );
-        self.prefetch_blit(
-            CompileLane::WarmUp,
-            PrefetchCached::Skip,
-            device,
-            item.blend_mode,
-            variant,
-        );
+        self.prefetch_blit(CompileLane::WarmUp, device, item.blend_mode, variant);
         let mut uniforms = Self::composite_pass_uniforms(options);
         uniforms.depth[0] = item.depth.unwrap_or(0.0);
         let sampler = &self.effect_linear_sampler;
@@ -85,7 +79,6 @@ impl EffectRenderer {
     ) {
         self.prefetch_blit(
             CompileLane::Later,
-            PrefetchCached::Skip,
             device,
             blend_mode,
             CompositeVariant::new(unmasked_nearest(sample_mode, masked), PassDepth::Off),
@@ -99,14 +92,14 @@ impl EffectRenderer {
         &self,
         device: &wgpu::Device,
         draw: &PreparedCompositeDraw,
-        (depth, lane, cached): (PassDepth, CompileLane, PrefetchCached),
+        (depth, lane): (PassDepth, CompileLane),
         awaited: &mut impl FnMut(Pending<wgpu::RenderPipeline>),
     ) {
         let variant = CompositeVariant {
             depth,
             ..draw.variant
         };
-        if let Some(pending) = self.prefetch_blit(lane, cached, device, draw.blend_mode, variant) {
+        if let Some(pending) = self.prefetch_blit(lane, device, draw.blend_mode, variant) {
             awaited(pending);
         }
     }
@@ -114,13 +107,12 @@ impl EffectRenderer {
     pub(super) fn prefetch_blit(
         &self,
         lane: CompileLane,
-        cached: PrefetchCached,
         device: &wgpu::Device,
         blend_mode: BlendMode,
         variant: CompositeVariant,
     ) -> Option<Pending<wgpu::RenderPipeline>> {
         let (blit, _, _) = self.blit_pipeline_target(blend_mode, variant);
-        blit.prefetch(lane, cached, &self.compiler, self.adapter_backend, || {
+        blit.prefetch(lane, &self.compiler, self.adapter_backend, || {
             self.blit_pipeline_job(device, blend_mode, variant)
         })
     }
@@ -192,13 +184,7 @@ impl EffectRenderer {
             item.sample_mode == CompositeSampleMode::Texels,
             item.depth.map_or(PassDepth::Off, |_| PassDepth::On),
         );
-        self.prefetch_projective(
-            CompileLane::WarmUp,
-            PrefetchCached::Skip,
-            device,
-            item.blend_mode,
-            variant,
-        );
+        self.prefetch_projective(CompileLane::WarmUp, device, item.blend_mode, variant);
         let vertices = item
             .dest_strip
             .map(|position| ProjectiveBlitVertex { position });
@@ -270,16 +256,14 @@ impl EffectRenderer {
         &self,
         device: &wgpu::Device,
         draw: &PreparedProjectiveComposite,
-        (depth, lane, cached): (PassDepth, CompileLane, PrefetchCached),
+        (depth, lane): (PassDepth, CompileLane),
         awaited: &mut impl FnMut(Pending<wgpu::RenderPipeline>),
     ) {
         let variant = CompositeVariant {
             depth,
             ..draw.variant
         };
-        if let Some(pending) =
-            self.prefetch_projective(lane, cached, device, draw.blend_mode, variant)
-        {
+        if let Some(pending) = self.prefetch_projective(lane, device, draw.blend_mode, variant) {
             awaited(pending);
         }
     }
@@ -287,13 +271,12 @@ impl EffectRenderer {
     pub(super) fn prefetch_projective(
         &self,
         lane: CompileLane,
-        cached: PrefetchCached,
         device: &wgpu::Device,
         blend_mode: BlendMode,
         variant: CompositeVariant,
     ) -> Option<Pending<wgpu::RenderPipeline>> {
         let (projective, _, _) = self.projective_pipeline_target(blend_mode, variant);
-        projective.prefetch(lane, cached, &self.compiler, self.adapter_backend, || {
+        projective.prefetch(lane, &self.compiler, self.adapter_backend, || {
             self.projective_pipeline_job(device, blend_mode, variant)
         })
     }

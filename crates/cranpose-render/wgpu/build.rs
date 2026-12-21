@@ -39,7 +39,18 @@ fn main() {
     println!("cargo::rerun-if-env-changed=CRANPOSE_BINARY_ARCHIVE_DIR");
     println!("cargo::rerun-if-env-changed=CRANPOSE_STRICT_SHADERS");
 
-    let is_wasm = std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|arch| arch == "wasm32");
+    println!("cargo::rustc-check-cfg=cfg(vulkan_spirv_cache)");
+    let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let is_wasm = target_arch == "wasm32";
+    if !is_wasm
+        && !matches!(
+            target_os.as_str(),
+            "macos" | "ios" | "watchos" | "windows" | "zkvm"
+        )
+    {
+        println!("cargo::rustc-cfg=vulkan_spirv_cache");
+    }
     #[cfg(feature = "gl-templates")]
     if is_wasm && let Err(error) = templates::write() {
         println!("cargo::error={error}");

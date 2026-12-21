@@ -56,31 +56,35 @@ impl GpuRenderer {
         first_screen: crate::pipeline_disk_cache::FirstScreenPipelines,
     ) {
         self.pipelines.warm_instant_tier(records, first_screen);
-        if first_screen.uses_driver_cache() {
-            if !records.fixed.is_empty() {
-                self.trust_cached_fixed_pipelines(records);
-            }
-            self.pipelines
-                .shape_pipelines
-                .trust_cached(recorded_shape_keys(records));
-            if !records.shaders.is_empty() {
-                self.effect_renderer.trust_cached_shaders(records);
-            }
+        if first_screen.uses_driver_cache() && !records.shaders.is_empty() {
+            self.effect_renderer.trust_cached_shaders(records);
         }
         if !records.has_first_screen() {
             return self.warm_unrecorded_first_screen(records);
         }
         // Queue Frame 0's `PassDepth::Off` pipelines ahead of `PassDepth::On`
-        // depth-gate pipelines, with fast fixed pipelines first, so warm-up
-        // workers finish Frame 0's draws before Frame 0 reaches the present thread.
-        let compiler = self.effect_renderer.compiler();
-        for key in
-            first_screen_shape_pipeline_keys(records).filter(|key| key.depth == ShapeDepth::Off)
-        {
-            self.pipelines.shape_pipelines.warm_with(key, compiler);
-        }
-        if !records.fixed.is_empty() {
-            self.warm_fixed_pipelines(records, FixedWarmUp::FirstScreenDepth(PassDepth::Off));
+        // depth-gate pipelines. On `Cached` launches, put fast precompiled fixed
+        // pipelines ahead of shapes; on `Compiled`, keep shapes first (#3307).
+        if first_screen.uses_driver_cache() {
+            if !records.fixed.is_empty() {
+                self.warm_fixed_pipelines(records, FixedWarmUp::FirstScreenDepth(PassDepth::Off));
+            }
+            let compiler = self.effect_renderer.compiler();
+            for key in
+                first_screen_shape_pipeline_keys(records).filter(|key| key.depth == ShapeDepth::Off)
+            {
+                self.pipelines.shape_pipelines.warm_with(key, compiler);
+            }
+        } else {
+            let compiler = self.effect_renderer.compiler();
+            for key in
+                first_screen_shape_pipeline_keys(records).filter(|key| key.depth == ShapeDepth::Off)
+            {
+                self.pipelines.shape_pipelines.warm_with(key, compiler);
+            }
+            if !records.fixed.is_empty() {
+                self.warm_fixed_pipelines(records, FixedWarmUp::FirstScreenDepth(PassDepth::Off));
+            }
         }
         let has_unwarmed_shaders = self.effect_renderer.warm_first_screen_shaders(records);
         self.text.glyph_atlas.prepare_for_first_screen(records);
@@ -130,16 +134,6 @@ impl GpuRenderer {
             shapes.warm_with(key, compiler);
         }
         self.effect_renderer.warm_recorded_shaders(records);
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[inline(never)]
-    fn trust_cached_fixed_pipelines(&self, records: &crate::pipeline_records::PipelineRecords) {
-        self.for_each_fixed_pipeline(&mut |_, pipeline, _| {
-            if records.fixed.iter().any(|f| f.entry == pipeline.label()) {
-                pipeline.trust_cached();
-            }
-        });
     }
 
     #[inline(never)]
@@ -600,10 +594,8 @@ impl GpuRenderer {
         drop(setup_guard);
         let start_now = match workers {
             crate::gpu_target::StartupWorkers::StartNow => true,
-            crate::gpu_target::StartupWorkers::ColdAfterPlaceholder => {
-                first_screen_pipelines.has_same_build_records()
-            }
-            crate::gpu_target::StartupWorkers::Defer => false,
+            crate::gpu_target::StartupWorkers::AfterPlaceholder
+            | crate::gpu_target::StartupWorkers::Defer => false,
         };
         if start_now {
             let started = self.pipelines.compiler.start_pending_off_frame();

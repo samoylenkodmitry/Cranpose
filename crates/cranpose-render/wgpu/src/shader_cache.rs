@@ -523,7 +523,7 @@ impl ShaderPipelineCache {
             }
             return true;
         }
-        if self.ready(key) || self.cached_or_prebuilt(shader, key) {
+        if self.ready(key) || self.has_prebuilt_metal_pipeline(shader, key) {
             return true;
         }
         if specialization.exact()
@@ -609,7 +609,7 @@ impl ShaderPipelineCache {
             }
             return None;
         }
-        if !held && self.cached_or_prebuilt(shader, key) {
+        if !held && self.has_prebuilt_metal_pipeline(shader, key) {
             return None;
         }
         if specialization.exact()
@@ -633,32 +633,28 @@ impl ShaderPipelineCache {
         self.missing_to_draw(shader, specialization).is_none()
     }
 
-    fn cached_or_prebuilt(&self, shader: &RuntimeShader, key: PipelineKey) -> bool {
+    fn has_prebuilt_metal_pipeline(&self, shader: &RuntimeShader, key: PipelineKey) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        let prebuilt = crate::pipeline_disk_cache::has_prebuilt_metal_pipeline(
-            &self.factory.device,
-            self.factory.backend,
-            shader,
-            key.overrides,
-            key.forced,
-        );
+        {
+            crate::pipeline_disk_cache::has_prebuilt_metal_pipeline(
+                &self.factory.device,
+                self.factory.backend,
+                shader,
+                key.overrides,
+                key.forced,
+            )
+        }
         #[cfg(target_arch = "wasm32")]
-        let prebuilt = {
-            let _ = shader;
+        {
+            let _ = (shader, key);
             false
-        };
-        prebuilt || self.cached(key)
+        }
     }
 
     // Whether the loaded driver cache holds `key`.
+    #[cfg(not(target_arch = "wasm32"))]
     fn cached(&self, key: PipelineKey) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        return key.forced == 0 && self.cached.contains(&key.identity());
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = key;
-            false
-        }
+        key.forced == 0 && self.cached.contains(&key.identity())
     }
 
     /// Asks for `key` on the demand lane, unless a stand-in covers it until
@@ -691,13 +687,11 @@ impl ShaderPipelineCache {
         } else {
             ShaderPipelineFit::Specialized
         };
-        // A pipeline the driver cache holds builds from it: a stand-in would
-        // compile from nothing.
         if self.ready(key)
             || key == key.general()
             || self.is_ready_without_queueing_state(key)
             || !specialization.exact()
-            || self.cached_or_prebuilt(shader, key)
+            || self.has_prebuilt_metal_pipeline(shader, key)
         {
             return (key, own_fit, None);
         }

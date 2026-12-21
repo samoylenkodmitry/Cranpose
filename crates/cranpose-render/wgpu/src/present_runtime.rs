@@ -285,9 +285,9 @@ impl PresentState {
             observer,
         } = init;
         let device = Arc::clone(&gpu.target.device);
-        let defer_cold_workers = matches!(
+        let defer_startup_workers = matches!(
             gpu.startup_workers,
-            crate::gpu_target::StartupWorkers::ColdAfterPlaceholder
+            crate::gpu_target::StartupWorkers::AfterPlaceholder
         );
         let renderer_epoch = gpu.renderer_epoch;
         let mut submit = FrameSubmit::new(&gpu);
@@ -310,13 +310,15 @@ impl PresentState {
             move || waker()
         }));
         let start_workers_after_placeholder = if gpu_renderer.pipelines.needs_background_start() {
-            status
-                .pending_background_work
-                .store(true, Ordering::Release);
-            if !defer_cold_workers {
+            if defer_startup_workers {
+                true
+            } else {
+                status
+                    .pending_background_work
+                    .store(true, Ordering::Release);
                 waker();
+                false
             }
-            defer_cold_workers
         } else {
             false
         };
@@ -359,18 +361,6 @@ impl PresentState {
                     Err(TryRecvError::Empty) => None,
                     Err(TryRecvError::Disconnected) => break,
                 }
-            } else if self.start_workers_after_placeholder {
-                match rx.try_recv() {
-                    Ok(msg) => Some(msg),
-                    Err(TryRecvError::Empty) => {
-                        self.start_deferred_startup_workers();
-                        match rx.recv() {
-                            Some(msg) => Some(msg),
-                            None => break,
-                        }
-                    }
-                    Err(TryRecvError::Disconnected) => break,
-                }
             } else {
                 match rx.recv() {
                     Some(msg) => Some(msg),
@@ -401,6 +391,7 @@ impl PresentState {
             }
             PresentMsg::Warm(warm) => {
                 self.draw_warm_frame(warm);
+                self.start_deferred_startup_workers();
                 true
             }
         })
@@ -473,6 +464,7 @@ impl PresentState {
                     // the surface goes unconfigured.
                     self.surface = None;
                     self.config = None;
+                    self.start_deferred_startup_workers();
                 }
             }
             PresentControl::Reconfigure {
@@ -500,6 +492,7 @@ impl PresentState {
                 {
                     self.test_target = None;
                 }
+                self.start_deferred_startup_workers();
             }
             PresentControl::AdoptSurface {
                 surface,
@@ -517,6 +510,7 @@ impl PresentState {
                 self.cancel_waiting(CancelReason::SurfaceUnavailable);
                 self.config = None;
                 answer(&reply, self.surface.take());
+                self.start_deferred_startup_workers();
                 (self.waker)();
             }
             #[cfg(feature = "test-support")]

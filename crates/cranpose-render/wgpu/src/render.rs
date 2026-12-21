@@ -644,12 +644,11 @@ impl GpuRenderer {
         let screenshot_converter =
             cache.output_converter(&device, adapter_backend, wgpu::TextureFormat::Rgba8Unorm);
         let effects_ms = instant_ms(effects_started, Instant::now());
-        let shape_shader = SharedShader::new(
+        let shape_shader = shape_pipeline::shape_shader(
             &device,
             adapter_backend,
-            "Shape Shader",
-            shape_shader_code(run_store.mode()),
-            &[Some(&uniform_bind_group_layout), Some(run_store.layout())],
+            &uniform_bind_group_layout,
+            &run_store,
         );
         if run_store.mode().trig_fill {
             let fill = ArcTrigFill::new(
@@ -1987,7 +1986,6 @@ use image_draws::{
 };
 #[cfg(test)]
 pub(crate) use shape_pipeline::ShapeVariant;
-use shape_pipeline::shape_shader_code;
 pub(crate) use shape_pipeline::{
     LINE_KINDS, RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns, ViewportSnap,
     create_shape_pipeline,
