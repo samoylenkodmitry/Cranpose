@@ -438,9 +438,13 @@ def first_poll_full(output):
     return held >= LATENCY_HISTORY - 1
 
 
-def frame_stats(frames, t0, t1, vsync_ms):
+def frame_stats(frames, t0, t1, vsync_ms, content_after=None):
     """The frames presented from `t0`, the launch, to `t1`, the run's end, in
-    seconds on SurfaceFlinger's clock. A run of fewer than two frames, an app
+    seconds on SurfaceFlinger's clock. When `content_after` is given (for a
+    browser page whose shell paints blank frames before the app draws),
+    `first_frame_s` is the first present at or after `content_after` while
+    `first_present_s` keeps the raw first present and `fps_by_second` still
+    counts every present from launch. A run of fewer than two frames, an app
     that took most of it to start, has no intervals to report."""
     times = sorted(time for time in frames if t0 * 1e9 <= time <= t1 * 1e9)
     intervals = [(later - earlier) / 1e6 for earlier, later in zip(times, times[1:])]
@@ -459,17 +463,27 @@ def frame_stats(frames, t0, t1, vsync_ms):
         second = int(time / 1e9 - t0)
         if second < len(per_second):
             per_second[second] += 1
-    first_second = int(times[0] / 1e9 - t0) if times else None
+    first_present_s = times[0] / 1e9 - t0 if times else None
+    if content_after is None:
+        first_index = 0 if times else None
+    else:
+        index = bisect.bisect_left(times, content_after * 1e9)
+        first_index = index if index < len(times) else None
+    first_frame_s = times[first_index] / 1e9 - t0 if first_index is not None else None
+    first_second = int(first_frame_s) if first_frame_s is not None else None
     return {
         # When each frame was presented, in milliseconds since the launch:
         # every frame of the run, its start included.
         'frame_ms': [round(time / 1e6 - t0 * 1e3, 1) for time in times],
         # Frames presented in each whole second from the launch.
         'fps_by_second': per_second,
-        'first_frame_s': times[0] / 1e9 - t0 if times else None,
+        'first_frame_s': first_frame_s,
+        # First compositor present of the layer, before content for browser
+        # shells that paint blank frames ahead of the app's first draw.
+        'first_present_s': first_present_s,
         # Whole seconds after the first frame without a single present: a
         # stall, or content that stopped changing.
-        'stalled_seconds': sum(count == 0 for count in per_second[first_second:]) if times else None,
+        'stalled_seconds': sum(count == 0 for count in per_second[first_second:]) if first_second is not None else None,
         'frames': len(times),
         # Frames over the whole run, from the start command: the launch and
         # the first seconds count.
@@ -910,6 +924,11 @@ class PageTarget:
         run's end at `ended` (`BrowserServer.page_record`)."""
         return self.server.page_record(self.mark, started, ended)
 
+    def first_frame_at(self):
+        """When the page logged `PERF first_frame` on the host's
+        `time.monotonic()` clock (`BrowserServer.first_frame_at`)."""
+        return self.server.first_frame_at(self.mark)
+
     def memory(self, device, pids):
         """What every one of Chrome's processes holds, summed."""
         total = {}
@@ -942,6 +961,15 @@ class RunFailure(RuntimeError):
     def __init__(self, failure, page):
         super().__init__(str(failure))
         self.page = page
+
+
+def uptime_offset(device):
+    """Seconds to add to host `time.monotonic()` to read the phone's
+    `/proc/uptime` clock, using the midpoint of one round trip."""
+    before = time.monotonic()
+    uptime = float(device.shell('cat', '/proc/uptime').split()[0])
+    after = time.monotonic()
+    return uptime - (before + after) / 2
 
 
 def measured_span_s(output):
@@ -984,6 +1012,7 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
     run['extras'] = extras
     launched_host = time.monotonic()
     target.prepare(device)
+    host_to_uptime = uptime_offset(device) if isinstance(target, PageTarget) else None
     sent = time.monotonic()
     output = device.shell('sh', REMOTE_WINDOW, target.package, target.processes, target.layer_pattern,
                           f'{run_s:.2f}', str(args.interval), '1' if target.gfx else '0',
@@ -1015,7 +1044,13 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
     # does not. A poll's newest present can only precede the poll, so the
     # smallest gap is the clock offset to within about one frame.
     offset = min(calibration, default=0.0)
-    stats = frame_stats(frames, launched - offset, launched + run_s - offset, vsync_ms)
+    content_after = None
+    if isinstance(target, PageTarget) and host_to_uptime is not None:
+        drawn = target.first_frame_at()
+        if drawn is not None:
+            content_after = drawn + host_to_uptime - offset
+    stats = frame_stats(frames, launched - offset, launched + run_s - offset, vsync_ms,
+                        content_after=content_after)
     frame_times = [actual / 1e9 + offset for actual in frames]
     freqs = clock_samples(lines)
     active = cycles_between(mali_cycle_counts(lines), launched, launched + run_s)

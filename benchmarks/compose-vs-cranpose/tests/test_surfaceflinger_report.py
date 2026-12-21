@@ -47,6 +47,25 @@ LAT_END
         self.assertEqual(report['fps'], 4 / 5.0, 'frames over the whole run, its start included')
         self.assertEqual(report['stalled_seconds'], 1, 'only seconds after the first frame are stalls')
 
+    def test_browser_first_frame_skips_blank_presents_and_keeps_raw_present_and_fps(self):
+        # Chrome paints two blank shell frames at 0.95 s and 0.97 s, then the
+        # page logs PERF first_frame at 1.30 s and real content presents at 1.35 s.
+        presents = [10_950_000_000, 10_970_000_000, 11_350_000_000, 11_400_000_000, 12_100_000_000]
+        frames = {time: (0, 0) for time in presents}
+        report = measure.frame_stats(frames, 10.0, 14.0, 1000.0 / 60.0, content_after=11.30)
+        self.assertAlmostEqual(report['first_present_s'], 0.95)
+        self.assertAlmostEqual(report['first_frame_s'], 1.35)
+        self.assertEqual(report['fps_by_second'], [2, 2, 1, 0], 'fps_by_second keeps all presents from launch')
+        self.assertEqual(report['frames'], 5)
+        self.assertEqual(report['fps'], 5 / 4.0)
+        self.assertEqual(report['stalled_seconds'], 1)
+
+        # No present after content_after: first_frame_s is None while first_present_s stays set.
+        late = measure.frame_stats(frames, 10.0, 14.0, 1000.0 / 60.0, content_after=13.50)
+        self.assertAlmostEqual(late['first_present_s'], 0.95)
+        self.assertIsNone(late['first_frame_s'])
+        self.assertIsNone(late['stalled_seconds'])
+
     def test_an_app_that_drew_nothing_in_its_run_reads_no_frames(self):
         # MAUI's gauntlet on the Huawei Mate 20 X: its first frame came after
         # the run's 10 s.

@@ -31,12 +31,19 @@ PERF_SCRIPT = """\
   var report = function (text) {
     try { navigator.sendBeacon('/__perf', text); } catch (error) { }
   };
+  var firstFrameReported = false;
   ['log', 'info', 'debug', 'warn', 'error'].forEach(function (method) {
     var original = console[method].bind(console);
     console[method] = function () {
       try {
         var text = Array.prototype.map.call(arguments, String).join(' ');
-        if (text.indexOf('PERF ') >= 0) report(text);
+        if (text.indexOf('PERF ') >= 0) {
+          if (!firstFrameReported && text.indexOf('PERF first_frame') >= 0) {
+            firstFrameReported = true;
+            report('PERF page first_frame ' + performance.now().toFixed(1));
+          }
+          report(text);
+        }
         // What a page says when it fails is what a run's log needs, though
         // an error here does not end the run.
         else if (method === 'error') report('PERF console.error: ' + text.slice(0, 600));
@@ -125,6 +132,8 @@ SCRIPT_TAG = b'<script src="/__perf.js"></script>'
 PAGE_VISIBILITY = re.compile(r'PERF page visibility (?P<state>\w+) \d+$')
 PAGE_BEAT = re.compile(r'PERF page beat (?P<clock>\d+) (?P<request>-?\d+) (?P<requests>\d+)$')
 PAGE_UPDATES = re.compile(r'PERF page updates (?P<clock>\d+)(?P<frames>( [\d.]+:\d+)*)$')
+PAGE_FIRST_FRAME = re.compile(r'PERF page first_frame (?P<clock>\d+(?:\.\d+)?)$')
+PAGE_CLOCK = re.compile(r'PERF page (?:visibility \w+|beat|updates|first_frame) (?P<clock>\d+(?:\.\d+)?)\b')
 PAGE_GPU_EVENT = re.compile(
     r'PERF page (?P<event>(?:probe_)?context_lost|(?:probe_)?context_restored|device_lost) \d+ ?(?P<detail>.*)$',
     re.DOTALL,
@@ -296,6 +305,25 @@ class BrowserServer:
         record['hidden'] = bool(states) and (shown is None or 'hidden' in states[shown:])
         return record
 
+    def _page_clock_offset(self, lines):
+        gaps = [at - float(found['clock']) / 1000 for at, line in lines if (found := PAGE_CLOCK.match(line))]
+        return min(gaps) if gaps else None
+
+    def first_frame_at(self, since=0):
+        """When the page logged `PERF first_frame`, mapped from its
+        `performance.now()` clock onto the host's `time.monotonic()` by the
+        least arrival gap across the page's timestamped reports; falls back to
+        the arrival time of `PERF first_frame` when no page clock accompanied it,
+        or None while none has."""
+        with self.condition:
+            lines = list(self.heard[since:])
+        marked = next((found for _, line in lines if (found := PAGE_FIRST_FRAME.match(line))), None)
+        if marked is not None:
+            offset = self._page_clock_offset(lines)
+            if offset is not None:
+                return offset + float(marked['clock']) / 1000
+        return next((at for at, line in lines if 'PERF first_frame' in line), None)
+
     def page_updates(self, since):
         """The frames a page's app moved on to, as its reports heard since
         `since` list them: each `(when, frame)` on `time.monotonic()`, and the
@@ -303,10 +331,11 @@ class BrowserServer:
         The page's clock goes onto the host's by the least gap between a
         report's arrival and its own clock: a report arrives after it is sent."""
         with self.condition:
-            reports = [(at, found) for at, line in self.heard[since:] if (found := PAGE_UPDATES.match(line))]
+            lines = list(self.heard[since:])
+        reports = [(at, found) for at, line in lines if (found := PAGE_UPDATES.match(line))]
         if not reports:
             return [], None
-        offset = min(at - int(found['clock']) / 1000 for at, found in reports)
+        offset = self._page_clock_offset(lines)
         updates = [(offset + float(time) / 1000, int(frame)) for _, found in reports
                    for time, frame in (entry.split(':') for entry in found['frames'].split())]
         return updates, offset + max(int(found['clock']) for _, found in reports) / 1000
