@@ -136,6 +136,24 @@ class BrowserServerTest(unittest.TestCase):
         post(self.server, 'PERF first_frame')
         self.assertIsNone(self.server.page_record(since, started, time.monotonic()))
 
+    def test_first_frame_at_maps_page_clock_and_falls_back_to_arrival(self):
+        since = self.server.mark()
+        # Simulate a low-latency visibility report (clock 100 ms arriving at t=100.105)
+        # followed by a delayed first_frame beacon (clock 500 ms arriving 40 ms late at t=100.545).
+        self.server.heard.extend([
+            (100.105, 'PERF page visibility visible 100'),
+            (100.545, 'PERF page first_frame 500.0'),
+            (100.546, 'PERF first_frame'),
+        ])
+        self.assertAlmostEqual(self.server.first_frame_at(since), 100.505, places=4)
+
+        fallback_since = self.server.mark()
+        self.server.heard.append((200.250, 'PERF first_frame'))
+        self.assertAlmostEqual(self.server.first_frame_at(fallback_since), 200.250, places=4)
+
+        empty_since = self.server.mark()
+        self.assertIsNone(self.server.first_frame_at(empty_since))
+
     def test_a_silent_page_times_out_with_its_last_lines(self):
         since = self.server.mark()
         post(self.server, 'PERF loading')

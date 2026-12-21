@@ -69,23 +69,26 @@ class Phone(measure.Device):
     host with the stand-ins in `tools`, its phone folder in `folder`; the app
     is the process `pid`, focused."""
 
-    def __init__(self, folder, tools, pid):
+    def __init__(self, folder, tools, pid, package=PACKAGE, layer=LAYER):
         super().__init__('serial')
         self.folder, self.tools, self.pid = folder, tools, pid
+        self.package, self.layer = package, layer
 
     def shell(self, *args, timeout=120, check=True):
         if args[:2] == ('sh', measure.REMOTE_WINDOW):
             script = self.folder / 'perf_window.sh'
             script.write_text((BENCHMARK / 'perf_window.sh').read_text().replace('/data/local/tmp', str(self.folder)))
             env = dict(os.environ, PATH=f'{self.tools}{os.pathsep}{os.environ["PATH"]}', FIXTURE_PID=str(self.pid),
-                       FIXTURE_PACKAGE=PACKAGE, FIXTURE_LAYER=LAYER, FIXTURE_FPS=str(FPS),
+                       FIXTURE_PACKAGE=self.package, FIXTURE_LAYER=self.layer, FIXTURE_FPS=str(FPS),
                        FIXTURE_STATE=str(self.folder))
             return subprocess.run(['sh', str(script), *args[2:]], capture_output=True, text=True, env=env,
                                   timeout=timeout).stdout
+        if args == ('cat', '/proc/uptime'):
+            return Path('/proc/uptime').read_text()
         if args[:1] == ('pidof',):
             return str(self.pid)
         if args == ('dumpsys', 'window'):
-            return f'mCurrentFocus=Window{{1a2b u0 {PACKAGE}/dev.cranpose.android.CranposeActivity}}'
+            return f'mCurrentFocus=Window{{1a2b u0 {self.package}/dev.cranpose.android.CranposeActivity}}'
         return ''
 
     def adb(self, *args, **kwargs):
@@ -135,6 +138,51 @@ class WholeSpanTest(unittest.TestCase):
         self.assertEqual(len(run['fps_by_second']), int(run_s))
         self.assertLess(max(run['frame_ms']), run_s * 1000)
         self.assertEqual(run['frames'], int((run_s - 0.3) * FPS) + 1)
+
+
+    def test_a_browser_page_measures_first_frame_from_content_while_keeping_blank_presents(self):
+        from browser import BrowserServer
+        import threading
+
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            tools = scratch / 'tools'
+            tools.mkdir()
+            for name, text in (('am', AM), ('dumpsys', DUMPSYS), ('pidof', PIDOF), ('ps', PS)):
+                (tools / name).write_text(text.replace('PYTHON', sys.executable))
+                (tools / name).chmod(0o755)
+            server = BrowserServer(scratch)
+            self.addCleanup(server.server.server_close)
+            self.addCleanup(server.server.shutdown)
+            target = measure.PageTarget(server, 'cranpose', 8)
+            app = subprocess.Popen(['sleep', '60'])
+            # Blank presents begin at ~0.3 s; emit PERF page first_frame at ~1.2 s after launch.
+            def emit_first_frame():
+                wait = threading.Event().wait
+                wait(0.15)
+                server.hear('PERF page visibility visible 150')
+                wait(1.05)
+                server.hear('PERF page first_frame 1200.0')
+                server.hear('PERF first_frame')
+            emitter = threading.Thread(target=emit_first_frame, daemon=True)
+            try:
+                args = SimpleNamespace(run=3.0, interval=0.5, load='default', extra='', started=time.monotonic(),
+                                       clock_ticks=100, screenshots=False)
+                phone = Phone(scratch, tools, app.pid, package=measure.CHROME,
+                              layer=f'{measure.CHROME_LAYER_PREFIX}#0')
+                emitter.start()
+                with patch.object(measure.time, 'sleep'):
+                    run = measure.measure_run(phone, target, 'gauntlet', args, scratch)
+                emitter.join(timeout=5)
+            finally:
+                app.kill()
+                app.wait()
+        self.assertIsNotNone(run['first_present_s'])
+        self.assertIsNotNone(run['first_frame_s'])
+        self.assertLess(run['first_present_s'], 0.6, 'blank presents still recorded in first_present_s')
+        self.assertGreaterEqual(run['first_frame_s'], 1.15, 'first_frame_s waits for PERF first_frame')
+        self.assertGreater(run['first_frame_s'] - run['first_present_s'], 0.6)
+        self.assertGreater(run['fps_by_second'][0], 0, 'fps_by_second keeps all presents from launch')
 
 
 if __name__ == '__main__':
