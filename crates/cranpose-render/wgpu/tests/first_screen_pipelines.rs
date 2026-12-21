@@ -7,16 +7,18 @@
 
 use std::time::Duration;
 
-use cranpose_render_common::graph::{LayerNode, RenderNode};
+use cranpose_render_common::graph::{LayerNode, ProjectiveTransform, RenderNode};
 use cranpose_render_wgpu::pipelines_created;
 use cranpose_ui_graphics::{
-    Brush, Color, CornerRadii, DrawPrimitive, Rect, Stroke, StrokeCap, StrokeJoin,
+    Brush, Color, CompositingStrategy, CornerRadii, DrawPrimitive, DrawScope, DrawScopeDefault,
+    DrawStyle, GraphicsLayer, LayerShape, Path, Point, Rect, RoundedCornerShape, Size, Stroke,
+    StrokeCap, StrokeJoin,
 };
 
 use crate::support;
 
-const WIDTH: u32 = 160;
-const HEIGHT: u32 = 64;
+pub(crate) const WIDTH: u32 = 160;
+pub(crate) const HEIGHT: u32 = 64;
 
 /// Past the two seconds a renderer's first screen lasts after its first
 /// frame, when it starts reporting what that screen drew with.
@@ -474,5 +476,159 @@ fn first_screen_pipelines_covered_detects_matching_and_missing_entries() {
             (WIDTH, HEIGHT),
         ),
         "records from another backend must not cover this backend's first screen"
+    );
+}
+
+fn sparkline_primitives(brush: Brush) -> Vec<DrawPrimitive> {
+    let mut path = Path::new();
+    let pts = [
+        (4.0, 44.0),
+        (16.0, 14.0),
+        (30.0, 32.0),
+        (46.0, 10.0),
+        (58.0, 44.0),
+    ];
+    path.move_to(Point::new(pts[0].0, pts[0].1));
+    for &(x, y) in &pts[1..] {
+        path.line_to(Point::new(x, y));
+    }
+    path.close();
+    let mut recording = cranpose_ui_graphics::CommandRecording::default();
+    let mut scope = DrawScopeDefault::new(Size::new(64.0, 50.0), &mut recording);
+    scope.draw_path(&path, brush, DrawStyle::Fill);
+    scope.into_primitives()
+}
+
+pub(crate) fn clip_tier_shapes(clip: Option<Rect>) -> Vec<RenderNode> {
+    let solid_spark = sparkline_primitives(Brush::solid(Color(0.2, 0.7, 0.5, 1.0)));
+    let grad_spark = sparkline_primitives(Brush::vertical_gradient(
+        vec![Color(0.2, 0.6, 0.95, 0.9), Color(0.2, 0.6, 0.95, 0.15)],
+        0.0,
+        50.0,
+    ));
+    let stroke_box = DrawPrimitive::RoundRect {
+        rect: rect(4.0, 4.0, 56.0, 42.0),
+        brush: Brush::solid(Color(0.95, 0.8, 0.25, 1.0)),
+        radii: CornerRadii::uniform(6.0),
+        stroke: Some(Stroke {
+            width: 2.0,
+            cap: StrokeCap::Butt,
+            join: StrokeJoin::Miter,
+        }),
+    };
+    let fill_box = DrawPrimitive::RoundRect {
+        rect: rect(8.0, 8.0, 48.0, 34.0),
+        brush: Brush::solid(Color(0.15, 0.25, 0.45, 1.0)),
+        radii: CornerRadii::uniform(4.0),
+        stroke: None,
+    };
+    let mut nodes = vec![
+        support::draw_node(fill_box, clip),
+        support::draw_node(stroke_box, clip),
+    ];
+    for primitive in solid_spark.into_iter().chain(grad_spark) {
+        nodes.push(support::draw_node(primitive, clip));
+    }
+    nodes
+}
+
+pub(crate) fn rounded_clip_card_screen() -> LayerNode {
+    let bounds = rect(0.0, 0.0, 64.0, 50.0);
+    let rounded_card = crate::shared_test_support::layer_node(
+        bounds,
+        ProjectiveTransform::translation(8.0, 6.0),
+        GraphicsLayer {
+            clip: true,
+            shape: LayerShape::Rounded(RoundedCornerShape::uniform(10.0)),
+            compositing_strategy: CompositingStrategy::Auto,
+            ..GraphicsLayer::default()
+        },
+        clip_tier_shapes(None),
+    );
+    let unmasked_layer = crate::shared_test_support::layer_node(
+        rect(0.0, 0.0, 48.0, 40.0),
+        ProjectiveTransform::translation(96.0, 10.0),
+        GraphicsLayer {
+            compositing_strategy: CompositingStrategy::Offscreen,
+            ..GraphicsLayer::default()
+        },
+        vec![support::solid_rect(
+            rect(0.0, 0.0, 48.0, 40.0),
+            Color(0.3, 0.4, 0.8, 1.0),
+        )],
+    );
+    support::page_graph(
+        WIDTH,
+        HEIGHT,
+        vec![
+            support::solid_rect(rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32), Color::BLACK),
+            RenderNode::Layer(Box::new(rounded_card)),
+            RenderNode::Layer(Box::new(unmasked_layer)),
+        ],
+    )
+}
+
+#[test]
+fn first_screen_pipelines_covered_accepts_clip_supersets_on_webgl_only() {
+    let Ok(mut rounded) = support::headless_renderer() else {
+        return;
+    };
+    let mut tested_direct_renderer =
+        support::LockedRenderer::beside_locked().expect("second renderer");
+    let tested_direct = support::page_graph(
+        WIDTH,
+        HEIGHT,
+        vec![
+            support::solid_rect(rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32), Color::BLACK),
+            RenderNode::Layer(Box::new(crate::shared_test_support::layer_node(
+                rect(0.0, 0.0, 64.0, 50.0),
+                ProjectiveTransform::translation(8.0, 6.0),
+                GraphicsLayer::default(),
+                clip_tier_shapes(Some(rect(0.25, 0.25, 63.5, 49.5))),
+            ))),
+        ],
+    );
+    support::capture_graph(&mut rounded, &rounded_clip_card_screen(), WIDTH, HEIGHT);
+    support::capture_graph(&mut tested_direct_renderer, &tested_direct, WIDTH, HEIGHT);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test waits out real FIRST_SCREEN_ENDED window"
+    )]
+    std::thread::sleep(FIRST_SCREEN_ENDED);
+    let rounded_bytes = rounded
+        .first_screen_pipelines()
+        .expect("rounded first screen ended");
+    let direct_bytes = tested_direct_renderer
+        .first_screen_pipelines()
+        .expect("direct tested screen ended");
+    drop(tested_direct_renderer);
+    drop(rounded);
+
+    let retag = |bytes: &[u8], backend: wgpu::Backend| {
+        let mut copy = bytes.to_vec();
+        copy[BACKEND] = backend as u8;
+        copy
+    };
+    let rounded_gl = retag(&rounded_bytes, wgpu::Backend::Gl);
+    let direct_gl = retag(&direct_bytes, wgpu::Backend::Gl);
+    let rounded_vk = retag(&rounded_bytes, wgpu::Backend::Vulkan);
+    let direct_vk = retag(&direct_bytes, wgpu::Backend::Vulkan);
+    assert!(
+        cranpose_render_wgpu::WgpuRenderer::first_screen_pipelines_covered(
+            &rounded_gl,
+            &direct_gl,
+            wgpu::Backend::Gl,
+            (WIDTH, HEIGHT),
+        ),
+        "WebGL2 Rounded first-screen shapes must cover Tested shapes via clip-superset reuse"
+    );
+    assert!(
+        !cranpose_render_wgpu::WgpuRenderer::first_screen_pipelines_covered(
+            &rounded_vk,
+            &direct_vk,
+            wgpu::Backend::Vulkan,
+            (WIDTH, HEIGHT),
+        ),
+        "Vulkan must not treat Rounded first-screen shapes as covering Tested shapes"
     );
 }

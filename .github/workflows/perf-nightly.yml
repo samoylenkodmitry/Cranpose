@@ -109,6 +109,7 @@ jobs:
           export PERF_BUILD_CACHE="$(dirname "$SCCACHE_DIR")/gauntlet"
           benchmarks/compose-vs-cranpose/build_apps.sh android "$RUNNER_TEMP/gauntlet-apks"
           benchmarks/compose-vs-cranpose/build_apps.sh browser "$RUNNER_TEMP/gauntlet-browser"
+          just web-gauntlet-programs-check "$RUNNER_TEMP/gauntlet-browser/cranpose" "$RUNNER_TEMP/gauntlet-programs"
 
       - name: Hand the Android apps to the device job
         id: apks

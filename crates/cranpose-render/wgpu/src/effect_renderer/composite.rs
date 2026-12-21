@@ -3,9 +3,8 @@ use cranpose_ui_graphics::BlendMode;
 use super::{
     CompositeBatchItem, CompositePassOptions, CompositeSampleMode, CompositeVariant,
     EffectRenderer, PreparedCompositeDraw, PreparedProjectiveComposite, ProjectiveBlitUniforms,
-    ProjectiveBlitVertex, ProjectiveCompositeItem,
+    ProjectiveBlitVertex, ProjectiveCompositeItem, shader_specialization_enabled,
     uniform_values::composite_sampling_mode_value,
-    unmasked_nearest,
     upload_specs::{blit_uniform_spec, projective_blit_uniform_spec, projective_blit_vertex_spec},
 };
 use crate::{
@@ -16,6 +15,27 @@ use crate::{
     pipeline_compiler::CompileLane,
     render::PassDepth,
 };
+
+#[derive(Clone, Copy)]
+pub(super) enum CompositeMask {
+    None,
+    Rounded,
+}
+
+// Whether a blit samples nearest texels through no mask, which its own
+// specialized pipeline draws. On WebGL2, the general blit already returns
+// before the mask when unmasked, so one program serves both masked and
+// unmasked blits instead of linking a second program on the first masked card.
+pub(super) fn unmasked_nearest(
+    backend: wgpu::Backend,
+    sample_mode: CompositeSampleMode,
+    mask: CompositeMask,
+) -> bool {
+    backend != wgpu::Backend::Gl
+        && matches!(sample_mode, CompositeSampleMode::Nearest)
+        && matches!(mask, CompositeMask::None)
+        && shader_specialization_enabled()
+}
 
 #[expect(
     clippy::multiple_inherent_impl,
@@ -40,7 +60,7 @@ impl EffectRenderer {
             sample_mode: item.sample_mode,
         };
         let variant = CompositeVariant::new(
-            options.unmasked_nearest(),
+            options.unmasked_nearest(self.adapter_backend),
             item.depth.map_or(PassDepth::Off, |_| PassDepth::On),
         );
         self.prefetch_blit(CompileLane::WarmUp, device, item.blend_mode, variant);
@@ -81,7 +101,18 @@ impl EffectRenderer {
             CompileLane::Later,
             device,
             blend_mode,
-            CompositeVariant::new(unmasked_nearest(sample_mode, masked), PassDepth::Off),
+            CompositeVariant::new(
+                unmasked_nearest(
+                    self.adapter_backend,
+                    sample_mode,
+                    if masked {
+                        CompositeMask::Rounded
+                    } else {
+                        CompositeMask::None
+                    },
+                ),
+                PassDepth::Off,
+            ),
         );
     }
 

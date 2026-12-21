@@ -197,6 +197,7 @@ pub(crate) fn first_screen_covered(
     }
     let have = decode_first_screen(embedded, backend, viewport);
     let stands_in = crate::shape_pipelines::backend_uses_stand_ins(backend);
+    let reuses_clip_superset = crate::shape_pipelines::backend_reuses_clip_superset(backend);
     let normalize_shape = |bits: u64| {
         if stands_in {
             crate::render::ShapePipelineKey::from_bits(bits)
@@ -207,9 +208,20 @@ pub(crate) fn first_screen_covered(
     };
     let shapes_ok = target.shapes.iter().all(|need| {
         let need_key = normalize_shape(need.entry);
-        have.shapes
+        if have
+            .shapes
             .iter()
             .any(|got| normalize_shape(got.entry) == need_key)
+        {
+            return true;
+        }
+        reuses_clip_superset
+            && crate::render::ShapePipelineKey::from_bits(need_key).is_some_and(|key| {
+                key.clip_supersets().into_iter().flatten().any(|superset| {
+                    let bits = superset.to_bits();
+                    have.shapes.iter().any(|got| got.entry == bits)
+                })
+            })
     });
     let shaders_ok = target
         .shaders

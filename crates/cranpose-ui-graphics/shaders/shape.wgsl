@@ -1213,21 +1213,33 @@ fn vs_record_gradient_slice(
     let record = shape_record(input);
     let flat = flat_slice_vertex(record, vertex_idx, instance);
     let slice = flat.slice;
-    let ramp = vertex_gradient_ramp(
-        record,
-        slice_brush_rect(record),
-        false,
-        placement.root_scale,
-        flat.position,
-    );
+    if ((record.flags & RECORD_VERTEX_GRADIENT) != 0u) {
+        let ramp = vertex_gradient_ramp(
+            record,
+            slice_brush_rect(record),
+            false,
+            placement.root_scale,
+            flat.position,
+        );
+        return GradientSliceOutput(
+            slice.clip_position,
+            ramp.first,
+            slice.edges,
+            slice.bottom,
+            slice.clip_rect,
+            ramp.last,
+            vec3<f32>(flat.position - placement.dither_origin, ramp.t),
+        );
+    }
+    // A solid slice joined into a vertex-gradient batch carries no brush.
     return GradientSliceOutput(
         slice.clip_position,
-        ramp.first,
+        slice.color,
         slice.edges,
         slice.bottom,
         slice.clip_rect,
-        ramp.last,
-        vec3<f32>(flat.position - placement.dither_origin, ramp.t),
+        slice.color,
+        vec3<f32>(vec2<f32>(UNDITHERED), 0.0),
     );
 }
 
@@ -2131,7 +2143,7 @@ fn fs_slice(input: SliceOutput) -> @location(0) vec4<f32> {
 fn fs_gradient_slice(input: GradientSliceOutput) -> @location(0) vec4<f32> {
     let coverage = slice_coverage(input.clip_position.xy, input.edges, input.bottom, input.clip_rect);
     var color = mix(input.color, input.color_end, clamp(input.ramp.z, 0.0, 1.0));
-    if (color.a > 0.0) {
+    if (input.ramp.x > UNDITHERED * 0.5 && color.a > 0.0) {
         let offset = gradient_dither(input.ramp.xy) * (1.0 / 255.0);
         color = vec4<f32>(clamp(color.rgb + vec3<f32>(offset), vec3<f32>(0.0), vec3<f32>(1.0)), color.a);
     }

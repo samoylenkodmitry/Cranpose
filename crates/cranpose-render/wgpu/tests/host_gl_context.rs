@@ -8,13 +8,25 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
-use cranpose_render_common::graph::{DrawRunNode, PrimitivePhase, RenderNode};
-use cranpose_ui_graphics::{Brush, Color, DrawPrimitive, Rect};
+use cranpose_render_common::graph::{
+    DrawRunNode, LayerNode, PrimitivePhase, ProjectiveTransform, RenderNode,
+};
+use cranpose_render_wgpu::pipelines_created;
+use cranpose_ui_graphics::{
+    Brush, Color, CompositingStrategy, DrawPrimitive, GraphicsLayer, LayerShape, Rect,
+    RoundedCornerShape,
+};
 use khronos_egl as egl;
 
-use crate::support::{self, LockedRenderer};
+use crate::{
+    first_screen_pipelines::{
+        HEIGHT as CLIP_HEIGHT, WIDTH as CLIP_WIDTH, clip_tier_shapes, rounded_clip_card_screen,
+    },
+    support::{self, LockedRenderer},
+};
 
 const SIZE: u32 = 64;
 // Mesa's display without a window system, which a test box without a display server has
@@ -139,4 +151,125 @@ fn a_host_gl_context_draws_its_first_frame_whole() {
     assert!(pixel[0] > 200 && pixel[1] < 60, "{pixel:?}");
     support::wait_for_background_compiler_idle();
     assert_eq!(compiler_failures.load(Ordering::Relaxed), 0);
+}
+
+const FIRST_SCREEN_ENDED: Duration = Duration::from_millis(2100);
+
+fn gl_card_screen(fractional_clip: bool) -> LayerNode {
+    // Fractional clip forces per-fragment SegmentClip::Tested; None exercises SegmentClip::Untested.
+    let clip = fractional_clip.then_some(Rect {
+        x: 0.25,
+        y: 0.25,
+        width: 63.5,
+        height: 49.5,
+    });
+    let masked_card = crate::shared_test_support::layer_node(
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 64.0,
+            height: 50.0,
+        },
+        ProjectiveTransform::translation(8.0, 6.0),
+        GraphicsLayer {
+            clip: true,
+            shape: LayerShape::Rounded(RoundedCornerShape::uniform(10.0)),
+            compositing_strategy: CompositingStrategy::Offscreen,
+            ..GraphicsLayer::default()
+        },
+        clip_tier_shapes(clip),
+    );
+    support::page_graph(
+        CLIP_WIDTH,
+        CLIP_HEIGHT,
+        vec![
+            support::solid_rect(
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: CLIP_WIDTH as f32,
+                    height: CLIP_HEIGHT as f32,
+                },
+                Color::BLACK,
+            ),
+            RenderNode::Layer(Box::new(masked_card)),
+        ],
+    )
+}
+
+#[test]
+fn gl_clip_superset_and_unified_blit_reuse_recorded_programs_with_identical_pixels() {
+    let host = match HostContext::make_current() {
+        Ok(host) => host,
+        Err(error) => panic!("this test needs EGL with GLES 3: {error}"),
+    };
+    let adapter = host.adapter().expect("GL adapter");
+    assert_eq!(adapter.get_info().backend, wgpu::Backend::Gl);
+
+    let mut recorder = LockedRenderer::on_adapter(&adapter).expect("GL recorder renderer");
+    support::capture_graph(
+        &mut recorder,
+        &rounded_clip_card_screen(),
+        CLIP_WIDTH,
+        CLIP_HEIGHT,
+    );
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test waits out real FIRST_SCREEN_ENDED window"
+    )]
+    std::thread::sleep(FIRST_SCREEN_ENDED);
+    let rounded_records = recorder
+        .first_screen_pipelines()
+        .expect("GL rounded first screen recorded");
+    drop(recorder);
+
+    for fractional_clip in [true, false] {
+        let target = gl_card_screen(fractional_clip);
+        let mut cold = LockedRenderer::on_adapter(&adapter).expect("cold GL renderer");
+        let expected = support::capture_graph(&mut cold, &target, CLIP_WIDTH, CLIP_HEIGHT);
+        drop(cold);
+
+        let mut warmed = LockedRenderer::on_adapter(&adapter).expect("warmed GL renderer");
+        warmed.build_first_screen_pipelines(&rounded_records, (CLIP_WIDTH, CLIP_HEIGHT));
+        support::capture_graph(
+            &mut warmed,
+            &support::page_graph(CLIP_WIDTH, CLIP_HEIGHT, Vec::new()),
+            CLIP_WIDTH,
+            CLIP_HEIGHT,
+        );
+        let before = pipelines_created();
+        let drawn = support::capture_graph(&mut warmed, &target, CLIP_WIDTH, CLIP_HEIGHT);
+        let built = pipelines_created() - before;
+        drop(warmed);
+
+        assert_eq!(
+            built, 0,
+            "GL renderer pre-warmed with Rounded + unmasked blit must build 0 pipelines for fractional_clip={fractional_clip}"
+        );
+        let mut diffs = 0usize;
+        let mut worst = 0u8;
+        let mut first_diff = None;
+        for (i, (a, b)) in drawn
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(expected.pixels.as_chunks::<4>().0.iter())
+            .enumerate()
+        {
+            if a != b {
+                diffs += 1;
+                for c in 0..4 {
+                    worst = worst.max(a[c].abs_diff(b[c]));
+                }
+                if first_diff.is_none() {
+                    first_diff = Some((i % CLIP_WIDTH as usize, i / CLIP_WIDTH as usize, a, b));
+                }
+            }
+        }
+        assert_eq!(
+            diffs, 0,
+            "GL pixel diff fractional_clip={fractional_clip}: diffs={diffs}, worst={worst}, first={first_diff:?}"
+        );
+    }
 }
