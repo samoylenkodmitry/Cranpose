@@ -42,10 +42,10 @@ fn composition_layout_texts(composition: &mut Composition<MemoryApplier>) -> Vec
 
     let root = composition.root().expect("composition root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let measurements = measure_layout_with_options(
-        &mut applier,
+        &applier,
         root,
         Size::new(1200.0, 800.0),
         MeasureLayoutOptions {
@@ -54,7 +54,7 @@ fn composition_layout_texts(composition: &mut Composition<MemoryApplier>) -> Vec
         },
     )
     .expect("measure layout for tab switching test");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     let mut texts = Vec::new();
     let layout_tree = measurements
         .layout_tree()
@@ -600,7 +600,7 @@ fn tab_switching_layout_pass_handles_conditional_nodes() {
         .composition
         .root()
         .expect("composition should have a root node");
-    let mut applier = harness.composition.applier_mut();
+    let applier = harness.composition.applier_handle();
     let viewport = Size {
         width: 800.0,
         height: 600.0,
@@ -671,7 +671,7 @@ fn recursive_layout_root(depth_state: MutableState<usize>) {
 
 fn layout_two_child_stats(composition: &mut Composition<MemoryApplier>) -> (usize, usize) {
     let root = composition.root().expect("composition has root");
-    let mut applier = composition.applier_mut();
+    let applier = composition.applier_handle();
     let layout = applier
         .compute_layout(
             root,
@@ -768,7 +768,7 @@ fn recursive_layout_nodes_preserve_extent() {
     let root = composition
         .root()
         .expect("composition should retain a root node");
-    let mut applier = composition.applier_mut();
+    let applier = composition.applier_handle();
     let layout = applier
         .compute_layout(
             root,

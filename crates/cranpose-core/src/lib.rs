@@ -175,7 +175,9 @@ pub mod internal {
         node_reads::{NodeReads, ReaderGuard},
     };
 }
-pub use applier_host::{ApplierGuard, ApplierHost, ConcreteApplierHost, NodeDisposal};
+pub use applier_host::{
+    ApplierGuard, ApplierHandle, ApplierHost, ConcreteApplierHost, NodeDisposal,
+};
 pub use blocking::{
     BlockingError, BlockingExecutor, BlockingExecutorConfig, BlockingTask, BlockingWork,
     launchBlocking, withBlocking,

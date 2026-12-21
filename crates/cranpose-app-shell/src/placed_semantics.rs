@@ -179,16 +179,17 @@ impl PlacedSemanticsNode {
 /// `None` means the composition placed nothing at all, which for a root that
 /// composed content is itself the answer to a bug hunt.
 pub fn placed_semantics_from_applier(
-    applier: &mut MemoryApplier,
+    applier: &cranpose_core::ApplierHandle<MemoryApplier>,
     root: NodeId,
     size: Size,
 ) -> Result<Option<PlacedSemanticsNode>, NodeError> {
     applier.compute_layout(root, size)?;
 
-    let Some(layout) = build_layout_tree_from_applier(applier, root)? else {
+    let mut applier = applier.borrow();
+    let Some(layout) = build_layout_tree_from_applier(&mut applier, root)? else {
         return Ok(None);
     };
-    let Some(semantics) = build_semantics_tree_from_applier(applier, root)? else {
+    let Some(semantics) = build_semantics_tree_from_applier(&mut applier, root)? else {
         return Ok(None);
     };
 
@@ -196,7 +197,7 @@ pub fn placed_semantics_from_applier(
     index_layout_bounds(layout.root(), &mut layout_bounds);
 
     let mut touch_bounds = HashMap::default();
-    if let Some(store) = build_from_applier(applier, root) {
+    if let Some(store) = build_from_applier(&mut applier, root) {
         let mut sink = TouchBoundsSink {
             bounds: &mut touch_bounds,
         };

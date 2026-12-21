@@ -12,15 +12,15 @@ use cranpose_ui_graphics::{CommandRecording, DrawPrimitive};
 
 fn canvas_graph(composition: &mut TestComposition, root: NodeId, previous: Option<Scene>) -> Scene {
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     applier
         .compute_layout(root, Size::new(64.0, 64.0))
         .expect("layout");
     let mut scene = previous.unwrap_or_default();
-    scene.rebuild_from_applier(&mut applier, root);
+    scene.rebuild_from_applier(&mut applier.borrow(), root);
     assert!(scene.root_layer().is_some(), "a scene");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     scene
 }
 

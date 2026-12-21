@@ -36,15 +36,15 @@ pub(crate) fn initial_graph(
     viewport: Size,
 ) -> Scene {
     let runtime = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(runtime);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(runtime);
     applier
         .compute_layout(root, viewport)
         .expect("composition lays out");
     let mut scene = Scene::new();
-    scene.rebuild_from_applier(&mut applier, root);
+    scene.rebuild_from_applier(&mut applier.borrow(), root);
     assert!(scene.root_layer().is_some(), "initial scene");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     scene
 }
 
@@ -65,7 +65,7 @@ pub(crate) fn with_applier<R>(
 // origin itself, so a test of what the scene publishes needs it gone.
 pub(crate) fn relayout(composition: &mut TestComposition, root: NodeId, viewport: Size) {
     while composition.process_invalid_scopes().expect("recompose") {}
-    with_applier(composition, |applier| {
+    composition.with_runtime_applier(|applier| {
         let options = MeasureLayoutOptions {
             collect_semantics: false,
             build_layout_tree: false,

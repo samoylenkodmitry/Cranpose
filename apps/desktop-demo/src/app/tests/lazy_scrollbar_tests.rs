@@ -32,8 +32,8 @@ fn app_context_scope() -> (Rc<cranpose_ui::AppContext>, cranpose_ui::AppContextS
 
 fn render_texts(composition: &mut Composition<MemoryApplier>, root: NodeId) -> Vec<String> {
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let layout = applier
         .compute_layout(
             root,
@@ -43,7 +43,7 @@ fn render_texts(composition: &mut Composition<MemoryApplier>, root: NodeId) -> V
             },
         )
         .expect("layout");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     let renderer = HeadlessRenderer::new();
     let scene = renderer.render(&layout);
     scene
@@ -58,10 +58,10 @@ fn render_texts(composition: &mut Composition<MemoryApplier>, root: NodeId) -> V
 
 fn measure_root(composition: &mut Composition<MemoryApplier>, root: NodeId, size: Size) {
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let _ = applier.compute_layout(root, size).expect("layout");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
 }
 
 fn node_generation(composition: &mut Composition<MemoryApplier>, node_id: NodeId) -> u32 {

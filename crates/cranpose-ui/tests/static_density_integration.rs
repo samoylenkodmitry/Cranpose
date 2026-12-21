@@ -129,8 +129,8 @@ fn frame(context: &Rc<AppContext>, composition: &mut Composition<MemoryApplier>)
         while composition.process_invalid_scopes().expect("recomposition") {}
         let root = composition.root().expect("root");
         let runtime = composition.runtime_handle();
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(runtime);
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(runtime);
         let layout = applier
             .compute_layout(root, Size::new(320.0, 360.0))
             .expect("layout");
@@ -140,11 +140,12 @@ fn frame(context: &Rc<AppContext>, composition: &mut Composition<MemoryApplier>)
             .into_iter()
             .filter_map(|id| {
                 applier
+                    .borrow()
                     .with_node::<LayoutNode, _>(id, |node| node.density().density())
                     .ok()
             })
             .collect();
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
         grids
     })
 }

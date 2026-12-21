@@ -418,6 +418,16 @@ impl TestComposition {
             .enter(|| self.composition.render(*key, content))
     }
 
+    /// Returns a handle to this composition's hosted applier while keeping this composition's app
+    /// context active.
+    pub fn applier_handle(&self) -> TestApplierHandle<'_> {
+        TestApplierHandle {
+            _scope: self.app_context.enter_scope(),
+            handle: self.composition.applier_handle(),
+            _owner: std::marker::PhantomData,
+        }
+    }
+
     /// Measures and places the tree under `root` within `max_size`, as a
     /// host's layout pass does.
     pub fn measure_layout(
@@ -428,15 +438,20 @@ impl TestComposition {
         self.with_runtime_applier(|applier| measure_layout(applier, root, max_size))
     }
 
-    /// Runs `with` on the applier while it holds the composition's runtime
+    /// Runs `with` on the hosted applier while it holds the composition's runtime
     /// handle, as a host's layout pass does, and takes the handle back after.
-    pub fn with_runtime_applier<R>(&mut self, with: impl FnOnce(&mut MemoryApplier) -> R) -> R {
+    pub fn with_runtime_applier<R>(
+        &mut self,
+        with: impl FnOnce(&cranpose_core::ApplierHandle<MemoryApplier>) -> R,
+    ) -> R {
         let handle = self.runtime_handle();
-        let mut applier = self.applier_mut();
-        applier.set_runtime_handle(handle);
-        let result = with(&mut applier);
-        applier.clear_runtime_handle();
-        result
+        let applier = self.composition.applier_handle();
+        self.app_context.enter(|| {
+            applier.borrow().set_runtime_handle(handle);
+            let result = with(&applier);
+            applier.borrow().clear_runtime_handle();
+            result
+        })
     }
 
     /// Borrows the applier that holds the node tree. The guard keeps this composition's app context
@@ -453,6 +468,22 @@ impl TestComposition {
     /// Runs `block` with this composition's app context active.
     pub fn with_app_context<R>(&self, block: impl FnOnce() -> R) -> R {
         self.app_context.enter(block)
+    }
+}
+
+/// Hosted applier handle of a [`TestComposition`], with the app context of that composition active
+/// while the handle lives.
+pub struct TestApplierHandle<'a> {
+    _scope: AppContextScope,
+    handle: cranpose_core::ApplierHandle<MemoryApplier>,
+    _owner: std::marker::PhantomData<&'a TestComposition>,
+}
+
+impl Deref for TestApplierHandle<'_> {
+    type Target = cranpose_core::ApplierHandle<MemoryApplier>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.handle
     }
 }
 

@@ -11,8 +11,8 @@ fn compute_layout_from_rule(
     let handle = rule.runtime_handle();
 
     let layout = {
-        let mut applier = rule.applier_mut();
-        applier.set_runtime_handle(handle);
+        let applier = rule.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
         let result = applier.compute_layout(
             root,
             Size {
@@ -20,7 +20,7 @@ fn compute_layout_from_rule(
                 height: max_height,
             },
         )?;
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
         result
     };
 

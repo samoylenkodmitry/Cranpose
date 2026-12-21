@@ -134,6 +134,11 @@ impl ComposeTestRule {
         self.composition.runtime_handle()
     }
 
+    /// Returns a shared handle to the composition's hosted applier.
+    pub fn applier_handle(&self) -> cranpose_core::ApplierHandle<MemoryApplier> {
+        self.composition.applier_handle()
+    }
+
     /// Gain mutable access to the underlying in-memory applier for assertions
     /// about the produced node tree.
     pub fn applier_mut(&mut self) -> ApplierGuard<'_, MemoryApplier> {
@@ -197,12 +202,12 @@ impl ComposeTestRule {
             return Ok(None);
         };
         let handle = self.composition.runtime_handle();
+        let applier = self.composition.applier_handle();
         self.app_context.enter(|| {
-            let mut applier = self.composition.applier_mut();
-            applier.set_runtime_handle(handle);
+            applier.borrow().set_runtime_handle(handle);
             let placed =
-                crate::placed_semantics::placed_semantics_from_applier(&mut applier, root, size);
-            applier.clear_runtime_handle();
+                crate::placed_semantics::placed_semantics_from_applier(&applier, root, size);
+            applier.borrow().clear_runtime_handle();
             placed
         })
     }

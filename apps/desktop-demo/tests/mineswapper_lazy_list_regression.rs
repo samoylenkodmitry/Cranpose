@@ -76,10 +76,10 @@ fn collect_layout_text(node: &LayoutBox, out: &mut Vec<String>) {
 fn composition_layout_texts(composition: &mut Composition<MemoryApplier>) -> Vec<String> {
     let root = composition.root().expect("composition root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let measurements = measure_layout_with_options(
-        &mut applier,
+        &applier,
         root,
         Size::new(1200.0, 800.0),
         MeasureLayoutOptions {
@@ -88,7 +88,7 @@ fn composition_layout_texts(composition: &mut Composition<MemoryApplier>) -> Vec
         },
     )
     .expect("measure layout for test rule");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     let layout_tree = measurements
         .layout_tree()
         .expect("test rule requested a layout tree");
@@ -148,10 +148,10 @@ fn animation_offset_value(texts: &[String]) -> Option<f32> {
 fn render_scene(composition: &mut Composition<MemoryApplier>) -> RecordedRenderScene {
     let root = composition.root().expect("composition root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let measurements = measure_layout_with_options(
-        &mut applier,
+        &applier,
         root,
         Size::new(1200.0, 800.0),
         MeasureLayoutOptions {
@@ -160,7 +160,7 @@ fn render_scene(composition: &mut Composition<MemoryApplier>) -> RecordedRenderS
         },
     )
     .expect("measure layout for render scene");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     let layout_tree = measurements
         .layout_tree()
         .expect("render scene requested a layout tree");
@@ -792,10 +792,10 @@ fn settle_breakpoint_transition_before_measuring(composition: &mut Composition<M
 fn measure_composition_at(composition: &mut Composition<MemoryApplier>, width: f32, height: f32) {
     let root = composition.root().expect("composition root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let _ = measure_layout_with_options(
-        &mut applier,
+        &applier,
         root,
         Size::new(width, height),
         MeasureLayoutOptions {
@@ -804,7 +804,7 @@ fn measure_composition_at(composition: &mut Composition<MemoryApplier>, width: f
         },
     )
     .expect("measure layout for breakpoint-crossing regression");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
 }
 
 #[test]

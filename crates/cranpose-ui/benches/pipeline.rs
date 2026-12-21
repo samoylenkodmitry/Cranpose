@@ -147,13 +147,9 @@ impl PipelineFixture {
 
     fn measure(&mut self) -> LayoutMeasurements {
         let root = self.composition.root().expect("composition root");
-        let mut applier_guard = self.composition.applier_mut();
-        let mut temp_applier = std::mem::take(&mut *applier_guard);
-        let measurements = self
-            .app_context
-            .enter(|| measure_layout(&mut temp_applier, root, self.root_size).expect("measure"));
-        *applier_guard = temp_applier;
-        measurements
+        let applier = self.composition.applier_handle();
+        self.app_context
+            .enter(|| measure_layout(&applier, root, self.root_size).expect("measure"))
     }
 
     fn with_app_context<R>(&self, block: impl FnOnce() -> R) -> R {
@@ -197,13 +193,9 @@ impl RecursiveFixture {
 
     fn measure(&mut self) -> LayoutMeasurements {
         let root = self.composition.root().expect("composition root");
-        let mut applier_guard = self.composition.applier_mut();
-        let mut temp_applier = std::mem::take(&mut *applier_guard);
-        let measurements = self
-            .app_context
-            .enter(|| measure_layout(&mut temp_applier, root, self.root_size).expect("measure"));
-        *applier_guard = temp_applier;
-        measurements
+        let applier = self.composition.applier_handle();
+        self.app_context
+            .enter(|| measure_layout(&applier, root, self.root_size).expect("measure"))
     }
 
     fn with_app_context<R>(&self, block: impl FnOnce() -> R) -> R {

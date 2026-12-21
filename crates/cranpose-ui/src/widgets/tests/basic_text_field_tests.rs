@@ -72,8 +72,8 @@ fn render_collapsed_handles(direct_manipulation: bool) -> crate::renderer::Recor
     }
     let root = composition.root().expect("root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let layout = applier
         .compute_layout(
             root,
@@ -83,7 +83,7 @@ fn render_collapsed_handles(direct_manipulation: bool) -> crate::renderer::Recor
             },
         )
         .expect("layout");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     drop(applier);
     HeadlessRenderer::new().render(&layout)
 }
@@ -133,8 +133,8 @@ fn render_range_menu(direct_manipulation: bool) -> crate::renderer::RecordedRend
     }
     let root = composition.root().expect("root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let layout = applier
         .compute_layout(
             root,
@@ -144,7 +144,7 @@ fn render_range_menu(direct_manipulation: bool) -> crate::renderer::RecordedRend
             },
         )
         .expect("layout");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     drop(applier);
     HeadlessRenderer::new().render(&layout)
 }
@@ -211,8 +211,8 @@ fn render_range_menu_subcomposed(
             }
             composition.reconcile(key, &mut content).expect("reconcile");
         }
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle.clone());
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle.clone());
         let layout = applier
             .compute_layout(
                 root,
@@ -222,7 +222,7 @@ fn render_range_menu_subcomposed(
                 },
             )
             .expect("layout");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
         drop(applier);
         scene = Some(HeadlessRenderer::new().render(&layout));
     }
@@ -297,8 +297,8 @@ fn render_range_menu_lazy_column(
             }
             composition.reconcile(key, &mut content).expect("reconcile");
         }
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle.clone());
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle.clone());
         let layout = applier
             .compute_layout(
                 root,
@@ -308,7 +308,7 @@ fn render_range_menu_lazy_column(
                 },
             )
             .expect("layout");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
         drop(applier);
         scene = Some(HeadlessRenderer::new().render(&layout));
     }
@@ -396,8 +396,8 @@ fn field_window_origin_follows_vertical_scroll() {
         }
         let root = composition.root().expect("root");
         let handle = composition.runtime_handle();
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle);
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
         let layout = applier
             .compute_layout(
                 root,
@@ -407,7 +407,7 @@ fn field_window_origin_follows_vertical_scroll() {
                 },
             )
             .expect("layout");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
         drop(applier);
         let _ = HeadlessRenderer::new().render(&layout);
         let field_y = find_field_rect(layout.root()).expect("field placed").y;
@@ -647,8 +647,8 @@ fn render_caret_action_menu(
     }
     let root = composition.root().expect("root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let layout = applier
         .compute_layout(
             root,
@@ -658,7 +658,7 @@ fn render_caret_action_menu(
             },
         )
         .expect("layout");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     drop(applier);
     HeadlessRenderer::new().render(&layout)
 }
@@ -910,8 +910,8 @@ fn lazy_column_responder_scrolls_a_hidden_caret_into_view() {
         }
         let root = composition.root().expect("root");
         let handle = composition.runtime_handle();
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle);
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
         let layout = applier
             .compute_layout(
                 root,
@@ -921,7 +921,7 @@ fn lazy_column_responder_scrolls_a_hidden_caret_into_view() {
                 },
             )
             .expect("layout");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
         drop(applier);
         let _ = HeadlessRenderer::new().render(&layout);
     }

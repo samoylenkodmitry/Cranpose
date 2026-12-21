@@ -124,12 +124,12 @@ fn a_dialog_traps_focus_inside_it_and_releases_it_on_close() {
         }
         let root = composition.root().expect("root");
         let handle = composition.runtime_handle();
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle);
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
         let layout = applier
             .compute_layout(root, Size::new(400.0, 800.0))
             .expect("layout");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
         drop(applier);
         layout
     };
@@ -263,14 +263,14 @@ fn the_scrim_covers_the_window_while_the_surface_keeps_inside_the_insets() {
         }
         let root = composition.root().expect("root");
         let handle = composition.runtime_handle();
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle);
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
         layout = Some(
             applier
                 .compute_layout(root, Size::new(400.0, 800.0))
                 .expect("layout"),
         );
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
     }
     let layout = layout.expect("a layout");
 

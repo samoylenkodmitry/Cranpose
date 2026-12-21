@@ -63,7 +63,7 @@ struct Probe {
 fn probe() -> Probe {
     let pressed: Rc<RefCell<Vec<(&'static str, Point)>>> = Rc::default();
     let sink = Rc::clone(&pressed);
-    let mut composition = cranpose_ui::run_test_composition(move || {
+    let composition = cranpose_ui::run_test_composition(move || {
         let plane = Arc::new(Mesh::plane());
         let sink = Rc::clone(&sink);
         let panel = move |name: &'static str, transform: Mat4| {
@@ -97,12 +97,12 @@ fn probe() -> Probe {
     });
     let root = composition.root().expect("a root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     applier.compute_layout(root, VIEWPORT).expect("layout");
     let mut scene = Scene::default();
-    scene.rebuild_from_applier(&mut applier, root);
-    applier.clear_runtime_handle();
+    scene.rebuild_from_applier(&mut applier.borrow(), root);
+    applier.borrow().clear_runtime_handle();
     assert!(scene.root_layer().is_some(), "render graph");
     let targets = scene.hit_targets();
     let mut panels = targets
@@ -253,13 +253,13 @@ pub(crate) fn with_scene<T>(
 ) -> T {
     let root = composition.root().expect("a root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     applier.compute_layout(root, VIEWPORT).expect("layout");
     let mut scene = Scene::default();
-    scene.rebuild_from_applier(&mut applier, root);
-    let result = body(scene, &mut applier, root);
-    applier.clear_runtime_handle();
+    scene.rebuild_from_applier(&mut applier.borrow(), root);
+    let result = body(scene, &mut applier.borrow(), root);
+    applier.borrow().clear_runtime_handle();
     result
 }
 
@@ -641,7 +641,7 @@ fn an_eye_that_walks_through_a_doorway_sees_the_space_behind_it_and_back_through
 fn find_target_on_a_stale_scene_resolves_one_node_without_collecting_all_hits() {
     let pressed: Rc<RefCell<Vec<(&'static str, Point)>>> = Rc::default();
     let sink = Rc::clone(&pressed);
-    let mut composition = cranpose_ui::run_test_composition(move || {
+    let composition = cranpose_ui::run_test_composition(move || {
         let plane = Arc::new(Mesh::plane());
         let sink = Rc::clone(&sink);
         Box(
@@ -671,11 +671,11 @@ fn find_target_on_a_stale_scene_resolves_one_node_without_collecting_all_hits() 
     });
     let root = composition.root().expect("a root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     applier.compute_layout(root, VIEWPORT).expect("layout");
     let mut initial_scene = Scene::default();
-    initial_scene.rebuild_from_applier(&mut applier, root);
+    initial_scene.rebuild_from_applier(&mut applier.borrow(), root);
     let far = initial_scene
         .hit_targets()
         .into_iter()
@@ -684,8 +684,8 @@ fn find_target_on_a_stale_scene_resolves_one_node_without_collecting_all_hits() 
         .node_id;
 
     let mut scene = Scene::default();
-    scene.rebuild_from_applier(&mut applier, root);
-    applier.clear_runtime_handle();
+    scene.rebuild_from_applier(&mut applier.borrow(), root);
+    applier.borrow().clear_runtime_handle();
 
     let direct = scene
         .find_target(far)
@@ -734,7 +734,7 @@ fn find_target_on_stale_scrolled_2d_tree_matches_collected_target() {
     let sink = Rc::clone(&received);
     let scroll = Rc::new(Cell::new(None::<ScrollState>));
     let scroll_slot = Rc::clone(&scroll);
-    let mut composition = cranpose_ui::run_test_composition(move || {
+    let composition = cranpose_ui::run_test_composition(move || {
         let state = cranpose_core::remember(|| ScrollState::new(0.0)).with(|s| *s);
         scroll_slot.set(Some(state));
         let sink = Rc::clone(&sink);
@@ -763,11 +763,11 @@ fn find_target_on_stale_scrolled_2d_tree_matches_collected_target() {
     });
     let root = composition.root().expect("a root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     applier.compute_layout(root, VIEWPORT).expect("layout");
     let mut scene = Scene::default();
-    scene.rebuild_from_applier(&mut applier, root);
+    scene.rebuild_from_applier(&mut applier.borrow(), root);
     let initial = scene.hit_targets();
     let scroller = initial
         .iter()
@@ -782,8 +782,8 @@ fn find_target_on_stale_scrolled_2d_tree_matches_collected_target() {
 
     // Rebuild a fresh stale scene (same state as after a scroll frame before hit_test).
     let mut stale_scene = Scene::default();
-    stale_scene.rebuild_from_applier(&mut applier, root);
-    applier.clear_runtime_handle();
+    stale_scene.rebuild_from_applier(&mut applier.borrow(), root);
+    applier.borrow().clear_runtime_handle();
 
     let direct_scroller = stale_scene
         .find_target(scroller)
@@ -820,7 +820,7 @@ fn press_outside_scene3d_bounds_misses_while_drag_past_edge_continues() {
         Vec3::new(0.0, 1.0, 0.0),
         400.0,
     );
-    let mut composition = cranpose_ui::run_test_composition(move || {
+    let composition = cranpose_ui::run_test_composition(move || {
         let plane = Arc::new(Mesh::plane());
         let sink = Rc::clone(&sink);
         Box(
@@ -866,12 +866,12 @@ fn press_outside_scene3d_bounds_misses_while_drag_past_edge_continues() {
     });
     let root = composition.root().expect("a root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     applier.compute_layout(root, VIEWPORT).expect("layout");
     let mut scene = Scene::default();
-    scene.rebuild_from_applier(&mut applier, root);
-    applier.clear_runtime_handle();
+    scene.rebuild_from_applier(&mut applier.borrow(), root);
+    applier.borrow().clear_runtime_handle();
 
     assert!(
         scene.hit_test(260.0, 100.0).is_empty(),
@@ -904,7 +904,7 @@ fn press_outside_scene3d_bounds_misses_while_drag_past_edge_continues() {
 #[test]
 fn a_scene3d_clipped_out_of_its_parent_takes_no_hits() {
     let build = |offset_y: f32| {
-        let mut composition = cranpose_ui::run_test_composition(move || {
+        let composition = cranpose_ui::run_test_composition(move || {
             let plane = Arc::new(Mesh::plane());
             Box(
                 Modifier::empty()
@@ -949,12 +949,12 @@ fn a_scene3d_clipped_out_of_its_parent_takes_no_hits() {
         });
         let root = composition.root().expect("a root");
         let handle = composition.runtime_handle();
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle);
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
         applier.compute_layout(root, VIEWPORT).expect("layout");
         let mut scene = Scene::default();
-        scene.rebuild_from_applier(&mut applier, root);
-        applier.clear_runtime_handle();
+        scene.rebuild_from_applier(&mut applier.borrow(), root);
+        applier.borrow().clear_runtime_handle();
         scene
     };
 

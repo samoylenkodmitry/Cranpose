@@ -12,7 +12,7 @@ use super::*;
 #[test]
 fn lazy_row_unbounded_width_matches_effective_viewport() {
     let captured_state = Rc::new(RefCell::new(None));
-    let mut composition = run_test_composition({
+    let composition = run_test_composition({
         let captured_state = Rc::clone(&captured_state);
         move || {
             let list_state = rememberLazyListState();
@@ -34,10 +34,10 @@ fn lazy_row_unbounded_width_matches_effective_viewport() {
     let root = composition.root().expect("lazy row root");
     let handle = composition.runtime_handle();
     let measurements = {
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle);
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
         let result = measure_layout(
-            &mut applier,
+            &applier,
             root,
             ViewportSize {
                 width: f32::INFINITY,
@@ -45,7 +45,7 @@ fn lazy_row_unbounded_width_matches_effective_viewport() {
             },
         )
         .expect("layout measurement");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
         result
     };
 
@@ -305,8 +305,8 @@ fn render_text_records(
     root: NodeId,
 ) -> Vec<RenderedText> {
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let layout = applier
         .compute_layout(
             root,
@@ -316,7 +316,7 @@ fn render_text_records(
             },
         )
         .expect("layout");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     let renderer = HeadlessRenderer::new();
     let scene = renderer.render(&layout);
     scene
@@ -351,10 +351,10 @@ fn text_y(records: &[RenderedText], value: &str) -> f32 {
 
 fn measure_root(composition: &mut Composition<MemoryApplier>, root: NodeId, size: Size) {
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let _ = applier.compute_layout(root, size).expect("layout");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
 }
 
 #[test]

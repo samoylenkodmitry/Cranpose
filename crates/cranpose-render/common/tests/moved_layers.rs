@@ -93,14 +93,15 @@ fn moving_column(probe: Rc<RefCell<Probe>>, draws: Rc<Cell<usize>>) -> TestCompo
 }
 
 fn initial_graph(composition: &mut TestComposition, root: NodeId) -> Scene {
-    crate::scene_probe::with_applier(composition, |applier| {
+    composition.with_runtime_applier(|applier| {
         applier.compute_layout(root, VIEWPORT).expect("layout");
+        let mut borrowed = applier.borrow();
         let mut graph = Scene::new();
-        graph.rebuild_from_applier(applier, root);
+        graph.rebuild_from_applier(&mut borrowed, root);
         assert!(graph.root_layer().is_some(), "initial graph");
         let _ = cranpose_ui::take_geometry_scene_nodes();
         let _ = cranpose_ui::take_draw_repass_nodes();
-        let _ = applier.take_structural_change_parents_attached_to(root);
+        let _ = borrowed.take_structural_change_parents_attached_to(root);
         graph
     })
 }

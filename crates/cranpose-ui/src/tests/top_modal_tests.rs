@@ -26,13 +26,13 @@ fn modal_box(
 /// The top modal the walk finds and the root the semantics tree takes, for
 /// the composition `build` makes.
 fn walk_and_tree(build: impl FnMut() + 'static) -> (Option<NodeId>, NodeId, bool) {
-    let mut composition = run_test_composition(build);
+    let composition = run_test_composition(build);
     let root = composition.root().expect("root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     measure_layout(
-        &mut applier,
+        &applier,
         root,
         ViewportSize {
             width: 320.0,
@@ -40,17 +40,17 @@ fn walk_and_tree(build: impl FnMut() + 'static) -> (Option<NodeId>, NodeId, bool
         },
     )
     .expect("layout");
-    cranpose_core::Applier::get_mut(&mut *applier, root)
+    cranpose_core::Applier::get_mut(&mut *applier.borrow(), root)
         .expect("root node")
         .mark_needs_semantics();
-    let walked = top_modal_from_applier(&mut applier, root).expect("walk");
-    let still_dirty = tree_needs_semantics(&mut *applier, root).expect("dirty flag");
-    let tree_root = build_semantics_tree_from_applier(&mut applier, root)
+    let walked = top_modal_from_applier(&mut applier.borrow(), root).expect("walk");
+    let still_dirty = tree_needs_semantics(&mut *applier.borrow(), root).expect("dirty flag");
+    let tree_root = build_semantics_tree_from_applier(&mut applier.borrow(), root)
         .expect("semantics tree")
         .expect("semantics present")
         .root()
         .node_id;
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     (walked, tree_root, still_dirty)
 }
 
@@ -98,10 +98,10 @@ fn the_walk_finds_the_modal_the_semantics_tree_is_rooted_at() {
 fn walk(composition: &mut TestComposition) -> Option<NodeId> {
     let root = composition.root().expect("root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     measure_layout(
-        &mut applier,
+        &applier,
         root,
         ViewportSize {
             width: 320.0,
@@ -109,8 +109,8 @@ fn walk(composition: &mut TestComposition) -> Option<NodeId> {
         },
     )
     .expect("layout");
-    let walked = top_modal_from_applier(&mut applier, root).expect("walk");
-    applier.clear_runtime_handle();
+    let walked = top_modal_from_applier(&mut applier.borrow(), root).expect("walk");
+    applier.borrow().clear_runtime_handle();
     walked
 }
 

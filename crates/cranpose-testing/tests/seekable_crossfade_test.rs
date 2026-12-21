@@ -85,7 +85,7 @@ impl Fade {
         let root = self.rule.root_id().expect("root");
         let layout = self
             .rule
-            .applier_mut()
+            .applier_handle()
             .compute_layout(root, Size::new(100.0, 100.0))
             .expect("layout");
         let width = if page == Page::A { 10.0 } else { 20.0 };

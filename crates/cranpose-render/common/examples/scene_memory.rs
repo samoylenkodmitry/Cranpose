@@ -23,7 +23,7 @@ fn main() {
     let passes = args
         .next()
         .map_or(200, |value| value.parse().expect("pass count"));
-    let mut composition = cranpose_ui::run_test_composition(move || {
+    let composition = cranpose_ui::run_test_composition(move || {
         Column(Modifier::empty(), ColumnSpec::default(), move || {
             for index in 0..cells {
                 let mut modifier = Modifier::empty().size(Size::new(160.0, 20.0));
@@ -49,18 +49,18 @@ fn main() {
     });
     let root = composition.root().expect("composed root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     applier
         .compute_layout(root, Size::new(400.0, cells as f32 * 24.0))
         .expect("layout");
     let region = Region::new(GLOBAL);
     let mut graph = Scene::new();
-    graph.rebuild_from_applier(&mut applier, root);
+    graph.rebuild_from_applier(&mut applier.borrow(), root);
     assert!(graph.root_layer().is_some(), "scene");
     let creation = region.change();
-    let mut rebuild = |graph: &mut Scene| {
-        graph.rebuild_from_applier(&mut applier, root);
+    let rebuild = |graph: &mut Scene| {
+        graph.rebuild_from_applier(&mut applier.borrow(), root);
         black_box(&*graph);
     };
     for _ in 0..10 {
@@ -83,5 +83,5 @@ fn main() {
         updates.bytes_allocated as f64 / passes as f64,
         elapsed.as_secs_f64() * 1_000_000.0 / passes as f64,
     );
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
 }

@@ -4,7 +4,7 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_core::{Applier, MemoryApplier, Node, NodeError, NodeId};
+use cranpose_core::{Applier, ApplierHandle, MemoryApplier, Node, NodeError, NodeId};
 use cranpose_foundation::{
     DelegatableNode, ModifierNode, ModifierNodeElement, NodeCapabilities, NodeState,
     SemanticsConfiguration, SemanticsNode as SemanticsModifier, SemanticsReach,
@@ -255,15 +255,20 @@ impl Scroller {
     fn relayout(&mut self) -> Result<(), NodeError> {
         self.applier
             .with_node::<LayoutNode, _>(self.root, |root| root.mark_needs_measure())?;
-        measure_layout_with_options(
-            &mut self.applier,
+        let handle = ApplierHandle::new(std::mem::take(&mut self.applier));
+        let measured = measure_layout_with_options(
+            &handle,
             self.root,
             Size::new(100.0, 100.0),
             MeasureLayoutOptions {
                 collect_semantics: false,
                 build_layout_tree: false,
             },
-        )?;
+        );
+        self.applier = handle.try_into_inner().unwrap_or_else(|(_, err)| {
+            panic!("standalone semantics applier disposal failed: {err}")
+        });
+        measured?;
         Ok(())
     }
 
@@ -906,15 +911,20 @@ fn incremental_update_recomputes_static_rotated_subtree_when_ancestor_scrolls()
     scroller.relayout()?;
     scroller.update()?;
 
+    let handle = ApplierHandle::new(std::mem::take(&mut scroller.applier));
     let measured = measure_layout_with_options(
-        &mut scroller.applier,
+        &handle,
         scroller.root,
         Size::new(100.0, 100.0),
         MeasureLayoutOptions {
             collect_semantics: true,
             build_layout_tree: false,
         },
-    )?;
+    );
+    scroller.applier = handle
+        .try_into_inner()
+        .unwrap_or_else(|(_, err)| panic!("standalone semantics applier disposal failed: {err}"));
+    let measured = measured?;
     let live_tree = measured.semantics_tree().expect("live semantics tree");
     let fresh = build_semantics_tree_from_applier(&mut scroller.applier, scroller.root)?
         .expect("fresh semantics tree");

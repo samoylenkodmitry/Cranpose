@@ -1,7 +1,7 @@
 // A measure pass of a subcompose node that keeps the slots of its last pass
 // as they are and composes nothing.
 
-use cranpose_core::{ApplierHost, Node, NodeId, SlotId, SubcomposeState};
+use cranpose_core::{ApplierHandle, MemoryApplier, Node, NodeId, SlotId, SubcomposeState};
 
 use super::{MeasureScratch, PlacedRootsScope, record_clean_slot_skip};
 use crate::density::{Density, DensityMeasureScope};
@@ -12,7 +12,7 @@ use crate::density::{Density, DensityMeasureScope};
 // kept every one of them, so it disposes none.
 pub(crate) struct RetainedMeasureScope<'a> {
     state: &'a SubcomposeState,
-    applier: &'a dyn ApplierHost,
+    applier: &'a ApplierHandle<MemoryApplier>,
     root_id: NodeId,
     density_scope: DensityMeasureScope,
     owner_epoch: u64,
@@ -24,7 +24,7 @@ pub(crate) struct RetainedMeasureScope<'a> {
 impl<'a> RetainedMeasureScope<'a> {
     pub(super) fn new(
         state: &'a SubcomposeState,
-        applier: &'a dyn ApplierHost,
+        applier: &'a ApplierHandle<MemoryApplier>,
         root_id: NodeId,
         (density, owner_epoch): (Density, u64),
         scratch: &'a mut MeasureScratch,
@@ -72,7 +72,7 @@ impl<'a> RetainedMeasureScope<'a> {
     // The active slot that holds the focus, as the composing pass finds it.
     pub(crate) fn focused_slot(&self) -> Option<SlotId> {
         let mut node_id = crate::active_focus_target()?;
-        let applier = self.applier.borrow_dyn();
+        let applier = self.applier.borrow();
         while node_id != self.root_id {
             if let Some(slot) = self.state.active_slot_for_node(node_id) {
                 return Some(slot);
@@ -89,7 +89,7 @@ impl<'a> RetainedMeasureScope<'a> {
         let Some(nodes) = self.state.kept_slot_nodes_at(self.kept, slot_id) else {
             return false;
         };
-        let applier = self.applier.borrow_dyn();
+        let applier = self.applier.borrow();
         let mut expected = known_children.iter().copied();
         let mut clean = true;
         for &node_id in nodes {
@@ -127,7 +127,7 @@ impl<'a> RetainedMeasureScope<'a> {
         let Some(nodes) = self.state.kept_slot_nodes_at(self.kept, slot_id) else {
             return false;
         };
-        let applier = self.applier.borrow_dyn();
+        let applier = self.applier.borrow();
         let in_place = nodes.iter().all(|&node_id| {
             applier
                 .get_ref(node_id)

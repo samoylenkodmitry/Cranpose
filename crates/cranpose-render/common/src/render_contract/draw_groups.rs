@@ -268,7 +268,7 @@ fn painted_draws(scope: &mut dyn DrawScope) {
 
 pub(super) fn painted_groups_fixture() -> RenderFixture {
     let size = Size::new(PAINTED_WIDTH as f32, PAINTED_HEIGHT as f32);
-    let mut composition = run_test_composition(move || {
+    let composition = run_test_composition(move || {
         Box(
             Modifier::empty().size(size).background(BACKGROUND_COLOR),
             BoxSpec::default(),
@@ -291,14 +291,14 @@ pub(super) fn painted_groups_fixture() -> RenderFixture {
     });
     let root = composition.root().expect("the composition has a root");
     let runtime = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(runtime);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(runtime);
     applier
         .compute_layout(root, size)
         .expect("the composition lays out");
     let mut scene = Scene::new();
-    scene.rebuild_from_applier(&mut applier, root);
-    applier.clear_runtime_handle();
+    scene.rebuild_from_applier(&mut applier.borrow(), root);
+    applier.borrow().clear_runtime_handle();
     assert!(scene.root_layer().is_some(), "the composition draws");
     RenderFixture {
         width: PAINTED_WIDTH,

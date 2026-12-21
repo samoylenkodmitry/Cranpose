@@ -85,12 +85,12 @@ impl LazyScreen {
         self.context.enter(|| {
             let root = composition.root().expect("lazy list root");
             let runtime = composition.runtime_handle();
-            let mut applier = composition.applier_mut();
-            applier.set_runtime_handle(runtime);
+            let applier = composition.applier_handle();
+            applier.borrow().set_runtime_handle(runtime);
             let layout = applier
                 .compute_layout(root, viewport)
                 .expect("lazy list layout");
-            applier.clear_runtime_handle();
+            applier.borrow().clear_runtime_handle();
             HeadlessRenderer::new()
                 .render(&layout)
                 .operations()

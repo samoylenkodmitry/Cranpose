@@ -38,10 +38,10 @@ struct ProbeOutcome {
 
 fn compute_layout(composition: &mut Composition<MemoryApplier>, root: NodeId) {
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     applier.compute_layout(root, VIEWPORT).expect("layout");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
 }
 
 fn settle(composition: &mut Composition<MemoryApplier>) {

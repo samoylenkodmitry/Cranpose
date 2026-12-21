@@ -472,17 +472,17 @@ fn the_wear_tab_lays_out_a_watch_screen_of_real_widgets() {
 
     use crate::app::wear::wear_tab;
 
-    let mut composition = run_test_composition(|| {
+    let composition = run_test_composition(|| {
         cranpose_ui::set_density(2.0);
         wear_tab();
     });
     let root = composition.root().expect("wear tab root");
     let handle = composition.runtime_handle();
     let tree = {
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle);
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
         let tree = measure_layout(
-            &mut applier,
+            &applier,
             root,
             Size {
                 width: 600.0,
@@ -492,7 +492,7 @@ fn the_wear_tab_lays_out_a_watch_screen_of_real_widgets() {
         .expect("layout measurement")
         .into_layout_tree()
         .expect("layout tree");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
         tree
     };
 

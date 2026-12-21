@@ -56,12 +56,12 @@ fn decorated_field() -> DecoratedField {
     composition.render(key, &mut content).expect("render");
     let root = composition.root().expect("root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let layout = applier
         .compute_layout(root, Size::new(400.0, 200.0))
         .expect("layout");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     drop(applier);
     DecoratedField {
         _composition: composition,

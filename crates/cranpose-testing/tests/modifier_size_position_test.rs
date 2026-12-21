@@ -5,7 +5,7 @@ fn test_padding_plus_size_constraint() {
     let _app_context = AppContext::new();
     let _app_context_scope = _app_context.enter_scope();
     _app_context.enter(reset_render_state_for_tests);
-    let mut composition = run_test_composition(|| {
+    let composition = run_test_composition(|| {
         Box(
             Modifier::empty()
                 .size(Size {
@@ -28,7 +28,7 @@ fn test_padding_plus_size_constraint() {
     });
 
     let root = composition.root().expect("has root");
-    let mut applier = composition.applier_mut();
+    let applier = composition.applier_handle();
     let layout = applier
         .compute_layout(
             root,
@@ -63,7 +63,7 @@ fn test_column_with_padding_and_sized_children() {
     let _app_context = AppContext::new();
     let _app_context_scope = _app_context.enter_scope();
     _app_context.enter(reset_render_state_for_tests);
-    let mut composition = run_test_composition(|| {
+    let composition = run_test_composition(|| {
         Column(
             Modifier::empty().padding(10.0),
             ColumnSpec::default(),
@@ -97,7 +97,7 @@ fn test_column_with_padding_and_sized_children() {
     });
 
     let root = composition.root().expect("has root");
-    let mut applier = composition.applier_mut();
+    let applier = composition.applier_handle();
     let layout = applier
         .compute_layout(
             root,
@@ -150,7 +150,7 @@ fn test_row_with_offset_children() {
     let _app_context = AppContext::new();
     let _app_context_scope = _app_context.enter_scope();
     _app_context.enter(reset_render_state_for_tests);
-    let mut composition = run_test_composition(|| {
+    let composition = run_test_composition(|| {
         Row(Modifier::empty(), RowSpec::default(), || {
             Box(
                 Modifier::empty().size(Size {
@@ -184,7 +184,7 @@ fn test_row_with_offset_children() {
     });
 
     let root = composition.root().expect("has root");
-    let mut applier = composition.applier_mut();
+    let applier = composition.applier_handle();
     let layout = applier
         .compute_layout(
             root,

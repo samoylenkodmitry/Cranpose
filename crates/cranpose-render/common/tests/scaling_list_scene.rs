@@ -51,7 +51,7 @@ fn ramp_layers(layer: LayerRef<'_>, out: &mut Vec<(f32, f32, f32)>) {
 }
 
 fn scaling_list_scene() -> SceneStore {
-    let mut composition = cranpose_ui::run_test_composition(|| {
+    let composition = cranpose_ui::run_test_composition(|| {
         let state = rememberWearScalingListState(CentreAnchor::default());
         WearScalingLazyColumn(
             Modifier::empty().fill_max_size(),
@@ -75,8 +75,8 @@ fn scaling_list_scene() -> SceneStore {
 
     let root = composition.root().expect("list root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     applier
         .compute_layout(
             root,
@@ -86,8 +86,8 @@ fn scaling_list_scene() -> SceneStore {
             },
         )
         .expect("layout");
-    let graph = build_from_applier(&mut applier, root).expect("render graph");
-    applier.clear_runtime_handle();
+    let graph = build_from_applier(&mut applier.borrow(), root).expect("render graph");
+    applier.borrow().clear_runtime_handle();
     graph
 }
 
@@ -132,7 +132,7 @@ const TAP_ROW: f32 = 52.0;
 fn tappable_list_scene(count: usize) -> (Scene, Vec<NodeId>, Rc<RefCell<Vec<usize>>>) {
     let tapped: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&tapped);
-    let mut composition = cranpose_ui::run_test_composition(move || {
+    let composition = cranpose_ui::run_test_composition(move || {
         let sink = Rc::clone(&sink);
         let state = rememberWearScalingListState(CentreAnchor::default());
         WearScalingLazyColumn(
@@ -161,8 +161,8 @@ fn tappable_list_scene(count: usize) -> (Scene, Vec<NodeId>, Rc<RefCell<Vec<usiz
 
     let root = composition.root().expect("list root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     applier
         .compute_layout(
             root,
@@ -173,8 +173,8 @@ fn tappable_list_scene(count: usize) -> (Scene, Vec<NodeId>, Rc<RefCell<Vec<usiz
         )
         .expect("layout");
     let mut scene = Scene::default();
-    scene.rebuild_from_applier(&mut applier, root);
-    applier.clear_runtime_handle();
+    scene.rebuild_from_applier(&mut applier.borrow(), root);
+    applier.borrow().clear_runtime_handle();
     let ids = scene
         .hit_targets()
         .iter()

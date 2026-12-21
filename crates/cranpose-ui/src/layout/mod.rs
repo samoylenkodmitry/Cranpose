@@ -32,7 +32,7 @@ use std::{cell::RefCell, mem::size_of, rc::Rc};
 
 use cache_query::CacheQuery;
 use cranpose_core::{
-    Applier, ConcreteApplierHost, MemoryApplier, Node, NodeError, NodeId, RuntimeHandle,
+    Applier, ApplierHandle, MemoryApplier, Node, NodeError, NodeId, RuntimeHandle,
 };
 use cranpose_foundation::{
     InvalidationKind, ModifierNodeContext, SemanticsConfiguration, SemanticsWidgetRole,
@@ -131,57 +131,6 @@ impl ModifierNodeContext for LayoutNodeContext {
 #[doc(hidden)]
 pub fn invalidate_all_layout_caches() {
     crate::render_state::invalidate_layout_cache_epoch();
-}
-
-/// The host a layout pass lends its applier to. Between passes it holds an
-/// empty applier and the app context keeps it, so a pass builds neither.
-pub(crate) struct LayoutHost {
-    host: Rc<ConcreteApplierHost<MemoryApplier>>,
-}
-
-impl Default for LayoutHost {
-    fn default() -> Self {
-        Self {
-            host: Rc::new(ConcreteApplierHost::new(MemoryApplier::new())),
-        }
-    }
-}
-
-/// Lends `target` to a [`LayoutHost`] of `context` for one pass and gives it
-/// back when dropped, also after a panic.
-struct ApplierSlotGuard<'a> {
-    target: &'a mut MemoryApplier,
-    lent: LayoutHost,
-    context: &'a AppContext,
-}
-
-impl<'a> ApplierSlotGuard<'a> {
-    fn new(target: &'a mut MemoryApplier, context: &'a AppContext) -> Self {
-        let lent = context.take_layout_host();
-        std::mem::swap(target, &mut *lent.host.borrow_typed());
-        Self {
-            target,
-            lent,
-            context,
-        }
-    }
-
-    fn host(&self) -> &Rc<ConcreteApplierHost<MemoryApplier>> {
-        &self.lent.host
-    }
-}
-
-impl Drop for ApplierSlotGuard<'_> {
-    fn drop(&mut self) {
-        let host = &self.lent.host;
-        std::mem::swap(self.target, &mut *host.borrow_typed());
-        // A host still shared past the pass stays with whoever holds it.
-        if Rc::strong_count(host) == 1 {
-            self.context.replace_layout_host(LayoutHost {
-                host: Rc::clone(host),
-            });
-        }
-    }
 }
 
 pub(crate) use self::subcompose_measure::{SubcomposeChainPlan, SubcomposeMeasureStart};
@@ -339,14 +288,14 @@ impl LayoutBox {
     }
 }
 
-/// Extension trait that equips `MemoryApplier` with layout computation.
+/// Extension trait that equips a hosted [`MemoryApplier`] with layout computation.
 pub trait LayoutEngine {
     /// Measures the tree under `root` within `max_size` and returns its layout tree.
-    fn compute_layout(&mut self, root: NodeId, max_size: Size) -> Result<LayoutTree, NodeError>;
+    fn compute_layout(&self, root: NodeId, max_size: Size) -> Result<LayoutTree, NodeError>;
 }
 
-impl LayoutEngine for MemoryApplier {
-    fn compute_layout(&mut self, root: NodeId, max_size: Size) -> Result<LayoutTree, NodeError> {
+impl LayoutEngine for ApplierHandle<MemoryApplier> {
+    fn compute_layout(&self, root: NodeId, max_size: Size) -> Result<LayoutTree, NodeError> {
         let measurements = measure_layout(self, root, max_size)?;
         measurements
             .into_layout_tree()
@@ -419,7 +368,7 @@ impl LayoutMeasurements {
 /// every layout pass to eagerly allocate a full [`SemanticsTree`].
 pub fn build_semantics_tree_from_layout_tree(layout_tree: &LayoutTree) -> SemanticsTree {
     let mut scratch = None;
-    SemanticsTree::new(build_semantics_node_from_layout_box(
+    SemanticsTree::new(semantics_tree::build_semantics_node_from_layout_box(
         layout_tree.root(),
         Point::default(),
         &mut scratch,
@@ -742,7 +691,7 @@ pub(crate) fn bubble_layout_dirty(applier: &mut MemoryApplier, node_id: NodeId) 
 
 /// Runs the measure phase for the subtree rooted at `root`.
 pub fn measure_layout(
-    applier: &mut MemoryApplier,
+    applier: &ApplierHandle<MemoryApplier>,
     root: NodeId,
     max_size: Size,
 ) -> Result<LayoutMeasurements, NodeError> {
@@ -752,7 +701,7 @@ pub fn measure_layout(
 /// Runs the measure phase for the subtree rooted at `root` and builds only the trees that `options`
 /// select.
 pub fn measure_layout_with_options(
-    applier: &mut MemoryApplier,
+    applier: &ApplierHandle<MemoryApplier>,
     root: NodeId,
     max_size: Size,
     options: MeasureLayoutOptions,
@@ -761,8 +710,6 @@ pub fn measure_layout_with_options(
     let context = crate::render_state::require_current_app_context("a layout pass");
     context.begin_text_layout_pass();
     context.placement_pass().begin();
-    process_pending_layout_repasses(&context, applier, root)?;
-    stages.reached();
 
     let constraints = Constraints {
         min_width: 0.0,
@@ -771,22 +718,26 @@ pub fn measure_layout_with_options(
         max_height: max_size.height,
     };
 
-    let (needs_remeasure, _needs_semantics, cached_epoch) = match applier
-        .with_node::<LayoutNode, _>(root, |node| {
+    let (needs_remeasure, _needs_semantics, cached_epoch) = {
+        let mut borrowed = applier.borrow();
+        process_pending_layout_repasses(&context, &mut borrowed, root)?;
+        stages.reached();
+        match borrowed.with_node::<LayoutNode, _>(root, |node| {
             (
                 node.needs_measure() || Node::descendant_needs_measure(node),
                 node.needs_semantics(),
                 node.cache().epoch(),
             )
         }) {
-        Ok(tuple) => tuple,
-        Err(NodeError::TypeMismatch { .. }) => {
-            let node = applier.get_mut(root)?;
-            let measure_dirty = node.needs_measure() || node.descendant_needs_measure();
-            let semantics_dirty = node.needs_semantics();
-            (measure_dirty, semantics_dirty, 0)
+            Ok(tuple) => tuple,
+            Err(NodeError::TypeMismatch { .. }) => {
+                let node = borrowed.get_mut(root)?;
+                let measure_dirty = node.needs_measure() || node.descendant_needs_measure();
+                let semantics_dirty = node.needs_semantics();
+                (measure_dirty, semantics_dirty, 0)
+            }
+            Err(err) => return Err(err),
         }
-        Err(err) => return Err(err),
     };
 
     let epoch = if needs_remeasure {
@@ -796,12 +747,9 @@ pub fn measure_layout_with_options(
     } else {
         context.current_layout_cache_epoch()
     };
-
-    let guard = ApplierSlotGuard::new(applier, &context);
-    let applier_host = guard.host();
     stages.reached();
 
-    let builder = LayoutBuilder::new_with_epoch(Rc::clone(applier_host), epoch, &context);
+    let builder = LayoutBuilder::new_with_epoch(applier.clone(), epoch, &context);
     stages.reached();
 
     let measured = builder
@@ -809,42 +757,65 @@ pub fn measure_layout_with_options(
         .measure_root(root, normalize_constraints(constraints))?;
     stages.reached();
 
-    if let Ok(mut applier) = applier_host.try_borrow_typed() {
-        finish_placement(&mut applier, root, &context);
-    }
-    stages.reached();
-
-    let (layout_tree, semantics) = {
-        let mut applier_ref = applier_host.borrow_typed();
-        let layout_tree = if options.build_layout_tree {
-            Some(build_layout_tree(&mut applier_ref, root, &measured)?)
-        } else {
-            None
-        };
-        let semantics = if options.collect_semantics {
-            let semantics_tree = if let Some(layout_tree) = layout_tree.as_ref() {
-                clear_semantics_dirty_flags(&mut applier_ref, root)?;
-                build_semantics_tree_from_layout_tree(layout_tree)
-            } else {
-                build_semantics_tree_from_live_nodes(&mut applier_ref, root, &measured)?
-            };
-            Some(semantics_tree)
-        } else {
-            None
-        };
-        (layout_tree, semantics)
-    };
+    let (layout_tree, semantics) =
+        finish_placement_and_outputs(applier, root, &measured, &context, options, &mut stages)?;
     stages.reached();
 
     drop(builder);
     stages.reached();
-
-    drop(guard);
     stages.reached();
 
     log_layout_measure_telemetry(root, &stages);
 
     Ok(LayoutMeasurements::new(measured, semantics, layout_tree))
+}
+
+fn finish_placement_and_outputs(
+    applier: &ApplierHandle<MemoryApplier>,
+    root: NodeId,
+    measured: &MeasuredNode,
+    context: &AppContext,
+    options: MeasureLayoutOptions,
+    stages: &mut LayoutStages,
+) -> Result<(Option<LayoutTree>, Option<SemanticsTree>), NodeError> {
+    let Ok(mut applier_ref) = applier.try_borrow() else {
+        stages.reached();
+        if !options.build_layout_tree && !options.collect_semantics {
+            return Ok((None, None));
+        }
+        return finish_layout_outputs(&mut applier.borrow(), root, measured, options);
+    };
+    finish_placement(&mut applier_ref, root, context);
+    stages.reached();
+    if !options.build_layout_tree && !options.collect_semantics {
+        return Ok((None, None));
+    }
+    finish_layout_outputs(&mut applier_ref, root, measured, options)
+}
+
+fn finish_layout_outputs(
+    applier_ref: &mut MemoryApplier,
+    root: NodeId,
+    measured: &MeasuredNode,
+    options: MeasureLayoutOptions,
+) -> Result<(Option<LayoutTree>, Option<SemanticsTree>), NodeError> {
+    let layout_tree = if options.build_layout_tree {
+        Some(build_layout_tree(applier_ref, root, measured)?)
+    } else {
+        None
+    };
+    let semantics = if options.collect_semantics {
+        let semantics_tree = if let Some(layout_tree) = layout_tree.as_ref() {
+            clear_semantics_dirty_flags(applier_ref, root)?;
+            build_semantics_tree_from_layout_tree(layout_tree)
+        } else {
+            build_semantics_tree_from_live_nodes(applier_ref, root, measured)?
+        };
+        Some(semantics_tree)
+    } else {
+        None
+    };
+    Ok((layout_tree, semantics))
 }
 
 fn process_pending_layout_repasses(
@@ -877,7 +848,7 @@ struct LayoutBuilder<'a> {
 
 impl<'a> LayoutBuilder<'a> {
     fn new_with_epoch(
-        applier: Rc<ConcreteApplierHost<MemoryApplier>>,
+        applier: ApplierHandle<MemoryApplier>,
         epoch: u32,
         context: &'a Rc<AppContext>,
     ) -> Self {
@@ -906,7 +877,7 @@ impl Drop for LayoutBuilder<'_> {
 }
 
 pub(crate) struct LayoutBuilderState {
-    applier: Rc<ConcreteApplierHost<MemoryApplier>>,
+    applier: ApplierHandle<MemoryApplier>,
     runtime_handle: RefCell<Option<RuntimeHandle>>,
     cache_epoch: u32,
     cache_floor: u32,
@@ -1004,11 +975,11 @@ struct LayoutNodeMeasure<'a> {
 )]
 impl LayoutBuilderState {
     fn new_with_epoch(
-        applier: Rc<ConcreteApplierHost<MemoryApplier>>,
+        applier: ApplierHandle<MemoryApplier>,
         epoch: u32,
         context: Rc<AppContext>,
     ) -> Self {
-        let runtime_handle = applier.borrow_typed().runtime_handle();
+        let runtime_handle = applier.borrow().runtime_handle();
 
         Self {
             applier,
@@ -1026,7 +997,7 @@ impl LayoutBuilderState {
         &self,
         f: impl FnOnce(&mut MemoryApplier) -> Result<R, NodeError>,
     ) -> Result<R, NodeError> {
-        let Ok(mut applier) = self.applier.try_borrow_typed() else {
+        let Ok(mut applier) = self.applier.try_borrow() else {
             return Err(NodeError::MissingContext {
                 id: NodeId::default(),
                 reason: "applier already borrowed",
@@ -1047,7 +1018,7 @@ impl LayoutBuilderState {
 
         let mut keep = true;
         let started = loop {
-            let Ok(mut applier) = self.applier.try_borrow_typed() else {
+            let Ok(mut applier) = self.applier.try_borrow() else {
                 return Ok(("fallback", MeasuredNode::default()));
             };
             let visit = match applier.get_mut(node_id) {
@@ -1113,7 +1084,7 @@ impl LayoutBuilderState {
         decide: impl FnOnce(ChildView) -> ChildChange,
     ) -> Result<ChildChange, NodeError> {
         let view = {
-            let Ok(mut applier) = self.applier.try_borrow_typed() else {
+            let Ok(mut applier) = self.applier.try_borrow() else {
                 return Ok(ChildChange::Refuse);
             };
             read_live_layout_node(&mut applier, child_id, |node| ChildView::of(&node))?
@@ -1129,7 +1100,7 @@ impl LayoutBuilderState {
     /// the policy checks it when it next runs: it may keep measurements of
     /// its own, as a lazy list keeps its items'.
     fn mark_measured_without_policy(&self, child_id: NodeId) {
-        let Ok(mut applier) = self.applier.try_borrow_typed() else {
+        let Ok(mut applier) = self.applier.try_borrow() else {
             return;
         };
         if let Ok(node) = applier.get_mut(child_id) {
@@ -1260,7 +1231,7 @@ impl LayoutBuilderState {
         mut query: CacheQuery,
     ) -> Result<Option<MeasuredNode>, NodeError> {
         let (applier, measure) = loop {
-            let Ok(mut applier) = self.applier.try_borrow_typed() else {
+            let Ok(mut applier) = self.applier.try_borrow() else {
                 return Ok(None);
             };
             match applier.with_node::<LayoutNode, _>(node_id, |node| {
@@ -1292,7 +1263,7 @@ impl LayoutBuilderState {
         node_id: NodeId,
         kind: IntrinsicKind,
     ) -> Result<Option<f32>, NodeError> {
-        let Ok(mut applier) = self.applier.try_borrow_typed() else {
+        let Ok(mut applier) = self.applier.try_borrow() else {
             return Ok(None);
         };
         let mut pools = VecPools::acquire(&self.frame_arena);
@@ -1485,7 +1456,7 @@ impl LayoutBuilderState {
     /// Places a child of the kept node `parent` where it was: the node's
     /// policy would place it there again.
     fn place_where_it_was(&self, parent: NodeId, child_id: NodeId) {
-        let Ok(mut applier) = self.applier.try_borrow_typed() else {
+        let Ok(mut applier) = self.applier.try_borrow() else {
             return;
         };
         let _ = read_live_layout_node(&mut applier, child_id, |child| {
@@ -1728,60 +1699,6 @@ fn build_layout_tree(
         Point { x: 0.0, y: 0.0 },
         Some(ProjectiveTransform::identity()),
     )?))
-}
-
-fn semantics_role_from_layout_box(layout_box: &LayoutBox) -> SemanticsRole {
-    match &layout_box.node_data.kind {
-        LayoutNodeKind::Subcompose => SemanticsRole::Subcompose,
-        LayoutNodeKind::Spacer => SemanticsRole::Spacer,
-        LayoutNodeKind::Unknown => SemanticsRole::Unknown,
-        LayoutNodeKind::Button { .. } => SemanticsRole::Button,
-        LayoutNodeKind::Layout => role_from_modifier_slices(layout_box.node_data.modifier_slices()),
-    }
-}
-
-#[inline(never)]
-fn build_semantics_node_from_layout_box(
-    layout_box: &LayoutBox,
-    origin: Point,
-    scratch: &mut Option<SemanticsConfiguration>,
-) -> SemanticsNode {
-    let rect = layout_box.rect;
-    let content = Point {
-        x: rect.x + layout_box.content_offset.x,
-        y: rect.y + layout_box.content_offset.y,
-    };
-    let config = layout_box.node_data.semantics().map(|source| {
-        let slot = scratch.get_or_insert_with(SemanticsConfiguration::default);
-        source.clone_into(slot);
-        slot
-    });
-    let mut node = SemanticsNode::default();
-    semantics_update::write_semantics_node_in_place(
-        &mut node,
-        semantics_update::SemanticsNodeHeader {
-            node_id: layout_box.node_id,
-            generation: layout_box.node_generation,
-            role: semantics_role_from_layout_box(layout_box),
-            keep_children: false,
-            bounds: rect,
-        },
-        config,
-    );
-    node.placement = SemanticsPlacement {
-        position: Point {
-            x: rect.x - origin.x,
-            y: rect.y - origin.y,
-        },
-        content_offset: layout_box.content_offset,
-        subtree_transformed: false,
-    };
-    node.children = layout_box
-        .children
-        .iter()
-        .map(|child| build_semantics_node_from_layout_box(child, content, scratch))
-        .collect();
-    node
 }
 
 fn normalize_constraints(mut constraints: Constraints) -> Constraints {

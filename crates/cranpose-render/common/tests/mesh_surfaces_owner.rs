@@ -135,7 +135,7 @@ fn child_bounds_on_mesh(
     size: (f32, f32),
 ) -> (NodeId, Option<Rect>, Rect) {
     let transform = centered(PANEL, Vec3::ZERO);
-    let mut composition = cranpose_ui::run_test_composition(move || {
+    let composition = cranpose_ui::run_test_composition(move || {
         let mesh = Arc::clone(&mesh);
         Box(
             Modifier::empty()
@@ -178,8 +178,8 @@ fn child_bounds_on_mesh(
     });
     let root = composition.root().expect("a root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let tree = applier.compute_layout(root, VIEWPORT).expect("layout");
     let mut cursor = tree.root();
     while let Some(next) = cursor.children.first() {
@@ -187,7 +187,7 @@ fn child_bounds_on_mesh(
     }
     let child = cursor.node_id;
     let mut scene = Scene::default();
-    scene.rebuild_from_applier(&mut applier, root);
+    scene.rebuild_from_applier(&mut applier.borrow(), root);
     let mut found = None;
     scene.node_window_bounds(&mut |visited, rect| {
         if visited == child {
@@ -195,7 +195,7 @@ fn child_bounds_on_mesh(
         }
     });
     let hit_bounds = scene.surface_window_bounds(child);
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     (
         child,
         hit_bounds,

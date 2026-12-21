@@ -138,10 +138,10 @@ fn circular_progress_indicator_animates_transition() {
     }
 
     let commands = {
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle.clone());
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle.clone());
         let measurements = measure_layout_with_options(
-            &mut applier,
+            &applier,
             root,
             crate::Size::new(200.0, 200.0),
             MeasureLayoutOptions {
@@ -150,7 +150,7 @@ fn circular_progress_indicator_animates_transition() {
             },
         )
         .expect("measure spinner layout");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
 
         let tree = measurements.layout_tree().expect("layout tree");
         let mut commands = Vec::new();

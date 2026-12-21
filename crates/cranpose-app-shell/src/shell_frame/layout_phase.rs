@@ -113,23 +113,26 @@ where
         // its content, composes across frames on the frame's budget.
         let _layout_budget = self.app.composition.open_layout_budget();
         let handle = self.app.composition.runtime_handle();
-        let mut applier = self.app.composition.applier_mut();
-        applier.set_runtime_handle(handle);
+        let applier_handle = self.app.composition.applier_handle();
+        {
+            let mut applier = applier_handle.borrow();
+            applier.set_runtime_handle(handle);
 
-        let tree_needs_layout_check = cranpose_ui::tree_needs_layout(&mut *applier, root)
-            .unwrap_or_else(|err| {
-                log::warn!("Cannot check layout dirty status for root #{root}: {err}");
-                true
-            });
-        let needs_layout =
-            self.app.force_layout_pass || has_scoped_repasses || tree_needs_layout_check;
-        self.app.layout_requested = false;
-        self.app.force_layout_pass = false;
+            let tree_needs_layout_check = cranpose_ui::tree_needs_layout(&mut *applier, root)
+                .unwrap_or_else(|err| {
+                    log::warn!("Cannot check layout dirty status for root #{root}: {err}");
+                    true
+                });
+            let needs_layout =
+                self.app.force_layout_pass || has_scoped_repasses || tree_needs_layout_check;
+            self.app.layout_requested = false;
+            self.app.force_layout_pass = false;
 
-        if !needs_layout {
-            log::trace!("Skipping layout: tree is clean");
-            applier.clear_runtime_handle();
-            return;
+            if !needs_layout {
+                log::trace!("Skipping layout: tree is clean");
+                applier.clear_runtime_handle();
+                return;
+            }
         }
 
         let suppress_geometry = self
@@ -139,7 +142,7 @@ where
         let geometry_guard =
             suppress_geometry.then(|| self.app.app_context.suppress_geometry_scene_notes());
         let measured = cranpose_ui::measure_layout_with_options(
-            &mut applier,
+            &applier_handle,
             root,
             viewport_size,
             MeasureLayoutOptions {
@@ -148,8 +151,7 @@ where
             },
         );
         let suppressed_noted = geometry_guard.map(cranpose_ui::GeometrySceneNotesGuard::finish);
-        applier.clear_runtime_handle();
-        drop(applier);
+        applier_handle.borrow().clear_runtime_handle();
         match measured {
             Ok(_measurements) => {
                 self.forget_frame_snapshots();

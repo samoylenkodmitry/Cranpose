@@ -218,8 +218,8 @@ fn ShellHost(rows: MutableState<usize>) {
 
 fn rendered_texts(composition: &mut TestComposition, root: NodeId) -> Vec<String> {
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let layout = applier
         .compute_layout(
             root,
@@ -229,7 +229,7 @@ fn rendered_texts(composition: &mut TestComposition, root: NodeId) -> Vec<String
             },
         )
         .expect("layout");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     let scene = HeadlessRenderer::new().render(&layout);
     scene
         .operations()

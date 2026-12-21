@@ -1,6 +1,8 @@
 use std::{cell::RefCell, rc::Rc};
 
-use cranpose_core::{self, Applier, ConcreteApplierHost, MutableState, Node, SlotTable, SlotsHost};
+use cranpose_core::{
+    self, Applier, ApplierHandle, ConcreteApplierHost, MutableState, Node, SlotTable, SlotsHost,
+};
 use smallvec::SmallVec;
 
 use super::*;
@@ -23,33 +25,30 @@ struct DummyNode;
 
 impl Node for DummyNode {}
 
-fn runtime_handle() -> (
-    RuntimeHandle,
-    cranpose_core::Composition<cranpose_core::MemoryApplier>,
-) {
-    let composition = cranpose_core::Composition::new(cranpose_core::MemoryApplier::new());
+fn runtime_handle() -> (RuntimeHandle, cranpose_core::Composition<MemoryApplier>) {
+    let composition = cranpose_core::Composition::new(MemoryApplier::new());
     let handle = composition.runtime_handle();
     (handle, composition)
 }
 
 fn setup_composer(
     slots: &mut SlotTable,
-    applier: &mut cranpose_core::MemoryApplier,
+    applier: &mut MemoryApplier,
     handle: RuntimeHandle,
     root: Option<NodeId>,
 ) -> (
     Composer,
     Rc<SlotsHost>,
-    Rc<ConcreteApplierHost<cranpose_core::MemoryApplier>>,
+    Rc<ConcreteApplierHost<MemoryApplier>>,
 ) {
     let slots_host = Rc::new(SlotsHost::new(std::mem::take(slots)));
     let applier_host = Rc::new(ConcreteApplierHost::new(std::mem::replace(
         applier,
-        cranpose_core::MemoryApplier::new(),
+        MemoryApplier::new(),
     )));
     let composer = Composer::new(
         Rc::clone(&slots_host),
-        Rc::<ConcreteApplierHost<cranpose_core::MemoryApplier>>::clone(&applier_host),
+        Rc::<ConcreteApplierHost<MemoryApplier>>::clone(&applier_host),
         handle,
         root,
     );
@@ -58,9 +57,9 @@ fn setup_composer(
 
 fn teardown_composer(
     slots: &mut SlotTable,
-    applier: &mut cranpose_core::MemoryApplier,
+    applier: &mut MemoryApplier,
     slots_host: Rc<SlotsHost>,
-    applier_host: Rc<ConcreteApplierHost<cranpose_core::MemoryApplier>>,
+    applier_host: Rc<ConcreteApplierHost<MemoryApplier>>,
 ) {
     *slots = slots_host
         .into_table()
@@ -74,18 +73,14 @@ fn teardown_composer(
 /// Measures the subcompose node `node_id` of `applier` under `constraints`,
 /// as a layout pass does, with `measurer` for its children.
 pub(crate) fn measure_subcompose_with(
-    applier: &mut cranpose_core::MemoryApplier,
+    applier_host: &ApplierHandle<MemoryApplier>,
     handle: &RuntimeHandle,
     node_id: NodeId,
     constraints: Constraints,
     measurer: Box<dyn FnMut(NodeId, Constraints) -> SubcomposePlaceable>,
 ) -> MeasureResult {
-    let applier_host = Rc::new(ConcreteApplierHost::new(std::mem::replace(
-        applier,
-        cranpose_core::MemoryApplier::new(),
-    )));
     let node_handle = {
-        let mut applier_ref = applier_host.borrow_typed();
+        let mut applier_ref = applier_host.borrow();
         let node = applier_ref.get_mut(node_id).expect("node available");
         let typed = node
             .as_any_mut()
@@ -96,7 +91,7 @@ pub(crate) fn measure_subcompose_with(
     let error = Rc::new(RefCell::new(None));
     let result = node_handle
         .measure_with_callbacks(
-            &(Rc::clone(&applier_host) as Rc<dyn ApplierHost>),
+            applier_host,
             handle,
             node_id,
             constraints,
@@ -111,27 +106,27 @@ pub(crate) fn measure_subcompose_with(
         error.borrow().is_none(),
         "unexpected subcompose measure error"
     );
-    drop(node_handle);
-    *applier = Rc::try_unwrap(applier_host)
-        .unwrap_or_else(|_| panic!("applier host still has outstanding references"))
-        .try_into_inner()
-        .unwrap_or_else(|(_, error)| panic!("applier disposal failed: {error}"));
     result
 }
 
 fn measure_once(
-    applier: &mut cranpose_core::MemoryApplier,
+    applier: &mut MemoryApplier,
     handle: &RuntimeHandle,
     node_id: NodeId,
     constraints: Constraints,
 ) -> MeasureResult {
-    measure_subcompose_with(
-        applier,
+    let applier_host = ApplierHandle::new(std::mem::take(applier));
+    let result = measure_subcompose_with(
+        &applier_host,
         handle,
         node_id,
         constraints,
         Box::new(|child_id, _constraints| SubcomposePlaceable::value(0.0, 0.0, child_id)),
-    )
+    );
+    *applier = applier_host
+        .try_into_inner()
+        .unwrap_or_else(|(_, error)| panic!("applier disposal failed: {error}"));
+    result
 }
 
 #[test]
@@ -144,7 +139,7 @@ fn density_and_font_scale_do_not_require_an_active_composer() {
     let _app_context = crate::render_state::app_context_test_scope();
     let (handle, _composition) = runtime_handle();
     let mut slots = SlotTable::default();
-    let mut applier = cranpose_core::MemoryApplier::new();
+    let mut applier = MemoryApplier::new();
 
     let policy: Rc<MeasurePolicy> =
         Rc::new(|scope, _constraints| scope.layout(0.0, 0.0, Vec::new()));
@@ -187,7 +182,7 @@ fn density_and_font_scale_do_not_require_an_active_composer() {
 fn measure_subcomposes_content() {
     let _app_context = crate::render_state::app_context_test_scope();
     let (handle, _composition) = runtime_handle();
-    let mut applier = cranpose_core::MemoryApplier::new();
+    let mut applier = MemoryApplier::new();
     let recorded = Rc::new(RefCell::new(Vec::new()));
     let recorded_capture = Rc::clone(&recorded);
     let policy: Rc<MeasurePolicy> = Rc::new(move |scope, constraints| {
@@ -223,7 +218,7 @@ fn measure_subcomposes_content() {
 fn subcompose_reuses_nodes_across_measures() {
     let _app_context = crate::render_state::app_context_test_scope();
     let (handle, _composition) = runtime_handle();
-    let mut applier = cranpose_core::MemoryApplier::new();
+    let mut applier = MemoryApplier::new();
     let recorded = Rc::new(RefCell::new(Vec::new()));
     let recorded_capture = Rc::clone(&recorded);
     let policy: Rc<MeasurePolicy> = Rc::new(move |scope, _constraints| {
@@ -271,7 +266,7 @@ fn subcompose_reuses_nodes_across_measures() {
 fn retained_slot_activation_checks_child_identity_order_and_length() {
     let _app_context = crate::render_state::app_context_test_scope();
     let (handle, _composition) = runtime_handle();
-    let mut applier = cranpose_core::MemoryApplier::new();
+    let mut applier = MemoryApplier::new();
     let expected = Rc::new(RefCell::new(None::<Vec<NodeId>>));
     let observed = Rc::new(RefCell::new(Vec::new()));
     let expected_for_policy = Rc::clone(&expected);
@@ -364,7 +359,7 @@ fn node_reports_modifier_capabilities() {
 fn inactive_slots_move_to_reusable_pool() {
     let _app_context = crate::render_state::app_context_test_scope();
     let (handle, _composition) = runtime_handle();
-    let mut applier = cranpose_core::MemoryApplier::new();
+    let mut applier = MemoryApplier::new();
     let toggle = MutableState::with_runtime(true, handle.clone());
     let toggle_capture = toggle;
     let policy: Rc<MeasurePolicy> = Rc::new(move |scope, _constraints| {
@@ -467,7 +462,7 @@ fn active_child_storage_is_shared_only_until_the_reader_returns() {
 fn subcompose_scope_layout_uses_retained_placement_scratch() {
     let _app_context = crate::render_state::app_context_test_scope();
     let (handle, _composition) = runtime_handle();
-    let mut applier = cranpose_core::MemoryApplier::new();
+    let mut applier = MemoryApplier::new();
     let policy: Rc<MeasurePolicy> = Rc::new(|scope, _constraints| {
         scope.layout(
             10.0,

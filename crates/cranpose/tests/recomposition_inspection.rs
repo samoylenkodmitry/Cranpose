@@ -37,12 +37,12 @@ fn recomposition_inspection_serializes_live_counts_from_a_retained_layout() {
     let root = composition.root().expect("root");
     let runtime = composition.runtime_handle();
     let layout = {
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(runtime);
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(runtime);
         let layout = applier
             .compute_layout(root, Size::new(320.0, 240.0))
             .expect("layout");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
         layout
     };
     let count = |request| {

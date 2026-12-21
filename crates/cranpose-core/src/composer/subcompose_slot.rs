@@ -153,3 +153,22 @@ pub(super) fn measure_slot_state(
             state
         })
 }
+
+pub(super) fn subcompose_measure_slot<A: crate::Applier + 'static, R>(
+    applier: &crate::ApplierHandle<A>,
+    runtime: &RuntimeHandle,
+    slots: &Rc<SlotsHost>,
+    root: NodeId,
+    context: &CapturedCompositionContext,
+    f: impl FnOnce(&Composer) -> R,
+) -> Result<(R, Vec<RecomposeScope>), NodeError> {
+    let host = applier.as_dyn_host();
+    let site = SubcomposeSite {
+        applier: &host,
+        runtime,
+        phase: crate::Phase::Measure,
+        locals_changed: false,
+    };
+    let new_state = || measure_slot_state(&host, context);
+    subcompose_slot_at(site, new_state, slots, Some(root), context, f)
+}

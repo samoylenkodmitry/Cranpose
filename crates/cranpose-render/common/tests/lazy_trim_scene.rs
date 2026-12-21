@@ -108,13 +108,13 @@ fn dropping_leading_keyed_lazy_rows_one_at_a_time_repaints_the_survivors() {
     let root = composition.root().expect("list root");
     let handle = composition.runtime_handle();
     let mut graph = {
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle.clone());
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle.clone());
         applier.compute_layout(root, VIEWPORT).expect("layout");
         let mut graph = Scene::new();
-        graph.rebuild_from_applier(&mut applier, root);
+        graph.rebuild_from_applier(&mut applier.borrow(), root);
         assert!(graph.root_layer().is_some(), "render graph");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
         graph
     };
     let _ = scoped_scene_nodes(&mut composition.applier_mut(), root, &graph);
@@ -141,17 +141,17 @@ fn dropping_leading_keyed_lazy_rows_one_at_a_time_repaints_the_survivors() {
         {}
 
         {
-            let mut applier = composition.applier_mut();
-            applier.set_runtime_handle(handle.clone());
+            let applier = composition.applier_handle();
+            applier.borrow().set_runtime_handle(handle.clone());
             applier.compute_layout(root, VIEWPORT).expect("relayout");
-            let (dirty, moved) = scoped_scene_nodes(&mut applier, root, &graph);
+            let (dirty, moved) = scoped_scene_nodes(&mut applier.borrow(), root, &graph);
             assert!(
                 !dirty.is_empty() || !moved.is_empty(),
                 "dropping row {} told the scene phase nothing had moved",
                 count - 1
             );
             graph.update_from_applier(
-                &mut applier,
+                &mut applier.borrow(),
                 root,
                 &dirty
                     .iter()
@@ -163,7 +163,7 @@ fn dropping_leading_keyed_lazy_rows_one_at_a_time_repaints_the_survivors() {
                     )
                     .collect::<Vec<_>>(),
             );
-            applier.clear_runtime_handle();
+            applier.borrow().clear_runtime_handle();
         }
 
         let mut painted = Vec::new();

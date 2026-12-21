@@ -10,7 +10,7 @@ use super::*;
 
 #[test]
 fn lazy_column_unbounded_height_matches_effective_viewport() {
-    let (mut composition, captured_state) = compose_with_list_state(|list_state| {
+    let (composition, captured_state) = compose_with_list_state(|list_state| {
         LazyColumn(
             Modifier::empty(),
             list_state,
@@ -26,10 +26,10 @@ fn lazy_column_unbounded_height_matches_effective_viewport() {
     let root = composition.root().expect("lazy column root");
     let handle = composition.runtime_handle();
     let measurements = {
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle);
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
         let result = measure_layout(
-            &mut applier,
+            &applier,
             root,
             ViewportSize {
                 width: 320.0,
@@ -37,7 +37,7 @@ fn lazy_column_unbounded_height_matches_effective_viewport() {
             },
         )
         .expect("layout measurement");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
         result
     };
 
@@ -54,13 +54,13 @@ fn lazy_column_unbounded_height_matches_effective_viewport() {
 
 fn measure_tree(composition: &mut TestComposition, root: NodeId, size: ViewportSize) -> LayoutTree {
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
-    let layout = measure_layout(&mut applier, root, size)
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
+    let layout = measure_layout(&applier, root, size)
         .expect("layout measurement")
         .into_layout_tree()
         .expect("lazy list viewport test requested a layout tree");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     layout
 }
 
@@ -752,7 +752,7 @@ fn unbounded_lazy_column_with_tall_item_reports_true_content_height() {
     let heights: &'static [f32] = &[
         50.0, 50.0, 50.0, 50.0, 50.0, 50.0, 50.0, 50.0, 50.0, 50.0, 800.0, 50.0, 50.0, 50.0, 50.0,
     ];
-    let (mut composition, captured_state) = compose_with_list_state(move |list_state| {
+    let (composition, captured_state) = compose_with_list_state(move |list_state| {
         LazyColumn(
             Modifier::empty(),
             list_state,
@@ -767,10 +767,10 @@ fn unbounded_lazy_column_with_tall_item_reports_true_content_height() {
     let root = composition.root().expect("root");
     let handle = composition.runtime_handle();
     let measurements = {
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle);
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
         let result = measure_layout(
-            &mut applier,
+            &applier,
             root,
             ViewportSize {
                 width: 320.0,
@@ -778,7 +778,7 @@ fn unbounded_lazy_column_with_tall_item_reports_true_content_height() {
             },
         )
         .expect("layout measurement");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
         result
     };
     let list_state = (*captured_state.borrow()).expect("state captured");

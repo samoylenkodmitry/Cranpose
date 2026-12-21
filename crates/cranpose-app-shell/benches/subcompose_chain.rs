@@ -390,10 +390,10 @@ fn SubcomposeKeptChildrenScene(parents: usize, children: usize, tick: MutableSta
 fn measure_once(composition: &mut Composition<MemoryApplier>, width: f32) {
     let root = composition.root().expect("composition root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     measure_layout_with_options(
-        &mut applier,
+        &applier,
         root,
         Size::new(width, 2000.0),
         MeasureLayoutOptions {
@@ -402,7 +402,7 @@ fn measure_once(composition: &mut Composition<MemoryApplier>, width: f32) {
         },
     )
     .expect("layout pass");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
 }
 
 fn step_frame(composition: &mut Composition<MemoryApplier>, states: &ScrollStates, frame: usize) {

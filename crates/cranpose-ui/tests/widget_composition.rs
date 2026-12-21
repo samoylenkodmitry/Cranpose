@@ -21,19 +21,19 @@ use cranpose_ui::{
 const ICON: &str = "M0 0 L24 0 L24 24 L0 24 Z";
 
 fn composed(content: impl FnMut() + 'static) {
-    let mut composition = run_test_composition(content);
+    let composition = run_test_composition(content);
     let root = composition
         .root()
         .expect("the composition produced no root node");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let measured = measure_layout(
-        &mut applier,
+        &applier,
         root,
         cranpose_ui_graphics::Size::new(400.0, 800.0),
     );
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     measured.expect("the tree measures");
 }
 
@@ -426,7 +426,7 @@ fn a_button_composes_its_content() {
 
 #[test]
 fn a_spacer_reserves_the_size_it_is_given() {
-    let mut composition = run_test_composition(|| {
+    let composition = run_test_composition(|| {
         cranpose_ui::widgets::spacer::Spacer(Modifier::empty().size_points(16.0, 24.0));
     });
     let root = composition
@@ -434,15 +434,15 @@ fn a_spacer_reserves_the_size_it_is_given() {
         .expect("the composition produced no root node");
     let handle = composition.runtime_handle();
     let measured = {
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle);
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
         let measured = measure_layout(
-            &mut applier,
+            &applier,
             root,
             cranpose_ui_graphics::Size::new(400.0, 800.0),
         )
         .expect("the tree measures");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
         measured
     };
     assert_eq!(

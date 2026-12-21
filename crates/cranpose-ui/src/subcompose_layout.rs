@@ -4,8 +4,8 @@ use std::{
 };
 
 use cranpose_core::{
-    ApplierHost, CapturedCompositionContext, Composer, NodeError, NodeId, RuntimeHandle, SlotId,
-    SlotTable, SlotsHost, SubcomposeState,
+    ApplierHandle, CapturedCompositionContext, Composer, MemoryApplier, NodeError, NodeId,
+    RuntimeHandle, SlotId, SlotTable, SlotsHost, SubcomposeState,
 };
 use cranpose_foundation::{
     InvalidationKind, ModifierInvalidation, ModifierInvalidations, NodeCapabilities,
@@ -1186,7 +1186,7 @@ impl SubcomposeLayoutNodeHandle {
     // a composition.
     pub(crate) fn measure_retained(
         &self,
-        applier: &dyn ApplierHost,
+        applier: &ApplierHandle<MemoryApplier>,
         node_id: NodeId,
         constraints: Constraints,
     ) -> Option<MeasureResult> {
@@ -1233,7 +1233,7 @@ impl SubcomposeLayoutNodeHandle {
 
     pub(crate) fn measure_with_callbacks(
         &self,
-        applier: &Rc<dyn ApplierHost>,
+        applier: &ApplierHandle<MemoryApplier>,
         runtime: &RuntimeHandle,
         node_id: NodeId,
         constraints: Constraints,

@@ -112,7 +112,7 @@ impl Screen {
     fn layout(&mut self) -> LayoutBox {
         let root = self.rule.root_id().expect("root");
         self.rule
-            .applier_mut()
+            .applier_handle()
             .compute_layout(root, Size::new(200.0, 200.0))
             .expect("layout")
             .root()
