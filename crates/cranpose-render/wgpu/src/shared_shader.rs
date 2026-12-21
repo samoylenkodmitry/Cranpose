@@ -5,6 +5,10 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::folded_stage_cache::{
+    FoldedStageCache, clear_folded_stage_caches, has_folded_stage_caches,
+};
 use crate::lazy_resource::LazyGpuResource;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::precompiled_stages::DeviceFixedModules;
@@ -46,6 +50,7 @@ pub fn shader_stages_flattened() -> u64 {
 pub(crate) struct Stages<'c> {
     pub(crate) vertex: wgpu::ShaderModule,
     pub(crate) vertex_entry: Cow<'c, str>,
+    pub(crate) vertex_constants: &'c [(&'c str, f64)],
     pub(crate) fragment: wgpu::ShaderModule,
     pub(crate) fragment_entry: Cow<'c, str>,
     pub(crate) constants: &'c [(&'c str, f64)],
@@ -166,7 +171,9 @@ fn register_parsed_cache(cache: &Arc<ParsedCache>) {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn has_parsed_cache() -> bool {
-    HAS_PARSED.load(Ordering::Acquire) || crate::precompiled_stages::has_cached_modules()
+    HAS_PARSED.load(Ordering::Acquire)
+        || has_folded_stage_caches()
+        || crate::precompiled_stages::has_cached_modules()
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
@@ -175,10 +182,10 @@ pub fn parsed_shaders_held() -> bool {
     has_parsed_cache()
 }
 
-// Drops every parsed module, each after its cache's lock and before the
-// next: an idle compiler clears them in the middle of frames, so it
+// Drops every parsed module and folded stage cache, each after its lock and
+// before the next: an idle compiler clears them in the middle of frames, so it
 // allocates nothing. Holding the list's lock across the caches keeps the
-// order of `register_parsed_cache`, which takes no cache's lock.
+// order of registration, which takes no cache's lock.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn clear_parsed_cache() {
     HAS_PARSED.store(false, Ordering::SeqCst);
@@ -194,6 +201,7 @@ pub(crate) fn clear_parsed_cache() {
         true
     });
     drop(caches);
+    clear_folded_stage_caches();
     crate::precompiled_stages::clear_cached_modules();
 }
 
@@ -363,9 +371,15 @@ pub(crate) struct SharedShader {
     #[cfg(not(target_arch = "wasm32"))]
     parsed: Arc<ParsedCache>,
     #[cfg(not(target_arch = "wasm32"))]
+    folded_stages: Arc<FoldedStageCache>,
+    #[cfg(not(target_arch = "wasm32"))]
     dynamic_source: Arc<OnceLock<(u64, Cow<'static, str>)>>,
     #[cfg(not(target_arch = "wasm32"))]
     fixed_modules: Arc<DeviceFixedModules>,
+    #[cfg(not(target_arch = "wasm32"))]
+    spirv_cache: Option<Arc<crate::spirv_disk_cache::SpirvStageCache>>,
+    #[cfg(vulkan_spirv_cache)]
+    vulkan_bindings: Option<Arc<naga::back::spv::BindingMap>>,
     layout: wgpu::PipelineLayout,
 }
 
@@ -386,9 +400,15 @@ impl SharedShader {
             #[cfg(not(target_arch = "wasm32"))]
             parsed: Arc::default(),
             #[cfg(not(target_arch = "wasm32"))]
+            folded_stages: Arc::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             dynamic_source: Arc::new(OnceLock::new()),
             #[cfg(not(target_arch = "wasm32"))]
             fixed_modules: DeviceFixedModules::of(device),
+            #[cfg(not(target_arch = "wasm32"))]
+            spirv_cache: crate::spirv_disk_cache::SpirvStageCache::for_device(device),
+            #[cfg(vulkan_spirv_cache)]
+            vulkan_bindings: None,
             layout: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
                 bind_group_layouts,
@@ -442,23 +462,37 @@ impl SharedShader {
         }
     }
 
+    #[cfg(vulkan_spirv_cache)]
+    fn spirv_source_hash(&self) -> u64 {
+        if let Some(hash) = self.code.source_hash {
+            return hash;
+        }
+        let (hash, _) = self.dynamic_source.get_or_init(|| {
+            let source = (self.code.wgsl)();
+            let hash = cranpose_ui_graphics::runtime_shader_source_hash(&source);
+            (hash, source)
+        });
+        *hash
+    }
+
     fn precompiled_stages<'c>(
         &self,
-        (vertex, fragment): (&'c str, &'c str),
-        constants: &[(&str, f64)],
+        (vertex, vertex_constants): (&'c str, &[(&str, f64)]),
+        (fragment, fragment_constants): (&'c str, &[(&str, f64)]),
     ) -> Option<Stages<'c>> {
         let source_hash = self.precompiled_source_hash()?;
-        let overrides_hash = cranpose_ui_graphics::canonical_shader_overrides_hash(constants);
+        let vs_hash = cranpose_ui_graphics::canonical_shader_overrides_hash(vertex_constants);
+        let fs_hash = cranpose_ui_graphics::canonical_shader_overrides_hash(fragment_constants);
         let vs = crate::precompiled_stages::lookup_precompiled_stage(
             self.backend,
             source_hash,
-            overrides_hash,
+            vs_hash,
             vertex,
         )?;
         let fs = crate::precompiled_stages::lookup_precompiled_stage(
             self.backend,
             source_hash,
-            overrides_hash,
+            fs_hash,
             fragment,
         )?;
         let vertex_module = self.stage_module(&vs)?;
@@ -470,6 +504,7 @@ impl SharedShader {
         Some(Stages {
             vertex: vertex_module,
             vertex_entry: vs.compiled_entry.clone(),
+            vertex_constants: &[],
             fragment: fragment_module,
             fragment_entry: fs.compiled_entry.clone(),
             constants: &[],
@@ -506,6 +541,25 @@ impl SharedShader {
         })
     }
 
+    // Declares each bind group's WGSL binding indices for shaders with sparse
+    // layouts so cached Vulkan SPIR-V matches `wgpu-hal` descriptor compaction.
+    pub(crate) fn with_vulkan_bindings(self, groups: &[(u32, &[u32])]) -> Self {
+        #[cfg(vulkan_spirv_cache)]
+        {
+            Self {
+                vulkan_bindings: Some(Arc::new(crate::spirv_disk_cache::binding_map_from_groups(
+                    groups,
+                ))),
+                ..self
+            }
+        }
+        #[cfg(not(vulkan_spirv_cache))]
+        {
+            let _ = groups;
+            self
+        }
+    }
+
     pub(crate) fn layout(&self) -> &wgpu::PipelineLayout {
         &self.layout
     }
@@ -522,17 +576,29 @@ impl SharedShader {
         (vertex, fragment): (&'c str, &'c str),
         constants: &'c [(&'c str, f64)],
     ) -> Stages<'c> {
+        self.stages_split((vertex, constants), (fragment, constants), constants)
+    }
+
+    // Two pipeline stages whose vertex and fragment override constants are
+    // scoped independently so identical vertex stages deduplicate across
+    // fragment-only variants.
+    pub(crate) fn stages_split<'c>(
+        &self,
+        (vertex, vertex_constants): (&'c str, &'c [(&'c str, f64)]),
+        (fragment, fragment_constants): (&'c str, &'c [(&'c str, f64)]),
+        all_constants: &'c [(&'c str, f64)],
+    ) -> Stages<'c> {
         #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
         if let Some(built_in) = self.code.built_in
             && self.backend == wgpu::Backend::Gl
             // Constant-free WebGL shaders keep sharing one template module until measured.
-            && !constants.is_empty()
+            && !all_constants.is_empty()
         {
             if let Some(list) = crate::first_screen_glsl::listing() {
-                list(built_in.name, (vertex, fragment), constants);
+                list(built_in.name, (vertex, fragment), all_constants);
             }
             if let Some(module) =
-                crate::first_screen_glsl::program(built_in.name, (vertex, fragment), constants)
+                crate::first_screen_glsl::program(built_in.name, (vertex, fragment), all_constants)
                     .and_then(|program| {
                         self.device
                             .create_shader_module_glsl_templates(Some(self.label), program)
@@ -541,24 +607,35 @@ impl SharedShader {
                 return Stages {
                     vertex: module.clone(),
                     vertex_entry: Cow::Borrowed(vertex),
+                    vertex_constants: &[],
                     fragment: module,
                     fragment_entry: Cow::Borrowed(fragment),
                     constants: &[],
                 };
             }
         }
-        if let Some(stages) = self.precompiled_stages((vertex, fragment), constants) {
+        #[cfg(not(all(target_arch = "wasm32", feature = "gl-templates")))]
+        let _: &[(&str, f64)] = all_constants;
+        if let Some(stages) =
+            self.precompiled_stages((vertex, vertex_constants), (fragment, fragment_constants))
+        {
             return stages;
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.should_fold()
             && let Some((vertex_module, fragment_module)) = self
-                .folded(naga::ShaderStage::Vertex, vertex, constants)
-                .zip(self.folded(naga::ShaderStage::Fragment, fragment, constants))
+                .folded(naga::ShaderStage::Vertex, vertex, vertex_constants, None)
+                .zip(self.folded(
+                    naga::ShaderStage::Fragment,
+                    fragment,
+                    fragment_constants,
+                    None,
+                ))
         {
             return Stages {
                 vertex: vertex_module,
                 vertex_entry: Cow::Borrowed(vertex),
+                vertex_constants: &[],
                 fragment: fragment_module,
                 fragment_entry: Cow::Borrowed(fragment),
                 constants: &[],
@@ -568,26 +645,35 @@ impl SharedShader {
         Stages {
             vertex: module.clone(),
             vertex_entry: Cow::Borrowed(vertex),
+            vertex_constants,
             fragment: module,
             fragment_entry: Cow::Borrowed(fragment),
-            constants,
+            constants: fragment_constants,
         }
     }
 
-    // One compute stage module, precompiled or folded and flattened on native backends when enabled.
-    pub(crate) fn compute_stage<'c>(&self, entry: &'c str) -> ComputeStage<'c> {
+    // One compute stage module, precompiled or folded and flattened on native
+    // backends when enabled, using `groups` for Vulkan descriptor compaction
+    // when the compute pipeline's layout differs from `self.layout()`.
+    pub(crate) fn compute_stage_with_bindings<'c>(
+        &self,
+        entry: &'c str,
+        groups: &[(u32, &[u32])],
+    ) -> ComputeStage<'c> {
         if let Some(stage) = self.precompiled_compute_stage(entry) {
             return stage;
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.should_fold()
-            && let Some(module) = self.folded(naga::ShaderStage::Compute, entry, &[])
+            && let Some(module) = self.folded(naga::ShaderStage::Compute, entry, &[], Some(groups))
         {
             return ComputeStage {
                 module,
                 entry: Cow::Borrowed(entry),
             };
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = groups;
         ComputeStage {
             module: self.module().clone(),
             entry: Cow::Borrowed(entry),
@@ -607,21 +693,87 @@ impl SharedShader {
             .get_or_parse(self.label, || self.load_wgsl_source())
     }
 
-    /// The `stage` of entry point `entry` with `constants`, specialized and
-    /// folded into a module of its own, and flattened where wgpu takes the
-    /// flattened module.
+    // The `stage` of entry point `entry` with `constants`, deduplicated in
+    // memory across concurrent variant builds and served from the Vulkan
+    // persisted SPIR-V stage cache when available.
     #[cfg(not(target_arch = "wasm32"))]
     fn folded(
         &self,
         stage: naga::ShaderStage,
         entry: &str,
         constants: &[(&str, f64)],
+        binding_groups: Option<&[(u32, &[u32])]>,
     ) -> Option<wgpu::ShaderModule> {
+        let overrides_hash = cranpose_ui_graphics::canonical_shader_overrides_hash(constants);
+        self.folded_stages
+            .get_or_build(stage, entry, overrides_hash, || {
+                self.build_folded_stage(stage, entry, constants, overrides_hash, binding_groups)
+            })
+    }
+
+    #[cfg(vulkan_spirv_cache)]
+    fn vulkan_binding_map(
+        &self,
+        binding_groups: Option<&[(u32, &[u32])]>,
+    ) -> Option<naga::back::spv::BindingMap> {
+        if let Some(groups) = binding_groups {
+            return Some(crate::spirv_disk_cache::binding_map_from_groups(groups));
+        }
+        if let Some(explicit) = &self.vulkan_bindings {
+            return Some((**explicit).clone());
+        }
+        let parsed = self.parsed()?;
+        crate::spirv_disk_cache::dense_binding_map_from_module(&parsed.0)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn build_folded_stage(
+        &self,
+        stage: naga::ShaderStage,
+        entry: &str,
+        constants: &[(&str, f64)],
+        overrides_hash: u64,
+        binding_groups: Option<&[(u32, &[u32])]>,
+    ) -> Option<wgpu::ShaderModule> {
+        let flatten = !cranpose_core::DIAGNOSTICS.no_shader_flatten.equals("1");
+        #[cfg(vulkan_spirv_cache)]
+        if flatten
+            && self.backend == wgpu::Backend::Vulkan
+            && let Some(spirv_cache) = &self.spirv_cache
+            && let Some(shader) =
+                spirv_cache.lookup_module(self.spirv_source_hash(), stage, entry, overrides_hash)
+        {
+            return Some(shader);
+        }
+        #[cfg(not(vulkan_spirv_cache))]
+        let _: (
+            &Option<Arc<crate::spirv_disk_cache::SpirvStageCache>>,
+            u64,
+            Option<&[(u32, &[u32])]>,
+        ) = (&self.spirv_cache, overrides_hash, binding_groups);
+
         let mut module = self.specialized(stage, entry, constants)?;
-        if !cranpose_core::DIAGNOSTICS.no_shader_flatten.equals("1") {
+        if flatten {
             match cranpose_shader_passes::flatten(&mut module) {
                 Ok(()) => {
                     naga::compact::compact(&mut module, naga::compact::KeepUnused::No);
+                    #[cfg(vulkan_spirv_cache)]
+                    if self.backend == wgpu::Backend::Vulkan
+                        && let Some(spirv_cache) = &self.spirv_cache
+                        && let Some(binding_map) = self.vulkan_binding_map(binding_groups)
+                        && let Some(shader) = spirv_cache.compile_and_store(
+                            self.spirv_source_hash(),
+                            stage,
+                            entry,
+                            overrides_hash,
+                            &module,
+                            binding_map,
+                        )
+                    {
+                        STAGES_FOLDED.fetch_add(1, Ordering::Relaxed);
+                        STAGES_FLATTENED.fetch_add(1, Ordering::Relaxed);
+                        return Some(shader);
+                    }
                     if let Some(shader) = self.created(module) {
                         STAGES_FOLDED.fetch_add(1, Ordering::Relaxed);
                         STAGES_FLATTENED.fetch_add(1, Ordering::Relaxed);

@@ -54,6 +54,8 @@ pub use first_screen_glsl::{
 mod gl_templates {
     include!(concat!(env!("OUT_DIR"), "/gl_templates.rs"));
 }
+#[cfg(not(target_arch = "wasm32"))]
+mod folded_stage_cache;
 #[cfg(test)]
 #[path = "tests/gles_lowering.rs"]
 mod gles_lowering;
@@ -112,6 +114,7 @@ mod shader_cache;
 mod shaders;
 mod shape_pipelines;
 mod shared_shader;
+mod spirv_disk_cache;
 mod target_state;
 #[cfg(test)]
 mod test_support;
@@ -153,6 +156,7 @@ pub use render::{
 pub use scene::{HitRegion, Scene};
 pub use scene_pass::SCENE_DEPTH_FORMAT;
 pub use shared_shader::{shader_stages_flattened, shader_stages_folded};
+pub use spirv_disk_cache::spirv_cache_hits;
 pub use text_system::WgpuTextSystem;
 pub use texture_2d::texture_2d_descriptor;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
@@ -394,7 +398,7 @@ impl WgpuRenderer {
             target,
             self.renderer_epoch,
             None,
-            gpu_target::StartupWorkers::ColdAfterPlaceholder,
+            gpu_target::StartupWorkers::AfterPlaceholder,
             waker,
             (clock, observer),
         )?;

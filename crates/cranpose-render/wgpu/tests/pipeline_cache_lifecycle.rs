@@ -746,9 +746,9 @@ fn a_relaunch_of_the_same_build_leaves_later_screens_to_their_first_draw() {
     );
 }
 
-/// The same build finds what its launches drew in the driver's cache: a
-/// later screen's first draw builds those pipelines in its frame, as cache
-/// hits, instead of drawing placeholders.
+// Even when the loaded driver cache holds a later screen's pipelines, the
+// first draw of that later screen queues them off-frame instead of compiling
+// synchronously on the frame thread, and settles once workers finish.
 #[test]
 fn a_relaunch_of_the_same_build_draws_what_it_recorded_from_the_driver_cache() {
     relaunch_after_a_later_screen(
@@ -765,14 +765,39 @@ fn a_relaunch_of_the_same_build_draws_what_it_recorded_from_the_driver_cache() {
             }
             first_frame_waits(relaunch);
             wait_for_warm_ups();
-            frosted_frame_waits(relaunch);
+            let before = pipelines_created();
+            let mut waits = frosted_frame_waits(relaunch);
+            assert_eq!(
+                pipelines_created() - before,
+                0,
+                "later screen must not compile recorded pipelines synchronously on the frame thread"
+            );
+            assert!(
+                waits > 0,
+                "unbuilt later-screen pipelines must draw placeholders while workers load them"
+            );
+            for _ in 0..4 {
+                wait_for_warm_ups();
+                let before = pipelines_created();
+                waits = frosted_frame_waits(relaunch);
+                assert_eq!(
+                    pipelines_created() - before,
+                    0,
+                    "later screen settle pass must not compile pipelines on the frame thread"
+                );
+                if waits == 0 {
+                    break;
+                }
+            }
+            assert_eq!(
+                waits, 0,
+                "once workers finish loading from the driver cache, the later screen settles"
+            );
             let stats = relaunch
                 .last_frame_stats()
                 .expect("frosted frame statistics");
-            assert_eq!(
-                stats.placeholder_draws, 0,
-                "a pipeline this build recorded is drawn from the driver cache"
-            );
+            assert_eq!(stats.placeholder_draws, 0);
+            assert!(stats.blur_passes > 0);
         },
     );
 }
@@ -1625,10 +1650,8 @@ fn prepared_shader_warm_ups_persist_records_and_fill_offscreen_grid_on_frame_zer
                     .expect("GPU initialized")
                     .features()
                     .contains(wgpu::Features::PIPELINE_CACHE);
-                if !has_pipeline_cache {
-                    cranpose_ui_graphics::request_shader_warm_ups([shader]);
-                    relaunch.prepare_recorded_pipelines(Duration::from_secs(30), &|| false);
-                }
+                cranpose_ui_graphics::request_shader_warm_ups([shader]);
+                relaunch.prepare_recorded_pipelines(Duration::from_secs(30), &|| false);
                 relaunch.set_fresh_fill_limit(Some(cranpose_render_wgpu::FreshFillLimit {
                     fills: std::num::NonZeroU32::new(64).expect("non-zero"),
                     span: Duration::from_millis(200),

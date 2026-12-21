@@ -196,16 +196,6 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         self.slots.warm_on_with(key, CompileLane::WarmUp, compiler);
     }
 
-    // A draw of one of `keys`, which the loaded driver cache holds, builds
-    // it in the frame as a cache hit rather than leave its shape out until
-    // the compiler's threads built it.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn trust_cached(&mut self, keys: impl IntoIterator<Item = ShapePipelineKey>) {
-        for key in keys {
-            self.slots.trust_cached(key);
-        }
-    }
-
     /// Queues the build of `key` and of the interior it lays down on the
     /// demanded lane, handing `awaited` each still to land.
     pub(crate) fn demand_with_interior(
@@ -264,10 +254,7 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         if need.ready && (!self.checks_readiness || self.slots.refresh_ready(key, B::landed)) {
             return false;
         }
-        if self.draws_when_ready
-            && !self.slots.cached(key)
-            && self.slots.warm_on(key, CompileLane::WarmUp).is_some()
-        {
+        if self.draws_when_ready && self.slots.warm_on(key, CompileLane::WarmUp).is_some() {
             // Behind the frame's image, glyph, shadow and composite
             // pipelines, which have no fallback.
             return true;
@@ -332,7 +319,6 @@ impl<B: KeyedBuild> ShapePipelines<B> {
             return false;
         }
         let inline_build = !self.draws_when_ready
-            || self.slots.cached(key)
             || self
                 .slots
                 .compiler
@@ -394,8 +380,6 @@ struct Entry<T> {
     value: Arc<OnceLock<T>>,
     needed: bool,
     ready: bool,
-    // The loaded driver cache holds the value: a draw builds it in the frame.
-    cached: bool,
     queued_epoch: u64,
 }
 
@@ -431,22 +415,12 @@ impl<B: KeyedBuild> Slots<B> {
             value: builder.shared_slot(key),
             needed: false,
             ready: false,
-            cached: false,
             queued_epoch: 0,
         })
     }
 
     fn queued_epoch(&self, key: ShapePipelineKey) -> u64 {
         self.entries.get(&key).map_or(0, |entry| entry.queued_epoch)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn trust_cached(&mut self, key: ShapePipelineKey) {
-        Self::entry(&mut self.entries, &self.builder, key).cached = true;
-    }
-
-    fn cached(&self, key: ShapePipelineKey) -> bool {
-        self.entries.get(&key).is_some_and(|entry| entry.cached)
     }
 
     fn holds_key(&self, key: ShapePipelineKey) -> bool {

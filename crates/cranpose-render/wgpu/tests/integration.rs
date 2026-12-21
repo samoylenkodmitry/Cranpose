@@ -148,6 +148,7 @@ mod shape_mesh_fallback;
 mod shape_pipeline_readiness;
 mod shape_variant_parity;
 mod shared_device_shaders;
+mod startup_worker_gating;
 mod substrate_reference;
 mod surface_atlas;
 mod surface_packet;

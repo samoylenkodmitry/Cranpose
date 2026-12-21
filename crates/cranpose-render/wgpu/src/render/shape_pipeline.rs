@@ -19,7 +19,23 @@ use crate::{
 };
 
 /// The shape shader's source for `mode`, built when its module is parsed.
-pub(super) fn shape_shader_code(mode: RunBufferMode) -> ShaderCode {
+pub(super) fn shape_shader(
+    device: &wgpu::Device,
+    adapter_backend: wgpu::Backend,
+    uniform_layout: &wgpu::BindGroupLayout,
+    run_store: &crate::run_store::RunStore,
+) -> SharedShader {
+    SharedShader::new(
+        device,
+        adapter_backend,
+        "Shape Shader",
+        shape_shader_code(run_store.mode()),
+        &[Some(uniform_layout), Some(run_store.layout())],
+    )
+    .with_vulkan_bindings(&[(0, &[0]), (1, &[1, 2, 3])])
+}
+
+fn shape_shader_code(mode: RunBufferMode) -> ShaderCode {
     if mode.trig_fill {
         ShaderCode::wgsl(|| Cow::Owned(shaders::filling_shape_shader()))
     } else if mode.storage {
@@ -807,9 +823,13 @@ pub(crate) fn create_shape_pipeline(
     let blend = (depth != ShapeDepth::Interior).then(|| blend_state_for_mode(blend_mode));
     let [body_layout, curve_layout] = record_vertex_layouts();
     let instance_layout = [Some(body_layout), Some(curve_layout)];
-    let stages = shader.stages((vertex_entry, fragment_entry), &constants);
-    let vertex_constants = stage_constants(vertex_entry, stages.constants);
-    let fragment_constants = stage_constants(fragment_entry, stages.constants);
+    let vertex_constants = stage_constants(vertex_entry, &constants);
+    let fragment_constants = stage_constants(fragment_entry, &constants);
+    let stages = shader.stages_split(
+        (vertex_entry, &vertex_constants),
+        (fragment_entry, &fragment_constants),
+        &constants,
+    );
 
     create_render_pipeline_logged(
         device,
@@ -824,7 +844,7 @@ pub(crate) fn create_shape_pipeline(
                 module: &stages.vertex,
                 entry_point: Some(stages.vertex_entry.as_ref()),
                 compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &vertex_constants,
+                    constants: stages.vertex_constants,
                     ..wgpu::PipelineCompilationOptions::default()
                 },
                 buffers: &instance_layout,
@@ -833,7 +853,7 @@ pub(crate) fn create_shape_pipeline(
                 module: &stages.fragment,
                 entry_point: Some(stages.fragment_entry.as_ref()),
                 compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &fragment_constants,
+                    constants: stages.constants,
                     ..wgpu::PipelineCompilationOptions::default()
                 },
                 targets: &[Some(wgpu::ColorTargetState {

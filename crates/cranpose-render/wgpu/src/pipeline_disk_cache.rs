@@ -113,12 +113,6 @@ impl FirstScreenPipelines {
     pub(crate) fn uses_driver_cache(self) -> bool {
         matches!(self, Self::Cached)
     }
-
-    // Whether this build already recorded its first-screen pipelines on this
-    // adapter/driver, so background warm-up workers can start immediately.
-    pub(crate) fn has_same_build_records(self) -> bool {
-        !matches!(self, Self::Cold)
-    }
 }
 
 pub(crate) fn load(device: &wgpu::Device) -> Loaded {
@@ -583,11 +577,36 @@ pub(crate) fn create_precompiled_stage_passthrough_module(
         }
         _ => return None,
     };
-    // SAFETY: `payload` bytecode was validated and compiled offline against
-    // Cranpose's fixed shader pipeline layouts (or supplied by the host's
-    // matching external shader compiler).
+    Some(create_validated_passthrough_module(device, desc))
+}
+
+#[cfg(vulkan_spirv_cache)]
+pub(crate) fn create_vulkan_spirv_passthrough_module(
+    device: &wgpu::Device,
+    bytes: &[u8],
+) -> Option<wgpu::ShaderModule> {
+    if bytes.len() < 20 || !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let desc = wgpu::ShaderModuleDescriptorPassthrough {
+        label: Some("Cached Folded SPIR-V Stage"),
+        spirv: Some(std::borrow::Cow::Owned(bytes_to_le_words(bytes))),
+        ..Default::default()
+    };
+    Some(create_validated_passthrough_module(device, desc))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn create_validated_passthrough_module(
+    device: &wgpu::Device,
+    desc: wgpu::ShaderModuleDescriptorPassthrough<'_>,
+) -> wgpu::ShaderModule {
+    // SAFETY: callers only pass SPIR-V/metallib/custom bytecode that was
+    // validated by naga or compiled offline against Cranpose's pipeline layouts.
     #[expect(unsafe_code, reason = "wgpu passthrough loads precompiled bytecode")]
-    Some(unsafe { device.create_shader_module_passthrough(desc) })
+    unsafe {
+        device.create_shader_module_passthrough(desc)
+    }
 }
 
 pub(crate) fn prebuilt_metal_archive_active(device: &wgpu::Device) -> bool {

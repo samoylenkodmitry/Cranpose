@@ -63,6 +63,7 @@ fn pipeline(device: &wgpu::Device, shader: &SharedShader, tint: f64) -> wgpu::Re
     let stages = super::Stages {
         vertex: module.clone(),
         vertex_entry: Cow::Borrowed("vs_main"),
+        vertex_constants: &[],
         fragment: module,
         fragment_entry: Cow::Borrowed("fs_main"),
         constants: &constants,
