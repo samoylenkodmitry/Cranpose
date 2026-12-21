@@ -538,13 +538,17 @@ fn a_blit_drawn_through_a_stand_in_is_built_ahead_on_the_next_launch() {
     drop(first_device);
     wait_for_cache_file(&cache);
 
-    let device = device_for_mode(true, "stand-in-blit-relaunch");
-    let mut relaunch = support::LockedRenderer::on_device_compiling_in_background(&device);
-    assert!(relaunch.wait_for_background_pipelines(Duration::from_secs(30)));
-    let hold = CompileHoldGuard::install();
-    let frame0 = support::capture_graph(&mut relaunch, &with_card(), WIDTH, HEIGHT);
-    let stats0 = relaunch.last_frame_stats().expect("relaunch frame 0");
-    drop(hold);
+    let (frame0, stats0) = {
+        let device = device_for_mode(true, "stand-in-blit-relaunch");
+        let mut relaunch = support::LockedRenderer::on_device_compiling_in_background(&device);
+        assert!(relaunch.wait_for_background_pipelines(Duration::from_secs(30)));
+        let hold = CompileHoldGuard::install();
+        let frame0 = support::capture_graph(&mut relaunch, &with_card(), WIDTH, HEIGHT);
+        let stats0 = relaunch.last_frame_stats().expect("relaunch frame 0");
+        drop(hold);
+        drop(relaunch);
+        (frame0, stats0)
+    };
     assert_eq!(
         stats0.instant_draws, 0,
         "the relaunch built the no-depth blit ahead: {stats0:?}"
