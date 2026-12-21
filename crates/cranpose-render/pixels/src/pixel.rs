@@ -9,7 +9,10 @@ use cranpose_render_common::{
 };
 use cranpose_ui_graphics::BlendMode;
 
-use crate::draw::{blend_pixel, unit_byte};
+use crate::{
+    draw::{Target, blend_pixel, unit_byte},
+    scene::BackdropBlurDraw,
+};
 
 // How a format takes a gradient's colors.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -89,6 +92,9 @@ pub(crate) trait Pixel: GlyphPixel {
 
     // The pixels as a text paints over them.
     fn text_rows(pixels: &mut [Self]) -> TextPixelRows<'_>;
+
+    // Blurs the already-rendered pixels behind `draw` within its clipped shape.
+    fn blur_backdrop(_target: &mut Target<'_, Self>, _draw: &BackdropBlurDraw) {}
 }
 
 impl Pixel for [u8; 4] {
@@ -154,6 +160,10 @@ impl Pixel for [u8; 4] {
 
     fn text_rows(pixels: &mut [Self]) -> TextPixelRows<'_> {
         TextPixelRows::Rgba(pixels)
+    }
+
+    fn blur_backdrop(target: &mut Target<'_, Self>, draw: &BackdropBlurDraw) {
+        crate::draw::blur::blur_backdrop(target, draw);
     }
 }
 

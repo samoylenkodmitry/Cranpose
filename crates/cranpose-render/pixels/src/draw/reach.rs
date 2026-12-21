@@ -29,6 +29,7 @@ impl RasterScene {
                 Some(draw.shadow.bounds.translate(snap.x, snap.y))
             }
             RenderItem::Text(_) => None,
+            RenderItem::BackdropBlur(index) => Some(self.backdrop_blurs[index].rect),
         }
     }
 
@@ -107,6 +108,7 @@ impl ItemRef<'_> {
                 clip_rect_to_window(shadow.bounds, clip, window)
             }
             ItemRef::Text(draw) => text_bounds(draw, window),
+            ItemRef::BackdropBlur(draw) => clip_rect_to_window(draw.rect, draw.clip, window),
         }
     }
 }

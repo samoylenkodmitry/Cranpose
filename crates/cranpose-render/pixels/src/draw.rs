@@ -17,6 +17,7 @@ use crate::{
     scene::{Outline, RasterScene, Scene},
 };
 
+pub(crate) mod blur;
 mod image;
 mod reach;
 mod row_runs;
@@ -144,7 +145,7 @@ impl ClipBounds {
             .all(|edge| edge.abs() <= limit)
     }
 
-    fn overlaps(self, other: Self) -> bool {
+    pub(crate) fn overlaps(self, other: Self) -> bool {
         self.min_x < other.max_x
             && other.min_x < self.max_x
             && self.min_y < other.max_y
@@ -433,6 +434,7 @@ pub(crate) fn draw_item<P: Pixel>(
                 draw_text(target, draw, diagnostics, text);
             }
         }
+        RenderItem::BackdropBlur(index) => P::blur_backdrop(target, &scene.backdrop_blurs[index]),
     }
 }
 
@@ -442,6 +444,7 @@ pub(crate) enum RenderItem {
     Image(usize),
     Text(usize),
     Shadow(usize),
+    BackdropBlur(usize),
 }
 
 /// Draws one pass of an elevation shadow: its color at the shadow's

@@ -12,8 +12,8 @@ use cranpose_render_common::{
 };
 use cranpose_ui::TextStyle;
 use cranpose_ui_graphics::{
-    ArcGeometry, BlendMode, Brush, Color, ColorFilter, ImageBitmap, ImageSampling, LineGeometry,
-    Point, Rect, RoundedCornerShape, Stroke, Trapezoid,
+    ArcGeometry, BlendMode, Brush, Color, ColorFilter, CornerRadii, ImageBitmap, ImageSampling,
+    LineGeometry, Point, Rect, RoundedCornerShape, Stroke, Trapezoid,
 };
 
 use crate::{
@@ -194,6 +194,16 @@ pub(crate) struct ShadowDraw {
     pub clip: Option<Rect>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BackdropBlurDraw {
+    pub rect: Rect,
+    pub snap_anchor: Option<Point>,
+    pub radii: Option<CornerRadii>,
+    pub clip: Option<Rect>,
+    pub radius_x: f32,
+    pub radius_y: f32,
+}
+
 impl TextDraw {
     pub(crate) fn layer_paint(&self) -> &LayerPaint {
         const NONE: LayerPaint = LayerPaint::NONE;
@@ -283,6 +293,7 @@ pub(crate) struct ItemCounts {
     pub images: usize,
     pub texts: usize,
     pub shadows: usize,
+    pub backdrop_blurs: usize,
 }
 
 impl ItemCounts {
@@ -293,6 +304,7 @@ impl ItemCounts {
             images: self.images - start.images,
             texts: self.texts - start.texts,
             shadows: self.shadows - start.shadows,
+            backdrop_blurs: self.backdrop_blurs - start.backdrop_blurs,
         }
     }
 
@@ -305,6 +317,7 @@ impl ItemCounts {
             images: self.images - removed.images + added.images,
             texts: self.texts - removed.texts + added.texts,
             shadows: self.shadows - removed.shadows + added.shadows,
+            backdrop_blurs: self.backdrop_blurs - removed.backdrop_blurs + added.backdrop_blurs,
         }
     }
 
@@ -315,6 +328,8 @@ impl ItemCounts {
             images: to.images + self.images.saturating_sub(from.images),
             texts: to.texts + self.texts.saturating_sub(from.texts),
             shadows: to.shadows + self.shadows.saturating_sub(from.shadows),
+            backdrop_blurs: to.backdrop_blurs
+                + self.backdrop_blurs.saturating_sub(from.backdrop_blurs),
         }
     }
 }
@@ -409,6 +424,7 @@ pub(crate) struct RasterScene {
     pub images: Vec<ImageDraw>,
     pub texts: Vec<TextDraw>,
     pub shadows: Vec<ShadowDraw>,
+    pub backdrop_blurs: Vec<BackdropBlurDraw>,
     /// Every item in the order it was pushed, which is the order it draws in.
     pub order: Vec<RenderItem>,
     /// A record for each layer the scene was built from, in the order the
@@ -449,6 +465,7 @@ impl RasterScene {
             images: Vec::new(),
             texts: Vec::new(),
             shadows: Vec::new(),
+            backdrop_blurs: Vec::new(),
             order: Vec::new(),
             subtrees: Vec::new(),
             passed_down: Vec::new(),
@@ -468,6 +485,7 @@ impl RasterScene {
         self.images.clear();
         self.texts.clear();
         self.shadows.clear();
+        self.backdrop_blurs.clear();
         self.order.clear();
         self.subtrees.clear();
         self.passed_down.clear();
@@ -517,6 +535,7 @@ impl RasterScene {
             images: self.images.len(),
             texts: self.texts.len(),
             shadows: self.shadows.len(),
+            backdrop_blurs: self.backdrop_blurs.len(),
         }
     }
 
@@ -527,6 +546,7 @@ impl RasterScene {
             RenderItem::Image(index) => ItemRef::Image(&self.images[index]),
             RenderItem::Text(index) => ItemRef::Text(&self.texts[index]),
             RenderItem::Shadow(index) => ItemRef::Shadow(&self.shadows[index]),
+            RenderItem::BackdropBlur(index) => ItemRef::BackdropBlur(&self.backdrop_blurs[index]),
         }
     }
 
@@ -640,6 +660,11 @@ impl RasterScene {
                 .get(run(from.shadows, stop.shadows))
                 .unwrap_or_default(),
         );
+        self.backdrop_blurs.extend_from_slice(
+            old.backdrop_blurs
+                .get(run(from.backdrop_blurs, stop.backdrop_blurs))
+                .unwrap_or_default(),
+        );
         let moved = |index: usize, from: usize, to: usize| to + index.saturating_sub(from);
         // A run that lands where it was in the old scene, as every run
         // before the first change does, keeps its indices.
@@ -659,14 +684,8 @@ impl RasterScene {
             }
             self.order.extend_from_slice(order);
         } else {
-            self.order.extend(order.iter().map(|item| match *item {
-                RenderItem::Shape(index) => RenderItem::Shape(moved(index, from.shapes, to.shapes)),
-                RenderItem::Image(index) => RenderItem::Image(moved(index, from.images, to.images)),
-                RenderItem::Text(index) => RenderItem::Text(moved(index, from.texts, to.texts)),
-                RenderItem::Shadow(index) => {
-                    RenderItem::Shadow(moved(index, from.shadows, to.shadows))
-                }
-            }));
+            self.order
+                .extend(order.iter().map(|&item| remap_item(item, from, to)));
         }
         self.subtrees
             .extend_from_slice(old.subtrees.get(records).unwrap_or_default());
@@ -772,6 +791,10 @@ impl RasterScene {
         });
     }
 
+    pub(crate) fn push_backdrop_blur(&mut self, draw: BackdropBlurDraw) {
+        self.push_item(draw);
+    }
+
     pub(crate) fn push_pixel_snapped_shape(
         &mut self,
         rect: Rect,
@@ -837,5 +860,18 @@ impl RasterScene {
 impl Default for RasterScene {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+fn remap_item(item: RenderItem, from: ItemCounts, to: ItemCounts) -> RenderItem {
+    let moved = |index: usize, from: usize, to: usize| to + index.saturating_sub(from);
+    match item {
+        RenderItem::Shape(index) => RenderItem::Shape(moved(index, from.shapes, to.shapes)),
+        RenderItem::Image(index) => RenderItem::Image(moved(index, from.images, to.images)),
+        RenderItem::Text(index) => RenderItem::Text(moved(index, from.texts, to.texts)),
+        RenderItem::Shadow(index) => RenderItem::Shadow(moved(index, from.shadows, to.shadows)),
+        RenderItem::BackdropBlur(index) => {
+            RenderItem::BackdropBlur(moved(index, from.backdrop_blurs, to.backdrop_blurs))
+        }
     }
 }
