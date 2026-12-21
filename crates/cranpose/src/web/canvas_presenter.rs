@@ -19,6 +19,24 @@ impl ShowsScene for WebRenderer {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WebPresentResult {
+    Visible,
+    Hidden,
+    NotPresented,
+}
+
+pub(crate) struct CanvasPresenterArgs {
+    pub(crate) surface: Rc<wgpu::Surface<'static>>,
+    pub(crate) config: Rc<RefCell<wgpu::SurfaceConfiguration>>,
+    pub(crate) dirty: Rc<Cell<bool>>,
+    pub(crate) request_frame: Rc<dyn Fn()>,
+    pub(crate) on_visible_outside_raf: Rc<dyn Fn()>,
+    pub(crate) landing: Rc<PipelineLanding>,
+    pub(crate) device_loss: Rc<WebDeviceLoss>,
+    pub(crate) app: std::rc::Weak<RefCell<AppShell<WebRenderer>>>,
+}
+
 // Draws frames into the canvas.
 pub(crate) struct CanvasPresenter {
     surface: Rc<wgpu::Surface<'static>>,
@@ -39,15 +57,17 @@ pub(crate) struct CanvasPresenter {
 }
 
 impl CanvasPresenter {
-    pub(crate) fn new(
-        surface: Rc<wgpu::Surface<'static>>,
-        config: Rc<RefCell<wgpu::SurfaceConfiguration>>,
-        dirty: Rc<Cell<bool>>,
-        request_frame: Rc<dyn Fn()>,
-        landing: Rc<PipelineLanding>,
-        device_loss: Rc<WebDeviceLoss>,
-        app: std::rc::Weak<RefCell<AppShell<WebRenderer>>>,
-    ) -> Rc<Self> {
+    pub(crate) fn new(args: CanvasPresenterArgs) -> Rc<Self> {
+        let CanvasPresenterArgs {
+            surface,
+            config,
+            dirty,
+            request_frame,
+            on_visible_outside_raf,
+            landing,
+            device_loss,
+            app,
+        } = args;
         let redraw: Rc<dyn Fn()> = {
             let dirty = Rc::clone(&dirty);
             let request_frame = Rc::clone(&request_frame);
@@ -61,9 +81,14 @@ impl CanvasPresenter {
             let request_redraw = Rc::clone(&redraw);
             let draw_now: Rc<dyn Fn()> = {
                 let app = std::rc::Weak::clone(&app);
+                let on_visible_outside_raf = Rc::clone(&on_visible_outside_raf);
                 Rc::new(move || match (presenter.upgrade(), app.upgrade()) {
                     (Some(presenter), Some(app)) if app.try_borrow_mut().is_ok() => {
-                        presenter.present(&app, web_time::Instant::now());
+                        if presenter.present(&app, web_time::Instant::now())
+                            == WebPresentResult::Visible
+                        {
+                            on_visible_outside_raf();
+                        }
                     }
                     _ => request_redraw(),
                 })
@@ -111,17 +136,17 @@ impl CanvasPresenter {
         &self,
         app: &RefCell<AppShell<WebRenderer>>,
         started_at: web_time::Instant,
-    ) -> bool {
+    ) -> WebPresentResult {
         if self.landing.check_failed_pipelines()
             || !self.landing.may_draw()
             || self.landing.yields_first_frame(&self.draw_now)
         {
-            return false;
+            return WebPresentResult::NotPresented;
         }
         {
             let mut app_mut = app.borrow_mut();
             if app_mut.renderer().scene().root_layer().is_none() {
-                return false;
+                return WebPresentResult::NotPresented;
             }
             if app_mut
                 .renderer()
@@ -129,17 +154,17 @@ impl CanvasPresenter {
                 .is_some_and(cranpose_render_wgpu::WgpuRenderer::defer_frame_if_submit_queue_full)
             {
                 self.dirty.set(true);
-                return false;
+                return WebPresentResult::NotPresented;
             }
         }
         let config = self.config.borrow();
         match current_surface_texture(&self.surface, "web") {
             SurfaceFrame::Ready(output) => {
                 let size = (output.texture.width(), output.texture.height());
-                let (action, deferred) = {
+                let (action, deferred, hides) = {
                     let mut app_mut = app.borrow_mut();
                     let Some(wgpu_renderer) = app_mut.renderer().as_wgpu() else {
-                        return false;
+                        return WebPresentResult::NotPresented;
                     };
                     self.landing.begin_frame(wgpu_renderer);
                     let result = render_surface_frame(wgpu_renderer, &output, config.format, size);
@@ -150,8 +175,9 @@ impl CanvasPresenter {
                         ))
                     );
                     let action = surface_render_action(result, wgpu_renderer.try_device(), "web");
+                    let mut hides = false;
                     if action == SurfaceRenderAction::Present {
-                        let hides = self.landing.end_frame(&self.redraw, &self.draw_now);
+                        hides = self.landing.end_frame(&self.redraw, &self.draw_now);
                         if hides {
                             wgpu_renderer.hide_drawn_frame(&surface_view(&output, config.format));
                         }
@@ -163,7 +189,7 @@ impl CanvasPresenter {
                         }
                         app_mut.record_presented_frame(started_at, web_time::Instant::now());
                     }
-                    (action, deferred)
+                    (action, deferred, hides)
                 };
                 self.dirty.set(matches!(
                     action,
@@ -175,35 +201,50 @@ impl CanvasPresenter {
                 {
                     (self.request_frame)();
                 }
-                action == SurfaceRenderAction::Present
+                present_result(action, hides)
             }
             SurfaceFrame::Reconfigure => {
-                self.dirty.set(true);
-                if self.device_loss.note_if_device_invalid() {
-                    (self.request_frame)();
-                    return false;
-                }
-                {
-                    let mut app_mut = app.borrow_mut();
-                    if let Some(device) = app_mut.renderer().as_wgpu().and_then(|r| r.try_device())
-                    {
-                        self.surface.configure(device, &config);
-                    } else {
-                        log::error!(
-                            "web surface reconfigure skipped: GPU renderer is not initialized"
-                        );
-                    }
-                }
-                (self.request_frame)();
-                false
+                self.reconfigure_surface(app, &config);
+                WebPresentResult::NotPresented
             }
             SurfaceFrame::Skip => {
                 self.dirty.set(true);
                 if self.device_loss.note_if_device_invalid() {
                     (self.request_frame)();
                 }
-                false
+                WebPresentResult::NotPresented
             }
         }
+    }
+
+    fn reconfigure_surface(
+        &self,
+        app: &RefCell<AppShell<WebRenderer>>,
+        config: &wgpu::SurfaceConfiguration,
+    ) {
+        self.dirty.set(true);
+        if self.device_loss.note_if_device_invalid() {
+            (self.request_frame)();
+            return;
+        }
+        {
+            let mut app_mut = app.borrow_mut();
+            if let Some(device) = app_mut.renderer().as_wgpu().and_then(|r| r.try_device()) {
+                self.surface.configure(device, config);
+            } else {
+                log::error!("web surface reconfigure skipped: GPU renderer is not initialized");
+            }
+        }
+        (self.request_frame)();
+    }
+}
+
+fn present_result(action: SurfaceRenderAction, hides: bool) -> WebPresentResult {
+    if action != SurfaceRenderAction::Present {
+        WebPresentResult::NotPresented
+    } else if hides {
+        WebPresentResult::Hidden
+    } else {
+        WebPresentResult::Visible
     }
 }

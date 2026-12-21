@@ -23,6 +23,11 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ENABLE_MIRROR } from "../cdp.mjs";
 import { GPU_FLAGS, launchChrome } from "../chrome.mjs";
+import {
+    FIRST_FRAME_COMMIT_PROBE,
+    validateFirstFrameCommitStats,
+    waitForFirstFrameCommitStats,
+} from "../first-frame-commit.mjs";
 
 const url = process.argv[2];
 const output = process.argv[3];
@@ -617,6 +622,23 @@ try {
             c => c.dirty[2] < c.canvasW || c.dirty[3] < c.canvasH,
         );
         assert.equal(hasPartialDirty, true, `${label}: incremental updates upload partial dirty rects`);
+    });
+
+    await runCase("CPU 2D canvas commits Frame 0 before Frame 1 runs", ["--window-size=900,700", ...NO_GPU_FLAGS], async (cdp, label) => {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+            width: 900,
+            height: 700,
+            deviceScaleFactor: 1,
+            mobile: false,
+        });
+        await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: FIRST_FRAME_COMMIT_PROBE });
+        const animUrl = new URL(url);
+        animUrl.searchParams.set("tab", "gauntlet");
+        animUrl.searchParams.set("backend", "cpu");
+        await cdp.send("Page.navigate", { url: animUrl.href });
+        const stats = await waitForFirstFrameCommitStats(cdp);
+        const errors = validateFirstFrameCommitStats(stats, label);
+        assert.deepEqual(errors, [], errors.join("; "));
     });
 } catch (error) {
     failure = error;

@@ -13,7 +13,8 @@ use super::backend_host::BackendStart;
 use super::{
     accessibility_options::initial_display_scale,
     backend_host::{
-        CanvasMetrics, WebReshapeTarget, build_presenter, start_backend, unpack_started,
+        CanvasMetrics, WebFramePresent, WebReshapeTarget, build_presenter, start_backend,
+        unpack_started,
     },
     renderer::WebRenderer,
 };
@@ -421,12 +422,7 @@ pub async fn run(
     let render_loop: RenderLoop = Rc::new(RefCell::new(None));
     let frame_pending = Rc::new(Cell::new(false));
     let frame_timer = Rc::new(WebFrameTimer::default());
-    let request_frame: Rc<dyn Fn()> = {
-        let frame_pending = Rc::clone(&frame_pending);
-        let render_loop = Rc::clone(&render_loop);
-        let frame_timer = Rc::clone(&frame_timer);
-        Rc::new(move || request_web_frame(&frame_pending, &render_loop, Some(&frame_timer)))
-    };
+    let request_frame = make_request_frame(&frame_pending, &render_loop, &frame_timer);
     super::host_surface::wake_with(Rc::clone(&request_frame));
     let accessibility = initial_accessibility_bridge(
         settings.web_accessibility_on_start,
@@ -462,6 +458,8 @@ pub async fn run(
     );
     let canvas_watch = start_canvas_watch(&canvas, &reshape, device_size);
 
+    let initial_phase = Rc::new(Cell::new(InitialFramePhase::PendingPresent));
+    let on_visible_outside_raf = outside_raf_present_hook(&initial_phase, &request_frame);
     let presenter = build_presenter(
         unpacked.presenter_handles,
         &window,
@@ -469,6 +467,7 @@ pub async fn run(
         &app,
         &surface_dirty,
         &request_frame,
+        &on_visible_outside_raf,
     )?;
 
     let deferred_setup = PostFirstPresentArgs {
@@ -497,13 +496,14 @@ pub async fn run(
         frame_timer,
         render_loop,
         request_frame,
+        initial_phase,
         custom_cursor_size: settings.custom_cursor_size,
         #[cfg(feature = "webview")]
         platform_env,
     });
     // Frame 0 is already composed and laid out by `AppShell::new_with_display_scale`;
     // draw and present it immediately rather than waiting an extra rAF tick.
-    run_frame();
+    run_frame(FrameInvocation::Startup);
 
     // Defer non-Frame-0 listeners (input, clipboard, drop, battery, lifecycle,
     // media-query watchers, and inactive accessibility bridge) until after Frame 0
@@ -626,6 +626,19 @@ fn install_post_first_present(args: PostFirstPresentArgs) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InitialFramePhase {
+    PendingPresent,
+    AwaitingCommit,
+    Running,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameInvocation {
+    Startup,
+    AnimationFrame,
+}
+
 struct FrameLoopArgs {
     document: web_sys::Document,
     canvas: HtmlCanvasElement,
@@ -639,12 +652,13 @@ struct FrameLoopArgs {
     frame_timer: Rc<WebFrameTimer>,
     render_loop: RenderLoop,
     request_frame: Rc<dyn Fn()>,
+    initial_phase: Rc<Cell<InitialFramePhase>>,
     custom_cursor_size: crate::app_launcher::CustomCursorSize,
     #[cfg(feature = "webview")]
     platform_env: Rc<crate::platform_env::PlatformEnvironment>,
 }
 
-fn install_frame_loop(args: FrameLoopArgs) -> Rc<dyn Fn()> {
+fn install_frame_loop(args: FrameLoopArgs) -> Rc<dyn Fn(FrameInvocation)> {
     let FrameLoopArgs {
         document,
         canvas,
@@ -658,6 +672,7 @@ fn install_frame_loop(args: FrameLoopArgs) -> Rc<dyn Fn()> {
         frame_timer,
         render_loop,
         request_frame,
+        initial_phase,
         custom_cursor_size,
         #[cfg(feature = "webview")]
         platform_env,
@@ -671,16 +686,30 @@ fn install_frame_loop(args: FrameLoopArgs) -> Rc<dyn Fn()> {
     #[cfg(feature = "webview")]
     let webview_canvas = canvas.clone();
     let idle_work = super::idle_work::IdleWork::new(&app, &frame_pending, &request_frame);
-    let initial_present_pending = Cell::new(true);
 
-    let run_frame: Rc<dyn Fn()> = Rc::new(move || {
+    let run_frame: Rc<dyn Fn(FrameInvocation)> = Rc::new(move |invocation| {
         let frame_started_at = web_time::Instant::now();
         frame_pending.set(false);
+        if initial_phase.get() == InitialFramePhase::AwaitingCommit {
+            // Frame 0 drew outside rAF (synchronously during startup or via
+            // async pipeline landing); let this BeginMainFrame commit that
+            // backbuffer before Frame 1 recomposes and overwrites the canvas.
+            initial_phase.set(InitialFramePhase::Running);
+            let frame_driver = WebPlatformFrameDriver {
+                frame_timer: &frame_timer,
+                frame_pending: &frame_pending,
+                render_loop: &render_loop_for_deadline,
+            };
+            let schedule = schedule_next_frame(&app, &accessibility, &frame_driver);
+            idle_work.queue_after_frame(frame_started_at, schedule);
+            return;
+        }
         frame_running.set(true);
         canvas_watch.follow();
         #[cfg(feature = "webview")]
         webviews.borrow_mut().dispatch(&platform_env.native_views);
-        let update_result = if initial_present_pending.get() {
+        let settling_initial = initial_phase.get() == InitialFramePhase::PendingPresent;
+        let update_result = if settling_initial {
             app.borrow_mut().settle_initial_frame()
         } else {
             app.borrow_mut().update()
@@ -705,9 +734,7 @@ fn install_frame_loop(args: FrameLoopArgs) -> Rc<dyn Fn()> {
             sync_accessibility_bridge(&accessibility, &document, &app);
         }
 
-        if presenter.present_if_needed(&app, update_result, frame_started_at) {
-            initial_present_pending.set(false);
-        }
+        let presented = presenter.present_if_needed(&app, update_result, frame_started_at);
 
         frame_running.set(false);
         let frame_driver = WebPlatformFrameDriver {
@@ -715,20 +742,26 @@ fn install_frame_loop(args: FrameLoopArgs) -> Rc<dyn Fn()> {
             frame_pending: &frame_pending,
             render_loop: &render_loop_for_deadline,
         };
-        let schedule = app.borrow().schedule_platform_frame(&frame_driver);
-        if schedule.is_idle() {
-            release_kept_copy_when_idle(&app);
+        let schedule = schedule_next_frame(&app, &accessibility, &frame_driver);
+        if settling_initial && presented == WebFramePresent::Visible {
+            if invocation == FrameInvocation::Startup {
+                initial_phase.set(InitialFramePhase::AwaitingCommit);
+                if !frame_pending.get() {
+                    request_frame();
+                }
+            } else {
+                initial_phase.set(InitialFramePhase::Running);
+                idle_work.queue_after_frame(frame_started_at, schedule);
+            }
+        } else {
+            idle_work.queue_after_frame(frame_started_at, schedule);
         }
-        if accessibility.borrow().is_some() {
-            wake_for_accessibility(&accessibility, &frame_driver, schedule);
-        }
-        idle_work.queue_after_frame(frame_started_at, schedule);
     });
 
     {
         let run_frame = Rc::clone(&run_frame);
         *render_loop.borrow_mut() = Some(Closure::wrap(Box::new(move || {
-            run_frame();
+            run_frame(FrameInvocation::AnimationFrame);
         }) as Box<dyn FnMut()>));
     }
     run_frame
@@ -756,6 +789,46 @@ fn sync_accessibility_bridge(
     {
         log::error!("web accessibility sync failed: {error:?}");
     }
+}
+
+fn make_request_frame(
+    frame_pending: &Rc<Cell<bool>>,
+    render_loop: &RenderLoop,
+    frame_timer: &Rc<WebFrameTimer>,
+) -> Rc<dyn Fn()> {
+    let frame_pending = Rc::clone(frame_pending);
+    let render_loop = Rc::clone(render_loop);
+    let frame_timer = Rc::clone(frame_timer);
+    Rc::new(move || request_web_frame(&frame_pending, &render_loop, Some(&frame_timer)))
+}
+
+fn outside_raf_present_hook(
+    initial_phase: &Rc<Cell<InitialFramePhase>>,
+    request_frame: &Rc<dyn Fn()>,
+) -> Rc<dyn Fn()> {
+    let initial_phase = Rc::clone(initial_phase);
+    let request_frame = Rc::clone(request_frame);
+    Rc::new(move || {
+        if initial_phase.get() == InitialFramePhase::PendingPresent {
+            initial_phase.set(InitialFramePhase::AwaitingCommit);
+            request_frame();
+        }
+    })
+}
+
+fn schedule_next_frame(
+    app: &RefCell<AppShell<WebRenderer>>,
+    accessibility: &RefCell<Option<super::accessibility::WebAccessibilityBridge>>,
+    frame_driver: &WebPlatformFrameDriver<'_>,
+) -> FrameSchedule {
+    let schedule = app.borrow().schedule_platform_frame(frame_driver);
+    if schedule.is_idle() {
+        release_kept_copy_when_idle(app);
+    }
+    if accessibility.borrow().is_some() {
+        wake_for_accessibility(accessibility, frame_driver, schedule);
+    }
+    schedule
 }
 
 #[inline(never)]

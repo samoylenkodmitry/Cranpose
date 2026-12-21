@@ -16,6 +16,11 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ENABLE_MIRROR } from "../cdp.mjs";
 import { GPU_FLAGS, launchChrome } from "../chrome.mjs";
+import {
+    FIRST_FRAME_COMMIT_PROBE,
+    validateFirstFrameCommitStats,
+    waitForFirstFrameCommitStats,
+} from "../first-frame-commit.mjs";
 
 const url = process.argv[2];
 const output = process.argv[3];
@@ -511,6 +516,34 @@ async function sameAsWebGpu() {
 
 // A press at the middle of the counter page's Increment button, where the
 // page shows it, counts once.
+// An animated page's synchronous Frame 0 must commit on the first
+// BeginMainFrame before Frame 1 draws and overwrites the canvas.
+async function firstFrameCommitsBeforeFrameOne() {
+    logStep("(first-frame-commit)");
+    const start = cdp.logs.length;
+    const errors = [];
+    const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: FIRST_FRAME_COMMIT_PROBE,
+    });
+    let summary = "";
+    try {
+        const tab = backend === "webgpu" ? "animations" : "gauntlet";
+        await open(`tab=${tab}`, backend);
+        const stats = await waitForFirstFrameCommitStats(cdp);
+        errors.push(...validateFirstFrameCommitStats(stats, `(${backend} first-frame-commit)`));
+        summary = `f0=${stats.frame0PresentsOutsideRaf} commitRaf=${stats.presentsInCommitRaf} after=${stats.presentsAfterCommitRaf}`;
+        await leave();
+    } catch (error) {
+        errors.push(String(error));
+    } finally {
+        await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    }
+    errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line)));
+    results.push({ page: "(first-frame-commit)", errors, console: cdp.logs.slice(start) });
+    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} (first-frame-commit) ${summary}`);
+    for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
+}
+
 async function pressCounts() {
     logStep("(press)");
     const start = cdp.logs.length;
@@ -1412,6 +1445,7 @@ try {
     })()`));
     assert.ok(pages, "the default page did not start, so the demo's page list is unknown");
     for (const [index, query] of pages.entries()) await visit(query, index + 1);
+    await firstFrameCommitsBeforeFrameOne();
     await pressCounts();
     await explainerScrollInvariant();
     if (backend === "webgpu") {
