@@ -307,6 +307,7 @@ pub(crate) struct DevicePipelineCache {
     pub(crate) runtime_shaders: Arc<SharedRuntimeShaders>,
     pub(crate) device_pipelines: Arc<crate::shared_device_pipelines::SharedDevicePipelines>,
     // Keeps the weak entry in `spirv_disk_cache` alive for this device even without a persist watcher.
+    #[cfg(vulkan_spirv_cache)]
     _spirv_cache: Option<Arc<crate::spirv_disk_cache::SpirvStageCache>>,
     watcher: Option<PersistWatcher>,
 }
@@ -377,10 +378,12 @@ impl DevicePipelineCache {
         if let Some(cache) = Self::find_live(&mut live, device) {
             return cache;
         }
+        #[cfg(vulkan_spirv_cache)]
         let spirv_cache = crate::spirv_disk_cache::SpirvStageCache::load(device, build_key);
         let recorder = PipelineRecorder::default();
         let watcher = pipeline_disk_cache::spawn_persist_watcher(
             cache.clone(),
+            #[cfg(vulkan_spirv_cache)]
             spirv_cache.clone(),
             Arc::clone(&records),
             recorder.clone(),
@@ -395,6 +398,7 @@ impl DevicePipelineCache {
             recorder,
             runtime_shaders: Arc::default(),
             device_pipelines: Arc::default(),
+            #[cfg(vulkan_spirv_cache)]
             _spirv_cache: spirv_cache,
             watcher,
         });

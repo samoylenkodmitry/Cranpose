@@ -114,6 +114,7 @@ mod shader_cache;
 mod shaders;
 mod shape_pipelines;
 mod shared_shader;
+#[cfg(vulkan_spirv_cache)]
 mod spirv_disk_cache;
 mod target_state;
 #[cfg(test)]
@@ -156,7 +157,14 @@ pub use render::{
 pub use scene::{HitRegion, Scene};
 pub use scene_pass::SCENE_DEPTH_FORMAT;
 pub use shared_shader::{shader_stages_flattened, shader_stages_folded};
+#[cfg(vulkan_spirv_cache)]
 pub use spirv_disk_cache::spirv_cache_hits;
+/// Returns how many folded Vulkan shader stages this process loaded from the
+/// persisted SPIR-V stage cache without invoking runtime WGSL parsing or folding.
+#[cfg(not(vulkan_spirv_cache))]
+pub fn spirv_cache_hits() -> u64 {
+    0
+}
 pub use text_system::WgpuTextSystem;
 pub use texture_2d::texture_2d_descriptor;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]

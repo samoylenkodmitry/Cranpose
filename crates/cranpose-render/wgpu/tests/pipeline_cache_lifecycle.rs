@@ -980,9 +980,10 @@ fn a_seed_from_another_driver_keeps_only_its_records() {
     );
 }
 
-/// The driver cache holds what the last launch drew, but a launch with no
-/// records draws no stand-in: one would compile from nothing. A relaunch's
-/// first frame draws its whole cached screen, its glass with its own pipelines.
+// The driver cache holds what the last launch drew, so a relaunch queues its
+// recorded specialized glass pipelines directly without building a stand-in,
+// compiles nothing on the frame thread, and draws both panes with their own
+// specialized pipelines once background warm-ups complete.
 #[test]
 fn a_relaunch_draws_cached_glass_with_its_own_pipelines() {
     use support::glass_page::{FRAME_HEIGHT, FRAME_WIDTH};
@@ -1006,7 +1007,17 @@ fn a_relaunch_draws_cached_glass_with_its_own_pipelines() {
                 eprintln!("the driver cache needs PIPELINE_CACHE support");
                 return;
             }
+            assert!(
+                relaunch.wait_for_background_pipelines(Duration::from_secs(30)),
+                "relaunch warm-ups finish off-frame"
+            );
+            let before = pipelines_created();
             support::capture_graph(relaunch, &page(), FRAME_WIDTH, FRAME_HEIGHT);
+            assert_eq!(
+                pipelines_created() - before,
+                0,
+                "a relaunch must not compile cached glass pipelines on the frame thread"
+            );
             let stats = relaunch.last_frame_stats().expect("glass frame statistics");
             assert_eq!(
                 stats.shader_pipeline_fallback_draws, 0,
@@ -1020,12 +1031,13 @@ fn a_relaunch_draws_cached_glass_with_its_own_pipelines() {
                 stats.placeholder_draws, 0,
                 "a relaunch's first frame leaves nothing of its cached screen out: {stats:?}"
             );
-            wait_for_warm_ups();
+            assert!(relaunch.wait_for_background_pipelines(Duration::from_secs(30)));
             support::capture_graph(relaunch, &page(), FRAME_WIDTH, FRAME_HEIGHT);
             let settled = relaunch
                 .last_frame_stats()
                 .expect("settled glass statistics");
             assert_eq!(settled.shader_pipeline_fallback_draws, 0);
+            assert_eq!(settled.shader_specialized_draws, 2);
             assert_eq!(
                 settled.placeholder_draws, 0,
                 "unexpected placeholder: {settled:?}"
