@@ -399,7 +399,10 @@ fn vulkan_second_start_loads_folded_stages_from_spirv_cache_without_parsing() {
         let hits_before = spirv_cache_hits();
         let device = device_for_mode(true, "second-start-spirv-cached");
         let mut relaunch = support::LockedRenderer::on_device_compiling_in_background(&device);
-        support::wait_for_background_compiler_idle();
+        assert!(
+            relaunch.wait_for_background_pipelines(Duration::from_secs(30)),
+            "the cached warm-ups finish off-frame"
+        );
         let frame0_builds_before = pipelines_created();
         let frame0 = support::capture_graph(&mut relaunch, &scene, WIDTH, HEIGHT);
         let frame0_builds = pipelines_created() - frame0_builds_before;
@@ -440,7 +443,10 @@ fn vulkan_second_start_loads_folded_stages_from_spirv_cache_without_parsing() {
         let hits_before = spirv_cache_hits();
         let device = device_for_mode(true, "second-start-spirv-invalidated");
         let mut relaunch = support::LockedRenderer::on_device_compiling_in_background(&device);
-        support::wait_for_background_compiler_idle();
+        assert!(
+            relaunch.wait_for_background_pipelines(Duration::from_secs(30)),
+            "the refolded warm-ups finish off-frame"
+        );
         let frame0 = support::capture_graph(&mut relaunch, &scene, WIDTH, HEIGHT);
         drop(relaunch);
         drop(device);
