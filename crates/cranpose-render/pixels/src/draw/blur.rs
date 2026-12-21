@@ -17,7 +17,8 @@ pub(crate) fn blur_box_radii(radius: f32) -> [u32; 3] {
     if !radius.is_finite() || radius <= 0.0 {
         return [0; 3];
     }
-    let total = whole::round(radius).clamp(1.0, MAX_BLUR_RADIUS as f32) as u32;
+    let clamped = whole::round(radius).clamp(1.0, MAX_BLUR_RADIUS as f32);
+    let total = u32::try_from(whole::to_i32(clamped)).unwrap_or(MAX_BLUR_RADIUS);
     let base = total / 3;
     let rem = total % 3;
     [base + u32::from(rem > 0), base + u32::from(rem > 1), base]
@@ -51,6 +52,10 @@ pub(crate) fn blur_sample_bounds(
     Some((write, src))
 }
 
+fn span(end: i32, start: i32) -> usize {
+    usize::try_from(end.saturating_sub(start)).unwrap_or(0)
+}
+
 #[inline(never)]
 pub(crate) fn blur_backdrop(target: &mut Target<'_, [u8; 4]>, draw: &BackdropBlurDraw) {
     let Some((write, src)) = blur_sample_bounds(draw, target.window()) else {
@@ -58,8 +63,8 @@ pub(crate) fn blur_backdrop(target: &mut Target<'_, [u8; 4]>, draw: &BackdropBlu
     };
     let rx_passes = blur_box_radii(draw.radius_x);
     let ry_passes = blur_box_radii(draw.radius_y);
-    let w = (src.max_x - src.min_x) as usize;
-    let h = (src.max_y - src.min_y) as usize;
+    let w = span(src.max_x, src.min_x);
+    let h = span(src.max_y, src.min_y);
     let run_h = w > 1 && rx_passes.iter().any(|&r| r > 0);
     let run_v = h > 1 && ry_passes.iter().any(|&r| r > 0);
     if !run_h && !run_v {
@@ -103,21 +108,16 @@ pub(crate) fn blur_backdrop(target: &mut Target<'_, [u8; 4]>, draw: &BackdropBlu
             None => (write.min_x, write.max_x),
         };
         if start < end {
-            let row_offset = (py - src.min_y) as usize * w;
-            let from = row_offset + (start - src.min_x) as usize;
-            let to = row_offset + (end - src.min_x) as usize;
+            let row_offset = span(py, src.min_y) * w;
+            let from = row_offset + span(start, src.min_x);
+            let to = row_offset + span(end, src.min_x);
             target.row(py, start, end).copy_from_slice(&buf_a[from..to]);
         }
     }
 }
 
 fn avg_pixel(sum: [u32; 4], half: u32, win: u32) -> [u8; 4] {
-    [
-        ((sum[0] + half) / win) as u8,
-        ((sum[1] + half) / win) as u8,
-        ((sum[2] + half) / win) as u8,
-        ((sum[3] + half) / win) as u8,
-    ]
+    sum.map(|channel| ((channel + half) / win).to_le_bytes()[0])
 }
 
 fn add_pixel(sum: &mut [u32; 4], pixel: [u8; 4]) {
