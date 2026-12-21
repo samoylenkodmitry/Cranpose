@@ -1324,6 +1324,14 @@ fn concurrent_spawn_failure_during_threaded_fixed_pipeline_keeps_live_job_off_re
     assert!(text_jobs > 0, "cold text page must queue fixed pipelines");
     let mut saw_live_fixed = false;
     for round in 0..32usize {
+        // Every launch that draws the text page records its glyph pipelines,
+        // stand-in draws included, and the next launch builds them ahead.
+        // Each round starts after a first screen with no text, so the text
+        // page queues them live.
+        {
+            let _lock = support::gpu_test_lock();
+            seed_first_screen_without_text();
+        }
         let Some((_lock, mut fixed_r, fixed_wake)) = start_threaded_offscreen(WIDTH, HEIGHT) else {
             return;
         };
