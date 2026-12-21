@@ -106,7 +106,8 @@ pub use slices::{
     SliceTextRef, collect_modifier_slices, collect_slices_from_modifier,
 };
 pub(crate) use slices::{
-    MultiSlice, SlicesSnapshot, SlicesSource, SlicesStorage, collect_slices_aside,
+    MultiSlice, SlicesSnapshot, SlicesSource, SlicesStorage, TextFieldSliceCollector,
+    collect_slices_aside, collect_text_field_slice,
 };
 pub(crate) use window_root::WindowPopupLayer;
 pub use window_root::{

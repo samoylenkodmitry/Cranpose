@@ -17,7 +17,7 @@ use cranpose_ui_layout::ceil_to_px;
 
 use crate::{
     text_field_handle_controller::{TextFieldHandleController, TextFieldHandleMetrics},
-    text_field_presentation::PresentationCache,
+    text_field_presentation::{PresentationCache, TextFieldLayoutHandle},
 };
 
 const DEFAULT_CURSOR_COLOR: Color = Color(1.0, 1.0, 1.0, 1.0);
@@ -71,24 +71,6 @@ pub(crate) fn intersect_rect(
 /// Resolver that recomputes (and stores) the horizontal pan offset for a
 /// text field given the current content viewport width in px.
 pub type TextPanResolver = Rc<dyn Fn(f32) -> f32>;
-
-#[derive(Clone)]
-pub(crate) struct TextFieldLayoutHandle {
-    state: TextFieldState,
-    wrap_width: Rc<Cell<Option<f32>>>,
-    presentation: Rc<PresentationCache>,
-}
-
-impl TextFieldLayoutHandle {
-    pub(crate) fn measured_layout(&self, style: &TextStyle) -> Rc<crate::text::PreparedTextLayout> {
-        crate::text::prepare_text_layout(
-            &self.presentation.get(self.state).shown,
-            style,
-            crate::text::TextLayoutOptions::default(),
-            self.wrap_width.get(),
-        )
-    }
-}
 
 pub(crate) fn caret_visual_line_for_offset(
     text: &str,
@@ -417,6 +399,7 @@ pub struct TextFieldModifierNode {
     /// A decoration box around the field takes its input, focus and
     /// semantics, sharing its refs; the field only lays out and draws.
     decorated: bool,
+    pub(crate) collect_slice: crate::modifier::TextFieldSliceCollector,
 }
 
 impl std::fmt::Debug for TextFieldModifierNode {
@@ -472,6 +455,7 @@ impl TextFieldModifierNode {
             modal_depth: 0,
             focus_bridge: None,
             decorated,
+            collect_slice: crate::modifier::collect_text_field_slice,
         }
     }
 
@@ -673,11 +657,11 @@ impl TextFieldModifierNode {
     }
 
     pub(crate) fn layout_handle(&self) -> TextFieldLayoutHandle {
-        TextFieldLayoutHandle {
-            state: self.state,
-            wrap_width: Rc::clone(&self.measured_wrap_width),
-            presentation: Rc::clone(&self.refs.presentation),
-        }
+        TextFieldLayoutHandle::new(
+            self.state,
+            Rc::clone(&self.measured_wrap_width),
+            Rc::clone(&self.refs.presentation),
+        )
     }
 
     /// Returns the current text.

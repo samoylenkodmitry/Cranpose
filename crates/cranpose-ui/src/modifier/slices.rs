@@ -15,13 +15,17 @@ pub use outer_layer::OuterLayerSlice;
 pub(crate) use primary::MultiSlice;
 use primary::{PrimarySlice, TextSlice, TextSliceRef};
 pub use snapshot::{ModifierSlicesRef, collect_modifier_slices, collect_slices_from_modifier};
-pub(crate) use snapshot::{SlicesSnapshot, SlicesSource, SlicesStorage, collect_slices_aside};
+pub(crate) use snapshot::{
+    SlicesSnapshot, SlicesSource, SlicesStorage, TextFieldSliceCollector, collect_slices_aside,
+    collect_text_field_slice,
+};
 
 use super::{ModifierChainHandle, Point, coordinator_rect::CoordinatorRect};
 use crate::{
     draw::DrawCommand,
     text::{TextLayoutOptions, TextStyle},
-    text_field_modifier_node::{TextFieldLayoutHandle, TextPanResolver},
+    text_field_modifier_node::TextPanResolver,
+    text_field_presentation::TextFieldLayoutHandle,
 };
 
 #[derive(Clone, Default)]

@@ -545,6 +545,9 @@ fn collect_layout_node(
     }
 }
 
+pub(crate) type TextFieldSliceCollector =
+    fn(&TextFieldModifierNode, CoordinatorRect, &mut ModifierNodeSlices);
+
 #[cold]
 #[inline(never)]
 fn collect_text_field_node(
@@ -554,6 +557,16 @@ fn collect_text_field_node(
     slices: &mut ModifierNodeSlices,
 ) {
     let coordinator = CoordinatorRect::new(parts, layout_ordinal, padding);
+    (text_field_node.collect_slice)(text_field_node, coordinator, slices);
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn collect_text_field_slice(
+    text_field_node: &TextFieldModifierNode,
+    coordinator: CoordinatorRect,
+    slices: &mut ModifierNodeSlices,
+) {
     text_field_node.set_content_origin(coordinator.clone());
     slices.primary.set_text(TextSlice::Field(Rc::new(FieldText {
         content: text_field_node.shown_text(),

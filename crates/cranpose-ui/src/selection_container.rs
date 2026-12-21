@@ -134,10 +134,18 @@ impl Selectable {
     }
 }
 
+type SelectableTextBuilder = fn(
+    SelectionRegistrar,
+    AnnotatedString,
+    Arc<TextStyle>,
+    TextLayoutOptions,
+) -> crate::modifier::Modifier;
+
 pub(crate) struct RegistrarInner {
     next_key: Cell<u64>,
     selectables: RefCell<Vec<Selectable>>,
     selection: MutableState<Option<TextSelection>>,
+    attach_text: SelectableTextBuilder,
 }
 
 /// The texts of one [`SelectionContainer`](crate::widgets::SelectionContainer)
@@ -160,8 +168,18 @@ impl SelectionRegistrar {
                 next_key: Cell::new(1),
                 selectables: RefCell::new(Vec::new()),
                 selection,
+                attach_text: crate::widgets::selection_container::selectable_text,
             }),
         }
+    }
+
+    pub(crate) fn attach_text(
+        self,
+        text: AnnotatedString,
+        style: Arc<TextStyle>,
+        options: TextLayoutOptions,
+    ) -> crate::modifier::Modifier {
+        (self.inner.attach_text)(self, text, style, options)
     }
 
     /// A key for a text joining the container.

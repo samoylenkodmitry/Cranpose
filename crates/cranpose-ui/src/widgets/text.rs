@@ -477,12 +477,9 @@ mod text_group {
         let (style, options) = text_layout_inputs(style, options);
         let environment = LayoutEnvironment::current();
         let modifier = match crate::widgets::selection_container::current_selection_registrar() {
-            Some(registrar) => modifier.then(crate::widgets::selection_container::selectable_text(
-                registrar,
-                text.clone(),
-                Arc::clone(&style),
-                options,
-            )),
+            Some(registrar) => {
+                modifier.then(registrar.attach_text(text.clone(), Arc::clone(&style), options))
+            }
             None => modifier,
         };
         compose_empty_layout(
