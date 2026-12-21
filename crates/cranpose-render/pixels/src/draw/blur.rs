@@ -56,6 +56,7 @@ fn span(end: i32, start: i32) -> usize {
     usize::try_from(end.saturating_sub(start)).unwrap_or(0)
 }
 
+#[cold]
 #[inline(never)]
 pub(crate) fn blur_backdrop(target: &mut Target<'_, [u8; 4]>, draw: &BackdropBlurDraw) {
     let Some((write, src)) = blur_sample_bounds(draw, target.window()) else {
@@ -134,6 +135,8 @@ fn sub_pixel(sum: &mut [u32; 4], pixel: [u8; 4]) {
     sum[3] -= u32::from(pixel[3]);
 }
 
+#[cold]
+#[inline(never)]
 fn box_blur_h(src: &[[u8; 4]], dst: &mut [[u8; 4]], w: usize, h: usize, radius: u32) {
     let r = radius as usize;
     let half = radius;
@@ -162,6 +165,8 @@ fn box_blur_h(src: &[[u8; 4]], dst: &mut [[u8; 4]], w: usize, h: usize, radius: 
     }
 }
 
+#[cold]
+#[inline(never)]
 fn box_blur_v(
     src: &[[u8; 4]],
     dst: &mut [[u8; 4]],

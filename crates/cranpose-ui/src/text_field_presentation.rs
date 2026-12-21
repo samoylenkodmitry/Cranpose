@@ -1,11 +1,14 @@
 //! What a text field shows: its text after its output transformation, and
 //! how offsets map between the two, built once per change of either.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use cranpose_foundation::text::{OffsetMapping, OutputTransformation, TextFieldState, TextRange};
 
-use crate::text::AnnotatedString;
+use crate::text::{AnnotatedString, TextStyle};
 
 /// A field's text as shown. Layout, drawing and hit tests work in offsets
 /// of the shown text; editing works in offsets of the text.
@@ -96,5 +99,35 @@ impl PresentationCache {
             presentation: Rc::clone(&presentation),
         });
         presentation
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct TextFieldLayoutHandle {
+    state: TextFieldState,
+    wrap_width: Rc<Cell<Option<f32>>>,
+    presentation: Rc<PresentationCache>,
+}
+
+impl TextFieldLayoutHandle {
+    pub(crate) fn new(
+        state: TextFieldState,
+        wrap_width: Rc<Cell<Option<f32>>>,
+        presentation: Rc<PresentationCache>,
+    ) -> Self {
+        Self {
+            state,
+            wrap_width,
+            presentation,
+        }
+    }
+
+    pub(crate) fn measured_layout(&self, style: &TextStyle) -> Rc<crate::text::PreparedTextLayout> {
+        crate::text::prepare_text_layout(
+            &self.presentation.get(self.state).shown,
+            style,
+            crate::text::TextLayoutOptions::default(),
+            self.wrap_width.get(),
+        )
     }
 }

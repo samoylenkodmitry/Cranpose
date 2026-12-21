@@ -532,14 +532,24 @@ pub(crate) fn changed_areas(
 // Expands any damaged area overlapping a backdrop blur's expanded source read
 // bounds to hold the full source region, repeating to a fixed point so chained
 // overlapping blurs redraw without edge seams.
+#[inline]
 pub(crate) fn expand_for_backdrop_blurs(
     scene: &RasterScene,
     window: ClipBounds,
     areas: &mut Vec<ClipBounds>,
 ) {
-    if scene.backdrop_blurs.is_empty() || areas.is_empty() {
-        return;
+    if !scene.backdrop_blurs.is_empty() && !areas.is_empty() {
+        expand_for_backdrop_blurs_slow(scene, window, areas);
     }
+}
+
+#[cold]
+#[inline(never)]
+fn expand_for_backdrop_blurs_slow(
+    scene: &RasterScene,
+    window: ClipBounds,
+    areas: &mut Vec<ClipBounds>,
+) {
     loop {
         let mut expanded = false;
         for draw in &scene.backdrop_blurs {

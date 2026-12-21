@@ -121,6 +121,7 @@ struct PopupRegistryState {
     entries: RefCell<Vec<PopupEntry>>,
     next_id: Cell<u64>,
     revision: Option<OwnedMutableState<u64>>,
+    render_overlay: Cell<Option<fn(&PopupRegistry)>>,
 }
 
 /// Shared, cheaply-cloneable handle to the popup registry provided by the
@@ -200,6 +201,7 @@ impl PopupRegistry {
             entries: RefCell::new(Vec::new()),
             next_id: Cell::new(0),
             revision: Some(ownedMutableStateOf(0u64)),
+            render_overlay: Cell::new(None),
         });
         crate::render_state::with_hosted_popup_registries(|hosted| {
             hosted.registries.borrow_mut().push(Rc::downgrade(&inner));
@@ -213,6 +215,7 @@ impl PopupRegistry {
                 entries: RefCell::new(Vec::new()),
                 next_id: Cell::new(0),
                 revision: None,
+                render_overlay: Cell::new(None),
             }),
         }
     }
@@ -259,6 +262,7 @@ impl PopupRegistry {
                 data: ownedMutableStateOf(next),
             });
             drop(entries);
+            self.inner.render_overlay.set(Some(render_popup_entries));
             self.bump();
         }
     }
@@ -384,6 +388,12 @@ fn layer_modifier(viewport: MutableState<Size>) -> Modifier {
 #[composable]
 fn PopupOverlay(registry: PopupRegistry) {
     registry.subscribe();
+    if let Some(render) = registry.inner.render_overlay.get() {
+        render(&registry);
+    }
+}
+
+fn render_popup_entries(registry: &PopupRegistry) {
     for entry in registry.snapshot() {
         cranpose_core::key(entry.id, || PopupLayer(entry));
     }
