@@ -265,7 +265,7 @@ impl RobotTurn<'_> {
             }
             RobotCommand::TimedSwipe(swipe) => {
                 self.visual_dirty |= robot_timed_swipe::run(self.app, self.controller, swipe);
-                let _ = self.controller.tx.send(RobotResponse::Ok);
+                self.controller.respond(RobotResponse::Ok);
             }
             _ => {}
         }
