@@ -54,6 +54,7 @@
 
 - Move Settings sliders beyond touch slop before fine corrections; tiny drags can leave the thumb unchanged.
 - Robot runners must forward the explicit reference-content settings and assert the fixture; a sanitized environment can silently turn a green-icon check into the default blue-icon scene.
+- A robot gesture whose velocity a test checks uses `Robot::timed_swipe`: moves sent with sleeps get arrival times, and a release more than 40 ms after the last move on a loaded host reads as a finger at rest (#3322).
 - Shader-only render fixtures must request shader-owned coverage when their graph omits the material's outer clip.
 - Diagnose single-channel pixel drift before rounding with shader bit probes; face/rim compositing can change fused multiply-add order even when both inputs match.
 - Fetch `origin main` before building device A/B APKs; a stale local main re-measures bugs upstream already fixed and blames the change under test.
