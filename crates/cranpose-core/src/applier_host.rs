@@ -60,10 +60,18 @@ impl NodeDisposal {
         nodes: Vec<PendingNodeDisposal>,
         lifecycle: SlotLifecycleCoordinator,
     ) -> Self {
+        Self::from_parts(nodes, lifecycle, Vec::new())
+    }
+
+    pub(crate) fn from_parts(
+        nodes: Vec<PendingNodeDisposal>,
+        lifecycle: SlotLifecycleCoordinator,
+        slot_hosts: Vec<Rc<SlotsHost>>,
+    ) -> Self {
         Self {
             nodes,
             lifecycle,
-            slot_hosts: Vec::new(),
+            slot_hosts,
         }
     }
 

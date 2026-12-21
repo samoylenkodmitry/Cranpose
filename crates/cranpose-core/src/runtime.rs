@@ -185,7 +185,6 @@ struct RuntimeInner {
     node_updates: RefCell<Vec<Command>>,
     invalid_scope_count: Cell<usize>,
     scope_queue: RefCell<Vec<Weak<RecomposeScopeInner>>>,
-    /// The storage of the last pass's scope list, for the next pass.
     spare_scopes: RefCell<Vec<RecomposeScope>>,
     // Places a pass's scopes in depth order.
     scope_order: RefCell<ScopeOrder>,
@@ -200,8 +199,6 @@ struct RuntimeInner {
     ui_thread_id: ThreadId,
     tasks: RefCell<task_slots::Slots<TaskEntry>>,
     task_order: RefCell<Vec<u64>>,
-    /// Set by every task wake after the task's own flag, and cleared by the
-    /// poll that then looks at the tasks: a poll after no wake skips them.
     task_woken: Arc<AtomicBool>,
     state_arena: StateArena,
     external_state_owners: RefCell<HashMap<StateId, Rc<StateHandleLease>>>,
@@ -543,8 +540,6 @@ impl RuntimeInner {
             || crate::timer::has_due_alarm()
     }
 
-    /// A finished task's waker may still wake after the task is gone; with
-    /// no task left that wake is stale.
     fn has_runnable_tasks(&self) -> bool {
         self.task_woken.load(Ordering::Acquire)
             && self
@@ -867,8 +862,6 @@ impl RuntimeHandle {
         state_arena::finish_state_cell(self, id, cell, Some(typed_cell))
     }
 
-    /// Stores `value` in a new plain cell, whose lease goes to the value
-    /// being remembered, or else to the runtime; returns the cell's id.
     pub(crate) fn alloc_owned_plain<T: 'static>(&self, value: T) -> StateId {
         state_arena::alloc_owned_plain_cell(self, Rc::new(value))
     }
@@ -893,8 +886,6 @@ impl RuntimeHandle {
         crate::MutableState::from_lease(&lease)
     }
 
-    /// Hands `lease` to the value being remembered, or else to the runtime,
-    /// which keeps it as long as it lives.
     fn hand_to_owner(&self, lease: &Rc<StateHandleLease>) {
         if !hand_to_current_owner(lease)
             && let Some(inner) = self.inner.upgrade()
@@ -1054,6 +1045,11 @@ impl RuntimeHandle {
             .map_or_default(|inner| inner.take_updates())
     }
 
+    pub(crate) fn has_node_updates(&self) -> bool {
+        self.inner
+            .upgrade()
+            .is_some_and(|inner| !inner.node_updates.borrow().is_empty())
+    }
     /// Returns `true` if node updates are queued or any recompose scope is invalid.
     pub fn has_updates(&self) -> bool {
         self.inner
@@ -1061,7 +1057,6 @@ impl RuntimeHandle {
             .is_some_and(|inner| inner.has_updates())
     }
 
-    /// The link a recompose scope keeps to this runtime.
     pub(crate) fn scope_runtime(&self) -> ScopeRuntime {
         ScopeRuntime(Weak::clone(&self.inner))
     }
@@ -1078,7 +1073,6 @@ impl RuntimeHandle {
             .and_then(|inner| inner.take_invalidated_scopes())
     }
 
-    /// Gives back a scope list from [`Self::take_invalidated_scopes`] for reuse.
     #[inline]
     pub(crate) fn recycle_scopes(&self, scopes: Vec<RecomposeScope>) {
         if let Some(inner) = self.inner.upgrade() {
@@ -1096,10 +1090,6 @@ impl RuntimeHandle {
         }
     }
 
-    /// An identity for a piece of movable content, unique within this
-    /// runtime. Owned by the runtime instance rather than a process-wide
-    /// counter, so two compositions in one process cannot collide and a
-    /// test cannot be made to pass by the order it happens to run in.
     pub(crate) fn next_movable_content_id(&self) -> Key {
         let Some(inner) = self.inner.upgrade() else {
             log::error!("movable content asked a runtime that is gone for an identity");
@@ -1350,11 +1340,11 @@ pub(crate) fn enter_state_teardown_scope() -> StateTeardownScope {
 }
 
 impl Drop for StateTeardownScope {
+    #[inline(never)]
     fn drop(&mut self) {
         let finished = thread_state::try_runtimes(|state| {
-            let depth = &state.state_teardown_depth;
-            let next = depth.get().saturating_sub(1);
-            depth.set(next);
+            let next = state.state_teardown_depth.get().saturating_sub(1);
+            state.state_teardown_depth.set(next);
             if next == 0 {
                 let mut releases = state.deferred_state_releases.borrow_mut();
                 while let Some(deferred) = releases.pop() {
@@ -1407,14 +1397,14 @@ pub fn schedule_frame() {
 pub fn schedule_node_update(
     update: impl FnOnce(&mut dyn Applier) -> Result<(), NodeError> + 'static,
 ) {
-    if let Some(handle) = current_runtime_handle() {
-        handle.enqueue_node_update(Command::callback(update));
-    } else {
-        drop(update);
-        log::debug!(
-            target: "cranpose::runtime",
-            "ignoring node update request without an active runtime",
-        );
+    if let Some(cmd) =
+        crate::composer_context::try_enqueue_composer_node_update(Command::callback(update))
+    {
+        if let Some(handle) = current_runtime_handle() {
+            handle.enqueue_node_update(cmd);
+        } else {
+            log::debug!(target: "cranpose::runtime", "ignoring node update request without an active runtime");
+        }
     }
 }
 

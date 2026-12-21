@@ -417,41 +417,6 @@ impl PendingNodeDisposal {
     }
 }
 
-pub(crate) struct PendingSubtreeDisposal {
-    subtree: DetachedSubtree,
-    // Remaining roots in reverse order so `pop()` visits them in emission order.
-    // `None` on the first attempt avoids a heap allocation on the happy path.
-    remaining_roots: Option<Vec<PendingNodeDisposal>>,
-}
-
-impl PendingSubtreeDisposal {
-    pub(crate) fn new(subtree: DetachedSubtree) -> Self {
-        Self {
-            subtree,
-            remaining_roots: None,
-        }
-    }
-
-    pub(crate) fn dispose_now(&mut self, applier: &mut dyn Applier) -> Result<(), NodeError> {
-        if let Some(remaining) = self.remaining_roots.as_mut() {
-            return dispose_remaining_roots(remaining, applier);
-        }
-        dispose_fresh_subtree_roots(&self.subtree, applier, &mut self.remaining_roots)
-    }
-
-    pub(crate) fn append_pending_roots(&self, out: &mut Vec<PendingNodeDisposal>) {
-        if let Some(remaining) = &self.remaining_roots {
-            out.extend(remaining.iter().rev().copied());
-        } else {
-            self.subtree.append_disposal_roots(out);
-        }
-    }
-
-    pub(crate) fn into_subtree(self) -> DetachedSubtree {
-        self.subtree
-    }
-}
-
 pub(crate) fn dispose_pending_node_now(
     applier: &mut dyn Applier,
     pending: &mut PendingNodeDisposal,

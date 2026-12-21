@@ -1,8 +1,16 @@
 use smallvec::SmallVec;
 
+mod apply_batch;
+mod disposal_batch;
+mod disposal_teardown;
+pub(crate) use apply_batch::ApplyBatchContext;
+pub(crate) use disposal_batch::{
+    BatchSubtreeMark, DisposalBatch, StagedRetainGuard, StagedRetainScope, StagedRetainSubtree,
+    same_weak_applier_host,
+};
+
 use crate::{
-    Applier, Command, CommandCallback, DeferredChildCleanupQueue, DirtyBubble, NodeError, NodeId,
-    sync_or_settle_children,
+    Applier, Command, CommandCallback, DirtyBubble, NodeError, NodeId, sync_or_settle_children,
 };
 
 pub(crate) const COMMAND_FLUSH_THRESHOLD: usize = 4096;
@@ -107,7 +115,7 @@ pub(crate) struct CommandQueue {
     pub(crate) sync_children: Vec<SyncChildrenCommand>,
     pub(crate) sync_child_ids: Vec<NodeId>,
     pub(crate) callbacks: Vec<CommandCallback>,
-    pub(crate) cleanup: DeferredChildCleanupQueue,
+    pub(crate) disposals: DisposalBatch,
 }
 
 impl CommandQueue {
@@ -118,20 +126,6 @@ impl CommandQueue {
     fn push_remove_node(&mut self, id: NodeId) {
         self.remove_nodes.push(id);
         self.push_tag(CommandTag::RemoveNode);
-    }
-
-    pub(crate) fn push_detach_child_checked(
-        &mut self,
-        parent_id: NodeId,
-        child_id: NodeId,
-        child_generation: u32,
-    ) {
-        self.detach_children.push(DetachChildCommand {
-            parent_id,
-            child_id,
-            child_generation: Some(child_generation),
-        });
-        self.push_tag(CommandTag::DetachChild);
     }
 
     pub(crate) fn push(&mut self, command: Command) {
@@ -233,8 +227,24 @@ impl CommandQueue {
         self.tags.len()
     }
 
+    #[cfg(any(test, feature = "leak-debug"))]
     pub(crate) fn capacity(&self) -> usize {
         self.tags.capacity()
+    }
+
+    #[inline]
+    pub(crate) fn has_work(&self) -> bool {
+        !self.tags.is_empty() || self.disposals.has_work()
+    }
+
+    #[inline]
+    pub(crate) fn has_spare_storage(&self) -> bool {
+        self.tags.capacity() > 0 || self.disposals.has_spare_storage()
+    }
+
+    #[inline]
+    pub(crate) fn within_spare_capacity(&self, max_tags: usize) -> bool {
+        self.tags.capacity() <= max_tags && self.disposals.within_spare_capacity()
     }
 
     #[cfg(any(test, feature = "leak-debug"))]
@@ -337,17 +347,33 @@ impl CommandQueue {
             )
     }
 
-    /// Applies the queued commands in order and empties the queue, keeping
-    /// its storage. A failed command leaves the queue empty too.
+    #[cfg(test)]
     pub(crate) fn apply(&mut self, applier: &mut dyn Applier) -> Result<(), NodeError> {
         applier.begin_bubble_batch();
-        let result = self.apply_in_order(applier);
+        let result = self
+            .apply_structural_in_order(applier)
+            .and_then(|()| self.disposals.flush_direct_nodes(applier))
+            .and_then(|()| self.disposals.flush_deferred_cleanup(applier));
         applier.end_bubble_batch();
-        self.clear();
+        self.clear_structural_commands();
+        self.disposals.clear();
         result
     }
 
-    fn clear(&mut self) {
+    // Applies only the queued structural command prefix and leaves unfinished
+    // groups' disposal batch intact.
+    pub(crate) fn apply_command_prefix(
+        &mut self,
+        applier: &mut dyn Applier,
+    ) -> Result<(), NodeError> {
+        applier.begin_bubble_batch();
+        let result = self.apply_structural_in_order(applier);
+        applier.end_bubble_batch();
+        self.clear_structural_commands();
+        result
+    }
+
+    pub(super) fn clear_structural_commands(&mut self) {
         let Self {
             tags,
             bubble_dirty,
@@ -360,7 +386,7 @@ impl CommandQueue {
             sync_children,
             sync_child_ids,
             callbacks,
-            cleanup,
+            disposals: _,
         } = self;
         tags.clear();
         bubble_dirty.clear();
@@ -373,10 +399,13 @@ impl CommandQueue {
         sync_children.clear();
         sync_child_ids.clear();
         callbacks.clear();
-        cleanup.clear();
     }
 
-    fn apply_in_order(&mut self, applier: &mut dyn Applier) -> Result<(), NodeError> {
+    #[inline]
+    pub(super) fn apply_structural_in_order(
+        &mut self,
+        applier: &mut dyn Applier,
+    ) -> Result<(), NodeError> {
         let mut payloads = CommandPayloads {
             bubble_dirty: self.bubble_dirty.drain(..),
             remove_nodes: self.remove_nodes.drain(..),
@@ -390,10 +419,10 @@ impl CommandQueue {
             callbacks: self.callbacks.drain(..),
         };
         for &tag in &self.tags {
-            payloads.apply(tag, applier, &mut self.cleanup)?;
+            payloads.apply(tag, applier, &mut self.disposals)?;
         }
         payloads.assert_all_taken();
-        self.cleanup.flush(applier)
+        Ok(())
     }
 }
 
@@ -417,7 +446,7 @@ impl CommandPayloads<'_> {
         &mut self,
         tag: CommandTag,
         applier: &mut dyn Applier,
-        cleanup: &mut DeferredChildCleanupQueue,
+        cleanup: &mut DisposalBatch,
     ) -> Result<(), NodeError> {
         match tag {
             CommandTag::BubbleDirty | CommandTag::RemoveNode | CommandTag::Callback => {
@@ -436,7 +465,7 @@ impl CommandPayloads<'_> {
         &mut self,
         tag: CommandTag,
         applier: &mut dyn Applier,
-        cleanup: &mut DeferredChildCleanupQueue,
+        cleanup: &mut DisposalBatch,
     ) -> Result<(), NodeError> {
         match tag {
             CommandTag::BubbleDirty => {
@@ -467,7 +496,7 @@ impl CommandPayloads<'_> {
         &mut self,
         tag: CommandTag,
         applier: &mut dyn Applier,
-        cleanup: &mut DeferredChildCleanupQueue,
+        cleanup: &mut DisposalBatch,
     ) -> Result<(), NodeError> {
         match tag {
             CommandTag::AttachChild => {
@@ -540,7 +569,7 @@ impl CommandPayloads<'_> {
     fn detach_child(
         &mut self,
         applier: &mut dyn Applier,
-        cleanup: &mut DeferredChildCleanupQueue,
+        cleanup: &mut DisposalBatch,
     ) -> Result<(), NodeError> {
         let DetachChildCommand {
             parent_id,
@@ -560,7 +589,7 @@ impl CommandPayloads<'_> {
     fn sync_children(
         &mut self,
         applier: &mut dyn Applier,
-        cleanup: &mut DeferredChildCleanupQueue,
+        cleanup: &mut DisposalBatch,
     ) -> Result<(), NodeError> {
         let tag = CommandTag::SyncChildren;
         let SyncChildrenCommand {

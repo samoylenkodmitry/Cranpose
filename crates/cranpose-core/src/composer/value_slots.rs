@@ -234,6 +234,20 @@ impl SlotHostStack {
             .unwrap_or_else(|| std::rc::Rc::clone(default))
     }
 
+    #[cold]
+    #[inline(never)]
+    pub(super) fn find_weak_by_key(&self, key: usize) -> Option<std::rc::Weak<crate::SlotsHost>> {
+        if !self.active.get() {
+            return None;
+        }
+        self.stack
+            .borrow()
+            .iter()
+            .rev()
+            .find(|host| host.storage_key() == key)
+            .map(std::rc::Rc::downgrade)
+    }
+
     pub(super) fn push(&self, host: std::rc::Rc<crate::SlotsHost>) {
         let mut stack = self.stack.borrow_mut();
         if let Some(parent) = stack.last()

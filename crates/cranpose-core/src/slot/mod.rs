@@ -25,6 +25,7 @@ mod table;
 mod types;
 mod validate;
 mod writer;
+pub(crate) use writer::FinalizedPassLeftovers;
 
 #[cfg(test)]
 mod tests;
@@ -45,8 +46,8 @@ pub use debug::{
     SlotDebugSnapshot, SlotRetentionDebugStats, SlotTableDebugStats, SlotTableLocalDebugStats,
 };
 pub(crate) use detach::{
-    PendingNodeDisposal, PendingSubtreeDisposal, dispose_fresh_subtree_roots,
-    dispose_pending_node_now, dispose_remaining_roots,
+    PendingNodeDisposal, dispose_fresh_subtree_roots, dispose_pending_node_now,
+    dispose_remaining_roots,
 };
 use groups::{DetachedGroup, ExplicitKeyMap, GroupRecord, GroupSideData};
 pub(crate) use lifecycle::{DeferredDrop, SlotLifecycleCoordinator};

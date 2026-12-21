@@ -210,6 +210,13 @@
 # subcompose-wear-scaling-scroll and subcompose-kept-children come from the
 # single-host layout A/B of #3320 (7e283f11d on main ad6220dd0, merged as
 # dd0ff1593); spreads as before.
+# The lowered budgets of patchwork-t17, feed, dashboard, dashboard-rgba,
+# movable-lazy, movable-heavy, movable-context-menu, movable-unordered,
+# node-sources, node-sources-wide, single-insert-kept-tail,
+# subcompose-modifiers, subcompose-wear-scaling-scroll,
+# layout-growing-children, subcompose-kept-children and
+# subcompose-measure-toggle come from the DisposalBatch A/B on main
+# d9bce5dee (1f835a8e2); spreads as before.
 # row             metric                    budget     spread   (3 runs)
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
@@ -230,10 +237,10 @@ wall-t20-start   group:text                   0.84       0.01
 wall-t20-start   group:app                    0.40       0.00
 wall-t20-start   group:other                  0.24       0.00
 wall-t20-start   instructions             12548.83       0.52
-patchwork-t17    malloc                    8180.32       0.00
+patchwork-t17    malloc                    8180.25       0.00
 patchwork-t17    realloc                     17.30       0.00
 patchwork-t17    live                        11.82       0.00
-patchwork-t17    copied                     260241          0
+patchwork-t17    copied                     259382          0
 patchwork-t17    realloc_bytes                8537          0
 patchwork-t17    peak_malloc              13116.00       0.00
 patchwork-t17    instructions          65503202.52     760.53
@@ -260,7 +267,7 @@ gauntlet-t12-a11y instructions          35984040.65    2078.30
 feed             malloc                     240.11       0.00
 feed             realloc                      2.02       0.00
 feed             live                         8.95       0.00
-feed             copied                      20562          0
+feed             copied                      20249          0
 feed             realloc_bytes                 849          0
 feed             peak_malloc                294.00       0.00
 feed             instructions           3756149.49     510.83
@@ -388,37 +395,37 @@ charts           instructions          18779976.03       0.00
 dashboard        malloc                      25.23       0.05
 dashboard        realloc                      0.30       0.20
 dashboard        live                         0.00       0.00
-dashboard        copied                      18536          0
+dashboard        copied                      16465          0
 dashboard        realloc_bytes                 337          0
-dashboard        instructions           1132333.80       9.65
-dashboard-rgba   instructions           1525585.85       9.65
-movable-lazy     malloc                      55.72       0.00
+dashboard        instructions           1132306.49       9.65
+dashboard-rgba   instructions           1525558.54       9.65
+movable-lazy     malloc                      54.72       0.00
 movable-lazy     realloc                      2.13       0.00
 movable-lazy     live                         0.82       0.00
-movable-lazy     copied                      21932          0
+movable-lazy     copied                      19397          0
 movable-lazy     realloc_bytes                 285          0
 movable-heavy    malloc                    1974.02       2.00
 movable-heavy    realloc                    138.00       0.00
 movable-heavy    live                         0.00       0.00
-movable-heavy    copied                     835186       1387
+movable-heavy    copied                     690237       1387
 movable-heavy    realloc_bytes               20448          0
 movable-heavy    instructions          18405684.21    4278.20
-movable-context-menu malloc                     140.05       0.00
+movable-context-menu malloc                     139.05       0.00
 movable-context-menu realloc                  2.18       0.00
 movable-context-menu live                         2.08       0.00
-movable-context-menu copied                      21853          0
+movable-context-menu copied                      19940          0
 movable-context-menu realloc_bytes             434          0
 movable-flip     malloc                       3.00       0.00
 movable-flip     realloc                      0.00       0.00
 movable-flip     live                         0.00       0.00
 movable-flip     copied                        976          0
 movable-flip     realloc_bytes                   0          0
-movable-unordered malloc                   3872.33       0.00
-movable-unordered realloc                   133.67       0.00
+movable-unordered malloc                   3872.00       0.00
+movable-unordered realloc                   128.00       0.00
 movable-unordered live                        0.00       0.00
 movable-unordered copied                    400628          0
-movable-unordered realloc_bytes             142563          0
-movable-unordered instructions          10154421.62       0.00
+movable-unordered realloc_bytes              76800          0
+movable-unordered instructions           9985277.67       0.00
 parked-run-once  malloc                       0.87       0.00
 parked-run-once  realloc                      0.03       0.00
 parked-run-once  live                         0.82       0.00
@@ -435,13 +442,13 @@ node-sources     realloc                    0.00       0.00
 node-sources     live                       0.00       0.00
 node-sources     copied                      144          0
 node-sources     realloc_bytes                 0          0
-node-sources     instructions         1170255.61       3.78
+node-sources     instructions         1170050.77       3.78
 node-sources-wide malloc                     0.00       0.00
 node-sources-wide realloc                    0.00       0.00
 node-sources-wide live                       0.00       0.00
 node-sources-wide copied                    18576          0
 node-sources-wide realloc_bytes                 0          0
-node-sources-wide instructions         4378062.84       3.78
+node-sources-wide instructions         4378049.87       3.78
 interleaved-keys malloc                       4.00       0.00
 interleaved-keys realloc                      3.34       0.00
 interleaved-keys live                         0.00       0.00
@@ -453,13 +460,13 @@ single-insert-kept-tail realloc               0.00       0.00
 single-insert-kept-tail live                  0.00       0.00
 single-insert-kept-tail copied               65744          0
 single-insert-kept-tail realloc_bytes            0          0
-single-insert-kept-tail instructions    1241482.65       3.78
+single-insert-kept-tail instructions    1235068.05       3.78
 subcompose-modifiers malloc                1793.00       0.00
 subcompose-modifiers realloc                  0.00       0.00
 subcompose-modifiers live                     0.00       0.00
-subcompose-modifiers copied                    1065136          0
+subcompose-modifiers copied                     980144          0
 subcompose-modifiers realloc_bytes               0          0
-subcompose-modifiers instructions           2966362.40      50.00
+subcompose-modifiers instructions           2916923.60      50.00
 subcompose-lazy-rows malloc                   9.00       0.00
 subcompose-lazy-rows realloc                  0.00       0.00
 subcompose-lazy-rows live                     0.00       0.00
@@ -469,9 +476,9 @@ subcompose-lazy-rows instructions            802603.50      12.45
 subcompose-wear-scaling-scroll malloc        1193.00       0.00
 subcompose-wear-scaling-scroll realloc          0.00       0.00
 subcompose-wear-scaling-scroll live             0.00       0.00
-subcompose-wear-scaling-scroll copied                     337280          0
+subcompose-wear-scaling-scroll copied                     313920          0
 subcompose-wear-scaling-scroll realloc_bytes       0          0
-subcompose-wear-scaling-scroll instructions           2864582.55      12.00
+subcompose-wear-scaling-scroll instructions           2841135.64      12.00
 layout-modifier-chain malloc                  1.00       0.00
 layout-modifier-chain realloc                 0.00       0.00
 layout-modifier-chain live                    0.00       0.00
@@ -481,18 +488,18 @@ layout-modifier-chain instructions           3835063.80      92.00
 layout-growing-children malloc                6.52       0.00
 layout-growing-children realloc               4.08       0.00
 layout-growing-children live                  0.88       0.00
-layout-growing-children copied              159378          0
+layout-growing-children copied              159366          0
 layout-growing-children realloc_bytes        26574          0
 layout-growing-children instructions     1166951.23    1673.50
 subcompose-kept-children malloc             516.00       0.00
 subcompose-kept-children realloc              4.00       0.00
 subcompose-kept-children live                 0.00       0.00
-subcompose-kept-children copied                     368320          0
+subcompose-kept-children copied                     361152          0
 subcompose-kept-children realloc_bytes         480          0
-subcompose-kept-children instructions           4972374.94      57.78
-subcompose-measure-toggle malloc           322.00       0.00
-subcompose-measure-toggle realloc            3.00       0.00
+subcompose-kept-children instructions           4947676.57      57.78
+subcompose-measure-toggle malloc           320.00       0.00
+subcompose-measure-toggle realloc            0.00       0.00
 subcompose-measure-toggle live               0.00       0.00
-subcompose-measure-toggle copied            37432          0
-subcompose-measure-toggle realloc_bytes       224          0
-subcompose-measure-toggle instructions   585221.64       0.01
+subcompose-measure-toggle copied            37392          0
+subcompose-measure-toggle realloc_bytes         0          0
+subcompose-measure-toggle instructions   575974.37       0.01

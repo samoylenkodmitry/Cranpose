@@ -46,6 +46,10 @@ impl SlotLifecycleCoordinator {
         self.pending_drops.extend(subtree.into_payload_drops_rev());
     }
 
+    pub(crate) fn queue_subtree_disposal_in_place(&mut self, subtree: &mut DetachedSubtree) {
+        self.pending_drops.extend(subtree.drain_payload_drops_rev());
+    }
+
     pub(crate) fn pop_pending_drop(&mut self) -> Option<DeferredDrop> {
         self.pending_drops.pop()
     }

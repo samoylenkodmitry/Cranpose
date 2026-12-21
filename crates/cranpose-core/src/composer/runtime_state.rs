@@ -29,12 +29,6 @@ enum HostFilter {
     Except(usize),
 }
 
-#[derive(Default)]
-pub(crate) struct FlushedDisposalHosts {
-    pub(crate) hosts: Vec<Rc<SlotsHost>>,
-    pub(crate) error: Option<crate::NodeError>,
-}
-
 pub(crate) struct PreparedRetainedDisposal {
     applier_host: Rc<dyn ApplierHost>,
     nodes: Vec<crate::slot::PendingNodeDisposal>,
@@ -55,15 +49,18 @@ impl PreparedRetainedDisposal {
     }
 }
 
+const STAGED_RETAINED_SHIFT: u32 = 32;
+const RETAINED_GROUPS_MASK: u64 = u32::MAX as u64;
+
 pub(crate) struct ComposerRuntimeState {
     retention_by_host: RefCell<HashMap<usize, RetentionManager>>,
-    retained_groups: Cell<u32>,
+    // Low 32 bits: retained groups stored in `retention_by_host`.
+    // High 32 bits: retained subtrees currently staged in active or parked `DisposalBatch`es.
+    retention_counts: Cell<u64>,
     retention_policy: Cell<RetentionPolicy>,
     live_hosts: RefCell<HashMap<usize, Weak<SlotsHost>>>,
     applier_host: RefCell<Option<Weak<dyn ApplierHost>>>,
     pub(crate) movable_owners: MovableOwners,
-    pending_disposal_hosts: RefCell<Vec<Weak<SlotsHost>>>,
-    has_pending_disposal_hosts: Cell<bool>,
     pub(super) branch_folds: Rc<crate::slot::BranchFolds>,
     pub(crate) pausing: crate::pausable::Pausing,
 }
@@ -72,13 +69,11 @@ impl Default for ComposerRuntimeState {
     fn default() -> Self {
         Self {
             retention_by_host: RefCell::new(HashMap::default()),
-            retained_groups: Cell::new(0),
+            retention_counts: Cell::new(0),
             retention_policy: Cell::new(RetentionPolicy::default()),
             live_hosts: RefCell::new(HashMap::default()),
             applier_host: RefCell::new(None),
             movable_owners: MovableOwners::default(),
-            pending_disposal_hosts: RefCell::new(Vec::new()),
-            has_pending_disposal_hosts: Cell::new(false),
             branch_folds: Rc::default(),
             pausing: crate::pausable::Pausing::default(),
         }
@@ -94,20 +89,50 @@ impl ComposerRuntimeState {
         let Some(delta) = u32::try_from(count).ok() else {
             panic_invariant("retained group count overflow");
         };
-        let Some(next) = self.retained_groups.get().checked_add(delta) else {
+        let packed = self.retention_counts.get();
+        let current = (packed & RETAINED_GROUPS_MASK) as u32;
+        let Some(next) = current.checked_add(delta) else {
             panic_invariant("retained group count overflow");
         };
-        self.retained_groups.set(next);
+        self.retention_counts
+            .set((packed & !RETAINED_GROUPS_MASK) | u64::from(next));
     }
 
     fn sub_retained_groups(&self, count: usize) {
         let Some(delta) = u32::try_from(count).ok() else {
             panic_invariant("retained group count underflow");
         };
-        let Some(next) = self.retained_groups.get().checked_sub(delta) else {
+        let packed = self.retention_counts.get();
+        let current = (packed & RETAINED_GROUPS_MASK) as u32;
+        let Some(next) = current.checked_sub(delta) else {
             panic_invariant("retained group count underflow");
         };
-        self.retained_groups.set(next);
+        self.retention_counts
+            .set((packed & !RETAINED_GROUPS_MASK) | u64::from(next));
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn add_staged_retained(&self) {
+        let packed = self.retention_counts.get();
+        let current = (packed >> STAGED_RETAINED_SHIFT) as u32;
+        let Some(next) = current.checked_add(1) else {
+            panic_invariant("staged retained count overflow");
+        };
+        self.retention_counts
+            .set((u64::from(next) << STAGED_RETAINED_SHIFT) | (packed & RETAINED_GROUPS_MASK));
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn sub_staged_retained(&self) {
+        let packed = self.retention_counts.get();
+        let current = (packed >> STAGED_RETAINED_SHIFT) as u32;
+        let Some(next) = current.checked_sub(1) else {
+            panic_invariant("staged retained count underflow");
+        };
+        self.retention_counts
+            .set((u64::from(next) << STAGED_RETAINED_SHIFT) | (packed & RETAINED_GROUPS_MASK));
     }
 
     fn remove_host_retention(&self, host_key: usize) -> Option<RetentionManager> {
@@ -145,70 +170,70 @@ impl ComposerRuntimeState {
         }
     }
 
-    pub(crate) fn bind_applier_host(&self, applier: &Rc<dyn ApplierHost>) {
-        *self.applier_host.borrow_mut() = Some(Rc::downgrade(applier));
+    #[inline]
+    pub(crate) fn matches_live_applier(&self, applier: &Rc<dyn ApplierHost>) -> bool {
+        self.applier_host
+            .borrow()
+            .as_ref()
+            .is_some_and(|existing| crate::same_weak_applier_host(existing, applier))
     }
 
+    #[inline]
+    pub(crate) fn try_bind_applier_host(
+        &self,
+        applier: &Rc<dyn ApplierHost>,
+        operation: &'static str,
+    ) -> Result<(), crate::NodeError> {
+        if self.matches_live_applier(applier) {
+            return Ok(());
+        }
+        self.try_bind_applier_host_slow(applier, operation)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn try_bind_applier_host_slow(
+        &self,
+        applier: &Rc<dyn ApplierHost>,
+        operation: &'static str,
+    ) -> Result<(), crate::NodeError> {
+        let mut slot = self.applier_host.borrow_mut();
+        if let Some(existing) = slot.as_ref()
+            && existing.strong_count() > 0
+        {
+            if crate::same_weak_applier_host(existing, applier) {
+                return Ok(());
+            }
+            return Err(crate::NodeError::SlotHostUnavailable {
+                operation,
+                reason: "slot host is already bound to a different live applier",
+            });
+        }
+        *slot = Some(Rc::downgrade(applier));
+        Ok(())
+    }
+
+    #[inline]
+    pub(crate) fn matches_or_unbound_applier(&self, applier: &Rc<dyn ApplierHost>) -> bool {
+        self.applier_host.borrow().as_ref().is_none_or(|existing| {
+            existing.strong_count() == 0 || crate::same_weak_applier_host(existing, applier)
+        })
+    }
+
+    #[inline]
+    pub(crate) fn was_bound_to_dead_applier(&self) -> bool {
+        self.applier_host
+            .borrow()
+            .as_ref()
+            .is_some_and(|weak| weak.strong_count() == 0)
+    }
+
+    #[inline]
     pub(crate) fn has_live_applier_host(&self) -> bool {
         self.applier_host
             .borrow()
             .as_ref()
-            .and_then(Weak::upgrade)
-            .is_some()
-    }
-
-    pub(crate) fn applier_host(&self) -> Option<Rc<dyn ApplierHost>> {
-        self.applier_host.borrow().as_ref().and_then(Weak::upgrade)
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn note_pending_disposal_host(&self, host: &Rc<SlotsHost>) {
-        let mut hosts = self.pending_disposal_hosts.borrow_mut();
-        if !hosts.iter().any(|held| {
-            held.upgrade()
-                .is_some_and(|existing| Rc::ptr_eq(&existing, host))
-        }) {
-            hosts.push(Rc::downgrade(host));
-        }
-        self.has_pending_disposal_hosts.set(true);
-    }
-
-    #[inline]
-    pub(crate) fn has_pending_disposal_hosts(&self) -> bool {
-        self.has_pending_disposal_hosts.get()
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn flush_pending_disposal_hosts(
-        &self,
-        applier: &mut dyn crate::Applier,
-    ) -> FlushedDisposalHosts {
-        if !self.has_pending_disposal_hosts.replace(false) {
-            return FlushedDisposalHosts::default();
-        }
-        let queued = std::mem::take(&mut *self.pending_disposal_hosts.borrow_mut());
-        let mut hosts = Vec::with_capacity(queued.len());
-        let mut iter = queued.into_iter();
-        while let Some(weak) = iter.next() {
-            let Some(host) = weak.upgrade() else {
-                continue;
-            };
-            if let Err(err) = host.flush_pending_disposals_in_applier(applier) {
-                hosts.push(Rc::clone(&host));
-                let mut rest = self.pending_disposal_hosts.borrow_mut();
-                rest.push(Rc::downgrade(&host));
-                rest.extend(iter);
-                self.has_pending_disposal_hosts.set(true);
-                return FlushedDisposalHosts {
-                    hosts,
-                    error: Some(err),
-                };
-            }
-            hosts.push(host);
-        }
-        FlushedDisposalHosts { hosts, error: None }
+            .is_some_and(|weak| weak.strong_count() > 0)
     }
 
     pub(crate) fn bind_slots_host(self: &Rc<Self>, host: &Rc<SlotsHost>) {
@@ -218,9 +243,25 @@ impl ComposerRuntimeState {
             .insert(host.storage_key(), Rc::downgrade(host));
     }
 
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn weak_live_host(&self, host_key: usize) -> Option<Weak<SlotsHost>> {
+        self.live_hosts.borrow().get(&host_key).cloned()
+    }
+
     #[inline]
     pub(crate) fn retains_any(&self) -> bool {
-        self.retained_groups.get() > 0
+        (self.retention_counts.get() & RETAINED_GROUPS_MASK) != 0
+    }
+
+    #[inline]
+    pub(crate) fn stages_any(&self) -> bool {
+        (self.retention_counts.get() >> STAGED_RETAINED_SHIFT) != 0
+    }
+
+    #[inline]
+    pub(crate) fn retains_or_stages_any(&self) -> bool {
+        self.retention_counts.get() != 0
     }
 
     pub(crate) fn set_retention_policy(&self, policy: RetentionPolicy) {
@@ -234,7 +275,7 @@ impl ComposerRuntimeState {
     #[inline(never)]
     pub(crate) fn take_retained(
         &self,
-        host: &Rc<SlotsHost>,
+        host: &SlotsHost,
         key: RetainKey,
         group_key: crate::slot::GroupKey,
     ) -> Option<crate::slot::DetachedSubtree> {
@@ -381,6 +422,11 @@ impl ComposerRuntimeState {
         let Some((host, subtree)) = self.take_retained_movable_in(dropped.id, dropped.owner_host)
         else {
             if self
+                .movable_owners
+                .has_staged_movable_in(dropped.id, dropped.owner_host)
+            {
+                self.movable_owners.push_dropped(dropped);
+            } else if self
                 .host_holding_movable_in(dropped.id, dropped.owner_host)
                 .is_some()
             {
@@ -671,7 +717,7 @@ impl ComposerRuntimeState {
         let retention_by_host = self.retention_by_host.borrow();
         let total: usize = retention_by_host.values().map(RetentionManager::len).sum();
         debug_assert_eq!(
-            self.retained_groups.get() as usize,
+            (self.retention_counts.get() & RETAINED_GROUPS_MASK) as usize,
             total,
             "retained_groups counter diverged from retention_by_host"
         );

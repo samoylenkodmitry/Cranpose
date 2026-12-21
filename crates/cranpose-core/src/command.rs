@@ -1,7 +1,7 @@
 use crate::{
-    Applier, ChildList, Node, NodeError, NodeId, apply_remove_child, attach_child_at,
-    child_sync::note_structural_move, cleanup_detached_child, detach_child_from_parent,
-    insert_child_with_reparenting, sync_or_settle_children,
+    Applier, ChildList, DisposalBatch, Node, NodeError, NodeId, apply_remove_child,
+    attach_child_at, child_sync::note_structural_move, cleanup_detached_child,
+    detach_child_from_parent, insert_child_with_reparenting, sync_or_settle_children,
 };
 
 pub(crate) type CommandCallback =
@@ -181,6 +181,16 @@ pub(crate) struct DeferredChildCleanupQueue {
 }
 
 impl DeferredChildCleanupQueue {
+    #[inline]
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    #[inline]
+    pub(crate) fn capacity(&self) -> usize {
+        self.pending.capacity().max(self.preserved.capacity())
+    }
+
     pub(crate) fn push(&mut self, cleanup: DeferredChildCleanup) {
         if self
             .preserved
@@ -194,7 +204,7 @@ impl DeferredChildCleanupQueue {
         self.pending.push(cleanup);
     }
 
-    fn preserve(&mut self, child_id: NodeId, generation: u32) {
+    pub(crate) fn preserve(&mut self, child_id: NodeId, generation: u32) {
         if !self
             .preserved
             .iter()
@@ -208,11 +218,56 @@ impl DeferredChildCleanupQueue {
             .retain(|cleanup| cleanup.child_id != child_id || cleanup.generation != generation);
     }
 
+    pub(crate) fn prepend(&mut self, mut earlier: Self) {
+        earlier.pending.append(&mut self.pending);
+        self.pending = earlier.pending;
+        for (id, generation) in earlier.preserved {
+            self.preserve(id, generation);
+        }
+    }
+
+    pub(crate) fn append(&mut self, mut later: Self) {
+        for (id, generation) in later.preserved {
+            self.preserve(id, generation);
+        }
+        for cleanup in later.pending.drain(..) {
+            self.push(cleanup);
+        }
+    }
+
     pub(crate) fn flush(&mut self, applier: &mut dyn Applier) -> Result<(), NodeError> {
         for cleanup in self.pending.drain(..) {
             cleanup_detached_child(applier, cleanup)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn flush_preserving_tail(
+        &mut self,
+        applier: &mut dyn Applier,
+    ) -> Result<(), NodeError> {
+        let mut failed: Option<(NodeError, Vec<DeferredChildCleanup>)> = None;
+        {
+            let mut iter = self.pending.drain(..);
+            while let Some(cleanup) = iter.next() {
+                if let Err(err) = cleanup_detached_child(applier, cleanup) {
+                    let mut rest = Vec::with_capacity(1 + iter.len());
+                    rest.push(cleanup);
+                    rest.extend(iter);
+                    failed = Some((err, rest));
+                    break;
+                }
+            }
+        }
+        if let Some((err, rest)) = failed {
+            self.pending = rest;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn into_pending(self) -> Vec<DeferredChildCleanup> {
+        self.pending
     }
 
     pub(crate) fn clear(&mut self) {
@@ -229,15 +284,15 @@ impl Command {
     }
 
     pub(crate) fn apply(self, applier: &mut dyn Applier) -> Result<(), NodeError> {
-        let mut deferred_cleanup = DeferredChildCleanupQueue::default();
-        self.apply_with_cleanup(applier, &mut deferred_cleanup)?;
-        deferred_cleanup.flush(applier)
+        let mut disposals = DisposalBatch::default();
+        self.apply_with_cleanup(applier, &mut disposals)?;
+        disposals.flush_deferred_cleanup(applier)
     }
 
     pub(crate) fn apply_with_cleanup(
         self,
         applier: &mut dyn Applier,
-        deferred_cleanup: &mut DeferredChildCleanupQueue,
+        deferred_cleanup: &mut DisposalBatch,
     ) -> Result<(), NodeError> {
         match self {
             Self::BubbleDirty { node_id, bubble } => {
@@ -302,7 +357,7 @@ impl Command {
             } => {
                 let generation = applier.node_generation(child_id);
                 detach_child_from_parent(applier, parent_id, child_id)?;
-                deferred_cleanup.preserve(child_id, generation);
+                deferred_cleanup.preserve_deferred_child(child_id, generation);
                 Ok(())
             }
             Self::SyncChildren {

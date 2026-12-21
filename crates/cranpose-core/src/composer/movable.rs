@@ -7,8 +7,8 @@ use super::{
     movable_owners::{MovableHooks, MovableOwners, install_movable_hooks, movable_hooks},
 };
 use crate::{
-    AnchorId, Composer, ComposerCore, Key, NodeError, RecomposeScope, RecomposeScopeInner,
-    RetentionMode, SlotsHost, retention::RetainKey,
+    AnchorId, Composer, ComposerCore, Key, RecomposeScope, RecomposeScopeInner, RetentionMode,
+    SlotsHost, retention::RetainKey,
 };
 
 static MOVABLE_HOOKS: MovableHooks = MovableHooks {
@@ -31,7 +31,7 @@ pub(super) struct GroupEntry {
     pub(super) placeholder_for: Option<crate::slot::GroupKey>,
 }
 
-pub(super) fn movable_retain_key(id: Key) -> RetainKey {
+pub(crate) fn movable_retain_key(id: Key) -> RetainKey {
     RetainKey::for_group(
         None,
         crate::slot::GroupKey::new(crate::slot::MOVABLE_STATIC_KEY, Some(id), 0),
@@ -62,8 +62,11 @@ impl Composer {
         Rc::downgrade(&self.core.shared_state)
     }
 
+    #[inline]
     pub(crate) fn active_slots_host_storage_key(&self) -> usize {
-        self.active_slots_host().storage_key()
+        self.core
+            .slot_hosts
+            .with_active(&self.core.slots, SlotsHost::storage_key)
     }
 
     pub(super) fn wake_sites_whose_movable_arrived(&self) {
@@ -89,7 +92,15 @@ impl Composer {
                 continue;
             }
             let retain_key = RetainKey::for_group(None, site.key);
-            if !self.core.shared_state.movable_retained_anywhere(retain_key) {
+            let retained_now = self.core.shared_state.movable_retained_anywhere(retain_key)
+                || (self.core.shared_state.stages_any()
+                    && self
+                        .core
+                        .commands
+                        .borrow()
+                        .disposals
+                        .has_staged_retained(retain_key));
+            if !retained_now {
                 site.woken = false;
                 waiting.push((host_key, site));
                 continue;
@@ -118,73 +129,80 @@ impl Composer {
             .restore_pending(waiting);
     }
 
-    pub(crate) fn forget_movables(&self, ids: &[Key]) -> Result<(), NodeError> {
+    pub(crate) fn forget_movables(&self, ids: &[Key]) {
         if let Some(hooks) = movable_hooks() {
-            (hooks.forget_movables)(self, ids)?;
+            (hooks.forget_movables)(self, ids);
         }
-        Ok(())
     }
 
-    fn forget_movables_slow(&self, ids: &[Key]) -> Result<(), NodeError> {
+    fn forget_movables_slow(&self, ids: &[Key]) {
         let _pass = self.core.shared_state.movable_owners.enter_pass();
         for id in ids {
             let Some((host, subtree)) = self.core.shared_state.take_retained_movable(*id) else {
                 continue;
             };
-            self.core.dispose_movable_subtree_in_host(&host, subtree)?;
-            self.core.shared_state.note_pending_disposal_host(&host);
+            self.core.capture_dispose_movable_subtree(&host, subtree);
             host.flush_pending_drops();
         }
         if !self.core.shared_state.movable_owners.in_nested_pass() {
-            self.dispose_dropped_movable_owners()?;
+            self.dispose_dropped_movable_owners();
         }
-        Ok(())
     }
 
-    pub(super) fn settle_pass_movables(&self, slots: &SlotsHost) -> Result<(), NodeError> {
+    pub(super) fn settle_pass_movables(&self, slots: &SlotsHost) {
         slots.flush_pending_drops();
         if let Some(hooks) = movable_hooks() {
-            (hooks.settle_pass)(self)?;
+            (hooks.settle_pass)(self);
         }
-        Ok(())
     }
 
-    fn settle_pass_movables_slow(&self) -> Result<(), NodeError> {
+    fn settle_pass_movables_slow(&self) {
         self.wake_sites_whose_movable_arrived();
         if !self.core.shared_state.movable_owners.in_nested_pass() {
-            self.dispose_dropped_movable_owners()?;
+            self.dispose_dropped_movable_owners();
         }
-        Ok(())
     }
 
-    pub(super) fn dispose_dropped_movable_owners(&self) -> Result<(), NodeError> {
+    pub(super) fn dispose_dropped_movable_owners(&self) {
         if !self.core.shared_state.movable_owners.has_dropped() {
-            return Ok(());
+            return;
         }
-        self.dispose_dropped_movable_owners_slow()
+        self.dispose_dropped_movable_owners_slow();
     }
 
     #[cold]
     #[inline(never)]
-    fn dispose_dropped_movable_owners_slow(&self) -> Result<(), NodeError> {
+    fn dispose_dropped_movable_owners_slow(&self) {
         let mut deferred = Vec::new();
         while let Some(dropped) = self.core.shared_state.movable_owners.pop_dropped() {
-            if self.core.shared_state.has_pending_movable(dropped.id)
-                && self
-                    .core
-                    .shared_state
-                    .movable_retained_anywhere(movable_retain_key(dropped.id))
-            {
+            let retain_key = movable_retain_key(dropped.id);
+            let retained_now = self.core.shared_state.movable_retained_anywhere(retain_key)
+                || (self.core.shared_state.stages_any()
+                    && self
+                        .core
+                        .commands
+                        .borrow()
+                        .disposals
+                        .has_staged_retained(retain_key));
+            if self.core.shared_state.has_pending_movable(dropped.id) && retained_now {
                 deferred.push(dropped);
                 continue;
             }
-            if let Some((host, subtree)) = self
-                .core
-                .shared_state
-                .take_retained_movable_in(dropped.id, dropped.owner_host)
-            {
-                self.core.dispose_movable_subtree_in_host(&host, subtree)?;
-                self.core.shared_state.note_pending_disposal_host(&host);
+            let staged = if self.core.shared_state.stages_any() {
+                self.core
+                    .commands
+                    .borrow_mut()
+                    .disposals
+                    .take_staged_retained_movable(dropped.id, dropped.owner_host)
+            } else {
+                None
+            };
+            if let Some((host, subtree)) = staged.or_else(|| {
+                self.core
+                    .shared_state
+                    .take_retained_movable_in(dropped.id, dropped.owner_host)
+            }) {
+                self.core.capture_dispose_movable_subtree(&host, subtree);
                 host.flush_pending_drops();
             } else if self
                 .core
@@ -204,7 +222,6 @@ impl Composer {
                 .movable_owners
                 .requeue_dropped(deferred);
         }
-        Ok(())
     }
 
     pub(super) fn resolve_movable_group_entry(
@@ -214,10 +231,15 @@ impl Composer {
         lookup: MovableLookup,
     ) -> GroupEntry {
         let retain_key = RetainKey::for_group(None, key);
-        let restored = self
-            .core
-            .shared_state
-            .take_retained(host, retain_key, key)
+        let scope = match lookup {
+            MovableLookup::FreshUnshown | MovableLookup::OwnerHostOnly => {
+                crate::StagedRetainScope::SameHost
+            }
+            MovableLookup::AnyHost => crate::StagedRetainScope::AnyHost,
+        };
+        let staged = self.core.take_staged_retained(host, retain_key, key, scope);
+        let restored = staged
+            .or_else(|| self.core.shared_state.take_retained(host, retain_key, key))
             .or_else(|| {
                 (lookup == MovableLookup::AnyHost)
                     .then(|| self.take_movable_from_another_table(host, retain_key, key))
@@ -276,9 +298,7 @@ impl Composer {
         log::error!(
             "movable content {key:?} could not be taken over by the slot table that asked for it"
         );
-        if let Err(error) = self.core.dispose_detached_subtree_in_host(host, subtree) {
-            log::error!("disposing movable content that could not move failed: {error}");
-        }
+        self.core.capture_dispose_subtree(host, subtree);
         None
     }
 
@@ -304,6 +324,11 @@ impl Composer {
                     .shared_state
                     .host_holding_movable(id)
                     .is_some_and(|holder| !Rc::ptr_eq(&holder, host))
+                    || self
+                        .core
+                        .shared_state
+                        .movable_owners
+                        .has_staged_movable_elsewhere(id, host.storage_key())
             }
         }
     }
@@ -316,7 +341,7 @@ impl ComposerCore {
         slots_host: &SlotsHost,
         subtree: &mut crate::slot::DetachedSubtree,
         retention_mode: RetentionMode,
-    ) -> Result<bool, NodeError> {
+    ) -> bool {
         let is_movable_root = subtree
             .root_key_checked()
             .is_some_and(crate::slot::GroupKey::is_movable);
@@ -326,25 +351,21 @@ impl ComposerCore {
             } else {
                 subtree.split_off_nested_movables()
             };
-        let mut iter = nested_movables.into_iter();
-        while let Some(movable) = iter.next() {
-            if let Err(err) = self.handle_detached_movable_in_host(slots_host, movable) {
-                slots_host.push_pending_detached_routes(None, iter.collect());
-                return Err(err);
-            }
+        for movable in nested_movables {
+            self.handle_detached_movable_in_host(slots_host, movable);
         }
-        Ok(is_movable_root)
+        is_movable_root
     }
 
     pub(super) fn handle_detached_movable_in_host(
         &self,
         host: &SlotsHost,
         subtree: crate::slot::DetachedSubtree,
-    ) -> Result<(), NodeError> {
+    ) {
         if self.should_dispose_detached_movable(&subtree) {
-            self.dispose_movable_subtree_in_host(host, subtree)
+            self.capture_dispose_movable_subtree(host, subtree);
         } else {
-            self.retain_detached_subtree_in_host(host, None, subtree)
+            self.capture_retain_subtree(host, None, subtree);
         }
     }
 
@@ -374,21 +395,14 @@ impl ComposerCore {
 
     #[cold]
     #[inline(never)]
-    pub(super) fn dispose_movable_subtree_in_host(
+    pub(super) fn capture_dispose_movable_subtree(
         &self,
         host: &SlotsHost,
         mut subtree: crate::slot::DetachedSubtree,
-    ) -> Result<(), NodeError> {
-        let mut iter = subtree.split_off_unowned_nested_movables().into_iter();
-        while let Some(nested) = iter.next() {
-            if let Err(err) = self.handle_detached_movable_in_host(host, nested) {
-                host.push_pending_detached_routes(None, iter.collect());
-                host.push_pending_detached_one(crate::slots_host::PendingDetachedSubtree::dispose(
-                    subtree,
-                ));
-                return Err(err);
-            }
+    ) {
+        for nested in subtree.split_off_unowned_nested_movables() {
+            self.handle_detached_movable_in_host(host, nested);
         }
-        self.dispose_detached_subtree_in_host(host, subtree)
+        self.capture_dispose_subtree(host, subtree);
     }
 }

@@ -1,9 +1,9 @@
 use smallvec::SmallVec;
 
 use crate::{
-    Applier, ChildList, Command, DeferredChildCleanup, DeferredChildCleanupQueue, DirtyBubble,
-    NodeError, NodeId, SMALL_CHILD_SYNC_LINEAR_THRESHOLD, build_child_positions,
-    collections::map::HashMap, insert_child_into_diff_state, move_child_in_diff_state,
+    Applier, ChildList, Command, DeferredChildCleanup, DirtyBubble, DisposalBatch, NodeError,
+    NodeId, SMALL_CHILD_SYNC_LINEAR_THRESHOLD, build_child_positions, collections::map::HashMap,
+    insert_child_into_diff_state, move_child_in_diff_state,
 };
 
 pub(crate) fn attach_child_at(
@@ -167,7 +167,7 @@ pub(crate) fn apply_remove_child(
     applier: &mut dyn Applier,
     parent_id: NodeId,
     child_id: NodeId,
-    deferred_cleanup: &mut DeferredChildCleanupQueue,
+    deferred_cleanup: &mut DisposalBatch,
 ) -> Result<(), NodeError> {
     detach_child_from_parent(applier, parent_id, child_id)?;
 
@@ -177,7 +177,7 @@ pub(crate) fn apply_remove_child(
     } else {
         return Ok(());
     };
-    deferred_cleanup.push(DeferredChildCleanup {
+    deferred_cleanup.push_deferred_child(DeferredChildCleanup {
         child_id,
         generation,
         removed_from_parent,
@@ -190,26 +190,28 @@ pub(crate) fn detach_child_from_parent(
     parent_id: NodeId,
     child_id: NodeId,
 ) -> Result<(), NodeError> {
-    let removed = applier
-        .get_mut(parent_id)
-        .is_ok_and(|parent_node| parent_node.remove_child(child_id));
+    let removed = match applier.get_mut(parent_id) {
+        Ok(parent_node) => parent_node.remove_child(child_id),
+        Err(NodeError::Missing { .. }) => false,
+        Err(err) => return Err(err),
+    };
     if removed {
         DirtyBubble::LAYOUT_AND_MEASURE.apply(applier, parent_id);
         note_structural("detach", parent_id, child_id);
         applier.record_structural_change(parent_id);
     }
 
-    if let Ok(node) = applier.get_mut(child_id) {
-        match node.parent() {
+    match applier.get_mut(child_id) {
+        Ok(node) => match node.parent() {
             Some(existing_parent_id) if existing_parent_id == parent_id => {
                 node.on_removed_from_parent();
                 applier.forget_bubble_passes();
             }
             None => {}
             Some(_) => return Ok(()),
-        }
-    } else {
-        return Ok(());
+        },
+        Err(NodeError::Missing { .. }) => return Ok(()),
+        Err(err) => return Err(err),
     }
 
     Ok(())
@@ -258,7 +260,7 @@ fn sync_children(
     applier: &mut dyn Applier,
     parent_id: NodeId,
     expected_children: &[NodeId],
-    deferred_cleanup: &mut DeferredChildCleanupQueue,
+    deferred_cleanup: &mut DisposalBatch,
 ) -> Result<(), NodeError> {
     let mut current = collect_current_children(applier, parent_id);
     let children_changed = current.as_slice() != expected_children;
@@ -341,7 +343,7 @@ fn sync_children_small(
     parent_id: NodeId,
     current: &mut ChildList,
     expected_children: &[NodeId],
-    deferred_cleanup: &mut DeferredChildCleanupQueue,
+    deferred_cleanup: &mut DisposalBatch,
 ) -> Result<(), NodeError> {
     for index in (0..current.len()).rev() {
         let child = current[index];
@@ -422,7 +424,7 @@ pub(crate) fn sync_or_settle_children(
     applier: &mut dyn Applier,
     parent_id: NodeId,
     expected_children: Option<&[NodeId]>,
-    deferred_cleanup: &mut DeferredChildCleanupQueue,
+    deferred_cleanup: &mut DisposalBatch,
 ) -> Result<(), NodeError> {
     if applier
         .get_mut(parent_id)

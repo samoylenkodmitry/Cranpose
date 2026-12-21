@@ -148,7 +148,9 @@ fn composer_new_with_shared_state_quarantines_mismatched_bound_host() {
     let original_storage_key = slots_host.storage_key();
     let owner_applier: Rc<dyn ApplierHost> =
         Rc::new(ConcreteApplierHost::new(MemoryApplier::new()));
-    owner_state.bind_applier_host(&owner_applier);
+    owner_state
+        .try_bind_applier_host(&owner_applier, "test")
+        .expect("bind test applier");
     owner_state.bind_slots_host(&slots_host);
 
     let (handle, _runtime) = runtime_handle();
@@ -199,7 +201,9 @@ fn mismatched_slot_pass_fixture() -> MismatchedSlotPassFixture {
     let original_storage_key = mismatched_host.storage_key();
     let owner_applier: Rc<dyn ApplierHost> =
         Rc::new(ConcreteApplierHost::new(MemoryApplier::new()));
-    owner_state.bind_applier_host(&owner_applier);
+    owner_state
+        .try_bind_applier_host(&owner_applier, "test")
+        .expect("bind test applier");
     owner_state.bind_slots_host(&mismatched_host);
 
     let (handle, _runtime) = runtime_handle();
@@ -475,7 +479,10 @@ fn slot_pass_finalization_error_returns_from_try_pass() {
 
     let (composer, slots_host, applier_host) =
         setup_composer(&mut slots, &mut applier, handle, None);
-    let result = composer.try_with_slot_host_pass(&slots_host, slot::SlotPassMode::Compose, |_| {});
+    composer
+        .try_with_slot_host_pass(&slots_host, slot::SlotPassMode::Compose, |_| {})
+        .expect("slot pass should capture detached disposal before fallible applier lookup");
+    let result = composer.apply_pending_commands();
 
     assert!(matches!(result, Err(NodeError::Missing { id }) if id == node_id));
     drop(composer);
