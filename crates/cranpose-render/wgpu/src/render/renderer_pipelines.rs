@@ -593,7 +593,10 @@ impl RendererPipelines {
             && !pipeline.ready_or_queue(&self.compiler, self.adapter_backend, || {
                 self.rrect_shadow_pipeline_job(depth)
             });
-        stand_in.then(|| PendingPipeline::fixed(pipeline, PendingKind::RRectShadow))
+        stand_in.then(|| {
+            pipeline.note_drawn(&self.recorder);
+            PendingPipeline::fixed(pipeline, PendingKind::RRectShadow)
+        })
     }
 
     /// `pipeline` for a draw, or `None` while it compiles, noting the draw
@@ -859,6 +862,7 @@ impl RendererPipelines {
         quads: GlyphQuads,
     ) {
         let resource = self.glyph_atlas_pipeline_resource(depth, quads);
+        resource.note_drawn(&self.recorder);
         self.note_instant(stats, PendingPipeline::fixed(resource, PendingKind::Glyph));
     }
 

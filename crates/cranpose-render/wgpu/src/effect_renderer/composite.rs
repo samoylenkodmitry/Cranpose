@@ -157,6 +157,7 @@ impl EffectRenderer {
         use crate::pending_pipelines::{PendingKind, PendingPipeline};
         let own = pipeline.ready_or_queue(&self.compiler, self.adapter_backend, job);
         (!own).then(|| {
+            pipeline.note_drawn(&self.recorder);
             (
                 crate::instant_triangles::InstantBlend::of(mode),
                 PendingPipeline::fixed(pipeline, PendingKind::Other),

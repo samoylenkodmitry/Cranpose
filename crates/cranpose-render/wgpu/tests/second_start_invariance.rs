@@ -49,6 +49,28 @@ fn sampled_app_shader_variant(tag: usize) -> RuntimeShader {
     shader
 }
 
+fn offscreen_card(
+    origin: (f32, f32),
+    size: (f32, f32),
+    render_effect: Option<RenderEffect>,
+    children: impl FnOnce(Rect) -> Vec<RenderNode>,
+) -> RenderNode {
+    let bounds = Rect::from_size(Size::new(size.0, size.1));
+    let mut layer = shared_test_support::layer_node(
+        bounds,
+        ProjectiveTransform::translation(origin.0, origin.1),
+        GraphicsLayer {
+            render_effect,
+            compositing_strategy: CompositingStrategy::Offscreen,
+            ..GraphicsLayer::default()
+        },
+        children(bounds),
+    );
+    layer.isolation.explicit_offscreen = true;
+    layer.cache_policy = CachePolicy::Offscreen;
+    RenderNode::Layer(Box::new(layer))
+}
+
 fn offscreen_effect_card(
     origin: (f32, f32),
     size: (f32, f32),
@@ -56,15 +78,7 @@ fn offscreen_effect_card(
     bg: Color,
     label: &str,
 ) -> RenderNode {
-    let bounds = Rect::from_size(Size::new(size.0, size.1));
-    let mut layer = shared_test_support::layer_node(
-        bounds,
-        ProjectiveTransform::translation(origin.0, origin.1),
-        GraphicsLayer {
-            render_effect: Some(effect),
-            compositing_strategy: CompositingStrategy::Offscreen,
-            ..GraphicsLayer::default()
-        },
+    offscreen_card(origin, size, Some(effect), |bounds| {
         vec![
             support::solid_rect(bounds, bg),
             support::text_node(
@@ -78,11 +92,8 @@ fn offscreen_effect_card(
                 },
                 12.0,
             ),
-        ],
-    );
-    layer.isolation.explicit_offscreen = true;
-    layer.cache_policy = CachePolicy::Offscreen;
-    RenderNode::Layer(Box::new(layer))
+        ]
+    })
 }
 
 fn large_flat_glass_pane() -> RenderNode {
@@ -470,6 +481,84 @@ fn vulkan_second_start_loads_folded_stages_from_spirv_cache_without_parsing() {
     assert_ne!(
         refreshed, stale_spv,
         "invalidated .spv.bin must be overwritten with fresh build_key entries on persist"
+    );
+}
+
+// A composite that a launch draws through the instant stand-in, and draws
+// itself only after the depth gate opens, still records the no-depth blit the
+// next launch's Frame 0 needs.
+#[test]
+fn a_blit_drawn_through_a_stand_in_is_built_ahead_on_the_next_launch() {
+    let _lock = support::gpu_test_lock();
+    let files = CacheFiles::new();
+    let cache = files.select("stand-in-blit.bin");
+    let stripes = || support::page_graph(WIDTH, HEIGHT, support::striped_page(WIDTH, HEIGHT));
+    let with_card = || {
+        let mut children = support::striped_page(WIDTH, HEIGHT);
+        children.push(offscreen_card((64.0, 36.0), (72.0, 28.0), None, |bounds| {
+            vec![support::solid_rect(bounds, Color::from_rgb_u8(230, 90, 60))]
+        }));
+        support::page_graph(WIDTH, HEIGHT, children)
+    };
+
+    let first_device = device_for_mode(true, "stand-in-blit-first");
+    let features = first_device.device().features();
+    if first_device.device().adapter_info().backend != wgpu::Backend::Vulkan
+        || !features.contains(wgpu::Features::PIPELINE_CACHE)
+    {
+        return;
+    }
+    let expected = {
+        let mut first = support::LockedRenderer::on_device_compiling_in_background(&first_device);
+        assert!(first.wait_for_background_pipelines(Duration::from_secs(30)));
+        let hold = CompileHoldGuard::install();
+        support::capture_graph(&mut first, &stripes(), WIDTH, HEIGHT);
+        drop(hold);
+        assert!(first.wait_for_background_pipelines(Duration::from_secs(30)));
+
+        let hold = CompileHoldGuard::install();
+        support::capture_graph(&mut first, &with_card(), WIDTH, HEIGHT);
+        let held = first.last_frame_stats().expect("held card frame");
+        drop(hold);
+        assert_eq!(
+            (held.depth_passes, held.instant_draws, held.composite_passes),
+            (0, 1, 0),
+            "the card's blit draws through the instant stand-in before depth opens: {held:?}"
+        );
+        assert!(first.wait_for_background_pipelines(Duration::from_secs(30)));
+        let settled = support::capture_graph_settled(&mut first, &with_card(), WIDTH, HEIGHT);
+        let stats = first.last_frame_stats().expect("settled card frame");
+        assert!(
+            stats.depth_passes > 0,
+            "the settled card draws its own blit with depth: {stats:?}"
+        );
+        drop(first);
+        settled
+    };
+    drop(first_device);
+    wait_for_cache_file(&cache);
+
+    let (frame0, stats0) = {
+        let device = device_for_mode(true, "stand-in-blit-relaunch");
+        let mut relaunch = support::LockedRenderer::on_device_compiling_in_background(&device);
+        assert!(relaunch.wait_for_background_pipelines(Duration::from_secs(30)));
+        let hold = CompileHoldGuard::install();
+        let frame0 = support::capture_graph(&mut relaunch, &with_card(), WIDTH, HEIGHT);
+        let stats0 = relaunch.last_frame_stats().expect("relaunch frame 0");
+        drop(hold);
+        drop(relaunch);
+        (frame0, stats0)
+    };
+    assert_eq!(
+        stats0.instant_draws, 0,
+        "the relaunch built the no-depth blit ahead: {stats0:?}"
+    );
+    assert_settled_frame("relaunch frame 0", &stats0);
+    support::assert_same_bytes(
+        "relaunch frame 0 vs first launch",
+        WIDTH,
+        &frame0.pixels,
+        &expected.pixels,
     );
 }
 
