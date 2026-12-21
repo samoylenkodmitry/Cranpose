@@ -250,12 +250,10 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         self.slots.build(key);
     }
 
-    /// Readies `key`'s pipeline for a draw. Where the compiler's threads
-    /// run, a missing one is queued and its draws take fallback triangles
-    /// until it lands; elsewhere the frame builds it here. Returns whether the
-    /// key awaits background compilation.
+    // The built wider clip variant that draws an unbuilt `key`, on a backend
+    // that reuses them; any other backend pays one flag test.
     fn built_clip_superset(&self, key: ShapePipelineKey) -> Option<ShapePipelineKey> {
-        if !self.reuses_clip_superset {
+        if !self.reuses_clip_superset || self.slots.get(key).is_some() {
             return None;
         }
         key.clip_supersets()
@@ -274,10 +272,12 @@ impl<B: KeyedBuild> ShapePipelines<B> {
             .find(|superset| self.slot_for_draw(*superset).is_some())
     }
 
+    /// Readies `key`'s pipeline for a draw. Where the compiler's threads
+    /// run, a missing one is queued and its draws take fallback triangles
+    /// until it lands; elsewhere the frame builds it here. Returns whether the
+    /// key awaits background compilation.
     pub(crate) fn ensure(&mut self, key: ShapePipelineKey) -> bool {
-        if self.slots.get(key).is_none()
-            && let Some(superset) = self.built_clip_superset(key)
-        {
+        if let Some(superset) = self.built_clip_superset(key) {
             return self.ensure(superset);
         }
         let need = self.slots.need(key);
@@ -378,9 +378,7 @@ impl<B: KeyedBuild> ShapePipelines<B> {
     }
 
     pub(crate) fn pending(&self, key: ShapePipelineKey) -> Option<Pending<B::Output>> {
-        if self.slots.get(key).is_none()
-            && let Some(superset) = self.built_clip_superset(key)
-        {
+        if let Some(superset) = self.built_clip_superset(key) {
             return self.slots.pending(superset);
         }
         if self.stands_in
