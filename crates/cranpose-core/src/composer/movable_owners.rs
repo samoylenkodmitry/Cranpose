@@ -6,25 +6,21 @@ use std::{
 };
 
 use super::PendingMovable;
-use crate::{Composer, ComposerCore, Key, NodeError, RetentionMode, SlotTable, SlotsHost};
+use crate::{Composer, ComposerCore, Key, RetentionMode, SlotTable, SlotsHost};
 
-pub(crate) type DetachedChildMovableSplitter = fn(
-    &ComposerCore,
-    &SlotsHost,
-    &mut crate::slot::DetachedSubtree,
-    RetentionMode,
-) -> Result<bool, NodeError>;
+pub(crate) type DetachedChildMovableSplitter =
+    fn(&ComposerCore, &SlotsHost, &mut crate::slot::DetachedSubtree, RetentionMode) -> bool;
 
 pub(crate) type DetachedMovableHandler =
-    fn(&ComposerCore, &SlotsHost, crate::slot::DetachedSubtree) -> Result<(), NodeError>;
+    fn(&ComposerCore, &SlotsHost, crate::slot::DetachedSubtree);
 
 // Registered on the first movable-content call so binaries that never use
 // movable content let `--gc-sections` dead-strip the movable-only machinery.
 pub(crate) struct MovableHooks {
     pub(crate) split_detached_child_movables: DetachedChildMovableSplitter,
     pub(crate) handle_detached_movable: DetachedMovableHandler,
-    pub(crate) settle_pass: fn(&Composer) -> Result<(), NodeError>,
-    pub(crate) forget_movables: fn(&Composer, &[Key]) -> Result<(), NodeError>,
+    pub(crate) settle_pass: fn(&Composer),
+    pub(crate) forget_movables: fn(&Composer, &[Key]),
     pub(crate) forget_host: fn(&MovableOwners, &SlotTable),
     pub(crate) clear_host: fn(&MovableOwners, usize, &SlotTable),
 }
@@ -43,6 +39,7 @@ pub(crate) fn install_movable_hooks(hooks: &'static MovableHooks) {
 const FLAG_DROPPED: u8 = 1 << 0;
 const FLAG_PENDING: u8 = 1 << 1;
 const FLAG_DISPOSED: u8 = 1 << 2;
+const FLAG_STAGED: u8 = 1 << 3;
 
 pub(crate) struct PassGuard<'a> {
     owners: &'a MovableOwners,
@@ -69,6 +66,8 @@ struct MovableColdState {
     dropped: Vec<DroppedMovable>,
     // Sorted by Key: avoids instantiating a dedicated HashSet<Key> RawTable.
     disposed_attached: Vec<Key>,
+    // (movable_id, source_host_storage_key) entries staged for retention in an active or parked DisposalBatch.
+    staged: Vec<(Key, usize)>,
 }
 
 #[derive(Default)]
@@ -127,6 +126,9 @@ impl MovableOwners {
         }
         if !cold.disposed_attached.is_empty() {
             flags |= FLAG_DISPOSED;
+        }
+        if !cold.staged.is_empty() {
+            flags |= FLAG_STAGED;
         }
         self.flags.set(flags);
     }
@@ -210,6 +212,71 @@ impl MovableOwners {
             cold.disposed_attached.insert(pos, id);
         }
         self.sync_flags(cold);
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn stage_movable(&self, id: Key, source_host_key: usize) {
+        let mut slot = self.cold.borrow_mut();
+        let cold = Self::ensure_cold(&mut slot);
+        cold.staged.push((id, source_host_key));
+        self.sync_flags(cold);
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn unstage_movable(&self, id: Key, source_host_key: usize) {
+        if !self.has_flag(FLAG_STAGED) {
+            return;
+        }
+        let mut slot = self.cold.borrow_mut();
+        let Some(cold) = slot.as_deref_mut() else {
+            return;
+        };
+        if let Some(pos) = cold
+            .staged
+            .iter()
+            .position(|&(staged_id, host_key)| staged_id == id && host_key == source_host_key)
+        {
+            cold.staged.swap_remove(pos);
+            self.sync_flags(cold);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn has_staged_movable_elsewhere(&self, id: Key, current_host_key: usize) -> bool {
+        if !self.has_flag(FLAG_STAGED) {
+            return false;
+        }
+        self.has_staged_movable_elsewhere_slow(id, current_host_key)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn has_staged_movable_elsewhere_slow(&self, id: Key, current_host_key: usize) -> bool {
+        self.cold.borrow().as_deref().is_some_and(|cold| {
+            cold.staged
+                .iter()
+                .any(|&(staged_id, host_key)| staged_id == id && host_key != current_host_key)
+        })
+    }
+
+    #[inline]
+    pub(crate) fn has_staged_movable_in(&self, id: Key, owner_host: Option<usize>) -> bool {
+        if !self.has_flag(FLAG_STAGED) {
+            return false;
+        }
+        self.has_staged_movable_in_slow(id, owner_host)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn has_staged_movable_in_slow(&self, id: Key, owner_host: Option<usize>) -> bool {
+        self.cold.borrow().as_deref().is_some_and(|cold| {
+            cold.staged.iter().any(|&(staged_id, host_key)| {
+                staged_id == id && owner_host.is_none_or(|expected| expected == host_key)
+            })
+        })
     }
 
     #[inline]

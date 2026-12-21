@@ -3,7 +3,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use crate::{Composer, ComposerCore, StateId, thread_state};
+use crate::{Command, Composer, ComposerCore, StateId, thread_state};
 
 /// How many threads have a composer installed. Code outside any
 /// composition, as a draw closure's branch guards are, reads this instead of
@@ -117,6 +117,20 @@ fn installed_core() -> Option<Rc<ComposerCore>> {
     thread_state::try_runtimes(|state| state.current_composer.borrow().clone()).flatten()
 }
 
+pub(crate) fn try_enqueue_composer_node_update(update: Command) -> Option<Command> {
+    if !any_composer_installed() {
+        return Some(update);
+    }
+    let Some(core) = installed_core() else {
+        return Some(update);
+    };
+    core.commands
+        .borrow_mut()
+        .disposals
+        .push_update(&core.applier, update);
+    None
+}
+
 // Whether this thread is composing.
 #[inline]
 pub(crate) fn has_composer() -> bool {
@@ -138,15 +152,15 @@ pub fn current_composer() -> Option<Composer> {
 /// Registers `host`, the slot table of a subcomposition, as nested in the active slot table of the
 /// current composer, so that forgetting effects in the outer table reaches `host` too. Does nothing
 /// without a current composer.
-pub fn note_nested_slots_host(host: &Rc<crate::SlotsHost>) {
+pub fn note_nested_slots_host(host: &crate::SlotsHandle) {
     let Some(composer) = current_composer() else {
         return;
     };
     let holder = composer.active_slots_host();
-    if Rc::ptr_eq(&holder, host) {
+    if Rc::ptr_eq(&holder, host.as_rc()) {
         return;
     }
-    holder.note_nested_host(host);
+    holder.note_nested_host(host.as_rc());
 }
 
 /// Try to access the current thread's composer.

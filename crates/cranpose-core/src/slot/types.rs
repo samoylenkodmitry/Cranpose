@@ -580,6 +580,22 @@ impl DetachedSubtree {
         roots
     }
 
+    pub(crate) fn for_each_disposal_root(&self, mut visit: impl FnMut(super::PendingNodeDisposal)) {
+        if self.nodes.is_empty() {
+            return;
+        }
+        let mut found = false;
+        for node in root_node_records(&self.nodes) {
+            found = true;
+            visit(super::PendingNodeDisposal::new(node.id(), node.generation));
+        }
+        if !found {
+            for node in &self.nodes {
+                visit(super::PendingNodeDisposal::new(node.id(), node.generation));
+            }
+        }
+    }
+
     pub(crate) fn try_for_each_checked_disposal_root(
         &self,
         context: &'static str,
@@ -691,6 +707,19 @@ impl DetachedSubtree {
         for node in &mut self.nodes {
             node.set_lifecycle(lifecycle);
         }
+    }
+
+    pub(crate) fn contains_movable_group(&self) -> bool {
+        self.groups
+            .iter()
+            .any(|group| group.group_key().is_movable())
+    }
+
+    pub(crate) fn drain_payload_drops_rev(&mut self) -> impl Iterator<Item = DeferredDrop> + '_ {
+        self.payloads
+            .drain(..)
+            .rev()
+            .map(PayloadRecord::into_deferred_drop)
     }
 
     pub(crate) fn into_payload_drops_rev(self) -> impl Iterator<Item = DeferredDrop> {

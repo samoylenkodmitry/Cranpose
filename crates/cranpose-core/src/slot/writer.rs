@@ -1,4 +1,5 @@
 mod finalize;
+pub(crate) use finalize::FinalizedPassLeftovers;
 mod finish;
 pub(in crate::slot) mod frames;
 mod group;

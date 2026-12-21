@@ -9,8 +9,9 @@ use super::{
     take_subcompose_frame,
 };
 use crate::{
-    ApplierHost, CommandQueue, NodeError, NodeId, RecomposeScope, RuntimeHandle, SlotsHost,
-    composer_context, composition_locals::LocalStackSnapshot, runtime, slots_host::SlotPassOutcome,
+    ApplierHost, ApplyBatchContext, CommandQueue, NodeError, NodeId, RecomposeScope, RuntimeHandle,
+    SlotsHost, composer_context, composition_locals::LocalStackSnapshot,
+    slots_host::SlotPassOutcome,
 };
 
 #[derive(Clone, Copy)]
@@ -52,20 +53,14 @@ impl SubcomposeSite<'_> {
         outcome: SlotPassOutcome,
         side_effects: Vec<Box<dyn FnOnce()>>,
     ) -> Result<(), NodeError> {
-        {
-            let mut applier = self.applier.borrow_dyn();
-            commands.apply(&mut *applier)?;
-            for update in self.runtime.take_updates() {
-                update.apply(&mut *applier)?;
-            }
-        }
-        if outcome.has_pending_disposals() || shared_state.has_pending_disposal_hosts() {
-            detach::flush_pending_host_disposals(
-                &**self.applier,
-                shared_state,
-                slots,
-                detach::HostDisposalFlush::from_pending(outcome.has_pending_disposals()),
-            )?;
+        if let Err(err) = commands.apply_batch(&ApplyBatchContext {
+            applier_host: self.applier,
+            shared_state,
+            root_host: slots,
+            outside_runtime: None,
+        }) {
+            slots.abandon_after_apply_failure();
+            return Err(err);
         }
         recycle_commands(commands);
         if outcome.compacted() {
@@ -81,9 +76,39 @@ impl SubcomposeSite<'_> {
     }
 }
 
-/// Subcomposes `f` into `slots` at `site`, with the runtime state the host
-/// holds or, for a host without one, `fallback_state`'s. See
-/// [`Composer::subcompose_slot_with_context`].
+// Subcomposes `f` into `slots` at `site`, with the runtime state the host
+// holds or, for a host without one, `fallback_state`'s. See
+// `Composer::subcompose_slot_with_context`.
+fn prepare_subcompose_core(
+    site: SubcomposeSite<'_>,
+    fallback_state: impl FnOnce() -> Rc<ComposerRuntimeState>,
+    slots: &Rc<SlotsHost>,
+    root: Option<NodeId>,
+    context: &CapturedCompositionContext,
+) -> Result<Rc<ComposerCore>, NodeError> {
+    let owner_scope = context
+        .owner_scope
+        .as_ref()
+        .and_then(RecomposeScope::upgrade);
+    if let Some(owner_state) = owner_scope
+        .as_ref()
+        .and_then(RecomposeScope::slots_runtime_state)
+        && !owner_state.matches_live_applier(site.applier)
+        && owner_state.has_live_applier_host()
+    {
+        owner_state.try_bind_applier_host(site.applier, "Composer::subcompose_slot")?;
+    }
+    let shared_state = detach::resolve_fallible_slot_state(
+        slots,
+        site.applier,
+        fallback_state,
+        "Composer::subcompose_slot",
+    )?;
+    let core = site.spin_up_core(shared_state, slots, root, context.locals.clone());
+    *core.subcomposition_owner_scope.borrow_mut() = owner_scope;
+    Ok(core)
+}
+
 pub(super) fn subcompose_slot_at<R>(
     site: SubcomposeSite<'_>,
     fallback_state: impl FnOnce() -> Rc<ComposerRuntimeState>,
@@ -92,13 +117,7 @@ pub(super) fn subcompose_slot_at<R>(
     context: &CapturedCompositionContext,
     f: impl FnOnce(&Composer) -> R,
 ) -> Result<(R, Vec<RecomposeScope>), NodeError> {
-    let _teardown = runtime::enter_state_teardown_scope();
-    let shared_state = slots.runtime_state().unwrap_or_else(fallback_state);
-    let core = site.spin_up_core(shared_state, slots, root, context.locals.clone());
-    *core.subcomposition_owner_scope.borrow_mut() = context
-        .owner_scope
-        .as_ref()
-        .and_then(RecomposeScope::upgrade);
+    let core = prepare_subcompose_core(site, fallback_state, slots, root, context)?;
     let composer = Composer::from_core(core);
     composer.subcompose_stack().push(SubcomposeFrame::default());
     let mut guard = SubcomposeStackGuard {
@@ -107,7 +126,7 @@ pub(super) fn subcompose_slot_at<R>(
     };
     let root_group_key = crate::location_key!();
     // The closure returns no command queue: its result moves out of
-    // `install`, and a queue is 312 bytes.
+    // `install`, and a queue is 248 bytes.
     let (result, outcome) = composer.install(|composer| {
         composer.try_with_slot_host_pass(slots, crate::slot::SlotPassMode::Compose, |composer| {
             let output = composer.with_group(root_group_key, |composer| f(composer));
@@ -149,7 +168,11 @@ pub(super) fn measure_slot_state(
         .and_then(|owner| owner.slots_runtime_state())
         .unwrap_or_else(|| {
             let state = Rc::new(ComposerRuntimeState::default());
-            state.bind_applier_host(applier);
+            if let Err(err) =
+                state.try_bind_applier_host(applier, "Composer::subcompose_measure_slot")
+            {
+                log::error!("failed to bind fresh measure slot state: {err}");
+            }
             state
         })
 }

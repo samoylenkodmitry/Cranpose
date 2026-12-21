@@ -1,8 +1,18 @@
 use super::super::{
-    DetachedSubtree, PendingNodeDisposal, PendingSubtreeDisposal, SlotWriteSession,
-    detach::dispose_pending_node_now,
+    DetachedSubtree, PendingNodeDisposal, SlotLifecycleCoordinator, SlotWriteSession,
 };
-use crate::{Applier, NodeError};
+
+#[derive(Default)]
+pub(crate) struct FinalizedPassLeftovers {
+    pub(crate) dispose_subtrees: Vec<DetachedSubtree>,
+    pub(crate) direct_nodes: Vec<PendingNodeDisposal>,
+}
+
+#[derive(Default)]
+pub(crate) struct FinalizedSlotPass {
+    pub(crate) root_detached: Vec<DetachedSubtree>,
+    pub(crate) leftovers: Option<Box<FinalizedPassLeftovers>>,
+}
 
 impl SlotWriteSession<'_> {
     #[cold]
@@ -14,90 +24,42 @@ impl SlotWriteSession<'_> {
 
     #[cold]
     #[inline(never)]
-    fn finalize_pending_cleanup(&mut self, applier: &mut dyn Applier) -> Result<(), NodeError> {
-        let result = self.finalize_pending_cleanup_inner(applier);
-        if result.is_err() {
-            self.table.settle_pass_for_introspection(self.state);
-        }
-        result
-    }
-
-    fn finish_disposed_subtree(&mut self, pending: PendingSubtreeDisposal) {
-        let subtree = pending.into_subtree();
-        self.table.invalidate_detached_subtree_anchors(&subtree);
-        self.lifecycle.queue_subtree_disposal(subtree);
-    }
-
-    fn dispose_rejected_subtrees_now(
+    fn collect_rejected_and_open_frame_leftovers(
         &mut self,
-        applier: &mut dyn Applier,
-    ) -> Result<(), NodeError> {
-        let mut pending = self.state.drain_rejected_restore_subtrees().into_iter();
-        while let Some(mut entry) = pending.next() {
-            if let Err(err) = entry.dispose_now(applier) {
-                self.state
-                    .restore_rejected_restore_subtrees(std::iter::once(entry).chain(pending));
-                return Err(err);
-            }
-            self.finish_disposed_subtree(entry);
-        }
-        Ok(())
-    }
-
-    fn dispose_pending_nodes_now(&mut self, applier: &mut dyn Applier) -> Result<(), NodeError> {
-        let mut pending = self.state.drain_pending_finalize_nodes().into_iter();
-        while let Some(mut node) = pending.next() {
-            if let Err(err) = dispose_pending_node_now(applier, &mut node) {
-                self.state
-                    .restore_pending_finalize_nodes(std::iter::once(node).chain(pending));
-                return Err(err);
-            }
-        }
-        Ok(())
-    }
-
-    fn finalize_pending_cleanup_inner(
-        &mut self,
-        applier: &mut dyn Applier,
-    ) -> Result<(), NodeError> {
-        self.dispose_rejected_subtrees_now(applier)?;
-        self.dispose_pending_nodes_now(applier)?;
+        dispose_subtrees: &mut Vec<DetachedSubtree>,
+        direct_nodes: &mut Vec<PendingNodeDisposal>,
+    ) {
+        dispose_subtrees.extend(self.state.drain_rejected_restore_subtrees());
         while !self.state.group_stack.is_empty() {
             let result = self.finish_group_body();
             self.end_group();
-            let mut subtrees = result
-                .detached_children
-                .into_iter()
-                .map(PendingSubtreeDisposal::new);
-            while let Some(mut entry) = subtrees.next() {
-                if let Err(err) = entry.dispose_now(applier) {
-                    self.state
-                        .restore_rejected_restore_subtrees(std::iter::once(entry).chain(subtrees));
-                    self.state
-                        .restore_pending_finalize_nodes(result.direct_nodes);
-                    return Err(err);
-                }
-                self.finish_disposed_subtree(entry);
-            }
-            let mut nodes = result.direct_nodes.into_iter();
-            while let Some(mut node) = nodes.next() {
-                if let Err(err) = dispose_pending_node_now(applier, &mut node) {
-                    self.state
-                        .restore_pending_finalize_nodes(std::iter::once(node).chain(nodes));
-                    return Err(err);
-                }
-            }
+            dispose_subtrees.extend(result.detached_children);
+            direct_nodes.extend(result.direct_nodes);
         }
-        Ok(())
     }
 
-    pub(crate) fn finalize_pass(
-        &mut self,
-        applier: &mut dyn Applier,
-    ) -> Result<Vec<DetachedSubtree>, NodeError> {
-        if !self.state.group_stack.is_empty() || self.state.has_pending_finalize_cleanup() {
-            self.finalize_pending_cleanup(applier)?;
+    #[cold]
+    #[inline(never)]
+    fn collect_leftovers_boxed(&mut self) -> Option<Box<FinalizedPassLeftovers>> {
+        let mut leftovers = FinalizedPassLeftovers::default();
+        self.collect_rejected_and_open_frame_leftovers(
+            &mut leftovers.dispose_subtrees,
+            &mut leftovers.direct_nodes,
+        );
+        if leftovers.dispose_subtrees.is_empty() && leftovers.direct_nodes.is_empty() {
+            None
+        } else {
+            Some(Box::new(leftovers))
         }
+    }
+
+    pub(crate) fn finalize_pass(&mut self) -> FinalizedSlotPass {
+        let leftovers =
+            if !self.state.group_stack.is_empty() || self.state.has_rejected_restore_subtrees() {
+                self.collect_leftovers_boxed()
+            } else {
+                None
+            };
         self.table.flush_pending_ancestor_spans(self.state);
         self.flush_payload_location_refreshes();
         #[cfg(any(test, debug_assertions))]
@@ -114,7 +76,10 @@ impl SlotWriteSession<'_> {
         #[cfg(any(test, debug_assertions))]
         self.state
             .debug_assert_valid_after(self.table, "finalize_pass");
-        Ok(root_detached)
+        FinalizedSlotPass {
+            root_detached,
+            leftovers,
+        }
     }
 }
 
@@ -143,18 +108,26 @@ impl super::super::SlotTable {
     #[inline(never)]
     pub(crate) fn abandon_pass(
         &mut self,
+        lifecycle: &mut SlotLifecycleCoordinator,
         state: &mut super::SlotWriteSessionState,
-    ) -> (Vec<PendingSubtreeDisposal>, Vec<PendingNodeDisposal>) {
+    ) -> (Vec<DetachedSubtree>, Vec<PendingNodeDisposal>) {
+        let mut dispose_subtrees = Vec::new();
+        let mut direct_nodes = Vec::new();
+        if !state.group_stack.is_empty() || state.has_rejected_restore_subtrees() {
+            let mut session = self.write_session(lifecycle, state);
+            session.collect_rejected_and_open_frame_leftovers(
+                &mut dispose_subtrees,
+                &mut direct_nodes,
+            );
+        }
         self.settle_insert_run();
         state.clear_insert_run();
         self.flush_stale_group_indexes();
         self.flush_pending_ancestor_spans(state);
         self.join_all_late_nodes(state);
         state.flush_payload_location_refreshes(self);
-        let subtrees = state.drain_rejected_restore_subtrees();
-        let nodes = state.drain_pending_finalize_nodes();
         state.group_stack.clear();
         state.late_nodes.clear();
-        (subtrees, nodes)
+        (dispose_subtrees, direct_nodes)
     }
 }

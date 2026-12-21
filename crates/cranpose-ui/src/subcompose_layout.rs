@@ -5,7 +5,7 @@ use std::{
 
 use cranpose_core::{
     ApplierHandle, CapturedCompositionContext, Composer, MemoryApplier, NodeError, NodeId,
-    RuntimeHandle, SlotId, SlotTable, SlotsHost, SubcomposeState,
+    RuntimeHandle, SlotId, SlotTable, SlotsHandle, SlotsHost, SubcomposeState,
 };
 use cranpose_foundation::{
     InvalidationKind, ModifierInvalidation, ModifierInvalidations, NodeCapabilities,
@@ -572,7 +572,7 @@ impl SubcomposeLayoutNode {
     }
 
     fn note_host_to_the_composition_that_made_it(&self) {
-        let host = Rc::clone(&self.inner.borrow().slots);
+        let host = self.inner.borrow().slots.clone();
         cranpose_core::note_nested_slots_host(&host);
     }
 
@@ -1175,7 +1175,7 @@ impl SubcomposeLayoutNodeHandle {
         let Ok(inner) = self.inner.try_borrow() else {
             return;
         };
-        if Rc::ptr_eq(&inner.slots, slot_host) {
+        if std::ptr::eq(&*inner.slots, &**slot_host) {
             return;
         }
         inner.slots.note_nested_host(slot_host);
@@ -1248,7 +1248,7 @@ impl SubcomposeLayoutNodeHandle {
             let mut inner = self.inner.borrow_mut();
             let policy = Rc::clone(&inner.measure_policy);
             let state = std::mem::take(&mut inner.state);
-            let slots_host = Rc::clone(&inner.slots);
+            let slots_host = inner.slots.clone();
             let scratch = std::mem::take(&mut inner.measure_scratch);
             let captured_context = inner.captured_context.clone();
             let density = inner.density;
@@ -1343,7 +1343,7 @@ struct SubcomposeLayoutNodeInner {
     measure_policy: Rc<MeasurePolicy>,
     retained_measure_policy: Option<Rc<RetainedMeasurePolicy>>,
     children: Vec<NodeId>,
-    slots: Rc<SlotsHost>,
+    slots: SlotsHandle,
     node_id: Option<NodeId>,
     last_placements: Rc<Vec<NodeId>>,
     measure_scratch: MeasureScratch,
@@ -1391,7 +1391,7 @@ impl SubcomposeLayoutNodeInner {
             measure_policy,
             retained_measure_policy: None,
             children: Vec::new(),
-            slots: Rc::new(SlotsHost::new(SlotTable::default())),
+            slots: SlotsHandle::new(SlotTable::default()),
             node_id: None,
             last_placements: Rc::new(Vec::new()),
             measure_scratch: MeasureScratch::default(),

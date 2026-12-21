@@ -2,18 +2,11 @@ use std::rc::Rc;
 
 use super::{
     super::{
-        BranchFolds, DetachedSubtree, NodeRecord, PendingNodeDisposal, PendingSubtreeDisposal,
-        SlotPassMode, SlotTable, branch_folds::mix_fold,
+        BranchFolds, DetachedSubtree, NodeRecord, SlotPassMode, SlotTable, branch_folds::mix_fold,
     },
     frames::{GroupFrameStack, RootFrame},
 };
 use crate::{AnchorId, collections::map::HashMap};
-
-#[derive(Default)]
-struct PendingFinalizeCleanup {
-    rejected_restore_subtrees: Vec<PendingSubtreeDisposal>,
-    pending_finalize_nodes: Vec<PendingNodeDisposal>,
-}
 
 pub(crate) struct SlotWriteSessionState {
     pub(in crate::slot) root: RootFrame,
@@ -30,7 +23,7 @@ pub(crate) struct SlotWriteSessionState {
     pub(in crate::slot) has_pending_ancestor_spans: bool,
     slow_begin_mask: u8,
     payload_location_refreshes: HashMap<AnchorId, usize>,
-    pending_finalize: Option<Box<PendingFinalizeCleanup>>,
+    rejected_restore_subtrees: Option<Vec<DetachedSubtree>>,
     /// The composer's open branch guards; the pass's root-level groups fold
     /// the entries from `root_fold_watermark`.
     folds: Rc<BranchFolds>,
@@ -65,7 +58,7 @@ impl SlotWriteSessionState {
             has_pending_ancestor_spans: false,
             slow_begin_mask: 0,
             payload_location_refreshes: HashMap::default(),
-            pending_finalize: None,
+            rejected_restore_subtrees: None,
             folds,
             root_fold_watermark: 0,
             removed_payload_count: 0,
@@ -102,8 +95,8 @@ impl SlotWriteSessionState {
         self.has_pending_ancestor_spans = false;
         self.slow_begin_mask = 0;
         self.payload_location_refreshes.clear();
-        if self.pending_finalize.is_some() {
-            self.discard_pending_finalize_on_reset();
+        if self.rejected_restore_subtrees.is_some() {
+            self.discard_rejected_restores_on_reset();
         }
         self.root_fold_watermark = self.folds.len();
         self.folds.watermark_moved();
@@ -221,104 +214,34 @@ impl SlotWriteSessionState {
 
     #[cold]
     #[inline(never)]
-    fn discard_pending_finalize_on_reset(&mut self) {
-        if let Some(pending) = self.pending_finalize.take() {
-            if !pending.rejected_restore_subtrees.is_empty() {
-                log::error!(
-                    "slot writer reset discarded {} rejected restore subtrees that were not finalized",
-                    pending.rejected_restore_subtrees.len()
-                );
-            }
-            if !pending.pending_finalize_nodes.is_empty() {
-                log::error!(
-                    "slot writer reset discarded {} pending finalize nodes that were not finalized",
-                    pending.pending_finalize_nodes.len()
-                );
-            }
+    fn discard_rejected_restores_on_reset(&mut self) {
+        if let Some(subtrees) = self.rejected_restore_subtrees.take()
+            && !subtrees.is_empty()
+        {
+            log::error!(
+                "slot writer reset discarded {} rejected restore subtrees that were not finalized",
+                subtrees.len()
+            );
         }
     }
 
     #[inline]
-    pub(in crate::slot) fn has_pending_finalize_cleanup(&self) -> bool {
-        self.pending_finalize.is_some()
+    pub(in crate::slot) fn has_rejected_restore_subtrees(&self) -> bool {
+        self.rejected_restore_subtrees.is_some()
     }
 
     #[cold]
     #[inline(never)]
     pub(in crate::slot) fn queue_rejected_restore_subtree(&mut self, subtree: DetachedSubtree) {
-        self.pending_finalize
-            .get_or_insert_default()
-            .rejected_restore_subtrees
-            .push(PendingSubtreeDisposal::new(subtree));
+        self.rejected_restore_subtrees
+            .get_or_insert_with(Vec::new)
+            .push(subtree);
     }
 
     #[cold]
     #[inline(never)]
-    pub(in crate::slot) fn drain_rejected_restore_subtrees(
-        &mut self,
-    ) -> Vec<PendingSubtreeDisposal> {
-        let Some(pending) = self.pending_finalize.as_mut() else {
-            return Vec::new();
-        };
-        let out = std::mem::take(&mut pending.rejected_restore_subtrees);
-        if pending.pending_finalize_nodes.is_empty() {
-            self.pending_finalize = None;
-        }
-        out
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(in crate::slot) fn restore_rejected_restore_subtrees(
-        &mut self,
-        subtrees: impl IntoIterator<Item = PendingSubtreeDisposal>,
-    ) {
-        let mut iter = subtrees.into_iter().peekable();
-        if iter.peek().is_some() {
-            self.pending_finalize
-                .get_or_insert_default()
-                .rejected_restore_subtrees
-                .extend(iter);
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(in crate::slot) fn restore_pending_finalize_nodes(
-        &mut self,
-        nodes: impl IntoIterator<Item = PendingNodeDisposal>,
-    ) {
-        let mut iter = nodes.into_iter().peekable();
-        if iter.peek().is_some() {
-            self.pending_finalize
-                .get_or_insert_default()
-                .pending_finalize_nodes
-                .extend(iter);
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(in crate::slot) fn drain_pending_finalize_nodes(&mut self) -> Vec<PendingNodeDisposal> {
-        let Some(pending) = self.pending_finalize.as_mut() else {
-            return Vec::new();
-        };
-        let out = std::mem::take(&mut pending.pending_finalize_nodes);
-        if pending.rejected_restore_subtrees.is_empty() {
-            self.pending_finalize = None;
-        }
-        out
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn restore_pending_finalize(
-        &mut self,
-        subtrees: impl IntoIterator<Item = PendingSubtreeDisposal>,
-        nodes: impl IntoIterator<Item = PendingNodeDisposal>,
-    ) {
-        self.restore_rejected_restore_subtrees(subtrees);
-        self.restore_pending_finalize_nodes(nodes);
+    pub(in crate::slot) fn drain_rejected_restore_subtrees(&mut self) -> Vec<DetachedSubtree> {
+        self.rejected_restore_subtrees.take().unwrap_or_default()
     }
 
     #[cold]

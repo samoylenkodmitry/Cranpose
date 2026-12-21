@@ -20,20 +20,14 @@ impl Composer {
     }
 
     fn queue_replaced_slot_node_removal(&self, old_id: NodeId, old_generation: u32) {
-        let current_generation = self.borrow_applier().node_generation(old_id);
-        if current_generation != old_generation {
-            log::trace!(
-                target: "cranpose::compose::emit",
-                "skipping stale replacement cleanup for node #{old_id} (slot_generation={old_generation} current_generation={current_generation})",
-            );
-            return;
-        }
-
         log::trace!(
             target: "cranpose::compose::emit",
-            "removing replaced node #{old_id} (generation={old_generation})",
+            "queueing replaced node #{old_id} (generation={old_generation}) in disposal batch",
         );
-        self.commands_mut().push(Command::RemoveNode { id: old_id });
+        self.commands_mut().disposals.push_direct_node(
+            &self.core.applier,
+            crate::slot::PendingNodeDisposal::new(old_id, old_generation),
+        );
     }
 
     /// Returns a [`MutableState`] holding the value `init` made on the first composition at this
@@ -607,10 +601,6 @@ impl Composer {
     }
 
     #[inline]
-    pub(crate) fn shared_state(&self) -> &crate::composer::ComposerRuntimeState {
-        &self.core.shared_state
-    }
-
     pub(crate) fn with_commands<R>(&self, f: impl FnOnce(&mut CommandQueue) -> R) -> R {
         f(&mut self.commands_mut())
     }
@@ -621,45 +611,33 @@ impl Composer {
     /// nodes are available for measurement before the full composition is committed.
     pub fn apply_pending_commands(&self) -> Result<(), NodeError> {
         self.resolve_recompose_child_cursor();
-        if self.core.commands.borrow().len() != 0 || self.core.runtime.has_updates() {
-            let mut commands = self.take_commands();
-            let runtime_handle = self.runtime_handle();
-            let result = {
-                let mut applier = self.borrow_applier();
-                let mut result = commands.apply(&mut *applier);
-                if result.is_ok() {
-                    for update in runtime_handle.take_updates() {
-                        if let Err(err) = update.apply(&mut *applier) {
-                            result = Err(err);
-                            break;
-                        }
-                    }
-                }
-                result
-            };
-            // The pass goes on queueing: hand it back the storage just applied.
-            let mut queued = self.commands_mut();
-            if queued.len() == 0 {
-                std::mem::swap(&mut *queued, &mut commands);
-            }
-            drop(queued);
-            if result.is_err() {
-                let host = self.active_slots_host();
-                if !host.has_active_pass() {
-                    host.abandon_after_apply_failure();
-                }
-                return result;
-            }
+        if let Some(err) = self.take_latched_error() {
+            let host = self.active_slots_host();
+            self.park_disposals_after_error(&host);
+            return Err(err);
         }
-        if self.core.shared_state.has_pending_disposal_hosts() {
-            crate::composer::detach::flush_pending_host_disposals(
-                &*self.core.applier,
-                &self.core.shared_state,
-                &self.core.slots,
-                crate::composer::detach::HostDisposalFlush::Skip,
-            )?;
+        if !self.core.commands.borrow().has_work() && !self.core.runtime.has_node_updates() {
+            return Ok(());
         }
-        Ok(())
+        let mut commands = self.take_commands();
+        let host = self.active_slots_host();
+        let runtime_handle = self.runtime_handle();
+        let result = commands.apply_batch(&crate::ApplyBatchContext {
+            applier_host: &self.core.applier,
+            shared_state: &self.core.shared_state,
+            root_host: &host,
+            outside_runtime: Some(&runtime_handle),
+        });
+        // The pass goes on queueing: hand it back the storage just applied.
+        let mut queued = self.commands_mut();
+        if !queued.has_work() {
+            std::mem::swap(&mut *queued, &mut commands);
+        }
+        drop(queued);
+        if result.is_err() && !host.has_active_pass() {
+            host.abandon_after_apply_failure();
+        }
+        result
     }
 
     /// Queues `effect` to run after this pass has applied its node changes.

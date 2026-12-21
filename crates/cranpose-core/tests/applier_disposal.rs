@@ -156,7 +156,7 @@ impl RetryGate {
         self.fail_get_mut.borrow_mut().push(id);
     }
 
-    fn fail_remove_id(&self, id: NodeId) {
+    pub(super) fn fail_remove_id(&self, id: NodeId) {
         self.fail_remove.borrow_mut().push(id);
     }
 

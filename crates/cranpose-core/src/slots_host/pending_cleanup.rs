@@ -1,40 +1,5 @@
-use std::rc::Rc;
-
 use super::{SlotsHost, SlotsHostInner};
-use crate::{
-    Applier, ApplierHost, NodeDisposal, NodeError, RecomposeScope, ScopeId, SlotTable, composer,
-    slot,
-};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PendingDetachedDisposition {
-    Route,
-    Dispose,
-}
-
-pub(crate) struct PendingDetachedSubtree {
-    pub(crate) parent_scope: Option<ScopeId>,
-    pub(crate) subtree: slot::DetachedSubtree,
-    pub(crate) disposition: PendingDetachedDisposition,
-}
-
-impl PendingDetachedSubtree {
-    pub(crate) fn route(parent_scope: Option<ScopeId>, subtree: slot::DetachedSubtree) -> Self {
-        Self {
-            parent_scope,
-            subtree,
-            disposition: PendingDetachedDisposition::Route,
-        }
-    }
-
-    pub(crate) fn dispose(subtree: slot::DetachedSubtree) -> Self {
-        Self {
-            parent_scope: None,
-            subtree,
-            disposition: PendingDetachedDisposition::Dispose,
-        }
-    }
-}
+use crate::{DisposalBatch, NodeError, SlotTable, composer, slot};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct IdentityCompaction {
@@ -54,148 +19,16 @@ impl IdentityCompaction {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct PendingHostCleanup {
-    pub(crate) detached: Vec<PendingDetachedSubtree>,
-    pub(crate) pending_disposals: Vec<slot::DetachedSubtree>,
-    pub(crate) head_disposal_roots: Option<Vec<slot::PendingNodeDisposal>>,
-    pub(crate) pending_direct_nodes: Vec<slot::PendingNodeDisposal>,
-    pub(crate) finalize_subtrees: Vec<slot::PendingSubtreeDisposal>,
-    pub(crate) finalize_nodes: Vec<slot::PendingNodeDisposal>,
-    pub(super) deferred_compaction: IdentityCompaction,
-}
-
-impl PendingHostCleanup {
-    pub(crate) fn has_disposals(&self) -> bool {
-        !self.pending_disposals.is_empty() || !self.pending_direct_nodes.is_empty()
-    }
-
-    pub(crate) fn has_pending_subtrees(&self) -> bool {
-        !self.detached.is_empty()
-            || !self.pending_disposals.is_empty()
-            || !self.finalize_subtrees.is_empty()
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.detached.is_empty()
-            && self.pending_disposals.is_empty()
-            && self.pending_direct_nodes.is_empty()
-            && self.finalize_subtrees.is_empty()
-            && self.finalize_nodes.is_empty()
-            && !self.deferred_compaction.any()
-    }
-
-    fn drain_all_for_disposal(
-        &mut self,
-    ) -> (Vec<slot::DetachedSubtree>, Vec<slot::PendingNodeDisposal>) {
-        let mut nodes = std::mem::take(&mut self.finalize_nodes);
-        nodes.append(&mut self.pending_direct_nodes);
-        let mut subtrees = Vec::with_capacity(
-            self.finalize_subtrees.len() + self.pending_disposals.len() + self.detached.len(),
-        );
-        for entry in self.finalize_subtrees.drain(..) {
-            entry.append_pending_roots(&mut nodes);
-            subtrees.push(entry.into_subtree());
-        }
-        let head_roots = self.head_disposal_roots.take();
-        for (idx, subtree) in self.pending_disposals.drain(..).enumerate() {
-            if idx == 0
-                && let Some(remaining) = &head_roots
-            {
-                nodes.extend(remaining.iter().rev().copied());
-            } else {
-                subtree.append_disposal_roots(&mut nodes);
-            }
-            subtrees.push(subtree);
-        }
-        for item in self.detached.drain(..) {
-            item.subtree.append_disposal_roots(&mut nodes);
-            subtrees.push(item.subtree);
-        }
-        self.deferred_compaction = IdentityCompaction::default();
-        (subtrees, nodes)
-    }
-
-    pub(crate) fn abandon_into(
-        &mut self,
-        table: &mut SlotTable,
-        lifecycle: &mut slot::SlotLifecycleCoordinator,
-    ) {
-        let (subtrees, _) = self.drain_all_for_disposal();
-        for subtree in subtrees {
-            subtree.scopes().for_each(RecomposeScope::deactivate);
-            table.invalidate_detached_subtree_anchors(&subtree);
-            lifecycle.queue_subtree_disposal(subtree);
-        }
-    }
-}
-
 #[cold]
 #[inline(never)]
-pub(super) fn restore_pending_finalize_into_state(
-    pending_cleanup: &mut Option<Box<PendingHostCleanup>>,
-    state: &mut slot::SlotWriteSessionState,
-) -> bool {
-    let Some(pending) = pending_cleanup.as_mut() else {
-        return false;
-    };
-    if !pending.finalize_subtrees.is_empty() || !pending.finalize_nodes.is_empty() {
-        state.restore_pending_finalize(
-            pending.finalize_subtrees.drain(..),
-            pending.finalize_nodes.drain(..),
-        );
-    }
-    !pending.detached.is_empty()
-}
-
-#[cold]
-#[inline(never)]
-pub(super) fn prepare_pending_cleanup_disposal(
-    runtime_state: Option<&composer::ComposerRuntimeState>,
-    table: &mut SlotTable,
-    lifecycle: &mut slot::SlotLifecycleCoordinator,
-    pending: &mut PendingHostCleanup,
-) -> Option<(Rc<dyn ApplierHost>, NodeDisposal)> {
-    let (subtrees, nodes) = pending.drain_all_for_disposal();
-    for subtree in &subtrees {
-        subtree.scopes().for_each(RecomposeScope::deactivate);
-        table.invalidate_detached_subtree_anchors(subtree);
-    }
-    let Some(applier_host) = runtime_state.and_then(composer::ComposerRuntimeState::applier_host)
-    else {
-        for subtree in subtrees {
-            lifecycle.queue_subtree_disposal(subtree);
-        }
-        return None;
-    };
-    let mut disposal_lifecycle = slot::SlotLifecycleCoordinator::default();
-    for subtree in subtrees {
-        disposal_lifecycle.queue_subtree_disposal(subtree);
-    }
-    if nodes.is_empty() && disposal_lifecycle.pending_drops_len() == 0 {
-        return None;
-    }
-    Some((
-        applier_host,
-        NodeDisposal::from_host_parts(nodes, disposal_lifecycle),
-    ))
-}
-
-#[cold]
-#[inline(never)]
-pub(super) fn drop_host_with_pending_cleanup(storage_key: usize, inner: &mut SlotsHostInner) {
-    if let Some(mut pending) = inner.pending_cleanup.take()
-        && let Some((applier_host, disposal)) = prepare_pending_cleanup_disposal(
-            inner.runtime_state.as_deref(),
-            &mut inner.table,
-            &mut inner.lifecycle,
-            &mut pending,
-        )
-        && let Err(err) = applier_host.dispose_nodes(disposal)
+pub(super) fn drop_host_with_parked_disposals(storage_key: usize, inner: &mut SlotsHostInner) {
+    let parked = std::mem::take(&mut inner.parked_disposals);
+    if let Some((applier_host, disposal)) = parked.into_teardown_disposal(
+        Some((&mut inner.table, storage_key)),
+        Some(&mut inner.lifecycle),
+    ) && let Err(err) = applier_host.dispose_nodes(disposal)
     {
-        log::error!(
-            "pending subtree disposal failed while dropping SlotsHost {storage_key}: {err}"
-        );
+        log::error!("parked batch disposal failed while dropping SlotsHost {storage_key}: {err}");
     }
     if let Some(state) = inner.runtime_state.clone() {
         state.dispose_host_on_drop(storage_key, &mut inner.table, &mut inner.lifecycle);
@@ -206,220 +39,122 @@ pub(super) fn drop_host_with_pending_cleanup(storage_key: usize, inner: &mut Slo
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl SlotsHost {
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn push_pending_detached_one(&self, item: PendingDetachedSubtree) {
-        self.inner
-            .borrow_mut()
-            .pending_cleanup
-            .get_or_insert_default()
-            .detached
-            .push(item);
+    #[inline]
+    pub(crate) fn has_parked_disposals(&self) -> bool {
+        self.has_parked_disposals.get()
+    }
+
+    #[inline]
+    pub(crate) fn has_deferred_compaction(&self) -> bool {
+        self.has_deferred_compaction.get()
     }
 
     #[cold]
     #[inline(never)]
-    pub(crate) fn push_pending_detached_items(&self, items: Vec<PendingDetachedSubtree>) {
-        if !items.is_empty() {
-            self.inner
-                .borrow_mut()
-                .pending_cleanup
-                .get_or_insert_default()
-                .detached
-                .extend(items);
+    pub(crate) fn park_disposals(&self, batch: DisposalBatch) {
+        if !batch.has_work() {
+            return;
         }
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn push_pending_detached_routes(
-        &self,
-        parent_scope: Option<ScopeId>,
-        subtrees: Vec<slot::DetachedSubtree>,
-    ) {
-        if !subtrees.is_empty() {
-            self.inner
-                .borrow_mut()
-                .pending_cleanup
-                .get_or_insert_default()
-                .detached
-                .extend(
-                    subtrees
-                        .into_iter()
-                        .map(|subtree| PendingDetachedSubtree::route(parent_scope, subtree)),
-                );
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn push_pending_detached_disposes(&self, subtrees: Vec<slot::DetachedSubtree>) {
-        if !subtrees.is_empty() {
-            self.inner
-                .borrow_mut()
-                .pending_cleanup
-                .get_or_insert_default()
-                .detached
-                .extend(subtrees.into_iter().map(PendingDetachedSubtree::dispose));
-        }
-    }
-
-    pub(crate) fn has_pending_disposals(&self) -> bool {
-        self.inner
-            .borrow()
-            .pending_cleanup
-            .as_deref()
-            .is_some_and(PendingHostCleanup::has_disposals)
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn push_pending_disposal_subtree(&self, subtree: slot::DetachedSubtree) {
-        self.inner
-            .borrow_mut()
-            .pending_cleanup
-            .get_or_insert_default()
-            .pending_disposals
-            .push(subtree);
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn push_pending_direct_nodes(&self, nodes: Vec<slot::PendingNodeDisposal>) {
-        if !nodes.is_empty() {
-            self.inner
-                .borrow_mut()
-                .pending_cleanup
-                .get_or_insert_default()
-                .pending_direct_nodes
-                .extend(nodes);
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn take_pending_detached(&self) -> Vec<PendingDetachedSubtree> {
         let mut inner = self.inner.borrow_mut();
-        let Some(pending) = inner.pending_cleanup.as_mut() else {
-            return Vec::new();
-        };
-        std::mem::take(&mut pending.detached)
+        if inner.parked_disposals.has_work() {
+            inner.parked_disposals.append_parked(batch);
+        } else {
+            inner.parked_disposals = batch;
+        }
+        self.has_parked_disposals.set(true);
     }
 
     #[cold]
     #[inline(never)]
-    pub(crate) fn flush_pending_disposals_in_applier(
-        &self,
-        applier: &mut dyn Applier,
-    ) -> Result<(), NodeError> {
-        let (mut subtrees, mut head_roots, mut direct_nodes) = {
-            let mut inner = self.inner.borrow_mut();
-            let Some(pending) = inner.pending_cleanup.as_mut() else {
-                return Ok(());
-            };
-            (
-                std::mem::take(&mut pending.pending_disposals),
-                pending.head_disposal_roots.take(),
-                std::mem::take(&mut pending.pending_direct_nodes),
-            )
-        };
-        for idx in 0..subtrees.len() {
-            let step = if idx == 0
-                && let Some(remaining) = head_roots.as_mut()
-            {
-                let res = slot::dispose_remaining_roots(remaining, applier);
-                if res.is_ok() {
-                    head_roots = None;
-                }
-                res
-            } else {
-                slot::dispose_fresh_subtree_roots(&subtrees[idx], applier, &mut head_roots)
-            };
-            if let Err(err) = step {
-                let mut inner = self.inner.borrow_mut();
-                let SlotsHostInner {
-                    table,
-                    lifecycle,
-                    pending_cleanup,
-                    ..
-                } = &mut *inner;
-                for subtree in subtrees.drain(..idx) {
-                    table.invalidate_detached_subtree_anchors(&subtree);
-                    lifecycle.queue_subtree_disposal(subtree);
-                }
-                let pending = pending_cleanup.get_or_insert_default();
-                let tail = std::mem::take(&mut pending.pending_disposals);
-                subtrees.extend(tail);
-                pending.pending_disposals = subtrees;
-                pending.head_disposal_roots = head_roots;
-                let direct_tail = std::mem::take(&mut pending.pending_direct_nodes);
-                direct_nodes.extend(direct_tail);
-                pending.pending_direct_nodes = direct_nodes;
-                return Err(err);
-            }
+    pub(crate) fn take_parked_disposals(&self) -> Option<DisposalBatch> {
+        if !self.has_parked_disposals.get() {
+            return None;
         }
-        if !subtrees.is_empty() {
+        let mut inner = self.inner.borrow_mut();
+        self.has_parked_disposals.set(false);
+        let parked = std::mem::take(&mut inner.parked_disposals);
+        parked.has_work().then_some(parked)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn finish_disposed_subtrees_in_place(&self, subtrees: &mut [slot::DetachedSubtree]) {
+        if subtrees.is_empty() {
+            return;
+        }
+        {
             let mut inner = self.inner.borrow_mut();
             let SlotsHostInner {
-                table,
-                lifecycle,
-                pending_cleanup,
-                ..
+                table, lifecycle, ..
             } = &mut *inner;
-            for subtree in subtrees.drain(..) {
-                table.invalidate_detached_subtree_anchors(&subtree);
-                lifecycle.queue_subtree_disposal(subtree);
-            }
-            if let Some(pending) = pending_cleanup.as_mut()
-                && pending.pending_disposals.is_empty()
-            {
-                pending.pending_disposals = subtrees;
+            for subtree in subtrees {
+                table.invalidate_detached_subtree_anchors(subtree);
+                lifecycle.queue_subtree_disposal_in_place(subtree);
             }
         }
-        for idx in 0..direct_nodes.len() {
-            if let Err(err) = slot::dispose_pending_node_now(applier, &mut direct_nodes[idx]) {
-                let mut inner = self.inner.borrow_mut();
-                let pending = inner.pending_cleanup.get_or_insert_default();
-                let mut remaining = direct_nodes.split_off(idx);
-                remaining.append(&mut pending.pending_direct_nodes);
-                pending.pending_direct_nodes = remaining;
-                return Err(err);
-            }
+        self.flush_pending_drops();
+    }
+
+    pub(crate) fn finish_deferred_compaction(&self) {
+        if !self.has_deferred_compaction.get() || self.has_parked_disposals.get() {
+            return;
         }
-        if !direct_nodes.is_empty() {
-            direct_nodes.clear();
-            let mut inner = self.inner.borrow_mut();
-            if let Some(pending) = inner.pending_cleanup.as_mut()
-                && pending.pending_direct_nodes.is_empty()
-            {
-                pending.pending_direct_nodes = direct_nodes;
-            }
-        }
-        Ok(())
+        self.finish_deferred_compaction_slow();
     }
 
     #[cold]
     #[inline(never)]
-    pub(crate) fn finish_flushed_disposals(&self) {
-        self.flush_pending_drops();
+    fn finish_deferred_compaction_slow(&self) {
         let mut inner = self.inner.borrow_mut();
         let SlotsHostInner {
             table,
             runtime_state,
-            pending_cleanup,
+            parked_disposals,
+            deferred_compaction,
             ..
         } = &mut *inner;
-        let Some(pending) = pending_cleanup.as_mut() else {
-            return;
-        };
-        if pending.has_pending_subtrees() {
+        if !deferred_compaction.any() || parked_disposals.has_work() {
             return;
         }
-        let compaction = std::mem::take(&mut pending.deferred_compaction);
-        if !compaction.any() {
-            return;
-        }
+        let compaction = std::mem::take(deferred_compaction);
+        self.has_deferred_compaction.set(false);
         self.compact_identity_storage_now(runtime_state.as_deref(), table, compaction);
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn dispose_parked_disposals_outside_pass(
+        &self,
+        operation: &'static str,
+    ) -> Result<(), NodeError> {
+        let pending_disposal = {
+            let mut inner = self.inner.borrow_mut();
+            let host_key = self.storage_key();
+            let SlotsHostInner {
+                table,
+                lifecycle,
+                active_pass,
+                parked_disposals,
+                ..
+            } = &mut *inner;
+            if active_pass.is_some() {
+                return Err(NodeError::SlotHostUnavailable {
+                    operation,
+                    reason: "slot pass is active",
+                });
+            }
+            if !parked_disposals.has_work() {
+                self.has_parked_disposals.set(false);
+                return Ok(());
+            }
+            let parked = std::mem::take(parked_disposals);
+            self.has_parked_disposals.set(false);
+            parked.into_teardown_disposal(Some((table, host_key)), Some(lifecycle))
+        };
+        if let Some((applier_host, disposal)) = pending_disposal {
+            applier_host.dispose_nodes(disposal)?;
+        }
+        Ok(())
     }
 
     #[cold]

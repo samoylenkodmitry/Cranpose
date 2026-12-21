@@ -6,15 +6,11 @@ use std::{
 
 mod pending_cleanup;
 
-use pending_cleanup::{
-    IdentityCompaction, PendingHostCleanup, drop_host_with_pending_cleanup,
-    prepare_pending_cleanup_disposal, restore_pending_finalize_into_state,
-};
-pub(crate) use pending_cleanup::{PendingDetachedDisposition, PendingDetachedSubtree};
+use pending_cleanup::{IdentityCompaction, drop_host_with_parked_disposals};
 
 use crate::{
-    Applier, NodeError, RecomposeScope, ScopeId, SlotDebugSnapshot, SlotTable, SlotTableDebugStats,
-    composer, slot,
+    DisposalBatch, NodeError, RecomposeScope, ScopeId, SlotDebugSnapshot, SlotTable,
+    SlotTableDebugStats, composer, slot,
 };
 
 /// Holds a slot table into which a composition writes: the main composition has one, and each
@@ -22,6 +18,14 @@ use crate::{
 pub struct SlotsHost {
     storage_key: Cell<usize>,
     pub(crate) inner: RefCell<SlotsHostInner>,
+    pub(super) has_parked_disposals: Cell<bool>,
+    pub(super) has_deferred_compaction: Cell<bool>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PassCompactionMode {
+    Immediate,
+    Defer,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -32,7 +36,6 @@ impl SlotPassOutcome {
     const COMPACT_ANCHORS: u8 = 1 << 1;
     const COMPACT_PAYLOADS: u8 = 1 << 2;
     const TRIM_GROWTH_SLACK: u8 = 1 << 3;
-    const HAS_PENDING_DISPOSALS: u8 = 1 << 4;
 
     #[inline]
     pub(crate) const fn compacted(self) -> bool {
@@ -55,25 +58,16 @@ impl SlotPassOutcome {
     }
 
     #[inline]
-    pub(crate) const fn has_pending_disposals(self) -> bool {
-        (self.0 & Self::HAS_PENDING_DISPOSALS) != 0
-    }
-
-    #[inline]
-    pub(crate) fn set_has_pending_disposals(&mut self, value: bool) {
-        if value {
-            self.0 |= Self::HAS_PENDING_DISPOSALS;
-        } else {
-            self.0 &= !Self::HAS_PENDING_DISPOSALS;
-        }
+    pub(crate) const fn needs_identity_compaction(self) -> bool {
+        (self.0 & (Self::COMPACT_ANCHORS | Self::COMPACT_PAYLOADS)) != 0
     }
 }
 
 #[derive(Default)]
 pub(crate) struct FinishedSlotPass {
     pub(crate) outcome: SlotPassOutcome,
-    pub(crate) detached_root_children: Vec<slot::DetachedSubtree>,
-    pub(crate) has_pending_detached: bool,
+    pub(crate) root_detached: Vec<slot::DetachedSubtree>,
+    pub(crate) leftovers: Option<Box<slot::FinalizedPassLeftovers>>,
 }
 
 pub(crate) struct SlotsHostInner {
@@ -82,11 +76,12 @@ pub(crate) struct SlotsHostInner {
     lifecycle: slot::SlotLifecycleCoordinator,
     runtime_state: Option<Rc<composer::ComposerRuntimeState>>,
     pub(crate) active_pass: Option<NonZeroUsize>,
-    /// The writer state of the active pass. Between passes a deep host,
-    /// such as an app's root, keeps its own; a shallow one's goes back to
-    /// the thread's spare states when its pass finishes.
+    // The writer state of the active pass. Between passes a deep host,
+    // such as an app's root, keeps its own; a shallow one's goes back to
+    // the thread's spare states when its pass finishes.
     pub(crate) pass_state: Option<Box<slot::SlotWriteSessionState>>,
-    pub(crate) pending_cleanup: Option<Box<PendingHostCleanup>>,
+    pub(crate) parked_disposals: DisposalBatch,
+    deferred_compaction: IdentityCompaction,
 }
 
 impl SlotsHostInner {
@@ -141,8 +136,8 @@ impl Drop for SlotsHost {
     fn drop(&mut self) {
         let storage_key = self.storage_key.get();
         let inner = self.inner.get_mut();
-        if inner.pending_cleanup.is_some() {
-            drop_host_with_pending_cleanup(storage_key, inner);
+        if inner.parked_disposals.has_work() {
+            drop_host_with_parked_disposals(storage_key, inner);
             return;
         }
         if let Some(state) = inner.runtime_state.clone() {
@@ -172,8 +167,11 @@ impl SlotsHost {
                 runtime_state: None,
                 active_pass: None,
                 pass_state: None,
-                pending_cleanup: None,
+                parked_disposals: DisposalBatch::default(),
+                deferred_compaction: IdentityCompaction::default(),
             }),
+            has_parked_disposals: Cell::new(false),
+            has_deferred_compaction: Cell::new(false),
         }
     }
 
@@ -280,12 +278,17 @@ impl SlotsHost {
                 table,
                 lifecycle,
                 runtime_state,
-                pending_cleanup,
+                parked_disposals,
+                deferred_compaction,
                 ..
             } = &mut *inner;
-            if let Some(mut pending) = pending_cleanup.take() {
-                pending.abandon_into(table, lifecycle);
+            if parked_disposals.has_work() {
+                let parked = std::mem::take(parked_disposals);
+                self.has_parked_disposals.set(false);
+                parked.abandon_into(table, host_key, lifecycle);
             }
+            *deferred_compaction = IdentityCompaction::default();
+            self.has_deferred_compaction.set(false);
             previous_state.abandon_retained_subtrees_for_host(host_key, table, lifecycle);
             *runtime_state = Some(Rc::clone(state));
             std::mem::take(lifecycle)
@@ -310,6 +313,14 @@ impl SlotsHost {
         RefMut::map(self.inner.borrow_mut(), |inner| &mut inner.table)
     }
 
+    pub(crate) fn try_borrow_mut(
+        &self,
+    ) -> Result<RefMut<'_, SlotTable>, std::cell::BorrowMutError> {
+        self.inner
+            .try_borrow_mut()
+            .map(|inner| RefMut::map(inner, |inner| &mut inner.table))
+    }
+
     /// Takes the slot table out of the host after disposing what it retained. Fails if other
     /// references to the host exist or a slot pass is active.
     pub fn into_table(self: Rc<Self>) -> Result<SlotTable, NodeError> {
@@ -326,44 +337,6 @@ impl SlotsHost {
         self.take_table_detached("SlotsHost::into_table", composer::HostTableDisposal::Keep)
     }
 
-    #[cold]
-    #[inline(never)]
-    fn dispose_pending_cleanup_outside_pass(
-        &self,
-        operation: &'static str,
-    ) -> Result<(), NodeError> {
-        let pending_disposal = {
-            let mut inner = self.inner.borrow_mut();
-            let SlotsHostInner {
-                table,
-                lifecycle,
-                runtime_state,
-                active_pass,
-                pending_cleanup,
-                ..
-            } = &mut *inner;
-            if active_pass.is_some() {
-                return Err(NodeError::SlotHostUnavailable {
-                    operation,
-                    reason: "slot pass is active",
-                });
-            }
-            let Some(mut pending) = pending_cleanup.take() else {
-                return Ok(());
-            };
-            prepare_pending_cleanup_disposal(
-                runtime_state.as_deref(),
-                table,
-                lifecycle,
-                &mut pending,
-            )
-        };
-        if let Some((applier_host, disposal)) = pending_disposal {
-            applier_host.dispose_nodes(disposal)?;
-        }
-        Ok(())
-    }
-
     fn take_table_detached(
         &self,
         operation: &'static str,
@@ -376,7 +349,7 @@ impl SlotsHost {
                 reason: "slot pass is active",
             });
         }
-        self.dispose_pending_cleanup_outside_pass(operation)?;
+        self.dispose_parked_disposals_outside_pass(operation)?;
         self.flush_pending_drops();
         let prepared = {
             let mut inner = self.inner.borrow_mut();
@@ -448,11 +421,18 @@ impl SlotsHost {
         drop(inner);
         let mut inner = self.inner.borrow_mut();
         let mut lifecycle = std::mem::take(&mut inner.lifecycle);
-        if let Some(mut pending_cleanup) = inner.pending_cleanup.take() {
-            pending_cleanup.abandon_into(&mut inner.table, &mut lifecycle);
+        let host_key = self.storage_key();
+        let SlotsHostInner {
+            table,
+            parked_disposals,
+            ..
+        } = &mut *inner;
+        if parked_disposals.has_work() {
+            parked_disposals.prepare_for_host_abandon(table, host_key);
         }
+        inner.deferred_compaction = IdentityCompaction::default();
+        self.has_deferred_compaction.set(false);
         if let Some(state) = runtime_state {
-            let host_key = self.storage_key();
             state.abandon_retained_subtrees_for_host(host_key, &mut inner.table, &mut lifecycle);
         }
         let mut old_table = std::mem::take(&mut inner.table);
@@ -559,24 +539,22 @@ impl SlotsHost {
 
     #[cold]
     #[inline(never)]
-    pub(crate) fn abandon_active_pass(&self) {
+    pub(crate) fn abandon_active_pass(
+        &self,
+    ) -> (Vec<slot::DetachedSubtree>, Vec<slot::PendingNodeDisposal>) {
         let mut inner = self.inner.borrow_mut();
         inner.active_pass = None;
         let SlotsHostInner {
             table,
+            lifecycle,
             pass_state,
-            pending_cleanup,
             ..
         } = &mut *inner;
         if let Some(state) = pass_state.as_mut() {
-            let (subtrees, nodes) = table.abandon_pass(state);
-            if !subtrees.is_empty() || !nodes.is_empty() {
-                let pending = pending_cleanup.get_or_insert_default();
-                pending.finalize_subtrees.extend(subtrees);
-                pending.finalize_nodes.extend(nodes);
-            }
+            table.abandon_pass(lifecycle, state)
         } else {
             table.settle_without_state();
+            (Vec::new(), Vec::new())
         }
     }
 
@@ -604,17 +582,13 @@ impl SlotsHost {
         f(table, lifecycle)
     }
 
-    pub(crate) fn finish_pass(
-        &self,
-        applier: &mut dyn Applier,
-    ) -> Result<FinishedSlotPass, NodeError> {
+    pub(crate) fn finish_pass(&self) -> Result<FinishedSlotPass, NodeError> {
         let mut inner = self.inner.borrow_mut();
         let SlotsHostInner {
             table,
             lifecycle,
             active_pass,
             pass_state,
-            pending_cleanup,
             ..
         } = &mut *inner;
         let (Some(storage_capacity), Some(state)) = (*active_pass, pass_state.as_mut()) else {
@@ -635,15 +609,9 @@ impl SlotsHost {
             }
         }
 
-        let has_pending_detached = if pending_cleanup.is_some() {
-            restore_pending_finalize_into_state(pending_cleanup, state)
-        } else {
-            false
-        };
-
-        let detached_root_children = {
+        let finalized = {
             let mut session = table.write_session(lifecycle, state);
-            session.finalize_pass(applier)?
+            session.finalize_pass()
         };
 
         *active_pass = None;
@@ -668,8 +636,8 @@ impl SlotsHost {
         }
         Ok(FinishedSlotPass {
             outcome,
-            detached_root_children,
-            has_pending_detached,
+            root_detached: finalized.root_detached,
+            leftovers: finalized.leftovers,
         })
     }
 
@@ -690,13 +658,18 @@ impl SlotsHost {
         }
     }
 
-    pub(crate) fn complete_pass_cleanup(&self, outcome: &mut SlotPassOutcome) {
+    pub(crate) fn complete_pass_cleanup(
+        &self,
+        outcome: SlotPassOutcome,
+        compaction_mode: PassCompactionMode,
+    ) {
         let mut inner = self.inner.borrow_mut();
         let SlotsHostInner {
             table,
             lifecycle,
             runtime_state,
-            pending_cleanup,
+            parked_disposals,
+            deferred_compaction,
             ..
         } = &mut *inner;
         debug_assert_eq!(
@@ -707,12 +680,6 @@ impl SlotsHost {
         if outcome.compacted() {
             table.compact_storage();
             lifecycle.compact_storage();
-            if pending_cleanup
-                .as_deref()
-                .is_some_and(PendingHostCleanup::is_empty)
-            {
-                *pending_cleanup = None;
-            }
         } else if outcome.trim_growth_slack() {
             table.trim_growth_slack();
         }
@@ -721,22 +688,13 @@ impl SlotsHost {
             payloads: outcome.compact_payload_storage(),
         };
         if compaction.any() {
-            if pending_cleanup
-                .as_deref()
-                .is_some_and(PendingHostCleanup::has_pending_subtrees)
-            {
-                if let Some(pending) = pending_cleanup.as_mut() {
-                    pending.deferred_compaction.merge(compaction);
-                }
+            if compaction_mode == PassCompactionMode::Defer || parked_disposals.has_work() {
+                deferred_compaction.merge(compaction);
+                self.has_deferred_compaction.set(true);
             } else {
                 self.compact_identity_storage_now(runtime_state.as_deref(), table, compaction);
             }
         }
-        outcome.set_has_pending_disposals(
-            pending_cleanup
-                .as_deref()
-                .is_some_and(PendingHostCleanup::has_disposals),
-        );
         table.assert_fast_integrity("slot pass cleanup");
         #[cfg(any(test, debug_assertions))]
         {
@@ -745,5 +703,51 @@ impl SlotsHost {
                 state.debug_verify_host(self, table);
             }
         }
+    }
+}
+
+/// Shared handle to a [`SlotsHost`].
+///
+/// Cloning the handle shares the same underlying slot host without exposing `Rc`
+/// in public API signatures.
+pub struct SlotsHandle {
+    host: Rc<SlotsHost>,
+}
+
+impl SlotsHandle {
+    /// Creates a hosted handle that owns `storage`.
+    pub fn new(storage: SlotTable) -> Self {
+        Self {
+            host: Rc::new(SlotsHost::new(storage)),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn as_rc(&self) -> &Rc<SlotsHost> {
+        &self.host
+    }
+}
+
+impl Clone for SlotsHandle {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self {
+            host: Rc::clone(&self.host),
+        }
+    }
+}
+
+impl Default for SlotsHandle {
+    fn default() -> Self {
+        Self::new(SlotTable::default())
+    }
+}
+
+impl std::ops::Deref for SlotsHandle {
+    type Target = SlotsHost;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.host
     }
 }

@@ -8,12 +8,11 @@ use std::{
 use smallvec::SmallVec;
 
 use crate::{
-    Applier, ApplierGuard, ApplierHost, COMMAND_FLUSH_THRESHOLD, Command, CommandQueue,
-    CompositionLocal, ComputedLocalEntry, DirtyBubble, Key, LocalKey, LocalStackSnapshot,
-    LocalStateEntry, MutableState, Node, NodeError, NodeId, ProvidedValue, RecomposeOptions,
-    RecomposeScope, RecomposeScopeInner, RuntimeHandle, ScopeId, SlotId, SlotPassOutcome,
-    SlotTable, SlotsHost, SnapshotStateList, SnapshotStateMap, StaticCompositionLocal,
-    SubcomposeState, composer_context,
+    Applier, ApplierGuard, ApplierHost, Command, CommandQueue, CompositionLocal,
+    ComputedLocalEntry, DirtyBubble, Key, LocalKey, LocalStackSnapshot, LocalStateEntry,
+    MutableState, Node, NodeError, NodeId, ProvidedValue, RecomposeOptions, RecomposeScope,
+    RecomposeScopeInner, RuntimeHandle, ScopeId, SlotId, SlotTable, SlotsHost, SnapshotStateList,
+    SnapshotStateMap, StaticCompositionLocal, SubcomposeState, composer_context,
     composition_locals::provided_entry,
     runtime,
     slot::{FinishGroupResult, GroupStartKind, RootNodeIds},
@@ -24,17 +23,19 @@ pub(crate) mod detach;
 mod movable;
 mod movable_owners;
 mod parent_frame;
+mod pass;
 mod runtime_state;
 mod scope_frame;
 mod subcompose_slot;
 mod subcompose_stack;
 mod value_slots;
 pub use composable_group::{ComposableGroup, ParameterChange};
-use movable::{GroupEntry, movable_retain_key};
-pub(crate) use movable::{MovableLookup, PendingMovable, enable_movable_hooks};
+use movable::GroupEntry;
+pub(crate) use movable::{MovableLookup, PendingMovable, enable_movable_hooks, movable_retain_key};
 use movable_owners::{DroppedMovable, MovableOwners};
 use parent_frame::{InitialParentFrame, push_root_frame};
 pub(crate) use parent_frame::{ParentAttachMode, ParentFrame};
+use pass::SlotHostPassGuard;
 pub(crate) use runtime_state::{ComposerRuntimeState, HostTableDisposal};
 pub(crate) use scope_frame::ScopeFrame;
 use subcompose_slot::{SubcomposeSite, subcompose_measure_slot, subcompose_slot_at};
@@ -82,39 +83,6 @@ struct GroupScopeEntry<'a> {
     host: &'a SlotsHost,
     group: crate::slot::ActiveGroupId,
     parent_hint: Option<NodeId>,
-}
-
-struct SlotHostPassGuard {
-    core: Rc<ComposerCore>,
-    host: Rc<SlotsHost>,
-    /// The branch fold depth the pass began at.
-    fold_base: usize,
-}
-
-impl SlotHostPassGuard {
-    #[inline(never)]
-    fn close(&mut self) {
-        if self.host.has_active_pass() {
-            self.host.abandon_active_pass();
-        }
-        match self.core.slot_hosts.pop() {
-            Some(host) if Rc::ptr_eq(&host, &self.host) => {}
-            Some(_) => {
-                log::error!("slot host stack mismatch while closing slot host pass");
-            }
-            None => {
-                log::error!("slot host stack underflow while closing slot host pass");
-            }
-        }
-        self.core.branch_folds.end_pass(self.fold_base);
-        self.core.shared_state.movable_owners.leave_pass_depth();
-    }
-}
-
-impl Drop for SlotHostPassGuard {
-    fn drop(&mut self) {
-        self.close();
-    }
 }
 
 fn reparent_restored_scopes(
@@ -194,7 +162,7 @@ fn recycle_composer_stacks(mut stacks: ComposerStacks) {
 
 /// Keeps an applied, empty command queue for the next pass on this thread.
 pub(crate) fn recycle_commands(commands: CommandQueue) {
-    if commands.capacity() > SPARE_COMMAND_CAPACITY {
+    if commands.has_work() || !commands.within_spare_capacity(SPARE_COMMAND_CAPACITY) {
         return;
     }
     crate::thread_state::try_runtimes(|state| {
@@ -238,6 +206,7 @@ pub(crate) struct ComposerCore {
     // How many open groups compose reused or restored content, under which
     // every group runs its body.
     reused_depth: Cell<u32>,
+    pub(crate) has_latched_error: Cell<bool>,
     pub(crate) _not_send: PhantomData<*const ()>,
 }
 
@@ -300,8 +269,11 @@ impl Drop for ComposerCore {
     /// A pass that queued nothing never takes its queue: hand its storage
     /// back for the next pass.
     fn drop(&mut self) {
-        let commands = std::mem::take(self.commands.get_mut());
-        if commands.len() == 0 && commands.capacity() > 0 {
+        let mut commands = std::mem::take(self.commands.get_mut());
+        if commands.disposals.has_work() {
+            commands.disposals.bind_applier(&self.applier);
+            commands.disposals.dispose_on_drop();
+        } else if !commands.has_work() && commands.has_spare_storage() {
             recycle_commands(commands);
         }
         let stacks = self.take_stacks();
@@ -351,6 +323,7 @@ impl ComposerCore {
             root_render_requested: Cell::new(false),
             locals_changed: Cell::new(false),
             reused_depth: Cell::new(0),
+            has_latched_error: Cell::new(false),
             _not_send: PhantomData,
         }
     }
@@ -396,6 +369,7 @@ impl ComposerCore {
             root_render_requested,
             locals_changed,
             reused_depth,
+            has_latched_error,
             _not_send: _,
         } = self;
         if !Rc::ptr_eq(shared_state, &parts.shared_state) {
@@ -412,7 +386,10 @@ impl ComposerCore {
         subcompose_stack.get_mut().clear();
         root.set(parts.root);
         let commands = commands.get_mut();
-        if commands.len() > 0 || commands.capacity() == 0 {
+        if commands.has_work() {
+            std::mem::take(commands).disposals.dispose_on_drop();
+            *commands = spare_commands();
+        } else if !commands.has_spare_storage() {
             *commands = spare_commands();
         }
         scope_stack.get_mut().clear();
@@ -428,6 +405,7 @@ impl ComposerCore {
         root_render_requested.set(false);
         locals_changed.set(false);
         reused_depth.set(0);
+        has_latched_error.set(false);
     }
 
     /// Lets go of what the finished pass composed under: its stacks, locals,
@@ -441,6 +419,7 @@ impl ComposerCore {
         *self.local_stack.get_mut() = None;
         self.local_stack_id.set(0);
         self.side_effects.get_mut().clear();
+        self.has_latched_error.set(false);
     }
 }
 
@@ -573,8 +552,8 @@ impl Composer {
         root: Option<NodeId>,
         initial_parent_frame: InitialParentFrame,
     ) -> Self {
-        shared_state.bind_applier_host(&applier);
-        let slots = bind_slots_host_to_runtime_state(&shared_state, &slots);
+        let (shared_state, slots) =
+            detach::resolve_infallible_slot_binding(shared_state, slots, &applier);
         let core = Rc::new(ComposerCore::new(ComposerParts {
             shared_state,
             slots,
@@ -603,8 +582,8 @@ impl Composer {
         let Some(core) = Rc::get_mut(&mut composer.core) else {
             return Self::new_with_shared_state(shared_state, slots, applier, runtime, root);
         };
-        shared_state.bind_applier_host(&applier);
-        let slots = bind_slots_host_to_runtime_state(&shared_state, &slots);
+        let (shared_state, slots) =
+            detach::resolve_infallible_slot_binding(shared_state, slots, &applier);
         core.restart(ComposerParts {
             shared_state,
             slots,
@@ -632,10 +611,12 @@ impl Composer {
         runtime: RuntimeHandle,
         root: Option<NodeId>,
     ) -> Self {
+        let shared_state = slots
+            .runtime_state()
+            .filter(|state| !state.was_bound_to_dead_applier())
+            .unwrap_or_else(|| Rc::new(ComposerRuntimeState::default()));
         Self::new_with_shared_state_with_parent_frame(
-            slots
-                .runtime_state()
-                .unwrap_or_else(|| Rc::new(ComposerRuntimeState::default())),
+            shared_state,
             slots,
             applier,
             runtime,
@@ -664,78 +645,6 @@ impl Composer {
     /// for a subcomposition, otherwise the composition's own.
     pub fn active_slots_host(&self) -> Rc<SlotsHost> {
         self.core.slot_hosts.active_cloned(&self.core.slots)
-    }
-
-    pub(crate) fn try_with_slot_host_pass<R>(
-        &self,
-        slots: &Rc<SlotsHost>,
-        mode: crate::slot::SlotPassMode,
-        f: impl FnOnce(&Self) -> R,
-    ) -> Result<(R, SlotPassOutcome), NodeError> {
-        let guard = self.begin_slot_host_pass(slots, mode);
-        let result = f(self);
-        let outcome = self.finish_slot_host_pass(&guard.host)?;
-        drop(guard);
-        Ok((result, outcome))
-    }
-
-    pub(crate) fn with_slot_host_pass<R>(
-        &self,
-        slots: Rc<SlotsHost>,
-        mode: crate::slot::SlotPassMode,
-        f: impl FnOnce(&Self) -> R,
-    ) -> (R, SlotPassOutcome) {
-        let guard = self.begin_slot_host_pass(&slots, mode);
-        let result = f(self);
-        let outcome = match self.finish_slot_host_pass(&guard.host) {
-            Ok(outcome) => outcome,
-            Err(err) => {
-                log::error!("slot host pass finalization failed: {err}");
-                let mut fallback = SlotPassOutcome::default();
-                fallback.set_has_pending_disposals(guard.host.has_pending_disposals());
-                fallback
-            }
-        };
-        if outcome.has_pending_disposals() {
-            self.core
-                .shared_state
-                .note_pending_disposal_host(&guard.host);
-        }
-        drop(guard);
-        (result, outcome)
-    }
-
-    #[inline(never)]
-    fn begin_slot_host_pass(
-        &self,
-        slots: &Rc<SlotsHost>,
-        mode: crate::slot::SlotPassMode,
-    ) -> SlotHostPassGuard {
-        let slots = bind_slots_host_to_runtime_state(&self.core.shared_state, slots);
-        self.core.shared_state.movable_owners.enter_pass_depth();
-        let fold_base = self.core.branch_folds.len();
-        slots.begin_pass(mode, &self.core.branch_folds);
-        self.core.slot_hosts.push(Rc::clone(&slots));
-        SlotHostPassGuard {
-            core: self.clone_core(),
-            host: slots,
-            fold_base,
-        }
-    }
-
-    fn finish_slot_host_pass(&self, slots: &SlotsHost) -> Result<SlotPassOutcome, NodeError> {
-        let mut finished = {
-            let mut applier = self.core.applier.borrow_dyn();
-            slots.finish_pass(&mut *applier)
-        }?;
-        if (!finished.detached_root_children.is_empty()) | finished.has_pending_detached {
-            self.core
-                .finish_root_detached_in_host(slots, finished.detached_root_children)?;
-        }
-        self.core.evict_retained_subtrees_for_host(slots)?;
-        self.settle_pass_movables(slots)?;
-        slots.complete_pass_cleanup(&mut finished.outcome);
-        Ok(finished.outcome)
     }
 
     pub(crate) fn parent_stack(&self) -> RefMut<'_, Vec<ParentFrame>> {
@@ -808,42 +717,6 @@ impl Composer {
             node.set_node_id(node_id);
         }
         node_id
-    }
-
-    /// Detaches and disposes subcomposition roots evicted from their reuse pool.
-    /// Applies pending composition commands before releasing the roots and their descendants.
-    ///
-    /// ```no_run
-    /// # use cranpose_core::{Composer, NodeError, SubcomposeState};
-    /// # fn finish(composer: &Composer, state: &mut SubcomposeState) -> Result<(), NodeError> {
-    /// let evicted = state.finish_pass();
-    /// composer.dispose_subcomposed_nodes(evicted)?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn dispose_subcomposed_nodes(
-        &self,
-        disposal: crate::subcompose::SubcomposeDisposal,
-    ) -> Result<(), NodeError> {
-        if disposal.nodes.is_empty() && disposal.slot_hosts.is_empty() {
-            return Ok(());
-        }
-        self.apply_pending_commands()?;
-        detach::dispose_subcomposed_nodes(&*self.core.applier, disposal)
-    }
-
-    /// Disposes what a measure-time subcomposition dropped from `applier`, as
-    /// [`Self::dispose_subcomposed_nodes`] does under a composer, for a pass
-    /// [`Self::subcompose_measure_slot`] ran.
-    #[inline]
-    pub fn dispose_measure_subcomposed_nodes<A: Applier + 'static>(
-        applier: &crate::ApplierHandle<A>,
-        disposal: crate::subcompose::SubcomposeDisposal,
-    ) -> Result<(), NodeError> {
-        if disposal.nodes.is_empty() && disposal.slot_hosts.is_empty() {
-            return Ok(());
-        }
-        detach::dispose_subcomposed_nodes(applier.host_ref(), disposal)
     }
 
     /// Checks if a node has no parent (is a root node).
@@ -941,14 +814,6 @@ impl Composer {
         result
     }
 
-    pub(crate) fn flush_pending_commands_if_large(&self) -> Result<(), NodeError> {
-        let queued = self.core.commands.borrow().len();
-        if queued < COMMAND_FLUSH_THRESHOLD {
-            return Ok(());
-        }
-        self.apply_pending_commands()
-    }
-
     #[doc(hidden)]
     pub fn __branch_group_deferred(&self, key: Key) -> BranchGroupGuard<'_> {
         let folds = &*self.core.branch_folds;
@@ -960,7 +825,7 @@ impl Composer {
 
     fn handle_finished_group_result(
         &self,
-        host: &Rc<SlotsHost>,
+        host: &SlotsHost,
         parent_scope: Option<ScopeId>,
         result: FinishGroupResult,
     ) {
@@ -975,21 +840,18 @@ impl Composer {
         }
         // Handle detached child groups before disposing direct nodes so
         // retained or movable children detach from a leaving parent node first.
-        if !detached_children.is_empty()
-            && let Err(err) =
-                self.core
-                    .handle_detached_children_in_host(host, parent_scope, detached_children)
-        {
-            log::error!("detached subtree handling failed while closing a group: {err}");
+        if !detached_children.is_empty() {
+            self.core
+                .capture_detached_children(host, parent_scope, detached_children);
         }
-        self.core.dispose_direct_nodes_in_host(host, direct_nodes);
+        self.core.capture_direct_nodes(direct_nodes);
     }
 
     pub(crate) fn close_current_group_body_for_scope(&self, scope: &RecomposeScope) {
         self.close_group_body(&self.active_slots_host(), scope);
     }
 
-    fn close_group_body(&self, host: &Rc<SlotsHost>, scope: &RecomposeScope) {
+    fn close_group_body(&self, host: &SlotsHost, scope: &RecomposeScope) {
         #[expect(
             clippy::redundant_closure_for_method_calls,
             reason = "the method path is not general over the session lifetime"
@@ -1002,7 +864,7 @@ impl Composer {
     /// the group's scope.
     fn close_finished_group(
         &self,
-        host: &Rc<SlotsHost>,
+        host: &SlotsHost,
         scope: Option<&RecomposeScope>,
         result: Option<FinishGroupResult>,
     ) {
@@ -1186,9 +1048,12 @@ impl Composer {
     ) -> Result<R, NodeError> {
         let _teardown = runtime::enter_state_teardown_scope();
         let site = self.subcompose_site();
-        let shared_state = slots
-            .runtime_state()
-            .unwrap_or_else(|| Rc::clone(&self.core.shared_state));
+        let shared_state = detach::resolve_fallible_slot_state(
+            slots,
+            &self.core.applier,
+            || Rc::clone(&self.core.shared_state),
+            "Composer::subcompose_in",
+        )?;
         let core = site.spin_up_core(shared_state, slots, root, self.current_local_stack());
         let composer = Self::from_core(core);
         let (result, commands, side_effects, outcome) = composer.install(|composer| {
@@ -1307,12 +1172,12 @@ impl Composer {
     pub fn subcompose_measure_slot<A: Applier + 'static, R>(
         applier: &crate::ApplierHandle<A>,
         runtime: &RuntimeHandle,
-        slots: &Rc<SlotsHost>,
+        slots: &crate::SlotsHandle,
         root: NodeId,
         context: &CapturedCompositionContext,
         f: impl FnOnce(&Self) -> R,
     ) -> Result<(R, Vec<RecomposeScope>), NodeError> {
-        subcompose_measure_slot(applier, runtime, slots, root, context, f)
+        subcompose_measure_slot(applier, runtime, slots.as_rc(), root, context, f)
     }
 
     fn attach_root_nodes(&self, root_nodes: RootNodeIds) {

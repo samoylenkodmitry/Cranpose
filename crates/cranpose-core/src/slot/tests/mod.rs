@@ -92,15 +92,30 @@ impl SlotHarness {
     }
 
     fn finish_pass(&mut self) {
-        let detached_root_children = {
+        let finalized = {
             let mut session = self
                 .table
                 .write_session(&mut self.lifecycle, &mut self.state);
-            session
-                .finalize_pass(&mut self.applier)
-                .expect("test slot pass finalization should dispose detached nodes")
+            session.finalize_pass()
         };
-        for subtree in detached_root_children {
+        if let Some(leftovers) = finalized.leftovers {
+            for subtree in leftovers.dispose_subtrees {
+                let mut remaining = None;
+                crate::slot::dispose_fresh_subtree_roots(
+                    &subtree,
+                    &mut self.applier,
+                    &mut remaining,
+                )
+                .expect("test slot pass finalization should dispose open-frame subtrees");
+                self.table.invalidate_detached_subtree_anchors(&subtree);
+                self.lifecycle.queue_subtree_disposal(subtree);
+            }
+            for mut node in leftovers.direct_nodes {
+                crate::slot::dispose_pending_node_now(&mut self.applier, &mut node)
+                    .expect("test slot pass finalization should dispose open-frame direct nodes");
+            }
+        }
+        for subtree in finalized.root_detached {
             self.table.invalidate_detached_subtree_anchors(&subtree);
             self.lifecycle.queue_subtree_disposal(subtree);
         }

@@ -127,9 +127,7 @@ impl Composer {
                     debug_scope_label(self.scope.id()),
                 );
                 self.scope.mark_recomposed();
-                if let Err(err) = self.composer.flush_pending_commands_if_large() {
-                    log::error!("mid-recomposition command flush failed: {err}");
-                }
+                self.composer.maybe_flush_large_commands();
             }
         }
 

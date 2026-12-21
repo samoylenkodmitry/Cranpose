@@ -172,6 +172,7 @@ impl Drop for ComposableGroup<'_> {
             && let Err(err) = self.composer.finish_slot_host_pass(&pass.host)
         {
             log::error!("slot host pass finalization failed: {err}");
+            self.composer.latch_error(err);
         }
     }
 }
@@ -222,15 +223,14 @@ impl Composer {
         })
     }
 
-    fn start_group(
+    #[cold]
+    #[inline(never)]
+    fn start_group_with_retained(
         &self,
         host: &Rc<SlotsHost>,
         seed: crate::slot::GroupKeySeed,
         parent_node: Option<NodeId>,
     ) -> GroupStart<crate::slot::ActiveGroupId> {
-        if !self.core.shared_state.retains_any() {
-            return Self::begin_fresh_group(host, seed, parent_node);
-        }
         let parent_scope_id = match self.retention_parent() {
             RetentionParent::Root => None,
             RetentionParent::Scope(id) => Some(id),
@@ -240,12 +240,29 @@ impl Composer {
         };
         let key = host.with_write_session(|slots| slots.reserve_group_key(seed));
         let retain_key = RetainKey::for_group(parent_scope_id, key);
-        let restored = self
-            .core
-            .shared_state
-            .take_retained(host, retain_key, key)
+        let staged = self.core.take_staged_retained(
+            host,
+            retain_key,
+            key,
+            crate::StagedRetainScope::SameHost,
+        );
+        let restored = staged
+            .or_else(|| self.core.shared_state.take_retained(host, retain_key, key))
             .map(Box::new);
         host.with_write_session(|slots| slots.begin_group(key, restored, parent_node))
+    }
+
+    #[inline]
+    fn start_group(
+        &self,
+        host: &Rc<SlotsHost>,
+        seed: crate::slot::GroupKeySeed,
+        parent_node: Option<NodeId>,
+    ) -> GroupStart<crate::slot::ActiveGroupId> {
+        if self.core.shared_state.retains_or_stages_any() {
+            return self.start_group_with_retained(host, seed, parent_node);
+        }
+        Self::begin_fresh_group(host, seed, parent_node)
     }
 
     fn start_movable_group(
@@ -400,9 +417,7 @@ impl Composer {
         if let Some(scope) = scope {
             scope.mark_recomposed();
         }
-        if let Err(err) = self.flush_pending_commands_if_large() {
-            log::error!("mid-composition command flush failed: {err}");
-        }
+        self.maybe_flush_large_commands();
     }
 
     #[inline]
@@ -411,9 +426,17 @@ impl Composer {
         if host.has_active_pass() {
             (host, None)
         } else {
-            let pass = self.begin_slot_host_pass(&host, crate::slot::SlotPassMode::Compose);
-            (self.active_slots_host(), Some(pass))
+            drop(host);
+            self.start_pass_for_active_host()
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn start_pass_for_active_host(&self) -> (Rc<SlotsHost>, Option<SlotHostPassGuard>) {
+        let host = self.active_slots_host();
+        let pass = self.begin_slot_host_pass(&host, crate::slot::SlotPassMode::Compose);
+        (self.active_slots_host(), Some(pass))
     }
 
     #[inline]

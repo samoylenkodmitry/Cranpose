@@ -42,8 +42,7 @@ fn slots_host_finish_pass_reports_writer_invariant_violation() {
         state.root.next_child_index = 1;
     }
 
-    let mut applier = MemoryApplier::new();
-    let result = panic::catch_unwind(AssertUnwindSafe(|| slots_host.finish_pass(&mut applier)))
+    let result = panic::catch_unwind(AssertUnwindSafe(|| slots_host.finish_pass()))
         .expect("SlotsHost::finish_pass should report writer invariant failures without panicking");
     assert!(matches!(
         result,

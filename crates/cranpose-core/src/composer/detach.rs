@@ -1,352 +1,264 @@
-// Disposition of detached subtrees: retain reusable groups, split nested
-// movables out of leaving groups, and dispose the rest.
+// Capture of detached subtrees into the pass's DisposalBatch and host/applier
+// binding validation.
 
-use super::{ComposerRuntimeState, movable_owners::movable_hooks};
+use std::rc::{Rc, Weak};
+
+use super::{
+    ComposerRuntimeState, bind_slots_host_to_runtime_state, movable_owners::movable_hooks,
+};
 use crate::{
-    ApplierHost, ComposerCore, NodeError, RecomposeScope, RetentionMode, ScopeId, SlotsHost,
-    retention::RetainKey,
-    slots_host::{PendingDetachedDisposition, PendingDetachedSubtree},
+    ApplierHost, ComposerCore, NodeError, RecomposeScope, RetentionMode, ScopeId, SlotTable,
+    SlotsHost,
+    retention::{RetainKey, RetentionPin},
+    slot::{DetachedSubtree, PendingNodeDisposal},
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum DetachAttempt {
-    Fresh,
-    Retry,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HostDisposalFlush {
-    Skip,
-    FlushHost,
-}
-
-impl HostDisposalFlush {
-    pub(crate) const fn from_pending(has_pending: bool) -> Self {
-        if has_pending {
-            Self::FlushHost
-        } else {
-            Self::Skip
-        }
+#[inline]
+pub(super) fn resolve_infallible_slot_binding(
+    shared_state: Rc<ComposerRuntimeState>,
+    slots: Rc<SlotsHost>,
+    applier: &Rc<dyn ApplierHost>,
+) -> (Rc<ComposerRuntimeState>, Rc<SlotsHost>) {
+    if shared_state.matches_live_applier(applier) {
+        let bound_slots = bind_slots_host_to_runtime_state(&shared_state, &slots);
+        return (shared_state, bound_slots);
     }
+    resolve_infallible_slot_binding_slow(shared_state, slots, applier)
 }
 
 #[cold]
 #[inline(never)]
-pub(crate) fn flush_pending_host_disposals(
-    applier_host: &dyn ApplierHost,
-    shared_state: &ComposerRuntimeState,
-    slots: &SlotsHost,
-    host_flush: HostDisposalFlush,
-) -> Result<(), NodeError> {
-    let flush_host = host_flush == HostDisposalFlush::FlushHost;
-    let mut flushed_extra = Vec::new();
-    let result = {
-        let mut applier = applier_host.borrow_dyn();
-        let mut res = if flush_host {
-            slots.flush_pending_disposals_in_applier(&mut *applier)
-        } else {
-            Ok(())
-        };
-        if res.is_ok() && shared_state.has_pending_disposal_hosts() {
-            let flushed = shared_state.flush_pending_disposal_hosts(&mut *applier);
-            flushed_extra = flushed.hosts;
-            if let Some(err) = flushed.error {
-                res = Err(err);
-            }
+fn resolve_infallible_slot_binding_slow(
+    shared_state: Rc<ComposerRuntimeState>,
+    slots: Rc<SlotsHost>,
+    applier: &Rc<dyn ApplierHost>,
+) -> (Rc<ComposerRuntimeState>, Rc<SlotsHost>) {
+    if !shared_state.matches_or_unbound_applier(applier) {
+        log::error!(
+            "runtime state is already bound to a different live applier; isolating with fresh slots and state"
+        );
+        let isolated_state = Rc::new(ComposerRuntimeState::default());
+        if let Err(err) = isolated_state.try_bind_applier_host(applier, "Composer::new") {
+            log::error!("failed to bind applier host: {err}");
         }
-        res
-    };
-    if flush_host {
-        slots.finish_flushed_disposals();
+        let isolated_slots = Rc::new(SlotsHost::new(SlotTable::new()));
+        isolated_state.bind_slots_host(&isolated_slots);
+        return (isolated_state, isolated_slots);
     }
-    for extra in flushed_extra {
-        extra.finish_flushed_disposals();
+    if shared_state.was_bound_to_dead_applier() {
+        let fresh_state = Rc::new(ComposerRuntimeState::default());
+        if let Err(err) = fresh_state.try_bind_applier_host(applier, "Composer::new") {
+            log::error!("failed to bind applier host: {err}");
+        }
+        let bound_slots = bind_slots_host_to_runtime_state(&fresh_state, &slots);
+        return (fresh_state, bound_slots);
     }
-    result
+    if let Err(err) = shared_state.try_bind_applier_host(applier, "Composer::new") {
+        log::error!("failed to bind applier host: {err}");
+    }
+    let bound_slots = bind_slots_host_to_runtime_state(&shared_state, &slots);
+    (shared_state, bound_slots)
+}
+
+pub(super) fn resolve_fallible_slot_state(
+    slots: &Rc<SlotsHost>,
+    applier: &Rc<dyn ApplierHost>,
+    fallback_state: impl FnOnce() -> Rc<ComposerRuntimeState>,
+    operation: &'static str,
+) -> Result<Rc<ComposerRuntimeState>, NodeError> {
+    if let Some(existing_state) = slots.runtime_state() {
+        if existing_state.matches_live_applier(applier) {
+            return Ok(existing_state);
+        }
+        if existing_state.has_live_applier_host() {
+            existing_state.try_bind_applier_host(applier, operation)?;
+            return Ok(existing_state);
+        }
+        if existing_state.was_bound_to_dead_applier() {
+            let target = fallback_state();
+            target.try_bind_applier_host(applier, operation)?;
+            if slots.has_active_pass() {
+                return Err(NodeError::SlotHostUnavailable {
+                    operation,
+                    reason: "slot pass is active",
+                });
+            }
+            if !slots.rebind_orphaned_runtime_state(&target) {
+                return Err(NodeError::SlotHostUnavailable {
+                    operation,
+                    reason: "slot host is already bound to a different live applier",
+                });
+            }
+            target.bind_slots_host(slots);
+            return Ok(target);
+        }
+        existing_state.try_bind_applier_host(applier, operation)?;
+        return Ok(existing_state);
+    }
+    let target = fallback_state();
+    target.try_bind_applier_host(applier, operation)?;
+    target.bind_slots_host(slots);
+    Ok(target)
 }
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl ComposerCore {
-    pub(super) fn dispose_direct_nodes_in_host(
-        &self,
-        slots_host: &SlotsHost,
-        nodes: Vec<crate::slot::PendingNodeDisposal>,
-    ) {
+    #[cold]
+    #[inline(never)]
+    pub(super) fn weak_slots_host(&self, host: &SlotsHost) -> Weak<SlotsHost> {
+        let key = host.storage_key();
+        if self.slots.storage_key() == key {
+            return Rc::downgrade(&self.slots);
+        }
+        if let Some(weak) = self.slot_hosts.find_weak_by_key(key) {
+            return weak;
+        }
+        self.shared_state.weak_live_host(key).unwrap_or_default()
+    }
+
+    pub(super) fn capture_direct_nodes(&self, nodes: Vec<PendingNodeDisposal>) {
         if !nodes.is_empty() {
-            slots_host.push_pending_direct_nodes(nodes);
+            self.commands
+                .borrow_mut()
+                .disposals
+                .push_direct_nodes(&self.applier, nodes);
         }
+    }
+
+    pub(super) fn capture_dispose_subtrees(
+        &self,
+        slots_host: &Rc<SlotsHost>,
+        subtrees: Vec<DetachedSubtree>,
+    ) {
+        if subtrees.is_empty() {
+            return;
+        }
+        self.commands
+            .borrow_mut()
+            .disposals
+            .push_dispose_chunk_weak(
+                &self.applier,
+                Rc::downgrade(slots_host),
+                slots_host.storage_key(),
+                subtrees,
+            );
+    }
+
+    pub(super) fn capture_dispose_subtree(&self, slots_host: &SlotsHost, subtree: DetachedSubtree) {
+        let weak = self.weak_slots_host(slots_host);
+        self.commands
+            .borrow_mut()
+            .disposals
+            .push_dispose_subtree_weak(&self.applier, weak, slots_host.storage_key(), subtree);
     }
 
     #[cold]
     #[inline(never)]
-    pub(super) fn finish_root_detached_in_host(
-        &self,
-        slots_host: &SlotsHost,
-        detached: Vec<crate::slot::DetachedSubtree>,
-    ) -> Result<(), NodeError> {
-        if let Err(err) = self.retry_pending_detached_in_host(slots_host) {
-            slots_host.push_pending_detached_routes(None, detached);
-            return Err(err);
-        }
-        if !detached.is_empty() {
-            self.handle_detached_children_in_host(slots_host, None, detached)?;
-        }
-        Ok(())
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(super) fn handle_detached_children_in_host(
+    pub(super) fn capture_detached_children(
         &self,
         slots_host: &SlotsHost,
         parent_scope: Option<ScopeId>,
-        detached: Vec<crate::slot::DetachedSubtree>,
-    ) -> Result<(), NodeError> {
-        self.handle_detached_children_with_attempt(
-            slots_host,
-            parent_scope,
-            detached,
-            DetachAttempt::Fresh,
-        )
-    }
-
-    fn handle_detached_children_with_attempt(
-        &self,
-        slots_host: &SlotsHost,
-        parent_scope: Option<ScopeId>,
-        detached: Vec<crate::slot::DetachedSubtree>,
-        attempt: DetachAttempt,
-    ) -> Result<(), NodeError> {
+        detached: Vec<DetachedSubtree>,
+    ) {
         let hooks = movable_hooks();
-        let mut iter = detached.into_iter();
-        while let Some(mut subtree) = iter.next() {
+        let all_plain_dispose = detached.iter().all(|subtree| {
+            subtree
+                .root_scope()
+                .map_or_default(RecomposeScope::retention_mode)
+                == RetentionMode::DisposeWhenInactive
+                && (hooks.is_none() || !subtree.contains_movable_group())
+        });
+        if all_plain_dispose {
+            let weak = self.weak_slots_host(slots_host);
+            self.commands
+                .borrow_mut()
+                .disposals
+                .push_dispose_chunk_weak(&self.applier, weak, slots_host.storage_key(), detached);
+            return;
+        }
+        for mut subtree in detached {
             let retention_mode = subtree
                 .root_scope()
                 .map_or_default(RecomposeScope::retention_mode);
-            if let Some(hooks) = hooks {
-                match (hooks.split_detached_child_movables)(
+            if let Some(hooks) = hooks
+                && (hooks.split_detached_child_movables)(
                     self,
                     slots_host,
                     &mut subtree,
                     retention_mode,
-                ) {
-                    Ok(true) => {
-                        if let Err(err) = (hooks.handle_detached_movable)(self, slots_host, subtree)
-                        {
-                            slots_host.push_pending_detached_routes(parent_scope, iter.collect());
-                            return Err(err);
-                        }
-                        continue;
-                    }
-                    Ok(false) => {}
-                    Err(err) => {
-                        slots_host.push_pending_detached_one(PendingDetachedSubtree::route(
-                            parent_scope,
-                            subtree,
-                        ));
-                        slots_host.push_pending_detached_routes(parent_scope, iter.collect());
-                        return Err(err);
-                    }
-                }
+                )
+            {
+                (hooks.handle_detached_movable)(self, slots_host, subtree);
+                continue;
             }
-            let result = match retention_mode {
+            match retention_mode {
                 RetentionMode::DisposeWhenInactive => {
-                    self.dispose_detached_subtree_with_attempt(slots_host, subtree, attempt)
+                    self.capture_dispose_subtree(slots_host, subtree);
                 }
-                RetentionMode::RetainWhenInactive => self.retain_detached_subtree_with_attempt(
-                    slots_host,
-                    parent_scope,
-                    subtree,
-                    attempt,
-                ),
-            };
-            if let Err(err) = result {
-                slots_host.push_pending_detached_routes(parent_scope, iter.collect());
-                return Err(err);
+                RetentionMode::RetainWhenInactive => {
+                    self.capture_retain_subtree(slots_host, parent_scope, subtree);
+                }
             }
         }
-        Ok(())
     }
 
-    #[cold]
-    #[inline(never)]
-    pub(super) fn retry_pending_detached_in_host(
-        &self,
-        slots_host: &SlotsHost,
-    ) -> Result<(), NodeError> {
-        let pending = slots_host.take_pending_detached();
-        if pending.is_empty() {
-            return Ok(());
-        }
-        let mut iter = pending.into_iter();
-        while let Some(item) = iter.next() {
-            let result = match item.disposition {
-                PendingDetachedDisposition::Route => self.handle_detached_children_with_attempt(
-                    slots_host,
-                    item.parent_scope,
-                    vec![item.subtree],
-                    DetachAttempt::Retry,
-                ),
-                PendingDetachedDisposition::Dispose => self.dispose_detached_subtree_with_attempt(
-                    slots_host,
-                    item.subtree,
-                    DetachAttempt::Retry,
-                ),
-            };
-            if let Err(err) = result {
-                slots_host.push_pending_detached_items(iter.collect());
-                return Err(err);
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn retain_detached_subtree_in_host(
+    pub(super) fn capture_retain_subtree(
         &self,
         slots_host: &SlotsHost,
         parent_scope: Option<ScopeId>,
-        subtree: crate::slot::DetachedSubtree,
-    ) -> Result<(), NodeError> {
-        self.retain_detached_subtree_with_attempt(
-            slots_host,
-            parent_scope,
-            subtree,
-            DetachAttempt::Fresh,
-        )
-    }
-
-    fn retain_detached_subtree_with_attempt(
-        &self,
-        slots_host: &SlotsHost,
-        parent_scope: Option<ScopeId>,
-        subtree: crate::slot::DetachedSubtree,
-        attempt: DetachAttempt,
-    ) -> Result<(), NodeError> {
+        subtree: DetachedSubtree,
+    ) {
         let Some(root_key) = subtree.root_key_checked() else {
             log::error!("retention rejected detached subtree without a root group");
-            return self.dispose_detached_subtree_with_attempt(slots_host, subtree, attempt);
+            self.capture_dispose_subtree(slots_host, subtree);
+            return;
         };
-        let mut first_detach = None;
-        let mut extra_detaches = Vec::new();
-        if subtree.node_count() != 0 {
-            let check = {
-                let mut applier = self.applier.borrow_dyn();
-                subtree.try_for_each_checked_disposal_root("retention", |root| {
-                    if applier.node_generation(root.id) != root.generation
-                        && (attempt == DetachAttempt::Retry || applier.get_ref(root.id).is_ok())
-                    {
-                        return Ok(());
-                    }
-                    let node = applier.get_mut(root.id)?;
-                    if let Some(parent_id) = node.parent() {
-                        let detach = (parent_id, root.id, root.generation);
-                        if first_detach.is_none() {
-                            first_detach = Some(detach);
-                        } else {
-                            extra_detaches.push(detach);
-                        }
-                    }
-                    Ok(())
-                })
-            };
-            if let Err(err) = check {
-                slots_host.push_pending_detached_one(PendingDetachedSubtree::route(
-                    parent_scope,
-                    subtree,
-                ));
-                return Err(err);
-            }
-        }
-        subtree.scopes().for_each(RecomposeScope::deactivate);
-        if first_detach.is_some() {
-            let mut commands = self.commands.borrow_mut();
-            for (parent_id, child_id, child_generation) in
-                first_detach.into_iter().chain(extra_detaches)
-            {
-                commands.push_detach_child_checked(parent_id, child_id, child_generation);
-            }
-        }
         let pin = if root_key.is_movable() {
-            crate::retention::RetentionPin::Pinned
+            RetentionPin::Pinned
         } else {
-            crate::retention::RetentionPin::Unpinned
+            RetentionPin::Unpinned
         };
-        let evicted = self.shared_state.insert_retained(
-            slots_host,
-            RetainKey::for_group(parent_scope, root_key),
-            subtree,
-            pin,
+        let host_key = slots_host.storage_key();
+        let key = RetainKey::for_group(parent_scope, root_key);
+        let staged_guard = crate::StagedRetainGuard::new(
+            &self.shared_state,
+            root_key.movable_id().map(|id| (id, host_key)),
         );
-        self.dispose_evicted_subtrees(slots_host, evicted)
+        let weak = self.weak_slots_host(slots_host);
+        self.commands
+            .borrow_mut()
+            .disposals
+            .push_retain_subtree_weak(
+                &self.applier,
+                crate::StagedRetainSubtree {
+                    source_host: weak,
+                    source_storage_key: host_key,
+                    key,
+                    pin,
+                    staged_guard,
+                    subtree,
+                },
+            );
     }
 
-    pub(super) fn evict_retained_subtrees_for_host(
+    #[inline]
+    pub(super) fn take_staged_retained(
         &self,
-        slots_host: &SlotsHost,
-    ) -> Result<(), NodeError> {
-        if !self.shared_state.retains_any() {
-            return Ok(());
+        host: &SlotsHost,
+        retain_key: RetainKey,
+        group_key: crate::slot::GroupKey,
+        scope: crate::StagedRetainScope,
+    ) -> Option<DetachedSubtree> {
+        if !self.shared_state.stages_any() {
+            return None;
         }
-        let evicted = self.shared_state.advance_retention_pass(slots_host);
-        self.dispose_evicted_subtrees(slots_host, evicted)
-    }
-
-    fn dispose_evicted_subtrees(
-        &self,
-        slots_host: &SlotsHost,
-        evicted: Vec<crate::slot::DetachedSubtree>,
-    ) -> Result<(), NodeError> {
-        let mut iter = evicted.into_iter();
-        while let Some(subtree) = iter.next() {
-            if let Err(err) = self.dispose_detached_subtree_in_host(slots_host, subtree) {
-                slots_host.push_pending_detached_disposes(iter.collect());
-                return Err(err);
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn dispose_detached_subtree_in_host(
-        &self,
-        slots_host: &SlotsHost,
-        subtree: crate::slot::DetachedSubtree,
-    ) -> Result<(), NodeError> {
-        self.dispose_detached_subtree_with_attempt(slots_host, subtree, DetachAttempt::Fresh)
-    }
-
-    fn dispose_detached_subtree_with_attempt(
-        &self,
-        slots_host: &SlotsHost,
-        subtree: crate::slot::DetachedSubtree,
-        attempt: DetachAttempt,
-    ) -> Result<(), NodeError> {
-        if subtree.node_count() == 0 {
-            subtree.scopes().for_each(RecomposeScope::deactivate);
-            slots_host.with_table_and_lifecycle_mut(|table, lifecycle| {
-                table.invalidate_detached_subtree_anchors(&subtree);
-                lifecycle.queue_subtree_disposal(subtree);
-            });
-            return Ok(());
-        }
-        let check = {
-            let mut applier = self.applier.borrow_dyn();
-            subtree.try_for_each_checked_disposal_root("disposal", |root| {
-                if applier.node_generation(root.id) != root.generation
-                    && (attempt == DetachAttempt::Retry || applier.get_ref(root.id).is_ok())
-                {
-                    return Ok(());
-                }
-                applier.get_mut(root.id)?;
-                Ok(())
-            })
-        };
-        if let Err(err) = check {
-            slots_host.push_pending_detached_one(PendingDetachedSubtree::dispose(subtree));
-            return Err(err);
-        }
-        subtree.scopes().for_each(RecomposeScope::deactivate);
-        slots_host.push_pending_disposal_subtree(subtree);
-        Ok(())
+        self.commands.borrow_mut().disposals.take_staged_retained(
+            host,
+            retain_key,
+            group_key,
+            scope,
+            || self.weak_slots_host(host),
+        )
     }
 }
 
