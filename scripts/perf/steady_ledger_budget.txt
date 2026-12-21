@@ -205,6 +205,11 @@
 # subcompose-lazy-rows, subcompose-wear-scaling-scroll,
 # subcompose-kept-children, dashboard and dashboard-rgba come from the
 # measure-subcompose disposal A/B on main a7a33ea34.
+# The lowered instruction budgets of gauntlet-t12, dashboard, dashboard-rgba,
+# movable-unordered, subcompose-modifiers, subcompose-lazy-rows,
+# subcompose-wear-scaling-scroll and subcompose-kept-children come from the
+# single-host layout A/B of #3320 (7e283f11d on main ad6220dd0, merged as
+# dd0ff1593); spreads as before.
 # row             metric                    budget     spread   (3 runs)
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
@@ -244,7 +249,7 @@ gauntlet-t12     live                        78.05       3.95
 gauntlet-t12     copied                     142090        253
 gauntlet-t12     realloc_bytes                3419          0
 gauntlet-t12     peak_malloc               2461.00       5.00
-gauntlet-t12     instructions          35822202.04    2078.30
+gauntlet-t12     instructions          34530378.29    2078.30
 gauntlet-t12-a11y malloc                     591.24       1.65
 gauntlet-t12-a11y realloc                      2.76       0.05
 gauntlet-t12-a11y live                        77.24       3.95
@@ -385,8 +390,8 @@ dashboard        realloc                      0.30       0.20
 dashboard        live                         0.00       0.00
 dashboard        copied                      18536          0
 dashboard        realloc_bytes                 337          0
-dashboard        instructions           1134588.96       9.65
-dashboard-rgba   instructions           1527857.09       9.65
+dashboard        instructions           1132333.80       9.65
+dashboard-rgba   instructions           1525585.85       9.65
 movable-lazy     malloc                      55.72       0.00
 movable-lazy     realloc                      2.13       0.00
 movable-lazy     live                         0.82       0.00
@@ -413,7 +418,7 @@ movable-unordered realloc                   133.67       0.00
 movable-unordered live                        0.00       0.00
 movable-unordered copied                    400628          0
 movable-unordered realloc_bytes             142563          0
-movable-unordered instructions          10160476.01       0.00
+movable-unordered instructions          10154421.62       0.00
 parked-run-once  malloc                       0.87       0.00
 parked-run-once  realloc                      0.03       0.00
 parked-run-once  live                         0.82       0.00
@@ -454,19 +459,19 @@ subcompose-modifiers realloc                  0.00       0.00
 subcompose-modifiers live                     0.00       0.00
 subcompose-modifiers copied                    1065136          0
 subcompose-modifiers realloc_bytes               0          0
-subcompose-modifiers instructions           3004010.95      50.00
+subcompose-modifiers instructions           2966362.40      50.00
 subcompose-lazy-rows malloc                   9.00       0.00
 subcompose-lazy-rows realloc                  0.00       0.00
 subcompose-lazy-rows live                     0.00       0.00
 subcompose-lazy-rows copied                  40888          0
 subcompose-lazy-rows realloc_bytes               0          0
-subcompose-lazy-rows instructions            828631.86      12.45
+subcompose-lazy-rows instructions            802603.50      12.45
 subcompose-wear-scaling-scroll malloc        1193.00       0.00
 subcompose-wear-scaling-scroll realloc          0.00       0.00
 subcompose-wear-scaling-scroll live             0.00       0.00
 subcompose-wear-scaling-scroll copied                     337280          0
 subcompose-wear-scaling-scroll realloc_bytes       0          0
-subcompose-wear-scaling-scroll instructions           2874492.98      12.00
+subcompose-wear-scaling-scroll instructions           2864582.55      12.00
 layout-modifier-chain malloc                  1.00       0.00
 layout-modifier-chain realloc                 0.00       0.00
 layout-modifier-chain live                    0.00       0.00
@@ -484,7 +489,7 @@ subcompose-kept-children realloc              4.00       0.00
 subcompose-kept-children live                 0.00       0.00
 subcompose-kept-children copied                     368320          0
 subcompose-kept-children realloc_bytes         480          0
-subcompose-kept-children instructions           4977994.98      57.78
+subcompose-kept-children instructions           4972374.94      57.78
 subcompose-measure-toggle malloc           322.00       0.00
 subcompose-measure-toggle realloc            3.00       0.00
 subcompose-measure-toggle live               0.00       0.00
