@@ -377,6 +377,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         Some(plan)
     }
 
+    #[inline(never)]
     fn resolve_cached_shader_candidate(
         &mut self,
         candidate: &DirectSurfaceCandidate<'_>,
@@ -573,6 +574,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         (sub_children, max_level)
     }
 
+    #[inline(never)]
     fn plan_shader_only(
         &mut self,
         (layer, child): (SceneView<'_>, &ChildLayer),
@@ -703,6 +705,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         run
     }
 
+    #[inline(never)]
     fn resolve_surface_level(
         &mut self,
         (root, nodes, cached_composites): (
@@ -789,6 +792,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         result
     }
 
+    #[inline(never)]
     fn resolve_effect_level(
         &mut self,
         (root, nodes): (SceneView<'_>, &[FgNode]),
@@ -890,6 +894,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         batch_result
     }
 
+    #[inline(never)]
     fn resolve_nested_fallback(
         &mut self,
         root: SceneView<'_>,

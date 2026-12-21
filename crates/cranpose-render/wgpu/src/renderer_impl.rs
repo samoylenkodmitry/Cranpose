@@ -54,6 +54,11 @@ impl WgpuRenderer {
         if self.frontend.unmounted_nodes.is_empty() {
             return;
         }
+        self.remove_unmounted_nodes();
+    }
+
+    #[inline(never)]
+    fn remove_unmounted_nodes(&mut self) {
         match &mut self.backend {
             PresentBackend::Sync(sync) => {
                 let sync = &mut **sync;

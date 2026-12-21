@@ -33,13 +33,27 @@ pub(crate) fn level_runs(
     offset: usize,
     runs: &mut Vec<(usize, BidiLevel)>,
 ) {
-    let classes = CodePointMapData::<BidiClass>::new();
-    if base == BidiLevel::LTR
-        && (paragraph.is_ascii() || !paragraph.chars().any(|ch| turns(classes.get(ch))))
-    {
+    if base == BidiLevel::LTR && paragraph.is_ascii() {
         runs.push((offset + paragraph.len(), base));
         return;
     }
+    let classes = CodePointMapData::<BidiClass>::new();
+    if base == BidiLevel::LTR && !paragraph.chars().any(|ch| turns(classes.get(ch))) {
+        runs.push((offset + paragraph.len(), base));
+        return;
+    }
+    resolve_bidi_runs(classes, paragraph, base, offset, runs);
+}
+
+#[cold]
+#[inline(never)]
+fn resolve_bidi_runs(
+    classes: icu_properties::CodePointMapDataBorrowed<'_, BidiClass>,
+    paragraph: &str,
+    base: BidiLevel,
+    offset: usize,
+    runs: &mut Vec<(usize, BidiLevel)>,
+) {
     let base = if base.is_rtl() {
         Level::rtl()
     } else {

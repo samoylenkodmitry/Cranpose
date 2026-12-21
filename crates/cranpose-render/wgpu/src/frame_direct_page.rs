@@ -196,3 +196,24 @@ pub(super) fn stage_composites_into(
             }),
     );
 }
+
+// `window` filled with a solid pixel source, replacing what it held.
+pub(super) fn window_fill_composite(
+    source: Rc<OffscreenTarget>,
+    window: crate::frame::DeviceRect,
+) -> ResolvedComposite {
+    ResolvedComposite {
+        z_index: 0,
+        source,
+        content: SourceContent::Transient,
+        dest: window.tuple(),
+        scissor: Some(window.tuple()),
+        kind: ResolvedCompositeKind::Blit {
+            alpha: 1.0,
+            blend_mode: BlendMode::Src,
+            rounded_mask: None,
+            sample_mode: CompositeSampleMode::Nearest,
+            source_viewport: None,
+        },
+    }
+}

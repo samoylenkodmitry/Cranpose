@@ -73,6 +73,7 @@ struct IosApp<F: FnMut() + 'static> {
     touch_clock: Option<objc2::rc::Retained<super::touch_clock::TouchClock>>,
     display_link: Option<super::display_link::FramePacer>,
     touch_moved: bool,
+    initial_present_pending: bool,
     next_off_screen_render: Option<Instant>,
     device_loss: crate::gpu_loss::LossSignal,
     device_loss_drill: crate::gpu_loss::LossDrill,
@@ -172,6 +173,7 @@ impl<F: FnMut() + 'static> IosApp<F> {
             touch_clock: None,
             display_link: None,
             touch_moved: false,
+            initial_present_pending: false,
             next_off_screen_render: None,
             device_loss,
             device_loss_drill,
@@ -397,7 +399,11 @@ impl<F: FnMut() + 'static> IosApp<F> {
         sync_ime_with_shell(shell);
 
         let dirty_before = gpu.surface_dirty;
-        let update_result = shell.update();
+        let update_result = if self.initial_present_pending {
+            shell.settle_initial_frame()
+        } else {
+            shell.update()
+        };
         #[cfg(feature = "webview")]
         crate::wry_webview::sync(
             &mut self.webviews,
@@ -444,12 +450,14 @@ impl<F: FnMut() + 'static> IosApp<F> {
                     SurfaceRenderAction::Present => {
                         shell.renderer().present(frame);
                         gpu.surface_dirty = false;
+                        self.initial_present_pending = false;
                         self.device_loss.presented();
                         self.device_loss_drill.presented();
                         Redraw::Presented
                     }
                     SurfaceRenderAction::Unchanged => {
                         gpu.surface_dirty = false;
+                        self.initial_present_pending = false;
                         if shell.frame_schedule().needs_frame {
                             Redraw::Owed
                         } else {
@@ -724,6 +732,7 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
         });
         self.gpu_content = Some(shared_gpu);
         self.shell = Some(shell);
+        self.initial_present_pending = true;
         self.accessibility = accessibility;
         self.window = Some(Arc::clone(&window));
         self.display_link = objc2::MainThreadMarker::new().map(|mtm| {

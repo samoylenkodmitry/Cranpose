@@ -179,36 +179,62 @@ impl PlatformFrameDriver for WebPlatformFrameDriver<'_> {
     }
 }
 
-fn watch_system_theme(
+fn apply_canvas_inline_styles(
+    canvas: &HtmlCanvasElement,
+    settings: &AppSettings,
+) -> Result<(), JsValue> {
+    if let Some(html_element) = canvas.dyn_ref::<web_sys::HtmlElement>() {
+        let style = html_element.style();
+        for (property, value) in
+            super::canvas_layout::canvas_inline_styles(settings.web_fill_viewport)
+        {
+            style.set_property(property, value)?;
+        }
+    }
+    Ok(())
+}
+
+fn read_initial_system_theme(
     window: &web_sys::Window,
-    platform_env: &Rc<crate::platform_env::PlatformEnvironment>,
+    platform_env: &crate::platform_env::PlatformEnvironment,
+) -> Option<web_sys::MediaQueryList> {
+    let query = window
+        .match_media("(prefers-color-scheme: dark)")
+        .ok()
+        .flatten()?;
+    let initial = if query.matches() {
+        cranpose_services::SystemTheme::Dark
+    } else {
+        cranpose_services::SystemTheme::Light
+    };
+    platform_env.set_system_theme(initial);
+    Some(query)
+}
+
+fn watch_system_theme(
+    query: Option<web_sys::MediaQueryList>,
+    platform_env: Rc<crate::platform_env::PlatformEnvironment>,
     app: &Rc<RefCell<AppShell<WebRenderer>>>,
     request_frame: &Rc<dyn Fn()>,
 ) -> Result<(), JsValue> {
-    if let Ok(Some(query)) = window.match_media("(prefers-color-scheme: dark)") {
-        let initial = if query.matches() {
+    let Some(query) = query else {
+        return Ok(());
+    };
+    let app_for_theme = Rc::clone(app);
+    let request_frame_for_theme = Rc::clone(request_frame);
+    let closure = Closure::wrap(Box::new(move |event: web_sys::MediaQueryListEvent| {
+        let theme = if event.matches() {
             cranpose_services::SystemTheme::Dark
         } else {
             cranpose_services::SystemTheme::Light
         };
-        platform_env.set_system_theme(initial);
-        let env = Rc::clone(platform_env);
-        let app_for_theme = Rc::clone(app);
-        let request_frame_for_theme = Rc::clone(request_frame);
-        let closure = Closure::wrap(Box::new(move |event: web_sys::MediaQueryListEvent| {
-            let theme = if event.matches() {
-                cranpose_services::SystemTheme::Dark
-            } else {
-                cranpose_services::SystemTheme::Light
-            };
-            if env.set_system_theme(theme) {
-                app_for_theme.borrow_mut().request_root_render();
-                request_frame_for_theme();
-            }
-        }) as Box<dyn FnMut(_)>);
-        query.add_event_listener_with_callback("change", closure.as_ref().unchecked_ref())?;
-        closure.forget();
-    }
+        if platform_env.set_system_theme(theme) {
+            app_for_theme.borrow_mut().request_root_render();
+            request_frame_for_theme();
+        }
+    }) as Box<dyn FnMut(_)>);
+    query.add_event_listener_with_callback("change", closure.as_ref().unchecked_ref())?;
+    closure.forget();
     Ok(())
 }
 
@@ -333,16 +359,10 @@ pub async fn run(
         .ok_or_else(|| format!("canvas with id '{canvas_id}' not found"))?
         .dyn_into::<HtmlCanvasElement>()?;
 
+    let theme_query = read_initial_system_theme(&window, &platform_env);
     let scale_factor = window.device_pixel_ratio();
 
-    if let Some(html_element) = canvas.dyn_ref::<web_sys::HtmlElement>() {
-        let style = html_element.style();
-        for (property, value) in
-            super::canvas_layout::canvas_inline_styles(settings.web_fill_viewport)
-        {
-            style.set_property(property, value)?;
-        }
-    }
+    apply_canvas_inline_styles(&canvas, &settings)?;
     let (css_width, css_height) = canvas_css_size(&canvas);
     let width = css_width.round() as u32;
     let height = css_height.round() as u32;
@@ -421,7 +441,6 @@ pub async fn run(
         Rc::clone(&frame_running),
         woken_task_pump(Rc::downgrade(&app)),
     ));
-    watch_system_theme(&window, &platform_env, &app, &request_frame)?;
 
     let floating_size_owed: Rc<Cell<Option<(f32, f32)>>> = Rc::new(Cell::new(None));
     let device_size: Rc<Cell<Option<(u32, u32)>>> = Rc::new(Cell::new(None));
@@ -458,6 +477,8 @@ pub async fn run(
         canvas: canvas.clone(),
         app: Rc::clone(&app),
         platform,
+        platform_env: Rc::clone(&platform_env),
+        theme_query,
         accessibility: Rc::clone(&accessibility),
         request_frame: Rc::clone(&request_frame),
         floating_size_owed,
@@ -536,6 +557,8 @@ struct PostFirstPresentArgs {
     canvas: HtmlCanvasElement,
     app: Rc<RefCell<AppShell<WebRenderer>>>,
     platform: Rc<RefCell<WebPlatform>>,
+    platform_env: Rc<crate::platform_env::PlatformEnvironment>,
+    theme_query: Option<web_sys::MediaQueryList>,
     accessibility: Rc<RefCell<Option<super::accessibility::WebAccessibilityBridge>>>,
     request_frame: Rc<dyn Fn()>,
     floating_size_owed: Rc<Cell<Option<(f32, f32)>>>,
@@ -561,10 +584,15 @@ fn install_post_first_present(args: PostFirstPresentArgs) {
         canvas,
         app,
         platform,
+        platform_env,
+        theme_query,
         accessibility,
         request_frame,
         floating_size_owed,
     } = args;
+    if let Err(error) = watch_system_theme(theme_query, platform_env, &app, &request_frame) {
+        log::error!("web system theme listener install failed: {error:?}");
+    }
     if accessibility.borrow().is_none() {
         match super::accessibility::WebAccessibilityBridge::install(
             &document,
@@ -643,6 +671,7 @@ fn install_frame_loop(args: FrameLoopArgs) -> Rc<dyn Fn()> {
     #[cfg(feature = "webview")]
     let webview_canvas = canvas.clone();
     let idle_work = super::idle_work::IdleWork::new(&app, &frame_pending, &request_frame);
+    let initial_present_pending = Cell::new(true);
 
     let run_frame: Rc<dyn Fn()> = Rc::new(move || {
         let frame_started_at = web_time::Instant::now();
@@ -651,7 +680,11 @@ fn install_frame_loop(args: FrameLoopArgs) -> Rc<dyn Fn()> {
         canvas_watch.follow();
         #[cfg(feature = "webview")]
         webviews.borrow_mut().dispatch(&platform_env.native_views);
-        let update_result = app.borrow_mut().update();
+        let update_result = if initial_present_pending.get() {
+            app.borrow_mut().settle_initial_frame()
+        } else {
+            app.borrow_mut().update()
+        };
         #[cfg(feature = "webview")]
         webviews.borrow_mut().sync(
             &platform_env.native_views,
@@ -672,7 +705,9 @@ fn install_frame_loop(args: FrameLoopArgs) -> Rc<dyn Fn()> {
             sync_accessibility_bridge(&accessibility, &document, &app);
         }
 
-        presenter.present_if_needed(&app, update_result, frame_started_at);
+        if presenter.present_if_needed(&app, update_result, frame_started_at) {
+            initial_present_pending.set(false);
+        }
 
         frame_running.set(false);
         let frame_driver = WebPlatformFrameDriver {

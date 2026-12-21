@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cranpose_app_shell::{AppShell, FramePacingMode, FrameUpdateResult, RootId, SurfaceMut};
+use cranpose_app_shell::{AppShell, FramePacingMode, RootId, SurfaceMut};
 use cranpose_core::collections::map::{HashMap, HashSet};
 use cranpose_platform_desktop_winit::DesktopWinitPlatform;
 use cranpose_render_common::Renderer;
@@ -78,12 +78,7 @@ macro_rules! trace_native_window_timing {
     };
 }
 
-fn update_app_with_native_window_registry(
-    app: &mut AppShell<WgpuRenderer>,
-    registry: &Rc<native_window::NativeWindowRegistry>,
-) -> FrameUpdateResult {
-    native_window::with_native_window_registry(registry, || app.update())
-}
+use primary_frame::{update_app_with_native_window_registry, update_primary_app};
 
 // Whether a redraw of a window waits: `None` while the window's frames are
 // off, else until the frame cap's deadline.
@@ -1230,7 +1225,11 @@ impl App {
         let updated_without_frame = !primary_frames_enabled && app.needs_update_without_frame();
         if updated_without_frame {
             native_window::with_native_window_registry(registry, || app.update_without_frame());
-        } else if primary_frames_enabled && needs_update && !needs_redraw && !waiting_for_frame_cap
+        } else if primary_frames_enabled
+            && !self.primary_initial_present_pending
+            && needs_update
+            && !needs_redraw
+            && !waiting_for_frame_cap
         {
             record_pacing_event(|diag| &mut diag.updates);
             update_app_with_native_window_registry(app, registry);
@@ -2964,27 +2963,7 @@ impl App {
     }
 }
 
-fn update_declaration_host_frame(
-    app: &mut AppShell<WgpuRenderer>,
-    registry: &Rc<native_window::NativeWindowRegistry>,
-    last_frame_start_time: &mut Option<Instant>,
-    frame_interval: Option<Duration>,
-) -> FrameUpdateResult {
-    let frame_started_at = Instant::now();
-    let update_result = update_app_with_native_window_registry(app, registry);
-    let presented = app.take_frame_owed();
-    if presented {
-        app.record_presented_frame(frame_started_at, Instant::now());
-    }
-    *last_frame_start_time = declaration_host_frame_anchor(
-        *last_frame_start_time,
-        frame_started_at,
-        frame_interval,
-        presented,
-        app.frame_schedule().needs_frame,
-    );
-    update_result
-}
+use primary_frame::update_declaration_host_frame;
 
 fn declaration_host_frame_anchor(
     previous: Option<Instant>,
@@ -4546,7 +4525,6 @@ impl ApplicationHandler for App {
         });
         self.primary_surface_dirty = request_initial_redraw;
         self.primary_initial_present_pending = request_initial_redraw;
-        self.refresh_native_window_requests();
         self.sync_native_windows(event_loop);
         // The first frame is drawn now, not at the redraw the platform sends
         // at its next display pass: that came 13 ms later on an Apple M5
@@ -4570,7 +4548,7 @@ impl ApplicationHandler for App {
             return;
         }
         self.relay_primary_held_press(event_loop, &event);
-        let redraw_gate = self.primary_redraw_gate();
+        let (redraw_gate, primary_update_mode) = self.primary_redraw_inputs();
         let Some(window) = &self.window else {
             return;
         };
@@ -4832,7 +4810,7 @@ impl ApplicationHandler for App {
                 let robot_surface_dirty_before_update = self.robot.visible_surface_dirty();
                 let primary_surface_dirty_before_update = self.primary_surface_dirty;
                 app.set_density(window.scale_factor() as f32);
-                let update_result = update_app_with_native_window_registry(app, &registry);
+                let update_result = update_primary_app(app, &registry, primary_update_mode);
                 wrap_primary_window_for_frame(
                     app,
                     &mut primary,

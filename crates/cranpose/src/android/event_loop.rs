@@ -10,7 +10,7 @@ use std::{
 
 use cranpose_app_shell::{AppShell, PlatformFrameDriver, PointerSource};
 use cranpose_platform_android::AndroidPlatform;
-use cranpose_render_wgpu::{DeviceLostHandler, PresentOutcome, PublishOutcome, WgpuRenderer};
+use cranpose_render_wgpu::{DeviceLostHandler, PresentOutcome, WgpuRenderer};
 use cranpose_ui::{Point, Size};
 use ndk::native_window::NativeWindow;
 
@@ -26,7 +26,11 @@ use super::{
     keyboard::{self, AndroidSoftKeyboard, dispatch_android_ime_event},
     overlay_window,
     pipeline_cache::keep_pipeline_cache,
-    shell_creation::share_gpu_context,
+    shell_creation::{
+        AndroidPresentResult, FrameStartMode, begin_android_frame, finish_initial_present,
+        note_initial_shell_created, publish_to_present_thread, share_gpu_context,
+        update_shell_frame,
+    },
     surface::AndroidSurfaceError,
     text_input,
 };
@@ -50,11 +54,11 @@ pub(super) struct GpuResources {
     surface_format: wgpu::TextureFormat,
     backend: wgpu::Backend,
     config: wgpu::SurfaceConfiguration,
-    surface_dirty: bool,
+    pub(super) surface_dirty: bool,
 }
 
 impl GpuResources {
-    fn has_surface(&self) -> bool {
+    pub(super) fn has_surface(&self) -> bool {
         self.native_window.is_some()
     }
 
@@ -99,7 +103,7 @@ pub(super) fn set_android_ime_bottom_px(bottom_px: i32) {
     android_platform_env().set_ime_insets(insets);
 }
 
-struct AndroidFrameDriver {
+pub(super) struct AndroidFrameDriver {
     need_frame: Arc<AtomicBool>,
     app_waker: android_activity::AndroidAppWaker,
     loop_thread: std::thread::ThreadId,
@@ -201,7 +205,7 @@ impl AndroidFrameDriver {
         available
     }
 
-    fn schedule_frame(&self, shell: &AppShell<WgpuRenderer>) {
+    pub(super) fn schedule_frame(&self, shell: &AppShell<WgpuRenderer>) {
         let schedule = shell.schedule_platform_frame(self);
         if schedule.needs_frame {
             self.request_vsync();
@@ -219,7 +223,7 @@ impl AndroidFrameDriver {
             .saturating_add(elapsed / period * period)
     }
 
-    fn dispatch_vsync(&self, shell: &mut AppShell<WgpuRenderer>) {
+    pub(super) fn dispatch_vsync(&self, shell: &mut AppShell<WgpuRenderer>) {
         shell.run_pending_tasks();
         let timestamp = if self.vsync_available.get() {
             super::vsync::last_vsync_ns()
@@ -294,27 +298,6 @@ fn update_offscreen(
         });
     }
     pending_ui.then(|| Instant::now() + OFFSCREEN_UPDATE_PERIOD)
-}
-
-fn start_pending_frame(
-    resources: &GpuResources,
-    shell: &mut AppShell<WgpuRenderer>,
-    pacer: &mut FramePacer,
-) -> (bool, bool) {
-    let on_screen = resources.has_surface();
-    if resources.surface_dirty || shell.needs_redraw() {
-        pacer.note_visual_work();
-    }
-    let frame_due = on_screen
-        && (resources.surface_dirty || shell.needs_update_without_frame())
-        && shell.renderer().has_frame_credit();
-    let frame_starts = frame_due
-        && pacer.begin_frame(
-            super::frame_telemetry::monotonic_nanos(),
-            super::vsync::last_vsync_ns(),
-            vsync_period_ns(),
-        );
-    (frame_starts, frame_due && !frame_starts)
 }
 
 fn wait_for_pending_frame(
@@ -537,11 +520,11 @@ fn render_once(
     device_loss: &crate::gpu_loss::LossSignal,
     telemetry: &mut super::frame_telemetry::AndroidFrameTelemetry,
     timings: &mut super::frame_telemetry::FrameTimings,
-) {
+) -> AndroidPresentResult {
     timings.handed_off_ns = super::frame_telemetry::monotonic_nanos();
     let Some(surface) = resources.surface.as_ref() else {
         telemetry.note_idle_iteration();
-        return;
+        return AndroidPresentResult::Skipped;
     };
     let device = Some(resources.device.as_ref());
     match current_surface_texture(surface, "android") {
@@ -556,7 +539,7 @@ fn render_once(
                 timings.after_present_ns = super::frame_telemetry::monotonic_nanos();
                 telemetry.record_frame(timings);
                 resources.surface_dirty = false;
-                return;
+                return AndroidPresentResult::Presented;
             }
             if action == SurfaceRenderAction::WaitForRecovery {
                 device_loss.note_if_device_invalid(device);
@@ -574,6 +557,7 @@ fn render_once(
         }
     }
     telemetry.note_idle_iteration();
+    AndroidPresentResult::Skipped
 }
 
 fn drain_present_returns_into_loop(
@@ -954,7 +938,7 @@ fn frame_pacing(level: Option<crate::frame_pacer::Level>) -> super::frame_teleme
     }
 }
 
-fn vsync_period_ns() -> i64 {
+pub(super) fn vsync_period_ns() -> i64 {
     match super::frame_telemetry::vsync_period_ns() {
         reported if reported > 0 => reported,
         _ => super::vsync::observed_vsync_period_ns().unwrap_or(16_666_667),
@@ -1102,6 +1086,7 @@ pub fn run(
     let content = Rc::new(RefCell::new(content));
 
     let mut app_shell: Option<AppShell<WgpuRenderer>> = None;
+    let mut frame_start_mode = FrameStartMode::Regular;
     #[cfg(feature = "webview")]
     let mut webviews = crate::webview_host::WebViews::default();
     let mut accessibility_elements = crate::accessibility::AccessibilitySnapshot::default();
@@ -1322,6 +1307,7 @@ pub fn run(
                                     "Display density: {density:.2}x, input surface offset: ({input_offset_x:.1}, {input_offset_y:.1}) px"
                                 );
 
+                                let shell_existed = app_shell.as_ref().map(|_| ());
                                 match initialize_android_rendering_with_backend_fallback(
                                     &mut wgpu_context,
                                     gpu_resources.take(),
@@ -1336,6 +1322,11 @@ pub fn run(
                                     &device_loss.handler(super::services::wake_native_loop),
                                 ) {
                                     Ok((resources, actual_size)) => {
+                                        note_initial_shell_created(
+                                            shell_existed,
+                                            app_shell.as_ref(),
+                                            &mut frame_start_mode,
+                                        );
                                         if let Some(actual_size) = actual_size {
                                             current_host_window_size = actual_size;
                                         }
@@ -1733,16 +1724,14 @@ pub fn run(
         frame_waits_for_vsync = false;
         if let (Some(resources), Some(shell)) = (&mut gpu_resources, &mut app_shell) {
             frame_timings.work_start_ns = super::frame_telemetry::monotonic_nanos();
-            if resources.has_surface() {
-                android_host_window::with_android_host_window_registry(
-                    &host_window_registry,
-                    || {
-                        android_frame_driver.dispatch_vsync(shell);
-                    },
-                );
-            }
-            let (frame_starts, waits_for_vsync) =
-                start_pending_frame(resources, shell, &mut frame_pacer);
+            let (frame_starts, waits_for_vsync) = begin_android_frame(
+                resources,
+                shell,
+                &host_window_registry,
+                &android_frame_driver,
+                &mut frame_pacer,
+                frame_start_mode,
+            );
             frame_waits_for_vsync = waits_for_vsync;
             if frame_starts {
                 frame_timings.pacing = frame_pacing(frame_pacer.current_level());
@@ -1750,7 +1739,7 @@ pub fn run(
                 frame_started_at = Some(Instant::now());
                 let update_result = android_host_window::with_android_host_window_registry(
                     &host_window_registry,
-                    || shell.update_without_frame(),
+                    || update_shell_frame(shell, frame_start_mode),
                 );
                 frame_rate_boost.note_frame(update_result, Instant::now());
                 #[cfg(feature = "webview")]
@@ -1771,30 +1760,18 @@ pub fn run(
                 );
                 frame_timings.after_sync_ns = frame_telemetry.now();
                 if let PresentStep::Present = surface_present_step(
-                    resources.surface_dirty,
+                    frame_start_mode.surface_dirty(resources),
                     update_result.visual_changed,
                     &mut shell.primary(),
                 ) {
-                    if present_thread {
-                        let (width, height) = shell.buffer_size();
-                        match shell.renderer().publish_frame(width, height) {
-                            PublishOutcome::Published => {
-                                frame_timings.handed_off_ns =
-                                    super::frame_telemetry::monotonic_nanos();
-                                pending_present_timings.push((
-                                    shell.renderer().last_published_frame_id(),
-                                    frame_timings,
-                                ));
-                            }
-                            PublishOutcome::NoGraph | PublishOutcome::NoCredit => {
-                                frame_pacer.note_empty_frame(
-                                    super::frame_telemetry::monotonic_nanos(),
-                                    super::vsync::last_vsync_ns(),
-                                    vsync_period_ns(),
-                                );
-                                frame_telemetry.note_idle_iteration();
-                            }
-                        }
+                    let present_result = if present_thread {
+                        publish_to_present_thread(
+                            shell,
+                            &mut frame_pacer,
+                            &mut frame_telemetry,
+                            &mut frame_timings,
+                            &mut pending_present_timings,
+                        )
                     } else {
                         render_once(
                             resources,
@@ -1802,8 +1779,14 @@ pub fn run(
                             &device_loss,
                             &mut frame_telemetry,
                             &mut frame_timings,
-                        );
-                    }
+                        )
+                    };
+                    finish_initial_present(
+                        present_result,
+                        &mut frame_start_mode,
+                        &android_frame_driver,
+                        shell,
+                    );
                 } else {
                     frame_pacer.note_empty_frame(
                         super::frame_telemetry::monotonic_nanos(),

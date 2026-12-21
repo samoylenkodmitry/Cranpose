@@ -101,7 +101,7 @@ impl WebPresenter {
         app: &Rc<RefCell<AppShell<WebRenderer>>>,
         update_result: FrameUpdateResult,
         frame_started_at: web_time::Instant,
-    ) {
+    ) -> bool {
         match self {
             #[cfg(feature = "renderer-wgpu")]
             Self::Wgpu {
@@ -113,17 +113,25 @@ impl WebPresenter {
                 device_loss.recover(recovery);
                 if presents && !device_loss.paused() && presenter.present(app, frame_started_at) {
                     device_loss.presented();
+                    return true;
                 }
+                false
             }
             #[cfg(feature = "renderer-pixels")]
             Self::Pixels {
                 presenter,
                 request_frame,
             } => {
-                if presenter.presents(update_result)
-                    && presenter.present(app, frame_started_at) == PixelsPresentOutcome::RetryUpload
-                {
-                    request_frame();
+                if !presenter.presents(update_result) {
+                    return false;
+                }
+                match presenter.present(app, frame_started_at) {
+                    PixelsPresentOutcome::Presented => true,
+                    PixelsPresentOutcome::RetryUpload => {
+                        request_frame();
+                        false
+                    }
+                    PixelsPresentOutcome::Skipped => false,
                 }
             }
         }

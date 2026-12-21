@@ -696,3 +696,50 @@ fn a_disconnected_host_ends_the_loop() {
     serve(&mut host, &events, &mut sink).expect("a disconnect ends the loop cleanly");
     assert!(sink.is_empty());
 }
+
+#[test]
+fn first_embedded_frame_composes_once_before_presenting() {
+    let _lock = gpu_lock();
+    let compositions = Rc::new(Cell::new(0u32));
+    let count = Rc::clone(&compositions);
+    let mut host = new_host(32, 32, move || {
+        count.set(count.get() + 1);
+        let frame = rememberMutableStateOf(|| 0u32);
+        cranpose_core::LaunchedEffect((), async move |scope| {
+            let clock = scope.runtime().frame_clock();
+            let mut index = 0u32;
+            while index < 2 {
+                clock.next_frame().await;
+                index += 1;
+                frame.set(index);
+            }
+        });
+        let color = if frame.get() == 0 { RED } else { GREEN };
+        cranpose_ui::Spacer(Modifier::empty().fill_max_size().background(color));
+    });
+
+    host.update();
+    assert_eq!(
+        compositions.get(),
+        1,
+        "initial embed update must not advance frame callbacks before first present"
+    );
+    let mut first_pixel = [0u8; 4];
+    host.produce_frames(|frame| {
+        first_pixel.copy_from_slice(&frame.pixels[..4]);
+        Ok(())
+    })
+    .expect("first frame");
+    assert_eq!(first_pixel, BGRA_RED);
+
+    host.handle(surface(PRIMARY_SURFACE, SurfaceEvent::FrameAck(0)));
+    host.update();
+    assert_eq!(compositions.get(), 2);
+    let mut second_pixel = [0u8; 4];
+    host.produce_frames(|frame| {
+        second_pixel.copy_from_slice(&frame.pixels[..4]);
+        Ok(())
+    })
+    .expect("second frame");
+    assert_eq!(second_pixel, BGRA_GREEN);
+}

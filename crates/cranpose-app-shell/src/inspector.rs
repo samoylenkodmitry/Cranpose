@@ -113,7 +113,7 @@ pub(crate) struct DeveloperInspector {
     viewport: Option<Size>,
     /// The window's edges the system draws on; the controls stay inside.
     insets: EdgeInsets,
-    dirty: bool,
+    pub(crate) dirty: bool,
     pub(crate) pointer_captured: bool,
     keyboard: bool,
     installed: bool,
