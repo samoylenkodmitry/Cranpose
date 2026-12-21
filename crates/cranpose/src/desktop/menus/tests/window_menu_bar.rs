@@ -6,8 +6,7 @@ use cranpose_ui::{Box, BoxSpec, Modifier, Size};
 
 use super::WindowMenuBar;
 use crate::{
-    WindowConfig, WindowModifierExt,
-    desktop::menus::{Menu, MenuItem},
+    Menu, MenuItem, WindowConfig, WindowModifierExt,
     native_window::{NativeWindowRegistry, with_native_window_registry},
 };
 

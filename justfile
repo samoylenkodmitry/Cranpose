@@ -170,7 +170,7 @@ check-emscripten:
 # are the ones CranOS turns on.
 check-cranos:
     scripts/ci/rustup_locked.sh toolchain install nightly-2026-10-03 --profile minimal --component rust-src
-    CARGO_TARGET_DIR={{quote(wasm_checks_target)}} RUSTFLAGS='-D warnings --cfg getrandom_backend="custom"' cargo +nightly-2026-10-03 check -Zbuild-std=std,panic_abort -Zbuild-std-features=compiler-builtins-mem -Zjson-target-spec --target scripts/ci/x86_64-cranos.json -p cranpose -p desktop-app -p cranpose-audio --no-default-features --features cranpose/renderer-pixels,cranpose/native-windows,cranpose/embedded-default-font,cranpose/host-timers,cranpose/wgpu-custom,desktop-app/renderer-pixels
+    CARGO_TARGET_DIR={{quote(wasm_checks_target)}} RUSTFLAGS='-D warnings --cfg getrandom_backend="custom"' cargo +nightly-2026-10-03 check -Zbuild-std=std,panic_abort -Zbuild-std-features=compiler-builtins-mem -Zjson-target-spec --target scripts/ci/x86_64-cranos.json -p cranpose -p desktop-app -p cranpose-audio --no-default-features --features cranpose/renderer-pixels,cranpose/native-windows,cranpose/host-global-shortcuts,cranpose/embedded-default-font,cranpose/host-timers,cranpose/wgpu-custom,desktop-app/renderer-pixels
 
 # Run in Node the core tests whose paths differ under Emscripten: delays the
 # host's drains fire and work launched on the runtime. Installs Emscripten

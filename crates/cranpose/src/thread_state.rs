@@ -66,26 +66,9 @@ pub(crate) struct CranposeThreadState {
         crate::keyboard_host::KeyboardState<crate::ios::input_method::KeyboardLayer>,
     #[cfg(all(feature = "desktop-shell", feature = "renderer-wgpu"))]
     pub(crate) pacing_diag: RefCell<crate::desktop::PacingDiag>,
-    /// The tray and menu bar the composition asks for.
-    #[cfg(all(
-        feature = "desktop-menus",
-        feature = "renderer-wgpu",
-        any(
-            target_os = "macos",
-            target_os = "windows",
-            all(target_os = "linux", not(target_arch = "wasm32"))
-        )
-    ))]
-    pub(crate) native_menus: RefCell<crate::desktop::menus::MenuRequests>,
-    #[cfg(all(
-        feature = "desktop-menus",
-        feature = "renderer-wgpu",
-        any(
-            target_os = "macos",
-            target_os = "windows",
-            all(target_os = "linux", not(target_arch = "wasm32"))
-        )
-    ))]
+    #[cfg(feature = "host-menus")]
+    pub(crate) native_menus: RefCell<crate::menu_host::MenuRegistry>,
+    #[cfg(feature = "host-menus")]
     pub(crate) native_menus_next_owner: std::cell::Cell<u64>,
     #[cfg(all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"))]
     pub(crate) ios: IosThreadState,
@@ -125,25 +108,9 @@ impl CranposeThreadState {
             input_method: Default::default(),
             #[cfg(all(feature = "desktop-shell", feature = "renderer-wgpu"))]
             pacing_diag: RefCell::new(crate::desktop::PacingDiag::default()),
-            #[cfg(all(
-                feature = "desktop-menus",
-                feature = "renderer-wgpu",
-                any(
-                    target_os = "macos",
-                    target_os = "windows",
-                    all(target_os = "linux", not(target_arch = "wasm32"))
-                )
-            ))]
-            native_menus: RefCell::new(crate::desktop::menus::MenuRequests::default()),
-            #[cfg(all(
-                feature = "desktop-menus",
-                feature = "renderer-wgpu",
-                any(
-                    target_os = "macos",
-                    target_os = "windows",
-                    all(target_os = "linux", not(target_arch = "wasm32"))
-                )
-            ))]
+            #[cfg(feature = "host-menus")]
+            native_menus: RefCell::new(crate::menu_host::MenuRegistry::default()),
+            #[cfg(feature = "host-menus")]
             native_menus_next_owner: std::cell::Cell::new(0),
             #[cfg(all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"))]
             ios: IosThreadState::new(),
