@@ -22,6 +22,7 @@ CHECKS = {
     'shared-device': ('scripts/a11y/tests/shared-device-two-renderers.mjs', [], 180),
     'effect-launch-webgpu': ('scripts/a11y/tests/effect-launch-web.mjs', ['webgpu'], 240),
     'effect-launch-webgl': ('scripts/a11y/tests/effect-launch-web.mjs', ['gl'], 240),
+    'gauntlet-programs': ('scripts/a11y/tests/gauntlet-programs.mjs', [], 300),
 }
 
 

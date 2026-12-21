@@ -25,13 +25,22 @@ impl EffectRenderer {
     ) {
         use cranpose_ui_graphics::BlendMode::SrcOver;
 
-        use super::{CompositeSampleMode, CompositeVariant, unmasked_nearest};
+        use super::{
+            CompositeSampleMode, CompositeVariant,
+            composite::{CompositeMask, unmasked_nearest},
+        };
         use crate::{pipeline_compiler::CompileLane, render::scene_families::LayerComposite};
 
         let (lane, depth) = (CompileLane::WarmUp, crate::render::PassDepth::Off);
         drop(match composite {
             LayerComposite::GridBlit { masked } => {
-                let sampling = unmasked_nearest(CompositeSampleMode::Nearest, masked);
+                let mask = if masked {
+                    CompositeMask::Rounded
+                } else {
+                    CompositeMask::None
+                };
+                let sampling =
+                    unmasked_nearest(self.adapter_backend, CompositeSampleMode::Nearest, mask);
                 let variant = CompositeVariant::new(sampling, depth);
                 self.prefetch_blit(lane, device, SrcOver, variant)
             }

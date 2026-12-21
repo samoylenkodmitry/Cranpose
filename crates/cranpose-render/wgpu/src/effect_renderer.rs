@@ -288,17 +288,13 @@ struct CompositePassOptions {
 }
 
 impl CompositePassOptions {
-    fn unmasked_nearest(self) -> bool {
-        unmasked_nearest(self.sample_mode, self.rounded_mask.is_some())
+    fn unmasked_nearest(self, backend: wgpu::Backend) -> bool {
+        let mask = match self.rounded_mask {
+            Some(_) => composite::CompositeMask::Rounded,
+            None => composite::CompositeMask::None,
+        };
+        composite::unmasked_nearest(backend, self.sample_mode, mask)
     }
-}
-
-/// Whether a blit samples nearest texels through no mask, which its own
-/// specialized pipeline draws.
-fn unmasked_nearest(sample_mode: CompositeSampleMode, masked: bool) -> bool {
-    matches!(sample_mode, CompositeSampleMode::Nearest)
-        && !masked
-        && shader_specialization_enabled()
 }
 
 /// What sets a composite pipeline apart beside its blend: its specialized
@@ -2241,7 +2237,10 @@ impl EffectRenderer {
         let Some(pipeline) = self.blit_pipeline(
             device,
             options.blend_mode,
-            CompositeVariant::new(options.unmasked_nearest(), PassDepth::Off),
+            CompositeVariant::new(
+                options.unmasked_nearest(self.adapter_backend),
+                PassDepth::Off,
+            ),
         ) else {
             return;
         };

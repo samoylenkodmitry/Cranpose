@@ -597,6 +597,32 @@ impl ShapePipelineKey {
         }
     }
 
+    // Keys with a wider clip test whose shader draws this key's records with
+    // identical pixels: `Untested` can draw through `Tested` or `Rounded`, and
+    // `Tested` through `Rounded` (except `ShapeDepth::Interior`, which has no
+    // rounded variant). Narrowest-first so `Tested` wins when both are built.
+    pub(crate) fn clip_supersets(self) -> [Option<Self>; 2] {
+        if self.depth == ShapeDepth::Interior {
+            return [None, None];
+        }
+        let with_clip = |clip| Self {
+            variant: ShapeVariant {
+                clip,
+                interior: self.variant.interior && clip != SegmentClip::Rounded,
+                ..self.variant
+            },
+            ..self
+        };
+        match self.variant.clip {
+            SegmentClip::Untested => [
+                Some(with_clip(SegmentClip::Tested)),
+                Some(with_clip(SegmentClip::Rounded)),
+            ],
+            SegmentClip::Tested => [Some(with_clip(SegmentClip::Rounded)), None],
+            SegmentClip::Rounded => [None, None],
+        }
+    }
+
     pub(crate) fn program(self, mode: RunBufferMode) -> ShapeProgram {
         let Self {
             tier,

@@ -1280,6 +1280,12 @@ web-touch-scroll-check site output:
 web-boot-check site output:
     python3 scripts/a11y/web_robot.py --check boot --site {{quote(site)}} --output {{quote(output)}}
 
+# Open a built Cranpose gauntlet web page in headless Chrome on WebGL2 across
+# all 16 phone and desktop tiers and fail if any tier links an unrecorded
+# program inside a frame.
+web-gauntlet-programs-check site output:
+    python3 scripts/a11y/web_robot.py --check gauntlet-programs --site {{quote(site)}} --output {{quote(output)}}
+
 # Build the combined-bundle Coroflow web demo (WebGPU + CPU in one module) and
 # check that a post-probe GPU failure swaps the canvas and keeps drawing when
 # floated into another window while the original page is hidden.

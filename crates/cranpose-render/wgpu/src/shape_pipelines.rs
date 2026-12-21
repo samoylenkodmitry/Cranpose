@@ -101,6 +101,13 @@ pub(crate) fn backend_uses_stand_ins(backend: wgpu::Backend) -> bool {
     backend == wgpu::Backend::BrowserWebGpu
 }
 
+// WebGL2 links pipelines synchronously on the main thread, so a draw whose
+// exact clip variant is unbuilt reuses an already-built wider clip variant
+// (`Tested` or `Rounded`) instead of linking another program mid-frame.
+pub(crate) fn backend_reuses_clip_superset(backend: wgpu::Backend) -> bool {
+    backend == wgpu::Backend::Gl
+}
+
 pub(crate) struct ShapePipelines<B: KeyedBuild = ShapePipelineFactory> {
     slots: Slots<B>,
     /// Whether draws take the universal pipeline until their specialized one
@@ -108,6 +115,9 @@ pub(crate) struct ShapePipelines<B: KeyedBuild = ShapePipelineFactory> {
     /// [`Self::build_in_background`] says the browser compiles there: see
     /// [`Self::ensure`].
     stands_in: bool,
+    // Whether an unbuilt clip variant reuses an already-built wider clip
+    // variant instead of compiling a narrower clip program inline.
+    reuses_clip_superset: bool,
     // Whether pipeline readiness must be latched in preparation before draw.
     checks_readiness: bool,
     /// Whether pipelines built now compile in the browser's background.
@@ -146,6 +156,7 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         Self {
             slots,
             stands_in: backend_uses_stand_ins(backend),
+            reuses_clip_superset: backend_reuses_clip_superset(backend),
             checks_readiness,
             background_builds: false,
             serializes_builds,
@@ -243,7 +254,32 @@ impl<B: KeyedBuild> ShapePipelines<B> {
     /// run, a missing one is queued and its draws take fallback triangles
     /// until it lands; elsewhere the frame builds it here. Returns whether the
     /// key awaits background compilation.
+    fn built_clip_superset(&self, key: ShapePipelineKey) -> Option<ShapePipelineKey> {
+        if !self.reuses_clip_superset {
+            return None;
+        }
+        key.clip_supersets()
+            .into_iter()
+            .flatten()
+            .find(|superset| self.slots.get(*superset).is_some())
+    }
+
+    fn ready_clip_superset(&self, key: ShapePipelineKey) -> Option<ShapePipelineKey> {
+        if !self.reuses_clip_superset {
+            return None;
+        }
+        key.clip_supersets()
+            .into_iter()
+            .flatten()
+            .find(|superset| self.slot_for_draw(*superset).is_some())
+    }
+
     pub(crate) fn ensure(&mut self, key: ShapePipelineKey) -> bool {
+        if self.slots.get(key).is_none()
+            && let Some(superset) = self.built_clip_superset(key)
+        {
+            return self.ensure(superset);
+        }
         let need = self.slots.need(key);
         if need.first {
             self.recorder
@@ -303,6 +339,11 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         if let Some(pipeline) = self.slot_for_draw(key) {
             return Some((pipeline, false));
         }
+        if let Some(superset) = self.ready_clip_superset(key)
+            && let Some(pipeline) = self.slot_for_draw(superset)
+        {
+            return Some((pipeline, false));
+        }
         let stand_in = if self.stands_in {
             key.universal()
         } else {
@@ -337,6 +378,11 @@ impl<B: KeyedBuild> ShapePipelines<B> {
     }
 
     pub(crate) fn pending(&self, key: ShapePipelineKey) -> Option<Pending<B::Output>> {
+        if self.slots.get(key).is_none()
+            && let Some(superset) = self.built_clip_superset(key)
+        {
+            return self.slots.pending(superset);
+        }
         if self.stands_in
             && self.slot_for_draw(key).is_none()
             && let Some(universal) = self.slots.pending(key.universal())
