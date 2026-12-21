@@ -624,34 +624,17 @@ impl MenuRegistry {
         }
         entry
     }
-}
 
-#[cfg(all(
-    feature = "robot",
-    feature = "desktop-menus",
-    feature = "renderer-wgpu",
-    any(
-        target_os = "macos",
-        target_os = "windows",
-        all(target_os = "linux", not(target_arch = "wasm32"))
-    )
-))]
-pub(crate) enum MenuSurface {
-    Tray,
-    Bar,
-}
-
-#[cfg(all(
-    feature = "robot",
-    feature = "desktop-menus",
-    feature = "renderer-wgpu",
-    any(
-        target_os = "macos",
-        target_os = "windows",
-        all(target_os = "linux", not(target_arch = "wasm32"))
-    )
-))]
-impl MenuRegistry {
+    #[cfg(all(
+        feature = "robot",
+        feature = "desktop-menus",
+        feature = "renderer-wgpu",
+        any(
+            target_os = "macos",
+            target_os = "windows",
+            all(target_os = "linux", not(target_arch = "wasm32"))
+        )
+    ))]
     pub(crate) fn id_of(&self, surface: MenuSurface, labels: &[String]) -> Option<String> {
         use std::fmt::Write;
 
@@ -681,6 +664,21 @@ impl MenuRegistry {
         }
         Some(path)
     }
+}
+
+#[cfg(all(
+    feature = "robot",
+    feature = "desktop-menus",
+    feature = "renderer-wgpu",
+    any(
+        target_os = "macos",
+        target_os = "windows",
+        all(target_os = "linux", not(target_arch = "wasm32"))
+    )
+))]
+pub(crate) enum MenuSurface {
+    Tray,
+    Bar,
 }
 
 fn same_tray(a: &TraySpec, b: &TraySpec) -> bool {

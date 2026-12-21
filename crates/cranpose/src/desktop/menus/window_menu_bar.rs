@@ -44,7 +44,7 @@ type RowRects = Rc<RefCell<HashMap<Vec<usize>, Rc<Cell<Rect>>>>>;
 /// and Escape or a click elsewhere closes the menus. While the pointer is
 /// on the bar with a menu open, the menu under it opens. The items'
 /// shortcuts run them for key presses in `content`. The desktop shell puts
-/// [`super::MenuBar`]'s menus here on Linux.
+/// [`crate::menu_host::MenuBar`]'s menus here on Linux.
 #[composable(no_skip)]
 pub fn WindowMenuBar<F>(menus: Vec<Menu>, content: F)
 where

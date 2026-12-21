@@ -23,7 +23,11 @@ mod window_menu_bar;
 
 use accelerator::accelerator;
 use cranpose_app_shell::AppShell;
+#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+use cranpose_core::SideEffect;
 use cranpose_render_wgpu::WgpuRenderer;
+#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+use cranpose_ui::composable;
 #[cfg(all(feature = "global-shortcuts", feature = "robot"))]
 #[doc(hidden)]
 pub use global_shortcut::robot_press_global_shortcut;
@@ -465,12 +469,8 @@ fn MenuBarHost(content: HostedContent) {
     let drawn = cranpose_core::rememberMutableStateOf(|| 0_u64);
     SideEffect(move || with_requests(|requests| requests.drawn_bar = Some(drawn)));
     drawn.get();
-    let menus = with_requests(|requests| {
-        requests
-            .active_menu_bar()
-            .map(<[Menu]>::to_vec)
-            .unwrap_or_default()
-    });
+    let menus =
+        with_requests(|requests| requests.active_menu_bar().map_or_default(<[Menu]>::to_vec));
     window_menu_bar::bar_frame(Rc::new(menus), move || HostedRoot(content.clone()));
 }
 
