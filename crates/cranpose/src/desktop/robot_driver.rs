@@ -174,6 +174,8 @@ pub(super) struct RobotController {
     pump_present_started_at: Option<Instant>,
     scroll_sequence: Option<RobotScrollSequence>,
     synthetic_primary_down: bool,
+    // The zero of the event times a timed swipe gives its samples.
+    timed_input_epoch: Instant,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -214,6 +216,7 @@ impl RobotController {
             pump_present_started_at: None,
             scroll_sequence: None,
             synthetic_primary_down: false,
+            timed_input_epoch: Instant::now(),
         };
 
         (controller, robot)

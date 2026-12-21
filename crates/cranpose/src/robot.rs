@@ -110,6 +110,15 @@ pub struct RobotTimelineStep {
     pub capture: bool,
 }
 
+// A touch swipe whose samples carry fixed event times.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TimedSwipe {
+    pub(crate) from: (f32, f32),
+    pub(crate) to: (f32, f32),
+    pub(crate) steps: u16,
+    pub(crate) step_ms: u32,
+}
+
 #[derive(Debug)]
 pub(crate) enum RobotCommand {
     /// Chooses the menu item that `labels` name.
@@ -163,6 +172,7 @@ pub(crate) enum RobotCommand {
         y: f32,
         source: PointerSource,
     },
+    TimedSwipe(TimedSwipe),
     TypeText(String),
     SendKey {
         key: String,
@@ -331,11 +341,6 @@ impl Robot {
     /// Click at the specified coordinates (logical pixels)
     ///
     /// This simulates a full click (mouse down then mouse up) at the given location.
-    ///
-    /// # Example
-    /// ```text
-    /// robot.click(100.0, 200.0)?;
-    /// ```
     pub fn click(&self, x: f32, y: f32) -> Result<(), String> {
         self.tx
             .send(RobotCommand::Click { x, y })
@@ -411,11 +416,6 @@ impl Robot {
     }
 
     /// Move cursor to the specified coordinates (logical pixels)
-    ///
-    /// # Example
-    /// ```text
-    /// robot.move_to(150.0, 250.0)?;
-    /// ```
     pub fn move_to(&self, x: f32, y: f32) -> Result<(), String> {
         self.tx
             .send(RobotCommand::MoveTo { x, y })
@@ -429,11 +429,6 @@ impl Robot {
     }
 
     /// Press the left mouse button at the current cursor position
-    ///
-    /// # Example
-    /// ```text
-    /// robot.mouse_down()?;
-    /// ```
     pub fn mouse_down(&self) -> Result<(), String> {
         self.tx
             .send(RobotCommand::MouseDown(PointerButton::Primary))
@@ -442,11 +437,6 @@ impl Robot {
     }
 
     /// Release the left mouse button at the current cursor position
-    ///
-    /// # Example
-    /// ```text
-    /// robot.mouse_up()?;
-    /// ```
     pub fn mouse_up(&self) -> Result<(), String> {
         self.tx
             .send(RobotCommand::MouseUp(PointerButton::Primary))
@@ -507,6 +497,26 @@ impl Robot {
         self.recv_ack()
     }
 
+    /// Swipes a touch from `from` to `to` in `steps` moves `step_ms` apart
+    /// and lifts it at the last move. Every sample carries its event time,
+    /// so the release velocity does not depend on how fast the app takes
+    /// the samples.
+    pub fn timed_swipe(
+        &self,
+        from: (f32, f32),
+        to: (f32, f32),
+        steps: u16,
+        step_ms: u32,
+    ) -> Result<(), String> {
+        let swipe = TimedSwipe {
+            from,
+            to,
+            steps: steps.max(1),
+            step_ms,
+        };
+        self.send_and_ack(RobotCommand::TimedSwipe(swipe), "timed swipe")
+    }
+
     /// Perform a drag gesture from one point to another
     ///
     /// This simulates a pointer down, move, and up sequence with multiple intermediate
@@ -517,12 +527,6 @@ impl Robot {
     /// * `from_y` - Starting y coordinate (logical pixels)
     /// * `to_x` - Ending x coordinate (logical pixels)
     /// * `to_y` - Ending y coordinate (logical pixels)
-    ///
-    /// # Example
-    /// ```text
-    /// // Drag from left to right to scroll
-    /// robot.drag(400.0, 200.0, 100.0, 200.0)?;
-    /// ```
     pub fn drag(&self, from_x: f32, from_y: f32, to_x: f32, to_y: f32) -> Result<(), String> {
         self.send_and_ack(
             RobotCommand::TouchDown {
@@ -760,11 +764,6 @@ impl Robot {
     /// Exit the application
     ///
     /// This checks if the app is still running and sends an exit command.
-    ///
-    /// # Example
-    /// ```text
-    /// robot.exit()?;
-    /// ```
     pub fn exit(&self) -> Result<(), String> {
         self.tx
             .send(RobotCommand::Exit)

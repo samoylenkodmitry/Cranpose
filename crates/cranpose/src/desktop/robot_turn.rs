@@ -36,6 +36,9 @@ use crate::{
     },
 };
 
+#[path = "robot_timed_swipe.rs"]
+mod robot_timed_swipe;
+
 // What ends the event loop's turn of robot commands.
 enum RobotStop {
     Exit,
@@ -138,7 +141,8 @@ impl RobotTurn<'_> {
             | RobotCommand::MouseScroll { .. }
             | RobotCommand::TouchDown { .. }
             | RobotCommand::TouchMove { .. }
-            | RobotCommand::TouchUp { .. }) => self.pointer(&command),
+            | RobotCommand::TouchUp { .. }
+            | RobotCommand::TimedSwipe(..)) => self.pointer(&command),
             command @ (RobotCommand::GetSemantics
             | RobotCommand::GetSpokenTree
             | RobotCommand::GetInspectorState
@@ -257,6 +261,10 @@ impl RobotTurn<'_> {
                 let release_dirty = self.app.pointer_released_at_event_time(event_time);
                 self.controller.end_synthetic_primary_gesture();
                 self.visual_dirty |= cursor_dirty || release_dirty;
+                let _ = self.controller.tx.send(RobotResponse::Ok);
+            }
+            RobotCommand::TimedSwipe(swipe) => {
+                self.visual_dirty |= robot_timed_swipe::run(self.app, self.controller, swipe);
                 let _ = self.controller.tx.send(RobotResponse::Ok);
             }
             _ => {}

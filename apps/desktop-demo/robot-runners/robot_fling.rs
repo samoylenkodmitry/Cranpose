@@ -96,20 +96,16 @@ pub(crate) fn main() {
                 println!("  Item 5 before swipe at Y={y:.1}");
             }
 
-            let _ = robot.mouse_move(start_x, start_y);
-            std::thread::sleep(Duration::from_millis(50));
-            let _ = robot.mouse_down();
-            std::thread::sleep(Duration::from_millis(20));
-
-            for i in 1..=swipe_steps {
-                let progress = i as f32 / swipe_steps as f32;
-                let new_y = start_y - (swipe_distance * progress);
-                let _ = robot.mouse_move(start_x, new_y);
-                std::thread::sleep(Duration::from_millis(step_delay_ms));
+            println!("  Swiping {swipe_distance:.0}px and releasing...");
+            if let Err(err) = robot.timed_swipe(
+                (start_x, start_y),
+                (start_x, end_y),
+                swipe_steps,
+                step_delay_ms,
+            ) {
+                println!("  ✗ Swipe failed: {err}\n");
+                all_passed = false;
             }
-
-            println!("  Releasing after {swipe_distance:.0}px swipe...");
-            let _ = robot.mouse_up();
 
             std::thread::sleep(Duration::from_millis(300));
 
@@ -143,19 +139,15 @@ pub(crate) fn main() {
                 all_passed = false;
             }
 
-            let _ = robot.mouse_move(start_x, end_y);
-            std::thread::sleep(Duration::from_millis(50));
-            let _ = robot.mouse_down();
-            std::thread::sleep(Duration::from_millis(20));
-
-            for i in 1..=swipe_steps {
-                let progress = i as f32 / swipe_steps as f32;
-                let new_y = end_y + (swipe_distance * progress);
-                let _ = robot.mouse_move(start_x, new_y);
-                std::thread::sleep(Duration::from_millis(step_delay_ms));
+            if let Err(err) = robot.timed_swipe(
+                (start_x, end_y),
+                (start_x, start_y),
+                swipe_steps,
+                step_delay_ms,
+            ) {
+                println!("  ✗ Swipe failed: {err}\n");
+                all_passed = false;
             }
-
-            let _ = robot.mouse_up();
             std::thread::sleep(Duration::from_millis(300));
 
             let velocity = match robot.last_fling_velocity() {
