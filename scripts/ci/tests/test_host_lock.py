@@ -675,7 +675,7 @@ class HostLockProcesses(unittest.TestCase):
             self.root / f"to-{name}" for name in ("ready", "term", "release", "cleaned", "attempts", "wpid")
         )
         worker_code, launcher_code = self.grandchild_signal_scripts()
-        restore = self.set_budget_env("0.4", self.root / "to-budget")
+        restore = self.set_budget_env("1.0", self.root / "to-budget")
         try:
             wrapper = self.start(
                 "--exclusive", launcher_code, attempts, worker_pid_file,
@@ -755,10 +755,12 @@ class HostLockProcesses(unittest.TestCase):
         for name, budget, sig, limit, after_to, min_spent in (
             ("cancel-term-budget-cap", "1.0", signal.SIGTERM, 3.5, False, 0.8),
             ("cancel-int-budget-cap", "1.0", signal.SIGINT, 3.5, False, 0.8),
-            ("cancel-during-timeout-cleanup", "0.3", signal.SIGTERM, 2.5, True, 0.3),
+            # A budget shorter than two Python starts on a loaded host kills the
+            # launcher before its worker writes the ready file.
+            ("cancel-during-timeout-cleanup", "1.0", signal.SIGTERM, 3.5, True, 0.8),
             ("cancel-term-no-budget", None, signal.SIGTERM, 9.0, False, 0.0),
             ("cancel-term-grace-cap", "30", signal.SIGTERM, 9.0, False, 0.0),
-            ("timeout-term-grace-cap", "0.3", None, 9.0, False, 0.0),
+            ("timeout-term-grace-cap", "1.0", None, 9.0, False, 0.0),
         ):
             with self.subTest(case=name):
                 spent = self.assert_unresponsive_grandchild_escalates(
@@ -892,7 +894,7 @@ class HostLockProcesses(unittest.TestCase):
                 "    wpid, wpgid = p.read_text().split()\n"
                 "    print(f'{{wpgid}} {{wpid}} D stuck-io')\n"
             )
-            out, (wpid, wpgid) = self.run_subreaper_cancel("survivor", "0.4", 8.5, fake_ps_body=fake_ps)
+            out, (wpid, wpgid) = self.run_subreaper_cancel("survivor", "1.0", 8.5, fake_ps_body=fake_ps)
             self.assertIn(f"process group {wpgid} survived SIGKILL after 5s ({wpid}(stuck-io)); releasing lock", out)
 
     def test_linux_self_hosted_heavy_steps_take_host_lock(self):
