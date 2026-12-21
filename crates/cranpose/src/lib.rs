@@ -543,6 +543,8 @@ pub mod prelude {
     pub use cranpose_services::*;
     pub use cranpose_ui::*;
 
+    #[cfg(feature = "host-global-shortcuts")]
+    pub use crate::GlobalShortcut;
     #[cfg(feature = "image-loading")]
     pub use crate::async_image::AsyncImage;
     #[cfg(feature = "video")]
@@ -561,15 +563,7 @@ pub mod prelude {
         WindowConfig, WindowLevel, WindowModifierExt, WindowResizeDirection, WindowState,
         composition_api::*, rememberWindowState, rememberWindowStateAt,
     };
-    #[cfg(all(
-        feature = "desktop-menus",
-        feature = "renderer-wgpu",
-        any(
-            target_os = "macos",
-            target_os = "windows",
-            all(target_os = "linux", not(target_arch = "wasm32"))
-        )
-    ))]
+    #[cfg(feature = "host-menus")]
     pub use crate::{CheckItem, KeyShortcut, Menu, MenuBar, MenuEntry, MenuItem, Tray, TraySpec};
 }
 
@@ -730,8 +724,10 @@ pub mod desktop;
 pub use desktop::integration::{
     DesktopIntegration, DesktopIntegrationContext, DesktopWaker, DesktopWindow, DesktopWindowId,
 };
+#[cfg(feature = "host-menus")]
+pub mod menu_host;
 #[cfg(all(
-    feature = "global-shortcuts",
+    feature = "desktop-menus",
     feature = "renderer-wgpu",
     any(
         target_os = "macos",
@@ -739,7 +735,7 @@ pub use desktop::integration::{
         all(target_os = "linux", not(target_arch = "wasm32"))
     )
 ))]
-pub use desktop::menus::GlobalShortcut;
+pub use desktop::menus::WindowMenuBar;
 #[cfg(all(
     feature = "global-shortcuts",
     feature = "robot",
@@ -752,20 +748,19 @@ pub use desktop::menus::GlobalShortcut;
 ))]
 #[doc(hidden)]
 pub use desktop::menus::robot_press_global_shortcut;
-#[cfg(all(
-    feature = "desktop-menus",
-    feature = "renderer-wgpu",
-    any(
-        target_os = "macos",
-        target_os = "windows",
-        all(target_os = "linux", not(target_arch = "wasm32"))
-    )
-))]
-pub use desktop::menus::{
-    CheckItem, KeyShortcut, Menu, MenuBar, MenuEntry, MenuItem, Tray, TraySpec, WindowMenuBar,
-};
 #[cfg(all(feature = "desktop-shell", feature = "renderer-wgpu"))]
 pub use desktop::set_application_presence;
+#[cfg(feature = "host-global-shortcuts")]
+pub use menu_host::GlobalShortcut;
+#[cfg(feature = "host-menus")]
+pub use menu_host::{CheckItem, KeyShortcut, Menu, MenuBar, MenuEntry, MenuItem, Tray, TraySpec};
+/// Updates the application's taskbar/dock presence when supported by the host shell.
+///
+/// On non-desktop targets without a dock presence API, this is a no-op.
+#[cfg(not(all(feature = "desktop-shell", feature = "renderer-wgpu")))]
+pub fn set_application_presence(presence: ApplicationPresence) {
+    let _ = presence;
+}
 /// The raw window handle traits a [`DesktopWindow`] implements, at the
 /// version the shell uses.
 #[cfg(all(feature = "desktop-shell", feature = "renderer-wgpu"))]

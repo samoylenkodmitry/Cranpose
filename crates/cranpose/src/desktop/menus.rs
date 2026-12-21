@@ -23,11 +23,7 @@ mod window_menu_bar;
 
 use accelerator::accelerator;
 use cranpose_app_shell::AppShell;
-use cranpose_core::{DisposableEffect, SideEffect, remember};
 use cranpose_render_wgpu::WgpuRenderer;
-use cranpose_ui::{ImageBitmap, Key, Modifiers, composable};
-#[cfg(feature = "global-shortcuts")]
-pub use global_shortcut::GlobalShortcut;
 #[cfg(all(feature = "global-shortcuts", feature = "robot"))]
 #[doc(hidden)]
 pub use global_shortcut::robot_press_global_shortcut;
@@ -36,229 +32,7 @@ use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 pub use window_menu_bar::WindowMenuBar;
 use winit::event_loop::EventLoopProxy;
 
-/// The keys that run a menu item without opening its menu: Compose
-/// Desktop's `KeyShortcut`. Its modifiers read as in key events: `ctrl` is the
-/// Control key, and [`Modifiers::COMMAND`] names Command on macOS.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KeyShortcut {
-    /// The key pressed with the modifiers.
-    pub key: Key,
-    /// The modifiers held with the key.
-    pub modifiers: Modifiers,
-}
-
-impl KeyShortcut {
-    /// `key` with `modifiers` held.
-    pub fn new(key: Key, modifiers: Modifiers) -> Self {
-        Self { key, modifiers }
-    }
-}
-
-/// A menu item that runs `on_click` when chosen: Compose Desktop's `Item`.
-#[derive(Clone)]
-pub struct MenuItem {
-    /// The text the menu shows.
-    pub label: String,
-    /// Whether the item can be chosen; a disabled item shows dimmed.
-    pub enabled: bool,
-    /// The keys that choose the item without opening its menu.
-    pub shortcut: Option<KeyShortcut>,
-    /// Runs when the item is chosen, as an event handler runs.
-    pub on_click: Rc<dyn Fn()>,
-}
-
-impl MenuItem {
-    /// An enabled item `label` without a shortcut.
-    pub fn new(label: impl Into<String>, on_click: impl Fn() + 'static) -> Self {
-        Self {
-            label: label.into(),
-            enabled: true,
-            shortcut: None,
-            on_click: Rc::new(on_click),
-        }
-    }
-
-    /// The item with `enabled` set.
-    pub fn enabled(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
-        self
-    }
-
-    /// The item with `shortcut`.
-    pub fn shortcut(mut self, shortcut: KeyShortcut) -> Self {
-        self.shortcut = Some(shortcut);
-        self
-    }
-}
-
-/// A menu item with a check mark: Compose Desktop's `CheckboxItem`.
-#[derive(Clone)]
-pub struct CheckItem {
-    /// The text the menu shows.
-    pub label: String,
-    /// Whether the check mark shows.
-    pub checked: bool,
-    /// Whether the item can be chosen.
-    pub enabled: bool,
-    /// Runs with the state a click asks for. The mark shows `checked` again
-    /// at the next composition, so it stays where the app keeps it.
-    pub on_change: Rc<dyn Fn(bool)>,
-}
-
-impl CheckItem {
-    /// An enabled item `label`, checked when `checked` is set.
-    pub fn new(
-        label: impl Into<String>,
-        checked: bool,
-        on_change: impl Fn(bool) + 'static,
-    ) -> Self {
-        Self {
-            label: label.into(),
-            checked,
-            enabled: true,
-            on_change: Rc::new(on_change),
-        }
-    }
-
-    /// The item with `enabled` set.
-    pub fn enabled(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
-        self
-    }
-}
-
-/// One line of a menu.
-#[derive(Clone)]
-pub enum MenuEntry {
-    /// An item that runs a callback.
-    Item(MenuItem),
-    /// An item with a check mark.
-    Check(CheckItem),
-    /// A line between groups of items.
-    Separator,
-    /// An item that opens a menu of its own.
-    Submenu(Menu),
-}
-
-/// A titled list of entries: a menu of the menu bar or a submenu. Compose
-/// Desktop's `Menu`.
-#[derive(Clone)]
-pub struct Menu {
-    /// The title the menu bar or the parent menu shows.
-    pub title: String,
-    /// The entries, top to bottom.
-    pub entries: Vec<MenuEntry>,
-}
-
-impl Menu {
-    /// An empty menu `title`.
-    pub fn new(title: impl Into<String>) -> Self {
-        Self {
-            title: title.into(),
-            entries: Vec::new(),
-        }
-    }
-
-    /// The menu with `item` added at the end.
-    pub fn item(mut self, item: MenuItem) -> Self {
-        self.entries.push(MenuEntry::Item(item));
-        self
-    }
-
-    /// The menu with `item` added at the end.
-    pub fn check(mut self, item: CheckItem) -> Self {
-        self.entries.push(MenuEntry::Check(item));
-        self
-    }
-
-    /// The menu with a separator added at the end.
-    pub fn separator(mut self) -> Self {
-        self.entries.push(MenuEntry::Separator);
-        self
-    }
-
-    /// The menu with `menu` added at the end as a submenu.
-    pub fn submenu(mut self, menu: Self) -> Self {
-        self.entries.push(MenuEntry::Submenu(menu));
-        self
-    }
-}
-
-/// What a tray icon shows and does: Compose Desktop's `Tray` arguments.
-#[derive(Clone)]
-pub struct TraySpec {
-    /// The icon, in its pixel size; 32 by 32 or 64 by 64 suits most trays.
-    pub icon: ImageBitmap,
-    /// The text that shows while the pointer rests on the icon.
-    pub tooltip: String,
-    /// The menu a click on the icon opens: a right click when `on_action` is
-    /// set, else any click.
-    pub menu: Vec<MenuEntry>,
-    /// Runs on a left click of the icon. Linux trays may not report clicks.
-    pub on_action: Option<Rc<dyn Fn()>>,
-    /// Whether macOS draws the icon as a template: only the icon's opacity
-    /// counts, and the menu bar colors it to match its light or dark look.
-    /// The other systems draw the icon as it is.
-    pub template: bool,
-}
-
-impl TraySpec {
-    /// A tray icon with `tooltip` and no menu.
-    pub fn new(icon: ImageBitmap, tooltip: impl Into<String>) -> Self {
-        Self {
-            icon,
-            tooltip: tooltip.into(),
-            menu: Vec::new(),
-            on_action: None,
-            template: false,
-        }
-    }
-
-    /// The tray with its icon drawn as a template on macOS. See
-    /// [`template`](Self::template).
-    pub fn templated(mut self) -> Self {
-        self.template = true;
-        self
-    }
-
-    /// The tray with `menu` as its menu.
-    pub fn menu(mut self, menu: Vec<MenuEntry>) -> Self {
-        self.menu = menu;
-        self
-    }
-
-    /// The tray with `on_action` run on a left click.
-    pub fn on_action(mut self, on_action: impl Fn() + 'static) -> Self {
-        self.on_action = Some(Rc::new(on_action));
-        self
-    }
-}
-
-/// Shows a tray icon while this composable is in the composition. The last
-/// `Tray` composed wins while two are.
-#[composable(no_skip)]
-pub fn Tray(spec: TraySpec) {
-    let owner = remember(next_owner).with(|owner| *owner);
-    SideEffect(move || with_requests(|requests| requests.set_tray(owner, spec)));
-    DisposableEffect(owner, move |scope| {
-        scope.on_dispose(move || with_requests(|requests| requests.clear_tray(owner)))
-    });
-}
-
-/// Shows `menus` in the menu bar while this composable is in the
-/// composition: on macOS after the application menu, which keeps About,
-/// Hide and Quit, on Windows in the main window, and on Linux in a bar
-/// Cranpose draws at the top of the main window. On Windows and Linux the
-/// items' shortcuts run them too. The last `MenuBar` composed wins while
-/// two are.
-#[composable(no_skip)]
-pub fn MenuBar(menus: Vec<Menu>) {
-    let owner = remember(next_owner).with(|owner| *owner);
-    SideEffect(move || with_requests(|requests| requests.set_menu_bar(owner, menus)));
-    DisposableEffect(owner, move |scope| {
-        scope.on_dispose(move || with_requests(|requests| requests.clear_menu_bar(owner)))
-    });
-}
+use crate::menu_host::{KeyShortcut, Menu, MenuEntry, TraySpec, with_requests};
 
 #[cfg(target_os = "macos")]
 fn with_tray_icon(
@@ -302,177 +76,8 @@ fn set_tray_icon(
     tray.set_icon(Some(icon))
 }
 
-fn next_owner() -> u64 {
-    crate::thread_state::with(|state| {
-        let owner = state.native_menus_next_owner.get() + 1;
-        state.native_menus_next_owner.set(owner);
-        owner
-    })
-}
-
-fn with_requests<R>(f: impl FnOnce(&mut MenuRequests) -> R) -> R {
-    crate::thread_state::with(|state| f(&mut state.native_menus.borrow_mut()))
-}
-
-/// What the composition asks the shell to show, and whether that changed
-/// since the shell last built it.
-#[derive(Default)]
-pub(crate) struct MenuRequests {
-    tray: Option<(u64, TraySpec)>,
-    menu_bar: Option<(u64, Vec<Menu>)>,
-    revision: u64,
-    #[cfg(feature = "global-shortcuts")]
-    shortcuts: global_shortcut::GlobalShortcuts,
-    /// Counts the menu bar's changes for the bar drawn in the window, which
-    /// composes again when it moves.
-    drawn_bar: Option<cranpose_core::MutableState<u64>>,
-}
-
-impl MenuRequests {
-    fn set_tray(&mut self, owner: u64, spec: TraySpec) {
-        let same = self
-            .tray
-            .as_ref()
-            .is_some_and(|(held, current)| *held == owner && same_tray(current, &spec));
-        self.tray = Some((owner, spec));
-        if !same {
-            self.revision += 1;
-        }
-    }
-
-    fn clear_tray(&mut self, owner: u64) {
-        if self.tray.as_ref().is_some_and(|(held, _)| *held == owner) {
-            self.tray = None;
-            self.revision += 1;
-        }
-    }
-
-    fn set_menu_bar(&mut self, owner: u64, menus: Vec<Menu>) {
-        let same = self.menu_bar.as_ref().is_some_and(|(held, current)| {
-            *held == owner
-                && current.len() == menus.len()
-                && current.iter().zip(&menus).all(|(a, b)| same_menu(a, b))
-        });
-        self.menu_bar = Some((owner, menus));
-        if !same {
-            self.revision += 1;
-        }
-        // The drawn bar reads the menus again for their current callbacks.
-        self.redraw_bar();
-    }
-
-    /// Composes the drawn bar again, when one shows.
-    fn redraw_bar(&self) {
-        if let Some(drawn) = self.drawn_bar {
-            drawn.update(|count| *count += 1);
-        }
-    }
-
-    /// The id of the item that `labels` name: the menu's title, then the
-    /// labels down to the item. The tray menu has no title.
-    #[cfg(feature = "robot")]
-    fn id_of(&self, tray: bool, labels: &[String]) -> Option<String> {
-        use std::fmt::Write;
-
-        let (mut path, mut entries, rest) = if tray {
-            ("tray".to_owned(), &self.tray.as_ref()?.1.menu[..], labels)
-        } else {
-            let (title, rest) = labels.split_first()?;
-            let menus = &self.menu_bar.as_ref()?.1;
-            let index = menus.iter().position(|menu| &menu.title == title)?;
-            (format!("bar/{index}"), &menus[index].entries[..], rest)
-        };
-        for label in rest {
-            let index = entries
-                .iter()
-                .position(|entry| entry_label(entry) == Some(label.as_str()))?;
-            let _ = write!(path, "/{index}");
-            if let MenuEntry::Submenu(menu) = &entries[index] {
-                entries = &menu.entries;
-            }
-        }
-        Some(path)
-    }
-
-    /// The entry at `path`: `tray/2` or `bar/1/0`, an index per menu level.
-    fn entry(&self, path: &str) -> Option<&MenuEntry> {
-        let mut parts = path.split('/');
-        let mut entries: &[MenuEntry] = match parts.next()? {
-            "tray" => &self.tray.as_ref()?.1.menu,
-            "bar" => {
-                &self
-                    .menu_bar
-                    .as_ref()?
-                    .1
-                    .get(parts.next()?.parse::<usize>().ok()?)?
-                    .entries
-            }
-            _ => return None,
-        };
-        let mut entry = None;
-        for part in parts {
-            let found = entries.get(part.parse::<usize>().ok()?)?;
-            if let MenuEntry::Submenu(menu) = found {
-                entries = &menu.entries;
-            }
-            entry = Some(found);
-        }
-        entry
-    }
-
-    fn clear_menu_bar(&mut self, owner: u64) {
-        if self
-            .menu_bar
-            .as_ref()
-            .is_some_and(|(held, _)| *held == owner)
-        {
-            self.menu_bar = None;
-            self.revision += 1;
-            self.redraw_bar();
-        }
-    }
-}
-
-#[cfg(feature = "robot")]
-fn entry_label(entry: &MenuEntry) -> Option<&str> {
-    match entry {
-        MenuEntry::Item(item) => Some(&item.label),
-        MenuEntry::Check(item) => Some(&item.label),
-        MenuEntry::Submenu(menu) => Some(&menu.title),
-        MenuEntry::Separator => None,
-    }
-}
-
-/// Whether the native tray built for `a` shows `b` too: everything but the
-/// callbacks, which a click reads from the requests.
-fn same_tray(a: &TraySpec, b: &TraySpec) -> bool {
-    a.icon == b.icon
-        && a.tooltip == b.tooltip
-        && a.on_action.is_some() == b.on_action.is_some()
-        && same_entries(&a.menu, &b.menu)
-}
-
-fn same_menu(a: &Menu, b: &Menu) -> bool {
-    a.title == b.title && same_entries(&a.entries, &b.entries)
-}
-
-fn same_entries(a: &[MenuEntry], b: &[MenuEntry]) -> bool {
-    a.len() == b.len()
-        && a.iter().zip(b).all(|pair| match pair {
-            (MenuEntry::Item(a), MenuEntry::Item(b)) => {
-                a.label == b.label && a.enabled == b.enabled && a.shortcut == b.shortcut
-            }
-            (MenuEntry::Check(a), MenuEntry::Check(b)) => {
-                a.label == b.label && a.enabled == b.enabled && a.checked == b.checked
-            }
-            (MenuEntry::Separator, MenuEntry::Separator) => true,
-            (MenuEntry::Submenu(a), MenuEntry::Submenu(b)) => same_menu(a, b),
-            _ => false,
-        })
-}
-
-/// A native menu or tray event, queued by the platform's handler until the
-/// shell's main thread takes it.
+// A native menu or tray event, queued by the platform's handler until the
+// shell's main thread takes it.
 enum NativeEvent {
     Menu(MenuId),
     TrayAction,
@@ -480,9 +85,7 @@ enum NativeEvent {
     Shortcut(u32),
 }
 
-/// Events the platform reported, from any thread.
 static EVENTS: Mutex<Vec<NativeEvent>> = Mutex::new(Vec::new());
-/// Wakes the running event loop when an event is queued.
 static WAKER: Mutex<Option<EventLoopProxy>> = Mutex::new(None);
 static HANDLERS: Once = Once::new();
 
@@ -496,26 +99,23 @@ fn queue(event: NativeEvent) {
     }
 }
 
-/// The tray icon and menu bar the shell built, and the actions their items
-/// run.
+// The tray icon and menu bar the shell built, and the actions their items run.
 #[derive(Default)]
 pub(crate) struct NativeMenus {
     built_revision: u64,
-    /// A click flipped a check mark natively: build again to show the state
-    /// the app keeps.
+    // A click flipped a check mark natively: build again to show the state
+    // the app keeps.
     stale: bool,
     tray: Option<tray_icon::TrayIcon>,
+    #[cfg(feature = "global-shortcuts")]
+    shortcuts: global_shortcut::DesktopShortcuts,
     #[cfg(target_os = "macos")]
     menu_bar: Option<muda::Menu>,
-    /// The menu bar and the window it shows in.
     #[cfg(target_os = "windows")]
     menu_bar: Option<(muda::Menu, isize)>,
 }
 
 impl NativeMenus {
-    /// Builds what the composition asks for, if it changed, and runs the
-    /// actions of the items chosen since the last call. `menu_bar_due`
-    /// holds the menu bar back until the application menu is installed.
     pub(crate) fn serve(
         &mut self,
         app: &mut AppShell<WgpuRenderer>,
@@ -548,7 +148,7 @@ impl NativeMenus {
             ));
         });
         #[cfg(feature = "global-shortcuts")]
-        with_requests(|requests| requests.shortcuts.register());
+        with_requests(|requests| self.shortcuts.register(requests));
         let revision = with_requests(|requests| requests.revision);
         if (revision != self.built_revision || self.stale) && menu_bar_due {
             self.build(window);
@@ -568,9 +168,9 @@ impl NativeMenus {
         proxy: &EventLoopProxy,
     ) {
         let callback: Option<Rc<dyn Fn()>> = with_requests(|requests| match &event {
-            NativeEvent::TrayAction => requests.tray.as_ref()?.1.on_action.clone(),
+            NativeEvent::TrayAction => requests.active_tray()?.on_action.clone(),
             #[cfg(feature = "global-shortcuts")]
-            NativeEvent::Shortcut(id) => requests.shortcuts.callback(*id),
+            NativeEvent::Shortcut(id) => global_shortcut::callback(requests, *id),
             NativeEvent::Menu(id) => match requests.entry(id.as_ref())? {
                 MenuEntry::Item(item) => Some(Rc::clone(&item.on_click)),
                 MenuEntry::Check(item) => {
@@ -595,8 +195,8 @@ impl NativeMenus {
     fn build(&mut self, window: Option<&dyn winit::window::Window>) {
         let (tray, menu_bar) = with_requests(|requests| {
             (
-                requests.tray.as_ref().map(|(_, spec)| spec.clone()),
-                requests.menu_bar.as_ref().map(|(_, menus)| menus.clone()),
+                requests.active_tray().cloned(),
+                requests.active_menu_bar().map(<[Menu]>::to_vec),
             )
         });
         self.build_tray(tray);
@@ -722,7 +322,6 @@ impl NativeMenus {
         }
     }
 
-    /// Linux has no menu bar without GTK, which the shell does not take.
     #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
     fn build_menu_bar(
         &mut self,
@@ -732,7 +331,6 @@ impl NativeMenus {
     }
 }
 
-/// The native items of `entries`, each with its path under `path` as its id.
 fn build_items(entries: &[MenuEntry], path: &str) -> Vec<Box<dyn IsMenuItem>> {
     let mut items: Vec<Box<dyn IsMenuItem>> = Vec::with_capacity(entries.len());
     for (index, entry) in entries.iter().enumerate() {
@@ -784,9 +382,6 @@ fn item_refs(items: &[Box<dyn IsMenuItem>]) -> Vec<&dyn IsMenuItem> {
     items.iter().map(Box::as_ref).collect()
 }
 
-/// Chooses the item that `labels` name, as a click on it does: through the
-/// native menu bar on macOS once it shows the menu and on Windows, else
-/// through the event a click queues.
 #[cfg(feature = "robot")]
 pub(crate) fn choose(tray: bool, labels: &[String]) -> Result<(), String> {
     #[cfg(target_os = "macos")]
@@ -797,13 +392,17 @@ pub(crate) fn choose(tray: bool, labels: &[String]) -> Result<(), String> {
     if !tray {
         return super::windows_menu::choose(labels);
     }
-    let id = with_requests(|requests| requests.id_of(tray, labels))
+    let surface = if tray {
+        crate::menu_host::MenuSurface::Tray
+    } else {
+        crate::menu_host::MenuSurface::Bar
+    };
+    let id = with_requests(|requests| requests.id_of(surface, labels))
         .ok_or_else(|| format!("no menu item {labels:?}"))?;
     queue(NativeEvent::Menu(MenuId::new(id)));
     Ok(())
 }
 
-/// Whether the macOS menu bar has the menu `labels` start with.
 #[cfg(all(feature = "robot", target_os = "macos"))]
 fn menu_bar_shows(labels: &[String]) -> bool {
     use objc2::MainThreadMarker;
@@ -818,8 +417,6 @@ fn menu_bar_shows(labels: &[String]) -> bool {
         .is_some_and(|menu| menu.itemWithTitle(&NSString::from_str(title)).is_some())
 }
 
-/// Performs the action of the macOS menu bar item that `labels` name, as
-/// AppKit does when the user chooses it.
 #[cfg(all(feature = "robot", target_os = "macos"))]
 fn choose_in_menu_bar(labels: &[String]) -> Result<(), String> {
     use objc2::MainThreadMarker;
@@ -845,9 +442,6 @@ fn choose_in_menu_bar(labels: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The root content under the bar drawn in the window, behind a handle
-/// that equals itself, so the app does not compose again when only the bar
-/// does.
 #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
 #[derive(Clone)]
 struct HostedContent(Rc<std::cell::RefCell<dyn FnMut()>>);
@@ -859,9 +453,6 @@ impl PartialEq for HostedContent {
     }
 }
 
-/// `content` under the menus of [`MenuBar`], in a bar Cranpose draws in the
-/// window: Linux has no menu bar outside GTK windows, which the shell does
-/// not use.
 #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
 pub(crate) fn with_window_menu_bar(content: impl FnMut() + 'static) -> impl FnMut() + 'static {
     let content = HostedContent(Rc::new(std::cell::RefCell::new(content)));
@@ -876,9 +467,8 @@ fn MenuBarHost(content: HostedContent) {
     drawn.get();
     let menus = with_requests(|requests| {
         requests
-            .menu_bar
-            .as_ref()
-            .map(|(_, menus)| menus.clone())
+            .active_menu_bar()
+            .map(<[Menu]>::to_vec)
             .unwrap_or_default()
     });
     window_menu_bar::bar_frame(Rc::new(menus), move || HostedRoot(content.clone()));

@@ -2,7 +2,7 @@ use cranpose_ui::{Key, Modifiers};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers as HotKeyModifiers};
 
 use super::hot_key;
-use crate::desktop::menus::KeyShortcut;
+use crate::KeyShortcut;
 
 #[test]
 fn the_control_key_of_a_shortcut_stays_control_on_every_platform() {
