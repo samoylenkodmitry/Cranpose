@@ -23,7 +23,11 @@ mod window_menu_bar;
 
 use accelerator::accelerator;
 use cranpose_app_shell::AppShell;
+#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+use cranpose_core::SideEffect;
 use cranpose_render_wgpu::WgpuRenderer;
+#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+use cranpose_ui::composable;
 #[cfg(all(feature = "global-shortcuts", feature = "robot"))]
 #[doc(hidden)]
 pub use global_shortcut::robot_press_global_shortcut;
