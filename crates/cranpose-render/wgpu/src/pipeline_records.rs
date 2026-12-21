@@ -182,6 +182,46 @@ pub(crate) fn decode_first_screen(
     nearest.map_or_default(|(_, set)| set)
 }
 
+// Whether `embedded` already covers every first-screen pipeline recorded in
+// `recorded` for `backend` and `viewport`, accounting for universal stand-ins
+// on web backends so launches with no missing pipelines skip redundant cache writes.
+pub(crate) fn first_screen_covered(
+    embedded: &[u8],
+    recorded: &[u8],
+    backend: wgpu::Backend,
+    viewport: (u32, u32),
+) -> bool {
+    let target = decode_first_screen(recorded, backend, viewport);
+    if target.shapes.is_empty() && target.shaders.is_empty() && target.fixed.is_empty() {
+        return true;
+    }
+    let have = decode_first_screen(embedded, backend, viewport);
+    let stands_in = crate::shape_pipelines::backend_uses_stand_ins(backend);
+    let normalize_shape = |bits: u64| {
+        if stands_in {
+            crate::render::ShapePipelineKey::from_bits(bits)
+                .map_or(bits, |key| key.universal().to_bits())
+        } else {
+            bits
+        }
+    };
+    let shapes_ok = target.shapes.iter().all(|need| {
+        let need_key = normalize_shape(need.entry);
+        have.shapes
+            .iter()
+            .any(|got| normalize_shape(got.entry) == need_key)
+    });
+    let shaders_ok = target
+        .shaders
+        .iter()
+        .all(|need| have.shaders.iter().any(|got| got.entry == need.entry));
+    let fixed_ok = target
+        .fixed
+        .iter()
+        .all(|need| have.fixed.iter().any(|got| got.entry == need.entry));
+    shapes_ok && shaders_ok && fixed_ok
+}
+
 // Replaces any stored section matching `updated`'s backend and viewport while
 // keeping up to `max_sets` valid sections for the current shape key layout.
 pub(crate) fn upsert_first_screen(existing: &[u8], updated: &[u8], max_sets: usize) -> Vec<u8> {

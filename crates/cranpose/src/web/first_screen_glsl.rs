@@ -43,15 +43,70 @@ function preloadedWebGpu() {
     }
     return null;
 }
-let probe;
-let probed = false;
-function startProbe() {
-    const current = preloadedWebGpu() ?? Promise.resolve()
+const PROBE_CACHE_KEY = "cranpose_webgpu_probe_v1";
+function currentUserAgent() {
+    try { return typeof navigator !== "undefined" ? String(navigator.userAgent || "") : ""; }
+    catch (_) { return ""; }
+}
+function readCachedWebGpuVerdict() {
+    try {
+        if (typeof localStorage === "undefined") return null;
+        const ua = currentUserAgent();
+        if (!ua) return null;
+        const stored = localStorage.getItem(PROBE_CACHE_KEY);
+        if (typeof stored !== "string") return null;
+        const prefix = ua + "\n";
+        if (!stored.startsWith(prefix)) return null;
+        const verdict = stored.slice(prefix.length);
+        return verdict === "ok" || verdict === "null" ? verdict : null;
+    } catch (_) {
+        return null;
+    }
+}
+function writeCachedWebGpuVerdict(status) {
+    try {
+        if (typeof localStorage === "undefined") return;
+        const ua = currentUserAgent();
+        if (!ua) return;
+        if (status === "ok" || status === "null") {
+            localStorage.setItem(PROBE_CACHE_KEY, ua + "\n" + status);
+        } else {
+            localStorage.removeItem(PROBE_CACHE_KEY);
+        }
+    } catch (_) {}
+}
+function liveRequestAdapter() {
+    return Promise.resolve()
         .then(() => navigator.gpu
             ? Promise.resolve(navigator.gpu.requestAdapter()).then((a) => (a ? "ok" : "null"))
             : "no-api")
         .catch((e) => "error:" + (e?.name && e?.message ? `${e.name}: ${e.message}` : e?.message || String(e)));
-    current.then((status) => { if (status !== "ok") fetchFile(); });
+}
+const backend = new URLSearchParams(location.search).get("backend");
+let probe;
+let probed = false;
+let usedCachedNull = false;
+let refreshedProbe = false;
+function startProbe() {
+    const pre = preloadedWebGpu();
+    if (pre) {
+        pre.then((status) => { if (status !== "ok") fetchFile(); });
+        return pre;
+    }
+    if (backend !== "webgpu" && backend !== "cpu" && !globalThis.__cranposeRecordFirstScreen) {
+        let hasGpuApi = false;
+        try { hasGpuApi = !!navigator.gpu; } catch (_) {}
+        if (hasGpuApi && readCachedWebGpuVerdict() === "null") {
+            usedCachedNull = true;
+            fetchFile();
+            return Promise.resolve("null");
+        }
+    }
+    const current = liveRequestAdapter();
+    current.then((status) => {
+        if (status === "ok" || status === "null") writeCachedWebGpuVerdict(status);
+        if (status !== "ok") fetchFile();
+    });
     return current;
 }
 export function firstScreenWebGpu() {
@@ -63,7 +118,15 @@ export function firstScreenWebGpu() {
     }
     return startProbe();
 }
-const backend = new URLSearchParams(location.search).get("backend");
+export function refreshWebGpuProbe() {
+    if (!usedCachedNull || refreshedProbe) return;
+    refreshedProbe = true;
+    setTimeout(() => {
+        liveRequestAdapter().then((status) => {
+            writeCachedWebGpuVerdict(status);
+        });
+    }, 2500);
+}
 if (__cranposeFirstScreenGlsl && !globalThis.__cranposeRecordFirstScreen) {
     const preloaded = preloadedWebGpu();
     let hasGpuApi = false;
@@ -77,9 +140,15 @@ if (__cranposeFirstScreenGlsl && !globalThis.__cranposeRecordFirstScreen) {
     } else if (backend === "gl" || (backend !== "webgpu" && backend !== "cpu" && !hasGpuApi)) {
         fetchFile();
     } else if (backend !== "webgpu" && backend !== "cpu") {
-        requestAnimationFrame(() => requestAnimationFrame(() => {
-            if (!probed) probe ??= startProbe();
-        }));
+        if (readCachedWebGpuVerdict() === "null") {
+            usedCachedNull = true;
+            fetchFile();
+            probe = Promise.resolve("null");
+        } else {
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+                if (!probed) probe ??= startProbe();
+            }));
+        }
     }
 }
 export function firstScreenGlsl(force) {
@@ -108,6 +177,11 @@ extern "C" {
     // Recorded first-screen pipeline bytes embedded into the snippet after build.
     #[wasm_bindgen(js_name = firstScreenPipelines)]
     fn embedded_pipelines() -> js_sys::Uint8Array;
+
+    // Re-probes `navigator.gpu.requestAdapter()` asynchronously after first present
+    // when this launch used a cached `"null"` verdict from `localStorage`.
+    #[wasm_bindgen(js_name = refreshWebGpuProbe)]
+    fn refresh_webgpu_probe_js();
 }
 
 // Hands the renderer the page's first-screen GLSL where the page fetches
@@ -138,6 +212,12 @@ pub(super) async fn take() {
 // The snippet's single WebGPU adapter request promise.
 pub(super) fn webgpu_adapter_promise() -> js_sys::Promise {
     webgpu_adapter()
+}
+
+// Schedules a post-first-present background refresh when a cached `"null"`
+// adapter verdict bypassed the startup WebGPU probe.
+pub(super) fn refresh_webgpu_probe() {
+    refresh_webgpu_probe_js();
 }
 
 // Recorded first-screen pipeline bytes embedded in the JS snippet, or empty.

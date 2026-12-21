@@ -120,6 +120,8 @@ pub(crate) struct PipelineLanding {
     saved_revision: Cell<u64>,
     // Whether pipelines left out of a frame landed since the last frame.
     landed: Rc<Cell<bool>>,
+    // Whether the first visible frame has already triggered post-present hooks.
+    first_visible_presented: Cell<bool>,
     preference: WebBackendPreference,
     // Whether a rejected core WebGPU pipeline already triggered fallback.
     fallback_triggered: Rc<Cell<bool>>,
@@ -147,6 +149,7 @@ impl PipelineLanding {
             visited_warmed: Cell::new(false),
             saved_revision: Cell::new(0),
             landed: Rc::default(),
+            first_visible_presented: Cell::new(false),
             preference,
             fallback_triggered: Rc::default(),
         }
@@ -175,30 +178,12 @@ impl PipelineLanding {
             let target = self.target.borrow();
             (target.target.adapter_backend, target.surface_size)
         };
-        let cached = if self.recording.get() {
-            None
-        } else {
-            let pending = match pending_cache {
-                Some(pending) if pending.backend() == backend => pending,
-                _ => super::gpu_cache::begin_load(backend),
-            };
-            Some(pending.finish().await)
-        };
-        if let Some(blobs) = cached {
-            if let Some(bytes) = blobs.kept_pixels.as_deref() {
-                renderer.load_kept_pixels(bytes);
-            }
-            if let Some(bytes) = blobs.first_screen {
-                *self.cached_first_screen.borrow_mut() = bytes;
-            }
-            if let Some(bytes) = blobs.visited {
-                *self.cached_visited.borrow_mut() = bytes;
-            }
-        }
         if backend == wgpu::Backend::Gl {
-            super::first_screen_glsl::take().await;
-            self.build_first_screen(renderer, surface_size);
+            self.start_gl(renderer, surface_size, pending_cache).await;
             return;
+        }
+        if let Some(blobs) = self.load_cached_blobs(backend, pending_cache).await {
+            self.apply_cached_blobs(renderer, blobs);
         }
         if !self
             .target
@@ -221,13 +206,80 @@ impl PipelineLanding {
         let _ = wasm_bindgen_futures::JsFuture::from(yielded).await;
     }
 
-    fn build_first_screen(&self, renderer: &mut WgpuRenderer, surface_size: (u32, u32)) -> bool {
-        let cached_first = self.cached_first_screen.borrow();
-        let embedded: Cow<'_, [u8]> = if FIRST_SCREEN_PIPELINES.is_empty() {
+    async fn load_cached_blobs(
+        &self,
+        backend: wgpu::Backend,
+        pending_cache: Option<super::gpu_cache::PendingGpuCache>,
+    ) -> Option<super::gpu_cache::CachedBlobs> {
+        if self.recording.get() {
+            return None;
+        }
+        let pending = match pending_cache {
+            Some(pending) if pending.backend() == backend => pending,
+            _ => super::gpu_cache::begin_load(backend),
+        };
+        Some(pending.finish().await)
+    }
+
+    fn apply_cached_blobs(
+        &self,
+        renderer: &mut WgpuRenderer,
+        blobs: super::gpu_cache::CachedBlobs,
+    ) {
+        if let Some(bytes) = blobs.kept_pixels.as_deref() {
+            renderer.load_kept_pixels(bytes);
+        }
+        if let Some(bytes) = blobs.first_screen {
+            *self.cached_first_screen.borrow_mut() = bytes;
+        }
+        if let Some(bytes) = blobs.visited {
+            *self.cached_visited.borrow_mut() = bytes;
+        }
+    }
+
+    async fn start_gl(
+        &self,
+        renderer: &mut WgpuRenderer,
+        surface_size: (u32, u32),
+        pending_cache: Option<super::gpu_cache::PendingGpuCache>,
+    ) {
+        super::first_screen_glsl::take().await;
+        // Kick off embedded WebGL program links before waiting on IndexedDB so
+        // Chrome's GPU process links while any cache read completes in parallel.
+        let embedded = self.embedded_first_screen();
+        if !embedded.is_empty() {
+            renderer.build_first_screen_pipelines(&embedded, surface_size);
+        }
+        let Some(blobs) = self
+            .load_cached_blobs(wgpu::Backend::Gl, pending_cache)
+            .await
+        else {
+            return;
+        };
+        if let Some(bytes) = blobs.first_screen.as_deref()
+            && !WgpuRenderer::first_screen_pipelines_covered(
+                &embedded,
+                bytes,
+                wgpu::Backend::Gl,
+                surface_size,
+            )
+        {
+            renderer.build_first_screen_pipelines(bytes, surface_size);
+        }
+        self.apply_cached_blobs(renderer, blobs);
+    }
+
+    fn embedded_first_screen(&self) -> Cow<'_, [u8]> {
+        if FIRST_SCREEN_PIPELINES.is_empty() {
             Cow::Owned(super::first_screen_glsl::recorded_pipelines())
         } else {
             Cow::Borrowed(FIRST_SCREEN_PIPELINES)
-        };
+        }
+    }
+
+    fn build_first_screen(&self, renderer: &mut WgpuRenderer, surface_size: (u32, u32)) -> bool {
+        let cached_first = self.cached_first_screen.borrow();
+        let embedded = self.embedded_first_screen();
         let records: Cow<'_, [u8]> = if cached_first.is_empty() {
             embedded
         } else if embedded.is_empty() {
@@ -260,8 +312,12 @@ impl PipelineLanding {
         self.visited_warmed.set(false);
     }
 
-    // Queues previously visited screens only after the first visible frame presents.
+    // Queues previously visited screens and one-shot background probes only
+    // after the first visible frame presents.
     pub(crate) fn warm_visited_after_first_present(&self, renderer: &mut WgpuRenderer) {
+        if !self.first_visible_presented.replace(true) {
+            super::first_screen_glsl::refresh_webgpu_probe();
+        }
         if self.recording.get() || self.visited_warmed.replace(true) {
             return;
         }
@@ -349,15 +405,29 @@ impl PipelineLanding {
         };
         if !self.recording.get() {
             self.saved_first_screen.set(true);
-            let backend = self.target.borrow().target.adapter_backend;
-            let merged = WgpuRenderer::merge_first_screen_pipelines(
-                &self.cached_first_screen.borrow(),
-                &records,
-            );
-            let changed = !merged.is_empty() && merged != *self.cached_first_screen.borrow();
-            if changed {
-                super::gpu_cache::save_first_screen(backend, &merged);
-                *self.cached_first_screen.borrow_mut() = merged;
+            let (backend, surface_size) = {
+                let target = self.target.borrow();
+                (target.target.adapter_backend, target.surface_size)
+            };
+            let embedded = self.embedded_first_screen();
+            let covered_by_embedded = self.cached_first_screen.borrow().is_empty()
+                && !embedded.is_empty()
+                && WgpuRenderer::first_screen_pipelines_covered(
+                    &embedded,
+                    &records,
+                    backend,
+                    surface_size,
+                );
+            if !covered_by_embedded {
+                let merged = WgpuRenderer::merge_first_screen_pipelines(
+                    &self.cached_first_screen.borrow(),
+                    &records,
+                );
+                let changed = !merged.is_empty() && merged != *self.cached_first_screen.borrow();
+                if changed {
+                    super::gpu_cache::save_first_screen(backend, &merged);
+                    *self.cached_first_screen.borrow_mut() = merged;
+                }
             }
             self.persist_visited(renderer);
             return;

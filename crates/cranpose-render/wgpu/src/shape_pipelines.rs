@@ -97,6 +97,10 @@ impl KeyedBuild for ShapePipelineFactory {
     }
 }
 
+pub(crate) fn backend_uses_stand_ins(backend: wgpu::Backend) -> bool {
+    backend == wgpu::Backend::BrowserWebGpu
+}
+
 pub(crate) struct ShapePipelines<B: KeyedBuild = ShapePipelineFactory> {
     slots: Slots<B>,
     /// Whether draws take the universal pipeline until their specialized one
@@ -141,7 +145,7 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         }
         Self {
             slots,
-            stands_in: backend == wgpu::Backend::BrowserWebGpu,
+            stands_in: backend_uses_stand_ins(backend),
             checks_readiness,
             background_builds: false,
             serializes_builds,
