@@ -431,11 +431,16 @@ fn splice_items(
     scene
         .shadows
         .splice(to.shadows..old_stop.shadows, from.shadows.drain(..));
+    scene.backdrop_blurs.splice(
+        to.backdrop_blurs..old_stop.backdrop_blurs,
+        from.backdrop_blurs.drain(..),
+    );
     let placed = |item: RenderItem, base: ItemCounts| match item {
         RenderItem::Shape(index) => RenderItem::Shape(base.shapes + index),
         RenderItem::Image(index) => RenderItem::Image(base.images + index),
         RenderItem::Text(index) => RenderItem::Text(base.texts + index),
         RenderItem::Shadow(index) => RenderItem::Shadow(base.shadows + index),
+        RenderItem::BackdropBlur(index) => RenderItem::BackdropBlur(base.backdrop_blurs + index),
     };
     scene.order.splice(
         to.order..old_stop.order,
@@ -454,6 +459,9 @@ fn splice_items(
             RenderItem::Text(index) => RenderItem::Text(shift(index, removed.texts, added.texts)),
             RenderItem::Shadow(index) => {
                 RenderItem::Shadow(shift(index, removed.shadows, added.shadows))
+            }
+            RenderItem::BackdropBlur(index) => {
+                RenderItem::BackdropBlur(shift(index, removed.backdrop_blurs, added.backdrop_blurs))
             }
         };
     }

@@ -63,7 +63,7 @@ pub(crate) fn shift_item(scene: &mut RasterScene, item: RenderItem, shift: Shift
         RenderItem::Shape(at) => scene.shapes[at].shift_by(shift),
         RenderItem::Image(at) => scene.images[at].shift_by(shift),
         RenderItem::Text(at) => scene.texts[at].shift_by(shift),
-        // A frame holds no shadow: taking one into a frame is refused.
-        RenderItem::Shadow(_) => {}
+        // A frame holds no shadow or backdrop blur: taking either into a frame is refused.
+        RenderItem::Shadow(_) | RenderItem::BackdropBlur(_) => {}
     }
 }

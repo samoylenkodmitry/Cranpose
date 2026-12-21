@@ -161,7 +161,7 @@ fn layer_requires_effect_fallback(layer: &GraphicsLayer) -> bool {
         || layer
             .backdrop_effect
             .as_ref()
-            .is_some_and(|effect| !is_render_effect_supported(effect))
+            .is_some_and(|effect| !is_backdrop_effect_supported(effect))
         || layer.blend_mode != BlendMode::SrcOver
 }
 
@@ -300,11 +300,15 @@ pub(crate) fn build_raster_scene(
     scene
 }
 
+mod backdrop_blur;
 mod draw_child;
 mod in_place;
 mod layer_shadow;
 mod space;
 
+#[cfg(test)]
+use backdrop_blur::extract_backdrop_blur;
+use backdrop_blur::{is_backdrop_effect_supported, push_backdrop_blur_of};
 #[cfg(test)]
 pub(crate) use draw_child::push_draw_primitive;
 use draw_child::{render_draw_child, render_owned_leaf};
@@ -515,6 +519,18 @@ fn raster_layer_mapping<'a>(
 // which recurses through `push_layer_items`. A child's other draws stay
 // inline: out of line, the ESP32-S3 demo waited longer for their code.
 #[inline(never)]
+fn push_layer_underlays(
+    scene: &mut RasterScene,
+    layer: LayerRef<'_>,
+    mapping: &RasterLayerMapping<'_>,
+    transform: &ProjectiveTransform,
+    (parent_visual_clip, visual_clip): (Option<Rect>, Option<Rect>),
+    light: LightSource,
+) {
+    push_layer_shadow_of(scene, layer, mapping, transform, parent_visual_clip, light);
+    push_backdrop_blur_of(scene, layer, mapping, visual_clip);
+}
+
 fn push_layer_shadow_of(
     scene: &mut RasterScene,
     layer: LayerRef<'_>,
@@ -704,16 +720,10 @@ fn push_layer_items(
         return;
     }
 
-    // A surface's layer casts its shadow where its parent draws the surface.
+    // A surface's layer casts its shadow and blurs its backdrop in the parent.
     if !context.surface_root {
-        push_layer_shadow_of(
-            scene,
-            layer,
-            &mapping,
-            &transform,
-            context.parent_visual_clip,
-            context.light,
-        );
+        let clips = (context.parent_visual_clip, visual_clip);
+        push_layer_underlays(scene, layer, &mapping, &transform, clips, context.light);
         if layer.isolation().explicit_offscreen || !scales_and_moves(&transform) {
             push_layer_surface(layer, scene, context, &transform);
             return;

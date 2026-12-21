@@ -3,9 +3,12 @@ use std::sync::Arc;
 use cranpose_ui_graphics::{ArcGeometry, Brush, CornerRadii, Rect, TAU};
 
 use crate::{
-    draw::{ClipBounds, RenderItem, ShapeCoverage, clip_rect_to_window, place_shape},
+    draw::{
+        ClipBounds, RenderItem, ShapeCoverage, blur::blur_sample_bounds, clip_rect_to_window,
+        place_shape,
+    },
     frame::shift_item,
-    scene::{DrawShape, ImageDraw, Outline, RasterScene, ShadowDraw, TextDraw},
+    scene::{BackdropBlurDraw, DrawShape, ImageDraw, Outline, RasterScene, ShadowDraw, TextDraw},
     scene_item::ItemRef,
     shift::Shift,
 };
@@ -256,12 +259,30 @@ fn same_shadow(old: &ShadowDraw, new: &ShadowDraw) -> bool {
         && *clip == new.clip
 }
 
+fn same_backdrop_blur(old: &BackdropBlurDraw, new: &BackdropBlurDraw) -> bool {
+    let BackdropBlurDraw {
+        rect,
+        snap_anchor,
+        radii,
+        clip,
+        radius_x,
+        radius_y,
+    } = old;
+    *rect == new.rect
+        && *snap_anchor == new.snap_anchor
+        && *radii == new.radii
+        && *clip == new.clip
+        && radius_x.to_bits() == new.radius_x.to_bits()
+        && radius_y.to_bits() == new.radius_y.to_bits()
+}
+
 fn same_item(old: ItemRef<'_>, new: ItemRef<'_>) -> bool {
     match (old, new) {
         (ItemRef::Shape(old), ItemRef::Shape(new)) => same_shape(old, new),
         (ItemRef::Text(old), ItemRef::Text(new)) => same_text(old, new),
         (ItemRef::Image(old), ItemRef::Image(new)) => same_image(old, new),
         (ItemRef::Shadow(old), ItemRef::Shadow(new)) => same_shadow(old, new),
+        (ItemRef::BackdropBlur(old), ItemRef::BackdropBlur(new)) => same_backdrop_blur(old, new),
         _ => false,
     }
 }
@@ -505,6 +526,38 @@ pub(crate) fn changed_areas(
         areas,
     );
     merge_areas(areas);
+    expand_for_backdrop_blurs(new, window, areas);
+}
+
+// Expands any damaged area overlapping a backdrop blur's expanded source read
+// bounds to hold the full source region, repeating to a fixed point so chained
+// overlapping blurs redraw without edge seams.
+pub(crate) fn expand_for_backdrop_blurs(
+    scene: &RasterScene,
+    window: ClipBounds,
+    areas: &mut Vec<ClipBounds>,
+) {
+    if scene.backdrop_blurs.is_empty() || areas.is_empty() {
+        return;
+    }
+    loop {
+        let mut expanded = false;
+        for draw in &scene.backdrop_blurs {
+            let Some((_, src)) = blur_sample_bounds(draw, window) else {
+                continue;
+            };
+            if areas
+                .iter()
+                .any(|area| area.overlaps(src) && !area.holds(src))
+            {
+                add_area(areas, src);
+                expanded = true;
+            }
+        }
+        if !expanded {
+            break;
+        }
+    }
 }
 
 // Adds to `areas` where the run `old.1` of the scene `old.0` and the run

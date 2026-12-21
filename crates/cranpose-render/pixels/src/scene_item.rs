@@ -5,7 +5,9 @@ use cranpose_ui_graphics::Point;
 
 use crate::{
     draw::RenderItem,
-    scene::{DrawShape, ImageDraw, ItemCounts, RasterScene, ShadowDraw, TextDraw},
+    scene::{
+        BackdropBlurDraw, DrawShape, ImageDraw, ItemCounts, RasterScene, ShadowDraw, TextDraw,
+    },
 };
 
 // An item of a scene, borrowed from its list.
@@ -15,6 +17,7 @@ pub(crate) enum ItemRef<'a> {
     Image(&'a ImageDraw),
     Text(&'a TextDraw),
     Shadow(&'a ShadowDraw),
+    BackdropBlur(&'a BackdropBlurDraw),
 }
 
 pub(crate) trait SceneItem: Sized {
@@ -85,3 +88,4 @@ scene_item!(DrawShape, Shape, shapes, DrawShape::take_place);
 scene_item!(ImageDraw, Image, images);
 scene_item!(TextDraw, Text, texts);
 scene_item!(ShadowDraw, Shadow, shadows);
+scene_item!(BackdropBlurDraw, BackdropBlur, backdrop_blurs);

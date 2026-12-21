@@ -274,6 +274,11 @@ impl PixelsRenderer {
                 if let Some(mut updated) = updated {
                     picture.changed.append(&mut updated);
                     damage::merge_areas(&mut picture.changed);
+                    damage::expand_for_backdrop_blurs(
+                        &raster,
+                        picture.frame(),
+                        &mut picture.changed,
+                    );
                 }
                 changed.extend(picture.changed.iter().copied().map(pixel_rect));
             }

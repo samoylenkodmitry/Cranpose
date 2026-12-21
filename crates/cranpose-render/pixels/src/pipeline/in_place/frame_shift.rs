@@ -192,6 +192,7 @@ fn holds_only_content(
     let items = head.start.order..head.stop.order;
     !items.is_empty()
         && head.start.shadows == head.stop.shadows
+        && head.start.backdrop_blurs == head.stop.backdrop_blurs
         && layer.item_kinds().all(|kind| kind == ItemKind::Child)
         && scene.order[items]
             .iter()
@@ -206,7 +207,7 @@ fn follows_snap_and_clip(item: ItemRef<'_>, anchor: Point, clip: Option<Rect>) -
         ItemRef::Shape(draw) => (draw.snap_anchor, draw.clip),
         ItemRef::Text(draw) => (draw.snap_anchor, draw.clip),
         ItemRef::Image(draw) if draw.transform.is_none() => (draw.snap_anchor, draw.clip),
-        ItemRef::Image(_) | ItemRef::Shadow(_) => return false,
+        ItemRef::Image(_) | ItemRef::Shadow(_) | ItemRef::BackdropBlur(_) => return false,
     };
     held_anchor == Some(anchor) && held_clip == clip
 }

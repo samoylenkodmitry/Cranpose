@@ -527,6 +527,7 @@ impl Canonical {
                     draw.clip.map(|clip| clip.translate(snap.x, snap.y)),
                 )
             }
+            RenderItem::BackdropBlur(_) => return None,
         };
         if !(origin.x.is_finite() && origin.y.is_finite()) {
             return None;
@@ -538,6 +539,7 @@ impl Canonical {
             RenderItem::Image(index) => Self::Image(scene.images[index].translated(dx, dy)),
             RenderItem::Text(index) => Self::Text(scene.texts[index].translated(dx, dy)),
             RenderItem::Shadow(index) => Self::Shadow(scene.shadows[index].translated(dx, dy)),
+            RenderItem::BackdropBlur(_) => return None,
         };
         Some((canonical, shift, clip))
     }

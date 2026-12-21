@@ -150,6 +150,31 @@ fn render_effect_support_matrix_is_explicit() {
     assert!(!is_render_effect_supported(&blur));
     assert!(!is_render_effect_supported(&offset));
     assert!(!is_render_effect_supported(&chain));
+    assert!(is_backdrop_effect_supported(&blur));
+    assert!(!is_backdrop_effect_supported(&offset));
+    assert!(!is_backdrop_effect_supported(&chain));
+}
+
+#[test]
+fn extract_backdrop_blur_handles_blur_and_leading_chain() {
+    let blur = RenderEffect::blur_xy(6.0, 10.0, cranpose_ui_graphics::TileMode::Mirror);
+    let shader = RenderEffect::runtime_shader(cranpose_ui_graphics::RuntimeShader::new("// glass"));
+    let offset = RenderEffect::offset(2.0, 3.0);
+
+    assert_eq!(extract_backdrop_blur(&blur), Some((6.0, 10.0)));
+    assert_eq!(
+        extract_backdrop_blur(&blur.clone().then(shader.clone())),
+        Some((6.0, 10.0))
+    );
+    assert_eq!(
+        extract_backdrop_blur(&blur.then(offset.clone()).then(shader.clone())),
+        Some((6.0, 10.0))
+    );
+    assert_eq!(extract_backdrop_blur(&offset), None);
+    assert_eq!(extract_backdrop_blur(&shader), None);
+    assert_eq!(extract_backdrop_blur(&RenderEffect::blur(0.0)), None);
+    assert_eq!(extract_backdrop_blur(&RenderEffect::blur(-4.0)), None);
+    assert_eq!(extract_backdrop_blur(&RenderEffect::blur(f32::NAN)), None);
 }
 
 #[test]
@@ -161,6 +186,9 @@ fn fallback_detection_triggers_for_effects_and_offscreen() {
     assert!(layer_requires_effect_fallback(&layer));
 
     layer.render_effect = None;
+    layer.backdrop_effect = Some(RenderEffect::blur(4.0));
+    assert!(!layer_requires_effect_fallback(&layer));
+
     layer.backdrop_effect = Some(RenderEffect::offset(1.0, 2.0));
     assert!(layer_requires_effect_fallback(&layer));
 

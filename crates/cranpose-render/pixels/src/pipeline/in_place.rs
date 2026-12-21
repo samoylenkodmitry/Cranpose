@@ -16,7 +16,7 @@ use cranpose_render_common::{
 
 use super::{ContentStyle, LightSource, RasterTraversalContext, populate_draws_from_graph};
 use crate::{
-    damage::merge_areas,
+    damage::{expand_for_backdrop_blurs, merge_areas},
     draw::{ClipBounds, TextRaster},
     rewrite::Rewrite,
     scene::{PassedDown, RasterScene, Subtree},
@@ -164,6 +164,7 @@ impl InPlaceUpdate<'_> {
             .try_for_each(|root| repush.push_root(store, root));
         let held = session(repush.rewrite).end_update(reach, areas);
         merge_areas(areas);
+        expand_for_backdrop_blurs(repush.scene, window, areas);
         pushed.ok()?;
         Some(held)
     }
