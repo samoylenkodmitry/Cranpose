@@ -50,7 +50,7 @@ fn IsolatedChain(depth: usize) {
 
 fn run_case(rows: usize, depth: usize, in_flight: usize) {
     let height = rows as f32 * 24.0;
-    let mut composition = run_test_composition(move || {
+    let composition = run_test_composition(move || {
         Column(Modifier::empty(), ColumnSpec::default(), move || {
             for _ in 0..rows {
                 if depth == 0 {
@@ -63,15 +63,15 @@ fn run_case(rows: usize, depth: usize, in_flight: usize) {
     });
     let root = composition.root().expect("composed root");
     let runtime = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(runtime);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(runtime);
     let viewport = Size::new(200.0, height);
     applier.compute_layout(root, viewport).expect("layout");
     let mut renderer = WgpuRenderer::new(&[]);
     renderer
-        .rebuild_scene_from_applier(&mut applier, root, viewport)
+        .rebuild_scene_from_applier(&mut applier.borrow(), root, viewport)
         .expect("scene graph");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
 
     let frame = |renderer: &mut WgpuRenderer| {
         let first = renderer

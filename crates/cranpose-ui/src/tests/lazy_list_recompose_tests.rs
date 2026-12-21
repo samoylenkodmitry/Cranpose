@@ -402,10 +402,10 @@ fn render_text_records_with_size(
     size: Size,
 ) -> Vec<RenderedText> {
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let layout = applier.compute_layout(root, size).expect("layout");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     let renderer = HeadlessRenderer::new();
     let scene = renderer.render(&layout);
     scene
@@ -428,10 +428,10 @@ fn render_text_rect_records_with_size(
     size: Size,
 ) -> Vec<RenderedTextRect> {
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let layout = applier.compute_layout(root, size).expect("layout");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     let renderer = HeadlessRenderer::new();
     let scene = renderer.render(&layout);
     scene
@@ -482,8 +482,8 @@ fn stable_row_layouts(
         }
     }
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let layout = applier
         .compute_layout(
             root,
@@ -493,7 +493,7 @@ fn stable_row_layouts(
             },
         )
         .expect("layout");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     let mut rows = Vec::new();
     collect(layout.root(), &mut rows);
     rows
@@ -501,10 +501,10 @@ fn stable_row_layouts(
 
 fn measure_root(composition: &mut Composition<MemoryApplier>, root: NodeId, size: Size) {
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let _ = applier.compute_layout(root, size).expect("layout");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
 }
 
 fn row_header_indices(records: &[RenderedText]) -> Vec<usize> {

@@ -3,7 +3,7 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_core::{Applier, ConcreteApplierHost, MemoryApplier, Node};
+use cranpose_core::{Applier, ApplierHandle, MemoryApplier, Node};
 use cranpose_ui_layout::{MeasurePolicy, MeasureResult, MeasureScope, Placement};
 
 use super::{
@@ -54,13 +54,31 @@ fn semantics_keep_only_the_last_visible_modal_and_its_descendants() {
     );
 }
 
+fn measure_layout_with_options(
+    applier: &mut MemoryApplier,
+    root: NodeId,
+    max_size: Size,
+    options: MeasureLayoutOptions,
+) -> Result<LayoutMeasurements, NodeError> {
+    let handle = ApplierHandle::new(std::mem::take(applier));
+    let measurements = super::measure_layout_with_options(&handle, root, max_size, options);
+    *applier = handle
+        .try_into_inner()
+        .unwrap_or_else(|(_, err)| panic!("standalone layout applier disposal failed: {err}"));
+    measurements
+}
+
 fn measure_layout(
     applier: &mut MemoryApplier,
     root: NodeId,
     max_size: Size,
 ) -> Result<LayoutMeasurements, NodeError> {
-    let measurements = super::measure_layout(applier, root, max_size)?;
-    Ok(measurements)
+    let handle = ApplierHandle::new(std::mem::take(applier));
+    let measurements = super::measure_layout(&handle, root, max_size);
+    *applier = handle
+        .try_into_inner()
+        .unwrap_or_else(|(_, err)| panic!("standalone layout applier disposal failed: {err}"));
+    measurements
 }
 
 #[derive(Clone, Copy)]
@@ -353,7 +371,7 @@ fn a_subtree_given_a_different_density_is_measured_on_that_grid() -> Result<(), 
     let host_seen = Rc::new(Cell::new(-1.0_f32));
     let inner_seen = Rc::new(Cell::new(-1.0_f32));
 
-    let mut composition = crate::run_test_composition({
+    let composition = crate::run_test_composition({
         let host_seen = Rc::clone(&host_seen);
         let inner_seen = Rc::clone(&inner_seen);
         move || {
@@ -391,11 +409,10 @@ fn a_subtree_given_a_different_density_is_measured_on_that_grid() -> Result<(), 
 
     let root = composition.root().expect("composition root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
-    measure_layout(&mut applier, root, Size::new(100.0, 100.0)).expect("layout measurement");
-    applier.clear_runtime_handle();
-    drop(applier);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
+    super::measure_layout(&applier, root, Size::new(100.0, 100.0)).expect("layout measurement");
+    applier.borrow().clear_runtime_handle();
 
     assert_eq!(
         host_seen.get(),
@@ -418,7 +435,7 @@ fn a_subcomposed_subtree_given_a_different_density_is_measured_on_that_grid()
     let host_seen = Rc::new(Cell::new(-1.0_f32));
     let inner_seen = Rc::new(Cell::new(-1.0_f32));
 
-    let mut composition = crate::run_test_composition({
+    let composition = crate::run_test_composition({
         let host_seen = Rc::clone(&host_seen);
         let inner_seen = Rc::clone(&inner_seen);
         move || {
@@ -458,11 +475,10 @@ fn a_subcomposed_subtree_given_a_different_density_is_measured_on_that_grid()
 
     let root = composition.root().expect("composition root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
-    measure_layout(&mut applier, root, Size::new(100.0, 100.0)).expect("layout measurement");
-    applier.clear_runtime_handle();
-    drop(applier);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
+    super::measure_layout(&applier, root, Size::new(100.0, 100.0)).expect("layout measurement");
+    applier.borrow().clear_runtime_handle();
 
     assert_eq!(
         host_seen.get(),
@@ -1422,9 +1438,8 @@ fn nested_measurement_returns_multiple_scratch_vecs_to_pool() -> Result<(), Node
     let root_id = applier.create(Box::new(root));
 
     let context = crate::render_state::require_current_app_context("a layout test");
-    let guard = ApplierSlotGuard::new(&mut applier, &context);
-    let applier_host = guard.host();
-    let builder = LayoutBuilder::new_with_epoch(Rc::clone(applier_host), 1, &context);
+    let applier_host = ApplierHandle::new(applier);
+    let builder = LayoutBuilder::new_with_epoch(applier_host, 1, &context);
 
     builder.state.measure_node(
         root_id,
@@ -2068,13 +2083,12 @@ fn parent_data_uses_resolved_layout_properties() {
     );
     let node_id = applier.create(Box::new(layout_node));
     let context = crate::render_state::require_current_app_context("a layout test");
-    let builder =
-        LayoutBuilder::new_with_epoch(Rc::new(ConcreteApplierHost::new(applier)), 1, &context);
+    let builder = LayoutBuilder::new_with_epoch(ApplierHandle::new(applier), 1, &context);
     let children = Rc::new(LayoutChildren::empty());
     let state = builder
         .state
         .applier
-        .borrow_typed()
+        .borrow()
         .with_node::<LayoutNode, _>(node_id, |node| {
             let parts = Rc::clone(node.layout_parts());
             parts.bind_child(
@@ -2711,25 +2725,30 @@ fn measure_layout_panic_preserves_applier_and_slots() {
     let _app_context = crate::render_state::app_context_test_scope();
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    let mut applier = MemoryApplier::new();
+    let applier = ApplierHandle::new(MemoryApplier::new());
 
-    let normal_node = LayoutNode::new(Modifier::empty(), Rc::new(MaxSizePolicy));
-    let normal_id = applier.create(Box::new(normal_node));
+    let normal_id = {
+        let mut applier_ref = applier.borrow();
+        let normal_node = LayoutNode::new(Modifier::empty(), Rc::new(MaxSizePolicy));
+        let normal_id = applier_ref.create(Box::new(normal_node));
+        assert!(
+            applier_ref.get_mut(normal_id).is_ok(),
+            "Applier should contain normal node before panic test"
+        );
+        normal_id
+    };
 
-    assert!(
-        applier.get_mut(normal_id).is_ok(),
-        "Applier should contain normal node before panic test"
-    );
-
-    let node_count_before = applier.len();
+    let node_count_before = applier.borrow().len();
     assert!(node_count_before > 0, "Should have at least one node");
 
-    let panicking_node = LayoutNode::new(Modifier::empty(), Rc::new(PanickingMeasurePolicy));
-    let panic_id = applier.create(Box::new(panicking_node));
+    let panic_id = applier.borrow().create(Box::new(LayoutNode::new(
+        Modifier::empty(),
+        Rc::new(PanickingMeasurePolicy),
+    )));
 
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let _ = measure_layout(
-            &mut applier,
+        let _ = super::measure_layout(
+            &applier,
             panic_id,
             Size {
                 width: 100.0,
@@ -2741,19 +2760,19 @@ fn measure_layout_panic_preserves_applier_and_slots() {
     assert!(result.is_err(), "measure_layout should have panicked");
 
     assert!(
-        applier.get_mut(normal_id).is_ok(),
-        "Applier should still contain original node after panic - ApplierSlotGuard worked!"
+        applier.borrow().get_mut(normal_id).is_ok(),
+        "Applier should still contain original node after panic"
     );
 
-    let node_count_after = applier.len();
+    let node_count_after = applier.borrow().len();
     assert_eq!(
         node_count_before + 1,
         node_count_after,
         "All nodes should be preserved after panic"
     );
 
-    let result = measure_layout(
-        &mut applier,
+    let result = super::measure_layout(
+        &applier,
         normal_id,
         Size {
             width: 100.0,
@@ -2771,19 +2790,22 @@ fn measure_layout_panic_returns_frame_arena_after_retained_child_binding() {
     let _app_context = crate::render_state::app_context_test_scope();
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    let mut applier = MemoryApplier::new();
+    let applier = ApplierHandle::new(MemoryApplier::new());
 
-    let panicking_child = applier.create(Box::new(LayoutNode::new(
-        Modifier::empty(),
-        Rc::new(PanickingMeasurePolicy),
-    )));
+    let root_id = {
+        let mut applier_ref = applier.borrow();
+        let panicking_child = applier_ref.create(Box::new(LayoutNode::new(
+            Modifier::empty(),
+            Rc::new(PanickingMeasurePolicy),
+        )));
 
-    let mut root = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
-    root.children.push(panicking_child);
-    let root_id = applier.create(Box::new(root));
+        let mut root = LayoutNode::new(Modifier::empty(), Rc::new(VerticalStackPolicy));
+        root.children.push(panicking_child);
+        applier_ref.create(Box::new(root))
+    };
 
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let _ = measure_layout(&mut applier, root_id, Size::new(100.0, 100.0));
+        let _ = super::measure_layout(&applier, root_id, Size::new(100.0, 100.0));
     }));
 
     assert!(result.is_err(), "child measure should panic");
@@ -3344,17 +3366,17 @@ fn semantics_from_the_applier_and_the_layout_tree_hold_the_text() -> Result<(), 
             _ => node.children.iter().find_map(text_role),
         }
     }
-    let mut composition = crate::run_test_composition(|| {
+    let composition = crate::run_test_composition(|| {
         crate::Text("shared", Modifier::empty(), crate::TextStyle::default());
     });
     let root = composition.root().expect("a root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let layout = applier.compute_layout(root, Size::new(200.0, 100.0))?;
-    let semantics =
-        build_semantics_tree_from_applier(&mut applier, root)?.expect("semantics from the applier");
-    applier.clear_runtime_handle();
+    let semantics = build_semantics_tree_from_applier(&mut applier.borrow(), root)?
+        .expect("semantics from the applier");
+    applier.borrow().clear_runtime_handle();
 
     for (path, tree) in [
         ("applier", &semantics),
@@ -3445,15 +3467,15 @@ fn placed_z_index_flag_tracks_child_transitions_and_removal() -> Result<(), Node
         z_state.set(z_values.to_vec());
         let _recomposed = composition.process_invalid_scopes();
         let handle = composition.runtime_handle();
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle);
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
         let _layout = applier.compute_layout(root, Size::new(200.0, 100.0))?;
-        let places_with_z = applier.with_node::<LayoutNode, _>(root, |node| {
+        let places_with_z = applier.borrow().with_node::<LayoutNode, _>(root, |node| {
             node.layout_parts()
                 .layout_state()
                 .places_children_with_z_index()
         })?;
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
         assert_eq!(
             places_with_z, expected,
             "places_children_with_z_index for {z_values:?}"

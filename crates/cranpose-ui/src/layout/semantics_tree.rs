@@ -1,7 +1,10 @@
 use cranpose_core::NodeId;
-use cranpose_foundation::{SemanticsCustomAction, SemanticsWidgetRole};
+use cranpose_foundation::{SemanticsConfiguration, SemanticsCustomAction, SemanticsWidgetRole};
 
-use super::{GeometryRect, LayoutState, Point, SemanticsDetails, Size};
+use super::{
+    GeometryRect, LayoutBox, LayoutNodeKind, LayoutState, Point, SemanticsDetails, Size,
+    role_from_modifier_slices, semantics_update,
+};
 
 /// Discrete event callback reference produced during semantics extraction.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -209,7 +212,7 @@ impl SemanticsPlacement {
 pub struct SemanticsTree {
     pub(super) full: SemanticsNode,
     pub(super) modal: Option<Vec<usize>>,
-    pub(super) tracking: super::semantics_update::SemanticsTracking,
+    pub(super) tracking: semantics_update::SemanticsTracking,
 }
 
 impl PartialEq for SemanticsTree {
@@ -224,7 +227,7 @@ impl SemanticsTree {
         Self {
             full,
             modal,
-            tracking: super::semantics_update::SemanticsTracking::default(),
+            tracking: semantics_update::SemanticsTracking::default(),
         }
     }
 
@@ -261,4 +264,58 @@ pub(super) fn top_modal_path(root: &SemanticsNode) -> Option<Vec<usize>> {
     }
     let mut path = Vec::new();
     search(root, &mut path).then_some(path)
+}
+
+fn semantics_role_from_layout_box(layout_box: &LayoutBox) -> SemanticsRole {
+    match &layout_box.node_data.kind {
+        LayoutNodeKind::Subcompose => SemanticsRole::Subcompose,
+        LayoutNodeKind::Spacer => SemanticsRole::Spacer,
+        LayoutNodeKind::Unknown => SemanticsRole::Unknown,
+        LayoutNodeKind::Button { .. } => SemanticsRole::Button,
+        LayoutNodeKind::Layout => role_from_modifier_slices(layout_box.node_data.modifier_slices()),
+    }
+}
+
+#[inline(never)]
+pub(super) fn build_semantics_node_from_layout_box(
+    layout_box: &LayoutBox,
+    origin: Point,
+    scratch: &mut Option<SemanticsConfiguration>,
+) -> SemanticsNode {
+    let rect = layout_box.rect;
+    let content = Point {
+        x: rect.x + layout_box.content_offset.x,
+        y: rect.y + layout_box.content_offset.y,
+    };
+    let config = layout_box.node_data.semantics().map(|source| {
+        let slot = scratch.get_or_insert_with(SemanticsConfiguration::default);
+        source.clone_into(slot);
+        slot
+    });
+    let mut node = SemanticsNode::default();
+    semantics_update::write_semantics_node_in_place(
+        &mut node,
+        semantics_update::SemanticsNodeHeader {
+            node_id: layout_box.node_id,
+            generation: layout_box.node_generation,
+            role: semantics_role_from_layout_box(layout_box),
+            keep_children: false,
+            bounds: rect,
+        },
+        config,
+    );
+    node.placement = SemanticsPlacement {
+        position: Point {
+            x: rect.x - origin.x,
+            y: rect.y - origin.y,
+        },
+        content_offset: layout_box.content_offset,
+        subtree_transformed: false,
+    };
+    node.children = layout_box
+        .children
+        .iter()
+        .map(|child| build_semantics_node_from_layout_box(child, content, scratch))
+        .collect();
+    node
 }

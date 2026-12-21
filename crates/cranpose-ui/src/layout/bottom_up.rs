@@ -216,7 +216,7 @@ impl LayoutBuilderState {
         constraints: Constraints,
     ) -> Result<Option<MeasuredNode>, NodeError> {
         let mut dirty = std::mem::take(&mut self.frame_arena.borrow_mut().dirty_roots);
-        let complete = match self.applier.try_borrow_typed() {
+        let complete = match self.applier.try_borrow() {
             Ok(mut applier) => applier.take_layout_dirt_roots(&mut dirty),
             Err(_) => false,
         };
@@ -303,7 +303,7 @@ impl LayoutBuilderState {
         // a node's marks once it measured the node, and so does this pass.
         if self
             .applier
-            .try_borrow_typed()
+            .try_borrow()
             .is_ok_and(|applier| applier.has_layout_dirt_roots())
         {
             self.clear_marks(cleared);
@@ -318,7 +318,7 @@ impl LayoutBuilderState {
         root: NodeId,
         constraints: Constraints,
     ) -> Option<MeasuredNode> {
-        let mut applier = self.applier.try_borrow_typed().ok()?;
+        let mut applier = self.applier.try_borrow().ok()?;
         applier
             .with_node::<LayoutNode, _>(root, |node| {
                 if needs_layout_itself(node.cache())
@@ -338,7 +338,7 @@ impl LayoutBuilderState {
     // node's parent last gave it, and clears the marks the bubbles left on
     // its ancestors into `cleared`.
     fn plan(&self, node: NodeId, root: NodeId, cleared: &mut Cleared) -> Plan {
-        let Ok(mut applier) = self.applier.try_borrow_typed() else {
+        let Ok(mut applier) = self.applier.try_borrow() else {
             return Plan::WalkDown;
         };
         let dirty = match read_dirty_node(&mut applier, node) {
@@ -388,7 +388,7 @@ impl LayoutBuilderState {
 
     // Clears the marks of the nodes `cleared` names.
     fn clear_marks(&self, cleared: &Cleared) {
-        let Ok(mut applier) = self.applier.try_borrow_typed() else {
+        let Ok(mut applier) = self.applier.try_borrow() else {
             return;
         };
         for &(id, _) in cleared {
@@ -404,7 +404,7 @@ impl LayoutBuilderState {
     // Puts back the marks `cleared` holds, the latest first, so a node it
     // names twice gets the marks it had before the first.
     fn restore_marks(&self, cleared: &Cleared) {
-        let Ok(mut applier) = self.applier.try_borrow_typed() else {
+        let Ok(mut applier) = self.applier.try_borrow() else {
             return;
         };
         for &(id, dirt) in cleared.iter().rev() {
@@ -475,7 +475,7 @@ impl LayoutBuilderState {
     }
 
     fn read_node<R>(&self, node: NodeId, read: impl FnOnce(LiveLayoutNode<'_>) -> R) -> Option<R> {
-        let mut applier = self.applier.try_borrow_typed().ok()?;
+        let mut applier = self.applier.try_borrow().ok()?;
         read_live_layout_node(&mut applier, node, read)
             .ok()
             .flatten()
@@ -490,7 +490,7 @@ impl LayoutBuilderState {
         parent: NodeId,
         child: NodeId,
     ) -> Option<(NodeId, Constraints)> {
-        let mut applier = self.applier.try_borrow_typed().ok()?;
+        let mut applier = self.applier.try_borrow().ok()?;
         let recorded = read_live_layout_node(&mut applier, parent, |node| match node {
             LiveLayoutNode::Layout(node) if !Node::is_virtual(node) => {
                 Ok(given_constraints(node, child))
@@ -526,13 +526,13 @@ impl LayoutBuilderState {
         measured: &MeasuredNode,
         changed_itself: bool,
     ) -> Result<(bool, Option<NodeId>), NodeError> {
-        let mut applier =
-            self.applier
-                .try_borrow_typed()
-                .map_err(|_| NodeError::MissingContext {
-                    id: parent,
-                    reason: "layout applier borrowed",
-                })?;
+        let mut applier = self
+            .applier
+            .try_borrow()
+            .map_err(|_| NodeError::MissingContext {
+                id: parent,
+                reason: "layout applier borrowed",
+            })?;
         let (parent_data, in_parent) = read_live_layout_node(&mut applier, child, |child| {
             child.stay_placed(parent, &self.context);
             (

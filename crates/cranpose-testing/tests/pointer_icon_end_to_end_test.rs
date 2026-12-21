@@ -12,11 +12,11 @@ const VIEWPORT: Size = Size {
 fn scene_for(rule: &mut ComposeTestRule) -> Scene {
     let root = rule.root_id().expect("composition has a root");
     let mut scene = Scene::new();
-    let mut applier = rule.applier_mut();
+    let applier = rule.applier_handle();
     applier
         .compute_layout(root, VIEWPORT)
         .expect("layout succeeds");
-    scene.rebuild_from_applier(&mut applier, root);
+    scene.rebuild_from_applier(&mut applier.borrow(), root);
     assert!(scene.root_layer().is_some(), "scene graph");
     scene
 }

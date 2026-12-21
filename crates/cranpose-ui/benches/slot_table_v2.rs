@@ -419,11 +419,11 @@ impl LazyListScrollFixture {
         let root = self.composition.root().expect("lazy list benchmark root");
         let handle = self.composition.runtime_handle();
         let measurements = {
-            let mut applier = self.composition.applier_mut();
-            applier.set_runtime_handle(handle);
+            let applier = self.composition.applier_handle();
+            applier.borrow().set_runtime_handle(handle);
             let result =
-                measure_layout(&mut applier, root, LAZY_LIST_ROOT_SIZE).expect("lazy list measure");
-            applier.clear_runtime_handle();
+                measure_layout(&applier, root, LAZY_LIST_ROOT_SIZE).expect("lazy list measure");
+            applier.borrow().clear_runtime_handle();
             result
         };
         black_box(measurements.root_size());

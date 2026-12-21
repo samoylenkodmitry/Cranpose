@@ -93,10 +93,10 @@ fn state(captured_state: &CapturedListState) -> WearScalingListState {
 
 fn tree(composition: &mut TestComposition, root: NodeId) -> LayoutTree {
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let tree = measure_layout(
-        &mut applier,
+        &applier,
         root,
         ViewportSize {
             width: WATCH,
@@ -106,7 +106,7 @@ fn tree(composition: &mut TestComposition, root: NodeId) -> LayoutTree {
     .expect("layout measurement")
     .into_layout_tree()
     .expect("layout tree");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     tree
 }
 
@@ -424,10 +424,10 @@ fn compose_widget(mut build: impl FnMut() + 'static) -> TestComposition {
 fn root_size(composition: &mut TestComposition) -> Size {
     let root = composition.root().expect("root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let measurements = measure_layout(
-        &mut applier,
+        &applier,
         root,
         ViewportSize {
             width: WATCH - SETTINGS_SIDE * 2.0,
@@ -435,7 +435,7 @@ fn root_size(composition: &mut TestComposition) -> Size {
         },
     )
     .expect("layout measurement");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     measurements.root_size()
 }
 
@@ -506,7 +506,7 @@ fn a_two_label_button_grows_past_the_floor_when_its_labels_need_the_room() {
 
 #[test]
 fn a_switch_row_is_fifty_two_dp_tall_and_its_switch_sits_two_dp_above_centre() {
-    let mut composition = compose_widget(|| {
+    let composition = compose_widget(|| {
         SwitchButton(
             Modifier::empty(),
             SwitchButtonSpec::default()
@@ -521,10 +521,10 @@ fn a_switch_row_is_fifty_two_dp_tall_and_its_switch_sits_two_dp_above_centre() {
     let root = composition.root().expect("switch root");
     let handle = composition.runtime_handle();
     let tree = {
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle);
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
         let tree = measure_layout(
-            &mut applier,
+            &applier,
             root,
             ViewportSize {
                 width: WATCH - SETTINGS_SIDE * 2.0,
@@ -534,7 +534,7 @@ fn a_switch_row_is_fifty_two_dp_tall_and_its_switch_sits_two_dp_above_centre() {
         .expect("layout measurement")
         .into_layout_tree()
         .expect("layout tree");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
         tree
     };
     let row = tree.root().rect;

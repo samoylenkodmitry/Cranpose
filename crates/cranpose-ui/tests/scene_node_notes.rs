@@ -67,8 +67,8 @@ fn suppressed_geometry_notes_skip_per_node_lists_and_restore_recording() {
 
     let guard = context.suppress_geometry_scene_notes();
     {
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle.clone());
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle.clone());
         let _layout = applier
             .compute_layout(
                 root,
@@ -78,7 +78,7 @@ fn suppressed_geometry_notes_skip_per_node_lists_and_restore_recording() {
                 },
             )
             .expect("initial layout");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
     }
     assert!(
         guard.finish(),
@@ -90,8 +90,8 @@ fn suppressed_geometry_notes_skip_per_node_lists_and_restore_recording() {
     );
 
     {
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle);
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
         let _layout = applier
             .compute_layout(
                 root,
@@ -101,7 +101,7 @@ fn suppressed_geometry_notes_skip_per_node_lists_and_restore_recording() {
                 },
             )
             .expect("second layout");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
     }
     assert!(
         !cranpose_ui::take_geometry_scene_nodes().reshaped.is_empty(),

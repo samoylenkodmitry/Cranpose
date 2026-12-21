@@ -641,10 +641,10 @@ fn layout_modifier_measure_invalidations_mark_only_the_requested_flag() {
 
     let measure_without_semantics = |composition: &mut cranpose_ui::TestComposition, root_id| {
         let handle = composition.runtime_handle();
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle);
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
         cranpose_ui::layout::measure_layout_with_options(
-            &mut applier,
+            &applier,
             root_id,
             VIEWPORT,
             cranpose_ui::layout::MeasureLayoutOptions {
@@ -653,7 +653,7 @@ fn layout_modifier_measure_invalidations_mark_only_the_requested_flag() {
             },
         )
         .expect("measure layout");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
     };
 
     for requested in all_kinds {

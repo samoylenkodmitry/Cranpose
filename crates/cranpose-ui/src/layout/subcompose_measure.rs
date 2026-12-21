@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use cranpose_core::{ApplierGuard, ApplierHost, MemoryApplier, NodeError, NodeId};
+use cranpose_core::{ApplierGuard, MemoryApplier, NodeError, NodeId};
 use cranpose_foundation::lazy::LazyItemRoots;
 use cranpose_ui_layout::{AlignmentLines, Constraints, Placement};
 
@@ -319,14 +319,13 @@ impl LayoutBuilderState {
         measure_error: &RefCell<Option<NodeError>>,
     ) -> Result<(cranpose_ui_layout::MeasureResult, bool), NodeError> {
         let _reading = self.context.measure_reads.reading(node_id);
-        let applier_host: Rc<dyn ApplierHost> = Rc::clone(&self.applier) as Rc<dyn ApplierHost>;
-        if let Some(result) = node_handle.measure_retained(&*applier_host, node_id, constraints) {
+        if let Some(result) = node_handle.measure_retained(&self.applier, node_id, constraints) {
             return Ok((result, false));
         }
         let runtime_handle = {
             let mut runtime_handle = self.runtime_handle.borrow_mut();
             if runtime_handle.is_none()
-                && let Ok(applier) = self.applier.try_borrow_typed()
+                && let Ok(applier) = self.applier.try_borrow()
             {
                 *runtime_handle = applier.runtime_handle();
             }
@@ -336,7 +335,7 @@ impl LayoutBuilderState {
             })?
         };
         let result = node_handle.measure_with_callbacks(
-            &applier_host,
+            &self.applier,
             &runtime_handle,
             node_id,
             constraints,
@@ -411,7 +410,7 @@ impl LayoutBuilderState {
         measured_children: &MeasuredChildren,
     ) -> Result<MeasuredNode, NodeError> {
         let measured = self.measure_node(node_id, constraints, CacheQuery::Ask)?;
-        if let Ok(mut applier) = self.applier.try_borrow_typed() {
+        if let Ok(mut applier) = self.applier.try_borrow() {
             let _recorded = read_live_layout_node(&mut applier, node_id, |node| {
                 record_subcompose_child_slot(measured_children, node.parts(), node_id, &measured);
             });
@@ -466,7 +465,7 @@ impl LayoutBuilderState {
         let (node_id, content_offset, _) = target;
         let mut alignment_lines = AlignmentLines::default();
         let mut carried = PlacedRootMeasurements::new(placed_roots);
-        let Ok(mut applier) = self.applier.try_borrow_typed() else {
+        let Ok(mut applier) = self.applier.try_borrow() else {
             self.place_retained_carried_fallback(
                 target,
                 placements,
@@ -507,7 +506,7 @@ impl LayoutBuilderState {
         mut carried: PlacedRootMeasurements<'_>,
         alignment_lines: &mut AlignmentLines,
     ) -> Result<(), NodeError> {
-        let mut applier = self.applier.try_borrow_typed().ok();
+        let mut applier = self.applier.try_borrow().ok();
         for placement in placements {
             if let Some(child) = carried.next_measurement() {
                 let (policy_position, retained) = subcompose_placement(target.1, placement, child);
@@ -521,7 +520,7 @@ impl LayoutBuilderState {
             } else {
                 drop(applier.take());
                 self.place_unmeasured_subcompose_child(target, placement, alignment_lines)?;
-                applier = self.applier.try_borrow_typed().ok();
+                applier = self.applier.try_borrow().ok();
             }
         }
         Ok(())
@@ -536,7 +535,7 @@ impl LayoutBuilderState {
         measured_children: &MeasuredChildren,
     ) -> Result<AlignmentLines, NodeError> {
         let mut alignment_lines = AlignmentLines::default();
-        let mut applier = self.applier.try_borrow_typed().ok();
+        let mut applier = self.applier.try_borrow().ok();
         let mut carried = PlacedRootMeasurements::new(placed_roots);
         let mut measured = Some(measured_children.borrow_mut());
         for placement in placements {
@@ -579,7 +578,7 @@ impl LayoutBuilderState {
         measured_children: &MeasuredChildren,
         alignment_lines: &mut AlignmentLines,
     ) -> Result<(), NodeError> {
-        let Ok(mut applier) = self.applier.try_borrow_typed() else {
+        let Ok(mut applier) = self.applier.try_borrow() else {
             return self.place_recorded_fallback(
                 *target,
                 placements,
@@ -631,7 +630,7 @@ impl LayoutBuilderState {
         measured_children: &MeasuredChildren,
         alignment_lines: &mut AlignmentLines,
     ) -> Result<(), NodeError> {
-        let mut applier = self.applier.try_borrow_typed().ok();
+        let mut applier = self.applier.try_borrow().ok();
         let mut measured = Some(measured_children.borrow_mut());
         for placement in placements {
             self.place_recorded_or_measure(
@@ -682,7 +681,7 @@ impl LayoutBuilderState {
         drop(measured.take());
         drop(applier.take());
         self.place_unmeasured_subcompose_child(target, placement, alignment_lines)?;
-        *applier = self.applier.try_borrow_typed().ok();
+        *applier = self.applier.try_borrow().ok();
         *measured = Some(measured_children.borrow_mut());
         Ok(())
     }
@@ -697,7 +696,7 @@ impl LayoutBuilderState {
         let recorded = self.measure_node(placement.node_id, inner_constraints, CacheQuery::Ask)?;
         let (policy_position, retained) =
             subcompose_placement(content_offset, placement, &recorded);
-        if let Ok(mut applier) = self.applier.try_borrow_typed() {
+        if let Ok(mut applier) = self.applier.try_borrow() {
             let _placed = read_live_layout_node(&mut applier, placement.node_id, |node| {
                 node.place(retained, node_id, &self.context);
                 node.keep_in_parent();
@@ -710,7 +709,7 @@ impl LayoutBuilderState {
     #[cold]
     #[inline(never)]
     fn unplaced_subcompose_child_changed(&self, node_id: NodeId) -> Result<bool, NodeError> {
-        let Ok(mut applier) = self.applier.try_borrow_typed() else {
+        let Ok(mut applier) = self.applier.try_borrow() else {
             return Ok(true);
         };
         let Ok(unplaced) =

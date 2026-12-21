@@ -15,8 +15,8 @@ const MARKER: Color = Color(0.9, 0.1, 0.3, 1.0);
 
 fn compute_layout(composition: &mut Composition<MemoryApplier>, root: NodeId) -> LayoutTree {
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let layout = applier
         .compute_layout(
             root,
@@ -26,7 +26,7 @@ fn compute_layout(composition: &mut Composition<MemoryApplier>, root: NodeId) ->
             },
         )
         .expect("layout");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     layout
 }
 

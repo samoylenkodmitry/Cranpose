@@ -13,7 +13,7 @@ const ICON_SVG: &[u8] = br##"
 #[test]
 fn svg_painter_renders_through_image_composable() {
     let painter = SvgPainter::from_bytes(ICON_SVG).expect("svg painter");
-    let mut composition = cranpose_ui::run_test_composition({
+    let composition = cranpose_ui::run_test_composition({
         move || {
             Image(
                 painter.clone(),
@@ -30,12 +30,12 @@ fn svg_painter_renders_through_image_composable() {
     let root = composition.root().expect("image root");
     let handle = composition.runtime_handle();
     let layout = {
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle);
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
         let layout = applier
             .compute_layout(root, Size::new(64.0, 64.0))
             .expect("layout");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
         layout
     };
 

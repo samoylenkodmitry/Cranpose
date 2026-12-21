@@ -4,8 +4,8 @@ use std::{
 };
 
 use cranpose_core::{
-    Applier, Composition, Key, MemoryApplier, MutableState, Node, NodeId, SlotId, location_key,
-    movable, with_current_composer,
+    Applier, Composition, Key, MemoryApplier, MutableState, Node, NodeId, SlotId, SlotTable,
+    SlotsHost, location_key, movable, with_current_composer,
 };
 use cranpose_ui::{
     AppContext, LayoutEngine, MeasureResult, Modifier, Placement, Size, SubcomposeMeasureScope,
@@ -151,12 +151,12 @@ fn measure_layout(context: &Rc<AppContext>, composition: &mut Composition<Memory
     context.enter(|| {
         let root = composition.root().expect("subcompose root");
         let runtime = composition.runtime_handle();
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(runtime);
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(runtime);
         applier
             .compute_layout(root, Size::new(320.0, 480.0))
             .expect("subcompose layout");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
     });
 }
 
@@ -457,4 +457,144 @@ fn assert_nested_host_disposal_releases_retained_movable(remove_outer_layout: bo
 fn evicting_or_removing_outer_layout_disposes_nested_retained_movable_content() {
     assert_nested_host_disposal_releases_retained_movable(false);
     assert_nested_host_disposal_releases_retained_movable(true);
+}
+
+struct SecondaryResetState {
+    secondary_slots: Rc<SlotsHost>,
+    reset_result: Rc<RefCell<Option<Result<(), cranpose_core::NodeError>>>>,
+    probe_node_ids: Rc<RefCell<Vec<NodeId>>>,
+    dropped: Rc<Cell<usize>>,
+    retained_lifecycle: Rc<RetainedMovableLifecycle>,
+}
+
+fn render_secondary_slots_with_subcompose(
+    context: &Rc<AppContext>,
+    composition: &mut Composition<MemoryApplier>,
+    state: &SecondaryResetState,
+    show_movable: bool,
+    reset_in_measure: bool,
+) {
+    let sub_slots = Rc::clone(&state.secondary_slots);
+    let sub_slots_for_measure = Rc::clone(&state.secondary_slots);
+    let reset_result = Rc::clone(&state.reset_result);
+    let probe_node_ids = Rc::clone(&state.probe_node_ids);
+    let dropped = Rc::clone(&state.dropped);
+    let retained_lifecycle = Rc::clone(&state.retained_lifecycle);
+    context
+        .enter(|| {
+            composition.render(nested_layout_key(), move || {
+                let sub_slots = Rc::clone(&sub_slots);
+                let sub_slots_for_measure = Rc::clone(&sub_slots_for_measure);
+                let reset_result = Rc::clone(&reset_result);
+                let probe_node_ids = Rc::clone(&probe_node_ids);
+                let dropped = Rc::clone(&dropped);
+                let retained_lifecycle = Rc::clone(&retained_lifecycle);
+                cranpose_ui::Column(
+                    Modifier::empty(),
+                    cranpose_ui::ColumnSpec::default(),
+                    move || {
+                        let probe_node_ids = Rc::clone(&probe_node_ids);
+                        let dropped = Rc::clone(&dropped);
+                        let retained_lifecycle = Rc::clone(&retained_lifecycle);
+                        with_current_composer(|composer| {
+                            composer
+                                .subcompose_in(&sub_slots, None, |_| {
+                                    if show_movable {
+                                        compose_retained_pair(
+                                            &probe_node_ids,
+                                            &dropped,
+                                            &retained_lifecycle,
+                                        );
+                                    }
+                                })
+                                .expect("secondary subcomposition");
+                        });
+                        let sub_slots_for_measure = Rc::clone(&sub_slots_for_measure);
+                        let reset_result = Rc::clone(&reset_result);
+                        cranpose_ui::SubcomposeLayout(
+                            Modifier::empty(),
+                            move |scope, constraints| {
+                                let _children = scope.subcompose(
+                                    SlotId::new(0),
+                                    (show_movable, reset_in_measure),
+                                    || {},
+                                );
+                                if reset_in_measure {
+                                    *reset_result.borrow_mut() =
+                                        Some(sub_slots_for_measure.reset());
+                                }
+                                let (width, height) = constraints.constrain(0.0, 0.0);
+                                MeasureResult::new(Size::new(width, height), Vec::new())
+                            },
+                        );
+                    },
+                );
+            })
+        })
+        .expect("composition render");
+}
+
+#[test]
+fn resetting_secondary_slots_during_subcompose_measure_disposes_via_composition_applier() {
+    let context = AppContext::new();
+    let mut composition = Composition::new(MemoryApplier::new());
+    let state = SecondaryResetState {
+        secondary_slots: Rc::new(SlotsHost::new(SlotTable::new())),
+        reset_result: Rc::new(RefCell::new(None)),
+        probe_node_ids: Rc::new(RefCell::new(Vec::new())),
+        dropped: Rc::new(Cell::new(0)),
+        retained_lifecycle: Rc::new(RetainedMovableLifecycle::default()),
+    };
+
+    render_secondary_slots_with_subcompose(&context, &mut composition, &state, true, false);
+    measure_layout(&context, &mut composition);
+    let probe_ids = state.probe_node_ids.borrow().clone();
+    assert_eq!(probe_ids.len(), RETAINED_MOVABLES);
+
+    // Detach the movables into `secondary_slots`'s retention table, then reset
+    // `secondary_slots` from inside `SubcomposeLayout`'s measure pass. Because
+    // layout runs directly on the composition's live `ConcreteApplierHost`
+    // rather than swapping the applier into a separate `LayoutHost`, the
+    // composition's applier host still holds the real nodes during measure.
+    render_secondary_slots_with_subcompose(&context, &mut composition, &state, false, true);
+    assert_eq!(
+        state.dropped.get(),
+        0,
+        "movables stay retained until measure resets host"
+    );
+    measure_layout(&context, &mut composition);
+
+    state
+        .reset_result
+        .borrow_mut()
+        .take()
+        .expect("subcompose measure policy must run and reset secondary_slots")
+        .expect("resetting secondary_slots during measure must dispose via composition applier");
+
+    assert_eq!(
+        state.dropped.get(),
+        RETAINED_MOVABLES,
+        "retained movable nodes must be removed and dropped from the composition applier"
+    );
+    assert_eq!(
+        state.retained_lifecycle.remembered_drops.get(),
+        RETAINED_MOVABLES
+    );
+    assert_eq!(
+        state.retained_lifecycle.unmounts_saw_state_alive.get(),
+        RETAINED_MOVABLES,
+        "retained movables must unmount while remembered state is alive"
+    );
+    assert_eq!(
+        state.retained_lifecycle.unmounts_saw_state_dropped.get(),
+        0,
+        "retained movables must not unmount after remembered state dropped"
+    );
+    let mut applier = composition.applier_mut();
+    for probe_id in probe_ids {
+        assert!(
+            applier.get_mut(probe_id).is_err(),
+            "disposed movable node {probe_id:?} must no longer exist in the composition applier"
+        );
+    }
 }

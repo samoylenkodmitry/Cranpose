@@ -74,9 +74,6 @@ pub struct AppContext {
     pub(crate) measure_reads: Rc<cranpose_core::internal::NodeReads>,
     pub(crate) text: crate::text::measure::TextService,
     layout_frame_arena: RefCell<crate::layout::FrameLayoutArena>,
-    /// The host the next layout pass lends its applier to; `None` while a
-    /// pass has it.
-    layout_host: RefCell<Option<crate::layout::LayoutHost>>,
     layout_cache_epoch: Cell<u32>,
     layout_cache_floor: Cell<u32>,
     last_fling_velocity_bits: Cell<u32>,
@@ -166,7 +163,6 @@ impl AppContext {
             measure_reads: measure_reads::new(id),
             text: crate::text::measure::TextService::new(),
             layout_frame_arena: RefCell::new(crate::layout::FrameLayoutArena::default()),
-            layout_host: RefCell::new(None),
             layout_cache_epoch: Cell::new(1),
             layout_cache_floor: Cell::new(0),
             last_fling_velocity_bits: Cell::new(0.0f32.to_bits()),
@@ -280,16 +276,6 @@ impl AppContext {
 
     pub(crate) fn replace_layout_frame_arena(&self, arena: crate::layout::FrameLayoutArena) {
         *self.layout_frame_arena.borrow_mut() = arena;
-    }
-
-    /// The host for a layout pass: the one the last pass gave back, or a new
-    /// one when a pass is still running or none ran yet.
-    pub(crate) fn take_layout_host(&self) -> crate::layout::LayoutHost {
-        self.layout_host.borrow_mut().take().unwrap_or_default()
-    }
-
-    pub(crate) fn replace_layout_host(&self, host: crate::layout::LayoutHost) {
-        *self.layout_host.borrow_mut() = Some(host);
     }
 
     pub(crate) fn next_layout_cache_epoch(&self) -> u32 {

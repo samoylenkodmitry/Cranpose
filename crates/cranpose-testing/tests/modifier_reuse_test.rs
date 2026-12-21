@@ -31,12 +31,12 @@ fn test_modifier_value_changes_propagate_to_layout() {
     _app_context.enter(reset_render_state_for_tests);
 
     let run_with_padding = |p: f32| {
-        let mut composition = run_test_composition(move || {
+        let composition = run_test_composition(move || {
             Box(Modifier::empty().padding(p), BoxSpec::default(), || {});
         });
 
         let root = composition.root().expect("has root");
-        let mut applier = composition.applier_mut();
+        let applier = composition.applier_handle();
         let layout = applier
             .compute_layout(
                 root,
@@ -134,7 +134,7 @@ fn test_modifier_order_change() {
     });
 
     let root = composition.root().expect("has root");
-    let mut applier = composition.applier_mut();
+    let applier = composition.applier_handle();
     let layout1 = applier
         .compute_layout(
             root,
@@ -166,7 +166,7 @@ fn test_modifier_order_change() {
     });
 
     let root = composition.root().expect("has root");
-    let mut applier = composition.applier_mut();
+    let applier = composition.applier_handle();
     let layout2 = applier
         .compute_layout(
             root,

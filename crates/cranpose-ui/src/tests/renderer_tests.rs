@@ -13,8 +13,8 @@ fn compute_layout(composition: &mut Composition<MemoryApplier>, root: NodeId) ->
     let handle = composition.runtime_handle();
 
     {
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle);
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
         let result = applier
             .compute_layout(
                 root,
@@ -24,7 +24,7 @@ fn compute_layout(composition: &mut Composition<MemoryApplier>, root: NodeId) ->
                 },
             )
             .expect("layout");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
         result
     }
 }

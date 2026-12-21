@@ -266,7 +266,7 @@ fn dynamic_shader_handles_bind_render_and_backdrop_effects() {
         .expect("shader handle script validates");
 
     let view_session = session.clone();
-    let mut composition = run_test_composition(move || {
+    let composition = run_test_composition(move || {
         ScriptView(view_session.clone());
     });
     assert_eq!(
@@ -276,11 +276,11 @@ fn dynamic_shader_handles_bind_render_and_backdrop_effects() {
     );
     let root = composition.root().expect("root node created");
     let runtime_handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(runtime_handle);
-    let measured = measure_layout(&mut applier, root, Size::new(300.0, 200.0))
-        .expect("layout measures cleanly");
-    applier.clear_runtime_handle();
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(runtime_handle);
+    let measured =
+        measure_layout(&applier, root, Size::new(300.0, 200.0)).expect("layout measures cleanly");
+    applier.borrow().clear_runtime_handle();
 
     let tree = measured.layout_tree().expect("layout tree exists");
     let mut render_effects = Vec::new();

@@ -95,14 +95,14 @@ fn screen() {
 }
 
 fn composed_screen() -> TestComposition {
-    let mut composition = run_test_composition(screen);
+    let composition = run_test_composition(screen);
     let root = composition.root().expect("a composed root");
     let handle = composition.runtime_handle();
     {
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle);
-        measure_layout(&mut applier, root, Size::new(400.0, 800.0)).expect("the screen measures");
-        applier.clear_runtime_handle();
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
+        measure_layout(&applier, root, Size::new(400.0, 800.0)).expect("the screen measures");
+        applier.borrow().clear_runtime_handle();
     }
     let observed: OwnedMutableState<u32> = ownedMutableStateOf(7);
     std::mem::forget(register_apply_observer(Rc::new(move |_, _| {

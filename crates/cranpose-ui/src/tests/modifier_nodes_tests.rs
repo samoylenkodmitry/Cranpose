@@ -859,13 +859,13 @@ fn pointer_input_scope_size_is_filled_by_the_layout_pass() {
 
     let layout_at = |composition: &mut crate::TestComposition, size: Size| {
         let handle = composition.runtime_handle();
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle);
-        crate::measure_layout(&mut applier, root, size).expect("layout measurement");
-        crate::build_layout_tree_from_applier(&mut applier, root)
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
+        crate::measure_layout(&applier, root, size).expect("layout measurement");
+        crate::build_layout_tree_from_applier(&mut applier.borrow(), root)
             .expect("layout tree build")
             .expect("layout tree present");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
     };
 
     layout_at(

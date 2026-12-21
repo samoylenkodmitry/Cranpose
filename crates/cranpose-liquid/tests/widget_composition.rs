@@ -25,7 +25,7 @@ fn themed(content: impl FnMut() + 'static) {
 
 fn composed_in_theme_and_popup_host(content: impl Fn() + 'static) {
     let content = Rc::new(content);
-    let mut composition = run_test_composition(move || {
+    let composition = run_test_composition(move || {
         let content = Rc::clone(&content);
         let mut host = move || {
             let content = Rc::clone(&content);
@@ -37,14 +37,14 @@ fn composed_in_theme_and_popup_host(content: impl Fn() + 'static) {
         .root()
         .expect("the composition produced no root node");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let measured = cranpose_ui::measure_layout(
-        &mut applier,
+        &applier,
         root,
         cranpose_ui_graphics::Size::new(400.0, 800.0),
     );
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     measured.expect("the tree measures");
 }
 

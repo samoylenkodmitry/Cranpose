@@ -221,7 +221,7 @@ fn lazy_edge_drag_updates_shared_effect() {
     let _app_context = crate::render_state::app_context_test_scope();
     with_test_runtime(|| {
         let list_state = Rc::new(Cell::new(None));
-        let mut composition = crate::run_test_composition({
+        let composition = crate::run_test_composition({
             let list_state = Rc::clone(&list_state);
             move || {
                 let state = rememberLazyListState();
@@ -244,8 +244,8 @@ fn lazy_edge_drag_updates_shared_effect() {
         let root = composition.root().expect("lazy list root");
         let handle = composition.runtime_handle();
         {
-            let mut applier = composition.applier_mut();
-            applier.set_runtime_handle(handle);
+            let applier = composition.applier_handle();
+            applier.borrow().set_runtime_handle(handle);
             applier
                 .compute_layout(
                     root,
@@ -255,7 +255,7 @@ fn lazy_edge_drag_updates_shared_effect() {
                     },
                 )
                 .expect("layout");
-            applier.clear_runtime_handle();
+            applier.borrow().clear_runtime_handle();
         }
         let _ = crate::render_state::take_measure_repass_nodes();
         let (handler, _chain) =
@@ -998,7 +998,7 @@ fn lazy_wheel_scroll_preserves_input_delta_after_viewport_measurement() {
     with_test_runtime(|| {
         let measure_wheel_delta = |list_height: f32, root_height: f32, wheel_delta: f32| {
             let list_state = Rc::new(Cell::new(None));
-            let mut composition = crate::run_test_composition({
+            let composition = crate::run_test_composition({
                 let list_state = Rc::clone(&list_state);
                 move || {
                     let state = rememberLazyListState();
@@ -1021,8 +1021,8 @@ fn lazy_wheel_scroll_preserves_input_delta_after_viewport_measurement() {
             let root = composition.root().expect("lazy list root");
             let handle = composition.runtime_handle();
             {
-                let mut applier = composition.applier_mut();
-                applier.set_runtime_handle(handle);
+                let applier = composition.applier_handle();
+                applier.borrow().set_runtime_handle(handle);
                 let _ = applier
                     .compute_layout(
                         root,
@@ -1032,7 +1032,7 @@ fn lazy_wheel_scroll_preserves_input_delta_after_viewport_measurement() {
                         },
                     )
                     .expect("layout");
-                applier.clear_runtime_handle();
+                applier.borrow().clear_runtime_handle();
             }
             assert!(
                 list_state.layout_info().viewport_size > 0.0,
@@ -1574,7 +1574,7 @@ fn vertical_scroll_box_bottom_reachable_at_fractional_density() {
 
         let scroll_state = ScrollState::new(0.0);
         let scroll_state_for_content = scroll_state;
-        let mut composition = crate::run_test_composition(move || {
+        let composition = crate::run_test_composition(move || {
             // Every item is a whole 177 px at the density: the spacers snap
             // to device pixels as Compose's `roundToPx` does.
             crate::density::ProvideDensity(crate::density::Density::new(density, 1.0), || {
@@ -1593,10 +1593,10 @@ fn vertical_scroll_box_bottom_reachable_at_fractional_density() {
         let root = composition.root().expect("scroll column root");
         let handle = composition.runtime_handle();
         {
-            let mut applier = composition.applier_mut();
-            applier.set_runtime_handle(handle);
+            let applier = composition.applier_handle();
+            applier.borrow().set_runtime_handle(handle);
             measure_layout(
-                &mut applier,
+                &applier,
                 root,
                 Size {
                     width: 320.0,
@@ -1604,7 +1604,7 @@ fn vertical_scroll_box_bottom_reachable_at_fractional_density() {
                 },
             )
             .expect("layout measurement");
-            applier.clear_runtime_handle();
+            applier.borrow().clear_runtime_handle();
         }
 
         let content_dp = item_dp * item_count as f32;
@@ -2028,7 +2028,7 @@ fn an_ordinary_scroll_still_claims_the_drag() {
 fn centered_child_top() -> f32 {
     let child = Rc::new(Cell::new(None));
     let slot = Rc::clone(&child);
-    let mut composition = crate::run_test_composition(move || {
+    let composition = crate::run_test_composition(move || {
         let scroll = cranpose_core::remember(|| ScrollState::new(0.0)).with(|scroll| *scroll);
         let slot = Rc::clone(&slot);
         Column(
@@ -2047,10 +2047,10 @@ fn centered_child_top() -> f32 {
     });
     let root = composition.root().expect("scroll column root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     measure_layout(
-        &mut applier,
+        &applier,
         root,
         Size {
             width: 320.0,
@@ -2059,11 +2059,12 @@ fn centered_child_top() -> f32 {
     )
     .expect("layout measurement");
     let top = applier
+        .borrow()
         .with_node::<crate::LayoutNode, _>(child.get().expect("child id"), |node| {
             node.layout_state().position().y
         })
         .expect("child node");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     top
 }
 

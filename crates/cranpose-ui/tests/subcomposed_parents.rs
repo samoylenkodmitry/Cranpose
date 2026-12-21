@@ -84,12 +84,12 @@ fn compose(context: &Rc<AppContext>, composition: &mut Composition<MemoryApplier
     context.enter(|| {
         let root = composition.root().expect("the subcompose layout");
         let runtime = composition.runtime_handle();
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(runtime);
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(runtime);
         applier
             .compute_layout(root, Size::new(100.0, 100.0))
             .expect("the layout");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
     });
 }
 

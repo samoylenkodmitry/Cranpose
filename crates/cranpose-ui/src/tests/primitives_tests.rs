@@ -83,14 +83,14 @@ fn column_with_alignment_updates_node_fields() {
 }
 
 fn measure_subcompose_node(
-    composition: &mut Composition<MemoryApplier>,
+    composition: &Composition<MemoryApplier>,
     handle: &cranpose_core::RuntimeHandle,
     root: NodeId,
     constraints: Constraints,
 ) {
-    let mut applier_guard = composition.applier_mut();
+    let applier = composition.applier_handle();
     measure_subcompose_with(
-        &mut applier_guard,
+        &applier,
         handle,
         root,
         constraints,
@@ -99,16 +99,16 @@ fn measure_subcompose_node(
 }
 
 fn capture_subcompose_child_constraints(
-    composition: &mut Composition<MemoryApplier>,
+    composition: &Composition<MemoryApplier>,
     handle: &cranpose_core::RuntimeHandle,
     root: NodeId,
     constraints: Constraints,
 ) -> Vec<Constraints> {
     let captured = Rc::new(RefCell::new(Vec::new()));
     let captured_handle = Rc::clone(&captured);
-    let mut applier_guard = composition.applier_mut();
+    let applier = composition.applier_handle();
     measure_subcompose_with(
-        &mut applier_guard,
+        &applier,
         handle,
         root,
         constraints,
@@ -117,7 +117,6 @@ fn capture_subcompose_child_constraints(
             cranpose_ui_layout::Placeable::value(0.0, 0.0, child_id)
         }),
     );
-    drop(applier_guard);
     captured.borrow().clone()
 }
 
@@ -127,10 +126,10 @@ fn render_texts(
     size: Size,
 ) -> Vec<String> {
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let layout = applier.compute_layout(root, size).expect("layout");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     let renderer = HeadlessRenderer::new();
     let scene = renderer.render(&layout);
     scene
@@ -145,10 +144,10 @@ fn render_texts(
 
 fn measure_root(composition: &mut Composition<MemoryApplier>, root: NodeId, size: Size) {
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let _ = applier.compute_layout(root, size).expect("layout");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
 }
 
 fn assert_box_with_constraints_branch_toggle<F>(
@@ -508,7 +507,7 @@ fn layout_column_produces_expected_measurements() {
 
     let root = composition.root().expect("root node");
     let layout_tree = composition
-        .applier_mut()
+        .applier_handle()
         .compute_layout(
             root,
             Size {
@@ -569,7 +568,7 @@ fn modifier_offset_translates_layout() {
 
     let root = composition.root().expect("root node");
     let layout_tree = composition
-        .applier_mut()
+        .applier_handle()
         .compute_layout(
             root,
             Size {
@@ -618,7 +617,7 @@ fn box_with_constraints_composes_different_content() {
     let handle = composition.runtime_handle();
 
     measure_subcompose_node(
-        &mut composition,
+        &composition,
         &handle,
         root,
         Constraints::tight(200.0, 100.0),
@@ -626,12 +625,7 @@ fn box_with_constraints_composes_different_content() {
 
     assert_eq!(record.borrow().as_slice(), ["wide"]);
 
-    measure_subcompose_node(
-        &mut composition,
-        &handle,
-        root,
-        Constraints::tight(80.0, 50.0),
-    );
+    measure_subcompose_node(&composition, &handle, root, Constraints::tight(80.0, 50.0));
 
     assert_eq!(record.borrow().as_slice(), ["wide", "narrow"]);
 }
@@ -662,8 +656,8 @@ fn box_with_constraints_places_child_modifier_offset() {
 
     let root = composition.root().expect("root node");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let _layout_tree = applier
         .compute_layout(
             root,
@@ -675,9 +669,10 @@ fn box_with_constraints_places_child_modifier_offset() {
         .expect("compute layout");
     let child_node_id = child_id.get().expect("subcomposed child id");
     let position = applier
+        .borrow()
         .with_node::<LayoutNode, _>(child_node_id, |node| node.position())
         .expect("subcomposed child layout node");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     assert_eq!(position.x, -10.0);
     assert_eq!(position.y, -14.0);
 }
@@ -706,7 +701,7 @@ fn box_with_constraints_reacts_to_constraint_changes() {
 
     for width in [120.0, 60.0] {
         let constraints = Constraints::tight(width, 40.0);
-        measure_subcompose_node(&mut composition, &handle, root, constraints);
+        measure_subcompose_node(&composition, &handle, root, constraints);
     }
 
     assert_eq!(invocations.get(), 2);
@@ -790,7 +785,7 @@ fn box_with_constraints_measures_children_with_finite_constraints() {
     let root = composition.root().expect("root node");
     let handle = composition.runtime_handle();
     let captured = capture_subcompose_child_constraints(
-        &mut composition,
+        &composition,
         &handle,
         root,
         Constraints::tight(120.0, 80.0),
@@ -1253,7 +1248,7 @@ fn test_fill_max_width_respects_parent_bounds() {
 
     let root = composition.root().expect("root node");
     let layout_tree = composition
-        .applier_mut()
+        .applier_handle()
         .compute_layout(
             root,
             Size {
@@ -1384,7 +1379,7 @@ fn test_fill_max_width_with_background_and_double_padding() {
 
     let root = composition.root().expect("root node");
     let layout_tree = composition
-        .applier_mut()
+        .applier_handle()
         .compute_layout(
             root,
             Size {
@@ -1507,7 +1502,7 @@ fn fill_max_width_tracks_bounded_parent_width() {
 
     let root = composition.root().expect("root node");
     let layout_tree = composition
-        .applier_mut()
+        .applier_handle()
         .compute_layout(
             root,
             Size {
@@ -1607,7 +1602,7 @@ fn wrap_column_with_fill_child_uses_bounded_width() {
 
     let root = composition.root().expect("root node");
     let layout_tree = composition
-        .applier_mut()
+        .applier_handle()
         .compute_layout(
             root,
             Size {
@@ -1715,7 +1710,7 @@ fn fill_child_respects_explicit_parent_width() {
 
     let root = composition.root().expect("root node");
     let layout_tree = composition
-        .applier_mut()
+        .applier_handle()
         .compute_layout(
             root,
             Size {
@@ -1799,7 +1794,7 @@ fn fill_max_height_child_clamps_to_parent() {
 
     let root = composition.root().expect("root node");
     let layout_tree = composition
-        .applier_mut()
+        .applier_handle()
         .compute_layout(
             root,
             Size {
@@ -1868,7 +1863,7 @@ fn modifier_chain_text_with_padding() {
 
     let root = composition.root().expect("root node");
     let layout_tree = composition
-        .applier_mut()
+        .applier_handle()
         .compute_layout(
             root,
             Size {
@@ -1919,7 +1914,7 @@ fn modifier_chain_size_enforcement() {
 
     let root = composition.root().expect("root node");
     let layout_tree = composition
-        .applier_mut()
+        .applier_handle()
         .compute_layout(
             root,
             Size {
@@ -1972,7 +1967,7 @@ fn modifier_chain_padding_then_size() {
 
     let root = composition.root().expect("root node");
     let layout_tree = composition
-        .applier_mut()
+        .applier_handle()
         .compute_layout(
             root,
             Size {
@@ -2026,7 +2021,7 @@ fn modifier_chain_size_then_padding() {
 
     let root = composition.root().expect("root node");
     let layout_tree = composition
-        .applier_mut()
+        .applier_handle()
         .compute_layout(
             root,
             Size {
@@ -2097,7 +2092,7 @@ fn flow_row_widget_wraps_spacers_and_applies_spacing() {
 
     let root = composition.root().expect("root node");
     let layout_tree = composition
-        .applier_mut()
+        .applier_handle()
         .compute_layout(
             root,
             Size {

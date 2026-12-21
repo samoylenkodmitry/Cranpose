@@ -52,7 +52,7 @@ fn red_where_the_owner_moves(second: Option<f32>) -> [bool; 3] {
     let center_x = Rc::new(Cell::new(0.0f32));
     let panel_node = Rc::new(Cell::new(None));
     let (x, node) = (Rc::clone(&center_x), Rc::clone(&panel_node));
-    let mut composition = cranpose_ui::run_test_composition(move || {
+    let composition = cranpose_ui::run_test_composition(move || {
         let (x, node) = (Rc::clone(&x), Rc::clone(&node));
         let plane = Arc::new(Mesh::plane());
         Box(
@@ -104,8 +104,8 @@ fn red_where_the_owner_moves(second: Option<f32>) -> [bool; 3] {
     let panel = panel_node.get().expect("the panel node");
     let root = composition.root().expect("a root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     applier
         .compute_layout(
             root,
@@ -116,13 +116,13 @@ fn red_where_the_owner_moves(second: Option<f32>) -> [bool; 3] {
         )
         .expect("layout");
     let mut scene = Scene::default();
-    scene.rebuild_from_applier(&mut applier, root);
+    scene.rebuild_from_applier(&mut applier.borrow(), root);
     // Each move changes the panel's layer alone, so the updates after the
     // first may take a shorter way to it.
     let red_at_middle = [-100.0f32, 0.0, 100.0].map(|x| {
         center_x.set(x);
         scene.update_from_applier(
-            &mut applier,
+            &mut applier.borrow(),
             root,
             &[(panel, cranpose_render_common::NodeUpdate::Layer)],
         );
@@ -132,6 +132,6 @@ fn red_where_the_owner_moves(second: Option<f32>) -> [bool; 3] {
         let index = (row * WIDTH as usize + column) * 4;
         frame[index] > 200 && frame[index + 1] < 40
     });
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     red_at_middle
 }

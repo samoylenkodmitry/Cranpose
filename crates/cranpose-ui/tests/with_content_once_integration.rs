@@ -40,11 +40,11 @@ fn render_with_content(
     let root = composition.root().expect("the composition has a root");
     let runtime = composition.runtime_handle();
     let layout = {
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(runtime);
-        let measured = cranpose_ui::measure_layout(&mut applier, root, Size::new(80.0, 80.0))
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(runtime);
+        let measured = cranpose_ui::measure_layout(&applier, root, Size::new(80.0, 80.0))
             .expect("the composition measures");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
         measured.into_layout_tree().expect("the tree is available")
     };
     let renderer = HeadlessRenderer::new();

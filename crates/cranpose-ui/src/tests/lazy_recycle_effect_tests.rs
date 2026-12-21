@@ -18,12 +18,12 @@ const VIEWPORT: ViewportSize = ViewportSize {
 
 fn measure(composition: &mut TestComposition, root: NodeId) {
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let layout = applier
         .compute_layout(root, VIEWPORT)
         .expect("layout measurement");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     drop(applier);
     HeadlessRenderer::new().render(&layout);
     composition.runtime_handle().drain_ui();

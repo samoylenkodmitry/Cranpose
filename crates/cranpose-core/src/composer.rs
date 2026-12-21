@@ -37,7 +37,7 @@ use parent_frame::{InitialParentFrame, push_root_frame};
 pub(crate) use parent_frame::{ParentAttachMode, ParentFrame};
 pub(crate) use runtime_state::{ComposerRuntimeState, HostTableDisposal};
 pub(crate) use scope_frame::ScopeFrame;
-use subcompose_slot::{SubcomposeSite, measure_slot_state, subcompose_slot_at};
+use subcompose_slot::{SubcomposeSite, subcompose_measure_slot, subcompose_slot_at};
 use subcompose_stack::{SubcomposeFrame, SubcomposeStack};
 pub use value_slots::ValueSlotHandle;
 
@@ -829,21 +829,21 @@ impl Composer {
             return Ok(());
         }
         self.apply_pending_commands()?;
-        Self::dispose_measure_subcomposed_nodes(&self.core.applier, disposal)
+        detach::dispose_subcomposed_nodes(&*self.core.applier, disposal)
     }
 
     /// Disposes what a measure-time subcomposition dropped from `applier`, as
     /// [`Self::dispose_subcomposed_nodes`] does under a composer, for a pass
     /// [`Self::subcompose_measure_slot`] ran.
-    pub fn dispose_measure_subcomposed_nodes(
-        applier: &Rc<dyn ApplierHost>,
+    #[inline]
+    pub fn dispose_measure_subcomposed_nodes<A: Applier + 'static>(
+        applier: &crate::ApplierHandle<A>,
         disposal: crate::subcompose::SubcomposeDisposal,
     ) -> Result<(), NodeError> {
         if disposal.nodes.is_empty() && disposal.slot_hosts.is_empty() {
             return Ok(());
         }
-        let disposal = crate::NodeDisposal::from_subcomposed(disposal, &*applier.borrow_dyn());
-        applier.dispose_nodes(disposal)
+        detach::dispose_subcomposed_nodes(applier.host_ref(), disposal)
     }
 
     /// Checks if a node has no parent (is a root node).
@@ -1304,22 +1304,15 @@ impl Composer {
     /// composer, as [`Self::subcompose_slot_with_context`] does under one:
     /// the nodes go to `applier` under `root`, in the measure phase. A host
     /// without a runtime state takes a new one bound to `applier`.
-    pub fn subcompose_measure_slot<R>(
-        applier: &Rc<dyn ApplierHost>,
+    pub fn subcompose_measure_slot<A: Applier + 'static, R>(
+        applier: &crate::ApplierHandle<A>,
         runtime: &RuntimeHandle,
         slots: &Rc<SlotsHost>,
         root: NodeId,
         context: &CapturedCompositionContext,
         f: impl FnOnce(&Self) -> R,
     ) -> Result<(R, Vec<RecomposeScope>), NodeError> {
-        let site = SubcomposeSite {
-            applier,
-            runtime,
-            phase: crate::Phase::Measure,
-            locals_changed: false,
-        };
-        let new_state = || measure_slot_state(applier, context);
-        subcompose_slot_at(site, new_state, slots, Some(root), context, f)
+        subcompose_measure_slot(applier, runtime, slots, root, context, f)
     }
 
     fn attach_root_nodes(&self, root_nodes: RootNodeIds) {

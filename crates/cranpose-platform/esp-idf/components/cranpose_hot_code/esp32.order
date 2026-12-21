@@ -290,7 +290,6 @@
   *(.literal._RINvYINtNtCs*_13cranpose_core5state12MutableStatefEINt*16StateArenaHandlefE14try_with_inneruNCNvM***8is_alive0E* .text._RINvYINtNtCs*_13cranpose_core5state12MutableStatefEINt*16StateArenaHandlefE14try_with_inneruNCNvM***8is_alive0E*)
   *(.literal._RNvX*NtNtCs*_11cranpose_ui6layout23layout_child_measurableNt*21LayoutChildMeasurableNtNtCs*_18cranpose_ui_layout4core10Measurable13measured_hold* .text._RNvX*NtNtCs*_11cranpose_ui6layout23layout_child_measurableNt*21LayoutChildMeasurableNtNtCs*_18cranpose_ui_layout4core10Measurable13measured_hold*)
   *(.literal._RNvM*NtCs*_11cranpose_ui16text_field_focusNt*19TextFieldFocusState17has_focused_field* .text._RNvM*NtCs*_11cranpose_ui16text_field_focusNt*19TextFieldFocusState17has_focused_field*)
-  *(.literal._RNvX*NtCs*_11cranpose_ui6layoutNt*16ApplierSlotGuardNtNtNtCs*_4core3ops4drop4Drop4drop* .text._RNvX*NtCs*_11cranpose_ui6layoutNt*16ApplierSlotGuardNtNtNtCs*_4core3ops4drop4Drop4drop*)
   *(.literal._RNvNtCs*_20cranpose_ui_graphics14text_primitive14text_primitive* .text._RNvNtCs*_20cranpose_ui_graphics14text_primitive14text_primitive*)
   *(.literal._RNvX*NtNtCs*_13cranpose_core14memory_applier12applier_implNt*13MemoryApplierNtNt*7applier7Applier7get_mut* .text._RNvX*NtNtCs*_13cranpose_core14memory_applier12applier_implNt*13MemoryApplierNtNt*7applier7Applier7get_mut*)
   *(.literal._RNvNtNtCs*_11cranpose_ui7widgets6layout16emit_layout_node* .text._RNvNtNtCs*_11cranpose_ui7widgets6layout16emit_layout_node*)

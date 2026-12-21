@@ -44,10 +44,10 @@ pub(crate) fn layout_composition(
 ) -> LayoutTree {
     let root = composition.root().expect("composition root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let layout = applier.compute_layout(root, viewport).expect("layout");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     layout
 }
 

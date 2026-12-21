@@ -444,10 +444,10 @@ fn layout(composition: &mut Composition<MemoryApplier>, root: NodeId) -> Vec<[u3
     }
 
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     measure_layout_with_options(
-        &mut applier,
+        &applier,
         root,
         Size::new(400.0, 800.0),
         MeasureLayoutOptions {
@@ -456,10 +456,10 @@ fn layout(composition: &mut Composition<MemoryApplier>, root: NodeId) -> Vec<[u3
         },
     )
     .expect("layout pass");
-    let tree = build_layout_tree_from_applier(&mut applier, root)
+    let tree = build_layout_tree_from_applier(&mut applier.borrow(), root)
         .expect("live layout tree")
         .expect("composition has a root");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     let mut nodes = Vec::new();
     flatten(tree.root(), &mut nodes);
     nodes

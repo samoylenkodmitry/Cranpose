@@ -124,10 +124,10 @@ impl Fixture {
     fn measure(&mut self) {
         let root = self.composition.root().expect("lazy list root");
         let runtime = self.composition.runtime_handle();
-        let mut applier = self.composition.applier_mut();
-        applier.set_runtime_handle(runtime);
-        measure_layout(&mut applier, root, ROOT_SIZE).expect("scroll layout");
-        applier.clear_runtime_handle();
+        let applier = self.composition.applier_handle();
+        applier.borrow().set_runtime_handle(runtime);
+        measure_layout(&applier, root, ROOT_SIZE).expect("scroll layout");
+        applier.borrow().clear_runtime_handle();
     }
 }
 

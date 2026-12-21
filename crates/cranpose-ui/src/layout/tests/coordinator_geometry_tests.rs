@@ -18,7 +18,7 @@ fn with_measured_child<R>(
     content: impl Fn() + Clone + 'static,
     inspect: impl FnOnce(&mut LayoutNode) -> R,
 ) -> R {
-    let mut composition = crate::run_test_composition(move || {
+    let composition = crate::run_test_composition(move || {
         crate::widgets::Layout(
             Modifier::empty(),
             BoxMeasurePolicy::new(Alignment::TOP_START, false),
@@ -27,18 +27,19 @@ fn with_measured_child<R>(
     });
     let root = composition.root().expect("composition root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
-    measure_layout(&mut applier, root, Size::new(100.0, 100.0)).expect("layout measurement");
-    let child: NodeId = applier
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
+    measure_layout(&applier, root, Size::new(100.0, 100.0)).expect("layout measurement");
+    let mut borrowed = applier.borrow();
+    let child: NodeId = borrowed
         .with_node::<LayoutNode, _>(root, |node| {
             node.children.ids().first().expect("root child")
         })
         .expect("root node");
-    let result = applier
+    let result = borrowed
         .with_node::<LayoutNode, _>(child, inspect)
         .expect("child node");
-    applier.clear_runtime_handle();
+    borrowed.clear_runtime_handle();
     result
 }
 

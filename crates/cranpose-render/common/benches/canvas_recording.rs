@@ -59,7 +59,7 @@ fn emit_arcs_range(
 fn run_case(arcs: usize, readers: usize) {
     let angle = Rc::new(Cell::new(0.0f32));
     let draw_angle = Rc::clone(&angle);
-    let mut composition = run_test_composition(move || {
+    let composition = run_test_composition(move || {
         let draw_angle = Rc::clone(&draw_angle);
         Canvas(
             Modifier::empty().size(Size::new(256.0, 256.0)),
@@ -71,13 +71,13 @@ fn run_case(arcs: usize, readers: usize) {
     });
     let root = composition.root().expect("composed Canvas root");
     let runtime = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(runtime);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(runtime);
     applier
         .compute_layout(root, Size::new(256.0, 256.0))
         .expect("Canvas layout");
     let mut graph = Scene::new();
-    graph.rebuild_from_applier(&mut applier, root);
+    graph.rebuild_from_applier(&mut applier.borrow(), root);
     let initial_fingerprint = canvas_run(graph.root_layer().expect("a scene"))
         .expect("initial Canvas")
         .recording
@@ -85,7 +85,7 @@ fn run_case(arcs: usize, readers: usize) {
     let mut retained: [Option<Arc<ShapeRecorder>>; 4] = std::array::from_fn(|_| None);
     let mut frame = |tick: usize, graph: &mut Scene| {
         angle.set(tick as f32 * 0.005);
-        graph.rebuild_from_applier(&mut applier, root);
+        graph.rebuild_from_applier(&mut applier.borrow(), root);
         let run = canvas_run(graph.root_layer().expect("a scene")).expect("recorded Canvas");
         assert_eq!(run.recording.len(), arcs);
         if readers != 0 {
@@ -111,7 +111,7 @@ fn run_case(arcs: usize, readers: usize) {
         initial_fingerprint, fingerprint,
         "Canvas angle must advance"
     );
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     println!(
         "{{\"benchmark\":\"canvas_recording\",\"arcs\":{arcs},\"retained_generations\":{readers},\"frames\":{FRAMES},\"allocations\":{},\"reallocations\":{},\"bytes_allocated\":{},\"bytes_deallocated\":{},\"ns_per_frame\":{},\"fingerprint\":{fingerprint}}}",
         stats.allocations,
@@ -305,7 +305,7 @@ fn run_with_content_case(arcs: usize) {
     let draw_angle = Rc::clone(&angle);
     let parent_id = Rc::clone(&parent_slot);
     let content_id = Rc::clone(&content_slot);
-    let mut composition = run_test_composition(move || {
+    let composition = run_test_composition(move || {
         let draw_calls = Rc::clone(&draw_calls);
         let draw_angle = Rc::clone(&draw_angle);
         let parent_id = Rc::clone(&parent_id);
@@ -341,13 +341,13 @@ fn run_with_content_case(arcs: usize) {
     let parent = parent_slot.get().expect("with-content parent");
     let content = content_slot.get().expect("with-content child");
     let runtime = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(runtime);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(runtime);
     applier
         .compute_layout(root, Size::new(256.0, 256.0))
         .expect("with-content layout");
     let mut graph = Scene::new();
-    graph.rebuild_from_applier(&mut applier, root);
+    graph.rebuild_from_applier(&mut applier.borrow(), root);
     let initial_runs = runs_for_node(&graph, parent);
     assert_eq!(
         initial_runs.len(),
@@ -375,11 +375,11 @@ fn run_with_content_case(arcs: usize) {
         }) if color == Color::RED
     ));
 
-    let mut update = |tick: usize, graph: &mut Scene| {
+    let update = |tick: usize, graph: &mut Scene| {
         angle.set(tick as f32 * 0.005);
         assert!(
             graph.update_from_applier(
-                &mut applier,
+                &mut applier.borrow(),
                 root,
                 &[(parent, cranpose_render_common::NodeUpdate::Content)]
             ),
@@ -428,7 +428,7 @@ fn run_with_content_case(arcs: usize) {
         initial_fingerprint, fingerprint,
         "updated arcs change the public recording"
     );
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     println!(
         "{{\"benchmark\":\"canvas_with_content\",\"arcs\":{arcs},\"frames\":{FRAMES},\"canvas_callbacks\":{callbacks},\"callbacks_per_frame\":{},\"allocations\":{},\"reallocations\":{},\"bytes_allocated\":{},\"bytes_deallocated\":{},\"ns_per_frame\":{},\"fingerprint\":{fingerprint},\"primitive_count\":{arcs},\"content_markers\":1}}",
         callbacks as f64 / FRAMES as f64,
@@ -543,7 +543,7 @@ fn run_property_case(arcs: usize, layers_first: bool) {
     let layer_angle = Rc::clone(&angle);
     let canvas_draw_calls = Rc::clone(&draw_calls);
     let canvas_node_slot = Rc::clone(&canvas_node);
-    let mut composition = run_test_composition(move || {
+    let composition = run_test_composition(move || {
         let layer_angle = Rc::clone(&layer_angle);
         let canvas_draw_calls = Rc::clone(&canvas_draw_calls);
         let canvas_id = Canvas(
@@ -563,24 +563,24 @@ fn run_property_case(arcs: usize, layers_first: bool) {
     let composition_root = composition.root().expect("composed Canvas root");
     let canvas_node = canvas_node.get().expect("Canvas node was composed");
     let runtime = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(runtime);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(runtime);
     applier
         .compute_layout(composition_root, Size::new(256.0, 256.0))
         .expect("Canvas layout");
     let mut initial = Scene::new();
-    initial.rebuild_from_applier(&mut applier, composition_root);
+    initial.rebuild_from_applier(&mut applier.borrow(), composition_root);
     let initial_transform = transform_points(initial.root_layer().expect("a scene"), canvas_node)
         .expect("initial Canvas node transform");
     let mut content_graph = Scene::new();
-    content_graph.rebuild_from_applier(&mut applier, composition_root);
+    content_graph.rebuild_from_applier(&mut applier.borrow(), composition_root);
     let mut layer_graph = initial;
     let initial_calls = draw_calls.get();
-    let mut measure = |layers_only, graph: &mut Scene| {
+    let measure = |layers_only, graph: &mut Scene| {
         run_property_mode(
             arcs,
             layers_only,
-            (&mut applier, composition_root),
+            (&mut *applier.borrow(), composition_root),
             canvas_node,
             &angle,
             &draw_calls,
@@ -604,7 +604,7 @@ fn run_property_case(arcs: usize, layers_first: bool) {
     assert_eq!(content_calls, FRAMES);
     assert_eq!(layer.callbacks, 0);
     assert_eq!(draw_calls.get(), initial_calls + WARMUP + FRAMES);
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     for (mode, result) in [("content", content), ("layers", layer)] {
         println!(
             "{{\"benchmark\":\"canvas_property_animation\",\"mode\":\"{mode}\",\"arcs\":{arcs},\"frames\":{FRAMES},\"canvas_callbacks\":{},\"allocations\":{},\"reallocations\":{},\"bytes_allocated\":{},\"bytes_deallocated\":{},\"ns_per_frame\":{},\"fingerprint\":{},\"primitive_count\":{},\"rotation_bits\":{},\"transform_points\":[{},{},{},{}]}}",

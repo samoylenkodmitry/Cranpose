@@ -206,7 +206,6 @@
   *(.literal._RNvNtNtCs*_22cranpose_render_common13scene_builder13parent_origin15children_origin* .text._RNvNtNtCs*_22cranpose_render_common13scene_builder13parent_origin15children_origin*)
   *(.literal._RINvNtCs*_13cranpose_core10subcompose23retained_capture_key_equE* .text._RINvNtCs*_13cranpose_core10subcompose23retained_capture_key_equE*)
   *(.literal._RNvNtNtCs*_22cranpose_render_pixels8pipeline8in_place17pushed_by_earlier* .text._RNvNtNtCs*_22cranpose_render_pixels8pipeline8in_place17pushed_by_earlier*)
-  *(.literal._RNvX*NtCs*_11cranpose_ui6layoutNt*16ApplierSlotGuardNtNtNtCs*_4core3ops4drop4Drop4drop* .text._RNvX*NtCs*_11cranpose_ui6layoutNt*16ApplierSlotGuardNtNtNtCs*_4core3ops4drop4Drop4drop*)
   *(.literal._RNvM*NtCs*_11cranpose_ui11modal_nodesNt*10ModalNodes12set_counting* .text._RNvM*NtCs*_11cranpose_ui11modal_nodesNt*10ModalNodes12set_counting*)
   *(.literal._RNvM*NtNtCs*_11cranpose_ui4text12layout_inputNt*14ParagraphSpans5spans* .text._RNvM*NtNtCs*_11cranpose_ui4text12layout_inputNt*14ParagraphSpans5spans*)
   *(.literal._RNvX*NtCs*_11cranpose_ui14modifier_nodesNt*16SizeReporterNodeNtNtCs*_19cranpose_foundation8modifier12ModifierNode14as_layout_node* .text._RNvX*NtCs*_11cranpose_ui14modifier_nodesNt*16SizeReporterNodeNtNtCs*_19cranpose_foundation8modifier12ModifierNode14as_layout_node*)

@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use cranpose_core::{Applier, MemoryApplier, NodeId};
+use cranpose_core::{Applier, ApplierHandle, MemoryApplier, NodeId};
 use cranpose_ui::{
     AppContext, LayoutNode, Modifier, SemanticsNode, Size, layout::policies::LeafMeasurePolicy,
 };
@@ -12,8 +12,12 @@ fn labelled_leaf(applier: &mut MemoryApplier, label: &str) -> NodeId {
         Modifier::empty().content_description(label),
         Rc::new(LeafMeasurePolicy::new(Size::new(10.0, 10.0))),
     )));
-    cranpose_ui::measure_layout(&mut *applier, node, Size::new(100.0, 100.0))
-        .map_or_else(|err| panic!("the leaf lays out: {err}"), |_| node)
+    let handle = ApplierHandle::new(std::mem::take(applier));
+    let measured = cranpose_ui::measure_layout(&handle, node, Size::new(100.0, 100.0));
+    *applier = handle
+        .try_into_inner()
+        .unwrap_or_else(|(_, err)| panic!("standalone applier disposal failed: {err}"));
+    measured.map_or_else(|err| panic!("the leaf lays out: {err}"), |_| node)
 }
 
 #[test]

@@ -62,10 +62,10 @@ fn main() {
     let layout = |composition: &mut Composition<MemoryApplier>| {
         let root = composition.root().expect("composition root");
         let handle = composition.runtime_handle();
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle);
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
         measure_layout_with_options(
-            &mut applier,
+            &applier,
             root,
             Size::new(1080.0, 1920.0),
             MeasureLayoutOptions {
@@ -74,7 +74,7 @@ fn main() {
             },
         )
         .expect("layout pass");
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
     };
     app_context.enter(|| {
         composition

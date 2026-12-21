@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use cranpose_core::{Applier, MemoryApplier, NodeError};
+use cranpose_core::{Applier, ApplierHandle, MemoryApplier, NodeError};
 
 use super::*;
 use crate::{
@@ -127,15 +127,16 @@ fn leaf_in_small_box(modifier: Modifier) -> Result<(Rect, Point), NodeError> {
     );
     root.children.push(leaf);
     let root = applier.create(Box::new(root));
+    let applier = ApplierHandle::new(applier);
     measure_layout(
-        &mut applier,
+        &applier,
         root,
         Size {
             width: 400.0,
             height: 400.0,
         },
     )?;
-    let tree = build_layout_tree_from_applier(&mut applier, root)?.expect("layout");
+    let tree = build_layout_tree_from_applier(&mut applier.borrow(), root)?.expect("layout");
     let leaf = tree.root().children.first().expect("the leaf");
     Ok((leaf.rect, leaf.content_offset))
 }

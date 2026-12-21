@@ -47,8 +47,8 @@ fn repro_screen_paragraphs_paint_the_height_they_measured() {
 
     let root = rule.root_id().expect("root");
     let handle = rule.runtime_handle();
-    let mut applier = rule.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = rule.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let layout = applier
         .compute_layout(
             root,
@@ -67,8 +67,8 @@ fn repro_screen_paragraphs_paint_the_height_they_measured() {
                 .height
         })
         .collect();
-    let graph = build_from_applier(&mut applier, root).expect("render graph");
-    applier.clear_runtime_handle();
+    let graph = build_from_applier(&mut applier.borrow(), root).expect("render graph");
+    applier.borrow().clear_runtime_handle();
     let painted_root = graph.root_layer().expect("a scene");
 
     for (needle, measured_height) in PARAGRAPHS.iter().zip(measured) {

@@ -6,7 +6,7 @@ use cranpose_ui::{
 use cranpose_ui_graphics::Size;
 
 fn measured() -> cranpose_ui::LayoutTree {
-    let mut composition = run_test_composition(|| {
+    let composition = run_test_composition(|| {
         cranpose_ui::widgets::box_widget::Box(
             Modifier::empty().size(Size::new(40.0, 20.0)),
             cranpose_ui::widgets::box_widget::BoxSpec::default(),
@@ -15,13 +15,13 @@ fn measured() -> cranpose_ui::LayoutTree {
     });
     let root = composition.root().expect("a composed root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
-    let tree = measure_layout(&mut applier, root, Size::new(200.0, 200.0))
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
+    let tree = measure_layout(&applier, root, Size::new(200.0, 200.0))
         .expect("the tree measures")
         .into_layout_tree()
         .expect("a layout tree");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     tree
 }
 

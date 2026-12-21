@@ -139,7 +139,7 @@ fn the_wear_widgets_compose_against_a_scaling_list_state() {
         },
     };
 
-    let mut composition = run_test_composition(|| {
+    let composition = run_test_composition(|| {
         let state = rememberWearScalingListState(CentreAnchor::default());
         ScrollIndicator(Modifier::empty(), state, ScrollIndicatorSpec::default());
         SwitchButtonNode(
@@ -159,14 +159,14 @@ fn the_wear_widgets_compose_against_a_scaling_list_state() {
 
     let root = composition.root().expect("a composed root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let measured = measure_layout(
-        &mut applier,
+        &applier,
         root,
         cranpose_ui_graphics::Size::new(400.0, 400.0),
     );
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     measured.expect("the wear screen measures");
 }
 
@@ -231,7 +231,7 @@ fn a_screen_scaffold_composes_its_content() {
 #[test]
 fn a_switch_button_composes_without_a_secondary_label() {
     use cranpose_ui::{
-        Modifier, measure_layout,
+        Modifier,
         widgets::wear::switch_button::{SwitchButton, SwitchButtonSpec},
     };
 
@@ -246,15 +246,7 @@ fn a_switch_button_composes_without_a_secondary_label() {
         );
     });
     let root = composition.root().expect("a composed root");
-    let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
-    let measured = measure_layout(
-        &mut applier,
-        root,
-        cranpose_ui_graphics::Size::new(400.0, 400.0),
-    );
-    applier.clear_runtime_handle();
+    let measured = composition.measure_layout(root, cranpose_ui_graphics::Size::new(400.0, 400.0));
     assert!(
         measured
             .expect("the switch row measures")
@@ -279,7 +271,7 @@ fn a_wear_scaling_lazy_column_subcomposes_its_rows_during_measurement() {
 
     let composed_rows = Rc::new(Cell::new(0usize));
     let counter = Rc::clone(&composed_rows);
-    let mut composition = run_test_composition(move || {
+    let composition = run_test_composition(move || {
         let counter = Rc::clone(&counter);
         let state = rememberWearScalingListState(CentreAnchor::default());
         WearScalingLazyColumn(
@@ -301,15 +293,15 @@ fn a_wear_scaling_lazy_column_subcomposes_its_rows_during_measurement() {
     });
     let root = composition.root().expect("a composed root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     measure_layout(
-        &mut applier,
+        &applier,
         root,
         cranpose_ui_graphics::Size::new(400.0, 400.0),
     )
     .expect("the wear scaling list measures");
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     assert!(
         composed_rows.get() > 0,
         "a wear scaling lazy column must subcompose at least its first visible rows"

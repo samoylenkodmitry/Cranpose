@@ -349,3 +349,14 @@ impl ComposerCore {
         Ok(())
     }
 }
+
+pub(super) fn dispose_subcomposed_nodes(
+    applier: &dyn ApplierHost,
+    disposal: crate::subcompose::SubcomposeDisposal,
+) -> Result<(), NodeError> {
+    if disposal.nodes.is_empty() && disposal.slot_hosts.is_empty() {
+        return Ok(());
+    }
+    let disposal = crate::NodeDisposal::from_subcomposed(disposal, &*applier.borrow_dyn());
+    applier.dispose_nodes(disposal)
+}

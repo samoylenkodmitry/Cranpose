@@ -387,6 +387,13 @@ impl<A: Applier + 'static> Composition<A> {
         &self.runtime
     }
 
+    /// Returns a shared handle to this composition's hosted applier so layout and
+    /// measure-time subcomposition operate directly on the composition's own host.
+    #[inline]
+    pub fn applier_handle(&self) -> crate::ApplierHandle<A> {
+        crate::ApplierHandle::from_host(Rc::clone(&self.applier))
+    }
+
     /// Borrows the applier mutably. Panics if it is already borrowed.
     pub fn applier_mut(&mut self) -> ApplierGuard<'_, A> {
         self.applier.borrow_typed()

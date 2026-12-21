@@ -63,7 +63,7 @@ fn rows(count: usize) {
 /// Allocations per pass of remeasuring a column of `rows` rows, each pass at
 /// a new width, so every row measures again.
 fn remeasure_allocations(count: usize) -> usize {
-    pass_allocations(run_test_composition(move || {
+    pass_allocations(&run_test_composition(move || {
         Column(
             Modifier::empty().fill_max_width(),
             ColumnSpec::default(),
@@ -73,20 +73,20 @@ fn remeasure_allocations(count: usize) -> usize {
 }
 
 // Allocations per pass of measuring `composition` at a new width.
-fn pass_allocations(composition: TestComposition) -> usize {
+fn pass_allocations(composition: &TestComposition) -> usize {
     pass_allocations_at(composition, |pass| 100.0 + pass as f32)
 }
 
 // Allocations per pass of measuring `composition` at `width(pass)`, after
 // two passes that warm it up.
-fn pass_allocations_at(mut composition: TestComposition, width: impl Fn(usize) -> f32) -> usize {
+fn pass_allocations_at(composition: &TestComposition, width: impl Fn(usize) -> f32) -> usize {
     let root = composition.root().expect("a composed root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
-    let mut measure = |pass: usize| {
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
+    let measure = |pass: usize| {
         let size = Size::new(width(pass), 4000.0);
-        measure_layout(&mut applier, root, size).expect("the column measures");
+        measure_layout(&applier, root, size).expect("the column measures");
     };
     measure(0);
     measure(1);
@@ -95,13 +95,13 @@ fn pass_allocations_at(mut composition: TestComposition, width: impl Fn(usize) -
         measure(pass);
     }
     let allocations = region.change().allocations;
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     allocations / PASSES
 }
 
 // Allocations of the first measure of a column of `count` rows.
 fn first_measure_allocations(count: usize) -> usize {
-    let mut composition = run_test_composition(move || {
+    let composition = run_test_composition(move || {
         Column(
             Modifier::empty().fill_max_width(),
             ColumnSpec::default(),
@@ -110,12 +110,12 @@ fn first_measure_allocations(count: usize) -> usize {
     });
     let root = composition.root().expect("a composed root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let region = Region::new(GLOBAL);
-    measure_layout(&mut applier, root, Size::new(100.0, 4000.0)).expect("the column measures");
+    measure_layout(&applier, root, Size::new(100.0, 4000.0)).expect("the column measures");
     let allocations = region.change().allocations;
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     allocations
 }
 
@@ -179,8 +179,8 @@ fn sibling_columns(count: usize) {
 // measure again with the lists of the measures before: a pass over 64
 // nested columns allocates what a pass over 64 sibling columns does.
 fn remeasuring_deeply_nested_rows_and_columns_allocates_nothing_more() {
-    let sibling = pass_allocations(run_test_composition(|| sibling_columns(63)));
-    let nested = pass_allocations(run_test_composition(|| nested_columns(63)));
+    let sibling = pass_allocations(&run_test_composition(|| sibling_columns(63)));
+    let nested = pass_allocations(&run_test_composition(|| nested_columns(63)));
     println!("allocations a pass of 64 columns, siblings: {sibling}, nested: {nested}");
     assert_eq!(nested, sibling, "a deep nest of rows and columns allocates");
 }
@@ -209,15 +209,14 @@ fn wide_columns(depth: usize, width: usize, nested: bool) {
 fn bytes_left_by_wide_columns(depth: usize, nested: bool) -> isize {
     std::thread::spawn(move || {
         let region = Region::new(GLOBAL);
-        let mut composition = run_test_composition(move || wide_columns(depth, 300, nested));
+        let composition = run_test_composition(move || wide_columns(depth, 300, nested));
         let root = composition.root().expect("a composed root");
         let handle = composition.runtime_handle();
         {
-            let mut applier = composition.applier_mut();
-            applier.set_runtime_handle(handle);
-            measure_layout(&mut applier, root, Size::new(100.0, 4000.0))
-                .expect("the columns measure");
-            applier.clear_runtime_handle();
+            let applier = composition.applier_handle();
+            applier.borrow().set_runtime_handle(handle);
+            measure_layout(&applier, root, Size::new(100.0, 4000.0)).expect("the columns measure");
+            applier.borrow().clear_runtime_handle();
         }
         drop(composition);
         let change = region.change();
@@ -245,7 +244,7 @@ fn wide_nested_columns_leave_a_bounded_set_of_lists() {
 // Allocations per pass of a column of `count` rows that share its height by
 // weight, so the column's policy measures them again at each new width.
 fn weighted_remeasure_allocations(count: usize) -> usize {
-    pass_allocations(run_test_composition(move || {
+    pass_allocations(&run_test_composition(move || {
         Column(
             Modifier::empty().fill_max_width(),
             ColumnSpec::default(),
@@ -284,7 +283,7 @@ fn remeasuring_a_wide_column_allocates_nothing_more() {
 // A lazy column measures in a subcomposition of its own each pass; with no
 // rows, the pass allocates what that subcomposition needs.
 fn an_empty_lazy_column_pass_allocates_within_its_budget() {
-    let allocations = pass_allocations(run_test_composition(|| {
+    let allocations = pass_allocations(&run_test_composition(|| {
         LazyColumn(
             Modifier::empty().fill_max_size(),
             rememberLazyListState(),
@@ -314,7 +313,7 @@ fn remeasuring_a_row_allocates_nothing() {
 // Allocations per pass of a lazy column `visible` rows tall, at a new width
 // each pass, so each visible row measures again from the slot it keeps.
 fn lazy_remeasure_allocations(visible: usize) -> usize {
-    pass_allocations(run_test_composition(move || {
+    pass_allocations(&run_test_composition(move || {
         LazyColumn(
             Modifier::empty()
                 .fill_max_width()
@@ -331,7 +330,7 @@ fn lazy_remeasure_allocations(visible: usize) -> usize {
 // Allocations per pass of a lazy column whose rows have one root and six
 // roots in turn, at a new width each pass.
 fn mixed_lazy_rows_allocations() -> usize {
-    pass_allocations(run_test_composition(|| {
+    pass_allocations(&run_test_composition(|| {
         LazyColumn(
             Modifier::empty().fill_max_width().height(400.0),
             rememberLazyListState(),
@@ -383,7 +382,7 @@ fn remeasuring_lazy_rows_allocates_no_root_lists() {
 fn lazy_scroll_allocations(delta: f32) -> usize {
     let captured = Rc::new(Cell::new(None));
     let capture = Rc::clone(&captured);
-    let mut composition = run_test_composition(move || {
+    let composition = run_test_composition(move || {
         let list = rememberLazyListState();
         capture.set(Some(list));
         LazyColumn(
@@ -398,11 +397,11 @@ fn lazy_scroll_allocations(delta: f32) -> usize {
     let list = captured.get().expect("the composition remembered its list");
     let root = composition.root().expect("a composed root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
-    let mut pass = || {
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
+    let pass = || {
         list.dispatch_scroll_delta(-delta);
-        measure_layout(&mut applier, root, Size::new(100.0, 4000.0)).expect("the list measures");
+        measure_layout(&applier, root, Size::new(100.0, 4000.0)).expect("the list measures");
     };
     pass();
     pass();
@@ -411,7 +410,7 @@ fn lazy_scroll_allocations(delta: f32) -> usize {
         pass();
     }
     let allocations = region.change().allocations;
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     allocations / PASSES
 }
 
@@ -495,7 +494,7 @@ impl MeasurePolicy for StackedRows {
 // in order does.
 fn placing_children_out_of_order_allocates_nothing() {
     let stacked = |reversed: bool| {
-        pass_allocations(run_test_composition(move || {
+        pass_allocations(&run_test_composition(move || {
             Layout(
                 Modifier::empty().fill_max_width(),
                 StackedRows { reversed },
@@ -515,7 +514,7 @@ fn placing_children_out_of_order_allocates_nothing() {
 /// fills its last measurement: remeasuring a column of three rows allocates
 /// the builder alone.
 fn a_layout_pass_lends_its_applier_without_rebuilding_it() {
-    let mut composition = run_test_composition(|| {
+    let composition = run_test_composition(|| {
         Column(
             Modifier::empty().fill_max_width(),
             ColumnSpec::default(),
@@ -532,14 +531,14 @@ fn a_layout_pass_lends_its_applier_without_rebuilding_it() {
     });
     let root = composition.root().expect("a composed root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let options = MeasureLayoutOptions {
         collect_semantics: false,
         build_layout_tree: false,
     };
-    let mut measure = |width: f32| {
-        measure_layout_with_options(&mut applier, root, Size::new(width, 4000.0), options)
+    let measure = |width: f32| {
+        measure_layout_with_options(&applier, root, Size::new(width, 4000.0), options)
             .expect("the column measures");
     };
     measure(100.0);
@@ -547,7 +546,7 @@ fn a_layout_pass_lends_its_applier_without_rebuilding_it() {
     let region = Region::new(GLOBAL);
     measure(102.0);
     let allocations = region.change().allocations;
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     println!("allocations of a shell layout pass over four nodes: {allocations}");
     assert!(allocations <= 1, "{allocations} allocations a pass");
 }
@@ -599,15 +598,15 @@ fn a_kept_column_lets_its_changed_children_fill_their_measurements() {
             .process_invalid_scopes()
             .expect("the row recomposes")
         {}
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle.clone());
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle.clone());
         let region = Region::new(GLOBAL);
-        measure_layout_with_options(&mut applier, root, Size::new(100.0, 4000.0), options)
+        measure_layout_with_options(&applier, root, Size::new(100.0, 4000.0), options)
             .expect("the column measures");
         if pass >= 2 {
             allocations += region.change().allocations;
         }
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
     }
     let allocations = allocations / PASSES;
     println!("allocations of a pass under a kept column: {allocations}");
@@ -660,7 +659,7 @@ fn remeasuring_a_long_paragraph_keeps_its_glyph_storage() {
     let composition = run_test_composition(move || {
         Text(text.clone(), Modifier::empty(), TextStyle::default());
     });
-    let allocations = pass_allocations_at(composition, |pass| 200.0 + 60.0 * pass as f32);
+    let allocations = pass_allocations_at(&composition, |pass| 200.0 + 60.0 * pass as f32);
     println!("allocations of remeasuring a long paragraph: {allocations}");
     assert!(
         allocations <= LONG_PARAGRAPH_ALLOCATIONS,
@@ -865,11 +864,11 @@ fn keyed_items_allocations(
             .process_invalid_scopes()
             .expect("the column composes again")
         {}
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle.clone());
-        measure_layout(&mut applier, root, Size::new(100.0, 4000.0)).expect("the column measures");
-        applier.clear_runtime_handle();
-        applier.end_recycle_frame();
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle.clone());
+        measure_layout(&applier, root, Size::new(100.0, 4000.0)).expect("the column measures");
+        applier.borrow().clear_runtime_handle();
+        applier.borrow().end_recycle_frame();
     };
     warm.for_each(&mut frame);
     let frames = counted.len();

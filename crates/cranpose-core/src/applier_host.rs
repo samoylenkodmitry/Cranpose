@@ -172,16 +172,19 @@ impl<A: Applier + 'static> ConcreteApplierHost<A> {
     }
 
     /// Borrows the applier mutably with its concrete type. Panics if it is already borrowed.
+    #[inline]
     pub fn borrow_typed(&self) -> ApplierGuard<'_, A> {
         self.guard(self.inner.borrow_mut())
     }
 
     /// Borrows the applier mutably with its concrete type. Returns an error if it is already
     /// borrowed.
+    #[inline]
     pub fn try_borrow_typed(&self) -> Result<ApplierGuard<'_, A>, BorrowMutError> {
         self.inner.try_borrow_mut().map(|inner| self.guard(inner))
     }
 
+    #[inline]
     fn guard<'a>(&'a self, inner: RefMut<'a, A>) -> ApplierGuard<'a, A> {
         ApplierGuard {
             inner,
@@ -243,6 +246,105 @@ impl<A: Applier + 'static> ApplierHost for ConcreteApplierHost<A> {
 fn flush_drops_in_teardown(lifecycle: &mut SlotLifecycleCoordinator) {
     let _teardown = crate::runtime::enter_state_teardown_scope();
     lifecycle.flush_pending_drops();
+}
+
+/// Shared handle to a hosted [`Applier`].
+///
+/// Cloning the handle shares the same underlying host so composition, layout,
+/// and measure-time subcomposition all operate on one applier identity without
+/// swapping the applier between temporary hosts.
+pub struct ApplierHandle<A: Applier + 'static> {
+    host: Rc<ConcreteApplierHost<A>>,
+}
+
+impl<A: Applier + 'static> ApplierHandle<A> {
+    /// Creates a hosted handle that owns `applier`.
+    pub fn new(applier: A) -> Self {
+        Self {
+            host: Rc::new(ConcreteApplierHost::new(applier)),
+        }
+    }
+
+    pub(crate) fn from_host(host: Rc<ConcreteApplierHost<A>>) -> Self {
+        Self { host }
+    }
+
+    #[inline]
+    pub(crate) fn host_ref(&self) -> &ConcreteApplierHost<A> {
+        &self.host
+    }
+
+    #[inline]
+    pub(crate) fn as_dyn_host(&self) -> Rc<dyn ApplierHost> {
+        Rc::<ConcreteApplierHost<A>>::clone(&self.host)
+    }
+
+    /// Borrows the applier mutably with its concrete type. Panics if it is already borrowed.
+    #[inline]
+    pub fn borrow(&self) -> ApplierGuard<'_, A> {
+        self.host.borrow_typed()
+    }
+
+    /// Borrows the applier mutably with its concrete type. Returns an error if it is already
+    /// borrowed.
+    #[inline]
+    pub fn try_borrow(&self) -> Result<ApplierGuard<'_, A>, BorrowMutError> {
+        self.host.try_borrow_typed()
+    }
+
+    /// Consumes the sole handle and returns the underlying applier after flushing
+    /// queued node disposals.
+    pub fn try_into_inner(self) -> Result<A, (Self, NodeError)> {
+        match Rc::try_unwrap(self.host) {
+            Ok(host) => host.try_into_inner().map_err(|(host, err)| {
+                (
+                    Self {
+                        host: Rc::new(host),
+                    },
+                    err,
+                )
+            }),
+            Err(host) => Err((
+                Self { host },
+                NodeError::SlotHostUnavailable {
+                    operation: "ApplierHandle::try_into_inner",
+                    reason: "applier handle still has outstanding references",
+                },
+            )),
+        }
+    }
+}
+
+impl<A: Applier + 'static> Clone for ApplierHandle<A> {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self {
+            host: Rc::clone(&self.host),
+        }
+    }
+}
+
+impl<A: Applier + Default + 'static> Default for ApplierHandle<A> {
+    fn default() -> Self {
+        Self::new(A::default())
+    }
+}
+
+impl<A: Applier + 'static> ApplierHost for ApplierHandle<A> {
+    #[inline]
+    fn borrow_dyn(&self) -> ApplierGuard<'_, dyn Applier> {
+        self.host.borrow_dyn()
+    }
+
+    #[inline]
+    fn dispose_nodes(&self, disposal: NodeDisposal) -> Result<(), NodeError> {
+        self.host.dispose_nodes(disposal)
+    }
+
+    #[inline]
+    fn compact(&self) {
+        self.host.compact();
+    }
 }
 
 /// A mutable applier borrow that drains recursive node disposal before returning.

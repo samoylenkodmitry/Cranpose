@@ -279,7 +279,7 @@ fn async_runtime_full_layout_freezes_after_forward_flip() {
             use crate::layout::LayoutEngine;
             let root = composition.root().expect("composition root");
             let compute_result = {
-                let mut applier = composition.applier_mut();
+                let applier = composition.applier_handle();
                 applier.compute_layout(
                     root,
                     crate::modifier::Size {
@@ -329,7 +329,7 @@ fn async_runtime_full_layout_freezes_after_forward_flip() {
             use crate::layout::LayoutEngine;
             let root = composition.root().expect("composition root");
             let compute_result = {
-                let mut applier = composition.applier_mut();
+                let applier = composition.applier_handle();
                 applier.compute_layout(
                     root,
                     crate::modifier::Size {

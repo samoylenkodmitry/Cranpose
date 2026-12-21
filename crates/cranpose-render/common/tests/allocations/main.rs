@@ -56,7 +56,7 @@ fn allocations_per_pass(
     cells: usize,
     mut pass: impl FnMut(&mut MemoryApplier, NodeId, &mut Scene),
 ) -> usize {
-    let mut composition = cranpose_ui::run_test_composition(move || {
+    let composition = cranpose_ui::run_test_composition(move || {
         Column(Modifier::empty(), ColumnSpec::default(), move || {
             for index in 0..cells {
                 Box(
@@ -83,23 +83,23 @@ fn allocations_per_pass(
     });
     let root = composition.root().expect("a composed root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     applier
         .compute_layout(root, Size::new(400.0, 4000.0))
         .expect("layout");
     let mut graph = Scene::new();
-    graph.rebuild_from_applier(&mut applier, root);
+    graph.rebuild_from_applier(&mut applier.borrow(), root);
     assert!(graph.root_layer().is_some(), "render graph");
     assert_eq!(cell_ids(&graph).len(), cells, "every cell is a layer");
-    pass(&mut applier, root, &mut graph);
-    pass(&mut applier, root, &mut graph);
+    pass(&mut applier.borrow(), root, &mut graph);
+    pass(&mut applier.borrow(), root, &mut graph);
     let region = Region::new(GLOBAL);
     for _ in 0..PASSES {
-        pass(&mut applier, root, &mut graph);
+        pass(&mut applier.borrow(), root, &mut graph);
     }
     let allocations = region.change().allocations;
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     allocations / PASSES
 }
 
@@ -165,7 +165,7 @@ const ROW_HEIGHT: f32 = 40.0;
 fn scroll_step_allocations() -> usize {
     let state_holder: Rc<RefCell<Option<LazyListState>>> = Rc::default();
     let holder = Rc::clone(&state_holder);
-    let mut composition = cranpose_ui::run_test_composition(move || {
+    let composition = cranpose_ui::run_test_composition(move || {
         let list_state = rememberLazyListState();
         *holder.borrow_mut() = Some(list_state);
         LazyColumn(
@@ -195,14 +195,16 @@ fn scroll_step_allocations() -> usize {
     let root = composition.root().expect("a composed root");
     let viewport = Size::new(240.0, 320.0);
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     applier.compute_layout(root, viewport).expect("layout");
     let mut graph = Scene::new();
-    graph.rebuild_from_applier(&mut applier, root);
+    graph.rebuild_from_applier(&mut applier.borrow(), root);
     assert!(graph.root_layer().is_some(), "render graph");
-    let _ = applier.take_structural_change_parents_attached_to(root);
-    applier.clear_runtime_handle();
+    let _ = applier
+        .borrow()
+        .take_structural_change_parents_attached_to(root);
+    applier.borrow().clear_runtime_handle();
     drop(applier);
     let list_state = (*state_holder.borrow()).expect("the list state");
     let mut step = || {
@@ -210,20 +212,24 @@ fn scroll_step_allocations() -> usize {
         let mut dirty = cranpose_ui::pending_layout_repass_nodes_snapshot();
         dirty.extend(cranpose_ui::pending_measure_repass_nodes_snapshot());
         let handle = composition.runtime_handle();
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle);
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
         applier.compute_layout(root, viewport).expect("layout");
-        dirty.extend(applier.take_structural_change_parents_attached_to(root));
+        dirty.extend(
+            applier
+                .borrow()
+                .take_structural_change_parents_attached_to(root),
+        );
         dirty.sort_unstable();
         dirty.dedup();
         let updates: Vec<_> = dirty.iter().map(|&id| (id, NodeUpdate::Content)).collect();
         let region = Region::new(GLOBAL);
         assert!(
-            graph.update_from_applier(&mut applier, root, &updates),
+            graph.update_from_applier(&mut applier.borrow(), root, &updates),
             "the scroll updates the scene in place"
         );
         let allocations = region.change().allocations;
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
         allocations
     };
     for _ in 0..3 {
@@ -324,24 +330,25 @@ fn changing_frames(
             .process_invalid_scopes()
             .expect("the texts recompose");
         let handle = composition.runtime_handle();
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle);
-        measure_layout_with_options(&mut applier, root, viewport, FRAME_LAYOUT).expect("layout");
+        let applier = composition.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
+        measure_layout_with_options(&applier, root, viewport, FRAME_LAYOUT).expect("layout");
         if graph.root_layer().is_none() {
-            graph.rebuild_from_applier(&mut applier, root);
+            graph.rebuild_from_applier(&mut applier.borrow(), root);
         }
         updates.clear();
         applier
+            .borrow()
             .with_node::<LayoutNode, _>(root, |column| {
                 let children = column.children().iter();
                 updates.extend(children.map(|id| (id, NodeUpdate::Content)));
             })
             .expect("the column");
         assert!(
-            graph.update_from_applier(&mut applier, root, &updates),
+            graph.update_from_applier(&mut applier.borrow(), root, &updates),
             "the scene takes the update in place"
         );
-        applier.clear_runtime_handle();
+        applier.borrow().clear_runtime_handle();
     };
     for count in 1..=warm_up {
         frame(count);
@@ -381,7 +388,7 @@ fn a_text_changing_each_frame_reuses_its_string_and_layout() {
 // screen reader is connected and the scene built.
 fn first_frame_allocations(texts: usize, first: usize) -> usize {
     let region = Region::new(GLOBAL);
-    let mut composition = cranpose_ui::run_test_composition(move || {
+    let composition = cranpose_ui::run_test_composition(move || {
         Column(Modifier::empty(), ColumnSpec::default(), move || {
             for index in 0..texts {
                 Text(
@@ -394,12 +401,12 @@ fn first_frame_allocations(texts: usize, first: usize) -> usize {
     });
     let root = composition.root().expect("a composed root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     let viewport = Size::new(400.0, 4000.0);
-    measure_layout_with_options(&mut applier, root, viewport, FRAME_LAYOUT).expect("layout");
-    Scene::new().rebuild_from_applier(&mut applier, root);
-    applier.clear_runtime_handle();
+    measure_layout_with_options(&applier, root, viewport, FRAME_LAYOUT).expect("layout");
+    Scene::new().rebuild_from_applier(&mut applier.borrow(), root);
+    applier.borrow().clear_runtime_handle();
     region.change().allocations
 }
 
@@ -520,7 +527,7 @@ fn drawn_around_content_in_a_clip_in_turn(modifier: Modifier, width: Rc<Cell<f32
 fn redraws_reuse_their_recordings(draws: fn(Modifier, Rc<Cell<f32>>) -> Modifier, what: &str) {
     let width = Rc::new(Cell::new(10.0f32));
     let drawn = Rc::clone(&width);
-    let mut composition = cranpose_ui::run_test_composition(move || {
+    let composition = cranpose_ui::run_test_composition(move || {
         Box(
             draws(
                 Modifier::empty().size(Size::new(64.0, 16.0)),
@@ -532,18 +539,18 @@ fn redraws_reuse_their_recordings(draws: fn(Modifier, Rc<Cell<f32>>) -> Modifier
     });
     let root = composition.root().expect("a composed root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
     applier
         .compute_layout(root, Size::new(400.0, 400.0))
         .expect("layout");
     let mut graph = Scene::new();
-    graph.rebuild_from_applier(&mut applier, root);
+    graph.rebuild_from_applier(&mut applier.borrow(), root);
     let mut held = Vec::with_capacity(16);
-    let mut update = |graph: &mut Scene, held: &mut Vec<Rc<CommandRecording>>| {
+    let update = |graph: &mut Scene, held: &mut Vec<Rc<CommandRecording>>| {
         width.set(width.get() + 1.0);
         assert!(
-            graph.update_from_applier(&mut applier, root, &[(root, NodeUpdate::Draws)]),
+            graph.update_from_applier(&mut applier.borrow(), root, &[(root, NodeUpdate::Draws)]),
             "the node draws again in place"
         );
         held.clear();
@@ -559,7 +566,7 @@ fn redraws_reuse_their_recordings(draws: fn(Modifier, Rc<Cell<f32>>) -> Modifier
     }
     let allocations = region.change().allocations;
     drop(held);
-    applier.clear_runtime_handle();
+    applier.borrow().clear_runtime_handle();
     println!("allocations of {PASSES} redraws {what}: {allocations}");
     assert_eq!(allocations, 0, "a redraw {what} allocates");
 }
@@ -602,16 +609,16 @@ fn build_clickable_scene(depth: usize, clip: ClipMode) -> Scene {
             }
         });
     }
-    let mut composition = cranpose_ui::run_test_composition(move || build(depth, clip));
+    let composition = cranpose_ui::run_test_composition(move || build(depth, clip));
     let root = composition.root().expect("composed root");
     let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
-    measure_layout_with_options(&mut applier, root, Size::new(200.0, 200.0), FRAME_LAYOUT)
+    let applier = composition.applier_handle();
+    applier.borrow().set_runtime_handle(handle);
+    measure_layout_with_options(&applier, root, Size::new(200.0, 200.0), FRAME_LAYOUT)
         .expect("layout");
     let mut scene = Scene::new();
-    scene.rebuild_from_applier(&mut applier, root);
-    applier.clear_runtime_handle();
+    scene.rebuild_from_applier(&mut applier.borrow(), root);
+    applier.borrow().clear_runtime_handle();
     scene
 }
 
