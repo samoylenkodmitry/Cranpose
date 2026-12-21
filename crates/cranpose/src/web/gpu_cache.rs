@@ -11,21 +11,32 @@ use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
 #[wasm_bindgen(inline_js = r#"
 const DB_NAME = "cranpose-gpu-cache";
 const STORE = "blobs";
-const PRESENT_KEY = "cranpose_gpu_cache_v1";
+const PRIOR_PRESENT_KEY = "cranpose_gpu_cache_v1";
 
-function hasSavedCache() {
+function hasSavedCache(presentKey) {
     try {
         if (typeof localStorage !== "undefined") {
-            return localStorage.getItem(PRESENT_KEY) === "1";
+            return localStorage.getItem(presentKey) === "1";
         }
     } catch (_) {}
     return true;
 }
 
-function markCacheSaved() {
+function markCacheSaved(presentPrefix, presentKey) {
     try {
         if (typeof localStorage !== "undefined") {
-            localStorage.setItem(PRESENT_KEY, "1");
+            for (let i = localStorage.length - 1; i >= 0; i--) {
+                const existing = localStorage.key(i);
+                if (
+                    existing === PRIOR_PRESENT_KEY
+                    || (typeof existing === "string"
+                        && existing.startsWith(presentPrefix)
+                        && existing !== presentKey)
+                ) {
+                    localStorage.removeItem(existing);
+                }
+            }
+            localStorage.setItem(presentKey, "1");
         }
     } catch (_) {}
 }
@@ -70,9 +81,9 @@ function readKey(store, key) {
     });
 }
 
-export function loadGpuCache(firstScreenKey, visitedKey, keptPixelsKey) {
+export function loadGpuCache(presentKey, firstScreenKey, visitedKey, keptPixelsKey) {
     const empty = [null, null, null];
-    if (!hasSavedCache()) {
+    if (!hasSavedCache(presentKey)) {
         return Promise.resolve(empty);
     }
     const work = openDb().then((db) => {
@@ -103,7 +114,7 @@ export function loadGpuCache(firstScreenKey, visitedKey, keptPixelsKey) {
     return Promise.race([work, timeout]);
 }
 
-export function saveGpuCacheBlob(prefix, key, bytes) {
+export function saveGpuCacheBlob(presentPrefix, presentKey, prefix, key, bytes) {
     openDb().then((db) => {
         if (!db) return;
         try {
@@ -121,7 +132,7 @@ export function saveGpuCacheBlob(prefix, key, bytes) {
                 }
             };
             tx.oncomplete = () => {
-                markCacheSaved();
+                markCacheSaved(presentPrefix, presentKey);
                 db.close();
             };
             tx.onerror = () => db.close();
@@ -135,13 +146,20 @@ export function saveGpuCacheBlob(prefix, key, bytes) {
 extern "C" {
     #[wasm_bindgen(js_name = loadGpuCache)]
     fn load_gpu_cache(
+        present_key: &str,
         first_screen_key: &str,
         visited_key: &str,
         kept_pixels_key: &str,
     ) -> js_sys::Promise;
 
     #[wasm_bindgen(js_name = saveGpuCacheBlob)]
-    fn save_gpu_cache_blob(prefix: &str, key: &str, bytes: &[u8]);
+    fn save_gpu_cache_blob(
+        present_prefix: &str,
+        present_key: &str,
+        prefix: &str,
+        key: &str,
+        bytes: &[u8],
+    );
 }
 
 pub(super) struct CachedBlobs {
@@ -188,6 +206,17 @@ fn scope_path() -> String {
         .unwrap_or_else(|| "/".to_owned())
 }
 
+fn present_key_parts(backend: wgpu::Backend) -> (String, String) {
+    let prefix = format!(
+        "cranpose_gpu_cache_v2:{}:{}:",
+        scope_path(),
+        backend_tag(backend)
+    );
+    let build = cranpose_render_wgpu::kept_pixels_build_key();
+    let key = format!("{prefix}{build:016x}");
+    (prefix, key)
+}
+
 fn key_parts(kind: &str, backend: wgpu::Backend) -> (String, String) {
     let prefix = format!("{kind}:{}:{}:", scope_path(), backend_tag(backend));
     let build = cranpose_render_wgpu::kept_pixels_build_key();
@@ -205,12 +234,13 @@ fn js_bytes(value: JsValue) -> Option<Vec<u8>> {
 
 // Starts the single IndexedDB read early so it overlaps with adapter and device setup.
 pub(super) fn begin_load(backend: wgpu::Backend) -> PendingGpuCache {
+    let (_, present_key) = present_key_parts(backend);
     let (_, first_key) = key_parts("first-screen", backend);
     let (_, visited_key) = key_parts("visited", backend);
     let (_, pixels_key) = key_parts("kept-pixels", backend);
     PendingGpuCache {
         backend,
-        promise: load_gpu_cache(&first_key, &visited_key, &pixels_key),
+        promise: load_gpu_cache(&present_key, &first_key, &visited_key, &pixels_key),
     }
 }
 
@@ -230,6 +260,7 @@ fn save_kind(kind: &str, backend: wgpu::Backend, bytes: &[u8]) {
     if bytes.is_empty() {
         return;
     }
+    let (present_prefix, present_key) = present_key_parts(backend);
     let (prefix, key) = key_parts(kind, backend);
-    save_gpu_cache_blob(&prefix, &key, bytes);
+    save_gpu_cache_blob(&present_prefix, &present_key, &prefix, &key, bytes);
 }

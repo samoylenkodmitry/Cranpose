@@ -404,3 +404,75 @@ fn visited_pipelines_merge_after_first_screen_and_warm_in_background() {
     );
     assert_eq!(drawn.pixels, expected.pixels);
 }
+
+#[test]
+fn first_screen_pipelines_covered_detects_matching_and_missing_entries() {
+    let Ok(mut earlier) = support::headless_renderer() else {
+        return;
+    };
+    let backend = earlier
+        .try_device()
+        .expect("GPU initialized")
+        .adapter_info()
+        .backend;
+    let mut gradient = support::LockedRenderer::beside_locked().expect("gradient renderer");
+    support::capture_graph(&mut earlier, &screen(), WIDTH, HEIGHT);
+    support::capture_graph(
+        &mut gradient,
+        &gradient_screen(WIDTH, HEIGHT),
+        WIDTH,
+        HEIGHT,
+    );
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test waits out real FIRST_SCREEN_ENDED window"
+    )]
+    std::thread::sleep(FIRST_SCREEN_ENDED);
+    let base = earlier
+        .first_screen_pipelines()
+        .expect("base first screen ended");
+    let extra = gradient
+        .first_screen_pipelines()
+        .expect("gradient first screen ended");
+    drop(gradient);
+    drop(earlier);
+
+    assert!(
+        cranpose_render_wgpu::WgpuRenderer::first_screen_pipelines_covered(
+            &base,
+            &base,
+            backend,
+            (WIDTH, HEIGHT),
+        ),
+        "identical embedded and recorded sets must be reported as covered"
+    );
+    assert!(
+        !cranpose_render_wgpu::WgpuRenderer::first_screen_pipelines_covered(
+            &[],
+            &base,
+            backend,
+            (WIDTH, HEIGHT),
+        ),
+        "empty embedded records cannot cover a recorded first screen"
+    );
+    assert!(
+        !cranpose_render_wgpu::WgpuRenderer::first_screen_pipelines_covered(
+            &base,
+            &extra,
+            backend,
+            (WIDTH, HEIGHT),
+        ),
+        "records introducing an unembedded gradient pipeline must not be reported as covered"
+    );
+    let mut other_backend = base.clone();
+    other_backend[BACKEND] ^= 1;
+    assert!(
+        !cranpose_render_wgpu::WgpuRenderer::first_screen_pipelines_covered(
+            &other_backend,
+            &base,
+            backend,
+            (WIDTH, HEIGHT),
+        ),
+        "records from another backend must not cover this backend's first screen"
+    );
+}

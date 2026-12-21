@@ -177,6 +177,17 @@ impl WgpuRenderer {
         self.backend.wait_for_background_pipelines(timeout)
     }
 
+    /// Returns whether `embedded` already covers every first-screen pipeline in
+    /// `recorded` for `backend` and `viewport`.
+    pub fn first_screen_pipelines_covered(
+        embedded: &[u8],
+        recorded: &[u8],
+        backend: wgpu::Backend,
+        viewport: (u32, u32),
+    ) -> bool {
+        crate::pipeline_records::first_screen_covered(embedded, recorded, backend, viewport)
+    }
+
     /// Merges one encoded first-screen pipeline set into `existing`.
     ///
     /// Replaces any prior section with the same backend and viewport size.

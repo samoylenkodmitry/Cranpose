@@ -419,6 +419,67 @@ try {
         }
     });
 
+    await runCase("WebGPU null probe cache skips startup probe and self-heals after first present", ["--window-size=1280,900", ...GPU_FLAGS], async (cdp, label) => {
+        const counterUrl = new URL(url);
+        counterUrl.searchParams.set("tab", "counter");
+        const disableBootProbe = `
+            Object.defineProperty(window, "__cranposeGpuProbe", { get() { return undefined; }, set() {}, configurable: true });
+            Object.defineProperty(window, "__cranposeGpuProbePromise", { get() { return undefined; }, set() {}, configurable: true });
+        `;
+        // Launch 1: simulate a device where navigator.gpu exists but requestAdapter() returns null.
+        const { identifier: id1 } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+            source: disableBootProbe + `
+                if (navigator.gpu) {
+                    navigator.gpu.requestAdapter = () => Promise.resolve(null);
+                }
+            `,
+        });
+        await cdp.send("Page.navigate", { url: counterUrl.href });
+        await cdp.until("window.__cranposeAppState?.phase === 'running'", 30_000);
+        const launch1 = await cdp.evaluate(`({
+            hasGpu: Boolean(navigator.gpu),
+            backend: document.getElementById("cranpose-canvas")?.getAttribute("data-cranpose-backend") ?? "",
+            cached: localStorage.getItem("cranpose_webgpu_probe_v1"),
+            ua: navigator.userAgent,
+        })`);
+        await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: id1 });
+        if (!launch1.hasGpu) {
+            return;
+        }
+        assert.equal(launch1.backend, "gl", `${label}: launch 1 falls back to WebGL2 when requestAdapter returns null`);
+        assert.equal(
+            launch1.cached,
+            launch1.ua + "\nnull",
+            `${label}: launch 1 caches the null WebGPU verdict keyed by userAgent`,
+        );
+
+        // Launch 2: restore real navigator.gpu.requestAdapter (simulating a driver/browser update
+        // that turns WebGPU on). Startup uses the cached null verdict without blocking, and
+        // post-first-present background refresh overwrites the stale null verdict.
+        const { identifier: id2 } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+            source: disableBootProbe,
+        });
+        await cdp.send("Page.navigate", { url: counterUrl.href });
+        await cdp.until("window.__cranposeAppState?.phase === 'running'", 30_000);
+        const launch2Backend = await cdp.evaluate(
+            `document.getElementById("cranpose-canvas")?.getAttribute("data-cranpose-backend") ?? ""`
+        );
+        assert.equal(launch2Backend, "gl", `${label}: launch 2 starts on WebGL2 via cached null verdict`);
+        await cdp.until(
+            `localStorage.getItem("cranpose_webgpu_probe_v1") === navigator.userAgent + "\\nok"`,
+            10_000,
+        );
+
+        // Launch 3: now that background refresh healed the cache, the next load picks WebGPU.
+        await cdp.send("Page.navigate", { url: counterUrl.href });
+        await cdp.until("window.__cranposeAppState?.phase === 'running'", 30_000);
+        const launch3Backend = await cdp.evaluate(
+            `document.getElementById("cranpose-canvas")?.getAttribute("data-cranpose-backend") ?? ""`
+        );
+        await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: id2 });
+        assert.equal(launch3Backend, "webgpu", `${label}: launch 3 recovers WebGPU after background refresh`);
+    });
+
     await runCase("CPU presenter reuses one ImageData and recovers damage after failed putImageData uploads", ["--window-size=900,700", ...NO_GPU_FLAGS], async (cdp, label) => {
         await cdp.send("Emulation.setDeviceMetricsOverride", {
             width: 900,

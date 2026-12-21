@@ -6,7 +6,7 @@ use std::{
 use cranpose_app_shell::{AppShell, FrameSchedule, PlatformFrameDriver, default_root_key};
 use cranpose_platform_web::WebPlatform;
 use wasm_bindgen::{JsCast, prelude::*};
-use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
+use web_sys::{HtmlCanvasElement, PointerEvent};
 
 #[cfg(feature = "renderer-wgpu")]
 use super::backend_host::BackendStart;
@@ -130,17 +130,6 @@ pub(crate) fn web_modifiers(event: &web_sys::MouseEvent) -> cranpose_app_shell::
     }
 }
 
-fn wheel_uptime_millis() -> u64 {
-    crate::thread_state::with(|state| {
-        state
-            .web
-            .wheel_epoch
-            .get_or_init(web_time::Instant::now)
-            .elapsed()
-            .as_millis() as u64
-    })
-}
-
 #[derive(Default)]
 struct WebFrameTimer {
     generation: Cell<u64>,
@@ -188,163 +177,6 @@ impl PlatformFrameDriver for WebPlatformFrameDriver<'_> {
     fn clear_wake(&self) {
         clear_web_frame_wake(self.frame_timer);
     }
-}
-
-fn attach_dom_listeners(
-    document: &web_sys::Document,
-    canvas: &HtmlCanvasElement,
-    app: &Rc<RefCell<AppShell<WebRenderer>>>,
-    platform: &Rc<RefCell<WebPlatform>>,
-    request_frame: &Rc<dyn Fn()>,
-) -> Result<(), JsValue> {
-    {
-        let app = Rc::clone(app);
-        let platform = Rc::clone(platform);
-        let wheel_canvas = canvas.clone();
-        let request_frame = Rc::clone(request_frame);
-        let closure = Closure::wrap(Box::new(move |event: WheelEvent| {
-            let (x, y) = super::pointer::canvas_position(&wheel_canvas, &event);
-            let logical = platform.borrow().pointer_position(x, y);
-            let wheel = super::wheel::wheel_scroll_from_dom(
-                event.delta_x() as f32,
-                event.delta_y() as f32,
-                event.delta_mode(),
-                super::wheel::WebWheelPage {
-                    width: wheel_canvas.client_width() as f32,
-                    height: wheel_canvas.client_height() as f32,
-                },
-                web_modifiers(&event),
-                wheel_uptime_millis(),
-            );
-            if let Ok(mut app_mut) = app.try_borrow_mut() {
-                if app_mut.wheel_scrolled_at(logical.x, logical.y, wheel) {
-                    event.prevent_default();
-                }
-                request_frame();
-            }
-        }) as Box<dyn FnMut(_)>);
-        canvas.add_event_listener_with_callback("wheel", closure.as_ref().unchecked_ref())?;
-        closure.forget();
-    }
-
-    super::pointer::listen(
-        canvas,
-        Rc::clone(app),
-        Rc::clone(platform),
-        Rc::clone(request_frame),
-    )?;
-
-    attach_keyboard_listeners(document, app, request_frame)?;
-    attach_clipboard_listeners(document, app, request_frame)
-}
-
-fn attach_keyboard_listeners(
-    document: &web_sys::Document,
-    app: &Rc<RefCell<AppShell<WebRenderer>>>,
-    request_frame: &Rc<dyn Fn()>,
-) -> Result<(), JsValue> {
-    {
-        let app = Rc::clone(app);
-        let request_frame = Rc::clone(request_frame);
-        let closure = Closure::wrap(Box::new(move |event: web_sys::KeyboardEvent| {
-            use cranpose_app_shell::{KeyEvent, KeyEventType};
-            let Some((key, modifiers)) = super::keys::web_key_event_prefix(&event) else {
-                return;
-            };
-            let text = {
-                let key = event.key();
-                if key.len() == 1 { key } else { String::new() }
-            };
-            let key_event = KeyEvent::new(key, text, modifiers, KeyEventType::KeyDown)
-                .with_repeat_count(u32::from(event.repeat()));
-            if let Ok(mut app_mut) = app.try_borrow_mut() {
-                if super::keys::key_down_taken(&mut app_mut, &key_event) {
-                    event.prevent_default();
-                }
-                request_frame();
-            }
-        }) as Box<dyn FnMut(_)>);
-        document.add_event_listener_with_callback("keydown", closure.as_ref().unchecked_ref())?;
-        closure.forget();
-    }
-    {
-        let app = Rc::clone(app);
-        let request_frame = Rc::clone(request_frame);
-        let closure = Closure::wrap(Box::new(move |event: web_sys::KeyboardEvent| {
-            use cranpose_app_shell::{KeyEvent, KeyEventType};
-            let Some((key, modifiers)) = super::keys::web_key_event_prefix(&event) else {
-                return;
-            };
-            let key_event = KeyEvent::new(key, "", modifiers, KeyEventType::KeyUp);
-            if let Ok(mut app_mut) = app.try_borrow_mut() {
-                app_mut.on_key_event(&key_event);
-                request_frame();
-            }
-        }) as Box<dyn FnMut(_)>);
-        document.add_event_listener_with_callback("keyup", closure.as_ref().unchecked_ref())?;
-        closure.forget();
-    }
-    Ok(())
-}
-
-fn attach_clipboard_listeners(
-    document: &web_sys::Document,
-    app: &Rc<RefCell<AppShell<WebRenderer>>>,
-    request_frame: &Rc<dyn Fn()>,
-) -> Result<(), JsValue> {
-    {
-        let app = Rc::clone(app);
-        let request_frame = Rc::clone(request_frame);
-        let closure = Closure::wrap(Box::new(move |event: web_sys::ClipboardEvent| {
-            if let Some(data) = event.clipboard_data()
-                && let Ok(text) = data.get_data("text/plain")
-                && !text.is_empty()
-                && let Ok(mut app_mut) = app.try_borrow_mut()
-            {
-                if app_mut.on_paste(&text) {
-                    event.prevent_default();
-                }
-                request_frame();
-            }
-        }) as Box<dyn FnMut(_)>);
-        document.add_event_listener_with_callback("paste", closure.as_ref().unchecked_ref())?;
-        closure.forget();
-    }
-    {
-        let app = Rc::clone(app);
-        let request_frame = Rc::clone(request_frame);
-        let closure = Closure::wrap(Box::new(move |event: web_sys::ClipboardEvent| {
-            if let Ok(mut app_mut) = app.try_borrow_mut()
-                && let Some(text) = app_mut.on_copy()
-            {
-                if let Some(data) = event.clipboard_data() {
-                    let _ = data.set_data("text/plain", &text);
-                    event.prevent_default();
-                }
-                request_frame();
-            }
-        }) as Box<dyn FnMut(_)>);
-        document.add_event_listener_with_callback("copy", closure.as_ref().unchecked_ref())?;
-        closure.forget();
-    }
-    {
-        let app = Rc::clone(app);
-        let request_frame = Rc::clone(request_frame);
-        let closure = Closure::wrap(Box::new(move |event: web_sys::ClipboardEvent| {
-            if let Ok(mut app_mut) = app.try_borrow_mut()
-                && let Some(text) = app_mut.on_cut()
-            {
-                if let Some(data) = event.clipboard_data() {
-                    let _ = data.set_data("text/plain", &text);
-                    event.prevent_default();
-                }
-                request_frame();
-            }
-        }) as Box<dyn FnMut(_)>);
-        document.add_event_listener_with_callback("cut", closure.as_ref().unchecked_ref())?;
-        closure.forget();
-    }
-    Ok(())
 }
 
 fn watch_system_theme(
@@ -576,29 +408,20 @@ pub async fn run(
         Rc::new(move || request_web_frame(&frame_pending, &render_loop, Some(&frame_timer)))
     };
     super::host_surface::wake_with(Rc::clone(&request_frame));
-    let accessibility = Rc::new(RefCell::new(
-        super::accessibility::WebAccessibilityBridge::install(
-            &document,
-            canvas.clone(),
-            Rc::clone(&app),
-            Rc::clone(&request_frame),
-        )?,
-    ));
+    let accessibility = initial_accessibility_bridge(
+        settings.web_accessibility_on_start,
+        &document,
+        &canvas,
+        &app,
+        &request_frame,
+    )?;
     let frame_running = Rc::new(Cell::new(false));
     app.borrow_mut().set_frame_waker(frame_waker(
         Rc::clone(&request_frame),
         Rc::clone(&frame_running),
         woken_task_pump(Rc::downgrade(&app)),
     ));
-    super::clipboard::install(&app, Rc::clone(&request_frame));
-    super::drop::install(&canvas, Rc::clone(&request_frame))?;
-    super::power::start_battery_probe(Rc::clone(&request_frame));
-    app.borrow_mut()
-        .set_platform_text_input(accessibility.borrow().text_input_handler());
     watch_system_theme(&window, &platform_env, &app, &request_frame)?;
-    super::accessibility_options::watch(&window, Rc::clone(&app), Rc::clone(&request_frame));
-    super::lifecycle::watch(&window, Rc::clone(&request_frame));
-    attach_dom_listeners(&document, &canvas, &app, &platform, &request_frame)?;
 
     let floating_size_owed: Rc<Cell<Option<(f32, f32)>>> = Rc::new(Cell::new(None));
     let device_size: Rc<Cell<Option<(u32, u32)>>> = Rc::new(Cell::new(None));
@@ -618,16 +441,7 @@ pub async fn run(
         css_height as f32,
         unpacked.effective_scale as f32,
     );
-    resize_owed_on_release(&canvas, &window, floating_size_owed)?;
-    let canvas_watch = Rc::new(super::canvas_watch::CanvasWatch::new(
-        canvas.clone(),
-        {
-            let reshape = Rc::clone(&reshape);
-            Rc::new(move || reshape(None))
-        },
-        device_size,
-    ));
-    canvas_watch.follow();
+    let canvas_watch = start_canvas_watch(&canvas, &reshape, device_size);
 
     let presenter = build_presenter(
         unpacked.presenter_handles,
@@ -637,6 +451,17 @@ pub async fn run(
         &surface_dirty,
         &request_frame,
     )?;
+
+    let deferred_setup = PostFirstPresentArgs {
+        window: window.clone(),
+        document: document.clone(),
+        canvas: canvas.clone(),
+        app: Rc::clone(&app),
+        platform,
+        accessibility: Rc::clone(&accessibility),
+        request_frame: Rc::clone(&request_frame),
+        floating_size_owed,
+    };
 
     let run_frame = install_frame_loop(FrameLoopArgs {
         document,
@@ -659,7 +484,118 @@ pub async fn run(
     // draw and present it immediately rather than waiting an extra rAF tick.
     run_frame();
 
+    // Defer non-Frame-0 listeners (input, clipboard, drop, battery, lifecycle,
+    // media-query watchers, and inactive accessibility bridge) until after Frame 0
+    // returns so V8 Liftoff skips compiling them before the first visible frame.
+    schedule_post_first_present(&window, deferred_setup);
+
     Ok(())
+}
+
+fn initial_accessibility_bridge(
+    install_on_start: bool,
+    document: &web_sys::Document,
+    canvas: &HtmlCanvasElement,
+    app: &Rc<RefCell<AppShell<WebRenderer>>>,
+    request_frame: &Rc<dyn Fn()>,
+) -> Result<Rc<RefCell<Option<super::accessibility::WebAccessibilityBridge>>>, JsValue> {
+    let bridge = if install_on_start {
+        let installed = super::accessibility::WebAccessibilityBridge::install(
+            document,
+            canvas.clone(),
+            Rc::clone(app),
+            Rc::clone(request_frame),
+        )?;
+        app.borrow_mut()
+            .set_platform_text_input(installed.text_input_handler());
+        Some(installed)
+    } else {
+        None
+    };
+    Ok(Rc::new(RefCell::new(bridge)))
+}
+
+fn start_canvas_watch(
+    canvas: &HtmlCanvasElement,
+    reshape: &ReshapeFn,
+    device_size: Rc<Cell<Option<(u32, u32)>>>,
+) -> Rc<super::canvas_watch::CanvasWatch> {
+    let reshape = Rc::clone(reshape);
+    let watch = Rc::new(super::canvas_watch::CanvasWatch::new(
+        canvas.clone(),
+        Rc::new(move || reshape(None)),
+        device_size,
+    ));
+    watch.follow();
+    watch
+}
+
+struct PostFirstPresentArgs {
+    window: web_sys::Window,
+    document: web_sys::Document,
+    canvas: HtmlCanvasElement,
+    app: Rc<RefCell<AppShell<WebRenderer>>>,
+    platform: Rc<RefCell<WebPlatform>>,
+    accessibility: Rc<RefCell<Option<super::accessibility::WebAccessibilityBridge>>>,
+    request_frame: Rc<dyn Fn()>,
+    floating_size_owed: Rc<Cell<Option<(f32, f32)>>>,
+}
+
+fn schedule_post_first_present(window: &web_sys::Window, args: PostFirstPresentArgs) {
+    let callback = Closure::once_into_js(move || {
+        install_post_first_present(args);
+    });
+    if window
+        .set_timeout_with_callback_and_timeout_and_arguments_0(callback.unchecked_ref(), 0)
+        .is_err()
+    {
+        log::error!("failed to schedule post-first-present web listeners");
+    }
+}
+
+#[inline(never)]
+fn install_post_first_present(args: PostFirstPresentArgs) {
+    let PostFirstPresentArgs {
+        window,
+        document,
+        canvas,
+        app,
+        platform,
+        accessibility,
+        request_frame,
+        floating_size_owed,
+    } = args;
+    if accessibility.borrow().is_none() {
+        match super::accessibility::WebAccessibilityBridge::install(
+            &document,
+            canvas.clone(),
+            Rc::clone(&app),
+            Rc::clone(&request_frame),
+        ) {
+            Ok(bridge) => {
+                app.borrow_mut()
+                    .set_platform_text_input(bridge.text_input_handler());
+                *accessibility.borrow_mut() = Some(bridge);
+                sync_accessibility_bridge(&accessibility, &document, &app);
+            }
+            Err(error) => log::error!("web accessibility install failed: {error:?}"),
+        }
+    }
+    super::clipboard::install(&app, Rc::clone(&request_frame));
+    if let Err(error) = super::drop::install(&canvas, Rc::clone(&request_frame)) {
+        log::error!("web drop listener install failed: {error:?}");
+    }
+    super::power::start_battery_probe(Rc::clone(&request_frame));
+    super::accessibility_options::watch(&window, Rc::clone(&app), Rc::clone(&request_frame));
+    super::lifecycle::watch(&window, Rc::clone(&request_frame));
+    if let Err(error) =
+        super::dom_listeners::attach(&document, &canvas, &app, &platform, &request_frame)
+    {
+        log::error!("web DOM listener install failed: {error:?}");
+    }
+    if let Err(error) = resize_owed_on_release(&canvas, &window, floating_size_owed) {
+        log::error!("web floating resize listener install failed: {error:?}");
+    }
 }
 
 struct FrameLoopArgs {
@@ -669,7 +605,7 @@ struct FrameLoopArgs {
     presenter: super::backend_host::WebPresenter,
     reshape: ReshapeFn,
     canvas_watch: Rc<super::canvas_watch::CanvasWatch>,
-    accessibility: Rc<RefCell<super::accessibility::WebAccessibilityBridge>>,
+    accessibility: Rc<RefCell<Option<super::accessibility::WebAccessibilityBridge>>>,
     frame_pending: Rc<Cell<bool>>,
     frame_running: Rc<Cell<bool>>,
     frame_timer: Rc<WebFrameTimer>,
@@ -729,16 +665,11 @@ fn install_frame_loop(args: FrameLoopArgs) -> Rc<dyn Fn()> {
         if let Some(size) = super::host_surface::take_requested_size() {
             reshape(Some(size));
         }
-        super::cursor::sync_pointer_icon(
-            &cursors,
-            &document,
-            &canvas,
-            app.borrow().take_pointer_icon_change(),
-        );
-        if let Ok(mut app_mut) = app.try_borrow_mut()
-            && let Err(error) = accessibility.borrow_mut().sync(&document, &mut app_mut)
-        {
-            log::error!("web accessibility sync failed: {error:?}");
+        if let Some(icon) = app.borrow().take_pointer_icon_change() {
+            sync_pointer_icon_change(&cursors, &document, &canvas, icon);
+        }
+        if accessibility.borrow().is_some() {
+            sync_accessibility_bridge(&accessibility, &document, &app);
         }
 
         presenter.present_if_needed(&app, update_result, frame_started_at);
@@ -750,8 +681,12 @@ fn install_frame_loop(args: FrameLoopArgs) -> Rc<dyn Fn()> {
             render_loop: &render_loop_for_deadline,
         };
         let schedule = app.borrow().schedule_platform_frame(&frame_driver);
-        release_kept_copy_when_idle(&app, schedule);
-        frame_driver.also_wake_at(schedule, accessibility.borrow().sync_wake());
+        if schedule.is_idle() {
+            release_kept_copy_when_idle(&app);
+        }
+        if accessibility.borrow().is_some() {
+            wake_for_accessibility(&accessibility, &frame_driver, schedule);
+        }
         idle_work.queue_after_frame(frame_started_at, schedule);
     });
 
@@ -764,12 +699,48 @@ fn install_frame_loop(args: FrameLoopArgs) -> Rc<dyn Fn()> {
     run_frame
 }
 
+#[inline(never)]
+fn sync_pointer_icon_change(
+    cursors: &RefCell<super::cursor::WebCursors>,
+    document: &web_sys::Document,
+    canvas: &HtmlCanvasElement,
+    icon: cranpose_ui_graphics::PointerIcon,
+) {
+    super::cursor::sync_pointer_icon(cursors, document, canvas, Some(icon));
+}
+
+#[inline(never)]
+fn sync_accessibility_bridge(
+    accessibility: &RefCell<Option<super::accessibility::WebAccessibilityBridge>>,
+    document: &web_sys::Document,
+    app: &RefCell<AppShell<WebRenderer>>,
+) {
+    if let Ok(mut app_mut) = app.try_borrow_mut()
+        && let Some(bridge) = accessibility.borrow_mut().as_mut()
+        && let Err(error) = bridge.sync(document, &mut app_mut)
+    {
+        log::error!("web accessibility sync failed: {error:?}");
+    }
+}
+
+#[inline(never)]
+fn wake_for_accessibility(
+    accessibility: &RefCell<Option<super::accessibility::WebAccessibilityBridge>>,
+    frame_driver: &WebPlatformFrameDriver<'_>,
+    schedule: FrameSchedule,
+) {
+    let wake = accessibility
+        .borrow()
+        .as_ref()
+        .and_then(super::accessibility::WebAccessibilityBridge::sync_wake);
+    frame_driver.also_wake_at(schedule, wake);
+}
+
 // Once the app holds still, the copy of the frame the renderer may keep for
 // the canvas goes until frames change again.
-fn release_kept_copy_when_idle(app: &RefCell<AppShell<WebRenderer>>, schedule: FrameSchedule) {
-    if schedule.is_idle() {
-        app.borrow_mut().renderer().release_kept_copy();
-    }
+#[inline(never)]
+fn release_kept_copy_when_idle(app: &RefCell<AppShell<WebRenderer>>) {
+    app.borrow_mut().renderer().release_kept_copy();
 }
 
 fn frame_waker(
