@@ -239,6 +239,7 @@ fn independent_watchers_sharing_path_preserve_each_others_records() {
         recorder.note_frame_drawn();
         super::WatcherJob {
             cache: None,
+            #[cfg(vulkan_spirv_cache)]
             spirv_cache: None,
             path: path.clone(),
             previous: Arc::default(),
