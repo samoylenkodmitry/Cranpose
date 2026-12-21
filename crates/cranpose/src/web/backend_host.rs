@@ -24,7 +24,7 @@ use super::{
 };
 #[cfg(feature = "renderer-wgpu")]
 use super::{
-    canvas_presenter::CanvasPresenter,
+    canvas_presenter::{CanvasPresenter, CanvasPresenterArgs},
     device_loss::{Recovery, WebDeviceLoss},
     wgpu_host::{self, WgpuStart},
 };
@@ -81,6 +81,12 @@ pub(super) struct UnpackedBackend {
     pub(super) presenter_handles: PresenterHandles,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WebFramePresent {
+    Visible,
+    NotVisible,
+}
+
 pub(super) enum WebPresenter {
     #[cfg(feature = "renderer-wgpu")]
     Wgpu {
@@ -101,7 +107,7 @@ impl WebPresenter {
         app: &Rc<RefCell<AppShell<WebRenderer>>>,
         update_result: FrameUpdateResult,
         frame_started_at: web_time::Instant,
-    ) -> bool {
+    ) -> WebFramePresent {
         match self {
             #[cfg(feature = "renderer-wgpu")]
             Self::Wgpu {
@@ -111,11 +117,20 @@ impl WebPresenter {
             } => {
                 let presents = presenter.presents(app, update_result);
                 device_loss.recover(recovery);
-                if presents && !device_loss.paused() && presenter.present(app, frame_started_at) {
-                    device_loss.presented();
-                    return true;
+                if presents && !device_loss.paused() {
+                    match presenter.present(app, frame_started_at) {
+                        super::canvas_presenter::WebPresentResult::Visible => {
+                            device_loss.presented();
+                            return WebFramePresent::Visible;
+                        }
+                        super::canvas_presenter::WebPresentResult::Hidden => {
+                            device_loss.presented();
+                            return WebFramePresent::NotVisible;
+                        }
+                        super::canvas_presenter::WebPresentResult::NotPresented => {}
+                    }
                 }
-                false
+                WebFramePresent::NotVisible
             }
             #[cfg(feature = "renderer-pixels")]
             Self::Pixels {
@@ -123,15 +138,15 @@ impl WebPresenter {
                 request_frame,
             } => {
                 if !presenter.presents(update_result) {
-                    return false;
+                    return WebFramePresent::NotVisible;
                 }
                 match presenter.present(app, frame_started_at) {
-                    PixelsPresentOutcome::Presented => true,
+                    PixelsPresentOutcome::Presented => WebFramePresent::Visible,
                     PixelsPresentOutcome::RetryUpload => {
                         request_frame();
-                        false
+                        WebFramePresent::NotVisible
                     }
-                    PixelsPresentOutcome::Skipped => false,
+                    PixelsPresentOutcome::Skipped => WebFramePresent::NotVisible,
                 }
             }
         }
@@ -398,6 +413,11 @@ pub(super) fn build_presenter(
     )]
     surface_dirty: &Rc<Cell<bool>>,
     request_frame: &Rc<dyn Fn()>,
+    #[allow(
+        unused_variables,
+        reason = "only wgpu async pipeline landing presents outside rAF"
+    )]
+    on_visible_outside_raf: &Rc<dyn Fn()>,
 ) -> Result<WebPresenter, JsValue> {
     match handles {
         #[cfg(feature = "renderer-wgpu")]
@@ -417,15 +437,16 @@ pub(super) fn build_presenter(
             });
             device_loss.watch_canvas(canvas, &recovery)?;
             device_loss.schedule_drill(window, canvas);
-            let presenter = CanvasPresenter::new(
+            let presenter = CanvasPresenter::new(CanvasPresenterArgs {
                 surface,
-                surface_config,
-                Rc::clone(surface_dirty),
-                Rc::clone(request_frame),
+                config: surface_config,
+                dirty: Rc::clone(surface_dirty),
+                request_frame: Rc::clone(request_frame),
+                on_visible_outside_raf: Rc::clone(on_visible_outside_raf),
                 landing,
-                Rc::clone(&device_loss),
-                Rc::downgrade(app),
-            );
+                device_loss: Rc::clone(&device_loss),
+                app: Rc::downgrade(app),
+            });
             if let Some(wgpu) = app.borrow_mut().renderer().as_wgpu() {
                 let weak_app = Rc::downgrade(app);
                 let dirty = Rc::clone(surface_dirty);
