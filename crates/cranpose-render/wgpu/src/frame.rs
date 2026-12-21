@@ -2114,6 +2114,8 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         result
     }
 
+    #[cold]
+    #[inline(never)]
     fn report_nesting_overflow(&mut self) {
         if !self.renderer.nesting_overflow_reported {
             self.renderer.nesting_overflow_reported = true;
@@ -2179,6 +2181,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         self.flush_page(pass, usize::MAX)
     }
 
+    #[inline(never)]
     fn backdrop_event<'scene>(
         &mut self,
         pass: &mut LayerPass<'scene>,
@@ -2405,25 +2408,9 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         }
     }
 
-    /// `window` filled with `color`, replacing what it held, from a pixel of
-    /// `color` the renderer keeps while the colour stays; each segment it
-    /// goes into cuts it to a part of the page's window.
     fn window_fill(&mut self, color: wgpu::Color, window: DeviceRect) -> ResolvedComposite {
         let source = self.renderer.window_fill_source(self.recorder, color);
-        ResolvedComposite {
-            z_index: 0,
-            source,
-            content: SourceContent::Transient,
-            dest: window.tuple(),
-            scissor: Some(window.tuple()),
-            kind: ResolvedCompositeKind::Blit {
-                alpha: 1.0,
-                blend_mode: BlendMode::Src,
-                rounded_mask: None,
-                sample_mode: CompositeSampleMode::Nearest,
-                source_viewport: None,
-            },
-        }
+        direct_page::window_fill_composite(source, window)
     }
 
     /// Clears the pass to the flush's first op when it is a solid fill of
@@ -2458,6 +2445,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         Ok(self.retained_pixels_since(mark))
     }
 
+    #[inline(never)]
     fn reuse_opaque_prefix(
         &mut self,
         pass: &mut LayerPass<'_>,
@@ -3222,6 +3210,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         true
     }
 
+    #[inline(never)]
     fn resolve_effect_range(
         &mut self,
         pass: &mut LayerPass<'_>,

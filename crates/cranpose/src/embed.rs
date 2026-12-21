@@ -256,6 +256,7 @@ pub(crate) struct EmbeddedHost {
     commands: Rc<RefCell<Vec<SurfaceCommand>>>,
     primary_size: SurfaceSize,
     primary_visible: bool,
+    initial_present_pending: bool,
     surfaces_added: bool,
 }
 
@@ -303,6 +304,7 @@ impl EmbeddedHost {
             commands: Rc::new(RefCell::new(Vec::new())),
             primary_size: size,
             primary_visible: true,
+            initial_present_pending: true,
             surfaces_added: false,
         }
     }
@@ -455,7 +457,14 @@ impl EmbeddedHost {
 
     pub(crate) fn update(&mut self) {
         let registry = Rc::clone(&self.registry);
-        with_native_window_registry(&registry, || self.shell.update());
+        let initial = self.initial_present_pending;
+        with_native_window_registry(&registry, || {
+            if initial {
+                self.shell.settle_initial_frame()
+            } else {
+                self.shell.update()
+            }
+        });
         self.surfaces_added = false;
         self.sync_windows();
         self.sync_overlays();
@@ -639,37 +648,27 @@ impl EmbeddedHost {
 
     pub(crate) fn produce_frames(
         &mut self,
-        mut emit: impl FnMut(FrameUpdate<'_>) -> io::Result<()>,
+        emit: impl FnMut(FrameUpdate<'_>) -> io::Result<()>,
     ) -> Result<(), EmbedError> {
         let Self {
             shell,
             gpu,
             surfaces,
+            initial_present_pending,
             ..
         } = self;
-        for slot in surfaces.values_mut().filter(|slot| slot.has_room()) {
-            let Some(mut target) = shell.surface(slot.root) else {
-                continue;
-            };
-            if let Some(frame) = slot.produce(&mut target, &gpu.device, &gpu.queue)? {
-                emit(frame)?;
-            }
-        }
-        Ok(())
+        crate::embed_surfaces::produce_all(
+            shell,
+            &gpu.device,
+            &gpu.queue,
+            surfaces,
+            initial_present_pending,
+            emit,
+        )
     }
 
     pub(crate) fn take_cursor_changes(&mut self) -> Vec<(SurfaceId, &'static str)> {
-        let Self {
-            shell, surfaces, ..
-        } = self;
-        surfaces
-            .values()
-            .filter_map(|slot| {
-                let target = shell.surface(slot.root)?;
-                let icon = target.take_pointer_icon_change()?;
-                Some((slot.id, cursor_name(&icon)))
-            })
-            .collect()
+        crate::embed_surfaces::take_cursor_changes(&mut self.shell, &self.surfaces)
     }
 }
 

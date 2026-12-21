@@ -629,3 +629,123 @@ fn draw_surface_keeps_needs_frame_after_cancellation_and_retries() {
         "a device-lost cancellation must keep needs_frame set"
     );
 }
+
+#[test]
+fn first_present_composes_once_and_preserves_frames_zero_through_three() {
+    let compositions = Rc::new(Cell::new(0u32));
+    let count = Rc::clone(&compositions);
+    let mut view = AppLauncher::new()
+        .create_embedded_view(32, 32, 1.0, move || {
+            count.set(count.get() + 1);
+            let frame = rememberMutableStateOf(|| 0u32);
+            LaunchedEffect((), async move |scope| {
+                let clock = scope.runtime().frame_clock();
+                let mut index = 0u32;
+                while index < 3 {
+                    clock.next_frame().await;
+                    index += 1;
+                    frame.set(index);
+                }
+            });
+            let color = match frame.get() {
+                0 => Color(1.0, 0.0, 0.0, 1.0),
+                1 => Color(0.0, 1.0, 0.0, 1.0),
+                2 => Color(0.0, 0.0, 1.0, 1.0),
+                _ => Color(1.0, 1.0, 1.0, 1.0),
+            };
+            Spacer(Modifier::empty().fill_max_size().background(color));
+        })
+        .expect("GPU embedded component");
+
+    let expected = [
+        (1u32, [255u8, 0, 0, 255]),
+        (2u32, [0u8, 255, 0, 255]),
+        (3u32, [0u8, 0, 255, 255]),
+        (4u32, [255u8, 255, 255, 255]),
+    ];
+    let mut pixels = Vec::new();
+    for (step, (expected_compositions, expected_rgba)) in expected.into_iter().enumerate() {
+        assert!(
+            draw_settled(&mut view, &mut pixels),
+            "frame {step} must draw"
+        );
+        assert_eq!(
+            compositions.get(),
+            expected_compositions,
+            "frame {step} composition count mismatch"
+        );
+        assert_eq!(
+            pixel(&pixels, 32, 16, 16),
+            &expected_rgba,
+            "frame {step} pixel mismatch"
+        );
+    }
+}
+
+#[test]
+fn running_infinite_animation_composes_once_before_first_present_and_starts_at_frame_one() {
+    use cranpose_animation::{
+        AnimationSpec, RepeatMode, StartOffset, infiniteRepeatable, rememberInfiniteTransition,
+    };
+
+    let compositions = Rc::new(Cell::new(0u32));
+    let count = Rc::clone(&compositions);
+    let latest_fraction = Rc::new(Cell::new(-1.0f32));
+    let fraction_sink = Rc::clone(&latest_fraction);
+    let mut view = AppLauncher::new()
+        .create_embedded_view(64, 16, 1.0, move || {
+            count.set(count.get() + 1);
+            let transition = rememberInfiniteTransition("startup-sweep");
+            let spec = infiniteRepeatable(
+                AnimationSpec::linear(100),
+                RepeatMode::Restart,
+                StartOffset::default(),
+            );
+            let fraction = transition.animateFloat(0.0, 1.0, spec, "fraction").value();
+            fraction_sink.set(fraction);
+            Box(
+                Modifier::empty()
+                    .fill_max_size()
+                    .background(Color(0.0, 0.0, 0.0, 1.0)),
+                BoxSpec::default(),
+                move || {
+                    Spacer(
+                        Modifier::empty()
+                            .fill_max_width_fraction(fraction)
+                            .fill_max_height()
+                            .background(Color(1.0, 0.0, 0.0, 1.0)),
+                    );
+                },
+            );
+        })
+        .expect("GPU embedded component");
+
+    let mut pixels = Vec::new();
+    assert!(draw_settled(&mut view, &mut pixels));
+    assert_eq!(
+        compositions.get(),
+        1,
+        "first present must not recompose before drawing Frame 0"
+    );
+    assert_eq!(latest_fraction.get(), 0.0);
+    assert_eq!(pixel(&pixels, 64, 32, 8), &[0, 0, 0, 255]);
+
+    // Frame 1 anchors the animation's play time at its first frame callback.
+    view.shell().update_at_frame_time_nanos(16_666_667);
+    assert_eq!(latest_fraction.get(), 0.0);
+
+    // 50 ms later on a 100 ms linear spec lands at fraction 0.5 (left half red, right half black).
+    view.shell().update_at_frame_time_nanos(66_666_667);
+    assert!(
+        (latest_fraction.get() - 0.5).abs() < 1e-4,
+        "expected exact 0.5 animation progress after 50ms, got {}",
+        latest_fraction.get()
+    );
+    // 75 ms after Frame 1 lands at fraction 0.75 without shifting start time.
+    view.shell().update_at_frame_time_nanos(91_666_667);
+    assert!(
+        (latest_fraction.get() - 0.75).abs() < 1e-4,
+        "expected exact 0.75 animation progress after 75ms, got {}",
+        latest_fraction.get()
+    );
+}

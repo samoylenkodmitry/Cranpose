@@ -170,6 +170,7 @@ impl GpuRenderer {
         Some((source, false, content))
     }
 
+    #[inline(never)]
     pub(crate) fn resolve_blurred_shadow<C: FrameCommandRecorder>(
         &mut self,
         frame: &mut FrameRecording<'_, C>,

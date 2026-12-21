@@ -49,3 +49,19 @@ pub(super) fn log_render_stage(render_start: Option<Instant>, after_graph: Optio
         }
     }
 }
+
+pub(super) fn log_gpu_init_ready(
+    backend: wgpu::Backend,
+    started: Instant,
+    effects: std::time::Duration,
+) {
+    let ready = started.elapsed().as_micros().saturating_add(50) / 100;
+    let effects = effects.as_micros().saturating_add(50) / 100;
+    log::info!(
+        "[gpu-init] {backend:?} renderer ready in {}.{} ms (effects {}.{} ms)",
+        ready / 10,
+        ready % 10,
+        effects / 10,
+        effects % 10,
+    );
+}

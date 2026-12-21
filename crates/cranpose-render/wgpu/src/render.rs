@@ -643,7 +643,7 @@ impl GpuRenderer {
         let output_converter = cache.output_converter(&device, adapter_backend, display_format);
         let screenshot_converter =
             cache.output_converter(&device, adapter_backend, wgpu::TextureFormat::Rgba8Unorm);
-        let effects_ms = instant_ms(effects_started, Instant::now());
+        let effects_elapsed = effects_started.elapsed();
         let shape_shader = shape_pipeline::shape_shader(
             &device,
             adapter_backend,
@@ -762,10 +762,7 @@ impl GpuRenderer {
         );
         #[cfg(target_arch = "wasm32")]
         renderer.warm_requested_shaders();
-        log::info!(
-            "[gpu-init] {adapter_backend:?} renderer ready in {:.1} ms (effects {effects_ms:.1} ms)",
-            instant_ms(construction_started, Instant::now()),
-        );
+        stage_telemetry::log_gpu_init_ready(adapter_backend, construction_started, effects_elapsed);
         renderer
     }
 

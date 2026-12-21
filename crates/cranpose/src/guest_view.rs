@@ -40,6 +40,7 @@ pub struct GuestView {
     size: (u32, u32),
     density: f32,
     dirty: bool,
+    initial_present_pending: bool,
     visible: bool,
 }
 
@@ -83,6 +84,7 @@ impl GuestView {
             size: (width, height),
             density,
             dirty: true,
+            initial_present_pending: true,
             visible: true,
         })
     }
@@ -197,6 +199,9 @@ impl GuestView {
             .render(texture, view, width, height)
             .map_err(|error| GuestViewError::Render(format!("{error:?}")))?;
         let drew = outcome == cranpose_render_wgpu::PresentOutcome::Presented;
+        if drew || outcome == cranpose_render_wgpu::PresentOutcome::Unchanged {
+            self.initial_present_pending = false;
+        }
         self.dirty = !drew;
         Ok(drew)
     }
@@ -223,9 +228,11 @@ impl GuestView {
         match outcome {
             cranpose_render_wgpu::PresentOutcome::Presented => {
                 renderer.present(frame);
+                self.initial_present_pending = false;
                 self.dirty = false;
             }
             cranpose_render_wgpu::PresentOutcome::Unchanged => {
+                self.initial_present_pending = false;
                 self.dirty = false;
             }
             cranpose_render_wgpu::PresentOutcome::NotRun
@@ -245,7 +252,11 @@ impl GuestView {
         }
         // The update runs for the whole composition. What it changed in a window root owes that
         // window a frame, and the primary root owes one only for what it changed itself.
-        self.shell.update();
+        if self.initial_present_pending {
+            self.shell.settle_initial_frame();
+        } else {
+            self.shell.update();
+        }
         let owed = self.shell.take_frame_owed();
         self.dirty |= owed || self.shell.needs_redraw();
         self.dirty

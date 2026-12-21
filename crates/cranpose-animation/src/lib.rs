@@ -6,6 +6,7 @@ pub mod color;
 pub mod decay_spec;
 mod easing;
 pub mod geometry_animation;
+mod infinite_transition;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod transition;

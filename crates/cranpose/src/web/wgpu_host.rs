@@ -57,9 +57,7 @@ pub(super) async fn start(
     descriptor.backends = backends;
     let instance = wgpu::Instance::new(descriptor);
 
-    let (width, height) = metrics.css;
     let (buffer_width, buffer_height) = metrics.buffer;
-    let scale_factor = metrics.scale_factor;
     // Sized before its context exists, the canvas gets its drawing buffer
     // at this size; sized after, WebGL makes it again.
     canvas.set_width(buffer_width);
@@ -136,9 +134,7 @@ pub(super) async fn start(
         &surface_config,
         metrics,
     );
-    log::info!(
-        "Web canvas css={width}x{height}, buffer={actual_width}x{actual_height}, effective_scale={effective_scale:.2}, device_scale={scale_factor:.2}"
-    );
+    log_canvas_ready(metrics, actual_width, actual_height, effective_scale);
     Ok(WgpuStart {
         renderer: WebRenderer::wgpu(renderer),
         actual_width,
@@ -348,4 +344,22 @@ fn fold_glass_on_mobile_devices(window: &web_sys::Window) {
     {
         cranpose_ui_graphics::set_glass_material_folds(true);
     }
+}
+
+fn log_canvas_ready(
+    metrics: &CanvasMetrics,
+    actual_width: u32,
+    actual_height: u32,
+    effective_scale: f64,
+) {
+    let (width, height) = metrics.css;
+    let eff_pct = (effective_scale * 100.0).round() as u32;
+    let dev_pct = (metrics.scale_factor * 100.0).round() as u32;
+    log::info!(
+        "Web canvas css={width}x{height}, buffer={actual_width}x{actual_height}, effective_scale={}.{:02}, device_scale={}.{:02}",
+        eff_pct / 100,
+        eff_pct % 100,
+        dev_pct / 100,
+        dev_pct % 100,
+    );
 }

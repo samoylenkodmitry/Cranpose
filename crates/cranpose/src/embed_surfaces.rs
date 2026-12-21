@@ -1,17 +1,17 @@
 use std::rc::Rc;
 
-use cranpose_app_shell::{RootId, SurfaceMut};
+use cranpose_app_shell::{AppShell, RootId, SurfaceMut};
 use cranpose_render_common::Renderer;
 use cranpose_render_wgpu::{PresentOutcome, WgpuRenderer};
 use cranpose_ui::{Point, Size, WindowRootDescriptor};
 
 use crate::{
-    embed::{EmbedError, SurfaceSize},
+    embed::{EmbedError, SurfaceSize, cursor_name},
     embed_frame::{FRAME_FORMAT, FrameTarget, changed_rect},
     embed_overlay::HostOverlayRoot,
     embed_protocol::{
-        FrameUpdate, SurfaceId, WINDOW_ALWAYS_ON_TOP, WINDOW_DECORATED, WINDOW_RESIZABLE,
-        WINDOW_SHADOW, WINDOW_TAKES_FOCUS, WINDOW_TRANSPARENT, WindowSpec,
+        FrameUpdate, PRIMARY_SURFACE, SurfaceId, WINDOW_ALWAYS_ON_TOP, WINDOW_DECORATED,
+        WINDOW_RESIZABLE, WINDOW_SHADOW, WINDOW_TAKES_FOCUS, WINDOW_TRANSPARENT, WindowSpec,
     },
     native_window::{
         NativeWindowEvents, NativeWindowOptions, NativeWindowPositionOrigin, NativeWindowRequest,
@@ -274,6 +274,43 @@ impl SurfaceSlot {
             pixels: &self.shown,
         }))
     }
+}
+
+pub(crate) fn produce_all(
+    shell: &mut AppShell<WgpuRenderer>,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    surfaces: &mut std::collections::BTreeMap<SurfaceId, SurfaceSlot>,
+    initial_present_pending: &mut bool,
+    mut emit: impl FnMut(FrameUpdate<'_>) -> std::io::Result<()>,
+) -> Result<(), EmbedError> {
+    for slot in surfaces.values_mut().filter(|slot| slot.has_room()) {
+        let Some(mut target) = shell.surface(slot.root) else {
+            continue;
+        };
+        let is_primary = slot.id == PRIMARY_SURFACE;
+        if let Some(frame) = slot.produce(&mut target, device, queue)? {
+            if is_primary {
+                *initial_present_pending = false;
+            }
+            emit(frame)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn take_cursor_changes(
+    shell: &mut AppShell<WgpuRenderer>,
+    surfaces: &std::collections::BTreeMap<SurfaceId, SurfaceSlot>,
+) -> Vec<(SurfaceId, &'static str)> {
+    surfaces
+        .values()
+        .filter_map(|slot| {
+            let target = shell.surface(slot.root)?;
+            let icon = target.take_pointer_icon_change()?;
+            Some((slot.id, cursor_name(&icon)))
+        })
+        .collect()
 }
 
 #[cfg(test)]

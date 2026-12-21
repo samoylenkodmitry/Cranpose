@@ -94,8 +94,37 @@ fn trim_over_shared_budget(limit: u64, pools: &mut BudgetPools<'_>) {
     if total <= limit {
         return;
     }
+    trim_excess_pools(
+        limit,
+        total - limit,
+        (
+            layer,
+            shadow_cache,
+            shadow_spares,
+            offscreen,
+            transient,
+            idle_atlases,
+            images,
+        ),
+        pools,
+    );
+}
 
-    let mut excess = total - limit;
+#[inline(never)]
+fn trim_excess_pools(
+    limit: u64,
+    mut excess: u64,
+    (layer, shadow_cache, shadow_spares, offscreen, transient, idle_atlases, images): (
+        u64,
+        u64,
+        u64,
+        u64,
+        u64,
+        u64,
+        u64,
+    ),
+    pools: &mut BudgetPools<'_>,
+) {
     trim_excess(&mut excess, offscreen, |target| {
         pools.offscreen_pool.trim_to_bytes(target);
         pools.offscreen_pool.estimated_bytes() as u64

@@ -82,3 +82,130 @@ pub(super) fn share_gpu_context(
         shell.request_root_render();
     }
 }
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum FrameStartMode {
+    Initial,
+    Regular,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum AndroidPresentResult {
+    Presented,
+    Skipped,
+}
+
+impl FrameStartMode {
+    pub(super) fn surface_dirty(self, resources: &GpuResources) -> bool {
+        resources.surface_dirty || self == Self::Initial
+    }
+}
+
+pub(super) fn note_initial_shell_created(
+    shell_existed: Option<()>,
+    current_shell: Option<&AppShell<WgpuRenderer>>,
+    mode: &mut FrameStartMode,
+) {
+    if shell_existed.is_none() && current_shell.is_some() {
+        *mode = FrameStartMode::Initial;
+    }
+}
+
+fn dispatch_vsync_if_ready(
+    resources: &GpuResources,
+    shell: &mut AppShell<WgpuRenderer>,
+    registry: &Rc<crate::android_host_window::AndroidHostWindowRegistry>,
+    driver: &super::event_loop::AndroidFrameDriver,
+    mode: FrameStartMode,
+) {
+    if resources.has_surface() && mode == FrameStartMode::Regular {
+        crate::android_host_window::with_android_host_window_registry(registry, || {
+            driver.dispatch_vsync(shell);
+        });
+    }
+}
+
+pub(super) fn update_shell_frame(
+    shell: &mut AppShell<WgpuRenderer>,
+    mode: FrameStartMode,
+) -> cranpose_app_shell::FrameUpdateResult {
+    match mode {
+        FrameStartMode::Initial => shell.settle_initial_frame(),
+        FrameStartMode::Regular => shell.update_without_frame(),
+    }
+}
+
+pub(super) fn finish_initial_present(
+    result: AndroidPresentResult,
+    mode: &mut FrameStartMode,
+    driver: &super::event_loop::AndroidFrameDriver,
+    shell: &AppShell<WgpuRenderer>,
+) {
+    if result == AndroidPresentResult::Presented && *mode == FrameStartMode::Initial {
+        *mode = FrameStartMode::Regular;
+        driver.schedule_frame(shell);
+    }
+}
+
+pub(super) fn begin_android_frame(
+    resources: &GpuResources,
+    shell: &mut AppShell<WgpuRenderer>,
+    registry: &Rc<crate::android_host_window::AndroidHostWindowRegistry>,
+    driver: &super::event_loop::AndroidFrameDriver,
+    pacer: &mut crate::frame_pacer::FramePacer,
+    mode: FrameStartMode,
+) -> (bool, bool) {
+    dispatch_vsync_if_ready(resources, shell, registry, driver, mode);
+    start_pending_frame(resources, shell, pacer, mode)
+}
+
+fn start_pending_frame(
+    resources: &GpuResources,
+    shell: &mut AppShell<WgpuRenderer>,
+    pacer: &mut crate::frame_pacer::FramePacer,
+    mode: FrameStartMode,
+) -> (bool, bool) {
+    let on_screen = resources.has_surface();
+    let surface_dirty = resources.surface_dirty || mode == FrameStartMode::Initial;
+    if surface_dirty || shell.needs_redraw() {
+        pacer.note_visual_work();
+    }
+    let frame_due = on_screen
+        && (surface_dirty || shell.needs_update_without_frame())
+        && shell.renderer().has_frame_credit();
+    let frame_starts = frame_due
+        && pacer.begin_frame(
+            super::frame_telemetry::monotonic_nanos(),
+            super::vsync::last_vsync_ns(),
+            super::event_loop::vsync_period_ns(),
+        );
+    (frame_starts, frame_due && !frame_starts)
+}
+
+pub(super) fn publish_to_present_thread(
+    shell: &mut AppShell<WgpuRenderer>,
+    frame_pacer: &mut crate::frame_pacer::FramePacer,
+    frame_telemetry: &mut super::frame_telemetry::AndroidFrameTelemetry,
+    frame_timings: &mut super::frame_telemetry::FrameTimings,
+    pending_present_timings: &mut Vec<(u64, super::frame_telemetry::FrameTimings)>,
+) -> AndroidPresentResult {
+    let (width, height) = shell.buffer_size();
+    match shell.renderer().publish_frame(width, height) {
+        cranpose_render_wgpu::PublishOutcome::Published => {
+            frame_timings.handed_off_ns = super::frame_telemetry::monotonic_nanos();
+            pending_present_timings
+                .push((shell.renderer().last_published_frame_id(), *frame_timings));
+            AndroidPresentResult::Presented
+        }
+        cranpose_render_wgpu::PublishOutcome::NoGraph
+        | cranpose_render_wgpu::PublishOutcome::NoCredit => {
+            frame_pacer.note_empty_frame(
+                super::frame_telemetry::monotonic_nanos(),
+                super::vsync::last_vsync_ns(),
+                super::event_loop::vsync_period_ns(),
+            );
+            frame_telemetry.note_idle_iteration();
+            AndroidPresentResult::Skipped
+        }
+    }
+}

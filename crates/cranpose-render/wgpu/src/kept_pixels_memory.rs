@@ -209,6 +209,7 @@ impl KeptMemory {
         }
     }
 
+    #[inline(never)]
     fn collect_finished(&mut self) {
         let mut added = false;
         for reading in self

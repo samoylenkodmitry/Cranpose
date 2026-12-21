@@ -10,7 +10,7 @@ use cranpose_render_wgpu::{PresentOutcome, PublishOutcome, WgpuRenderer};
 use winit::{event_loop::ActiveEventLoop, window::Window};
 
 use super::{
-    App, PrimarySurface, SurfaceFrame,
+    App, PrimarySurface, SurfaceFrame, declaration_host_frame_anchor,
     frame_pacing::pace_surface_config,
     headless_requested_viewport, log_desktop_frame_telemetry, native_window_trace_enabled,
     next_frame_anchor, pace_after_empty_redraw,
@@ -18,8 +18,7 @@ use super::{
     presented_frame_anchor, primary_declaration_host_needs_direct_update,
     primary_present::{PresentHost, PrimaryPresent},
     print_native_window_trace, record_pacing_event, request_redraw_once,
-    should_chain_no_vsync_redraw, surface_reconfigure_requires_redraw,
-    update_declaration_host_frame, window_frame_waker,
+    should_chain_no_vsync_redraw, surface_reconfigure_requires_redraw, window_frame_waker,
 };
 use crate::{
     desktop::apple_pool,
@@ -129,6 +128,15 @@ impl App {
 
     // What holds a redraw of the primary window back: `None` while its
     // frames are off, else the frame cap's deadline, if any.
+    pub(super) fn primary_redraw_inputs(&self) -> (Option<Option<Instant>>, PrimaryUpdateMode) {
+        let mode = if self.primary_initial_present_pending {
+            PrimaryUpdateMode::Initial
+        } else {
+            PrimaryUpdateMode::Regular
+        };
+        (self.primary_redraw_gate(), mode)
+    }
+
     pub(super) fn primary_redraw_gate(&self) -> Option<Option<Instant>> {
         let interval = self.frame_interval();
         self.primary_frames_enabled().then(|| {
@@ -465,4 +473,50 @@ impl App {
             request_redraw_once(window, &mut self.primary_redraw_pending);
         }
     }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum PrimaryUpdateMode {
+    Initial,
+    Regular,
+}
+
+pub(super) fn update_app_with_native_window_registry(
+    app: &mut AppShell<WgpuRenderer>,
+    registry: &Rc<crate::native_window::NativeWindowRegistry>,
+) -> cranpose_app_shell::FrameUpdateResult {
+    crate::native_window::with_native_window_registry(registry, || app.update())
+}
+
+pub(super) fn update_primary_app(
+    app: &mut AppShell<WgpuRenderer>,
+    registry: &Rc<crate::native_window::NativeWindowRegistry>,
+    mode: PrimaryUpdateMode,
+) -> cranpose_app_shell::FrameUpdateResult {
+    crate::native_window::with_native_window_registry(registry, || match mode {
+        PrimaryUpdateMode::Initial => app.settle_initial_frame(),
+        PrimaryUpdateMode::Regular => app.update(),
+    })
+}
+
+pub(super) fn update_declaration_host_frame(
+    app: &mut AppShell<WgpuRenderer>,
+    registry: &Rc<crate::native_window::NativeWindowRegistry>,
+    last_frame_start_time: &mut Option<Instant>,
+    frame_interval: Option<Duration>,
+) -> cranpose_app_shell::FrameUpdateResult {
+    let frame_started_at = Instant::now();
+    let update_result = update_app_with_native_window_registry(app, registry);
+    let presented = app.take_frame_owed();
+    if presented {
+        app.record_presented_frame(frame_started_at, Instant::now());
+    }
+    *last_frame_start_time = declaration_host_frame_anchor(
+        *last_frame_start_time,
+        frame_started_at,
+        frame_interval,
+        presented,
+        app.frame_schedule().needs_frame,
+    );
+    update_result
 }
