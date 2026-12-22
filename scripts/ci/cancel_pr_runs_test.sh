@@ -50,6 +50,7 @@ for arg in "$@"; do
 done
 case "$*" in
     *"/pulls?state=open"*) printf 'owner/repo:open-branch\nfork/repo:other-branch\n' ;;
+    *"actions/runs/101 --jq .status") echo "$CANCEL_PR_RUNS_TEST_STATUS_NOW" ;;
     *) cat "$CANCEL_PR_RUNS_TEST_RUNS" ;;
 esac
 GH
@@ -139,9 +140,12 @@ cat > "$runs_file" <<JSON
 JSON
 export CANCEL_PR_RUNS_TEST_CANCEL_FAILS=1
 status=0
-run_script || status=$?
-unset CANCEL_PR_RUNS_TEST_CANCEL_FAILS
+CANCEL_PR_RUNS_TEST_STATUS_NOW=in_progress run_script || status=$?
 check "a runner left holding a slot is reported as a failure" test "$status" -ne 0
+status=0
+CANCEL_PR_RUNS_TEST_STATUS_NOW=completed run_script || status=$?
+check "a run that ended after the list was read is no failure" test "$status" -eq 0
+unset CANCEL_PR_RUNS_TEST_CANCEL_FAILS
 
 status=0
 PATH="$bin_dir:$PATH" bash "$SCRIPT" --repo owner/repo > /dev/null 2>&1 || status=$?
