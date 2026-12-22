@@ -45,7 +45,7 @@ impl InvalidScopes {
     // The scopes of `pending` that are still to recompose, ancestors first.
     // Out of line: a composition also asks for them once after the last one,
     // when none is left.
-    #[inline(never)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn live(&self, mut pending: Vec<Weak<RecomposeScopeInner>>) -> Option<Vec<RecomposeScope>> {
         let mut scopes = std::mem::take(&mut *self.spare.borrow_mut());
         scopes.extend(

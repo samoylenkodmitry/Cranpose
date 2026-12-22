@@ -479,7 +479,7 @@ impl<A: Applier + 'static> Composition<A> {
     // Recomposes `scopes`, one slot host after another, until a pass asks for
     // a root render; false when all of them were derivations. Out of line: a
     // composition's first pass leaves no scope invalid.
-    #[inline(never)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn recompose_batch(
         &mut self,
         scopes: Vec<RecomposeScope>,
