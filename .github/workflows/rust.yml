@@ -36,9 +36,10 @@ on:
 permissions:
   contents: read
 
-# A newer push replaces the older run of a pull request. A run on main
-# finishes, and only the newest merge waits behind it: merges that came faster
-# than a run left main without a verdict for a day.
+# A newer push replaces the older run of a pull request. On main it replaces an
+# older run only while that run is young (`cancel-superseded.yml`); past ten
+# minutes the run finishes, and only the newest merge waits behind it: merges
+# that came faster than a run left main without a verdict for a day.
 concurrency:
   group: rust-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}

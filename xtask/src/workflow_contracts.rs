@@ -50,8 +50,9 @@ type Check = fn(&Workflows, &Path, &mut Vec<String>) -> Result<(), String>;
 
 pub(crate) fn problems(root: &Path) -> Result<Vec<String>, String> {
     let workflows = Workflows::load(&root.join(WORKFLOWS))?;
-    let checks: [Check; 12] = [
+    let checks: [Check; 13] = [
         overlapping_runs,
+        night_runners,
         fsmonitor,
         publish_checkout,
         release_trigger,
@@ -242,8 +243,8 @@ fn runs_self_hosted(job: &Yaml) -> bool {
     })
 }
 
-// Newer pushes supersede older runs on pull requests and on main so batches of
-// merges do not queue behind stale main runs; nightly runs uncancelled.
+// A newer push replaces the older run of a pull request at once, and the older
+// run of main only while that run is young; nightly runs uncancelled.
 fn overlapping_runs(
     workflows: &Workflows,
     _root: &Path,
@@ -251,6 +252,18 @@ fn overlapping_runs(
 ) -> Result<(), String> {
     // A merge that replaced main's running checks left main without a verdict
     // for a day of quick merges: a run on main finishes, the newest merge waits.
+    // Without the second half, a merge seconds after another waited out the
+    // whole run of a commit nobody needed.
+    const REPLACES_YOUNG: &str = "scripts/ci/cancel_young_main_runs.sh";
+    let superseded = workflows.named("cancel-superseded.yml")?;
+    let replaces = superseded
+        .jobs()
+        .any(|(_, job)| runs(job).any(|run| run.contains(REPLACES_YOUNG)));
+    if !replaces || !superseded.triggers().contains(&"push") {
+        problems.push(format!(
+            "cancel-superseded.yml: a push to main must run {REPLACES_YOUNG}"
+        ));
+    }
     const KEEPS_MAIN: &str = "${{ github.ref != 'refs/heads/main' }}";
     for (file, cancels) in [
         ("rust.yml", Yaml::String(KEEPS_MAIN.to_owned())),
@@ -290,6 +303,29 @@ fn overlapping_runs(
             problems.push(format!(
                 "{file} publishes or deploys; cancelling a run halfway leaves the result half written"
             ));
+        }
+    }
+    Ok(())
+}
+
+// The nightly's nine Linux jobs once held every runner that a push waits for.
+// They ask for runners of their own, and no other board does.
+fn night_runners(
+    workflows: &Workflows,
+    _root: &Path,
+    problems: &mut Vec<String>,
+) -> Result<(), String> {
+    const NIGHT: &str = "cranpose-night";
+    for workflow in &workflows.0 {
+        let file = workflow.file.as_str();
+        let nightly = ["nightly.yml", "runtime-matrix.yml"].contains(&file);
+        for (name, job) in workflow.jobs() {
+            let labels = runner_labels(job);
+            if labels.contains(&"Linux") && labels.contains(&NIGHT) != nightly {
+                problems.push(format!(
+                    "{file}: {name} must ask for `{NIGHT}` if it is a job of the nightly, and only then"
+                ));
+            }
         }
     }
     Ok(())

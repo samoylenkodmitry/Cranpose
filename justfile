@@ -680,6 +680,7 @@ ci-contract-gates:
     scripts/ci/pr_budget_test.sh
     scripts/ci/terminate_descendants_test.sh
     scripts/ci/cancel_pr_runs_test.sh
+    scripts/ci/cancel_young_main_runs_test.sh
     scripts/ci/nightly_should_run_test.sh
     scripts/ci/heavy_passed_test.sh
     scripts/ci/install_toolchains_test.sh

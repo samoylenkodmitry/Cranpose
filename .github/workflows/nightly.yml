@@ -20,6 +20,10 @@ name: Nightly
 #     changes a few times a year, and they spend those minutes on the two
 #     Linux slots the robot suite cannot run without.
 #
+# The Linux jobs, about 200 runner-minutes, ask for `cranpose-night`, which two
+# of samarch-1's runners carry: `samarch-1-cranpose-night`, theirs alone, and
+# `samarch-1-cranpose-3`. A push that meets the nightly keeps the other two.
+#
 # Nothing here gates a merge. A red nightly is a bug report against main, and
 # the tree it names is still the tree everything else went green on.
 on:
@@ -79,7 +83,7 @@ jobs:
     name: robot suite, both halves (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-heavy]
+    runs-on: [self-hosted, Linux, cranpose-night]
     timeout-minutes: 120
     defaults:
       run:
@@ -522,7 +526,7 @@ jobs:
     name: workspace on the declared minimum Rust (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-linux]
+    runs-on: [self-hosted, Linux, cranpose-night]
     timeout-minutes: 30
     defaults:
       run:
@@ -542,7 +546,7 @@ jobs:
     name: dylint lints (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-linux]
+    runs-on: [self-hosted, Linux, cranpose-night]
     timeout-minutes: 30
     defaults:
       run:
@@ -561,7 +565,7 @@ jobs:
     name: benchmark app lints and tests (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-linux]
+    runs-on: [self-hosted, Linux, cranpose-night]
     timeout-minutes: 30
     defaults:
       run:
@@ -621,7 +625,7 @@ jobs:
     name: steady-frame ledger (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-heavy]
+    runs-on: [self-hosted, Linux, cranpose-night]
     timeout-minutes: 90
     defaults:
       run:
@@ -695,7 +699,7 @@ jobs:
     name: each feature alone (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-linux]
+    runs-on: [self-hosted, Linux, cranpose-night]
     timeout-minutes: 45
     defaults:
       run:
@@ -745,7 +749,7 @@ jobs:
     name: mutants of the last day's changes (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-linux]
+    runs-on: [self-hosted, Linux, cranpose-night]
     timeout-minutes: 45
     defaults:
       run:
