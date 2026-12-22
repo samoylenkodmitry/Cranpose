@@ -15,7 +15,7 @@ use cranpose_ui::{
     VerticalAlignment,
 };
 
-use super::demo_text::text_style;
+use super::demo_text::{at_most_lines, text_style};
 
 mod card_how;
 mod chart_view;
@@ -27,6 +27,7 @@ mod metric;
 mod motion;
 mod plot;
 mod runs;
+mod screen_pictures;
 mod subject_bars;
 mod table;
 use card_how::{
@@ -41,6 +42,7 @@ pub use runs::{
     LegSamples, PerfFramesLeg, PerfFramesScenario, PerfIndex, PerfProtocol, PerfRun, PerfRunFrames,
     PerfScenario, PerfStart, PerfSubject, STARTS,
 };
+use screen_pictures::ScreenPictures;
 use subject_bars::SubjectBars;
 use table::NightlyTable;
 
@@ -832,6 +834,7 @@ fn Frameworks(palette: Palette, run: Rc<PerfRun>, source: FrameSource) {
                 text_style(12.0, palette.muted, None),
             );
             let active_scenario = shown_scenario(&run, &scenario.get());
+            ScreenPictures(palette, Rc::clone(&run), active_scenario.clone());
             render_note_box(palette, 2, gauntlet_profile_note(&run, &active_scenario));
             render_mangohud_note(palette, &run);
             render_panel_note(palette, &run);

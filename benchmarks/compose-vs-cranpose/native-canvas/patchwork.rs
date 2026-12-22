@@ -219,7 +219,7 @@ impl Panel {
     }
 }
 
-fn tile(p: &mut impl Painter, b: Box2, i: usize, h: f32, fill: [u8; 3], alpha: u8) {
+pub(crate) fn tile(p: &mut impl Painter, b: Box2, i: usize, h: f32, fill: [u8; 3], alpha: u8) {
     let (ls, vs) = wall_text_size(h);
     let dot = wall_dot_size(h);
     p.rect(b, fill, alpha, WALL_CORNER);

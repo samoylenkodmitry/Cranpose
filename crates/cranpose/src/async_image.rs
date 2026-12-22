@@ -8,6 +8,11 @@ use cranpose_ui::{
 
 /// Device pixels for `logical` pixels of the layout; no limit for an
 /// unbounded side.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the clamp keeps the value a whole u32"
+)]
 fn device_pixels(logical: f32, scale: f32) -> u32 {
     if logical.is_finite() {
         (logical * scale).ceil().clamp(1.0, u32::MAX as f32) as u32

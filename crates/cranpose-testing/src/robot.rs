@@ -22,6 +22,8 @@
 //! robot.wait_for_idle();
 //! ```
 
+use std::time::{Duration, Instant};
+
 use cranpose_app_shell::{AppShell, PointerEventTime};
 use cranpose_core::{MemoryApplier, NodeId, location_key};
 use cranpose_render_common::{
@@ -128,6 +130,29 @@ where
             self.shell.has_active_animations(),
             self.shell.has_transient_frame_callbacks(),
         );
+    }
+
+    /// Pump the shell until `condition` holds, for work that another thread
+    /// finishes, such as an image's decoding: Compose's `waitUntil`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `condition` still fails once `timeout` has passed.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test's thread leaves the processor to the one it waits for"
+    )]
+    #[track_caller]
+    pub fn wait_until(&mut self, timeout: Duration, mut condition: impl FnMut(&mut Self) -> bool) {
+        let deadline = Instant::now() + timeout;
+        while !condition(self) {
+            assert!(
+                Instant::now() < deadline,
+                "wait_until: the condition still fails after {timeout:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            self.wait_for_idle();
+        }
     }
 
     /// Pump the shell until its animations and frame callbacks have finished,
