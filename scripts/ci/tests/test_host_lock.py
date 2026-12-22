@@ -149,6 +149,24 @@ class HostLockProcesses(unittest.TestCase):
         self.assert_success(second)
         self.assertTrue(entered.exists())
 
+    def test_a_measurement_killed_while_it_waits_leaves_the_turnstile_open(self):
+        for _, real_flock in self.available_backends():
+            self.select_backend(real_flock)
+            builder, release = self.holder("--shared")
+            self.env["CRANPOSE_HOST_LOCK_MAX_WAIT_SECS"] = str(10 * PATIENCE_SECS)
+            measurement = self.start("--exclusive", TOUCH, self.root / "measured")
+            while "waiting for the exclusive lock" not in measurement.stdout.readline():
+                self.assertIsNone(measurement.poll())
+            waiting_child = ["pgrep", "-P", str(measurement.pid)]
+            while subprocess.run(waiting_child, capture_output=True, check=False).returncode != 0:
+                self.assertIsNone(measurement.poll())
+            os.kill(measurement.pid, signal.SIGKILL)
+            next_builder, next_release = self.holder("--shared")
+            next_release.touch()
+            self.assert_success(next_builder)
+            release.touch()
+            self.assert_success(builder)
+
     def test_a_job_that_goes_first_passes_a_waiting_measurement(self):
         build, build_release = self.holder("--shared")
         measured = self.root / "measured"

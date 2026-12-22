@@ -699,13 +699,19 @@ host_capacity_lock_available() {
         && : >>"$HOST_CAPACITY_TURNSTILE_FILE" 2>/dev/null
 }
 
-host_capacity_flock() {
+# The last argument is the descriptor to lock. The child gets no other lock
+# descriptor: it outlives a caller that is killed while it waits, and would keep
+# the turnstile shut until its wait ends.
+host_capacity_flock() (
+    for fd in 4 5 6 7 8 9; do
+        [ "$fd" = "${!#}" ] || eval "exec $fd>&-"
+    done
     if command -v flock >/dev/null 2>&1; then
-        command flock "$@"
+        exec flock "$@"
     else
-        python3 "${BASH_SOURCE[0]%/*}/ci/host_flock.py" "$@"
+        exec python3 "${BASH_SOURCE[0]%/*}/ci/host_flock.py" "$@"
     fi
-}
+)
 
 # Reader side: call this before requesting the real lock in shared mode, and
 # host_capacity_shared_admitted once that request ends. The reader taps a gate
