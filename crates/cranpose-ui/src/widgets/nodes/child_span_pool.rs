@@ -101,7 +101,7 @@ pub(crate) fn decode_entry(pair: [u32; 2]) -> Option<PartsHandle> {
 
 pub(crate) struct ChildSpanPool {
     words: Vec<u32>,
-    free_lists: [Vec<ChildSpan>; NUM_CLASSES],
+    free_lists: Vec<Vec<ChildSpan>>,
     deferred_frees: Vec<ChildSpan>,
     live_spans: usize,
     live_words: usize,
@@ -111,7 +111,7 @@ impl ChildSpanPool {
     pub(crate) const fn new() -> Self {
         Self {
             words: Vec::new(),
-            free_lists: [const { Vec::new() }; NUM_CLASSES],
+            free_lists: Vec::new(),
             deferred_frees: Vec::new(),
             live_spans: 0,
             live_words: 0,
@@ -181,7 +181,7 @@ impl ChildSpanPool {
         let span_words = span_words_for_class(class);
         self.live_spans += 1;
         self.live_words += span_words;
-        if let Some(span) = self.free_lists[class].pop() {
+        if let Some(span) = self.free_lists.get_mut(class).and_then(Vec::pop) {
             self.words[span.offset()] = encode_header(class, 0);
             return span;
         }
@@ -271,15 +271,17 @@ impl ChildSpanPool {
             }
             if self.words.capacity() > COMPACT_MIN_CAPACITY_WORDS {
                 self.words.shrink_to(0);
-                for list in &mut self.free_lists {
-                    list.shrink_to(0);
-                }
+                self.free_lists.clear();
+                self.free_lists.shrink_to(0);
             }
             return;
         }
         if start + span_words == self.words.len() {
             self.words.truncate(start);
         } else {
+            if self.free_lists.len() <= class {
+                self.free_lists.resize_with(class + 1, Vec::new);
+            }
             self.free_lists[class].push(span);
         }
     }
@@ -304,10 +306,8 @@ impl ChildSpanPool {
         let old_words = std::mem::take(&mut self.words);
         let mut new_words = Vec::with_capacity(self.live_words);
         let mut new_live_spans = 0usize;
-        for list in &mut self.free_lists {
-            list.clear();
-            list.shrink_to(0);
-        }
+        self.free_lists.clear();
+        self.free_lists.shrink_to(0);
         let mut rewrite = |old_span: ChildSpan| -> ChildSpan {
             let old_start = old_span.offset();
             let len = (old_words[old_start] & LEN_MASK) as usize;

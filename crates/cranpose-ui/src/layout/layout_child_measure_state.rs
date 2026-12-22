@@ -15,7 +15,7 @@ use crate::{
     thread_state::{self, UiThreadState},
     widgets::nodes::{
         ChildSpan, IntrinsicKind, LayoutCells, LayoutNode, LayoutParts, PackedChildId, PartsHandle,
-        PartsIndex, PartsRef, PartsSlab, decode_entry,
+        PartsIndex, PartsRef, PartsSlab, debug_assert_layout_read_guard, decode_entry,
     },
 };
 
@@ -57,6 +57,7 @@ pub(super) struct ChildList {
 impl ChildList {
     #[inline]
     pub(super) fn of(parent: &PartsRef) -> Self {
+        debug_assert_layout_read_guard();
         let Some(span) = parent.child_span() else {
             return Self {
                 parent: parent.handle(),
@@ -93,19 +94,17 @@ impl ChildList {
     }
 
     #[inline]
-    pub(super) fn handle_at(self, index: usize) -> Option<PartsHandle> {
+    pub(super) fn resolve(self, index: usize) -> Option<PartsRef> {
+        debug_assert_layout_read_guard();
         let span = self.span?;
         if index >= self.len as usize {
             return None;
         }
-        thread_state::with(|state| state.child_spans.borrow().get(span, index))
-    }
-
-    #[inline]
-    pub(super) fn resolve(self, index: usize) -> Option<PartsRef> {
-        let handle = self.handle_at(index)?;
-        let resolved = handle.resolve()?;
-        (resolved.parts().record().parent() == Some(self.parent)).then_some(resolved)
+        thread_state::with(|state| {
+            let handle = state.child_spans.borrow().get(span, index)?;
+            let resolved = state.parts_slab.borrow().resolve(handle)?;
+            (resolved.parts().record().parent() == Some(self.parent)).then_some(resolved)
+        })
     }
 
     #[inline]
@@ -114,6 +113,7 @@ impl ChildList {
         index: usize,
         read: impl FnOnce(&LayoutParts, PartsIndex) -> R,
     ) -> Option<R> {
+        debug_assert_layout_read_guard();
         let span = self.span?;
         if index >= self.len as usize {
             return None;

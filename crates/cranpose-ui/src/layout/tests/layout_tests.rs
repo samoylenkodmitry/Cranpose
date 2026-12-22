@@ -1456,6 +1456,7 @@ fn nested_measurement_returns_multiple_scratch_vecs_to_pool() -> Result<(), Node
     let applier_host = ApplierHandle::new(applier);
     let builder = LayoutBuilder::new_with_epoch(applier_host, 1, &context);
 
+    let _read_guard = LayoutReadGuard::enter();
     builder.state.measure_node(
         root_id,
         Constraints {

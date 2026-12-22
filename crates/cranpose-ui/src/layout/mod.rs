@@ -81,6 +81,7 @@ use crate::{
     subcompose_layout::SubcomposeLayoutNode,
     widgets::nodes::{
         ChildPlacement, IntrinsicKind, LayoutNode, LayoutReadGuard, LayoutState, PartsRef,
+        debug_assert_layout_read_guard,
     },
 };
 
@@ -389,6 +390,7 @@ pub fn build_layout_tree_from_applier(
     applier: &mut MemoryApplier,
     root: NodeId,
 ) -> Result<Option<LayoutTree>, NodeError> {
+    let _read_guard = LayoutReadGuard::enter();
     let origin = layout_tree_origin(read_live_layout_node(applier, root, |node| node.state())?);
     let mut child_stack = Vec::new();
     place_layout_box(
@@ -804,6 +806,7 @@ fn finish_layout_outputs(
     measured: &MeasuredNode,
     options: MeasureLayoutOptions,
 ) -> Result<(Option<LayoutTree>, Option<SemanticsTree>), NodeError> {
+    let _read_guard = LayoutReadGuard::enter();
     let layout_tree = if options.build_layout_tree {
         Some(build_layout_tree(applier_ref, root, measured)?)
     } else {
@@ -947,11 +950,15 @@ impl LayoutBuilderState {
         f(&mut applier)
     }
 
+    // Out of line so a layout node's recursive stack frame carries no
+    // subcompose visit/start state.
+    #[inline(never)]
     fn measure_subcompose_node(
         self: &Rc<Self>,
         node_id: NodeId,
         constraints: Constraints,
     ) -> Result<(&'static str, MeasuredNode), NodeError> {
+        debug_assert_layout_read_guard();
         enum Visit {
             Keep(MeasuredNode, subcompose_measure::KeptUnplaced),
             Measure(SubcomposeMeasureStart),
@@ -1024,7 +1031,7 @@ impl LayoutBuilderState {
         constraints: Constraints,
         query: CacheQuery,
     ) -> Result<MeasuredNode, NodeError> {
-        let _read_guard = LayoutReadGuard::enter();
+        debug_assert_layout_read_guard();
         let Some(threshold_ms) = self.measure_telemetry_ms else {
             return self
                 .measure_node_untimed(node_id, constraints, query)
@@ -1217,16 +1224,8 @@ impl LayoutBuilderState {
         constraints: Constraints,
         query: CacheQuery,
     ) -> LayoutNodeVisit<'_> {
-        enum Decision {
-            Cached(MeasuredNode),
-            Keep {
-                measured: MeasuredNode,
-                ignores_child_sizes: bool,
-            },
-            Measure,
-        }
-
-        let decision = node.with_parts(|parts, _| {
+        let parts = match node.with_live_slot(|slot| {
+            let parts = slot.parts();
             parts.clear_placed(node.node_id(), &self.context);
             if parts.cache().is_plain_empty() {
                 parts.cache().set_epoch(self.cache_epoch);
@@ -1234,10 +1233,11 @@ impl LayoutBuilderState {
                 if let Some(measured) =
                     query.measurement_to_keep(node, parts, constraints, self.cache_floor)
                 {
-                    return Decision::Keep {
-                        ignores_child_sizes: parts.cache().ignores_child_sizes(),
+                    return Ok(LayoutNodeVisit::Keep(KeptNode {
                         measured,
-                    };
+                        parts: slot.pin(),
+                        ignores_child_sizes: parts.cache().ignores_child_sizes(),
+                    }));
                 }
                 parts.activate_cache(self.cache_epoch);
                 if query.reuses()
@@ -1246,29 +1246,16 @@ impl LayoutBuilderState {
                 {
                     parts.cache().clear_needs_measure();
                     parts.cache().clear_layout_dirt();
-                    return Decision::Cached(cached);
+                    return Ok(LayoutNodeVisit::Cached(cached));
                 }
                 parts.cache().clear_measurement();
             }
-            Decision::Measure
-        });
+            Err(slot.pin())
+        }) {
+            Ok(visit) => return visit,
+            Err(parts) => parts,
+        };
 
-        match decision {
-            Decision::Cached(measured) => return LayoutNodeVisit::Cached(measured),
-            Decision::Keep {
-                measured,
-                ignores_child_sizes,
-            } => {
-                return LayoutNodeVisit::Keep(KeptNode {
-                    measured,
-                    parts: node.parts_ref(),
-                    ignores_child_sizes,
-                });
-            }
-            Decision::Measure => {}
-        }
-
-        let parts = node.parts_ref();
         let chain = parts
             .parts()
             .runtime_state()

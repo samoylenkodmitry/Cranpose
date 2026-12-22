@@ -632,3 +632,81 @@ fn a_filled_shell_of_a_virtual_node_is_a_plain_node() {
     assert_eq!(shell.needs_redraw(), made.needs_redraw());
     assert_eq!(shell.needs_measure(), made.needs_measure());
 }
+
+#[test]
+fn retiring_parts_under_active_slab_borrows_queues_and_reclaims_policy() {
+    struct DropFlagPolicy(Rc<Cell<bool>>);
+
+    impl Drop for DropFlagPolicy {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+
+    impl MeasurePolicy for DropFlagPolicy {
+        fn measure(
+            &self,
+            scope: &dyn MeasureScope,
+            measurables: Measurables<'_>,
+            constraints: Constraints,
+        ) -> MeasureResult {
+            TestMeasurePolicy.measure(scope, measurables, constraints)
+        }
+
+        fn min_intrinsic_width(&self, m: Measurables<'_>, h: f32) -> f32 {
+            TestMeasurePolicy.min_intrinsic_width(m, h)
+        }
+
+        fn max_intrinsic_width(&self, m: Measurables<'_>, h: f32) -> f32 {
+            TestMeasurePolicy.max_intrinsic_width(m, h)
+        }
+
+        fn min_intrinsic_height(&self, m: Measurables<'_>, w: f32) -> f32 {
+            TestMeasurePolicy.min_intrinsic_height(m, w)
+        }
+
+        fn max_intrinsic_height(&self, m: Measurables<'_>, w: f32) -> f32 {
+            TestMeasurePolicy.max_intrinsic_height(m, w)
+        }
+    }
+
+    let make_parts = || {
+        let dropped = Rc::new(Cell::new(false));
+        let policy = crate::widgets::held_policy::StoredMeasurePolicy::from_rc(Rc::new(
+            DropFlagPolicy(Rc::clone(&dropped)),
+        ));
+        (OwnedParts::new(policy), dropped)
+    };
+
+    // Case 1: drop an OwnedParts while parts_slab holds a shared borrow.
+    let reader = OwnedParts::empty_policy();
+    let (shared_target, shared_dropped) = make_parts();
+    reader.with(|_, _| {
+        drop(shared_target);
+        assert!(
+            !shared_dropped.get(),
+            "policy drop defers while parts_slab is shared-borrowed"
+        );
+    });
+    let _flush_shared = OwnedParts::empty_policy();
+    assert!(
+        shared_dropped.get(),
+        "deferred retirement under shared borrow must reclaim and drop policy"
+    );
+
+    // Case 2: drop an OwnedParts while parts_slab holds a mutable borrow.
+    let (mut_target, mut_dropped) = make_parts();
+    crate::thread_state::with(|state| {
+        let _slab_guard = state.parts_slab.borrow_mut();
+        drop(mut_target);
+        assert!(
+            !mut_dropped.get(),
+            "policy drop defers while parts_slab is mutably borrowed"
+        );
+    });
+    let _flush_mut = OwnedParts::empty_policy();
+    assert!(
+        mut_dropped.get(),
+        "deferred retirement under mutable borrow must reclaim and drop policy"
+    );
+}

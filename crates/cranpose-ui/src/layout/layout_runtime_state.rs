@@ -13,7 +13,10 @@ use crate::{
     modifier::{Rect as GeometryRect, SharedParentData, Size},
     widgets::{
         held_policy::StoredMeasurePolicy,
-        nodes::{LayoutNode, LayoutReadGuard, PartsIndex, PartsRef, decode_entry},
+        nodes::{
+            LayoutNode, LayoutReadGuard, PartsIndex, PartsRef, debug_assert_layout_read_guard,
+            decode_entry,
+        },
     },
 };
 
@@ -131,6 +134,7 @@ impl LayoutRuntimeState {
         next_state: &mut usize,
         child_id: cranpose_core::NodeId,
     ) -> NextChildChange {
+        debug_assert_layout_read_guard();
         let Some(span) = parent.child_span() else {
             return NextChildChange::Missing;
         };

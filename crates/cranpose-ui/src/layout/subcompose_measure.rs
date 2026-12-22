@@ -23,7 +23,7 @@ use crate::{
         MeasureCallbacks, MeasuredChildren, MeasuredSlots, SubcomposeLayoutNode,
         SubcomposeLayoutNodeHandle,
     },
-    widgets::nodes::{ChildPlacement, LayoutParts, LayoutReadGuard, PartsIndex, PartsRef},
+    widgets::nodes::{ChildPlacement, LayoutParts, PartsIndex, PartsRef},
 };
 
 #[derive(Clone, Copy)]
@@ -422,7 +422,7 @@ impl LayoutBuilderState {
         cached: &MeasuredNode,
         unplaced: KeptUnplaced,
     ) -> Result<Option<MeasuredNode>, NodeError> {
-        let _read_guard = LayoutReadGuard::enter();
+        crate::widgets::nodes::debug_assert_layout_read_guard();
         let Some((parts, start_revision)) = self.with_applier_result(|applier| {
             match applier.with_node::<SubcomposeLayoutNode, _>(node_id, |node| {
                 let parts = node.parts_ref();

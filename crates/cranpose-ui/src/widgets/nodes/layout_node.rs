@@ -950,6 +950,11 @@ impl LayoutNode {
     pub(crate) fn with_parts<R>(&self, f: impl FnOnce(&LayoutParts, PartsIndex) -> R) -> R {
         self.parts.with(f)
     }
+
+    #[inline]
+    pub(crate) fn with_live_slot<R>(&self, f: impl FnOnce(super::LivePartsSlot<'_>) -> R) -> R {
+        self.parts.with_live_slot(f)
+    }
 }
 
 impl Drop for LayoutNode {

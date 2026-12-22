@@ -43,9 +43,10 @@ impl ModifierChainMeasurement {
     }
 }
 
-pub(super) enum ChangedLayoutMeasure {
-    Done(MeasuredNode),
-    Retry(MeasuredNode),
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MeasureRetry {
+    Allowed,
+    Final,
 }
 
 #[expect(
@@ -59,7 +60,7 @@ impl LayoutBuilderState {
         constraints: Constraints,
         mut query: CacheQuery,
     ) -> Result<Option<MeasuredNode>, NodeError> {
-        let mut retried = false;
+        let mut retry = MeasureRetry::Allowed;
         loop {
             let Ok(mut applier) = self.applier.try_borrow() else {
                 return Ok(None);
@@ -68,21 +69,16 @@ impl LayoutBuilderState {
                 self.visit_layout_node(node, constraints, query)
             }) {
                 Ok(LayoutNodeVisit::Measure(measure)) => {
-                    match self.measure_changed_layout_node(
+                    if let Some(measured) = self.measure_changed_layout_node(
                         applier,
-                        node_id,
+                        (node_id, retry),
                         constraints,
                         measure,
                     )? {
-                        ChangedLayoutMeasure::Done(measured) => return Ok(Some(measured)),
-                        ChangedLayoutMeasure::Retry(measured) => {
-                            if retried {
-                                return Ok(Some(measured));
-                            }
-                            retried = true;
-                            query = CacheQuery::Reuse;
-                        }
+                        return Ok(Some(measured));
                     }
+                    retry = MeasureRetry::Final;
+                    query = CacheQuery::Reuse;
                 }
                 Ok(LayoutNodeVisit::Cached(measured)) => return Ok(Some(measured)),
                 Ok(LayoutNodeVisit::Keep(node)) => {
@@ -106,14 +102,14 @@ impl LayoutBuilderState {
     pub(super) fn measure_changed_layout_node(
         self: &Rc<Self>,
         applier: ApplierGuard<'_, MemoryApplier>,
-        node_id: NodeId,
+        (node_id, retry): (NodeId, MeasureRetry),
         constraints: Constraints,
         LayoutNodeMeasure {
             parts,
             chain,
             pools,
         }: LayoutNodeMeasure<'_>,
-    ) -> Result<ChangedLayoutMeasure, NodeError> {
+    ) -> Result<Option<MeasuredNode>, NodeError> {
         let start_revision = parts.parts().cache().revision();
         let (invalidated, measurement) = self.run_layout_node_measure(
             applier,
@@ -124,10 +120,10 @@ impl LayoutBuilderState {
         )?;
         let measured = measurement.measured_node();
         if !parts.is_live() {
-            return Ok(ChangedLayoutMeasure::Done(measured));
+            return Ok(Some(measured));
         }
         if invalidated || parts.parts().cache().revision() != start_revision {
-            return Ok(ChangedLayoutMeasure::Retry(measured));
+            return Ok((retry == MeasureRetry::Final).then_some(measured));
         }
 
         // The node's parts hold all its measure writes: no lookup of it.
@@ -148,7 +144,7 @@ impl LayoutBuilderState {
         );
         cache.clear_measure_and_layout_dirt();
         self.mark_invalidations(node_id, measurement.invalidations);
-        Ok(ChangedLayoutMeasure::Done(measured))
+        Ok(Some(measured))
     }
 
     fn run_layout_node_measure(

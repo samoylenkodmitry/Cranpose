@@ -13,7 +13,7 @@ use super::{
     live_layout_node::{LiveLayoutNode, read_live_layout_node},
     placed_children::{ListedChild, PlacedChildren},
 };
-use crate::widgets::nodes::{LayoutReadGuard, PartsRef};
+use crate::widgets::nodes::PartsRef;
 
 // Whether a kept parent's measurement stays valid when a changed child
 // changes size while keeping its alignment lines and offset.
@@ -149,7 +149,7 @@ impl LayoutBuilderState {
         constraints: Constraints,
         node: KeptNode,
     ) -> Result<Option<MeasuredNode>, NodeError> {
-        let _read_guard = LayoutReadGuard::enter();
+        crate::widgets::nodes::debug_assert_layout_read_guard();
         let KeptNode {
             measured,
             parts,

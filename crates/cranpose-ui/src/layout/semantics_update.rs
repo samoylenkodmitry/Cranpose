@@ -12,7 +12,7 @@ use super::{
     layout_node_data::apply_parent_transform, modal_takes_space, role_from_modifier_slices,
     top_modal_path,
 };
-use crate::modifier::collect_semantics_into;
+use crate::{modifier::collect_semantics_into, widgets::nodes::LayoutReadGuard};
 
 pub(super) struct SemanticsNodeHeader {
     pub(super) node_id: NodeId,
@@ -151,6 +151,7 @@ pub fn build_semantics_tree_from_applier(
     applier: &mut MemoryApplier,
     root: NodeId,
 ) -> Result<Option<SemanticsTree>, NodeError> {
+    let _read_guard = LayoutReadGuard::enter();
     let mut node = SemanticsNode::default();
     let mut walk = SemanticsUpdate::new(applier, Walk::Fresh, Vec::new(), Vec::new());
     Ok(walk
@@ -169,6 +170,7 @@ pub(super) fn build_semantics_tree_from_live_nodes(
     node_id: NodeId,
     node: &MeasuredNode,
 ) -> Result<SemanticsTree, NodeError> {
+    let _read_guard = LayoutReadGuard::enter();
     let mut scratch = None;
     Ok(SemanticsTree::new(build_semantics_node_from_live_nodes(
         applier,
@@ -300,6 +302,7 @@ pub fn update_semantics_tree_from_applier(
     root: NodeId,
     tree: &mut Option<SemanticsTree>,
 ) -> Result<(), NodeError> {
+    let _read_guard = LayoutReadGuard::enter();
     let (mut node, known, mut tracking) = match tree.take() {
         Some(previous) => {
             let known = previous.full.node_id == root;

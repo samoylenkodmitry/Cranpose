@@ -28,6 +28,6 @@ pub(crate) use node_cache::NodeCache;
 pub use node_children::{ChildIdIter, ChildIds};
 pub(crate) use node_children::{NodeChildren, PackedChildId};
 pub(crate) use parts_slab::{
-    LayoutReadGuard, OwnedParts, PartsHandle, PartsIndex, PartsRef, PartsSlab, PartsSlot,
-    delegate_parts_dirt_methods,
+    LayoutReadGuard, LivePartsSlot, OwnedParts, PartsHandle, PartsIndex, PartsRef, PartsSlab,
+    PartsSlot, debug_assert_layout_read_guard, delegate_parts_dirt_methods,
 };

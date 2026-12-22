@@ -8,7 +8,9 @@ use crate::{
     modifier::Point,
     subcompose_layout::SubcomposeLayoutNode,
     thread_state,
-    widgets::nodes::{ChildSpan, LayoutNode, LayoutReadGuard, PartsRef},
+    widgets::nodes::{
+        ChildSpan, LayoutNode, LayoutReadGuard, PartsRef, debug_assert_layout_read_guard,
+    },
 };
 
 // What reading one index of a layout parent's bound child span found:
@@ -62,6 +64,7 @@ impl PlacedChildren {
                 parts,
                 expected_span,
             } => {
+                debug_assert_layout_read_guard();
                 if !parts.is_live() || parts.child_span() != *expected_span {
                     return 0;
                 }
@@ -132,6 +135,7 @@ impl PlacedChildren {
     }
 
     fn listed(parts: &PartsRef, expected_span: Option<ChildSpan>, index: usize) -> ListedChild {
+        debug_assert_layout_read_guard();
         if !parts.is_live() || parts.child_span() != expected_span {
             return ListedChild::Stale;
         }

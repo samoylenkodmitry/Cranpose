@@ -22,7 +22,7 @@ use crate::{
     unhandled_keys::KeyHandler,
     widgets::{
         held_policy::RecentPolicies,
-        nodes::{ChildSpanPool, PartsIndex, PartsSlab},
+        nodes::{ChildSpanPool, PartsHandle, PartsIndex, PartsSlab},
     },
 };
 
@@ -119,6 +119,7 @@ pub(crate) struct UiThreadState {
     pub(crate) empty_slices: OnceCell<Rc<ModifierNodeSlices>>,
     pub(crate) recent_policies: RecentPolicies,
     pub(crate) parts_slab: RefCell<PartsSlab>,
+    pub(crate) pending_parts_reclaim: RefCell<Vec<PartsHandle>>,
     pub(crate) child_spans: RefCell<ChildSpanPool>,
     // Interned non-default layout-node densities (`0` is `Density::default()`,
     // `1..=2` sit in `node_densities_fast`, `3..` in `node_densities_extra`)
@@ -165,6 +166,7 @@ impl UiThreadState {
             empty_slices: OnceCell::new(),
             recent_policies: RecentPolicies::new(),
             parts_slab: RefCell::new(PartsSlab::new()),
+            pending_parts_reclaim: RefCell::new(Vec::new()),
             child_spans: RefCell::new(ChildSpanPool::new()),
             node_densities_fast: [Cell::new(None), Cell::new(None)],
             node_densities_extra: RefCell::new(Vec::new()),
