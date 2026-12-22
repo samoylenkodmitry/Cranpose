@@ -19,6 +19,9 @@ HOST_FLOCK_SPEC = importlib.util.spec_from_file_location(
 HOST_FLOCK = importlib.util.module_from_spec(HOST_FLOCK_SPEC)
 HOST_FLOCK_SPEC.loader.exec_module(HOST_FLOCK)
 
+# How long a test waits for something that must happen. A loaded host takes
+# seconds to start a process; the wait ends as soon as it happens.
+PATIENCE_SECS = 60
 TOUCH = "from pathlib import Path; import sys; Path(sys.argv[1]).touch()"
 
 
@@ -53,7 +56,7 @@ class HostLockProcesses(unittest.TestCase):
         for child in self.children:
             if child.poll() is None:
                 os.killpg(child.pid, signal.SIGKILL)
-            child.wait(timeout=5)
+            child.wait(timeout=PATIENCE_SECS)
             child.stdout.close()
 
     def start(self, mode, code, *args, env=None):
@@ -66,7 +69,7 @@ class HostLockProcesses(unittest.TestCase):
         return child
 
     def wait_file(self, path):
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + PATIENCE_SECS
         while not path.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertTrue(path.exists(), f"Command never created {path.name}")
@@ -106,7 +109,7 @@ class HostLockProcesses(unittest.TestCase):
         return fixture
 
     def assert_success(self, child):
-        output, _ = child.communicate(timeout=5)
+        output, _ = child.communicate(timeout=PATIENCE_SECS)
         self.assertEqual(child.returncode, 0, output)
 
     def test_shared_command_outside_ci_yields_the_cpu(self):
@@ -122,7 +125,7 @@ class HostLockProcesses(unittest.TestCase):
                 if actions is not None:
                     env["GITHUB_ACTIONS"] = actions
                 child = self.start(mode, "import os; print(os.nice(0))", env=env)
-                output, _ = child.communicate(timeout=5)
+                output, _ = child.communicate(timeout=PATIENCE_SECS)
                 self.assertEqual(child.returncode, 0, output)
                 self.assertEqual(int(output.strip().splitlines()[-1]), expected, output)
 
@@ -172,12 +175,13 @@ class HostLockProcesses(unittest.TestCase):
         self.assert_success(first)
 
     def test_an_overdue_measurement_stops_a_job_that_goes_first(self):
-        self.env.update(CRANPOSE_HOST_LOCK_OVERDUE_SECS="1", CRANPOSE_HOST_LOCK_MAX_WAIT_SECS="20")
+        self.env.update(CRANPOSE_HOST_LOCK_OVERDUE_SECS="1", CRANPOSE_HOST_LOCK_MAX_WAIT_SECS=str(PATIENCE_SECS))
         build, build_release = self.holder("--shared")
         order = self.root / "order"
         note = "import sys; open(sys.argv[1], 'a').write(sys.argv[2])"
         measurement = self.start("--exclusive", note, order, "measurement ")
-        time.sleep(2)
+        while "is overdue" not in measurement.stdout.readline():
+            self.assertIsNone(measurement.poll(), "The measurement never became overdue")
         first = self.start("--shared", note, order, "first", env=self.goes_first())
         time.sleep(0.5)
         self.assertFalse(order.exists(), "A job passed an overdue measurement")
@@ -214,7 +218,7 @@ class HostLockProcesses(unittest.TestCase):
             "import sys, time; open(sys.argv[1], 'a').write('job\\n'); time.sleep(float(sys.argv[2]))",
             log, str(job_secs),
         )
-        output, _ = suite.communicate(timeout=30)
+        output, _ = suite.communicate(timeout=PATIENCE_SECS)
         self.assertEqual(suite.returncode, status, output)
         self.assert_success(job)
         return log.read_text().splitlines(), output
@@ -264,14 +268,14 @@ class HostLockProcesses(unittest.TestCase):
         ]:
             with self.subTest(code=code):
                 child = self.start("--exclusive", code)
-                output, _ = child.communicate(timeout=5)
+                output, _ = child.communicate(timeout=PATIENCE_SECS)
                 self.assertEqual(child.returncode, expected, output)
                 self.assert_lock_free()
 
     def test_cancelled_process_group_releases_lock(self):
         child, _ = self.holder("--exclusive")
         os.killpg(child.pid, signal.SIGTERM)
-        child.wait(timeout=5)
+        child.wait(timeout=PATIENCE_SECS)
         self.assert_lock_free()
 
     def test_nested_covered_commands_keep_outer_lock(self):
@@ -283,7 +287,7 @@ class HostLockProcesses(unittest.TestCase):
                     "[sys.argv[1],sys.argv[2],sys.executable,'-c','raise SystemExit(37)']))",
                     WRAPPER, inner,
                 )
-                output, _ = child.communicate(timeout=5)
+                output, _ = child.communicate(timeout=PATIENCE_SECS)
                 self.assertEqual(child.returncode, 37, output)
 
     def test_nested_override_lock_file_still_acquires_the_override(self):
@@ -305,14 +309,14 @@ class HostLockProcesses(unittest.TestCase):
             other_lock,
             other_turnstile,
         )
-        output, _ = child.communicate(timeout=5)
+        output, _ = child.communicate(timeout=PATIENCE_SECS)
         self.assertEqual(child.returncode, 0, output)
 
     def test_missing_backends_refuse_to_run_command(self):
         (self.bin / "python3").unlink()
         entered = self.root / "unprotected"
         child = self.start("--shared", TOUCH, entered)
-        output, _ = child.communicate(timeout=5)
+        output, _ = child.communicate(timeout=PATIENCE_SECS)
         self.assertNotEqual(child.returncode, 0, output)
         self.assertFalse(entered.exists())
 
@@ -321,7 +325,7 @@ class HostLockProcesses(unittest.TestCase):
         with open(self.env["CRANPOSE_HOST_LOCK_FILE"], "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_SH)
             child = self.start("--exclusive", TOUCH, entered)
-            output, _ = child.communicate(timeout=5)
+            output, _ = child.communicate(timeout=PATIENCE_SECS)
             self.assertNotEqual(child.returncode, 0, output)
         self.assertFalse(entered.exists())
 
@@ -344,7 +348,7 @@ class HostLockProcesses(unittest.TestCase):
                 self.faulty_backend(fault)
                 entered = self.root / fault
                 child = self.start("--shared", TOUCH, entered)
-                output, _ = child.communicate(timeout=5)
+                output, _ = child.communicate(timeout=PATIENCE_SECS)
                 self.assertNotEqual(child.returncode, 0, output)
                 self.assertFalse(entered.exists(), output)
 
@@ -361,7 +365,7 @@ class HostLockProcesses(unittest.TestCase):
                 called.unlink(missing_ok=True)
                 result = subprocess.run(
                     [str(fixture / "run_robot_test.sh"), "--build-only"],
-                    cwd=fixture, env=self.env, capture_output=True, text=True, timeout=5,
+                    cwd=fixture, env=self.env, capture_output=True, text=True, timeout=PATIENCE_SECS,
                 )
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(called.exists(), fault == "none", result.stdout + result.stderr)
@@ -438,7 +442,7 @@ class HostLockProcesses(unittest.TestCase):
         self.env["CRANPOSE_HOST_WORK_BUDGET_FILE"] = str(self.root / "work-kill")
         started = time.monotonic()
         child = self.start("--exclusive", "import time; time.sleep(10)")
-        output, _ = child.communicate(timeout=5)
+        output, _ = child.communicate(timeout=PATIENCE_SECS)
         elapsed = time.monotonic() - started
         self.assertEqual(child.returncode, 124, output)
         self.assertLess(elapsed, 4.0, f"Runaway command was not stopped promptly ({elapsed:.2f}s)")
@@ -454,10 +458,10 @@ class HostLockProcesses(unittest.TestCase):
         self.assert_success(first)
         self.assertTrue((runner_temp / "cranpose-host-work-secs").exists())
         second = self.start("--shared", "import time; time.sleep(3.0)")
-        output, _ = second.communicate(timeout=5)
+        output, _ = second.communicate(timeout=PATIENCE_SECS)
         self.assertEqual(second.returncode, 124, output)
         third = self.start("--shared", "print('should not run')")
-        output, _ = third.communicate(timeout=5)
+        output, _ = third.communicate(timeout=PATIENCE_SECS)
         self.assertEqual(third.returncode, 124, output)
         self.assertNotIn("should not run", output)
 
@@ -467,7 +471,7 @@ class HostLockProcesses(unittest.TestCase):
         self.env["CRANPOSE_HOST_WORK_BUDGET_SECS"] = "0.5"
         self.env["CRANPOSE_HOST_WORK_BUDGET_FILE"] = str(self.root / "work-stretched")
         child = self.start("--shared", "import time; time.sleep(1.5)")
-        output, _ = child.communicate(timeout=10)
+        output, _ = child.communicate(timeout=PATIENCE_SECS)
         self.assertEqual(child.returncode, 0, output)
         self.assertIn("overloaded host", output)
         self.assertLess(float((self.root / "work-stretched").read_text()), 0.3)
@@ -557,7 +561,7 @@ class HostLockProcesses(unittest.TestCase):
                 mode, launcher_code, daemon_script, ready, stop, pid_file,
                 self.env["CRANPOSE_HOST_LOCK_FILE"], self.env["CRANPOSE_HOST_LOCK_TURNSTILE_FILE"], leaked_file,
             )
-            output, _ = child.communicate(timeout=5)
+            output, _ = child.communicate(timeout=PATIENCE_SECS)
             self.assertEqual(child.returncode, 0, output)
             daemon_pid = int(pid_file.read_text().strip())
             os.kill(daemon_pid, 0)
@@ -764,7 +768,7 @@ class HostLockProcesses(unittest.TestCase):
             time.sleep(0.15)
             self.assertFalse(queued_entered.exists(), "queued exclusive job started while cancelled work ran")
             release.touch()
-            out, _ = wrapper.communicate(timeout=5)
+            out, _ = wrapper.communicate(timeout=PATIENCE_SECS)
             self.assertEqual(wrapper.returncode, 128 + int(sig), out)
             self.assertTrue(cleaned.exists(), "grandchild did not finish before wrapper released lock")
             self.assertEqual(attempts.read_text(), "x", "cancelled command triggered sccache recovery rerun")
@@ -794,7 +798,7 @@ class HostLockProcesses(unittest.TestCase):
             with self.subTest(backend=label):
                 self.assert_detached_daemon_does_not_keep_lock(f"scc-{label}", "--shared")
                 fail_child = self.start("--shared", "raise SystemExit(19)")
-                fail_out, _ = fail_child.communicate(timeout=5)
+                fail_out, _ = fail_child.communicate(timeout=PATIENCE_SECS)
                 self.assertEqual(fail_child.returncode, 19, fail_out)
 
     def test_cancel_forwards_to_process_group_and_holds_lock_until_work_exits(self):
@@ -825,7 +829,7 @@ class HostLockProcesses(unittest.TestCase):
             self.assertIsNone(wrapper.poll(), "wrapper exited after timeout while grandchild still ran")
             self.assert_lock_held()
             release.touch()
-            out, _ = wrapper.communicate(timeout=5)
+            out, _ = wrapper.communicate(timeout=PATIENCE_SECS)
             self.assertEqual(wrapper.returncode, 124, out)
             self.assertTrue(cleaned.exists())
             self.assert_lock_free()
@@ -896,7 +900,8 @@ class HostLockProcesses(unittest.TestCase):
             # ignored the budget would end its 5 s grace after 5.15 s.
             ("cancel-term-budget-cap", "2.0", signal.SIGTERM, 5.0, False, 1.8),
             ("cancel-int-budget-cap", "2.0", signal.SIGINT, 5.0, False, 1.8),
-            ("cancel-during-timeout-cleanup", "2.0", signal.SIGTERM, 5.0, True, 1.8),
+            # The cleanup after a timeout would end after 7 s without the cancel.
+            ("cancel-during-timeout-cleanup", "2.0", signal.SIGTERM, 6.5, True, 1.8),
             ("cancel-term-no-budget", None, signal.SIGTERM, 9.0, False, 0.0),
             ("cancel-term-grace-cap", "30", signal.SIGTERM, 9.0, False, 0.0),
             ("timeout-term-grace-cap", "1.0", None, 9.0, False, 0.0),
@@ -961,7 +966,7 @@ class HostLockProcesses(unittest.TestCase):
         )
         fake_ps.chmod(0o755)
         try:
-            self.assert_unresponsive_grandchild_escalates("hang-ps", "0.9", signal.SIGTERM, max_elapsed=3.0)
+            self.assert_unresponsive_grandchild_escalates("hang-ps", "2.0", signal.SIGTERM, max_elapsed=5.0)
             rows = [tuple(map(int, line.split())) for line in ps_log.read_text().splitlines() if line.strip()]
             self.assertTrue(rows, "expected hanging ps probe to run")
             for pid, pgid in rows:
@@ -1024,7 +1029,7 @@ class HostLockProcesses(unittest.TestCase):
 
     def test_subreaper_ignores_zombie_and_logs_survivor_then_releases_lock(self):
         with self.subTest(case="unreaped-zombie-ignored"):
-            self.run_subreaper_cancel("zombie", "0.8", 3.0)
+            self.run_subreaper_cancel("zombie", "2.0", 5.0)
         with self.subTest(case="sigkill-survivor-logged-and-lock-released"):
             fake_ps = (
                 "#!{py}\nfrom pathlib import Path\n"
@@ -1033,7 +1038,7 @@ class HostLockProcesses(unittest.TestCase):
                 "    wpid, wpgid = p.read_text().split()\n"
                 "    print(f'{{wpgid}} {{wpid}} D stuck-io')\n"
             )
-            out, (wpid, wpgid) = self.run_subreaper_cancel("survivor", "1.0", 8.5, fake_ps_body=fake_ps)
+            out, (wpid, wpgid) = self.run_subreaper_cancel("survivor", "2.0", 10.0, fake_ps_body=fake_ps)
             self.assertIn(f"process group {wpgid} survived SIGKILL after 5s ({wpid}(stuck-io)); releasing lock", out)
 
     def test_linux_self_hosted_heavy_steps_take_host_lock(self):

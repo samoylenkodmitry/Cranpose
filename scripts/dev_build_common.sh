@@ -801,8 +801,8 @@ host_capacity_flock_wait() {
         host_capacity_flock -w "$HOST_CAPACITY_OVERDUE_SECS" -x "$fd" || status=$?
         max_wait_secs=$((max_wait_secs - HOST_CAPACITY_OVERDUE_SECS))
         if [ "$status" -eq 1 ]; then
-            echo "host lock: $label is overdue; no other job goes ahead of it now"
             exec 5>"$HOST_CAPACITY_OVERDUE_FILE" && host_capacity_flock -x 5
+            echo "host lock: $label is overdue; no other job goes ahead of it now"
         fi
     fi
     if [ "$status" -eq 1 ]; then
