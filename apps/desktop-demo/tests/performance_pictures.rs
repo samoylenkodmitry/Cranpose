@@ -50,7 +50,7 @@ fn a_card_marks_the_subject_whose_picture_differs_and_the_one_not_compared() {
     );
     assert!(
         texts.iter().any(|text| text.starts_with(
-            "• Pictures: each subject's window stopped on frame 120 is compared with Compose's"
+            "Pictures: each subject's window stopped on frame 120 is compared with Compose's"
         )),
         "the card says how it compared them: {texts:?}"
     );
