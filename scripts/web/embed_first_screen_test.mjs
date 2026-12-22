@@ -23,24 +23,30 @@ try {
         "",
     ].join("\n");
     await writeFile(snippetFile, initial, "utf8");
-    // Snippets of another crate: one that exports as this step does not read,
-    // and one that awaits and has names of the module's own.
+    // Snippets of another crate: three that export names as this step does not
+    // read, and one that awaits and has names of the module's own.
     await mkdir(join(pkg, "snippets", "other"));
     await writeFile(join(pkg, "snippets", "other", "kept.js"), "const kept = 'kept';\nexport { kept };\n", "utf8");
-    await writeFile(join(pkg, "snippets", "other", "awaits.js"), "const page = Promise.resolve('awaited');\nexport const awaited = await page;\n", "utf8");
+    await writeFile(join(pkg, "snippets", "other", "awaits.js"), "const page = Promise.resolve('awaited');\nexport const awaited = await page;\nexport function awaited$again() { return awaited; }\n", "utf8");
+    await writeFile(join(pkg, "snippets", "other", "pair.js"), "export const first = 'first', second = 'second';\n", "utf8");
+    await writeFile(join(pkg, "snippets", "other", "whole.js"), "export const left = 'left', right = 'right';\n", "utf8");
     const moduleFile = join(pkg, "app.js");
     await writeFile(join(pkg, "package.json"), '{ "type": "module" }', "utf8");
     await writeFile(moduleFile, [
         "import { firstScreenPipelines } from './snippets/cranpose-deadbeef/inline0.js';",
         "import { kept } from './snippets/other/kept.js';",
-        "import { awaited } from './snippets/other/awaits.js';",
+        "import { awaited, awaited$again as again } from './snippets/other/awaits.js';",
+        "import { first, second } from './snippets/other/pair.js';",
+        "import * as import2 from './snippets/other/whole.js';",
         'import * as import1 from "./snippets/cranpose-deadbeef/inline0.js"',
         "export const page = {",
         "    pipelines: firstScreenPipelines(),",
         "    sameSnippet: import1.firstScreenPipelines === firstScreenPipelines,",
         "    glsl: import1.firstScreenGlsl(),",
         "    kept,",
-        "    awaited,",
+        "    awaited: [awaited, again()],",
+        "    pair: [first, second],",
+        "    whole: { ...import2 },",
         "};",
         "",
     ].join("\n"), "utf8");
@@ -62,8 +68,11 @@ try {
     // The page's module holds the snippet now: it runs with the snippets gone,
     // and the snippet still finds the files beside the module.
     const module = await readFile(moduleFile, "utf8");
-    assert.doesNotMatch(module, /^import .*inline0/m);
-    assert.match(module, /^import \{ kept \} from '\.\/snippets\/other\/kept\.js';$/m);
+    assert.deepEqual(module.match(/^import .*$/gm), [
+        "import { kept } from './snippets/other/kept.js';",
+        "import { first, second } from './snippets/other/pair.js';",
+        "import * as import2 from './snippets/other/whole.js';",
+    ]);
     await rm(join(snippetDir, "inline0.js"));
     await rm(join(pkg, "snippets", "other", "awaits.js"));
     const { page } = await import(pathToFileURL(moduleFile).href);
@@ -72,7 +81,9 @@ try {
         sameSnippet: true,
         glsl: pathToFileURL(join(pkg, "first_screen_glsl.txt")).href,
         kept: "kept",
-        awaited: "awaited",
+        awaited: ["awaited", "awaited"],
+        pair: ["first", "second"],
+        whole: { left: "left", right: "right" },
     });
     await writeFile(snippetFile, patched, "utf8");
 
