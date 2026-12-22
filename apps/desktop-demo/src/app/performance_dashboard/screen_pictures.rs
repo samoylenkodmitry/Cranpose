@@ -18,6 +18,7 @@ use super::{runs::PerfPictures, text_style, Palette, PerfRun, DATA_URL};
 const GAP: f32 = 12.0;
 // The least width of a window in the grid, and of one of a pair side by side.
 const CELL_WIDTH: f32 = 200.0;
+const MOST_CELLS: usize = 12;
 const PAIR_WIDTH: f32 = 420.0;
 // Every window of a Linux run is 1280 x 820.
 const HEIGHT_OF_WIDTH: f32 = 820.0 / 1280.0;
@@ -155,7 +156,7 @@ fn WindowGrid(
                     }
                 });
             }
-            let (_, side) = columns(width, CELL_WIDTH, usize::MAX);
+            let (_, side) = columns(width, CELL_WIDTH, MOST_CELLS);
             let (windows, folder) = (windows.clone(), folder.clone());
             FlowRow(Modifier::empty().fill_max_width(), spacing, move || {
                 for window in &windows {
