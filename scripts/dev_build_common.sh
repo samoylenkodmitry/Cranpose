@@ -714,8 +714,8 @@ host_capacity_flock() {
 # The gate is the turnstile. A job of a push or a pull request
 # (`CRANPOSE_HOST_LOCK_FIRST=1` in rust.yml and heavy-selfhosted.yml) taps the
 # gate of the overdue measurement instead, so it goes ahead of a measurement
-# that has not waited long: one step of main's robot job waited 12 minutes for
-# the nightly on 2026-12-22.
+# that has not waited long. On 2026-12-22 the four steps of main's robot job
+# waited 26 minutes for the nightly's measurements, 19 of them at the turnstile.
 host_capacity_shared_admission() {
     local gate="$HOST_CAPACITY_TURNSTILE_FILE"
     if [ "${CRANPOSE_HOST_LOCK_FIRST:-}" = "1" ]; then
@@ -747,8 +747,16 @@ host_capacity_turnstile_hold() {
 }
 
 host_capacity_gate_hold() {
+    local started_at
     exec 7>"$1" || return
-    if ! host_capacity_flock -x 7; then
+    if host_capacity_flock -n -x 7; then
+        return 0
+    fi
+    started_at=$(date +%s)
+    echo "host lock: busy -- waiting behind another measurement..."
+    if host_capacity_flock -x 7; then
+        echo "host lock: passed the other measurement after $(( $(date +%s) - started_at ))s"
+    else
         exec 7>&-
         return 1
     fi
