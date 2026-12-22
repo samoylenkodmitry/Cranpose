@@ -74,7 +74,7 @@ fn problems_after_edit(file: &str, after: &str, from: &str, to: &str) -> String 
 
 // Each edit breaks one rule: the file, the text the edit comes after, the text
 // it replaces, its replacement, and a part of the problem that names the rule.
-const EDITS: [(&str, &str, &str, &str, &str); 34] = [
+const EDITS: [(&str, &str, &str, &str, &str); 35] = [
     (
         ".github/workflows/rust.yml",
         "concurrency:",
@@ -109,6 +109,13 @@ const EDITS: [(&str, &str, &str, &str, &str); 34] = [
         "runs-on: [self-hosted, Linux, cranpose-night]",
         "runs-on: [self-hosted, Linux, cranpose-heavy]",
         "nightly.yml: robot-suite must ask for `cranpose-night`",
+    ),
+    (
+        ".github/workflows/nightly.yml",
+        "  esp32:",
+        "'${{ needs.decide.outputs.mac }}'",
+        "cranpose-mac",
+        "nightly.yml: esp32 must ask for the Mac runner",
     ),
     (
         ".github/workflows/heavy-selfhosted.yml",

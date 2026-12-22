@@ -207,6 +207,12 @@ jobs:
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
         run: just clippy-linux
 
+      # The type-aware lints of lints/ (cargo-dylint on the pinned nightly), each
+      # lint's sites against scripts/ci/dylint_budget.toml.
+      - name: Check the dylint budgets
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
+        run: just dylint
+
       - name: Build documentation
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         # A broken intra-doc link fails here even on a docs-only pull request.

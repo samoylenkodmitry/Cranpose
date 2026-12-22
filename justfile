@@ -112,9 +112,10 @@ clippy-budget-lower:
 
 # The type-aware lints of lints/ (cargo-dylint, on the pinned nightly): the
 # UI test of each lint, then each lint's sites against
-# scripts/ci/dylint_budget.toml. Nightly CI runs it.
+# scripts/ci/dylint_budget.toml. Both builds go under `target`, which CI's jobs
+# keep: 10 minutes at three cores from nothing, 2 to 4 on a kept build.
 dylint: _dylint-tools
-    cd lints/guard_across_callback && cargo test
+    cd lints/guard_across_callback && CARGO_TARGET_DIR={{quote(justfile_directory() / "target/dylint-lint")}} cargo test
     python3 scripts/ci/dylint_budget.py
 
 # Write the dylint counts that fell below their budget.
@@ -1551,8 +1552,8 @@ ios-run-coroflow:
       INFO_PLIST=apps/coroflow-demo/ios/Info.plist BUNDLE_ID=io.cranpose.coroflow \
       apps/ios-demo/ios/run-sim.sh
 
-robot-accessibility-ios app device output:
-    python3 scripts/a11y/ios_robot.py --app {{quote(app)}} --device {{quote(device)}} --output {{quote(output)}}
+robot-accessibility-ios app output:
+    python3 scripts/a11y/ios_robot.py --app {{quote(app)}} --output {{quote(output)}}
 
 liquid-reference-build destination="generic/platform=iOS Simulator":
     xcodebuild -project apps/liquid-reference/LiquidReference.xcodeproj -scheme LiquidReference -configuration Release -destination '{{destination}}' -derivedDataPath target/liquid-reference build
@@ -1855,7 +1856,7 @@ _disk-guard:
 # all seven on every pull request.
 
 # What a pull request is gated on. Run this before pushing.
-ci: fmt-check typos workflow-lint versions twin-matrix-check check-forks test-forks test clippy clippy-linux clippy-release clippy-optional-backends clippy-svg clippy-hyphenation clippy-robot clippy-no-atomic64 clippy-wasm doc budgets complexity-gate duplication-gate source-budgets deny shear public-api-diff test-robot-discovery test-shell-helpers test-host-lock test-ci-filters test-features test-property bench-smoke test-ci-gate-reachability test-layout platform-contracts test-robot-suite-partition test-android-accessibility-contract test-ide
+ci: fmt-check typos workflow-lint versions twin-matrix-check check-forks test-forks test clippy clippy-linux dylint clippy-release clippy-optional-backends clippy-svg clippy-hyphenation clippy-robot clippy-no-atomic64 clippy-wasm doc budgets complexity-gate duplication-gate source-budgets deny shear public-api-diff test-robot-discovery test-shell-helpers test-host-lock test-ci-filters test-features test-property bench-smoke test-ci-gate-reachability test-layout platform-contracts test-robot-suite-partition test-android-accessibility-contract test-ide
 
 # Needs a Linux box with the X11 stack, an Android SDK and (on macOS) Xcode.
 
