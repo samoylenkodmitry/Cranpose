@@ -23,6 +23,8 @@ name: Nightly
 # The Linux jobs, about 200 runner-minutes, ask for `cranpose-night`, which two
 # of samarch-1's runners carry: `samarch-1-cranpose-night`, theirs alone, and
 # `samarch-1-cranpose-3`. A push that meets the nightly keeps the other two.
+# The Mac jobs, 80 to 125 runner-minutes, take every Mac runner at night and one
+# by day (scripts/ci/nightly_mac_label.sh).
 #
 # Nothing here gates a merge. A red nightly is a bug report against main, and
 # the tree it names is still the tree everything else went green on.
@@ -153,7 +155,7 @@ jobs:
     name: tests (mac)
     needs: decide
     if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'tests (mac)')
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
     timeout-minutes: 60
     defaults:
       run:
@@ -182,7 +184,7 @@ jobs:
     needs: decide
     if: needs.decide.outputs.run == 'true'
     # macm3 runners carry `recent-repo`; macos-metal launch budgets calibrate M3 Pro.
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac, recent-repo]
+    runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}', recent-repo]
     timeout-minutes: 60
     defaults:
       run:
@@ -231,7 +233,7 @@ jobs:
     name: clippy + docs (mac)
     needs: decide
     if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'clippy + docs (mac)')
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
     timeout-minutes: 60
     defaults:
       run:
@@ -272,7 +274,7 @@ jobs:
     name: iOS build (macOS)
     needs: decide
     if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'iOS build (self-hosted)')
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
     timeout-minutes: 60
     defaults:
       run:
@@ -307,7 +309,7 @@ jobs:
     needs: decide
     if: needs.decide.outputs.run == 'true'
     # macm3 runners carry `recent-repo` and the watchOS simulator runtime; mac-idle-Cranpose has none.
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac, recent-repo]
+    runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}', recent-repo]
     timeout-minutes: 60
     defaults:
       run:
@@ -341,7 +343,7 @@ jobs:
     name: Android release build (macOS)
     needs: decide
     if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'Android release build (self-hosted)')
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
     timeout-minutes: 60
     defaults:
       run:
@@ -395,7 +397,7 @@ jobs:
     name: Android library size by crate (macOS)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
     timeout-minutes: 60
     defaults:
       run:
@@ -434,7 +436,7 @@ jobs:
     name: ESP32 firmware in QEMU (macOS)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
     timeout-minutes: 60
     defaults:
       run:
@@ -536,7 +538,7 @@ jobs:
     name: layout and behavioral parity vs Compose (macOS)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
     timeout-minutes: 15
     defaults:
       run:
@@ -629,7 +631,7 @@ jobs:
     name: each feature alone (macOS)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
     timeout-minutes: 45
     defaults:
       run:
@@ -670,7 +672,7 @@ jobs:
     name: largest generic functions (macOS)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
     timeout-minutes: 45
     defaults:
       run:
@@ -720,3 +722,5 @@ jobs:
     needs: decide
     if: needs.decide.outputs.run == 'true'
     uses: ./.github/workflows/runtime-matrix.yml
+    with:
+      mac: ${{ needs.decide.outputs.mac }}

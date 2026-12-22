@@ -316,8 +316,9 @@ fn overlapping_runs(
 }
 
 // The nightly's two dozen jobs once held the runners and the host lock that a
-// push waits for. They have runners of their own, and the boards of a push pass
-// a measurement that waits for the lock until it is overdue.
+// push waits for. The Linux ones have runners of their own, the Mac ones ask
+// for the runners that the hour leaves to them, and the boards of a push pass a
+// measurement that waits for the lock until it is overdue.
 fn pushes_go_first(
     workflows: &Workflows,
     _root: &Path,
@@ -325,6 +326,10 @@ fn pushes_go_first(
 ) -> Result<(), String> {
     const NIGHT: &str = "cranpose-night";
     const FIRST: &str = "CRANPOSE_HOST_LOCK_FIRST";
+    const MAC_BY_HOUR: [&str; 2] = [
+        "${{ needs.decide.outputs.mac }}",
+        "${{ inputs.mac || 'cranpose-night' }}",
+    ];
     for workflow in &workflows.0 {
         let file = workflow.file.as_str();
         let nightly = ["nightly.yml", "runtime-matrix.yml"].contains(&file);
@@ -333,6 +338,12 @@ fn pushes_go_first(
             if labels.contains(&"Linux") && labels.contains(&NIGHT) != nightly {
                 problems.push(format!(
                     "{file}: {name} must ask for `{NIGHT}` if it is a job of the nightly, and only then"
+                ));
+            }
+            let any_mac = !labels.iter().any(|label| MAC_BY_HOUR.contains(label));
+            if nightly && labels.contains(&"macOS") && any_mac {
+                problems.push(format!(
+                    "{file}: {name} must ask for the Mac runner that nightly_mac_label.sh names"
                 ));
             }
         }

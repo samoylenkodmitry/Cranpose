@@ -7,6 +7,11 @@ name: Runtime matrix
 # every platform or on the one `platform` names.
 on:
   workflow_call:
+    inputs:
+      mac:
+        description: the runner label that the Mac jobs ask for
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       platform:
@@ -209,7 +214,7 @@ jobs:
   android-apks:
     name: Android robot APKs for the emulator (self-hosted)
     if: ${{ !inputs.platform || inputs.platform == 'all' || inputs.platform == 'android' }}
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    runs-on: [self-hosted, macOS, ARM64, "${{ inputs.mac || 'cranpose-night' }}"]
     timeout-minutes: 60
     defaults:
       run:
@@ -316,7 +321,7 @@ jobs:
     name: iOS simulator and macOS apps (self-hosted)
     if: ${{ !inputs.platform || inputs.platform == 'all' || inputs.platform == 'apple' }}
     # macm3 runners carry `recent-repo` and the iOS simulator runtime used for ios-sim-metal calibration.
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac, recent-repo]
+    runs-on: [self-hosted, macOS, ARM64, "${{ inputs.mac || 'cranpose-night' }}", recent-repo]
     timeout-minutes: 30
     defaults:
       run:

@@ -26,6 +26,9 @@ on:
       heavy_passed:
         description: JSON list of the heavy lane's jobs that passed on this commit
         value: ${{ jobs.check.outputs.heavy_passed }}
+      mac:
+        description: the runner label that the nightly's Mac jobs ask for
+        value: ${{ jobs.check.outputs.mac }}
 
 permissions:
   contents: read
@@ -39,6 +42,7 @@ jobs:
     outputs:
       run: ${{ steps.check.outputs.run }}
       heavy_passed: ${{ steps.heavy.outputs.heavy_passed }}
+      mac: ${{ steps.mac.outputs.mac }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,3 +71,6 @@ jobs:
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: bash scripts/ci/heavy_passed.sh --repo "$REPO" --sha "$SHA" >> "$GITHUB_OUTPUT"
+      - name: Name the Mac runners the hour leaves to the nightly
+        id: mac
+        run: bash scripts/ci/nightly_mac_label.sh >> "$GITHUB_OUTPUT"
