@@ -43,7 +43,9 @@ jobs:
     name: web demo in Chromium and Firefox (linux)
     if: ${{ !inputs.platform || inputs.platform == 'all' || inputs.platform == 'web' }}
     runs-on: [self-hosted, Linux, cranpose-night]
-    timeout-minutes: 60
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "3600"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -76,15 +78,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: just build-effect-launch-web "$RUNNER_TEMP/effect-launch-site"
 
-      - name: Many-effect-layers launch passes and footprint gate (WebGPU)
+      - name: Many-effect-layers launch passes and footprint gate (WebGPU and WebGL2)
         if: ${{ !cancelled() }}
         shell: bash --noprofile --norc -eo pipefail {0}
-        run: scripts/ci/with_host_lock.sh --exclusive just effect-launch-web webgpu "$RUNNER_TEMP/web-results/effect-launch-webgpu" "$RUNNER_TEMP/effect-launch-site"
-
-      - name: Many-effect-layers launch passes and footprint gate (WebGL2)
-        if: ${{ !cancelled() }}
-        shell: bash --noprofile --norc -eo pipefail {0}
-        run: scripts/ci/with_host_lock.sh --exclusive just effect-launch-web webgl "$RUNNER_TEMP/web-results/effect-launch-webgl" "$RUNNER_TEMP/effect-launch-site"
+        run: scripts/ci/with_host_lock.sh --exclusive just effect-launch-web-both "$RUNNER_TEMP/web-results/effect-launch" "$RUNNER_TEMP/effect-launch-site"
 
       - name: Firefox keyboard checks
         if: ${{ !cancelled() }}
@@ -127,7 +124,9 @@ jobs:
     name: desktop demo accessibility (linux)
     if: ${{ !inputs.platform || inputs.platform == 'all' || inputs.platform == 'linux' }}
     runs-on: [self-hosted, Linux, cranpose-night]
-    timeout-minutes: 40
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "2400"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}

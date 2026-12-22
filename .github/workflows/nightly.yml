@@ -26,6 +26,11 @@ name: Nightly
 # The Mac jobs, 80 to 125 runner-minutes, take every Mac runner at night and one
 # by day (scripts/ci/nightly_mac_label.sh).
 #
+# A Linux job here may wait an hour for the host lock when a push or a
+# measurement holds it. Its limit is therefore a clock of its own work
+# (`CRANPOSE_HOST_WORK_BUDGET_SECS`), and 180 minutes bound the wait. The robot
+# suite takes the lock itself and has the limits of its examples.
+#
 # Nothing here gates a merge. A red nightly is a bug report against main, and
 # the tree it names is still the tree everything else went green on.
 on:
@@ -86,7 +91,7 @@ jobs:
     needs: decide
     if: needs.decide.outputs.run == 'true'
     runs-on: [self-hosted, Linux, cranpose-night]
-    timeout-minutes: 120
+    timeout-minutes: 180
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -481,7 +486,9 @@ jobs:
     needs: decide
     if: needs.decide.outputs.run == 'true'
     runs-on: [self-hosted, Linux, cranpose-night]
-    timeout-minutes: 30
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "1800"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -502,7 +509,9 @@ jobs:
     needs: decide
     if: needs.decide.outputs.run == 'true'
     runs-on: [self-hosted, Linux, cranpose-night]
-    timeout-minutes: 30
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "1800"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -552,16 +561,19 @@ jobs:
   # The steady-frame ledger (#2247): allocator calls and copied bytes a
   # steady frame of every bench layout against their budgets. valgrind's DHAT
   # counts the copies; the runners with these labels are samarch-1's, which
-  # have valgrind. The measurement takes about a minute on samarch-1; the fat
-  # LTO build takes up to about 12 minutes from a cold target. Both wait for the
-  # shared host lock, which the robot suite (120-minute cap) may hold alone, and
-  # a 45-minute cap cancelled the job twice inside that wait.
+  # have valgrind. The measurement takes about a minute on samarch-1.
   steady-ledger:
     name: steady-frame ledger (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
     runs-on: [self-hosted, Linux, cranpose-night]
-    timeout-minutes: 90
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "5400"
+      # The submit gate reads the bench binaries' line tables. Every bench step
+      # asks for them, so the desktop app builds once for this job.
+      CARGO_PROFILE_BENCH_DEBUG: line-tables-only
+      CARGO_PROFILE_BENCH_STRIP: none
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -591,18 +603,13 @@ jobs:
         run: just bench-wall-full-repaint --screen=non-plain --tier=20 --frames=6
       - name: Long-text full repaint retained benchmark
         run: just bench-wall-full-repaint --screen=long-text --tier=20 --frames=6
-      - name: Minimal single-node per-frame submit overhead and instruction gate
-        # The gate takes the host lock itself: shared for its build, exclusive
-        # for its callgrind pass. It refuses to start under the job's shared one.
-        shell: bash --noprofile --norc -eo pipefail {0}
-        run: just minimal-submit-gate
-      - name: Build many-effect-layers launch bench (Linux)
+      - name: Build the submit gate and the many-effect-layers launch bench (Linux)
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just build-effect-launch
-      - name: Many-effect-layers launch passes and footprint gate (Linux)
+        run: just build-lone-gates
+      - name: Submit instructions, many-effect-layers launch passes and footprint (Linux)
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         shell: bash --noprofile --norc -eo pipefail {0}
-        run: scripts/ci/with_host_lock.sh --exclusive just effect-launch-gate
+        run: scripts/ci/with_host_lock.sh --exclusive just lone-gates
       - name: Video player steady-frame allocations and 100-swipe feed memory gate
         run: just test-player-memory
 
@@ -634,7 +641,9 @@ jobs:
     needs: decide
     if: needs.decide.outputs.run == 'true'
     runs-on: [self-hosted, Linux, cranpose-night]
-    timeout-minutes: 45
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "2700"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -684,7 +693,9 @@ jobs:
     needs: decide
     if: needs.decide.outputs.run == 'true'
     runs-on: [self-hosted, Linux, cranpose-night]
-    timeout-minutes: 45
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "2700"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}

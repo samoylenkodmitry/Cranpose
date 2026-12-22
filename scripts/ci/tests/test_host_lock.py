@@ -1232,7 +1232,7 @@ class HostLockProcesses(unittest.TestCase):
         self_locking_markers = (
             "with_host_lock.sh", "run_robot_test.sh", "just robot-linux",
             "just robot-accessibility-linux", "just perf-linux-measure", "just perf-esp32",
-            "just steady-ledger", "just minimal-submit-gate",
+            "just steady-ledger",
         )
         # They read a built bundle for about a second.
         light = ("just web-size-budget", "just wasm-feature-floor")
