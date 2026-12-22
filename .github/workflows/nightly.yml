@@ -20,11 +20,10 @@ name: Nightly
 #     changes a few times a year, and they spend those minutes on the two
 #     Linux slots the robot suite cannot run without.
 #
-# The Linux jobs, about 200 runner-minutes, ask for `cranpose-night`, which two
-# of samarch-1's runners carry: `samarch-1-cranpose-night`, theirs alone, and
-# `samarch-1-cranpose-3`. A push that meets the nightly keeps the other two.
-# The Mac jobs, 80 to 125 runner-minutes, take every Mac runner at night and one
-# by day (scripts/ci/nightly_mac_label.sh).
+# The Linux jobs are about 200 runner-minutes, the Mac jobs 80 to 125. At night
+# they take two Linux runners and every Mac runner. By day they take
+# `samarch-1-cranpose-night`, which has no other jobs, and one runner of macm3
+# (scripts/ci/nightly_labels.sh): a push keeps the others.
 #
 # A Linux job here may wait an hour for the host lock when a push or a
 # measurement holds it. Its limit is therefore a clock of its own work
@@ -90,7 +89,7 @@ jobs:
     name: robot suite, both halves (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-night]
+    runs-on: [self-hosted, Linux, '${{ needs.decide.outputs.linux }}']
     timeout-minutes: 180
     defaults:
       run:
@@ -485,7 +484,7 @@ jobs:
     name: workspace on the declared minimum Rust (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-night]
+    runs-on: [self-hosted, Linux, '${{ needs.decide.outputs.linux }}']
     timeout-minutes: 180
     env:
       CRANPOSE_HOST_WORK_BUDGET_SECS: "1800"
@@ -508,7 +507,7 @@ jobs:
     name: benchmark app lints and tests (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-night]
+    runs-on: [self-hosted, Linux, '${{ needs.decide.outputs.linux }}']
     timeout-minutes: 180
     env:
       CRANPOSE_HOST_WORK_BUDGET_SECS: "1800"
@@ -566,7 +565,7 @@ jobs:
     name: steady-frame ledger (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-night]
+    runs-on: [self-hosted, Linux, '${{ needs.decide.outputs.linux }}']
     timeout-minutes: 180
     env:
       CRANPOSE_HOST_WORK_BUDGET_SECS: "5400"
@@ -640,7 +639,7 @@ jobs:
     name: each feature alone (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-night]
+    runs-on: [self-hosted, Linux, '${{ needs.decide.outputs.linux }}']
     timeout-minutes: 180
     env:
       CRANPOSE_HOST_WORK_BUDGET_SECS: "2700"
@@ -692,7 +691,7 @@ jobs:
     name: mutants of the last day's changes (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-night]
+    runs-on: [self-hosted, Linux, '${{ needs.decide.outputs.linux }}']
     timeout-minutes: 180
     env:
       CRANPOSE_HOST_WORK_BUDGET_SECS: "2700"
@@ -716,4 +715,5 @@ jobs:
     if: needs.decide.outputs.run == 'true'
     uses: ./.github/workflows/runtime-matrix.yml
     with:
+      linux: ${{ needs.decide.outputs.linux }}
       mac: ${{ needs.decide.outputs.mac }}

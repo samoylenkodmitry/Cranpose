@@ -5,6 +5,7 @@ self-hosted-runner:
     - cranpose-mac
     - cranpose-mac-long
     - cranpose-night
+    - cranpose-night-pair
     - cranpose-wasm
     - device-e32r35t
     - device-es3c35p
