@@ -104,24 +104,7 @@ fn shows_scene_advances_kept_pixels_and_settles_warmup() {
         "kept pixels awaits a follow-up frame after drawing fresh shader outputs"
     );
 
-    for _ in 0..16 {
-        if !renderer.needs_frame_warmup() {
-            break;
-        }
-        assert!(
-            renderer.shows_scene(width, height),
-            "unchanged shader scene stays shown while kept-pixel readbacks advance"
-        );
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "poll background shader readback persistence in integration test"
-        )]
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(
-        !renderer.needs_frame_warmup(),
-        "kept-pixel warmup must settle across unchanged shows_scene frames"
-    );
+    support::rest_shown(&mut renderer, width, height);
     drop(renderer);
     assert!(
         fs::metadata(cache.with_extension("pixels")).is_ok_and(|meta| meta.len() > 0),
@@ -295,14 +278,7 @@ fn swapchain_catch_up_copy_frames_persist_kept_pixels_to_disk() {
         saw_copy_frame,
         "swapchain images 1..2 after settling must catch up via Repaint::Nothing copy frames"
     );
-    for _ in 0..32 {
-        if !renderer.needs_frame_warmup() {
-            break;
-        }
-        assert!(renderer.shows_scene(width, height));
-        std::thread::yield_now();
-    }
-    assert!(!renderer.needs_frame_warmup());
+    support::rest_shown(&mut renderer, width, height);
     drop(renderer);
     assert!(
         std::fs::metadata(cache.with_extension("pixels")).is_ok_and(|meta| meta.len() > 0),
@@ -522,23 +498,7 @@ fn seed_kept_cache(page: &LayerNode, width: u32, height: u32, expected: &[u8]) {
     let mut seed = support::LockedRenderer::beside_locked().expect("GPU required");
     let seeded = draw_settled_swapchain_page(&mut seed, page, width, height);
     support::assert_same_bytes("kept cache seed", width, expected, &seeded);
-    for _ in 0..128 {
-        if !seed.needs_frame_warmup() {
-            break;
-        }
-        assert!(
-            seed.shows_scene(width, height),
-            "unchanged seed page stays shown while readbacks advance"
-        );
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "poll bounded background readback batches in integration test"
-        )]
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    let settled = !seed.needs_frame_warmup();
-    drop(seed);
-    assert!(settled, "kept cache seed readbacks must settle");
+    support::rest_shown(&mut seed, width, height);
 }
 
 fn seed_odd_width_kept_cache(eight_page: &LayerNode, width: u32, expected_eight: &[u8]) {
