@@ -424,7 +424,11 @@ class HostLockProcesses(unittest.TestCase):
             "fault=os.environ['LOCK_TEST_FAULT']\n"
             "if fault == 'all' or (fault != 'none' and '-s' in sys.argv):\n"
             "    raise SystemExit(1 if fault == 'wait' and '-n' in sys.argv else 73)\n"
-            "fcntl.flock(int(sys.argv[-1]),fcntl.LOCK_SH if '-s' in sys.argv else fcntl.LOCK_EX)\n"
+            "mode=fcntl.LOCK_SH if '-s' in sys.argv else fcntl.LOCK_EX\n"
+            "try:\n"
+            "    fcntl.flock(int(sys.argv[-1]),mode | (fcntl.LOCK_NB if '-n' in sys.argv else 0))\n"
+            "except BlockingIOError:\n"
+            "    raise SystemExit(1)\n"
         )
         backend.chmod(0o755)
         self.env["LOCK_TEST_FAULT"] = fault
