@@ -394,19 +394,19 @@ fn RowName(palette: Palette, row: SubjectRow, weight: f32) {
         TextWithOptions(row.label, name, label_style, lines(2));
         return;
     };
-    let (label, label_lines, mark_lines) = (row.label, lines(1), lines(1));
+    let (label, one_line) = (row.label, lines(1));
     Column(name, ColumnSpec::default(), move || {
         TextWithOptions(
             label.clone(),
             Modifier::empty(),
             label_style.clone(),
-            label_lines.clone(),
+            one_line,
         );
         TextWithOptions(
             picture.clone(),
             Modifier::empty(),
             text_style(10.0, faded(palette.open, weight), None),
-            mark_lines.clone(),
+            one_line,
         );
     });
 }
