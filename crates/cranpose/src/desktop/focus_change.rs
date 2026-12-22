@@ -58,15 +58,15 @@ pub(super) fn on_native_focus(
 // The keys leave with the focus. A held button does not: the window that got
 // the press still gets the moves and the release. The gesture stays only
 // where the platform tells the button's state, as the poll of that state then
-// ends a gesture whose release went to somebody else.
+// ends a gesture whose release went to somebody else. The state itself has no
+// say here: the button may be up already with its release still queued.
 fn surface_lost_focus(
     platform_probe: &NativeWindowPlatformProbe,
     surface: &mut SurfaceMut<'_, WgpuRenderer>,
 ) {
-    let held = surface.has_active_primary_gesture()
-        && native_window_global_pointer_state(platform_probe)
-            .is_some_and(|pointer| pointer.primary_down);
-    if held {
+    if surface.has_active_primary_gesture()
+        && native_window_global_pointer_state(platform_probe).is_some()
+    {
         let _ = surface.on_ime_preedit("", None);
     } else {
         cancel_surface_input(surface);
