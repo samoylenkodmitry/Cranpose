@@ -1371,7 +1371,7 @@ robot-accessibility-linux binary output:
 # navigation that restores a covered screen.
 robot-runtime-linux: _disk-guard
     cargo build --locked --profile ci -p desktop-app --features robot-app --example robot
-    for runner in robot_desktop_menus robot_application_presence robot_global_shortcut robot_screens robot_window_menu_bar robot_window_release robot_secure_unicode_input robot_navigation_restoration; do \
+    for runner in robot_desktop_menus robot_application_presence robot_global_shortcut robot_screens robot_window_menu_bar robot_window_release robot_drag_over_focus_loss robot_secure_unicode_input robot_navigation_restoration; do \
         dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" target/ci/examples/robot "$runner" || exit 1; \
     done
 
