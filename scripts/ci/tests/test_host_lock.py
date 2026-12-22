@@ -376,7 +376,10 @@ class HostLockProcesses(unittest.TestCase):
             f"while [ ! -e '{arrived}' ]; do sleep 0.02; done\necho \"end $1\" >> '{log}'\n"
         )
         robot.chmod(0o755)
-        self.env.update(CRANPOSE_HOST_QUIET_GUARD="0", CRANPOSE_ROBOT_MEASURED_BATCH_SECS="0")
+        self.env.update(
+            CRANPOSE_HOST_QUIET_GUARD="0", CRANPOSE_ROBOT_MEASURED_BATCH_SECS="0",
+            CRANPOSE_ROBOT_KEEP_FAILURE_RESULTS="0",
+        )
         self.env.pop("CARGO_TARGET_DIR", None)
         self.env.pop("CARGO_BUILD_TARGET", None)
         suite = self.spawn(
