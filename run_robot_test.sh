@@ -334,7 +334,8 @@ robot_example_units() {
 # The tokens that make an example's result depend on how busy the machine is.
 #
 # A clock read or a frame statistic derived from one measures time: such an
-# example runs alone on a host the exclusive lock has emptied.
+# example runs alone on a host the exclusive lock has emptied. So does one that
+# says `robot-class: measured` with its reason: it failed beside other jobs.
 #
 # A wait with a budget -- `settle`, `wait_for_text`, `scroll_until_...` --
 # gives the application a fixed number of attempts to reach a state, and five
@@ -352,7 +353,7 @@ robot_example_units() {
 #
 # An example that names none of these asserts on pixels and structure alone,
 # and a neighbour on another core cannot change its answer.
-ROBOT_MEASURING_SURFACE='Instant::now|\.elapsed\(|work_avg_ms|work_p95_ms|avg_ms|p95_ms|fps|frame_time'
+ROBOT_MEASURING_SURFACE='Instant::now|\.elapsed\(|work_avg_ms|work_p95_ms|avg_ms|p95_ms|fps|frame_time|robot-class: measured'
 ROBOT_WAITING_SURFACE='settle\(|wait_for_text|wait_for_no_text|scroll_until_'
 
 # An example's class -- measured, serial or parallel -- by its source and the

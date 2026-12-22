@@ -2,6 +2,10 @@
 // steps, a picture at each, then a drag over a line of the bent copy, the
 // print, selects words that show marked on the flat copy, the board, and
 // typing into the line that can be edited changes it.
+//
+// robot-class: measured. Beside other jobs, at a load of 62 on 12 CPUs, the
+// drag over the bent copy selected nothing; alone on the host it passed in 13
+// nightlies.
 
 use std::{path::Path, time::Duration};
 

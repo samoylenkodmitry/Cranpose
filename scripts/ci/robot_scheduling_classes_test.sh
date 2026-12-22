@@ -44,6 +44,8 @@ classified=$(grep -c '' "$classes_file")
 check "every discovered example is classified ($discovered)" \
     [ "$discovered" -eq "$classified" ]
 
+check "an example that says it is measured is measured" \
+    [ "$(class_of robot_explainer_how)" = measured ]
 check "an example that compares frame work is measured" \
     [ "$(class_of robot_text_handle_cycle_stability)" = measured ]
 
