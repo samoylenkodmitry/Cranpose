@@ -12,7 +12,11 @@ pub(super) use device_unlock::WorkAndUnlock;
 
 // What the line says while a fetch runs. Single-threaded targets run
 // `launch_background` work inline without spawning an OS thread.
-const FETCHING: &str = if cfg!(any(target_arch = "wasm32", target_os = "zkvm")) {
+const FETCHING: &str = if cfg!(any(
+    target_arch = "wasm32",
+    target_os = "zkvm",
+    all(target_os = "hermit", target_vendor = "cranos")
+)) {
     "Fetching value..."
 } else {
     "Fetching value on background thread..."
@@ -35,7 +39,11 @@ pub(super) fn FetchAsyncValue() {
                 if token.is_cancelled() {
                     return String::new();
                 }
-                #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+                #[cfg(not(any(
+                    target_arch = "wasm32",
+                    target_os = "zkvm",
+                    all(target_os = "hermit", target_vendor = "cranos")
+                )))]
                 {
                     use std::{thread, time::Duration};
                     for _ in 0..5 {

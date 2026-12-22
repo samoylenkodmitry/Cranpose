@@ -1015,15 +1015,15 @@ objc2-health-kit = { version = "0.3.2", default-features = false, optional = tru
     "HKWorkoutSession",
 ] }
 
-[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(target_os = "linux"), not(target_os = "windows"), not(target_os = "macos"), not(target_os = "ios"), not(target_os = "zkvm")))'.dependencies]
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(target_os = "linux"), not(target_os = "windows"), not(target_os = "macos"), not(target_os = "ios"), not(target_os = "zkvm"), not(all(target_os = "hermit", target_vendor = "cranos"))))'.dependencies]
 wgpu = { workspace = true, optional = true, features = [
     "std",
     "vulkan",
 ] }
 
-# Single-threaded bare-metal `std` targets supply their GPU stack through
-# `wgpu::custom` rather than Vulkan.
-[target.'cfg(target_os = "zkvm")'.dependencies]
+# Bare-metal CranOS targets supply their GPU stack through `wgpu::custom` rather
+# than Vulkan.
+[target.'cfg(any(target_os = "zkvm", all(target_os = "hermit", target_vendor = "cranos")))'.dependencies]
 wgpu = { workspace = true, optional = true, features = [
     "std",
     "custom",
