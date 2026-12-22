@@ -1425,23 +1425,31 @@ async function textSelectionMenuAndLoupe() {
     await cdp.until(ENABLE_MIRROR);
     const fieldSel = `[data-cranpose-node][aria-label="Basic text field"]`;
     await cdp.until(`!!document.querySelector('${fieldSel}')`);
+    await waitForSettledFrame(backend);
     const rect = await cdp.evaluate(`(() => {
         const r = document.querySelector('${fieldSel}').getBoundingClientRect();
         return { left: r.left, top: r.top, width: r.width, height: r.height };
     })()`);
+    // Band covering the SelectionEnd lollipop dot below the text baseline, wide
+    // enough for any font metric. Comparing before vs after selection locates
+    // the dot directly without hardcoding a word width.
+    const dotClip = {
+        x: Math.round(rect.left),
+        y: Math.round(rect.top + rect.height - 8),
+        width: Math.min(240, Math.round(rect.width)),
+        height: 36,
+        scale: 1,
+    };
+    const beforeDot = (await cdp.send("Page.captureScreenshot", { format: "png", clip: dotClip })).data;
     const pressX = Math.round(rect.left + 28);
     const pressY = Math.round(rect.top + rect.height * 0.5);
+    const copyBtn = `[...document.querySelectorAll('[data-cranpose-node]')].find(n => (n.getAttribute('aria-label') || n.textContent || '').trim() === 'Copy')`;
     // Long-press (> 500 ms) on "Type here..." to select a word and open LiquidTextMenu.
+    // Hold the touch down until Copy mounts so slow frames cannot lift before the 500 ms watcher fires.
     await cdp.send("Input.dispatchTouchEvent", {
         type: "touchStart",
         touchPoints: [{ x: pressX, y: pressY, id: 1 }],
     });
-    await pause(700);
-    await cdp.send("Input.dispatchTouchEvent", {
-        type: "touchEnd",
-        touchPoints: [],
-    });
-    const copyBtn = `[...document.querySelectorAll('[data-cranpose-node]')].find(n => (n.getAttribute('aria-label') || n.textContent || '').trim() === 'Copy')`;
     let menuOpened = false;
     try {
         await cdp.until(`!!(${copyBtn})`, 4000);
@@ -1449,39 +1457,91 @@ async function textSelectionMenuAndLoupe() {
     } catch {
         errors.push(`long-press on Basic text field at (${pressX}, ${pressY}) did not open the text selection menu`);
     }
-    // Drag the SelectionEnd handle (just below the line at the end of "Type") to open SelectionLoupe.
-    // While dragging, TextSelectionMenu hides (`drag_pos.is_none()` becomes false) and SelectionLoupe draws.
-    const handleY = Math.round(rect.top + rect.height * 0.5 + 18);
-    const handleStartX = Math.round(rect.left + 44);
-    await cdp.send("Input.dispatchTouchEvent", {
-        type: "touchStart",
-        touchPoints: [{ x: handleStartX, y: handleY, id: 2 }],
-    });
-    let loupeDragged = false;
-    for (let step = 1; step <= 6; step++) {
-        await pause(45);
-        await cdp.send("Input.dispatchTouchEvent", {
-            type: "touchMove",
-            touchPoints: [{ x: handleStartX + step * 10, y: handleY, id: 2 }],
-        });
-        if (!loupeDragged && await cdp.evaluate(`!(${copyBtn})`)) {
-            loupeDragged = true;
-        }
-    }
-    await pause(120);
     await cdp.send("Input.dispatchTouchEvent", {
         type: "touchEnd",
         touchPoints: [],
     });
-    if (!loupeDragged) {
-        errors.push(`dragging SelectionEnd handle from (${handleStartX}, ${handleY}) did not engage SelectionLoupe`);
+    await waitForSettledFrame(backend);
+    const afterDot = (await cdp.send("Page.captureScreenshot", { format: "png", clip: dotClip })).data;
+    const handleDot = await cdp.evaluate(`(async () => {
+        const load = async b64 => {
+            const img = new Image();
+            img.src = "data:image/png;base64," + b64;
+            await img.decode();
+            const ctx = new OffscreenCanvas(${dotClip.width}, ${dotClip.height}).getContext("2d");
+            ctx.drawImage(img, 0, 0, ${dotClip.width}, ${dotClip.height});
+            return ctx.getImageData(0, 0, ${dotClip.width}, ${dotClip.height}).data;
+        };
+        const a = await load(${JSON.stringify(beforeDot)});
+        const b = await load(${JSON.stringify(afterDot)});
+        let sx = 0, sy = 0, count = 0;
+        for (let y = 0; y < ${dotClip.height}; y++) {
+            for (let x = 0; x < ${dotClip.width}; x++) {
+                const i = (y * ${dotClip.width} + x) * 4;
+                const d = Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
+                if (d > 60) {
+                    sx += x;
+                    sy += y;
+                    count++;
+                }
+            }
+        }
+        return count >= 12 ? { x: ${dotClip.x} + Math.round(sx / count), y: ${dotClip.y} + Math.round(sy / count), count } : null;
+    })()`);
+    let loupeDragged = false;
+    if (!handleDot) {
+        errors.push(`SelectionEnd handle dot did not appear below Basic text field in clip (${dotClip.x},${dotClip.y} ${dotClip.width}x${dotClip.height})`);
+    } else {
+        // Drag the located SelectionEnd dot to engage SelectionLoupe.
+        // While dragging, TextSelectionMenu dissolves (`drag_pos.is_none()` becomes false) and SelectionLoupe draws.
+        // Hold the finger down until the dissolve completes and SelectionLoupe renders a settled frame.
+        await cdp.send("Input.dispatchTouchEvent", {
+            type: "touchStart",
+            touchPoints: [{ x: handleDot.x, y: handleDot.y, id: 2 }],
+        });
+        for (let step = 1; step <= 6; step++) {
+            await pause(45);
+            await cdp.send("Input.dispatchTouchEvent", {
+                type: "touchMove",
+                touchPoints: [{ x: handleDot.x + step * 10, y: handleDot.y, id: 2 }],
+            });
+            if (!loupeDragged && await cdp.evaluate(`!(${copyBtn})`)) {
+                loupeDragged = true;
+            }
+        }
+        if (!loupeDragged) {
+            try {
+                await cdp.until(`!(${copyBtn})`, 4000);
+                loupeDragged = true;
+            } catch {
+                // Reported below.
+            }
+        }
+        if (loupeDragged) {
+            await waitForSettledFrame(backend);
+        }
+        await cdp.send("Input.dispatchTouchEvent", {
+            type: "touchEnd",
+            touchPoints: [],
+        });
+        if (!loupeDragged) {
+            errors.push(`dragging SelectionEnd handle from (${handleDot.x}, ${handleDot.y}, dotPx=${handleDot.count}) did not engage SelectionLoupe`);
+        } else {
+            // Confirm Copy returns after release, proving the handle drag kept the selection live.
+            try {
+                await cdp.until(`!!(${copyBtn})`, 4000);
+            } catch {
+                errors.push(`text selection menu did not return after releasing SelectionEnd handle from (${handleDot.x}, ${handleDot.y})`);
+            }
+        }
     }
     await waitForSettledFrame(backend);
     await leave();
     const lines = cdp.logs.slice(start);
     errors.push(...lines.filter(line => FAILURE.test(line)));
     results.push({ page: "(text-selection-menu-loupe)", errors, console: lines });
-    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} (text-selection-menu-loupe) menuOpened=${menuOpened} loupeDragged=${loupeDragged}`);
+    const dotInfo = handleDot ? ` dot=(${handleDot.x},${handleDot.y},${handleDot.count}px)` : "";
+    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} (text-selection-menu-loupe) menuOpened=${menuOpened} loupeDragged=${loupeDragged}${dotInfo}`);
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
 }
 
