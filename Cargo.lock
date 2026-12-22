@@ -1540,6 +1540,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cranpose-one-text-web"
+version = "0.32.0"
+dependencies = [
+ "cranpose",
+ "getrandom 0.4.4",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+]
+
+[[package]]
 name = "cranpose-platform-android"
 version = "0.32.0"
 dependencies = [

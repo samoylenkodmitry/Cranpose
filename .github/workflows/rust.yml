@@ -12,6 +12,7 @@ name: Rust
 #   - `wasm clippy + emscripten`: wasm clippy and Emscripten checks
 #   - `wasm build (gpu)`: release GPU web demo, size budget and feature floor
 #   - `wasm build (cpu)`: release CPU fallback web demo, size budget and feature floor
+#     and what a page of one text downloads
 #   - `web checks`: package both bundles and check the web demo in headless Chrome
 #
 # Every Mac, iOS, watchOS, Android release and robot job lives in
@@ -415,6 +416,10 @@ jobs:
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
         shell: bash --noprofile --norc -eo pipefail {0}
         run: just wasm-feature-floor apps/desktop-demo/pkg/cpu/desktop_app_bg.wasm
+
+      - name: Check what a page of one text downloads
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
+        run: just web-one-text-page
 
       - name: Keep the CPU web bundle for `web checks`
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
