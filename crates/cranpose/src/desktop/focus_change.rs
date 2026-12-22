@@ -67,7 +67,7 @@ fn surface_lost_focus(
     if surface.has_active_primary_gesture()
         && native_window_global_pointer_state(platform_probe).is_some()
     {
-        let _ = surface.on_ime_preedit("", None);
+        surface.on_ime_preedit("", None);
     } else {
         cancel_surface_input(surface);
     }

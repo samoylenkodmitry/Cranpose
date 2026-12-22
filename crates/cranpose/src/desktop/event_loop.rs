@@ -4191,7 +4191,7 @@ fn cancel_app_input(app: &mut AppShell<WgpuRenderer>) {
 
 fn cancel_surface_input(surface: &mut SurfaceMut<'_, WgpuRenderer>) {
     surface.cancel_gesture();
-    let _ = surface.on_ime_preedit("", None);
+    surface.on_ime_preedit("", None);
 }
 
 fn logical_outer_position(window: &Arc<dyn Window>) -> Option<(f32, f32)> {
