@@ -335,7 +335,7 @@ robot_example_units() {
 #
 # A clock read or a frame statistic derived from one measures time: such an
 # example runs alone on a host the exclusive lock has emptied. So does one that
-# says `robot-class: measured` with its reason: it failed beside other jobs.
+# says `robot-class: measured` with its reason, or reaches a module that does.
 #
 # A wait with a budget -- `settle`, `wait_for_text`, `scroll_until_...` --
 # gives the application a fixed number of attempts to reach a state, and five
