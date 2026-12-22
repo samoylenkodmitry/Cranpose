@@ -7,7 +7,7 @@ use std::{
     rc::{Rc, Weak},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc,
     },
     task::{Context, Poll, Waker},
@@ -17,10 +17,9 @@ use std::{
 #[cfg(any(feature = "internal", test))]
 use crate::frame_clock::FrameClock;
 use crate::{
-    Applier, Command, Key, NodeError, RecomposeScope, RecomposeScopeInner, ScopeId,
+    Applier, Command, Key, NodeError, RecomposeScope, RecomposeScopeInner,
     collections::map::HashMap,
     platform::{RuntimeScheduler, SchedulerRef},
-    scope_order::ScopeOrder,
     state::MutationPolicy,
     task_site::TaskLabel,
     thread_state,
@@ -28,21 +27,28 @@ use crate::{
 
 mod debug_stats;
 mod frame_callbacks;
+mod invalid_scopes;
 mod registered_runtime;
 mod scope_runtime;
 mod state_arena;
 mod state_owners;
 mod task_slots;
+mod ui_continuations;
+mod ui_dispatcher;
 mod ui_task;
 
 pub use debug_stats::RuntimeDebugStats;
 pub(crate) use frame_callbacks::FrameCallbackQueues;
+use invalid_scopes::InvalidScopes;
 pub(crate) use registered_runtime::{runtime_handle_by_id, with_state_arena_by_id};
 pub(crate) use scope_runtime::ScopeRuntime;
 pub(crate) use state_arena::{DerivedRefresh, StateArena, runtime_id_dropped};
 pub use state_arena::{StateArenaDebugStats, StateId};
 pub(crate) use state_owners::collecting_states;
 use state_owners::hand_to_current_owner;
+use ui_continuations::UiContinuations;
+pub use ui_dispatcher::UiDispatcher;
+use ui_dispatcher::{UiDispatcherInner, UiDispatcherRef, UiMessage};
 use ui_task::UiTask;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,14 +56,6 @@ pub(crate) enum FrameCallbackKind {
     Transient,
     Perpetual,
 }
-
-enum UiMessage {
-    Task(Box<dyn FnOnce() + Send + 'static>),
-    Invoke { id: u64, value: Box<dyn Any + Send> },
-}
-
-type UiContinuation = Box<dyn Fn(Box<dyn Any>) -> bool + 'static>;
-type UiContinuationMap = HashMap<u64, UiContinuation>;
 
 /// Identifies a runtime within its thread.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -73,129 +71,18 @@ impl RuntimeId {
     }
 }
 
-struct UiDispatcherInner {
-    scheduler: SchedulerRef,
-    tx: mpsc::Sender<UiMessage>,
-    pending: AtomicUsize,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-type UiDispatcherRef = Arc<UiDispatcherInner>;
-
-#[cfg(target_arch = "wasm32")]
-type UiDispatcherRef = Rc<UiDispatcherInner>;
-
-impl UiDispatcherInner {
-    fn new(scheduler: SchedulerRef, tx: mpsc::Sender<UiMessage>) -> Self {
-        Self {
-            scheduler,
-            tx,
-            pending: AtomicUsize::new(0),
-        }
-    }
-
-    fn post(&self, task: impl FnOnce() + Send + 'static) {
-        self.pending.fetch_add(1, Ordering::SeqCst);
-        if self.tx.send(UiMessage::Task(Box::new(task))).is_ok() {
-            self.scheduler.schedule_frame();
-        } else {
-            self.pending.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
-
-    fn post_invoke(&self, id: u64, value: Box<dyn Any + Send>) {
-        self.pending.fetch_add(1, Ordering::SeqCst);
-        if self.tx.send(UiMessage::Invoke { id, value }).is_ok() {
-            self.scheduler.schedule_frame();
-        } else {
-            self.pending.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
-
-    fn has_pending(&self) -> bool {
-        self.pending.load(Ordering::SeqCst) > 0
-    }
-}
-
-struct PendingGuard<'a> {
-    counter: &'a AtomicUsize,
-}
-
-impl<'a> PendingGuard<'a> {
-    fn new(counter: &'a AtomicUsize) -> Self {
-        Self { counter }
-    }
-}
-
-impl Drop for PendingGuard<'_> {
-    fn drop(&mut self) {
-        let mut current = self.counter.load(Ordering::SeqCst);
-        loop {
-            if current == 0 {
-                return;
-            }
-            match self.counter.compare_exchange(
-                current,
-                current - 1,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => return,
-                Err(next) => current = next,
-            }
-        }
-    }
-}
-
-/// Posts work from any thread to the UI thread of a runtime.
-#[derive(Clone)]
-pub struct UiDispatcher {
-    inner: UiDispatcherRef,
-}
-
-impl UiDispatcher {
-    fn new(inner: UiDispatcherRef) -> Self {
-        Self { inner }
-    }
-
-    /// Queues `task` to run on the UI thread the next time the runtime drains UI work. May be
-    /// called from any thread.
-    pub fn post(&self, task: impl FnOnce() + Send + 'static) {
-        self.inner.post(task);
-    }
-
-    /// Queues a call of the continuation registered under `id` with `value`, to run on the UI
-    /// thread. May be called from any thread.
-    pub fn post_invoke<T>(&self, id: u64, value: T)
-    where
-        T: Send + 'static,
-    {
-        self.inner.post_invoke(id, Box::new(value));
-    }
-
-    /// Returns `true` if a posted message has not run yet.
-    pub fn has_pending(&self) -> bool {
-        self.inner.has_pending()
-    }
-}
-
 struct RuntimeInner {
     scheduler: SchedulerRef,
     needs_frame: RefCell<bool>,
     node_updates: RefCell<Vec<Command>>,
-    invalid_scope_count: Cell<usize>,
-    scope_queue: RefCell<Vec<Weak<RecomposeScopeInner>>>,
-    spare_scopes: RefCell<Vec<RecomposeScope>>,
-    // Places a pass's scopes in depth order.
-    scope_order: RefCell<ScopeOrder>,
+    invalid_scopes: InvalidScopes,
     frame_callbacks: RefCell<FrameCallbackQueues>,
     next_frame_callback_id: Cell<u64>,
     last_frame_time_nanos: Cell<Option<u64>>,
     ui_dispatcher: UiDispatcherRef,
-    ui_rx: RefCell<mpsc::Receiver<UiMessage>>,
+    ui_rx: mpsc::Receiver<UiMessage>,
     local_tasks: RefCell<VecDeque<UiTask>>,
-    ui_conts: RefCell<UiContinuationMap>,
-    next_cont_id: Cell<u64>,
+    ui_conts: UiContinuations,
     ui_thread_id: ThreadId,
     tasks: RefCell<task_slots::Slots<TaskEntry>>,
     task_order: RefCell<Vec<u64>>,
@@ -226,18 +113,14 @@ impl RuntimeInner {
             scheduler,
             needs_frame: RefCell::new(false),
             node_updates: RefCell::new(Vec::new()),
-            invalid_scope_count: Cell::new(0),
-            scope_queue: RefCell::new(Vec::new()),
-            spare_scopes: RefCell::new(Vec::new()),
-            scope_order: RefCell::default(),
+            invalid_scopes: InvalidScopes::default(),
             frame_callbacks: RefCell::new(FrameCallbackQueues::default()),
             next_frame_callback_id: Cell::new(1),
             last_frame_time_nanos: Cell::new(None),
             ui_dispatcher: dispatcher,
-            ui_rx: RefCell::new(rx),
+            ui_rx: rx,
             local_tasks: RefCell::new(VecDeque::new()),
-            ui_conts: RefCell::new(UiContinuationMap::default()),
-            next_cont_id: Cell::new(1),
+            ui_conts: UiContinuations::default(),
             ui_thread_id: std::thread::current().id(),
             tasks: RefCell::new(task_slots::Slots::new()),
             task_order: RefCell::new(Vec::new()),
@@ -268,90 +151,20 @@ impl RuntimeInner {
     }
 
     fn has_updates(&self) -> bool {
-        !self.node_updates.borrow().is_empty() || self.has_invalid_scopes()
+        !self.node_updates.borrow().is_empty() || self.invalid_scopes.any()
     }
 
     fn register_invalid_scope(&self, scope: Weak<RecomposeScopeInner>) {
-        self.invalid_scope_count
-            .set(self.invalid_scope_count.get() + 1);
-        self.scope_queue.borrow_mut().push(scope);
+        self.invalid_scopes.hold();
+        self.invalid_scopes.push(scope);
         self.schedule();
     }
 
     fn requeue_invalid_scope(&self, scope: &RecomposeScope) {
         if scope.is_enqueued() {
-            self.scope_queue.borrow_mut().push(scope.downgrade());
+            self.invalid_scopes.push(scope.downgrade());
             self.schedule();
         }
-    }
-
-    fn mark_scope_recomposed(&self) {
-        self.invalid_scope_count
-            .set(self.invalid_scope_count.get().saturating_sub(1));
-    }
-
-    fn take_invalidated_scopes(&self) -> Option<Vec<RecomposeScope>> {
-        // An empty queue keeps its storage for the next invalidation.
-        let mut pending = {
-            let mut queue = self.scope_queue.borrow_mut();
-            if queue.is_empty() {
-                return None;
-            }
-            std::mem::take(&mut *queue)
-        };
-        let mut scopes = std::mem::take(&mut *self.spare_scopes.borrow_mut());
-        scopes.extend(
-            pending
-                .iter()
-                .filter_map(RecomposeScope::upgrade)
-                .filter(RecomposeScope::is_enqueued),
-        );
-        pending.clear();
-        let mut queue = self.scope_queue.borrow_mut();
-        if queue.is_empty() {
-            std::mem::swap(&mut *queue, &mut pending);
-        }
-        drop(queue);
-        if scopes.is_empty() {
-            self.recycle_scopes(scopes);
-            return None;
-        }
-        // Ancestors first, as Compose recomposes in composition order: a
-        // scope that a recomposing parent removes or composes again does not
-        // run first with the arguments it had.
-        // Scopes of one depth keep their queue order.
-        if scopes.len() > 1 {
-            let mut order = self.scope_order.borrow_mut();
-            order.order_by(&mut scopes, RecomposeScope::depth);
-        }
-        Some(scopes)
-    }
-
-    fn recycle_scopes(&self, mut scopes: Vec<RecomposeScope>) {
-        // Cleared before the borrow: dropping a scope may run any code.
-        scopes.clear();
-        let mut spare = self.spare_scopes.borrow_mut();
-        if spare.capacity() < scopes.capacity() {
-            *spare = scopes;
-        }
-    }
-
-    fn has_invalid_scopes(&self) -> bool {
-        self.invalid_scope_count.get() != 0
-    }
-
-    fn queued_invalid_scope_ids(&self) -> Vec<ScopeId> {
-        let mut ids: Vec<ScopeId> = self
-            .scope_queue
-            .borrow()
-            .iter()
-            .filter_map(RecomposeScope::upgrade)
-            .filter(RecomposeScope::is_enqueued)
-            .map(|scope| scope.id())
-            .collect();
-        ids.sort_unstable();
-        ids.dedup();
-        ids
     }
 
     fn increment_live_recompose_scope_count(&self) {
@@ -479,19 +292,7 @@ impl RuntimeInner {
             // A message counts as pending from before it is sent until it
             // ran, so none waits while none is pending.
             if self.ui_dispatcher.has_pending() {
-                let rx = &mut *self.ui_rx.borrow_mut();
-                for message in rx.try_iter() {
-                    executed = true;
-                    let _guard = PendingGuard::new(&self.ui_dispatcher.pending);
-                    match message {
-                        UiMessage::Task(task) => {
-                            task();
-                        }
-                        UiMessage::Invoke { id, value } => {
-                            self.invoke_ui_cont(id, value);
-                        }
-                    }
-                }
+                executed |= self.ui_dispatcher.run_messages(&self.ui_rx, &self.ui_conts);
             }
 
             // Most drains find nothing: each queue is tested here before its call.
@@ -548,53 +349,8 @@ impl RuntimeInner {
                 .map_or(true, |tasks| !tasks.is_empty())
     }
 
-    fn register_ui_cont<T: 'static>(&self, f: impl FnOnce(T) + 'static) -> u64 {
-        debug_assert_eq!(
-            std::thread::current().id(),
-            self.ui_thread_id,
-            "UI continuation registered off the runtime thread",
-        );
-        let id = self.next_cont_id.get();
-        self.next_cont_id.set(id + 1);
-        let callback = RefCell::new(Some(f));
-        self.ui_conts.borrow_mut().insert(
-            id,
-            Box::new(move |value: Box<dyn Any>| {
-                let Ok(value) = value.downcast::<T>() else {
-                    return false;
-                };
-                let Some(slot) = callback.borrow_mut().take() else {
-                    return true;
-                };
-                slot(*value);
-                true
-            }),
-        );
-        id
-    }
-
-    fn invoke_ui_cont(&self, id: u64, value: Box<dyn Any + Send>) {
-        debug_assert_eq!(
-            std::thread::current().id(),
-            self.ui_thread_id,
-            "UI continuation invoked off the runtime thread",
-        );
-        let callback = { self.ui_conts.borrow_mut().remove(&id) };
-        if let Some(callback) = callback {
-            let value: Box<dyn Any> = value;
-            if !callback(value) {
-                self.ui_conts.borrow_mut().insert(id, callback);
-            }
-        }
-    }
-
-    fn cancel_ui_cont(&self, id: u64) {
-        let continuation = self.ui_conts.borrow_mut().remove(&id);
-        drop(continuation);
-    }
-
     fn clear_needs_frame_if_idle(&self) {
-        if !self.has_invalid_scopes()
+        if !self.invalid_scopes.any()
             && !self.has_updates()
             && !self.has_frame_callbacks()
             && !self.has_pending_ui()
@@ -605,25 +361,23 @@ impl RuntimeInner {
 
     fn debug_stats(&self) -> RuntimeDebugStats {
         let node_updates = self.node_updates.borrow();
-        let scope_queue = self.scope_queue.borrow();
         let frame_callbacks = self.frame_callbacks.borrow();
         let local_tasks = self.local_tasks.borrow();
-        let ui_conts = self.ui_conts.borrow();
         let tasks = self.tasks.borrow();
         let external_state_owners = self.external_state_owners.borrow();
 
         RuntimeDebugStats {
             node_updates_len: node_updates.len(),
             node_updates_cap: node_updates.capacity(),
-            invalid_scopes_len: self.invalid_scope_count.get(),
-            scope_queue_len: scope_queue.len(),
-            scope_queue_cap: scope_queue.capacity(),
+            invalid_scopes_len: self.invalid_scopes.len(),
+            scope_queue_len: self.invalid_scopes.queue_len(),
+            scope_queue_cap: self.invalid_scopes.queue_capacity(),
             frame_callbacks_len: frame_callbacks.len(),
             frame_callbacks_cap: frame_callbacks.capacity(),
             local_tasks_len: local_tasks.len(),
             local_tasks_cap: local_tasks.capacity(),
-            ui_conts_len: ui_conts.len(),
-            ui_conts_cap: ui_conts.capacity(),
+            ui_conts_len: self.ui_conts.len(),
+            ui_conts_cap: self.ui_conts.capacity(),
             tasks_len: tasks.len(),
             tasks_cap: tasks.capacity(),
             external_state_owners_len: external_state_owners.len(),
@@ -697,7 +451,7 @@ impl Runtime {
 
     /// Returns `true` if any recompose scope is invalid.
     pub fn has_invalid_scopes(&self) -> bool {
-        self.inner.has_invalid_scopes()
+        self.inner.invalid_scopes.any()
     }
 
     /// Returns `true` if any frame callback is registered.
@@ -1001,13 +755,13 @@ impl RuntimeHandle {
     /// Registers `f` to run once on the UI thread when `UiDispatcher::post_invoke` sends a `T` for
     /// the returned id. Returns `None` if the runtime is gone.
     pub fn register_ui_cont<T: 'static>(&self, f: impl FnOnce(T) + 'static) -> Option<u64> {
-        self.inner.upgrade().map(|inner| inner.register_ui_cont(f))
+        self.inner.upgrade().map(|inner| inner.ui_conts.register(f))
     }
 
     /// Removes the continuation `id` without running it.
     pub fn cancel_ui_cont(&self, id: u64) {
         if let Some(inner) = self.inner.upgrade() {
-            inner.cancel_ui_cont(id);
+            inner.ui_conts.cancel(id);
         }
     }
 
@@ -1070,13 +824,13 @@ impl RuntimeHandle {
     pub(crate) fn take_invalidated_scopes(&self) -> Option<Vec<RecomposeScope>> {
         self.inner
             .upgrade()
-            .and_then(|inner| inner.take_invalidated_scopes())
+            .and_then(|inner| inner.invalid_scopes.take())
     }
 
     #[inline]
     pub(crate) fn recycle_scopes(&self, scopes: Vec<RecomposeScope>) {
         if let Some(inner) = self.inner.upgrade() {
-            inner.recycle_scopes(scopes);
+            inner.invalid_scopes.recycle(scopes);
         }
     }
 
@@ -1104,7 +858,7 @@ impl RuntimeHandle {
     pub fn has_invalid_scopes(&self) -> bool {
         self.inner
             .upgrade()
-            .is_some_and(|inner| inner.has_invalid_scopes())
+            .is_some_and(|inner| inner.invalid_scopes.any())
     }
 
     fn live_recompose_scope_count(&self) -> usize {
@@ -1117,7 +871,7 @@ impl RuntimeHandle {
     pub fn debug_invalid_scope_ids(&self) -> Vec<usize> {
         self.inner
             .upgrade()
-            .map_or_default(|inner| inner.queued_invalid_scope_ids())
+            .map_or_default(|inner| inner.invalid_scopes.queued_ids())
     }
 
     /// Returns `true` if any frame callback, transient or perpetual, is waiting.

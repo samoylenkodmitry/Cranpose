@@ -1,4 +1,6 @@
-use super::*;
+use std::sync::atomic::AtomicUsize;
+
+use super::{ui_dispatcher::PendingGuard, *};
 
 #[test]
 fn ui_continuation_type_mismatch_is_ignored_until_matching_payload() {
